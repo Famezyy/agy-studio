@@ -77,38 +77,37 @@ export const WINDOWS_CRITICAL_PATTERNS = Object.freeze([
   /^scripts\/ci\/smoke-prebuilt\.mjs$/,
   /(?:^|\/)windows\.test\.mjs$/,
   /(?:^|\/)daemon-cdp-and-winservice\.test\.mjs$/,
-  /(?:^|\/)daemon-cdp-winservice-coverage\.test\.mjs$/,
   /(?:^|\/)install-kit\.test\.mjs$/,
 ]);
 
 const DOMAIN_FALLBACK_RULES = Object.freeze([
   {
     match: /^(?:user\/custom\.css|studio\/styles\/)/,
-    testPattern: /(?:desktop-appearance|desktop-pure-dom-perf|css-tokens|ui|studio|sidebar|quota-display|autonomy-profiles|dom-kit|audit-regressions)/,
+    testPattern: /(?:desktop-|dom-kit|ui|studio|sidebar|quota-display|autonomy-profiles)/,
   },
   {
     match: /^user\/src\//,
-    testPattern: /(?:ui|studio|sidebar|desktop|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|handoff|audit-regressions)/,
+    testPattern: /(?:ui|studio|sidebar|desktop-|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|handoff)/,
   },
   {
     match: /^studio\/(?:core|modules)\//,
-    testPattern: /(?:studio|ui|desktop|dom-kit|subagent|autonomy|overview|quota-display|sidebar|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|remote-)/,
+    testPattern: /(?:studio|ui|desktop-|dom-kit|subagent|autonomy|overview|quota-display|sidebar|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|remote-|prefs-and-remote)/,
   },
   {
     match: /^studio\/plugin\/maga-opus-gate\//,
-    testPattern: /(?:opus-gate|fleet|subagent|observed-done|live-smoke)/,
+    testPattern: /(?:opus-gate|fleet|subagent|plugin-sync-and-pulses|acceptance-and-anticheat)/,
   },
   {
     match: /^studio\/plugin\/maga-anchors\//,
-    testPattern: /(?:anchors|lineage|handoff|fleet|observed-done|live-smoke)/,
+    testPattern: /(?:anchors|lineage|handoff|fleet|plugin-sync-and-pulses|acceptance-and-anticheat)/,
   },
   {
     match: /^studio\/plugin\/maga-auto-compact\//,
-    testPattern: /(?:auto-compact|fleet|lts-consolidation|host-resilience)/,
+    testPattern: /(?:auto-compact|fleet|host-resilience)/,
   },
   {
     match: /^studio\/plugin\/maga-git-workflow\//,
-    testPattern: /(?:git-workflow|git-guardrails|worktrees|core-deep-coverage|daemon-service)/,
+    testPattern: /(?:git-workflow|git-guardrails|worktrees|daemon-service)/,
   },
   {
     match: /^studio\/plugin\/maga-codex\//,
@@ -116,15 +115,15 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   },
   {
     match: /^studio\/plugin\/maga-fleet\//,
-    testPattern: /(?:maga-fleet|fleet|subagent|observed-done|live-smoke)/,
+    testPattern: /(?:maga-fleet|fleet|subagent|plugin-sync-and-pulses|acceptance-and-anticheat)/,
   },
   {
     match: /^studio\/plugin\/maga-fast-io\//,
-    testPattern: /(?:plugin-sync|install-kit|hooks-lazy-and-parity)/,
+    testPattern: /(?:plugin-sync-and-pulses|install-kit|hooks-lazy-and-parity)/,
   },
   {
     match: /^remote\/android\//,
-    testPattern: /(?:remote-android|remote-phase2|remote-phase3|remote-qr|remote-workbench|install-kit)/,
+    testPattern: /(?:remote-auth-and-protocol|remote-bridge|prefs-and-remote-settings|remote-workbench|install-kit)/,
   },
   {
     match: /^remote\/pwa\//,
@@ -132,15 +131,15 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   },
   {
     match: /^remote\/gateway\//,
-    testPattern: /(?:remote-|codex-gateway|codex-files|codex-plans|codex-projects|codex-mobile|gateway-companion|pr12|security-guards)/,
+    testPattern: /(?:remote-|codex-gateway|codex-files|codex-plans|codex-projects|codex-mobile|security-guards)/,
   },
   {
     match: /^\.githooks\//,
-    testPattern: /(?:git-guardrails|test-anticheat)/,
+    testPattern: /(?:git-guardrails|acceptance-and-anticheat)/,
   },
   {
     match: /^(?:install\.|uninstall\.|cli\/)/,
-    testPattern: /(?:install|cli|windows|audit-regressions)/,
+    testPattern: /(?:install|daemon-and-install|windows)/,
   },
   {
     match: /^scripts\/ui-e2e\//,

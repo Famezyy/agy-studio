@@ -30,6 +30,9 @@ function createEmptyAcceptanceConfig(error = null) {
       requireFreshSinceDeploy: false,
       patterns: [],
     },
+    testRefactor: {
+      allowPruneOnPureTestDiff: false,
+    },
     error,
   };
 }
@@ -110,6 +113,15 @@ function sanitizeObservationArtifacts(raw) {
   };
 }
 
+function sanitizeTestRefactor(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { allowPruneOnPureTestDiff: false };
+  }
+  return {
+    allowPruneOnPureTestDiff: raw.allowPruneOnPureTestDiff === true,
+  };
+}
+
 /**
  * Fail-softly loads and validates `<repoRoot>/.agents/acceptance.json`.
  */
@@ -154,6 +166,7 @@ export function loadAcceptanceConfig(repoRoot, opts = {}) {
     probes: sanitizeProbes(parsed.probes),
     probeCommandPatterns: sanitizeProbeCommandPatterns(parsed.probeCommandPatterns),
     observationArtifacts: sanitizeObservationArtifacts(parsed.observationArtifacts),
+    testRefactor: sanitizeTestRefactor(parsed.testRefactor),
     error: null,
   };
 }

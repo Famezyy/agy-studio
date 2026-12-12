@@ -328,3 +328,48 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     );
   }
 });
+
+test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clean domain naming)', () => {
+  const allTests = gitLsFiles(['--cached', '--others', '--exclude-standard', 'test'])
+    .filter((file) => file.endsWith('.test.mjs') && existsSync(path.join(REPO, file)))
+    .sort();
+  assert.ok(allTests.length >= 60, `Expected >= 60 test files, got ${allTests.length}`);
+
+  const validTierRe = /^test\/(?:invariants|unit|integration)\/[^/]+\.test\.mjs$/;
+  const forbiddenDebtNameRe =
+    /(?:^|[-_])(?:phase\d+|pr\d+|v\d+|hardening|coverage(?:-gaps)?|regressions|consolidation|evolution|migration|reform|upgrade)(?:[-_.]|$)/i;
+  const unitForbiddenImportRe =
+    /from\s+['"]node:(?:child_process|http|https|net)['"]|\b(?:packRelease|smoke-prebuilt)\b/;
+
+  const stragglers = [];
+  const badNames = [];
+  const impureUnits = [];
+
+  for (const file of allTests) {
+    if (!validTierRe.test(file)) {
+      stragglers.push(file);
+    }
+    const base = path.posix.basename(file, '.test.mjs');
+    if (forbiddenDebtNameRe.test(base)) {
+      badNames.push(file);
+    }
+    if (file.startsWith('test/unit/')) {
+      const code = normalizedCode(file);
+      if (unitForbiddenImportRe.test(code)) {
+        impureUnits.push(file);
+      }
+    }
+  }
+
+  assert.deepEqual(stragglers, [], `All *.test.mjs must live in test/{invariants,unit,integration}/: ${stragglers.join(', ')}`);
+  assert.deepEqual(
+    badNames,
+    [],
+    `Chronicle/coverage-chase test filenames forbidden (use domain names instead): ${badNames.join(', ')}`
+  );
+  assert.deepEqual(
+    impureUnits,
+    [],
+    `test/unit/ files must stay pure in-memory (move child_process/http/net/packRelease tests to test/integration/): ${impureUnits.join(', ')}`
+  );
+});

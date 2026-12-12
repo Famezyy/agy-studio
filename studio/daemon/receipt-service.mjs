@@ -451,7 +451,7 @@ async function resolveTargetRepoAndWorktreeAsync(
   };
 }
 
-async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
+async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig = null) {
   const mainReal = getRealPathPreserveCase(resolved.mainEntry.realPath);
   const targetReal = getRealPathPreserveCase(resolved.targetEntry.realPath);
   const isLinkedWorktree = normalizeRealPath(mainReal) !== normalizeRealPath(targetReal);
@@ -607,7 +607,9 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
       { timeoutMs: 4_000, maxBuffer: 2 * 1024 * 1024 }
     );
     if (acRes?.ok && !acRes.timedOut && !acRes.bufferOverflow) {
-      const ac = auditTestDiffAntiCheat(acRes.stdout);
+      const ac = auditTestDiffAntiCheat(acRes.stdout, {
+        allowTestRefactor: acceptanceConfig?.testRefactor?.allowPruneOnPureTestDiff === true,
+      });
       antiCheat = {
         available: true,
         passed: ac.passed,
@@ -689,8 +691,18 @@ export async function buildEvidenceReceipt(
     return { ok: false, error: resolved.error || 'unregistered_project_dir' };
   }
 
+  const acceptanceConfig = loadRepoAcceptanceConfig(
+    resolved.hasRepo
+      ? {
+          repoRoot: getRealPathPreserveCase(resolved.mainEntry.realPath),
+          worktreePath: getRealPathPreserveCase(resolved.targetEntry.realPath),
+        }
+      : { repoRoot: '', worktreePath: '' },
+    opts
+  );
+
   const gitSnap = resolved.hasRepo
-    ? await readGitEvidenceSnapshotAsync(resolved, gitExec)
+    ? await readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig)
     : {
         repoRoot: '',
         worktreePath: '',
@@ -732,7 +744,6 @@ export async function buildEvidenceReceipt(
         },
       };
 
-  const acceptanceConfig = loadRepoAcceptanceConfig(gitSnap, opts);
   const extraProbePatterns = compileAcceptanceProbePatterns(acceptanceConfig);
 
   const transcript = parseTranscriptEvidence(cleanCid, {

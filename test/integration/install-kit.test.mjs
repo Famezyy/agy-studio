@@ -664,7 +664,10 @@ test('public hygiene: no personal domains in tracked Android sources or test fix
   const checkedPaths = [
     path.join(REPO, 'remote', 'android', 'app', 'build.gradle.kts'),
     path.join(REPO, 'remote', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
-    path.join(REPO, 'test', 'integration', 'remote-phase2.test.mjs'),
+    path.join(REPO, 'test', 'integration', 'remote-bridge-and-gateway.test.mjs'),
+    path.join(REPO, 'test', 'integration', 'remote-mobile-parity.test.mjs'),
+    path.join(REPO, 'test', 'integration', 'remote-workbench-ui.test.mjs'),
+    path.join(REPO, 'test', 'unit', 'remote-pwa-shell.test.mjs'),
     path.join(REPO, 'test', 'fixtures', 'darwin', 'chrome-layout.json'),
     path.join(REPO, 'test', 'fixtures', 'win32', 'chrome-layout.json'),
   ];

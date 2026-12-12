@@ -533,8 +533,12 @@ test('INV-09: Hermetic LS isolation — no || env fallback on lsAddress/csrfToke
   assert.match(covSrc, /hermetic-preload\.mjs/);
   assert.match(covSrc, /ANTIGRAVITY_LS_ADDRESS/);
 
-  // 3. Every createMilestoneHandoff(..., opts) call in test/*.test.mjs with userInitiated: true must guard against live LS HTTP calls
-  const testFiles = gitLsFiles(['test/**/*.test.mjs']);
+  // 3. Every createMilestoneHandoff(..., opts) call in test/**/*.test.mjs with userInitiated: true must guard against live LS HTTP calls
+  const runnerSrc = fs.readFileSync(path.join(REPO, 'scripts/ci/test-runner.mjs'), 'utf8');
+  assert.match(runnerSrc, /hermetic-preload\.mjs/);
+  assert.match(runnerSrc, /ANTIGRAVITY_LS_ADDRESS/);
+
+  const testFiles = gitLsFiles(['test/**/*.test.mjs']).filter((rel) => fs.existsSync(path.join(REPO, rel)));
   for (const rel of testFiles) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     let idx = 0;

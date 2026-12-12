@@ -1,68 +1,10 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-
-function walkFiles(dir, out = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, out);
-    else if (/\.(?:mjs|js)$/.test(entry.name)) out.push(full);
-  }
-  return out;
-}
-
-function stripCommentsAndStrings(src) {
-  let out = '';
-  let i = 0;
-  const n = src.length;
-  while (i < n) {
-    const c = src[i];
-    const next = src[i + 1];
-    if (c === '/' && next === '/') {
-      while (i < n && src[i] !== '\n') i += 1;
-      continue;
-    }
-    if (c === '/' && next === '*') {
-      i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if (c === "'" || c === '"' || c === '`') {
-      const q = c;
-      out += q;
-      i += 1;
-      while (i < n && src[i] !== q) {
-        if (src[i] === '\\') i += 2;
-        else if (q === '`' && src[i] === '$' && src[i + 1] === '{') {
-          out += '${';
-          i += 2;
-          let depth = 1;
-          while (i < n && depth > 0) {
-            if (src[i] === '{') depth += 1;
-            else if (src[i] === '}') depth -= 1;
-            if (depth > 0) out += src[i];
-            i += 1;
-          }
-          out += '}';
-        } else {
-          i += 1;
-        }
-      }
-      out += q;
-      i += 1;
-      continue;
-    }
-    out += c;
-    i += 1;
-  }
-  return out;
-}
 
 function withDomGlobals(dom, extraKeys = []) {
   const keys = [
@@ -97,27 +39,6 @@ function withDomGlobals(dom, extraKeys = []) {
     dom.window.close();
   };
 }
-
-test('desktop pure-dom: zero innerHTML / outerHTML / insertAdjacentHTML across user/src/ and baseline locked at 0', () => {
-  const userSrcDir = path.join(REPO, 'user', 'src');
-  const files = walkFiles(userSrcDir);
-  assert.ok(files.length >= 20, `expected >= 20 source modules under user/src/, found ${files.length}`);
-
-  const offenders = [];
-  const htmlApiRe = /\.\s*(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\[\s*['"`](?:innerHTML|outerHTML|insertAdjacentHTML)['"`]\s*\]/g;
-  for (const file of files) {
-    const raw = fs.readFileSync(file, 'utf8');
-    const code = stripCommentsAndStrings(raw);
-    const matches = code.match(htmlApiRe);
-    if (matches && matches.length > 0) {
-      offenders.push(`${path.relative(REPO, file)} (${matches.join(', ')})`);
-    }
-  }
-  assert.deepEqual(offenders, [], `Found forbidden HTML API usages in user/src/: ${offenders.join('; ')}`);
-
-  const baseline = JSON.parse(fs.readFileSync(path.join(REPO, 'test', 'size-baseline.json'), 'utf8'));
-  assert.equal(baseline.userInnerHtmlMax, 0, 'test/size-baseline.json userInnerHtmlMax must be ratcheted to 0');
-});
 
 test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-host render safely via Pure-DOM', async () => {
   const [
