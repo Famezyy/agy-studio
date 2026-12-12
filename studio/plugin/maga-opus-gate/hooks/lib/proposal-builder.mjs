@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  computeWorktreeRepoFingerprint,
   isHighRiskPath,
   loadReviewGateConfig,
   findGitRootSync,
@@ -196,6 +197,7 @@ export function buildProposalRecord({
     lastErrorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160),
     ...(escalationRung > 0 ? { escalationRung, recommendBoost: Boolean(recommendBoost), errorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160), errorSigCount: Number(errorSigCount) || 0 } : {}),
     reviewerModel: quotaPolicy.reviewerModel,
+    configuredModel: quotaPolicy.configuredModel || quotaPolicy.reviewerModel,
     effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
     recommendedModelId: quotaPolicy.recommendedModelId,
     workerName: quotaPolicy.workerName,
@@ -204,6 +206,7 @@ export function buildProposalRecord({
     poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     recommendedTier: 'high',
     quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
+    ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
     downgradedTo: null,
     useFallback: false,
     fallbackModel: null,
@@ -211,15 +214,282 @@ export function buildProposalRecord({
     claudeWeeklyPct: quota.claudeWeeklyPct,
     gemini5hPct: quota.gemini5hPct,
     geminiWeeklyPct: quota.geminiWeeklyPct,
+    codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
+    codexWeeklyPct: quota.codexWeeklyPct ?? null,
     ts: now,
     dismissed: false,
   };
+}
+
+const CODEX_RECEIPT_TTL_MS = 20 * 60 * 1000;
+const CODEX_RECEIPT_TAIL_LINES = 64;
+const CODEX_RECEIPT_TAIL_MAX_BYTES = 128 * 1024;
+const MAX_CONSUMED_RECEIPT_IDS = 32;
+
+export function didCodexReviewFail(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (payload.error) return true;
+  if (payload.isError === true) return true;
+  const tr = payload.toolResult;
+  if (tr && typeof tr === 'object') {
+    if (tr.isError === true || tr.ok === false) return true;
+    if (typeof tr.error === 'string' && tr.error.trim()) return true;
+  }
+  const candidates = [tr?.output, payload.output, tr?.content?.[0]?.text];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    if (typeof raw === 'object') {
+      if (raw.ok === false || raw.isError === true || (typeof raw.error === 'string' && raw.error.trim())) {
+        return true;
+      }
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim();
+      if (s.startsWith('{') && s.endsWith('}')) {
+        try {
+          const obj = JSON.parse(s);
+          if (obj && (obj.ok === false || obj.isError === true || (typeof obj.error === 'string' && obj.error.trim()))) {
+            return true;
+          }
+        } catch {}
+      }
+    }
+  }
+  return false;
+}
+
+function parseStructuredJson(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (s.startsWith('{') && s.endsWith('}')) {
+      try {
+        const obj = JSON.parse(s);
+        return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function extractCodexStructuredResult(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const tr = payload.toolResult;
+  const candidates = [tr?.output, payload.output, tr?.content?.[0]?.text, tr];
+  for (const raw of candidates) {
+    const obj = parseStructuredJson(raw);
+    if (obj && typeof obj.verdict === 'string' && obj.verdict.trim()) return obj;
+  }
+  return null;
+}
+
+function countBlockingFindings(obj) {
+  if (!obj || typeof obj !== 'object') return 0;
+  if (obj.blocking_count !== undefined && obj.blocking_count !== null && obj.blocking_count !== '') {
+    const n = Number(obj.blocking_count);
+    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  }
+  if (Array.isArray(obj.findings)) {
+    let count = 0;
+    for (const f of obj.findings) {
+      const sev = String(f?.severity || '').trim().toUpperCase();
+      if (sev === 'P0' || sev === 'P1') count += 1;
+    }
+    return count;
+  }
+  return 0;
+}
+
+function markCodexReceiptConsumed(conv, jobId) {
+  if (!conv || typeof conv !== 'object' || !jobId) return;
+  if (!Array.isArray(conv.consumedCodexReceiptIds)) conv.consumedCodexReceiptIds = [];
+  if (!conv.consumedCodexReceiptIds.includes(jobId)) {
+    conv.consumedCodexReceiptIds = conv.consumedCodexReceiptIds.concat(jobId).slice(-MAX_CONSUMED_RECEIPT_IDS);
+  }
+}
+
+function readTailLines(filePath, maxLines = CODEX_RECEIPT_TAIL_LINES, maxBytes = CODEX_RECEIPT_TAIL_MAX_BYTES) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0) return [];
+    let raw = '';
+    if (st.size <= maxBytes) {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } else {
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const buf = Buffer.alloc(maxBytes);
+        const start = Math.max(0, st.size - maxBytes);
+        const n = fs.readSync(fd, buf, 0, maxBytes, start);
+        raw = buf.subarray(0, n).toString('utf8');
+        const nl = raw.indexOf('\n');
+        if (nl !== -1) raw = raw.slice(nl + 1);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-maxLines);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Reconcile a Codex review completion from explicit PostToolUse `toolResult` JSON
+ * or from the append-only `codex-review-receipts.jsonl` sidecar written by `maga-codex`.
+ * Fail-closed: empty PostToolUse payloads, stale fingerprints, non-APPROVE verdicts,
+ * and contradictory APPROVE (blocking_count > 0) NEVER approve the gate.
+ */
+export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot = '', conv = null, now = Date.now(), opts = {} } = {}) {
+  if (payload && didCodexReviewFail(payload)) {
+    if (conv && typeof conv === 'object') {
+      conv.lastReviewerModel = 'codex';
+      conv.lastReviewOutcome = 'failed';
+    }
+    return { outcome: 'failed', verdict: '', approved: false, source: 'payload' };
+  }
+
+  const structured = extractCodexStructuredResult(payload);
+  if (structured) {
+    const verdict = structured.verdict.trim().toUpperCase();
+    const rawMode = String(
+      structured.mode || payload?.toolCall?.args?.mode || payload?.toolCall?.args?.Arguments?.mode || ''
+    ).trim().toLowerCase();
+    const mode = rawMode === 'analysis' || verdict === 'ALIGN' || verdict === 'CHALLENGE' ? 'analysis' : 'code_review';
+    const blockingCount = countBlockingFindings(structured);
+    const approved = mode !== 'analysis' ? (verdict === 'APPROVE' && blockingCount === 0) : verdict === 'ALIGN';
+    const outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
+    const jobId = String(structured.job_id || structured.jobId || '').trim();
+    if (jobId) markCodexReceiptConsumed(conv, jobId);
+    if (conv && typeof conv === 'object') {
+      conv.lastVerdict = verdict;
+      conv.lastReviewerModel = 'codex';
+      conv.lastReviewOutcome = outcome;
+    }
+    return {
+      outcome,
+      verdict,
+      mode,
+      blockingCount,
+      ...(jobId ? { jobId } : {}),
+      approved,
+      source: 'toolResult',
+    };
+  }
+
+  const tsNow = Number(now) > 0 ? Number(now) : Date.now();
+  const targetRoot = gitRoot || findGitRootSync(payload?.cwd || '') || payload?.cwd || '';
+  if (!stateDir || !targetRoot) {
+    return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
+  }
+  const lines = readTailLines(path.join(stateDir, 'codex-review-receipts.jsonl'));
+  if (!lines.length) {
+    return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
+  }
+  const canonTarget = normFsPathKey(realpathSafe(targetRoot));
+  const consumed = new Set(Array.isArray(conv?.consumedCodexReceiptIds) ? conv.consumedCodexReceiptIds : []);
+  let currentRepoFp = null;
+
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    let r = null;
+    try {
+      r = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const jobId = String(r.job_id || r.jobId || '').trim();
+    if (!jobId || consumed.has(jobId)) continue;
+    const rTs = Number(r.ts);
+    if (!Number.isFinite(rTs) || tsNow - rTs > CODEX_RECEIPT_TTL_MS) continue;
+
+    const receiptCwd = String(r.canonicalCwd || r.canonical_cwd || r.cwd || '').trim();
+    if (!receiptCwd) continue;
+    const canonReceipt = normFsPathKey(realpathSafe(receiptCwd));
+    let cwdMatches = canonReceipt === canonTarget;
+    if (!cwdMatches) {
+      const receiptGitRoot = findGitRootSync(receiptCwd);
+      if (receiptGitRoot && normFsPathKey(receiptGitRoot) === canonTarget) cwdMatches = true;
+    }
+    if (!cwdMatches) continue;
+
+    const receiptFp = String(r.content_fingerprint || r.contentFingerprint || '').trim();
+    const receiptHeadSha = String(r.head_sha || r.headSha || '').trim();
+    if (receiptFp || receiptHeadSha) {
+      if (currentRepoFp === null) {
+        const hasInjectedFp =
+          typeof opts?.worktreeFingerprint === 'string' || typeof opts?.contentFingerprint === 'string';
+        const hasInjectedHead = typeof opts?.headSha === 'string';
+        if (hasInjectedFp || hasInjectedHead) {
+          currentRepoFp = {
+            content_fingerprint:
+              typeof opts?.worktreeFingerprint === 'string'
+                ? opts.worktreeFingerprint
+                : typeof opts?.contentFingerprint === 'string'
+                  ? opts.contentFingerprint
+                  : '',
+            head_sha: hasInjectedHead ? opts.headSha : '',
+            injected: true,
+          };
+        } else {
+          currentRepoFp = { ...computeWorktreeRepoFingerprint(targetRoot), injected: false };
+        }
+      }
+      if (receiptFp && (!currentRepoFp.content_fingerprint || receiptFp !== currentRepoFp.content_fingerprint)) {
+        continue;
+      }
+      if (receiptHeadSha && currentRepoFp.head_sha && receiptHeadSha !== currentRepoFp.head_sha) {
+        continue;
+      }
+    }
+
+    if (r.ok === false || (typeof r.error === 'string' && r.error.trim())) {
+      markCodexReceiptConsumed(conv, jobId);
+      if (conv && typeof conv === 'object') {
+        conv.lastReviewerModel = 'codex';
+        conv.lastReviewOutcome = 'failed';
+      }
+      return { outcome: 'failed', verdict: '', jobId, approved: false, source: 'receipt' };
+    }
+
+    const mode = String(r.mode || 'code_review').trim().toLowerCase();
+    const verdict = String(r.verdict || '').trim().toUpperCase();
+    const blockingCount = countBlockingFindings(r);
+
+    if (mode === 'code_review' && verdict === 'APPROVE' && blockingCount === 0) {
+      markCodexReceiptConsumed(conv, jobId);
+      if (conv && typeof conv === 'object') {
+        conv.lastVerdict = 'APPROVE';
+        conv.lastReviewerModel = 'codex';
+        conv.lastReviewOutcome = 'approved';
+      }
+      return { outcome: 'approved', verdict: 'APPROVE', mode, blockingCount: 0, jobId, approved: true, source: 'receipt' };
+    }
+
+    if (verdict === 'REVISE' || verdict === 'HOLD' || verdict === 'CHALLENGE' || (verdict === 'APPROVE' && blockingCount > 0)) {
+      markCodexReceiptConsumed(conv, jobId);
+      const outcome = verdict === 'HOLD' ? 'held' : 'needs_revision';
+      if (conv && typeof conv === 'object') {
+        conv.lastVerdict = verdict;
+        conv.lastReviewerModel = 'codex';
+        conv.lastReviewOutcome = outcome;
+      }
+      return { outcome, verdict, mode, blockingCount, jobId, approved: false, source: 'receipt' };
+    }
+  }
+  return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
 }
 
 export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr) {
   removeProposalFile(proposalsDir, cid);
   if (conv.pendingPlanHash) {
     conv.lastAuditedPlanHash = conv.pendingPlanHash;
+    conv.lastDispatchedPlanHash = conv.pendingPlanHash;
     conv.lastSuggestedPlanHash = conv.pendingPlanHash;
     conv.acknowledgedPlanHash = conv.pendingPlanHash;
     conv.pendingPlanHash = '';
@@ -233,6 +503,7 @@ export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginD
     if (attr.highRiskRel.length > 0) {
       const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));
       conv.lastAuditedRiskHash = riskHash;
+      conv.lastDispatchedRiskHash = riskHash;
       conv.lastSuggestedRiskHash = riskHash;
     }
     conv.lastAuditedStopFiles = Math.max(conv.lastAuditedStopFiles, attr.stopFiles);

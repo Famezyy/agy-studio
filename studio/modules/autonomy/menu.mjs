@@ -8,7 +8,7 @@ import { getActiveRouteCid, L } from '../../core/env.mjs';
 import { renderAutonomyIconInto } from '../../shared/autonomy-icons.mjs';
 import { appendHandoffCardsToFragment, computeHandoffCardSig } from '../autonomy-handoff-card.mjs';
 import { appendBoostEscalateCardToFragment, computeBoostCardSig } from '../boost-escalate-card.mjs';
-import { REVIEWER_META, normalizeReviewerModel } from '../opus-gate-pill.mjs';
+import { REVIEWER_META, normalizeReviewerModel, resolveProposalReviewerModel } from '../opus-gate-pill.mjs';
 import { AUTONOMY_MENU_ID, AUTONOMY_PILL_ID, getProfileDisplayLabel } from './viewmodel.mjs';
 
 function appendActionCard(frag, { cls, title, titleTag = 'div', badge = '', desc = '', warnNote = '', buttons = [] }) {
@@ -504,7 +504,8 @@ export function createAutonomyMenuController({
     const busyNow = Boolean(isRunning || isBusy);
     const handoffBusyNow = Boolean(isRunning || handoffBusy);
     const tr = (zh, en) => (isZh ? zh : en);
-    const selectedModel = normalizeReviewerModel(prefs.opusGateModel, 'opus');
+    const cfgModel = prefs.opusGateModel === 'split' ? 'split' : normalizeReviewerModel(prefs.opusGateModel, 'opus');
+    const selectedModel = cfgModel === 'split' ? resolveProposalReviewerModel('split', review?.proposal) : cfgModel;
     const livePool = review?.computePoolState
       ? review.computePoolState(selectedModel)
       : {
@@ -593,7 +594,7 @@ export function createAutonomyMenuController({
 
     // 4. Reviewer Model Switch + Live Pool Quota
     parts.revSection.classList.toggle('is-focus', activeFocusSection === 'review');
-    setLeafText(parts.revLblEl, tr('审查模型 (High)', 'Review Model (High)'));
+    setLeafText(parts.revLblEl, cfgModel === 'split' ? tr('审查模型 · 分流', 'Review Model · Split') : tr('审查模型 (High)', 'Review Model (High)'));
     const qParts = [];
     if (livePool.fiveHourPct !== null && livePool.fiveHourPct !== undefined) {
       qParts.push(`5h ${Math.round(livePool.fiveHourPct)}%`);
@@ -612,7 +613,7 @@ export function createAutonomyMenuController({
     setAttr(parts.revGrid, 'aria-label', tr('审查模型', 'Review Model'));
     for (const key of ['opus', 'codex']) {
       const btn = parts.modelBtns[key];
-      const active = selectedModel === key;
+      const active = cfgModel === key;
       btn.classList.toggle('is-active', active);
       setAttr(btn, 'aria-pressed', active ? 'true' : 'false');
     }

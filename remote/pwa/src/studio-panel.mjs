@@ -201,18 +201,55 @@ export function formatOpusReason(rawReason) {
   return raw;
 }
 
+const SPLIT_CODEX_KINDS = new Set(['risk', 'debug', 'diff', 'release', 'code_audit']);
+const SPLIT_CODEX_SUBTYPES = new Set(['diff', 'release', 'code_audit', 'risk']);
+
+function resolveConcreteReviewModel(rawModel, prop = null) {
+  const norm = String(rawModel || '').trim().toLowerCase();
+  if (norm === 'codex') return 'codex';
+  if (norm === 'split') {
+    const propModel = String(prop?.reviewerModel || prop?.effectiveModel || '').trim().toLowerCase();
+    if (propModel === 'codex') return 'codex';
+    if (propModel === 'opus' || propModel === 'carbon') return 'opus';
+    const kind = String(prop?.kind || prop?.trigger || 'review').trim().toLowerCase();
+    if (SPLIT_CODEX_KINDS.has(kind)) return 'codex';
+    const subtype = String(prop?.auditSubtype || '').trim().toLowerCase();
+    if ((kind === 'review' || kind === 'stop' || !kind) && SPLIT_CODEX_SUBTYPES.has(subtype)) return 'codex';
+    return 'opus';
+  }
+  return 'opus';
+}
+
 export function buildOpusReviewPrompt(prop, reviewerModel = 'opus') {
-  const isCodex = String(reviewerModel || '').trim().toLowerCase() === 'codex';
+  const effectiveModel = resolveConcreteReviewModel(reviewerModel, prop);
+  const isCodex = effectiveModel === 'codex';
   const kind = String(prop?.kind || prop?.trigger || 'review');
   const reason = formatOpusReason(prop?.reason || prop?.summary || '');
   if (isCodex) {
     return `请调用 maga-codex 的只读 MCP 工具 codex_review（不要调用 swarm），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 与可落地的修复建议。`;
   }
-  return `请加载 opus-gate 技能，直接发起一次 Opus High（claude-opus-5-5-high）审查（不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确结论和可落地的修复建议。`;
+  return `请加载 opus-gate 技能，直接发起一次只读 Opus High（claude-opus-5-5-high）审查（<= 3 轮批量读/核验 + 1 轮 post_message，禁止执行 npm test / node --test 或写入文件；中间 REVISE/HOLD 保持 waiting 复用不 kill，不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 和可落地的修复建议。`;
 }
 
 function isReviewPoolBlocked(modelKey, quota, prop, studioPrefs) {
-  if (modelKey === 'codex') return false;
+  if (modelKey === 'codex') {
+    const live = quota?.codex || null;
+    const h5 =
+      live?.fiveHourRemainingPct ??
+      prop?.codex5hPct ??
+      (prop?.quotaPool === 'codex' ? prop?.pool5hPct : null) ??
+      null;
+    const wk =
+      live?.weeklyRemainingPct ??
+      prop?.codexWeeklyPct ??
+      (prop?.quotaPool === 'codex' ? prop?.poolWeeklyPct : null) ??
+      null;
+    if (h5 !== null || wk !== null) {
+      return (h5 !== null && Number(h5) <= 0) || (wk !== null && Number(wk) <= 0);
+    }
+    if (prop?.quotaPool === 'codex') return Boolean(prop?.quotaBlocked);
+    return false;
+  }
   const min5h = Number(studioPrefs?.opusGateMinQuota5hPct ?? 20);
   const minWk = Number(studioPrefs?.opusGateMinQuotaWeeklyPct ?? 15);
   const live = quota?.claude || null;
@@ -245,14 +282,16 @@ export function renderOpusGateBanner(
   setHidden(container, false);
 
   const rawModel = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase();
-  const selectedModel = rawModel === 'codex' ? 'codex' : 'opus';
+  const selectedModel = resolveConcreteReviewModel(rawModel, prop);
   const primaryLabel = selectedModel === 'codex' ? 'Codex' : 'Opus High';
   const altModel = selectedModel === 'codex' ? 'opus' : 'codex';
   const altLabel = altModel === 'codex' ? 'Codex' : 'Opus High';
 
   const primaryBlocked = isReviewPoolBlocked(selectedModel, quota, prop, studioPrefs);
   const warnText = primaryBlocked
-    ? 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）'
+    ? selectedModel === 'codex'
+      ? 'Codex 配额已耗尽，已暂停自动拉起（仍可手动发起或改用 Opus High）'
+      : 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）'
     : '';
 
   const actions = [];

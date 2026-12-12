@@ -35,6 +35,9 @@ const {
   readOpusGateProposal,
   handleOpusGateRpc,
 } = await import('../studio/daemon/opus-gate-service.mjs');
+const { computeReviewRepoFingerprint, appendReviewReceipt } = await import(
+  '../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs'
+);
 const {
   GATE_DEFAULT_PREFS,
   evaluateHookEvent,
@@ -216,6 +219,14 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
   assert.equal(validCodex.opusGateModel, 'codex');
   assert.equal(validCodex.opusGateCarbonFallback, false);
 
+  const validSplit = sanitizeStudioPrefs({
+    opusGateMode: 'auto',
+    opusGateModel: 'split',
+    opusGateCarbonFallback: true,
+  });
+  assert.equal(validSplit.opusGateModel, 'split');
+  assert.equal(validSplit.opusGateCarbonFallback, false);
+
   const rt = createStudioPrefsRuntime();
   try {
     assert.equal(rt.get().opusGateMode, 'semi');
@@ -225,6 +236,8 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
     assert.equal(rt.get().opusGateMode, 'auto');
     assert.equal(rt.get().opusGateModel, 'opus');
     assert.equal(rt.get().opusGateCarbonFallback, false);
+    rt.patch({ opusGateModel: 'split' });
+    assert.equal(rt.get().opusGateModel, 'split');
     rt.patch({ opusGateModel: 'codex' });
     assert.equal(rt.get().opusGateModel, 'codex');
     assert.deepEqual(rt.get().opusGateCheckpoints, {
@@ -397,7 +410,10 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.equal(briefHigh.handoffPrompt, undefined);
     assert.match(briefHigh.swarmPrompt, /review-opus/);
     assert.match(briefHigh.swarmPrompt, /claude-opus-5-5-high/);
-    assert.match(briefHigh.swarmPrompt, /<= 3 turns/);
+    assert.match(briefHigh.swarmPrompt, /<= 3 batched read\/verify turns \+ 1 `post_message` turn/);
+    assert.match(briefHigh.swarmPrompt, /never run `npm test` \/ `node --test`/);
+    assert.match(briefHigh.swarmPrompt, /warm in `waiting` state/);
+    assert.match(briefHigh.swarmPrompt, /never `kill` on intermediate `REVISE`\/`HOLD`/);
     assert.match(briefHigh.swarmPrompt, /500 words/);
     assert.match(briefHigh.swarmPrompt, /APPROVE/);
     assert.match(briefHigh.swarmPrompt, /Check 'observer' isolation/);
@@ -838,20 +854,41 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
 
     // Failed codex_review PostToolUse (isError: true) in semi mode keeps pending proposal & leaves lastAuditedRiskHash empty (fail-closed)
     const cidCodexSemi = 'conv_codex_semi_fc_4444';
+    const codexRepo = path.join(dirs.root, 'codex-fc-repo');
+    fs.mkdirSync(path.join(codexRepo, 'studio', 'core'), { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: codexRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: codexRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: codexRepo, stdio: 'ignore' });
+    const codexAuthAbs = path.join(codexRepo, 'studio', 'core', 'auth.mjs');
+    fs.writeFileSync(codexAuthAbs, 'export const v = 1;\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: codexRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: codexRepo, stdio: 'ignore' });
+    fs.writeFileSync(codexAuthAbs, 'export const v = 2;\n', 'utf8');
+    const codexRepoSummary = {
+      gitRoot: codexRepo,
+      changedAbsFiles: [codexAuthAbs],
+      changedRelByAbs: { [codexAuthAbs]: 'studio/core/auth.mjs' },
+      perFileLines: { [codexAuthAbs]: 20 },
+      changedFiles: 1,
+      changedLines: 20,
+      gitHighRisk: ['studio/core/auth.mjs'],
+      diffHash: 'hash_cx_fc',
+    };
+
     writePrefs(dirs, { opusGateMode: 'semi', opusGateModel: 'codex' });
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidCodexSemi,
-        cwd: REPO,
+        cwd: codexRepo,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: codexAuthAbs } },
       },
       hookOpts()
     );
     evaluateHookEvent(
-      { hookEventName: 'Stop', conversationId: cidCodexSemi, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: codexRiskSummary })
+      { hookEventName: 'Stop', conversationId: cidCodexSemi, cwd: codexRepo, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: codexRepoSummary })
     );
     assert.equal(readProposal(dirs, cidCodexSemi)?.reviewerModel, 'codex');
 
@@ -859,26 +896,41 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
       {
         hookEventName: 'PostToolUse',
         conversationId: cidCodexSemi,
-        cwd: REPO,
+        cwd: codexRepo,
         toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
         toolResult: { isError: true, output: JSON.stringify({ ok: false, error: 'binary_missing' }) },
       },
-      hookOpts({ gitSummary: codexRiskSummary })
+      hookOpts({ gitSummary: codexRepoSummary })
     );
     const convCodexSaved = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidCodexSemi}.json`), 'utf8'));
     assert.equal(convCodexSaved.lastAuditedRiskHash, '');
     assert.equal(fs.existsSync(proposalFile(dirs, cidCodexSemi)), true, 'failed codex_review must keep proposal active');
 
-    // Successful codex_review clears proposal and stamps audited baseline
+    // Successful codex_review backed by matching APPROVE + blocking_count=0 receipt clears proposal and stamps audited baseline
+    const codexFp = computeReviewRepoFingerprint(codexRepo);
+    appendReviewReceipt(
+      {
+        job_id: 'job_fc_pass_1',
+        canonical_cwd: codexFp.canonical_cwd,
+        head_sha: codexFp.head_sha,
+        content_fingerprint: codexFp.content_fingerprint,
+        mode: 'code_review',
+        verdict: 'APPROVE',
+        findings_count: 0,
+        blocking_count: 0,
+        ts: 500_100,
+      },
+      { stateDir: dirs.stateDir }
+    );
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidCodexSemi,
-        cwd: REPO,
+        cwd: codexRepo,
         toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
-        toolResult: { isError: false, output: JSON.stringify({ ok: true, verdict: 'APPROVE' }) },
+        toolResult: { isError: false, output: JSON.stringify({ ok: true, verdict: 'APPROVE', blocking_count: 0 }) },
       },
-      hookOpts({ gitSummary: codexRiskSummary })
+      hookOpts({ gitSummary: codexRepoSummary })
     );
     const convCodexPassed = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidCodexSemi}.json`), 'utf8'));
     assert.ok(convCodexPassed.lastAuditedRiskHash);
@@ -1825,7 +1877,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
   }
 });
 
-test('PostToolUse(swarm) requires review worker name and defers audit stamp until kill', () => {
+test('PostToolUse(swarm kill) does NOT advance audit baselines; --clear advances on APPROVE/omitted but not HOLD/REVISE', () => {
   const dirs = makeTempDirs('og-swarm-sync-');
   const cid = 'conv_swarm_4444';
   const hookOpts = makeHookOpts(dirs, 930_000);
@@ -1834,7 +1886,6 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } }, 930_000);
     const riskAbs = path.join(REPO, 'studio/core/auth.mjs');
-    const planAbs = path.join(REPO, 'docs/architecture-plan.md');
 
     evaluateHookEvent(
       {
@@ -1868,7 +1919,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     assert.deepEqual(initialMerge, { decision: 'allow' });
     assert.ok(readProposal(dirs, cid));
 
-    // P1-3: Non-review coding worker using Opus must NOT dismiss or audit the gate
+    // Non-review coding worker using Opus must NOT dismiss or audit the gate
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1883,7 +1934,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     );
     assert.equal(fs.existsSync(proposalFile(dirs, cid)), true);
 
-    // P1-3: Review worker add removes pending proposal pill while deferring audit baseline stamp until kill
+    // Review worker add removes pending proposal pill without stamping audit baseline
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1891,14 +1942,14 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
         cwd: REPO,
         toolCall: {
           name: 'swarm',
-          args: { action: 'add', name: 'opus-p2', model: 'claude-opus-5-5-high' },
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
         },
       },
       hookOpts({ gitSummary: riskSummary })
     );
     assert.equal(fs.existsSync(proposalFile(dirs, cid)), false);
 
-    // Review worker kill stamps audited baseline so Stop stays quiet for the reviewed diff
+    // Review worker kill MUST NOT advance lastAudited* baselines — next Stop still flags the unapproved diff hash
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1906,12 +1957,49 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
         cwd: REPO,
         toolCall: {
           name: 'swarm',
-          args: { action: 'kill', name: 'opus-p2' },
+          args: { action: 'kill', name: 'review-opus' },
         },
       },
       hookOpts({ gitSummary: riskSummary })
     );
+    const convAfterKill = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
+    assert.equal(convAfterKill.activeReviewWorker, '');
+    assert.equal(convAfterKill.lastAuditedRiskHash, '');
+    assert.equal(convAfterKill.lastAuditedStopFiles, 0);
+    assert.equal(convAfterKill.lastAuditedStopLines, 0);
 
+    // Non-approved clearGateState (--verdict REVISE / HOLD) must NOT advance lastAudited* baselines
+    const holdClear = clearGateState(
+      { cid, dir: REPO, verdict: 'HOLD' },
+      hookOpts({ gitSummary: riskSummary })
+    );
+    assert.equal(holdClear.ok, true);
+    const convAfterHold = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
+    assert.equal(convAfterHold.lastAuditedRiskHash, '');
+
+    const reviseClear = clearGateState(
+      { cid, dir: REPO, verdict: 'REVISE' },
+      hookOpts({ gitSummary: riskSummary })
+    );
+    assert.equal(reviseClear.ok, true);
+    const convAfterRevise = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
+    assert.equal(convAfterRevise.lastAuditedRiskHash, '');
+
+    // Next Stop STILL flags the same unapproved diff hash
+    const stopStillFlags = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: riskSummary })
+    );
+    assert.equal(stopStillFlags.decision, 'continue');
+
+    // Approved clearGateState (--verdict APPROVE) advances baseline so subsequent Stop stays quiet
+    const approveClear = clearGateState(
+      { cid, dir: REPO, verdict: 'APPROVE' },
+      hookOpts({ gitSummary: riskSummary })
+    );
+    assert.equal(approveClear.ok, true);
+    const convAfterApprove = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
+    assert.ok(convAfterApprove.lastAuditedRiskHash);
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },

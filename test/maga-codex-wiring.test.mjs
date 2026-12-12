@@ -34,6 +34,7 @@ const {
 } = await import('../studio/daemon/codex-service.mjs');
 const { classifyCodexTransport, parseCodexConfigToml } = await import('../core/shared/codex-core.mjs');
 const { RPC_CONTRACT } = await import('../studio/shared/rpc-contract.mjs');
+const { STATE_REGISTRY } = await import('../studio/daemon/state-gc.mjs');
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../studio/shared/prefs-schema.mjs');
 const {
   INSTALL_MANIFEST,
@@ -504,6 +505,11 @@ test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handl
   assert.equal(sanitizeStudioPrefs({ codexPluginEnabled: 'yes', codexExecEnabled: 'yes', opusGateModel: 'bogus' }).codexPluginEnabled, false);
   assert.equal(sanitizeStudioPrefs({ codexExecEnabled: 'yes' }).codexExecEnabled, false);
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'bogus' }).opusGateModel, 'opus');
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
+  assert.ok(
+    STATE_REGISTRY.some((item) => item.name === 'codex-review-receipts.jsonl' && item.status === 'active'),
+    'codex-review-receipts.jsonl must be registered as active in STATE_REGISTRY'
+  );
 
   assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false);
   assert.equal(MANAGED_PLUGINS_OPTIONAL.includes('maga-codex'), true);
@@ -525,6 +531,13 @@ test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handl
     assert.equal(remotePrefs.codexPluginEnabled, true);
     assert.equal(remotePrefs.codexExecEnabled, true);
     assert.equal('codexRelayAllowedRepos' in remotePrefs, false);
+
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split', codexPluginEnabled: true })
+    );
+    const remoteSplitPrefs = readRemoteStudioPrefs({ studioPrefsFile: dirs.studioPrefsFile });
+    assert.equal(remoteSplitPrefs.opusGateModel, 'split');
   } finally {
     dirs.cleanup();
   }
@@ -737,10 +750,22 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   const l3GateHtml = renderToHtml(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { L: (zh, en) => en, doc: viewDoc }));
   assert.match(l3GateHtml, /data-ms-seg-val="opus"/);
   assert.match(l3GateHtml, /data-ms-seg-val="codex"/);
+  assert.match(l3GateHtml, /data-ms-seg-val="split"/);
   assert.doesNotMatch(l3GateHtml, /data-ms-seg-val="carbon"/);
   assert.doesNotMatch(l3GateHtml, /opusGateCarbonFallback/);
   assert.doesNotMatch(l3GateHtml, /codexPluginEnabled/);
   assert.doesNotMatch(l3GateHtml, /data-ms-codex-channel/);
+
+  const l1SplitHtml = renderToHtml(
+    renderL1(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' },
+      { modules: {}, cjkFontScale: '95' },
+      { executors: [] },
+      { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+    )
+  );
+  assert.match(l1SplitHtml, /data-ms-seg-val="split"/);
+  assert.match(l1SplitHtml, /Split · Opus\+Codex/);
 
   const l3RelayTelHtml = renderToHtml(
     renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, {
@@ -772,6 +797,18 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   });
   assert.equal(vm.reviewerModel, 'codex');
   assert.equal(vm.label, 'Codex Reviewing');
+
+  const vmSplitCodex = resolveAutonomyPillViewModel({
+    cid: 'c2',
+    isZh: false,
+    prefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' },
+    review: {
+      configuredModel: 'split',
+      defaultModel: 'opus',
+      proposal: { kind: 'risk', reviewerModel: 'codex', model: 'codex', reason: 'High-risk diff' },
+    },
+  });
+  assert.equal(vmSplitCodex.reviewerModel, 'codex');
 
   const cid = 'conv_codex_dom_1';
   const dom = new JSDOM(

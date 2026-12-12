@@ -12,7 +12,9 @@ export const SHARED_3D_TAIL = [
 export const REVIEW_MODELS = [
   ['opus', 'Opus High'],
   ['codex', 'Codex'],
+  ['split', '智能分流', 'Split (Opus + Codex)'],
 ];
+export const pickReviewModel = (p) => (p?.opusGateModel === 'codex' ? 'codex' : p?.opusGateModel === 'split' ? 'split' : 'opus');
 export const OPT_OFF = ['off', '关闭', 'Off'];
 export const OPT_SEMI = ['semi', '半自动', 'Semi'];
 export const OPT_SEMI_AUTO = ['semi', '半自动', 'Semi-auto'];

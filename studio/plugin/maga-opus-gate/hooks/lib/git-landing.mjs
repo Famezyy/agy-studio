@@ -4,6 +4,7 @@
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -751,6 +752,232 @@ export function inspectGitSummary(
         : `${statusZ}\n--\n${numstat}`
     ),
   };
+}
+
+const VERSION_ONLY_PKG_LINE_RE = /^[+-]\s*"version"\s*:\s*"[^"]+"\s*,?\s*$/;
+const RECEIPT_GIT_TIMEOUT_MS = 3000;
+const RECEIPT_GIT_MAX_BUFFER = 2 * 1024 * 1024;
+const UNTRACKED_DIGEST_MAX_BYTES = 64 * 1024;
+const UNTRACKED_DIGEST_MAX_FILES = 256;
+
+function isSafeGitRef(ref) {
+  return typeof ref === 'string' && Boolean(ref) && !/^-/.test(ref) && !/[\u0000-\u001F\s]/.test(ref);
+}
+
+function digestUntrackedFile(absPath) {
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink()) return `L:${fs.readlinkSync(absPath)}`;
+    if (st.isDirectory()) return 'D';
+    const size = Number.isFinite(st.size) ? st.size : 0;
+    const toRead = Math.min(size, UNTRACKED_DIGEST_MAX_BYTES);
+    let chunk = Buffer.alloc(0);
+    if (toRead > 0) {
+      const fd = fs.openSync(absPath, 'r');
+      try {
+        const buf = Buffer.alloc(toRead);
+        chunk = buf.subarray(0, fs.readSync(fd, buf, 0, toRead, 0));
+      } finally {
+        try { fs.closeSync(fd); } catch {}
+      }
+    }
+    return `F:${size}:${crypto.createHash('sha1').update(chunk).digest('hex')}`;
+  } catch {
+    return 'U';
+  }
+}
+
+/**
+ * Compute deterministic HEAD SHA + 16-char sha1 worktree fingerprint matching
+ * `maga-codex`'s `computeReviewRepoFingerprint` byte-for-byte so stale Codex
+ * review receipts cannot approve post-review edits or commits.
+ */
+export function computeWorktreeRepoFingerprint(cwd) {
+  const root = findGitRootSync(cwd) || (cwd && fs.existsSync(cwd) ? realpathSafe(cwd) : '');
+  if (!root || !fs.existsSync(root)) return { canonical_cwd: '', head_sha: '', content_fingerprint: '' };
+  const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  const execGit = (args) => {
+    try {
+      return execFileSync('git', ['-C', root, ...args], {
+        encoding: 'utf8',
+        timeout: RECEIPT_GIT_TIMEOUT_MS,
+        maxBuffer: RECEIPT_GIT_MAX_BUFFER,
+        windowsHide: true,
+        env: gitEnv,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      return null;
+    }
+  };
+  let gitRoot = '';
+  const top = (execGit(['rev-parse', '--show-toplevel']) || '').trim();
+  if (top) gitRoot = realpathSafe(top);
+  if (!gitRoot) return { canonical_cwd: root, head_sha: '', content_fingerprint: '' };
+
+  const headSha = (execGit(['rev-parse', 'HEAD']) || '').trim();
+  const statusOut = execGit(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  if (statusOut === null) return { canonical_cwd: gitRoot, head_sha: headSha, content_fingerprint: '' };
+
+  let diffOut = execGit(['diff', ...(headSha ? ['HEAD'] : []), '--no-color']);
+  if (diffOut === null) {
+    diffOut = execGit(['diff', ...(headSha ? ['HEAD'] : []), '--raw', '--no-color']) || '';
+  }
+
+  const hash = crypto.createHash('sha1');
+  hash.update('status\0');
+  hash.update(statusOut);
+  hash.update('\0diff\0');
+  hash.update(diffOut);
+  hash.update('\0untracked\0');
+
+  const isNul = statusOut.includes('\0');
+  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/);
+  const untracked = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || rec.length < 4) continue;
+    if (isNul && (rec[0] === 'R' || rec[0] === 'C' || rec[1] === 'R' || rec[1] === 'C')) {
+      i += 1;
+      continue;
+    }
+    if (rec.startsWith('?? ')) {
+      const rel = rec.slice(3);
+      if (rel) untracked.push(rel);
+    }
+  }
+  untracked.sort();
+  for (const rel of untracked.slice(0, UNTRACKED_DIGEST_MAX_FILES)) {
+    hash.update(`${rel}=${digestUntrackedFile(path.join(gitRoot, rel))}\0`);
+  }
+  if (untracked.length > UNTRACKED_DIGEST_MAX_FILES) hash.update(`overflow=${untracked.length}\0`);
+
+  return {
+    canonical_cwd: gitRoot,
+    head_sha: headSha,
+    content_fingerprint: hash.digest('hex').slice(0, 16),
+  };
+}
+
+export function computeWorktreeContentFingerprint(gitRoot) {
+  return computeWorktreeRepoFingerprint(gitRoot).content_fingerprint;
+}
+
+/**
+ * Return true strictly when `relPath` is `package.json`, is NOT explicitly opted into
+ * repo `.agents/review-gate.json` `highRiskPaths`, and its bounded git diff modifies
+ * ONLY `"version": "..."` line(s). Fail-closed on empty/unreadable diffs or any other edit.
+ */
+export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
+  const normalizedRel = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalizedRel || path.posix.basename(normalizedRel) !== 'package.json') return false;
+
+  const repoPolicy = opts.repoPolicy || (gitRoot ? loadReviewGateConfig(gitRoot) : null);
+  const explicitlyHighRisk =
+    repoPolicy?.highRiskPaths?.some(
+      (pattern) => normalizedRel === pattern || path.posix.matchesGlob?.(normalizedRel, pattern)
+    ) || false;
+  if (explicitlyHighRisk) return false;
+
+  let diffText = typeof opts.diffText === 'string'
+    ? opts.diffText
+    : typeof opts.packageJsonDiff === 'string'
+      ? opts.packageJsonDiff
+      : null;
+
+  if (diffText === null) {
+    if (!gitRoot || !fs.existsSync(gitRoot)) return false;
+    const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+    const execGitIn = (dir, args) => {
+      if (!dir || !fs.existsSync(dir)) return null;
+      try {
+        return execFileSync('git', ['-C', dir, ...args], {
+          encoding: 'utf8',
+          timeout: 1000,
+          maxBuffer: 64 * 1024,
+          windowsHide: true,
+          env: gitEnv,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+      } catch {
+        return null;
+      }
+    };
+    const execGit = (args) => execGitIn(gitRoot, args);
+
+    if (isSafeGitRef(opts.baseRef)) {
+      const mb = (execGit(['merge-base', opts.baseRef, 'HEAD']) || '').trim();
+      diffText = mb
+        ? execGit(['diff', '--unified=0', '--no-color', mb, '--', normalizedRel])
+        : execGit(['diff', '--unified=0', '--no-color', `${opts.baseRef}...HEAD`, '--', normalizedRel]);
+    } else if (opts.includeBranchDiff) {
+      const safeMergeRef = isSafeGitRef(opts.mergeSourceRef) ? opts.mergeSourceRef : '';
+      if (safeMergeRef) {
+        const targetRepo = opts.mergeRepoDir && fs.existsSync(opts.mergeRepoDir) ? opts.mergeRepoDir : gitRoot;
+        const headSha = (execGitIn(targetRepo, ['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim();
+        const srcSha = (execGitIn(targetRepo, ['rev-parse', '--verify', '--quiet', safeMergeRef]) || '').trim();
+        const wtHeadSha = (execGit(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim();
+        if (headSha && srcSha && wtHeadSha && wtHeadSha === srcSha) {
+          const mb = (execGit(['merge-base', headSha, 'HEAD']) || '').trim();
+          diffText = mb ? execGit(['diff', '--unified=0', '--no-color', mb, '--', normalizedRel]) : null;
+        }
+        if (diffText === null && headSha && srcSha) {
+          diffText = execGitIn(targetRepo, ['diff', '--unified=0', '--no-color', `${headSha}...${srcSha}`, '--', normalizedRel]);
+        }
+      } else {
+        const curBranch = (execGit(['rev-parse', '--abbrev-ref', 'HEAD']) || '').trim();
+        const headSha = (execGit(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim();
+        let baseRef = '';
+        if (curBranch && curBranch !== 'main' && curBranch !== 'master') {
+          for (const cand of ['main', 'master', '@{upstream}']) {
+            const sha = (execGit(['rev-parse', '--verify', '--quiet', cand]) || '').trim();
+            if (sha && (!headSha || sha !== headSha)) {
+              baseRef = cand;
+              break;
+            }
+          }
+        } else if ((curBranch === 'main' || curBranch === 'master') && opts.includeUpstreamOnMain) {
+          const upSha = (execGit(['rev-parse', '--verify', '--quiet', '@{upstream}']) || '').trim();
+          if (upSha && (!headSha || upSha !== headSha)) baseRef = '@{upstream}';
+        }
+        if (baseRef) {
+          const mb = (execGit(['merge-base', baseRef, 'HEAD']) || '').trim();
+          diffText = mb
+            ? execGit(['diff', '--unified=0', '--no-color', mb, '--', normalizedRel])
+            : execGit(['diff', '--unified=0', '--no-color', `${baseRef}...HEAD`, '--', normalizedRel]);
+        }
+      }
+      if (diffText === null) {
+        diffText = execGit(['diff', '--unified=0', '--no-color', 'HEAD', '--', normalizedRel]);
+      }
+    } else {
+      diffText = execGit(['diff', '--unified=0', '--no-color', 'HEAD', '--', normalizedRel]);
+    }
+    if (diffText === null) {
+      diffText = execGit(['diff', '--cached', '--unified=0', '--no-color', '--', normalizedRel]);
+    }
+  }
+
+  if (typeof diffText !== 'string' || !diffText.trim()) return false;
+  let changedLines = 0;
+  for (const rawLine of diffText.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    if (
+      rawLine.startsWith('new file mode ') ||
+      rawLine.startsWith('deleted file mode ') ||
+      rawLine.startsWith('Binary files ') ||
+      rawLine.startsWith('rename from ') ||
+      rawLine.startsWith('rename to ')
+    ) {
+      return false;
+    }
+    if (rawLine.startsWith('+++') || rawLine.startsWith('---') || rawLine.startsWith('@@')) continue;
+    if (rawLine.startsWith('+') || rawLine.startsWith('-')) {
+      changedLines += 1;
+      if (!VERSION_ONLY_PKG_LINE_RE.test(rawLine)) return false;
+    }
+  }
+  return changedLines > 0;
 }
 
 export function clampInt(val, min, max, fallback) {

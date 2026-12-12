@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm",
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm|call_mcp_tool|mcp_maga-codex_maga-codex_codex_review",
         "hooks": [
           {
             "type": "command",

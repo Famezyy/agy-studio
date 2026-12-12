@@ -408,8 +408,12 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
       assert.ok(rt.popView(), `view ${viewName} should pop cleanly`);
     }
 
-    assert.equal(REVIEW_MODELS.length, 2);
-    assert.deepEqual(REVIEW_MODELS, [['opus', 'Opus High'], ['codex', 'Codex']]);
+    assert.equal(REVIEW_MODELS.length, 3);
+    assert.deepEqual(REVIEW_MODELS, [
+      ['opus', 'Opus High'],
+      ['codex', 'Codex'],
+      ['split', '智能分流', 'Split (Opus + Codex)'],
+    ]);
     assert.deepEqual(getViewMeta('models', (zh) => zh), { title: '模型与协同', parent: 'AGY Studio 设置' });
     assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'GPT / Codex Channel & Auth', parent: 'Models & Agents' });
     assert.deepEqual(getViewMeta('models-theme', (_z, en) => en), { title: 'Capsule & Effort Bar UI', parent: 'Models & Agents' });

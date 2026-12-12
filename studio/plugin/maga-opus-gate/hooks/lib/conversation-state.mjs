@@ -20,10 +20,12 @@ function defaultConvState() {
     pendingPlanHash: '',
     pendingPlanReason: '',
     lastAuditedPlanHash: '',
+    lastDispatchedPlanHash: '',
     lastSuggestedPlanHash: '',
     blockingPlanHash: '',
     acknowledgedPlanHash: '',
     lastAuditedRiskHash: '',
+    lastDispatchedRiskHash: '',
     lastSuggestedRiskHash: '',
     lastAuditedStopFiles: 0,
     lastAuditedStopLines: 0,
@@ -33,6 +35,10 @@ function defaultConvState() {
     acknowledgedLandingHash: '',
     lastAuditedLandingHash: '',
     activeReviewWorker: '',
+    lastVerdict: '',
+    lastReviewerModel: '',
+    lastReviewOutcome: '',
+    consumedCodexReceiptIds: [],
     autoCalls: 0,
     execEpoch: 0,
     planGateDeniedEpoch: -1,
@@ -63,6 +69,10 @@ export function loadConvState(pluginDataDir, cid) {
   const conv = { ...defaultConvState(), ...(readJsonSafe(convFile, null) || {}) };
   if (!Array.isArray(conv.touchedAbsFiles)) conv.touchedAbsFiles = [];
   if (!Array.isArray(conv.planFiles)) conv.planFiles = [];
+  if (!Array.isArray(conv.consumedCodexReceiptIds)) conv.consumedCodexReceiptIds = [];
+  if (conv.consumedCodexReceiptIds.length > 32) {
+    conv.consumedCodexReceiptIds = conv.consumedCodexReceiptIds.slice(-32);
+  }
   if (!Number.isFinite(conv.execEpoch)) conv.execEpoch = 0;
   if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
   if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;

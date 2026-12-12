@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -531,4 +531,113 @@ test('codex-mcp-server: real stdio subprocess smoke + stderr auth redaction', as
     lines[1].result.tools.map((t) => t.name),
     ['codex_review', 'codex_exec', 'codex_resume', 'codex_status', 'codex_quota', 'codex_cancel'],
   );
+});
+
+test('Server-owned review receipts: JSONL fields, 0o600, git HEAD/fingerprint drift, non-git & fail-soft', async () => {
+  const sb = makeTempSandbox('maga-codex-rcpt-');
+  const realNative = fs.realpathSync.native || fs.realpathSync;
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const gitIn = (dir, args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: gitEnv });
+  try {
+    const repoDir = path.join(sb.root, 'git-repo');
+    const subDir = path.join(repoDir, 'src');
+    fs.mkdirSync(subDir, { recursive: true });
+    gitIn(repoDir, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(subDir, 'app.mjs'), 'export const a = 1;\n', 'utf8');
+    gitIn(repoDir, ['add', '.']);
+    gitIn(repoDir, ['commit', '-m', 'init']);
+    const realRepo = realNative(repoDir);
+    const headSha = gitIn(realRepo, ['rev-parse', 'HEAD']).trim();
+
+    const makeSpawner = (payload, exitCode = 0) => (_b, args) => {
+      const outFile = args[args.indexOf('-o') + 1];
+      const c = makeFakeChild(88001);
+      setImmediate(() => {
+        if (exitCode === 0 && payload) fs.writeFileSync(outFile, JSON.stringify(payload), 'utf8');
+        c.stdout.end();
+        c.emit('close', exitCode, null);
+      });
+      return c;
+    };
+    const baseOpts = {
+      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
+      execFileSyncFn: (cmd, args, o) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { ...o, encoding: 'utf8', env: gitEnv })),
+    };
+
+    // 1. Valid code_review from subdir records canonical git root, head_sha, 16-hex fingerprint & blocking_count
+    const r1 = await runCodexReview({ cwd: subDir, prompt: 'Audit' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-1', now: () => 1_797_000_001_000,
+      spawnFn: makeSpawner({
+        verdict: 'REVISE', summary: 'Found bugs.', commands_run: [],
+        findings: [
+          { severity: 'P0', line_range: 'src/app.mjs:1', title: 'P0', failure_scenario: 'A', minimal_fix: 'B' },
+          { severity: 'P1', line_range: 'src/app.mjs:1', title: 'P1', failure_scenario: 'A', minimal_fix: 'B' },
+          { severity: 'P2', line_range: 'src/app.mjs:1', title: 'P2', failure_scenario: 'A', minimal_fix: 'B' },
+        ],
+      }),
+    });
+    assert.equal(r1.ok, true);
+    const rcptPath = path.join(sb.stateDir, 'codex-review-receipts.jsonl');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(rcptPath).mode & 0o777, 0o600);
+
+    // 2. Tracked edit & untracked file content change both shift content_fingerprint; analysis sets blocking_count: 0
+    fs.writeFileSync(path.join(subDir, 'app.mjs'), 'export const a = 2;\n', 'utf8');
+    await runCodexReview({ cwd: realRepo, prompt: 'Audit dirty' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-2', now: () => 1_797_000_002_000,
+      spawnFn: makeSpawner({ verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] }),
+    });
+    fs.writeFileSync(path.join(realRepo, 'untracked.txt'), 'v1\n', 'utf8');
+    await runCodexReview({ cwd: realRepo, prompt: 'Analyze', mode: 'analysis' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-3', now: () => 1_797_000_003_000,
+      spawnFn: makeSpawner({ verdict: 'ALIGN', summary: 'Ok.', verified_evidence: [], recommendations: [], open_risks: [], commands_run: [] }),
+    });
+    fs.writeFileSync(path.join(realRepo, 'untracked.txt'), 'v2-changed\n', 'utf8');
+    await runCodexReview({ cwd: realRepo, prompt: 'Audit untracked v2' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-4', now: () => 1_797_000_004_000,
+      spawnFn: makeSpawner({ verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] }),
+    });
+
+    // 3. Failed run must NOT append receipt; non-git dir records empty head_sha & content_fingerprint
+    const failRun = await runCodexReview({ cwd: realRepo, prompt: 'Bad exit' }, { ...baseOpts, jobId: 'cdx-rcpt-fail', spawnFn: makeSpawner(null, 1) });
+    assert.equal(failRun.ok, false);
+    const nonGitDir = path.join(sb.root, 'plain-dir');
+    fs.mkdirSync(nonGitDir, { recursive: true });
+    const nonGitRes = await runCodexReview({ cwd: nonGitDir, prompt: 'Plain dir' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-5', now: () => 1_797_000_005_000,
+      spawnFn: makeSpawner({ verdict: 'HOLD', summary: 'Missing context.', findings: [], commands_run: [] }),
+    });
+    assert.equal(nonGitRes.ok, true);
+
+    // 4. Fail-soft when appending receipt throws EACCES
+    const softRes = await runCodexReview({ cwd: realRepo, prompt: 'Fail-soft receipt' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-soft',
+      fsMod: { ...fs, appendFileSync: (p, d, o) => { if (String(p).endsWith('codex-review-receipts.jsonl')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return fs.appendFileSync(p, d, o); } },
+      spawnFn: makeSpawner({ verdict: 'APPROVE', summary: 'Still ok.', findings: [], commands_run: [] }),
+    });
+    assert.equal(softRes.ok, true);
+
+    const receipts = fs.readFileSync(rcptPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(receipts.length, 5);
+    assert.deepEqual(receipts[0], {
+      job_id: 'cdx-rcpt-1', canonical_cwd: realRepo, head_sha: headSha,
+      content_fingerprint: receipts[0].content_fingerprint, mode: 'code_review',
+      verdict: 'REVISE', findings_count: 3, blocking_count: 2, ts: 1_797_000_001_000,
+    });
+    assert.match(receipts[0].content_fingerprint, /^[0-9a-f]{16}$/);
+    assert.notEqual(receipts[1].content_fingerprint, receipts[0].content_fingerprint);
+    assert.notEqual(receipts[2].content_fingerprint, receipts[1].content_fingerprint);
+    assert.notEqual(receipts[3].content_fingerprint, receipts[2].content_fingerprint);
+    assert.equal(receipts[2].mode, 'analysis');
+    assert.equal(receipts[2].findings_count, 0);
+    assert.equal(receipts[2].blocking_count, 0);
+    assert.equal(receipts[4].canonical_cwd, realNative(nonGitDir));
+    assert.equal(receipts[4].head_sha, '');
+    assert.equal(receipts[4].content_fingerprint, '');
+  } finally {
+    sb.cleanup();
+  }
 });

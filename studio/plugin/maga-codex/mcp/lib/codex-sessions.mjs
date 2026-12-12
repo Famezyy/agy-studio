@@ -2,16 +2,23 @@
  * AGY Studio Codex Session Bindings — Server-Owned Atomic Session Store & Verification.
  * Pure Node built-ins + sibling ./codex-policy.mjs only (I5 standalone plugin invariant).
  */
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalizeMaybeMissingPath, resolvePolicyPaths } from './codex-policy.mjs';
 
 export const SESSION_BINDINGS_FILENAME = 'codex-session-bindings.json';
+export const REVIEW_RECEIPTS_FILENAME = 'codex-review-receipts.jsonl';
 export const MAX_SESSION_BINDINGS = 256;
 export const MAX_REVIEW_RESUME_ROUNDS = 2;
 export const MAX_REVIEW_RESUME_INPUT_TOKENS = 2_000_000;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+
+const RECEIPT_GIT_TIMEOUT_MS = 3000;
+const RECEIPT_GIT_MAX_BUFFER = 2 * 1024 * 1024;
+const UNTRACKED_DIGEST_MAX_BYTES = 64 * 1024;
+const UNTRACKED_DIGEST_MAX_FILES = 256;
 
 const DEFAULT_LOCK_MAX_WAIT_MS = 1500;
 const DEFAULT_LOCK_STALE_MS = 5000;
@@ -479,4 +486,157 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
   }
 
   return { ok: true, binding };
+}
+
+/** Record a completed read-only review resume round & cumulative input tokens (fail-soft). */
+export function recordReviewSessionUsage(sessionId, opts = {}) {
+  try {
+    const res = touchCodexSessionBinding(sessionId, {
+      ...opts,
+      incrementResume: true,
+      addInputTokens: opts.addInputTokens ?? opts.inputTokens ?? opts.input_tokens ?? 0,
+    });
+    if (res && res.ok === false) {
+      const code = res.code || res.error || 'session_usage_write_failed';
+      return { ok: false, error: code, code };
+    }
+    return res;
+  } catch (err) {
+    const code = err?.code || err?.message || 'session_usage_write_failed';
+    return { ok: false, error: code, code };
+  }
+}
+
+function safeRealpath(targetPath, fsMod) {
+  if (!targetPath) return '';
+  try {
+    if (typeof fsMod?.realpathSync?.native === 'function') return fsMod.realpathSync.native(targetPath);
+    if (typeof fsMod?.realpathSync === 'function') return fsMod.realpathSync(targetPath);
+  } catch {}
+  return targetPath;
+}
+
+function digestUntrackedFile(absPath, fsMod) {
+  try {
+    if (typeof fsMod?.lstatSync !== 'function') return 'U';
+    const st = fsMod.lstatSync(absPath);
+    if (st.isSymbolicLink()) return `L:${typeof fsMod.readlinkSync === 'function' ? fsMod.readlinkSync(absPath) : ''}`;
+    if (st.isDirectory()) return 'D';
+    const size = Number.isFinite(st.size) ? st.size : 0;
+    const toRead = Math.min(size, UNTRACKED_DIGEST_MAX_BYTES);
+    let chunk = Buffer.alloc(0);
+    if (toRead > 0) {
+      if (typeof fsMod.openSync === 'function' && typeof fsMod.readSync === 'function' && typeof fsMod.closeSync === 'function') {
+        const fd = fsMod.openSync(absPath, 'r');
+        try {
+          const buf = Buffer.alloc(toRead);
+          chunk = buf.subarray(0, fsMod.readSync(fd, buf, 0, toRead, 0));
+        } finally {
+          try { fsMod.closeSync(fd); } catch {}
+        }
+      } else if (typeof fsMod.readFileSync === 'function') {
+        const raw = fsMod.readFileSync(absPath);
+        chunk = (Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw))).subarray(0, UNTRACKED_DIGEST_MAX_BYTES);
+      }
+    }
+    return `F:${size}:${crypto.createHash('sha1').update(chunk).digest('hex')}`;
+  } catch {
+    return 'U';
+  }
+}
+
+/** Fast, bounded, fail-soft repository HEAD & content fingerprint for server-owned review receipts. */
+export function computeReviewRepoFingerprint(cwd, opts = {}) {
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
+  const execFn = opts.execFileSyncFn || execFileSync;
+  const platform = opts.platform || process.platform;
+  const rawCwd = String(cwd || '').trim();
+  const pathMod = isWinStylePath(rawCwd) || (platform === 'win32' && !rawCwd.startsWith('/')) ? path.win32 : path.posix;
+  const fallbackCwd = safeRealpath(rawCwd, fsMod);
+  if (!fallbackCwd) return { canonical_cwd: '', head_sha: '', content_fingerprint: '' };
+
+  const gitOpts = {
+    encoding: 'utf8',
+    timeout: RECEIPT_GIT_TIMEOUT_MS,
+    maxBuffer: RECEIPT_GIT_MAX_BUFFER,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  };
+
+  let gitRoot = '';
+  try {
+    const top = String(execFn('git', ['-C', fallbackCwd, 'rev-parse', '--show-toplevel'], gitOpts) || '').trim();
+    if (top) gitRoot = safeRealpath(top, fsMod);
+  } catch {
+    return { canonical_cwd: fallbackCwd, head_sha: '', content_fingerprint: '' };
+  }
+  if (!gitRoot) return { canonical_cwd: fallbackCwd, head_sha: '', content_fingerprint: '' };
+
+  let headSha = '';
+  try { headSha = String(execFn('git', ['-C', gitRoot, 'rev-parse', 'HEAD'], gitOpts) || '').trim(); } catch {}
+
+  let statusOut = '';
+  try {
+    statusOut = String(execFn('git', ['-C', gitRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], gitOpts) || '');
+  } catch {
+    return { canonical_cwd: gitRoot, head_sha: headSha, content_fingerprint: '' };
+  }
+
+  let diffOut = '';
+  try {
+    diffOut = String(execFn('git', ['-C', gitRoot, 'diff', ...(headSha ? ['HEAD'] : []), '--no-color'], gitOpts) || '');
+  } catch {
+    try {
+      diffOut = String(execFn('git', ['-C', gitRoot, 'diff', ...(headSha ? ['HEAD'] : []), '--raw', '--no-color'], gitOpts) || '');
+    } catch {}
+  }
+
+  const hash = crypto.createHash('sha1');
+  hash.update('status\0');
+  hash.update(statusOut);
+  hash.update('\0diff\0');
+  hash.update(diffOut);
+  hash.update('\0untracked\0');
+
+  const isNul = statusOut.includes('\0');
+  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/);
+  const untracked = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || rec.length < 4) continue;
+    if (isNul && (rec[0] === 'R' || rec[0] === 'C' || rec[1] === 'R' || rec[1] === 'C')) {
+      i += 1;
+      continue;
+    }
+    if (rec.startsWith('?? ')) {
+      const rel = rec.slice(3);
+      if (rel) untracked.push(rel);
+    }
+  }
+  untracked.sort();
+  for (const rel of untracked.slice(0, UNTRACKED_DIGEST_MAX_FILES)) {
+    hash.update(`${rel}=${digestUntrackedFile(pathMod.join(gitRoot, rel), fsMod)}\0`);
+  }
+  if (untracked.length > UNTRACKED_DIGEST_MAX_FILES) hash.update(`overflow=${untracked.length}\0`);
+
+  return { canonical_cwd: gitRoot, head_sha: headSha, content_fingerprint: hash.digest('hex').slice(0, 16) };
+}
+
+/** Append one server-owned JSONL review receipt line (0o600 on POSIX, fail-soft). */
+export function appendReviewReceipt(entry, opts = {}) {
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
+  const platform = opts.platform || process.platform;
+  const { stateDir, pathMod } = resolvePolicyPaths(opts);
+  const receiptPath = pathMod.join(stateDir, REVIEW_RECEIPTS_FILENAME);
+  try {
+    fsMod.mkdirSync(stateDir, { recursive: true });
+    const existed = typeof fsMod.existsSync === 'function' ? fsMod.existsSync(receiptPath) : false;
+    fsMod.appendFileSync(receiptPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+    if (!existed && platform !== 'win32' && typeof fsMod.chmodSync === 'function') {
+      try { fsMod.chmodSync(receiptPath, 0o600); } catch {}
+    }
+    return { ok: true, path: receiptPath };
+  } catch (err) {
+    return { ok: false, error: err?.code || err?.message || 'receipt_write_failed', path: receiptPath };
+  }
 }

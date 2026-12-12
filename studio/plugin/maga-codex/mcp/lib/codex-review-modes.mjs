@@ -61,6 +61,7 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
       '- Prioritize high-leverage `verified_evidence` grounded in concrete source files, configs, logs, or read-only command outputs (`file:line` or exact command reference in `verified_evidence[].source`) over exhaustive caveats.',
       '- Cap `open_risks` to at most 3 material unknowns; distinguish directly verified evidence from genuine open risks.',
       '- Provide concise, actionable recommendations in `recommendations`; do NOT demand production-grade defensive hardening on exploratory, prototype, or one-off experiment scripts.',
+      '- Verdict rule: return `ALIGN` when the evidence supports the main direction even with minor caveats or open risks (record them in `open_risks`; do NOT auto-return `REVISE`); return `CHALLENGE` for a major design flaw or false assumption; return `REVISE` only when concrete design or implementation changes are required before proceeding.',
       '- Never modify files or mutate repository state (`--sandbox read-only`).',
       '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
       '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
@@ -79,11 +80,20 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
     '- Report ONLY real, reproducible bugs and concrete correctness, concurrency, or security defects with realistic trigger paths.',
     '- Cite exact `file:line` or `file:start-end` in each finding `line_range`.',
     '- Emit at most 5 findings ordered by severity (P0 > P1 > P2); never pad up to the limit — 0–2 real bugs is better than filler.',
+    '- Verdict-to-severity mapping (STRICT): return `APPROVE` whenever 0 reproducible blocking P0/P1 defects exist (verified P2-only nits MUST return `APPROVE`, NEVER `REVISE`); return `REVISE` ONLY when at least one reproducible blocking P0 or P1 defect exists; return `HOLD` when material evidence is missing or verification cannot conclude.',
     '- Zero speculative defensive guards, theoretical edge cases on prototype/helper scripts, or style nits.',
     '- Keep each `failure_scenario` and `minimal_fix` concise and actionable.',
     '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
     '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
   ];
+  if (isResume) {
+    header.push(
+      'Resumed Review Scope Lock (R2+):',
+      '- Restrict this follow-up strictly to verifying the original P0/P1 findings, the supplied fix delta, and any directly introduced regressions.',
+      '- You may raise a genuinely new material P0/P1 blocker only with concrete evidence; FORBID widening scope to hunt unrelated 2nd-order P2 edges.',
+      '- Stop with `APPROVE` once all blocking P0/P1 findings are resolved.',
+    );
+  }
   if (focusFiles.length > 0) header.push('', 'Focus Files:', ...focusFiles.map((f) => `- ${f}`));
   header.push('', 'Review Request:', cleanPrompt);
   return header.join('\n');
@@ -180,6 +190,34 @@ export function validateAnalysisPayload(obj) {
 /** Dispatch server-side schema validation by review mode. */
 export function validateReviewModePayload(mode, obj) {
   return mode === 'analysis' ? validateAnalysisPayload(obj) : validateReviewPayload(obj);
+}
+
+/** Count blocking findings (`P0` or `P1`). */
+export function countBlockingFindings(findings) {
+  if (!Array.isArray(findings)) return 0;
+  let count = 0;
+  for (const f of findings) {
+    if (f && (f.severity === 'P0' || f.severity === 'P1')) count += 1;
+  }
+  return count;
+}
+
+/** Compute non-mutating diagnostic warnings for schema-valid review/analysis payloads. */
+export function computeVerdictWarnings(mode, validated) {
+  if (!isPlainObject(validated)) return [];
+  const warnings = [];
+  if (mode === 'analysis') {
+    if (Array.isArray(validated.open_risks) && validated.open_risks.length > 3) {
+      warnings.push('open_risks_count_exceeded');
+    }
+    return warnings;
+  }
+  const findings = Array.isArray(validated.findings) ? validated.findings : [];
+  const blockingCount = countBlockingFindings(findings);
+  if (validated.verdict === 'REVISE' && blockingCount === 0) warnings.push('contradictory_revise_no_blockers');
+  if (validated.verdict === 'APPROVE' && blockingCount >= 1) warnings.push('contradictory_approve_with_blockers');
+  if (findings.length > 5) warnings.push('findings_count_exceeded');
+  return warnings;
 }
 
 function normalizeCommandList(list) {

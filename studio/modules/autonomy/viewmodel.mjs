@@ -3,7 +3,7 @@
  * Acyclic leaf imported by `studio/modules/autonomy-pill.mjs` and `studio/modules/autonomy/menu.mjs`.
  */
 import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
-import { normalizeReviewerModel } from '../opus-gate-pill.mjs';
+import { normalizeReviewerModel, resolveProposalReviewerModel } from '../opus-gate-pill.mjs';
 
 export const AUTONOMY_PILL_ID = 'agy-autonomy-pill';
 export const AUTONOMY_MENU_ID = 'agy-autonomy-menu';
@@ -79,6 +79,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     (compactAvail ? 1 : 0) +
     (handoffRec ? 1 : 0);
 
+  const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || 'opus';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
   const profileLbl = getProfileDisplayLabel(profile, isZh);
   const customSuffix = isCustom ? (isZh ? ' · 自定义覆盖' : ' · Custom overrides') : '';
@@ -136,7 +137,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
 
   if (reviewProp) {
     const extra = Math.max(0, readyActionCount - 1);
-    const revModel = normalizeReviewerModel(reviewProp.model || defaultReviewerModel, 'opus');
+    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
     if (reviewProp.recommendBoost && input.review?.boostAvailable) {
       return {
         cid,

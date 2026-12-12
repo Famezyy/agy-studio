@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectLandingAction, findGitRootSync, inspectGitSummary, normalizeRelPath, readJsonSafe, resolveAbsPath, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
+import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveAbsPath, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
 import { getActiveRung2Escalation } from '../lib/escalation.mjs';
 import { detectDiscussPendingMarker } from '../lib/conversation-state.mjs';
-import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, dismissProposalIfActive, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
-import { evaluateQuotaPolicy } from '../lib/quota-probe.mjs';
+import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, dismissProposalIfActive, evaluateCodexCompletion, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
+import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
 
 const PLAN_PATH_RE =
@@ -17,36 +17,19 @@ const FILE_EDIT_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 
-function didCodexReviewFail(payload) {
-  if (payload?.error) return true;
-  if (payload?.isError === true) return true;
-  const tr = payload?.toolResult;
-  if (tr && typeof tr === 'object') {
-    if (tr.isError === true || tr.ok === false) return true;
-    if (typeof tr.error === 'string' && tr.error.trim()) return true;
+function shouldSuppressVersionOnlyPackageJson(attr, gitRoot, repoPolicy, opts, diffOpts = {}) {
+  if (attr.highRiskRel.length !== 1 || attr.stopFiles !== 1 || attr.stopLines <= 0 || attr.stopLines > 5) {
+    return false;
   }
-  const candidates = [tr?.output, payload?.output, tr?.content?.[0]?.text];
-  for (const raw of candidates) {
-    if (!raw) continue;
-    if (typeof raw === 'object') {
-      if (raw.ok === false || raw.isError === true || (typeof raw.error === 'string' && raw.error.trim())) {
-        return true;
-      }
-      continue;
-    }
-    if (typeof raw === 'string') {
-      const s = raw.trim();
-      if (s.startsWith('{') && s.endsWith('}')) {
-        try {
-          const obj = JSON.parse(s);
-          if (obj && (obj.ok === false || obj.isError === true || (typeof obj.error === 'string' && obj.error.trim()))) {
-            return true;
-          }
-        } catch {}
-      }
-    }
-  }
-  return false;
+  const targetRel = attr.highRiskRel[0];
+  if (path.basename(targetRel) !== 'package.json') return false;
+  const hasInjectedDiff = typeof opts?.packageJsonDiff === 'string';
+  if (opts?.gitSummary && !hasInjectedDiff) return false;
+  return isVersionOnlyPackageJsonDiff(gitRoot, targetRel, {
+    ...diffOpts,
+    repoPolicy,
+    ...(hasInjectedDiff ? { diffText: opts.packageJsonDiff } : {}),
+  });
 }
 
 export function evaluate(event, ctx) {
@@ -75,8 +58,10 @@ export function evaluate(event, ctx) {
       // Surface the non-blocking dock pill once if unacknowledged, then allow execution seamlessly.
       const planHash = conv.pendingPlanHash;
       const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+      const planQp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
       if (
         prefs.opusGateMode === 'auto' &&
+        !isSelfOrHigherModel(planQp.reviewerModel, payload.modelName) &&
         conv.lastAuditedPlanHash !== planHash &&
         conv.acknowledgedPlanHash !== planHash &&
         !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
@@ -86,14 +71,13 @@ export function evaluate(event, ctx) {
           .map((p) => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
           .filter(Boolean)
           .slice(-5);
-        const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
         const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
         publishProposal(proposalsDir, cid, {
           kind: 'plan', source: 'hook',
           reason: `Plan artifact ready for optional review (${sanitizePromptText(planNames, 120)})`,
           diffHash: planHash, changedFiles: conv.touchedAbsFiles.length,
           planFiles: planDisplayList, worktreeRoot: effectiveGitRoot,
-          conv, quota, quotaPolicy, now,
+          conv, quota, quotaPolicy: planQp, now,
         });
       } else {
         dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
@@ -124,7 +108,13 @@ export function evaluate(event, ctx) {
           });
         if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
         const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
-        const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0;
+        const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
+          includeBranchDiff: true,
+          mergeRepoDir: landing.repoDir,
+          mergeSourceRef: landing.sourceRef,
+          includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
+        });
+        const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && !suppressPkgBump;
         const landingHash = riskHit ? computeAttributionHash(attr) : '';
         const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
         if (
@@ -133,20 +123,28 @@ export function evaluate(event, ctx) {
           conv.acknowledgedLandingHash !== landingHash &&
           !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
         ) {
-          const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
-          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-          publishProposal(proposalsDir, cid, {
-            kind: 'risk', source: 'hook', reason, diffHash: landingHash,
-            changedFiles: attr.stopFiles, changedLines: attr.stopLines,
-            highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
-            conv, quota, quotaPolicy, now,
+          const changedRelPaths = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
+          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
+            kind: 'risk',
+            changedRelPaths,
+            currentModelName: payload.modelName,
           });
-          conv.acknowledgedLandingHash = landingHash;
-          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-          return null;
+          if (!isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
+            const effKind = quotaPolicy.effectiveKind || 'risk';
+            const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
+            publishProposal(proposalsDir, cid, {
+              kind: effKind, source: 'hook', reason, diffHash: landingHash,
+              changedFiles: attr.stopFiles, changedLines: attr.stopLines,
+              highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
+              conv, quota, quotaPolicy, now,
+            });
+            conv.acknowledgedLandingHash = landingHash;
+            persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+            return null;
+          }
         }
       }
-      dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
+      dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'ui-review' || p.kind === 'stop');
       if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return null;
     }
@@ -185,25 +183,30 @@ export function evaluate(event, ctx) {
         return null;
       }
 
+      // Killing a review worker ONLY clears active tracking; it NEVER advances audit baselines.
       conv.activeReviewWorker = '';
-      const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-      const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
-      if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
-      const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
-      applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return null;
     }
 
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
     const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
     if (mcpName === 'codex_review' || mcpName.endsWith('_codex_review')) {
-      if (!didCodexReviewFail(payload) && opusReviewEnabled) {
-        conv.activeReviewWorker = '';
+      if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-        const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
-        if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
-        const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
-        applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+        const receiptRoot = effectiveGitRoot || opts.gitSummary?.gitRoot || payload.cwd || '';
+        const codexRes = evaluateCodexCompletion({ payload, stateDir, gitRoot: receiptRoot, conv, now, opts });
+        if (codexRes.approved) {
+          conv.activeReviewWorker = '';
+          const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
+          if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
+          const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
+          applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+        } else if (codexRes.source !== 'none' || hadLog) {
+          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        }
+      } else if (hadLog) {
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       }
       return null;
     }
@@ -235,21 +238,23 @@ export function evaluate(event, ctx) {
       if (opusReviewEnabled && isPlan && prefs.opusGateCheckpoints.plan && prefs.opusGateMode === 'semi') {
         const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
         if (curProp?.diffHash !== planHash && conv.lastSuggestedPlanHash !== planHash) {
-          const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-          const gitRoot = findGitRootSync(absPath || payload.cwd || '');
-          const dispPlan = absPath ? normalizeRelPath(absPath, gitRoot) || absPath : '';
-          const planList = Array.from(
-            new Set([
-              ...conv.planFiles.map((p) => normalizeRelPath(p, gitRoot) || p),
-              ...(dispPlan ? [dispPlan] : []),
-            ])
-          ).slice(-5);
-          publishProposal(proposalsDir, cid, {
-            kind: 'plan', source: 'hook', reason: planReason, diffHash: planHash,
-            changedFiles: conv.touchedAbsFiles.length, planFiles: planList, worktreeRoot: gitRoot,
-            conv, quota, quotaPolicy: qp, now,
-          });
-          suggestedPlanHash = planHash;
+          const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
+          if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
+            const gitRoot = findGitRootSync(absPath || payload.cwd || '');
+            const dispPlan = absPath ? normalizeRelPath(absPath, gitRoot) || absPath : '';
+            const planList = Array.from(
+              new Set([
+                ...conv.planFiles.map((p) => normalizeRelPath(p, gitRoot) || p),
+                ...(dispPlan ? [dispPlan] : []),
+              ])
+            ).slice(-5);
+            publishProposal(proposalsDir, cid, {
+              kind: 'plan', source: 'hook', reason: planReason, diffHash: planHash,
+              changedFiles: conv.touchedAbsFiles.length, planFiles: planList, worktreeRoot: gitRoot,
+              conv, quota, quotaPolicy: qp, now,
+            });
+            suggestedPlanHash = planHash;
+          }
         }
       }
       fs.mkdirSync(pluginDataDir, { recursive: true });
@@ -295,6 +300,16 @@ export function evaluate(event, ctx) {
     const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
     const riskHash = attr.highRiskRel.length ? sha1Short(attr.highRiskRel.slice().sort().join('\n')) : '';
 
+    // Reconcile any late-arriving Codex review receipt before computing Stop eligibility.
+    const receiptRoot = effectiveGitRoot || git.gitRoot || payload.cwd || '';
+    const codexStopRes = evaluateCodexCompletion({ payload: null, stateDir, gitRoot: receiptRoot, conv, now, opts });
+    if (codexStopRes.approved) {
+      conv.activeReviewWorker = '';
+      applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+    } else if (codexStopRes.source === 'receipt') {
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    }
+
     if (justPausedLanding || justPausedPlan) {
       if (justPausedLanding) {
         if (riskHash) conv.lastSuggestedRiskHash = riskHash;
@@ -306,9 +321,16 @@ export function evaluate(event, ctx) {
     }
 
     const discussMarker = prefs.opusGateCheckpoints.plan ? detectDiscussPendingMarker(stateDir, cid, conv) : null;
-    if (discussMarker && !conv.pendingPlanHash) {
+    const pendingPlanActive = Boolean(
+      conv.pendingPlanHash &&
+      conv.pendingPlanHash !== conv.lastAuditedPlanHash &&
+      conv.pendingPlanHash !== conv.lastDispatchedPlanHash
+    );
+    let discussApplied = false;
+    if (discussMarker && !pendingPlanActive) {
       conv.pendingPlanHash = discussMarker.hash;
       conv.pendingPlanReason = discussMarker.reason;
+      discussApplied = true;
     }
 
     const planPending = Boolean(conv.pendingPlanHash);
@@ -317,54 +339,86 @@ export function evaluate(event, ctx) {
     const planEligible =
       prefs.opusGateCheckpoints.plan &&
       planPending &&
-      ((prefs.opusGateMode === 'auto' && conv.lastAuditedPlanHash !== conv.pendingPlanHash) ||
+      ((prefs.opusGateMode === 'auto' &&
+        conv.lastAuditedPlanHash !== conv.pendingPlanHash &&
+        conv.lastDispatchedPlanHash !== conv.pendingPlanHash) ||
         (prefs.opusGateMode === 'semi' &&
           conv.lastSuggestedPlanHash !== conv.pendingPlanHash &&
           existingSemiPlan?.diffHash !== conv.pendingPlanHash));
 
+    const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
+      includeBranchDiff: true,
+    });
     const riskNotSeen =
       prefs.opusGateMode === 'auto'
-        ? conv.lastAuditedRiskHash !== riskHash
+        ? conv.lastAuditedRiskHash !== riskHash && conv.lastDispatchedRiskHash !== riskHash
         : conv.lastSuggestedRiskHash !== riskHash;
     const riskEligible =
-      prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && riskNotSeen;
-
-    // Mechanical line-count stop trigger retired; use semantic plan/DISCUSS_PENDING, high-risk, or >=3 error loop triggers.
-    const stopEligible = false;
+      prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && !suppressPkgBump && riskNotSeen;
 
     syncTranscriptEscalation(ctx);
     const rung2Debug = prefs.opusGateCheckpoints.debug ? getActiveRung2Escalation(conv) : null;
     const curStopProp = rung2Debug ? readJsonSafe(getProposalPath(proposalsDir, cid), null) : null;
     const debugNotDismissed = Boolean(rung2Debug && !(curStopProp?.dismissed === true && curStopProp?.dismissedDiffHash === rung2Debug.rung2DiffHash));
-    let kind = '';
-    let reason = '';
+
+    // Resolve each candidate's reviewer BEFORE applying self-skip & Stop priority (debug > plan > ui-review > risk).
+    const riskChangedRel = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
+    const candidates = [];
     if (debugNotDismissed) {
-      kind = 'debug';
-      reason = `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)})`;
-    } else if (planEligible) {
-      kind = 'plan';
-      reason = conv.pendingPlanReason || 'Plan artifact ready for review';
-    } else if (riskEligible) {
-      kind = 'risk';
-      reason = `High-risk file changes (${attr.highRiskRel.slice(0, 3).join(', ')})`;
-    } else if (stopEligible) {
-      kind = 'stop';
-      reason = `Substantial workspace diff (${attr.stopFiles} files, ${attr.stopLines} lines)`;
+      const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'debug', currentModelName: payload.modelName });
+      if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
+        candidates.push({
+          kind: 'debug',
+          reason: `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)})`,
+          quotaPolicy: qp,
+        });
+      }
     }
+    if (planEligible) {
+      const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
+      if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
+        candidates.push({
+          kind: 'plan',
+          reason: conv.pendingPlanReason || 'Plan artifact ready for review',
+          quotaPolicy: qp,
+        });
+      }
+    }
+    if (riskEligible) {
+      const qp = evaluateQuotaPolicy(prefs, quota, {
+        kind: 'risk',
+        changedRelPaths: riskChangedRel,
+        currentModelName: payload.modelName,
+      });
+      if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
+        const effKind = qp.effectiveKind || 'risk';
+        candidates.push({
+          kind: effKind,
+          reason:
+            effKind === 'ui-review'
+              ? `UI-only high-risk changes (${attr.highRiskRel.slice(0, 3).join(', ')})`
+              : `High-risk file changes (${attr.highRiskRel.slice(0, 3).join(', ')})`,
+          quotaPolicy: qp,
+        });
+      }
+    }
+    const chosen = candidates[0] || null;
+    const kind = chosen?.kind || '';
+    const reason = chosen?.reason || '';
+    const quotaPolicy = chosen?.quotaPolicy || null;
 
     if (!kind) {
       dismissProposalIfActive(proposalsDir, cid, (p) => {
         if (p.source !== 'hook') return false;
-        if (p.kind === 'risk' || p.kind === 'stop') return true;
+        if (p.kind === 'risk' || p.kind === 'ui-review' || p.kind === 'stop') return true;
         if (p.kind === 'debug') return !rung2Debug;
         if (p.kind === 'plan') return !hadLog;
         return false;
       });
-      if (hadLog || conv.pendingPlanHash) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      if (hadLog || discussApplied) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return null;
     }
 
-    const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
     const canAutoContinue =
       prefs.opusGateMode === 'auto' &&
       quotaPolicy.healthy &&
@@ -378,13 +432,11 @@ export function evaluate(event, ctx) {
     if (canAutoContinue) {
       conv.autoCalls += 1;
       if (kind === 'plan') {
-        conv.lastAuditedPlanHash = conv.pendingPlanHash;
-        conv.pendingPlanHash = '';
-        conv.pendingPlanReason = '';
+        conv.lastDispatchedPlanHash = conv.pendingPlanHash;
       } else {
-        if (riskHash) conv.lastAuditedRiskHash = riskHash;
-        conv.lastAuditedStopFiles = Math.max(conv.lastAuditedStopFiles, attr.stopFiles);
-        conv.lastAuditedStopLines = Math.max(conv.lastAuditedStopLines, attr.stopLines);
+        if (riskHash) conv.lastDispatchedRiskHash = riskHash;
+        conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
+        conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
       }
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       removeProposalFile(proposalsDir, cid);
@@ -400,9 +452,11 @@ export function evaluate(event, ctx) {
         ` Focus on what real observation would falsify the riskiest assumption, silent outside-diff host/data failures, and any live observation artifacts (not just diff + unit-test counts).`;
       const dispatchText =
         quotaPolicy.reviewerModel === 'codex'
-          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually).`
+          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually). If Codex returns \`HOLD\` or raises an architectural P0 dispute, escalate to warm \`review-opus\` with only the concise verified \`file:line\` delta.`
           : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
-            `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause}`;
+            `Cap exploration to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). ` +
+            `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} ` +
+            `Keep \`${quotaPolicy.workerName}\` alive in \`waiting\` state across \`REVISE\`/\`HOLD\` or mid-task checkpoints (never \`kill\` on \`HOLD\`/\`REVISE\`; \`kill\` does NOT approve — only run \`--clear --verdict APPROVE\` after genuine approval).`;
       return {
         decision: 'continue',
         reason: `[MAGA Review Gate · ${kind}] ${safeReason}.${wtNote}${planNote}${riskNote} ${dispatchText}`,
