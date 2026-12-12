@@ -2,12 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: 'Run full macOS + Windows matrix & prebuilt smoke'
+        required: false
+        default: true
+        type: boolean
   schedule:
-    - cron: '0 6 * * 1'
+    # Nightly full cross-platform regression & prebuilt smoke (05:00 Beijing / 21:00 UTC)
+    - cron: '0 21 * * *'
 
 permissions:
   contents: read
@@ -22,33 +29,55 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       docs: ${{ steps.filter.outputs.docs }}
+      full_matrix: ${{ steps.filter.outputs.full_matrix }}
+      base_ref: ${{ steps.filter.outputs.base_ref }}
     steps:
       - name: Checkout repository for diff detection
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Classify changed files (code vs docs)
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Classify changed files & test tier (affected vs full matrix)
         id: filter
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [[ "${{ github.event_name }}" != "pull_request" && "${{ github.event_name }}" != "push" ]]; then
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [[ "${{ github.ref }}" == refs/heads/release/* ]] || [[ "${{ github.event_name }}" == "schedule" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
+            echo "base_ref=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            FULL="${{ inputs.full_matrix }}"
+            [[ -z "$FULL" ]] && FULL="true"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "full_matrix=${FULL}" >> "$GITHUB_OUTPUT"
+            echo "base_ref=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           CHANGED=""
+          BASE_REF=""
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            BASE_REF="${{ github.base_ref }}"
-            git fetch --no-tags --depth=1 origin "$BASE_REF" || true
-            if git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
-              CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD" || true)"
+            PR_BASE="${{ github.base_ref }}"
+            git fetch --no-tags --depth=1 origin "$PR_BASE" || true
+            if git rev-parse --verify "origin/${PR_BASE}" >/dev/null 2>&1; then
+              BASE_REF="origin/${PR_BASE}"
+              CHANGED="$(git diff --name-only "${BASE_REF}...HEAD" || true)"
             fi
           else
             BEFORE="${{ github.event.before }}"
             if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              BASE_REF="$BEFORE"
               CHANGED="$(git diff --name-only "${BEFORE}..${{ github.sha }}" || true)"
             fi
           fi
@@ -56,6 +85,8 @@ jobs:
           if [[ -z "$CHANGED" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
+            echo "base_ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -72,8 +103,22 @@ jobs:
             fi
           done <<< "$CHANGED"
 
+          FULL_MATRIX=false
+          if [[ "$CODE" == "true" ]]; then
+            CSV="$(printf '%s\n' "$CHANGED" | paste -sd, -)"
+            PLAN_JSON="$(node scripts/ci/test-runner.mjs --changed --files "$CSV" --dry-run --json)"
+            echo "$PLAN_JSON"
+            SHOULD_FULL="$(node -e '
+              const p = JSON.parse(process.argv[1]);
+              console.log(p.mode === "full" || p.winRequired === true ? "true" : "false");
+            ' "$PLAN_JSON")"
+            FULL_MATRIX="$SHOULD_FULL"
+          fi
+
           echo "code=${CODE}" >> "$GITHUB_OUTPUT"
           echo "docs=${DOCS}" >> "$GITHUB_OUTPUT"
+          echo "full_matrix=${FULL_MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "base_ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
 
   preflight:
     needs: [changes]
@@ -138,9 +183,52 @@ jobs:
             echo "No stranded unmerged remote branches outside ${TARGET_REF}."
           fi
 
+  test-affected:
+    needs: [changes, preflight]
+    if: always() && needs.preflight.result == 'success' && needs.changes.outputs.code == 'true' && needs.changes.outputs.full_matrix != 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build user & remote bundles
+        run: npm run build
+
+      - name: Run affected tests for scoped change
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${{ needs.changes.outputs.base_ref }}"
+          if [[ -n "$BASE" ]]; then
+            node scripts/ci/test-runner.mjs --changed --base "$BASE" --skip-build
+          else
+            node scripts/ci/test-runner.mjs --changed --skip-build
+          fi
+
+      - name: Verify tests leave git working tree clean
+        shell: bash
+        run: |
+          dirty="$(git status --porcelain)"
+          if [[ -n "$dirty" ]]; then
+            echo "::error::Tests dirtied tracked/untracked files:"
+            echo "$dirty"
+            exit 1
+          fi
+
   test:
     needs: [changes, preflight]
-    if: always() && needs.preflight.result == 'success' && needs.changes.outputs.code == 'true'
+    if: always() && needs.preflight.result == 'success' && needs.changes.outputs.code == 'true' && needs.changes.outputs.full_matrix == 'true'
     strategy:
       fail-fast: false
       matrix:

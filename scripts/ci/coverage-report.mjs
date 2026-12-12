@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
+import { discoverTestFiles } from './test-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = fs.realpathSync.native(path.resolve(path.dirname(__filename), '..', '..'));
@@ -130,11 +131,7 @@ export function runTestCoverage({
 } = {}) {
   const covDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v8-cov-'));
   const tapTmp = path.join(covDir, '_tap.txt');
-  const testFiles = fs
-    .readdirSync(path.join(repoRoot, 'test'))
-    .filter((f) => f.endsWith('.test.mjs'))
-    .sort()
-    .map((f) => path.join('test', f));
+  const testFiles = discoverTestFiles(repoRoot, 'all');
 
   const t0 = performance.now();
   const fd = fs.openSync(tapTmp, 'w');

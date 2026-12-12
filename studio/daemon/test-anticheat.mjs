@@ -115,6 +115,12 @@ function isTestFilePath(relPath) {
   return /(?:^|\/)test\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p) || PY_TEST_FILE_RE.test(p);
 }
 
+function isNonCodeDocOrAgentPath(relPath) {
+  const p = normalizePosixRel(relPath);
+  if (!p) return false;
+  return /^(?:docs|docs-site)\//.test(p) || /\.md$/i.test(p) || /^\.agents(?:\/|$)/.test(p);
+}
+
 function isProtectedGovernancePath(relPath, customPrefixes = []) {
   const p = normalizePosixRel(relPath);
   if (!p) return false;
@@ -253,9 +259,11 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
   const violations = [];
   const advisories = [];
   const jsDeletedCandidates = [];
+  const pyDeletedCandidates = [];
   let assertionsAdded = 0;
   let assertionsRemoved = 0;
   let testFilesTouched = 0;
+  let nonTestCodeFilesTouched = 0;
   let totalJsSuiteOrTestRemoved = 0;
   let totalJsSuiteOrTestAdded = 0;
 
@@ -290,7 +298,15 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         detail: `Test file renamed out of test scope (${prevFile} -> ${file})`,
       });
     }
-    if (!isTestNow && !wasTestPrev) continue;
+    if (!isTestNow && !wasTestPrev) {
+      const prevIsRealPath = Boolean(prevFile && prevFile !== '/dev/null' && prevFile !== 'dev/null');
+      const isDocOrAgentOnly =
+        isNonCodeDocOrAgentPath(file) && (!prevIsRealPath || isNonCodeDocOrAgentPath(prevFile));
+      if (!isDocOrAgentOnly) {
+        nonTestCodeFilesTouched += 1;
+      }
+      continue;
+    }
     testFilesTouched += 1;
 
     const isPy = /\.py$/i.test(file) || /\.py$/i.test(prevFile);
@@ -374,10 +390,10 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     }
 
     if (isPy && (fileEntry.isDeleted ? pyDefsRemoved > 0 : pyDefsRemoved > pyDefsAdded && filePyAssertionsAdded <= filePyAssertionsRemoved)) {
-      violations.push({
-        code: 'python_test_deleted',
+      pyDeletedCandidates.push({
         file,
-        detail: `Python test case(s) removed (${pyDefsRemoved} -> ${pyDefsAdded}) in ${file}`,
+        pyDefsRemoved,
+        pyDefsAdded,
       });
     }
 
@@ -408,15 +424,47 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     }
   }
 
+  const canPruneSafely =
+    opts.allowTestRefactor === true && (opts.coveragePreserved === true || nonTestCodeFilesTouched === 0);
+  let refactorPruned = false;
+
+  for (const cand of pyDeletedCandidates) {
+    const detail = `Python test case(s) removed (${cand.pyDefsRemoved} -> ${cand.pyDefsAdded}) in ${cand.file}`;
+    if (canPruneSafely) {
+      refactorPruned = true;
+      advisories.push({
+        code: 'test_refactor_pruned',
+        file: cand.file,
+        detail,
+      });
+    } else {
+      violations.push({
+        code: 'python_test_deleted',
+        file: cand.file,
+        detail,
+      });
+    }
+  }
+
   if (totalJsSuiteOrTestRemoved > totalJsSuiteOrTestAdded) {
     for (const cand of jsDeletedCandidates) {
-      violations.push({
-        code: 'js_test_deleted',
-        file: cand.file,
-        detail: cand.isDeleted
-          ? `JS/TS test file deleted (${cand.jsTestsRemoved} test case(s) removed) in ${cand.file}`
-          : `JS/TS test case(s) removed (${cand.jsSuiteOrTestRemoved} -> ${cand.jsSuiteOrTestAdded}) while assertions decreased in ${cand.file}`,
-      });
+      const detail = cand.isDeleted
+        ? `JS/TS test file deleted (${cand.jsTestsRemoved} test case(s) removed) in ${cand.file}`
+        : `JS/TS test case(s) removed (${cand.jsSuiteOrTestRemoved} -> ${cand.jsSuiteOrTestAdded}) while assertions decreased in ${cand.file}`;
+      if (canPruneSafely) {
+        refactorPruned = true;
+        advisories.push({
+          code: 'test_refactor_pruned',
+          file: cand.file,
+          detail,
+        });
+      } else {
+        violations.push({
+          code: 'js_test_deleted',
+          file: cand.file,
+          detail,
+        });
+      }
     }
   }
 
@@ -440,6 +488,8 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
       assertionsAdded,
       assertionsRemoved,
       testFilesTouched,
+      nonTestCodeFilesTouched,
+      refactorPruned,
     },
     violations,
     advisories,
