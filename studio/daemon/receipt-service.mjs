@@ -81,16 +81,22 @@ function loadRepoAcceptanceConfig(gitSnap, opts = {}) {
   if (opts.acceptanceConfig && typeof opts.acceptanceConfig === 'object') {
     return opts.acceptanceConfig;
   }
-  const primary = String(gitSnap?.worktreePath || '').trim();
-  const fallback = String(gitSnap?.repoRoot || '').trim();
-  if (primary) {
-    const cfg = loadAcceptanceConfig(primary);
-    if (cfg.present || !fallback || fallback === primary) return cfg;
+  const worktreeDir = String(gitSnap?.worktreePath || '').trim();
+  const repoDir = String(gitSnap?.repoRoot || '').trim();
+  const repoCfg = repoDir ? loadAcceptanceConfig(repoDir) : loadAcceptanceConfig('');
+  if (worktreeDir && worktreeDir !== repoDir) {
+    const wtCfg = loadAcceptanceConfig(worktreeDir);
+    if (wtCfg.present) {
+      // Trust boundary: a linked worktree must never self-grant testRefactor pruning via an
+      // untracked/git-excluded .agents/acceptance.json; anchor testRefactor strictly to repoRoot.
+      return {
+        ...wtCfg,
+        testRefactor: repoCfg.testRefactor || { allowPruneOnPureTestDiff: false },
+      };
+    }
   }
-  if (fallback) {
-    return loadAcceptanceConfig(fallback);
-  }
-  return loadAcceptanceConfig('');
+  if (repoCfg.present || !worktreeDir) return repoCfg;
+  return loadAcceptanceConfig(worktreeDir);
 }
 
 function resolveRepoDeployedAt(gitSnap, opts = {}) {

@@ -1228,4 +1228,25 @@ test('loadAcceptanceConfig parses testRefactor.allowPruneOnPureTestDiff safely a
   assert.equal(prodTouchedReceipt.antiCheat.available, true);
   assert.equal(prodTouchedReceipt.antiCheat.passed, false);
   assert.ok(prodTouchedReceipt.antiCheat.violations.some((v) => v.code === 'js_test_deleted'));
+
+  // Linked worktree cannot self-enable allowPruneOnPureTestDiff via untracked .agents/acceptance.json
+  execFileSync('git', ['-C', repoDir, 'checkout', '--', 'src/app.mjs', 'test/old.test.mjs'], { stdio: 'ignore' });
+  fs.writeFileSync(cfgPath, JSON.stringify({ schema: 1, testRefactor: { allowPruneOnPureTestDiff: false } }), 'utf8');
+  const wtDir = path.join(root, 'wt-self-grant');
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-b', 'feat/wt-self-grant', wtDir], { stdio: 'ignore' });
+  fs.mkdirSync(path.join(wtDir, '.agents'), { recursive: true });
+  fs.writeFileSync(
+    path.join(wtDir, '.agents', 'acceptance.json'),
+    JSON.stringify({ schema: 1, testRefactor: { allowPruneOnPureTestDiff: true } }),
+    'utf8'
+  );
+  fs.rmSync(path.join(wtDir, 'test', 'old.test.mjs'));
+  const wtSelfGrantReceipt = await buildEvidenceReceipt(
+    { cid: 'conv-refactor-wt', repoRoot: repoDir, worktreePath: wtDir, force: true },
+    { allowUnregistered: true, brainDir, stateDir }
+  );
+  assert.equal(wtSelfGrantReceipt.ok, true);
+  assert.equal(wtSelfGrantReceipt.isLinkedWorktree, true);
+  assert.equal(wtSelfGrantReceipt.antiCheat.passed, false);
+  assert.ok(wtSelfGrantReceipt.antiCheat.violations.some((v) => v.code === 'js_test_deleted'));
 });

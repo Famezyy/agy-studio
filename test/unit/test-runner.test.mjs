@@ -126,4 +126,20 @@ test('selectBuildTargets and parseCliArgs handle Windows backslashes and selecti
     dryRun: true,
     json: true,
   });
+
+  // Missing gitignored build outputs are auto-scheduled on fresh checkouts/CI runners
+  const freshRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tr-fresh-')));
+  try {
+    fs.mkdirSync(path.join(freshRoot, 'user', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(freshRoot, 'remote', 'pwa', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(freshRoot, 'user', 'src', 'entry.mjs'), '', 'utf8');
+    fs.writeFileSync(path.join(freshRoot, 'remote', 'pwa', 'src', 'app.mjs'), '', 'utf8');
+    assert.deepEqual(selectBuildTargets(['test/unit/ui.test.mjs'], { repoRoot: freshRoot }), ['build:user', 'build:remote']);
+  } finally {
+    fs.rmSync(freshRoot, { recursive: true, force: true });
+  }
+
+  // Dual-OS parity: never spawn npm.cmd (triggers EINVAL on Node 22 win32)
+  const runnerSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'scripts', 'ci', 'test-runner.mjs'), 'utf8');
+  assert.equal(/spawnSync\s*\(\s*npmBin|['"]npm\.cmd['"]/.test(runnerSrc), false);
 });

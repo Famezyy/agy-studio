@@ -297,9 +297,11 @@ export function buildReverseImportGraph(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Determines which npm build sub-scripts are required for a given changed-file list.
+ * Determines which build sub-targets are required for a given changed-file list.
+ * Also auto-adds missing gitignored build outputs (`user/custom.js`, `remote/pwa/dist/app.js`)
+ * when `repoRoot` is supplied so fresh checkouts/CI runners never hit ENOENT.
  */
-export function selectBuildTargets(changedFiles = []) {
+export function selectBuildTargets(changedFiles = [], { repoRoot = '' } = {}) {
   const files = changedFiles.map(toPosixRel).filter(Boolean);
   const targets = new Set();
   for (const rel of files) {
@@ -331,6 +333,20 @@ export function selectBuildTargets(changedFiles = []) {
       targets.add('build:remote');
     }
   }
+  if (repoRoot) {
+    if (
+      fs.existsSync(path.join(repoRoot, 'user', 'src', 'entry.mjs')) &&
+      !fs.existsSync(path.join(repoRoot, 'user', 'custom.js'))
+    ) {
+      targets.add('build:user');
+    }
+    if (
+      fs.existsSync(path.join(repoRoot, 'remote', 'pwa', 'src', 'app.mjs')) &&
+      !fs.existsSync(path.join(repoRoot, 'remote', 'pwa', 'dist', 'app.js'))
+    ) {
+      targets.add('build:remote');
+    }
+  }
   return ['build:hooks', 'build:user', 'build:remote'].filter((t) => targets.has(t));
 }
 
@@ -347,7 +363,7 @@ export function planAffectedTests({ repoRoot = REPO_ROOT, changedFiles = [] } = 
   const nonInvariantTests = [...unitFiles, ...integrationFiles];
 
   const winRequired = normalized.some((rel) => WINDOWS_CRITICAL_PATTERNS.some((re) => re.test(rel)));
-  const buildTargets = selectBuildTargets(normalized);
+  const buildTargets = selectBuildTargets(normalized, { repoRoot });
 
   if (normalized.length === 0) {
     return {
@@ -522,9 +538,20 @@ export function detectGitChangedFiles(repoRoot = REPO_ROOT, baseRef = '') {
   return [...files].filter(Boolean).sort();
 }
 
-function runNpmScript(repoRoot, scriptName) {
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const res = spawnSync(npmBin, ['run', scriptName], {
+function runBuildTarget(repoRoot, targetName) {
+  // Invoke Node directly (process.execPath) instead of spawning npm.cmd so Node 22 on win32
+  // never hits CVE-2024-27980 EINVAL on batch files and skips npm CLI startup overhead.
+  let args = null;
+  if (targetName === 'build:hooks') {
+    args = [path.join(repoRoot, 'studio', 'build-hooks.mjs')];
+  } else if (targetName === 'build:user') {
+    args = ['-e', "import('./studio/build.mjs').then(m => m.buildUserCustomJs())"];
+  } else if (targetName === 'build:remote') {
+    args = ['-e', "import('./studio/build.mjs').then(m => m.buildRemotePwa())"];
+  } else {
+    throw new Error(`Unknown build target: ${targetName}`);
+  }
+  const res = spawnSync(process.execPath, args, {
     cwd: repoRoot,
     stdio: 'inherit',
     windowsHide: true,
@@ -613,7 +640,7 @@ function main() {
 
   if (!opts.skipBuild && plan.buildTargets.length > 0) {
     for (const target of plan.buildTargets) {
-      const code = runNpmScript(REPO_ROOT, target);
+      const code = runBuildTarget(REPO_ROOT, target);
       if (code !== 0) process.exit(code);
     }
   }

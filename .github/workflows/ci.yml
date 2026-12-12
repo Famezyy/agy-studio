@@ -202,15 +202,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build user & remote bundles
+        run: npm run build
+
       - name: Run affected tests for scoped change
         shell: bash
         run: |
           set -euo pipefail
           BASE="${{ needs.changes.outputs.base_ref }}"
           if [[ -n "$BASE" ]]; then
-            node scripts/ci/test-runner.mjs --changed --base "$BASE"
+            node scripts/ci/test-runner.mjs --changed --base "$BASE" --skip-build
           else
-            node scripts/ci/test-runner.mjs --changed
+            node scripts/ci/test-runner.mjs --changed --skip-build
           fi
 
       - name: Verify tests leave git working tree clean
