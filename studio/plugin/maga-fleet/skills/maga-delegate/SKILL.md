@@ -14,7 +14,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 | `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
 | `runner` | `inherit` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
 | `worker` | `inherit` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
-| `verifier` | `inherit` | `1–2` | Independent read-only diff scope audit (verify no silent core logic/eval/metric mutation), `run_id` provenance check, and final verification. |
+| `verifier` | `inherit` | `1` | Mechanical read-only scope/`run_id`/uncovered-AC check; skip when `runner` is green and `codex_review`/`review-opus` reviews the diff; never re-run `runner` suites. |
 
 > **Routing & Opus Guard**: `runner`, `worker`, and `verifier` inherit the parent frontier model on Gemini sessions. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy workers under Opus main sessions (pass an explicit Gemini model for mechanical checks or use `codex_review` for deep cross-family backend audits when `maga-codex` is enabled).
 
@@ -38,7 +38,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
   1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` research repos.
   2. Assign explicit `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent.
   3. Workers run targeted owned-file checks ONLY — NEVER `git` writes, repo-wide bundle builds, or full `npm test`.
-  4. Parent owns builds, full `npm test`, and `git commit`; spawn `verifier` after changes land to confirm scope.
+  4. Parent owns builds, full `npm test`, and `git commit`; spawn `verifier` only when multi-worker scope, `run_id` provenance, or uncovered live ACs need checking without an overlapping `codex_review`/`review-opus` pass.
 - **Harness-Only Fence (`runner`)**: Brief MUST list `Editable harness files` (e.g., `scripts/smoke_*` or test harness), exact `Repro / Env gotchas`, `Target host` (1 host max), and `Done criteria`. Forbid editing core logic/model/eval/metric files; if root cause is in core code, `runner` stops and reports diagnosis + proposed diff.
 
 ## 4. Scoped Brief & Receipt Contract
