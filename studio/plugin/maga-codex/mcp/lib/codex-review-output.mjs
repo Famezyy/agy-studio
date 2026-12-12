@@ -8,12 +8,15 @@ import path from 'node:path';
 import { canonicalizeMaybeMissingPath, isPathWithin, redactMaskedOutput, resolvePolicyPaths } from './codex-policy.mjs';
 
 export const MAX_INLINE_REVIEW_CHARS = 3500;
+export const MAX_INLINE_FINDINGS = 5;
 export const REVIEW_REPORTS_SUBDIR = 'review-reports';
 export const REVIEW_REPORT_MAX_FILES = 64;
 export const REVIEW_REPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const FIELD_TRUNC_LIMIT = 200;
 const TRUNC_SUFFIX = '... [truncated]';
+const SEVERITY_RANK = { P0: 0, P1: 1, P2: 2 };
+const isBlockingFinding = (f) => Boolean(f && (f.severity === 'P0' || f.severity === 'P1'));
 const QUOTA_EXHAUSTED_RE = /rate[_\s-]?limit|usage[_\s-]?limit|quota[_\s-]?(?:exceeded|exhausted)|too many requests|\b429\b|try again (?:at|in|after)/i;
 const RETRY_HINT_RE = /(?:\b(?:try again\s+(?:at|in|after)|resets?\s+(?:at|in|after)|retry[-_\s]?after)\b[:\s]*[^\n\r;]{1,120})/i;
 
@@ -47,7 +50,7 @@ export function buildCodexExitFailure(stderrBuf = '', jsonlErrors = [], exitInfo
   const cls = classifyCodexExecFailure(stderrBuf, jsonlErrors);
   const stderrExcerpt = redactMaskedOutput(stderrBuf).slice(0, 500);
   const errExcerpt = !stderrExcerpt && Array.isArray(jsonlErrors) && jsonlErrors.length > 0
-    ? jsonlErrors.join(' | ').slice(0, 500)
+    ? redactMaskedOutput(jsonlErrors.join(' | ')).slice(0, 500)
     : undefined;
   return {
     error: cls.error,
@@ -198,16 +201,18 @@ function resolveReviewReportsDir(opts = {}) {
 }
 
 /**
- * When a successful review/analysis payload exceeds `maxInlineChars` (default 3500),
- * persist the redacted full JSON report to `<pluginDataDir>/review-reports/<jobId>.json`
- * (0o600 on POSIX, pruned to 64 files / 24h) and return a shape-preserving trimmed copy.
+ * When a successful review/analysis payload exceeds `maxInlineChars` (default 3500) or 5 findings,
+ * persist the redacted full JSON report first (0o600 on POSIX, pruned to 64 files / 24h) and return
+ * a non-hiding trimmed copy (never hiding P0/P1 blockers). If sidecar write fails, return intact.
  */
 export function compactReviewResult(result, opts = {}) {
   if (!result || typeof result !== 'object' || result.ok === false) return result;
   const maxInlineChars = Number.isFinite(opts.maxInlineChars) && opts.maxInlineChars > 0
     ? Math.floor(opts.maxInlineChars)
     : MAX_INLINE_REVIEW_CHARS;
-  if (JSON.stringify(result).length <= maxInlineChars) return result;
+  const rawFindings = Array.isArray(result.findings) ? result.findings : null;
+  const exceedsFindingsCap = Boolean(rawFindings && rawFindings.length > MAX_INLINE_FINDINGS);
+  if (!exceedsFindingsCap && JSON.stringify(result).length <= maxInlineChars) return result;
 
   const fsMod = opts.fsMod || opts.fsImpl || fs;
   const nowMs = typeof opts.now === 'function' ? Number(opts.now()) : (Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now());
@@ -218,34 +223,32 @@ export function compactReviewResult(result, opts = {}) {
 
   const redactedFullJson = redactMaskedOutput(JSON.stringify(result, null, 2));
   const wroteReport = writeReportAtomic0600(fullReportPath, `${redactedFullJson}\n`, fsMod, pathMod, platform);
-  if (wroteReport) {
-    pruneReviewReportsDir(reportsDir, {
-      maxFiles: Number.isFinite(opts.maxReportFiles) ? opts.maxReportFiles : REVIEW_REPORT_MAX_FILES,
-      maxAgeMs: Number.isFinite(opts.maxReportAgeMs) ? opts.maxReportAgeMs : REVIEW_REPORT_MAX_AGE_MS,
-      nowMs,
-      keepPath: fullReportPath,
-      fsMod,
-      pathMod,
-    });
-  }
+  if (!wroteReport) return result;
+  pruneReviewReportsDir(reportsDir, {
+    maxFiles: Number.isFinite(opts.maxReportFiles) ? opts.maxReportFiles : REVIEW_REPORT_MAX_FILES,
+    maxAgeMs: Number.isFinite(opts.maxReportAgeMs) ? opts.maxReportAgeMs : REVIEW_REPORT_MAX_AGE_MS,
+    nowMs,
+    keepPath: fullReportPath,
+    fsMod,
+    pathMod,
+  });
 
   const trimmed = { ...result };
-  if (Array.isArray(result.findings)) {
-    trimmed.findings = result.findings.map((f) => (
+  let omittedCount = 0;
+  if (rawFindings) {
+    const sorted = [...rawFindings].sort((a, b) => (SEVERITY_RANK[a?.severity] ?? 3) - (SEVERITY_RANK[b?.severity] ?? 3));
+    const keepLimit = Math.max(MAX_INLINE_FINDINGS, sorted.filter(isBlockingFinding).length);
+    const kept = sorted.slice(0, keepLimit);
+    omittedCount = Math.max(0, sorted.length - kept.length);
+    trimmed.findings = kept.map((f) => (
       f && typeof f === 'object'
-        ? {
-            ...f,
-            failure_scenario: trimFieldText(f.failure_scenario, FIELD_TRUNC_LIMIT),
-            minimal_fix: trimFieldText(f.minimal_fix, FIELD_TRUNC_LIMIT),
-          }
+        ? { ...f, failure_scenario: trimFieldText(f.failure_scenario, FIELD_TRUNC_LIMIT), minimal_fix: trimFieldText(f.minimal_fix, FIELD_TRUNC_LIMIT) }
         : f
     ));
   }
   if (Array.isArray(result.verified_evidence)) {
     trimmed.verified_evidence = result.verified_evidence.map((e) => (
-      e && typeof e === 'object'
-        ? { ...e, finding: trimFieldText(e.finding, FIELD_TRUNC_LIMIT) }
-        : e
+      e && typeof e === 'object' ? { ...e, finding: trimFieldText(e.finding, FIELD_TRUNC_LIMIT) } : e
     ));
   }
   if (Array.isArray(result.recommendations)) {
@@ -257,8 +260,15 @@ export function compactReviewResult(result, opts = {}) {
   if (typeof trimmed.summary === 'string' && trimmed.summary.length > 1000 && JSON.stringify(trimmed).length > maxInlineChars) {
     trimmed.summary = trimFieldText(trimmed.summary, Math.max(400, maxInlineChars - 1200));
   }
+  if (Array.isArray(trimmed.findings)) {
+    while (trimmed.findings.length > 0 && !isBlockingFinding(trimmed.findings[trimmed.findings.length - 1]) && JSON.stringify(trimmed).length > maxInlineChars) {
+      trimmed.findings.pop();
+      omittedCount += 1;
+    }
+    if (omittedCount > 0) trimmed.omitted_findings_count = omittedCount;
+  }
 
   trimmed.truncated = true;
-  if (wroteReport) trimmed.report_path = fullReportPath;
+  trimmed.report_path = fullReportPath;
   return trimmed;
 }

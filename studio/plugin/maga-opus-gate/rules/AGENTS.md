@@ -1,9 +1,9 @@
 <!-- BEGIN maga-opus-gate-rule -->
 ## MAGA Review Gate
 
-- **2-Reviewer Model**: Default **`Claude Opus 5.5 (High)` (`review-opus`)** via `swarm` for architecture, plan, and global checkpoints; optional **`Codex` (`codex_review`)** when selected (`opusGateModel: 'codex'`) or explicitly requested for backend audits.
-- **No Auto-Substitution**: If Claude Opus hits its quota floor, pause automatic triggers and surface the manual dock pill — **never auto-substitute Opus with Carbon or Codex**.
-- **On-Demand / Explicit Request**: When the user asks for an Opus or Codex review, load `opus-gate` and run directly without quota gating (`claude-opus-5-5-high` for Opus, `codex_review` for Codex; skip on trivial Q&A or when already on Opus).
-- **Auto Hook / Guard**: Only invoke `swarm` (`review-opus`) on explicit user request, active `/swarm`, an `[MAGA Review Gate]` auto-mode hook trigger, or `--preflight` returning `"run_swarm"`. Semi-auto mode surfaces a non-blocking dock pill.
-- **Plan Review Gate**: If `exit_plan_mode` is denied by `[MAGA Review Gate · plan]`, load `opus-gate`, run the read-only review on the saved plan file, revise the plan, and re-call `exit_plan_mode`.
+- **Reviewers & Split**: Default **`Claude Opus 5.5 (High)` (`review-opus`)** via `swarm`; optional **`Codex` (`codex_review`)** when `opusGateModel: 'codex'` or requested; opt-in **`split`** routes `plan|brainstorm|architect|ui-review` (and UI-only `risk`) to `review-opus` and `risk|debug|diff|release` to `codex_review`. Escalate to warm `review-opus` (`file:line` delta only) on Codex `HOLD` or architectural P0 disputes.
+- **No Auto-Substitution**: Pause auto triggers and show the dock pill when below floor (Opus `< 20%` 5h / `< 15%` weekly; Codex `<= 0%`) — **never auto-substitute Opus with Carbon or Codex** (or vice versa).
+- **On-Demand**: Explicit user requests run directly without quota gating (skip trivial Q&A or Opus-directed self-review when already on Opus).
+- **Warm Reuse & Verdict Integrity**: Cap `review-opus` to `<= 3` batched read/verify turns + `1` `post_message` turn (no `npm test`, `node --test`, `/tmp` probes, or writes). Keep `review-opus` in `waiting` across `REVISE`/`HOLD` and mid-task checkpoints — **never `kill` on `HOLD`/`REVISE`**; `kill` never approves (only `--clear --verdict APPROVE|ALIGN` advances baselines).
+- **Auto Hook & Plan Gate**: Invoke `swarm` (`review-opus`) only on explicit request, `/swarm`, auto hook, or `--preflight` `"run_swarm"`. If `exit_plan_mode` is denied, review the saved plan, revise, and re-call `exit_plan_mode`.
 <!-- END maga-opus-gate-rule -->

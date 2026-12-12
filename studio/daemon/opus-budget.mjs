@@ -10,11 +10,11 @@ function normalizePosixRel(raw) {
 }
 
 /**
- * Enforces daily & weekly Claude Opus budget discipline without substituting another model.
+ * Evaluates Claude Opus weekly quota floor without substituting another model.
+ * Uses strict `<` (`weeklyRemainingPct < floor` blocks; equality passes) and treats
+ * missing/null weekly telemetry as `unknown` (non-blocking).
  */
 export function checkOpusBudget(quotaState, opts = {}) {
-  const dailyCallsUsed = Number(opts.dailyCallsUsed ?? 0);
-  const dailyCap = Number(opts.dailyCap ?? 3);
   const minWeeklyFloorPct = Number(opts.minWeeklyFloorPct ?? 15);
   const priorityTier = String(opts.priorityTier || 'high_risk_boundary');
   const blindspotMatch = Boolean(opts.blindspotMatch);
@@ -26,14 +26,8 @@ export function checkOpusBudget(quotaState, opts = {}) {
       : Number(rawWeekly);
 
   const reasons = [];
-  if (quotaState !== undefined && quotaState !== null && weeklyPct === null) {
-    reasons.push('claude_quota_unavailable');
-  }
-  if (weeklyPct !== null && weeklyPct <= minWeeklyFloorPct) {
-    reasons.push(`claude_weekly_floor_reached (${weeklyPct}% <= ${minWeeklyFloorPct}%)`);
-  }
-  if (dailyCallsUsed >= dailyCap) {
-    reasons.push(`opus_daily_cap_reached (${dailyCallsUsed} >= ${dailyCap})`);
+  if (weeklyPct !== null && weeklyPct < minWeeklyFloorPct) {
+    reasons.push(`claude_weekly_floor_reached (${weeklyPct}% < ${minWeeklyFloorPct}%)`);
   }
   if (priorityTier === 'premortem_escalation' && !blindspotMatch && weeklyPct !== null && weeklyPct < 25) {
     reasons.push(`premortem_requires_blindspot_below_25pct (${weeklyPct}%)`);
@@ -42,6 +36,7 @@ export function checkOpusBudget(quotaState, opts = {}) {
   const allowed = reasons.length === 0;
   return {
     allowed,
+    quotaUnknown: weeklyPct === null,
     recommendedModel: allowed ? 'claude-opus-5-5-high' : null,
     reasons,
   };

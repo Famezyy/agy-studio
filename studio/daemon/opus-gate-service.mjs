@@ -327,37 +327,42 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
+  const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
+  const primaryConcrete = resolveCheckpointReviewer(configuredModel, 'review');
+  const primaryLive = evaluateLivePoolQuota(prefs, quotaState, primaryConcrete);
   let proposal = rawProp;
   if (rawProp) {
-    const isCodex = primaryLive.reviewerModel === 'codex';
-    const live = primaryLive;
-    const hasLivePool = !isCodex && (live.fiveHourPct !== null || live.weeklyPct !== null);
-    const pool5hPct = isCodex
-      ? null
-      : live.fiveHourPct ??
-        (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
-        rawProp.claude5hPct ??
-        null;
-    const poolWeeklyPct = isCodex
-      ? null
-      : live.weeklyPct ??
-        (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
-        rawProp.claudeWeeklyPct ??
-        null;
-    const quotaBlocked = isCodex
-      ? false
-      : hasLivePool
-        ? live.quotaBlocked
-        : rawProp.quotaPool === live.quotaPool
-          ? Boolean(rawProp.quotaBlocked)
-          : false;
+    const propConcrete = normalizeConcreteReviewerModel(rawProp.reviewerModel);
+    const proposalReviewer =
+      configuredModel === 'split'
+        ? propConcrete ||
+          resolveCheckpointReviewer('split', rawProp.kind || 'review', { auditSubtype: rawProp.auditSubtype })
+        : configuredModel;
+    const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer);
+    const isCodex = live.reviewerModel === 'codex';
+    const hasLivePool = live.fiveHourPct !== null || live.weeklyPct !== null;
+    const pool5hPct =
+      live.fiveHourPct ??
+      (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
+      (!isCodex ? rawProp.claude5hPct : null) ??
+      null;
+    const poolWeeklyPct =
+      live.weeklyPct ??
+      (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
+      (!isCodex ? rawProp.claudeWeeklyPct : null) ??
+      null;
+    const quotaBlocked = hasLivePool
+      ? live.quotaBlocked
+      : rawProp.quotaPool === live.quotaPool
+        ? Boolean(rawProp.quotaBlocked)
+        : false;
     proposal = {
       ...rawProp,
       escalationRung: Number(rawProp.escalationRung || 0),
       recommendBoost: Boolean(rawProp.recommendBoost),
       errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
       errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
+      configuredModel,
       reviewerModel: live.reviewerModel,
       effectiveModel: live.reviewerModel,
       recommendedModelId: live.recommendedModelId,
@@ -370,6 +375,8 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       claudeWeeklyPct: quotaState?.claude?.weeklyRemainingPct ?? rawProp.claudeWeeklyPct ?? null,
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
+      codex5hPct: quotaState?.codex?.fiveHourRemainingPct ?? rawProp.codex5hPct ?? null,
+      codexWeeklyPct: quotaState?.codex?.weeklyRemainingPct ?? rawProp.codexWeeklyPct ?? null,
       quotaBlocked,
       useFallback: false,
       fallbackAvailable: false,
@@ -384,13 +391,15 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     pluginInstalled,
     pluginDir,
     quotaState,
+    configuredModel,
     budgetAdvice: {
       claudeBudget,
       carbonAvailable: false,
       useFallback: false,
       fallbackModel: null,
+      configuredModel,
       effectiveModel: primaryLive.reviewerModel,
-      quotaBlocked: primaryLive.reviewerModel === 'opus' ? primaryLive.quotaBlocked : false,
+      quotaBlocked: primaryLive.quotaBlocked,
       recommendedModelId: primaryLive.recommendedModelId,
     },
     proposal,
@@ -477,29 +486,59 @@ const REVIEWER_MODELS = Object.freeze({
   }),
 });
 
+const SPLIT_CODEX_KINDS = new Set(['risk', 'debug', 'diff', 'release', 'code_audit']);
+const SPLIT_OPUS_KINDS = new Set(['plan', 'brainstorm', 'architect', 'ui-review']);
+const SPLIT_CODEX_SUBTYPES = new Set(['diff', 'release', 'code_audit', 'risk']);
+
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'codex') return 'codex';
+  if (s === 'split') return 'split';
   if (s === 'opus' || s === 'carbon') return 'opus';
-  return fallback === 'codex' ? 'codex' : 'opus';
+  return fallback === 'codex' || fallback === 'split' ? fallback : 'opus';
 }
 
-export function resolveReviewerSpec(rawModel) {
-  return REVIEWER_MODELS[normalizeReviewerModel(rawModel, 'opus')];
+function normalizeConcreteReviewerModel(raw) {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'codex') return 'codex';
+  if (s === 'opus' || s === 'carbon') return 'opus';
+  return '';
 }
 
-function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
-  const spec = resolveReviewerSpec(reviewerKey);
+export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts = {}) {
+  const mode = normalizeReviewerModel(configuredModel, 'opus');
+  if (mode !== 'split') return mode;
+  const k = typeof kind === 'string' ? kind.trim().toLowerCase() : 'review';
+  if (SPLIT_CODEX_KINDS.has(k)) return 'codex';
+  if (SPLIT_OPUS_KINDS.has(k)) return 'opus';
+  const rawSubtype = typeof opts === 'string' ? opts : opts?.auditSubtype;
+  const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
+  if ((k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype)) return 'codex';
+  return 'opus';
+}
+
+export function resolveReviewerSpec(rawModel, kind = 'review', opts = {}) {
+  return REVIEWER_MODELS[resolveCheckpointReviewer(rawModel, kind, opts)] || REVIEWER_MODELS.opus;
+}
+
+function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, kind = 'review', opts = {}) {
+  const spec = resolveReviewerSpec(reviewerKey, kind, opts);
   if (spec.key === 'codex') {
+    const codexPool = quotaState?.codex || null;
+    const fiveHourPct = codexPool?.fiveHourRemainingPct ?? null;
+    const weeklyPct = codexPool?.weeklyRemainingPct ?? null;
+    const quotaBlocked =
+      (fiveHourPct !== null && fiveHourPct <= 0) ||
+      (weeklyPct !== null && weeklyPct <= 0);
     return {
       reviewerModel: spec.key,
       recommendedModelId: spec.modelId,
       recommendedTier: 'high',
       workerName: spec.workerName,
       quotaPool: spec.pool,
-      fiveHourPct: null,
-      weeklyPct: null,
-      quotaBlocked: false,
+      fiveHourPct,
+      weeklyPct,
+      quotaBlocked,
     };
   }
   const poolObj = quotaState?.[spec.pool] || null;
@@ -548,11 +587,32 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
 
   const kind = rawKind || prop?.kind || 'review';
-  const defaultModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
+  const auditSubtype =
+    typeof payload?.auditSubtype === 'string' && payload.auditSubtype.trim()
+      ? payload.auditSubtype.trim().toLowerCase()
+      : typeof prop?.auditSubtype === 'string'
+        ? prop.auditSubtype.trim().toLowerCase()
+        : '';
+  const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
+  const payloadModelNorm =
+    payload?.model !== undefined && payload?.model !== null && String(payload.model).trim()
+      ? normalizeReviewerModel(payload.model, configuredModel)
+      : '';
+  let selectedModel;
+  if (payloadModelNorm === 'opus' || payloadModelNorm === 'codex') {
+    selectedModel = payloadModelNorm;
+  } else if (payloadModelNorm === 'split' || configuredModel === 'split') {
+    const propConcrete =
+      !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase()
+        ? normalizeConcreteReviewerModel(prop?.reviewerModel)
+        : '';
+    selectedModel = propConcrete || resolveCheckpointReviewer('split', kind, { auditSubtype });
+  } else {
+    selectedModel = configuredModel;
+  }
   const spec = resolveReviewerSpec(selectedModel);
   const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel);
   const recommendedTier = 'high';
@@ -722,7 +782,8 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
       : [
           `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
           `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
-          `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          `- Instruct \`${spec.workerName}\` to inspect strictly read-only using batched parallel reads/checks within **<= 3 batched read/verify turns + 1 \`post_message\` turn**, never run \`npm test\` / \`node --test\` / \`/tmp\` probe scripts or write/edit files, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          `- Keep \`${spec.workerName}\` warm in \`waiting\` state across revisions and send follow-up deltas via \`swarm\` \`send\` — never \`kill\` on intermediate \`REVISE\`/\`HOLD\`; only \`kill\` after final \`APPROVE\` or when abandoning.`,
           falsificationBullet,
           '',
           '### Gate Context',
@@ -735,6 +796,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   return {
     ok: true,
     kind,
+    configuredModel,
     reviewerModel: spec.key,
     effectiveModel: spec.key,
     workerName: spec.workerName,

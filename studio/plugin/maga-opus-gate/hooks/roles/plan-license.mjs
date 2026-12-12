@@ -3,7 +3,7 @@ import path from 'node:path';
 import { buildPlanDelegationOverwrite } from '../lib/fleet-nudges.mjs';
 import { isComplexPlanText, readJsonSafe, resolveEffectiveGitRoot, sanitizePathDisplay, sha1Short } from '../lib/git-landing.mjs';
 import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
-import { evaluateQuotaPolicy } from '../lib/quota-probe.mjs';
+import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 
 export function evaluate(event, ctx) {
   if (event !== 'PreToolUse' || ctx.toolName !== 'exit_plan_mode') return null;
@@ -15,7 +15,8 @@ export function evaluate(event, ctx) {
   };
 
   const rawPlan = typeof args.plan === 'string' ? args.plan : '';
-  if (!opusReviewEnabled) {
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
+  if (!opusReviewEnabled || isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
     const res = allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls);
     conv.exitPlanCalls += 1;
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -62,7 +63,6 @@ export function evaluate(event, ctx) {
     }
   } catch {}
 
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota);
   if (prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
     conv.autoCalls += 1;
     conv.exitPlanCalls += 1;
@@ -75,7 +75,7 @@ export function evaluate(event, ctx) {
     const dispatchInstr =
       quotaPolicy.reviewerModel === 'codex'
         ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually).`
-        : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.`;
+        : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork. Cap to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). Keep \`${quotaPolicy.workerName}\` alive in \`waiting\` state across \`REVISE\`/\`HOLD\` or mid-task checkpoints (never \`kill\` on \`HOLD\`/\`REVISE\`; \`kill\` does NOT approve).`;
     return {
       decision: 'deny',
       reason:

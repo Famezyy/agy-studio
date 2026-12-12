@@ -20,6 +20,8 @@ import {
   DEFAULT_REVIEW_SCHEMA_PATH,
   VALID_REVIEW_MODES,
   buildCodexReviewPrompt,
+  computeVerdictWarnings,
+  countBlockingFindings,
   normalizeReviewMode,
   reconcileObservedCommands,
   resolveReviewSchemaPath,
@@ -31,11 +33,14 @@ import {
   MAX_REVIEW_RESUME_INPUT_TOKENS,
   MAX_REVIEW_RESUME_ROUNDS,
   SESSION_ID_RE,
+  appendReviewReceipt,
+  computeReviewRepoFingerprint,
   recordCodexSessionBinding,
-  touchCodexSessionBinding,
+  recordReviewSessionUsage,
   verifyCodexSessionBinding,
 } from './codex-sessions.mjs';
 import {
+  MAX_INLINE_FINDINGS,
   MAX_INLINE_REVIEW_CHARS,
   buildCodexExitFailure,
   classifyCodexExecFailure,
@@ -45,20 +50,12 @@ import {
 import { defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
-export { MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS };
-export { MAX_INLINE_REVIEW_CHARS, classifyCodexExecFailure, compactReviewResult, validateFocusFiles };
+export { MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS, appendReviewReceipt, computeReviewRepoFingerprint, recordReviewSessionUsage };
+export { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, classifyCodexExecFailure, compactReviewResult, validateFocusFiles };
 export {
-  DEFAULT_ANALYSIS_SCHEMA_PATH,
-  DEFAULT_REVIEW_MODE,
-  DEFAULT_REVIEW_SCHEMA_PATH,
-  VALID_REVIEW_MODES,
-  buildCodexReviewPrompt,
-  normalizeReviewMode,
-  reconcileObservedCommands,
-  resolveReviewSchemaPath,
-  validateAnalysisPayload,
-  validateReviewModePayload,
-  validateReviewPayload,
+  DEFAULT_ANALYSIS_SCHEMA_PATH, DEFAULT_REVIEW_MODE, DEFAULT_REVIEW_SCHEMA_PATH, VALID_REVIEW_MODES,
+  buildCodexReviewPrompt, computeVerdictWarnings, normalizeReviewMode, reconcileObservedCommands,
+  resolveReviewSchemaPath, validateAnalysisPayload, validateReviewModePayload, validateReviewPayload,
 };
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -212,7 +209,6 @@ export function collectGitStat(cwd, opts = {}) {
   return { is_git_repo: true, status_short: statusShort, diff_stat: diffStat };
 }
 
-
 function getPidLedgerPath(opts = {}) {
   const { stateDir, pathMod } = resolvePolicyPaths(opts);
   return { stateDir, ledgerPath: pathMod.join(stateDir, 'codex-active-pids.json') };
@@ -255,8 +251,6 @@ export function removeActivePid(jobId, opts = {}) {
 }
 
 const REAP_STALE_WINDOW_MS = MAX_TIMEOUT_MS + 5 * 60_000;
-
-
 
 function defaultIsCodexProcess(pid, platform, execFn = execFileSync) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -583,6 +577,7 @@ export async function runCodexReview(params = {}, opts = {}) {
         result = fail(reviewMode === 'analysis' ? 'invalid_analysis_schema' : 'invalid_review_schema', { details: checked.details });
       } else {
         let sessionBindingWarning = null;
+        let sessionUsageWarning = null;
         if (!isResume && !isEphemeral && resolvedSessionId) {
           try {
             const bindRes = recordCodexSessionBinding({
@@ -598,15 +593,33 @@ export async function runCodexReview(params = {}, opts = {}) {
           }
         } else if (isResume) {
           try {
-            touchCodexSessionBinding(sessionId, { ...opts, fsMod, now: nowFn, incrementResume: true, addInputTokens: usage.input_tokens });
-          } catch {}
+            const usageFn = opts.recordReviewSessionUsageFn || recordReviewSessionUsage;
+            const uRes = usageFn(sessionId, { ...opts, fsMod, now: nowFn, addInputTokens: usage.input_tokens });
+            if (uRes && uRes.ok === false) {
+              sessionUsageWarning = `Session resume usage could not be persisted (${uRes.error || 'write_failed'}); resume budget accounting may be incomplete.`;
+            }
+          } catch (err) {
+            sessionUsageWarning = `Session resume usage could not be persisted (${err?.code || err?.message || 'write_failed'}); resume budget accounting may be incomplete.`;
+          }
         }
+        const verdictWarnings = computeVerdictWarnings(reviewMode, checked.value);
+        const findingsCount = reviewMode === 'analysis' ? 0 : checked.value.findings.length;
+        const blockingCount = reviewMode === 'analysis' ? 0 : countBlockingFindings(checked.value.findings);
+        const repoFp = computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform });
+        appendReviewReceipt({
+          job_id: jobId, canonical_cwd: repoFp.canonical_cwd || access.cwd,
+          head_sha: repoFp.head_sha, content_fingerprint: repoFp.content_fingerprint,
+          mode: reviewMode, verdict: checked.value.verdict,
+          findings_count: findingsCount, blocking_count: blockingCount, ts: nowFn(),
+        }, { ...opts, fsMod, platform });
         const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
         result = {
           ok: true,
           job_id: jobId,
           ...sessionMeta,
           ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
+          ...(sessionUsageWarning ? { session_usage_warning: sessionUsageWarning } : {}),
+          ...(verdictWarnings.length > 0 ? { verdict_warnings: verdictWarnings } : {}),
           model,
           reasoning_effort: effort,
           ...checked.value,

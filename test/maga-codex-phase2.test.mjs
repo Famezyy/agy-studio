@@ -1175,7 +1175,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
     const sharedCwds = new Set();
     const sharedJobs = new Map();
     const holdChild = makeFakeChild(75010);
-    const pFirst = runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Hold 1' }, {
+    const pFirst = runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Hold 1', owned_files: ['src/app.mjs'] }, {
       ...baseOpts,
       activeSessions,
       jobRegistry: sharedJobs,
@@ -1186,7 +1186,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
       },
     });
     assert.equal(activeSessions.has(boundSid), true);
-    const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent' }, {
+    const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent', owned_files: ['src/app.mjs'] }, {
       ...baseOpts,
       activeSessions,
       jobRegistry: sharedJobs,
@@ -1206,7 +1206,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
 
     // Unresolved kill holds activeSessions until zombie child emits close
     const zombieResumeChild = makeFakeChild(75011);
-    const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume' }, {
+    const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume', owned_files: ['src/app.mjs'] }, {
       ...baseOpts,
       activeSessions,
       jobRegistry: sharedJobs,
@@ -1219,7 +1219,7 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
     assert.equal(unresRes.code, 'codex_timeout');
     assert.equal(unresRes.cleanup_unresolved, true);
     assert.equal(activeSessions.has(boundSid), true);
-    const duringZombie = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'While zombie' }, {
+    const duringZombie = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'While zombie', owned_files: ['src/app.mjs'] }, {
       ...baseOpts,
       activeSessions,
       jobRegistry: sharedJobs,
@@ -1256,6 +1256,198 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
     assert.equal(warnRes.session_resumable, false);
     assert.match(String(warnRes.session_binding_warning || ''), /Session binding could not be persisted/);
     assert.equal(warnRes.risks_or_notes.some((r) => /Session binding could not be persisted/.test(r)), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('codex_resume required owned_files & exit classification (quota exhaustion, retry_hint, redaction & timeout precedence)', async () => {
+  const resumeSchema = MCP_TOOLS.find((t) => t.name === 'codex_resume')?.inputSchema;
+  assert.ok(resumeSchema);
+  assert.ok(resumeSchema.required.includes('owned_files'));
+  assert.equal(resumeSchema.properties.owned_files.minItems, 1);
+
+  const sb = makeTempEnv('maga-cdx-res-own-');
+  try {
+    const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root, 'feat/res-own');
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({
+      codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [mainRepo],
+    }), 'utf8');
+
+    const boundSid = '0194f1a2-2222-7d8e-9f01-000000000002';
+    recordCodexSessionBinding({
+      session_id: boundSid, canonical_cwd: wtDir, mode: 'exec', provider_id: 'openai', base_url: '',
+    }, { stateDir: sb.stateDir });
+
+    let spawnCount = 0;
+    const baseOpts = {
+      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
+      execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
+      spawnFn: () => { spawnCount += 1; return makeFakeChild(76000); },
+    };
+
+    // 1. Omitted & empty owned_files fail closed without spawning
+    const omitted = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'No owned' }, baseOpts);
+    assert.equal(omitted.ok, false);
+    assert.equal(omitted.code, 'codex_owned_files_required');
+    assert.equal(omitted.error, 'codex_owned_files_required');
+
+    const empty = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Empty owned', owned_files: [] }, baseOpts);
+    assert.equal(empty.ok, false);
+    assert.equal(empty.code, 'codex_owned_files_required');
+
+    // 2. Outside-worktree owned_files fail closed without spawning
+    const outside = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Escape', owned_files: ['../escape.mjs'] }, baseOpts);
+    assert.equal(outside.ok, false);
+    assert.equal(outside.code, 'file_outside_cwd');
+    assert.equal(spawnCount, 0);
+
+    // 3. Valid owned_files with in-scope edit
+    const validRes = await runCodexResume({
+      cwd: wtDir, session_id: boundSid, prompt: 'Edit app', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: (_b, args) => {
+        const c = makeFakeChild(76001);
+        setImmediate(() => {
+          fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 42;\n', 'utf8');
+          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
+            status: 'DONE', summary: 'Edited app', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [],
+          }), 'utf8');
+          c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(validRes.ok, true);
+    assert.deepEqual(validRes.changed_files, ['src/app.mjs']);
+    assert.deepEqual(validRes.out_of_scope_files, []);
+    assert.deepEqual(validRes.protected_path_violations, []);
+    assert.equal(validRes.scope_clean, true);
+    assert.equal(validRes.needs_audit, false);
+
+    // 4. Protected-path edit flagged even if listed in owned_files
+    const protRes = await runCodexResume({
+      cwd: wtDir, session_id: boundSid, prompt: 'Touch protected', owned_files: ['src/app.mjs', 'AGENTS.md'],
+    }, {
+      ...baseOpts,
+      spawnFn: (_b, args) => {
+        const c = makeFakeChild(76002);
+        setImmediate(() => {
+          fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), '# Modified during resume\n', 'utf8');
+          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
+            status: 'DONE', summary: 'Touched AGENTS', files_modified: ['AGENTS.md'], commands_run: [], verification: 'ok', risks_or_notes: [],
+          }), 'utf8');
+          c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(protRes.ok, true);
+    assert.deepEqual(protRes.out_of_scope_files, []);
+    assert.deepEqual(protRes.protected_path_violations, ['AGENTS.md']);
+    assert.equal(protRes.scope_clean, false);
+    assert.equal(protRes.needs_audit, true);
+    gitIn(wtDir, ['checkout', '--', 'AGENTS.md']);
+
+    // 5. No-delta resume with valid owned_files stays clean
+    const noDeltaRes = await runCodexResume({
+      cwd: wtDir, session_id: boundSid, prompt: 'Verify only', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: (_b, args) => {
+        const c = makeFakeChild(76003);
+        setImmediate(() => {
+          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
+            status: 'DONE', summary: 'No changes needed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
+          }), 'utf8');
+          c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(noDeltaRes.ok, true);
+    assert.deepEqual(noDeltaRes.changed_files, []);
+    assert.equal(noDeltaRes.scope_clean, true);
+    assert.equal(noDeltaRes.needs_audit, false);
+
+    // 6. codex_exec quota exhaustion preserves audit fields, redacts secrets & extracts retry_hint
+    const fakeSecret = ['sk', 'proj', 'EXEC_QUOTA_SECRET_999'].join('-');
+    const execQuota = await runCodexExec({
+      cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: () => {
+        const c = makeFakeChild(76004);
+        setImmediate(() => {
+          fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 55;\n', 'utf8');
+          c.stderr.write(`HTTP 429 Too Many Requests (${fakeSecret}); try again in 15 minutes\n`);
+          c.stdout.end();
+          c.emit('close', 1, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(execQuota.ok, false);
+    assert.equal(execQuota.error, 'codex_quota_exhausted');
+    assert.equal(execQuota.code, 'codex_quota_exhausted');
+    assert.match(String(execQuota.retry_hint || ''), /try again in 15 minutes/i);
+    assert.equal(JSON.stringify(execQuota).includes(fakeSecret), false);
+    assert.deepEqual(execQuota.out_of_scope_files, ['src/other.mjs']);
+    assert.equal(execQuota.needs_audit, true);
+    gitIn(wtDir, ['checkout', '--', 'src/other.mjs']);
+
+    // 7. codex_resume quota exhaustion from JSONL error & ordinary failure vs timeout precedence
+    const resumeQuota = await runCodexResume({
+      cwd: wtDir, session_id: boundSid, prompt: 'Quota via JSONL', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: () => {
+        const c = makeFakeChild(76005);
+        setImmediate(() => {
+          c.stdout.write(`${JSON.stringify({ type: 'error', message: `Usage limit exceeded for Bearer ${fakeSecret}; try again in 8 minutes` })}\n`);
+          c.stdout.end();
+          c.emit('close', 1, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(resumeQuota.ok, false);
+    assert.equal(resumeQuota.error, 'codex_quota_exhausted');
+    assert.match(String(resumeQuota.retry_hint || ''), /try again in 8 minutes/i);
+    assert.equal(JSON.stringify(resumeQuota).includes(fakeSecret), false);
+    assert.equal(resumeQuota.scope_clean, true);
+
+    const ordinaryFail = await runCodexResume({
+      cwd: wtDir, session_id: boundSid, prompt: 'Ordinary fail', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: () => {
+        const c = makeFakeChild(76006);
+        setImmediate(() => { c.stderr.write('syntax error in script\n'); c.emit('close', 2, null); });
+        return c;
+      },
+    });
+    assert.equal(ordinaryFail.ok, false);
+    assert.equal(ordinaryFail.error, 'codex_exec_failed');
+    assert.equal(ordinaryFail.retry_hint, undefined);
+
+    const timeoutBeatsQuota = await runCodexExec({
+      cwd: wtDir, prompt: 'Timeout with 429', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      timeoutMs: 25,
+      killGraceMs: 15,
+      killFn: () => {},
+      spawnFn: () => {
+        const c = makeFakeChild(76007);
+        c.stderr.write('HTTP 429 rate limit exceeded\n');
+        return c;
+      },
+    });
+    assert.equal(timeoutBeatsQuota.ok, false);
+    assert.equal(timeoutBeatsQuota.error, 'codex_timeout');
   } finally {
     sb.cleanup();
   }

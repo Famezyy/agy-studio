@@ -8,9 +8,9 @@ import { isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot, wit
 import { persistConvState } from './lib/proposal-builder.mjs';
 
 export { isSelfOrHigherModel, resolveEffectiveGateMode };
-export { detectLandingAction, isComplexPlanText } from './lib/git-landing.mjs';
-export { GATE_DEFAULT_PREFS, normalizeReviewerModel, resolveReviewerSpec } from './lib/quota-probe.mjs';
-export { computeAttributionHash } from './lib/proposal-builder.mjs';
+export { detectLandingAction, isComplexPlanText, isVersionOnlyPackageJsonDiff } from './lib/git-landing.mjs';
+export { GATE_DEFAULT_PREFS, isUiOnlyRelPaths, normalizeReviewerModel, resolveCheckpointReviewer, resolveReviewerSpec } from './lib/quota-probe.mjs';
+export { computeAttributionHash, evaluateCodexCompletion } from './lib/proposal-builder.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const VALID_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PreInvocation', 'Stop']);
@@ -136,7 +136,7 @@ function prepareDispatch(payload, opts) {
   }
   if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);
-  const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' && !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
+  const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' && (basePrefs.opusGateModel === 'split' || !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName));
   if (!opusReviewEnabled && !ctx.fleetActive) {
     const roles = event === 'PreToolUse' && lowerTool === 'run_command' ? ['fleet-guards'] : event === 'PostToolUse' && lowerTool === 'swarm' ? ['swarm-model-guard'] : [];
     return roles.length ? { event, fallback, ctx, roles } : { done: true, result: fallback };
@@ -219,10 +219,10 @@ if (isDirectCli()) {
     try {
       if (isClear) {
         const a = parseCliArgs(process.argv.slice(2));
-        result = (await loadModAsync('gate-preflight')).clearGateState({ cid: a.cid, dir: a.dir });
+        result = (await loadModAsync('gate-preflight')).clearGateState({ cid: a.cid, dir: a.dir, verdict: a.verdict });
       } else if (isPreflight) {
         const a = parseCliArgs(process.argv.slice(2));
-        result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd() }, {}, isChildConversation);
+        result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
       } else {
         rawStdin = fs.readFileSync(0, 'utf8').trim();
         result = await evaluateHookEventAsync(rawStdin ? JSON.parse(rawStdin) : {});

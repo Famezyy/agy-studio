@@ -17,6 +17,7 @@ import {
   SHARED_3D_TAIL,
   mapLocalizedOptions,
   percentOptions,
+  pickReviewModel,
   renderActionBtn,
   renderCard,
   renderDescRow,
@@ -97,7 +98,8 @@ export function getViewMeta(view, L) {
 
 export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   const execVal = studioPrefs.getHostPref('orchestratorExecutorModel');
-  const modelsSummary = `${p.opusGateModel === 'codex' ? 'Codex' : 'Opus'} · ${getHostExecutorSummary(catalog, execVal, L)}`;
+  const revModel = pickReviewModel(p);
+  const modelsSummary = `${revModel === 'codex' ? 'Codex' : revModel === 'split' ? 'Split' : 'Opus'} · ${getHostExecutorSummary(catalog, execVal, L)}`;
   const stepMode = studioPrefs.getStepStreamMode();
   const stepLabels = {
     inline: L('保留简报', 'Inline Briefs'),
@@ -222,8 +224,8 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
   const hiddenSum = p.customizeModelList
     ? L(`隐藏 ${p.hiddenModels.length} 项`, `${p.hiddenModels.length} hidden`)
     : L('全部显示', 'All shown');
-  const selectedReviewModel = p.opusGateModel === 'codex' ? 'codex' : 'opus';
-  const gateSummary = selectedReviewModel === 'codex' ? 'Codex CLI' : `Opus · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`;
+  const selectedReviewModel = pickReviewModel(p);
+  const gateSummary = selectedReviewModel === 'codex' ? 'Codex CLI' : selectedReviewModel === 'split' ? 'Split · Opus+Codex' : `Opus · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`;
   const themeSummary = `${p.showEffortBar ? L('思考条开', 'Effort bar on') : L('思考条关', 'Effort bar off')} · ${p.effortTheme || 'auto'}`;
 
   const execSelect = h(
@@ -246,8 +248,8 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
           'opusGateMode',
           '工作模式',
           'Gate Mode',
-          '关闭停用；半自动仅在底栏亮起按需审查胶囊；受控自动在配额健康时对复杂方案及收尾节点自动审查',
-          'Off disables; Semi-auto shows a dock pill; Auto runs quota-guarded reviews on complex plans & checkpoints',
+          '关闭停用；半自动底栏提示；受控自动在配额健康时复核复杂方案与收尾',
+          'Off disables; Semi shows dock pill; Auto runs quota-guarded checkpoint reviews',
           [['off', '关', 'Off'], OPT_SEMI_AUTO, ['auto', '受控自动', 'Auto']],
           p.opusGateMode || 'semi',
           'studio',
@@ -259,8 +261,8 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
           'opusGateModel',
           '审查模型 (High)',
           'Review Model (High)',
-          '选择关键节点把关模型（Opus 固定 High；Codex 调用外部 Codex CLI 只读审查）',
-          'Choose cross-family reviewer (Opus uses High; Codex dispatches read-only external Codex CLI)',
+          'Opus 固定 High；Codex 调用只读 CLI；智能分流按方案/代码自动路由',
+          'Opus High; Codex read-only CLI; Split routes plan to Opus & risk/debug to Codex',
           REVIEW_MODELS,
           selectedReviewModel,
           'studio',
@@ -287,8 +289,8 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
           L,
           'studio',
           [
-            ['codexPluginEnabled', '启用 maga-codex 插件', 'Enable maga-codex Plugin', '默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets', Boolean(p.codexPluginEnabled)],
-            ['codexExecEnabled', '启用 codex_exec 工作树隔离执行', 'Enable codex_exec Worktree Execution', '默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit', Boolean(p.codexExecEnabled)],
+            ['codexPluginEnabled', '启用 maga-codex 插件', 'Enable maga-codex Plugin', '默认关闭（Opt-in）。注册只读 codex_review，复用本机 ~/.codex/ 登录态', 'Off by default. Syncs read-only codex_review reusing ~/.codex/ auth without copying secrets', Boolean(p.codexPluginEnabled)],
+            ['codexExecEnabled', '启用 codex_exec 工作树隔离执行', 'Enable codex_exec Worktree Execution', '默认关闭，需先启用插件；仅在非受保护工作树以 workspace-write 运行并审计范围', 'Off by default (requires plugin); runs in non-protected linked worktrees with diff scope audit', Boolean(p.codexExecEnabled)],
           ],
           doc
         ),

@@ -43,6 +43,7 @@ import {
   validateModelId,
 } from './codex-runner.mjs';
 
+import { buildCodexExitFailure } from './codex-review-output.mjs';
 import {
   SESSION_ID_RE,
   recordCodexSessionBinding,
@@ -464,6 +465,13 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (activeSessions.has(sessionId)) {
       return failGate('session_busy', `Codex session '${sessionId}' is already active.`, { session_id: sessionId });
     }
+    if (ownedCheck.normalized.length === 0) {
+      return failGate(
+        'codex_owned_files_required',
+        'codex_resume requires a non-empty owned_files list of worktree-relative paths or directory prefixes.',
+        { session_id: sessionId },
+      );
+    }
   }
 
   // Gate 5: Global concurrency cap + per-worktree mutex (atomic sync check+add before any await)
@@ -620,7 +628,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (spawnError) result = failRun(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
     else if (timedOut) result = failRun('codex_timeout', { message: `Codex ${mode} timed out after ${timeoutMs}ms and process tree was terminated.` });
     else if (job.cancelReason) result = failRun(job.cancelReason === 'mcp_disconnect' ? 'codex_aborted' : 'codex_cancelled', { reason: job.cancelReason });
-    else if (exitInfo.code !== 0) result = failRun('codex_exec_failed', { exit_code: exitInfo.code, signal: exitInfo.signal, stderr_excerpt: redactMaskedOutput(stderrBuf).slice(0, 500) });
+    else if (exitInfo.code !== 0) {
+      const failure = buildCodexExitFailure(stderrBuf, parsedEvents.error_messages, exitInfo);
+      result = failRun(failure.error, failure.extra);
+    }
     else {
       const checked = readExecOutputFile(outPath, fsMod);
       if (!checked.ok) {

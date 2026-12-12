@@ -86,7 +86,7 @@ export function createAutonomyActions({
     const snap = getLastMenuSnap?.() || collectSignals(getActiveRouteCid());
     const { cid, prefs, resume, review, compact, handoff, isZh } = snap;
     const tr = (zh, en) => (isZh ? zh : en);
-    const selectedModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
+    const modelOverride = prefs?.opusGateModel === 'split' ? null : normalizeReviewerModel(prefs?.opusGateModel, 'opus');
 
     const profileKey = btn.getAttribute('data-agy-auto-profile');
     if (profileKey === 'solo' || profileKey === 'guarded' || profileKey === 'fleet') {
@@ -123,7 +123,7 @@ export function createAutonomyActions({
         return;
       case 'review':
         closeMenu();
-        void Promise.resolve(reviewController?.runReview?.(review?.proposal?.kind || 'review', selectedModel)).then((ok) => {
+        void Promise.resolve(reviewController?.runReview?.(review?.proposal?.kind || 'review', modelOverride)).then((ok) => {
           if (ok === false) notifyFailure(tr('发起审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
         });
         return;
@@ -223,7 +223,7 @@ export function createAutonomyActions({
         return;
       case 'manual-review':
         closeMenu();
-        void Promise.resolve(reviewController?.runReview?.('manual', selectedModel)).then((ok) => {
+        void Promise.resolve(reviewController?.runReview?.('manual', modelOverride)).then((ok) => {
           if (ok === false) notifyFailure(tr('发起手动审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
         });
         return;

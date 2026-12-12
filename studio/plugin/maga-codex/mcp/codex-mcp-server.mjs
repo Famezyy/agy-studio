@@ -122,15 +122,16 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['cwd', 'session_id', 'prompt'],
+      required: ['cwd', 'session_id', 'prompt', 'owned_files'],
       properties: {
         cwd: { type: 'string', description: 'Linked Git worktree directory path.' },
         session_id: { type: 'string', description: 'Thread/session identifier returned by an earlier codex_exec run.' },
         prompt: { type: 'string', description: 'Follow-up instructions (no secrets).' },
         owned_files: {
           type: 'array',
+          minItems: 1,
           items: { type: 'string' },
-          description: 'Worktree-relative file paths or directory prefixes permitted for this turn.',
+          description: 'Required non-empty list of worktree-relative file paths or directory prefixes permitted for this turn.',
         },
         model: { type: 'string', description: 'Optional Codex model override.' },
         reasoning_effort: {

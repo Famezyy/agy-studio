@@ -211,8 +211,9 @@ test('checkOpusBudget enforces daily cap & 15% weekly floor, and buildOpusScalpe
   );
   assert.equal(brief.ok, true);
   assert.equal(brief.uncitedClaimCount, 1);
-  assert.equal(brief.quotaDecision.allowed, false);
-  assert.equal(brief.quotaDecision.recommendedModel, null);
+  assert.equal(brief.quotaDecision.allowed, true);
+  assert.equal(brief.quotaDecision.quotaUnknown, true);
+  assert.equal(brief.quotaDecision.recommendedModel, 'claude-opus-5-5-high');
   assert.equal(brief.markdown.includes('SHOULD_BE_OMITTED'), false);
 });
 

@@ -22,6 +22,7 @@ const {
   DEFAULT_REVIEW_SCHEMA_PATH,
   VALID_REVIEW_MODES,
   buildCodexReviewPrompt,
+  computeVerdictWarnings,
   normalizeReviewMode,
   reconcileObservedCommands,
   resolveReviewSchemaPath,
@@ -178,15 +179,20 @@ test('Static parity: analysis-schema, CODEX_PLUGIN_FILES completeness, I5 standa
   assert.match(reviewSkill, /2M cumulative input tokens/i);
   assert.match(reviewSkill, /report_path/);
   assert.match(reviewSkill, /codex_quota_exhausted/);
+  assert.match(reviewSkill, /verdict_warnings/);
+  assert.match(reviewSkill, /R2\+ Scope Lock/i);
+  assert.match(reviewSkill, /omitted_findings_count/);
 
   const execSkill = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'codex-exec', 'SKILL.md'), 'utf8');
   assert.match(execSkill, /PARTIAL/);
   assert.match(execSkill, /loopback bind `EPERM`/);
+  assert.match(execSkill, /codex_owned_files_required/);
+  assert.match(execSkill, /codex_quota_exhausted/);
 
   const opusSkill = fs.readFileSync(OPUS_GATE_SKILL_PATH, 'utf8');
-  assert.match(opusSkill, /Optional Dual-Expert Protocol/i);
+  assert.match(opusSkill, /Dual-Expert Protocol/i);
   assert.match(opusSkill, /explicitly requests \*\*both\*\*/i);
-  assert.match(opusSkill, /<= 3` tool-call read budget/);
+  assert.match(opusSkill, /<= 3` (?:tool-call read|batched read\/verify turn) budget/);
 });
 
 test('codex-review-modes: mode normalization, schema routing, analysis validation & redacted command merge', () => {
@@ -951,6 +957,159 @@ test('codex-review-output: classifyCodexExecFailure & compactReviewResult sideca
     assert.equal(e2eRes.truncated, true);
     assert.equal(e2eRes.report_path, path.join(sb.stateDir, 'plugins', 'maga-codex', 'review-reports', 'cdx-e2e-compact.json'));
     assert.equal(fs.existsSync(e2eRes.report_path), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('Wave 1 convergence: severity-to-verdict prompts, R2+ scope lock, verdict_warnings, non-hiding compaction & usage warning', async () => {
+  // 1. Prompt contracts: code_review fresh vs resumed (R2+ lock) & analysis (ALIGN rule, no code_review lock)
+  const freshReview = buildCodexReviewPrompt('Check diff', ['src/index.mjs']);
+  assert.match(freshReview, /P2-only nits MUST return `APPROVE`, NEVER `REVISE`/);
+  assert.match(freshReview, /`REVISE` ONLY when at least one reproducible blocking P0 or P1 defect exists/);
+  assert.match(freshReview, /win32: unverified-live/);
+  assert.doesNotMatch(freshReview, /Resumed Review Scope Lock/);
+
+  const resumedReview = buildCodexReviewPrompt('Verify fix delta', [], {
+    mode: 'code_review', isResume: true, sessionId: 'sess_rev_r2',
+  });
+  assert.match(resumedReview, /Resumed Review Scope Lock \(R2\+\)/);
+  assert.match(resumedReview, /original P0\/P1 findings/);
+  assert.match(resumedReview, /FORBID widening scope to hunt unrelated 2nd-order P2 edges/);
+  assert.match(resumedReview, /Stop with `APPROVE` once all blocking P0\/P1 findings are resolved/);
+
+  const resumedAnalysis = buildCodexReviewPrompt('Follow-up tradeoff', [], {
+    mode: 'analysis', isResume: true, sessionId: 'sess_ana_r2',
+  });
+  assert.match(resumedAnalysis, /return `ALIGN` when the evidence supports the main direction/);
+  assert.match(resumedAnalysis, /win32: unverified-live/);
+  assert.doesNotMatch(resumedAnalysis, /Resumed Review Scope Lock/);
+
+  // 2. Non-mutating computeVerdictWarnings
+  const mkF = (severity, idx) => ({
+    severity, line_range: `src/a.mjs:${idx}`, title: `Issue ${idx}`, failure_scenario: 'Breaks', minimal_fix: 'Fix',
+  });
+  assert.deepEqual(
+    computeVerdictWarnings('code_review', { verdict: 'REVISE', findings: [mkF('P2', 1)] }),
+    ['contradictory_revise_no_blockers'],
+  );
+  assert.deepEqual(
+    computeVerdictWarnings('code_review', { verdict: 'APPROVE', findings: [mkF('P1', 1)] }),
+    ['contradictory_approve_with_blockers'],
+  );
+  assert.deepEqual(
+    computeVerdictWarnings('code_review', { verdict: 'APPROVE', findings: [mkF('P2', 1)] }),
+    [],
+  );
+  assert.deepEqual(
+    computeVerdictWarnings('code_review', {
+      verdict: 'REVISE',
+      findings: [mkF('P1', 1), mkF('P2', 2), mkF('P2', 3), mkF('P2', 4), mkF('P2', 5), mkF('P2', 6)],
+    }),
+    ['findings_count_exceeded'],
+  );
+  assert.deepEqual(
+    computeVerdictWarnings('analysis', { verdict: 'ALIGN', open_risks: ['r1', 'r2', 'r3', 'r4'] }),
+    ['open_risks_count_exceeded'],
+  );
+  assert.deepEqual(
+    computeVerdictWarnings('analysis', { verdict: 'ALIGN', open_risks: ['r1', 'r2', 'r3'] }),
+    [],
+  );
+
+  // 3. Non-hiding compaction (P0 > P1 > P2 ordering, omitted_findings_count, never hides P0/P1, sidecar failure fallback)
+  const sb = makeTempSandbox('maga-codex-w1-');
+  try {
+    const pluginDataDir = path.join(sb.root, 'plugin-data');
+    const mixedFindings = [mkF('P2', 1), mkF('P1', 2), mkF('P2', 3), mkF('P0', 4), mkF('P2', 5), mkF('P2', 6), mkF('P2', 7)];
+    const manyPayload = {
+      ok: true,
+      job_id: 'cdx-mixed-7',
+      verdict: 'REVISE',
+      summary: 'Blockers and nits.',
+      verdict_warnings: ['findings_count_exceeded'],
+      session_usage_warning: 'Usage warning preserved.',
+      findings: mixedFindings,
+      commands_run: [],
+    };
+    const compactedMixed = compactReviewResult(manyPayload, { pluginDataDir, stateDir: sb.stateDir });
+    assert.equal(compactedMixed.truncated, true);
+    assert.equal(compactedMixed.findings.length, 5);
+    assert.deepEqual(compactedMixed.findings.map((f) => f.severity), ['P0', 'P1', 'P2', 'P2', 'P2']);
+    assert.equal(compactedMixed.omitted_findings_count, 2);
+    assert.deepEqual(compactedMixed.verdict_warnings, ['findings_count_exceeded']);
+    assert.equal(compactedMixed.session_usage_warning, 'Usage warning preserved.');
+    assert.equal(JSON.parse(fs.readFileSync(compactedMixed.report_path, 'utf8')).findings.length, 7);
+
+    // 7 blockers (all P0/P1, oversized) -> ZERO blockers hidden
+    const sevenBlockers = [
+      { ...mkF('P1', 1), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P0', 2), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P1', 3), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P0', 4), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P1', 5), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P1', 6), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+      { ...mkF('P0', 7), failure_scenario: 'a'.repeat(700), minimal_fix: 'b'.repeat(700) },
+    ];
+    const compactedBlockers = compactReviewResult({
+      ok: true, job_id: 'cdx-blockers-7', verdict: 'REVISE', summary: 'All blockers.', findings: sevenBlockers, commands_run: [],
+    }, { pluginDataDir, stateDir: sb.stateDir });
+    assert.equal(compactedBlockers.findings.length, 7);
+    assert.deepEqual(compactedBlockers.findings.slice(0, 3).map((f) => f.severity), ['P0', 'P0', 'P0']);
+    assert.equal(compactedBlockers.omitted_findings_count, undefined);
+
+    // Sidecar persistence failure returns complete valid result without dropping findings
+    const failFs = {
+      mkdirSync: () => {},
+      writeFileSync: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); },
+      rmSync: () => {},
+    };
+    const fallbackComplete = compactReviewResult(manyPayload, { pluginDataDir, stateDir: sb.stateDir, fsMod: failFs });
+    assert.equal(fallbackComplete.findings.length, 7);
+    assert.equal(fallbackComplete.report_path, undefined);
+    assert.equal(fallbackComplete.omitted_findings_count, undefined);
+    assert.deepEqual(fallbackComplete.verdict_warnings, ['findings_count_exceeded']);
+
+    // 4. End-to-end: untruncated telemetry count + non-mutating verdict_warnings + non-fatal resume usage failure
+    const execFn = makeMockExec({ [sb.repoA]: sb.repoA });
+    const sid = '019d_usage_warn_sess_01';
+    recordCodexSessionBinding({
+      session_id: sid, canonical_cwd: sb.repoA, mode: 'code_review', provider_id: 'openai', base_url: '',
+    }, { stateDir: sb.stateDir });
+    const e2e = await runCodexReview(
+      { cwd: sb.repoA, prompt: 'Recheck', session_id: sid },
+      {
+        homeDir: sb.homeDir,
+        codexHome: sb.codexHome,
+        stateDir: sb.stateDir,
+        execFileSyncFn: execFn,
+        env: {},
+        recordReviewSessionUsageFn: () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); },
+        spawnFn: (_b, args) => {
+          const outFile = args[args.indexOf('-o') + 1];
+          const child = makeFakeChild(59101);
+          setImmediate(() => {
+            fs.writeFileSync(outFile, JSON.stringify({
+              verdict: 'REVISE',
+              summary: 'Six P2 nits.',
+              findings: [mkF('P2', 1), mkF('P2', 2), mkF('P2', 3), mkF('P2', 4), mkF('P2', 5), mkF('P2', 6)],
+              commands_run: [],
+            }), 'utf8');
+            child.stdout.end();
+            child.emit('close', 0, null);
+          });
+          return child;
+        },
+      },
+    );
+    assert.equal(e2e.ok, true);
+    assert.equal(e2e.verdict, 'REVISE', 'verdict_warnings must never mutate verdict');
+    assert.deepEqual(e2e.verdict_warnings, ['contradictory_revise_no_blockers', 'findings_count_exceeded']);
+    assert.match(String(e2e.session_usage_warning || ''), /ENOSPC/);
+    assert.equal(e2e.findings.length, 5);
+    assert.equal(e2e.omitted_findings_count, 1);
+    const telLines = fs.readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(telLines[telLines.length - 1].findings_count, 6, 'telemetry must keep untruncated findings_count');
   } finally {
     sb.cleanup();
   }

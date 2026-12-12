@@ -2,14 +2,15 @@ import fs from 'node:fs';
 import { detectLandingAction, isHighRiskPath, normalizeRelPath, readJsonSafe, resolveEffectiveGitRoot } from '../lib/git-landing.mjs';
 import { consumePreInvocationEscalationHint, recordCommandFailure, recordCommandSuccess, syncEscalationFromTranscript } from '../lib/escalation.mjs';
 import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal } from '../lib/proposal-builder.mjs';
-import { evaluateQuotaPolicy } from '../lib/quota-probe.mjs';
+import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 
 function handleRung2Proposal(ctx, escRes) {
   const { payload, opusReviewEnabled, prefs, proposalsDir, cid, quota, conv, now, repoPolicy } = ctx;
   if (!opusReviewEnabled || !prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
   const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
   if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { kind: 'debug', currentModelName: payload.modelName });
+  if (isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) return;
   const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
   const highRiskFiles = conv.touchedAbsFiles
     .map((p) => normalizeRelPath(p, gitRoot) || p)
@@ -85,7 +86,7 @@ export function evaluate(event, ctx) {
     }
   }
   if (opusReviewEnabled && detectLandingAction(cmdLine, payload.cwd || '', process.platform, repoPolicy)) {
-    dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
+    dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'ui-review' || p.kind === 'stop');
   }
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
   return null;

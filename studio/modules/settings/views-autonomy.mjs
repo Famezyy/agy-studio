@@ -16,6 +16,7 @@ import {
   OPT_SEMI_AUTO,
   REVIEW_MODELS,
   percentOptions,
+  pickReviewModel,
   renderActionBtn,
   renderCard,
   renderDescRow,
@@ -44,7 +45,8 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
     ['fleet', L('Fleet · 舰队', 'Fleet'), '', L('多仓重度并行，非阻断复核建议与热瘦身', 'Multi-repo parallel · Review suggestions & hot compact'), L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact')],
   ];
   const modeLbl = (m) => (m === 'auto' ? L('自动', 'Auto') : m === 'off' ? L('关', 'Off') : L('半自动', 'Semi'));
-  const modelLbl = p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
+  const selectedReviewModel = pickReviewModel(p);
+  const modelLbl = selectedReviewModel === 'codex' ? 'Codex' : selectedReviewModel === 'split' ? 'Split · Opus+Codex' : 'Opus High';
   const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
   const acTokenCap =
     Number(p.autoCompactHighWaterTokens) > 0
@@ -66,13 +68,17 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           L, 'opusGateModel', '审查模型 (High)', 'Review Model (High)',
           '跨模型把关默认模型，切换档位时保留你的选择',
           'Preferred reviewer model; preserved across profile switches',
-          REVIEW_MODELS, p.opusGateModel === 'codex' ? 'codex' : 'opus', 'studio', false, doc
+          REVIEW_MODELS, selectedReviewModel, 'studio', false, doc
         ),
         renderDrillRow(
           'models-opus-gate',
           L('审查配额熔断与触发节点', 'Review Quota Floors & Checkpoints'),
           L('配置 5h/周配额熔断水位、单会话上限与 plan/risk/debug/stop 节点', 'Fine-tune 5h/weekly quota floors, session cap & checkpoint triggers'),
-          p.opusGateModel === 'codex' ? 'Codex · External CLI' : `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`,
+          selectedReviewModel === 'codex'
+            ? 'Codex · External CLI'
+            : selectedReviewModel === 'split'
+              ? 'Split · Opus+Codex'
+              : `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`,
           doc
         ),
         renderSegRowL(
@@ -97,10 +103,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
         renderSwitchRow(
           'fleetDelegationEnabled', 'studio',
           L('自动派发子 Agent (Fleet)', 'Auto Subagent Delegation (Fleet)'),
-          L(
-            '默认开启；启用 maga-fleet 规则/角色与探索、排障自动派发提醒。关闭后立即停用派发提醒并卸载插件（重启后清空静态规则）',
-            'Enabled by default; manages maga-fleet rules/roles & runtime delegation nudges. Turning off stops nudges immediately and removes the plugin (restart clears static rules)'
-          ),
+          L('默认开启；管理 maga-fleet 规则与自动派发提醒，关闭后立即停用并卸载插件', 'Enabled by default; manages maga-fleet rules & delegation nudges; disabling removes the plugin'),
           p.fleetDelegationEnabled !== false, doc
         ),
         renderSegRowL(
@@ -252,59 +255,24 @@ function renderCodexChannelConfigRows(state, L, doc) {
     ? h('div', { className: 'agy-ms-status-line', 'data-tone': msgTone, 'data-ms-codex-msg': '1', doc }, msgText)
     : null;
 
-  const authButtons = [
-    ['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')],
-    ['api_key', L('API Key / 中转站', 'API Key / Relay')],
-  ].map(([val, lbl]) =>
-    renderSegBtn({ role: 'radio', 'data-ms-codex-mode': val }, lbl, cfg.authMode === val, doc)
+  const mkSegRow = (title, desc, attr, opts, cur, stack = false, rowAttrs = {}) =>
+    renderRow(
+      [renderRowText(title, desc, doc), renderSegGroup(title, opts.map(([v, lbl]) => renderSegBtn({ role: 'radio', [attr]: v }, lbl, cur === v, doc)), stack, 'radiogroup', doc)],
+      stack ? 'is-stack' : '',
+      rowAttrs,
+      doc
+    );
+  const authModeRow = mkSegRow(
+    L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'),
+    L('切换 OAuth 与 API Key / 中转站时保留双槽位凭据 (0600)', 'Switch OAuth & API Key / Relay keeping dual 0600 credential slots'),
+    'data-ms-codex-mode',
+    [['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')], ['api_key', L('API Key / 中转站', 'API Key / Relay')]],
+    cfg.authMode, true, { 'data-ms-codex-channel': '1' }
   );
-  const authModeRow = renderRow(
-    [
-      renderRowText(
-        L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'),
-        L('在官方 OAuth 与 API Key / 中转站间切换时自动保留双槽位凭据 (0600)', 'Switch between Official OAuth and API Key / Relay while keeping dual 0600 credential slots'),
-        doc
-      ),
-      renderSegGroup(L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'), authButtons, true, 'radiogroup', doc),
-    ],
-    'is-stack',
-    { 'data-ms-codex-channel': '1' },
-    doc
-  );
-
-  const modelButtons = [
-    ['gpt-6.2-sol', 'gpt-6.2-sol'],
-    ['gpt-6.2-astra', 'gpt-6.2-astra'],
-  ].map(([val, lbl]) =>
-    renderSegBtn({ role: 'radio', 'data-ms-codex-model': val }, lbl, cfg.model === val, doc)
-  );
-  const modelRow = renderRow(
-    [
-      renderRowText(L('默认模型 (model)', 'Default Model'), '', doc),
-      renderSegGroup(L('默认模型', 'Default Model'), modelButtons, false, 'radiogroup', doc),
-    ],
-    '',
-    {},
-    doc
-  );
-
-  const effortButtons = [
-    ['low', 'Low'],
-    ['medium', 'Med'],
-    ['high', 'High'],
-    ['xhigh', 'XHigh'],
-  ].map(([val, lbl]) =>
-    renderSegBtn({ role: 'radio', 'data-ms-codex-effort': val }, lbl, cfg.reasoningEffort === val, doc)
-  );
-  const effortRow = renderRow(
-    [
-      renderRowText(L('推理强度 (reasoning_effort)', 'Reasoning Effort'), '', doc),
-      renderSegGroup(L('推理强度', 'Reasoning Effort'), effortButtons, false, 'radiogroup', doc),
-    ],
-    '',
-    {},
-    doc
-  );
+  const modelRow = mkSegRow(L('默认模型 (model)', 'Default Model'), '', 'data-ms-codex-model', [['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra']], cfg.model);
+  const effortRow = mkSegRow(L('推理强度 (reasoning_effort)', 'Reasoning Effort'), '', 'data-ms-codex-effort', [['low', 'Low'], ['medium', 'Med'], ['high', 'High'], ['xhigh', 'XHigh']], cfg.reasoningEffort);
+  const saveBtn = renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc);
+  const colStyle = { display: 'flex', flexDirection: 'column', gap: '8px' };
 
   let modeDetailRow;
   if (cfg.authMode === 'oauth') {
@@ -333,13 +301,13 @@ function renderCodexChannelConfigRows(state, L, doc) {
       L('仅切换配置与 OAuth 凭据槽位，已保存的 API Key 槽位不会丢失', 'Preserves your saved API Key slot safely when switching to OAuth'),
       h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: '8px' }, doc },
+        { style: colStyle, doc },
         oauthStatusEl,
         loginUrlEl,
         renderTools(
           [
             renderActionBtn('codex-oauth-login', L('官方 OAuth 登录', 'Official OAuth Login'), '', { disabled: Boolean(state?.codexLoginBusy) }, doc),
-            renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc),
+            saveBtn,
           ],
           { style: { padding: '2px 0 0' } },
           doc
@@ -363,7 +331,7 @@ function renderCodexChannelConfigRows(state, L, doc) {
       L('密钥以 0600 权限保存在 ~/.codex/ 凭据槽位，绝不写入 studio-prefs.json', 'Secrets stay in 0600 ~/.codex/ slots and never enter studio-prefs.json'),
       h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: '8px' }, doc },
+        { style: colStyle, doc },
         h(
           'div',
           { className: 'agy-ms-input-row', doc },
@@ -395,13 +363,7 @@ function renderCodexChannelConfigRows(state, L, doc) {
               : L('输入 sk-... 密钥', 'Enter sk-... key'),
           })
         ),
-        renderTools(
-          [
-            renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc),
-          ],
-          { style: { padding: '2px 0 0' } },
-          doc
-        ),
+        renderTools([saveBtn], { style: { padding: '2px 0 0' } }, doc),
         msgEl
       ),
       doc
@@ -464,7 +426,7 @@ export function renderL3Codex(p, { state, L, activeRepoPath, doc } = {}) {
 
 export function renderL3OpusGate(p, { L, doc } = {}) {
   const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
-  const selectedModel = p.opusGateModel === 'codex' ? 'codex' : 'opus';
+  const selectedModel = pickReviewModel(p);
 
   return fragmentWithDoc(
     doc,
@@ -473,14 +435,14 @@ export function renderL3OpusGate(p, { L, doc } = {}) {
       [
         renderSegRowL(
           L, 'opusGateMode', '工作模式', 'Gate Mode',
-          '半自动零阻断，仅在底栏亮起按需审查胶囊；受控自动在配额健康时对复杂方案及收尾节点通过 /swarm 自动派发只读审查，并在活跃仓库生效（除非仓库治理显式设为关闭或由用户锁定）',
-          'Semi-auto is non-blocking (dock pill only); Auto runs quota-guarded /swarm reviews on complex plans & checkpoints across active repos unless disabled or user-pinned in project governance',
+          '半自动零阻断（底栏提示）；受控自动在配额健康时对复杂方案及收尾自动派发只读审查（除非仓库治理关闭）',
+          'Semi-auto shows dock pill only; Auto runs quota-guarded reviews on complex plans & checkpoints unless repo-disabled',
           [OPT_OFF, OPT_SEMI_AUTO, ['auto', '受控自动', 'Auto']], p.opusGateMode || 'semi', 'studio', false, doc
         ),
         renderSegRowL(
           L, 'opusGateModel', '审查模型 (锁定 High)', 'Review Model (High)',
-          '选择关键节点把关模型（Opus 固定 High 并受配额熔断；Codex 调用外部 Codex CLI 只读审查）',
-          'Choose checkpoint reviewer (Opus uses High + quota breaker; Codex dispatches read-only external Codex CLI)',
+          'Opus 固定 High 配额熔断；Codex 调用外部 CLI；智能分流按方案/代码自动路由',
+          'Opus High + quota breaker; Codex read-only CLI; Split routes plan/arch to Opus & risk/debug/diff to Codex',
           REVIEW_MODELS, selectedModel, 'studio', false, doc
         ),
       ],
@@ -489,10 +451,10 @@ export function renderL3OpusGate(p, { L, doc } = {}) {
     renderSectionL(
       L, '关键把关节点', 'Checkpoint Triggers',
       renderSwitchList(L, 'opus-cp', [
-        ['plan', '方案定型门禁', 'Plan Gate', '复杂改造前由审查模型评审架构与边界', 'Review architecture & invariants before large edits', cp.plan !== false],
-        ['risk', '高风险改动审计', 'Risk Diff Gate', '触及核心调度器、Daemon、构建或安全路径时审计', 'Audit edits touching kernel, daemon, build, or security paths', cp.risk !== false],
-        ['debug', '连续报错升级排障', 'Debug Escalation', '命令连续失败 2 次以上时调度审查模型定位根因', 'Escalate to reviewer after >=2 consecutive command errors', cp.debug !== false],
-        ['stop', '收尾 / 发布前终审', 'Pre-Stop Final Audit', '改动规模较大且准备结束前做只读 P0/P1/P2 终审', 'Read-only final audit on substantial diffs before stopping', cp.stop !== false],
+        ['plan', '方案定型门禁', 'Plan Gate', '复杂改造前评审架构与边界', 'Review architecture & invariants before large edits', cp.plan !== false],
+        ['risk', '高风险改动审计', 'Risk Diff Gate', '触及核心调度、Daemon、构建或安全路径时审计', 'Audit kernel, daemon, build, or security path edits', cp.risk !== false],
+        ['debug', '连续报错升级排障', 'Debug Escalation', '命令连续失败 ≥2 次时定位根因', 'Escalate after >=2 consecutive command errors', cp.debug !== false],
+        ['stop', '收尾 / 发布前终审', 'Pre-Stop Final Audit', '较大改动收尾前做只读 P0/P1/P2 终审', 'Read-only final audit on substantial diffs before stopping', cp.stop !== false],
       ], doc),
       '', doc
     ),
@@ -500,11 +462,13 @@ export function renderL3OpusGate(p, { L, doc } = {}) {
       L, 'Claude Opus 配额熔断', 'Claude Opus Quota Circuit Breaker',
       [
         selectedModel === 'codex'
-          ? renderDescRow(L('当前已选择 Codex：外部 Codex CLI 独立运行，不消耗 Claude 配额；以下 Claude 熔断水位仅在切回 Opus High 时生效。', 'Codex selected: external Codex CLI runs independently with 0 Claude quota cost; Claude floors below apply only when switching back to Opus High.'), doc)
-          : null,
-        renderSegRowL(L, 'opusGateMinQuota5hPct', 'Claude 5h 熔断水位', 'Claude 5h Floor', '当 Opus High 低于此 5h 剩余百分比时暂停自动拉起（不切换替代模型），仅保留手动触发入口', 'When Opus High hits this 5h remaining %, auto-triggers pause without substituting another model, preserving manual entry', percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
-        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', 'Claude 周配额熔断水位', 'Claude Weekly Floor', '当 Opus High 低于此周剩余百分比时暂停自动拉起（不切换替代模型），仍可手动触发', 'Pause auto-triggers below this Claude weekly remaining % without model substitution; manual entry stays open', percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
-        renderSegRowL(L, 'opusGateMaxAutoPerSession', '单会话自动把关上限', 'Max Auto Calls / Session', '单次审查固定使用 High 档位，建议保持上限 ≤ 2 以防配额过快消耗', 'High-effort audits only; caps automatic checkpoints per conversation', valueOptions(['1', '2', '3']), String(p.opusGateMaxAutoPerSession ?? 2), 'studio-num', false, doc),
+          ? renderDescRow(L('Codex 独立运行（0 Claude 配额）；下方熔断仅在 Opus High 生效。', 'Codex runs independently (0 Claude quota); floors below apply only to Opus High.'), doc)
+          : selectedModel === 'split'
+            ? renderDescRow(L('Split · Opus+Codex：方案/架构走 Opus High（受下方熔断保护）；高风险改动与排障走 Codex CLI。', 'Split · Opus+Codex: plan/arch route to Opus High under floors below; risk/debug/diff route to Codex CLI.'), doc)
+            : null,
+        renderSegRowL(L, 'opusGateMinQuota5hPct', 'Claude 5h 熔断水位', 'Claude 5h Floor', 'Opus High 低于此 5h 剩余 % 时暂停自动拉起（不替代模型），保留手动入口', 'Pause auto-triggers below this 5h % without model substitution; manual entry stays open', percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', 'Claude 周配额熔断水位', 'Claude Weekly Floor', 'Opus High 低于此周剩余 % 时暂停自动拉起（不替代模型），仍可手动触发', 'Pause auto-triggers below this weekly % without model substitution; manual entry stays open', percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMaxAutoPerSession', '单会话自动把关上限', 'Max Auto Calls / Session', '仅 High 档位，建议 ≤ 2 以控制配额消耗', 'High-effort audits only; caps auto checkpoints per session', valueOptions(['1', '2', '3']), String(p.opusGateMaxAutoPerSession ?? 2), 'studio-num', false, doc),
       ],
       '', doc
     ),
@@ -523,9 +487,9 @@ export function renderL3AutoCompact(p, { L, doc }) {
     renderSectionL(
       L, '自动压缩策略', 'Compaction Policy',
       [
-        renderSegRowL(L, 'autoCompactMode', '工作模式', 'Execution Mode', '半自动在底栏展示一键建议胶囊；全自动在回合落定且输入框无草稿时直接静默执行 /compact', 'Semi-auto shows a one-click dock pill; Auto runs /compact silently when idle & draft-free', [OPT_OFF, OPT_SEMI_AUTO, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc),
-        renderSegRowL(L, 'autoCompactThresholdPct', '长等待触发上下文阈值', 'Long-Wait Context Threshold', '设了长定时器且上下文达到此百分比时触发压缩', 'Trigger compaction when context reaches this % before a long timer', percentOptions(['40', '50', '60', '70']), String(p.autoCompactThresholdPct ?? 50), 'studio-num', false, doc),
-        renderSegRowL(L, 'autoCompactMinWaitSec', '长定时器判定阈值', 'Minimum Timer Wait', '定时器/Cron 间隔达到此时间（Prompt Cache 易过期区间）才介入', 'Minimum timer or cron interval before triggering compaction', [['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], String(p.autoCompactMinWaitSec ?? 300), 'studio-num', false, doc),
+        renderSegRowL(L, 'autoCompactMode', '工作模式', 'Execution Mode', '半自动底栏建议；全自动在回合落定且无草稿时静默执行 /compact', 'Semi suggests in dock; Auto runs /compact silently when idle & draft-free', [OPT_OFF, OPT_SEMI_AUTO, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc),
+        renderSegRowL(L, 'autoCompactThresholdPct', '长等待触发上下文阈值', 'Long-Wait Context Threshold', '长定时等待且上下文达此 % 时触发', 'Trigger when context reaches this % before a long timer', percentOptions(['40', '50', '60', '70']), String(p.autoCompactThresholdPct ?? 50), 'studio-num', false, doc),
+        renderSegRowL(L, 'autoCompactMinWaitSec', '长定时器判定阈值', 'Minimum Timer Wait', '定时器间隔达此时长（缓存易过期）才介入', 'Minimum timer interval before triggering compaction', [['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], String(p.autoCompactMinWaitSec ?? 300), 'studio-num', false, doc),
       ],
       '', doc
     ),
@@ -533,18 +497,18 @@ export function renderL3AutoCompact(p, { L, doc }) {
       L, '触发条件', 'Triggers',
       [
         ...renderSwitchList(L, 'ac-trigger', [
-          ['longTimer', '长定时等待前趁热压缩', 'Before Long Timers / Crons', '在长等待回合结束瞬间趁 Prompt Cache 未过期执行 /compact', 'Compacts right after setting a long wait while Prompt Cache is still warm', tr.longTimer !== false],
-          ['modelRequest', '允许模型主动请求压缩', 'Agent-Requested Compaction', '允许模型在复杂阶段收尾时调用 auto-compact 技能排队压缩', 'Allows the agent to queue end-of-turn compaction via the auto-compact skill', tr.modelRequest !== false],
-          ['highWater', '纯高水位线自动保护', 'Pure High-Water Guard', '无定时器时，只要上下文超过下方高水位阈值也在回合结束后触发', 'Also triggers after any turn exceeding the high-water % below', tr.highWater === true],
+          ['longTimer', '长定时等待前趁热压缩', 'Before Long Timers / Crons', '长等待回合结束趁 Prompt Cache 未过期执行 /compact', 'Compacts right after a long wait while Prompt Cache is warm', tr.longTimer !== false],
+          ['modelRequest', '允许模型主动请求压缩', 'Agent-Requested Compaction', '允许模型在阶段收尾调用 auto-compact 排队压缩', 'Allows agent to queue end-of-turn compaction via auto-compact', tr.modelRequest !== false],
+          ['highWater', '纯高水位线自动保护', 'Pure High-Water Guard', '无定时器时超下方高水位阈值也在回合后触发', 'Triggers after any turn exceeding high-water % below', tr.highWater === true],
         ], doc),
-        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅在开启「纯高水位线自动保护」时生效', 'Active only when Pure High-Water Guard is enabled', [['0', '关闭', 'Off'], ...percentOptions(['65', '70', '75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', true, doc),
+        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅开启「纯高水位线自动保护」时生效', 'Active only with Pure High-Water Guard enabled', [['0', '关闭', 'Off'], ...percentOptions(['65', '70', '75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', true, doc),
         renderSegRowL(
           L,
           'autoCompactHighWaterTokens',
           '高水位绝对 Token 上限',
           'High-Water Token Cap',
-          '仅在开启「纯高水位线自动保护」时生效；超过此绝对 Token 数即触发压缩，避免 1M 长窗上下文无限膨胀',
-          'Active only when Pure High-Water Guard is enabled; triggers compaction once context exceeds this token cap regardless of window size',
+          '开启高水位保护时超此绝对 Token 数即压缩，防 1M 长窗膨胀',
+          'With High-Water Guard on, compacts above this token cap regardless of window size',
           [['0', '关闭', 'Off'], ['200000', '200k'], ['250000', '250k'], ['300000', '300k'], ['350000', '350k'], ['400000', '400k']],
           String(p.autoCompactHighWaterTokens ?? 0),
           'studio-num',
@@ -555,7 +519,7 @@ export function renderL3AutoCompact(p, { L, doc }) {
           'autoCompactEosLeakGuard',
           'studio',
           L('越界续写熔断保护', 'EOS Leak Circuit Breaker'),
-          L('检测到模型在回复末尾越界伪造系统消息时，自动触发或建议立即 /compact 清理退化上下文', 'Automatically triggers or suggests /compact when the model hallucinates trailing system-message envelopes'),
+          L('检测到回复末尾越界伪造系统消息时自动或建议 /compact', 'Triggers or suggests /compact when trailing system envelopes are hallucinated'),
           p.autoCompactEosLeakGuard !== false,
           doc
         ),

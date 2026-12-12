@@ -23,7 +23,7 @@ after(cleanSuiteEnv);
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../core/daemon/prefs-bundle.mjs');
 const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
 const { renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
-const { buildOpusScalpelBrief } = await import('../studio/daemon/opus-budget.mjs');
+const { buildOpusScalpelBrief, checkOpusBudget } = await import('../studio/daemon/opus-budget.mjs');
 const {
   GATE_DEFAULT_PREFS,
   evaluateHookEvent,
@@ -32,9 +32,16 @@ const {
 const {
   buildOpusHandoffBrief,
   getOpusGateStatus,
+  normalizeReviewerModel: normalizeServiceReviewerModel,
+  resolveCheckpointReviewer,
   saveQuotaState,
   writeOpusGateProposal,
 } = await import('../studio/daemon/opus-gate-service.mjs');
+const { computeReviewRepoFingerprint, appendReviewReceipt } = await import(
+  '../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs'
+);
+const { resolveAutonomyPillViewModel } = await import('../studio/modules/autonomy/viewmodel.mjs');
+const { buildOpusReviewPrompt, renderOpusGateBanner } = await import('../remote/pwa/src/studio-panel.mjs');
 const { createOpusGatePillRuntime } = await import('../studio/modules/opus-gate-pill.mjs');
 const { createAutonomyPillRuntime } = await import('../studio/modules/autonomy-pill.mjs');
 const {
@@ -145,12 +152,24 @@ test('v3.1 buildOpusScalpelBrief preserves claim-cited diff hunks ahead of earli
   assert.match(brief.markdown, /criticalGuard/);
 });
 
-test('2-way Opus/Codex pref parity, legacy carbon normalization, Settings L3 gate UI, and zero Opus auto-substitution', async () => {
+test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings L3 gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
   assert.equal(DEFAULT_STUDIO_PREFS.opusGateCarbonFallback, false);
   assert.equal(GATE_DEFAULT_PREFS.opusGateCarbonFallback, DEFAULT_STUDIO_PREFS.opusGateCarbonFallback);
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateModel, 'opus');
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateCarbonFallback, false);
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'codex' }).opusGateModel, 'codex');
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
+
+  // Unified quota threshold: strict `<` blocks, equality passes, missing/null is unknown (non-blocking), no dead daily-cap block
+  assert.equal(checkOpusBudget({ claude: { weeklyRemainingPct: 15 } }, { minWeeklyFloorPct: 15 }).allowed, true);
+  assert.equal(checkOpusBudget({ claude: { weeklyRemainingPct: 14.9 } }, { minWeeklyFloorPct: 15 }).allowed, false);
+  const unknownBudget = checkOpusBudget({ claude: {} }, { minWeeklyFloorPct: 15 });
+  assert.equal(unknownBudget.allowed, true);
+  assert.equal(unknownBudget.quotaUnknown, true);
+  assert.equal(
+    checkOpusBudget({ claude: { weeklyRemainingPct: 40 } }, { dailyCallsUsed: 99, dailyCap: 3 }).allowed,
+    true
+  );
 
   const settingsDom = new JSDOM('<!doctype html><html><body></body></html>');
   const settingsDoc = settingsDom.window.document;
@@ -165,8 +184,17 @@ test('2-way Opus/Codex pref parity, legacy carbon normalization, Settings L3 gat
   const segModels = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]')].map((b) =>
     b.getAttribute('data-ms-seg-val')
   );
-  assert.deepEqual(segModels, ['opus', 'codex']);
+  assert.deepEqual(segModels, ['opus', 'codex', 'split']);
   assert.equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
+  const splitHost = settingsDoc.createElement('div');
+  splitHost.appendChild(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' },
+      { L: (_zh, en) => en, doc: settingsDoc }
+    )
+  );
+  assert.equal(splitHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="split"]')?.getAttribute('aria-checked'), 'true');
+  assert.match(splitHost.textContent || '', /Split · Opus\+Codex/);
   settingsDom.window.close();
 
   const dirs = makeTempWorkspace('agy-pw-gate-');
@@ -557,4 +585,622 @@ test('tracked opus-gate skill has valid frontmatter and contracts', () => {
   assert.match(gText, /review-opus/);
   assert.match(gText, /claim-anchored `git diff -U3`/);
   assert.match(gText, /stat\.size > 0/);
+});
+
+test('Wave 1 split routing, proposal preservation, unified quota boundaries, Codex exhaustion & pill/PWA alignment', async () => {
+  assert.equal(normalizeServiceReviewerModel('split'), 'split');
+  assert.equal(normalizeServiceReviewerModel('carbon'), 'opus');
+  assert.equal(normalizeServiceReviewerModel('codex'), 'codex');
+
+  for (const opusKind of ['plan', 'brainstorm', 'architect', 'ui-review', 'review', 'stop']) {
+    assert.equal(resolveCheckpointReviewer('split', opusKind), 'opus', `split/${opusKind} -> opus`);
+  }
+  for (const codexKind of ['risk', 'debug', 'diff', 'release', 'code_audit']) {
+    assert.equal(resolveCheckpointReviewer('split', codexKind), 'codex', `split/${codexKind} -> codex`);
+  }
+  for (const subtype of ['diff', 'release', 'code_audit', 'risk']) {
+    assert.equal(resolveCheckpointReviewer('split', 'stop', { auditSubtype: subtype }), 'codex');
+    assert.equal(resolveCheckpointReviewer('split', 'review', { auditSubtype: subtype }), 'codex');
+  }
+  assert.equal(resolveCheckpointReviewer('opus', 'risk'), 'opus');
+  assert.equal(resolveCheckpointReviewer('codex', 'plan'), 'codex');
+
+  const dirs = makeTempWorkspace('agy-pw-wave1-split-');
+  try {
+    const cidRisk = 'conv_split_risk_01';
+    const cidPlan = 'conv_split_plan_02';
+    saveQuotaState(
+      {
+        claude: { fiveHourRemainingPct: 20, weeklyRemainingPct: 15 },
+        gemini: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+        codex: { fiveHourRemainingPct: 0, weeklyRemainingPct: 40 },
+      },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+    writeOpusGateProposal(
+      cidRisk,
+      {
+        kind: 'risk',
+        reason: 'High-risk daemon edit',
+        diffHash: 'split_h_risk',
+        reviewerModel: 'codex',
+        ts: 200_000,
+        dismissed: false,
+      },
+      { proposalsDir: dirs.proposalsDir }
+    );
+    writeOpusGateProposal(
+      cidPlan,
+      {
+        kind: 'plan',
+        reason: 'Architecture plan',
+        diffHash: 'split_h_plan',
+        reviewerModel: 'opus',
+        ts: 200_000,
+        dismissed: false,
+      },
+      { proposalsDir: dirs.proposalsDir }
+    );
+
+    const splitPrefs = {
+      ...DEFAULT_STUDIO_PREFS,
+      opusGateModel: 'split',
+      opusGateMinQuota5hPct: 20,
+      opusGateMinQuotaWeeklyPct: 15,
+    };
+
+    const riskStatus = getOpusGateStatus(
+      { cascadeId: cidRisk },
+      {
+        studioPrefs: splitPrefs,
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 210_000,
+      }
+    );
+    assert.equal(riskStatus.configuredModel, 'split');
+    assert.equal(riskStatus.proposal?.configuredModel, 'split');
+    assert.equal(riskStatus.proposal?.reviewerModel, 'codex');
+    assert.equal(riskStatus.proposal?.effectiveModel, 'codex');
+    assert.equal(riskStatus.proposal?.workerName, 'codex_review');
+    assert.equal(riskStatus.proposal?.recommendedModelId, 'codex-cli');
+    assert.equal(riskStatus.proposal?.quotaBlocked, true);
+    assert.equal(riskStatus.proposal?.fallbackModel, null);
+
+    const planStatus = getOpusGateStatus(
+      { cascadeId: cidPlan },
+      {
+        studioPrefs: splitPrefs,
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 210_000,
+      }
+    );
+    assert.equal(planStatus.proposal?.reviewerModel, 'opus');
+    assert.equal(planStatus.proposal?.effectiveModel, 'opus');
+    assert.equal(planStatus.proposal?.workerName, 'review-opus');
+    assert.equal(planStatus.proposal?.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(planStatus.proposal?.quotaBlocked, false);
+
+    const riskBrief = await buildOpusHandoffBrief(
+      { cascadeId: cidRisk },
+      { studioPrefs: splitPrefs, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 210_000 }
+    );
+    assert.equal(riskBrief.configuredModel, 'split');
+    assert.equal(riskBrief.reviewerModel, 'codex');
+    assert.equal(riskBrief.workerName, 'codex_review');
+    assert.equal(riskBrief.quotaBlocked, true);
+    assert.equal(riskBrief.fallbackModel, null);
+
+    const archBrief = await buildOpusHandoffBrief(
+      { cascadeId: 'conv_split_none', kind: 'architect' },
+      { studioPrefs: splitPrefs, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 210_000 }
+    );
+    assert.equal(archBrief.reviewerModel, 'opus');
+    assert.equal(archBrief.workerName, 'review-opus');
+
+    const releaseBrief = await buildOpusHandoffBrief(
+      { cascadeId: 'conv_split_none', kind: 'stop', auditSubtype: 'release' },
+      { studioPrefs: splitPrefs, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 210_000 }
+    );
+    assert.equal(releaseBrief.reviewerModel, 'codex');
+    assert.equal(releaseBrief.workerName, 'codex_review');
+
+    // Non-zero Codex pct (5%) is NOT blocked even when Claude & Gemini are 0%
+    saveQuotaState(
+      {
+        claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+        gemini: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+        codex: { fiveHourRemainingPct: 5, weeklyRemainingPct: 10 },
+      },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+    const codexLowOk = getOpusGateStatus(
+      { cascadeId: cidRisk },
+      {
+        studioPrefs: splitPrefs,
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 210_000,
+      }
+    );
+    assert.equal(codexLowOk.proposal?.reviewerModel, 'codex');
+    assert.equal(codexLowOk.proposal?.quotaBlocked, false);
+
+    // Remote PWA prompt & banner honor split routing + updated Opus turn-budget prompt
+    const opusPrompt = buildOpusReviewPrompt({ kind: 'plan', reason: 'Plan finalized' }, 'split');
+    assert.match(opusPrompt, /claude-opus-5-5-high/);
+    assert.match(opusPrompt, /<= 3/);
+    assert.match(opusPrompt, /post_message/);
+    assert.match(opusPrompt, /npm test/);
+    const codexPrompt = buildOpusReviewPrompt({ kind: 'risk', reviewerModel: 'codex', reason: 'Daemon diff' }, 'split');
+    assert.match(codexPrompt, /codex_review/);
+
+    await withDom(
+      `<!doctype html><html data-ag-ux-lang="en-US"><body>
+        <div id="antigravity.agentSidePanelInputBox">
+          <div data-lexical-editor="true"></div>
+          <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
+        </div>
+      </body></html>`,
+      `http://127.0.0.1/c/${cidRisk}`,
+      async (dom) => {
+        const host = dom.window.document.createElement('div');
+        let chosen = '';
+        renderOpusGateBanner(host, {
+          opusGate: { proposal: { id: 'p-split-1', kind: 'risk', reviewerModel: 'codex', reason: 'High-risk diff' } },
+          canWrite: true,
+          online: true,
+          studioPrefs: { opusGateMode: 'semi', opusGateModel: 'split' },
+          quota: {
+            claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+            codex: { fiveHourRemainingPct: 50, weeklyRemainingPct: 50 },
+          },
+          onReview: (_p, m) => {
+            chosen = m;
+          },
+          onDismiss: () => {},
+        });
+        host.querySelector('.rc-opus-review-btn').click();
+        assert.equal(chosen, 'codex');
+
+        const box = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
+        box.__reactFiber$test = { memoizedProps: { handleSubmit: () => {} }, return: null };
+        const rpcCalls = [];
+        dom.window.__agProjectCall = async (action, payload) => {
+          rpcCalls.push({ action, payload });
+          if (action === 'opus.status.get') {
+            return {
+              ok: true,
+              pluginInstalled: true,
+              quotaState: {
+                claude: { fiveHourRemainingPct: 60, weeklyRemainingPct: 70 },
+                codex: { fiveHourRemainingPct: 40, weeklyRemainingPct: 50 },
+              },
+              proposal: {
+                kind: 'risk',
+                reviewerModel: 'codex',
+                reason: 'High-risk edit',
+                diffHash: 'h_pill_split',
+                ts: Date.now(),
+              },
+            };
+          }
+          if (action === 'opus.handoff.build') {
+            return { ok: true, swarmPrompt: `prompt:${payload.model}` };
+          }
+          return { ok: true };
+        };
+        const spRt = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'split' } });
+        const pillRt = createOpusGatePillRuntime({ studioPrefs: spRt });
+        try {
+          pillRt.sync();
+          await new Promise((r) => setTimeout(r, 40));
+          const sig = pillRt.getSignal(cidRisk);
+          assert.equal(sig.proposal?.reviewerModel, 'codex');
+          assert.equal(sig.proposal?.model, 'codex');
+          const vm = resolveAutonomyPillViewModel({ cid: cidRisk, prefs: spRt.get(), review: sig });
+          assert.equal(vm.reviewerModel, 'codex');
+          await pillRt.runReview('risk');
+          assert.ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'codex'));
+        } finally {
+          pillRt.dispose();
+          spRt.dispose();
+        }
+      }
+    );
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Wave 1 Codex codex-review-receipts.jsonl reconciliation (PostToolUse & async Stop, negative & stale cases)', () => {
+  const dirs = makeTempWorkspace('agy-pw-codex-rcpt-');
+  const repoDir = path.join(dirs.root, 'receipt-repo');
+  const authAbs = path.join(repoDir, 'studio', 'core', 'auth.mjs');
+  const gitIn = (...args) => execFileSync('git', args, { cwd: repoDir, stdio: 'ignore' });
+  try {
+    fs.mkdirSync(path.join(repoDir, 'studio', 'core'), { recursive: true });
+    gitIn('init', '-b', 'main');
+    gitIn('config', 'user.email', 'test@example.com');
+    gitIn('config', 'user.name', 'Test User');
+    fs.writeFileSync(authAbs, 'export const v = 1;\n', 'utf8');
+    gitIn('add', '.');
+    gitIn('commit', '-m', 'init');
+
+    fs.writeFileSync(authAbs, 'export const v = 2;\nexport const guard = true;\n', 'utf8');
+    const fp1 = computeReviewRepoFingerprint(repoDir);
+    assert.ok(fp1.content_fingerprint, 'expected non-empty content_fingerprint');
+
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'codex' })
+    );
+    saveQuotaState(
+      { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+    const hookOpts = {
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
+      quotaStateFile: dirs.quotaStateFile,
+      proposalsDir: dirs.proposalsDir,
+      pluginDataDir: dirs.pluginDataDir,
+      conversationsDir: dirs.convDir,
+      now: 960_000,
+    };
+
+    const seedEdit = (cid) => {
+      evaluateHookEvent(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cid,
+          cwd: repoDir,
+          modelName: 'Gemini 4 Neon (High)',
+          toolCall: { name: 'edit_file', args: { Path: authAbs } },
+        },
+        hookOpts
+      );
+    };
+
+    // 1. Empty PostToolUse(codex_review) with NO receipt does NOT advance baseline
+    const cidNoReceipt = 'conv_rcpt_none_01';
+    seedEdit(cidNoReceipt);
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidNoReceipt,
+        cwd: repoDir,
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
+      },
+      hookOpts
+    );
+    const stopNoReceipt = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidNoReceipt, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts
+    );
+    assert.equal(stopNoReceipt.decision, 'continue', 'empty PostToolUse without receipt must NOT advance baseline');
+
+    // 2. REVISE, HOLD, and contradictory APPROVE(blocking_count > 0) receipts do NOT advance baseline
+    const badReceipts = [
+      { job_id: 'job_revise', verdict: 'REVISE', findings_count: 1, blocking_count: 1 },
+      { job_id: 'job_hold', verdict: 'HOLD', findings_count: 0, blocking_count: 0 },
+      { job_id: 'job_contradict', verdict: 'APPROVE', findings_count: 1, blocking_count: 1 },
+    ];
+    for (let i = 0; i < badReceipts.length; i += 1) {
+      const r = badReceipts[i];
+      const cidBad = `conv_rcpt_bad_${i}`;
+      seedEdit(cidBad);
+      appendReviewReceipt(
+        {
+          ...r,
+          canonical_cwd: fp1.canonical_cwd,
+          head_sha: fp1.head_sha,
+          content_fingerprint: fp1.content_fingerprint,
+          mode: 'code_review',
+          ts: 960_010 + i,
+        },
+        { stateDir: dirs.stateDir }
+      );
+      evaluateHookEvent(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cidBad,
+          cwd: repoDir,
+          toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
+        },
+        hookOpts
+      );
+      const stopBad = evaluateHookEvent(
+        { hookEventName: 'Stop', conversationId: cidBad, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' },
+        hookOpts
+      );
+      assert.equal(stopBad.decision, 'continue', `${r.job_id} must NOT advance baseline`);
+    }
+
+    // 3. Matching APPROVE + blocking_count===0 advances baseline idempotently on PostToolUse
+    const cidGoodPost = 'conv_rcpt_good_post';
+    seedEdit(cidGoodPost);
+    appendReviewReceipt(
+      {
+        job_id: 'job_approve_1',
+        canonical_cwd: fp1.canonical_cwd,
+        head_sha: fp1.head_sha,
+        content_fingerprint: fp1.content_fingerprint,
+        mode: 'code_review',
+        verdict: 'APPROVE',
+        findings_count: 0,
+        blocking_count: 0,
+        ts: 960_100,
+      },
+      { stateDir: dirs.stateDir }
+    );
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      evaluateHookEvent(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cidGoodPost,
+          cwd: repoDir,
+          toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
+        },
+        hookOpts
+      );
+    }
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'Stop', conversationId: cidGoodPost, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' },
+        hookOpts
+      ),
+      {},
+      'matching APPROVE+0 blocking receipt must satisfy Stop idempotently'
+    );
+
+    // 4. Async Stop reconciliation (no PostToolUse codex_review event) satisfies Stop using valid receipt
+    const cidAsyncStop = 'conv_rcpt_async_stop';
+    seedEdit(cidAsyncStop);
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'Stop', conversationId: cidAsyncStop, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' },
+        hookOpts
+      ),
+      {},
+      'async Stop must reconcile matching APPROVE receipt and advance baseline'
+    );
+
+    // 5. Stale post-edit fingerprint: editing file invalidates prior APPROVE receipt so Stop triggers again
+    const cidStale = 'conv_rcpt_stale_01';
+    fs.writeFileSync(authAbs, 'export const v = 3;\nexport const guard = false;\n', 'utf8');
+    const fp2 = computeReviewRepoFingerprint(repoDir);
+    assert.notEqual(fp2.content_fingerprint, fp1.content_fingerprint);
+    seedEdit(cidStale);
+    const stopStale = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidStale, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts
+    );
+    assert.equal(stopStale.decision, 'continue', 'stale fingerprint receipt must NOT approve post-edit diff');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Wave 1 split mode pre-self-skip: Opus parent skips Opus plan but remains eligible for Codex risk/debug', () => {
+  const dirs = makeTempWorkspace('agy-pw-split-ss-');
+  const hookOpts = {
+    stateDir: dirs.stateDir,
+    studioPrefsFile: dirs.studioPrefsFile,
+    quotaStateFile: dirs.quotaStateFile,
+    proposalsDir: dirs.proposalsDir,
+    pluginDataDir: dirs.pluginDataDir,
+    conversationsDir: dirs.convDir,
+    now: 970_000,
+  };
+  try {
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'split', codexPluginEnabled: true })
+    );
+    saveQuotaState(
+      {
+        claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+        codex: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+      },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+
+    const prePlan = evaluatePreflight(
+      { kind: 'plan', model: 'Claude Opus 5.5 (High)', reason: 'Plan architecture', cid: 'conv_split_ss_plan' },
+      hookOpts
+    );
+    assert.equal(prePlan.action, 'skip');
+    assert.equal(prePlan.reason, 'already_self_or_higher');
+
+    const complexPlan = `# Architecture Plan\n${'- milestone step item\n'.repeat(8)}${'x'.repeat(1300)}`;
+    const exitPlanRes = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_split_ss_exit',
+        cwd: REPO_ROOT,
+        modelName: 'Claude Opus 5.5 (High)',
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      hookOpts
+    );
+    assert.notEqual(exitPlanRes.decision, 'deny', 'Opus parent must self-skip Opus plan gate in split mode');
+
+    const preRisk = evaluatePreflight(
+      { kind: 'risk', model: 'Claude Opus 5.5 (High)', reason: 'Daemon mutation diff', cid: 'conv_split_ss_risk' },
+      hookOpts
+    );
+    assert.equal(preRisk.action, 'run_swarm');
+    assert.equal(preRisk.reviewerModel, 'codex');
+    assert.equal(preRisk.dispatchTool, 'codex_review');
+
+    const preDebug = evaluatePreflight(
+      { kind: 'debug', model: 'Claude Opus 5.5 (High)', reason: 'Repeated test failures', cid: 'conv_split_ss_debug' },
+      hookOpts
+    );
+    assert.equal(preDebug.action, 'run_swarm');
+    assert.equal(preDebug.reviewerModel, 'codex');
+    assert.equal(preDebug.dispatchTool, 'codex_review');
+
+    const cidStop = 'conv_split_ss_stop';
+    const riskAbs = path.join(REPO_ROOT, 'studio/core/auth.mjs');
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidStop,
+        cwd: REPO_ROOT,
+        modelName: 'Claude Opus 5.5 (High)',
+        toolCall: { name: 'edit_file', args: { Path: riskAbs } },
+      },
+      hookOpts
+    );
+    const stopRes = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidStop,
+        cwd: REPO_ROOT,
+        modelName: 'Claude Opus 5.5 (High)',
+        terminationReason: 'NO_TOOL_CALL',
+      },
+      {
+        ...hookOpts,
+        gitSummary: {
+          gitRoot: REPO_ROOT,
+          changedAbsFiles: [riskAbs],
+          changedRelByAbs: { [riskAbs]: 'studio/core/auth.mjs' },
+          perFileLines: { [riskAbs]: 25 },
+          changedFiles: 1,
+          changedLines: 25,
+          gitHighRisk: ['studio/core/auth.mjs'],
+          diffHash: 'split_opus_parent_risk_1',
+        },
+      }
+    );
+    assert.equal(stopRes.decision, 'continue');
+    assert.match(stopRes.reason || '', /codex_review/);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Wave 1 single-file version-only package.json bump suppresses risk while scripts/dependencies edits still trigger risk', () => {
+  const dirs = makeTempWorkspace('agy-pw-pkg-bump-');
+  const repoDir = path.join(dirs.root, 'pkg-repo');
+  const pkgPath = path.join(repoDir, 'package.json');
+  const gitIn = (...args) => execFileSync('git', args, { cwd: repoDir, stdio: 'ignore' });
+  const hookOpts = {
+    stateDir: dirs.stateDir,
+    studioPrefsFile: dirs.studioPrefsFile,
+    quotaStateFile: dirs.quotaStateFile,
+    proposalsDir: dirs.proposalsDir,
+    pluginDataDir: dirs.pluginDataDir,
+    conversationsDir: dirs.convDir,
+    now: 975_000,
+  };
+  try {
+    fs.mkdirSync(repoDir, { recursive: true });
+    gitIn('init', '-b', 'main');
+    gitIn('config', 'user.email', 'test@example.com');
+    gitIn('config', 'user.name', 'Test User');
+    const basePkg = {
+      name: 'demo-pkg',
+      version: '2.6.0',
+      scripts: { test: 'node --test' },
+      dependencies: { foo: '^1.0.0' },
+    };
+    fs.writeFileSync(pkgPath, `${JSON.stringify(basePkg, null, 2)}\n`, 'utf8');
+    gitIn('add', '.');
+    gitIn('commit', '-m', 'init');
+
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' })
+    );
+    saveQuotaState(
+      { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 } },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+
+    const bumpedPkg = { ...basePkg, version: '2.6.1' };
+    fs.writeFileSync(pkgPath, `${JSON.stringify(bumpedPkg, null, 2)}\n`, 'utf8');
+    const cidBump = 'conv_pkg_bump_only';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidBump,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        toolCall: { name: 'edit_file', args: { Path: pkgPath } },
+      },
+      hookOpts
+    );
+    const stopBump = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidBump,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        terminationReason: 'NO_TOOL_CALL',
+      },
+      hookOpts
+    );
+    assert.deepEqual(stopBump, {}, 'single-file version-only package.json bump must suppress risk');
+    assert.equal(fs.existsSync(path.join(dirs.proposalsDir, `${cidBump}.json`)), false);
+
+    const scriptsPkg = { ...bumpedPkg, scripts: { test: 'node --test', deploy: 'node deploy.mjs' } };
+    fs.writeFileSync(pkgPath, `${JSON.stringify(scriptsPkg, null, 2)}\n`, 'utf8');
+    const cidScripts = 'conv_pkg_scripts_edit';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidScripts,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        toolCall: { name: 'edit_file', args: { Path: pkgPath } },
+      },
+      hookOpts
+    );
+    const stopScripts = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidScripts,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        terminationReason: 'NO_TOOL_CALL',
+      },
+      hookOpts
+    );
+    assert.equal(stopScripts.decision, 'continue', 'package.json scripts change must still trigger risk');
+
+    const depsPkg = { ...basePkg, dependencies: { foo: '^2.0.0' } };
+    fs.writeFileSync(pkgPath, `${JSON.stringify(depsPkg, null, 2)}\n`, 'utf8');
+    const cidDeps = 'conv_pkg_deps_edit';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidDeps,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        toolCall: { name: 'edit_file', args: { Path: pkgPath } },
+      },
+      hookOpts
+    );
+    const stopDeps = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidDeps,
+        cwd: repoDir,
+        modelName: 'Gemini 4 Neon (High)',
+        terminationReason: 'NO_TOOL_CALL',
+      },
+      hookOpts
+    );
+    assert.equal(stopDeps.decision, 'continue', 'package.json dependencies change must still trigger risk');
+  } finally {
+    dirs.cleanup();
+  }
 });

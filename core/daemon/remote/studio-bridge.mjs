@@ -220,7 +220,8 @@ export function readRemoteStudioPrefs(opts = {}) {
     collapseToolDetails: p.collapseToolDetails !== false,
     stepPlanDockEnabled: p.stepPlanDockEnabled !== false,
     opusGateMode: p.opusGateMode || 'semi',
-    opusGateModel: p.opusGateModel === 'codex' ? 'codex' : 'opus',
+    opusGateModel:
+      p.opusGateModel === 'codex' ? 'codex' : p.opusGateModel === 'split' ? 'split' : 'opus',
     codexPluginEnabled: Boolean(p.codexPluginEnabled),
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
@@ -362,12 +363,19 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             summary: String(rawProp.summary || rawProp.reason || '').slice(0, 280),
             trigger: String(rawProp.trigger || rawProp.kind || ''),
             recommendedTier: String(rawProp.recommendedTier || ''),
+            reviewerModel:
+              rawProp.reviewerModel === 'codex' ? 'codex' : rawProp.reviewerModel === 'opus' ? 'opus' : '',
+            effectiveModel:
+              rawProp.effectiveModel === 'codex' ? 'codex' : rawProp.effectiveModel === 'opus' ? 'opus' : '',
+            ...(rawProp.auditSubtype ? { auditSubtype: String(rawProp.auditSubtype).slice(0, 32) } : {}),
             quotaBlocked: Boolean(rawProp.quotaBlocked),
             quotaPool: String(rawProp.quotaPool || ''),
             pool5hPct: rawProp.pool5hPct ?? null,
             poolWeeklyPct: rawProp.poolWeeklyPct ?? null,
             claude5hPct: rawProp.claude5hPct ?? null,
             claudeWeeklyPct: rawProp.claudeWeeklyPct ?? null,
+            codex5hPct: rawProp.codex5hPct ?? null,
+            codexWeeklyPct: rawProp.codexWeeklyPct ?? null,
             createdAt: Number(rawProp.createdAt || rawProp.ts || 0),
           }
         : null,
