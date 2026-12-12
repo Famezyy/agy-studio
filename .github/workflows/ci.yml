@@ -312,6 +312,48 @@ jobs:
             exit 1
           fi
 
+  ci-gate:
+    needs: [changes, preflight, test-affected, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required CI tier succeeded
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          AFFECTED_RESULT: ${{ needs.test-affected.result }}
+          FULL_RESULT: ${{ needs.test.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          FULL_MATRIX: ${{ needs.changes.outputs.full_matrix }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT} preflight=${PREFLIGHT_RESULT} code=${CODE_CHANGED} full_matrix=${FULL_MATRIX} test-affected=${AFFECTED_RESULT} test=${FULL_RESULT}"
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes job did not succeed (${CHANGES_RESULT})"
+            exit 1
+          fi
+          if [[ "$PREFLIGHT_RESULT" != "success" ]]; then
+            echo "::error::preflight job did not succeed (${PREFLIGHT_RESULT})"
+            exit 1
+          fi
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            echo "Docs-only change verified by preflight."
+            exit 0
+          fi
+          if [[ "$FULL_MATRIX" == "true" ]]; then
+            if [[ "$FULL_RESULT" != "success" ]]; then
+              echo "::error::Full macOS/Windows matrix did not succeed (${FULL_RESULT})"
+              exit 1
+            fi
+          else
+            if [[ "$AFFECTED_RESULT" != "success" ]]; then
+              echo "::error::Scoped affected test suite did not succeed (${AFFECTED_RESULT})"
+              exit 1
+            fi
+          fi
+          echo "CI gate passed."
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [stranded-branches, preflight, test]
