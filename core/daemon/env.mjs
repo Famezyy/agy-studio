@@ -131,7 +131,7 @@ export function readTextOrEmpty(p) {
 
 export function readJsonOrFallback(p, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
+    return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return fallback;
   }

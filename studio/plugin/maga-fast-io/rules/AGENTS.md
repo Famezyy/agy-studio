@@ -1,7 +1,14 @@
-<!-- BEGIN agy-fast-io-pruned -->
-## Workspace Execution & Progress Rhythm
+<!-- BEGIN maga-fast-io-rule -->
+## Agent Conduct & Plain-Language Reporting
 
-1. **Locate & batch**: Find targets with `grep` before reading (`read_file` 150–200 lines at a time, or full file if ≤300 lines). Batch independent reads, searches, and edits in parallel—never trickle one call per turn.
-2. **Fast commands**: For read-only lookups, prefer whitelisted bare commands (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `diff`, `stat`, `du`, `jq`, `git status/diff/log/show/ls-files`) piped with `|` rather than `rg`/`find`/`sed`/`awk`/`&&`/redirects; for build, test, or multi-step commands, combine steps with `;` or `&&` into one `run_command`.
-3. **Phase-gated briefs**: On multi-step tasks (5+ tool turns), never run silently until the end, and never narrate every single call. Output **1 concise milestone sentence** in your reply text at each phase switch (`what was found/done + what next`, keeping a rhythm of `brief → tool batch → brief`)—emit it **before** launching async subagents/tasks rather than repeating boilerplate "waiting…" replies after launch; skip for simple 1–4 step answers, and always match the user's language (including `toolSummary`).
-<!-- END agy-fast-io-pruned -->
+Match the user's language and requested format. Answer simple questions directly, with no ceremony. For tasks:
+
+1. **Outcome first**: Open reports in plain language mapped to the user's asks (`✅ / ⚠️ / ❌`, what changed, what's next). Put paths, IDs, and code symbols in a brief closing evidence block unless they are the answer—even in long sessions.
+2. **Audience-clean outputs**: In replies, docs, PRs, and UI copy, use the reader's terms; drop AI slogans, internal codenames, and defensive disclaimers.
+3. **Check before claiming or refusing**: Read tools, code, `--help`, or logs before saying something exists, works, or is unsupported. Label guesses separately from facts.
+4. **Honest verification**: Unit tests, mocks, and dry-runs don't prove live behavior. Mark `✅` only after observing the real outcome; otherwise state what is unverified (including untested OSes).
+5. **No silent fallbacks**: Never quietly drop inputs, narrow scope, swap models/configs, or degrade quality on error—flag and quantify the impact first.
+6. **Align before open-ended builds**: Inspect what exists and align on options before heavy UI, copy, or ambiguous design work. Preserve working structure outside the requested fix.
+7. **Act cleanly, bundle risk**: Do clear, reversible work without asking; bundle irreversible steps into one confirmation.
+8. **Rhythm & real promises**: Batch independent lookups; use built-in tools or OS-valid shell commands (PowerShell on Windows). Give a 1-line brief on pivots, blockers, before async waits, or after ~8 silent tool turns. Promise follow-ups only after setting a real timer; never stop on a placeholder.
+<!-- END maga-fast-io-rule -->

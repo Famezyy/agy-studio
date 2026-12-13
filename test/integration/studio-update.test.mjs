@@ -893,7 +893,7 @@ test('update-worker git-stable & git-edge flows: conditional npm ci, fast-forwar
   }
 });
 
-test('startStudioUpdate enforces single-flight lock, preserves --no-rules, and getStudioUpdateStatus reconciles dead workers', async () => {
+test('startStudioUpdate enforces single-flight lock, defers fastIoRulesEnabled to install time, and getStudioUpdateStatus reconciles dead workers', async () => {
   serviceMod.clearUpdateCheckCache();
   const tmp = makeTempDir('maga-upd-start-');
   const homeDir = path.join(tmp, 'home');
@@ -904,8 +904,9 @@ test('startStudioUpdate enforces single-flight lock, preserves --no-rules, and g
   fs.mkdirSync(stateDir, { recursive: true });
   createFakeRepoFiles(repoRoot, { version: '1.6.0', prebuilt: true });
 
-  // No fast-io block in AGENTS.md -> preserveNoRules should be true
-  fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# Custom user rules\n', 'utf8');
+  // Do not snapshot fastIoRulesEnabled into CLI override flags; studio/cli.mjs install
+  // resolves the latest studio-prefs.json at install time so mid-download changes survive.
+  fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ fastIoRulesEnabled: false }), 'utf8');
 
   const fetchNew = async () => ({
     ok: true,
@@ -961,7 +962,7 @@ test('startStudioUpdate enforces single-flight lock, preserves --no-rules, and g
     assert.equal(spawned[0].opts.detached, true);
     assert.equal(fs.existsSync(spawned[0].args[0]), true, 'worker copied to tmpDir');
     const jobJson = JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
-    assert.equal(jobJson.preserveNoRules, true);
+    assert.equal(jobJson.preserveNoRules, false);
     assert.equal(jobJson.preserveWithRules, false);
     assert.equal(jobJson.toVersion, '1.7.0');
 
@@ -1333,21 +1334,19 @@ test('hashLockfileDeps ignores root package version bumps while detecting real d
   }
 });
 
-test('startStudioUpdate preserves maga-fast-io opt-in plugin via preserveWithRules even without legacy AGENTS.md block', async () => {
+test('startStudioUpdate emits preserveWithRules/preserveNoRules=false so live studio-prefs.json wins at install time', async () => {
   serviceMod.clearUpdateCheckCache();
   const tmp = makeTempDir('maga-upd-fastio-');
   const homeDir = path.join(tmp, 'home');
   const stateDir = path.join(tmp, 'state');
   const tmpWorkerDir = path.join(tmp, 'wtmp');
   const repoRoot = path.join(tmp, 'prebuilt');
-  const fastIoDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'maga-fast-io');
-  fs.mkdirSync(path.join(fastIoDir, 'rules'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.gemini'), { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(fastIoDir, 'plugin.json'), '{"name":"maga-fast-io"}\n', 'utf8');
-  fs.writeFileSync(path.join(fastIoDir, 'rules', 'AGENTS.md'), '# fast-io\n', 'utf8');
   fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# Personal rules only\n', 'utf8');
   createFakeRepoFiles(repoRoot, { version: '1.6.0', prebuilt: true });
 
+  const dlBase = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0';
   const fetchNew = async () => ({
     ok: true,
     status: 200,
@@ -1358,49 +1357,50 @@ test('startStudioUpdate preserves maga-fast-io opt-in plugin via preserveWithRul
       html_url: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0',
       body: '- Fast IO plugin preservation',
       assets: [
-        {
-          name: 'agy-studio-v1.7.0-macos.tar.gz',
-          browser_download_url:
-            'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz',
-        },
-        {
-          name: 'agy-studio-v1.7.0-macos.tar.gz.sha256',
-          browser_download_url:
-            'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz.sha256',
-        },
+        { name: 'agy-studio-v1.7.0-macos.tar.gz', browser_download_url: `${dlBase}/agy-studio-v1.7.0-macos.tar.gz` },
+        { name: 'agy-studio-v1.7.0-macos.tar.gz.sha256', browser_download_url: `${dlBase}/agy-studio-v1.7.0-macos.tar.gz.sha256` },
       ],
     }),
   });
 
-  const spawned = [];
-  try {
-    const startRes = await serviceMod.startStudioUpdate(
-      {},
-      {
-        repoRoot,
-        stateDir,
-        home: homeDir,
-        tmpDir: tmpWorkerDir,
-        platform: 'darwin',
-        nodeBin: process.execPath,
-        fetchImpl: fetchNew,
-        spawnImpl: (bin, args, opts) => {
-          spawned.push({ bin, args, opts });
-          return { pid: 999992, unref: () => {} };
-        },
-        isPidAliveFn: () => true,
-        now: () => 200000,
-        readDeployMetaFn: () => ({ present: false, meta: null }),
-      }
-    );
-    assert.equal(startRes.ok, true);
-    const jobJson = JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
-    assert.equal(jobJson.preserveWithRules, true);
-    assert.equal(jobJson.preserveNoRules, false);
+  const runStart = async (nowVal, subDir, prefsObj) => {
+    serviceMod.clearUpdateCheckCache();
+    fs.mkdirSync(subDir, { recursive: true });
+    if (prefsObj) fs.writeFileSync(path.join(subDir, 'studio-prefs.json'), JSON.stringify(prefsObj), 'utf8');
+    const spawned = [];
+    const res = await serviceMod.startStudioUpdate({}, {
+      repoRoot, stateDir: subDir, home: homeDir, tmpDir: tmpWorkerDir, platform: 'darwin', nodeBin: process.execPath,
+      fetchImpl: fetchNew, isPidAliveFn: () => true, now: () => nowVal, readDeployMetaFn: () => ({ present: false, meta: null }),
+      spawnImpl: (bin, args, opts) => (spawned.push({ bin, args, opts }), { pid: 999992, unref: () => {} }),
+    });
+    assert.equal(res.ok, true);
+    return JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
+  };
 
-    // Also verify update-worker source passes --with-rules when preserveWithRules is set
+  try {
+    // Never snapshot fastIoRulesEnabled into CLI override flags across absent, explicit true, or explicit false;
+    // update-worker invokes plain `studio/cli.mjs install` so mid-download Settings edits survive.
+    const absentJob = await runStart(200000, path.join(stateDir, 'absent'));
+    assert.equal(absentJob.preserveWithRules, false);
+    assert.equal(absentJob.preserveNoRules, false);
+
+    const enabledJob = await runStart(210000, path.join(stateDir, 'enabled'), { fastIoRulesEnabled: true });
+    assert.equal(enabledJob.preserveWithRules, false);
+    assert.equal(enabledJob.preserveNoRules, false);
+
+    const fastIoDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'maga-fast-io');
+    fs.mkdirSync(path.join(fastIoDir, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(fastIoDir, 'plugin.json'), '{"name":"maga-fast-io"}\n', 'utf8');
+    fs.writeFileSync(path.join(fastIoDir, 'rules', 'AGENTS.md'), '# fast-io\n', 'utf8');
+    fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# P\n<!-- BEGIN agy-fast-io-pruned -->\nold\n<!-- END agy-fast-io-pruned -->\n', 'utf8');
+    const disabledJob = await runStart(220000, path.join(stateDir, 'disabled'), { fastIoRulesEnabled: false });
+    assert.equal(disabledJob.preserveNoRules, false);
+    assert.equal(disabledJob.preserveWithRules, false);
+
+    // Verify update-worker still keeps legacy --with-rules / --no-rules flag support for old job files
     const workerSrc = fs.readFileSync(path.join(REPO, 'studio', 'daemon', 'update-worker.mjs'), 'utf8');
     assert.match(workerSrc, /if\s*\(job\.preserveWithRules\)\s*args\.push\('--with-rules'\)/);
+    assert.match(workerSrc, /else\s+if\s*\(job\.preserveNoRules\)\s*args\.push\('--no-rules'\)/);
   } finally {
     serviceMod.clearUpdateCheckCache();
     fs.rmSync(tmp, { recursive: true, force: true });

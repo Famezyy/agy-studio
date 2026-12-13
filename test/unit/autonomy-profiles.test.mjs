@@ -128,6 +128,10 @@ async function withMockDom(dom, fn) {
 
 test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user opusGateModel, and seed fleet highWaterPct only from 0', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.autonomyProfile, 'guarded');
+  assert.equal(DEFAULT_STUDIO_PREFS.fastIoRulesEnabled, true);
+  assert.equal(sanitizeStudioPrefs({}).fastIoRulesEnabled, true);
+  assert.equal(sanitizeStudioPrefs({ fastIoRulesEnabled: false }).fastIoRulesEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ fastIoRulesEnabled: 'no' }).fastIoRulesEnabled, true);
   assert.equal('anchorsProposalsEnabled' in DEFAULT_STUDIO_PREFS, false, 'retired anchorsProposalsEnabled removed from schema');
   assert.deepEqual(Object.keys(AUTONOMY_PROFILE_PRESETS).sort(), ['fleet', 'guarded', 'solo']);
   assert.deepEqual([...AUTONOMY_PROFILE_KEYS], [
@@ -147,9 +151,15 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
     overriddenKeys: [],
   });
 
-  // Turning off resumeBannerEnabled or anchorsMode (uniform across presets) does not trigger false Custom badge
-  const quietSafety = sanitizeStudioPrefs({ resumeBannerEnabled: false, anchorsMode: 'off' });
+  // Turning off resumeBannerEnabled, anchorsMode, or fastIoRulesEnabled (independent of profiles) does not trigger false Custom badge
+  const quietSafety = sanitizeStudioPrefs({ resumeBannerEnabled: false, anchorsMode: 'off', fastIoRulesEnabled: false });
+  assert.equal(quietSafety.fastIoRulesEnabled, false);
   assert.equal(resolveAutonomyProfileState(quietSafety).isCustom, false);
+
+  // Solo/Guarded/Fleet patches never clobber fastIoRulesEnabled
+  for (const profileId of ['solo', 'guarded', 'fleet']) {
+    assert.equal('fastIoRulesEnabled' in buildAutonomyProfilePatch(profileId, quietSafety), false, `${profileId} patch preserves fastIoRulesEnabled`);
+  }
 
   // Solo patch: Review Gate off, Auto-Compact semi (longTimer only), without clobbering Resume/Anchors kill-switches
   const soloPatch = buildAutonomyProfilePatch('solo', quietSafety);
@@ -678,9 +688,14 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
       // 3. Expanding Advanced Overrides exposes fine-grained toggles (and zero retired anchorsProposalsEnabled)
       const tick = () => new Promise((r) => setTimeout(r, 0));
       const fleetSyncCalls = [];
+      const fastIoSyncCalls = [];
       const prevProjectCall = window.__agProjectCall;
       window.__agProjectCall = async (action, payload) => {
         if (action === 'fleet.plugin.sync' || action === 'syncFleetPlugin') fleetSyncCalls.push(payload);
+        if (action === 'studio.fastIo.sync') {
+          fastIoSyncCalls.push(payload);
+          return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
+        }
         return { ok: true };
       };
       try {
@@ -704,6 +719,33 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
         await tick();
         assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
         assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
+
+        // 3c. Agent Conduct & Plain-Language Reporting (fastIoRulesEnabled) switch defaults ON, syncs studio.fastIo.sync with explicit booleans, survives profile switches & standalone importConfig
+        const fastIoSw = root.querySelector('[data-ms-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
+        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Advanced Overrides');
+        assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON');
+        fastIoSw.click();
+        await tick();
+        assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
+        assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
+        assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fastIo toggle must not trigger Custom badge');
+        root.querySelector('[data-ms-profile="fleet"]').click();
+        await tick();
+        assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching autonomyProfile must not clobber fastIoRulesEnabled');
+        root.querySelector('[data-ms-profile="solo"]').click();
+        await tick();
+        assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
+        root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
+        await tick();
+        assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
+        assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });
+
+        const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
+        assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');
+        assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
+        studioPrefs.applyAutonomyProfile('solo');
+        studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true });
+        await tick();
 
         // 4. Tweaking opusGateMode inside Advanced Overrides surfaces Custom badge & Reset button without losing base profile
         root.querySelector('[data-ms-adv-body="1"] [data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();

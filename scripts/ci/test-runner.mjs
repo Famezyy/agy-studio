@@ -119,7 +119,7 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   },
   {
     match: /^studio\/plugin\/maga-fast-io\//,
-    testPattern: /(?:plugin-sync-and-pulses|install-kit|hooks-lazy-and-parity)/,
+    testPattern: /(?:plugin-sync-and-pulses|install-kit|hooks-lazy-and-parity|studio-update|autonomy-profiles|acceptance-and-anticheat)/,
   },
   {
     match: /^remote\/android\//,

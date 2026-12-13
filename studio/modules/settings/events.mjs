@@ -238,6 +238,12 @@ function syncFleetPluginByPref(enabled) {
   return desktopRpc.fleet.plugin.sync({ remove: enabled === false }, { timeoutMs: 5000 }).catch(() => null);
 }
 
+function syncFastIoPluginByPref(enabled) {
+  if (!desktopRpc.isAvailable()) return Promise.resolve(null);
+  const flag = enabled !== false;
+  return desktopRpc.studio.fastIo.sync({ remove: !flag, enabled: flag }, { timeoutMs: 5000 }).catch(() => null);
+}
+
 function syncAutonomyPluginsIfActivated(prev, after) {
   if (!desktopRpc.isAvailable()) return;
   if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
@@ -508,9 +514,12 @@ export function bindSettingsRootEvents(root, {
       } else if (act === 'reset-confirm') {
         state.resetArmed = false;
         const prevFleet = studioPrefs.get().fleetDelegationEnabled !== false;
+        const prevFastIo = studioPrefs.get().fastIoRulesEnabled !== false;
         await studioPrefs.resetAll();
         const afterFleet = studioPrefs.get().fleetDelegationEnabled !== false;
         if (prevFleet !== afterFleet) syncFleetPluginByPref(afterFleet);
+        const afterFastIo = studioPrefs.get().fastIoRulesEnabled !== false;
+        if (prevFastIo !== afterFastIo) syncFastIoPluginByPref(afterFastIo);
         state.fxPreviewSelectedByModel = buildDefaultPreviewSelectionMap(studioPrefs.get().defaultTierByFamily);
         flashToast('✓ 已恢复默认设置', '✓ Defaults restored');
       } else if (act === 'show-all-models') {
@@ -823,6 +832,17 @@ export function bindSettingsRootEvents(root, {
           } else {
             flashToast('✓ 已保存（插件同步稍后重试）', '✓ Saved (plugin sync pending)');
           }
+        } else if (key === 'fastIoRulesEnabled' && desktopRpc.isAvailable()) {
+          const res = await syncFastIoPluginByPref(nextVal);
+          const synced = Boolean(res?.ok && (nextVal ? res.installed !== false : res.installed === false));
+          if (synced) {
+            flashToast(
+              nextVal ? '✓ 已开启 Agent 行为与人话汇报（新对话自动生效）' : '✓ 已关闭 Agent 行为与人话汇报（重启后移除静态规则）',
+              nextVal ? '✓ Agent conduct & plain-language reporting enabled (applies to new chats)' : '✓ Agent conduct & plain-language reporting disabled (restart clears static rules)'
+            );
+          } else {
+            flashToast('✓ 已保存（插件同步稍后重试）', '✓ Saved (plugin sync pending)');
+          }
         } else {
           flashToast('✓ 已保存', '✓ Saved');
         }
@@ -1099,10 +1119,13 @@ export function bindSettingsRootEvents(root, {
         const text = await file.text();
         const parsed = JSON.parse(text);
         const prevFleet = studioPrefs.get().fleetDelegationEnabled !== false;
+        const prevFastIo = studioPrefs.get().fastIoRulesEnabled !== false;
         const res = await studioPrefs.importConfig(parsed);
         if (res.ok) {
           const afterFleet = studioPrefs.get().fleetDelegationEnabled !== false;
           if (prevFleet !== afterFleet) syncFleetPluginByPref(afterFleet);
+          const afterFastIo = studioPrefs.get().fastIoRulesEnabled !== false;
+          if (prevFastIo !== afterFastIo) syncFastIoPluginByPref(afterFastIo);
           flashToast('✓ 已导入配置', '✓ Config imported');
         } else {
           flashToast('配置格式无效', 'Invalid config JSON', 'error');

@@ -3,8 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
+import { readJsonOrFallback } from '../../core/daemon/env.mjs';
+import { saveStudioPrefsAsync } from '../../core/daemon/prefs-bundle.mjs';
 import { stableNodePath } from '../../core/install/paths.mjs';
+import {
+  handleFastIoRpc,
+  inspectStudioPrefsFile,
+  isFastIoPluginInstalled,
+  isLegacySelfUpdateInstall,
+  reconcileFastIoRules,
+  resolveFastIoRulesEnabled,
+  resolveInstallFastIoAction,
+} from '../../studio/daemon/fast-io-service.mjs';
 import { extractPluginHookNodeBin, syncManagedPlugin } from '../../studio/daemon/plugin-sync.mjs';
 import {
   ALWAYS_ACTIVE_HOOK_PLUGINS,
@@ -15,6 +27,8 @@ import {
   parseArgs,
   runLiveSmoke,
 } from '../../studio/smoke-live.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const STABLE_NODE = '/opt/homebrew/bin/node';
 const CURRENT_CELLAR_NODE = '/opt/homebrew/Cellar/node/26.14.0/bin/node';
@@ -481,5 +495,278 @@ test('inspectPluginPulses Case 8: post-deploy unconfirmed & shared-mode failure 
     assert.ok(sharedDead.failures.includes('plugin_pulse_unconfirmed_since_deploy(maga-anchors)'));
   } finally {
     sb.cleanup();
+  }
+});
+
+test('maga-fast-io rules/AGENTS.md & plugin.json enforce <=1800B UTF-8, LF-only, cross-platform wording, and domain neutrality', () => {
+  const pluginDir = path.join(REPO_ROOT, 'studio', 'plugin', 'maga-fast-io');
+  const rawBuf = fs.readFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'));
+  const text = rawBuf.toString('utf8');
+
+  assert.ok(rawBuf.length > 0 && rawBuf.length <= 1800, `AGENTS.md UTF-8 size ${rawBuf.length}B must be <= 1800B`);
+  assert.equal(rawBuf.includes(0x0d), false, 'AGENTS.md must be LF-only (no CRLF)');
+  assert.match(text, /^<!-- BEGIN maga-fast-io-rule -->\n/);
+  assert.match(text, /\n<!-- END maga-fast-io-rule -->\n?$/);
+
+  // Portable cross-platform wording: no Unix coreutils whitelist or rg/find/sed/awk ban
+  assert.doesNotMatch(text, /whitelisted bare commands/i);
+  assert.doesNotMatch(text, /`ls`[\s\S]*`cat`[\s\S]*`head`[\s\S]*`tail`/);
+  assert.doesNotMatch(text, /`wc`|`stat`|`du`|`jq`/);
+  assert.doesNotMatch(text, /`rg`\/`find`\/`sed`\/`awk`/);
+  assert.match(text, /PowerShell on Windows/);
+
+  // Domain neutrality on rule body (excluding plugin wrapper markers): zero MAGA/research/project-specific hardcoding
+  const body = text.replace(/^<!-- (?:BEGIN|END) maga-fast-io-rule -->\n?/gm, '');
+  assert.doesNotMatch(
+    body,
+    /\b(?:MAGA|AGY Studio|srun|sbatch|latexmk|wt:new|prefs-bundle|cdp-attach|kernel\.mjs|NeurIPS|ICML|ICLR|CVPR|PhD)\b/i
+  );
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
+  assert.equal(manifest.name, 'maga-fast-io');
+  assert.match(manifest.displayName, /Agent Conduct & Plain-Language Reporting/);
+  assert.equal(manifest.extensions?.['dev.agy-studio']?.pulse?.mode, 'stateless');
+});
+
+test('handleFastIoRpc & resolveFastIoRulesEnabled handle studio.fastIo.sync enable/disable payloads hermetically', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-fast-io-rpc-'));
+  try {
+    const pluginsDir = path.join(root, 'plugins');
+    const agentsMdPath = path.join(root, 'AGENTS.md');
+    const studioPrefsPath = path.join(root, 'studio-prefs.json');
+    fs.writeFileSync(agentsMdPath, '# Keep user rules\n', 'utf8');
+
+    // resolveFastIoRulesEnabled defaults true when absent, respects explicit false/true & explicitMode
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath }), true);
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath, explicitMode: 'disable' }), false);
+    fs.writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: false }), 'utf8');
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath }), false);
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath, explicitMode: 'enable' }), true);
+    fs.writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: true }), 'utf8');
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath }), true);
+
+    // studio.fastIo.sync: remove:false / enabled:true installs plugin without mutating AGENTS.md
+    const en1 = await handleFastIoRpc('studio.fastIo.sync', { remove: false, enabled: true }, { pluginsDir, agentsMdPath });
+    assert.equal(en1.ok, true);
+    assert.equal(en1.installed, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+    assert.equal(fs.readFileSync(agentsMdPath, 'utf8'), '# Keep user rules\n');
+
+    // remove:true removes plugin
+    const rm1 = await handleFastIoRpc('studio.fastIo.sync', { remove: true }, { pluginsDir, agentsMdPath });
+    assert.equal(rm1.ok, true);
+    assert.equal(rm1.installed, false);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+
+    // enabled:true reinstalls plugin
+    const en2 = await handleFastIoRpc('studio.fastIo.sync', { enabled: true }, { pluginsDir, agentsMdPath });
+    assert.equal(en2.ok, true);
+    assert.equal(en2.installed, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+
+    // enabled:false removes plugin
+    const rm2 = await handleFastIoRpc('studio.fastIo.sync', { enabled: false }, { pluginsDir, agentsMdPath });
+    assert.equal(rm2.ok, true);
+    assert.equal(rm2.installed, false);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+
+    // Unsupported action fails cleanly
+    const bad = await handleFastIoRpc('fastIo.plugin.unknown', {}, { pluginsDir, agentsMdPath });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /unsupported_fast_io_action/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveInstallFastIoAction & isLegacySelfUpdateInstall ignore legacy updater --no-rules without losing explicit opt-out', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-fast-io-legacy-upd-'));
+  try {
+    const stateDir = path.join(root, 'state');
+    const pluginsDir = path.join(root, 'plugins');
+    const agentsMdPath = path.join(root, 'AGENTS.md');
+    const studioPrefsPath = path.join(stateDir, 'studio-prefs.json');
+    const statusPath = path.join(stateDir, 'update-status.json');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(agentsMdPath, '# User rules\n', 'utf8');
+
+    // Absent update-status.json -> not a legacy self-update
+    assert.equal(isLegacySelfUpdateInstall({ stateDir, ppid: 4242 }), false);
+
+    // Active update worker whose PID matches ppid -> legacy self-update ignores --no-rules
+    fs.writeFileSync(statusPath, JSON.stringify({ inProgress: true, workerPid: 4242 }), 'utf8');
+    assert.equal(isLegacySelfUpdateInstall({ stateDir, ppid: 4242 }), true);
+    assert.equal(isLegacySelfUpdateInstall({ stateDir, ppid: 9999 }), false);
+
+    const legacyMissingPref = resolveInstallFastIoAction({
+      skipRulesSync: true,
+      stateDir,
+      studioPrefsPath,
+      ppid: 4242,
+    });
+    assert.deepEqual(legacyMissingPref, {
+      mode: 'auto',
+      invokedBySelfUpdate: true,
+      shouldPersist: false,
+      persistValue: null,
+      prefsStatus: 'missing',
+    });
+
+    // Combined with reconcileFastIoRules: missing pref installs default-ON and never writes opt-out
+    const installDefaultOn = reconcileFastIoRules({
+      mode: legacyMissingPref.mode,
+      agentsMdPath,
+      pluginsDir,
+      studioPrefsPath,
+    });
+    assert.equal(installDefaultOn.ok, true);
+    assert.equal(installDefaultOn.installed, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+    assert.equal(fs.existsSync(studioPrefsPath), false);
+
+    // Explicit fastIoRulesEnabled: false in studio-prefs.json stays disabled under legacy self-update
+    fs.writeFileSync(studioPrefsPath, JSON.stringify({ schemaVersion: 3, fastIoRulesEnabled: false }), 'utf8');
+    const legacyExplicitOff = resolveInstallFastIoAction({
+      skipRulesSync: true,
+      stateDir,
+      studioPrefsPath,
+      ppid: 4242,
+    });
+    assert.deepEqual(legacyExplicitOff, {
+      mode: 'auto',
+      invokedBySelfUpdate: true,
+      shouldPersist: false,
+      persistValue: null,
+      prefsStatus: 'ok',
+    });
+    const keepDisabled = reconcileFastIoRules({
+      mode: legacyExplicitOff.mode,
+      agentsMdPath,
+      pluginsDir,
+      studioPrefsPath,
+    });
+    assert.equal(keepDisabled.ok, true);
+    assert.equal(keepDisabled.installed, false);
+    assert.equal(keepDisabled.disabledByPref, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+
+    // Non-matching ppid -> honors explicit --no-rules and persists false
+    const nonMatchingPpid = resolveInstallFastIoAction({
+      skipRulesSync: true,
+      stateDir,
+      studioPrefsPath,
+      ppid: 9999,
+    });
+    assert.deepEqual(nonMatchingPpid, {
+      mode: 'disable',
+      invokedBySelfUpdate: false,
+      shouldPersist: true,
+      persistValue: false,
+      prefsStatus: 'ok',
+    });
+
+    // Finished update (inProgress: false) even with matching ppid -> honors explicit --no-rules
+    fs.writeFileSync(statusPath, JSON.stringify({ inProgress: false, workerPid: 4242 }), 'utf8');
+    assert.equal(isLegacySelfUpdateInstall({ stateDir, ppid: 4242 }), false);
+    const finishedUpdate = resolveInstallFastIoAction({
+      skipRulesSync: true,
+      stateDir,
+      studioPrefsPath,
+      ppid: 4242,
+    });
+    assert.deepEqual(finishedUpdate, {
+      mode: 'disable',
+      invokedBySelfUpdate: false,
+      shouldPersist: true,
+      persistValue: false,
+      prefsStatus: 'ok',
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('UTF-8 BOM studio-prefs.json parses cleanly without data loss, and malformed prefs block install persistence', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-fast-io-bom-prefs-'));
+  try {
+    const stateDir = path.join(root, 'state');
+    const studioPrefsPath = path.join(stateDir, 'studio-prefs.json');
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    // 1. UTF-8 BOM-prefixed studio-prefs.json is parsed consistently by env, fast-io-service, and prefs-bundle
+    const bomPayload = '\uFEFF{"schemaVersion":3,"fastIoRulesEnabled":false,"fleetDelegationEnabled":false,"codexPluginEnabled":true}';
+    fs.writeFileSync(studioPrefsPath, bomPayload, 'utf8');
+
+    const envParsed = readJsonOrFallback(studioPrefsPath, null);
+    assert.equal(envParsed?.schemaVersion, 3);
+    assert.equal(envParsed?.fastIoRulesEnabled, false);
+    assert.equal(envParsed?.fleetDelegationEnabled, false);
+    assert.equal(envParsed?.codexPluginEnabled, true);
+
+    const inspectedBom = inspectStudioPrefsFile(studioPrefsPath);
+    assert.equal(inspectedBom.status, 'ok');
+    assert.equal(inspectedBom.prefs?.fastIoRulesEnabled, false);
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath }), false);
+
+    // Saving a single field via saveStudioPrefsAsync must preserve unrelated keys from the BOM-prefixed file
+    const saveRes = await saveStudioPrefsAsync({ fastIoRulesEnabled: true }, { studioPrefsFile: studioPrefsPath });
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.prefs.fastIoRulesEnabled, true);
+    assert.equal(saveRes.prefs.fleetDelegationEnabled, false);
+    assert.equal(saveRes.prefs.codexPluginEnabled, true);
+
+    const persisted = readJsonOrFallback(studioPrefsPath, null);
+    assert.equal(persisted?.fastIoRulesEnabled, true);
+    assert.equal(persisted?.fleetDelegationEnabled, false);
+    assert.equal(persisted?.codexPluginEnabled, true);
+    assert.equal(resolveFastIoRulesEnabled({ studioPrefsPath }), true);
+
+    // 2. Malformed existing studio-prefs.json yields prefsStatus: 'unreadable' and shouldPersist: false
+    const badStateDir = path.join(root, 'bad-state');
+    const badPrefsPath = path.join(badStateDir, 'studio-prefs.json');
+    fs.mkdirSync(badStateDir, { recursive: true });
+    fs.writeFileSync(badPrefsPath, '{broken', 'utf8');
+
+    const inspectedBad = inspectStudioPrefsFile(badPrefsPath);
+    assert.equal(inspectedBad.status, 'unreadable');
+
+    const badDisable = resolveInstallFastIoAction({
+      skipRulesSync: true,
+      stateDir: badStateDir,
+      studioPrefsPath: badPrefsPath,
+      ppid: 9999,
+    });
+    assert.deepEqual(badDisable, {
+      mode: 'disable',
+      invokedBySelfUpdate: false,
+      shouldPersist: false,
+      persistValue: false,
+      prefsStatus: 'unreadable',
+    });
+
+    const badEnable = resolveInstallFastIoAction({
+      enableRulesSync: true,
+      stateDir: badStateDir,
+      studioPrefsPath: badPrefsPath,
+      ppid: 9999,
+    });
+    assert.deepEqual(badEnable, {
+      mode: 'enable',
+      invokedBySelfUpdate: false,
+      shouldPersist: false,
+      persistValue: true,
+      prefsStatus: 'unreadable',
+    });
+
+    // Non-object JSON (e.g. array) is also unreadable and never wiped
+    fs.writeFileSync(badPrefsPath, '[]', 'utf8');
+    assert.equal(inspectStudioPrefsFile(badPrefsPath).status, 'unreadable');
+    assert.equal(
+      resolveInstallFastIoAction({ skipRulesSync: true, stateDir: badStateDir, studioPrefsPath: badPrefsPath, ppid: 9999 })
+        .shouldPersist,
+      false
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

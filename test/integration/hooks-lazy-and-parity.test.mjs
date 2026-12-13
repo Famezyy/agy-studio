@@ -325,14 +325,26 @@ test('uninstall.ps1 nvm/fnm lookup parity, maga-codex plan visibility & reconcil
   assert.match(uninstallPs1, /fnm_multishells\\\*\\node\.exe/);
   assert.match(uninstallPs1, /HashSet\[string\]\(\[System\.StringComparer\]::OrdinalIgnoreCase\)/);
 
-  // 2. install-manifest.mjs + install.sh + install.ps1 expose maga-codex opt-in visibility while keeping default off
+  // 2. install-manifest.mjs + install.sh + install.ps1 expose maga-fast-io default-on and maga-codex opt-in off
   const defaultPlan = buildInstallPlan({ platform: 'darwin' });
+  assert.equal(defaultPlan.options.withRules, true);
+  assert.equal(defaultPlan.options.noRules, false);
   assert.equal(defaultPlan.options.codexPlugin, false);
-  assert.deepEqual(defaultPlan.plugins.optionalAvailable, ['maga-fast-io', 'maga-codex']);
+  assert.equal(defaultPlan.plugins.default.length, 6);
+  assert.equal(defaultPlan.plugins.default.includes('maga-fast-io'), true);
+  assert.deepEqual(defaultPlan.plugins.optionalAvailable, ['maga-codex']);
   assert.deepEqual(defaultPlan.plugins.optionalEnabled, []);
   const defaultText = formatInstallPlanText(defaultPlan);
+  assert.match(defaultText, /conduct rules \(maga-fast-io\)=enabled \(default\)/);
   assert.match(defaultText, /codex plugin=off \(opt-in\)/);
   assert.match(defaultText, /maga-codex/);
+
+  const noRulesPlan = buildInstallPlan({ platform: 'darwin', noRules: true });
+  assert.equal(noRulesPlan.options.withRules, false);
+  assert.equal(noRulesPlan.options.noRules, true);
+  assert.equal(noRulesPlan.plugins.default.length, 5);
+  assert.equal(noRulesPlan.plugins.default.includes('maga-fast-io'), false);
+  assert.match(formatInstallPlanText(noRulesPlan), /conduct rules \(maga-fast-io\)=disabled \(--no-rules\)/);
 
   const enabledPlan = buildInstallPlan({ platform: 'win32', codexPluginEnabled: true });
   assert.equal(enabledPlan.options.codexPlugin, true);
