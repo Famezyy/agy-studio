@@ -257,6 +257,7 @@ export async function landWorktreeFromReceipt(
   const lockStaleMs = Math.max(2 * landTimeoutMs + 60_000, 300_000);
   return withAsyncFileLock(lockFile, async () => {
     const listRes = await listRepoWorktreesAsync(rawRepo, { force: true, includeStats: false, convWtDir: authOpts.convWtDir });
+    if (listRes?.gitListFailed) return { ok: false, error: 'worktree_list_failed' };
     if (!listRes.ok || !Array.isArray(listRes.worktrees)) return { ok: false, error: 'not_git_repo' };
     const mainEntry = listRes.worktrees.find((w) => w.isMain) || null;
     if (!mainEntry) return { ok: false, error: 'not_git_repo' };

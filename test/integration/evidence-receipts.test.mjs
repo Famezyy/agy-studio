@@ -23,6 +23,8 @@ import {
   withAsyncFileLock,
 } from '../../studio/daemon/receipt-service.mjs';
 import { resetInboxGitCache } from '../../studio/daemon/inbox-git-scan.mjs';
+import { invalidateWorktreeListCache } from '../../core/daemon/worktrees.mjs';
+import { resolveCommonGitDirAsync } from '../../core/shared/git-paths.mjs';
 import {
   getTopbarVerifyLandStatus,
   handleVerifyLandRpc,
@@ -1316,6 +1318,99 @@ test('Collision scan fails closed (no cache) when scan fails or throws, and land
   } finally {
     resetVerifyLandCache();
     resetInboxGitCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Cold git worktree list failure fails closed in getTopbarVerifyLandStatus (never cached false-clear) and rejects landWorktreeFromReceipt', async () => {
+  const tmp = mkTmp('agy-cold-wt-list-fail-');
+  resetVerifyLandCache();
+  resetInboxGitCache();
+  invalidateWorktreeListCache();
+  try {
+    const sb = setupSandboxRepoWithWorktree(tmp, { branch: 'feat/cold-list-fail' });
+    const stateDir = path.join(tmp, 'state');
+    const brainDir = path.join(tmp, 'brain');
+    const convWtDir = path.join(stateDir, 'conv-worktrees');
+    const nativeProjectsDir = path.join(tmp, 'native-projects');
+    const conversationsDir = path.join(tmp, 'conversations');
+    for (const d of [convWtDir, nativeProjectsDir, conversationsDir]) fs.mkdirSync(d, { recursive: true });
+
+    fs.writeFileSync(path.join(sb.wtDir, 'feature.mjs'), 'export const v = 1;\n', 'utf8');
+    gitSync(sb.wtDir, ['add', 'feature.mjs']);
+    gitSync(sb.wtDir, ['commit', '-m', 'feat: cold worktree list failure']);
+    const wtHead = gitSync(sb.wtDir, ['rev-parse', 'HEAD']);
+
+    const cid = '99999999-9999-4999-8999-999999999902';
+    fs.writeFileSync(
+      path.join(convWtDir, `${cid}.json`),
+      JSON.stringify({ worktreePath: sb.wtDir, repoRoot: sb.repoDir, branch: 'feat/cold-list-fail', updatedAt: Date.now() }),
+      'utf8'
+    );
+    writeTranscript(brainDir, cid, [
+      { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-01T10:00:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test', Cwd: sb.wtDir } }] },
+      { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-01T10:00:02Z', content: 'Command exited with code 0.\nAll green' },
+    ]);
+
+    const t0 = 1_770_001_000_000;
+    const baseOpts = { stateDir, brainDir, convWtDir, nativeProjectsDir, conversationsDir, authorizedDirs: [sb.repoDir], allowUnregistered: true };
+
+    // Simulate cold `git worktree list --porcelain -z` failure on main repo while common-dir resolution succeeds
+    const mainHeadPath = path.join(sb.repoDir, '.git', 'HEAD');
+    const origMainHead = fs.readFileSync(mainHeadPath, 'utf8');
+    await resolveCommonGitDirAsync(sb.repoDir);
+    invalidateWorktreeListCache(sb.repoDir);
+    fs.writeFileSync(mainHeadPath, 'corrupt-head-for-list-failure\n', 'utf8');
+    try {
+      const first = await getTopbarVerifyLandStatus(
+        { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+        { ...baseOpts, now: t0 }
+      );
+      assert.equal(first.ok, true);
+      assert.equal(first.isLinkedWorktree, true);
+      assert.equal(first.canLand, false);
+      assert.equal(first.collisionScanStatus, 'failed');
+      assert.equal(first.collisionScanFailed, true);
+      assert.equal(first.fromCache, false);
+
+      // Second call within 15s TTL must ALSO fail closed and never serve a cached false-clear
+      const second = await getTopbarVerifyLandStatus(
+        { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+        { ...baseOpts, now: t0 + 1000 }
+      );
+      assert.equal(second.ok, true);
+      assert.equal(second.isLinkedWorktree, true);
+      assert.equal(second.canLand, false);
+      assert.equal(second.collisionScanStatus, 'failed');
+      assert.equal(second.collisionScanFailed, true);
+      assert.equal(second.fromCache, false);
+
+      // Landing must explicitly fail closed with worktree_list_failed
+      const landRes = await landWorktreeFromReceipt(
+        { repoRoot: sb.repoDir, worktreePath: sb.wtDir, mode: 'merge', expectedHeadSha: wtHead },
+        { stateDir, convWtDir, authorizedDirs: [sb.repoDir], allowUnregistered: true, activeConversationCids: [] }
+      );
+      assert.equal(landRes.ok, false);
+      assert.equal(landRes.error, 'worktree_list_failed');
+    } finally {
+      fs.writeFileSync(mainHeadPath, origMainHead, 'utf8');
+    }
+
+    // Once main HEAD recovers, next status call within TTL immediately succeeds without stale cached failure
+    const recovered = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, now: t0 + 2000 }
+    );
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.isLinkedWorktree, true);
+    assert.equal(recovered.canLand, true);
+    assert.equal(recovered.collisionScanStatus, 'ok');
+    assert.equal(recovered.collisionScanFailed, false);
+    assert.equal(recovered.fromCache, false);
+  } finally {
+    resetVerifyLandCache();
+    resetInboxGitCache();
+    invalidateWorktreeListCache();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

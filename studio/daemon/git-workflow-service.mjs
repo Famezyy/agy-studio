@@ -63,6 +63,7 @@ export const GIT_WORKFLOW_PLUGIN_FILES = Object.freeze([
   'lib/core.gen.mjs',
   'hooks/lib/core.gen.mjs',
   'lib/secret-scanner.mjs',
+  'lib/t0-consent.mjs',
   'lib/t0-guards.mjs',
   'bin/wt.mjs',
 ]);
@@ -76,6 +77,7 @@ const REQUIRED_PLUGIN_FILES = [
   'lib/core.gen.mjs',
   'hooks/lib/core.gen.mjs',
   'lib/secret-scanner.mjs',
+  'lib/t0-consent.mjs',
   'lib/t0-guards.mjs',
   'bin/wt.mjs',
 ];

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
@@ -536,6 +537,84 @@ test('anchor-guard PreInvocation injects saved guidelines once per hash, matches
       hookOpts
     );
     assert.deepEqual(memOff, {}, 'conversationMemoryEnabled: false must disable guideline injection');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('anchor-guard PreInvocation re-injects saved working guidelines once per completed auto-compact generation', () => {
+  const fx = makeTempFixture('wg-compact-reinject-');
+  try {
+    initGitRepo(fx.repoDir);
+    const cid = 'cid-compact-gl-01';
+    const storeOpts = { stateDir: fx.stateDir, antigravityDir: fx.antigravityDir, now: 1_750_000_000_000 };
+    saveWorkingGuideline({ text: 'Always verify invariants before merging', scope: 'project', repoRoot: fx.repoDir }, storeOpts);
+    saveWorkingGuideline({ text: 'Keep reports outcome-first', scope: 'global' }, storeOpts);
+
+    const dbPath = path.join(fx.conversationsDir, `${cid}.db`);
+    const runDb = (fn) => {
+      const db = new DatabaseSync(dbPath);
+      try {
+        fn(db);
+      } finally {
+        db.close();
+      }
+    };
+    runDb((db) => {
+      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);');
+      db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(0, 14, 3);
+    });
+
+    const hookOpts = {
+      stateDir: fx.stateDir,
+      antigravityDir: fx.antigravityDir,
+      brainDir: fx.brainDir,
+      conversationsDir: fx.conversationsDir,
+      pluginDataDir: fx.pluginDataDir,
+    };
+    const payload = { hookEventName: 'PreInvocation', conversationId: cid, cwd: fx.repoDir };
+
+    // 1. Hop 0 (no completed compaction checkpoint yet): injects saved guidelines
+    const hop0 = evaluatePreInvocationCharterSync(payload, hookOpts);
+    const hop0Gl = (hop0.injectSteps || []).filter((s) =>
+      String(s?.systemMessage?.systemMessage || '').startsWith('[AGY Studio · Saved Working Guidelines]')
+    );
+    assert.equal(hop0Gl.length, 1, 'Hop 0 must inject saved working guidelines');
+    assert.match(hop0Gl[0].systemMessage.systemMessage, /Always verify invariants before merging/);
+
+    // 2. Turn 2 in the same generation (including while a checkpoint is still in-progress status=1): deduplicates
+    const turn2 = evaluatePreInvocationCharterSync(payload, hookOpts);
+    assert.deepEqual(turn2, {}, 'same compaction generation must suppress duplicate guideline injection');
+    runDb((db) => {
+      db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(12, 23, 1);
+    });
+    const inProgressCp = evaluatePreInvocationCharterSync(payload, hookOpts);
+    assert.deepEqual(inProgressCp, {}, 'incomplete compaction checkpoint (status != 3) must not re-inject yet');
+
+    // 3. Compaction checkpoint completes (step_type: 23, status: 3) -> re-injects ONCE for new generation
+    runDb((db) => {
+      db.prepare('UPDATE steps SET status = 3 WHERE idx = 12').run();
+    });
+    const postCompact1 = evaluatePreInvocationCharterSync(payload, hookOpts);
+    const postCompact1Gl = (postCompact1.injectSteps || []).filter((s) =>
+      String(s?.systemMessage?.systemMessage || '').startsWith('[AGY Studio · Saved Working Guidelines]')
+    );
+    assert.equal(postCompact1Gl.length, 1, 'completed compaction checkpoint must re-inject saved working guidelines once');
+    assert.match(postCompact1Gl[0].systemMessage.systemMessage, /Keep reports outcome-first/);
+
+    // 4. Subsequent turn in the same post-compact generation deduplicates cleanly
+    const postCompact2 = evaluatePreInvocationCharterSync(payload, hookOpts);
+    assert.deepEqual(postCompact2, {}, 'follow-up turn after compaction re-injection must deduplicate');
+
+    // 5. A second compaction generation (idx: 28) re-injects once again
+    runDb((db) => {
+      db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(28, 23, 3);
+    });
+    const postCompactGen2 = evaluatePreInvocationCharterSync(payload, hookOpts);
+    const postCompactGen2Gl = (postCompactGen2.injectSteps || []).filter((s) =>
+      String(s?.systemMessage?.systemMessage || '').startsWith('[AGY Studio · Saved Working Guidelines]')
+    );
+    assert.equal(postCompactGen2Gl.length, 1, 'second compaction generation must re-inject once again');
   } finally {
     fx.cleanup();
   }

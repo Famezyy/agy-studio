@@ -119,9 +119,14 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
   }
 
   let collisions = [];
-  let collisionScanStatus = receipt.repoRoot && receipt.isLinkedWorktree ? 'ok' : 'not_applicable';
-  let collisionScanError = '';
-  if (receipt.repoRoot && receipt.isLinkedWorktree) {
+  const worktreeListFailed = Boolean(receipt.worktreeListFailed);
+  let collisionScanStatus = worktreeListFailed
+    ? 'failed'
+    : receipt.repoRoot && receipt.isLinkedWorktree
+      ? 'ok'
+      : 'not_applicable';
+  let collisionScanError = worktreeListFailed ? 'worktree_list_failed' : '';
+  if (!worktreeListFailed && receipt.repoRoot && receipt.isLinkedWorktree) {
     try {
       const scanRes = await scanInboxGitLayerAsync({
         authorizedDirs: opts.authorizedDirs || [receipt.repoRoot],
@@ -157,6 +162,9 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
   const antiCheatViolations = Array.isArray(receipt.antiCheat?.violations) ? receipt.antiCheat.violations : [];
   const antiCheatPassed = receipt.antiCheat?.available ? Boolean(receipt.antiCheat.passed) : true;
   const blockReasons = Array.isArray(receipt.landEligibility?.reasons) ? [...receipt.landEligibility.reasons] : [];
+  if (worktreeListFailed && !blockReasons.includes('worktree_list_failed')) {
+    blockReasons.push('worktree_list_failed');
+  }
   const out = {
     ok: true,
     cid: receipt.cid || '',
@@ -179,7 +187,7 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     antiCheatAvailable: Boolean(receipt.antiCheat?.available),
     antiCheatPassed,
     antiCheatViolations,
-    canLand: Boolean(receipt.landEligibility?.canLand),
+    canLand: Boolean(receipt.landEligibility?.canLand) && !worktreeListFailed,
     recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
     blockReasons,
     collisions,

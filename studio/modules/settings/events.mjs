@@ -187,12 +187,21 @@ function callGuidelinesRpc(method, payload = {}, opts = {}) {
   return Promise.resolve({ ok: false, error: 'rpc_unavailable' });
 }
 
+function resolveGuidelinesRepoRoot(state) {
+  const override = typeof state?.guidelinesRepoOverride === 'string' ? state.guidelinesRepoOverride.trim() : '';
+  return override || resolveActiveWorkspacePath() || '';
+}
+
 export function loadWorkingGuidelinesIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
   if (!state || viewName !== 'working-guidelines') return;
   const scope = state.guidelinesScope === 'global' ? 'global' : 'project';
-  const repoRoot = resolveActiveWorkspacePath() || '';
+  const repoRoot = resolveGuidelinesRepoRoot(state);
   const loadKey = `${scope}|${repoRoot}`;
   if (!force && (state._guidelinesLoadedKey === loadKey || (state.guidelinesLoading && state._guidelinesLoadingKey === loadKey))) return;
+  if (scope === 'project' && repoRoot && state.guidelinesData?.repoRoot && state.guidelinesData.repoRoot !== repoRoot) {
+    state.guidelinesData = null;
+    state.guidelinesUndo = null;
+  }
   if (!desktopRpc.isAvailable?.()) return;
   state.guidelinesLoading = true;
   state._guidelinesLoadingKey = loadKey;
@@ -593,7 +602,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       if (glRevealBtn) {
         if (!hasRpc()) { flashPartial(); return; }
         const targetPath = attr(glRevealBtn, 'data-ms-gl-reveal') || '';
-        const dirPath = attr(glRevealBtn, 'data-ms-gl-reveal-dir') || state.guidelinesData?.repoRoot || resolveActiveWorkspacePath() || '';
+        const dirPath = attr(glRevealBtn, 'data-ms-gl-reveal-dir') || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
         if (!targetPath) return;
         const res = await desktopRpc.host?.file?.reveal?.({ targetPath, ...(dirPath ? { dirPath } : {}) }, { timeoutMs: 8000 });
         if (!res?.ok) flashToast('无法打开文件位置', 'Could not reveal file', 'error');
@@ -639,7 +648,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         if (!hasRpc()) { flashPartial(); return; }
         if (state.guidelinesBusy) return;
         const fingerprint = attr(glDismissRotBtn, 'data-ms-gl-dismiss-rot') || '';
-        const repoRoot = attr(glDismissRotBtn, 'data-ms-gl-rot-repo') || state.guidelinesData?.repoRoot || resolveActiveWorkspacePath() || '';
+        const repoRoot = attr(glDismissRotBtn, 'data-ms-gl-rot-repo') || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
         if (!fingerprint) return;
         state.guidelinesBusy = true;
         rerender();
@@ -721,7 +730,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           const sugg = state.guidelinesData?.pendingSuggestion;
           if (!sugg) return;
           const targetScope = sugg.scope || state.guidelinesScope || 'project';
-          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveActiveWorkspacePath() || '';
+          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
           state.guidelinesBusy = true;
           rerender();
           let res = null;
@@ -772,7 +781,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           if (state.guidelinesBusy) return;
           const sugg = state.guidelinesData?.pendingSuggestion;
           if (!sugg) return;
-          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveActiveWorkspacePath() || '';
+          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
           state.guidelinesBusy = true;
           rerender();
           let res = null;

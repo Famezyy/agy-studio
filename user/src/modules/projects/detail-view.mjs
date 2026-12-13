@@ -343,7 +343,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     if (typeof settingsApi?.openDrawer === 'function') {
       let opened = false;
       try {
-        opened = settingsApi.openDrawer('working-guidelines') !== false;
+        opened = settingsApi.openDrawer('working-guidelines', { repoRoot: project?.dirPath || '' }) !== false;
       } catch {}
       if (!opened) {
         try {

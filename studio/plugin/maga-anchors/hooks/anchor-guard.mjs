@@ -2,8 +2,8 @@
 /**
  * Zero-External-Dep Antigravity Hook Engine for `maga-anchors` (`PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop`).
  *
- * Pillar 1: Counts compaction generation `G` (`step_type = 23` / `CHECKPOINT`) at `Stop` and queues zero-model-token
- *           `metadata.user_markdown` handoff notices for `PreInvocation` `injectSteps` delivery when `G >= 3`.
+ * Pillar 1: Tracks compaction checkpoints (`step_type = 23` / `CHECKPOINT`) for silent post-compaction memory
+ *           re-anchoring and saved working-guidelines injection via `PreInvocation` `injectSteps`.
  * Pillar 2: Zero-LLM `.agents/locks.json` `PreToolUse` `force_ask` speed-bump guard + deterministic `>= 3`
  *           consecutive failure-signature escalation to `opus-gate` `debug`.
  * (Heuristic transcript correction-proposal extraction was retired in AGY Studio v2.0.)
@@ -1226,7 +1226,7 @@ function normGuidelinePath(rawPath) {
   return CASE_INSENSITIVE_FS || /^[a-z]:\//i.test(resolved) ? resolved.toLowerCase() : resolved;
 }
 
-function evaluateSavedWorkingGuidelines(payload, paths, state) {
+function evaluateSavedWorkingGuidelines(payload, paths, state, completedCheckpointIdx = -1) {
   const doc = paths?.stateDir ? readJsonSafe(path.join(paths.stateDir, 'working-guidelines-prefs.json'), null) : null;
   const rawItems = Array.isArray(doc?.items) ? doc.items : [];
   if (rawItems.length === 0) return null;
@@ -1261,7 +1261,8 @@ function evaluateSavedWorkingGuidelines(payload, paths, state) {
     active.push(clean);
   }
   if (active.length === 0) return null;
-  const hash = sha1Short(active.map((t) => t.toLowerCase()).sort().join('\n'));
+  const genKey = Number.isInteger(completedCheckpointIdx) && completedCheckpointIdx >= 0 ? completedCheckpointIdx : -1;
+  const hash = `${genKey}:${sha1Short(active.map((t) => t.toLowerCase()).sort().join('\n'))}`;
   if (state.injectedGuidelinesHash === hash) return null;
   const lines = ['[AGY Studio · Saved Working Guidelines]'];
   let totalLen = lines[0].length;
@@ -1306,16 +1307,15 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
         injectSteps.push({ systemMessage: { systemMessage: msg } });
       }
     }
-    const guidelinesStep = evaluateSavedWorkingGuidelines(payload, paths, state);
-    if (guidelinesStep) {
-      dirty = true;
-      injectSteps.push(guidelinesStep);
-    }
-
     const reanchorMod = loadModSync('reanchor');
     const reanchor = reanchorMod.evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
     if (reanchor.dirty) dirty = true;
     if (reanchor.step) injectSteps.push(reanchor.step);
+    const guidelinesStep = evaluateSavedWorkingGuidelines(payload, paths, state, reanchor.completedCheckpointIdx);
+    if (guidelinesStep) {
+      dirty = true;
+      injectSteps.push(guidelinesStep);
+    }
     const escort = reanchorMod.evaluateOptInRepoEscort(cid, paths, state, opts);
     if (escort.dirty) dirty = true;
     if (escort.step) injectSteps.push(escort.step);

@@ -209,11 +209,16 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
     {}
   );
 
-  // Restore t0-guards ONLY while keeping secret-scanner sabotaged -> non-commit/push run_command succeeds
+  // Restore t0-guards + t0-consent ONLY while keeping secret-scanner sabotaged -> non-commit/push run_command succeeds & T0 guard fires
+  fs.copyFileSync(path.join(srcPluginDir, 'lib', 't0-consent.mjs'), path.join(libDir, 't0-consent.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'lib', 't0-guards.mjs'), path.join(libDir, 't0-guards.mjs'));
   assert.deepEqual(
     runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'git status', Cwd: tmp } } }),
     { decision: 'allow' }
+  );
+  assert.equal(
+    runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'kubectl delete pod trainer-0', Cwd: tmp } } }).decision,
+    'force_ask'
   );
 });
 
@@ -783,6 +788,7 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
 
   const cid = 'conv_k8s_cleanup_1';
   const t0 = 1_750_000_000_000;
+  const okToolResult = { output: 'Command exited with code 0' };
   const runCmd = (hookEventName, commandLine, extra = {}) =>
     evaluateHookPayloadDetailed(
       {
@@ -790,6 +796,12 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
         conversationId: extra.cid ?? cid,
         cwd: repoDir,
         toolCall: { name: 'run_command', args: { CommandLine: commandLine, Cwd: repoDir } },
+        ...(hookEventName === 'PostToolUse' && !('toolResult' in extra)
+          ? { toolResult: okToolResult }
+          : extra.toolResult !== undefined
+            ? { toolResult: extra.toolResult }
+            : {}),
+        ...(extra.payloadExtra || {}),
       },
       { stateDir, now: extra.now ?? t0, ...(extra.opts || {}) }
     );
@@ -819,6 +831,7 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
       conversationId: liveCid,
       cwd: repoDir,
       toolCall: { name: 'run_command', args: { CommandLine: k8sCmd1, Cwd: repoDir } },
+      toolResult: okToolResult,
     }),
     {}
   );
@@ -838,14 +851,13 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
   assert.equal(allowedRepeat.result.decision, 'allow');
   assert.equal(allowedRepeat.forceAskEvent, undefined);
 
-  // Different namespace, different host, different kind, different cid, expired TTL -> ALL force_ask
+  // Different namespace, different host, different kind, different cid -> ALL force_ask
   assert.equal(runCmd('PreToolUse', 'kubectl delete pod trainer-1 -n prod', { now: t0 + 1000 }).result.decision, 'force_ask');
   assert.equal(runCmd('PreToolUse', 'ssh k8s-2 "kubectl delete pod trainer-1 -n train-ns"', { now: t0 + 1000 }).result.decision, 'force_ask');
   assert.equal(runCmd('PreToolUse', 'kubectl delete job eval-1 -n train-ns', { now: t0 + 1000 }).result.decision, 'force_ask');
   assert.equal(runCmd('PreToolUse', k8sCmd2, { cid: 'conv_k8s_other_2', now: t0 + 1000 }).result.decision, 'force_ask');
-  assert.equal(runCmd('PreToolUse', k8sCmd2, { now: t0 + T0_CONSENT_TTL_MS + 1 }).result.decision, 'force_ask');
 
-  // Compound smuggling MUST NOT bypass non-consentable T0 guards or git guardrails
+  // Compound smuggling MUST NOT bypass non-consentable T0 guards or git guardrails (while consent is still valid)
   assert.equal(runCmd('PreToolUse', `${k8sCmd2} && rm -rf ~/.ssh`, { now: t0 + 1000 }).result.decision, 'force_ask');
   assert.equal(
     runCmd('PreToolUse', `${k8sCmd2} && git push --force origin main`, {
@@ -854,6 +866,9 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
     }).result.decision,
     'deny'
   );
+
+  // Expired TTL -> force_ask
+  assert.equal(runCmd('PreToolUse', k8sCmd2, { now: t0 + T0_CONSENT_TTL_MS + 1 }).result.decision, 'force_ask');
 
   // Never-consentable commands remain force_ask even after PostToolUse
   for (const neverCmd of ['rm -rf ~/.ssh', 'ssh gpu1 "rsync -a --delete ./src/ /data1/proj"', 'ssh gpu1 "kill -9 -1"']) {
@@ -869,6 +884,7 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
   assert.equal(runCmd('PreToolUse', 'scancel 654321', { now: t0 + 2200 }).result.decision, 'force_ask');
 
   // Guarded remote pkill scopes to exact host + pattern; dedicated host allows explicit PGID kill
+  assert.equal(runCmd('PreToolUse', 'ssh gpu1 "pkill -f \'python\'"', { now: t0 + 2950 }).result.decision, 'force_ask');
   assert.deepEqual(runCmd('PostToolUse', 'ssh gpu1 "pkill -f \'python\'"', { now: t0 + 3000 }).result, {});
   assert.equal(runCmd('PreToolUse', 'ssh gpu1 "pkill -f \'python\'"', { now: t0 + 3100 }).result.decision, 'allow');
   assert.equal(runCmd('PreToolUse', 'ssh gpu2 "pkill -f \'python\'"', { now: t0 + 3100 }).result.decision, 'force_ask');
@@ -884,6 +900,104 @@ test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate f
     }).result.decision,
     'force_ask'
   );
+
+  // 2b. Security P1(a): Failed, denied, pending/background, empty {}, missing toolResult, or unprompted PostToolUse NEVER grants consent;
+  //     cached repeat at minute 9 MUST NOT renew TTL past minute 10.
+  const secCid = 'conv_t0_sec_p1a_1';
+  const podCmd = 'kubectl delete pod p';
+  assert.deepEqual(runCmd('PostToolUse', podCmd, { cid: secCid, now: t0 }).result, {});
+  assert.equal(runCmd('PreToolUse', podCmd, { cid: secCid, now: t0 + 100 }).result.decision, 'force_ask');
+  for (const [label, extra] of [
+    ['isError', { toolResult: { isError: true, output: 'Command exited with code 0' } }],
+    ['exitCode1', { toolResult: { output: 'Exit code: 1\nforbidden' } }],
+    ['denied', { toolResult: okToolResult, payloadExtra: { denied: true } }],
+    ['bgTask', { toolResult: { output: 'Tool is running as a background task with task id: task-9' } }],
+    ['emptyObj', { toolResult: {} }],
+    ['missingToolResult', { toolResult: undefined }],
+  ]) {
+    assert.equal(runCmd('PreToolUse', podCmd, { cid: secCid, now: t0 + 200 }).result.decision, 'force_ask', `pre (${label})`);
+    assert.deepEqual(runCmd('PostToolUse', podCmd, { cid: secCid, now: t0 + 300, ...extra }).result, {});
+    assert.equal(
+      runCmd('PreToolUse', podCmd, { cid: secCid, now: t0 + 400 }).result.decision,
+      'force_ask',
+      `PostToolUse (${label}) must NEVER grant consent`
+    );
+  }
+  // Grant real consent at t0 + 1000, repeat at minute 9 (+540_000ms), verify expiry at minute 10 + 1ms
+  const grantTs = t0 + 1000;
+  assert.equal(runCmd('PreToolUse', podCmd, { cid: secCid, now: grantTs }).result.decision, 'force_ask');
+  assert.deepEqual(runCmd('PostToolUse', podCmd, { cid: secCid, now: grantTs }).result, {});
+  assert.equal(runCmd('PreToolUse', podCmd, { cid: secCid, now: grantTs + 9 * 60 * 1000 }).result.decision, 'allow');
+  assert.deepEqual(runCmd('PostToolUse', podCmd, { cid: secCid, now: grantTs + 9 * 60 * 1000 }).result, {});
+  assert.equal(
+    runCmd('PreToolUse', podCmd, { cid: secCid, now: grantTs + T0_CONSENT_TTL_MS + 1 }).result.decision,
+    'force_ask',
+    'cached repeat at minute 9 must NOT extend 10m TTL'
+  );
+
+  // 2c. Security P1(b): Kubernetes hardening — named pod consent never expands to --all, -nprod, -l, --dry-run, or delete all --all -A
+  const k8sCid = 'conv_t0_sec_p1b_1';
+  // --dry-run=client MUST NOT grant consent even after successful PostToolUse
+  assert.equal(runCmd('PreToolUse', 'kubectl delete pod p --dry-run=client', { cid: k8sCid, now: t0 }).result.decision, 'force_ask');
+  assert.deepEqual(runCmd('PostToolUse', 'kubectl delete pod p --dry-run=client', { cid: k8sCid, now: t0 + 100 }).result, {});
+  assert.equal(runCmd('PreToolUse', podCmd, { cid: k8sCid, now: t0 + 200 }).result.decision, 'force_ask');
+  // Grant consent for `kubectl delete pod p`
+  assert.deepEqual(runCmd('PostToolUse', podCmd, { cid: k8sCid, now: t0 + 300 }).result, {});
+  assert.equal(runCmd('PreToolUse', 'kubectl delete pod p2', { cid: k8sCid, now: t0 + 400 }).result.decision, 'allow');
+  for (const blockedK8s of [
+    'kubectl delete pods --all',
+    'kubectl delete pod p -nprod',
+    'kubectl delete pods -l app=train',
+    'kubectl delete pod p --dry-run=client',
+    'kubectl delete all --all -A',
+  ]) {
+    assert.equal(
+      runCmd('PreToolUse', blockedK8s, { cid: k8sCid, now: t0 + 500 }).result.decision,
+      'force_ask',
+      `cached pod consent must NOT allow '${blockedK8s}'`
+    );
+  }
+  assert.deepEqual(runCmd('PostToolUse', 'kubectl delete all --all -A', { cid: k8sCid, now: t0 + 600 }).result, {});
+  assert.equal(runCmd('PreToolUse', 'kubectl delete all --all -A', { cid: k8sCid, now: t0 + 700 }).result.decision, 'force_ask');
+
+  // 2d. Security P1(c): Command/process substitutions smuggled alongside consented command or standalone
+  for (const subCmd of [
+    'kubectl delete pod p; echo $(ssh gpu1 "kill -9 -1")',
+    'kubectl delete pod p; echo `rm -rf ~/.ssh`',
+    'kubectl delete pod p; echo $(date)',
+    'echo $(ssh gpu1 "kill -9 -1")',
+    'echo `rm -rf ~/.ssh`',
+  ]) {
+    assert.equal(
+      runCmd('PreToolUse', subCmd, { cid: k8sCid, now: t0 + 800 }).result.decision,
+      'force_ask',
+      `substitution command must force_ask: ${subCmd}`
+    );
+  }
+  assert.equal(
+    runCmd('PreToolUse', "echo '$(rm -rf ~/.ssh)'", { cid: k8sCid, now: t0 + 800 }).result.decision,
+    'allow',
+    'single-quoted literal substitution text remains allow'
+  );
+
+  // 2e. Security P1(d): SSH destination-override flags (-o, -F, -S, bundled) MUST NOT reuse cached `ssh gpu1 scancel 42` consent
+  const sshCid = 'conv_t0_sec_p1d_1';
+  assert.equal(runCmd('PreToolUse', 'ssh gpu1 scancel 42', { cid: sshCid, now: t0 }).result.decision, 'force_ask');
+  assert.deepEqual(runCmd('PostToolUse', 'ssh gpu1 scancel 42', { cid: sshCid, now: t0 + 100 }).result, {});
+  assert.equal(runCmd('PreToolUse', 'ssh gpu1 scancel 42', { cid: sshCid, now: t0 + 200 }).result.decision, 'allow');
+  for (const overrideSsh of [
+    'ssh -o HostName=gpu2 gpu1 scancel 42',
+    'ssh -oHostName=gpu2 gpu1 scancel 42',
+    'ssh -F /tmp/cfg gpu1 scancel 42',
+    'ssh -ttF/tmp/cfg gpu1 scancel 42',
+    'ssh -S /tmp/sock gpu1 scancel 42',
+  ]) {
+    assert.equal(
+      runCmd('PreToolUse', overrideSsh, { cid: sshCid, now: t0 + 300 }).result.decision,
+      'force_ask',
+      `SSH override must NOT reuse cached host consent: ${overrideSsh}`
+    );
+  }
 
   // 3. hooks.json PostToolUse schema & macOS/Windows pinning parity
   const rawHooksText = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'hooks.json'), 'utf8');

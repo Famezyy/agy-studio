@@ -877,8 +877,11 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
       const scopes = extractT0ConsentScopes(t0Hit);
       const stateDir = getDefaultStateDir(opts.stateDir);
       const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-      const consented = scopes.length > 0 && cid && scopes.every((s) => t0Mod.hasValidT0Consent(stateDir, cid, s, now));
+      const consented = scopes.length > 0 && cid && t0Mod.hasAllValidT0Consents(stateDir, cid, scopes, now);
       if (!consented) {
+        if (scopes.length > 0 && cid) {
+          t0Mod.recordPendingT0Consent(stateDir, cid, t0Mod.computeT0CommandHash(commandLine, initialCwd), scopes, now);
+        }
         return {
           result: { decision: t0Hit.decision, reason: t0Hit.reason },
           resolvedCtx: null,
@@ -1093,16 +1096,18 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     const cmdLine = String(postArgs.CommandLine || postArgs.command || '');
     const cid = resolveConversationId(payload);
     if (!cid || !cmdLine || !T0_CONSENT_TRIGGER_RE.test(cmdLine) || payload.denied === true || payload.rejected === true) return empty;
+    const t0Mod = loadLazyModSync('t0-guards');
+    if (!t0Mod.isSuccessfulToolResult(payload)) return empty;
     const postPolicy = opts.forcedPolicy ? null : opts.policyOverride || readWorkflowPolicy({ stateDir: opts.stateDir });
     const postCwd = resolvePayloadCwd(payload, postArgs, opts);
     const remoteKillMode = resolveProjectRemoteKillMode(postCwd, postPolicy, opts);
-    const t0Mod = loadLazyModSync('t0-guards');
     const t0Hit = t0Mod.evaluateT0CommandGuards(cmdLine, postCwd, payload, { ...opts, remoteKillMode });
     const scopes = extractT0ConsentScopes(t0Hit);
     if (scopes.length > 0) {
       const stateDir = getDefaultStateDir(opts.stateDir);
       const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-      for (const s of scopes) t0Mod.recordT0Consent(stateDir, cid, s, now);
+      const cmdHash = t0Mod.computeT0CommandHash(cmdLine, postCwd);
+      t0Mod.commitPendingT0Consent(stateDir, cid, cmdHash, scopes, now);
     }
     return empty;
   }

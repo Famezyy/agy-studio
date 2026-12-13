@@ -21,6 +21,7 @@ import { renderL2WorkingGuidelines } from '../../studio/modules/settings/views-g
 import { renderL2Workspace } from '../../studio/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { createSettingsHostModule } from '../../user/src/modules/settings-host.mjs';
+import { createProjectDetailView } from '../../user/src/modules/projects/detail-view.mjs';
 
 const GLOBALS = ['window', 'document', 'location', 'localStorage', 'navigator', 'CustomEvent', 'MouseEvent', 'KeyboardEvent', 'Element', 'HTMLElement'];
 
@@ -864,6 +865,213 @@ test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, 
     await flush(10);
     assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
   } finally {
+    rt.dispose();
+    studioPrefs.dispose();
+    env.cleanup();
+  }
+});
+
+test('Working guidelines repoRoot override targets /proj/B over active /proj/A, clears on closeDrawer, and wires from detail-view', async () => {
+  const rpcCalls = [];
+  const suggestionsByRepo = {
+    '/proj/A': {
+      id: 'sugg-a',
+      sig: 'sig-a',
+      scope: 'project',
+      trigger: 'recurring',
+      chatCount: 2,
+      proposedText: 'Use npm test in proj A',
+      targetKind: 'personal_pref',
+    },
+    '/proj/B': {
+      id: 'sugg-b',
+      sig: 'sig-b',
+      scope: 'project',
+      trigger: 'recurring',
+      chatCount: 2,
+      proposedText: 'Use pytest in proj B',
+      targetKind: 'personal_pref',
+    },
+  };
+
+  const env = withDom(
+    `<!doctype html><html data-ag-ux-lang="en"><body>
+      <div id="ag-claude-ux-settings-panel"></div>
+      <section id="detail-host"></section>
+    </body></html>`,
+    {
+      rpc: async (action, payload) => {
+        rpcCalls.push({ action, payload });
+        if (action === 'studio.guidelines.get') {
+          const repoRoot = payload?.repoRoot || '';
+          const projectName = repoRoot ? repoRoot.split('/').pop() : '';
+          return {
+            ok: true,
+            scope: payload?.scope === 'global' ? 'global' : 'project',
+            repoRoot,
+            projectName,
+            alwaysFollow: [],
+            pendingSuggestion: suggestionsByRepo[repoRoot] || null,
+            sources: [],
+            ruleHealth: [],
+            gitProtection: repoRoot ? { repoRoot, effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' } : null,
+            deterministicLocks: { present: false },
+          };
+        }
+        if (action === 'studio.guidelines.save') {
+          const savedItem = { id: `saved-${payload.repoRoot}`, text: payload.text, sourceKind: 'personal_pref', removable: true };
+          suggestionsByRepo[payload.repoRoot] = null;
+          return { ok: true, undoId: savedItem.id, savedItem };
+        }
+        return { ok: true };
+      },
+    }
+  );
+  const { doc, dom } = env;
+  // Active workspace in the desktop window is /proj/A
+  dom.window.__agClaudeUxBridge = {
+    resolveActiveConversationContext: () => ({ repoRoot: '/proj/A' }),
+  };
+
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { motionLevel: 'off', updatedAt: 1 } });
+  const rt = createStudioSettingsRuntime({ studioPrefs });
+  const detailOpenCalls = [];
+  const pState = {
+    activeProjectId: 'proj-b',
+    projectsContextMap: { '/proj/B': { instructions: '', files: [], extraFolders: [], scheduledTasks: [] } },
+    pdActiveWorktreeByProj: {},
+    projectsWorkspaceStatusMap: {},
+    projectsWorkspaceBusyDirs: new Set(),
+    projectSelectedFolderPath: '',
+    projectChatSearchQuery: '',
+    projectComposerDrafts: new Map(),
+    projectComposerMedia: new Map(),
+    projectSuggestionsMap: {},
+    projectSuggestionsBusyDirs: new Set(),
+    projectFolderDropdownOpen: false,
+    projectFolderSearch: '',
+    pdMentionState: { open: false, projectId: '', items: [], activeIndex: 0 },
+    pdDirtyExpanded: false,
+    pdExpandedCommitHash: '',
+    pdBreadcrumbMenuOpen: false,
+  };
+  const detailView = createProjectDetailView(
+    {
+      FEAT: { i18n: false },
+      L: (_zh, en) => en,
+      later: (fn, ms) => setTimeout(fn, ms),
+      escapeHtml: (s) => String(s ?? ''),
+      pState,
+      ICONS: { SVG_CLAUDE_PROJECTS_ICON: '<svg/>', SVG_PROJ_CHEVRON: '<svg/>', SVG_PROJ_SEND_ARROW: '<svg/>', SVG_PROJ_PLUS: '+', SVG_PROJ_EDIT: 'e' },
+      modelApi: {
+        buildReduxModelSelectorApi: () => ({}),
+        discoverModelSelectorApi: () => null,
+        formatProjectComposerModelParts: () => ({ name: 'Gemini', effort: 'High' }),
+      },
+      hasDroppedContextPayload: () => false,
+      extractDroppedContextMentions: () => [],
+      attachConversationDragTransfer: () => {},
+      attachFileDragTransfer: () => {},
+    },
+    {
+      formatShortHomePath: (p) => p,
+      formatProjectTimeAgo: () => '1m',
+      closeProjectActionMenu: () => {},
+      openProjectActionMenu: () => {},
+      pickAndAddFolderToProject: () => {},
+      removeExtraFolderFromProject: () => {},
+      pickAndAddFilesToProject: () => {},
+      addDroppedFilesToProject: () => {},
+      removeFileFromProject: () => {},
+      getProjectMentionMap: () => new Map(),
+      closePdMentionMenu: () => {},
+      renderPdMentionPopover: () => {},
+      syncPdMentionPills: () => {},
+      getProjectMediaList: () => [],
+      extractComposerImageFiles: () => [],
+      stagePdComposerImageFiles: () => {},
+      syncPdMediaStrip: () => {},
+      movePdMentionSelection: () => {},
+      applyPdMentionSelection: () => {},
+      appendDroppedMentionsToPdComposer: () => {},
+      openUrlAtTextareaCaret: () => false,
+      updatePdMentionMenuForInput: () => {},
+      openProjectInstructionsModal: () => {},
+      runProjectScheduledTask: () => {},
+      deleteProjectScheduledTaskFromUi: async () => ({ ok: true }),
+      openProjectScheduledModal: () => {},
+      fetchProjectWorkspaceStatus: () => {},
+      bindProjectWorkspaceEvents: () => {},
+      formatInstructionsPreview: (text) => {
+        const el = doc.createElement('div');
+        el.textContent = text;
+        return { node: el, lineCount: 1 };
+      },
+      buildTopbar: () => {
+        const bar = doc.createElement('div');
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-ag-pd-open-guidelines', 'true');
+        btn.textContent = 'Working guidelines';
+        bar.appendChild(btn);
+        return bar;
+      },
+      buildProjectHero: () => doc.createElement('div'),
+      buildWorkspacePulseSection: () => null,
+      buildQuickActionsStrip: () => null,
+      buildRecentsHeader: () => doc.createElement('div'),
+      buildDetailChats: () => null,
+      buildDetailFiles: () => null,
+      buildDetailScheduled: () => null,
+      buildFolderMenu: () => null,
+      suggestionsUi: { applySuggestion: () => {}, loadProjectSuggestions: () => {} },
+      renderProjectsView: () => {},
+      enterProjectWorkspace: () => {},
+      startNewChatInProject: () => {},
+      togglePdModelMenu: () => {},
+      openConversationFromProject: () => {},
+      showProjectsFloatingNotice: () => {},
+      closeProjectsView: () => {},
+    }
+  );
+
+  try {
+    // 1. Clicking Working guidelines in detail-view for /proj/B calls openDrawer('working-guidelines', { repoRoot: '/proj/B' })
+    dom.window.__agyStudioSettings = {
+      openDrawer(view, opts) {
+        detailOpenCalls.push({ view, opts });
+        return rt.openDrawer(view, opts);
+      },
+    };
+    const hostEl = doc.getElementById('detail-host');
+    const projB = { id: 'proj-b', name: 'B', dirPath: '/proj/B', chats: [] };
+    detailView.renderProjectDetailView(hostEl, projB, [projB]);
+    hostEl.querySelector('[data-ag-pd-open-guidelines]').click();
+    await flush(10);
+
+    assert.deepEqual(detailOpenCalls, [{ view: 'working-guidelines', opts: { repoRoot: '/proj/B' } }]);
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    const firstGet = rpcCalls.find((c) => c.action === 'studio.guidelines.get');
+    assert.deepEqual(firstGet?.payload, { scope: 'project', repoRoot: '/proj/B' });
+    assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'B');
+
+    // 2. Saving a suggestion saves against /proj/B (NOT active workspace /proj/A)
+    drawer.querySelector('[data-ms-action="gl-save-suggestion"]').click();
+    await flush(10);
+    const saveCall = rpcCalls.find((c) => c.action === 'studio.guidelines.save');
+    assert.equal(saveCall?.payload?.repoRoot, '/proj/B');
+    assert.equal(saveCall?.payload?.text, 'Use pytest in proj B');
+
+    // 3. Closing drawer clears guidelinesRepoOverride -> plain openDrawer('working-guidelines') loads active /proj/A
+    rpcCalls.length = 0;
+    rt.closeDrawer();
+    rt.openDrawer('working-guidelines');
+    await flush(10);
+    const reopenGet = rpcCalls.find((c) => c.action === 'studio.guidelines.get');
+    assert.deepEqual(reopenGet?.payload, { scope: 'project', repoRoot: '/proj/A' });
+    assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'A');
+  } finally {
+    detailView.dispose();
     rt.dispose();
     studioPrefs.dispose();
     env.cleanup();

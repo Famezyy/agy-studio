@@ -199,9 +199,12 @@ export function createStudioSettingsRuntime({
     if (hasOpen(d)) d.removeAttribute(S_OPEN);
   };
   const clrRaf = () => { if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; } };
-  function openDrawer(initialView = null) {
+  function openDrawer(initialView = null, opts = null) {
     if (disposed) return;
     const targetView = typeof initialView === 'string' && initialView && initialView !== 'l1' ? initialView : '';
+    const nextRepoOverride = typeof opts?.repoRoot === 'string' ? opts.repoRoot.trim() : '';
+    state.guidelinesRepoOverride = targetView === 'working-guidelines' ? nextRepoOverride : '';
+    if (state.guidelinesRepoOverride) state.guidelinesScope = 'project';
     if (drawerOpen) {
       if (targetView) {
         hosts.drawer.stack = [{ view: 'l1' }, { view: targetView }];
@@ -255,6 +258,7 @@ export function createStudioSettingsRuntime({
     restoreOverviewOnClose = false;
     restoreRouteCid = '';
     state.resetArmed = state.updateArmed = false;
+    state.guidelinesRepoOverride = '';
     clearTransientCredentials();
     restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, TRIGGER_ID);
     hosts.drawer.lastFocus = null;

@@ -33,9 +33,13 @@ import {
 } from '../../studio/plugin/maga-git-workflow/lib/secret-scanner.mjs';
 import {
   T0_CONSENT_TTL_MS,
+  commitPendingT0Consent,
+  computeT0CommandHash,
   evaluateT0CommandGuards,
   hasValidT0Consent,
+  isSuccessfulToolResult,
   recordForceAskTelemetry,
+  recordPendingT0Consent,
   recordT0Consent,
 } from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
@@ -467,22 +471,27 @@ test('t0-guards emits tight consentScope only on repeatable cluster kills and en
   // 1. Repeatable scopes
   assert.equal(
     evaluateT0CommandGuards('kubectl delete pod trainer-0', tmpRepo, {}, opts)?.consentScope,
-    'kubectl:delete:local:default:pod'
+    'kubectl:delete:local:default:pod:named'
   );
   assert.equal(
     evaluateT0CommandGuards('kubectl delete pods/trainer-1 -n train-ns', tmpRepo, {}, opts)?.consentScope,
-    'kubectl:delete:local:train-ns:pod'
+    'kubectl:delete:local:train-ns:pod:named'
+  );
+  assert.equal(
+    evaluateT0CommandGuards('kubectl delete pod p -nprod', tmpRepo, {}, opts)?.consentScope,
+    'kubectl:delete:local:prod:pod:named'
   );
   assert.equal(
     evaluateT0CommandGuards('ssh k8s-ctrl "kubectl delete job eval-1 --namespace=train-ns"', tmpRepo, {}, opts)?.consentScope,
-    'kubectl:delete:k8s-ctrl:train-ns:job'
+    'kubectl:delete:k8s-ctrl:train-ns:job:named'
   );
   assert.equal(
     evaluateT0CommandGuards('ssh -p 2222 ops@k8s-ctrl "kubectl delete pod p1 -n ml"', tmpRepo, {}, opts)?.consentScope,
-    'kubectl:delete:ops@k8s-ctrl:2222:ml:pod'
+    'kubectl:delete:ops@k8s-ctrl:2222:ml:pod:named'
   );
   assert.equal(evaluateT0CommandGuards('scancel 123456', tmpRepo, {}, opts)?.consentScope, 'scancel:local:123456');
   assert.equal(evaluateT0CommandGuards('scancel 123457 123456', tmpRepo, {}, opts)?.consentScope, 'scancel:local:123456,123457');
+  assert.equal(evaluateT0CommandGuards('ssh gpu1 scancel 42', tmpRepo, {}, opts)?.consentScope, 'scancel:gpu1:42');
   assert.equal(evaluateT0CommandGuards('ssh slurm1 "qdel 98765.pbs"', tmpRepo, {}, opts)?.consentScope, 'qdel:slurm1:98765.pbs');
   assert.equal(
     evaluateT0CommandGuards('ssh gpu1 "pkill -f \'python\'"', tmpRepo, {}, opts)?.consentScope,
@@ -493,7 +502,7 @@ test('t0-guards emits tight consentScope only on repeatable cluster kills and en
     'remote_pkill:gpu1:killall:python3'
   );
 
-  // 2. Non-consentable / high-blast / dynamic / smuggling commands MUST NEVER receive consentScope
+  // 2. Non-consentable / high-blast / dynamic / smuggling / substitution / SSH-override commands MUST NEVER receive consentScope
   for (const cmd of [
     'curl -s http://localhost:9000/ConversationService/DeleteConversation',
     'rm -rf ~/.ssh',
@@ -510,21 +519,70 @@ test('t0-guards emits tight consentScope only on repeatable cluster kills and en
     'scancel $JOB_ID',
     'qdel all',
     'kubectl delete pod -A',
+    'kubectl delete pods --all',
+    'kubectl delete pods -l app=train',
+    'kubectl delete pod p --dry-run=client',
+    'kubectl delete all --all -A',
+    'kubectl delete pod,job p',
     'kubectl delete pod trainer-0 -n $NS',
     'kubectl delete ns prod',
     'kubectl delete pod trainer-0 && rm -rf ~/.ssh',
     'kubectl delete pod trainer-0 && ssh gpu1 "kill -9 -1"',
+    'kubectl delete pod p; echo $(ssh gpu1 "kill -9 -1")',
+    'kubectl delete pod p; echo `rm -rf ~/.ssh`',
+    'kubectl delete pod p; echo $(date)',
+    'echo $(ssh gpu1 "kill -9 -1")',
+    'echo `rm -rf ~/.ssh`',
+    'ssh -o HostName=gpu2 gpu1 scancel 42',
+    'ssh -oHostName=gpu2 gpu1 scancel 42',
+    'ssh -F /tmp/cfg gpu1 scancel 42',
+    'ssh -ttF/tmp/cfg gpu1 scancel 42',
+    'ssh -S /tmp/sock gpu1 scancel 42',
   ]) {
     const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
     assert.equal(hit?.decision, 'force_ask', `Expected force_ask for '${cmd}'`);
     assert.equal(hit?.consentScope, undefined, `Must NOT set consentScope for '${cmd}', got ${hit?.consentScope}`);
+    assert.equal(hit?.consentScopes, undefined, `Must NOT set consentScopes for '${cmd}', got ${JSON.stringify(hit?.consentScopes)}`);
   }
+
+  // Single-quoted literal substitution text remains inert and allowed
+  assert.equal(evaluateT0CommandGuards("echo '$(rm -rf ~/.ssh)'", tmpRepo, {}, opts), null);
+
+  // 2b. Single-owner consent result validator + pending->commit state machine (strict fail-closed)
+  assert.equal(isSuccessfulToolResult({ toolResult: { output: 'Command exited with code 0' } }), true);
+  assert.equal(isSuccessfulToolResult({ toolResult: { exitCode: 0 } }), true);
+  for (const badPayload of [
+    {},
+    { toolResult: {} },
+    { toolResult: { isError: true, output: 'Command exited with code 0' } },
+    { toolResult: { output: 'Exit code: 1\nError: forbidden' } },
+    { denied: true, toolResult: { output: 'Command exited with code 0' } },
+    { toolResult: { denied: true, output: 'Command exited with code 0' } },
+    { toolResult: { output: 'Tool is running as a background task with task id: task-1' } },
+    { toolResult: { taskId: 'task-1', output: 'Command exited with code 0' } },
+  ]) {
+    assert.equal(isSuccessfulToolResult(badPayload), false, `Must reject non-success payload: ${JSON.stringify(badPayload)}`);
+  }
+
+  const smCid = 'conv_consent_sm_1';
+  const smScope = 'kubectl:delete:local:default:pod:named';
+  const smHash = computeT0CommandHash('kubectl delete pod p', tmpRepo);
+  const tStart = 1_710_000_000_000;
+  // Committing without a preceding pending entry fails closed
+  assert.equal(commitPendingT0Consent(tmpState, smCid, smHash, [smScope], tStart).ok, false);
+  assert.equal(hasValidT0Consent(tmpState, smCid, smScope, tStart), false);
+  // Recording pending + committing grants consent anchored to tStart (never extended at minute 9)
+  assert.equal(recordPendingT0Consent(tmpState, smCid, smHash, [smScope], tStart).ok, true);
+  assert.equal(commitPendingT0Consent(tmpState, smCid, smHash, [smScope], tStart).ok, true);
+  assert.equal(hasValidT0Consent(tmpState, smCid, smScope, tStart + 9 * 60 * 1000), true);
+  assert.equal(commitPendingT0Consent(tmpState, smCid, smHash, [smScope], tStart + 9 * 60 * 1000).ok, false);
+  assert.equal(hasValidT0Consent(tmpState, smCid, smScope, tStart + T0_CONSENT_TTL_MS + 1), false);
 
   // 3. Atomic, TTL-enforced, bounded (max 32) per-conversation consent storage
   assert.equal(T0_CONSENT_TTL_MS, 10 * 60 * 1000);
   const t0 = 1_700_000_000_000;
   const cid = 'conv_consent_store_1';
-  const scope = 'kubectl:delete:local:train-ns:pod';
+  const scope = 'kubectl:delete:local:train-ns:pod:named';
   assert.equal(hasValidT0Consent(tmpState, cid, scope, t0), false);
   assert.equal(recordT0Consent(tmpState, '../escape', scope, t0).ok, false);
 

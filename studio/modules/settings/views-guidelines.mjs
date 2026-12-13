@@ -444,7 +444,10 @@ function renderAdvancedBody(p, data, { scope, activeRepoRoot, loading, busy, L, 
 export function renderL2WorkingGuidelines(p = {}, { state = {}, L, doc } = {}) {
   const scope = state?.guidelinesScope === 'global' ? 'global' : 'project';
   const rawData = state?.guidelinesData || null;
-  const fallbackRepoRoot = scope === 'project' ? resolveActiveWorkspacePath() || '' : '';
+  const fallbackRepoRoot =
+    scope === 'project'
+      ? String(state?.guidelinesRepoOverride || '').trim() || resolveActiveWorkspacePath() || ''
+      : '';
   const data =
     rawData && (!rawData.scope || rawData.scope === scope || (scope === 'project' && !fallbackRepoRoot && rawData.scope === 'global'))
       ? rawData
