@@ -241,6 +241,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   bottom: 0;
   height: 1px;
   background-color: transparent;
+  contain: layout paint style;
 }
 
 #agy-step-plan-bar[data-expanded="1"] .agy-spb-progress {
@@ -255,7 +256,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   display: block;
   height: 100%;
   background-color: rgba(20, 20, 19, 0.22);
-  transition: width 180ms ease;
+  transition: background-color 150ms ease;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-step-plan-bar .agy-spb-progress-fill {

@@ -1,11 +1,5 @@
-/**
- * Conversation Overlay Scrollbar Track Clamp
- *
- * Clamps native `[data-testid="overlay-scrollbar-thumb"]` dimensions, translation,
- * and `ScrollTimeline` keyframes against the CSS-bounded track height so the
- * scrollbar thumb never overshoots its padded track bounds or leaves the viewport.
- * Runs under `MagaKernel` without spawning any extra MutationObserver.
- */
+/** Conversation Overlay Scrollbar Track Clamp (MagaKernel-managed, zero extra MutationObserver). */
+import { createSplitSettleScheduler, getActiveSplitTransitionEl } from '../core/kernel.mjs';
 
 const TRANSLATE_Y_RE = /(?:translate\(\s*0(?:px)?\s*,\s*(-?[\d.]+)(?:px)?\s*\)|translateY\(\s*(-?[\d.]+)(?:px)?\s*\))/;
 const TRANSLATE_ZERO_RE = /^translate\(\s*0(?:px)?\s*\)$/;
@@ -96,7 +90,17 @@ export function clampOverlayScrollbar(track, viewport, metrics = null, outMeta =
 export function createScrollbarClampRuntime() {
   let disposed = false;
   let resizeBound = false;
+  let deferredSyncAll = false;
+  const deferredTracks = new Set();
   const bound = new Map();
+  const splitSettle = createSplitSettleScheduler(() => {
+    const runAll = deferredSyncAll;
+    const tracks = Array.from(deferredTracks);
+    deferredSyncAll = false;
+    deferredTracks.clear();
+    if (runAll) { write(null, read()); return; }
+    for (const tr of tracks) if (tr?.isConnected && bound.has(tr)) scheduleClamp(tr, true, false);
+  }, () => disposed);
 
   function measureTrackHeight(track) {
     const ch = Number(track?.clientHeight) || 0;
@@ -133,12 +137,20 @@ export function createScrollbarClampRuntime() {
     return st === g.st;
   }
 
-  function scheduleClamp(track, markDirty = false) {
+  function scheduleClamp(track, markDirty = false, deferDuringSplit = false) {
     const entry = bound.get(track);
     if (!entry || disposed) return;
     if (markDirty) {
       entry.dirtyGeometry = true;
       entry.cachedTrackH = 0;
+    }
+    if (deferDuringSplit) {
+      const splitEl = getActiveSplitTransitionEl();
+      if (splitEl) {
+        deferredTracks.add(track);
+        splitSettle.schedule(splitEl, 180, true);
+        return;
+      }
     }
     if (entry.scheduled) return;
     entry.scheduled = true;
@@ -170,7 +182,7 @@ export function createScrollbarClampRuntime() {
   function onWindowResize() {
     if (disposed) return;
     for (const [track] of bound) {
-      if (track.isConnected) scheduleClamp(track, true);
+      if (track.isConnected) scheduleClamp(track, true, true);
     }
   }
 
@@ -203,6 +215,7 @@ export function createScrollbarClampRuntime() {
       entry.rafId = 0;
     }
     entry.cleanup();
+    deferredTracks.delete(track);
     bound.delete(track);
   }
 
@@ -216,8 +229,9 @@ export function createScrollbarClampRuntime() {
       }
       unbindTrack(track);
     }
-    const onEvent = () => scheduleClamp(track, false);
-    const onGeometryEvent = () => scheduleClamp(track, true);
+    const onEvent = () => scheduleClamp(track, false, false);
+    const onGeometryEvent = () => scheduleClamp(track, true, false);
+    const onResizeEvent = () => scheduleClamp(track, true, true);
     // Ignore child-to-child pointerover bubbles inside the viewport so hovering text spans does zero work.
     const onViewportPointerOver = (ev) => {
       if (ev?.relatedTarget && viewport.contains?.(ev.relatedTarget)) return;
@@ -234,7 +248,7 @@ export function createScrollbarClampRuntime() {
     let resizeObs = null;
     const observedContent = viewport.firstElementChild || null;
     if (typeof ResizeObserver === 'function') {
-      resizeObs = new ResizeObserver(onGeometryEvent);
+      resizeObs = new ResizeObserver(onResizeEvent);
       resizeObs.observe?.(track);
       resizeObs.observe?.(viewport);
       if (observedContent) resizeObs.observe?.(observedContent);
@@ -263,8 +277,9 @@ export function createScrollbarClampRuntime() {
     ensureResizeBound();
   }
 
-  function read() {
+  function read(snapshot = null) {
     if (disposed || typeof document === 'undefined') return [];
+    if (snapshot?.splitAnimating) return null;
     const tracks =
       document.querySelectorAll?.(
         '[data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"]'
@@ -287,42 +302,40 @@ export function createScrollbarClampRuntime() {
     return pairs;
   }
 
-  function write(_snapshot, pairs = read()) {
+  function write(snapshot, pairs = read(snapshot)) {
     if (disposed) return;
+    if (pairs === null && snapshot?.splitAnimating) {
+      for (const [track, entry] of bound) { entry.dirtyGeometry = true; entry.cachedTrackH = 0; deferredTracks.add(track); }
+      deferredSyncAll = true;
+      splitSettle.schedule(snapshot.auxSplit || getActiveSplitTransitionEl(), 180, true);
+      return;
+    }
     const activeSet = new Set();
     if (Array.isArray(pairs)) {
-      for (let i = 0; i < pairs.length; i += 1) {
-        const entry = pairs[i];
+      for (const entry of pairs) {
         const { track, viewport } = entry || {};
         if (!track || !viewport) continue;
         activeSet.add(track);
         bindPair(track, viewport);
-        const metrics =
-          Number.isFinite(entry.trackH) &&
-          Number.isFinite(entry.ch) &&
-          Number.isFinite(entry.sh) &&
-          Number.isFinite(entry.st)
-            ? { trackH: entry.trackH, ch: entry.ch, sh: entry.sh, st: entry.st }
-            : null;
+        const metrics = Number.isFinite(entry.trackH) && Number.isFinite(entry.ch) && Number.isFinite(entry.sh) && Number.isFinite(entry.st)
+          ? { trackH: entry.trackH, ch: entry.ch, sh: entry.sh, st: entry.st }
+          : null;
         const boundEntry = bound.get(track);
-        if (boundEntry && metrics && canSkipClamp(boundEntry, track, metrics.trackH, metrics.ch, metrics.sh, metrics.st)) {
-          continue;
-        }
+        if (boundEntry && metrics && canSkipClamp(boundEntry, track, metrics.trackH, metrics.ch, metrics.sh, metrics.st)) continue;
         const meta = { animMaxOffset: 0, hasSyncedScrollTimeline: false };
         clampOverlayScrollbar(track, viewport, metrics, meta);
-        if (boundEntry && metrics) {
-          snapshotEntryState(track, viewport, metrics, boundEntry, meta);
-        }
+        if (boundEntry && metrics) snapshotEntryState(track, viewport, metrics, boundEntry, meta);
       }
     }
-    for (const [track] of bound) {
-      if (!activeSet.has(track) || !track.isConnected) unbindTrack(track);
-    }
+    for (const [track] of bound) if (!activeSet.has(track) || !track.isConnected) unbindTrack(track);
   }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
+    splitSettle.clear();
+    deferredSyncAll = false;
+    deferredTracks.clear();
     for (const [track] of Array.from(bound)) unbindTrack(track);
     bound.clear();
     if (resizeBound && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {

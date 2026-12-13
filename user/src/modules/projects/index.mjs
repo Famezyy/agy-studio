@@ -166,6 +166,30 @@ export function createProjectsModule(rt, modelApi) {
     if (pState.projectsViewEl.style.getPropertyValue('--ag-proj-topbar-pl') !== padStr) pState.projectsViewEl.style.setProperty('--ag-proj-topbar-pl', padStr);
   }
 
+  let overlayRaf = 0, overlayDirty = false, overlaySettleTimer = 0;
+  function clearProjectsOverlayTimers() {
+    if (overlayRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(overlayRaf);
+    overlayRaf = 0; overlayDirty = false;
+    if (overlaySettleTimer) { clearTimeout(overlaySettleTimer); overlaySettleTimer = 0; }
+  }
+  function scheduleProjectsOverlayPosition() {
+    if (rtState.disposed || !rtState.projectsViewOpen) return;
+    if (document.querySelector('[data-testid="aux-pane-split"][data-split-transition]')) {
+      if (overlaySettleTimer) clearTimeout(overlaySettleTimer);
+      overlaySettleTimer = setTimeout(() => { overlaySettleTimer = 0; scheduleProjectsOverlayPosition(); }, 180);
+      return;
+    }
+    if (overlaySettleTimer) { clearTimeout(overlaySettleTimer); overlaySettleTimer = 0; }
+    if (overlayRaf) { overlayDirty = true; return; }
+    positionProjectsOverlay();
+    if (typeof requestAnimationFrame === 'function') {
+      overlayRaf = requestAnimationFrame(() => {
+        overlayRaf = 0;
+        if (overlayDirty) { overlayDirty = false; scheduleProjectsOverlayPosition(); }
+      });
+    }
+  }
+
   function ensureProjectsSidebarObserver() {
     if (typeof ResizeObserver === 'undefined') return;
     const sb = findLeftSidebarEl();
@@ -178,7 +202,7 @@ export function createProjectsModule(rt, modelApi) {
     }
     pState.projectsSidebarRoTarget = sb;
     pState.projectsSidebarRoTrack = track;
-    pState.projectsSidebarRo = new ResizeObserver(() => positionProjectsOverlay());
+    pState.projectsSidebarRo = new ResizeObserver(() => scheduleProjectsOverlayPosition());
     try {
       pState.projectsSidebarRo.observe(sb);
       if (track && track !== sb) pState.projectsSidebarRo.observe(track);
@@ -1277,6 +1301,7 @@ export function createProjectsModule(rt, modelApi) {
       pState.projectsViewEl.remove();
       pState.projectsViewEl = null;
     }
+    clearProjectsOverlayTimers();
     if (pState.projectsSidebarRo) {
       try {
         pState.projectsSidebarRo.disconnect();

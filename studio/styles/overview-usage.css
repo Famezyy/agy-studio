@@ -181,6 +181,30 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#agy-ov-usage-card, #a
 [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"] {
   --overview-panel-reserve: var(--maga-ov-effective-reserve, 0px);
   --overview-panel-gutter-reserve: 0px;
+  box-sizing: border-box;
+  transition: padding-right 280ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+[data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"].no-transitions {
+  transition: none;
+}
+[data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"][data-overview-gutter-reserve="true"] {
+  --overview-panel-reserve: 0px;
+  --overview-panel-gutter-reserve: 0px;
+  padding-right: var(--agy-ov-gutter-reserve, 336px);
+}
+[data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"][data-overview-gutter-reserve="true"] .md-table-bleed .md-table-host[data-width-mode] {
+  --md-table-end-reserve: 0px;
+}
+html[data-agy-panel-handoff="ov-to-aux-closing"] [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"],
+html[data-agy-panel-handoff="aux-to-ov-closing"] [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"] {
+  --overview-panel-reserve: var(--agy-hold-ov-reserve, 0px);
+  --overview-panel-gutter-reserve: 0px;
+  padding-right: var(--agy-hold-ov-gutter, 0px);
+}
+html[data-agy-panel-handoff="ov-to-aux-opening"] [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"]:not(.no-transitions),
+[data-testid="aux-pane-split"][data-split-transition] [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"]:not(.no-transitions),
+[data-testid="overview-panel-host"] > div.flex-1 [data-testid="aux-pane-split"][data-split-transition] [data-testid="conversation-view"]:not(.no-transitions) {
+  transition: padding-right 500ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
 }
 html[data-agy-motion="reduced"] [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"]:not(.no-transitions), [data-testid="conversation-view"]:not(.no-transitions) > div, [data-testid="conversation-view"]:not(.no-transitions) [data-testid="autoscroll-viewport"]) {
   transition-duration: 160ms !important;

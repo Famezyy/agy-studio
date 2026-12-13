@@ -87,8 +87,11 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   let holdGut = '0px';
   let replaying = false;
   let bootedPreArm = false;
+  let armedSplit = null;
+  let armedWinW = 0;
   let preArmT = 0;
   let switchT = 0;
+  let switchRaf = 0;
   const autoOpened = new Set();
   const timers = new Set();
   const hTimers = new Set();
@@ -124,13 +127,10 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   const reattachAf = () => { af.detached = false; af.lastClickTs = 0; };
 
   function isScrollBtnVisible(btn) {
-    if (!btn?.isConnected || btn.getAttribute?.('aria-hidden') === 'true' || btn.classList?.contains?.('opacity-0') || btn.classList?.contains?.('pointer-events-none')) return false;
-    try {
-      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(btn) : null;
-      return !(cs && (cs.opacity === '0' || cs.pointerEvents === 'none' || cs.display === 'none'));
-    } catch {
-      return true;
-    }
+    if (!btn?.isConnected || btn.hidden || btn.getAttribute?.('aria-hidden') === 'true') return false;
+    const cl = btn.classList, st = btn.style;
+    if (cl && (cl.contains('hidden') || cl.contains('opacity-0') || cl.contains('pointer-events-none'))) return false;
+    return !(st && (st.display === 'none' || st.opacity === '0' || st.pointerEvents === 'none' || st.visibility === 'hidden'));
   }
 
   function bindAf(conv, cid) {
@@ -227,6 +227,8 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   function preArmEqual() {
     const split = splitEl();
     if (!split || isAuxPanelOpen() || split.hasAttribute('data-split-transition')) return false;
+    const curWinW = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+    if (armedSplit === split && armedWinW === curWinW) return false;
     let f = fiberOf(split), onResize = null, unit = '%', hasU = false, sideW = null, baseW = null;
     for (let i = 0; i < 16 && f; i++, f = f.return) {
       const p = f.memoizedProps;
@@ -236,11 +238,13 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
       else if (!hasU && typeof p.baseSizing?.unit === 'string' && p.baseSizing.unit) unit = p.baseSizing.unit;
       if (sideW === null && Number.isFinite(p.sidePanelWidth)) sideW = p.sidePanelWidth;
       if (baseW === null && Number.isFinite(p.baseSizing?.size) && p.baseSizing.size > 0) baseW = p.baseSizing.size;
+      if (onResize && hasU && sideW !== null) break;
     }
+    if (typeof onResize !== 'function') return false;
     const curW = sideW ?? baseW;
     const targetW = unit === '%' ? 50 : Math.round((split.getBoundingClientRect?.().width || 0) / 2) || 480;
-    if (typeof onResize !== 'function' || (curW !== null && Math.abs(curW - targetW) < 0.5)) return false;
-    try { onResize(targetW); return true; } catch { return false; }
+    if (curW !== null && Math.abs(curW - targetW) < 0.5) { armedSplit = split; armedWinW = curWinW; return false; }
+    try { onResize(targetW); armedSplit = split; armedWinW = curWinW; return true; } catch { return false; }
   }
 
   function schedulePreArm() {
@@ -252,12 +256,12 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   }
 
   function readOvHold() {
-    const host = qs(S_OV_HOST);
-    if (!host) return { reserve: '0px', gutter: '0px' };
-    let cs = null;
-    try { cs = typeof getComputedStyle === 'function' ? getComputedStyle(host) : null; } catch {}
-    const v = (n) => (host.style?.getPropertyValue?.(n) || cs?.getPropertyValue?.(n) || '').trim() || '0px';
-    return { reserve: v('--overview-panel-reserve'), gutter: v('--overview-panel-gutter-reserve') };
+    const st = qs(S_OV_HOST)?.style;
+    const r = (st?.getPropertyValue?.('--overview-panel-reserve') || '').trim();
+    const g = (st?.getPropertyValue?.('--overview-panel-gutter-reserve') || '').trim();
+    if ((r && r !== '0' && r !== '0px') || (g && g !== '0' && g !== '0px')) return { reserve: r || '0px', gutter: g || '0px' };
+    if (qs('[data-testid="conversation-view"]')?.getAttribute?.('data-overview-gutter-reserve') === 'true') return { reserve: '0px', gutter: '336px' };
+    return { reserve: '0px', gutter: '0px' };
   }
 
   function armAuxHold(allowFallback = false) {
@@ -272,13 +276,13 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   function ovToAuxHandoff(openAction) {
     clearPool(hTimers);
     const { reserve, gutter } = readOvHold();
+    preArmEqual();
     holdRes = reserve;
     holdGut = gutter;
     setHoldCss(reserve, gutter, 'ov-to-aux-closing');
     guardUntil = Date.now() + 750;
     const ob = ovBtnEl();
     if (ob && isOverviewOpen()) { restoreCid = rKey(); safeClick(ob); prevOv = false; }
-    preArmEqual();
     const red = reducedMotion();
     later(() => { rootEl()?.setAttribute?.(A_HANDOFF, 'ov-to-aux-opening'); openAction?.(); }, red ? 0 : 120, hTimers);
     later(clearHandoff, red ? 60 : 640, hTimers);
@@ -346,6 +350,10 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     if (drawerOpen()) return;
     const cid = getActiveRouteCid();
     if (ovClosed && now >= guardUntil && !restoreCid && cid) autoOpened.add(cid);
+    if (auxOpened || auxClosed) {
+      armedSplit = null;
+      armedWinW = 0;
+    }
     if (auxClosed) {
       schedulePreArm();
       if (!restoreOvIfNeeded() && cid && !autoOpened.has(cid)) {
@@ -374,10 +382,15 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     const conv = qs(S_CONV);
     if (!conv) return;
     conv.removeAttribute('data-agy-sub-switching');
-    try { void conv.offsetWidth; } catch {}
-    conv.setAttribute('data-agy-sub-switching', '1');
-    if (switchT) { clearTimeout(switchT); timers.delete(switchT); }
-    switchT = later(() => { switchT = 0; conv.removeAttribute?.('data-agy-sub-switching'); }, 200);
+    if (switchT) { clearTimeout(switchT); timers.delete(switchT); switchT = 0; }
+    if (switchRaf) { cancelAnimationFrame(switchRaf); rafs.delete(switchRaf); switchRaf = 0; }
+    switchRaf = raf(() => {
+      switchRaf = 0;
+      if (!conv.isConnected) return;
+      conv.setAttribute('data-agy-sub-switching', '1');
+      if (switchT) { clearTimeout(switchT); timers.delete(switchT); }
+      switchT = later(() => { switchT = 0; conv.removeAttribute?.('data-agy-sub-switching'); }, 200);
+    });
   }
 
   function openTab(subId, label, { toggleAux = false } = {}) {
@@ -466,8 +479,11 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     clearPool(timers);
     for (const id of rafs) cancelAnimationFrame(id);
     rafs.clear();
+    armedSplit = null;
+    armedWinW = 0;
     preArmT = 0;
     switchT = 0;
+    switchRaf = 0;
   }
 
   return { enforcePanelMutualExclusion, ensureDefaultOverviewOpen, openOrToggleSubagentSidePanel, syncSubagentAutoFollow, handleToggleClick, dispose };

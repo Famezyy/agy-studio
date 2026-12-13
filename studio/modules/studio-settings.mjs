@@ -37,7 +37,7 @@ export function createStudioSettingsRuntime({
   let drawerOpen = false;
   let restoreOverviewOnClose = false;
   let restoreRouteCid = '';
-  let restoreTimer = 0;
+  let restoreTimer = 0, openRaf = 0, lastDrawerTopPx = -1;
   let toastTimer = 0;
   let toastVisible = false;
   let toastText = '';
@@ -160,6 +160,7 @@ export function createStudioSettingsRuntime({
       drawerEl.setAttribute('aria-modal', 'false');
       drawerEl.setAttribute('data-ag-i18n-ignore', '1');
       drawerEl.setAttribute('data-no-drag', '');
+      lastDrawerTopPx = -1;
       document.body.appendChild(drawerEl);
     } else {
       markOwn(drawerEl);
@@ -177,9 +178,10 @@ export function createStudioSettingsRuntime({
     if (btn.title !== lbl) btn.title = lbl;
   }
 
-  function syncDrawerTopInset(el = drawerEl) {
-    if (!el || typeof document === 'undefined') return;
-    el.style?.setProperty?.('--agy-drawer-top', `${computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn())}px`);
+  function applyDrawerTopInset(el, topPx) {
+    if (!el || !Number.isFinite(topPx) || topPx === lastDrawerTopPx) return;
+    lastDrawerTopPx = topPx;
+    el.style?.setProperty?.('--agy-drawer-top', `${topPx}px`);
   }
 
   function dismissFloatingPopovers() {
@@ -197,32 +199,32 @@ export function createStudioSettingsRuntime({
 
   function openDrawer() {
     if (disposed || drawerOpen) return;
+    const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
+    const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
+    const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || document.getElementById(DRAWER_ID));
     dismissFloatingPopovers();
-    if (restoreTimer) {
-      clearTimeout(restoreTimer);
-      restoreTimer = 0;
-    }
+    if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = 0; }
+    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
     restoreOverviewOnClose = isOverviewOpen();
     restoreRouteCid = getActiveCid();
     document.documentElement.setAttribute('data-agy-maga-settings-open', '1');
-
-    if (isAuxOpen()) {
-      try { getAuxToggleBtn()?.click?.(); } catch {}
-    }
-    if (restoreOverviewOnClose) {
-      try { getOvToggleBtn()?.click?.(); } catch {}
-    }
-
+    if (isAuxOpen()) { try { auxBtn?.click?.(); } catch {} }
+    if (restoreOverviewOnClose) { try { ovBtn?.click?.(); } catch {} }
     drawerOpen = true;
     viewStack = [{ view: 'l1' }];
     navDir = '';
-    state.autonomyAdvancedOpen = false;
-    state.resetArmed = state.updateArmed = false;
+    state.autonomyAdvancedOpen = state.resetArmed = state.updateArmed = false;
     const el = ensureDrawerEl();
-    syncDrawerTopInset(el);
+    applyDrawerTopInset(el, topInset);
     renderInto(el, 'drawer', false);
-    try { void el.offsetWidth; } catch {}
-    el.setAttribute('data-open', '1');
+    if (!wasExisting && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
+      openRaf = requestAnimationFrame(() => {
+        openRaf = 0;
+        if (!disposed && drawerOpen && drawerEl === el) el.setAttribute('data-open', '1');
+      });
+    } else {
+      el.setAttribute('data-open', '1');
+    }
     updateTriggerState();
   }
 
@@ -237,6 +239,7 @@ export function createStudioSettingsRuntime({
     updateTriggerState();
     fxController.disposeFxPreview();
 
+    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
     if (drawerEl) drawerEl.removeAttribute('data-open');
 
     const finish = () => {
@@ -252,11 +255,8 @@ export function createStudioSettingsRuntime({
     };
 
     if (restoreTimer) clearTimeout(restoreTimer);
-    if (!restore || prefersReducedMotion()) {
-      finish();
-    } else {
-      restoreTimer = setTimeout(finish, 180);
-    }
+    if (!restore || prefersReducedMotion()) finish();
+    else restoreTimer = setTimeout(finish, 180);
   }
 
   function renderActiveHost(preserveScroll = true) {
@@ -289,11 +289,10 @@ export function createStudioSettingsRuntime({
       markOwn(root);
       if (mode === 'page') setAttr(hostEl, 'data-agy-maga-host', '1');
     }
+    const prevBody = preserveScroll ? root.querySelector('.agy-ms-body') : null;
+    const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
     const nextRootClass = mode === 'drawer' ? 'is-drawer' : 'is-page';
     if (root.className !== nextRootClass) root.className = nextRootClass;
-
-    const prevBody = root.querySelector('.agy-ms-body');
-    const prevScrollTop = preserveScroll && prevBody ? prevBody.scrollTop : 0;
 
     const p = studioPrefs.get();
     const base = studioPrefs.getBaseState();
@@ -474,7 +473,8 @@ export function createStudioSettingsRuntime({
     const customizeBtn = ov?.querySelector?.('button[data-testid="overview-panel-customize-trigger"]') || null;
     const navWrap = document.getElementById(NAV_WRAP_ID);
     const activePanel = getActiveEmbeddedPanel();
-    return { curPath, customizeBtn, navWrap, activePanel };
+    const drawerTopPx = drawerOpen && drawerEl ? computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()) : -1;
+    return { curPath, customizeBtn, navWrap, activePanel, drawerTopPx };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -485,7 +485,7 @@ export function createStudioSettingsRuntime({
       lastRoutePath = plan.curPath;
       if (drawerOpen) closeDrawer({ restore: false });
     }
-    if (drawerOpen && drawerEl) syncDrawerTopInset(drawerEl);
+    if (drawerOpen && drawerEl && plan.drawerTopPx >= 0) applyDrawerTopInset(drawerEl, plan.drawerTopPx);
     if (plan.customizeBtn) syncOverviewTrigger();
     if (plan.navWrap || plan.activePanel) syncNativeSettingsHost();
   }
@@ -501,6 +501,8 @@ export function createStudioSettingsRuntime({
     offPrefsSub?.();
     fxController.disposeFxPreview();
     if (restoreTimer) clearTimeout(restoreTimer);
+    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
+    lastDrawerTopPx = -1;
     if (toastTimer) clearTimeout(toastTimer);
     stopUpdateStatusPolling(state);
     document.removeEventListener('keydown', onDocKeyDown, true);

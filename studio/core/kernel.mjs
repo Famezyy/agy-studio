@@ -15,6 +15,52 @@ const CLASS_WATCH_SEL =
 const EDITOR_SEL = '[contenteditable="true"], [data-lexical-editor="true"], textarea, input';
 const COMPOSER_CHROME_SEL = '.agy-composer-footer, [data-testid="input-cancel-button"]';
 const PORTAL_NOISE_SEL = '[role="tooltip"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]';
+const SPLIT_TRANSITION_SEL = '[data-testid="aux-pane-split"][data-split-transition]';
+const TOPIC_SCAN_RULES = [
+  ['.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]', null, ['composer', 'stream', 'subagent']],
+  ['[data-testid="overview-panel"], [data-testid="toggle-overview-panel"]', '[data-testid="overview-panel"]', ['overview', 'settings', 'subagent']],
+  ['[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"], [data-testid="toggle-aux-sidebar"]', '[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]', ['subagent', 'composer', 'stream']],
+  ['[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel', '[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-panel', ['settings']],
+  ['[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="step-plan"]', '[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="step-plan"]', ['stream']],
+  ['aside, [data-testid="sidebar"], .bg-sidebar, [data-testid="conversation-list-sidebar"]', '[data-testid="conversation-list-sidebar"], [data-testid="sidebar"]', ['sidebar']],
+  ['[data-testid="customizations-search"]', null, ['route']],
+];
+
+export const getActiveSplitTransitionEl = () =>
+  typeof document !== 'undefined' ? document.querySelector?.(SPLIT_TRANSITION_SEL) || null : null;
+
+export function createSplitSettleScheduler(onSettle, isDisposed) {
+  let timer = 0, el = null, handler = null, retries = 0;
+  const clear = () => {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    if (el && handler) el.removeEventListener?.('transitionend', handler);
+    el = null; handler = null; retries = 0;
+  };
+  const schedule = (target = getActiveSplitTransitionEl(), delay = 180, reset = false) => {
+    if (isDisposed()) return;
+    if (reset) retries = 0;
+    if (target && el !== target) {
+      if (el && handler) el.removeEventListener?.('transitionend', handler);
+      el = target;
+      handler = (ev) => {
+        const t = ev?.target;
+        if ((t && t !== target && t.parentElement !== target) || (ev?.propertyName && ev.propertyName !== 'width' && ev.propertyName !== 'flex-basis')) return;
+        schedule(target, 32);
+      };
+      target.addEventListener?.('transitionend', handler);
+    }
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = 0;
+      if (isDisposed()) return;
+      const cur = getActiveSplitTransitionEl();
+      if (cur && retries < 4) { retries += 1; schedule(cur, 160); return; }
+      clear();
+      onSettle();
+    }, delay);
+  };
+  return { schedule, clear };
+}
 
 export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120, fallbackPollMs = 15000 } = {}) {
   const features = [];
@@ -79,45 +125,12 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
   function scanNodeForTopics(el, topics) {
     if (!el || el.nodeType !== 1) return false;
     let matched = false;
-    if (el.matches?.('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]') ||
-        el.querySelector?.('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]')) {
-      topics.add('composer');
-      topics.add('stream');
-      topics.add('subagent');
-      matched = true;
-    }
-    if (el.matches?.('[data-testid="overview-panel"], [data-testid="toggle-overview-panel"]') ||
-        el.querySelector?.('[data-testid="overview-panel"]')) {
-      topics.add('overview');
-      topics.add('settings');
-      topics.add('subagent');
-      matched = true;
-    }
-    if (el.matches?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"], [data-testid="toggle-aux-sidebar"]') ||
-        el.querySelector?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]')) {
-      topics.add('subagent');
-      topics.add('composer');
-      topics.add('stream');
-      matched = true;
-    }
-    if (el.matches?.('[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel') ||
-        el.querySelector?.('[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-panel')) {
-      topics.add('settings');
-      matched = true;
-    }
-    if (el.matches?.('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="step-plan"]') ||
-        el.querySelector?.('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="step-plan"]')) {
-      topics.add('stream');
-      matched = true;
-    }
-    if (el.matches?.('aside, [data-testid="sidebar"], .bg-sidebar, [data-testid="conversation-list-sidebar"]') ||
-        el.querySelector?.('[data-testid="conversation-list-sidebar"], [data-testid="sidebar"]')) {
-      topics.add('sidebar');
-      matched = true;
-    }
-    if (el.matches?.('[data-testid="customizations-search"]') || el.querySelector?.('[data-testid="customizations-search"]')) {
-      topics.add('route');
-      matched = true;
+    for (let i = 0; i < TOPIC_SCAN_RULES.length; i++) {
+      const [mSel, qSel, list] = TOPIC_SCAN_RULES[i];
+      if (el.matches?.(mSel) || el.querySelector?.(qSel || mSel)) {
+        for (let j = 0; j < list.length; j++) topics.add(list[j]);
+        matched = true;
+      }
     }
     return matched;
   }
@@ -159,6 +172,14 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         return false;
       }
       const tid = t?.getAttribute?.('data-testid') || '';
+      if (m.attributeName === 'data-split-transition') {
+        if (tid !== 'aux-pane-split') return null;
+        topics.add('subagent');
+        topics.add('overview');
+        topics.add('composer');
+        topics.add('stream');
+        return true;
+      }
       if (tid === 'toggle-overview-panel' || tid === 'overview-panel') {
         topics.add('overview');
         topics.add('subagent');
@@ -242,40 +263,26 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     return urgent || hasUrgentTopic(topics, subagentStreamOnly);
   }
 
-  function scheduleFlush(urgent = false) {
+  function scheduleFlush(urgent = false, forceEdge = false) {
     if (disposed || !started) return;
-    if (urgent) pendingUrgent = true;
-    if (urgent) {
-      if (throttleTimer) {
-        clearTimeout(throttleTimer);
-        throttleTimer = 0;
-      }
-      if (!rafId) {
-        rafId = requestAnimationFrame(() => {
-          rafId = 0;
-          flush();
-        });
-      }
+    const splitCoalesce = !forceEdge && Boolean(getActiveSplitTransitionEl()) && !dirtyTopics.has('route') && !dirtyTopics.has('settings') && !dirtyTopics.has('all');
+    if (urgent && !splitCoalesce) {
+      pendingUrgent = true;
+      if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0; }
+      if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; flush(); });
       return;
     }
     if (rafId || throttleTimer) return;
-    const wait = minStreamSyncGapMs - (Date.now() - lastSyncTs);
-    if (wait > 0) {
+    const gap = splitCoalesce ? Math.max(minStreamSyncGapMs, 240) : minStreamSyncGapMs;
+    const wait = gap - (Date.now() - lastSyncTs);
+    if (wait > 0 || splitCoalesce) {
       throttleTimer = setTimeout(() => {
         throttleTimer = 0;
-        if (!disposed && !rafId) {
-          rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            flush();
-          });
-        }
-      }, wait);
+        if (!disposed && !rafId) rafId = requestAnimationFrame(() => { rafId = 0; flush(); });
+      }, wait > 0 ? wait : gap);
       return;
     }
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      flush();
-    });
+    rafId = requestAnimationFrame(() => { rafId = 0; flush(); });
   }
 
   function markDirty(topicOrList = 'all', urgent = false) {
@@ -378,8 +385,13 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     }
   };
   const onNavSync = () => markDirty(['route', 'composer', 'subagent', 'overview', 'settings'], true);
-  const onOverviewRendered = () => markDirty(['overview'], true);
-  const onQuotaPopoverRendered = () => markDirty(['composer'], true);
+  const winListeners = [
+    ['storage', onNavSync],
+    ['popstate', onNavSync],
+    ['agy:route-change', onNavSync],
+    ['agy:overview-rendered', () => markDirty(['overview'], true)],
+    ['agy:quota-popover-rendered', () => markDirty(['composer'], true)],
+  ];
 
   function bindBodyObserver() {
     if (disposed || !docObs || typeof document === 'undefined' || !document.body) return false;
@@ -387,7 +399,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-expanded', 'aria-pressed', 'hidden', 'aria-hidden', 'class'],
+      attributeFilter: ['aria-expanded', 'aria-pressed', 'hidden', 'aria-hidden', 'class', 'data-split-transition'],
     });
     stats.observerCount = 1;
     return true;
@@ -423,9 +435,17 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         const externalMuts = [];
         let urgent = pendingUrgent;
         let hasExternal = false;
+        let splitEdge = false;
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
           if (isOwnMutation(m)) continue;
+          if (
+            m.type === 'attributes' &&
+            m.attributeName === 'data-split-transition' &&
+            m.target?.getAttribute?.('data-testid') === 'aux-pane-split'
+          ) {
+            splitEdge = true;
+          }
           const res = classifyMutation(m, mutTopics);
           if (res === null) continue;
           hasExternal = true;
@@ -442,7 +462,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
           docObs?.takeRecords?.();
         }
         for (const t of mutTopics) dirtyTopics.add(t);
-        scheduleFlush(urgent);
+        scheduleFlush(urgent, splitEdge);
       });
 
       if (!bindBodyObserver() && typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -476,11 +496,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     if (fallbackTimer && typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('storage', onNavSync);
-      window.addEventListener('popstate', onNavSync);
-      window.addEventListener('agy:route-change', onNavSync);
-      window.addEventListener('agy:overview-rendered', onOverviewRendered);
-      window.addEventListener('agy:quota-popover-rendered', onQuotaPopoverRendered);
+      for (const [ev, fn] of winListeners) window.addEventListener(ev, fn);
       window.__agyMagaKernel = api;
     }
     if (typeof document !== 'undefined') {
@@ -526,11 +542,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     bodyReadyCleanup?.();
     bodyReadyCleanup = null;
     if (typeof window !== 'undefined') {
-      window.removeEventListener('storage', onNavSync);
-      window.removeEventListener('popstate', onNavSync);
-      window.removeEventListener('agy:route-change', onNavSync);
-      window.removeEventListener('agy:overview-rendered', onOverviewRendered);
-      window.removeEventListener('agy:quota-popover-rendered', onQuotaPopoverRendered);
+      for (const [ev, fn] of winListeners) window.removeEventListener(ev, fn);
       if (window.__agyMagaKernel === api) window.__agyMagaKernel = null;
     }
     if (typeof document !== 'undefined') {

@@ -1479,12 +1479,12 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   border-radius: 999px;
   background: color-mix(in srgb, var(--ms-muted) 18%, transparent);
   overflow: hidden;
+  contain: layout paint style;
 }
 .agy-ms-upd-bar-fill {
   height: 100%;
   border-radius: 999px;
   background: var(--ms-accent);
-  transition: width 220ms ease;
 }
 
 

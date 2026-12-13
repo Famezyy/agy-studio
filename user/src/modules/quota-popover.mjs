@@ -24,6 +24,7 @@ export function createQuotaPopoverController(rt, deps) {
   let quotaHoldTimer = 0;
   let quotaWarmupDone = false;
   let selectedQuotaGroupIdx = -1;
+  let lastQuotaBodySig = '';
 
   function formatResetLabel(bucket, usedPct) {
     const win = String(bucket.window || '').trim().toLowerCase();
@@ -177,16 +178,28 @@ export function createQuotaPopoverController(rt, deps) {
     return pop;
   }
 
-  function positionQuotaPopover() {
+  function readQuotaPopoverPos() {
     const ring = document.getElementById('ag-claude-ctx-ring');
-    const pop = document.getElementById('ag-claude-quota-popover');
-    if (!ring || !pop) return;
+    if (!ring) return null;
     const r = ring.getBoundingClientRect();
     const popW = 344;
     const left = Math.max(12, Math.min(Math.round(r.left - 84), window.innerWidth - popW - 14));
     const bottom = Math.max(12, Math.round(window.innerHeight - r.top + 10));
-    pop.style.left = `${left}px`;
-    pop.style.bottom = `${bottom}px`;
+    return { left, bottom };
+  }
+
+  function applyQuotaPopoverPos(pop, pos) {
+    if (!pop || !pos) return;
+    const leftStr = `${pos.left}px`;
+    const bottomStr = `${pos.bottom}px`;
+    if (pop.style.left !== leftStr) pop.style.left = leftStr;
+    if (pop.style.bottom !== bottomStr) pop.style.bottom = bottomStr;
+  }
+
+  function positionQuotaPopover(preReadPos = null) {
+    const pop = document.getElementById('ag-claude-quota-popover');
+    if (!pop) return;
+    applyQuotaPopoverPos(pop, preReadPos || readQuotaPopoverPos());
   }
 
   function getQuotaDisplayMode() {
@@ -214,8 +227,9 @@ export function createQuotaPopoverController(rt, deps) {
     return clamped.toFixed(1).replace(/\.0$/, '');
   }
 
-  function renderQuotaPopoverBody() {
-    const pop = ensureQuotaPopover();
+  function renderQuotaPopoverBody(opts = null) {
+    const skipPosition = Boolean(opts && opts.skipPosition);
+    const prePos = skipPosition ? null : readQuotaPopoverPos();
     const isRemainingMode = getQuotaDisplayMode() === 'remaining';
     const curCid = getActiveCascadeId();
     const hasCtx = Boolean(curCid && rtState.latestCtxState.cascadeId === curCid && rtState.latestCtxState.hasData);
@@ -230,7 +244,118 @@ export function createQuotaPopoverController(rt, deps) {
       : L('当前会话暂无消耗', 'No usage yet');
     let ctxColor = barColorForPct(ctxPct, 70, 85);
     let fillCompacting = false;
-    let compactBtnNode = null;
+    let compactState = 'ready';
+    let compactUrgent = '';
+
+    if (compactStatus === 'compacting') {
+      ctxPct = 14;
+      ctxPctLabel = '…';
+      ctxSub = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在生成压缩摘要…', 'Summarizing context…');
+      ctxColor = 'var(--primary, #2F75C3)';
+      fillCompacting = true;
+      compactState = 'compacting';
+    } else if (compactStatus === 'compacted') {
+      if (summaryLabel && limitLabel) {
+        ctxPct = Math.max(2, summaryPct);
+        ctxPctLabel = `${summaryPct}%`;
+        ctxSub = `${summaryLabel} / ${limitLabel}`;
+      } else {
+        ctxPct = hasCtx ? 2 : 0;
+        ctxPctLabel = '—';
+        ctxSub = L('已完成压缩 · 下轮刷新', 'Compacted · refreshes next turn');
+      }
+      ctxColor = 'var(--primary, #2F75C3)';
+      compactState = 'compacted';
+    } else if (!hasCtx) {
+      compactState = 'empty';
+    } else if (paneRunning) {
+      compactState = 'busy';
+    } else {
+      compactUrgent = ctxPct >= 85 ? 'crit' : ctxPct >= 70 ? 'warn' : '';
+    }
+
+    discoverQuotaService();
+    const tierShort = rtState.cachedUserTierName
+      ? rtState.cachedUserTierName.replace(/^Google\s+AI\s+/i, '').trim() || rtState.cachedUserTierName
+      : '';
+    const tierSuffix = tierShort ? ` · ${tierShort}` : '';
+
+    const groups = rtState.cachedQuotaGroups || [];
+    if (groups.length > 0 && (selectedQuotaGroupIdx < 0 || selectedQuotaGroupIdx >= groups.length)) {
+      selectedQuotaGroupIdx = detectDefaultGroupIndex(groups);
+    }
+
+    let quotaStateTag = 'ok';
+    let quotaRowData = [];
+    if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
+      quotaStateTag = 'loading';
+    } else if (groups.length === 0) {
+      quotaStateTag = 'empty';
+    } else {
+      const grp = groups[selectedQuotaGroupIdx] || groups[0];
+      const grpShort = localizeGroupShortName(grp.displayName);
+      const sortBuckets = (list) =>
+        (list || []).slice().sort((a, b) => {
+          const rank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
+          return rank(String(a.window || '').toLowerCase()) - rank(String(b.window || '').toLowerCase());
+        });
+      const sortedBuckets = sortBuckets(grp.buckets);
+
+      quotaRowData = sortedBuckets.map((b) => {
+        const rem = readBucketRemaining(b);
+        const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+        const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
+        const usedPctStr = formatQuotaUsedPctStr(usedRaw);
+        const remPctStr = formatQuotaUsedPctStr(remRaw);
+        const barRaw = isRemainingMode ? remRaw : usedRaw;
+        const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
+        const itemTip = isRemainingMode
+          ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
+          : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
+        const win = String(b.window || '').trim().toLowerCase();
+        const title =
+          win === '5h'
+            ? L('5 小时限额', '5-hour limit')
+            : win === 'weekly'
+              ? L(`每周 · ${grpShort}`, `Weekly · ${grpShort}`)
+              : win === 'daily'
+                ? L(`每日 · ${grpShort}`, `Daily · ${grpShort}`)
+                : b.displayName || L('使用限额', 'Usage limit');
+        const resetTxt = formatResetLabel(b, usedRaw);
+        const fillCol = barColorForPoolPct(usedRaw, grp.displayName, 75, 90);
+        return { title, resetTxt, pctLabel, itemTip, barW: `${barRaw.toFixed(1)}%`, fillCol };
+      });
+    }
+
+    const tabsSig = groups.length > 1 ? groups.map((g) => localizeGroupShortName(g.displayName)).join('\x1f') : '';
+    const rowsSig = quotaRowData.map((r) => `${r.title}|${r.resetTxt}|${r.pctLabel}|${r.barW}|${r.fillCol}`).join('\x1e');
+    const bodySig = [
+      FEAT.i18n ? 1 : 0,
+      isRemainingMode ? 1 : 0,
+      curCid,
+      ctxPct,
+      ctxPctLabel,
+      ctxSub,
+      ctxColor,
+      fillCompacting ? 1 : 0,
+      compactState,
+      compactUrgent,
+      preUsed || '',
+      summaryLabel || '',
+      tierSuffix,
+      selectedQuotaGroupIdx,
+      quotaStateTag,
+      tabsSig,
+      rowsSig,
+    ].join('\x1d');
+
+    const pop = ensureQuotaPopover();
+    if (pop.childElementCount > 0 && bodySig === lastQuotaBodySig) {
+      if (!skipPosition) applyQuotaPopoverPos(pop, prePos);
+      return;
+    }
+    lastQuotaBodySig = bodySig;
+
     const mkCompactBtn = (stateVal, disabled, title, icon, label, urgent) =>
       h(
         'button',
@@ -247,12 +372,8 @@ export function createQuotaPopoverController(rt, deps) {
         h('span', null, label)
       );
 
-    if (compactStatus === 'compacting') {
-      ctxPct = 14;
-      ctxPctLabel = '…';
-      ctxSub = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在生成压缩摘要…', 'Summarizing context…');
-      ctxColor = 'var(--primary, #2F75C3)';
-      fillCompacting = true;
+    let compactBtnNode = null;
+    if (compactState === 'compacting') {
       compactBtnNode = mkCompactBtn(
         'compacting',
         true,
@@ -260,17 +381,7 @@ export function createQuotaPopoverController(rt, deps) {
         SVG_COMPACT_ICON,
         L('压缩中…', 'Compacting…')
       );
-    } else if (compactStatus === 'compacted') {
-      if (summaryLabel && limitLabel) {
-        ctxPct = Math.max(2, summaryPct);
-        ctxPctLabel = `${summaryPct}%`;
-        ctxSub = `${summaryLabel} / ${limitLabel}`;
-      } else {
-        ctxPct = hasCtx ? 2 : 0;
-        ctxPctLabel = '—';
-        ctxSub = L('已完成压缩 · 下轮刷新', 'Compacted · refreshes next turn');
-      }
-      ctxColor = 'var(--primary, #2F75C3)';
+    } else if (compactState === 'compacted') {
       const doneTitle =
         preUsed && summaryLabel
           ? L(
@@ -279,7 +390,7 @@ export function createQuotaPopoverController(rt, deps) {
             )
           : L('当前对话历史已完成压缩，发下一条消息即按新上下文计费', 'Context compacted; refreshes on next message');
       compactBtnNode = mkCompactBtn('compacted', true, doneTitle, SVG_COMPACT_DONE, L('已压缩', 'Compacted'));
-    } else if (!hasCtx) {
+    } else if (compactState === 'empty') {
       compactBtnNode = mkCompactBtn(
         'empty',
         true,
@@ -287,7 +398,7 @@ export function createQuotaPopoverController(rt, deps) {
         SVG_COMPACT_ICON,
         L('压缩', 'Compact')
       );
-    } else if (paneRunning) {
+    } else if (compactState === 'busy') {
       compactBtnNode = mkCompactBtn(
         'busy',
         true,
@@ -296,26 +407,14 @@ export function createQuotaPopoverController(rt, deps) {
         L('压缩', 'Compact')
       );
     } else {
-      const urgent = ctxPct >= 85 ? 'crit' : ctxPct >= 70 ? 'warn' : '';
       compactBtnNode = mkCompactBtn(
         'ready',
         false,
         L('立即执行 /compact 压缩当前对话上下文', 'Run /compact to compress this conversation context'),
         SVG_COMPACT_ICON,
         L('压缩', 'Compact'),
-        urgent
+        compactUrgent
       );
-    }
-
-    discoverQuotaService();
-    const tierShort = rtState.cachedUserTierName
-      ? rtState.cachedUserTierName.replace(/^Google\s+AI\s+/i, '').trim() || rtState.cachedUserTierName
-      : '';
-    const tierSuffix = tierShort ? ` · ${tierShort}` : '';
-
-    const groups = rtState.cachedQuotaGroups || [];
-    if (groups.length > 0 && (selectedQuotaGroupIdx < 0 || selectedQuotaGroupIdx >= groups.length)) {
-      selectedQuotaGroupIdx = detectDefaultGroupIndex(groups);
     }
 
     const tabsNode =
@@ -339,54 +438,24 @@ export function createQuotaPopoverController(rt, deps) {
         : null;
 
     let quotaRowNodes = [];
-    if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
+    if (quotaStateTag === 'loading') {
       quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('正在读取实时套餐限额…', 'Loading plan usage…'))];
-    } else if (groups.length === 0) {
+    } else if (quotaStateTag === 'empty') {
       quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('暂无可用套餐限额数据', 'No plan usage data available'))];
     } else {
-      const grp = groups[selectedQuotaGroupIdx] || groups[0];
-      const grpShort = localizeGroupShortName(grp.displayName);
-      const sortBuckets = (list) =>
-        (list || []).slice().sort((a, b) => {
-          const rank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
-          return rank(String(a.window || '').toLowerCase()) - rank(String(b.window || '').toLowerCase());
-        });
-      const sortedBuckets = sortBuckets(grp.buckets);
-
-      quotaRowNodes = sortedBuckets.map((b) => {
-        const rem = readBucketRemaining(b);
-        const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
-        const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
-        const usedPctStr = formatQuotaUsedPctStr(usedRaw);
-        const remPctStr = formatQuotaUsedPctStr(remRaw);
-        const barRaw = isRemainingMode ? remRaw : usedRaw;
-        const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
-        const itemTip = isRemainingMode
-          ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
-          : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
-        const win = String(b.window || '').trim().toLowerCase();
-        const title =
-          win === '5h'
-            ? L('5 小时限额', '5-hour limit')
-            : win === 'weekly'
-              ? L(`每周 · ${grpShort}`, `Weekly · ${grpShort}`)
-              : win === 'daily'
-                ? L(`每日 · ${grpShort}`, `Daily · ${grpShort}`)
-                : b.displayName || L('使用限额', 'Usage limit');
-        const resetTxt = formatResetLabel(b, usedRaw);
-        const fillCol = barColorForPoolPct(usedRaw, grp.displayName, 75, 90);
-        return h(
+      quotaRowNodes = quotaRowData.map((r) =>
+        h(
           'div',
-          { className: 'ag-qp-item', title: itemTip },
+          { className: 'ag-qp-item', title: r.itemTip },
           h(
             'div',
             { className: 'ag-qp-row' },
-            h('span', { className: 'ag-qp-title' }, title),
+            h('span', { className: 'ag-qp-title' }, r.title),
             h(
               'span',
               { className: 'ag-qp-meta' },
-              h('span', { className: 'ag-qp-reset' }, resetTxt),
-              h('span', { className: 'ag-qp-pct' }, pctLabel)
+              h('span', { className: 'ag-qp-reset' }, r.resetTxt),
+              h('span', { className: 'ag-qp-pct' }, r.pctLabel)
             )
           ),
           h(
@@ -394,11 +463,11 @@ export function createQuotaPopoverController(rt, deps) {
             { className: 'ag-qp-track' },
             h('div', {
               className: 'ag-qp-fill',
-              style: { width: `${barRaw.toFixed(1)}%`, background: fillCol },
+              style: { width: r.barW, background: r.fillCol },
             })
           )
-        );
-      });
+        )
+      );
     }
 
     setChildren(
@@ -451,21 +520,23 @@ export function createQuotaPopoverController(rt, deps) {
       tabsNode,
       h('div', { className: 'ag-qp-group-list' }, quotaRowNodes)
     );
-    positionQuotaPopover();
+    if (!skipPosition) applyQuotaPopoverPos(pop, prePos);
     if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try { window.dispatchEvent(new CustomEvent('agy:quota-popover-rendered')); } catch {}
     }
   }
 
   function openQuotaPopover() {
+    const prePos = readQuotaPopoverPos();
     rtState.quotaPopoverOpen = true;
     selectedQuotaGroupIdx = -1;
     discoverQuotaService(true);
     const needForce = !rtState.cachedQuotaGroups || Date.now() - rtState.lastForceQuotaFetchTs > 5000;
     fetchQuotaSummary(needForce);
     const ring = document.getElementById('ag-claude-ctx-ring');
-    if (ring) ring.setAttribute('data-open', 'true');
+    if (ring && ring.getAttribute('data-open') !== 'true') ring.setAttribute('data-open', 'true');
     const pop = ensureQuotaPopover();
+    applyQuotaPopoverPos(pop, prePos);
     if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
       pop.setAttribute('data-loading-hold', 'true');
       cancelLater(quotaHoldTimer);
@@ -476,9 +547,8 @@ export function createQuotaPopoverController(rt, deps) {
     } else {
       pop.removeAttribute('data-loading-hold');
     }
-    renderQuotaPopoverBody();
-    pop.setAttribute('data-open', 'true');
-    positionQuotaPopover();
+    renderQuotaPopoverBody({ skipPosition: true });
+    if (pop.getAttribute('data-open') !== 'true') pop.setAttribute('data-open', 'true');
   }
 
   function closeQuotaPopover() {
@@ -742,6 +812,7 @@ export function createQuotaPopoverController(rt, deps) {
   function dispose() {
     cancelLater(quotaHoldTimer);
     quotaHoldTimer = 0;
+    lastQuotaBodySig = '';
     document.removeEventListener('pointerdown', onOutsidePopoverPointerDown, true);
     document.removeEventListener('keydown', onPopoverKeyDown, true);
     window.removeEventListener('resize', onWindowResizePopover);

@@ -60,6 +60,11 @@
   transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1) !important;
 }
 
+[data-testid="aux-pane-split"][data-split-transition] > div:first-child,
+[data-testid="aux-pane-split"][data-split-transition] > div:last-child {
+  contain: layout style;
+}
+
 [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"] {
   animation: agySubSwapIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -104,11 +109,11 @@ html[data-agy-panel-handoff^="ov-to-aux"] [data-testid="overview-panel-overlay-b
  * ========================================================================== */
 [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
   right: calc(var(--overview-panel-reserve, 0px) + var(--overview-panel-gutter-reserve, 0px) + 4px) !important;
-  transition: opacity 150ms ease-out, right 500ms var(--ease-expo-out) !important;
+  transition: opacity 150ms ease-out !important;
 }
 
-[data-testid="conversation-view"].no-transitions [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  transition: opacity 150ms ease-out !important;
+[data-testid="conversation-view"][data-overview-gutter-reserve="true"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
+  right: 4px !important;
 }
 
 [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
@@ -150,9 +155,6 @@ html[data-agy-motion="reduced"] [data-testid="aux-pane-split"][data-split-transi
 html[data-agy-motion="reduced"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel,
 html[data-agy-motion="reduced"] .agy-composer-footer * {
   transition-duration: 80ms !important;
-}
-html[data-agy-motion="reduced"] [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  transition: opacity 150ms ease-out, right 160ms var(--ease-expo-out) !important;
 }
 
 html[data-agy-motion="off"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
