@@ -705,8 +705,21 @@ test('Remote extractStepRecord splits PLANNER_RESPONSE eosLeak & Settings UI exp
   assert.ok(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterTokens"][data-ms-seg-val="300000"]'));
   assert.ok(acWrap.querySelector('[data-ms-key="autoCompactEosLeakGuard"]'));
 
-  const streamCard = renderL2Stream(
+  const streamCardInactive = renderL2Stream(
     { ...DEFAULT_STUDIO_PREFS, autoCompactHighWaterTokens: 300000, quarantineEosLeaks: true },
+    { modules: { claudeUxCodeFold: true } },
+    { studioPrefs: { getStepStreamMode: () => 'inline' }, L, doc }
+  );
+  assert.ok(streamCardInactive.querySelector('[data-ms-key="quarantineEosLeaks"]'));
+  assert.doesNotMatch(streamCardInactive.textContent, /300k/, 'inactive highWater token cap must not appear in summary badge');
+
+  const streamCard = renderL2Stream(
+    {
+      ...DEFAULT_STUDIO_PREFS,
+      autoCompactHighWaterTokens: 300000,
+      autoCompactTriggers: { ...DEFAULT_STUDIO_PREFS.autoCompactTriggers, highWater: true },
+      quarantineEosLeaks: true,
+    },
     { modules: { claudeUxCodeFold: true } },
     { studioPrefs: { getStepStreamMode: () => 'inline' }, L, doc }
   );

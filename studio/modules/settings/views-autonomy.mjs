@@ -1,5 +1,5 @@
 /**
- * Pure-DOM Views for AGY Studio Settings -> Autonomy Profile, Review Gate & Auto-Compact Pages.
+ * Pure-DOM Views for AGY Studio Settings -> Autonomy Profile, Review, Codex & Compaction Pages.
  */
 import { resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { createAutonomyIconSvg } from '../../shared/autonomy-icons.mjs';
@@ -10,11 +10,6 @@ import {
   resolveAutonomyProfileState,
 } from '../../shared/prefs-schema.mjs';
 import {
-  OPT_AUTO_FULL,
-  OPT_OFF,
-  OPT_SEMI,
-  OPT_SEMI_AUTO,
-  REVIEW_MODELS,
   percentOptions,
   pickReviewModel,
   renderActionBtn,
@@ -34,136 +29,126 @@ import {
   valueOptions,
 } from './ui-primitives.mjs';
 
+const MODE_OFF_SUGGEST = [['off', '关闭', 'Off'], ['semi', '提示', 'Suggest']];
+const MODE_OFF_SUGGEST_AUTO = [...MODE_OFF_SUGGEST, ['auto', '自动', 'Automatic']];
+const REVIEWER_OPTIONS = [['opus', 'Opus High'], ['codex', 'Codex'], ['split', '自动分配', 'Route automatically']];
+const OPT_ZERO_OFF = ['0', '关闭', 'Off'];
+const formatPct = (v) => `${v}%`;
+const customPercentOptions = (vals, cur, prefix = []) => withCustomOption([...prefix, ...percentOptions(vals)], cur, formatPct);
+const renderPluginActionsSection = (L, actions, doc) =>
+  renderSectionL(L, '插件与手动操作', 'Plugin & actions', renderTools(actions.map(([action, zh, en]) => renderActionBtn(action, L(zh, en), '', {}, doc)), {}, doc), '', doc);
+
+const formatModeLabel = (m, L) => (m === 'auto' ? L('自动', 'Automatic') : m === 'off' ? L('关闭', 'Off') : L('提示', 'Suggest'));
+export const formatReviewerLabel = (m, L) => (m === 'codex' ? 'Codex' : m === 'split' ? L('自动分配', 'Route automatically') : 'Opus High');
+export const formatReviewSummary = (p, L) => `${formatModeLabel(p.opusGateMode || 'semi', L)} · ${formatReviewerLabel(pickReviewModel(p), L)}`;
+
+export function formatCompactionSummary(p, L) {
+  const mode = p.autoCompactMode || 'semi';
+  const modeLbl = formatModeLabel(mode, L);
+  if (mode === 'off') return modeLbl;
+  const tr = p.autoCompactTriggers || { longTimer: true, modelRequest: true, highWater: false };
+  const conds = [];
+  if (tr.longTimer !== false) conds.push(`≥${p.autoCompactThresholdPct ?? 50}% / ${Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60))}m`);
+  if (tr.highWater === true) {
+    const hwPct = Number(p.autoCompactHighWaterPct) || 0;
+    const hwTok = Number(p.autoCompactHighWaterTokens) || 0;
+    if (hwPct > 0) conds.push(`≥${hwPct}%`);
+    if (hwTok > 0) conds.push(`${Math.round(hwTok / 1000)}k`);
+    if (hwPct <= 0 && hwTok <= 0) conds.push(L('未设上限', 'No limit'));
+  }
+  if (!conds.length) {
+    if (tr.modelRequest !== false) conds.push(L('模型请求', 'Agent'));
+    if (p.autoCompactEosLeakGuard !== false) conds.push(L('异常回复', 'Malformed'));
+  }
+  return `${modeLbl} · ${conds.length ? conds.join(' · ') : L('无触发', 'No triggers')}`;
+}
+
+function withCustomOption(options, curVal, formatVal = (v) => v) {
+  if (options.some((o) => o[0] === curVal)) return options;
+  const lbl = formatVal(curVal);
+  return [...options, [curVal, `自定义 (${lbl})`, `Custom (${lbl})`]];
+}
+
+const formatWaitSec = (v) => {
+  const s = Number(v);
+  return Number.isFinite(s) && s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${v}s`;
+};
+const formatTokenCap = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 1000 ? `${Math.round(n / 1000)}k` : String(v);
+};
+
 export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
   const profileState = resolveAutonomyProfileState(p);
   const activeProfile = profileState.baseProfile;
   const isCustom = profileState.isCustom;
   const advOpen = state?.autonomyAdvancedOpen === true;
   const profiles = [
-    ['solo', L('Solo · 专注', 'Solo'), '', L('最小打扰，保留异常续跑与 G 换窗', 'Minimal noise · Resume & G handoff'), L('审查关 · 温和压缩', 'Review off · Semi compact')],
-    ['guarded', L('Guarded · 护航', 'Guarded'), L('默认', 'Default'), L('低摩擦安全流，非阻断底栏提示', 'Low-friction guardrails · Non-blocking'), L('半自动审查 · 半自动压缩', 'Semi review · Semi compact')],
-    ['fleet', L('Fleet · 舰队', 'Fleet'), '', L('多仓重度并行，非阻断复核建议与热瘦身', 'Multi-repo parallel · Review suggestions & hot compact'), L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact')],
+    ['solo', L('专注', 'Solo'), '', L('关闭审查，按需建议压缩', 'Review off, compaction suggestions')],
+    ['guarded', L('护航', 'Guarded'), L('默认', 'Default'), L('审查与压缩均先提示', 'Review and compaction suggestions')],
+    ['fleet', L('并行', 'Fleet'), '', L('提示审查，自动压缩', 'Review suggestions, automatic compaction')],
   ];
-  const modeLbl = (m) => (m === 'auto' ? L('自动', 'Auto') : m === 'off' ? L('关', 'Off') : L('半自动', 'Semi'));
-  const selectedReviewModel = pickReviewModel(p);
-  const modelLbl = selectedReviewModel === 'codex' ? 'Codex' : selectedReviewModel === 'split' ? 'Split · Opus+Codex' : 'Opus High';
-  const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
-  const acTokenCap =
-    Number(p.autoCompactHighWaterTokens) > 0
-      ? ` · ≤${Math.round(Number(p.autoCompactHighWaterTokens) / 1000)}k`
-      : '';
-  const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')} · ${L('子代理', 'Fleet')}: ${p.fleetDelegationEnabled === false ? L('关', 'Off') : L('开', 'On')}`;
+  const advSummary = `${L('审查', 'Review')}: ${formatModeLabel(p.opusGateMode || 'semi', L)} · ${L('压缩', 'Compaction')}: ${formatModeLabel(p.autoCompactMode || 'semi', L)}`;
+  const subhead = (zh, en, top) =>
+    h('div', { className: 'agy-ms-adv-subhdr', style: { padding: '8px 14px 4px', fontSize: '11px', fontWeight: '600', color: 'var(--ms-muted)', borderTop: top ? '1px solid var(--ms-border)' : null }, doc }, L(zh, en));
 
   const advBodyEl = advOpen
     ? h(
         'div',
         { className: 'agy-ms-adv-body', 'data-ms-adv-body': '1', doc },
-        renderSegRowL(
-          L, 'opusGateMode', '审查关卡模式', 'Review Gate Mode',
-          '关闭停用；半自动仅底栏轻提示；受控自动在配额健康时通过 /swarm 复核',
-          'Off disables; Semi shows calm dock cues; Auto triggers quota-guarded /swarm reviews',
-          [OPT_OFF, OPT_SEMI, ['auto', '自动', 'Auto']], p.opusGateMode || 'semi', 'studio', false, doc
-        ),
-        renderSegRowL(
-          L, 'opusGateModel', '审查模型 (High)', 'Review Model (High)',
-          '跨模型把关默认模型，切换档位时保留你的选择',
-          'Preferred reviewer model; preserved across profile switches',
-          REVIEW_MODELS, selectedReviewModel, 'studio', false, doc
-        ),
-        renderDrillRow(
-          'models-opus-gate',
-          L('审查配额熔断与触发节点', 'Review Quota Floors & Checkpoints'),
-          L('配置 5h/周配额熔断水位、单会话上限与 plan/risk/debug/stop 节点', 'Fine-tune 5h/weekly quota floors, session cap & checkpoint triggers'),
-          selectedReviewModel === 'codex'
-            ? 'Codex · External CLI'
-            : selectedReviewModel === 'split'
-              ? 'Split · Opus+Codex'
-              : `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`,
+        subhead('随预设联动', 'Controlled by preset', false),
+        renderDrillRow('models-opus-gate', L('审查设置', 'Review settings'), L('审查模式、模型、触发条件与配额', 'Mode, reviewer, triggers & quotas'), formatReviewSummary(p, L), doc),
+        renderDrillRow('stream-auto-compact', L('上下文压缩', 'Context compaction'), L('压缩模式、触发条件与上下文上限', 'Mode, triggers & context limits'), formatCompactionSummary(p, L), doc),
+        renderSegRowL(L, 'fleetVerifyMode', '工作树检查与合并提醒', 'Worktree checks and merge reminders', '提示合并与冲突；自动额外检查未验证分支', 'Suggests merge/conflict cues; Automatic also checks unverified branches', MODE_OFF_SUGGEST_AUTO, p.fleetVerifyMode || 'semi', 'studio', false, doc),
+        subhead('独立 Agent 偏好', 'Independent agent preferences', true),
+        ...renderSwitchList(
+          L,
+          'studio',
+          [
+            ['fleetDelegationEnabled', '自动委派子任务', 'Automatic task delegation', '默认开启；关闭后停用并移除子任务插件', 'Enabled by default; disabling removes the delegation plugin', p.fleetDelegationEnabled !== false],
+            ['fastIoRulesEnabled', '工作规范', 'Working guidelines', '默认开启；优先说明结果、明确验证范围，并在计划或输入变化时提前告知（独立托管插件）', 'Enabled by default; lead with results, state what was verified, and flag changes to plan or inputs (managed plugin)', p.fastIoRulesEnabled !== false],
+          ],
           doc
         ),
-        renderSegRowL(
-          L, 'autoCompactMode', '智能压缩模式', 'Auto-Compact Mode',
-          '半自动在底栏建议；全自动在回合落定且无草稿时趁热执行 /compact',
-          'Semi suggests in dock; Auto runs /compact silently when idle & draft-free',
-          [OPT_OFF, OPT_SEMI, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc
-        ),
-        renderDrillRow(
-          'stream-auto-compact',
-          L('压缩阈值与触发条件', 'Compaction Thresholds & Triggers'),
-          L('配置长等待阈值、定时器时长、高水位保护与原生插件同步', 'Fine-tune context %, timer wait, high-water guard & plugin sync'),
-          `≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m${acTokenCap}`,
-          doc
-        ),
-        renderSegRowL(
-          L, 'anchorsMode', '压缩代数换窗与确定性锁 (Handoff & Locks)', 'Compaction Handoff & Locks',
-          '追踪 G 压缩代数、提供 G≥3 一键无损换窗，并守护仓库内 .agents/locks.json 与动作死循环升级',
-          'Tracks compaction G, 1-click milestone handoff at G>=3, .agents/locks.json guards & loop escalation',
-          [OPT_OFF, OPT_SEMI_AUTO], p.anchorsMode || 'semi', 'studio', false, doc
-        ),
-        renderSwitchRow(
-          'fleetDelegationEnabled', 'studio',
-          L('自动派发子 Agent (Fleet)', 'Auto Subagent Delegation (Fleet)'),
-          L('默认开启；管理 maga-fleet 规则与自动派发提醒，关闭后立即停用并卸载插件', 'Enabled by default; manages maga-fleet rules & delegation nudges; disabling removes the plugin'),
-          p.fleetDelegationEnabled !== false, doc
-        ),
-        renderSwitchRow(
-          'fastIoRulesEnabled', 'studio',
-          L('Agent 行为与人话汇报', 'Agent Conduct & Plain-Language Reporting'),
-          L(
-            '默认开启；结果先行的人话汇报、诚实实测、防静默降级与跨平台节奏规范（独立插件，不改写全局 AGENTS.md）',
-            'Enabled by default; plain-language outcome-first reporting, honest verification, no silent fallbacks & cross-platform rhythm (managed plugin; never writes global AGENTS.md)'
-          ),
-          p.fastIoRulesEnabled !== false, doc
-        ),
-        renderSegRowL(
-          L, 'fleetVerifyMode', '工作树验收与合入提醒 (Verify & Land)', 'Worktree Verify & Land Signal',
-          '半自动在可安全合入或发现跨工作树冲突时于胶囊提示；全自动额外检查已提交未测试分支',
-          'Semi surfaces Ready-to-Land & Collision signals when settled; Auto also flags unverified committed branches',
-          [OPT_OFF, OPT_SEMI, OPT_AUTO_FULL], p.fleetVerifyMode || 'semi', 'studio', false, doc
-        ),
-        renderSwitchRow(
-          'resumeBannerEnabled', 'studio',
-          L('中断恢复提示 (Resume)', 'Interrupted Task Resume'),
-          L('检测到对话因崩溃、超时或网络意外中断时在底栏胶囊高亮一键续跑', 'Highlights Resume in the unified dock capsule when a run terminates mid-task'),
-          p.resumeBannerEnabled !== false, doc
-        )
+        renderSegRowL(L, 'anchorsMode', '会话交接与任务保护', 'Session handoff and task protection', '压缩三次后可将任务转到新会话，并保护锁定规则', 'Continue in a new chat after three compactions and guard lock rules', MODE_OFF_SUGGEST, p.anchorsMode || 'semi', 'studio', false, doc),
+        renderSwitchRow('resumeBannerEnabled', 'studio', L('中断任务恢复', 'Resume interrupted tasks'), L('对话意外中断时在底栏提示继续', 'Prompts in the dock to continue after unexpected stops'), p.resumeBannerEnabled !== false, doc)
       )
     : null;
 
-  const profileCards = profiles.map(([id, name, tag, desc, summary]) => {
+  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+
+  const profileCards = profiles.map(([id, name, tag, desc]) => {
     const active = activeProfile === id;
-    const iconEl = createAutonomyIconSvg(id, { size: 13.5, className: 'agy-ms-profile-svg', doc });
     return h(
       'button',
       {
         doc, type: 'button', className: `agy-ms-profile-card${active ? ' is-active' : ''}`, role: 'radio',
         'data-ms-profile': id, 'aria-checked': active ? 'true' : 'false', 'data-custom': active && isCustom ? '1' : '0',
       },
-      h(
-        'span', { className: 'agy-ms-profile-top', doc },
-        h(
-          'span', { className: 'agy-ms-profile-name-wrap', doc },
-          h('span', { className: 'agy-ms-profile-ico', 'aria-hidden': 'true', doc }, iconEl),
-          h('span', { className: 'agy-ms-profile-name', doc }, name)
+      span(
+        'agy-ms-profile-top',
+        span(
+          'agy-ms-profile-name-wrap',
+          span({ className: 'agy-ms-profile-ico', 'aria-hidden': 'true' }, createAutonomyIconSvg(id, { size: 13.5, className: 'agy-ms-profile-svg', doc })),
+          span('agy-ms-profile-name', name)
         ),
-        tag ? h('span', { className: 'agy-ms-profile-tag', doc }, tag) : null
+        tag ? span('agy-ms-profile-tag', tag) : null
       ),
-      h('span', { className: 'agy-ms-profile-desc', doc }, desc),
-      h('span', { className: 'agy-ms-profile-summary', doc }, summary)
+      span('agy-ms-profile-desc', desc)
     );
   });
 
   const customHdr = isCustom
-    ? h(
-        'span', { className: 'agy-ms-prof-custom-wrap', doc },
-        h('span', { className: 'agy-ms-prof-custom-badge', 'data-ms-profile-custom': '1', doc }, L('自定义覆盖', 'Custom')),
+    ? span(
+        'agy-ms-prof-custom-wrap',
+        span({ className: 'agy-ms-prof-custom-badge', 'data-ms-profile-custom': '1' }, L('已自定义', 'Custom')),
         h('button', { type: 'button', className: 'agy-ms-link-btn', 'data-ms-action': 'reset-autonomy-profile', doc }, L('还原预设', 'Reset'))
       )
     : null;
 
   return fragmentWithDoc(
     doc,
-    h('div', { className: 'agy-ms-sec-hdr agy-ms-sec-hdr-row', doc }, h('span', { doc }, L('自治档位', 'Autonomy Profile')), customHdr),
+    h('div', { className: 'agy-ms-sec-hdr agy-ms-sec-hdr-row', doc }, span('', L('自治档位', 'Autonomy Profile')), customHdr),
     renderCard(
       [
         h('div', { className: 'agy-ms-profile-grid', role: 'radiogroup', 'aria-label': L('自治档位预设', 'Autonomy Profile Presets'), doc }, profileCards),
@@ -171,13 +156,13 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           'div', { className: 'agy-ms-adv-wrap', 'data-open': advOpen ? '1' : '0', doc },
           h(
             'button', { doc, type: 'button', className: 'agy-ms-adv-toggle', 'data-ms-action': 'toggle-autonomy-advanced', 'aria-expanded': advOpen ? 'true' : 'false' },
-            h(
-              'span', { className: 'agy-ms-adv-left', doc },
-              h('span', { className: 'agy-ms-adv-chev', 'aria-hidden': 'true', doc }, advOpen ? '▾' : '▸'),
-              h('span', { className: 'agy-ms-adv-title', doc }, L('高级自治覆盖', 'Advanced Overrides')),
-              isCustom ? h('span', { className: 'agy-ms-adv-dot', title: L('已修改档位默认值', 'Customized from preset'), doc }) : null
+            span(
+              'agy-ms-adv-left',
+              span({ className: 'agy-ms-adv-chev', 'aria-hidden': 'true' }, advOpen ? '▾' : '▸'),
+              span('agy-ms-adv-title', L('高级设置', 'Advanced settings')),
+              isCustom ? span({ className: 'agy-ms-adv-dot', title: L('已修改预设默认值', 'Customized from preset') }) : null
             ),
-            h('span', { className: 'agy-ms-adv-sum', doc }, advSummary)
+            span('agy-ms-adv-sum', advSummary)
           ),
           advBodyEl
         ),
@@ -192,35 +177,35 @@ export function renderCodexStatusRow(state, L, doc) {
   const cs = state?.codexStatus || null;
   const loading = Boolean(state?.codexLoading);
   let badgeTone = 'muted';
-  let badgeText = loading ? L('检测中…', 'Probing…') : L('待检测', 'Not probed');
+  let badgeText = loading ? L('正在检查…', 'Checking…') : L('待检查', 'Not checked');
   let summaryLine = loading
-    ? L('正在检测 Codex CLI、传输通道与配额…', 'Probing Codex CLI, transport & quota…')
-    : L('点击刷新查看 CLI 版本、传输模式与近 7 天统计', 'Click Refresh to inspect CLI version, transport & 7d stats');
+    ? L('正在检查 Codex CLI 与配额…', 'Checking Codex CLI & quota…')
+    : L('点击刷新查看 CLI 版本与过去 7 天统计', 'Refresh for CLI version & last 7 days stats');
   if (cs) {
     badgeTone = cs.codexAvailable ? (cs.isThirdPartyRelay ? 'warn' : 'ok') : 'err';
     const prov = cs.provider || cs.transport?.providerId || '';
-    const modeLbl = cs.isThirdPartyRelay ? 'Relay' : 'Direct';
+    const modeLbl = cs.isThirdPartyRelay ? L('中转', 'Relay') : L('直连', 'Direct');
     badgeText = prov ? `${prov} · ${modeLbl}` : modeLbl;
-    const cliPart = cs.codexAvailable ? (cs.codexVersion || 'codex') : L('未检测到 codex CLI', 'codex CLI unavailable');
+    const cliPart = cs.codexAvailable ? (cs.codexVersion || 'Codex CLI') : L('未检测到 Codex CLI', 'Codex CLI unavailable');
     const oq = cs.officialQuota;
     const tel = cs.telemetry || {};
     if (oq?.available) {
       const pct = (b) => (b && Number.isFinite(b.remainingPct) ? `${Math.round(b.remainingPct)}%` : '—');
       const plan = oq.planType ? ` (${oq.planType})` : '';
-      summaryLine = `${cliPart} · ${L(`官方配额${plan}: 5h 剩 ${pct(oq.primary)} · 7d 剩 ${pct(oq.secondary)}`, `Official${plan}: 5h ${pct(oq.primary)} · 7d ${pct(oq.secondary)} left`)}`;
+      summaryLine = `${cliPart} · ${L(`官方${plan}：5h 剩 ${pct(oq.primary)} · 过去 7 天剩 ${pct(oq.secondary)}`, `Official${plan}: 5h ${pct(oq.primary)} · Last 7 days ${pct(oq.secondary)} left`)}`;
     } else {
       const runs7d = Number(tel.last7dRuns ?? tel.totalRuns ?? 0);
       const usd7d = Number(tel.last7dEstimatedUsd || 0).toFixed(2);
-      summaryLine = `${cliPart} · ${L(`7d: ${runs7d} 次 · ~$${usd7d}`, `7d: ${runs7d} runs · ~$${usd7d}`)}`;
+      summaryLine = `${cliPart} · ${L(`过去 7 天：${runs7d} 次 · ~$${usd7d}`, `Last 7 days: ${runs7d} runs · ~$${usd7d}`)}`;
     }
   }
   return renderRow(
     [
-      renderRowText(L('Codex CLI 状态与配额', 'Codex CLI Status & Quota'), summaryLine, doc),
+      renderRowText(L('Codex CLI 状态与配额', 'Codex CLI status & quota'), summaryLine, doc),
       h(
         'span', { className: 'agy-ms-remote-dev-actions', doc },
         h('span', { className: 'agy-ms-remote-pill', 'data-tone': badgeTone, doc }, h('span', { className: 'agy-ms-remote-dot', doc }), badgeText),
-        h('button', { doc, type: 'button', className: 'agy-ms-btn', 'data-ms-codex-refresh': '1', disabled: loading }, loading ? L('刷新中', 'Checking') : L('刷新', 'Refresh'))
+        h('button', { doc, type: 'button', className: 'agy-ms-btn', 'data-ms-codex-refresh': '1', disabled: loading }, loading ? L('正在检查', 'Checking') : L('刷新', 'Refresh'))
       ),
     ],
     '',
@@ -233,22 +218,13 @@ function resolveCodexFormState(state) {
   const cs = state?.codexStatus || null;
   const ch = cs?.channel || null;
   const form = state?.codexForm || null;
-  const authMode = form?.authMode || ch?.authMode || (cs?.isThirdPartyRelay ? 'api_key' : 'oauth');
-  const model = form?.model || ch?.model || 'gpt-6.2-sol';
-  const reasoningEffort = form?.reasoningEffort || ch?.reasoningEffort || 'high';
-  const defaultBaseUrl = ch ? (ch.baseUrl || '') : (cs?.transport?.baseUrl || '');
-  const baseUrl = form?.baseUrl !== undefined ? form.baseUrl : defaultBaseUrl;
-  const apiKey = form?.apiKey !== undefined ? form.apiKey : '';
-  const providerId =
-    form?.providerId ||
-    (ch?.providerId && ch.providerId !== 'openai' ? ch.providerId : ch?.savedRelayProviderId || 'custom_relay');
   return {
-    authMode,
-    model,
-    reasoningEffort,
-    baseUrl,
-    apiKey,
-    providerId,
+    authMode: form?.authMode || ch?.authMode || (cs?.isThirdPartyRelay ? 'api_key' : 'oauth'),
+    model: form?.model || ch?.model || 'gpt-6.2-sol',
+    reasoningEffort: form?.reasoningEffort || ch?.reasoningEffort || 'high',
+    baseUrl: form?.baseUrl !== undefined ? form.baseUrl : (ch ? (ch.baseUrl || '') : (cs?.transport?.baseUrl || '')),
+    apiKey: form?.apiKey !== undefined ? form.apiKey : '',
+    providerId: form?.providerId || (ch?.providerId && ch.providerId !== 'openai' ? ch.providerId : ch?.savedRelayProviderId || 'custom_relay'),
     savedRelayBaseUrl: String(ch?.savedRelayBaseUrl || '').trim(),
     hasOauthCredential: Boolean(ch?.hasOauthCredential),
     hasApiKeyCredential: Boolean(ch?.hasApiKeyCredential),
@@ -256,12 +232,15 @@ function resolveCodexFormState(state) {
 }
 
 function renderCodexChannelConfigRows(state, L, doc) {
+  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const btn = (a, lbl, attrs = {}) => renderActionBtn(a, lbl, '', attrs, doc);
+  const hintBar = (prefix, code, action, btnLbl) =>
+    div('agy-ms-remote-tunnel-hint', h('span', { doc }, prefix, h('code', { doc }, code)), btn(action, btnLbl));
   const cfg = resolveCodexFormState(state);
   const msg = state?.codexConfigMsg || null;
   const msgText = typeof msg === 'string' ? msg : msg?.text || '';
-  const msgTone = typeof msg === 'object' && msg?.tone ? msg.tone : 'muted';
   const msgEl = msgText
-    ? h('div', { className: 'agy-ms-status-line', 'data-tone': msgTone, 'data-ms-codex-msg': '1', doc }, msgText)
+    ? div({ className: 'agy-ms-status-line', 'data-tone': (typeof msg === 'object' && msg?.tone) || 'muted', 'data-ms-codex-msg': '1' }, msgText)
     : null;
 
   const mkSegRow = (title, desc, attr, opts, cur, stack = false, rowAttrs = {}) =>
@@ -272,107 +251,54 @@ function renderCodexChannelConfigRows(state, L, doc) {
       doc
     );
   const authModeRow = mkSegRow(
-    L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'),
-    L('切换 OAuth 与 API Key / 中转站时保留双槽位凭据 (0600)', 'Switch OAuth & API Key / Relay keeping dual 0600 credential slots'),
+    L('登录方式', 'Sign-in method'),
+    L('切换方式时，各自已保存的凭据独立保留', 'Switching preserves each saved credential separately'),
     'data-ms-codex-mode',
-    [['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')], ['api_key', L('API Key / 中转站', 'API Key / Relay')]],
+    [['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')], ['api_key', L('API Key / 中转', 'API Key / Relay')]],
     cfg.authMode, true, { 'data-ms-codex-channel': '1' }
   );
-  const modelRow = mkSegRow(L('默认模型 (model)', 'Default Model'), '', 'data-ms-codex-model', [['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra']], cfg.model);
-  const effortRow = mkSegRow(L('推理强度 (reasoning_effort)', 'Reasoning Effort'), '', 'data-ms-codex-effort', [['low', 'Low'], ['medium', 'Med'], ['high', 'High'], ['xhigh', 'XHigh']], cfg.reasoningEffort);
-  const saveBtn = renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc);
-  const colStyle = { display: 'flex', flexDirection: 'column', gap: '8px' };
+  const modelRow = mkSegRow(L('默认模型', 'Default model'), '', 'data-ms-codex-model', [['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra']], cfg.model);
+  const effortRow = mkSegRow(L('推理强度', 'Reasoning effort'), '', 'data-ms-codex-effort', [['low', 'Low'], ['medium', 'Med'], ['high', 'High'], ['xhigh', 'XHigh']], cfg.reasoningEffort);
+  const saveBtn = btn('codex-save-config', L('保存配置', 'Save'), { disabled: Boolean(state?.codexConfigSaving) });
+  const colStyle = { style: { display: 'flex', flexDirection: 'column', gap: '8px' } };
+  const toolsPad = { style: { padding: '2px 0 0' } };
 
   let modeDetailRow;
   if (cfg.authMode === 'oauth') {
     const oauthReady = cfg.hasOauthCredential;
-    const oauthStatusEl = h(
-      'div',
-      {
-        className: 'agy-ms-status-line',
-        'data-tone': oauthReady ? 'ok' : 'muted',
-        'data-ms-codex-oauth-status': oauthReady ? 'ready' : 'pending',
-        doc,
-      },
-      oauthReady ? L('官方 OAuth 凭据：已就绪', 'Official OAuth credential: Ready') : L('官方 OAuth 凭据：需点击登录完成授权', 'Official OAuth credential: Click login to authorize')
-    );
     const loginUrl = state?.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl) ? state.codexLoginUrl : '';
-    const loginUrlEl = loginUrl
-      ? h(
-          'div',
-          { className: 'agy-ms-remote-tunnel-hint', doc },
-          h('span', { doc }, L('授权链接', 'Auth URL'), ': ', h('code', { doc }, loginUrl)),
-          renderActionBtn('codex-open-login-url', L('打开链接', 'Open URL'), '', {}, doc)
-        )
-      : null;
     modeDetailRow = renderStackRow(
-      L('官方 ChatGPT OAuth 授权', 'Official ChatGPT OAuth'),
-      L('仅切换配置与 OAuth 凭据槽位，已保存的 API Key 槽位不会丢失', 'Preserves your saved API Key slot safely when switching to OAuth'),
-      h(
-        'div',
-        { style: colStyle, doc },
-        oauthStatusEl,
-        loginUrlEl,
-        renderTools(
-          [
-            renderActionBtn('codex-oauth-login', L('官方 OAuth 登录', 'Official OAuth Login'), '', { disabled: Boolean(state?.codexLoginBusy) }, doc),
-            saveBtn,
-          ],
-          { style: { padding: '2px 0 0' } },
-          doc
-        ),
+      L('官方 ChatGPT OAuth', 'Official ChatGPT OAuth'),
+      L('使用 ChatGPT Plus / Pro 账号授权', 'Authorize with your ChatGPT Plus or Pro account'),
+      div(
+        colStyle,
+        div({ className: 'agy-ms-status-line', 'data-tone': oauthReady ? 'ok' : 'muted', 'data-ms-codex-oauth-status': oauthReady ? 'ready' : 'pending' }, oauthReady ? L('登录状态：已就绪', 'Status: Ready') : L('登录状态：需点击登录', 'Status: Sign in required')),
+        loginUrl ? hintBar([L('授权链接', 'URL'), ': '], loginUrl, 'codex-open-login-url', L('打开', 'Open')) : null,
+        renderTools([btn('codex-oauth-login', L('官方 OAuth 登录', 'Sign in with OAuth'), { disabled: Boolean(state?.codexLoginBusy) }), saveBtn], toolsPad, doc),
         msgEl
       ),
       doc
     );
   } else {
-    const savedRelayHint =
-      !String(cfg.baseUrl || '').trim() && cfg.savedRelayBaseUrl
-        ? h(
-            'div',
-            { className: 'agy-ms-remote-tunnel-hint', doc },
-            h('span', { doc }, L('已检测到历史中转地址：', 'Saved relay URL: '), h('code', { doc }, cfg.savedRelayBaseUrl)),
-            renderActionBtn('codex-fill-saved-relay', L('填入已存中转地址', 'Use saved relay'), '', {}, doc)
-          )
-        : null;
+    const apiKeyInput = h('input', {
+      doc, type: 'password', className: 'agy-ms-input', 'data-ms-codex-input': 'apiKey', 'data-ms-sensitive': '1', autocomplete: 'off', spellcheck: 'false',
+      placeholder: cfg.hasApiKeyCredential ? L('已保存密钥（留空保留现有密钥）', 'Key saved (leave blank to keep)') : L('输入 sk-... 密钥', 'Enter sk-... key'),
+    });
+    if (cfg.apiKey) apiKeyInput.value = cfg.apiKey;
     modeDetailRow = renderStackRow(
-      L('API Key / 中转站配置', 'API Key / Relay Config'),
-      L('密钥以 0600 权限保存在 ~/.codex/ 凭据槽位，绝不写入 studio-prefs.json', 'Secrets stay in 0600 ~/.codex/ slots and never enter studio-prefs.json'),
-      h(
-        'div',
-        { style: colStyle, doc },
-        h(
-          'div',
-          { className: 'agy-ms-input-row', doc },
-          h('input', {
-            doc,
-            type: 'text',
-            className: 'agy-ms-input',
-            'data-ms-codex-input': 'baseUrl',
-            value: cfg.baseUrl,
-            autocomplete: 'off',
-            spellcheck: 'false',
-            placeholder: L('留空走官方 API，或填中转地址 https://.../v1', 'Leave blank for official API, or enter https://.../v1'),
-          })
-        ),
-        savedRelayHint,
-        h(
-          'div',
-          { className: 'agy-ms-input-row', doc },
-          h('input', {
-            doc,
-            type: 'password',
-            className: 'agy-ms-input',
-            'data-ms-codex-input': 'apiKey',
-            value: cfg.apiKey,
-            autocomplete: 'off',
-            spellcheck: 'false',
-            placeholder: cfg.hasApiKeyCredential
-              ? L('已保存安全凭据（留空保留原 Key）', 'Credential saved securely (leave blank to keep)')
-              : L('输入 sk-... 密钥', 'Enter sk-... key'),
-          })
-        ),
-        renderTools([saveBtn], { style: { padding: '2px 0 0' } }, doc),
+      L('API Key 与中转地址', 'API key & relay'),
+      L('凭据保存在本机，不会随设置导出', 'Stored on this computer; excluded from exports'),
+      div(
+        colStyle,
+        div('agy-ms-input-row', h('input', {
+          doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-input': 'baseUrl', value: cfg.baseUrl, autocomplete: 'off', spellcheck: 'false',
+          placeholder: L('留空走官方 API，或填中转地址 https://.../v1', 'Leave blank for official API, or enter https://.../v1'),
+        })),
+        !String(cfg.baseUrl || '').trim() && cfg.savedRelayBaseUrl
+          ? hintBar(L('已存地址：', 'Saved URL: '), cfg.savedRelayBaseUrl, 'codex-fill-saved-relay', L('填入', 'Use'))
+          : null,
+        div('agy-ms-input-row', apiKeyInput),
+        renderTools([saveBtn], toolsPad, doc),
         msgEl
       ),
       doc
@@ -387,158 +313,117 @@ export function renderL3Codex(p, { state, L, activeRepoPath, doc } = {}) {
   const currentRepo = normalizeRepoAllowlistPath(typeof activeRepoPath === 'string' ? activeRepoPath : resolveActiveWorkspacePath());
   const isCurrentAllowed = Boolean(currentRepo && relayRepos.some((repo) => isSameRepoAllowlistPath(repo, currentRepo)));
 
-  let relaySummary;
-  if (relayRepos.length) {
-    relaySummary = [];
-    relayRepos.forEach((repo, idx) => {
-      if (idx > 0) relaySummary.push(' · ');
-      relaySummary.push(
+  const relaySummary = relayRepos.length
+    ? relayRepos.flatMap((repo, idx) => [
+        idx > 0 ? ' · ' : null,
         h('code', { doc }, repo),
         ' ',
-        h('button', { doc, type: 'button', className: 'agy-ms-link-btn', 'data-ms-codex-remove-repo': repo, 'aria-label': L(`移除 ${repo}`, `Remove ${repo}`) }, '×')
-      );
-    });
-  } else {
-    relaySummary = L('未配置（使用官方 OpenAI 时无需配置）', 'None configured (not required for official OpenAI endpoints)');
-  }
+        h('button', { doc, type: 'button', className: 'agy-ms-link-btn', 'data-ms-codex-remove-repo': repo, 'aria-label': L(`移除 ${repo}`, `Remove ${repo}`) }, '×'),
+      ])
+    : L('未添加（官方接口无需配置）', 'None added (not needed for official API)');
 
   const relayControlEl = h(
     'div', { className: 'agy-ms-input-row', doc },
     currentRepo
       ? [
-          renderActionBtn('codex-toggle-current-repo', isCurrentAllowed ? L('移除当前仓库', 'Remove Current Repo') : L('授权当前仓库', 'Allow Current Repo'), isCurrentAllowed ? 'is-danger' : '', { 'data-ms-repo': currentRepo }, doc),
+          renderActionBtn('codex-toggle-current-repo', isCurrentAllowed ? L('移除当前仓库', 'Remove current repo') : L('允许当前仓库', 'Allow current repo'), isCurrentAllowed ? 'is-danger' : '', { 'data-ms-repo': currentRepo }, doc),
           h('span', { className: 'agy-ms-row-desc', doc }, currentRepo),
         ]
       : [
-          h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-repo-input': '1', spellcheck: 'false', placeholder: L('输入仓库绝对路径，如 /path/to/repo', 'Absolute repo path, e.g. /path/to/repo') }),
+          h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-repo-input': '1', spellcheck: 'false', placeholder: L('输入仓库路径，如 ~/repo 或 C:\\repo', 'Repo path, e.g. ~/repo or C:\\repo') }),
           renderActionBtn('codex-add-repo', L('添加', 'Add'), '', {}, doc),
         ]
   );
 
   return fragmentWithDoc(
     doc,
-    renderSectionL(
-      L, '渠道与认证配置', 'Channel & Auth',
-      [
-        renderCodexStatusRow(state, L, doc),
-        ...renderCodexChannelConfigRows(state, L, doc),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, '中转站仓库白名单', 'Relay Repo Allowlist',
-      renderStackRow(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'), relaySummary, relayControlEl, doc),
-      '', doc
-    )
+    renderSectionL(L, '连接与登录', 'Connection & sign-in', [renderCodexStatusRow(state, L, doc), ...renderCodexChannelConfigRows(state, L, doc)], '', doc),
+    renderSectionL(L, '中转仓库权限', 'Relay access', renderStackRow(L('允许使用中转服务的仓库', 'Repositories allowed to use the relay'), relaySummary, relayControlEl, doc), '', doc)
   );
 }
 
 export function renderL3OpusGate(p, { L, doc } = {}) {
+  const section = (zh, en, ch) => renderSectionL(L, zh, en, ch, '', doc);
+  const segRow = (k, zh, en, dz, de, opts, val, kind = 'studio-num', wrap = false) =>
+    renderSegRowL(L, k, zh, en, dz, de, opts, val, kind, wrap, doc);
   const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
   const selectedModel = pickReviewModel(p);
+  const q5h = String(p.opusGateMinQuota5hPct ?? 20);
+  const qWeek = String(p.opusGateMinQuotaWeeklyPct ?? 15);
+  const maxAuto = String(p.opusGateMaxAutoPerSession ?? 2);
+  const pauseZh = '低于此值暂停自动审查，手动仍可用';
 
   return fragmentWithDoc(
     doc,
-    renderSectionL(
-      L, '协同策略', 'Orchestration Policy',
-      [
-        renderSegRowL(
-          L, 'opusGateMode', '工作模式', 'Gate Mode',
-          '半自动零阻断（底栏提示）；受控自动在配额健康时对复杂方案及收尾自动派发只读审查（除非仓库治理关闭）',
-          'Semi-auto shows dock pill only; Auto runs quota-guarded reviews on complex plans & checkpoints unless repo-disabled',
-          [OPT_OFF, OPT_SEMI_AUTO, ['auto', '受控自动', 'Auto']], p.opusGateMode || 'semi', 'studio', false, doc
-        ),
-        renderSegRowL(
-          L, 'opusGateModel', '审查模型 (锁定 High)', 'Review Model (High)',
-          'Opus 固定 High 配额熔断；Codex 调用外部 CLI；智能分流按方案/代码自动路由',
-          'Opus High + quota breaker; Codex read-only CLI; Split routes plan/arch to Opus & risk/debug/diff to Codex',
-          REVIEW_MODELS, selectedModel, 'studio', false, doc
-        ),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, '关键把关节点', 'Checkpoint Triggers',
+    section('审查设置', 'Review settings', [
+      segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；提示在底栏建议；自动在配额充足时自动审查', 'Off disables; Suggest prompts in dock; Automatic runs when quota allows', MODE_OFF_SUGGEST_AUTO, p.opusGateMode || 'semi', 'studio'),
+      segRow('opusGateModel', '审查模型', 'Reviewer', 'Opus 固定 High；Codex 本地只读；自动分配按方案与代码路由', 'Opus High; Codex local read-only; Route automatically splits plans & code', REVIEWER_OPTIONS, selectedModel, 'studio', true),
+    ]),
+    section(
+      '审查触发条件', 'Review triggers',
       renderSwitchList(L, 'opus-cp', [
-        ['plan', '方案定型门禁', 'Plan Gate', '复杂改造前评审架构与边界', 'Review architecture & invariants before large edits', cp.plan !== false],
-        ['risk', '高风险改动审计', 'Risk Diff Gate', '触及核心调度、Daemon、构建或安全路径时审计', 'Audit kernel, daemon, build, or security path edits', cp.risk !== false],
-        ['debug', '连续报错升级排障', 'Debug Escalation', '命令连续失败 ≥2 次时定位根因', 'Escalate after >=2 consecutive command errors', cp.debug !== false],
-        ['stop', '收尾 / 发布前终审', 'Pre-Stop Final Audit', '较大改动收尾前做只读 P0/P1/P2 终审', 'Read-only final audit on substantial diffs before stopping', cp.stop !== false],
-      ], doc),
-      '', doc
+        ['plan', '方案', 'Plans', '较大改造前评审方案与边界', 'Review plan & scope before large edits', cp.plan !== false],
+        ['risk', '风险改动', 'Risky changes', '修改核心、守护进程、构建或安全路径时触发', 'Trigger on core, daemon, build, or security edits', cp.risk !== false],
+        ['debug', '连续报错', 'Repeated errors', '命令连续失败 2 次及以上时定位根因', 'Diagnose root cause after 2+ consecutive errors', cp.debug !== false],
+        ['stop', '任务结束', 'Task completion', '较大改动收尾前做只读最终审查', 'Read-only final review on substantial diffs', cp.stop !== false],
+      ], doc)
     ),
-    renderSectionL(
-      L, 'Claude Opus 配额熔断', 'Claude Opus Quota Circuit Breaker',
-      [
-        selectedModel === 'codex'
-          ? renderDescRow(L('Codex 独立运行（0 Claude 配额）；下方熔断仅在 Opus High 生效。', 'Codex runs independently (0 Claude quota); floors below apply only to Opus High.'), doc)
-          : selectedModel === 'split'
-            ? renderDescRow(L('Split · Opus+Codex：方案/架构走 Opus High（受下方熔断保护）；高风险改动与排障走 Codex CLI。', 'Split · Opus+Codex: plan/arch route to Opus High under floors below; risk/debug/diff route to Codex CLI.'), doc)
-            : null,
-        renderSegRowL(L, 'opusGateMinQuota5hPct', 'Claude 5h 熔断水位', 'Claude 5h Floor', 'Opus High 低于此 5h 剩余 % 时暂停自动拉起（不替代模型），保留手动入口', 'Pause auto-triggers below this 5h % without model substitution; manual entry stays open', percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
-        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', 'Claude 周配额熔断水位', 'Claude Weekly Floor', 'Opus High 低于此周剩余 % 时暂停自动拉起（不替代模型），仍可手动触发', 'Pause auto-triggers below this weekly % without model substitution; manual entry stays open', percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
-        renderSegRowL(L, 'opusGateMaxAutoPerSession', '单会话自动把关上限', 'Max Auto Calls / Session', '仅 High 档位，建议 ≤ 2 以控制配额消耗', 'High-effort audits only; caps auto checkpoints per session', valueOptions(['1', '2', '3']), String(p.opusGateMaxAutoPerSession ?? 2), 'studio-num', false, doc),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, '原生插件与手动触发', 'Native Plugin & Manual Trigger',
-      renderTools([renderActionBtn('sync-opus-plugin', L('同步审查插件', 'Sync Gate Plugin'), '', {}, doc), renderActionBtn('trigger-opus-gate', L('呼出审查菜单', 'Open Review Menu'), '', {}, doc)], {}, doc),
-      '', doc
-    )
+    section('配额与次数限制', 'Quota & session limits', [
+      ...(selectedModel === 'codex'
+        ? [renderDescRow(L('Codex 使用自身配额限制', 'Codex uses its own rate limits'), doc)]
+        : [
+            selectedModel === 'split'
+              ? renderDescRow(L('自动分配：方案走 Opus High（受下方配额限制），风险改动与连续报错走 Codex。', 'Route automatically: plans use Opus High below; risky changes & errors use Codex.'), doc)
+              : null,
+            segRow('opusGateMinQuota5hPct', '最低剩余配额（5 小时）', 'Minimum remaining quota (5h)', pauseZh, 'Pauses auto reviews below this 5h %; manual stays open', customPercentOptions(['10', '20', '30', '40'], q5h), q5h),
+            segRow('opusGateMinQuotaWeeklyPct', '最低剩余配额（每周）', 'Minimum remaining quota (weekly)', pauseZh, 'Pauses auto reviews below this weekly %; manual stays open', customPercentOptions(['10', '15', '25'], qWeek), qWeek),
+          ]),
+      segRow('opusGateMaxAutoPerSession', '每次会话最多自动审查', 'Automatic reviews per chat', '限制单对话内自动审查次数', 'Caps automatic reviews per chat', withCustomOption(valueOptions(['1', '2', '3']), maxAuto), maxAuto),
+    ]),
+    renderPluginActionsSection(L, [['sync-opus-plugin', '同步审查插件', 'Sync plugin'], ['trigger-opus-gate', '打开审查菜单', 'Open review menu']], doc)
   );
 }
 
 export function renderL3AutoCompact(p, { L, doc }) {
+  const section = (zh, en, ch) => renderSectionL(L, zh, en, ch, '', doc);
+  const segRow = (k, zh, en, dz, de, opts, val, kind = 'studio-num', wrap = false) =>
+    renderSegRowL(L, k, zh, en, dz, de, opts, val, kind, wrap, doc);
+  const switchRow = (k, kind, zh, en, dz, de, on) => renderSwitchRow(k, kind, L(zh, en), L(dz, de), on, doc);
   const tr = p.autoCompactTriggers || { longTimer: true, modelRequest: true, highWater: false };
+  const longTimerOn = tr.longTimer !== false;
+  const highWaterOn = tr.highWater === true;
+  const threshPct = String(p.autoCompactThresholdPct ?? 50);
+  const waitSec = String(p.autoCompactMinWaitSec ?? 300);
+  const hwPctNum = Number(p.autoCompactHighWaterPct) || 0;
+  const hwTokNum = Number(p.autoCompactHighWaterTokens) || 0;
+  const hwPct = String(p.autoCompactHighWaterPct ?? 0);
+  const hwTok = String(p.autoCompactHighWaterTokens ?? 0);
+  const tokenCapOpts = ['200', '250', '300', '350', '400'].map((n) => [`${n}000`, `${n}k`]);
+
   return fragmentWithDoc(
     doc,
-    renderSectionL(
-      L, '自动压缩策略', 'Compaction Policy',
-      [
-        renderSegRowL(L, 'autoCompactMode', '工作模式', 'Execution Mode', '半自动底栏建议；全自动在回合落定且无草稿时静默执行 /compact', 'Semi suggests in dock; Auto runs /compact silently when idle & draft-free', [OPT_OFF, OPT_SEMI_AUTO, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc),
-        renderSegRowL(L, 'autoCompactThresholdPct', '长等待触发上下文阈值', 'Long-Wait Context Threshold', '长定时等待且上下文达此 % 时触发', 'Trigger when context reaches this % before a long timer', percentOptions(['40', '50', '60', '70']), String(p.autoCompactThresholdPct ?? 50), 'studio-num', false, doc),
-        renderSegRowL(L, 'autoCompactMinWaitSec', '长定时器判定阈值', 'Minimum Timer Wait', '定时器间隔达此时长（缓存易过期）才介入', 'Minimum timer interval before triggering compaction', [['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], String(p.autoCompactMinWaitSec ?? 300), 'studio-num', false, doc),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, '触发条件', 'Triggers',
-      [
-        ...renderSwitchList(L, 'ac-trigger', [
-          ['longTimer', '长定时等待前趁热压缩', 'Before Long Timers / Crons', '长等待回合结束趁 Prompt Cache 未过期执行 /compact', 'Compacts right after a long wait while Prompt Cache is warm', tr.longTimer !== false],
-          ['modelRequest', '允许模型主动请求压缩', 'Agent-Requested Compaction', '允许模型在阶段收尾调用 auto-compact 排队压缩', 'Allows agent to queue end-of-turn compaction via auto-compact', tr.modelRequest !== false],
-          ['highWater', '纯高水位线自动保护', 'Pure High-Water Guard', '无定时器时超下方高水位阈值也在回合后触发', 'Triggers after any turn exceeding high-water % below', tr.highWater === true],
-        ], doc),
-        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅开启「纯高水位线自动保护」时生效', 'Active only with Pure High-Water Guard enabled', [['0', '关闭', 'Off'], ...percentOptions(['65', '70', '75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', true, doc),
-        renderSegRowL(
-          L,
-          'autoCompactHighWaterTokens',
-          '高水位绝对 Token 上限',
-          'High-Water Token Cap',
-          '开启高水位保护时超此绝对 Token 数即压缩，防 1M 长窗膨胀',
-          'With High-Water Guard on, compacts above this token cap regardless of window size',
-          [['0', '关闭', 'Off'], ['200000', '200k'], ['250000', '250k'], ['300000', '300k'], ['350000', '350k'], ['400000', '400k']],
-          String(p.autoCompactHighWaterTokens ?? 0),
-          'studio-num',
-          true,
-          doc
-        ),
-        renderSwitchRow(
-          'autoCompactEosLeakGuard',
-          'studio',
-          L('越界续写熔断保护', 'EOS Leak Circuit Breaker'),
-          L('检测到回复末尾越界伪造系统消息时自动或建议 /compact', 'Triggers or suggests /compact when trailing system envelopes are hallucinated'),
-          p.autoCompactEosLeakGuard !== false,
-          doc
-        ),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, '原生插件与手动触发', 'Native Plugin & Manual Action',
-      renderTools([renderActionBtn('sync-auto-compact-plugin', L('同步原生插件', 'Sync Native Plugin'), '', {}, doc), renderActionBtn('trigger-compact-now', L('立即压缩当前会话', 'Compact Now'), '', {}, doc)], {}, doc),
-      '', doc
-    )
+    section('上下文压缩', 'Context compaction', segRow('autoCompactMode', '压缩模式', 'Compaction mode', '关闭停用；提示在底栏建议；自动在空闲无草稿时执行 /compact', 'Off disables; Suggest prompts in dock; Automatic runs /compact when idle', MODE_OFF_SUGGEST_AUTO, p.autoCompactMode || 'semi', 'studio')),
+    section('触发条件', 'Triggers', [
+      switchRow('longTimer', 'ac-trigger', '长时间等待前压缩', 'Compact before long waits', '长等待前趁缓存有效执行 /compact', 'Compacts before long waits while prompt cache is warm', longTimerOn),
+      ...(longTimerOn
+        ? [
+            segRow('autoCompactThresholdPct', '等待前占比阈值', 'Context threshold', '长等待且上下文达此比例时触发', 'Triggers before a long wait at this %', customPercentOptions(['40', '50', '60', '70'], threshPct), threshPct),
+            segRow('autoCompactMinWaitSec', '最短等待时长', 'Minimum wait', '定时等待不少于此时长才触发', 'Minimum wait duration before triggering', withCustomOption([['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], waitSec, formatWaitSec), waitSec),
+          ]
+        : []),
+      switchRow('modelRequest', 'ac-trigger', '允许模型请求压缩', 'Allow agent-requested compaction', '允许模型在阶段收尾时排队压缩', 'Lets the agent queue end-of-turn compaction', tr.modelRequest !== false),
+      switchRow('highWater', 'ac-trigger', '上下文用量达到上限时压缩', 'Compact at a context limit', '达到下方占比或 Token 上限任一条件时触发', 'Triggers when either percentage or token limit is reached', highWaterOn),
+      ...(highWaterOn
+        ? [
+            hwPctNum <= 0 && hwTokNum <= 0
+              ? renderRow(h('div', { className: 'agy-ms-status-line', 'data-tone': 'err', 'data-ms-ac-hw-warn': '1', doc }, L('请至少设置一项上限才会触发', 'Set at least one limit to activate')), '', {}, doc)
+              : null,
+            segRow('autoCompactHighWaterPct', '上下文占比上限', 'Percentage limit', '', '', customPercentOptions(['65', '70', '75', '80', '85'], hwPct, [OPT_ZERO_OFF]), hwPct, 'studio-num', true),
+            segRow('autoCompactHighWaterTokens', 'Token 数量上限', 'Token limit', '', '', withCustomOption([OPT_ZERO_OFF, ...tokenCapOpts], hwTok, formatTokenCap), hwTok, 'studio-num', true),
+          ]
+        : []),
+      switchRow('autoCompactEosLeakGuard', 'studio', '异常回复后压缩', 'Compact after malformed replies', '检测到回复末尾异常系统消息时自动或提示 /compact', 'Triggers or suggests /compact after malformed trailing system messages', p.autoCompactEosLeakGuard !== false),
+    ]),
+    renderPluginActionsSection(L, [['sync-auto-compact-plugin', '同步压缩插件', 'Sync plugin'], ['trigger-compact-now', '立即压缩会话', 'Compact now']], doc)
   );
 }

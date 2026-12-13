@@ -367,7 +367,7 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
 
   const navBtn = h.doc.querySelector('button[data-testid="settings-nav-item-ClaudeUX"]');
   assert.ok(navBtn, 'UI Enhancements nav button injected into settings-sidebar');
-  assert.equal(navBtn.textContent.trim(), 'UI Enhancements', 'defaults to English');
+  assert.equal(navBtn.textContent.trim(), 'AGY Studio Settings', 'defaults to English');
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'en');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), 'General');
   assert.equal(h.doc.getElementById('p-compound').textContent, 'Explored file, edited files');
@@ -385,7 +385,7 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.equal(bridge.getState().modules.i18n, false, 'i18n off by default');
   assert.equal(bridge.setModule('i18n', true), true);
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
-  assert.equal(navBtn.textContent.trim(), '界面增强');
+  assert.equal(navBtn.textContent.trim(), 'AGY Studio 设置');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), '常规');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-Appearance"]').textContent.trim(), '外观');
   assert.equal(h.doc.getElementById('p-compound').textContent, '已探索文件、已编辑文件');
@@ -410,7 +410,7 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   /* Toggle Chinese UI localization back OFF -> restores native English UI & nav host live */
   bridge.setModule('i18n', false);
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'en');
-  assert.equal(navBtn.textContent.trim(), 'UI Enhancements');
+  assert.equal(navBtn.textContent.trim(), 'AGY Studio Settings');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), 'General');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-Appearance"]').textContent.trim(), 'Appearance');
   assert.equal(h.doc.getElementById('p-compound').textContent, 'Explored file, edited files');

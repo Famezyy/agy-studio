@@ -212,7 +212,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   function isPlainObject(v) {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
     const proto = Object.getPrototypeOf(v);
-    return proto === Object.prototype || proto === null;
+    return proto === Object.prototype || proto === null || Object.getPrototypeOf(proto) === null;
   }
 
   function mergePendingPatch(base, incoming) {
@@ -480,9 +480,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       setBaseModule(k, defVal);
     }
     setCjkScale('95');
-    await setHostPref('verboseConversationSteps', false);
+    const hostOk = await setHostPref('verboseConversationSteps', false);
     notify('reset-all');
-    return true;
+    return { ok: true, hostOk };
   }
 
   function subscribe(fn) {
@@ -797,7 +797,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const store = discoverHostPrefStore();
     if (!store) return false;
     try {
-      await store.getState().setPrefValue(key, value);
+      const res = await store.getState().setPrefValue(key, value);
+      if (res === false) return false;
       notify('host-pref');
       return true;
     } catch {
@@ -815,17 +816,22 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   async function setStepStreamMode(mode) {
     const nextMode = mode === 'expanded' ? 'inline' : mode;
     if (nextMode === 'compact') {
-      await setHostPref('verboseConversationSteps', false);
+      const hostOk = await setHostPref('verboseConversationSteps', false);
       setBaseModule('claudeUxStepUnfold', false);
-    } else if (nextMode === 'verbose') {
-      await setHostPref('verboseConversationSteps', true);
-      setBaseModule('claudeUxStepUnfold', true);
-    } else {
-      await setHostPref('verboseConversationSteps', false);
-      setBaseModule('claudeUxStepUnfold', true);
+      notify('step-stream');
+      return hostOk;
     }
+    if (nextMode === 'verbose') {
+      const hostOk = await setHostPref('verboseConversationSteps', true);
+      if (!hostOk) return false;
+      setBaseModule('claudeUxStepUnfold', true);
+      notify('step-stream');
+      return true;
+    }
+    const hostOk = await setHostPref('verboseConversationSteps', false);
+    setBaseModule('claudeUxStepUnfold', true);
     notify('step-stream');
-    return true;
+    return hostOk;
   }
 
   /* ---- Dynamic Account Model Catalog Discovery + Cache ---- */
@@ -989,29 +995,56 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     };
   }
 
+  const STANDALONE_PREF_EXCLUDE = new Set([
+    'uiModules',
+    'cjkFontScale',
+    'uiState',
+    'uiPrefsUpdatedAt',
+    'updatedAt',
+    'schema',
+    'schemaVersion',
+  ]);
+
+  function extractStandaloneStudioPatch(raw) {
+    const picked = {};
+    let count = 0;
+    for (const key of Object.keys(DEFAULTS)) {
+      if (STANDALONE_PREF_EXCLUDE.has(key) || !Object.prototype.hasOwnProperty.call(raw, key)) continue;
+      const val = raw[key];
+      const defVal = DEFAULTS[key];
+      if (
+        (typeof defVal === 'boolean' && typeof val === 'boolean') ||
+        (typeof defVal === 'string' && typeof val === 'string') ||
+        (typeof defVal === 'number' && typeof val === 'number' && Number.isFinite(val)) ||
+        (Array.isArray(defVal) && Array.isArray(val)) ||
+        (isPlainObject(defVal) && isPlainObject(val))
+      ) {
+        picked[key] = val;
+        count += 1;
+      }
+    }
+    return count > 0 ? picked : null;
+  }
+
   async function importConfig(raw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (!isPlainObject(raw)) {
       return { ok: false, error: 'invalid_json' };
     }
-    const incomingStudio =
-      raw.studioPrefs && typeof raw.studioPrefs === 'object'
-        ? raw.studioPrefs
-        : typeof raw.showEffortBar === 'boolean' ||
-            typeof raw.hideThinkingProse === 'boolean' ||
-            typeof raw.collapseToolDetails === 'boolean' ||
-            typeof raw.quarantineEosLeaks === 'boolean' ||
-            typeof raw.stepPlanDockEnabled === 'boolean' ||
-            typeof raw.codexPluginEnabled === 'boolean' ||
-            typeof raw.codexExecEnabled === 'boolean' ||
-            typeof raw.fastIoRulesEnabled === 'boolean' ||
-            typeof raw.autonomyProfile === 'string'
-          ? raw
-          : null;
+    const hasStudioPrefsProp = Object.prototype.hasOwnProperty.call(raw, 'studioPrefs');
+    if (hasStudioPrefsProp && !isPlainObject(raw.studioPrefs)) {
+      return { ok: false, error: 'invalid_studio_prefs' };
+    }
+    const isFullExport = raw.schema === 'agy-studio-config-v1' || hasStudioPrefsProp;
+    const incomingStudio = hasStudioPrefsProp ? raw.studioPrefs : extractStandaloneStudioPatch(raw);
     if (!incomingStudio) return { ok: false, error: 'missing_studio_prefs' };
 
-    replaceAll(incomingStudio, { reason: 'import' });
+    if (isFullExport) {
+      replaceAll(incomingStudio, { reason: 'import' });
+    } else {
+      patch(incomingStudio, { reason: 'import', immediate: true });
+    }
 
-    if (raw.baseModules && typeof raw.baseModules === 'object') {
+    if (isPlainObject(raw.baseModules)) {
       for (const k of Object.keys(BASE_MODULE_DEFAULTS)) {
         if (typeof raw.baseModules[k] === 'boolean') {
           setBaseModule(k, raw.baseModules[k]);
@@ -1021,22 +1054,33 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (typeof raw.cjkFontScale === 'string') {
       setCjkScale(raw.cjkFontScale);
     }
-    if (raw.hostPrefs && typeof raw.hostPrefs === 'object') {
+    let hostOk = true;
+    const failedHostKeys = [];
+    if (isPlainObject(raw.hostPrefs)) {
       if (typeof raw.hostPrefs.orchestratorModel === 'number' && Number.isFinite(raw.hostPrefs.orchestratorModel)) {
-        await setHostPref('orchestratorModel', raw.hostPrefs.orchestratorModel);
+        if (!(await setHostPref('orchestratorModel', raw.hostPrefs.orchestratorModel))) {
+          hostOk = false;
+          failedHostKeys.push('orchestratorModel');
+        }
       }
       if (
         typeof raw.hostPrefs.orchestratorExecutorModel === 'number' &&
         Number.isFinite(raw.hostPrefs.orchestratorExecutorModel)
       ) {
-        await setHostPref('orchestratorExecutorModel', raw.hostPrefs.orchestratorExecutorModel);
+        if (!(await setHostPref('orchestratorExecutorModel', raw.hostPrefs.orchestratorExecutorModel))) {
+          hostOk = false;
+          failedHostKeys.push('orchestratorExecutorModel');
+        }
       }
       if (typeof raw.hostPrefs.verboseConversationSteps === 'boolean') {
-        await setHostPref('verboseConversationSteps', raw.hostPrefs.verboseConversationSteps);
+        if (!(await setHostPref('verboseConversationSteps', raw.hostPrefs.verboseConversationSteps))) {
+          hostOk = false;
+          failedHostKeys.push('verboseConversationSteps');
+        }
       }
     }
     notify('import');
-    return { ok: true };
+    return hostOk ? { ok: true, hostOk: true } : { ok: true, hostOk: false, failedHostKeys };
   }
 
   function dispose() {

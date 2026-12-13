@@ -647,10 +647,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   background-color: rgba(255, 255, 255, 0.06) !important;
 }
 
-#ag-claude-ux-settings-panel {
-  width: 100%;
-  height: 100%;
-  overflow-y: auto;
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+#ag-claude-ux-settings-panel, [data-agy-maga-host="1"], [data-ms-host="page"]:not([data-ms-root="1"]):not(#agy-maga-settings-root) {
+  width: 100%; height: 100%; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden;
+  box-sizing: border-box; font-family: var(--font-sans); -webkit-font-smoothing: antialiased; scrollbar-width: thin;
 }
+:is(#ag-claude-ux-settings-panel, [data-ms-host="page"]) > :is(#agy-maga-settings-root, [data-ms-root="1"]) { min-height: 100%; box-sizing: border-box; }

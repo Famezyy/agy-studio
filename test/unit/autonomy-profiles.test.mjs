@@ -747,36 +747,29 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
         studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true });
         await tick();
 
-        // 4. Tweaking opusGateMode inside Advanced Overrides surfaces Custom badge & Reset button without losing base profile
-        root.querySelector('[data-ms-adv-body="1"] [data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
-        await tick();
-        assert.equal(studioPrefs.get().autonomyProfile, 'solo');
-        assert.equal(studioPrefs.get().opusGateMode, 'semi');
+        // 4. Advanced Settings splits preset-linked drills vs independent prefs; tweaking opusGateMode via drill surfaces Custom badge & Reset button
+        const liveAdv = root.querySelector('[data-ms-adv-body="1"]');
+        assert.match(liveAdv.textContent, /Controlled by preset/); assert.match(liveAdv.textContent, /Independent agent preferences/);
+        assert.equal(liveAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
+        liveAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
+        root.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click(); await tick();
+        root.querySelector('[data-ms-action="back"]').click(); await tick();
+        assert.equal(studioPrefs.get().autonomyProfile, 'solo'); assert.equal(studioPrefs.get().opusGateMode, 'semi');
         assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
       } finally {
         window.__agProjectCall = prevProjectCall;
       }
 
       // 5. Clicking Reset restores Solo preset cleanly
-      root.querySelector('[data-ms-action="reset-autonomy-profile"]').click();
-      await tick();
-      assert.equal(studioPrefs.get().opusGateMode, 'off');
-      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
+      root.querySelector('[data-ms-action="reset-autonomy-profile"]').click(); await tick();
+      assert.equal(studioPrefs.get().opusGateMode, 'off'); assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
 
       // 6. Bilingual ZH rendering check
       document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
       const zhHost = document.createElement('div');
-      zhHost.appendChild(
-        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-          studioPrefs,
-          state: { autonomyAdvancedOpen: false },
-          L: (zh) => zh,
-        })
-      );
-      assert.match(zhHost.textContent, /自治档位/);
-      assert.match(zhHost.textContent, /高级自治覆盖/);
-      assert.match(zhHost.textContent, /子代理: 开/);
-      assert.match(zhHost.textContent, /模型与协同/);
+      zhHost.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: (zh) => zh }));
+      assert.match(zhHost.textContent, /自治档位/); assert.match(zhHost.textContent, /高级设置/);
+      assert.match(zhHost.textContent, /审查: 关闭 · 压缩: 提示/); assert.match(zhHost.textContent, /模型与协同/);
 
       // 7. L2 Models & L2 Stream IA layout: drills + 2-way REVIEW_MODELS; FX preview moved to models-theme; zero Carbon/retired toggles
       const l2ModelsHost = document.createElement('div');

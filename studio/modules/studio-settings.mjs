@@ -1,26 +1,16 @@
 /**
- * MAGA Unified Settings UI (Stacked L1 -> L2 -> L3 Drill-down):
- * 1. Overview top-bar Lucide cogwheel trigger (#agy-maga-settings-trigger) -> smooth right drawer (#agy-maga-settings-drawer)
- *    with automatic Overview hide/restore symmetry and Esc step-back navigation.
- * 2. Embedded unified `MAGA` pane inside Antigravity Settings (#ag-claude-ux-settings-nav / #ag-claude-ux-settings-panel).
- * 3. Delegates constants, live Shadow DOM preview & Pure-DOM views to `./settings/{constants,preview,views}.mjs`.
+ * AGY Studio Unified Settings UI (Stacked L1 -> L2 -> L3 Drill-down):
+ * 1. Overview top-bar gear trigger (#agy-maga-settings-trigger) -> right drawer (#agy-maga-settings-drawer).
+ * 2. Embedded pane inside Antigravity Settings (#ag-claude-ux-settings-nav / #ag-claude-ux-settings-panel).
  */
 
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
 import { domSignature, h } from '../shared/dom-kit.mjs';
-import {
-  DRAWER_ID,
-  NAV_WRAP_ID,
-  PANEL_ID,
-  ROOT_ID,
-  TRIGGER_ID,
-  buildDefaultPreviewSelectionMap,
-  computeSettingsDrawerTopInset,
-  createGearIcon,
-} from './settings/constants.mjs';
-import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
+import { DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, STUDIO_BRAND_NAME, TRIGGER_ID, buildDefaultPreviewSelectionMap, computeSettingsDrawerTopInset, createGearIcon } from './settings/constants.mjs';
+import { bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
+import { applyToastAria, buildBreadcrumbTrail, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus, restoreSettingsScroll, setDrawerAccessibility } from './settings/ui-primitives.mjs';
 import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
 
 export function createStudioSettingsRuntime({
@@ -32,19 +22,12 @@ export function createStudioSettingsRuntime({
   shadowCss = '',
   labelsByLang = null,
 } = {}) {
-  let disposed = false;
-  let drawerEl = null;
-  let drawerOpen = false;
-  let restoreOverviewOnClose = false;
-  let restoreRouteCid = '';
+  let disposed = false, drawerEl = null, drawerOpen = false;
+  let restoreOverviewOnClose = false, restoreRouteCid = '';
   let restoreTimer = 0, openRaf = 0, lastDrawerTopPx = -1;
-  let toastTimer = 0;
-  let toastVisible = false;
-  let toastText = '';
-  let toastTone = 'ok';
-  let navDir = '';
   let lastRoutePath = typeof location === 'object' ? String(location.pathname || '') : '';
-  let viewStack = [{ view: 'l1' }];
+  const mkHost = () => ({ stack: [{ view: 'l1' }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
+  const hosts = { drawer: mkHost(), page: mkHost() };
 
   const state = {
     autonomyAdvancedOpen: false, resetArmed: false, updateArmed: false,
@@ -90,60 +73,81 @@ export function createStudioSettingsRuntime({
     return panel && !panel.hidden ? panel : null;
   }
 
-  function getActiveContainer() {
-    if (drawerOpen && drawerEl) return drawerEl;
-    const panel = getActiveEmbeddedPanel();
-    return panel?.querySelector(`#${ROOT_ID}`) ? panel : null;
-  }
+  const getActiveMode = () => (drawerOpen && drawerEl ? 'drawer' : getActiveEmbeddedPanel() ? 'page' : null);
+  const getHostEl = (mode) => (mode === 'drawer' ? (drawerOpen ? drawerEl : null) : getActiveEmbeddedPanel());
+  const getActiveContainer = () => {
+    const mode = getActiveMode();
+    const el = mode ? getHostEl(mode) : null;
+    return el?.querySelector?.(`#${ROOT_ID}`) ? el : null;
+  };
+  let mountedPageRoot = null;
+  const disposeRootEl = (root) => {
+    if (!root) return;
+    root.__agyMsDispose?.();
+    root.__agyMsDispose = null;
+    root.remove?.();
+    if (root === mountedPageRoot) mountedPageRoot = null;
+  };
+  const unmountHostRoot = (hostEl) => { disposeRootEl(hostEl?.querySelector?.(`#${ROOT_ID}`)); };
+  const clearTransientCredentials = () => {
+    clearSensitiveSettingsDrafts(state, mountedPageRoot);
+    if (drawerEl) clearSensitiveSettingsDrafts(null, drawerEl);
+  };
+  const disposeStalePageRoot = (activePanel = null) => {
+    if (!mountedPageRoot) return false;
+    if (activePanel && activePanel.contains(mountedPageRoot) && mountedPageRoot.isConnected) return false;
+    clearTransientCredentials();
+    disposeRootEl(mountedPageRoot);
+    return true;
+  };
+  const dialogLabel = () => L('AGY Studio 设置', 'AGY Studio Settings');
 
   const fxController = createFxPreviewController({
-    shadowCss,
-    labelsByLang,
-    mountEffortBar,
-    mountOrchestratorSwitch,
-    state,
-    L,
-    isZh,
-    dotColorSafe,
-    getActiveContainer,
+    shadowCss, labelsByLang, mountEffortBar, mountOrchestratorSwitch,
+    state, L, isZh, dotColorSafe, getActiveContainer,
   });
 
-  function currentView() {
-    return viewStack[viewStack.length - 1] || { view: 'l1' };
+  function currentView(mode = getActiveMode() || 'drawer') {
+    const s = hosts[mode].stack;
+    return s[s.length - 1] || { view: 'l1' };
   }
 
-  function pushView(view, meta = null) {
-    navDir = 'forward';
+  function pushView(view, meta = null, mode = getActiveMode() || 'drawer') {
+    const host = hosts[mode];
+    host.navDir = 'forward';
     state.resetArmed = state.updateArmed = false;
-    viewStack.push(meta ? { view, meta } : { view });
-    renderActiveHost(false);
+    host.stack.push(meta ? { view, meta } : { view });
+    renderHost(mode, false);
   }
 
-  function popView() {
-    if (viewStack.length <= 1) return false;
-    navDir = 'back';
+  function popView(mode = getActiveMode() || 'drawer') {
+    const host = hosts[mode];
+    if (host.stack.length <= 1) return false;
+    host.navDir = 'back';
     state.resetArmed = state.updateArmed = false;
-    viewStack.pop();
-    renderActiveHost(false);
+    const popped = host.stack.pop();
+    if (popped?.view === 'workspace-ai-suggestions' || popped?.view === 'models-codex') clearTransientCredentials();
+    renderHost(mode, false);
     return true;
   }
 
-  function flashToast(msgZh, msgEn, tone = 'ok') {
-    toastText = L(msgZh, msgEn);
-    toastTone = tone;
-    toastVisible = true;
-    const toastEl = getActiveContainer()?.querySelector('.agy-ms-toast');
+  function flashToast(msgZh, msgEn, tone = 'ok', mode = getActiveMode() || 'drawer') {
+    const host = hosts[mode];
+    host.toastText = L(msgZh, msgEn);
+    host.toastTone = tone;
+    host.toastVisible = true;
+    const toastEl = getHostEl(mode)?.querySelector('.agy-ms-toast');
     if (toastEl) {
-      toastEl.textContent = toastText;
+      applyToastAria(toastEl);
+      toastEl.textContent = host.toastText;
       toastEl.setAttribute('data-tone', tone);
       toastEl.setAttribute('data-visible', '1');
     }
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastTimer = 0;
-      toastVisible = false;
-      const el = getActiveContainer()?.querySelector('.agy-ms-toast');
-      if (el) el.setAttribute('data-visible', '0');
+    if (host.toastTimer) clearTimeout(host.toastTimer);
+    host.toastTimer = setTimeout(() => {
+      host.toastTimer = 0;
+      host.toastVisible = false;
+      getHostEl(mode)?.querySelector('.agy-ms-toast')?.setAttribute('data-visible', '0');
     }, 1500);
   }
 
@@ -160,10 +164,12 @@ export function createStudioSettingsRuntime({
       drawerEl.setAttribute('aria-modal', 'false');
       drawerEl.setAttribute('data-ag-i18n-ignore', '1');
       drawerEl.setAttribute('data-no-drag', '');
+      setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel());
       lastDrawerTopPx = -1;
       document.body.appendChild(drawerEl);
     } else {
       markOwn(drawerEl);
+      setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel());
     }
     return drawerEl;
   }
@@ -171,9 +177,8 @@ export function createStudioSettingsRuntime({
   function updateTriggerState() {
     const btn = document.getElementById(TRIGGER_ID);
     if (!btn) return;
-    const exp = drawerOpen ? 'true' : 'false';
-    setAttr(btn, 'aria-expanded', exp);
-    const lbl = L('AGY Studio 设置', 'AGY Studio Settings');
+    setAttr(btn, 'aria-expanded', drawerOpen ? 'true' : 'false');
+    const lbl = dialogLabel();
     setAttr(btn, 'aria-label', lbl);
     if (btn.title !== lbl) btn.title = lbl;
   }
@@ -182,19 +187,6 @@ export function createStudioSettingsRuntime({
     if (!el || !Number.isFinite(topPx) || topPx === lastDrawerTopPx) return;
     lastDrawerTopPx = topPx;
     el.style?.setProperty?.('--agy-drawer-top', `${topPx}px`);
-  }
-
-  function dismissFloatingPopovers() {
-    const win = typeof window === 'object' ? window : null;
-    try { const CEv = win?.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null); if (win?.dispatchEvent && CEv) win.dispatchEvent(new CEv('agy:close-floating-menus', { detail: { source: DRAWER_ID } })); } catch {}
-    if (typeof document === 'undefined') return;
-    const MEv = document.defaultView?.MouseEvent || win?.MouseEvent || (typeof MouseEvent === 'function' ? MouseEvent : null);
-    const fire = (t) => { try { if (MEv && document.body) document.body.dispatchEvent(new MEv(t, { bubbles: true, cancelable: true })); } catch {} };
-    if (document.getElementById('agy-wt-menu')) { fire('mousedown'); document.getElementById('agy-wt-menu')?.remove(); }
-    const subMenu = document.querySelector('#agy-subagent-menu[data-open="1"]');
-    if (subMenu) { fire('click'); subMenu.removeAttribute('data-open'); }
-    const autoMenu = document.querySelector('#agy-autonomy-menu[data-open="true"], #agy-autonomy-menu[data-open="1"]');
-    if (autoMenu) { autoMenu.removeAttribute('data-open'); const pill = document.getElementById('agy-autonomy-pill'); if (pill) setAttr(pill, 'data-menu-open', '0'); }
   }
 
   const S_OPEN = 'data-agy-maga-settings-open';
@@ -210,7 +202,9 @@ export function createStudioSettingsRuntime({
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
     const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
     const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || document.getElementById(DRAWER_ID));
-    dismissFloatingPopovers();
+    const prevActive = document.activeElement;
+    hosts.drawer.lastFocus = prevActive && typeof prevActive.focus === 'function' && !drawerEl?.contains?.(prevActive) ? prevActive : null;
+    dismissSettingsPopovers(DRAWER_ID);
     if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = 0; }
     clrRaf();
     restoreOverviewOnClose = isOverviewOpen();
@@ -219,10 +213,14 @@ export function createStudioSettingsRuntime({
     if (isAuxOpen()) { try { auxBtn?.click?.(); } catch {} }
     if (restoreOverviewOnClose) { try { ovBtn?.click?.(); } catch {} }
     drawerOpen = true;
-    viewStack = [{ view: 'l1' }];
-    navDir = '';
+    hosts.drawer.stack = [{ view: 'l1' }];
+    hosts.drawer.navDir = '';
     state.autonomyAdvancedOpen = state.resetArmed = state.updateArmed = false;
+    disposeStalePageRoot(null);
+    clearTransientCredentials();
+    unmountHostRoot(document.getElementById(PANEL_ID));
     const el = ensureDrawerEl();
+    setDrawerAccessibility(el, false, dialogLabel());
     applyDrawerTopInset(el, topInset);
     renderInto(el, 'drawer', false);
     if (!wasExisting && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
@@ -244,20 +242,28 @@ export function createStudioSettingsRuntime({
     restoreOverviewOnClose = false;
     restoreRouteCid = '';
     state.resetArmed = state.updateArmed = false;
+    clearTransientCredentials();
+    restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, TRIGGER_ID);
+    hosts.drawer.lastFocus = null;
     updateTriggerState();
     fxController.disposeFxPreview();
-
     clrRaf();
-    if (drawerEl) drawerEl.removeAttribute('data-open');
+    if (drawerEl) {
+      drawerEl.removeAttribute('data-open');
+      setDrawerAccessibility(drawerEl, true, dialogLabel());
+    }
 
     const finish = () => {
       restoreTimer = 0;
       if (disposed || drawerOpen) return;
+      unmountHostRoot(drawerEl);
       syncOpen(false);
       if (shouldRestore && targetCid === getActiveCid() && !isAuxOpen() && !isOverviewOpen()) {
         const ovBtn = getOvToggleBtn();
         if (ovBtn && !ovBtn.disabled) { try { ovBtn.click(); } catch {} }
       }
+      const panel = getActiveEmbeddedPanel();
+      if (panel) renderInto(panel, 'page', true);
     };
 
     if (restoreTimer) clearTimeout(restoreTimer);
@@ -265,122 +271,94 @@ export function createStudioSettingsRuntime({
     else restoreTimer = setTimeout(finish, 180);
   }
 
+  function renderHost(mode, preserveScroll = true) {
+    if (disposed || getActiveMode() !== mode) return;
+    const el = getHostEl(mode);
+    if (el) renderInto(el, mode, preserveScroll);
+  }
+
   function renderActiveHost(preserveScroll = true) {
-    if (disposed) return;
-    if (drawerOpen && drawerEl) {
-      renderInto(drawerEl, 'drawer', preserveScroll);
-    }
-    const panel = getActiveEmbeddedPanel();
-    if (panel) {
-      renderInto(panel, 'page', preserveScroll);
-    }
+    const mode = getActiveMode();
+    if (mode) renderHost(mode, preserveScroll);
   }
 
   function renderInto(hostEl, mode, preserveScroll = true) {
     if (!hostEl || disposed) return;
+    const otherHost = mode === 'drawer' ? document.getElementById(PANEL_ID) : drawerEl || document.getElementById(DRAWER_ID);
+    if (otherHost && otherHost !== hostEl) unmountHostRoot(otherHost);
+    if (mode === 'page') disposeStalePageRoot(hostEl);
     let root = hostEl.querySelector(`#${ROOT_ID}`);
     if (!root) {
       root = document.createElement('div');
       root.id = ROOT_ID;
       markOwn(root);
+      root.setAttribute('data-ms-root', '1');
+      root.setAttribute('data-ms-host', mode);
       root.setAttribute('data-ag-i18n-ignore', '1');
-      if (mode === 'drawer') {
-        hostEl.replaceChildren(root);
-      } else {
-        setAttr(hostEl, 'data-agy-maga-host', '1');
-        hostEl.appendChild(root);
-      }
-      bindRootEvents(root);
+      if (mode === 'drawer') hostEl.replaceChildren(root);
+      else { setAttr(hostEl, 'data-agy-maga-host', '1'); hostEl.appendChild(root); }
+      bindRootEvents(root, mode);
     } else {
       markOwn(root);
+      setAttr(root, 'data-ms-root', '1');
+      setAttr(root, 'data-ms-host', mode);
       if (mode === 'page') setAttr(hostEl, 'data-agy-maga-host', '1');
     }
-    const prevBody = preserveScroll ? root.querySelector('.agy-ms-body') : null;
-    const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+    if (mode === 'page') mountedPageRoot = root;
+    if (mode === 'drawer') setAttr(hostEl, 'aria-label', dialogLabel());
+    const prevScrollEl = preserveScroll ? resolveSettingsScrollEl(hostEl, root, mode) : null;
+    const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
     const nextRootClass = mode === 'drawer' ? 'is-drawer' : 'is-page';
     if (root.className !== nextRootClass) root.className = nextRootClass;
 
-    const p = studioPrefs.get();
-    const base = studioPrefs.getBaseState();
-    const catalog = studioPrefs.getModelCatalog();
-    const cur = currentView();
-    loadAiSuggestionsConfigIfNeeded(state, cur.view, () => renderActiveHost(true));
-    loadGitWorkflowStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
-    loadRemoteControlStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
-    loadStudioVersionInfoIfNeeded(state, cur.view, () => renderActiveHost(true));
-    loadCodexStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
-    loadAppearancePresetsIfNeeded(state, cur.view, appearance, () => renderActiveHost(true));
-    const meta = getViewMeta(cur.view, L);
+    const host = hosts[mode];
+    const p = studioPrefs.get(), base = studioPrefs.getBaseState(), catalog = studioPrefs.getModelCatalog();
+    const cur = currentView(mode);
+    const onLoaded = () => renderActiveHost(true);
+    loadAiSuggestionsConfigIfNeeded(state, cur.view, onLoaded);
+    loadGitWorkflowStatusIfNeeded(state, cur.view, onLoaded);
+    loadRemoteControlStatusIfNeeded(state, cur.view, onLoaded);
+    loadStudioVersionInfoIfNeeded(state, cur.view, onLoaded);
+    loadCodexStatusIfNeeded(state, cur.view, onLoaded);
+    loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
+    const baseMeta = getViewMeta(cur.view, L);
+    const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, getViewMeta, L) };
     const doc = root.ownerDocument;
-    const viewCtx = {
-      studioPrefs,
-      appearance,
-      state,
-      L,
-      renderCapsulePreview: fxController.renderCapsulePreview,
-      doc,
-    };
+    const viewCtx = { studioPrefs, appearance, state, L, renderCapsulePreview: fxController.renderCapsulePreview, doc };
 
     const wantsFx = cur.view === 'models-theme' && (p.showEffortBar || state.fxStudioTab !== 'capsule');
     const bodyContent = renderSettingsViewBody(cur.view, { p, base, catalog, state, viewCtx });
-    const canBack = viewStack.length > 1;
     const headerEl = renderSettingsHeader(meta, {
-      canBack,
-      mode,
-      toastText,
-      toastTone,
-      toastVisible,
-      L,
-      doc,
+      canBack: host.stack.length > 1, mode,
+      toastText: host.toastText, toastTone: host.toastTone, toastVisible: host.toastVisible, L, doc,
     });
+    applyToastAria(headerEl.querySelector?.('.agy-ms-toast'));
 
-    const dir = navDir;
-    navDir = '';
-    const bodyEl = h(
-      'div',
-      {
-        doc,
-        className: 'agy-ms-body',
-        'data-nav-dir': dir || null,
-      },
-      bodyContent
-    );
+    const dir = host.navDir;
+    host.navDir = '';
+    const bodyEl = h('div', { doc, className: 'agy-ms-body', 'data-nav-dir': dir || null }, bodyContent);
 
     const nextSig = `${domSignature(headerEl)}|${domSignature(bodyEl)}`;
-    if (
-      !dir &&
-      root.__agyLastSig === nextSig &&
-      root.querySelector('.agy-ms-body') &&
-      (!wantsFx || root.querySelector('.agy-ms-prev-fx-host [data-agy-fx-preview]'))
-    ) {
+    if (!dir && root.__agyLastSig === nextSig && root.querySelector('.agy-ms-body') && (!wantsFx || root.querySelector('.agy-ms-prev-fx-host [data-agy-fx-preview]'))) {
       return;
     }
 
     fxController.detachBeforeRebuild(wantsFx);
     root.__agyLastSig = nextSig;
     root.replaceChildren(headerEl, bodyEl);
-
-    if (wantsFx) {
-      fxController.mountFxPreviewInto(root, '.agy-ms-prev-fx-host');
-    }
-
-    if (prevScrollTop > 0) {
-      bodyEl.scrollTop = prevScrollTop;
-    }
+    if (wantsFx) fxController.mountFxPreviewInto(root, '.agy-ms-prev-fx-host');
+    restoreSettingsScroll(hostEl, bodyEl, prevScrollEl, prevScrollTop, mode, preserveScroll);
   }
 
   /* ---- Root Event Delegation ---- */
 
-  function bindRootEvents(root) {
+  function bindRootEvents(root, mode) {
     bindSettingsRootEvents(root, {
-      studioPrefs,
-      appearance,
-      state,
-      pushView,
-      popView,
-      closeDrawer,
-      renderActiveHost,
-      flashToast,
+      studioPrefs, appearance, state, closeDrawer,
+      pushView: (view, meta = null) => pushView(view, meta, mode),
+      popView: () => popView(mode),
+      renderActiveHost: (preserve = true) => renderActiveHost(preserve),
+      flashToast: (zh, en, tone = 'ok') => flashToast(zh, en, tone, mode),
     });
   }
 
@@ -421,19 +399,28 @@ export function createStudioSettingsRuntime({
     const navBtn = navWrap?.querySelector('button');
     if (navBtn) {
       const span = navBtn.querySelector('span');
-      if (span) setLeafText(span, 'AGY Studio');
-      setAttr(navBtn, 'aria-label', 'AGY Studio');
+      if (span) setLeafText(span, STUDIO_BRAND_NAME);
+      setAttr(navBtn, 'aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
       if (!navBtn.__agyMagaBound) {
         navBtn.__agyMagaBound = true;
         navBtn.addEventListener('click', () => {
+          if (drawerOpen) closeDrawer({ restore: false });
           requestAnimationFrame(() => syncNativeSettingsHost());
         });
       }
     }
 
+    if (drawerOpen) return;
     const panel = getActiveEmbeddedPanel();
+    disposeStalePageRoot(panel);
     if (panel) {
       renderInto(panel, 'page', true);
+    } else {
+      const rawPanel = document.getElementById(PANEL_ID);
+      if (rawPanel?.querySelector?.(`#${ROOT_ID}`)) {
+        clearTransientCredentials();
+        unmountHostRoot(rawPanel);
+      }
     }
   }
 
@@ -442,14 +429,18 @@ export function createStudioSettingsRuntime({
     if (drawerOpen) {
       e.preventDefault();
       e.stopPropagation();
-      if (!popView()) closeDrawer({ restore: true });
+      if (!popView('drawer')) closeDrawer({ restore: true });
       return;
     }
     const panel = getActiveEmbeddedPanel();
-    if (panel && viewStack.length > 1) {
-      e.preventDefault();
-      e.stopPropagation();
-      popView();
+    if (panel && hosts.page.stack.length > 1) {
+      const activeEl = document.activeElement;
+      const inPage = panel.contains(e.target) || (activeEl && panel.contains(activeEl)) || !activeEl || activeEl === document.body;
+      if (inPage) {
+        e.preventDefault();
+        e.stopPropagation();
+        popView('page');
+      }
     }
   };
 
@@ -479,8 +470,9 @@ export function createStudioSettingsRuntime({
     const customizeBtn = ov?.querySelector?.('button[data-testid="overview-panel-customize-trigger"]') || null;
     const navWrap = document.getElementById(NAV_WRAP_ID);
     const activePanel = getActiveEmbeddedPanel();
+    const stalePanelRoot = Boolean(mountedPageRoot && (!activePanel || !activePanel.contains(mountedPageRoot) || !mountedPageRoot.isConnected)) || (!activePanel && Boolean(document.getElementById(PANEL_ID)?.querySelector?.(`#${ROOT_ID}`)));
     const drawerTopPx = drawerOpen && drawerEl ? computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()) : -1;
-    return { curPath, customizeBtn, navWrap, activePanel, drawerTopPx };
+    return { curPath, customizeBtn, navWrap, activePanel, stalePanelRoot, drawerTopPx };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -493,7 +485,7 @@ export function createStudioSettingsRuntime({
     }
     if (drawerOpen && drawerEl && plan.drawerTopPx >= 0) applyDrawerTopInset(drawerEl, plan.drawerTopPx);
     if (plan.customizeBtn) syncOverviewTrigger();
-    if (plan.navWrap || plan.activePanel) syncNativeSettingsHost();
+    if (plan.navWrap || plan.activePanel || plan.stalePanelRoot) syncNativeSettingsHost();
   }
 
   function sync() {
@@ -509,7 +501,9 @@ export function createStudioSettingsRuntime({
     if (restoreTimer) clearTimeout(restoreTimer);
     clrRaf();
     lastDrawerTopPx = -1;
-    if (toastTimer) clearTimeout(toastTimer);
+    if (hosts.drawer.toastTimer) clearTimeout(hosts.drawer.toastTimer);
+    if (hosts.page.toastTimer) clearTimeout(hosts.page.toastTimer);
+    clearTransientCredentials();
     stopUpdateStatusPolling(state);
     document.removeEventListener('keydown', onDocKeyDown, true);
     document.removeEventListener('click', onDocClickCapture, true);
@@ -520,13 +514,8 @@ export function createStudioSettingsRuntime({
     drawer?.__agyMsDispose?.();
     drawer?.remove();
     const panel = document.getElementById(PANEL_ID);
-    if (panel) {
-      panel.removeAttribute('data-agy-maga-host');
-      const panelRoot = panel.querySelector(`#${ROOT_ID}`);
-      panelRoot?.__agyMsDispose?.();
-      panel.__agyMsDispose?.();
-      panelRoot?.remove();
-    }
+    disposeRootEl(mountedPageRoot);
+    if (panel) { panel.removeAttribute('data-agy-maga-host'); unmountHostRoot(panel); panel.__agyMsDispose?.(); }
     if (typeof window === 'object' && window.__agyStudioSettings === api) window.__agyStudioSettings = null;
   }
 

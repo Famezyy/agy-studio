@@ -300,3 +300,122 @@ test('studio-prefs escalates failed reset + rapid patch within 450ms to full rep
     harness.cleanup(studioPrefs);
   }
 });
+
+test('studio-prefs importConfig patches partial standalone JSON without resetting unrelated prefs, replaces full export, and rejects malformed payloads', async (t) => {
+  const savePayloads = [];
+  const harness = setupDomHarness(t, async (action, payload) => {
+    if (action === 'studio.prefs.save') {
+      savePayloads.push(JSON.parse(JSON.stringify(payload)));
+      return { ok: true, prefs: sanitizeStudioPrefs({ ...payload, ...(payload.prefs || {}), updatedAt: payload.updatedAt }) };
+    }
+    return { ok: true };
+  });
+
+  const studioPrefs = createStudioPrefsRuntime({
+    initialPrefs: {
+      motionLevel: 'off',
+      hideThinkingProse: false,
+      autoCompactMode: 'off',
+      opusGateMode: 'semi',
+      updatedAt: 10,
+    },
+  });
+  try {
+    // 1. Malformed payloads are rejected without mutating state
+    for (const bad of [null, 'str', [], 42]) {
+      assert.deepEqual(await studioPrefs.importConfig(bad), { ok: false, error: 'invalid_json' });
+    }
+    for (const badStudio of [{ studioPrefs: [] }, { studioPrefs: null }, { studioPrefs: 'nope' }]) {
+      assert.deepEqual(await studioPrefs.importConfig(badStudio), { ok: false, error: 'invalid_studio_prefs' });
+    }
+    assert.deepEqual(await studioPrefs.importConfig({}), { ok: false, error: 'missing_studio_prefs' });
+    assert.deepEqual(await studioPrefs.importConfig({ unrelatedKey: 123 }), { ok: false, error: 'missing_studio_prefs' });
+    assert.equal(studioPrefs.get().motionLevel, 'off');
+    assert.equal(savePayloads.length, 0);
+
+    // 2. Partial standalone JSON patches only specified keys & preserves unrelated prefs
+    const partialRes = await studioPrefs.importConfig({ opusGateMode: 'auto' });
+    assert.deepEqual(partialRes, { ok: true, hostOk: true });
+    assert.equal(studioPrefs.get().opusGateMode, 'auto');
+    assert.equal(studioPrefs.get().motionLevel, 'off', 'partial import must preserve unrelated motionLevel');
+    assert.equal(studioPrefs.get().hideThinkingProse, false, 'partial import must preserve unrelated hideThinkingProse');
+    assert.equal(studioPrefs.get().autoCompactMode, 'off', 'partial import must preserve unrelated autoCompactMode');
+    assert.equal(savePayloads.at(-1).replace, undefined, 'partial standalone import must send patch, not replace');
+
+    // 3. Full schema export replaces studioPrefs cleanly
+    const exported = studioPrefs.exportConfig();
+    assert.equal(exported.schema, 'agy-studio-config-v1');
+    const fullRes = await studioPrefs.importConfig({
+      schema: 'agy-studio-config-v1',
+      studioPrefs: { opusGateMode: 'off', motionLevel: 'reduced' },
+    });
+    assert.deepEqual(fullRes, { ok: true, hostOk: true });
+    assert.equal(studioPrefs.get().opusGateMode, 'off');
+    assert.equal(studioPrefs.get().motionLevel, 'reduced');
+    assert.equal(studioPrefs.get().hideThinkingProse, true, 'full export resets omitted keys to defaults');
+    assert.equal(savePayloads.at(-1).replace, true, 'full export must send replace payload');
+  } finally {
+    harness.cleanup(studioPrefs);
+  }
+});
+
+test('studio-prefs propagates host-write failures honestly across setHostPref, setStepStreamMode, resetAll and importConfig', async (t) => {
+  const harness = setupDomHarness(t, async () => ({ ok: true }));
+  let baseStepUnfold = false;
+  harness.dom.window.__agClaudeUxBridge = {
+    getState: () => ({ modules: { claudeUxStepUnfold: baseStepUnfold }, cjkFontScale: '95' }),
+    setModule: (k, v) => {
+      if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v);
+    },
+    setCjkScale: () => {},
+  };
+
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { updatedAt: 5 } });
+  try {
+    // Missing host store -> honest failure everywhere
+    assert.equal(await studioPrefs.setHostPref('verboseConversationSteps', true), false);
+    assert.equal(await studioPrefs.setStepStreamMode('verbose'), false);
+    assert.equal(baseStepUnfold, false, 'failed verbose host write must not flip claudeUxStepUnfold');
+    assert.equal(await studioPrefs.setStepStreamMode('compact'), false);
+    assert.deepEqual(await studioPrefs.resetAll(), { ok: true, hostOk: false });
+    const importNoHost = await studioPrefs.importConfig({
+      opusGateMode: 'semi',
+      hostPrefs: { orchestratorExecutorModel: 42, verboseConversationSteps: true },
+    });
+    assert.equal(importNoHost.ok, true);
+    assert.equal(importNoHost.hostOk, false);
+    assert.deepEqual(importNoHost.failedHostKeys, ['orchestratorExecutorModel', 'verboseConversationSteps']);
+
+    // Host store returning false or throwing -> still false
+    baseStepUnfold = false;
+    let mode = 'return-false';
+    const hostVals = { verboseConversationSteps: false };
+    harness.dom.window.__ag_test_pref_store = {
+      getState: () => ({
+        getPrefValue: (k) => hostVals[k],
+        setPrefValue: async (k, v) => {
+          if (mode === 'return-false') return false;
+          if (mode === 'throw') throw new Error('host_write_denied');
+          hostVals[k] = v;
+          return true;
+        },
+      }),
+    };
+    assert.equal(await studioPrefs.setHostPref('verboseConversationSteps', true), false);
+    assert.equal(await studioPrefs.setStepStreamMode('verbose'), false);
+    assert.equal(baseStepUnfold, false);
+
+    mode = 'throw';
+    assert.equal(await studioPrefs.setHostPref('verboseConversationSteps', true), false);
+    assert.deepEqual(await studioPrefs.resetAll(), { ok: true, hostOk: false });
+
+    mode = 'ok';
+    assert.equal(await studioPrefs.setStepStreamMode('verbose'), true);
+    assert.equal(hostVals.verboseConversationSteps, true);
+    assert.equal(baseStepUnfold, true);
+    assert.deepEqual(await studioPrefs.resetAll(), { ok: true, hostOk: true });
+    assert.equal(hostVals.verboseConversationSteps, false);
+  } finally {
+    harness.cleanup(studioPrefs);
+  }
+});
