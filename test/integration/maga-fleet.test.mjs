@@ -149,6 +149,13 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     if (file === 'scout.md') {
       assert.equal(fm.model, 'flash', 'scout.md must declare model: flash');
       assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
+      assert.match(raw, /Bounded Command & Read Discipline/i);
+      assert.match(raw, /NotificationTimeoutSeconds/i);
+      assert.match(raw, /does not terminate a hung process/i);
+      assert.match(raw, /6144/);
+      assert.doesNotMatch(raw, /\b4096\b/);
+      assert.match(raw, /NEVER write scratch files/i);
+      assert.doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
     } else {
       assert.equal(fm.model, 'inherit', `${file} must declare model: inherit`);
     }
@@ -157,12 +164,51 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
       assert.equal(fm.commandExecutionPolicy, 'auto');
       assert.match(raw, /Harness-Only Editable Scope/i);
       assert.match(raw, /Bounded Wait & Heartbeat Discipline/i);
+      assert.match(raw, /notification timeout alone does not kill hung commands/i);
+      assert.match(raw, /file size before full reads/i);
+      assert.match(raw, /6144/);
+      assert.doesNotMatch(raw, /\b4096\b/);
+    }
+    if (file === 'verifier.md') {
+      assert.match(raw, /6144/);
+      assert.doesNotMatch(raw, /\b4096\b/);
+      assert.match(raw, /NEVER write scratch files/i);
+      assert.doesNotMatch(raw, /write bulky output to scratch/i);
+    }
+    if (file === 'worker.md') {
+      assert.match(raw, /Shared-Worktree Slice Mode/i);
+      assert.match(raw, /Dedicated-Worktree Lane Mode/i);
+      assert.match(raw, /Single-Pass Implementation Hygiene/i);
+      assert.match(raw, /6144/);
+      assert.doesNotMatch(raw, /\b4096\b/);
     }
     for (const tool of fm.tools) {
       assert.equal(HOST_ALLOWED_AGENT_TOOLS.has(tool), true, `${file}: unknown/unmapped host tool '${tool}'`);
       assert.equal(FORBIDDEN_DELEGATION_TOOLS.has(tool), false, `${file}: nested delegation tool '${tool}' forbidden`);
     }
   }
+
+  const delegateSkill = fs.readFileSync(
+    path.join(REPO, 'studio', 'plugin', 'maga-fleet', 'skills', 'maga-delegate', 'SKILL.md'),
+    'utf8'
+  );
+  assert.match(delegateSkill, /6144/);
+  assert.doesNotMatch(delegateSkill, /\b4096\b/);
+  assert.match(delegateSkill, /Two-Mode Worker Contract/i);
+  assert.match(delegateSkill, /Anchor-Rich Worker Briefs/i);
+  assert.match(delegateSkill, /Fatal Child Cleanup Hygiene/i);
+  assert.match(delegateSkill, /Pre-Compact Receipt Index/i);
+
+  const autoCompactRule = fs.readFileSync(
+    path.join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'),
+    'utf8'
+  );
+  const autoCompactSkill = fs.readFileSync(
+    path.join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'),
+    'utf8'
+  );
+  assert.match(autoCompactRule, /Subagent Receipt Index/i);
+  assert.match(autoCompactSkill, /Subagent Receipt Index/i);
 
   const rulesPath = path.join(REPO, 'studio', 'plugin', 'maga-fleet', 'rules', 'AGENTS.md');
   const rulesStat = fs.statSync(rulesPath);

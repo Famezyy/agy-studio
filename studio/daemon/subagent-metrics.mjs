@@ -22,8 +22,10 @@ const TIER_LABEL = {
 };
 const DEFAULT_STALL_THRESHOLD_MS = 180_000;
 const MAX_EFFECTIVE_STALL_MS = 300_000;
+export const DEFAULT_LLM_SILENT_MS = 15 * 60 * 1000;
 const ORPHAN_QUIET_MS = 15_000;
 const ACTIVE_CACHE_TTL_MS = 1000;
+export const SILENT_CACHE_TTL_MS = 15_000;
 const MAX_METRICS_CACHE = 24;
 const MAX_SNAPSHOT_CACHE = 32;
 const MAX_SUMMARY_CACHE = 64;
@@ -297,6 +299,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const stallThresholdMs =
     Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
+  const llmSilentThresholdMs =
+    Number(opts.llmSilentThresholdMs) > 0 ? Number(opts.llmSilentThresholdMs) : DEFAULT_LLM_SILENT_MS;
   const { DatabaseSyncImpl } = opts;
 
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
@@ -314,6 +318,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       state: 'done',
       activeBgCount: 0,
       silentMs: 0,
+      lastActivityMs: 0,
+      serverNowMs: nowMs,
       bgTasks: [],
     };
   }
@@ -333,11 +339,19 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
     sumMeta ? sumMeta.stamp : 'no-sum',
     logActivity.stampSig,
     stallThresholdMs,
+    llmSilentThresholdMs,
   ].join('|');
 
   const cached = cache.get(cacheKey);
-  const activeExpired =
-    cached?.value?.activeBgCount > 0 && Math.abs(nowMs - cached.cachedAtNow) >= ACTIVE_CACHE_TTL_MS;
+  const cachedVal = cached?.value;
+  const elapsedSinceCache = cached ? Math.abs(nowMs - cached.cachedAtNow) : 0;
+  const activeExpired = Boolean(
+    cachedVal && (
+      ((cachedVal.activeBgCount > 0 || cachedVal.llmRunning || cachedVal.state === 'running') &&
+        elapsedSinceCache >= ACTIVE_CACHE_TTL_MS) ||
+      (cachedVal.state === 'silent' && elapsedSinceCache >= SILENT_CACHE_TTL_MS)
+    )
+  );
   if (cached && cached.key === stampKey && !activeExpired) {
     return cached.value;
   }
@@ -349,12 +363,12 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       DatabaseSyncImpl,
     });
 
-    const llmRunning = Boolean(snap.running && !summary?.killed);
+    const rawLlmRunning = Boolean(snap.running && !summary?.killed);
     const dbMtimeMs = Math.floor(dbMeta.mtimeMs || 0);
     const walMtimeMs = dbMeta.walSize > 0 ? Math.floor(dbMeta.walMtimeMs || 0) : 0;
     const lastDbOrWalMtimeMs = Math.max(dbMtimeMs, walMtimeMs);
     const isOrphaned = Boolean(
-      !llmRunning &&
+      !rawLlmRunning &&
       rawBgTasks.length > 0 &&
       summary &&
       (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus && (nowMs - lastDbOrWalMtimeMs) > ORPHAN_QUIET_MS))
@@ -401,15 +415,33 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       });
     }
 
+    const llmSilentMs =
+      rawLlmRunning && liveBgTasks.length === 0 && lastDbOrWalMtimeMs > 0
+        ? Math.max(0, nowMs - lastDbOrWalMtimeMs)
+        : 0;
+    let llmRunning = rawLlmRunning;
+    let isLlmSilent = false;
+    if (rawLlmRunning && liveBgTasks.length === 0 && llmSilentMs >= llmSilentThresholdMs) {
+      const corroboratedTerminal = Boolean(
+        summary && (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus))
+      );
+      llmRunning = false;
+      isLlmSilent = !corroboratedTerminal;
+    }
+
     const state = llmRunning
       ? 'running'
       : liveBgTasks.some((t) => t.isStale)
         ? 'stale'
         : liveBgTasks.length > 0
           ? 'bg-running'
-          : 'done';
+          : isLlmSilent
+            ? 'silent'
+            : 'done';
     const running = state === 'running' || state === 'bg-running';
-    const maxSilentMs = liveBgTasks.length > 0 ? Math.max(...liveBgTasks.map((t) => t.silentMs)) : 0;
+    const maxSilentMs = liveBgTasks.length > 0
+      ? Math.max(...liveBgTasks.map((t) => t.silentMs))
+      : (isLlmSilent ? llmSilentMs : 0);
     const hasData = Boolean(snap.hasData || state !== 'done');
 
     const value = {
@@ -422,6 +454,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       state,
       activeBgCount: liveBgTasks.length,
       silentMs: maxSilentMs,
+      lastActivityMs: lastDbOrWalMtimeMs,
       serverNowMs: nowMs,
       bgTasks: liveBgTasks,
     };

@@ -47,19 +47,23 @@ export function readLiveReduxSummaries() {
 export function resetReduxStoreCache() { cachedStore = null; lastScanTs = 0; }
 
 export function computeLiveTaskState(data, liveDeltaMs = 0) {
-  if (!data) return { data: null, liveDeltaMs: 0, primary: null, elapsedMs: 0, silentMs: 0, isStale: false, isBg: false, isLlm: false, stateAttr: 'done' };
+  if (!data) return { data: null, liveDeltaMs: 0, primary: null, elapsedMs: 0, silentMs: 0, isStale: false, isSilent: false, isBg: false, isLlm: false, stateAttr: 'done' };
   const delta = Math.max(0, Number(liveDeltaMs || 0));
   const tasks = Array.isArray(data.bgTasks) ? data.bgTasks : [];
   const primary = tasks.find((t) => t?.isStale) || tasks[0] || null;
   const hasBg = Number(data.activeBgCount || 0) > 0;
+  const isSilent = Boolean(data.state === 'silent' && !hasBg);
   const elapsedMs = Number(primary?.elapsedMs ?? data.elapsedMs ?? 0) + (hasBg ? delta : 0);
-  const silentMs = Number(primary?.silentMs ?? data.silentMs ?? 0) + (hasBg ? delta : 0);
+  const silentMs = Number(primary?.silentMs ?? data.silentMs ?? 0) + (hasBg || isSilent ? delta : 0);
   const cap = Number(primary?.effectiveStaleMs || 0);
   const isStale = Boolean(data.state === 'stale' || primary?.isStale || (hasBg && cap > 0 && silentMs >= cap));
   const isBg = Boolean(hasBg && !isStale);
-  const isLlm = Boolean(data.llmRunning || data.state === 'running');
-  const stateAttr = isStale ? 'stale' : isLlm ? 'running' : isBg ? 'bg-running' : data.state || (data.running ? 'running' : 'done');
-  return { data, liveDeltaMs: delta, primary, elapsedMs, silentMs, isStale, isBg, isLlm, stateAttr };
+  const isLlm = Boolean(
+    !isSilent &&
+    (data.llmRunning === true || data.state === 'running' || (!hasBg && data.llmRunning !== false && !data.state && data.running === true))
+  );
+  const stateAttr = isStale ? 'stale' : isSilent ? 'silent' : isLlm ? 'running' : isBg ? 'bg-running' : data.state || (data.running ? 'running' : 'done');
+  return { data, liveDeltaMs: delta, primary, elapsedMs, silentMs, isStale, isSilent, isBg, isLlm, stateAttr };
 }
 
 export function getSubagentDisplayMeta(ch) {
@@ -75,10 +79,13 @@ export function getSubagentDisplayMeta(ch) {
 }
 
 export function isSubagentChildActive(ch) {
-  return Boolean(ch && !ch.killed && (ch.needsAttention || ch.running || ch.bgRunning || ch.stale || ch.state === 'running' || ch.state === 'bg-running' || ch.state === 'stale'));
+  if (!ch || ch.killed) return false;
+  if (ch.needsAttention) return true;
+  if (ch.silent || ch.state === 'silent') return false;
+  return Boolean(ch.running || ch.bgRunning || ch.stale || ch.state === 'running' || ch.state === 'bg-running' || ch.state === 'stale');
 }
 
-const mkChild = (id) => ({ id, title: '', role: '', agentName: '', typeName: '', running: false, killed: false, needsAttention: false, calls: 0, outTok: 0, lastModifiedMs: 0, bgRunning: false, stale: false, activeBgCount: 0, elapsedMs: 0, silentMs: 0, state: 'done' });
+const mkChild = (id) => ({ id, title: '', role: '', agentName: '', typeName: '', running: false, killed: false, needsAttention: false, calls: 0, outTok: 0, lastModifiedMs: 0, bgRunning: false, stale: false, silent: false, activeBgCount: 0, elapsedMs: 0, silentMs: 0, state: 'done' });
 
 export function collectEnrichedChildren(parentCid, { metricsPayload = null, reduxSummaries = null, subCacheByCid = null, now = Date.now() } = {}) {
   if (!parentCid) return [];
@@ -115,14 +122,18 @@ export function collectEnrichedChildren(parentCid, { metricsPayload = null, redu
   if (typeof subCacheByCid?.get === 'function') {
     for (const [id, item] of byId) {
       const entry = subCacheByCid.get(id), d = entry?.data;
-      if (!d?.ok) continue;
+      if (!d?.ok || d.hasData !== true) continue;
       const live = computeLiveTaskState(d, entry.fetchedAt > 0 ? Math.max(0, now - entry.fetchedAt) : 0);
+      const snapNowMs = Number(d.serverNowMs || entry.fetchedAt || 0);
+      if (live.stateAttr === 'done' && snapNowMs > 0 && item.lastModifiedMs > snapNowMs + 1000) continue;
       const bg = !item.killed && live.isBg, llm = !item.killed && live.isLlm, stale = !item.killed && live.isStale;
+      const silent = !item.killed && !item.needsAttention && live.isSilent;
       const activeBgCount = Number(d.activeBgCount || 0);
       Object.assign(item, {
-        running: !item.killed && (llm || bg || item.running), bgRunning: bg, stale, activeBgCount,
-        elapsedMs: activeBgCount > 0 ? live.elapsedMs : 0, silentMs: activeBgCount > 0 ? live.silentMs : 0,
-        state: item.killed ? 'killed' : item.needsAttention ? 'needs-attention' : stale ? 'stale' : llm ? 'running' : bg ? 'bg-running' : 'done',
+        running: !item.killed && (llm || bg), bgRunning: bg, stale, silent, activeBgCount,
+        elapsedMs: activeBgCount > 0 ? live.elapsedMs : 0,
+        silentMs: activeBgCount > 0 || live.isSilent ? live.silentMs : 0,
+        state: item.killed ? 'killed' : item.needsAttention ? 'needs-attention' : stale ? 'stale' : live.isSilent ? 'silent' : llm ? 'running' : bg ? 'bg-running' : 'done',
       });
     }
   }
@@ -135,14 +146,19 @@ export function createSubagentLifecycleStore() {
     const all = Array.isArray(allChildren) ? allChildren : [];
     const active = [];
     const history = [];
+    const silent = [];
     const linkedOpenChild = auxOpen && activeTabId ? all.find((c) => c.id === activeTabId) || null : null;
     for (const c of all) {
       if (isSubagentChildActive(c)) active.push(c);
-      else history.push(c);
+      else {
+        history.push(c);
+        if (!c?.killed && (c?.silent || c?.state === 'silent')) silent.push(c);
+      }
     }
     return {
       all,
       active,
+      silent,
       unreadDone: [],
       relevant: active,
       history,

@@ -64,6 +64,9 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
   }
 
   function openMenu(pill, st) {
+    if (Array.isArray(st?.silent)) {
+      for (const ch of st.silent) onPollActiveChild?.(ch.id, { silent: true });
+    }
     const el = ensureMenu();
     renderSubagentMenu(el, { ...st, showHistory });
     el.setAttribute('data-open', '1');
@@ -99,6 +102,9 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     );
 
     const st = classify(cidArg !== undefined ? cidArg : getActiveRouteCid());
+    if (Array.isArray(st.silent) && st.silent.length) {
+      for (const ch of st.silent) onPollActiveChild?.(ch.id, { silent: true });
+    }
     let pill = byId(MAIN_SUBAGENT_PILL_ID);
     if (hasNative || !st.shouldShowMainPill) {
       if (pill) { pill.remove(); onLayoutChange?.(); }

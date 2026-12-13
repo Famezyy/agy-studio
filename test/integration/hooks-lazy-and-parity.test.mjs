@@ -609,14 +609,14 @@ test('studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs: depth limit, r
   assert.equal(nestedRes.decision, 'deny');
   assert.match(nestedRes.reason, /Depth Limit|max_depth = 1/);
 
-  // send_message > 4096 chars is denied; <= 4096 chars passes
+  // send_message > 6144 chars is denied; <= 6144 chars passes
   const oversizeRes = evaluateSubagentWait('PreToolUse', {
     ...baseCtx,
     toolName: 'send_message',
-    args: { Message: 'x'.repeat(4097) },
+    args: { Message: 'x'.repeat(6145) },
   });
   assert.equal(oversizeRes.decision, 'deny');
-  assert.match(oversizeRes.reason, /Receipt Cap|4096/);
+  assert.match(oversizeRes.reason, /Receipt Cap|6144/);
 
   const okMsgRes = evaluateSubagentWait('PreToolUse', {
     ...baseCtx,

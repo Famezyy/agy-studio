@@ -27,6 +27,7 @@ export function evaluate(event, ctx) {
   let stateChanged = false;
   const nudge = evaluateFleetPreInvocationNudge(ctx.conv, ctx.payload.transcriptPath, {
     cwd: ctx.payload?.cwd || '',
+    repoPolicy: ctx.repoPolicy || null,
     onStateChange: () => {
       stateChanged = true;
     },
