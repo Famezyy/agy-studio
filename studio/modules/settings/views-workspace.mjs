@@ -36,12 +36,6 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
   const segRow = (k, zh, en, dz, de, opts, val, kind = 'studio', wrap = false) =>
     renderSegRowL(L, k, zh, en, dz, de, opts, val, kind, wrap, doc);
   const switchRow = (k, kind, zh, en, dz, de, on) => renderSwitchRow(k, kind, L(zh, en), L(dz, de), on, doc);
-  const aiCfg = state?.aiSuggestionsCfg;
-  const aiSum = !aiCfg
-    ? 'Gemini 3.8 Flash'
-    : !aiCfg.hasApiKey
-      ? L('未配置密钥', 'No API key')
-      : `${aiCfg.model || DEFAULT_AI_MODEL} · ${aiCfg.enabled ? L('已就绪', 'Ready') : L('已关闭', 'Off')}`;
   const wfSt = state?.gitWorkflowStatus;
   const wfProtectedCnt = Array.isArray(wfSt?.projectsSummary) ? wfSt.projectsSummary.filter((it) => it && it.mode !== 'observe').length : 0;
   const wfModePair = WF_MODE_LABELS[wfSt?.policy?.defaultMode] || WF_MODE_LABELS.observe;
@@ -72,10 +66,7 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
     section('概览与底栏', 'Overview & footer', [
       switchRow('overviewUsageEnabled', 'studio', '概览用量卡片', 'Overview usage card', '展示日 / 周 / 月 Token 与模型用量', 'Daily, weekly & monthly usage charts', p.overviewUsageEnabled),
       p.overviewUsageEnabled ? segRow('overviewUsageDefaultPeriod', '默认统计周期', 'Default period', '', '', [['day', '日', 'Day'], ['week', '周', 'Week'], ['month', '月', 'Month']], p.overviewUsageDefaultPeriod) : null,
-      ...renderSwitchList(L, 'studio', [
-        ['maintenanceDigestEnabled', '概览工作区整理', 'Overview workspace hygiene', '仅在存在过期规则、已合并工作树或可归档对话时显示', 'Shown only when stale rules, merged worktrees, or finished chats exist', p.maintenanceDigestEnabled !== false],
-        ['subagentFooterEnabled', '子代理底栏与分屏', 'Subagent footer & split pane', '按需展示活跃子代理胶囊与分屏状态栏', 'Shows active subagent pill and split-pane stats', p.subagentFooterEnabled],
-      ], doc),
+      switchRow('subagentFooterEnabled', 'studio', '子代理底栏与分屏', 'Subagent footer & split pane', '按需展示活跃子代理胶囊与分屏状态栏', 'Shows active subagent pill and split-pane stats', p.subagentFooterEnabled),
       switchRow('claudeUxContextRing', 'base', '上下文圆环与限额', 'Context ring & quotas', '显示实时上下文占比、限额与快捷压缩', 'Live context usage, quotas & quick compact', base.modules?.claudeUxContextRing !== false),
       segRow('quotaDisplayMode', '额度显示方式', 'Quota display', '按「已用」或「可用」显示百分比', 'Display quotas as Used or Available', [['used', '已用（默认）', 'Used'], ['remaining', '可用（剩余）', 'Available']], p.quotaDisplayMode || 'used'),
     ]),
@@ -83,7 +74,6 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
       switchRow('claudeUxHideSidebarProjects', 'base', '侧栏统一「最近对话」', 'Unified sidebar recents', '合并项目与普通对话，按时间混排', 'Combines project and standalone chats chronologically', base.modules?.claudeUxHideSidebarProjects === true),
       ...capNodes,
       switchRow('claudeUxProjects', 'base', '项目工作区', 'Projects workspace', '项目卡片视图、本地指令与上下文文件', 'Projects view, local rules & context files', base.modules?.claudeUxProjects !== false),
-      renderDrillRow('workspace-ai-suggestions', L('根据最近对话推荐后续任务', 'Suggest follow-up tasks'), L('在项目页结合最近对话与分支推荐下一步', 'Suggests follow-up chats from recent chats & branch'), aiSum, doc),
       renderDrillRow('workspace-git-workflow', L('Git 工作流', 'Git workflow'), L('主分支保护、工作树隔离与拦截记录', 'Branch protection, worktree isolation & blocks'), wfSum, doc),
       switchRow('claudeUxCustomizations', 'base', '技能与自定义页优化', 'Customizations layout', '分类标签与本地技能快捷导入', 'Category tabs & quick local skill import', base.modules?.claudeUxCustomizations !== false),
     ])

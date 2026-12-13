@@ -49,6 +49,8 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
 
   const byName = new Map(STATE_REGISTRY.map((e) => [e.name, e]));
   assert.equal(byName.get('receipt-locks')?.status, 'active', 'receipt-locks is live in receipt-landing.mjs');
+  assert.equal(byName.get('working-guidelines-prefs.json')?.status, 'active', 'working-guidelines-prefs.json is active user guidelines state');
+  assert.equal(byName.get('t0-guard-consent')?.status, 'active', 't0-guard-consent is active T0 safety consent state');
   assert.equal(byName.get('ui-prefs.json')?.status, 'active');
   assert.equal(byName.get('ui-prefs.json')?.removeIn, '2.7.0');
   assert.equal(byName.get('opus-gate-state.json')?.status, 'retired');

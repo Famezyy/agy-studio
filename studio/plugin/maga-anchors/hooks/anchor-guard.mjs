@@ -14,11 +14,11 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
-  CASE_INSENSITIVE_FS, CHARTER_ID_PREFIXES, CONSENT_TTL_MS, findFastUpwardLocks, getSafeCid,
+  CASE_INSENSITIVE_FS, CHARTER_ID_PREFIXES, CONSENT_TTL_MS, findFastUpwardLocks, findGitRootsNoSpawn, getSafeCid,
   hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled, isInsideDirPath, isReadOnlyShellInspection,
   isSafeBoundedRegex, isZhUiConfigured, loadConvAnchorState, matchesShellScope, normalizeLocksSchema,
   normalizeRelCompare, readCompactionGenerationCount, readJsonSafe, redactSensitiveText,
-  renameWithWinRetry, resolveAnchorPaths, resolveProjectShellLocksMode, sha1Short, writeAtomicJson,
+  renameWithWinRetry, resolveAnchorPaths, resolveExistingPrefixRealpath, resolveProjectShellLocksMode, sha1Short, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
 
 export { CHARTER_ID_PREFIXES, readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, resolveAnchorPaths, sha1Short };
@@ -136,11 +136,7 @@ function countConversationUserTurnsFast(cid, payload, paths) {
   } catch {
     return { found: false, count: 0, latestUserTs: 0 };
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
   }
 }
 
@@ -253,11 +249,7 @@ function isConversationArchivedPbtxt(cid, paths) {
   } catch {
     return false;
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
   }
 }
 
@@ -317,11 +309,7 @@ function readTranscriptTailLines(filePath, maxBytes = MAX_ZOMBIE_TAIL_BYTES) {
   } catch {
     return [];
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
   }
 }
 
@@ -499,11 +487,7 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
     } catch {
       continue;
     } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
+      if (fd !== null) try { fs.closeSync(fd); } catch {}
     }
   }
   return null;
@@ -601,57 +585,27 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
       return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty };
     }
     const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-    recordKnownCronTask(state, latestSystemTick.taskId, {
-      cron: scanned.cron,
-      daemon: scanned.daemon,
-      recordedAt: now,
-      createdAt: scanned.createdAt || 0,
-      fromScan: true,
-    });
-    taskMeta = {
-      cron: scanned.cron,
-      daemon: scanned.daemon,
-      createdAt: scanned.createdAt || 0,
-      fromScan: true,
-    };
+    taskMeta = { cron: scanned.cron, daemon: scanned.daemon, createdAt: scanned.createdAt || 0, fromScan: true };
+    recordKnownCronTask(state, latestSystemTick.taskId, { ...taskMeta, recordedAt: now });
     stateDirty = true;
   }
 
   const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
   const taskCreatedAt = Number(taskMeta.createdAt || (taskMeta.fromScan ? 0 : taskMeta.recordedAt) || 0);
-  if (hasRetired && retiredAt > 0 && taskCreatedAt > retiredAt + 500) {
-    return { active: false, reason: 'created_after_retirement', stateDirty };
-  }
-
-  // Exempt IsDaemon=true ONLY on archived_soft (intentional standalone archived automations);
-  // on retired_deny (explicit milestone handoff schedule retirement), intercept any CronExpression task.
-  if (taskMeta.daemon === true && !hasRetired) {
-    return { active: false, reason: 'daemon_cron', stateDirty };
-  }
-  if (taskMeta.cron !== true) {
-    return { active: false, reason: 'non_standing_cron', stateDirty };
-  }
+  if (hasRetired && retiredAt > 0 && taskCreatedAt > retiredAt + 500) return { active: false, reason: 'created_after_retirement', stateDirty };
+  // Exempt IsDaemon=true ONLY on archived_soft; on retired_deny intercept any CronExpression task.
+  if (taskMeta.daemon === true && !hasRetired) return { active: false, reason: 'daemon_cron', stateDirty };
+  if (taskMeta.cron !== true) return { active: false, reason: 'non_standing_cron', stateDirty };
 
   let killedInCurrentTick = findManageTaskKillAfter(parsedRows, latestSystemRowIdx, safeCid, latestSystemTick.taskId);
   if (!killedInCurrentTick && state?.killedCronTaskIds && latestSystemTick.ts > 0) {
     for (const k of keys) {
       const killedAt = Number(state.killedCronTaskIds[k] || 0);
-      if (killedAt > 0 && killedAt >= latestSystemTick.ts) {
-        killedInCurrentTick = true;
-        break;
-      }
+      if (killedAt > 0 && killedAt >= latestSystemTick.ts) { killedInCurrentTick = true; break; }
     }
   }
 
-  return {
-    active: true,
-    mode: hasRetired ? 'retired_deny' : 'archived_soft',
-    taskId: latestSystemTick.taskId,
-    toCid,
-    tickStepKey,
-    killedInCurrentTick,
-    stateDirty,
-  };
+  return { active: true, mode: hasRetired ? 'retired_deny' : 'archived_soft', taskId: latestSystemTick.taskId, toCid, tickStepKey, killedInCurrentTick, stateDirty };
 }
 
 function buildZombieCronPreInvocationDirective(zombie) {
@@ -695,9 +649,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
       const zombie = inspectZombieStandingCron(cid, payload, paths, handoffConvState, opts);
       if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
         handoffConvState.zombieCronDenyCount = (Number(handoffConvState.zombieCronDenyCount) || 0) + 1;
-        try {
-          writeAtomicJson(stateFile, handoffConvState);
-        } catch {}
+        try { writeAtomicJson(stateFile, handoffConvState); } catch {}
         return {
           decision: 'deny',
           reason:
@@ -706,11 +658,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
             `\`manage_task({ Action: "kill", TaskId: "${zombie.taskId}" })\` and end your turn.`,
         };
       }
-      if (zombie.stateDirty) {
-        try {
-          writeAtomicJson(stateFile, handoffConvState);
-        } catch {}
-      }
+      if (zombie.stateDirty) try { writeAtomicJson(stateFile, handoffConvState); } catch {}
       if (zombie.legacyScheduleHandover) {
         const targetToCid = String(handoffConvState.retiredParentSchedules.toCid);
         const isRoCmd =
@@ -731,14 +679,8 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
       const turnInfo = countConversationUserTurnsFast(cid, payload, paths);
       if (!turnInfo.found || ttlExpired || turnInfo.count >= 2) {
         if (ttlExpired || turnInfo.count >= 2) {
-          handoffConvState.pendingDiscussionGate = {
-            ...handoffConvState.pendingDiscussionGate,
-            active: false,
-            clearedAt: now,
-          };
-          try {
-            writeAtomicJson(stateFile, handoffConvState);
-          } catch {}
+          handoffConvState.pendingDiscussionGate = { ...handoffConvState.pendingDiscussionGate, active: false, clearedAt: now };
+          try { writeAtomicJson(stateFile, handoffConvState); } catch {}
         }
       } else if (FILE_EDIT_TOOLS.has(toolName) || DELEGATED_MUTATION_TOOLS.has(toolName)) {
         return {
@@ -1058,9 +1000,7 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
   try {
     bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
   } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
+    try { fs.closeSync(fd); } catch {}
   }
   if (bytesRead <= 0) {
     return { nextByteOffset: startOffset, checkpointCount: 0, anchorNominationIds: [] };
@@ -1130,22 +1070,15 @@ function parseProtoFields(buf) {
     if (!tag) break;
     const fieldNo = Math.floor(tag / 8);
     const wireType = tag & 7;
-    if (wireType === 0) {
-      out.set(fieldNo, readVarint());
-    } else if (wireType === 1) {
-      if (pos + 8 > len) break;
-      pos += 8;
-    } else if (wireType === 2) {
+    if (wireType === 0) out.set(fieldNo, readVarint());
+    else if (wireType === 1) { if (pos + 8 > len) break; pos += 8; }
+    else if (wireType === 2) {
       const subLen = readVarint();
       if (subLen < 0 || pos + subLen > len) break;
       out.set(fieldNo, bytes.subarray(pos, pos + subLen));
       pos += subLen;
-    } else if (wireType === 5) {
-      if (pos + 4 > len) break;
-      pos += 4;
-    } else {
-      break;
-    }
+    } else if (wireType === 5) { if (pos + 4 > len) break; pos += 4; }
+    else break;
   }
   return out;
 }
@@ -1273,30 +1206,74 @@ function buildIncrementalCharterSyncMessage(charter) {
       out.push(clean);
       if (out.length >= limit) break;
     }
-    if (out.length > 0) {
-      lines.push(header);
-      for (const entry of out) lines.push(`- ${entry}`);
-    }
+    if (out.length > 0) { lines.push(header); for (const entry of out) lines.push(`- ${entry}`); }
   };
 
   pushSection('Active Guardrails:', v4Items.filter((it) => it.kind === 'user_veto'), (it) => it.statement, 8);
-  pushSection(
-    'Falsified Dead-Ends (Do NOT Repeat):',
-    v4Items.filter((it) => it.kind === 'verified_dead_end'),
-    (it) => (it.whyFailed ? `${it.statement} (${it.whyFailed})` : it.statement),
-    6
-  );
-  pushSection(
-    'Locked Quantitative Anchors:',
-    v4Items.filter((it) => it.kind === 'quant_anchor'),
-    (it) => (it.metricOrKey && it.value ? `${it.metricOrKey}=${it.value}: ${it.statement}` : it.statement),
-    6
-  );
+  pushSection('Falsified Dead-Ends (Do NOT Repeat):', v4Items.filter((it) => it.kind === 'verified_dead_end'), (it) => (it.whyFailed ? `${it.statement} (${it.whyFailed})` : it.statement), 6);
+  pushSection('Locked Quantitative Anchors:', v4Items.filter((it) => it.kind === 'quant_anchor'), (it) => (it.metricOrKey && it.value ? `${it.metricOrKey}=${it.value}: ${it.statement}` : it.statement), 6);
 
   if (lines.length <= 1) return '';
   lines.push('Follow these user-updated charter rules over any earlier conflicting context.');
   const msg = lines.join('\n');
   return msg.length > 1800 ? `${msg.slice(0, 1797)}...` : msg;
+}
+
+function normGuidelinePath(rawPath) {
+  const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!raw) return '';
+  const resolved = resolveExistingPrefixRealpath(raw).replace(/\\/g, '/').replace(/\/+$/, '');
+  return CASE_INSENSITIVE_FS || /^[a-z]:\//i.test(resolved) ? resolved.toLowerCase() : resolved;
+}
+
+function evaluateSavedWorkingGuidelines(payload, paths, state) {
+  const doc = paths?.stateDir ? readJsonSafe(path.join(paths.stateDir, 'working-guidelines-prefs.json'), null) : null;
+  const rawItems = Array.isArray(doc?.items) ? doc.items : [];
+  if (rawItems.length === 0) return null;
+  const rawCwd = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
+  const cwdRoots = new Set();
+  if (rawCwd) {
+    const normCwd = normGuidelinePath(rawCwd);
+    if (normCwd) cwdRoots.add(normCwd);
+    const cwdGit = findGitRootsNoSpawn(rawCwd);
+    if (cwdGit?.mainRoot) cwdRoots.add(normGuidelinePath(cwdGit.mainRoot));
+    if (cwdGit?.topLevel) cwdRoots.add(normGuidelinePath(cwdGit.topLevel));
+  }
+  const active = [];
+  const seen = new Set();
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const clean = redactSensitiveText(String(item.text || '')).replace(/[\x00-\x1F\x7F]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    let matched = item.scope === 'global';
+    if (!matched && item.scope === 'project' && rawCwd) {
+      const itemRoot = typeof item.repoRoot === 'string' ? item.repoRoot.trim() : '';
+      const itemKey = typeof item.repoKey === 'string' ? item.repoKey.trim().replace(/\\/g, '/').replace(/\/+$/, '') : '';
+      const normKey = itemKey && (CASE_INSENSITIVE_FS || /^[a-z]:\//i.test(itemKey)) ? itemKey.toLowerCase() : itemKey;
+      const normRoot = itemRoot ? normGuidelinePath(itemRoot) : '';
+      const validSubRoot = Boolean(normRoot && normRoot !== '/' && !/^[a-z]:$/i.test(normRoot));
+      matched = Boolean((normRoot && (cwdRoots.has(normRoot) || (validSubRoot && isInsideDirPath(rawCwd, itemRoot)))) || (normKey && cwdRoots.has(normKey)));
+    }
+    if (!matched) continue;
+    const dedup = clean.toLowerCase();
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    active.push(clean);
+  }
+  if (active.length === 0) return null;
+  const hash = sha1Short(active.map((t) => t.toLowerCase()).sort().join('\n'));
+  if (state.injectedGuidelinesHash === hash) return null;
+  const lines = ['[AGY Studio · Saved Working Guidelines]'];
+  let totalLen = lines[0].length;
+  for (const entry of active) {
+    const bullet = `- ${entry.slice(0, 180)}`;
+    if (totalLen + 1 + bullet.length > 800) break;
+    lines.push(bullet);
+    totalLen += 1 + bullet.length;
+  }
+  if (lines.length <= 1) return null;
+  state.injectedGuidelinesHash = hash;
+  return { systemMessage: { systemMessage: lines.join('\n').slice(0, 800) } };
 }
 
 export function evaluatePreInvocationCharterSync(payload, opts = {}) {
@@ -1328,6 +1305,11 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
         dirty = true;
         injectSteps.push({ systemMessage: { systemMessage: msg } });
       }
+    }
+    const guidelinesStep = evaluateSavedWorkingGuidelines(payload, paths, state);
+    if (guidelinesStep) {
+      dirty = true;
+      injectSteps.push(guidelinesStep);
     }
 
     const reanchorMod = loadModSync('reanchor');

@@ -929,7 +929,7 @@ test('Must 2: FILE_EDIT_TOOLS resolve .agents/locks.json from target file direct
 });
 
 test('Must 3: anchorsMode decouples from locks, memory & zombie cron while clearing handoff cue reactively', async () => {
-  const { renderAutonomyProfileSection } = await import(
+  const { renderAutonomyProfileSection, renderL2WorkingGuidelines } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
   );
   const { createAnchorsPillRuntime } = await import(
@@ -949,21 +949,31 @@ test('Must 3: anchorsMode decouples from locks, memory & zombie cron while clear
     return box.innerHTML;
   };
 
-  const htmlOff = renderToHtml(
+  // Phase 2.3 consolidation: legacy anchorsMode radio removed from Autonomy Advanced;
+  // Working guidelines exposes the simplified conversationMemoryEnabled switch instead.
+  const htmlAutonomy = renderToHtml(
     renderAutonomyProfileSection(
       { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
       { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(htmlOff, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="off"[^>]*aria-checked="true"/);
+  assert.doesNotMatch(htmlAutonomy, /data-ms-seg-key="anchorsMode"/);
 
-  const htmlSemi = renderToHtml(
-    renderAutonomyProfileSection(
-      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
-      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+  const htmlMemOff = renderToHtml(
+    renderL2WorkingGuidelines(
+      { conversationMemoryEnabled: false, learnFromCorrectionsEnabled: true },
+      { state: { guidelinesScope: 'project' }, L: (_zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(htmlSemi, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="semi"[^>]*aria-checked="true"/);
+  assert.match(htmlMemOff, /data-ms-key="conversationMemoryEnabled"[^>]*aria-checked="false"/);
+
+  const htmlMemOn = renderToHtml(
+    renderL2WorkingGuidelines(
+      { conversationMemoryEnabled: true, learnFromCorrectionsEnabled: true },
+      { state: { guidelinesScope: 'project' }, L: (_zh, en) => en, doc: viewDoc }
+    )
+  );
+  assert.match(htmlMemOn, /data-ms-key="conversationMemoryEnabled"[^>]*aria-checked="true"/);
 
   // Decoupled switches: anchorsMode:'off' keeps locks, zombie cron & re-anchor active;
   // conversationMemoryEnabled:false disables memory/re-anchor while keeping locks;

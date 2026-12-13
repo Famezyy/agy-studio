@@ -31,6 +31,7 @@ import {
   resolveLocalHookCommonDirKey,
 } from '../../core/shared/git-workflow-core.mjs';
 import { reconcileCodexPlugin, isCodexPluginInstalled } from '../../studio/daemon/codex-service.mjs';
+import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../studio/daemon/plugin-sync.mjs';
 import { buildInstallPlan, formatInstallPlanText } from '../../studio/install-manifest.mjs';
 import {
   evaluateActionLoopPostToolUse,
@@ -41,9 +42,11 @@ import { ADOPTION_FILE_NAME } from '../../studio/plugin/maga-anchors/hooks/lib/p
 import { dispatchJsonRpcMessage } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import {
   buildWtCommandHint,
+  evaluateHookPayloadDetailed,
   evaluateHookPayloadWithOptions,
   formatWtCliDisplayPath,
 } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
+import { T0_CONSENT_TTL_MS } from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
 import { evaluate as evaluateSubagentWait } from '../../studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -196,6 +199,15 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
   );
   assert.deepEqual(runGuard({ hookEventName: 'SessionStart', cwd: tmp }), {});
   assert.deepEqual(runGuard({ hookEventName: 'PostToolUse', cwd: tmp, toolCall: { name: 'run_command', args: {} } }), {});
+  assert.deepEqual(
+    runGuard({
+      hookEventName: 'PostToolUse',
+      conversationId: 'conv_lazy_post_1',
+      cwd: tmp,
+      toolCall: { name: 'run_command', args: { CommandLine: 'npm test', Cwd: tmp } },
+    }),
+    {}
+  );
 
   // Restore t0-guards ONLY while keeping secret-scanner sabotaged -> non-commit/push run_command succeeds
   fs.copyFileSync(path.join(srcPluginDir, 'lib', 't0-guards.mjs'), path.join(libDir, 't0-guards.mjs'));
@@ -760,4 +772,135 @@ test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors
   assert.equal(JSON.parse(childJson.result.content[0].text).ok, true);
   adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
   assert.equal(adoption.calls, 3, 'Live stdio MCP server process records adoption directly');
+});
+
+test('git-guard.mjs PostToolUse caches 10m T0 consent tightly, skips duplicate fatigue events, and preserves hooks.json macOS/Windows parity', (t) => {
+  const tmp = makeTempDir(t, 'agy-t0-consent-e2e-');
+  const stateDir = path.join(tmp, 'state');
+  const repoDir = path.join(tmp, 'repo');
+  fs.mkdirSync(stateDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  const cid = 'conv_k8s_cleanup_1';
+  const t0 = 1_750_000_000_000;
+  const runCmd = (hookEventName, commandLine, extra = {}) =>
+    evaluateHookPayloadDetailed(
+      {
+        hookEventName,
+        conversationId: extra.cid ?? cid,
+        cwd: repoDir,
+        toolCall: { name: 'run_command', args: { CommandLine: commandLine, Cwd: repoDir } },
+      },
+      { stateDir, now: extra.now ?? t0, ...(extra.opts || {}) }
+    );
+
+  // 1. Live CLI PreToolUse -> PostToolUse -> PreToolUse verifies guard-fatigue-events.json does NOT double-log
+  const guardBin = path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'hooks', 'git-guard.mjs');
+  const cliEnv = { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir };
+  const execCli = (payload) =>
+    JSON.parse(execFileSync(process.execPath, [guardBin], { input: JSON.stringify(payload), env: cliEnv, encoding: 'utf8' }).trim());
+
+  const liveCid = 'conv_k8s_live_cli_1';
+  const k8sCmd1 = 'kubectl delete pod trainer-0 -n train-ns';
+  const k8sCmd2 = 'kubectl delete pod trainer-1 -n train-ns';
+  const cliPre1 = execCli({
+    hookEventName: 'PreToolUse',
+    conversationId: liveCid,
+    cwd: repoDir,
+    toolCall: { name: 'run_command', args: { CommandLine: k8sCmd1, Cwd: repoDir } },
+  });
+  assert.equal(cliPre1.decision, 'force_ask');
+  const fatiguePath = path.join(stateDir, 'guard-fatigue-events.json');
+  assert.equal(JSON.parse(fs.readFileSync(fatiguePath, 'utf8')).events.length, 1);
+
+  assert.deepEqual(
+    execCli({
+      hookEventName: 'PostToolUse',
+      conversationId: liveCid,
+      cwd: repoDir,
+      toolCall: { name: 'run_command', args: { CommandLine: k8sCmd1, Cwd: repoDir } },
+    }),
+    {}
+  );
+  const cliPre2 = execCli({
+    hookEventName: 'PreToolUse',
+    conversationId: liveCid,
+    cwd: repoDir,
+    toolCall: { name: 'run_command', args: { CommandLine: k8sCmd2, Cwd: repoDir } },
+  });
+  assert.equal(cliPre2.decision, 'allow');
+  assert.equal(JSON.parse(fs.readFileSync(fatiguePath, 'utf8')).events.length, 1, 'consented repeat must NOT log extra fatigue event');
+
+  // 2. Deterministic scope isolation & TTL expiry checks
+  assert.equal(runCmd('PreToolUse', k8sCmd1).result.decision, 'force_ask');
+  assert.deepEqual(runCmd('PostToolUse', k8sCmd1).result, {});
+  const allowedRepeat = runCmd('PreToolUse', k8sCmd2, { now: t0 + 5 * 60 * 1000 });
+  assert.equal(allowedRepeat.result.decision, 'allow');
+  assert.equal(allowedRepeat.forceAskEvent, undefined);
+
+  // Different namespace, different host, different kind, different cid, expired TTL -> ALL force_ask
+  assert.equal(runCmd('PreToolUse', 'kubectl delete pod trainer-1 -n prod', { now: t0 + 1000 }).result.decision, 'force_ask');
+  assert.equal(runCmd('PreToolUse', 'ssh k8s-2 "kubectl delete pod trainer-1 -n train-ns"', { now: t0 + 1000 }).result.decision, 'force_ask');
+  assert.equal(runCmd('PreToolUse', 'kubectl delete job eval-1 -n train-ns', { now: t0 + 1000 }).result.decision, 'force_ask');
+  assert.equal(runCmd('PreToolUse', k8sCmd2, { cid: 'conv_k8s_other_2', now: t0 + 1000 }).result.decision, 'force_ask');
+  assert.equal(runCmd('PreToolUse', k8sCmd2, { now: t0 + T0_CONSENT_TTL_MS + 1 }).result.decision, 'force_ask');
+
+  // Compound smuggling MUST NOT bypass non-consentable T0 guards or git guardrails
+  assert.equal(runCmd('PreToolUse', `${k8sCmd2} && rm -rf ~/.ssh`, { now: t0 + 1000 }).result.decision, 'force_ask');
+  assert.equal(
+    runCmd('PreToolUse', `${k8sCmd2} && git push --force origin main`, {
+      now: t0 + 1000,
+      opts: { forcedPolicy: { mode: 'protect-main', blockForcePushProtected: true } },
+    }).result.decision,
+    'deny'
+  );
+
+  // Never-consentable commands remain force_ask even after PostToolUse
+  for (const neverCmd of ['rm -rf ~/.ssh', 'ssh gpu1 "rsync -a --delete ./src/ /data1/proj"', 'ssh gpu1 "kill -9 -1"']) {
+    assert.equal(runCmd('PreToolUse', neverCmd, { now: t0 + 1000 }).result.decision, 'force_ask');
+    assert.deepEqual(runCmd('PostToolUse', neverCmd, { now: t0 + 1100 }).result, {});
+    assert.equal(runCmd('PreToolUse', neverCmd, { now: t0 + 1200 }).result.decision, 'force_ask');
+  }
+
+  // scancel caches exact job ID only (different job ID MUST still prompt)
+  assert.equal(runCmd('PreToolUse', 'scancel 123456', { now: t0 + 2000 }).result.decision, 'force_ask');
+  assert.deepEqual(runCmd('PostToolUse', 'scancel 123456', { now: t0 + 2100 }).result, {});
+  assert.equal(runCmd('PreToolUse', 'scancel 123456', { now: t0 + 2200 }).result.decision, 'allow');
+  assert.equal(runCmd('PreToolUse', 'scancel 654321', { now: t0 + 2200 }).result.decision, 'force_ask');
+
+  // Guarded remote pkill scopes to exact host + pattern; dedicated host allows explicit PGID kill
+  assert.deepEqual(runCmd('PostToolUse', 'ssh gpu1 "pkill -f \'python\'"', { now: t0 + 3000 }).result, {});
+  assert.equal(runCmd('PreToolUse', 'ssh gpu1 "pkill -f \'python\'"', { now: t0 + 3100 }).result.decision, 'allow');
+  assert.equal(runCmd('PreToolUse', 'ssh gpu2 "pkill -f \'python\'"', { now: t0 + 3100 }).result.decision, 'force_ask');
+  assert.equal(
+    runCmd('PreToolUse', 'ssh gpu1 "kill -TERM -- -268219"', {
+      opts: { forcedPolicy: { mode: 'observe', gates: { remoteKill: 'dedicated' } } },
+    }).result.decision,
+    'allow'
+  );
+  assert.equal(
+    runCmd('PreToolUse', 'ssh gpu1 "kill -9 -1"', {
+      opts: { forcedPolicy: { mode: 'observe', gates: { remoteKill: 'dedicated' } } },
+    }).result.decision,
+    'force_ask'
+  );
+
+  // 3. hooks.json PostToolUse schema & macOS/Windows pinning parity
+  const rawHooksText = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'hooks.json'), 'utf8');
+  const hooksJson = JSON.parse(rawHooksText);
+  const postEntries = hooksJson['maga-git-workflow']?.PostToolUse;
+  assert.ok(Array.isArray(postEntries) && postEntries.length === 1);
+  assert.equal(postEntries[0].matcher, 'run_command');
+  assert.equal(postEntries[0].hooks[0].command, 'node ./hooks/git-guard.mjs');
+
+  const posixPinned = JSON.parse(buildPinnedHooksJsonForPlugin('maga-git-workflow', rawHooksText, '/opt/homebrew/bin/node'));
+  assert.equal(posixPinned['maga-git-workflow'].PostToolUse[0].hooks[0].command, "'/opt/homebrew/bin/node' ./hooks/git-guard.mjs");
+
+  const winSimple = formatPinnedHookCommand(postEntries[0].hooks[0].command, 'C:\\nodejs\\node.exe', { platform: 'win32' });
+  assert.equal(winSimple, 'C:\\nodejs\\node.exe ./hooks/git-guard.mjs');
+  const winSpaced = formatPinnedHookCommand(postEntries[0].hooks[0].command, 'C:\\Program Files (x86)\\nodejs\\node.exe', {
+    platform: 'win32',
+    resolveShortPathFn: () => 'C:\\PROGRA~2\\nodejs\\node.exe',
+  });
+  assert.equal(winSpaced, 'C:\\PROGRA~2\\nodejs\\node.exe ./hooks/git-guard.mjs');
 });

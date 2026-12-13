@@ -667,14 +667,23 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
         assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
         assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
 
-        // 3c. Agent Conduct & Plain-Language Reporting (fastIoRulesEnabled) switch defaults ON, syncs studio.fastIo.sync with explicit booleans, survives profile switches & standalone importConfig
-        const fastIoSw = root.querySelector('[data-ms-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
-        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Advanced Overrides');
+        // 3c. fastIoRulesEnabled & anchorsMode moved out of Autonomy Advanced into unified working-guidelines view;
+        // General agent conduct (fastIoRulesEnabled) defaults ON, syncs studio.fastIo.sync with explicit booleans, survives profile switches & standalone importConfig
+        assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines Advanced');
+        assert.equal(advBody.querySelector('[data-ms-seg-key="anchorsMode"]'), null, 'legacy anchorsMode moved out of Autonomy Advanced');
+        root.querySelector('[data-ms-nav="working-guidelines"]').click();
+        await tick();
+        root.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
+        await tick();
+        const fastIoSw = root.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
+        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines Advanced');
         assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON');
         fastIoSw.click();
         await tick();
         assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
         assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
+        root.querySelector('[data-ms-action="back"]').click();
+        await tick();
         assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fastIo toggle must not trigger Custom badge');
         root.querySelector('[data-ms-profile="fleet"]').click();
         await tick();
@@ -682,10 +691,14 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
         root.querySelector('[data-ms-profile="solo"]').click();
         await tick();
         assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
-        root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
+        root.querySelector('[data-ms-nav="working-guidelines"]').click();
+        await tick();
+        root.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
         await tick();
         assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
         assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });
+        root.querySelector('[data-ms-action="back"]').click();
+        await tick();
 
         const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
         assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');

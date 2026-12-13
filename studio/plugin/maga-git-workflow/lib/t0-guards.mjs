@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CASE_INSENSITIVE_FS, writeAtomicUtf8 } from './worktree-core.mjs';
+import { CASE_INSENSITIVE_FS, SAFE_CID_RE, writeAtomicUtf8 } from './worktree-core.mjs';
 import {
   ENV_ASSIGNMENT_RE,
   expandHome,
@@ -33,54 +33,42 @@ import {
 const FATIGUE_EVENTS_MAX = 200;
 const FATIGUE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_EVAL_DEPTH = 5;
+export const T0_CONSENT_TTL_MS = 10 * 60 * 1000;
+const T0_CONSENT_MAX_ENTRIES = 32;
+const T0_CONSENT_SKEW_MS = 60 * 1000;
 
 const HTTP_OR_SCRIPT_RUNNERS = new Set([
-  'curl',
-  'wget',
-  'http',
-  'node',
-  'bun',
-  'deno',
-  'python',
-  'python3',
-  'ruby',
-  'perl',
-  'sh',
-  'bash',
-  'zsh',
-  'pwsh',
-  'powershell',
-  'invoke-restmethod',
-  'invoke-webrequest',
-  'irm',
-  'iwr',
+  'curl', 'wget', 'http', 'node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl',
+  'sh', 'bash', 'zsh', 'pwsh', 'powershell', 'invoke-restmethod', 'invoke-webrequest', 'irm', 'iwr',
 ]);
 
 const DELETE_BINS = new Set(['rm', 'unlink', 'rmdir', 'shred', 'del', 'erase', 'remove-item', 'ri']);
 const DELETE_CONV_RPC_RE = /ConversationService\/DeleteConversation\b/i;
 
-const KUBECTL_DESTRUCTIVE_KINDS = new Set([
-  'pod',
-  'pods',
-  'po',
-  'job',
-  'jobs',
-  'pytorchjob',
-  'pytorchjobs',
-  'vcjob',
-  'vcjobs',
-  'deployment',
-  'deployments',
-  'deploy',
-  'statefulset',
-  'statefulsets',
-  'sts',
-  'namespace',
-  'namespaces',
-  'ns',
-  'pvc',
-  'persistentvolumeclaim',
+const KUBECTL_KIND_CANON = {
+  pod: 'pod', pods: 'pod', po: 'pod',
+  job: 'job', jobs: 'job',
+  pytorchjob: 'pytorchjob', pytorchjobs: 'pytorchjob',
+  vcjob: 'vcjob', vcjobs: 'vcjob',
+  deployment: 'deployment', deployments: 'deployment', deploy: 'deployment',
+  statefulset: 'statefulset', statefulsets: 'statefulset', sts: 'statefulset',
+  namespace: 'namespace', namespaces: 'namespace', ns: 'namespace',
+  pvc: 'pvc', persistentvolumeclaim: 'pvc',
+};
+const SSH_VALUE_FLAGS = new Set([
+  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
+  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
 ]);
+const SCANCEL_BROAD_FLAGS = new Set([
+  '-u', '--user', '--me', '-n', '--name', '-p', '--partition',
+  '-A', '--account', '-q', '--qos', '-t', '--state', '-w', '--nodelist',
+  '-R', '--reservation', '--wckey',
+]);
+const SCANCEL_VALUE_FLAGS = new Set([
+  '-s', '--signal', '-M', '--clusters', '-c', '--ctld', ...SCANCEL_BROAD_FLAGS,
+]);
+const QDEL_VALUE_FLAGS = new Set(['-W', '-m', '-t', '-u']);
+const CONCRETE_JOB_ID_RE = /^\d+(?:[._-][A-Za-z0-9._\[\]-]+|\[\d*(?:-\d+)?(?:,\d+(?:-\d+)?)*\])?$/;
 
 const MKTEMP_ASSIGN_RE = /^(?:["']?\$\(\s*mktemp\b|\s*`\s*mktemp\b)/;
 const STANDALONE_REDIR_OP_RE = /^(?:\d*(?:>>?|<<?|<>)|&>>?)$/;
@@ -90,77 +78,27 @@ const UNRESOLVED_VAR_REF_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const POSITIVE_INT_LIST_RE = /^[1-9]\d*(?:,[1-9]\d*)*$/;
 const SAFE_SIGNAL_ZERO_RE = /^(?:0|SIGNULL|NULL)$/i;
-const BROADCAST_OR_PGID_TARGET_RE = /^(?:-1|0|1|-\d+|-\$.*)$/;
+const CATASTROPHIC_KILL_TARGET_RE = /^(?:-0*1|-?0+|0*1|-\$.*)$/;
+const EXPLICIT_NUMERIC_PGID_RE = /^-(?:[2-9]\d*|1\d+)$/;
 const SHORT_FLAG_FRAGMENT_RE = /^-[A-Za-z0-9_?]{1,3}$/;
 const DEDICATED_FUSER_DEV_RE = /^\/dev\/(?:davinci|nvidia|dri\/|kfd)/i;
 const DEDICATED_FUSER_PORT_RE = /^\d{1,5}\/(?:tcp|udp)$/i;
 const DEDICATED_FUSER_PLAIN_PORT_RE = /^\d{1,5}$/;
 const RSYNC_VALUE_FLAGS = new Set([
-  '-e',
-  '--rsh',
-  '-f',
-  '--filter',
-  '-T',
-  '--temp-dir',
-  '--exclude',
-  '--include',
-  '--exclude-from',
-  '--include-from',
-  '--files-from',
-  '--log-file',
-  '--log-file-format',
-  '--out-format',
-  '--bwlimit',
-  '--chmod',
-  '--chown',
-  '--compare-dest',
-  '--copy-dest',
-  '--link-dest',
-  '--port',
-  '--timeout',
-  '--contimeout',
-  '--address',
-  '--iconv',
-  '--modify-window',
-  '--max-size',
-  '--min-size',
-  '--partial-dir',
-  '--backup-dir',
-  '--suffix',
+  '-e', '--rsh', '-f', '--filter', '-T', '--temp-dir', '--exclude', '--include',
+  '--exclude-from', '--include-from', '--files-from', '--log-file', '--log-file-format',
+  '--out-format', '--bwlimit', '--chmod', '--chown', '--compare-dest', '--copy-dest',
+  '--link-dest', '--port', '--timeout', '--contimeout', '--address', '--iconv',
+  '--modify-window', '--max-size', '--min-size', '--partial-dir', '--backup-dir', '--suffix',
 ]);
 const DISPOSABLE_ANCESTOR_NAMES = new Set([
-  'node_modules',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  '.cache',
-  '.tox',
-  '.eggs',
-  '.ipynb_checkpoints',
-  'tmp',
-  '.tmp',
-  '_tmp',
-  'temp',
-  '.temp',
-  '_temp',
-  'scratch',
-  '.scratch',
-  '_scratch',
+  'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
+  '.ruff_cache', '.cache', '.tox', '.eggs', '.ipynb_checkpoints',
+  'tmp', '.tmp', '_tmp', 'temp', '.temp', '_temp', 'scratch', '.scratch', '_scratch',
 ]);
 const DISPOSABLE_EXACT_NAMES = new Set([
   ...DISPOSABLE_ANCESTOR_NAMES,
-  'dist',
-  'build',
-  'target',
-  '.next',
-  '.nuxt',
-  '.turbo',
-  '.parcel-cache',
-  'coverage',
-  'htmlcov',
+  'dist', 'build', 'target', '.next', '.nuxt', '.turbo', '.parcel-cache', 'coverage', 'htmlcov',
 ]);
 const DISPOSABLE_TEMP_PREFIX_RE = /^[._]?(?:tmp|temp|scratch)[._-]/i;
 const DISPOSABLE_TEMP_SUFFIX_RE = /[._-](?:tmp|temp|scratch)$/i;
@@ -702,11 +640,70 @@ function isBroadPkillPattern(rawPattern) {
   });
 }
 
-function isBroadcastOrPgidTarget(target) {
-  return BROADCAST_OR_PGID_TARGET_RE.test(String(target || '').trim());
+function hasDynamicShellExpr(value) {
+  const s = String(value || '');
+  return s.includes('$') || s.includes('`');
 }
 
-function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded' } = {}) {
+function extractSshTarget(cmdTokens) {
+  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return '';
+  let i = 1;
+  let explicitUser = '';
+  let explicitPort = '';
+  let explicitJump = '';
+  while (i < cmdTokens.length) {
+    const tok = String(cmdTokens[i] || '');
+    if (!tok) { i += 1; continue; }
+    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 2; continue; }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) { i += 1; continue; }
+    if (tok === '--') { i += 1; break; }
+    if (SSH_VALUE_FLAGS.has(tok)) {
+      const val = String(cmdTokens[i + 1] || '');
+      if (tok === '-l') explicitUser = val;
+      else if (tok === '-p') explicitPort = val;
+      else if (tok === '-J') explicitJump = val;
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
+      const flag = tok.slice(0, 2);
+      const val = tok.slice(2);
+      if (flag === '-l') explicitUser = val;
+      else if (flag === '-p') explicitPort = val;
+      else if (flag === '-J') explicitJump = val;
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) { i += 1; continue; }
+    break;
+  }
+  const host = String(cmdTokens[i] || '').trim().toLowerCase();
+  if (!host || hasDynamicShellExpr(host) || hasDynamicShellExpr(explicitUser) || hasDynamicShellExpr(explicitPort) || hasDynamicShellExpr(explicitJump)) {
+    return '';
+  }
+  const userPrefix = explicitUser && !host.includes('@') ? `${explicitUser.toLowerCase()}@` : '';
+  const portSuffix = explicitPort ? `:${explicitPort}` : '';
+  const jumpPrefix = explicitJump ? `${explicitJump.toLowerCase()}->` : '';
+  return `${jumpPrefix}${userPrefix}${host}${portSuffix}`;
+}
+
+function extractSshTargetFromText(segText, platform) {
+  const cleaned = stripUnquotedGroupDelimiters(String(segText || ''));
+  const rawTokens = tokenizeSegment(cleaned, null, platform);
+  if (rawTokens.length === 0) return '';
+  const { cmdTokens: wrapped } = parseCommandWrapper(rawTokens, platform);
+  const cmdTokens = stripLeadingShellControlTokens(wrapped);
+  if (cmdTokens.length === 0 || baseBinName(cmdTokens[0], platform) !== 'ssh') return '';
+  return extractSshTarget(cmdTokens);
+}
+
+function combineRemoteHost(parentHost, target, parentIsRemote) {
+  if (!target) return '';
+  if (!parentIsRemote) return target;
+  return parentHost ? `${parentHost}>${target}` : '';
+}
+
+function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded', remoteHost = '' } = {}) {
   const isDedicated = remoteKillMode === 'dedicated';
 
   if (bin === 'kill') {
@@ -756,11 +753,11 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
     if (SAFE_SIGNAL_ZERO_RE.test(signalSpec.trim())) {
       return null;
     }
-    if (targets.some(isBroadcastOrPgidTarget)) {
+    if (targets.some((t) => CATASTROPHIC_KILL_TARGET_RE.test(String(t || '').trim()))) {
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Remote \`kill\` targeting process-group or system PID (${targets.join(' ')}) may affect critical processes. Confirm before approving.`,
+        reason: `[AGY Studio T0 Safety Guard] Remote \`kill\` targeting broadcast or system PID (${targets.join(' ')}) may affect critical processes. Confirm before approving.`,
       };
     }
     if (isDedicated) {
@@ -773,7 +770,10 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
         reason: `[AGY Studio T0 Safety Guard] Piped remote \`kill\` command (dynamic PID list) may terminate co-tenant processes. Verify target before approving.`,
       };
     }
-    const hasUnsafeTarget = targets.some((t) => !POSITIVE_INT_RE.test(t));
+    const hasUnsafeTarget = targets.some((t) => {
+      const trimmed = String(t || '').trim();
+      return EXPLICIT_NUMERIC_PGID_RE.test(trimmed) || !POSITIVE_INT_RE.test(trimmed);
+    });
     if (hasUnsafeTarget) {
       return {
         ruleId: 't0_cluster_kill',
@@ -845,10 +845,16 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
       };
     }
     if (!isDedicated && patterns.some((p) => isBroadPkillPattern(p))) {
+      const sorted = [...new Set(patterns.map((p) => String(p || '').trim()).filter(Boolean))].sort();
+      const consentScope =
+        remoteHost && sorted.length > 0 && !sorted.some(hasDynamicShellExpr)
+          ? `remote_pkill:${remoteHost}:pkill:${sorted.join(',')}`
+          : undefined;
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
         reason: `[AGY Studio T0 Safety Guard] Broad remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may kill co-tenant compute. Verify host and pattern before approving.`,
+        ...(consentScope ? { consentScope } : {}),
       };
     }
     return null;
@@ -880,10 +886,16 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
       };
     }
     if (!isDedicated && targets.some((p) => isBroadPkillPattern(p))) {
+      const sorted = [...new Set(targets.map((p) => String(p || '').trim()).filter(Boolean))].sort();
+      const consentScope =
+        remoteHost && sorted.length > 0 && !sorted.some(hasDynamicShellExpr)
+          ? `remote_pkill:${remoteHost}:killall:${sorted.join(',')}`
+          : undefined;
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
         reason: `[AGY Studio T0 Safety Guard] Broad remote \`killall\` (${targets.join(' ') || '-u'}) may kill co-tenant jobs. Confirm before approving.`,
+        ...(consentScope ? { consentScope } : {}),
       };
     }
     return null;
@@ -991,35 +1003,130 @@ function extractRsyncDestTarget(cmdTokens, currentDir) {
   return { rawDest, destPath, resolvedDest, unresolvedToRoot };
 }
 
-function evaluateKubectlKill(cmdTokens) {
-  const valueFlags = new Set(['-n', '--namespace', '--context', '--kubeconfig', '--cluster', '--user', '-l', '--selector', '-f', '--filename', '-o', '--output']);
-  const positional = [];
+function evaluateJobSchedulerKill(bin, cmdTokens, scopeHost) {
+  const valueFlags = bin === 'scancel' ? SCANCEL_VALUE_FLAGS : QDEL_VALUE_FLAGS;
+  let hasBroadSelector = false;
+  let clusterSpec = '';
+  const targets = [];
+  let afterDD = false;
   for (let i = 1; i < cmdTokens.length; i += 1) {
     const tok = String(cmdTokens[i] || '');
     if (!tok) continue;
-    if (valueFlags.has(tok)) {
-      i += 1;
-      continue;
+    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 1; continue; }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+    if (!afterDD) {
+      if (tok === '--') { afterDD = true; continue; }
+      const eqIdx = tok.startsWith('-') ? tok.indexOf('=') : -1;
+      const flag = eqIdx > 0 ? tok.slice(0, eqIdx) : tok;
+      if (bin === 'scancel' && SCANCEL_BROAD_FLAGS.has(flag)) {
+        hasBroadSelector = true;
+        if (eqIdx < 0 && flag !== '--me') i += 1;
+        continue;
+      }
+      if (bin === 'qdel' && flag === '-u') {
+        hasBroadSelector = true;
+        if (eqIdx < 0) i += 1;
+        continue;
+      }
+      if (bin === 'scancel' && (flag === '-M' || flag === '--clusters')) {
+        clusterSpec = eqIdx > 0 ? tok.slice(eqIdx + 1) : String(cmdTokens[++i] || '');
+        continue;
+      }
+      if (eqIdx < 0 && valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
     }
-    if (tok.startsWith('-')) continue;
+    targets.push(tok.trim());
+  }
+  const allConcrete =
+    targets.length > 0 && targets.every((t) => !hasDynamicShellExpr(t) && CONCRETE_JOB_ID_RE.test(t));
+  const hostKey =
+    scopeHost && (!clusterSpec || !hasDynamicShellExpr(clusterSpec))
+      ? clusterSpec
+        ? `${scopeHost}@${clusterSpec.toLowerCase()}`
+        : scopeHost
+      : '';
+  const consentScope =
+    !hasBroadSelector && allConcrete && hostKey ? `${bin}:${hostKey}:${[...new Set(targets)].sort().join(',')}` : undefined;
+  return {
+    ruleId: 't0_cluster_kill',
+    decision: 'force_ask',
+    reason: `[AGY Studio T0 Safety Guard] Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`,
+    ...(consentScope ? { consentScope } : {}),
+  };
+}
+
+function evaluateKubectlKill(cmdTokens, scopeHost) {
+  const valueFlags = new Set(['-n', '--namespace', '--context', '--kubeconfig', '--cluster', '--user', '-l', '--selector', '-f', '--filename', '-o', '--output']);
+  const positional = [];
+  let namespace = 'default';
+  let allNamespaces = false;
+  let contextName = '';
+  let clusterName = '';
+  let kubeconfig = '';
+  let afterDD = false;
+  for (let i = 1; i < cmdTokens.length; i += 1) {
+    const tok = String(cmdTokens[i] || '');
+    if (!tok) continue;
+    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 1; continue; }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+    if (!afterDD) {
+      if (tok === '--') { afterDD = true; continue; }
+      if (tok === '-A' || tok === '--all-namespaces' || tok === '--all-namespaces=true') {
+        allNamespaces = true;
+        continue;
+      }
+      if ((tok === '-n' || tok === '--namespace') && i + 1 < cmdTokens.length) {
+        namespace = String(cmdTokens[++i] || '').trim();
+        continue;
+      }
+      if (tok.startsWith('--namespace=')) { namespace = tok.slice('--namespace='.length).trim(); continue; }
+      if (tok.startsWith('-n=')) { namespace = tok.slice(3).trim(); continue; }
+      if (tok === '--context' && i + 1 < cmdTokens.length) { contextName = String(cmdTokens[++i] || '').trim(); continue; }
+      if (tok.startsWith('--context=')) { contextName = tok.slice('--context='.length).trim(); continue; }
+      if (tok === '--cluster' && i + 1 < cmdTokens.length) { clusterName = String(cmdTokens[++i] || '').trim(); continue; }
+      if (tok.startsWith('--cluster=')) { clusterName = tok.slice('--cluster='.length).trim(); continue; }
+      if (tok === '--kubeconfig' && i + 1 < cmdTokens.length) { kubeconfig = String(cmdTokens[++i] || '').trim(); continue; }
+      if (tok.startsWith('--kubeconfig=')) { kubeconfig = tok.slice('--kubeconfig='.length).trim(); continue; }
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+    }
     positional.push(tok.toLowerCase());
   }
   const sub = positional[0] || '';
-  const kind = (positional[1] || '').split('/')[0];
-  if (sub === 'delete' && KUBECTL_DESTRUCTIVE_KINDS.has(kind)) {
+  const rawKind = (positional[1] || '').split('/')[0];
+  const canonKind = KUBECTL_KIND_CANON[rawKind] || '';
+  if (sub === 'delete' && canonKind) {
+    const extraTarget = [contextName, clusterName, kubeconfig].filter(Boolean).join('|');
+    const dynamicMeta = hasDynamicShellExpr(namespace) || hasDynamicShellExpr(extraTarget);
+    const hostKey = scopeHost ? (extraTarget ? `${scopeHost}@${extraTarget.toLowerCase()}` : scopeHost) : '';
+    const safeNs = (namespace || 'default').toLowerCase();
+    const consentScope =
+      !allNamespaces && !dynamicMeta && hostKey && canonKind !== 'namespace'
+        ? `kubectl:delete:${hostKey}:${safeNs}:${canonKind}`
+        : undefined;
     return {
       ruleId: 't0_cluster_kill',
       decision: 'force_ask',
-      reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${kind}\` will terminate live cluster resources. Confirm target before approving.`,
+      reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${rawKind}\` will terminate live cluster resources. Confirm target before approving.`,
+      ...(consentScope ? { consentScope } : {}),
     };
   }
   return null;
 }
 
-function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote = false, depth = 0 } = {}) {
+function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote = false, depth = 0, remoteHost = '', consentHits = null } = {}) {
   if (!commandLine || typeof commandLine !== 'string' || depth > MAX_EVAL_DEPTH) return null;
   const platform = isRemote ? 'linux' : (opts.platform || process.platform);
   const parsed = stripAndExtractHeredocs(commandLine, platform);
+  const scopeHost = isRemote ? remoteHost : 'local';
+  const recordHit = (hit) => {
+    if (!hit) return null;
+    if (hit.consentScope && consentHits) {
+      if (consentHits.length < 16) consentHits.push(hit);
+      return null;
+    }
+    return hit;
+  };
 
   const agRoot = resolveAgRoot(opts);
   const convDir = path.join(agRoot, 'conversations');
@@ -1080,7 +1187,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (depth < MAX_EVAL_DEPTH) {
       const inlineShell = extractInlineShellString(cmdTokens, platform);
       if (inlineShell) {
-        const nested = evaluateScopedScript(inlineShell, currentDir, payload, opts, { isRemote, depth: depth + 1 });
+        const nested = evaluateScopedScript(inlineShell, currentDir, payload, opts, { isRemote, depth: depth + 1, remoteHost, consentHits });
         if (nested) return nested;
       }
     }
@@ -1144,20 +1251,17 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
     // 3. Direct cluster job killers (`scancel`, `qdel`, `kubectl delete pod/job/...`)
     if (bin === 'scancel' || bin === 'qdel') {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`,
-      };
+      const jHit = recordHit(evaluateJobSchedulerKill(bin, cmdTokens, scopeHost));
+      if (jHit) return jHit;
     }
     if (bin === 'kubectl') {
-      const kHit = evaluateKubectlKill(cmdTokens);
+      const kHit = recordHit(evaluateKubectlKill(cmdTokens, scopeHost));
       if (kHit) return kHit;
     }
 
     // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
     if (isRemote) {
-      const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode });
+      const killHit = recordHit(evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode, remoteHost }));
       if (killHit) return killHit;
 
       if (bin === 'rsync' && cmdTokens.slice(1).some((t) => /^--delete(?:-[a-z-]+)?$/i.test(t))) {
@@ -1235,7 +1339,8 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (bin === 'ssh' && depth < MAX_EVAL_DEPTH) {
       const inlineRemote = extractSshRemoteCommand(cmdTokens, platform);
       if (inlineRemote) {
-        const sshHit = evaluateScopedScript(inlineRemote, '', payload, opts, { isRemote: true, depth: depth + 1 });
+        const nextHost = combineRemoteHost(remoteHost, extractSshTarget(cmdTokens), isRemote);
+        const sshHit = evaluateScopedScript(inlineRemote, '', payload, opts, { isRemote: true, depth: depth + 1, remoteHost: nextHost, consentHits });
         if (sshHit) return sshHit;
       }
     }
@@ -1243,7 +1348,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
   // Evaluate command substitutions extracted from unquoted file-write heredocs in current scope
   for (const sub of parsed.inlineSubstitutions) {
-    const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1 });
+    const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1, remoteHost, consentHits });
     if (subHit) return subHit;
   }
 
@@ -1252,11 +1357,19 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (!isRemote && !sshEntry.quoted) {
       const localSubs = extractCommandSubstitutions(sshEntry.body, platform);
       for (const sub of localSubs) {
-        const subsHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote: false, depth: depth + 1 });
+        const subsHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote: false, depth: depth + 1, remoteHost: '', consentHits });
         if (subsHit) return subsHit;
       }
     }
-    const remoteHit = evaluateScopedScript(sshEntry.body, '', payload, opts, { isRemote: true, depth: depth + 1 });
+    let sshTarget = extractSshTargetFromText(sshEntry.headerText, platform);
+    if (!sshTarget) {
+      const hIdx = segments.findIndex((s) => s.text === sshEntry.headerText);
+      if (hIdx >= 0 && hIdx + 1 < segments.length) {
+        sshTarget = extractSshTargetFromText(segments[hIdx + 1].text, platform);
+      }
+    }
+    const nextHost = combineRemoteHost(remoteHost, sshTarget, isRemote);
+    const remoteHit = evaluateScopedScript(sshEntry.body, '', payload, opts, { isRemote: true, depth: depth + 1, remoteHost: nextHost, consentHits });
     if (remoteHit) return remoteHit;
   }
 
@@ -1264,7 +1377,73 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 }
 
 export function evaluateT0CommandGuards(commandLine, initialCwd, payload = {}, opts = {}, depth = 0) {
-  return evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote: false, depth });
+  const consentHits = [];
+  const hardHit = evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote: false, depth, remoteHost: '', consentHits });
+  if (hardHit) return hardHit;
+  if (consentHits.length === 0) return null;
+  const uniqueScopes = [...new Set(consentHits.map((h) => h.consentScope).filter(Boolean))];
+  if (uniqueScopes.length <= 1) return consentHits[0];
+  const { consentScope: _single, ...baseHit } = consentHits[0];
+  return { ...baseHit, consentScopes: uniqueScopes };
+}
+
+function resolveT0ConsentFile(stateDir, cid) {
+  const safeCid = String(cid || '').trim();
+  if (!SAFE_CID_RE.test(safeCid)) return '';
+  const dir = path.resolve(
+    stateDir || process.env.ANTI_CLAUDE_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
+  );
+  return path.join(dir, 't0-guard-consent', `${safeCid}.json`);
+}
+
+export function hasValidT0Consent(stateDir, cid, consentScope, now = Date.now()) {
+  try {
+    const scope = String(consentScope || '').trim();
+    if (!scope) return false;
+    const file = resolveT0ConsentFile(stateDir, cid);
+    if (!file || !fs.existsSync(file)) return false;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const entries = parsed?.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries) ? parsed.entries : null;
+    if (!entries || !Object.prototype.hasOwnProperty.call(entries, scope)) return false;
+    const approvedAt = Number(entries[scope]);
+    if (!(approvedAt > 0)) return false;
+    const tsNow = Number(now) > 0 ? Number(now) : Date.now();
+    const age = tsNow - approvedAt;
+    return age >= -T0_CONSENT_SKEW_MS && age <= T0_CONSENT_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function recordT0Consent(stateDir, cid, consentScope, now = Date.now()) {
+  try {
+    const scope = String(consentScope || '').trim().slice(0, 256);
+    if (!scope) return { ok: false, reason: 'empty_scope' };
+    const file = resolveT0ConsentFile(stateDir, cid);
+    if (!file) return { ok: false, reason: 'invalid_cid' };
+    const tsNow = Number(now) > 0 ? Number(now) : Date.now();
+    const fresh = [];
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const entries = parsed?.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries) ? parsed.entries : {};
+        for (const [k, rawTs] of Object.entries(entries)) {
+          if (!k || k === scope) continue;
+          const ts = Number(rawTs);
+          const age = tsNow - ts;
+          if (ts > 0 && age >= -T0_CONSENT_SKEW_MS && age <= T0_CONSENT_TTL_MS) fresh.push([k, ts]);
+        }
+      }
+    } catch {}
+    fresh.push([scope, tsNow]);
+    fresh.sort((a, b) => b[1] - a[1]);
+    const bounded = {};
+    for (const [k, ts] of fresh.slice(0, T0_CONSENT_MAX_ENTRIES)) bounded[k] = ts;
+    writeAtomicUtf8(file, `${JSON.stringify({ schema: 1, cid: String(cid).trim(), updatedAt: tsNow, entries: bounded }, null, 2)}\n`);
+    return { ok: true, file, scope, approvedAt: tsNow, count: Object.keys(bounded).length };
+  } catch {
+    return { ok: false };
+  }
 }
 
 /**

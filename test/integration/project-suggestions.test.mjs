@@ -520,7 +520,11 @@ test('Studio settings integration for AI suggestions config (save & test)', { sk
     settingsRt.pushView('workspace');
     await new Promise((r) => setTimeout(r, 20));
     const drawer = doc.getElementById('agy-maga-settings-drawer');
-    assert.ok(drawer.querySelector('[data-ms-nav="workspace-ai-suggestions"]'));
+    assert.equal(
+      drawer.querySelector('[data-ms-nav="workspace-ai-suggestions"]'),
+      null,
+      'workspace-ai-suggestions drill pruned from L2 Workspace'
+    );
 
     settingsRt.pushView('workspace-ai-suggestions');
     await new Promise((r) => setTimeout(r, 20));

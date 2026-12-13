@@ -31,7 +31,13 @@ import {
   scanTextForSecrets,
   scanUnifiedDiffAddedLines,
 } from '../../studio/plugin/maga-git-workflow/lib/secret-scanner.mjs';
-import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
+import {
+  T0_CONSENT_TTL_MS,
+  evaluateT0CommandGuards,
+  hasValidT0Consent,
+  recordForceAskTelemetry,
+  recordT0Consent,
+} from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 
 test('files-bridge blocks $HOME root dotfiles, UNC/device paths, and non-C: Windows system dirs', (t) => {
@@ -413,4 +419,129 @@ test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even wh
     restore('TEMP', prevTemp);
     restore('TMPDIR', prevTmpdir);
   }
+});
+
+test('t0-guards splits catastrophic kill targets from explicit numeric PGIDs across dedicated vs guarded hosts', (t) => {
+  const tmpState = makeTempDir('agy-t0-pgid-state-', t);
+  const tmpRepo = makeTempDir('agy-t0-pgid-repo-', t);
+  const guardedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'guarded' };
+  const dedicatedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'dedicated' };
+
+  // Dedicated host allows explicit numeric PGIDs >= 2 (e.g. -268219)
+  for (const cmd of [
+    'ssh gpu1 "kill -TERM -- -268219"',
+    'ssh gpu1 "kill -9 -268219"',
+    'ssh gpu1 "kill -- -2"',
+    'ssh gpu1 "kill -- -10"',
+  ]) {
+    assert.equal(evaluateT0CommandGuards(cmd, tmpRepo, {}, dedicatedOpts), null, `Expected dedicated allow for '${cmd}'`);
+    const guardedHit = evaluateT0CommandGuards(cmd, tmpRepo, {}, guardedOpts);
+    assert.equal(guardedHit?.decision, 'force_ask', `Expected guarded force_ask for '${cmd}'`);
+    assert.equal(guardedHit?.consentScope, undefined, `Numeric PGID kill must not set consentScope for '${cmd}'`);
+  }
+
+  // Broadcast / system / dynamic-PGID targets MUST STILL block on BOTH dedicated and guarded hosts (never consentable)
+  for (const cmd of [
+    'ssh gpu1 "kill -9 -1"',
+    'ssh gpu1 "kill 0"',
+    'ssh gpu1 "kill 1"',
+    'ssh gpu1 "kill -TERM -- -0"',
+    'ssh gpu1 "kill -$PGID"',
+    'ssh gpu1 "kill -TERM -- -${PGID}"',
+    'ssh gpu1 "kill -TERM -- -268219 -1"',
+  ]) {
+    for (const [label, opts] of [['dedicated', dedicatedOpts], ['guarded', guardedOpts]]) {
+      const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
+      assert.equal(hit?.decision, 'force_ask', `Expected ${label} force_ask for '${cmd}'`);
+      assert.equal(hit?.ruleId, 't0_cluster_kill');
+      assert.equal(hit?.consentScope, undefined, `Catastrophic kill must never set consentScope (${label}: '${cmd}')`);
+    }
+  }
+});
+
+test('t0-guards emits tight consentScope only on repeatable cluster kills and enforces TTL/bounded atomic storage', (t) => {
+  const tmpState = makeTempDir('agy-t0-consent-state-', t);
+  const tmpRepo = makeTempDir('agy-t0-consent-repo-', t);
+  const opts = { stateDir: tmpState, cid: 'conv-t0-consent-1' };
+
+  // 1. Repeatable scopes
+  assert.equal(
+    evaluateT0CommandGuards('kubectl delete pod trainer-0', tmpRepo, {}, opts)?.consentScope,
+    'kubectl:delete:local:default:pod'
+  );
+  assert.equal(
+    evaluateT0CommandGuards('kubectl delete pods/trainer-1 -n train-ns', tmpRepo, {}, opts)?.consentScope,
+    'kubectl:delete:local:train-ns:pod'
+  );
+  assert.equal(
+    evaluateT0CommandGuards('ssh k8s-ctrl "kubectl delete job eval-1 --namespace=train-ns"', tmpRepo, {}, opts)?.consentScope,
+    'kubectl:delete:k8s-ctrl:train-ns:job'
+  );
+  assert.equal(
+    evaluateT0CommandGuards('ssh -p 2222 ops@k8s-ctrl "kubectl delete pod p1 -n ml"', tmpRepo, {}, opts)?.consentScope,
+    'kubectl:delete:ops@k8s-ctrl:2222:ml:pod'
+  );
+  assert.equal(evaluateT0CommandGuards('scancel 123456', tmpRepo, {}, opts)?.consentScope, 'scancel:local:123456');
+  assert.equal(evaluateT0CommandGuards('scancel 123457 123456', tmpRepo, {}, opts)?.consentScope, 'scancel:local:123456,123457');
+  assert.equal(evaluateT0CommandGuards('ssh slurm1 "qdel 98765.pbs"', tmpRepo, {}, opts)?.consentScope, 'qdel:slurm1:98765.pbs');
+  assert.equal(
+    evaluateT0CommandGuards('ssh gpu1 "pkill -f \'python\'"', tmpRepo, {}, opts)?.consentScope,
+    'remote_pkill:gpu1:pkill:python'
+  );
+  assert.equal(
+    evaluateT0CommandGuards('ssh gpu1 "killall python3"', tmpRepo, {}, opts)?.consentScope,
+    'remote_pkill:gpu1:killall:python3'
+  );
+
+  // 2. Non-consentable / high-blast / dynamic / smuggling commands MUST NEVER receive consentScope
+  for (const cmd of [
+    'curl -s http://localhost:9000/ConversationService/DeleteConversation',
+    'rm -rf ~/.ssh',
+    'ssh gpu1 "rm -rf /data1"',
+    'ssh gpu1 "rsync -a --delete ./src/ /data1/proj"',
+    'ssh gpu1 "kill -9 -1"',
+    'ssh gpu1 "pkill -u alice python"',
+    'ssh gpu1 "pkill -f \'sshd\'"',
+    'ssh gpu1 "killall sshd"',
+    'ssh gpu1 "git reset --hard HEAD~2"',
+    'ssh gpu1 "git clean -fd"',
+    'scancel -u alice',
+    'scancel --me',
+    'scancel $JOB_ID',
+    'qdel all',
+    'kubectl delete pod -A',
+    'kubectl delete pod trainer-0 -n $NS',
+    'kubectl delete ns prod',
+    'kubectl delete pod trainer-0 && rm -rf ~/.ssh',
+    'kubectl delete pod trainer-0 && ssh gpu1 "kill -9 -1"',
+  ]) {
+    const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
+    assert.equal(hit?.decision, 'force_ask', `Expected force_ask for '${cmd}'`);
+    assert.equal(hit?.consentScope, undefined, `Must NOT set consentScope for '${cmd}', got ${hit?.consentScope}`);
+  }
+
+  // 3. Atomic, TTL-enforced, bounded (max 32) per-conversation consent storage
+  assert.equal(T0_CONSENT_TTL_MS, 10 * 60 * 1000);
+  const t0 = 1_700_000_000_000;
+  const cid = 'conv_consent_store_1';
+  const scope = 'kubectl:delete:local:train-ns:pod';
+  assert.equal(hasValidT0Consent(tmpState, cid, scope, t0), false);
+  assert.equal(recordT0Consent(tmpState, '../escape', scope, t0).ok, false);
+
+  const rec = recordT0Consent(tmpState, cid, scope, t0);
+  assert.equal(rec.ok, true);
+  assert.equal(fs.existsSync(path.join(tmpState, 't0-guard-consent', `${cid}.json`)), true);
+  assert.equal(hasValidT0Consent(tmpState, cid, scope, t0), true);
+  assert.equal(hasValidT0Consent(tmpState, cid, scope, t0 + T0_CONSENT_TTL_MS), true);
+  assert.equal(hasValidT0Consent(tmpState, cid, scope, t0 + T0_CONSENT_TTL_MS + 1), false);
+  assert.equal(hasValidT0Consent(tmpState, 'conv_other_session', scope, t0), false);
+
+  // Bounded to max 32 entries + prunes expired entries on write
+  for (let i = 0; i < 40; i += 1) {
+    recordT0Consent(tmpState, cid, `scancel:local:${100000 + i}`, t0 + i * 1000);
+  }
+  const stored = JSON.parse(fs.readFileSync(path.join(tmpState, 't0-guard-consent', `${cid}.json`), 'utf8'));
+  assert.equal(Object.keys(stored.entries).length, 32);
+  assert.equal(hasValidT0Consent(tmpState, cid, 'scancel:local:100039', t0 + 40_000), true);
+  assert.equal(hasValidT0Consent(tmpState, cid, 'scancel:local:100000', t0 + 40_000), false);
 });

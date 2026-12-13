@@ -17,6 +17,7 @@ import {
   stopUpdateStatusPolling,
 } from '../../studio/modules/settings/update-events.mjs';
 import { renderL3AutoCompact, renderL3OpusGate } from '../../studio/modules/settings/views-autonomy.mjs';
+import { renderL2WorkingGuidelines } from '../../studio/modules/settings/views-guidelines.mjs';
 import { renderL2Workspace } from '../../studio/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { createSettingsHostModule } from '../../user/src/modules/settings-host.mjs';
@@ -112,10 +113,12 @@ test('Dual-host isolation, single active root, dynamic breadcrumbs, inert drawer
     assert.equal(downloaded.length, 1);
     assert.match(downloaded[0], /^agy-studio-config-\d{4}-\d{2}-\d{2}\.json$/);
 
-    // 4. Dynamic breadcrumbs reflect actual stack: L1 -> Advanced -> models-opus-gate vs L1 -> models -> models-opus-gate
+    // 4. L1 first module row is working-guidelines; dynamic breadcrumbs reflect actual stack
+    const l1Navs = Array.from(drawer.querySelectorAll('.agy-ms-cat[data-ms-nav]')).map((el) => el.getAttribute('data-ms-nav'));
+    assert.equal(l1Navs[0], 'working-guidelines', 'working-guidelines must be the first L1 module row');
     drawer.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
     await flush();
-    assert.match(drawer.textContent || '', /Working guidelines/, 'fastIoRulesEnabled uses Working guidelines label');
+    assert.equal(drawer.querySelector('[data-ms-adv-body="1"] [data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled consolidated under working-guidelines');
     drawer.querySelector('[data-ms-adv-body="1"] [data-ms-nav="models-opus-gate"]').click();
     await flush();
     assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings');
@@ -235,15 +238,18 @@ test('AI Suggestions preserves unsaved draft across Test Connection, toasts fail
     await flush();
     assert.equal(panel.querySelector('[data-ms-ai-input="apiKey"]')?.value, '', 'navigating back wipes sensitive AI key draft');
 
-    // 2. Honest plugin-sync failure toast & host-write failure toast
+    // 2. Honest plugin-sync failure toast (via working-guidelines Advanced fastIoRulesEnabled) & host-write failure toast
     rt.popView();
     rt.popView();
-    panel.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
+    rt.pushView('working-guidelines');
     await flush();
-    panel.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
+    panel.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
+    await flush();
+    panel.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
     await flush();
     assert.equal(panel.querySelector('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
     assert.match(panel.querySelector('.agy-ms-toast')?.textContent || '', /Plugin sync failed/);
+    rt.popView();
 
     rt.pushView('stream');
     panel.querySelector('[data-ms-seg-kind="step"][data-ms-seg-val="verbose"]').click();
@@ -578,7 +584,288 @@ test('Wave 2 views show Custom badges for imported out-of-preset values, collaps
     );
     assert.equal(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxPerProject"][data-ms-seg-val="7"]')?.textContent, 'Custom (7)');
     assert.equal(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxTotal"][data-ms-seg-val="15"]')?.textContent, 'Custom (15)');
+    assert.equal(wsHost.querySelector('[data-ms-nav="workspace-ai-suggestions"]'), null, 'workspace-ai-suggestions drill pruned from L2 Workspace');
+    assert.equal(wsHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'), null, 'maintenanceDigestEnabled pruned from L2 Workspace');
   } finally {
     dom.window.close();
+  }
+});
+
+test('Working guidelines view renders EN/ZH scope switch, inline suggestions, primary switches & collapsible Advanced sections', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const doc = dom.window.document;
+  const sampleData = {
+    ok: true,
+    scope: 'project',
+    repoRoot: '/tmp/demo-repo',
+    projectName: 'demo-repo',
+    alwaysFollow: [
+      { id: 'pref-1', text: 'Always run npm test before pushing', sourceKind: 'personal_pref', removable: true },
+      { id: 'repo-1', text: 'Never commit secrets', sourceKind: 'repo_rule', removable: false },
+    ],
+    pendingSuggestion: {
+      id: 'sugg-1',
+      sig: 'sig-1',
+      scope: 'project',
+      trigger: 'recurring',
+      chatCount: 3,
+      proposedText: 'Use pnpm instead of npm in this repo',
+      evidencePreview: 'Quoted from 3 recent chats',
+      requiresRepoApproval: false,
+    },
+    sources: [
+      { kind: 'agents_md', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, count: 4 },
+      { kind: 'global_rules', label: 'Global rules', path: '/tmp/.gemini/rules.md', exists: false, count: 0 },
+    ],
+    ruleHealth: [
+      { fingerprint: 'rot-1', ruleFile: '/tmp/demo-repo/AGENTS.md', ruleRelPath: 'AGENTS.md', line: 12, missingPath: 'scripts/old.sh', repoRoot: '/tmp/demo-repo' },
+    ],
+    gitProtection: {
+      repoRoot: '/tmp/demo-repo',
+      effectiveMode: 'protect-main',
+      overrideMode: 'protect-main',
+      remoteKill: 'guarded',
+      localGuardrailActive: false,
+    },
+    deterministicLocks: {
+      present: true,
+      locksFile: '/tmp/demo-repo/.agents/locks.json',
+      lockedFilesCount: 2,
+      paramLocksCount: 1,
+      bannedPatternsCount: 3,
+      items: [
+        { kind: 'file', label: 'config/prod.json', quote: 'Do not edit directly' },
+        { kind: 'param', label: 'lr=1e-4' },
+        { kind: 'banned', label: 'rm -rf /' },
+      ],
+    },
+  };
+
+  try {
+    // 1. EN view with Advanced collapsed by default
+    const enHost = doc.createElement('div');
+    enHost.appendChild(
+      renderL2WorkingGuidelines(
+        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, learnFromCorrectionsEnabled: true, fastIoRulesEnabled: true },
+        { state: { guidelinesScope: 'project', guidelinesData: sampleData, guidelinesAdvancedOpen: false }, L: (_zh, en) => en, doc }
+      )
+    );
+    assert.equal(enHost.querySelector('[data-ms-gl-view="1"]')?.getAttribute('data-ms-gl-active-scope'), 'project');
+    assert.equal(enHost.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'demo-repo');
+    assert.equal(enHost.querySelector('[data-ms-gl-scope="project"]')?.getAttribute('aria-checked'), 'true');
+    assert.equal(enHost.querySelector('[data-ms-gl-scope="global"]')?.getAttribute('aria-checked'), 'false');
+    assert.ok(enHost.querySelector('[data-ms-gl-suggestion="1"]'), 'pending suggestion renders when learnFromCorrectionsEnabled is ON');
+    assert.match(enHost.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Use pnpm instead of npm/);
+    assert.match(enHost.querySelector('.agy-ms-gl-sugg-evidence')?.textContent || '', /Quoted from 3 recent chats/);
+    assert.ok(enHost.querySelector('[data-ms-action="gl-save-suggestion"]'));
+    assert.ok(enHost.querySelector('[data-ms-action="gl-dismiss-suggestion"]'));
+    assert.equal(enHost.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 2);
+    assert.ok(enHost.querySelector('[data-ms-gl-remove="pref-1"]'), 'removable personal pref shows remove button');
+    assert.equal(enHost.querySelector('[data-ms-gl-remove="repo-1"]'), null, 'non-removable repo rule has no remove button');
+    assert.equal(enHost.querySelector('[data-ms-key="conversationMemoryEnabled"]')?.getAttribute('aria-checked'), 'true');
+    assert.equal(enHost.querySelector('[data-ms-key="learnFromCorrectionsEnabled"]')?.getAttribute('aria-checked'), 'true');
+    assert.equal(enHost.querySelector('[data-ms-gl-adv-body="1"]'), null, 'Advanced section is collapsed by default');
+
+    // 2. ZH view with Advanced expanded + requiresRepoApproval copy-only suggestion
+    const zhHost = doc.createElement('div');
+    const approvalData = {
+      ...sampleData,
+      pendingSuggestion: { ...sampleData.pendingSuggestion, trigger: 'explicit_rule', requiresRepoApproval: true },
+    };
+    zhHost.appendChild(
+      renderL2WorkingGuidelines(
+        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, learnFromCorrectionsEnabled: true, fastIoRulesEnabled: false },
+        { state: { guidelinesScope: 'project', guidelinesData: approvalData, guidelinesAdvancedOpen: true }, L: (zh) => zh, doc }
+      )
+    );
+    assert.match(zhHost.textContent || '', /工作规范/);
+    assert.match(zhHost.textContent || '', /当前项目/);
+    assert.match(zhHost.textContent || '', /全局/);
+    assert.match(zhHost.textContent || '', /始终遵守/);
+    assert.match(zhHost.textContent || '', /对话记忆/);
+    assert.match(zhHost.textContent || '', /从纠正中学习/);
+    assert.equal(zhHost.querySelector('[data-ms-action="gl-save-suggestion"]'), null, 'requiresRepoApproval must not render direct Save button');
+    assert.ok(zhHost.querySelector('[data-ms-action="gl-copy-suggestion"]'), 'requiresRepoApproval renders Copy button');
+
+    const advBody = zhHost.querySelector('[data-ms-gl-adv-body="1"]');
+    assert.ok(advBody, 'Advanced body renders when guidelinesAdvancedOpen is true');
+    assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
+    assert.match(advBody.textContent || '', /通用行为准则/);
+    assert.match(advBody.textContent || '', /规则来源/);
+    assert.ok(advBody.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/AGENTS.md"]'));
+    assert.ok(advBody.querySelector('[data-ms-gl-rot="rot-1"]'));
+    assert.ok(advBody.querySelector('[data-ms-gl-dismiss-rot="rot-1"]'));
+    assert.ok(advBody.querySelector('[data-ms-gl-git-block="1"]'));
+    assert.equal(advBody.querySelector('[data-ms-wf-proj-mode="protect-main"]')?.getAttribute('aria-checked'), 'true');
+    assert.equal(advBody.querySelector('[data-ms-wf-proj-remote-kill="guarded"]')?.getAttribute('aria-checked'), 'true');
+    assert.ok(advBody.querySelector('[data-ms-nav="workspace-git-workflow"]'));
+    const locksBox = advBody.querySelector('[data-ms-gl-locks="present"]');
+    assert.ok(locksBox, 'Deterministic locks renders read-only box when present');
+    assert.equal(locksBox.querySelectorAll('input, textarea, select').length, 0, 'Deterministic locks must stay strictly read-only');
+    assert.match(locksBox.textContent || '', /只读展示/);
+    assert.ok(locksBox.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]'));
+
+    // 3. Disabling learnFromCorrectionsEnabled suppresses pending suggestion card & absent locks shows empty state
+    const quietHost = doc.createElement('div');
+    quietHost.appendChild(
+      renderL2WorkingGuidelines(
+        { ...DEFAULT_STUDIO_PREFS, learnFromCorrectionsEnabled: false },
+        { state: { guidelinesScope: 'global', guidelinesData: { ...sampleData, scope: 'global', deterministicLocks: { present: false } }, guidelinesAdvancedOpen: true }, L: (_zh, en) => en, doc }
+      )
+    );
+    assert.equal(quietHost.querySelector('[data-ms-gl-suggestion="1"]'), null, 'pending suggestion hidden when learnFromCorrectionsEnabled is false');
+    assert.equal(quietHost.querySelector('[data-ms-gl-locks="present"]'), null);
+    assert.match(quietHost.textContent || '', /No \.agents\/locks\.json configured/);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, save/undo/dismiss, primary switches & Advanced RPCs', async () => {
+  const rpcCalls = [];
+  let projectSaved = [];
+  let projectSuggestion = {
+    id: 'sugg-p1',
+    sig: 'sig-p1',
+    scope: 'project',
+    repoRoot: '/tmp/demo-repo',
+    trigger: 'recurring',
+    chatCount: 2,
+    proposedText: 'Always run targeted tests before full suite',
+    targetKind: 'personal_pref',
+  };
+  let globalSuggestion = {
+    id: 'sugg-g1',
+    sig: 'sig-g1',
+    scope: 'global',
+    trigger: 'explicit_rule',
+    proposedText: 'Prefer concise plain-language summaries',
+    targetKind: 'personal_pref',
+  };
+  let ruleHealth = [
+    { fingerprint: 'fp-rot-1', ruleFile: '/tmp/demo-repo/AGENTS.md', ruleRelPath: 'AGENTS.md', line: 8, missingPath: 'docs/gone.md', repoRoot: '/tmp/demo-repo' },
+  ];
+
+  const env = withDom(
+    `<!doctype html><html data-ag-ux-lang="en"><body>
+      <div id="ag-claude-ux-settings-panel"></div>
+    </body></html>`,
+    {
+      rpc: async (action, payload) => {
+        rpcCalls.push({ action, payload });
+        if (action === 'studio.guidelines.get') {
+          const scope = payload?.scope === 'global' ? 'global' : 'project';
+          return {
+            ok: true,
+            scope,
+            repoRoot: scope === 'project' ? '/tmp/demo-repo' : '',
+            projectName: scope === 'project' ? 'demo-repo' : '',
+            alwaysFollow: scope === 'project' ? [...projectSaved] : [],
+            pendingSuggestion: scope === 'project' ? projectSuggestion : globalSuggestion,
+            sources: [{ kind: 'agents_md', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, count: 1 }],
+            ruleHealth: [...ruleHealth],
+            gitProtection: scope === 'project' ? { repoRoot: '/tmp/demo-repo', effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' } : null,
+            deterministicLocks: { present: true, locksFile: '/tmp/demo-repo/.agents/locks.json', lockedFilesCount: 1, paramLocksCount: 0, bannedPatternsCount: 0, items: [{ kind: 'file', label: 'README.md' }] },
+          };
+        }
+        if (action === 'studio.guidelines.save') {
+          const savedItem = { id: 'saved-1', text: payload.text, sourceKind: 'personal_pref', removable: true };
+          projectSaved = [savedItem, ...projectSaved];
+          projectSuggestion = null;
+          return { ok: true, undoId: 'saved-1', savedItem };
+        }
+        if (action === 'studio.guidelines.undo') {
+          projectSaved = projectSaved.filter((it) => it.id !== payload.id);
+          return { ok: true };
+        }
+        if (action === 'studio.guidelines.dismiss') {
+          if (payload.sig === 'sig-g1') globalSuggestion = null;
+          return { ok: true };
+        }
+        if (action === 'maintenance.item.dismiss') {
+          ruleHealth = ruleHealth.filter((it) => it.fingerprint !== payload.fingerprint);
+          return { ok: true };
+        }
+        if (action === 'studio.fastIo.sync') {
+          return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
+        }
+        return { ok: true };
+      },
+    }
+  );
+  const { doc } = env;
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { motionLevel: 'off', updatedAt: 1 } });
+  const rt = createStudioSettingsRuntime({ studioPrefs });
+  try {
+    // 1. openDrawer('working-guidelines') lands directly on Working guidelines with Back -> L1
+    rt.openDrawer('working-guidelines');
+    await flush(10);
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
+    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings');
+    assert.ok(drawer.querySelector('[data-ms-gl-suggestion="1"]'));
+
+    // 2. Save inline suggestion -> prepends to Always follow & shows Undo bar -> Undo removes it cleanly
+    drawer.querySelector('[data-ms-action="gl-save-suggestion"]').click();
+    await flush(10);
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.save'));
+    assert.equal(drawer.querySelector('[data-ms-gl-suggestion="1"]'), null);
+    assert.equal(drawer.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 1);
+    assert.ok(drawer.querySelector('[data-ms-gl-undo-bar="1"]'), 'Undo bar renders after save');
+
+    drawer.querySelector('[data-ms-action="gl-undo"]').click();
+    await flush(10);
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.undo' && c.payload?.id === 'saved-1'));
+    assert.equal(drawer.querySelector('[data-ms-gl-undo-bar="1"]'), null);
+    assert.equal(drawer.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 0);
+
+    // 3. Switch scope to Global -> renders global suggestion -> Ignore calls studio.guidelines.dismiss
+    drawer.querySelector('[data-ms-gl-scope="global"]').click();
+    await flush(10);
+    assert.equal(drawer.querySelector('[data-ms-gl-view="1"]')?.getAttribute('data-ms-gl-active-scope'), 'global');
+    assert.match(drawer.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Prefer concise plain-language summaries/);
+    drawer.querySelector('[data-ms-action="gl-dismiss-suggestion"]').click();
+    await flush(10);
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.dismiss' && c.payload?.sig === 'sig-g1'));
+    assert.equal(drawer.querySelector('[data-ms-gl-suggestion="1"]'), null);
+
+    // 4. Primary switches: toggle conversationMemoryEnabled OFF -> ON (triggers anchors.plugin.sync) & learnFromCorrectionsEnabled OFF
+    drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click();
+    await flush();
+    assert.equal(studioPrefs.get().conversationMemoryEnabled, false);
+    drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click();
+    await flush();
+    assert.equal(studioPrefs.get().conversationMemoryEnabled, true);
+    assert.ok(rpcCalls.some((c) => c.action === 'anchors.plugin.sync'));
+
+    drawer.querySelector('[data-ms-kind="studio"][data-ms-key="learnFromCorrectionsEnabled"]').click();
+    await flush();
+    assert.equal(studioPrefs.get().learnFromCorrectionsEnabled, false);
+
+    // 5. Collapsible Advanced section: toggle fastIoRulesEnabled, reveal file, and dismiss ruleHealth finding
+    drawer.querySelector('[data-ms-gl-scope="project"]').click();
+    await flush(10);
+    drawer.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
+    await flush();
+    assert.ok(drawer.querySelector('[data-ms-gl-adv-body="1"]'));
+    drawer.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]').click();
+    await flush();
+    assert.ok(rpcCalls.some((c) => c.action === 'host.file.reveal' && c.payload?.targetPath === '/tmp/demo-repo/.agents/locks.json'));
+    drawer.querySelector('[data-ms-gl-dismiss-rot="fp-rot-1"]').click();
+    await flush(10);
+    assert.ok(rpcCalls.some((c) => c.action === 'maintenance.item.dismiss' && c.payload?.fingerprint === 'fp-rot-1'));
+    assert.equal(drawer.querySelector('[data-ms-gl-rot="fp-rot-1"]'), null);
+
+    // 6. Calling openDrawer('working-guidelines') while drawer is already open on another view jumps straight back to working-guidelines
+    rt.pushView('models');
+    await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Agents');
+    rt.openDrawer('working-guidelines');
+    await flush(10);
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
+  } finally {
+    rt.dispose();
+    studioPrefs.dispose();
+    env.cleanup();
   }
 });

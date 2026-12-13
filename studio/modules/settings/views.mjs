@@ -43,11 +43,13 @@ import {
 } from './views-autonomy.mjs';
 import { renderL2Workspace, renderL3AiSuggestions, renderL3GitWorkflow } from './views-workspace.mjs';
 import { getAppearanceEntrySummary, renderL3AppearanceStudio } from './views-appearance.mjs';
+import { formatWorkingGuidelinesSummary, renderL2WorkingGuidelines } from './views-guidelines.mjs';
 
 export {
   renderAutonomyProfileSection,
   renderCodexStatusRow,
   renderDrillRow,
+  renderL2WorkingGuidelines,
   renderL2Workspace,
   renderL3AiSuggestions,
   renderL3AppearanceStudio,
@@ -83,6 +85,7 @@ const optionLabel = (opts, val, L) => {
 
 const VIEW_META = {
   l1: ['AGY Studio 设置', 'AGY Studio Settings'],
+  'working-guidelines': ['工作规范', 'Working guidelines', ...PARENT_AGY],
   models: ['模型与协同', 'Models & Agents', ...PARENT_AGY],
   'models-opus-gate': ['审查设置', 'Review Settings', ...PARENT_MODELS],
   'models-codex': ['GPT / Codex 连接与登录', 'GPT / Codex Connection & Sign-in', ...PARENT_MODELS],
@@ -132,10 +135,12 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   }`;
   const wpSummary = p.appearanceWallpaper && p.appearanceWallpaper !== 'none' ? L('壁纸开', 'Wallpaper') : optionLabel(MOTION_OPTIONS, p.motionLevel, L);
   const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${wpSummary}`;
+  const guidelinesSummary = formatWorkingGuidelinesSummary(p, L);
   const cats = [
+    ['working-guidelines', L('工作规范', 'Working guidelines'), L('项目规则、对话记忆、纠偏学习与 Git 保护', 'Project rules, conversation memory, learning & Git protection'), guidelinesSummary],
     ['models', L(...PARENT_MODELS), L('审查、Codex 集成、默认档位与选择器', 'Review, Codex integration, tiers & picker'), modelsSummary],
     ['stream', L(...PARENT_STREAM), L('思考内容、工具详情、任务计划与压缩', 'Thinking, tool details, task plan & compaction'), streamSummary],
-    ['workspace', L(...PARENT_WORKSPACE), L('用量、侧栏、对话建议与 Git 工作流', 'Usage, sidebar, suggestions & Git workflow'), wsSummary],
+    ['workspace', L(...PARENT_WORKSPACE), L('用量、侧栏、项目工作区与 Git 工作流', 'Usage, sidebar, projects & Git workflow'), wsSummary],
     ['remote', L(VIEW_META.remote[0], VIEW_META.remote[1]), L('本机网关、远程通道、配对与设备', 'Gateway, tunnel, pairing & devices'), getRemoteL1Summary(state, L)],
     ['appearance', L(...PARENT_APPEARANCE), L('壁纸、强调色、简体中文、字号与动效', 'Wallpaper, accent, Chinese UI, scale & motion'), appSummary],
   ];
@@ -457,6 +462,7 @@ export function renderSettingsHeader(meta, { canBack, mode, toastText, toastTone
 export function renderSettingsViewBody(viewName, { p, base, catalog, state, viewCtx: ctx }) {
   const renderers = {
     l1: () => renderL1(p, base, catalog, ctx),
+    'working-guidelines': () => renderL2WorkingGuidelines(p, ctx),
     models: () => renderL2Models(p, catalog, ctx),
     'models-tiers': () => renderL3ModelTiers(p, catalog, ctx),
     'models-hidden': () => renderL3HiddenModels(p, catalog, ctx),

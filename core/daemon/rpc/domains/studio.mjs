@@ -46,3 +46,12 @@ defineServiceRpc('studio.fastIo.sync', async (action, payload) => {
   const { handleFastIoRpc } = await import('../../../../studio/daemon/fast-io-service.mjs');
   return handleFastIoRpc(action, payload);
 });
+
+async function handleGuidelines(action, payload) {
+  const { handleWorkingGuidelinesRpc } = await import('../../../../studio/daemon/working-guidelines-service.mjs');
+  return handleWorkingGuidelinesRpc(action, payload);
+}
+
+for (const name of ['studio.guidelines.get', 'studio.guidelines.save', 'studio.guidelines.undo', 'studio.guidelines.dismiss']) {
+  defineServiceRpc(name, handleGuidelines);
+}
