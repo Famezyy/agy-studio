@@ -410,7 +410,7 @@ export async function runCodexReview(params = {}, opts = {}) {
     }
   }
   const isResume = Boolean(sessionId);
-  const isEphemeral = !isResume && params.ephemeral !== false;
+  const isEphemeral = !isResume && (params.ephemeral !== undefined ? Boolean(params.ephemeral) : reviewMode === 'analysis');
 
   const access = evaluateRepoAccess(params.cwd, opts);
   if (!access.allowed) return { ok: false, error: access.code, message: access.reason, repo_access: access };
@@ -446,6 +446,7 @@ export async function runCodexReview(params = {}, opts = {}) {
         return {
           ok: false, error: 'codex_resume_budget_exceeded', code: 'codex_resume_budget_exceeded', session_id: sessionId,
           resume_count: bindingCheck.resume_count ?? 0, cumulative_input_tokens: bindingCheck.cumulative_input_tokens ?? 0,
+          escalate: bindingCheck.escalate || 'review-opus',
           hint: bindingCheck.hint, message: bindingCheck.message || bindingCheck.hint,
         };
       }

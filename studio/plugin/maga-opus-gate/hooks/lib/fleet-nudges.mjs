@@ -985,8 +985,10 @@ export function evaluateFleetPreInvocationNudge(
   // 3. Consolidated Exploration check (read/search/command + inline edits/writes; auto-mutes after 2 ignored nudges).
   const hasOnlyEdits = editStepsInStreak > 0 && exploreOnlyStepsInStreak === 0;
   const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 5 : hasOnlyEdits ? 8 : 6;
+  const inReviewRevision = conv?.lastReviewOutcome === 'needs_revision' || conv?.lastReviewOutcome === 'escalate_opus';
   if (
     !inPostReceiptGrace &&
+    !inReviewRevision &&
     !st.exploreMuted &&
     st.exploreIgnoredCount < EXPLORE_AUTO_MUTE_LIMIT &&
     ALLOWED_EXPLORE_BOUNDARIES.has(boundaryKind) &&

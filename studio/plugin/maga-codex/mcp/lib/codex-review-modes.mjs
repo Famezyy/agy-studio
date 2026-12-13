@@ -81,6 +81,7 @@ export function buildCodexReviewPrompt(userPrompt, files = [], { mode = DEFAULT_
     '- Cite exact `file:line` or `file:start-end` in each finding `line_range`.',
     '- Emit at most 5 findings ordered by severity (P0 > P1 > P2); never pad up to the limit — 0–2 real bugs is better than filler.',
     '- Verdict-to-severity mapping (STRICT): return `APPROVE` whenever 0 reproducible blocking P0/P1 defects exist (verified P2-only nits MUST return `APPROVE`, NEVER `REVISE`); return `REVISE` ONLY when at least one reproducible blocking P0 or P1 defect exists; return `HOLD` when material evidence is missing or verification cannot conclude.',
+    '- Trigger realism calibration: findings that require artificial fault injection (e.g., monkeypatching fs/network failures) or sub-frame multi-step UI interleaving MUST be rated P2 (never blocking P1) unless they corrupt persistent state or leak secrets/credentials.',
     '- Zero speculative defensive guards, theoretical edge cases on prototype/helper scripts, or style nits.',
     '- Keep each `failure_scenario` and `minimal_fix` concise and actionable.',
     '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',

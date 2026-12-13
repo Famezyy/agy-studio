@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream';
 import { runCodexExec } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
 import {
   detectCodexAuthoredOverlap,
+  evaluateCodexCompletion,
   extractCodexExecTouchedAbsFiles,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
 import {
@@ -290,6 +291,262 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
     assert.match(stopRes.reason, /review-opus/);
     assert.match(stopRes.reason, /Codex-authored -> Opus/);
     assert.doesNotMatch(stopRes.reason, /codex_review/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted escalates to review-opus, APPROVE resets', () => {
+  const tmp = makeTempDir('agy-codex-escalate-');
+  try {
+    const { mainDir, wtDir } = createLinkedWorktreeRepo(tmp);
+    const stateDir = path.join(tmp, 'state');
+    const pluginDataDir = path.join(tmp, 'plugin-data');
+    const proposalsDir = path.join(stateDir, 'opus-gate-proposals');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'studio-prefs.json'),
+      JSON.stringify({
+        codexPluginEnabled: true,
+        opusGateMode: 'auto',
+        opusGateModel: 'split',
+        opusGateMaxAutoPerSession: 3,
+        opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(stateDir, 'quota-state.json'),
+      JSON.stringify({
+        claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+        codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 },
+      }),
+      'utf8'
+    );
+
+    const authAbs = path.join(wtDir, 'core', 'daemon', 'auth.mjs');
+    fs.writeFileSync(authAbs, 'export const v = 2;\nexport const guard = true;\n', 'utf8');
+    const nowMs = Date.now();
+    const hookOpts = { stateDir, pluginDataDir, proposalsDir, now: nowMs };
+
+    // (a) 1st REVISE -> needs_revision (consecutiveCodexRevises: 1); 2nd REVISE on same worktree -> escalate_opus + systemMessage + Stop routes to review-opus
+    const cidLoop = 'cid-codex-revise-loop';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidLoop,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        toolCall: { name: 'edit_file', args: { Path: authAbs } },
+      },
+      hookOpts
+    );
+
+    const stopInitial = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidLoop,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+      },
+      hookOpts
+    );
+    assert.equal(stopInitial.decision, 'continue');
+    assert.match(stopInitial.reason, /codex_review/);
+    assert.match(stopInitial.reason, /ephemeral: false/);
+    assert.match(stopInitial.reason, /codex_resume_budget_exceeded/);
+
+    const revisePayload1 = {
+      hookEventName: 'PostToolUse',
+      conversationId: cidLoop,
+      cwd: wtDir,
+      modelName: 'Gemini 4 Neon (XHigh)',
+      toolCall: { name: 'mcp_maga-codex_maga-codex_codex_review', args: { cwd: wtDir, mode: 'code_review' } },
+      toolResult: { output: JSON.stringify({ verdict: 'REVISE', blocking_count: 1, findings: [{ severity: 'P1', title: 'State race' }] }) },
+    };
+    const postRev1 = evaluateHookEvent(revisePayload1, hookOpts);
+    assert.deepEqual(postRev1, {}, '1st REVISE must not emit escalation systemMessage');
+    const saved1 = JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${cidLoop}.json`), 'utf8'));
+    assert.equal(saved1.lastReviewOutcome, 'needs_revision');
+    assert.equal(saved1.consecutiveCodexRevises, 1);
+    assert.equal(saved1.codexEscalationRequired, false);
+
+    const revisePayload2 = {
+      ...revisePayload1,
+      toolResult: { output: JSON.stringify({ verdict: 'REVISE', blocking_count: 1, findings: [{ severity: 'P1', title: 'Same cluster' }] }) },
+    };
+    const postRev2 = evaluateHookEvent(revisePayload2, hookOpts);
+    assert.match(postRev2?.systemMessage || '', /\[MAGA Review Gate · Escalate\]/);
+    assert.match(postRev2?.systemMessage || '', /review-opus/);
+    const saved2 = JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${cidLoop}.json`), 'utf8'));
+    assert.equal(saved2.lastReviewOutcome, 'escalate_opus');
+    assert.equal(saved2.consecutiveCodexRevises, 2);
+    assert.equal(saved2.codexEscalationRequired, true);
+
+    const stopEscalated = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidLoop,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+      },
+      hookOpts
+    );
+    assert.equal(stopEscalated.decision, 'continue');
+    assert.match(stopEscalated.reason, /review-opus/);
+    assert.match(stopEscalated.reason, /Codex loop -> Opus/);
+    assert.doesNotMatch(stopEscalated.reason, /codex_review/);
+
+    // (c) APPROVE resets consecutiveCodexRevises: 0 & codexEscalationRequired: false
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidLoop,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        toolCall: { name: 'mcp_maga-codex_maga-codex_codex_review', args: { cwd: wtDir, mode: 'code_review' } },
+        toolResult: { output: JSON.stringify({ verdict: 'APPROVE', blocking_count: 0, findings: [] }) },
+      },
+      hookOpts
+    );
+    const savedApproved = JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${cidLoop}.json`), 'utf8'));
+    assert.equal(savedApproved.lastReviewOutcome, 'approved');
+    assert.equal(savedApproved.consecutiveCodexRevises, 0);
+    assert.equal(savedApproved.lastCodexReviseRoot, '');
+    assert.equal(savedApproved.codexEscalationRequired, false);
+
+    // (b) codex_resume_budget_exceeded payload -> escalate_opus + escalate: 'review-opus'
+    const budgetConv = { consecutiveCodexRevises: 0, lastCodexReviseRoot: '', codexEscalationRequired: false };
+    const budgetPayload = {
+      toolResult: {
+        output: JSON.stringify({
+          ok: false,
+          error: 'codex_resume_budget_exceeded',
+          code: 'codex_resume_budget_exceeded',
+          escalate: 'review-opus',
+        }),
+      },
+    };
+    const budgetRes = evaluateCodexCompletion({ payload: budgetPayload, gitRoot: wtDir, conv: budgetConv, now: nowMs });
+    assert.equal(budgetRes.outcome, 'escalate_opus');
+    assert.equal(budgetRes.escalate, 'review-opus');
+    assert.equal(budgetRes.approved, false);
+    assert.equal(budgetRes.source, 'payload');
+    assert.equal(budgetConv.lastReviewerModel, 'codex');
+    assert.equal(budgetConv.lastReviewOutcome, 'escalate_opus');
+    assert.equal(budgetConv.codexEscalationRequired, true);
+
+    const cidBudget = 'cid-codex-budget-exceeded';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidBudget,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        toolCall: { name: 'edit_file', args: { Path: authAbs } },
+      },
+      hookOpts
+    );
+    const postBudget = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidBudget,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        toolCall: { name: 'mcp_maga-codex_maga-codex_codex_review', args: { cwd: wtDir } },
+        ...budgetPayload,
+      },
+      hookOpts
+    );
+    assert.match(postBudget?.systemMessage || '', /\[MAGA Review Gate · Escalate\]/);
+    const stopBudget = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: cidBudget,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+      },
+      hookOpts
+    );
+    assert.equal(stopBudget.decision, 'continue');
+    assert.match(stopBudget.reason, /review-opus/);
+    assert.match(stopBudget.reason, /Codex loop -> Opus/);
+
+    // Direct evaluateCodexCompletion: different worktree resets consecutive count to 1; receipt branch matches escalation + APPROVE reset
+    const unitConv = { consecutiveCodexRevises: 0, lastCodexReviseRoot: '', codexEscalationRequired: false };
+    const r1 = evaluateCodexCompletion({
+      payload: { toolResult: { output: JSON.stringify({ verdict: 'REVISE', blocking_count: 1 }) } },
+      gitRoot: wtDir,
+      conv: unitConv,
+      now: nowMs,
+    });
+    assert.equal(r1.outcome, 'needs_revision');
+    assert.equal(unitConv.consecutiveCodexRevises, 1);
+
+    const rDiffRoot = evaluateCodexCompletion({
+      payload: { toolResult: { output: JSON.stringify({ verdict: 'REVISE', blocking_count: 1 }) } },
+      gitRoot: mainDir,
+      conv: unitConv,
+      now: nowMs,
+    });
+    assert.equal(rDiffRoot.outcome, 'needs_revision');
+    assert.equal(unitConv.consecutiveCodexRevises, 1);
+
+    const r2SameRoot = evaluateCodexCompletion({
+      payload: { toolResult: { output: JSON.stringify({ verdict: 'REVISE', blocking_count: 1 }) } },
+      gitRoot: mainDir,
+      conv: unitConv,
+      now: nowMs,
+    });
+    assert.equal(r2SameRoot.outcome, 'escalate_opus');
+    assert.equal(r2SameRoot.escalate, 'review-opus');
+    assert.equal(r2SameRoot.consecutiveRevises, 2);
+    assert.equal(unitConv.codexEscalationRequired, true);
+
+    const rApprove = evaluateCodexCompletion({
+      payload: { toolResult: { output: JSON.stringify({ verdict: 'APPROVE', blocking_count: 0 }) } },
+      gitRoot: mainDir,
+      conv: unitConv,
+      now: nowMs,
+    });
+    assert.equal(rApprove.approved, true);
+    assert.equal(unitConv.consecutiveCodexRevises, 0);
+    assert.equal(unitConv.codexEscalationRequired, false);
+
+    // Receipt branch parity: 2 consecutive REVISE receipts escalate; APPROVE receipt resets
+    const rcptStateDir = path.join(tmp, 'rcpt-state');
+    fs.mkdirSync(rcptStateDir, { recursive: true });
+    const rcptPath = path.join(rcptStateDir, 'codex-review-receipts.jsonl');
+    const rcptConv = { consecutiveCodexRevises: 0, lastCodexReviseRoot: '', codexEscalationRequired: false, consumedCodexReceiptIds: [] };
+    const appendRcpt = (rec) => fs.appendFileSync(rcptPath, `${JSON.stringify({ ts: nowMs, canonical_cwd: wtDir, mode: 'code_review', ...rec })}\n`, 'utf8');
+    appendRcpt({ job_id: 'rcpt-rev-1', verdict: 'REVISE', blocking_count: 1 });
+    const rr1 = evaluateCodexCompletion({ stateDir: rcptStateDir, gitRoot: wtDir, conv: rcptConv, now: nowMs + 10 });
+    assert.equal(rr1.outcome, 'needs_revision');
+    assert.equal(rr1.source, 'receipt');
+    assert.equal(rcptConv.consecutiveCodexRevises, 1);
+
+    appendRcpt({ job_id: 'rcpt-rev-2', verdict: 'REVISE', blocking_count: 1 });
+    const rr2 = evaluateCodexCompletion({ stateDir: rcptStateDir, gitRoot: wtDir, conv: rcptConv, now: nowMs + 20 });
+    assert.equal(rr2.outcome, 'escalate_opus');
+    assert.equal(rr2.escalate, 'review-opus');
+    assert.equal(rr2.consecutiveRevises, 2);
+    assert.equal(rr2.source, 'receipt');
+    assert.equal(rcptConv.codexEscalationRequired, true);
+
+    appendRcpt({ job_id: 'rcpt-app-1', verdict: 'APPROVE', blocking_count: 0 });
+    const rr3 = evaluateCodexCompletion({ stateDir: rcptStateDir, gitRoot: wtDir, conv: rcptConv, now: nowMs + 30 });
+    assert.equal(rr3.approved, true);
+    assert.equal(rr3.source, 'receipt');
+    assert.equal(rcptConv.consecutiveCodexRevises, 0);
+    assert.equal(rcptConv.lastCodexReviseRoot, '');
+    assert.equal(rcptConv.codexEscalationRequired, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

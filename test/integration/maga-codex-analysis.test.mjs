@@ -791,9 +791,11 @@ test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, 
     const r3 = await runCodexReview({ cwd: sb.repoA, prompt: 'R3', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
     assert.equal(r3.ok, false);
     assert.equal(r3.error, 'codex_resume_budget_exceeded');
+    assert.equal(r3.escalate, 'review-opus');
     assert.equal(r3.resume_count, 2);
     assert.equal(r3.cumulative_input_tokens, 1_200_000);
-    assert.match(r3.hint, /ephemeral: true/);
+    assert.match(r3.hint, /review-opus/);
+    assert.doesNotMatch(r3.hint, /Start a fresh ephemeral/);
     assert.equal(spawnCount, spawnsBeforeBlock);
 
     // Initial run >= 2M input tokens blocks Resume #1 immediately
@@ -804,6 +806,7 @@ test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, 
     const h1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Try R1', session_id: sidHeavy }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 10_000) });
     assert.equal(h1.ok, false);
     assert.equal(h1.error, 'codex_resume_budget_exceeded');
+    assert.equal(h1.escalate, 'review-opus');
     assert.equal(h1.cumulative_input_tokens, 2_000_000);
     assert.equal(spawnCount, spawnsBeforeHeavyBlock);
 
@@ -828,6 +831,7 @@ test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, 
     const legR2 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R2 blocked by tokens', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
     assert.equal(legR2.ok, false);
     assert.equal(legR2.error, 'codex_resume_budget_exceeded');
+    assert.equal(legR2.escalate, 'review-opus');
     assert.equal(legR2.resume_count, 1);
     assert.equal(legR2.cumulative_input_tokens, 2_050_000);
   } finally {
@@ -967,6 +971,7 @@ test('Wave 1 convergence: severity-to-verdict prompts, R2+ scope lock, verdict_w
   const freshReview = buildCodexReviewPrompt('Check diff', ['src/index.mjs']);
   assert.match(freshReview, /P2-only nits MUST return `APPROVE`, NEVER `REVISE`/);
   assert.match(freshReview, /`REVISE` ONLY when at least one reproducible blocking P0 or P1 defect exists/);
+  assert.match(freshReview, /Trigger realism calibration:.*artificial fault injection.*sub-frame multi-step UI interleaving MUST be rated P2/);
   assert.match(freshReview, /win32: unverified-live/);
   assert.doesNotMatch(freshReview, /Resumed Review Scope Lock/);
 
@@ -1110,6 +1115,62 @@ test('Wave 1 convergence: severity-to-verdict prompts, R2+ scope lock, verdict_w
     assert.equal(e2e.omitted_findings_count, 1);
     const telLines = fs.readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(telLines[telLines.length - 1].findings_count, 6, 'telemetry must keep untruncated findings_count');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('runCodexReview ephemeral defaults: code_review persists session_id by default, explicit ephemeral: true opts out, analysis stays ephemeral', async () => {
+  const sb = makeTempSandbox('maga-codex-eph-');
+  try {
+    const execFn = makeMockExec({ [sb.repoA]: sb.repoA });
+    const baseOpts = { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {} };
+    const runOnce = async (params, sid, mode = 'code_review') => {
+      let capturedArgs = null;
+      const res = await runCodexReview(params, {
+        ...baseOpts,
+        spawnFn: (_bin, args) => {
+          capturedArgs = args;
+          const outFile = args[args.indexOf('-o') + 1];
+          const child = makeFakeChild(59500);
+          setImmediate(() => {
+            child.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: sid })}\n`);
+            const payload = mode === 'analysis'
+              ? { verdict: 'ALIGN', summary: 'Aligned.', verified_evidence: [], recommendations: [], open_risks: [], commands_run: [] }
+              : { verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] };
+            fs.writeFileSync(outFile, JSON.stringify(payload), 'utf8');
+            child.stdout.end();
+            child.emit('close', 0, null);
+          });
+          return child;
+        },
+      });
+      return { res, capturedArgs };
+    };
+
+    // (a) Default code_review omits --ephemeral and binds/returns session_id
+    const sidDefault = '019d_code_review_default_bind';
+    const defReview = await runOnce({ cwd: sb.repoA, prompt: 'Default review' }, sidDefault);
+    assert.equal(defReview.res.ok, true);
+    assert.equal(defReview.capturedArgs.includes('--ephemeral'), false);
+    assert.equal(defReview.res.session_id, sidDefault);
+    assert.equal(getCodexSessionBinding(sidDefault, { stateDir: sb.stateDir })?.mode, 'code_review');
+
+    // (b) Explicit ephemeral: true on code_review passes --ephemeral and does NOT bind
+    const sidOptOut = '019d_code_review_opt_out';
+    const optOutReview = await runOnce({ cwd: sb.repoA, prompt: 'Throwaway review', ephemeral: true }, sidOptOut);
+    assert.equal(optOutReview.res.ok, true);
+    assert.equal(optOutReview.capturedArgs.includes('--ephemeral'), true);
+    assert.equal(optOutReview.res.session_id, undefined);
+    assert.equal(getCodexSessionBinding(sidOptOut, { stateDir: sb.stateDir }), null);
+
+    // (c) analysis still defaults to --ephemeral and does NOT bind
+    const sidAnalysis = '019d_analysis_default_eph';
+    const defAnalysis = await runOnce({ cwd: sb.repoA, prompt: 'Default analysis', mode: 'analysis' }, sidAnalysis, 'analysis');
+    assert.equal(defAnalysis.res.ok, true);
+    assert.equal(defAnalysis.capturedArgs.includes('--ephemeral'), true);
+    assert.equal(defAnalysis.res.session_id, undefined);
+    assert.equal(getCodexSessionBinding(sidAnalysis, { stateDir: sb.stateDir }), null);
   } finally {
     sb.cleanup();
   }

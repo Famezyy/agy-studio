@@ -59,7 +59,7 @@ export const MCP_TOOLS = Object.freeze([
         },
         ephemeral: {
           type: 'boolean',
-          description: 'Pass --ephemeral on new runs (default true). Set false to persist a read-only session_id for follow-up turns.',
+          description: 'Pass --ephemeral on new runs. Defaults to false for code_review (persisting a resumable session_id so R2+ Scope Lock activates automatically) and true for analysis; pass true for one-off throwaway reviews.',
         },
         session_id: {
           type: 'string',

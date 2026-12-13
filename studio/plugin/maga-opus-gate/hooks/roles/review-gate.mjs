@@ -128,16 +128,23 @@ export function evaluate(event, ctx) {
             prefs.opusGateModel === 'split'
               ? detectCodexAuthoredOverlap({ stateDir, gitRoot: effectiveGitRoot || git.gitRoot || payload.cwd || '', changedRelPaths, now })
               : { matched: false, matchedFiles: [], jobIds: [] };
+          const landingCodexLoopEscalate = prefs.opusGateModel === 'split' && conv.codexEscalationRequired === true;
           const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
             kind: 'risk',
             changedRelPaths,
             currentModelName: payload.modelName,
             codexAuthored: landingCodexOverlap.matched,
             codexAuthoredFiles: landingCodexOverlap.matchedFiles,
+            ...(landingCodexLoopEscalate && !landingCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
           });
           if (!isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
             const effKind = quotaPolicy.effectiveKind || 'risk';
-            const authorNote = quotaPolicy.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
+            const authorNote =
+              quotaPolicy.authorOverride === 'codex_authored'
+                ? '; Codex-authored -> Opus'
+                : landingCodexLoopEscalate && effKind !== 'ui-review'
+                  ? '; Codex loop -> Opus'
+                  : '';
             const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`;
             publishProposal(proposalsDir, cid, {
               kind: effKind, source: 'hook', reason, diffHash: landingHash,
@@ -209,6 +216,17 @@ export function evaluate(event, ctx) {
           if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
           const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
           applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+        } else if (codexRes.escalate === 'review-opus') {
+          if (prefs.opusGateModel === 'split') {
+            conv.lastDispatchedRiskHash = '';
+            conv.lastSuggestedRiskHash = '';
+            conv.acknowledgedLandingHash = '';
+          }
+          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          return {
+            systemMessage:
+              '[MAGA Review Gate · Escalate] Codex review reached the convergence cap (>=2 consecutive REVISE or resume budget exhausted). Stop band-aid patching, keep P2s in backlog, and escalate the concise file:line delta to `review-opus` (Claude Opus 5.5) to decide architecture redesign vs. downgrade/approve.',
+          };
         } else if (codexRes.source !== 'none' || hadLog) {
           persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         }
@@ -333,6 +351,11 @@ export function evaluate(event, ctx) {
       conv.activeReviewWorker = '';
       applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
     } else if (codexStopRes.source === 'receipt') {
+      if (codexStopRes.escalate === 'review-opus' && prefs.opusGateModel === 'split') {
+        conv.lastDispatchedRiskHash = '';
+        conv.lastSuggestedRiskHash = '';
+        conv.acknowledgedLandingHash = '';
+      }
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     }
 
@@ -393,6 +416,7 @@ export function evaluate(event, ctx) {
       prefs.opusGateModel === 'split' && (debugNotDismissed || riskEligible) && riskChangedRel.length > 0
         ? detectCodexAuthoredOverlap({ stateDir, gitRoot: receiptRoot, changedRelPaths: riskChangedRel, now })
         : { matched: false, matchedFiles: [], jobIds: [] };
+    const stopCodexLoopEscalate = prefs.opusGateModel === 'split' && conv.codexEscalationRequired === true;
     const candidates = [];
     if (debugNotDismissed) {
       const qp = evaluateQuotaPolicy(prefs, quota, {
@@ -400,9 +424,15 @@ export function evaluate(event, ctx) {
         currentModelName: payload.modelName,
         codexAuthored: stopCodexOverlap.matched,
         codexAuthoredFiles: stopCodexOverlap.matchedFiles,
+        ...(stopCodexLoopEscalate && !stopCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
-        const authorNote = qp.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
+        const authorNote =
+          qp.authorOverride === 'codex_authored'
+            ? '; Codex-authored -> Opus'
+            : stopCodexLoopEscalate
+              ? '; Codex loop -> Opus'
+              : '';
         candidates.push({
           kind: 'debug',
           reason: `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)}${authorNote})`,
@@ -427,10 +457,16 @@ export function evaluate(event, ctx) {
         currentModelName: payload.modelName,
         codexAuthored: stopCodexOverlap.matched,
         codexAuthoredFiles: stopCodexOverlap.matchedFiles,
+        ...(stopCodexLoopEscalate && !stopCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
         const effKind = qp.effectiveKind || 'risk';
-        const authorNote = qp.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
+        const authorNote =
+          qp.authorOverride === 'codex_authored'
+            ? '; Codex-authored -> Opus'
+            : stopCodexLoopEscalate && effKind !== 'ui-review'
+              ? '; Codex loop -> Opus'
+              : '';
         candidates.push({
           kind: effKind,
           reason:
@@ -491,7 +527,7 @@ export function evaluate(event, ctx) {
         ` Focus on what real observation would falsify the riskiest assumption, silent outside-diff host/data failures, and any live observation artifacts (not just diff + unit-test counts).`;
       const dispatchText =
         quotaPolicy.reviewerModel === 'codex'
-          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually). If Codex returns \`HOLD\` or raises an architectural P0 dispute, escalate to warm \`review-opus\` with only the concise verified \`file:line\` delta.`
+          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} \`code_review\` defaults to resumable \`ephemeral: false\` — reuse the Turn-1 \`session_id\` on R2+ for Scope Lock, and keep P2s in backlog without mid-loop refactors. If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually). Escalate to warm \`review-opus\` (concise verified \`file:line\` delta only) on \`HOLD\`, \`codex_resume_budget_exceeded\`, \`>= 2\` consecutive \`REVISE\` verdicts, or architectural P0 disputes.`
           : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
             `Cap exploration to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). ` +
             `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} ` +

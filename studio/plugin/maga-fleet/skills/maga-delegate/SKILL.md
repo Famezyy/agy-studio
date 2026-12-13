@@ -30,6 +30,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 4. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
 5. **Trust, Reuse & Passive Wakeup**: Trust authoritative `scout` receipts (`file:line`) without duplicating reads; reuse idle subagents via `send_message` for closely related follow-ups only within the **Reuse Cap** below. Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops — end your turn so passive wakeup delivers child messages automatically.
 6. **Full-Scope Retrospective Fan-Out (`scout`)**: For open-ended retrospectives or multi-run analyses, anchor the full `baseline -> HEAD` scope up front and fan out `scout`s over independent slices rather than narrowing prematurely to only the latest run or commit.
+7. **Wave Slicing, Sign-Off & Review-Fix Test Discipline**: Slice multi-wave work into single-wave PRs (`<= 15` files) instead of multi-area mega-diffs. Never dispatch implementation `worker`s before user sign-off on the plan/direction. During review-fix loops, run targeted affected test files and save full-suite runs for pre-land verification.
 
 ## 3. Workspace & Shared-Safety Boundaries
 
