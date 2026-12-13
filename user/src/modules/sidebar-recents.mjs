@@ -39,7 +39,7 @@ import {
 } from '../core/dom-svg.mjs';
 
 export function createSidebarRecentsModule(rt) {
-  const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, hooks } = rt;
+  const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText, hooks } = rt;
   const activeReactFiber = (...args) => hooks.activeReactFiber?.(...args);
   const getActiveCascadeId = (...args) => hooks.getActiveCascadeId?.(...args) || '';
   const appendDroppedMentionsToPdComposer = (...args) => hooks.appendDroppedMentionsToPdComposer?.(...args);
@@ -63,11 +63,14 @@ export function createSidebarRecentsModule(rt) {
 
   rtState.sidebarStoreRef = null;
   let sidebarStoreUnsub = null;
+  let lastStoreSnap = null;
   let sidebarSyncTimer = 0;
   let cachedSidebarActionsCtx = null;
+  let bindingsCache = null;
   let recentExpanded = false;
   let recentPageLimit = 50;
   rtState.recentLastSig = '';
+  let lastRecentAgeSig = '';
   let recentItemsById = new Map();
   let recentLastDragEndTs = 0;
   let lastRecentActiveId = '';
@@ -589,94 +592,108 @@ export function createSidebarRecentsModule(rt) {
 
   const pendingGlyphSvg = iconPendingGlyph;
 
+  function populateBindingsProjectLabels(entry, sidebar) {
+    const st = entry.store.getState && entry.store.getState();
+    const rawProjects = (st && st.sidebarProjects && st.sidebarProjects.projects) || null;
+    const langFlag = FEAT.i18n ? 1 : 0;
+    const now = Date.now();
+    const needStore = !entry.labelsSeeded || rawProjects !== entry.projectsRef || langFlag !== entry.labelsLang;
+    const needDom = (!rawProjects || !rawProjects.length) && now - entry.labelsAt >= 2000;
+    if (!needStore && !needDom) return;
+    entry.projectsRef = rawProjects; entry.labelsLang = langFlag; entry.labelsSeeded = true; entry.labelsAt = now;
+    const labels = new Map();
+    if (Array.isArray(rawProjects)) {
+      for (const p of rawProjects) {
+        if (!p || !p.id || p.id === 'outside-of-project') continue;
+        const lbl = p.id === 'default-cli-project' ? L('CLI 项目', 'CLI Project') : String(p.name || '').trim();
+        if (lbl) labels.set(p.id, lbl);
+      }
+    }
+    for (const [k, v] of entry.fiberLabels) { if (!labels.has(k)) labels.set(k, v); }
+    if (needStore || needDom || !labels.size) {
+      for (const hdr of sidebar.querySelectorAll('button[data-testid="project-header"]')) {
+        const drop = hdr.closest('[data-sidebar-section-drop-id]');
+        const pid = drop && drop.getAttribute('data-sidebar-section-drop-id');
+        const lbl = hdr.getAttribute('data-project-label') || (hdr.textContent || '').trim();
+        if (pid && lbl && !labels.has(pid)) labels.set(pid, lbl);
+      }
+    }
+    entry.projectLabels = labels;
+  }
+
   function findSidebarBindings() {
     const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
-    if (!sidebar) return null;
-    let f = activeReactFiber(sidebar.firstElementChild || sidebar) || activeReactFiber(sidebar);
-    let store = null;
-    let router = null;
-    let stepHandler = null;
-    let actionsCtx = cachedSidebarActionsCtx;
-    const groupsById = new Map();
-    const projectLabels = new Map();
-
-    const scanFiber = (startFiber, maxDepth) => {
+    if (!sidebar) { bindingsCache = null; return null; }
+    const readGroupsFromFiber = (startFiber, maxDepth, entry, groupsOnly) => {
       for (let cur = startFiber, d = 0; cur && d < maxDepth; d++, cur = cur.return) {
         const p = cur.memoizedProps;
-        if (p && p.sidebarStore && !store) store = p.sidebarStore;
-        if (p && p.sidebarRouter && !router) router = p.sidebarRouter;
-        if (p && p.sidebarActions && !actionsCtx) actionsCtx = p.sidebarActions;
-        if (p && Array.isArray(p.sidebarGroups) && !groupsById.size) {
+        if (!groupsOnly) {
+          if (p && p.sidebarStore && !entry.store) entry.store = p.sidebarStore;
+          if (p && p.sidebarRouter && !entry.router) entry.router = p.sidebarRouter;
+          if (p && p.sidebarActions && !entry.actionsCtx) entry.actionsCtx = p.sidebarActions;
+        }
+        if (p && Array.isArray(p.sidebarGroups) && !entry.groupsById.size) {
           for (const g of p.sidebarGroups) {
-            if (g && g.id) {
-              groupsById.set(g.id, g.conversationIds || []);
-              if (g.label || g.name) projectLabels.set(g.id, g.label || g.name);
-            }
+            if (g && g.id) { entry.groupsById.set(g.id, g.conversationIds || []); if (g.label || g.name) entry.fiberLabels.set(g.id, g.label || g.name); }
           }
         }
-        if (!groupsById.size) {
+        if (!entry.groupsById.size) {
           for (let s = cur.memoizedState; s; s = s.next) {
             const v = s.memoizedState;
             if (Array.isArray(v) && v.length && v[0] && Array.isArray(v[0].conversationIds)) {
               for (const g of v) {
-                if (g && g.id) {
-                  groupsById.set(g.id, g.conversationIds || []);
-                  const lbl = g.label || g.name || g.title;
-                  if (lbl) projectLabels.set(g.id, lbl);
-                }
+                if (g && g.id) { entry.groupsById.set(g.id, g.conversationIds || []); const lbl = g.label || g.name || g.title; if (lbl) entry.fiberLabels.set(g.id, lbl); }
               }
-              if (groupsById.size) break;
+              if (entry.groupsById.size) break;
             }
           }
         }
+        if (groupsOnly) { if (entry.groupsById.size) break; continue; }
         for (let dep = cur.dependencies && cur.dependencies.firstContext; dep; dep = dep.next) {
           const mv = dep.memoizedValue;
-          if (!store && mv && mv.store && typeof mv.store.getState === 'function') {
-            const st = mv.store.getState();
-            if (st && st.trajectorySummaries && st.trajectorySummaries.summaries) {
-              store = mv.store;
-            }
-          }
-          if (!router && mv && typeof mv.navigate === 'function' && mv.state && mv.state.location) {
-            router = mv;
-          }
-          if (!stepHandler && mv && mv.stepHandler && typeof mv.stepHandler.openConversation === 'function') {
-            stepHandler = mv.stepHandler;
-          }
-          if (
-            !actionsCtx &&
-            mv &&
-            (typeof mv.updateConversationAnnotations === 'function' || typeof mv.deleteCascadeTrajectory === 'function')
-          ) {
-            actionsCtx = mv;
-          }
+          if (!entry.store && mv && mv.store && typeof mv.store.getState === 'function' && mv.store.getState()?.trajectorySummaries?.summaries) entry.store = mv.store;
+          if (!entry.router && mv && typeof mv.navigate === 'function' && mv.state && mv.state.location) entry.router = mv;
+          if (!entry.stepHandler && mv && mv.stepHandler && typeof mv.stepHandler.openConversation === 'function') entry.stepHandler = mv.stepHandler;
+          if (!entry.actionsCtx && mv && (typeof mv.updateConversationAnnotations === 'function' || typeof mv.deleteCascadeTrajectory === 'function')) entry.actionsCtx = mv;
         }
-        if (store && router && actionsCtx && groupsById.size) break;
+        if (entry.store && entry.router && entry.actionsCtx && entry.groupsById.size) break;
       }
     };
-
-    scanFiber(f, 36);
-    if (!actionsCtx) {
+    const retryActionsRow = (entry) => {
+      if (entry.actionsCtx || entry.actionsRetried) return;
       const anyRow = sidebar.querySelector('[data-testid="conversation-row-sidebar"]');
-      if (anyRow) scanFiber(activeReactFiber(anyRow), 36);
+      if (!anyRow) return;
+      entry.actionsRetried = true;
+      readGroupsFromFiber(activeReactFiber(anyRow), 36, entry, false);
+      if (entry.actionsCtx) cachedSidebarActionsCtx = entry.actionsCtx;
+    };
+    if (bindingsCache && bindingsCache.sidebar === sidebar && sidebar.isConnected && bindingsCache.store) {
+      retryActionsRow(bindingsCache);
+      const ts = bindingsCache.store.getState?.()?.trajectorySummaries;
+      if (ts && (ts.summaries !== bindingsCache.groupsSummariesRef || ts.indexes !== bindingsCache.groupsIndexesRef)) {
+        bindingsCache.groupsById.clear(); bindingsCache.fiberLabels.clear();
+        readGroupsFromFiber(activeReactFiber(sidebar.firstElementChild || sidebar) || activeReactFiber(sidebar), 36, bindingsCache, true);
+        bindingsCache.groupsSummariesRef = ts.summaries; bindingsCache.groupsIndexesRef = ts.indexes;
+        bindingsCache.labelsSeeded = false;
+      }
+      populateBindingsProjectLabels(bindingsCache, sidebar);
+      return bindingsCache;
     }
-    if (!store) return null;
-    if (actionsCtx) cachedSidebarActionsCtx = actionsCtx;
-
-    const st = store.getState && store.getState();
-    const rawProjects = (st && st.sidebarProjects && st.sidebarProjects.projects) || [];
-    for (const p of rawProjects) {
-      if (!p || !p.id || p.id === 'outside-of-project') continue;
-      const lbl = p.id === 'default-cli-project' ? L('CLI 项目', 'CLI Project') : String(p.name || '').trim();
-      if (lbl && !projectLabels.has(p.id)) projectLabels.set(p.id, lbl);
-    }
-    for (const hdr of sidebar.querySelectorAll('button[data-testid="project-header"]')) {
-      const drop = hdr.closest('[data-sidebar-section-drop-id]');
-      const pid = drop && drop.getAttribute('data-sidebar-section-drop-id');
-      const lbl = hdr.getAttribute('data-project-label') || (hdr.textContent || '').trim();
-      if (pid && lbl && !projectLabels.has(pid)) projectLabels.set(pid, lbl);
-    }
-    return { sidebar, store, router, stepHandler, actionsCtx, groupsById, projectLabels };
+    const entry = {
+      sidebar, store: null, router: null, stepHandler: null, actionsCtx: cachedSidebarActionsCtx,
+      groupsById: new Map(), fiberLabels: new Map(), projectLabels: new Map(),
+      projectsRef: null, groupsSummariesRef: null, groupsIndexesRef: null,
+      labelsLang: -1, labelsSeeded: false, labelsAt: 0, actionsRetried: false,
+    };
+    readGroupsFromFiber(activeReactFiber(sidebar.firstElementChild || sidebar) || activeReactFiber(sidebar), 36, entry, false);
+    retryActionsRow(entry);
+    if (!entry.store) { bindingsCache = null; return null; }
+    if (entry.actionsCtx) cachedSidebarActionsCtx = entry.actionsCtx;
+    const initTs = entry.store.getState?.()?.trajectorySummaries;
+    entry.groupsSummariesRef = initTs?.summaries || null; entry.groupsIndexesRef = initTs?.indexes || null;
+    populateBindingsProjectLabels(entry, sidebar);
+    bindingsCache = entry;
+    return entry;
   }
 
   function resolveProjectHeaderId(btn) {
@@ -968,6 +985,7 @@ export function createSidebarRecentsModule(rt) {
     const el = document.getElementById('ag-claude-recent-section');
     if (el) el.remove();
     rtState.recentLastSig = '';
+    lastRecentAgeSig = '';
     lastRecentActiveId = '';
   }
 
@@ -1206,13 +1224,19 @@ export function createSidebarRecentsModule(rt) {
     } else if (sec.hasAttribute('data-collapsed')) {
       sec.removeAttribute('data-collapsed');
     }
-    const sig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${total}|${items
+    const ageById = new Map();
+    const ageParts = [];
+    const structSig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${total}|${items
       .map((it) => {
-        const ageSig = it.status && it.status.kind !== 'unread' ? '' : formatRelativeAge(it.updatedAt, nowSec);
-        return `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${ageSig}`;
+        const age = it.status && it.status.kind !== 'unread' ? '' : formatRelativeAge(it.updatedAt, nowSec);
+        const hasAgeSpan = !it.status || (it.status.kind === 'unread' && Boolean(age));
+        ageById.set(it.id, age);
+        ageParts.push(`${it.id}=${age}`);
+        return `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${hasAgeSpan ? 1 : 0}`;
       })
       .join(';')}`;
-    if (sig === rtState.recentLastSig) {
+    const ageSig = ageParts.join('|');
+    if (structSig === rtState.recentLastSig) {
       if (activeId !== lastRecentActiveId) {
         sec.querySelectorAll('.ag-recent-row[data-ag-recent-id]').forEach((row) => {
           const want = row.getAttribute('data-ag-recent-id') === activeId ? 'true' : 'false';
@@ -1220,9 +1244,19 @@ export function createSidebarRecentsModule(rt) {
         });
         lastRecentActiveId = activeId;
       }
+      if (ageSig !== lastRecentAgeSig) {
+        sec.querySelectorAll('.ag-recent-row[data-ag-recent-id]').forEach((row) => {
+          const ageEl = row.querySelector('[data-ag-age="1"]');
+          if (!ageEl) return;
+          const nextAge = ageById.get(row.getAttribute('data-ag-recent-id')) || '';
+          if (setLeafText) setLeafText(ageEl, nextAge); else if (ageEl.textContent !== nextAge) ageEl.textContent = nextAge;
+        });
+        lastRecentAgeSig = ageSig;
+      }
       return;
     }
-    rtState.recentLastSig = sig;
+    rtState.recentLastSig = structSig;
+    lastRecentAgeSig = ageSig;
     lastRecentActiveId = activeId;
     sec.setAttribute('aria-label', L('最近对话', 'Recents'));
 
@@ -1256,14 +1290,14 @@ export function createSidebarRecentsModule(rt) {
               items.map((it) => {
                 const isAct = it.id === activeId;
                 const isRenaming = isUnified && curRenamingId === it.id;
-                const age = formatRelativeAge(it.updatedAt, nowSec);
-                let sideNodes = [kh('span', null, age)];
+                const age = ageById.get(it.id) || '';
+                let sideNodes = [kh('span', { 'data-ag-age': '1' }, age)];
                 if (it.status && it.status.kind === 'pending') {
                   sideNodes = [kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(it.status.subkind, doc))];
                 } else if (it.status && it.status.kind === 'running') {
                   sideNodes = [renderRunningGlyphEl(it.status.subkind, doc)];
                 } else if (it.status && it.status.kind === 'unread') {
-                  sideNodes = [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', null, age)];
+                  sideNodes = [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', { 'data-ag-age': '1' }, age)];
                 }
                 const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
                 const tipParts = [it.title];
@@ -1325,21 +1359,37 @@ export function createSidebarRecentsModule(rt) {
         sidebarStoreUnsub();
         sidebarStoreUnsub = null;
         rtState.sidebarStoreRef = null;
+        lastStoreSnap = null;
       }
       clearAllFolderBadges();
       removeRecentSection();
+      syncSidebarHideNativeProjects();
       return;
     }
     const bindings = findSidebarBindings();
     if (!bindings) {
-      if (unifiedRecentsOn) clearSidebarHideNativeProjects();
+      syncSidebarHideNativeProjects();
       return;
     }
     if (rtState.sidebarStoreRef !== bindings.store) {
       if (sidebarStoreUnsub) sidebarStoreUnsub();
       rtState.sidebarStoreRef = bindings.store;
+      const readSnap = () => {
+        const st = bindings.store.getState?.();
+        return st && typeof st === 'object'
+          ? { root: st, summaries: st.trajectorySummaries?.summaries, indexes: st.trajectorySummaries?.indexes, projects: st.sidebarProjects?.projects, convoState: st.conversation?.convoState, viewed: st.conversation?.localLastViewedTimes }
+          : null;
+      };
+      lastStoreSnap = readSnap();
       if (typeof bindings.store.subscribe === 'function') {
         sidebarStoreUnsub = bindings.store.subscribe(() => {
+          const st = bindings.store.getState?.();
+          const prev = lastStoreSnap;
+          if (st && prev && st !== prev.root && st.trajectorySummaries?.summaries === prev.summaries && st.trajectorySummaries?.indexes === prev.indexes && st.sidebarProjects?.projects === prev.projects && st.conversation?.convoState === prev.convoState && st.conversation?.localLastViewedTimes === prev.viewed) {
+            prev.root = st;
+            return;
+          }
+          lastStoreSnap = readSnap();
           scheduleSidebarSync();
           if (isNativeProjectsHidden()) scheduleSidebarHideSync();
         });
@@ -1366,7 +1416,7 @@ export function createSidebarRecentsModule(rt) {
     syncFolderStatusBadges(bindings, state, activeId, hasFocus);
     syncRecentSection(bindings, state, activeId, hasFocus);
     hooks.syncSidebarProjects?.(bindings, state, activeId, hasFocus);
-    if (hooks.isSidebarProjectsCapActive?.()) scheduleSidebarHideSync();
+    syncSidebarHideNativeProjects();
     hooks.syncConvProjectTopbar?.();
   }
 
@@ -1390,6 +1440,9 @@ export function createSidebarRecentsModule(rt) {
       sidebarStoreUnsub = null;
       rtState.sidebarStoreRef = null;
     }
+    lastStoreSnap = null;
+    bindingsCache = null;
+    cachedSidebarActionsCtx = null;
     clearAllFolderBadges();
     removeRecentSection();
     recentRowMenu.dispose();

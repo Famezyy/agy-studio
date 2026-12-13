@@ -37,7 +37,6 @@ export function createProjectsModule(rt, modelApi) {
     pHooks,
     activeReactFiber,
     getActiveCascadeId,
-    syncSidebarHideNativeProjects,
     syncCustomizationsEnhancement,
     navigateSidebarConversation,
   } = ctx;
@@ -1322,7 +1321,6 @@ export function createProjectsModule(rt, modelApi) {
       projectsUsageListenerBound = true;
       window.addEventListener('agy:projects-usage-updated', onProjectsUsageUpdated);
     }
-    syncSidebarHideNativeProjects();
     syncCustomizationsEnhancement();
     if (!FEAT.projects) {
       if (rtState.projectsViewOpen || pState.projectsViewEl || pState.projectsDocListenerBound || document.getElementById('ag-claude-projects-nav-btn')) {

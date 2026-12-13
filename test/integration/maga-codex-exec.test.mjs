@@ -297,8 +297,9 @@ test('codex-policy: opt-in gate, protected branches/paths, real git worktree iso
     gitIn(wtDir, ['checkout', 'feat/iso-check']);
 
     // 4. validateOwnedFiles (including non-existent files, trailing slashes, symlinks, dangling symlinks, win32)
-    fs.symlinkSync(sb.outsideDir, path.join(wtDir, 'escape-link'));
-    fs.symlinkSync(path.join(sb.outsideDir, 'does-not-exist'), path.join(wtDir, 'dangling-link'));
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(sb.outsideDir, path.join(wtDir, 'escape-link'), dirLinkType);
+    fs.symlinkSync(path.join(sb.outsideDir, 'does-not-exist'), path.join(wtDir, 'dangling-link'), dirLinkType);
     const okOwned = validateOwnedFiles(wtDir, ['src/app.mjs', 'src/brand-new/sub/new.mjs', 'src/utils/']);
     assert.equal(okOwned.ok, true);
     assert.deepEqual(okOwned.normalized, ['src/app.mjs', 'src/brand-new/sub/new.mjs', 'src/utils/']);

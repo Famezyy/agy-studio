@@ -5,8 +5,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { fileStamp } from '../../vendor/agy-capsule/sqlite_cache.mjs';
+import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { inspectConversationBgState } from './bg-task-status.mjs';
 import { parsePbMap } from './lib/proto-wire.mjs';
 
@@ -25,19 +24,47 @@ const DEFAULT_STALL_THRESHOLD_MS = 180_000;
 const MAX_EFFECTIVE_STALL_MS = 300_000;
 const ORPHAN_QUIET_MS = 15_000;
 const ACTIVE_CACHE_TTL_MS = 1000;
+const MAX_METRICS_CACHE = 24;
+const MAX_SNAPSHOT_CACHE = 32;
+const MAX_SUMMARY_CACHE = 64;
 
 const cache = new Map();
+const dbSnapshotCache = new Map();
+const summaryLivenessCache = new Map();
+
+function setBoundedCache(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
 
 export function resetSubagentMetricsCache() {
   cache.clear();
+  dbSnapshotCache.clear();
+  summaryLivenessCache.clear();
 }
 
-export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUMMARIES_DB_PATH) {
+export function readConversationSummaryLiveness(
+  cascadeId,
+  summariesDbPath = SUMMARIES_DB_PATH,
+  { meta, DatabaseSyncImpl } = {}
+) {
   if (!cascadeId || !summariesDbPath || !UUID_RE.test(cascadeId)) return null;
-  const st = statSync(summariesDbPath, { throwIfNoEntry: false });
-  if (!st || !st.isFile()) return null;
+  const sumMeta = meta !== undefined ? meta : inspectSqliteFiles(summariesDbPath);
+  const sumCacheKey = `${summariesDbPath}|${cascadeId}`;
+  if (!sumMeta || sumMeta.size === 0) {
+    summaryLivenessCache.delete(sumCacheKey);
+    return null;
+  }
+  const hit = summaryLivenessCache.get(sumCacheKey);
+  if (hit && hit.stamp === sumMeta.stamp) {
+    return hit.value;
+  }
   try {
-    return withReadOnlyDb(summariesDbPath, (db) => {
+    const value = withReadOnlyDb(summariesDbPath, (db) => {
       const hasTable = Boolean(
         db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get()
       );
@@ -61,7 +88,13 @@ export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUM
       const statusStr = String(row.status || '');
       const isRunningStatus = !killed && /RUNNING|BUSY|CANCELING/i.test(statusStr);
       return { killed, notFullyIdle, isRunningStatus };
-    }, { tempCopyFallback: 'unc' });
+    }, {
+      meta: sumMeta,
+      tempCopyFallback: 'unc',
+      ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
+    });
+    setBoundedCache(summaryLivenessCache, sumCacheKey, { stamp: sumMeta.stamp, value }, MAX_SUMMARY_CACHE);
+    return value;
   } catch {
     return null;
   }
@@ -77,13 +110,6 @@ export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetSt
     const targets = Array.isArray(targetStepIndices)
       ? targetStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0)
       : [];
-    for (const idx of targets) {
-      const st = statSync(path.join(tasksDir, `task-${idx}.log`), { throwIfNoEntry: false });
-      if (!st || !st.isFile()) continue;
-      const mtimeMs = Math.floor(st.mtimeMs || 0);
-      const birthMs = Math.floor(st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0);
-      byStep.set(idx, { birthMs, mtimeMs });
-    }
     const names = readdirSync(tasksDir);
     let latestMtimeMs = 0;
     let earliestBirthMs = 0;
@@ -102,7 +128,9 @@ export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetSt
       const m = /^task-(\d+)\.log$/.exec(name);
       if (m) {
         const idx = Number(m[1]);
-        if (!byStep.has(idx)) byStep.set(idx, { birthMs: birth, mtimeMs: mtime });
+        if (!byStep.has(idx) || name === `task-${idx}.log`) {
+          byStep.set(idx, { birthMs: birth, mtimeMs: mtime });
+        }
       }
     }
     const targetSig = targets
@@ -151,8 +179,17 @@ function inferDefaultLimit(modelName) {
   return 512_000;
 }
 
-function readDbSnapshot(dbPath) {
-  return withReadOnlyDb(dbPath, (db) => {
+function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
+  const dbMeta = meta !== undefined ? meta : inspectSqliteFiles(dbPath);
+  if (!dbMeta || dbMeta.size === 0) {
+    dbSnapshotCache.delete(dbPath);
+    return { hasData: false, running: false };
+  }
+  const hit = dbSnapshotCache.get(dbPath);
+  if (hit && hit.stamp === dbMeta.stamp) {
+    return hit.snap;
+  }
+  const snap = withReadOnlyDb(dbPath, (db) => {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
@@ -240,7 +277,13 @@ function readDbSnapshot(dbPath) {
       calls,
       running,
     };
-  }, { tempCopyFallback: 'unc' });
+  }, {
+    meta: dbMeta,
+    tempCopyFallback: 'unc',
+    ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
+  });
+  setBoundedCache(dbSnapshotCache, dbPath, { stamp: dbMeta.stamp, snap }, MAX_SNAPSHOT_CACHE);
+  return snap;
 }
 
 export function collectSubagentMetrics(payload = {}, opts = {}) {
@@ -254,10 +297,14 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const stallThresholdMs =
     Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
+  const { DatabaseSyncImpl } = opts;
 
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
-  const dbStamp = fileStamp(dbPath);
-  if (!dbStamp || dbStamp.size === 0n) {
+  const cacheKey = `${conversationsDir}|${brainDir || ''}|${summariesDbPath || ''}|${cascadeId}`;
+  const dbMeta = inspectSqliteFiles(dbPath);
+  if (!dbMeta || dbMeta.size === 0) {
+    dbSnapshotCache.delete(dbPath);
+    cache.delete(cacheKey);
     return {
       ok: true,
       cascadeId,
@@ -270,10 +317,11 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       bgTasks: [],
     };
   }
-  const walStamp = fileStamp(`${dbPath}-wal`);
-  const sumStamp = summariesDbPath ? fileStamp(summariesDbPath) : null;
-  const sumWalStamp = summariesDbPath ? fileStamp(`${summariesDbPath}-wal`) : null;
-  const bgState = inspectConversationBgState(cascadeId, { conversationsDir });
+  const sumMeta = summariesDbPath ? inspectSqliteFiles(summariesDbPath) : null;
+  const bgState = inspectConversationBgState(cascadeId, {
+    conversationsDir,
+    ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
+  });
   const rawBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks)
     ? bgState.tasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer')
     : [];
@@ -281,15 +329,12 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   const logActivity = inspectTaskLogActivity(cascadeId, brainDir, targetStepIndices);
 
   const stampKey = [
-    dbStamp.key,
-    walStamp && walStamp.size > 0n ? walStamp.key : 'no-wal',
-    sumStamp ? sumStamp.key : 'no-sum',
-    sumWalStamp && sumWalStamp.size > 0n ? sumWalStamp.key : 'no-sum-wal',
+    dbMeta.stamp,
+    sumMeta ? sumMeta.stamp : 'no-sum',
     logActivity.stampSig,
     stallThresholdMs,
   ].join('|');
 
-  const cacheKey = `${conversationsDir}|${brainDir || ''}|${summariesDbPath || ''}|${cascadeId}`;
   const cached = cache.get(cacheKey);
   const activeExpired =
     cached?.value?.activeBgCount > 0 && Math.abs(nowMs - cached.cachedAtNow) >= ACTIVE_CACHE_TTL_MS;
@@ -298,12 +343,15 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   }
 
   try {
-    const snap = readDbSnapshot(dbPath);
-    const summary = readConversationSummaryLiveness(cascadeId, summariesDbPath);
+    const snap = readDbSnapshot(dbPath, { meta: dbMeta, DatabaseSyncImpl });
+    const summary = readConversationSummaryLiveness(cascadeId, summariesDbPath, {
+      meta: sumMeta,
+      DatabaseSyncImpl,
+    });
 
     const llmRunning = Boolean(snap.running && !summary?.killed);
-    const dbMtimeMs = Math.floor(dbStamp.mtimeMs || 0);
-    const walMtimeMs = walStamp && walStamp.size > 0n ? Math.floor(walStamp.mtimeMs || 0) : 0;
+    const dbMtimeMs = Math.floor(dbMeta.mtimeMs || 0);
+    const walMtimeMs = dbMeta.walSize > 0 ? Math.floor(dbMeta.walMtimeMs || 0) : 0;
     const lastDbOrWalMtimeMs = Math.max(dbMtimeMs, walMtimeMs);
     const isOrphaned = Boolean(
       !llmRunning &&
@@ -377,9 +425,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       serverNowMs: nowMs,
       bgTasks: liveBgTasks,
     };
-    cache.delete(cacheKey);
-    cache.set(cacheKey, { key: stampKey, cachedAtNow: nowMs, value });
-    if (cache.size > 24) cache.delete(cache.keys().next().value);
+    setBoundedCache(cache, cacheKey, { key: stampKey, cachedAtNow: nowMs, value }, MAX_METRICS_CACHE);
     return value;
   } catch (err) {
     return cached?.value || { ok: false, error: String(err?.message || err) };

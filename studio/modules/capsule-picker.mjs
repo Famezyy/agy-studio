@@ -4,7 +4,7 @@
  * matching the Context and Speed pills in both Light and Dark modes.
  */
 
-import { isVisibleFast, markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
+import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
 
 export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
@@ -587,33 +587,46 @@ export function createCapsulePickerRuntime({
     if (typeof lastScheduleParent === 'function') lastScheduleParent();
   });
 
-  function isFooterLeftVisible(el) {
-    if (!el || !el.isConnected) return false;
-    // Narrow 2-row mode sets `display: contents` on div:first-child; measure its visible footer parent instead.
-    const parentHasRow2 = el.parentElement?.getAttribute?.('data-agy-has-row2') === 'true';
-    const boxEl = parentHasRow2 || getComputedStyle(el).display === 'contents' ? el.parentElement : el;
-    if (!isVisibleFast(boxEl)) return false;
-    const r = boxEl.getBoundingClientRect();
-    return !(
-      Math.min(r.bottom, innerHeight) <= Math.max(r.top, 0) ||
-      Math.min(r.right, innerWidth) <= Math.max(r.left, 0)
-    );
+  function isQuickVis(n) {
+    return Boolean(n && n.isConnected && !n.hidden && n.style?.display !== 'none' && n.style?.visibility !== 'hidden' && n.offsetParent !== null);
   }
 
-  function findEligibleFooterLefts() {
+  function isFooterLeftVisible(el, curRoute = '') {
+    if (!el || !el.isConnected || el.hidden || el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
+    const p = el.parentElement;
+    if (p && (p.hidden || p.style?.display === 'none' || p.style?.visibility === 'hidden')) return false;
+    const row2 = p?.getAttribute?.('data-agy-has-row2') === 'true';
+    const inst = instances.get(el);
+    if (inst?.hostEl?.isConnected && inst.visibleVerified && (!curRoute || inst.lastRoute === curRoute)) {
+      if ((row2 ? p : el).offsetParent !== null || (!row2 && p?.offsetParent !== null)) return true;
+      inst.visibleVerified = false;
+      return false;
+    }
+    const box =
+      row2 || (el.offsetParent === null && p && (p.offsetParent !== null || (typeof getComputedStyle === 'function' && getComputedStyle(el)?.display === 'contents')))
+        ? p
+        : el;
+    if (!isQuickVis(box)) return false;
+    const r = box.getBoundingClientRect();
+    const ok = !(Math.min(r.bottom, innerHeight) <= Math.max(r.top, 0) || Math.min(r.right, innerWidth) <= Math.max(r.left, 0));
+    if (ok && inst) inst.visibleVerified = true;
+    return ok;
+  }
+
+  function findEligibleFooterLefts(curRoute = '') {
     const excluded = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
     const results = [];
     for (const el of document.querySelectorAll('.agy-composer-footer > div:first-child')) {
       if (el.closest(excluded)) continue;
       if (!el.querySelector('button[data-testid="model-selector-trigger"]')) continue;
-      if (!isFooterLeftVisible(el)) continue;
+      if (!isFooterLeftVisible(el, curRoute)) continue;
       const isSide = Boolean(el.closest('[data-side-panel-composer], [data-testid="subagent-tab-composer"]'));
       const view = el.closest('[data-testid="conversation-view"]');
       if (!isSide && !view && !el.closest('[data-testid="agent-input-box"]')?.closest('[data-media-drop-scope]')) continue;
       results.push({ el, isSide, isProjectDetail: false });
     }
     const pdRight = document.querySelector('#ag-claude-projects-view[data-open="true"] .ag-pd-composer-right');
-    if (pdRight && pdRight.querySelector('button[data-ag-pd-model-trigger="true"]') && isVisibleFast(pdRight)) {
+    if (pdRight && pdRight.querySelector('button[data-ag-pd-model-trigger="true"]') && isQuickVis(pdRight)) {
       results.push({ el: pdRight, isSide: false, isProjectDetail: true });
     }
     return results;
@@ -719,8 +732,10 @@ export function createCapsulePickerRuntime({
         footerObs: inst?.footerObs || null,
         modelWrap: null,
         dirty: true,
+        visibleVerified: true,
         lastTrigger: null,
         lastTriggerText: '',
+        lastTriggerAttrSig: '',
         lastRoute: '',
         lastLang: '',
         lastPickerSyncTs: 0,
@@ -855,15 +870,16 @@ export function createCapsulePickerRuntime({
         shouldTeardownAll: instances.size > 0 || Boolean(document.querySelector('button[data-deck-model-bubble]')),
       };
     }
-    const eligible = findEligibleFooterLefts();
-    const curRoute = snapshot ? snapshot.pathname : (typeof location !== 'undefined' ? String(location.pathname || '') : '');
+    const curPath = snapshot ? snapshot.pathname : (typeof location !== 'undefined' ? String(location.pathname || '') : '');
     const curCid = snapshot ? snapshot.cid : getActiveRouteCid();
+    const curRoute = `${curPath}|${curCid}`;
+    const eligible = findEligibleFooterLefts(curRoute);
     const curLang = snapshot ? snapshot.langTag : (document.documentElement.getAttribute('data-ag-ux-lang') || '');
     const now = snapshot ? snapshot.now : Date.now();
     return {
       disabled: false,
       eligible,
-      curRoute: `${curRoute}|${curCid}`,
+      curRoute,
       curLang,
       now,
       curPrefs,
@@ -899,6 +915,9 @@ export function createCapsulePickerRuntime({
         footerLeft.querySelector('button[data-testid="model-selector-trigger"]') ||
         footerLeft.querySelector('button[data-ag-pd-model-trigger="true"]');
       const triggerText = trigger ? (trigger.textContent || '').trim() : '';
+      const triggerAttrSig = trigger
+        ? `${trigger.disabled ? '1' : '0'}|${trigger.getAttribute?.('aria-disabled') || ''}|${trigger.getAttribute?.('aria-label') || ''}|${trigger.getAttribute?.('title') || ''}`
+        : '';
       let panelOpen = false;
       try {
         panelOpen = Boolean(inst.rootEl.querySelector?.('.dk-model-options')?.matches?.(':popover-open'));
@@ -909,13 +928,13 @@ export function createCapsulePickerRuntime({
         inst.dirty ||
         inst.lastTrigger !== trigger ||
         inst.lastTriggerText !== triggerText ||
+        inst.lastTriggerAttrSig !== triggerAttrSig ||
         inst.lastRoute !== curRoute ||
         inst.lastLang !== curLang ||
-        (panelOpen && now - inst.lastPickerSyncTs >= 800) ||
-        now - inst.lastPickerSyncTs >= 2500;
+        (panelOpen && now - inst.lastPickerSyncTs >= 800);
 
       if (needsPickerSync) {
-        const scopedFind = () => (isFooterLeftVisible(footerLeft) ? footerLeft : null);
+        const scopedFind = () => (isFooterLeftVisible(footerLeft, curRoute) ? footerLeft : null);
         try {
           syncModelPicker(inst.rootEl, footerLeft, curPrefs, labels, scopedFind, settingsLabels);
           if (inst.rootEl._modelPicker) inst.rootEl._modelPicker.setBubble(true);
@@ -924,8 +943,10 @@ export function createCapsulePickerRuntime({
           console.warn('[agy-studio/picker] sync failed:', err);
         }
         inst.dirty = false;
+        inst.visibleVerified = true;
         inst.lastTrigger = trigger;
         inst.lastTriggerText = triggerText;
+        inst.lastTriggerAttrSig = triggerAttrSig;
         inst.lastRoute = curRoute;
         inst.lastLang = curLang;
         inst.lastPickerSyncTs = now;
@@ -935,7 +956,7 @@ export function createCapsulePickerRuntime({
         setAttr(inst.rootEl, 'data-dock-tier', dockTier);
       }
 
-      // Scoped strictly to native trigger button text/child mutations (never whole footer subtree)
+      // Scoped strictly to native trigger button text/child/attribute mutations (never whole footer subtree)
       if (trigger && inst.observedTrigger !== trigger && typeof MutationObserver === 'function') {
         if (inst.footerObs) {
           try { inst.footerObs.disconnect(); } catch {}
@@ -945,7 +966,13 @@ export function createCapsulePickerRuntime({
           inst.dirty = true;
           lastScheduleParent?.();
         });
-        inst.footerObs.observe(trigger, { subtree: true, characterData: true, childList: true });
+        inst.footerObs.observe(trigger, {
+          subtree: true,
+          characterData: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['disabled', 'aria-disabled', 'aria-label', 'title'],
+        });
       }
     }
   }

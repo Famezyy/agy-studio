@@ -30,7 +30,7 @@ export function createStepStreamModule(rt) {
   let lastStepTriggers = new Set();
   let timerIntervalId = null;
 
-  const codeFold = createCodeFoldController({ FEAT, L });
+  const codeFold = createCodeFoldController({ FEAT, L, hasDomInvalidator: () => Boolean(rtState.hasDomInvalidator) });
 
   function invalidateCachesForNode(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
@@ -47,6 +47,7 @@ export function createStepStreamModule(rt) {
       el.closest('button[data-testid="worked-for-collapsible"]');
     if (workedBtn) settledWorkedCache.delete(workedBtn);
     codeFold.invalidateCodeBlock(el);
+    eosLeakQuarantine?.invalidateNode?.(el);
   }
 
   function resolveScopeBucket(el, panes) {
@@ -123,6 +124,7 @@ export function createStepStreamModule(rt) {
   const eosLeakQuarantine = createEosLeakQuarantine({
     isEnabled: isQuarantineEosLeaksEnabled,
     L,
+    hasDomInvalidator: () => Boolean(rtState.hasDomInvalidator),
   });
 
   function findToolGroupFiberSteps(btn) {
@@ -862,6 +864,7 @@ export function createStepStreamModule(rt) {
     const ACTION_CARD_RE = /(?:^|\b)(?:Ran|Running)\b|已运行|正在运行|Exited with code/i;
     const turns = document.querySelectorAll('[data-testid="agent-response"]');
     const tailTurns = buildPerPaneTailSet(turns, panes, 2);
+    const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
     for (let ti = 0; ti < turns.length; ti += 1) {
       const turn = turns[ti];
       const isTail = tailTurns.has(turn) || activeLastTurns.has(turn);
@@ -870,18 +873,22 @@ export function createStepStreamModule(rt) {
       const childCount = turn.childElementCount;
       const firstChild = turn.firstElementChild;
       const lastChild = turn.lastElementChild;
-      const descCount = turn.getElementsByTagName ? turn.getElementsByTagName('*').length : 0;
-      const textLen = (turn.textContent || '').length;
       const cached = !isTail && !subActive ? settledTurnActionCache.get(turn) : null;
-      if (
+      let descCount = 0;
+      let textLen = 0;
+      let cacheHit = Boolean(
         cached &&
-        cached.childCount === childCount &&
-        cached.firstChild === firstChild &&
-        cached.lastChild === lastChild &&
-        cached.descCount === descCount &&
-        cached.textLen === textLen &&
-        cached.cards.every((c) => c.isConnected && !c.hasAttribute('data-maga-own') && !stepTriggers.has(c))
-      ) {
+          cached.childCount === childCount &&
+          cached.firstChild === firstChild &&
+          cached.lastChild === lastChild &&
+          cached.cards.every((c) => c.isConnected && !c.hasAttribute('data-maga-own') && !stepTriggers.has(c))
+      );
+      if (!trustDomInvalidator) {
+        descCount = turn.getElementsByTagName ? turn.getElementsByTagName('*').length : 0;
+        textLen = (turn.textContent || '').length;
+        cacheHit = cacheHit && cached.descCount === descCount && cached.textLen === textLen;
+      }
+      if (cacheHit) {
         for (const btn of cached.cards) {
           actionCards.add(btn);
           if (cached.wrapCandidates.has(btn) && btn.getAttribute('aria-expanded') !== 'true' && btn.parentElement) {
@@ -989,18 +996,19 @@ export function createStepStreamModule(rt) {
       '[data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"], [data-testid="system-message-row"], [data-testid="tool-group-collapsible"] + div, .context-scope-mention, [data-maga-own]';
     const stepNodes = document.querySelectorAll('[data-step-rows="true"] > [data-step-index]');
     const tailSteps = buildPerPaneTailSet(stepNodes, panes, 4);
+    const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
     for (let i = 0; i < stepNodes.length; i += 1) {
       const stepEl = stepNodes[i];
       const childCount = stepEl.childElementCount;
       const firstChild = stepEl.firstElementChild;
-      const descCount = stepEl.getElementsByTagName ? stepEl.getElementsByTagName('*').length : 0;
+      const descCount = trustDomInvalidator ? 0 : (stepEl.getElementsByTagName ? stepEl.getElementsByTagName('*').length : 0);
       const isTail = tailSteps.has(stepEl);
       const cached = !isTail ? stepRowCache.get(stepEl) : null;
       if (
         cached &&
         cached.childCount === childCount &&
         cached.firstChild === firstChild &&
-        cached.descCount === descCount
+        (trustDomInvalidator || cached.descCount === descCount)
       ) {
         if (cached.kind === 'prose' && cached.node?.isConnected && stepEl.contains(cached.node)) {
           continue;
@@ -1093,7 +1101,7 @@ export function createStepStreamModule(rt) {
       const childCount = row.childElementCount;
       const firstChild = row.firstElementChild;
       const lastChild = row.lastElementChild;
-      const descCount = row.getElementsByTagName ? row.getElementsByTagName('*').length : 0;
+      const descCount = trustDomInvalidator ? 0 : (row.getElementsByTagName ? row.getElementsByTagName('*').length : 0);
       const turn = row.closest ? row.closest('[data-testid="agent-response"]') : null;
       const isTail = tailRows.has(row) || Boolean(turn && activeLastTurns.has(turn));
       const cached = !isTail ? hasToolsRowCache.get(row) : null;
@@ -1102,7 +1110,7 @@ export function createStepStreamModule(rt) {
         cached.childCount === childCount &&
         cached.firstChild === firstChild &&
         cached.lastChild === lastChild &&
-        cached.descCount === descCount
+        (trustDomInvalidator || cached.descCount === descCount)
       ) {
         if (cached.hasTools) hasToolsRows.add(row);
         continue;
@@ -1211,8 +1219,9 @@ export function createStepStreamModule(rt) {
   function sync() {
     if (rtState.disposed) return;
     const panes = collectPanes();
+    const activeLastTurns = new Set(panes.filter((p) => p.isGenerating && p.lastTurn).map((p) => p.lastTurn));
+    const trustDomInvalidator = Boolean(rtState.hasDomInvalidator);
     if (FEAT.stepUnfold) {
-      const activeLastTurns = new Set(panes.filter((p) => p.isGenerating && p.lastTurn).map((p) => p.lastTurn));
       const workedBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
       const tailWorked = buildPerPaneTailSet(workedBtns, panes, 2);
       for (let bi = 0; bi < workedBtns.length; bi += 1) {
@@ -1221,33 +1230,38 @@ export function createStepStreamModule(rt) {
         const wrap = resolveWorkedStreamHost(btn);
         const panel = resolveWorkedPanel(btn);
         const exp = btn.getAttribute('aria-expanded');
-        const wrapDescCount = wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0;
-        const panelDescCount = panel && panel.getElementsByTagName ? panel.getElementsByTagName('*').length : 0;
-        const panelTextLen = panel ? (panel.textContent || '').length : 0;
         const cached = !isTail && !pendingProbes.has(btn) ? settledWorkedCache.get(btn) : null;
-        if (
+        const basicHit = Boolean(
           cached &&
-          cached.expanded === exp &&
-          cached.wrap === wrap &&
-          cached.panel === panel &&
-          cached.kind === workedKind.get(btn) &&
-          btn.hasAttribute('data-ag-inline-worked') &&
-          (!wrap ||
-            (wrap.hasAttribute('data-ag-inline-stream') &&
-              wrap.childElementCount === cached.wrapChildCount &&
-              wrapDescCount === cached.wrapDescCount)) &&
-          (!panel ||
-            (panel.childElementCount === cached.panelChildCount &&
-              panelDescCount === cached.panelDescCount &&
-              panelTextLen === cached.panelTextLen &&
-              !panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]'))) &&
-          !btn.classList?.contains?.('hidden') &&
-          !findWorkedCollapsibleFiberActive(btn) &&
-          !(cached.turn && activeLastTurns.has(cached.turn)) &&
-          !(cached.subConv && cached.subConv.getAttribute('data-agy-sub-active') === '1') &&
-          ((exp === 'false' && cached.kind === 'tools') || (exp === 'true' && cached.kind === 'prose'))
-        ) {
-          continue;
+            cached.expanded === exp &&
+            cached.wrap === wrap &&
+            cached.panel === panel &&
+            cached.kind === workedKind.get(btn) &&
+            btn.hasAttribute('data-ag-inline-worked') &&
+            (!wrap || (wrap.hasAttribute('data-ag-inline-stream') && wrap.childElementCount === cached.wrapChildCount)) &&
+            (!panel || panel.childElementCount === cached.panelChildCount) &&
+            !btn.classList?.contains?.('hidden') &&
+            !(cached.turn && activeLastTurns.has(cached.turn)) &&
+            !(cached.subConv && cached.subConv.getAttribute('data-agy-sub-active') === '1') &&
+            ((exp === 'false' && cached.kind === 'tools') || (exp === 'true' && cached.kind === 'prose'))
+        );
+        if (basicHit) {
+          if (trustDomInvalidator) {
+            continue;
+          }
+          const wrapDescCount = wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0;
+          const panelDescCount = panel && panel.getElementsByTagName ? panel.getElementsByTagName('*').length : 0;
+          const panelTextLen = panel ? (panel.textContent || '').length : 0;
+          if (
+            (!wrap || wrapDescCount === cached.wrapDescCount) &&
+            (!panel ||
+              (panelDescCount === cached.panelDescCount &&
+                panelTextLen === cached.panelTextLen &&
+                !panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]'))) &&
+            !findWorkedCollapsibleFiberActive(btn)
+          ) {
+            continue;
+          }
         }
 
         if (wrap) {
@@ -1314,10 +1328,10 @@ export function createStepStreamModule(rt) {
               expanded: postExp,
               kind: postKind,
               wrapChildCount: wrap ? wrap.childElementCount : 0,
-              wrapDescCount: wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0,
+              wrapDescCount: trustDomInvalidator ? 0 : (wrap && wrap.getElementsByTagName ? wrap.getElementsByTagName('*').length : 0),
               panelChildCount: postPanel ? postPanel.childElementCount : 0,
-              panelDescCount: postPanel && postPanel.getElementsByTagName ? postPanel.getElementsByTagName('*').length : 0,
-              panelTextLen: postPanel ? (postPanel.textContent || '').length : 0,
+              panelDescCount: trustDomInvalidator ? 0 : (postPanel && postPanel.getElementsByTagName ? postPanel.getElementsByTagName('*').length : 0),
+              panelTextLen: trustDomInvalidator ? 0 : (postPanel ? (postPanel.textContent || '').length : 0),
             });
           } else {
             settledWorkedCache.delete(btn);
@@ -1333,8 +1347,8 @@ export function createStepStreamModule(rt) {
     syncRunningToolIndicators(panes);
     syncActionCardFlags(panes, lastStepTriggers);
     syncInlinePillBoundaries();
-    syncCodeBlocks();
-    eosLeakQuarantine.sync();
+    syncCodeBlocks(activeLastTurns);
+    eosLeakQuarantine.sync({ activeLastTurns });
   }
 
   function dispose() {
@@ -1357,12 +1371,9 @@ export function createStepStreamModule(rt) {
     document.removeEventListener('click', onDocClick, true);
     restoreInlinePillBoundaries();
     document.querySelectorAll('.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer').forEach((el) => el.remove());
-    document.querySelectorAll('[data-maga-action-card]').forEach((el) => el.removeAttribute('data-maga-action-card'));
-    document.querySelectorAll('[data-maga-action-card-wrap]').forEach((el) => el.removeAttribute('data-maga-action-card-wrap'));
-    document.querySelectorAll('[data-maga-step-trigger]').forEach((el) => el.removeAttribute('data-maga-step-trigger'));
-    document.querySelectorAll('[data-maga-step-static]').forEach((el) => el.removeAttribute('data-maga-step-static'));
-    document.querySelectorAll('[data-maga-running]').forEach((el) => el.removeAttribute('data-maga-running'));
-    document.querySelectorAll('[data-maga-user-collapsed]').forEach((el) => el.removeAttribute('data-maga-user-collapsed'));
+    for (const attr of ['data-maga-action-card', 'data-maga-action-card-wrap', 'data-maga-step-trigger', 'data-maga-step-static', 'data-maga-running', 'data-maga-user-collapsed']) {
+      document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
+    }
     stepRowCache = new WeakMap();
     teardownWorkedInlineState();
   }

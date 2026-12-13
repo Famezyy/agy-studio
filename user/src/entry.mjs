@@ -135,6 +135,10 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
   function syncStepStream() {
     rafPending = false;
     if (rtState.disposed) return;
+    if (observer && !rtState.attachedKernel) {
+      const pending = observer.takeRecords();
+      if (pending && pending.length) handleImmediateMutation(pending);
+    }
     rtState.lastSyncTs = Date.now();
     stepStream.sync();
     metricsQuota.sync();
@@ -306,6 +310,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         attributes: true,
         attributeFilter: ['aria-expanded', 'class'],
       });
+      rtState.hasDomInvalidator = true;
     }
     syncStepStream();
     return true;
@@ -336,6 +341,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     attachKernel(kernel) {
       if (rtState.disposed || !kernel) return;
       rtState.attachedKernel = kernel;
+      rtState.hasDomInvalidator = true;
       observer?.disconnect();
       if (throttleTimer) {
         rt.cancelLater(throttleTimer);
@@ -345,6 +351,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     },
     detachKernel() {
       rtState.attachedKernel = null;
+      rtState.hasDomInvalidator = false;
     },
     handleImmediateMutation(mutations) {
       handleImmediateMutation(mutations);
@@ -360,6 +367,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     if (rtState.disposed) return;
     rtState.disposed = true;
     rtState.attachedKernel = null;
+    rtState.hasDomInvalidator = false;
     window.__ag_custom_js_mounted = false;
     if (pendingBodyReadyCleanup) {
       pendingBodyReadyCleanup();

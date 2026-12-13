@@ -66,9 +66,14 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[da
   animation: agOrbitSpin 1.05s linear infinite !important;
 }
 
-html[data-agy-perf="lite"] .ag-folder-orbit {
+html[data-agy-motion="off"] .ag-folder-orbit {
   animation: none !important;
-  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-folder-orbit {
+    animation: none !important;
+  }
 }
 
 .ag-folder-orbit::before,

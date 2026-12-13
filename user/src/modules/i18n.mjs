@@ -10,11 +10,12 @@ export function createI18nModule(rt) {
    *     - Toggling `i18n` in Settings immediately translates or restores all native Antigravity
    *       text nodes & title/placeholder/aria-label attributes with zero page reload.
    * ========================================================================== */
-  const UX_I18N_BASE_EXCLUDE =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
-  const UX_I18N_ATTR_EXCLUDE =
-    'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
+  const UX_I18N_COMMON_EXCLUDE =
+    'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="planner-response-text"], [data-lexical-editor="true"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
+  const UX_I18N_BASE_EXCLUDE = `${UX_I18N_COMMON_EXCLUDE}, textarea, input, [contenteditable="true"], [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title`;
+  const UX_I18N_ATTR_EXCLUDE = UX_I18N_COMMON_EXCLUDE;
   const UX_I18N_FAST_IGNORE_TAGS = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA', 'INPUT', 'STYLE', 'SCRIPT', 'NOSCRIPT']);
+  const UX_I18N_FAST_IGNORE_TESTIDS = new Set(['user-message-content', 'planner-response-text']);
   const UX_I18N_MIN_FLUSH_GAP_MS = 60;
   const UX_I18N_MAX_DIRTY_ROOTS = 256;
   const UX_I18N_SYNC_BURST_BUDGET = 2;
@@ -29,33 +30,41 @@ export function createI18nModule(rt) {
   let uxI18nDictRef = null;
   let uxI18nDictCi = null;
 
+  function isFastI18nIgnoredEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (UX_I18N_FAST_IGNORE_TAGS.has(el.tagName)) return true;
+    if (
+      el.hasAttribute?.('data-ag-i18n-ignore') ||
+      el.hasAttribute?.('data-maga-own') ||
+      el.hasAttribute?.('data-markdown-root') ||
+      el.getAttribute?.('contenteditable') === 'true' ||
+      el.getAttribute?.('data-lexical-editor') === 'true'
+    ) {
+      return true;
+    }
+    const tid = el.getAttribute?.('data-testid');
+    if (tid && UX_I18N_FAST_IGNORE_TESTIDS.has(tid)) return true;
+    const cl = el.classList;
+    if (
+      cl &&
+      (cl.contains('prose') ||
+        cl.contains('markdown') ||
+        cl.contains('monaco-editor') ||
+        cl.contains('monaco-diff-editor') ||
+        cl.contains('xterm') ||
+        cl.contains('agy-user-bubble'))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function isFastI18nIgnored(node) {
     let cur = node && (node.nodeType === 1 ? node : node.parentElement);
     const body = typeof document !== 'undefined' ? document.body : null;
     const docEl = typeof document !== 'undefined' ? document.documentElement : null;
     while (cur && cur.nodeType === 1) {
-      if (UX_I18N_FAST_IGNORE_TAGS.has(cur.tagName)) return true;
-      if (
-        cur.hasAttribute?.('data-ag-i18n-ignore') ||
-        cur.hasAttribute?.('data-maga-own') ||
-        cur.hasAttribute?.('data-markdown-root') ||
-        cur.getAttribute?.('contenteditable') === 'true' ||
-        cur.getAttribute?.('data-testid') === 'user-message-content'
-      ) {
-        return true;
-      }
-      const cl = cur.classList;
-      if (
-        cl &&
-        (cl.contains('prose') ||
-          cl.contains('markdown') ||
-          cl.contains('monaco-editor') ||
-          cl.contains('monaco-diff-editor') ||
-          cl.contains('xterm') ||
-          cl.contains('agy-user-bubble'))
-      ) {
-        return true;
-      }
+      if (isFastI18nIgnoredEl(cur)) return true;
       if (cur === body || cur === docEl) break;
       cur = cur.parentElement;
     }
@@ -326,20 +335,30 @@ export function createI18nModule(rt) {
     if (!root || !FEAT.i18n || rtState.disposed) return;
     if (!getUxI18nDict()) return;
     const exclSel = getUxI18nExcludeSelector();
+    let activeExclSel = exclSel;
+    if (activeExclSel !== UX_I18N_BASE_EXCLUDE) {
+      try {
+        const probe = root.nodeType === 1 ? root : root.parentElement;
+        if (probe && probe.matches) probe.matches(activeExclSel);
+      } catch {
+        activeExclSel = UX_I18N_BASE_EXCLUDE;
+      }
+    }
     const origMap = getOrigTextMap();
     const isExcluded = (el) => {
       if (!el || el.nodeType !== 1) return true;
+      if (isFastI18nIgnored(el)) return true;
       try {
-        return Boolean(el.closest(exclSel));
+        return Boolean(el.closest(activeExclSel));
       } catch {
         return Boolean(el.closest(UX_I18N_BASE_EXCLUDE));
       }
     };
     try {
-      const translateText = (node) => {
+      const translateText = (node, skipExcludeCheck = false) => {
         if (!node || node.nodeType !== 3) return;
         const p = node.parentElement;
-        if (!p || isExcluded(p)) return;
+        if (!p || (!skipExcludeCheck && isExcluded(p))) return;
         const cur = node.nodeValue;
         if (!cur) return;
         const rec = origMap.get(node);
@@ -356,13 +375,23 @@ export function createI18nModule(rt) {
       };
 
       if (root.nodeType === 3) {
-        translateText(root);
+        translateText(root, false);
         return;
       }
       if (root.nodeType === 1 && isExcluded(root)) return;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(n) {
+          if (n.nodeType === 1) {
+            if (isFastI18nIgnoredEl(n) || (n.matches && n.matches(activeExclSel))) {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_SKIP;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
       let node;
-      while ((node = walker.nextNode())) translateText(node);
+      while ((node = walker.nextNode())) translateText(node, true);
 
       const attrTargets = [];
       if (root.nodeType === 1 && root.matches && root.matches('[title], [placeholder], [aria-label]')) {

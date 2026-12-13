@@ -22,6 +22,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   const observedFooters = new Set();
   const observedWidths = new WeakMap();
   const layoutSigCache = new WeakMap();
+  let gapPxCache = new WeakMap();
   let wrappedEnsureMetricsPill = null;
   let metricsBusCleanup = null;
 
@@ -78,6 +79,9 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
         for (const entry of entries || []) {
           const w = Math.round(entry?.contentRect?.width || 0);
           if (w > 0 && entry.target) observedWidths.set(entry.target, w);
+          const lg = entry?.target?.children?.[0];
+          if (lg) gapPxCache.delete(lg);
+          if (entry?.target) gapPxCache.delete(entry.target);
         }
         if (resizeRafId) return;
         resizeRafId = requestAnimationFrame(() => {
@@ -175,10 +179,13 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
   function readComputedGapPx(el, fallback = 6) {
     if (!el || typeof getComputedStyle !== 'function') return fallback;
+    if (gapPxCache.has(el)) return gapPxCache.get(el);
     try {
       const cs = getComputedStyle(el);
       const raw = parseFloat(cs?.columnGap || cs?.gap || '');
-      return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+      const val = Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+      gapPxCache.set(el, val);
+      return val;
     } catch {
       return fallback;
     }
@@ -245,7 +252,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     return totalW > footerW - 2;
   }
 
-  function buildFooterLayoutSig(footer, leftGroup, footerW, hasSubChip, addCtxBtn, speedPill, targetTier = '') {
+  function buildFooterLayoutSig(footer, leftGroup, footerW, addCtxBtn, speedPill) {
     const pickerHost = leftGroup?.querySelector(':scope > [data-agy-picker-host="1"]');
     const strip = pickerHost?.shadowRoot?.getElementById('deck-metrics-strip');
     const modelBtn = strip?.querySelector('button.dk-pill[data-el="modelPicker"]');
@@ -270,7 +277,9 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     if (leftGroup) {
       for (const ch of leftGroup.children) {
         if (ch.hasAttribute('data-agy-sub-pill') || ch.id === 'agy-main-subagent-pill' || OWN_ROW1_PILL_IDS.has(ch.id)) {
-          pillSigs.push(`${ch.getAttribute('data-agy-sub-pill') || ch.id}:${ch.hidden ? '1' : '0'}:${ch.getAttribute('data-sig') || ''}`);
+          pillSigs.push(
+            `${ch.getAttribute('data-agy-sub-pill') || ch.id}:${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}:${ch.getAttribute('data-sig') || ''}`
+          );
         } else if (
           ch.id !== 'agy-capsule-picker-host' &&
           !ch.hasAttribute('data-agy-picker-host') &&
@@ -280,7 +289,9 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
           ch.getAttribute?.('data-deck-model-bubble') !== 'hidden' &&
           !ch.querySelector?.('button[data-deck-model-bubble="hidden"]')
         ) {
-          pillSigs.push(`extra:${ch.getAttribute('data-sig') || ch.textContent?.trim() || ''}`);
+          pillSigs.push(
+            `extra:${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}:${ch.getAttribute('data-sig') || ch.textContent?.trim() || ''}`
+          );
         }
       }
     }
@@ -293,7 +304,6 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
     return [
       footerW,
-      hasSubChip ? 1 : 0,
       modelLabel,
       modelOrch,
       modelEffort,
@@ -312,7 +322,6 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       curTier,
       stripTier,
       hasRow2,
-      targetTier,
     ].join('|');
   }
 
@@ -477,10 +486,8 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
         || (footer.nextElementSibling?.id === 'ag-live-metrics-pill' ? footer.nextElementSibling : null)
         || footer.parentElement?.querySelector?.(':scope > #ag-live-metrics-pill')
         || null;
-      const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn);
-      const targetTier = computeDockTier(footerW, hasSubChip);
       const sigW = splitAnimating ? Math.floor(footerW / 24) * 24 : footerW;
-      items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW, hasSubChip, targetTier });
+      items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW });
     }
     return { footers, items };
   }
@@ -490,7 +497,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     watchFooters(layoutData.footers);
 
     for (const item of layoutData.items) {
-      const { footer, leftGroup, addCtxBtn, speedPill, footerW, sigW, hasSubChip, targetTier } = item;
+      const { footer, leftGroup, addCtxBtn, speedPill, footerW, sigW } = item;
       const shell = footer.parentElement;
       if (shell && shell.tagName === 'DIV' && footer.closest?.('[data-testid="agent-input-box"]')) {
         setAttr(shell, 'data-maga-footer-shell', '1');
@@ -516,9 +523,12 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
         layoutSigCache.delete(footer);
       }
 
-      const prevSig = buildFooterLayoutSig(footer, leftGroup, sigW, hasSubChip, addCtxBtn, speedPill, targetTier);
+      // Short-circuit BEFORE any getBoundingClientRect / getComputedStyle / applyDockTier work
+      const prevSig = buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill);
       if (layoutSigCache.get(footer) === prevSig) continue;
 
+      const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn);
+      const targetTier = computeDockTier(footerW, hasSubChip);
       const prevTier = footer.getAttribute('data-agy-dock-tier') || '';
       const prevTierIdx = DOCK_TIERS.indexOf(prevTier);
       let tierIdx = DOCK_TIERS.indexOf(targetTier);
@@ -540,7 +550,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
       layoutSigCache.set(
         footer,
-        buildFooterLayoutSig(footer, leftGroup, sigW, hasSubChip, addCtxBtn, speedPill, targetTier)
+        buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill)
       );
 
       if (DOCK_TIERS[tierIdx] !== prevTier && typeof onTierChange === 'function') {
@@ -673,6 +683,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       footerResizeObs = null;
     }
     observedFooters.clear();
+    gapPxCache = new WeakMap();
     document.querySelectorAll('.agy-composer-footer[data-agy-dock-tier]').forEach((el) => {
       el.removeAttribute('data-agy-dock-tier');
       el.removeAttribute('data-agy-has-row2');

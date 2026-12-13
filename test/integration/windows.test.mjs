@@ -1559,10 +1559,11 @@ test('studio/tar-gz.mjs pure-Node ustar+PAX round-trips under non-ASCII paths an
   }
 });
 
-test('Windows perf lite mode disables inner-SVG animations, hidden sidebar animations, and remaining win32 backdrop blurs', async () => {
+test('Windows perf lite mode keeps visible sidebar status icons animating while stopping motion-off, hidden containers, outer halos, and win32 backdrop blurs', async () => {
   const { JSDOM } = await import('jsdom');
   const entrySrc = fs.readFileSync(path.join(REPO, 'studio', 'entry.mjs'), 'utf8');
   const sidebarProjCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
+  const sidebarRecentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
   const pickersTasksCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-pickers-tasks.css'), 'utf8');
   const overviewCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'overview-panel.css'), 'utf8');
   const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
@@ -1571,29 +1572,26 @@ test('Windows perf lite mode disables inner-SVG animations, hidden sidebar anima
 
   assert.match(entrySrc, /detectedPlatform === 'win32'[\s\S]*?setAttribute\('data-agy-perf', 'lite'\)/);
   assert.match(entrySrc, /removeAttribute\('data-agy-perf'\)/);
-
-  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+svg\[data-testid="status-task-running"\]\s+path[\s\S]*?animation:\s*none\s*!important;/);
-  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]:not\(\[data-agy-motion="off"\]\)\s+\.ag-run-ico[\s\S]*?animation:\s*agLiteStatusPulse/);
-  assert.match(sidebarProjCss, /html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
+  assert.doesNotMatch(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
+  assert.doesNotMatch(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
+  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none\s*!important;[\s\S]*?opacity:\s*0\s*!important;/);
+  assert.match(sidebarProjCss, /html\[data-agy-motion="off"\]\s+\.ag-folder-orbit[\s\S]*?html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
   assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
   assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
-  assert.match(
-    footerCapsulesCss,
-    /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none\s*!important;/
-  );
-
+  assert.match(footerCapsulesCss, /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none\s*!important;/);
   assert.match(customCss, /html\[data-agy-platform="win32"\]\s+\.ag-pinned-drag-ghost[\s\S]*?backdrop-filter:\s*none\s*!important;/);
   assert.match(gridModalCss, /html\[data-agy-platform="win32"\][\s\S]*?#ag-claude-project-modal[\s\S]*?backdrop-filter:\s*none\s*!important;/);
 
   const dom = new JSDOM(
     `<!doctype html><html data-agy-platform="win32" data-agy-perf="lite">
-      <head><style>${sidebarProjCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
+      <head><style>svg[data-testid="status-task-running"]{animation:nativeSpin 1s linear infinite;}\n${sidebarRecentsCss}\n${sidebarProjCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
       <body>
         <div data-testid="conversation-list-sidebar">
           <div data-ag-sb-hide-proj="1"><span class="rounded-full bg-current"></span><svg data-testid="status-task-running"><path></path></svg></div>
         </div>
+        <span class="ag-folder-orbit"></span>
         <span class="ag-run-ico ag-run-ico-subagent"><svg class="ag-run-svg"><g class="ag-run-bot-body"><path class="ag-run-bot-antenna"></path></g></svg></span>
-        <svg class="ag-pend-svg"></svg>
+        <svg class="ag-pend-svg ag-pend-svg-bell"><g class="ag-pend-bell-body"></g></svg>
         <svg id="visible-status-svg" data-testid="status-task-running"><path></path></svg>
         <div class="ag-pinned-drag-ghost"></div>
         <div id="ag-claude-project-modal"></div>
@@ -1602,16 +1600,21 @@ test('Windows perf lite mode disables inner-SVG animations, hidden sidebar anima
     { url: 'http://127.0.0.1/' }
   );
   const { document, getComputedStyle } = dom.window;
-  assert.equal(getComputedStyle(document.querySelector('.ag-run-bot-body')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('.ag-run-bot-antenna')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg path')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico')).animationName, 'agLiteStatusPulse');
+  assert.equal(getComputedStyle(document.querySelector('.ag-folder-orbit')).animationName, 'agOrbitSpin');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell .ag-pend-bell-body')).animationName, 'agPendBellRing');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'agRunBotFloat');
+  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'nativeSpin');
   assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] span')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"]')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('.ag-pinned-drag-ghost')).backdropFilter, 'none');
   assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'none');
+
+  document.documentElement.setAttribute('data-agy-motion', 'off');
+  assert.equal(getComputedStyle(document.querySelector('.ag-folder-orbit')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell .ag-pend-bell-body')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'none');
 });
 
 test('syncWinTopBarCssVar avoids redundant style mutations when value is unchanged', async () => {
