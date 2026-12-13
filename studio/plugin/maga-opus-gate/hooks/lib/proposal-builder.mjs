@@ -207,6 +207,7 @@ export function buildProposalRecord({
     recommendedTier: 'high',
     quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
+    ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] } : {}),
     downgradedTo: null,
     useFallback: false,
     fallbackModel: null,
@@ -222,8 +223,11 @@ export function buildProposalRecord({
 }
 
 const CODEX_RECEIPT_TTL_MS = 20 * 60 * 1000;
+const CODEX_AUTHORSHIP_TTL_MS = 6 * 60 * 60 * 1000;
 const CODEX_RECEIPT_TAIL_LINES = 64;
+const CODEX_TELEMETRY_TAIL_LINES = 128;
 const CODEX_RECEIPT_TAIL_MAX_BYTES = 128 * 1024;
+const CODEX_TELEMETRY_TAIL_MAX_BYTES = 256 * 1024;
 const MAX_CONSUMED_RECEIPT_IDS = 32;
 
 export function didCodexReviewFail(payload) {
@@ -483,6 +487,181 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     }
   }
   return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
+}
+
+function normRepoRelPath(rawPath, platform = process.platform) {
+  let s = String(rawPath || '').trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  s = s.replace(/^\/+/, '');
+  if (!s) return '';
+  return platform === 'win32' ? s.toLowerCase() : s;
+}
+
+function relPathMatchesOwnedEntry(normChanged, rawOwned, platform = process.platform) {
+  if (!normChanged) return false;
+  const raw = String(rawOwned || '').trim().replace(/\\/g, '/');
+  if (!raw) return false;
+  if (raw === '.' || raw === './') return true;
+  const isDirPrefix = raw.endsWith('/');
+  const normOwned = normRepoRelPath(raw, platform);
+  if (!normOwned) return false;
+  if (isDirPrefix) {
+    const prefix = normOwned.endsWith('/') ? normOwned : `${normOwned}/`;
+    return normChanged.startsWith(prefix);
+  }
+  return normChanged === normOwned;
+}
+
+/**
+ * Inspect recent `exec` / `resume` records in `${stateDir}/codex-telemetry.jsonl` to check
+ * whether any changed worktree-relative path overlaps a recent Codex write job's `changed_files`
+ * or `owned_files` within the same worktree (enforcing Author != Reviewer under split routing).
+ * Fail-soft: missing, unreadable, stale, or different-worktree records never throw or match.
+ */
+export function detectCodexAuthoredOverlap({
+  stateDir = '',
+  gitRoot = '',
+  changedRelPaths = [],
+  now = Date.now(),
+  ttlMs = CODEX_AUTHORSHIP_TTL_MS,
+  platform = process.platform,
+} = {}) {
+  const empty = { matched: false, matchedFiles: [], jobIds: [] };
+  if (!stateDir || !gitRoot || !Array.isArray(changedRelPaths) || changedRelPaths.length === 0) return empty;
+  const normalizedInputs = [];
+  for (const raw of changedRelPaths) {
+    const clean = sanitizePathDisplay(raw);
+    const norm = normRepoRelPath(clean, platform);
+    if (norm) normalizedInputs.push({ display: clean, norm });
+  }
+  if (normalizedInputs.length === 0) return empty;
+
+  const lines = readTailLines(
+    path.join(stateDir, 'codex-telemetry.jsonl'),
+    CODEX_TELEMETRY_TAIL_LINES,
+    CODEX_TELEMETRY_TAIL_MAX_BYTES
+  );
+  if (!lines.length) return empty;
+
+  const tsNow = Number(now) > 0 ? Number(now) : Date.now();
+  const effectiveTtl = Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0 ? Number(ttlMs) : CODEX_AUTHORSHIP_TTL_MS;
+  const canonDirKey = (dirPath) => {
+    const base = String(realpathSafe(dirPath) || dirPath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? base.toLowerCase() : normFsPathKey(base);
+  };
+  const canonTarget = canonDirKey(gitRoot);
+  const matchedFiles = [];
+  const seenFiles = new Set();
+  const jobIds = [];
+  const seenJobs = new Set();
+
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    let rec = null;
+    try {
+      rec = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const kind = String(rec.kind || '').trim().toLowerCase();
+    if (kind !== 'exec' && kind !== 'resume') continue;
+
+    const recTs = typeof rec.ts === 'number' ? rec.ts : Date.parse(String(rec.ts || ''));
+    if (!Number.isFinite(recTs) || tsNow - recTs > effectiveTtl) continue;
+
+    const recCwd = String(rec.cwd || rec.worktree_root || '').trim();
+    if (!recCwd) continue;
+    const canonRec = canonDirKey(recCwd);
+    let cwdMatches = canonRec === canonTarget;
+    if (!cwdMatches) {
+      const recGitRoot = findGitRootSync(recCwd);
+      if (recGitRoot && canonDirKey(recGitRoot) === canonTarget) cwdMatches = true;
+    }
+    if (!cwdMatches) continue;
+
+    const changedList = Array.isArray(rec.changed_files)
+      ? rec.changed_files.map((p) => normRepoRelPath(p, platform)).filter(Boolean)
+      : [];
+    const wroteAnything = rec.ok === true || Number(rec.changed_files_count) > 0 || changedList.length > 0;
+    const ownedList = wroteAnything && Array.isArray(rec.owned_files) ? rec.owned_files : [];
+    if (changedList.length === 0 && ownedList.length === 0) continue;
+
+    const changedSet = new Set(changedList);
+    let hitThisJob = false;
+    for (const item of normalizedInputs) {
+      const hit =
+        changedSet.has(item.norm) ||
+        ownedList.some((owned) => relPathMatchesOwnedEntry(item.norm, owned, platform));
+      if (hit) {
+        hitThisJob = true;
+        if (!seenFiles.has(item.norm) && matchedFiles.length < 16) {
+          seenFiles.add(item.norm);
+          matchedFiles.push(item.display);
+        }
+      }
+    }
+    if (hitThisJob) {
+      const jid = String(rec.job_id || rec.jobId || '').trim();
+      if (jid && !seenJobs.has(jid) && jobIds.length < 8) {
+        seenJobs.add(jid);
+        jobIds.push(jid);
+      }
+    }
+  }
+  return { matched: matchedFiles.length > 0, matchedFiles, jobIds };
+}
+
+/**
+ * Extract absolute file paths modified by a `codex_exec` / `codex_resume` PostToolUse event
+ * so Stop & pre-landing attribution tracks Codex-written files in the active conversation.
+ */
+export function extractCodexExecTouchedAbsFiles(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const rawArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+  const args = rawArgs.Arguments && typeof rawArgs.Arguments === 'object' ? rawArgs.Arguments : rawArgs;
+  const tr = payload.toolResult;
+  let structured = null;
+  for (const cand of [tr?.output, payload.output, tr?.content?.[0]?.text, tr]) {
+    const obj = parseStructuredJson(cand);
+    if (obj && (Array.isArray(obj.changed_files) || Array.isArray(obj.owned_files) || typeof obj.worktree_root === 'string')) {
+      structured = obj;
+      break;
+    }
+  }
+  const baseDir = String(structured?.worktree_root || structured?.cwd || args.cwd || payload.cwd || '').trim();
+  if (!baseDir) return [];
+  let rels = [];
+  if (Array.isArray(structured?.changed_files) && structured.changed_files.length > 0) {
+    rels = structured.changed_files;
+  } else if (Array.isArray(structured?.files_modified) && structured.files_modified.length > 0) {
+    rels = structured.files_modified;
+  } else if (!didCodexReviewFail(payload)) {
+    const owned = Array.isArray(structured?.owned_files)
+      ? structured.owned_files
+      : Array.isArray(args.owned_files)
+        ? args.owned_files
+        : [];
+    rels = owned.filter((p) => {
+      const s = String(p || '').trim().replace(/\\/g, '/');
+      return Boolean(s) && s !== '.' && s !== './' && !s.endsWith('/');
+    });
+  }
+  const absOut = [];
+  const seen = new Set();
+  const baseResolved = path.resolve(baseDir);
+  for (const rawRel of rels) {
+    const clean = String(rawRel || '').trim();
+    if (!clean) continue;
+    const candidate = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(baseResolved, clean);
+    const relCheck = path.relative(baseResolved, candidate);
+    if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+    const key = normFsPathKey(candidate);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    absOut.push(candidate);
+    if (absOut.length >= 64) break;
+  }
+  return absOut;
 }
 
 export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr) {

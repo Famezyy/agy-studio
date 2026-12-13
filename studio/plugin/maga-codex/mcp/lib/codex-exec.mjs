@@ -674,6 +674,8 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       provider_id: accessRoot.transport.providerId,
       is_third_party_relay: accessRoot.transport.isThirdPartyRelay,
       changed_files_count: delta.changedFiles.length,
+      owned_files: ownedCheck.normalized.slice(0, 64),
+      changed_files: delta.changedFiles.slice(0, 64),
       out_of_scope_count: audit.outOfScopeFiles.length,
       protected_path_violations_count: audit.protectedPathViolations.length,
       needs_audit: needsAudit,

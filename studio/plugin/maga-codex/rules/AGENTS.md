@@ -1,6 +1,6 @@
 <!-- BEGIN maga-codex-rule -->
 ## MAGA Codex (`maga-codex`)
 
-- **Strictly Opt-In**: Use `codex_review` or `codex_exec`/`codex_resume` ONLY on explicit user request or Review Gate selection. NEVER hijack routine `maga-fleet` tasks (`scout`/`runner`/`worker`/`verifier`).
-- **Isolation & Verification**: Load `codex-review`/`codex-exec` skill first; enforce `codexRelayAllowedRepos`, `codexExecEnabled`, and linked-worktree isolation; verify all diffs/tests locally.
+- **Opt-In / Policy Split**: Use `codex_review` or `codex_exec`/`codex_resume` on user request, Review Gate, or user-policy Pro split (mandatory `codex_quota` preflight). NEVER hijack `maga-fleet` (`scout`/`runner`/`worker`/`verifier`), UI/scaffolding, or host checks.
+- **Isolation**: Load `codex-review`/`codex-exec` skill first; enforce `codexRelayAllowedRepos`, `codexExecEnabled`, linked worktree + `owned_files`, and local diff/test verification.
 <!-- END maga-codex-rule -->
