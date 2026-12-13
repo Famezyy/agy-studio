@@ -11,6 +11,7 @@ const S_OV_HOST = '[data-testid="overview-panel-host"]';
 const S_CONV = '[data-testid="subagent-tab-conversation"]';
 const S_SCR = '.agy-scroll-bottom';
 const A_HANDOFF = 'data-agy-panel-handoff';
+const A_SET = 'data-agy-maga-settings-open';
 const V_RES = '--agy-hold-ov-reserve';
 const V_GUT = '--agy-hold-ov-gutter';
 const qs = (s, r = document) => r?.querySelector?.(s) || null;
@@ -85,6 +86,7 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   let restoreCid = '';
   let holdRes = '0px';
   let holdGut = '0px';
+  let holdTarget = null;
   let replaying = false;
   let bootedPreArm = false;
   let armedSplit = null;
@@ -100,7 +102,8 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
   let af = { cid: '', vp: null, detached: false, lastClickTs: 0, cleanup: null };
 
   const rootEl = () => document.documentElement;
-  const drawerOpen = () => Boolean(rootEl()?.hasAttribute?.('data-agy-maga-settings-open'));
+  const drawerOpen = () => Boolean(document.body?.hasAttribute?.(A_SET) || rootEl()?.hasAttribute?.(A_SET));
+  const hAttr = () => holdTarget?.getAttribute?.(A_HANDOFF) || qs(S_OV_HOST)?.getAttribute?.(A_HANDOFF) || '';
   const rKey = () => getActiveRouteCid() || '__current__';
   const resetHold = () => { restoreCid = ''; holdRes = '0px'; holdGut = '0px'; };
 
@@ -188,20 +191,22 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     for (const ms of [140, 360, 580]) later(() => syncSubagentAutoFollow(), ms, afTimers);
   }
 
+  const clrHold = (n) => { try { const s = n?.style; s?.removeProperty?.(V_RES); s?.removeProperty?.(V_GUT); n?.removeAttribute?.(A_HANDOFF); } catch {} };
+
   function setHoldCss(res, gut, attr) {
-    const r = rootEl();
-    if (!r) return;
+    const h = qs(S_OV_HOST);
+    if (res === null) {
+      const p = holdTarget; holdTarget = null; clrHold(p);
+      if (h && h !== p && h.hasAttribute?.(A_HANDOFF)) clrHold(h);
+      return;
+    }
+    const n = (res === undefined && holdTarget?.isConnected !== false && holdTarget) || h || document.body;
+    if (holdTarget && holdTarget !== n) clrHold(holdTarget);
+    if (!(holdTarget = n)) return;
     try {
-      const st = r.style;
-      if (res === null) {
-        st?.removeProperty?.(V_RES);
-        st?.removeProperty?.(V_GUT);
-        r.removeAttribute?.(A_HANDOFF);
-      } else {
-        st?.setProperty?.(V_RES, res);
-        st?.setProperty?.(V_GUT, gut);
-        if (attr) r.setAttribute?.(A_HANDOFF, attr);
-      }
+      const s = n.style;
+      if (res !== undefined) { s?.setProperty?.(V_RES, res); s?.setProperty?.(V_GUT, gut); }
+      if (attr) n.setAttribute?.(A_HANDOFF, attr);
     } catch {}
   }
 
@@ -284,7 +289,7 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     const ob = ovBtnEl();
     if (ob && isOverviewOpen()) { restoreCid = rKey(); safeClick(ob); prevOv = false; }
     const red = reducedMotion();
-    later(() => { rootEl()?.setAttribute?.(A_HANDOFF, 'ov-to-aux-opening'); openAction?.(); }, red ? 0 : 120, hTimers);
+    later(() => { setHoldCss(undefined, undefined, 'ov-to-aux-opening'); openAction?.(); }, red ? 0 : 120, hTimers);
     later(clearHandoff, red ? 60 : 640, hTimers);
   }
 
@@ -327,7 +332,7 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     const cid = getActiveRouteCid();
     if (!cid || autoOpened.has(cid) || isAuxPanelOpen()) return;
     if (!ignoreGuard && Date.now() < guardUntil) return;
-    if (hTimers.size > 0 || rootEl()?.hasAttribute?.(A_HANDOFF) || qs(`${S_SPLIT}[data-split-transition]`)) return;
+    if (hTimers.size > 0 || hAttr() || qs(`${S_SPLIT}[data-split-transition]`)) return;
     const ob = ovBtnEl();
     if (!ob || ob.disabled) return;
     const ctx = ovCtxInfo();
@@ -364,7 +369,7 @@ export function createPanelHandoffController({ studioPrefs, isDisposed, closeMen
     }
     if (now < guardUntil) return;
     if (auxOpened) {
-      if (rootEl()?.getAttribute?.(A_HANDOFF) === 'aux-to-ov-closing') clearHandoff();
+      if (hAttr() === 'aux-to-ov-closing') clearHandoff();
       if (ovOpen) {
         guardUntil = now + 500;
         ({ reserve: holdRes, gutter: holdGut } = readOvHold());

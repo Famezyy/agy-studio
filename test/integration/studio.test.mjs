@@ -38,6 +38,7 @@ function makeMockDomEnv({ pathname = '/c/chat-1', lang = 'en', width = 620 } = {
     const map = new Map();
     return {
       setProperty: (k, v) => map.set(k, v),
+      removeProperty: (k) => map.delete(k),
       getPropertyValue: (k) => map.get(k) || '',
       display: '',
       left: '',
@@ -901,10 +902,12 @@ test('footer-capsules.css scopes aux min-width outside active split transitions 
   assert.ok(css.includes('[data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child'));
   assert.ok(css.includes('@keyframes agyAuxReveal'));
   assert.ok(css.includes('@keyframes agySubSwapIn'));
-  assert.ok(css.includes('html[data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel'));
-  assert.ok(css.includes('html[data-agy-panel-handoff="aux-to-ov-closing"] [data-testid="overview-panel-host"]'));
-  assert.ok(css.includes('html[data-agy-panel-handoff="ov-to-aux-opening"] .animate-overview-panel'));
-  assert.ok(css.includes('html[data-agy-motion="reduced"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel'));
+  assert.ok(css.includes('[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel'));
+  assert.ok(css.includes('[data-testid="overview-panel-host"][data-agy-panel-handoff="aux-to-ov-closing"]'));
+  assert.ok(css.includes('[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-opening"] .animate-overview-panel'));
+  assert.ok(css.includes('html[data-agy-motion="reduced"] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel'));
+  assert.equal(css.includes('html[data-agy-panel-handoff'), false, 'handoff selectors must scope to overview-panel-host, never <html>');
+  assert.equal(css.includes('data-agy-panel-handoff^='), false, 'avoid slow attribute prefix selector on handoff state');
   assert.equal(css.includes('html[data-agy-motion="reduced"] html['), false);
   assert.ok(css.includes('--agy-hold-ov-reserve'));
   assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'));
@@ -1025,8 +1028,10 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.ok(env.doc.getElementById('agy-main-subagent-pill'), 'active subagent mounts main pill');
       rt.openSubagent('sub-1', 'Explorer');
 
-      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-closing');
-      assert.equal(env.doc.documentElement.style.getPropertyValue('--agy-hold-ov-reserve'), '336px');
+      assert.equal(ovHost.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-closing');
+      assert.equal(ovHost.style.getPropertyValue('--agy-hold-ov-reserve'), '336px');
+      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), null, 'handoff must never mutate <html>');
+      assert.equal(env.doc.documentElement.style.getPropertyValue('--agy-hold-ov-reserve'), '');
       assert.equal(ovClicks, 1, 'Overview should start closing immediately in phase 1');
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'false');
       assert.equal(auxClicks, 0, 'Aux panel must wait until phase 2 (~120ms) before opening');
@@ -1034,7 +1039,8 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.equal(resizeCalls.length, 0);
 
       await new Promise((r) => setTimeout(r, 150));
-      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-opening');
+      assert.equal(ovHost.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-opening');
+      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), null);
       assert.equal(env.loc.search, '?tab=subagent_convo__sub-1');
       assert.equal(auxClicks, 1);
       assert.equal(auxBtn.getAttribute('aria-expanded'), 'true');
@@ -1043,6 +1049,8 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
 
       // Wait for phase 2 handoff state cleanup (~640ms total -> wait another 530ms)
       await new Promise((r) => setTimeout(r, 530));
+      assert.equal(ovHost.getAttribute('data-agy-panel-handoff'), null);
+      assert.equal(ovHost.style.getPropertyValue('--agy-hold-ov-reserve'), '');
       assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), null);
 
       // Scenario B: Aux is open -> user clicks Overview toggle -> capture intercepts and closes Aux first while holding reserve
@@ -1050,8 +1058,9 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       const auxClicksBefore = auxClicks;
       dispatchUserClick(ovBtn);
       assert.equal(ovClicks, ovClicksBefore, 'Overview click must be intercepted while Aux is open');
-      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'aux-to-ov-closing');
-      assert.equal(env.doc.documentElement.style.getPropertyValue('--agy-hold-ov-reserve'), '336px');
+      assert.equal(ovHost.getAttribute('data-agy-panel-handoff'), 'aux-to-ov-closing');
+      assert.equal(ovHost.style.getPropertyValue('--agy-hold-ov-reserve'), '336px');
+      assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), null);
       assert.equal(auxClicks, auxClicksBefore + 1, 'Aux must start closing immediately');
       assert.equal(auxBtn.getAttribute('aria-expanded'), 'false');
 
@@ -1059,6 +1068,8 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.equal(ovClicks, ovClicksBefore + 1, 'Overview click replays smoothly after Aux exits');
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'true');
       await new Promise((r) => setTimeout(r, 310));
+      assert.equal(ovHost.getAttribute('data-agy-panel-handoff'), null);
+      assert.equal(ovHost.style.getPropertyValue('--agy-hold-ov-reserve'), '');
       assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), null);
 
       rt.dispose();
@@ -1492,7 +1503,10 @@ test('studio-settings drawer clears Windows topbar using --agy-drawer-top withou
     rt.openDrawer();
     const drawer = doc.getElementById('agy-maga-settings-drawer');
     assert.equal(drawer.style.getPropertyValue('--agy-drawer-top'), '78px');
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), '1');
+    assert.equal(doc.documentElement.getAttribute('data-agy-maga-settings-open'), null);
     rt.closeDrawer({ restore: false });
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), null);
     host.getBoundingClientRect = () => ({ left: 257, top: 40, right: 1912, bottom: 1024, width: 1655, height: 984 });
     rt.openDrawer();
     assert.equal(drawer.style.getPropertyValue('--agy-drawer-top'), '48px');
