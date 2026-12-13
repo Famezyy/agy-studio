@@ -9,7 +9,7 @@ Delegate bounded implementation or surgical refactoring tasks to local OpenAI Co
 
 ## Strict Opt-In & Non-Hijack Policy
 - **Opt-In Gate**: `codex_exec` and `codex_resume` fail closed unless `codexExecEnabled: true` in AGY Studio Settings (`studio-prefs.json`) or `AGY_CODEX_EXEC_ENABLED=1`.
-- **Never Hijack `maga-fleet`**: Only invoke `codex_exec` / `codex_resume` when the user explicitly requests Codex coding/execution — never substitute for routine `maga-fleet` `worker` or `runner` subagents.
+- **Smart-Split Boundary (Never Hijack `maga-fleet`)**: Invoke `codex_exec` / `codex_resume` only on explicit user request or when user global policy authorizes Pro-tier bounded delegation (`codexExecEnabled: true`, linked worktree, `owned_files` fenced). Never substitute for routine `maga-fleet` (`scout`/`runner`/`worker`/`verifier`), scaffolding, frontend/UI, small edits, or host-coupled verification; always supply exact `file:line` context & existing reusable helpers.
 
 ## Mandatory Safety & Isolation Rules
 1. **Preflight (`codex_status` + `codex_quota`)**:
@@ -17,7 +17,7 @@ Delegate bounded implementation or surgical refactoring tasks to local OpenAI Co
      - `exec_enabled.enabled === true`
      - `worktree_isolation.allowed === true` (linked Git worktree on a non-protected feature branch; `main`, `master`, `release/*`, and detached HEAD are always blocked)
      - `repo_access.allowed === true` (when using a third-party relay, the worktree/repo MUST be in `codexRelayAllowedRepos`; unlisted repos and `~/Research/**` are never auto-allowed)
-   - Optionally call `codex_quota` to inspect local spend telemetry and official ChatGPT rate limits (skipped automatically on third-party relays).
+   - Call `codex_quota` (**mandatory** for policy-authorized dispatch; optional for explicit user requests) to inspect local spend telemetry and official ChatGPT rate limits (skipped automatically on third-party relays). Policy-authorized dispatch MUST fail closed if `official_quota.available !== true`, `planType` is null/non-Pro, or remaining quota is below floor.
 2. **Scoped Dispatch (`codex_exec`)**:
    - Pass exact `cwd` (linked worktree path), explicit `owned_files` (worktree-relative files or trailing-`/` directory prefixes; new files not yet on disk are permitted if parent dirs stay inside the worktree without symlink escape), and a concrete task `prompt` with acceptance criteria & test expectations.
    - Codex runs strictly with `--sandbox workspace-write` and `approval_policy="never"` (never `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access`).
