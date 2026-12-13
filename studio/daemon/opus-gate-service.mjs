@@ -509,11 +509,13 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   const mode = normalizeReviewerModel(configuredModel, 'opus');
   if (mode !== 'split') return mode;
   const k = typeof kind === 'string' ? kind.trim().toLowerCase() : 'review';
-  if (SPLIT_CODEX_KINDS.has(k)) return 'codex';
+  if (SPLIT_CODEX_KINDS.has(k)) return opts?.codexAuthored === true ? 'opus' : 'codex';
   if (SPLIT_OPUS_KINDS.has(k)) return 'opus';
   const rawSubtype = typeof opts === 'string' ? opts : opts?.auditSubtype;
   const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
-  if ((k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype)) return 'codex';
+  if ((k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype)) {
+    return opts?.codexAuthored === true ? 'opus' : 'codex';
+  }
   return 'opus';
 }
 

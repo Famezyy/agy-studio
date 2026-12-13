@@ -81,10 +81,12 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   if (normModel === 'codex') return 'codex';
   const effectiveKind = resolveEffectiveCheckpointKind(normModel, kind, opts);
   if (OPUS_SPLIT_KINDS.has(effectiveKind)) return 'opus';
-  if (CODEX_SPLIT_KINDS.has(effectiveKind)) return 'codex';
+  if (CODEX_SPLIT_KINDS.has(effectiveKind)) {
+    return opts?.codexAuthored === true ? 'opus' : 'codex';
+  }
   const subtype = String(opts?.auditSubtype || '').trim().toLowerCase();
   if ((effectiveKind === 'review' || effectiveKind === 'stop') && CODEX_AUDIT_SUBTYPES.has(subtype)) {
-    return 'codex';
+    return opts?.codexAuthored === true ? 'opus' : 'codex';
   }
   return 'opus';
 }
@@ -194,10 +196,22 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
     typeof opts?.overrideModel === 'string' && opts.overrideModel.trim()
       ? normalizeReviewerModel(opts.overrideModel)
       : '';
+  const baseSplitTarget =
+    !rawOverride && configuredModel === 'split'
+      ? resolveCheckpointReviewer(configuredModel, opts?.kind, { ...opts, codexAuthored: false })
+      : '';
   const targetModel =
     rawOverride === 'opus' || rawOverride === 'codex'
       ? rawOverride
       : resolveCheckpointReviewer(configuredModel, opts?.kind, opts);
+  const authorOverride =
+    baseSplitTarget === 'codex' && targetModel === 'opus' && opts?.codexAuthored === true
+      ? 'codex_authored'
+      : '';
+  const codexAuthoredFiles =
+    authorOverride && Array.isArray(opts?.codexAuthoredFiles)
+      ? opts.codexAuthoredFiles.slice(0, 10)
+      : [];
   const spec = REVIEWER_MODELS[targetModel] || REVIEWER_MODELS.opus;
   const dispatchTool = spec.key === 'codex' ? 'codex_review' : 'swarm';
 
@@ -249,6 +263,7 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
     ...(quotaBlocked ? { reason: 'quota_blocked' } : {}),
     configuredModel,
     effectiveKind,
+    ...(authorOverride ? { authorOverride, codexAuthoredFiles } : {}),
     recommendedTier: 'high',
     reviewerModel: spec.key,
     effectiveModel: spec.key,

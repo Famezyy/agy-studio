@@ -3,7 +3,7 @@ import path from 'node:path';
 import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveAbsPath, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
 import { getActiveRung2Escalation } from '../lib/escalation.mjs';
 import { detectDiscussPendingMarker } from '../lib/conversation-state.mjs';
-import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, dismissProposalIfActive, evaluateCodexCompletion, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
+import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
 
@@ -124,14 +124,21 @@ export function evaluate(event, ctx) {
           !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
         ) {
           const changedRelPaths = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
+          const landingCodexOverlap =
+            prefs.opusGateModel === 'split'
+              ? detectCodexAuthoredOverlap({ stateDir, gitRoot: effectiveGitRoot || git.gitRoot || payload.cwd || '', changedRelPaths, now })
+              : { matched: false, matchedFiles: [], jobIds: [] };
           const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
             kind: 'risk',
             changedRelPaths,
             currentModelName: payload.modelName,
+            codexAuthored: landingCodexOverlap.matched,
+            codexAuthoredFiles: landingCodexOverlap.matchedFiles,
           });
           if (!isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
             const effKind = quotaPolicy.effectiveKind || 'risk';
-            const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
+            const authorNote = quotaPolicy.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
+            const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`;
             publishProposal(proposalsDir, cid, {
               kind: effKind, source: 'hook', reason, diffHash: landingHash,
               changedFiles: attr.stopFiles, changedLines: attr.stopLines,
@@ -205,6 +212,25 @@ export function evaluate(event, ctx) {
         } else if (codexRes.source !== 'none' || hadLog) {
           persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         }
+      } else if (hadLog) {
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      }
+      return null;
+    }
+
+    if (
+      mcpName === 'codex_exec' ||
+      mcpName === 'codex_resume' ||
+      mcpName.endsWith('_codex_exec') ||
+      mcpName.endsWith('_codex_resume')
+    ) {
+      const absFiles = extractCodexExecTouchedAbsFiles(payload);
+      if (absFiles.length > 0) {
+        fs.mkdirSync(pluginDataDir, { recursive: true });
+        const lines = absFiles.map((abs) =>
+          JSON.stringify({ abs, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '' })
+        );
+        fs.appendFileSync(touchLogFile, `${lines.join('\n')}\n`, 'utf8');
       } else if (hadLog) {
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       }
@@ -363,13 +389,23 @@ export function evaluate(event, ctx) {
 
     // Resolve each candidate's reviewer BEFORE applying self-skip & Stop priority (debug > plan > ui-review > risk).
     const riskChangedRel = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
+    const stopCodexOverlap =
+      prefs.opusGateModel === 'split' && (debugNotDismissed || riskEligible) && riskChangedRel.length > 0
+        ? detectCodexAuthoredOverlap({ stateDir, gitRoot: receiptRoot, changedRelPaths: riskChangedRel, now })
+        : { matched: false, matchedFiles: [], jobIds: [] };
     const candidates = [];
     if (debugNotDismissed) {
-      const qp = evaluateQuotaPolicy(prefs, quota, { kind: 'debug', currentModelName: payload.modelName });
+      const qp = evaluateQuotaPolicy(prefs, quota, {
+        kind: 'debug',
+        currentModelName: payload.modelName,
+        codexAuthored: stopCodexOverlap.matched,
+        codexAuthoredFiles: stopCodexOverlap.matchedFiles,
+      });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
+        const authorNote = qp.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
         candidates.push({
           kind: 'debug',
-          reason: `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)})`,
+          reason: `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)}${authorNote})`,
           quotaPolicy: qp,
         });
       }
@@ -389,15 +425,18 @@ export function evaluate(event, ctx) {
         kind: 'risk',
         changedRelPaths: riskChangedRel,
         currentModelName: payload.modelName,
+        codexAuthored: stopCodexOverlap.matched,
+        codexAuthoredFiles: stopCodexOverlap.matchedFiles,
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
         const effKind = qp.effectiveKind || 'risk';
+        const authorNote = qp.authorOverride === 'codex_authored' ? '; Codex-authored -> Opus' : '';
         candidates.push({
           kind: effKind,
           reason:
             effKind === 'ui-review'
               ? `UI-only high-risk changes (${attr.highRiskRel.slice(0, 3).join(', ')})`
-              : `High-risk file changes (${attr.highRiskRel.slice(0, 3).join(', ')})`,
+              : `High-risk file changes (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`,
           quotaPolicy: qp,
         });
       }

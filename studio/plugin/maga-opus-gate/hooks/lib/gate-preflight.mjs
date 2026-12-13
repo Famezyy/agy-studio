@@ -1,6 +1,6 @@
 import { findGitRootSync, inspectGitSummary, pruneDirFiles, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
-import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, persistConvState, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
+import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
 
 const VALID_KINDS = new Set([
@@ -57,6 +57,13 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     .map((s) => sanitizePathDisplay(s))
     .filter(Boolean)
     .slice(0, 10);
+  const cid = getSafeCid(params?.cid);
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const preGitRoot = effectiveCwd ? (findGitRootSync(effectiveCwd) || effectiveCwd) : '';
+  const codexOverlap =
+    prefs.opusGateModel === 'split' && fileList.length > 0 && preGitRoot
+      ? detectCodexAuthoredOverlap({ stateDir, gitRoot: preGitRoot, changedRelPaths: fileList, now })
+      : { matched: false, matchedFiles: [], jobIds: [] };
   const quota = resolveQuotaSnapshot(quotaFile);
   const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
     kind,
@@ -64,6 +71,8 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     auditSubtype: params?.auditSubtype,
     overrideModel: params?.overrideModel,
     currentModelName: params?.model,
+    codexAuthored: codexOverlap.matched,
+    codexAuthoredFiles: codexOverlap.matchedFiles,
   });
 
   if (isSelfOrHigherModel(quotaPolicy.reviewerModel, params?.model)) {
@@ -75,12 +84,10 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     return { action: 'skip', reason: 'checkpoint_disabled', kind, mode: prefs.opusGateMode };
   }
 
-  const cid = getSafeCid(params?.cid);
   if (cid && isChildConversation(cid, params, { conversationsDir })) {
     return { action: 'skip', reason: 'subagent_conversation', kind, mode: prefs.opusGateMode };
   }
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   const reasonText = sanitizePromptText(params?.reason || '', 220) || `Semantic ${effectiveKind} checkpoint`;
   const semanticHash = sha1Short(`${effectiveKind}|${reasonText}|${fileList.join(',')}`);
@@ -137,6 +144,9 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
     codexWeeklyPct: quota.codexWeeklyPct ?? null,
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
+    ...(quotaPolicy.authorOverride
+      ? { authorOverride: quotaPolicy.authorOverride, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
+      : {}),
   });
 
   if (prefs.opusGateMode === 'auto') {
