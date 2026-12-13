@@ -485,6 +485,9 @@ test('t0-guards enforces hard guards across bundled SSH flags, comment/cwd-aware
     'kubectl delete --wait -k ./overlay',
     'kubectl delete pod p -nprod',
     'kubectl delete pod,svc my-app',
+    'kubectl delete --wait service/web deployment/web',
+    'kubectl delete --wait deployment/web service/web',
+    'kubectl delete --wait configmap/train job/train',
     'kubectl delete pods --all',
     'kubectl delete pods -l app=train',
     'kubectl delete pvc data-0',
@@ -503,4 +506,6 @@ test('t0-guards enforces hard guards across bundled SSH flags, comment/cwd-aware
   assert.equal(evaluateT0CommandGuards("echo '$(rm -rf ~/.ssh)'", tmpRepo, {}, opts), null);
   assert.equal(evaluateT0CommandGuards('# $(scancel 42)\necho ok', tmpRepo, {}, opts), null);
   assert.equal(evaluateT0CommandGuards('kubectl delete configmap my-cm', tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('kubectl delete --wait service/web', tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('kubectl delete configmap pod', tmpRepo, {}, opts), null);
 });

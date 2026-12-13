@@ -823,18 +823,36 @@ function evaluateKubectlKill(cmdTokens) {
   }
   if ((positional[0] || '') !== 'delete') return null;
 
-  const targetSpec = positional[1] || '';
-  const slashIdx = targetSpec.indexOf('/');
-  const rawKindSpec = slashIdx >= 0 ? targetSpec.slice(0, slashIdx) : targetSpec;
-  const kindParts = rawKindSpec.split(',').map((k) => k.trim()).filter(Boolean);
-  const hasGuardedKind = kindParts.some((k) => Boolean(KUBECTL_KIND_CANON[k]));
-  const hitByFileOrBulk = !hasGuardedKind && hasBulkOrFile && targetSpec === '';
-  if (!hasGuardedKind && !hitByFileOrBulk) return null;
+  const operands = positional.slice(1);
+  let matchedKind = '';
+  if (operands.length > 0) {
+    const first = operands[0];
+    const firstKindSpec = first.includes('/') ? first.slice(0, first.indexOf('/')) : first;
+    const firstHit = firstKindSpec
+      .split(',')
+      .map((k) => k.trim())
+      .find((k) => Boolean(KUBECTL_KIND_CANON[k]));
+    if (firstHit) {
+      matchedKind = firstHit;
+    } else {
+      for (const op of operands.slice(1)) {
+        const sIdx = op.indexOf('/');
+        if (sIdx <= 0) continue;
+        const kind = op.slice(0, sIdx).trim();
+        if (KUBECTL_KIND_CANON[kind]) {
+          matchedKind = kind;
+          break;
+        }
+      }
+    }
+  }
+  const hitByFileOrBulk = !matchedKind && hasBulkOrFile && operands.length === 0;
+  if (!matchedKind && !hitByFileOrBulk) return null;
 
   return {
     ruleId: 't0_cluster_kill',
     decision: 'force_ask',
-    reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${rawKindSpec || 'resources'}\` will terminate live cluster resources. Confirm target before approving.`,
+    reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${matchedKind || 'resources'}\` will terminate live cluster resources. Confirm target before approving.`,
   };
 }
 
