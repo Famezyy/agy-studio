@@ -38,6 +38,9 @@ function defaultConvState() {
     lastVerdict: '',
     lastReviewerModel: '',
     lastReviewOutcome: '',
+    consecutiveCodexRevises: 0,
+    lastCodexReviseRoot: '',
+    codexEscalationRequired: false,
     consumedCodexReceiptIds: [],
     autoCalls: 0,
     execEpoch: 0,
@@ -76,6 +79,17 @@ export function loadConvState(pluginDataDir, cid) {
   if (!Number.isFinite(conv.execEpoch)) conv.execEpoch = 0;
   if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
   if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;
+  if (
+    typeof conv.consecutiveCodexRevises !== 'number' ||
+    !Number.isFinite(conv.consecutiveCodexRevises) ||
+    conv.consecutiveCodexRevises < 0
+  ) {
+    conv.consecutiveCodexRevises = 0;
+  } else {
+    conv.consecutiveCodexRevises = Math.floor(conv.consecutiveCodexRevises);
+  }
+  if (typeof conv.lastCodexReviseRoot !== 'string') conv.lastCodexReviseRoot = '';
+  conv.codexEscalationRequired = conv.codexEscalationRequired === true;
   ensureEscalationState(conv);
   ensureFleetNudgeState(conv);
   const hadLog = foldTouchLog(conv, touchLogFile);

@@ -470,7 +470,7 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
     const resumeCount = binding.resume_count || 0;
     const cumulativeInputTokens = binding.cumulative_input_tokens || 0;
     if (resumeCount >= maxRounds || cumulativeInputTokens >= maxTokens) {
-      const hint = 'Resume budget reached (max 2 resume rounds or 2M cumulative input tokens). Start a fresh ephemeral review (`ephemeral: true`) with a concise git diff scope instead.';
+      const hint = 'Resume budget reached (max 2 resume rounds or 2M cumulative input tokens). Escalate the concise file:line delta to review-opus to judge architecture redesign vs. downgrade/approve — do NOT restart an unbounded fresh ephemeral review loop.';
       return {
         ok: false,
         error: 'codex_resume_budget_exceeded',
@@ -478,6 +478,7 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
         session_id: sessionId,
         resume_count: resumeCount,
         cumulative_input_tokens: cumulativeInputTokens,
+        escalate: 'review-opus',
         hint,
         message: hint,
         binding,

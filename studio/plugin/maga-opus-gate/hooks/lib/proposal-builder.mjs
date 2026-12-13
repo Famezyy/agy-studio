@@ -280,6 +280,27 @@ function parseStructuredJson(raw) {
   return null;
 }
 
+function extractCodexErrorPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const tr = payload.toolResult;
+  const candidates = [tr?.output, payload.output, tr?.content?.[0]?.text, tr, payload];
+  for (const raw of candidates) {
+    const obj = parseStructuredJson(raw);
+    if (!obj) continue;
+    const err = String(obj.error || '').trim();
+    const code = String(obj.code || '').trim();
+    const escalate = String(obj.escalate || '').trim();
+    if (
+      err === 'codex_resume_budget_exceeded' ||
+      code === 'codex_resume_budget_exceeded' ||
+      escalate === 'review-opus'
+    ) {
+      return obj;
+    }
+  }
+  return null;
+}
+
 function extractCodexStructuredResult(payload) {
   if (!payload || typeof payload !== 'object') return null;
   const tr = payload.toolResult;
@@ -351,6 +372,15 @@ function readTailLines(filePath, maxLines = CODEX_RECEIPT_TAIL_LINES, maxBytes =
  */
 export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot = '', conv = null, now = Date.now(), opts = {} } = {}) {
   if (payload && didCodexReviewFail(payload)) {
+    const errObj = extractCodexErrorPayload(payload);
+    if (errObj) {
+      if (conv && typeof conv === 'object') {
+        conv.lastReviewerModel = 'codex';
+        conv.lastReviewOutcome = 'escalate_opus';
+        conv.codexEscalationRequired = true;
+      }
+      return { outcome: 'escalate_opus', escalate: 'review-opus', verdict: '', approved: false, source: 'payload' };
+    }
     if (conv && typeof conv === 'object') {
       conv.lastReviewerModel = 'codex';
       conv.lastReviewOutcome = 'failed';
@@ -367,13 +397,48 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     const mode = rawMode === 'analysis' || verdict === 'ALIGN' || verdict === 'CHALLENGE' ? 'analysis' : 'code_review';
     const blockingCount = countBlockingFindings(structured);
     const approved = mode !== 'analysis' ? (verdict === 'APPROVE' && blockingCount === 0) : verdict === 'ALIGN';
-    const outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
+    let outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
     const jobId = String(structured.job_id || structured.jobId || '').trim();
     if (jobId) markCodexReceiptConsumed(conv, jobId);
+    const isCodeReviewRevise =
+      mode === 'code_review' &&
+      !approved &&
+      verdict !== 'HOLD' &&
+      (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
     if (conv && typeof conv === 'object') {
       conv.lastVerdict = verdict;
       conv.lastReviewerModel = 'codex';
+      if (approved) {
+        conv.consecutiveCodexRevises = 0;
+        conv.lastCodexReviseRoot = '';
+        conv.codexEscalationRequired = false;
+      } else if (isCodeReviewRevise) {
+        const rootKey = gitRoot ? normFsPathKey(realpathSafe(gitRoot)) : '';
+        if (rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey) {
+          conv.consecutiveCodexRevises = 1;
+        } else {
+          conv.consecutiveCodexRevises = (Number(conv.consecutiveCodexRevises) || 0) + 1;
+        }
+        conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
+        if (conv.consecutiveCodexRevises >= 2) {
+          outcome = 'escalate_opus';
+          conv.codexEscalationRequired = true;
+        }
+      }
       conv.lastReviewOutcome = outcome;
+    }
+    if (outcome === 'escalate_opus') {
+      return {
+        outcome: 'escalate_opus',
+        escalate: 'review-opus',
+        consecutiveRevises: conv.consecutiveCodexRevises,
+        verdict,
+        mode,
+        blockingCount,
+        ...(jobId ? { jobId } : {}),
+        approved: false,
+        source: 'toolResult',
+      };
     }
     return {
       outcome,
@@ -454,11 +519,18 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
 
     if (r.ok === false || (typeof r.error === 'string' && r.error.trim())) {
       markCodexReceiptConsumed(conv, jobId);
+      const isEscalated =
+        String(r.error || '').trim() === 'codex_resume_budget_exceeded' ||
+        String(r.code || '').trim() === 'codex_resume_budget_exceeded' ||
+        String(r.escalate || '').trim() === 'review-opus';
       if (conv && typeof conv === 'object') {
         conv.lastReviewerModel = 'codex';
-        conv.lastReviewOutcome = 'failed';
+        conv.lastReviewOutcome = isEscalated ? 'escalate_opus' : 'failed';
+        if (isEscalated) conv.codexEscalationRequired = true;
       }
-      return { outcome: 'failed', verdict: '', jobId, approved: false, source: 'receipt' };
+      return isEscalated
+        ? { outcome: 'escalate_opus', escalate: 'review-opus', verdict: '', jobId, approved: false, source: 'receipt' }
+        : { outcome: 'failed', verdict: '', jobId, approved: false, source: 'receipt' };
     }
 
     const mode = String(r.mode || 'code_review').trim().toLowerCase();
@@ -471,17 +543,50 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
         conv.lastVerdict = 'APPROVE';
         conv.lastReviewerModel = 'codex';
         conv.lastReviewOutcome = 'approved';
+        conv.consecutiveCodexRevises = 0;
+        conv.lastCodexReviseRoot = '';
+        conv.codexEscalationRequired = false;
       }
       return { outcome: 'approved', verdict: 'APPROVE', mode, blockingCount: 0, jobId, approved: true, source: 'receipt' };
     }
 
     if (verdict === 'REVISE' || verdict === 'HOLD' || verdict === 'CHALLENGE' || (verdict === 'APPROVE' && blockingCount > 0)) {
       markCodexReceiptConsumed(conv, jobId);
-      const outcome = verdict === 'HOLD' ? 'held' : 'needs_revision';
+      let outcome = verdict === 'HOLD' ? 'held' : 'needs_revision';
+      const isCodeReviewRevise =
+        mode === 'code_review' &&
+        verdict !== 'HOLD' &&
+        (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
       if (conv && typeof conv === 'object') {
         conv.lastVerdict = verdict;
         conv.lastReviewerModel = 'codex';
+        if (isCodeReviewRevise) {
+          const rootKey = gitRoot ? normFsPathKey(realpathSafe(gitRoot)) : '';
+          if (rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey) {
+            conv.consecutiveCodexRevises = 1;
+          } else {
+            conv.consecutiveCodexRevises = (Number(conv.consecutiveCodexRevises) || 0) + 1;
+          }
+          conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
+          if (conv.consecutiveCodexRevises >= 2) {
+            outcome = 'escalate_opus';
+            conv.codexEscalationRequired = true;
+          }
+        }
         conv.lastReviewOutcome = outcome;
+      }
+      if (outcome === 'escalate_opus') {
+        return {
+          outcome: 'escalate_opus',
+          escalate: 'review-opus',
+          consecutiveRevises: conv.consecutiveCodexRevises,
+          verdict,
+          mode,
+          blockingCount,
+          jobId,
+          approved: false,
+          source: 'receipt',
+        };
       }
       return { outcome, verdict, mode, blockingCount, jobId, approved: false, source: 'receipt' };
     }
@@ -676,6 +781,9 @@ export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginD
   }
   conv.blockingPlanHash = '';
   conv.blockingLandingHash = '';
+  conv.consecutiveCodexRevises = 0;
+  conv.lastCodexReviseRoot = '';
+  conv.codexEscalationRequired = false;
   conv.planGateDeniedEpoch = conv.execEpoch;
   clearEscalationState(conv);
   if (git && attr) {

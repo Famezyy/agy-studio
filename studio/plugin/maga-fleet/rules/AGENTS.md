@@ -4,9 +4,9 @@
 If a subagent or swarm worker, do NOT spawn or call `swarm`.
 
 - **Roles (`invoke_subagent`, max 5; `maga-delegate`)**:
-  - `scout` (`flash`): `>=5`-file/unknown-path, log/CI, `search_web`/RO SSH.
+  - `scout` (`flash`): `>=5`-file/unknown-path, logs/CI, `search_web`/RO SSH.
   - `runner`/`worker` (`inherit`): `>=3`-try `run->fix` or anchor-rich disjoint edits.
-  - `verifier` (`inherit`): Scope/`run_id`/uncovered-AC only; skip if `runner` green + `codex_review`/`review-opus` runs; no test re-runs.
-- **Fan-Out & Lifecycle**: Fan out `2–4` parallel subagents for `>=2` clusters (`>=3` files/non-trivial). On `HANDOFF_NEEDED`/bloat, spawn a fresh 5-field relay child; `kill` failed child after reconciling state.
-- **Swarm** (`opus-gate` skill, or user `/swarm`): Pin `model` (`gemini-4-neon-high` authors, `gemini-4-carbon-high` verifiers); skip `workspace:"share"` on gitignored `.env`/data. Never create top-level Opus sessions; summon `review-opus` via `opus-gate`.
+  - `verifier` (`inherit`): Scope/`run_id`/uncovered-AC; skip if `runner` green + `codex_review`/`review-opus`; no test re-runs.
+- **Discipline & Fan-Out**: Single-wave PRs (`<=15` files); no `worker`s before user sign-off; review-fix runs targeted affected tests, full suite pre-land. Fan out `2-4` parallel children (`>=2` clusters); relay `HANDOFF_NEEDED`; `kill` failed children.
+- **Swarm** (`opus-gate` skill or user `/swarm`): Pin `model` (`gemini-4-neon-high` authors, `gemini-4-carbon-high` verifiers); skip `workspace:"share"` on `.env`/data; summon `review-opus` via `opus-gate`.
 <!-- END maga-fleet-rule -->

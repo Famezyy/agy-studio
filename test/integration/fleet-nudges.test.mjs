@@ -297,6 +297,39 @@ test('Exploration Nudge Reform: counts inline edit/write tools, auto-mutes after
   const plan = '1. Edit module A\n2. Run pytest tests/test_mod.py\n3. Verify logs across 4 files.';
   const overwrite = buildPlanDelegationOverwrite(plan);
   assert.match(overwrite?.plan || '', /Execution license:/);
+
+  // 7. Review-revision suppression: [MAGA Fleet · Exploration] is suppressed when lastReviewOutcome is needs_revision or escalate_opus
+  const tpReviewFix = path.join(env.root, 'explore-review-fix.jsonl');
+  fs.writeFileSync(
+    tpReviewFix,
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Fix P1 review finding' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        JSON.stringify({
+          step_index: i + 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'read_file', args: { Path: `/repo/mod/rev${i}.mjs` } }],
+        })
+      ),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  const convReviewFix = { lastReviewOutcome: 'needs_revision' };
+  assert.equal(
+    evaluateFleetPreInvocationNudge(convReviewFix, tpReviewFix, { cid: 'conv_review_fix_1' }),
+    null,
+    'Exploration nudge must be suppressed during needs_revision review-fix loop'
+  );
+  convReviewFix.lastReviewOutcome = 'escalate_opus';
+  assert.equal(
+    evaluateFleetPreInvocationNudge(convReviewFix, tpReviewFix, { cid: 'conv_review_fix_1' }),
+    null,
+    'Exploration nudge must be suppressed when escalate_opus is active'
+  );
+  convReviewFix.lastReviewOutcome = 'approved';
+  const afterApprove = evaluateFleetPreInvocationNudge(convReviewFix, tpReviewFix, { cid: 'conv_review_fix_1' });
+  assert.match(afterApprove?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
 });
 
 test('gate-check.mjs lazy role dispatch loads ONLY active event roles', async (t) => {

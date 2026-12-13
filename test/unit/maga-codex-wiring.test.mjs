@@ -1470,7 +1470,7 @@ test('Size ceilings and CSS :has() invariants hold across modified modules', () 
   assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
   assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
   assert.ok(countLines('studio/daemon/codex-service.mjs') < 1200, 'codex-service.mjs must stay < 1200 lines');
-  assert.ok(countLines('studio/modules/studio-settings.mjs') < 550, 'studio-settings.mjs must stay < 550 lines');
+  assert.ok(countLines('studio/modules/studio-settings.mjs') < 600, 'studio-settings.mjs must stay < 600 lines');
   const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');
 });

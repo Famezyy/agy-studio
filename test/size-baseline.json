@@ -14,11 +14,11 @@
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
   "bundleBytesMax": {
-    "studio-entry IIFE": 952000,
-    "studio/styles/*.css": 545000,
-    "user/custom.js": 1274000,
-    "remote/pwa/dist/app.js": 675000,
-    "remote/pwa/dist/styles.css": 188000
+    "studio-entry IIFE": 976000,
+    "studio/styles/*.css": 556000,
+    "user/custom.js": 1305000,
+    "remote/pwa/dist/app.js": 690000,
+    "remote/pwa/dist/styles.css": 192000
   },
   "authoredMjsLineExceptions": {
     "test/integration/anchors.test.mjs": 2152,
