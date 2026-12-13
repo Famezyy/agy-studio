@@ -41,7 +41,11 @@ export function getAppearanceEntrySummary(p, L) {
 }
 
 export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
-  const node = (tag, attrs, ...children) => h(tag, attrs ? { doc, ...attrs } : { doc }, ...children);
+  const el = (tag, attrs, ...children) => h(tag, attrs ? { doc, ...attrs } : { doc }, ...children);
+  const div = (className, ...children) => el('div', { className }, ...children);
+  const span = (className, ...children) => el('span', className ? { className } : null, ...children);
+  const actionBtn = (action, label, cls = '', extra = {}) => renderActionBtn(action, label, cls, extra, doc);
+  const section = (zh, en, children) => renderSectionL(L, zh, en, children, '', doc);
   const wp = p?.appearanceWallpaper || 'none';
   const [opacity, blur, dim] = SLIDER_SPECS.map(([key, , , , , , , , defVal]) => p?.[key] ?? defVal);
   const radius = p?.appearanceRadiusScale || 'default';
@@ -52,54 +56,41 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
   const hasCustom = Boolean(cache.hasCustom || thumbs.custom || wp === 'custom');
   const activeThumb = wp !== 'none' ? thumbs[wp] || appearance?.getCachedDataUrl?.(wp) || '' : '';
 
-  const renderTile = (id, label, thumb) => node(
-    'button',
-    {
-      type: 'button',
-      className: 'agy-ap-tile',
-      role: 'radio',
-      tabIndex: wp === id ? 0 : -1,
-      'data-ms-wp': id,
-      'aria-checked': wp === id,
-    },
-    id === 'none'
-      ? node('span', { className: 'agy-ap-tile-solid', 'aria-hidden': true })
-      : thumb
-        ? node('img', { className: 'agy-ap-tile-img', src: thumb, alt: '', 'aria-hidden': true })
-        : null,
-    node('span', { className: 'agy-ap-tile-label' }, label)
-  );
+  const renderTile = (id, label, img) =>
+    el(
+      'button',
+      { type: 'button', className: 'agy-ap-tile', role: 'radio', tabIndex: wp === id ? 0 : -1, 'data-ms-wp': id, 'aria-checked': wp === id },
+      id === 'none'
+        ? el('span', { className: 'agy-ap-tile-solid', 'aria-hidden': true })
+        : img
+          ? el('img', { className: 'agy-ap-tile-img', src: img, alt: '', 'aria-hidden': true })
+          : null,
+      span('agy-ap-tile-label', label)
+    );
 
-  const previewBanner = node(
+  const previewBanner = el(
     'div',
     {
       className: 'agy-ap-preview',
       'data-ap-preview': '1',
-      style: {
-        '--agy-ap-pv-opacity': (opacity / 100).toFixed(2),
-        '--agy-ap-pv-blur': `${blur}px`,
-        '--agy-ap-pv-dim': (dim / 100).toFixed(2),
-      },
+      style: { '--agy-ap-pv-opacity': (opacity / 100).toFixed(2), '--agy-ap-pv-blur': `${blur}px`, '--agy-ap-pv-dim': (dim / 100).toFixed(2) },
     },
-    activeThumb ? node('img', { className: 'agy-ap-preview-img', src: activeThumb, alt: '', 'aria-hidden': true }) : null,
-    activeThumb ? node('div', { className: 'agy-ap-preview-scrim', 'aria-hidden': true }) : null,
-    node(
-      'div',
-      { className: 'agy-ap-preview-chrome' },
-      node(
-        'div',
-        { className: 'agy-ap-preview-card' },
-        node('div', { className: 'agy-ap-preview-title' }, getWallpaperLabel(wp, L)),
-        node(
-          'div',
-          { className: 'agy-ap-preview-sub' },
+    activeThumb ? el('img', { className: 'agy-ap-preview-img', src: activeThumb, alt: '', 'aria-hidden': true }) : null,
+    activeThumb ? el('div', { className: 'agy-ap-preview-scrim', 'aria-hidden': true }) : null,
+    div(
+      'agy-ap-preview-chrome',
+      div(
+        'agy-ap-preview-card',
+        div('agy-ap-preview-title', getWallpaperLabel(wp, L)),
+        div(
+          'agy-ap-preview-sub',
           wp === 'none'
             ? L('原生纯色画布', 'Native solid canvas')
             : L(`不透明度 ${opacity}% · 模糊 ${blur}px · 对比度 ${dim}%`, `Opacity ${opacity}% · Blur ${blur}px · Contrast ${dim}%`)
         ),
-        node('span', { className: 'agy-ap-preview-pill' }, getAccentLabel(accent, L))
+        span('agy-ap-preview-pill', getAccentLabel(accent, L))
       ),
-      node('span', { className: 'agy-ap-drop-hint', 'data-ap-drop-hint': '1' }, L('拖拽 / 粘贴图片', 'Drop / Paste image'))
+      el('span', { className: 'agy-ap-drop-hint', 'data-ap-drop-hint': '1' }, L('拖拽 / 粘贴图片', 'Drop / Paste image'))
     )
   );
 
@@ -108,98 +99,54 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
   for (const [id, zh, en] of APPEARANCE_WALLPAPER_PRESETS) tiles.push(renderTile(id, L(zh, en), thumbs[id] || ''));
 
   const sliders = SLIDER_SPECS.map(([key, zhT, enT, zhD, enD, min, max, unit, defVal]) => {
-    const val = p?.[key] ?? defVal;
-    const title = L(zhT, enT);
-    return node(
-      'div',
-      { className: 'agy-ap-slider-row' },
-      node(
-        'div',
-        { className: 'agy-ap-slider-head' },
-        node('span', { className: 'agy-ms-row-title' }, title),
-        node('span', { className: 'agy-ap-slider-val', 'data-ms-ap-val': key }, `${val}${unit}`)
-      ),
-      node('input', {
-        type: 'range',
-        className: 'agy-ap-range',
-        min,
-        max,
-        step: 1,
-        value: val,
-        'data-ms-ap-range': key,
-        'data-ms-ap-unit': unit,
-        'aria-label': title,
-      }),
-      node('div', { className: 'agy-ms-row-desc' }, L(zhD, enD))
+    const val = p?.[key] ?? defVal, title = L(zhT, enT);
+    return div(
+      'agy-ap-slider-row',
+      div('agy-ap-slider-head', span('agy-ms-row-title', title), el('span', { className: 'agy-ap-slider-val', 'data-ms-ap-val': key }, `${val}${unit}`)),
+      el('input', { type: 'range', className: 'agy-ap-range', min, max, step: 1, value: val, 'data-ms-ap-range': key, 'data-ms-ap-unit': unit, 'aria-label': title }),
+      div('agy-ms-row-desc', L(zhD, enD))
     );
   });
 
-  const swatches = APPEARANCE_ACCENT_PRESETS.map(([id, zh, en, color]) => node(
-    'button',
-    {
-      type: 'button',
-      className: 'agy-ap-swatch',
-      role: 'radio',
-      tabIndex: accent === id ? 0 : -1,
-      'data-ms-seg-kind': 'studio',
-      'data-ms-seg-key': 'appearanceAccent',
-      'data-ms-seg-val': id,
-      'aria-checked': accent === id,
-    },
-    node('span', { className: 'agy-ap-swatch-dot', style: { backgroundColor: color }, 'aria-hidden': true }),
-    node('span', null, L(zh, en))
-  ));
+  const swatches = APPEARANCE_ACCENT_PRESETS.map(([id, zh, en, color]) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'agy-ap-swatch',
+        role: 'radio',
+        tabIndex: accent === id ? 0 : -1,
+        'data-ms-seg-kind': 'studio',
+        'data-ms-seg-key': 'appearanceAccent',
+        'data-ms-seg-val': id,
+        'aria-checked': accent === id,
+      },
+      el('span', { className: 'agy-ap-swatch-dot', style: { backgroundColor: color }, 'aria-hidden': true }),
+      span('', L(zh, en))
+    )
+  );
 
   return fragmentWithDoc(
     doc,
     previewBanner,
-    renderSectionL(
-      L,
-      '背景壁纸与自定义图片',
-      'Wallpaper Presets & Upload',
-      [
-        renderTools(
-          [
-            renderActionBtn('appearance-upload', L('上传本地图片', 'Upload Image'), '', {}, doc),
-            hasCustom ? renderActionBtn('appearance-clear-custom', L('删除自定义', 'Clear Custom'), 'is-danger', {}, doc) : null,
-            renderActionBtn('appearance-reset', L('恢复默认', 'Reset'), '', { style: { marginLeft: 'auto' } }, doc),
-            node('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', 'data-ms-ap-file': '1', hidden: true }),
-          ],
-          {},
-          doc
-        ),
-        node('div', { className: 'agy-ap-grid', role: 'radiogroup', 'aria-label': L('壁纸预设', 'Wallpaper presets') }, tiles),
-        renderNote(
-          L('支持拖拽或粘贴（⌘V / Ctrl+V）PNG / JPG / WebP（≤8 MB），保存在本机。', 'Drop or paste (Ctrl/⌘+V) PNG / JPG / WebP up to 8 MB, stored on this computer.'),
-          doc
-        ),
-      ],
-      '',
-      doc
-    ),
-    renderSectionL(L, '壁纸效果', 'Wallpaper effects', sliders, '', doc),
-    renderSectionL(
-      L,
-      '圆角与强调色',
-      'Corner radius & accent',
-      [
-        renderSegRowL(
-          L,
-          'appearanceRadiusScale',
-          '圆角尺度',
-          'Corner radius',
-          '调整面板、卡片、胶囊与输入框的圆角大小',
-          'Adjusts corner roundness across panels, cards, capsules, and inputs',
-          APPEARANCE_RADIUS_OPTIONS,
-          radius,
-          'studio',
-          false,
-          doc
-        ),
-        node('div', { className: 'agy-ap-swatches', role: 'radiogroup', 'aria-label': L('强调色', 'Accent') }, swatches),
-      ],
-      '',
-      doc
-    )
+    section('背景壁纸与自定义图片', 'Wallpaper Presets & Upload', [
+      renderTools(
+        [
+          actionBtn('appearance-upload', L('上传本地图片', 'Upload Image')),
+          hasCustom ? actionBtn('appearance-clear-custom', L('删除自定义', 'Clear Custom'), 'is-danger') : null,
+          actionBtn('appearance-reset', L('恢复默认', 'Reset'), '', { style: { marginLeft: 'auto' } }),
+          el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', 'data-ms-ap-file': '1', hidden: true }),
+        ],
+        {},
+        doc
+      ),
+      el('div', { className: 'agy-ap-grid', role: 'radiogroup', 'aria-label': L('壁纸预设', 'Wallpaper presets') }, tiles),
+      renderNote(L('支持拖拽或粘贴（⌘V / Ctrl+V）PNG / JPG / WebP（≤8 MB），保存在本机。', 'Drop or paste (Ctrl/⌘+V) PNG / JPG / WebP up to 8 MB, stored on this computer.'), doc),
+    ]),
+    section('壁纸效果', 'Wallpaper effects', sliders),
+    section('圆角与强调色', 'Corner radius & accent', [
+      renderSegRowL(L, 'appearanceRadiusScale', '圆角尺度', 'Corner radius', '调整面板、卡片、胶囊与输入框的圆角大小', 'Adjusts corner roundness across panels, cards, capsules, and inputs', APPEARANCE_RADIUS_OPTIONS, radius, 'studio', false, doc),
+      el('div', { className: 'agy-ap-swatches', role: 'radiogroup', 'aria-label': L('强调色', 'Accent') }, swatches),
+    ])
   );
 }

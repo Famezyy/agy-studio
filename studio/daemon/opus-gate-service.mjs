@@ -131,6 +131,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/git-landing.mjs',
   'hooks/lib/core.gen.mjs',
   'hooks/lib/escalation.mjs',
+  'hooks/lib/wait-estimator.mjs',
   'hooks/lib/fleet-nudges.mjs',
   'hooks/lib/child-budget.mjs',
   'hooks/lib/quota-probe.mjs',

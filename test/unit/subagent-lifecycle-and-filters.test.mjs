@@ -16,10 +16,21 @@ import { createMagaKernel } from '../../studio/core/kernel.mjs';
 import { resetBackgroundTaskStatusCache } from '../../studio/daemon/bg-task-status.mjs';
 import { buildDecisionInbox } from '../../studio/daemon/inbox-service.mjs';
 import { getOpusGateStatus, isSubagentConversationFromDb } from '../../studio/daemon/opus-gate-service.mjs';
-import { collectSubagentMetrics, resetSubagentMetricsCache } from '../../studio/daemon/subagent-metrics.mjs';
+import {
+  DEFAULT_LLM_SILENT_MS,
+  SILENT_CACHE_TTL_MS,
+  collectSubagentMetrics,
+  resetSubagentMetricsCache,
+} from '../../studio/daemon/subagent-metrics.mjs';
 import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
-import { buildSubagentMenu, renderSubTaskPill } from '../../studio/modules/subagent/pills.mjs';
-import { collectEnrichedChildren, createSubagentLifecycleStore, getSubagentDisplayMeta } from '../../studio/modules/subagent/state.mjs';
+import { buildSubagentMenu, renderSubSpeedPill, renderSubTaskPill } from '../../studio/modules/subagent/pills.mjs';
+import {
+  collectEnrichedChildren,
+  computeLiveTaskState,
+  createSubagentLifecycleStore,
+  getSubagentDisplayMeta,
+  isSubagentChildActive,
+} from '../../studio/modules/subagent/state.mjs';
 import {
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
@@ -995,4 +1006,378 @@ test('overview-panel.css aligns native collapsible sections (Artifacts, Subagent
   assert.match(css, /\[data-ag-ov-native-artifact="1"\] \{\s*order: 1;\s*flex-shrink: 0;/);
   assert.match(css, /\[data-ag-ov-native-tail="1"\]:not\(:empty\) \{\s*order: 3;\s*flex-shrink: 0;/);
   assert.match(css, /> div\.divide-y > :not\(\[data-ag-ov-native-artifact="1"\]\):not\(\[data-ag-ov-native-tail="1"\]\)/);
+});
+
+test('collectSubagentMetrics expires llmRunning cache on unchanged DB/WAL stamp, transitions to silent/done at >=15m, and recovers when DB/WAL advances', { skip: !DatabaseSync }, (t) => {
+  assert.equal(DEFAULT_LLM_SILENT_MS, 15 * 60 * 1000);
+  assert.equal(SILENT_CACHE_TTL_MS, 15_000);
+  resetSubagentMetricsCache();
+  resetBackgroundTaskStatusCache();
+
+  const root = makeTempDir('agy-sub-llm-silent-', t);
+  const convDir = path.join(root, 'conversations');
+  const brainDir = path.join(root, 'brain');
+  const sumDbPath = path.join(root, 'conversation_summaries.db');
+  fs.mkdirSync(convDir, { recursive: true });
+  fs.mkdirSync(brainDir, { recursive: true });
+
+  const cidSilent = '55555555-5555-4555-8555-555555555555';
+  const cidCorroborated = '66666666-6666-4666-8666-666666666666';
+  const cidMissing = '77777777-7777-4777-8777-777777777777';
+
+  const baseNow = 1_800_000_000_000;
+  const dbSilent = path.join(convDir, `${cidSilent}.db`);
+  const dbCorroborated = path.join(convDir, `${cidCorroborated}.db`);
+  // Latest step status=2 (LLM running), NO bg tasks (step_type=15, no run_command)
+  createMinimalConvDb(dbSilent, { stepIdx: 5, stepStatus: 2 });
+  createMinimalConvDb(dbCorroborated, { stepIdx: 5, stepStatus: 2 });
+  fs.utimesSync(dbSilent, new Date(baseNow - 10_000), new Date(baseNow - 10_000));
+  fs.utimesSync(dbCorroborated, new Date(baseNow - 10_000), new Date(baseNow - 10_000));
+
+  const sumDb = new DatabaseSync(sumDbPath);
+  try {
+    sumDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        status TEXT,
+        not_fully_idle INTEGER,
+        killed INTEGER
+      );
+    `);
+    sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(cidSilent, 'CASCADE_RUN_STATUS_RUNNING', 1, 0);
+    sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(cidCorroborated, 'CASCADE_RUN_STATUS_IDLE', 0, 0);
+  } finally {
+    sumDb.close();
+  }
+
+  // Missing DB returns hasData: false
+  const missingRes = collectSubagentMetrics(
+    { cascadeId: cidMissing },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow }
+  );
+  assert.equal(missingRes.ok, true);
+  assert.equal(missingRes.hasData, false);
+  assert.equal(missingRes.state, 'done');
+
+  let openCount = 0;
+  class CountingDb extends DatabaseSync {
+    constructor(loc, opts) {
+      openCount += 1;
+      super(loc, opts);
+    }
+  }
+
+  // 1. Initially running (activeBgCount === 0, silent for 10s < 15m)
+  const r1 = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow, DatabaseSyncImpl: CountingDb }
+  );
+  assert.equal(r1.ok, true);
+  assert.equal(r1.hasData, true);
+  assert.equal(r1.state, 'running');
+  assert.equal(r1.running, true);
+  assert.equal(r1.llmRunning, true);
+  assert.equal(r1.activeBgCount, 0);
+  assert.equal(r1.silentMs, 0);
+  assert.equal(r1.lastActivityMs, baseNow - 10_000);
+  assert.equal(r1.serverNowMs, baseNow);
+  const opensAfterCold = openCount;
+  assert.ok(opensAfterCold > 0);
+
+  // 2. Advance fake clock past 15m with UNCHANGED DB/WAL stamp -> cache MUST expire and transition to 'silent' with 0 SQLite re-opens
+  const tSilent = baseNow + DEFAULT_LLM_SILENT_MS;
+  const r2 = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tSilent, DatabaseSyncImpl: CountingDb }
+  );
+  assert.equal(r2.state, 'silent');
+  assert.equal(r2.running, false, 'silent must NOT be counted as running');
+  assert.equal(r2.llmRunning, false);
+  assert.equal(r2.hasData, true);
+  assert.equal(r2.silentMs, DEFAULT_LLM_SILENT_MS + 10_000);
+  assert.equal(r2.lastActivityMs, baseNow - 10_000);
+  assert.equal(r2.serverNowMs, tSilent);
+  assert.equal(openCount, opensAfterCold, 'cache expiry on unchanged DB must not re-open SQLite');
+
+  // 3. Within SILENT_CACHE_TTL_MS (15s), returns cached silent value; after >=15s, expires & advances silentMs
+  const r2Cached = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tSilent + 5_000, DatabaseSyncImpl: CountingDb }
+  );
+  assert.equal(r2Cached.serverNowMs, tSilent, 'silent cache holds within 15s TTL');
+
+  const r2Tick = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tSilent + SILENT_CACHE_TTL_MS, DatabaseSyncImpl: CountingDb }
+  );
+  assert.equal(r2Tick.state, 'silent');
+  assert.equal(r2Tick.serverNowMs, tSilent + SILENT_CACHE_TTL_MS);
+  assert.equal(r2Tick.silentMs, DEFAULT_LLM_SILENT_MS + 10_000 + SILENT_CACHE_TTL_MS);
+  assert.equal(openCount, opensAfterCold, 'silent 15s cache refresh on unchanged DB must not re-open SQLite');
+
+  // 4. Recovery: advancing DB mtime immediately recovers to 'running'
+  const tRecover = tSilent + 60_000;
+  fs.utimesSync(dbSilent, new Date(tRecover - 2_000), new Date(tRecover - 2_000));
+  const rRecover = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tRecover }
+  );
+  assert.equal(rRecover.state, 'running');
+  assert.equal(rRecover.running, true);
+  assert.equal(rRecover.llmRunning, true);
+  assert.equal(rRecover.silentMs, 0);
+  assert.equal(rRecover.lastActivityMs, tRecover - 2_000);
+
+  // 5. Corroborated terminal state: summaries DB says idle + !notFullyIdle -> transitions to 'done' instead of 'silent' at >=15m
+  const c1 = collectSubagentMetrics(
+    { cascadeId: cidCorroborated },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow }
+  );
+  assert.equal(c1.state, 'running');
+  const c2 = collectSubagentMetrics(
+    { cascadeId: cidCorroborated },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tSilent }
+  );
+  assert.equal(c2.state, 'done', 'summaries DB idle corroboration retires stuck LLM step to done');
+  assert.equal(c2.running, false);
+  assert.equal(c2.llmRunning, false);
+  assert.equal(c2.silentMs, 0);
+
+  // 6. Custom opts.llmSilentThresholdMs works
+  const cCustom = collectSubagentMetrics(
+    { cascadeId: cidSilent },
+    { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: tRecover + 40_000, llmSilentThresholdMs: 30_000 }
+  );
+  assert.equal(cCustom.state, 'silent');
+  assert.equal(cCustom.silentMs, 42_000);
+
+  resetSubagentMetricsCache();
+  resetBackgroundTaskStatusCache();
+});
+
+test('collectEnrichedChildren & lifecycle store enforce daemon authority, wake-after-done guard, unknown hasData fallback, and silent isolation', () => {
+  const now = 1_800_000_500_000;
+  const parentCid = 'parent-authority-1';
+
+  const reduxSummaries = {
+    'c-done-stale-redux': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      notFullyIdle: true,
+      lastModifiedTime: now - 30_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Stale Redux Worker', typeName: 'worker' } },
+    },
+    'c-unknown-db': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      notFullyIdle: true,
+      lastModifiedTime: now - 5_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Fresh Boot Worker', typeName: 'worker' } },
+    },
+    'c-woken': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      notFullyIdle: true,
+      lastModifiedTime: now - 1_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Woken Worker', typeName: 'worker' } },
+    },
+    'c-silent': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      notFullyIdle: true,
+      lastModifiedTime: now - 16 * 60_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Silent Zombie', typeName: 'worker' } },
+    },
+    'c-killed': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      killed: true,
+      lastModifiedTime: now - 10_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Killed Worker', typeName: 'worker' } },
+    },
+    'c-attn': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_WAITING',
+      waitingSteps: [{ stepIndex: 2 }],
+      lastModifiedTime: now - 20 * 60_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Waiting Question Worker', typeName: 'worker' } },
+    },
+    'c-bg': {
+      parentConversationId: parentCid,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      notFullyIdle: false,
+      lastModifiedTime: now - 40_000,
+      trajectoryMetadata: { subagentSpec: { role: 'Long BG Runner', typeName: 'runner' } },
+    },
+  };
+
+  const subCacheByCid = new Map([
+    ['c-done-stale-redux', { fetchedAt: now - 2_000, data: { ok: true, hasData: true, state: 'done', running: false, llmRunning: false, activeBgCount: 0, serverNowMs: now - 2_000 } }],
+    ['c-unknown-db', { fetchedAt: now - 1_000, data: { ok: true, hasData: false, state: 'done', running: false, llmRunning: false, activeBgCount: 0, serverNowMs: now - 1_000 } }],
+    ['c-woken', { fetchedAt: now - 5_000, data: { ok: true, hasData: true, state: 'done', running: false, llmRunning: false, activeBgCount: 0, serverNowMs: now - 5_000 } }],
+    ['c-silent', { fetchedAt: now - 3_000, data: { ok: true, hasData: true, state: 'silent', running: false, llmRunning: false, activeBgCount: 0, silentMs: 960_000, serverNowMs: now - 3_000 } }],
+    ['c-killed', { fetchedAt: now - 1_000, data: { ok: true, hasData: true, state: 'running', running: true, llmRunning: true, activeBgCount: 0, serverNowMs: now - 1_000 } }],
+    ['c-attn', { fetchedAt: now - 1_000, data: { ok: true, hasData: true, state: 'silent', running: false, llmRunning: false, activeBgCount: 0, silentMs: 1_200_000, serverNowMs: now - 1_000 } }],
+    ['c-bg', { fetchedAt: now - 2_000, data: { ok: true, hasData: true, state: 'bg-running', running: true, llmRunning: false, activeBgCount: 1, bgTasks: [{ elapsedMs: 60_000, silentMs: 5_000, effectiveStaleMs: 180_000, isStale: false }], serverNowMs: now - 2_000 } }],
+  ]);
+
+  const enriched = collectEnrichedChildren(parentCid, { reduxSummaries, subCacheByCid, now });
+  const byId = new Map(enriched.map((c) => [c.id, c]));
+
+  // (b) Substantive hasData: true, state: 'done' authoritatively clears stale Redux running: true
+  assert.equal(byId.get('c-done-stale-redux').running, false);
+  assert.equal(byId.get('c-done-stale-redux').state, 'done');
+  assert.equal(isSubagentChildActive(byId.get('c-done-stale-redux')), false);
+
+  // (c) hasData: false preserves Redux running: true (unknown DB)
+  assert.equal(byId.get('c-unknown-db').running, true);
+  assert.equal(byId.get('c-unknown-db').state, 'running');
+  assert.equal(isSubagentChildActive(byId.get('c-unknown-db')), true);
+
+  // (d) Wake-after-done: item.lastModifiedMs (now-1s) > serverNowMs+1s (now-4s) rejects stale cached 'done'
+  assert.equal(byId.get('c-woken').running, true);
+  assert.equal(byId.get('c-woken').state, 'running');
+
+  // (e) killed, needsAttention, and valid bgTasks are preserved cleanly
+  assert.equal(byId.get('c-killed').killed, true);
+  assert.equal(byId.get('c-killed').running, false);
+  assert.equal(byId.get('c-killed').state, 'killed');
+  assert.equal(isSubagentChildActive(byId.get('c-killed')), false);
+
+  assert.equal(byId.get('c-attn').needsAttention, true);
+  assert.equal(byId.get('c-attn').state, 'needs-attention');
+  assert.equal(byId.get('c-attn').silent, false);
+  assert.equal(isSubagentChildActive(byId.get('c-attn')), true);
+
+  assert.equal(byId.get('c-bg').bgRunning, true);
+  assert.equal(byId.get('c-bg').running, true);
+  assert.equal(byId.get('c-bg').state, 'bg-running');
+  assert.equal(byId.get('c-bg').elapsedMs, 62_000);
+  assert.equal(isSubagentChildActive(byId.get('c-bg')), true);
+
+  // (f) silent child excluded from active, retains silentMs (+live delta), exposed in classify().silent
+  const silentChild = byId.get('c-silent');
+  assert.equal(silentChild.running, false);
+  assert.equal(silentChild.silent, true);
+  assert.equal(silentChild.state, 'silent');
+  assert.equal(silentChild.silentMs, 963_000);
+  assert.equal(isSubagentChildActive(silentChild), false);
+
+  const liveSilent = computeLiveTaskState({ state: 'silent', silentMs: 900_000, activeBgCount: 0, llmRunning: true }, 4_000);
+  assert.equal(liveSilent.isSilent, true);
+  assert.equal(liveSilent.isLlm, false);
+  assert.equal(liveSilent.stateAttr, 'silent');
+  assert.equal(liveSilent.silentMs, 904_000);
+
+  const store = createSubagentLifecycleStore();
+  const classified = store.classify(enriched, { auxOpen: false, activeTabId: '' });
+  assert.deepEqual(
+    classified.active.map((c) => c.id).sort(),
+    ['c-attn', 'c-bg', 'c-unknown-db', 'c-woken']
+  );
+  assert.deepEqual(classified.silent.map((c) => c.id), ['c-silent']);
+  assert.equal(classified.history.some((c) => c.id === 'c-silent'), true);
+
+  // Only a silent child -> shouldShowMainPill MUST be false!
+  const onlySilent = store.classify([silentChild], { auxOpen: false, activeTabId: '' });
+  assert.equal(onlySilent.shouldShowMainPill, false);
+  assert.deepEqual(onlySilent.active, []);
+  assert.deepEqual(onlySilent.silent.map((c) => c.id), ['c-silent']);
+
+  // UI: menu renders silent row with subtle 'is-ready' dot + 'Silent 16m' (not 'Done' or 'is-alert'); speed pill suppresses fake 'Working…'
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  try {
+    const doc = dom.window.document;
+    const host = doc.createElement('div');
+    host.appendChild(buildSubagentMenu({ ...onlySilent, showHistory: true, doc }));
+    const dot = host.querySelector('.agy-sub-menu-dot');
+    assert.ok(dot?.classList.contains('is-ready'), 'silent menu dot uses subtle is-ready styling');
+    assert.equal(dot?.classList.contains('is-alert'), false);
+    assert.match(host.textContent || '', /Silent 16m|静默 16m/);
+
+    const spdEl = doc.createElement('span');
+    renderSubSpeedPill(spdEl, { state: 'silent', running: true, llmRunning: false, tps: null, ttft: null });
+    assert.equal(spdEl.hidden, true, 'silent state without tps/ttft must stay hidden rather than showing Working…');
+
+    const spdWithTps = doc.createElement('span');
+    renderSubSpeedPill(spdWithTps, { state: 'silent', running: true, llmRunning: true, tps: 30, ttft: 1.5 });
+    assert.equal(spdWithTps.hidden, false);
+    assert.equal(spdWithTps.getAttribute('data-agy-motion'), 'idle', 'silent speed pill stays idle');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('subagent-footer handles silent state cleanly: clears data-agy-sub-active, pauses 1s ticker, and low-frequency refreshes silent children', async () => {
+  await withJsdom(
+    `<!doctype html><html><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer"><div><button></button></div><div></div></div>
+      </div>
+      <button data-testid="toggle-aux-sidebar" aria-expanded="true"></button>
+      <div data-testid="aux-pane-split">
+        <div></div><div></div>
+        <div>
+          <div data-testid="subagent-tab-conversation" data-cascade-id="sub-silent-1" data-agy-sub-active="1"></div>
+          <div data-testid="subagent-tab-composer">
+            <div class="agy-composer-footer"><div><button></button><span class="native-chip">Worker</span></div><div></div></div>
+          </div>
+        </div>
+      </div>
+    </body></html>`,
+    'http://127.0.0.1/c/parent-silent?tab=subagent_convo__sub-silent-1',
+    async (win, doc) => {
+      const rpcCalls = [];
+      let currentState = 'silent';
+      win.__ag_last_metrics = {
+        cascadeId: 'parent-silent',
+        stats: {
+          children: [
+            { id: 'sub-silent-1', role: 'Quiet Worker', agentName: 'worker', running: true, lastModifiedMs: Date.now() - 20 * 60_000 },
+          ],
+        },
+      };
+      win.__agProjectCall = async (_action, payload) => {
+        rpcCalls.push(payload?.cascadeId);
+        return {
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4',
+          state: currentState,
+          running: currentState === 'running',
+          llmRunning: currentState === 'running',
+          activeBgCount: 0,
+          silentMs: currentState === 'silent' ? 960_000 : 0,
+          serverNowMs: Date.now(),
+          bgTasks: [],
+        };
+      };
+
+      const rt = createSubagentFooterRuntime({
+        motionThemes: () => ({ dotColorFor: () => '#4F46E5' }),
+        shortenModelName: (s) => s,
+        shortenEffortBadge: (s) => s,
+        studioPrefs: { get: () => ({ subagentFooterEnabled: true, motionLevel: 'off' }), subscribe: () => () => {} },
+      });
+      try {
+        rt.sync();
+        await new Promise((r) => setTimeout(r, 25));
+
+        const subConv = doc.querySelector('[data-testid="subagent-tab-conversation"]');
+        assert.equal(subConv.hasAttribute('data-agy-sub-active'), false, 'silent tab clears data-agy-sub-active');
+        assert.equal(doc.getElementById('agy-main-subagent-pill'), null, 'main pill hides when only child is silent');
+
+        const callsAfterFirst = rpcCalls.length;
+        assert.equal(callsAfterFirst, 1);
+
+        // Rapid re-syncs within 15s TTL must NOT spam RPC for silent child
+        rt.sync();
+        rt.sync();
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(rpcCalls.length, callsAfterFirst, 'silent child obeys 15s low-frequency refresh TTL');
+      } finally {
+        rt.dispose();
+      }
+    }
+  );
 });

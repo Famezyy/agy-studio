@@ -92,9 +92,10 @@ export function buildSubagentMenu({ active = [], history = [], auxOpen = false, 
     const meta = getSubagentDisplayMeta(ch);
     const cur = Boolean(auxOpen && ch.id === activeTabId);
     const act = isSubagentChildActive(ch);
+    const isSilent = Boolean(!ch.killed && !ch.needsAttention && (ch.silent || ch.state === 'silent'));
     const dot = ch.killed ? 'is-killed' : ch.needsAttention || ch.stale ? 'is-alert' : ch.bgRunning ? 'is-bg' : act ? 'is-run' : 'is-ready';
     const sm = Math.max(1, Math.round(Number(ch.silentMs || 0) / 60_000));
-    const statusText = ch.killed ? L('已终止', 'Cancelled') : ch.needsAttention ? L('待确认', 'Attention') : ch.stale ? L(`静默 ${sm}m`, `Silent ${sm}m`) : ch.bgRunning ? `${L('后台', 'BG')} ${fmtElapsed(ch.elapsedMs)}` : act ? L('运行中', 'Working') : L('已完成', 'Done');
+    const statusText = ch.killed ? L('已终止', 'Cancelled') : ch.needsAttention ? L('待确认', 'Attention') : ch.stale || isSilent ? L(`静默 ${sm}m`, `Silent ${sm}m`) : ch.bgRunning ? `${L('后台', 'BG')} ${fmtElapsed(ch.elapsedMs)}` : act ? L('运行中', 'Working') : L('已完成', 'Done');
 
     return h(
       'div',
@@ -225,7 +226,7 @@ export function renderSubCtxPill(el, data) {
 export function renderSubSpeedPill(el, data) {
   const tps = Number(data.tps);
   const hasTps = Number.isFinite(tps) && tps > 0;
-  const llm = Boolean(data.llmRunning ?? data.running);
+  const llm = data.state === 'silent' ? false : Boolean(data.llmRunning ?? data.running);
   const tier = !hasTps ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow';
   const motion = llm ? 'active' : 'idle';
   const ttft = Number.isFinite(data.ttft) ? `${data.isHold ? 'Hold' : 'TTFT'} ${data.ttft.toFixed(1)}s` : '';

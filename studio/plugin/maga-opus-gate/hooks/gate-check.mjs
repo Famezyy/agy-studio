@@ -58,32 +58,39 @@ export function clearGateState(params = {}, opts = {}) {
 export function evaluateSwarmModelDecl(args, opts) {
   return loadModSync('swarm-model-guard').evaluateSwarmModelDecl(args, opts);
 }
-export function isChildConversation(cid, payload = null, opts = {}) {
+export function resolveChildContext(cid, payload = null, opts = {}) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid) return false;
+  if (!safeCid) return { isChild: false, parentId: '', typeName: '' };
+  let isChild = false, parentId = '', typeName = '';
   if (payload && typeof payload === 'object') {
-    if (payload.isSubagent === true) return true;
+    if (payload.isSubagent === true) isChild = true;
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
-    if (rawParent && rawParent !== safeCid) return true;
+    if (rawParent && rawParent !== safeCid) { parentId = rawParent; isChild = true; }
+    typeName = String(payload.typeName || payload.agentName || payload.subagentSpec?.typeName || '').trim();
   }
-  const { conversationsDir } = resolvePaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return false;
+  if (isChild && (!opts.includeMeta || (parentId && typeName))) return { isChild, parentId, typeName };
+  const dbPath = path.join(resolvePaths(opts).conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return { isChild, parentId, typeName };
   try {
-    return Boolean(
-      withReadOnlySqliteImmutable(dbPath, (db) => {
-        const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-        if (!row?.data) return false;
-        const meta = parseProtoFields(row.data);
-        const pVal = meta.get(5), rVal = meta.get(6);
-        const parentId = pVal instanceof Uint8Array ? Buffer.from(pVal).toString('utf8').trim() : '';
-        const rootId = rVal instanceof Uint8Array ? Buffer.from(rVal).toString('utf8').trim() : '';
-        return Boolean(parentId || (rootId && rootId !== safeCid));
-      })
-    );
-  } catch {
-    return false;
-  }
+    withReadOnlySqliteImmutable(dbPath, (db) => {
+      const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+      if (!row?.data) return;
+      const meta = parseProtoFields(row.data);
+      const pVal = meta.get(5), rVal = meta.get(6), subVal = meta.get(8);
+      const dbParent = pVal instanceof Uint8Array ? Buffer.from(pVal).toString('utf8').trim() : '';
+      const dbRoot = rVal instanceof Uint8Array ? Buffer.from(rVal).toString('utf8').trim() : '';
+      if (dbParent && dbParent !== safeCid && !parentId) parentId = dbParent;
+      if ((dbParent && dbParent !== safeCid) || (dbRoot && dbRoot !== safeCid)) isChild = true;
+      if (!typeName && subVal instanceof Uint8Array) {
+        const tVal = parseProtoFields(subVal).get(1);
+        if (tVal instanceof Uint8Array) typeName = Buffer.from(tVal).toString('utf8').trim();
+      }
+    });
+  } catch {}
+  return { isChild, parentId, typeName };
+}
+export function isChildConversation(cid, payload = null, opts = {}) {
+  return resolveChildContext(cid, payload, opts).isChild;
 }
 export function evaluatePreflight(params = {}, opts = {}) {
   return loadModSync('gate-preflight').evaluatePreflight(params, opts, isChildConversation);
@@ -129,9 +136,10 @@ function prepareDispatch(payload, opts) {
   if (event === 'PreToolUse' && lowerTool === 'swarm') return { event, fallback, ctx, roles: ['swarm-model-guard'] };
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return { done: true, result: fallback };
-  if (isChildConversation(cid, payload, { conversationsDir: paths.conversationsDir })) {
+  const childCtx = resolveChildContext(cid, payload, { conversationsDir: paths.conversationsDir, includeMeta: true });
+  if (childCtx.isChild) {
     if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return { done: true, result: fallback };
-    Object.assign(ctx, { cid, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
+    Object.assign(ctx, { cid, childParentId: childCtx.parentId, childTypeName: childCtx.typeName, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
     return { event, fallback, ctx, roles: ['subagent-wait'], swallowErrors: true };
   }
   if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };

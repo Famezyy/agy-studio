@@ -30,9 +30,10 @@ You independently verify changes after `worker` or `runner` subagents complete w
 - **`FAIL`**: Scope violation, failing test or acceptance probe, or observed defect.
 
 ## Output Contract
-Return a structured receipt under **180 words** (and **<= 4096 chars** via `send_message` — never dump huge raw JSON or full logs into `send_message`; write bulky output to scratch and link the path):
+Return a structured receipt under **180 words** (and **<= 6144 chars** via `send_message` — strictly read-only: NEVER write scratch files or dump huge raw JSON/full logs; cite existing paths and reproducible read-only commands instead):
 - **Verdict**: `PASS` | `PARTIAL` | `FAIL`.
 - **AC Evidence Map**: per-AC status (`verified` / `unverified` / `failed`) with concrete observed evidence.
 - **Scope Check**: whether `git diff --name-only` matches expected scope (`file:line` for any unexpected diff or failure).
 - **Checks**: exact verification command(s)/probe(s) and observed pass/fail counts.
 - **Unverified / Risks**: every unverified AC, untested boundary/platform, remaining edge cases, or `none`.
+- **Delivery**: once `send_message` succeeds, do not repeat the receipt in your final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.

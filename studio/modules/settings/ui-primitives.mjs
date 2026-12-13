@@ -20,21 +20,26 @@ export const OPT_SEMI = ['semi', '提示', 'Suggest'];
 export const OPT_SEMI_AUTO = ['semi', '提示', 'Suggest'];
 export const OPT_AUTO_FULL = ['auto', '自动', 'Automatic'];
 
+const A11Y_ATTRS = ['data-ms-ai-input', 'data-ms-codex-input', 'data-ms-remote-input', 'data-ms-host'];
+const CTRL_SEL = 'input:not([type="hidden"]), select, textarea';
+const getAttr = (el, key) => el?.getAttribute?.(key);
+const setAttr = (el, key, val) => el.setAttribute(key, val);
+const divEl = (doc, className, ...children) => h('div', { className, doc }, ...children);
+const spanEl = (doc, className, ...children) => h('span', { className, doc }, ...children);
+const btnEl = (doc, attrs, ...children) => h('button', { ...attrs, doc, type: 'button' }, ...children);
+
 function safeIdToken(raw) {
   return String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
 }
 
 function stableA11yId(ctrl, prefix, title) {
   if (ctrl?.id) return ctrl.id;
-  const attrKey =
-    ctrl?.getAttribute?.('data-ms-ai-input') ||
-    ctrl?.getAttribute?.('data-ms-codex-input') ||
-    ctrl?.getAttribute?.('data-ms-remote-input') ||
-    ctrl?.getAttribute?.('data-ms-host') ||
+  const key =
+    A11Y_ATTRS.map((attr) => getAttr(ctrl, attr)).find(Boolean) ||
     (ctrl?.hasAttribute?.('data-ms-codex-repo-input') ? 'codex-repo' : '') ||
-    ctrl?.getAttribute?.('name') ||
+    getAttr(ctrl, 'name') ||
     '';
-  const seed = attrKey || String(title || '').trim();
+  const seed = key || String(title || '').trim();
   let hash = 0;
   for (let i = 0; i < seed.length; i++) hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
   return `agy-ms-${prefix}-${safeIdToken(seed) || 'f'}-${(hash >>> 0).toString(36)}`;
@@ -55,57 +60,49 @@ export function resolveSettingsScrollEl(hostEl, root, mode) {
   const parent = hostEl.parentElement;
   if (parent && parent.scrollTop > 0 && hostEl.scrollTop === 0) return parent;
   if (hostEl.scrollHeight > hostEl.clientHeight || hostEl.scrollTop > 0) return hostEl;
-  if (parent && parent.scrollHeight > parent.clientHeight) return parent;
-  return hostEl;
+  return parent && parent.scrollHeight > parent.clientHeight ? parent : hostEl;
 }
 
 export function applyToastAria(toastEl) {
   if (!toastEl) return;
-  toastEl.setAttribute('role', 'status');
-  toastEl.setAttribute('aria-live', 'polite');
-  toastEl.setAttribute('aria-atomic', 'true');
+  setAttr(toastEl, 'role', 'status');
+  setAttr(toastEl, 'aria-live', 'polite');
+  setAttr(toastEl, 'aria-atomic', 'true');
 }
 
 export function setDrawerAccessibility(el, hidden, ariaLabel) {
   if (!el) return;
-  if (ariaLabel) el.setAttribute('aria-label', ariaLabel);
+  if (ariaLabel) setAttr(el, 'aria-label', ariaLabel);
   if (hidden) {
-    el.setAttribute('aria-hidden', 'true');
-    el.setAttribute('inert', '');
-    el.inert = true;
+    setAttr(el, 'aria-hidden', 'true');
+    setAttr(el, 'inert', '');
   } else {
     el.removeAttribute('aria-hidden');
     el.removeAttribute('inert');
-    el.inert = false;
   }
+  el.inert = Boolean(hidden);
 }
 
-export function restoreSettingsScroll(hostEl, bodyEl, prevScrollEl, prevScrollTop, mode, preserveScroll) {
-  if (preserveScroll) {
-    if (prevScrollTop > 0) {
-      if (mode === 'drawer') bodyEl.scrollTop = prevScrollTop;
-      else if (prevScrollEl) prevScrollEl.scrollTop = prevScrollTop;
+export function restoreSettingsScroll(hostEl, bodyEl, prevEl, prevTop, mode, preserve) {
+  if (preserve) {
+    if (prevTop > 0) {
+      if (mode === 'drawer') bodyEl.scrollTop = prevTop;
+      else if (prevEl) prevEl.scrollTop = prevTop;
     }
     return;
   }
   if (mode === 'page') {
     if (hostEl) hostEl.scrollTop = 0;
     if (hostEl?.parentElement && hostEl.parentElement.scrollTop > 0) hostEl.parentElement.scrollTop = 0;
-  } else if (bodyEl) {
-    bodyEl.scrollTop = 0;
-  }
+  } else if (bodyEl) bodyEl.scrollTop = 0;
 }
 
 export function restoreDrawerFocus(drawerEl, lastFocus, triggerId) {
   const doc = drawerEl?.ownerDocument || (typeof document === 'object' ? document : null);
   if (!doc || !drawerEl?.contains?.(doc.activeElement)) return;
-  if (lastFocus && lastFocus.isConnected && !lastFocus.disabled) {
-    try { lastFocus.focus(); return; } catch {}
-  }
+  if (lastFocus && lastFocus.isConnected && !lastFocus.disabled) { try { lastFocus.focus(); return; } catch {} }
   const trig = doc.getElementById(triggerId);
-  if (trig && !trig.disabled) {
-    try { trig.focus(); return; } catch {}
-  }
+  if (trig && !trig.disabled) { try { trig.focus(); return; } catch {} }
   try { doc.activeElement?.blur?.(); } catch {}
 }
 
@@ -116,35 +113,29 @@ export function dismissSettingsPopovers(sourceId) {
     if (win?.dispatchEvent && CEv) win.dispatchEvent(new CEv('agy:close-floating-menus', { detail: { source: sourceId } }));
   } catch {}
   if (typeof document === 'undefined') return;
-  const MEv = document.defaultView?.MouseEvent || win?.MouseEvent || (typeof MouseEvent === 'function' ? MouseEvent : null);
-  const fire = (t) => {
-    try { if (MEv && document.body) document.body.dispatchEvent(new MEv(t, { bubbles: true, cancelable: true })); } catch {}
-  };
-  if (document.getElementById('agy-wt-menu')) { fire('mousedown'); document.getElementById('agy-wt-menu')?.remove(); }
-  const subMenu = document.querySelector('#agy-subagent-menu[data-open="1"]');
+  const doc = document;
+  const MEv = doc.defaultView?.MouseEvent || win?.MouseEvent || (typeof MouseEvent === 'function' ? MouseEvent : null);
+  const fire = (type) => { try { if (MEv && doc.body) doc.body.dispatchEvent(new MEv(type, { bubbles: true, cancelable: true })); } catch {} };
+  if (doc.getElementById('agy-wt-menu')) { fire('mousedown'); doc.getElementById('agy-wt-menu')?.remove(); }
+  const subMenu = doc.querySelector('#agy-subagent-menu[data-open="1"]');
   if (subMenu) { fire('click'); subMenu.removeAttribute('data-open'); }
-  const autoMenu = document.querySelector('#agy-autonomy-menu[data-open="true"], #agy-autonomy-menu[data-open="1"]');
+  const autoMenu = doc.querySelector('#agy-autonomy-menu[data-open="true"], #agy-autonomy-menu[data-open="1"]');
   if (autoMenu) {
     autoMenu.removeAttribute('data-open');
-    document.getElementById('agy-autonomy-pill')?.setAttribute?.('data-menu-open', '0');
+    doc.getElementById('agy-autonomy-pill')?.setAttribute?.('data-menu-open', '0');
   }
 }
 
 export const percentOptions = (vals) => vals.map((v) => [v, `${v}%`]);
 export const valueOptions = (vals) => vals.map((v) => [v, v]);
-export const mapLocalizedOptions = (L, opts) =>
-  opts.map(([v, z, e]) => [v, e === undefined ? z : L(z, e)]);
+export const mapLocalizedOptions = (L, opts) => opts.map(([v, z, e]) => [v, e === undefined ? z : L(z, e)]);
 
 export function renderCard(children, cls = '', doc) {
-  return h('div', { className: `agy-ms-card${cls ? ` ${cls}` : ''}`, doc }, children);
+  return divEl(doc, `agy-ms-card${cls ? ` ${cls}` : ''}`, children);
 }
 
 export function renderSection(title, children, cls = '', doc) {
-  return fragmentWithDoc(
-    doc,
-    h('div', { className: 'agy-ms-sec-hdr', doc }, title),
-    renderCard(children, cls, doc)
-  );
+  return fragmentWithDoc(doc, divEl(doc, 'agy-ms-sec-hdr', title), renderCard(children, cls, doc));
 }
 
 export function renderSectionL(L, zhTitle, enTitle, children, cls = '', doc) {
@@ -152,37 +143,31 @@ export function renderSectionL(L, zhTitle, enTitle, children, cls = '', doc) {
 }
 
 export function renderRowText(title, desc, doc, { titleId = '', descId = '' } = {}) {
-  return h(
-    'div',
-    { className: 'agy-ms-row-text', doc },
+  return divEl(
+    doc,
+    'agy-ms-row-text',
     h('div', { className: 'agy-ms-row-title', id: titleId || null, doc }, title),
     desc ? h('div', { className: 'agy-ms-row-desc', id: descId || null, doc }, desc) : null
   );
 }
 
 export function renderRow(children, cls = '', attrs = {}, doc) {
-  return h(
-    'div',
-    { ...attrs, className: `agy-ms-row${cls ? ` ${cls}` : ''}`, doc },
-    children
-  );
+  return h('div', { ...attrs, className: `agy-ms-row${cls ? ` ${cls}` : ''}`, doc }, children);
 }
 
 export function renderStackRow(title, desc, extra, doc) {
   const rowEl = renderRow([renderRowText(title, desc, doc), extra], 'is-stack', {}, doc);
   if (typeof rowEl.querySelectorAll === 'function') {
-    const ctrls = rowEl.querySelectorAll('input:not([type="hidden"]), select, textarea');
+    const ctrls = rowEl.querySelectorAll(CTRL_SEL);
     if (ctrls.length === 1) {
-      const ctrl = ctrls[0];
-      const titleNode = rowEl.querySelector('.agy-ms-row-title');
-      const descNode = rowEl.querySelector('.agy-ms-row-desc');
-      if (titleNode && !ctrl.getAttribute?.('aria-labelledby') && !ctrl.getAttribute?.('aria-label')) {
+      const ctrl = ctrls[0], titleNode = rowEl.querySelector('.agy-ms-row-title'), descNode = rowEl.querySelector('.agy-ms-row-desc');
+      if (titleNode && !getAttr(ctrl, 'aria-labelledby') && !getAttr(ctrl, 'aria-label')) {
         const baseId = stableA11yId(ctrl, 'row', title);
         if (!titleNode.id) titleNode.id = `${baseId}-lbl`;
-        ctrl.setAttribute('aria-labelledby', titleNode.id);
-        if (descNode && !ctrl.getAttribute?.('aria-describedby')) {
+        setAttr(ctrl, 'aria-labelledby', titleNode.id);
+        if (descNode && !getAttr(ctrl, 'aria-describedby')) {
           if (!descNode.id) descNode.id = `${baseId}-desc`;
-          ctrl.setAttribute('aria-describedby', descNode.id);
+          setAttr(ctrl, 'aria-describedby', descNode.id);
         }
       }
     }
@@ -191,52 +176,31 @@ export function renderStackRow(title, desc, extra, doc) {
 }
 
 export function renderDescRow(text, doc) {
-  return renderRow(h('div', { className: 'agy-ms-row-desc', doc }, text), '', {}, doc);
+  return renderRow(divEl(doc, 'agy-ms-row-desc', text), '', {}, doc);
 }
 
 export function renderField(title, desc, children, doc) {
-  const fieldEl = h('div', { className: 'agy-ms-field', doc }, children);
-  const ctrl =
-    typeof fieldEl.querySelector === 'function'
-      ? fieldEl.querySelector('input:not([type="hidden"]), select, textarea')
-      : null;
-  let titleEl;
-  let descEl = null;
+  const fieldEl = divEl(doc, 'agy-ms-field', children);
+  const ctrl = typeof fieldEl.querySelector === 'function' ? fieldEl.querySelector(CTRL_SEL) : null;
   if (ctrl && typeof fieldEl.insertBefore === 'function') {
-    const ctrlId = stableA11yId(ctrl, 'field', title);
-    if (!ctrl.id) ctrl.id = ctrlId;
-    titleEl = h('label', { className: 'agy-ms-row-title', for: ctrl.id, doc }, title);
+    if (!ctrl.id) ctrl.id = stableA11yId(ctrl, 'field', title);
+    const titleEl = h('label', { className: 'agy-ms-row-title', for: ctrl.id, doc }, title);
+    let descEl = null;
     if (desc) {
       const descId = `${ctrl.id}-desc`;
       descEl = h('div', { className: 'agy-ms-row-desc', id: descId, doc }, desc);
-      if (!ctrl.getAttribute?.('aria-describedby')) ctrl.setAttribute('aria-describedby', descId);
+      if (!getAttr(ctrl, 'aria-describedby')) setAttr(ctrl, 'aria-describedby', descId);
     }
     const first = fieldEl.firstChild;
     if (descEl) fieldEl.insertBefore(descEl, first);
     fieldEl.insertBefore(titleEl, descEl || first);
     return fieldEl;
   }
-  return h(
-    'div',
-    { className: 'agy-ms-field', doc },
-    h('div', { className: 'agy-ms-row-title', doc }, title),
-    desc ? h('div', { className: 'agy-ms-row-desc', doc }, desc) : null,
-    children
-  );
+  return divEl(doc, 'agy-ms-field', divEl(doc, 'agy-ms-row-title', title), desc ? divEl(doc, 'agy-ms-row-desc', desc) : null, children);
 }
 
 export function renderActionBtn(action, label, cls = '', attrs = {}, doc) {
-  return h(
-    'button',
-    {
-      ...attrs,
-      doc,
-      type: 'button',
-      className: `agy-ms-btn${cls ? ` ${cls}` : ''}`,
-      'data-ms-action': action,
-    },
-    label
-  );
+  return btnEl(doc, { ...attrs, className: `agy-ms-btn${cls ? ` ${cls}` : ''}`, 'data-ms-action': action }, label);
 }
 
 export function renderTools(children, attrs = {}, doc) {
@@ -244,54 +208,31 @@ export function renderTools(children, attrs = {}, doc) {
 }
 
 export function renderToolbar(text, action, btnLabel, doc) {
-  return h(
-    'div',
-    { className: 'agy-ms-toolbar', doc },
+  return divEl(
+    doc,
+    'agy-ms-toolbar',
     h('span', { className: 'agy-ms-row-desc', style: { margin: '0' }, doc }, text),
-    h('button', { type: 'button', className: 'agy-ms-link-btn', 'data-ms-action': action, doc }, btnLabel)
+    btnEl(doc, { className: 'agy-ms-link-btn', 'data-ms-action': action }, btnLabel)
   );
 }
 
 export function renderSegBtn(attrs, label, active, doc) {
-  return h(
-    'button',
-    {
-      ...attrs,
-      doc,
-      type: 'button',
-      className: 'agy-ms-seg-btn',
-      'aria-checked': active ? 'true' : 'false',
-    },
-    label
-  );
+  return btnEl(doc, { ...attrs, className: 'agy-ms-seg-btn', 'aria-checked': active ? 'true' : 'false' }, label);
 }
 
 export function renderSegGroup(ariaLabel, buttons, wrap = false, role = 'radiogroup', doc, extraAttrs = {}) {
-  return h(
-    'div',
-    {
-      ...extraAttrs,
-      doc,
-      className: `agy-ms-seg${wrap ? ' is-wrap' : ''}`,
-      role,
-      'aria-label': ariaLabel,
-    },
-    buttons
-  );
+  return h('div', { ...extraAttrs, doc, className: `agy-ms-seg${wrap ? ' is-wrap' : ''}`, role, 'aria-label': ariaLabel }, buttons);
 }
 
 export function renderSwitchRow(key, kind, title, desc, checked, doc) {
   const tok = `${safeIdToken(kind) || 'sw'}-${safeIdToken(key) || 'k'}`;
-  const titleId = `agy-ms-sw-${tok}-lbl`;
-  const descId = desc ? `agy-ms-sw-${tok}-desc` : '';
+  const titleId = `agy-ms-sw-${tok}-lbl`, descId = desc ? `agy-ms-sw-${tok}-desc` : '';
   return renderRow(
     [
       renderRowText(title, desc, doc, { titleId, descId }),
-      h(
-        'button',
+      btnEl(
+        doc,
         {
-          doc,
-          type: 'button',
           className: 'agy-ms-switch',
           role: 'switch',
           'data-ms-kind': kind,
@@ -311,77 +252,44 @@ export function renderSwitchRow(key, kind, title, desc, checked, doc) {
 }
 
 export function renderSwitchList(L, kind, items, doc) {
-  return items.map(([key, zhTitle, enTitle, zhDesc, enDesc, on]) =>
-    renderSwitchRow(key, kind, L(zhTitle, enTitle), zhDesc ? L(zhDesc, enDesc) : '', on, doc)
+  return items.map(([key, zhT, enT, zhD, enD, on]) =>
+    renderSwitchRow(key, kind, L(zhT, enT), zhD ? L(zhD, enD) : '', on, doc)
   );
 }
 
 export function renderSegRow(key, kind, title, desc, options, activeVal, wrap = false, doc) {
   const tok = `${safeIdToken(kind) || 'seg'}-${safeIdToken(key) || 'k'}`;
-  const titleId = `agy-ms-seg-${tok}-lbl`;
-  const descId = desc ? `agy-ms-seg-${tok}-desc` : '';
+  const titleId = `agy-ms-seg-${tok}-lbl`, descId = desc ? `agy-ms-seg-${tok}-desc` : '';
   const buttons = options.map(([val, lbl]) =>
-    renderSegBtn(
-      {
-        role: 'radio',
-        'data-ms-seg-kind': kind,
-        'data-ms-seg-key': key,
-        'data-ms-seg-val': val,
-      },
-      lbl,
-      activeVal === val,
-      doc
-    )
+    renderSegBtn({ role: 'radio', 'data-ms-seg-kind': kind, 'data-ms-seg-key': key, 'data-ms-seg-val': val }, lbl, activeVal === val, doc)
   );
   return renderRow(
-    [
-      renderRowText(title, desc, doc, { titleId, descId }),
-      renderSegGroup(title, buttons, wrap, 'radiogroup', doc, {
-        'aria-labelledby': titleId,
-        'aria-describedby': descId || null,
-      }),
-    ],
+    [renderRowText(title, desc, doc, { titleId, descId }), renderSegGroup(title, buttons, wrap, 'radiogroup', doc, { 'aria-labelledby': titleId, 'aria-describedby': descId || null })],
     wrap ? 'is-stack' : '',
     {},
     doc
   );
 }
 
-export function renderSegRowL(L, key, zhTitle, enTitle, zhDesc, enDesc, options, activeVal, kind = 'studio', wrap = false, doc) {
-  return renderSegRow(
-    key,
-    kind,
-    L(zhTitle, enTitle),
-    zhDesc ? L(zhDesc, enDesc) : '',
-    mapLocalizedOptions(L, options),
-    activeVal,
-    wrap,
-    doc
-  );
+export function renderSegRowL(L, key, zhT, enT, zhD, enD, options, activeVal, kind = 'studio', wrap = false, doc) {
+  return renderSegRow(key, kind, L(zhT, enT), zhD ? L(zhD, enD) : '', mapLocalizedOptions(L, options), activeVal, wrap, doc);
 }
 
 export function renderDrillRow(targetView, title, desc, summary, doc) {
-  return h(
-    'button',
-    { type: 'button', className: 'agy-ms-drill', 'data-ms-nav': targetView, doc },
+  return btnEl(
+    doc,
+    { className: 'agy-ms-drill', 'data-ms-nav': targetView },
     renderRowText(title, desc, doc),
-    h(
-      'span',
-      { className: 'agy-ms-drill-end', doc },
-      h('span', { className: 'agy-ms-summary', doc }, summary),
-      createChevRightIcon(doc)
-    )
+    spanEl(doc, 'agy-ms-drill-end', spanEl(doc, 'agy-ms-summary', summary), createChevRightIcon(doc))
   );
 }
 
 export function renderOptGroup(key, title, options, activeVal, cols, withOrchIcon = false, doc) {
   const labelId = `agy-ms-opt-${safeIdToken(key) || 'g'}-lbl`;
   const buttons = options.map(([val, lbl]) =>
-    h(
-      'button',
+    btnEl(
+      doc,
       {
-        doc,
-        type: 'button',
         className: 'agy-ms-opt',
         role: 'radio',
         'data-ms-seg-kind': 'studio',
@@ -397,18 +305,7 @@ export function renderOptGroup(key, title, options, activeVal, cols, withOrchIco
     'div',
     { className: 'agy-ms-opt-group', 'data-opt-group': key, doc },
     h('div', { className: 'agy-ms-opt-label', id: labelId, doc }, title),
-    h(
-      'div',
-      {
-        className: 'agy-ms-opt-grid',
-        'data-cols': String(cols),
-        role: 'radiogroup',
-        'aria-label': title,
-        'aria-labelledby': labelId,
-        doc,
-      },
-      buttons
-    )
+    h('div', { className: 'agy-ms-opt-grid', 'data-cols': String(cols), role: 'radiogroup', 'aria-label': title, 'aria-labelledby': labelId, doc }, buttons)
   );
 }
 
@@ -427,29 +324,27 @@ export function renderDisclosure({
   return h(
     'div',
     { className: `agy-ms-adv-wrap${cls ? ` ${cls}` : ''}`, 'data-open': open ? '1' : '0', doc },
-    h(
-      'button',
+    btnEl(
+      doc,
       {
-        doc,
-        type: 'button',
         className: 'agy-ms-adv-toggle',
         'data-ms-action': action,
         'aria-expanded': open ? 'true' : 'false',
         'aria-controls': bodyId,
       },
-      h(
-        'span',
-        { className: 'agy-ms-adv-left', doc },
+      spanEl(
+        doc,
+        'agy-ms-adv-left',
         h('span', { className: 'agy-ms-adv-chev', 'aria-hidden': 'true', doc }, open ? '▾' : '▸'),
-        h('span', { className: 'agy-ms-adv-title', doc }, title),
+        spanEl(doc, 'agy-ms-adv-title', title),
         badge
       ),
-      summary ? h('span', { className: 'agy-ms-adv-sum', doc }, summary) : null
+      summary ? spanEl(doc, 'agy-ms-adv-sum', summary) : null
     ),
     open ? h('div', { ...bodyAttrs, id: bodyId, className: 'agy-ms-adv-body', doc }, children) : null
   );
 }
 
 export function renderNote(text, doc) {
-  return h('div', { className: 'agy-ms-note', doc }, text);
+  return divEl(doc, 'agy-ms-note', text);
 }
