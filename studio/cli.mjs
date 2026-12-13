@@ -45,6 +45,7 @@ import {
   hasLegacyFastIoAgentsMdRule,
   isFastIoPluginInstalled,
   reconcileFastIoRules,
+  resolveInstallFastIoAction,
 } from './daemon/fast-io-service.mjs';
 import { buildInstallPlan, formatInstallPlanText } from './install-manifest.mjs';
 import {
@@ -73,7 +74,7 @@ import {
 } from './daemon/anchors-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
 import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from './daemon/codex-service.mjs';
-import { loadStudioPrefs } from '../core/daemon/prefs-bundle.mjs';
+import { loadStudioPrefs, saveStudioPrefsAsync } from '../core/daemon/prefs-bundle.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
 import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
@@ -92,7 +93,7 @@ const DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', 'com.antigravity
 function readJsonSafe(filePath) {
   if (!existsSync(filePath)) return null;
   try {
-    return JSON.parse(readFileSync(filePath, 'utf8'));
+    return JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }
@@ -386,6 +387,7 @@ export async function runDoctor() {
     verboseConversationSteps: agyCfg?.userSettings?.verboseConversationSteps ?? null,
     orchestratorModel: agyCfg?.userSettings?.orchestratorModel ?? null,
     autoRelaunchEnabled,
+    fastIoRulesEnabled: studioPrefs?.fastIoRulesEnabled !== false,
     fastIoRuleInstalled: hasFastIo,
     fastIoPluginInstalled,
     fastIoLegacyRulePresent,
@@ -529,8 +531,30 @@ if (isMainModule) {
       }
       await runAntiClaudeInstall({ noShortcut: skipShortcut, autoRelaunchMode });
       const deployRes = await deployStudio({ allowNonMain: allowNonMainDeploy, mode: 'install' });
-      const rulesMode = skipRulesSync ? 'disable' : enableRulesSync ? 'enable' : 'auto';
-      const rulesRes = reconcileFastIoRules({ mode: rulesMode, agentsMdPath: AGENTS_MD });
+      const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
+      const fastIoInstallAction = resolveInstallFastIoAction({
+        skipRulesSync,
+        enableRulesSync,
+        stateDir: STATE_DIR,
+        studioPrefsPath,
+        ppid: process.ppid,
+      });
+      if (fastIoInstallAction.shouldPersist && typeof fastIoInstallAction.persistValue === 'boolean') {
+        const saveRes = await saveStudioPrefsAsync(
+          { fastIoRulesEnabled: fastIoInstallAction.persistValue },
+          { studioPrefsFile: studioPrefsPath }
+        );
+        if (!saveRes?.ok) {
+          throw new Error(
+            `Failed to persist fastIoRulesEnabled=${fastIoInstallAction.persistValue} to ${studioPrefsPath}: ${saveRes?.error || 'unknown'}`
+          );
+        }
+      }
+      const rulesRes = reconcileFastIoRules({
+        mode: fastIoInstallAction.mode,
+        agentsMdPath: AGENTS_MD,
+        studioPrefsPath,
+      });
       const pluginRes = syncOpusGatePlugin();
       const compactPluginRes = syncAutoCompactPlugin();
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
@@ -542,9 +566,10 @@ if (isMainModule) {
     } else if (cmd === 'deploy') {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
+      const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
       const studioPrefs = loadStudioPrefs({ migrate: false });
       const fastIoPluginRes = shouldSyncPlugins
-        ? reconcileFastIoRules({ mode: 'auto', agentsMdPath: AGENTS_MD })
+        ? reconcileFastIoRules({ mode: 'auto', agentsMdPath: AGENTS_MD, studioPrefsPath })
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       const opusGatePluginRes = shouldSyncPlugins
         ? syncOpusGatePlugin()

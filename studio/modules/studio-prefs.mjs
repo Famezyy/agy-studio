@@ -1003,6 +1003,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
             typeof raw.stepPlanDockEnabled === 'boolean' ||
             typeof raw.codexPluginEnabled === 'boolean' ||
             typeof raw.codexExecEnabled === 'boolean' ||
+            typeof raw.fastIoRulesEnabled === 'boolean' ||
             typeof raw.autonomyProfile === 'string'
           ? raw
           : null;

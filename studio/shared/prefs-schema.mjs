@@ -140,6 +140,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   anchorsMode: 'semi',
   // Fleet Delegation & Verify/Land Signal
   fleetDelegationEnabled: true,
+  fastIoRulesEnabled: true,
   fleetVerifyMode: 'semi',
   // Minimal Maintenance & Evolution
   maintenanceDigestEnabled: true,
@@ -559,6 +560,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactTriggers,
     anchorsMode,
     fleetDelegationEnabled: boolOr('fleetDelegationEnabled', def.fleetDelegationEnabled !== false),
+    fastIoRulesEnabled: boolOr('fastIoRulesEnabled', def.fastIoRulesEnabled !== false),
     fleetVerifyMode,
     maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),

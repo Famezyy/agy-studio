@@ -206,11 +206,16 @@ test('rpc-client: zero node:* imports, generates all contract namespaces, resolv
   assert.equal(passthroughRes.timeoutMs, 5000);
   assert.equal((await rpc.call('custom.unlisted.action', {}, { timeoutMs: 7777 })).timeoutMs, 7777);
 
-  // 2-segment codex.status namespace works alongside 3-segment codex.plugin.sync
+  // 2-segment codex.status namespace works alongside 3-segment codex.plugin.sync & canonical studio.fastIo.sync
   const codexRes = await rpc.codex.status({ includeQuota: true });
   assert.equal(codexRes.action, 'codex.status');
   const codexSyncRes = await rpc.codex.plugin.sync({ remove: false });
   assert.equal(codexSyncRes.action, 'codex.plugin.sync');
+  assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { legacy: [], timeoutMs: 5000 });
+  const fastIoSyncRes = await rpc.studio.fastIo.sync({ remove: true, enabled: false });
+  assert.equal(fastIoSyncRes.action, 'studio.fastIo.sync');
+  assert.deepEqual(fastIoSyncRes.payload, { remove: true, enabled: false });
+  assert.equal(fastIoSyncRes.timeoutMs, 5000);
 
   // Empty/invalid action never throws and does not hit bridge
   const countBeforeInvalid = recorded.length;
@@ -489,6 +494,7 @@ test('boot registers every contract action and dispatches each surviving alias t
     assert.equal(LEGACY_ACTIONS[entry.legacy[0]], name, `${name}: primary fallback legacy[0] must match b7f5238 action`);
   }
   assert.equal(resolveRpc('getCodexStatus'), resolveRpc('codex.status'));
+  assert.equal(resolveRpc('studio.fastIo.sync')?.canonicalName, 'studio.fastIo.sync');
   // Stub only the final invocation so this covers dispatch without launching pickers or mutating state.
   const dispatch = createRpcDispatcher({
     resolve(action) {

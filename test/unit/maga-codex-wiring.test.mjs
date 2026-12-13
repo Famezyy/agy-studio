@@ -512,8 +512,11 @@ test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handl
   );
 
   assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false);
-  assert.equal(MANAGED_PLUGINS_OPTIONAL.includes('maga-codex'), true);
-  assert.deepEqual(buildInstallPlan({ withRules: true }).plugins.optionalEnabled, ['maga-fast-io']);
+  assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-fast-io'), true);
+  assert.deepEqual([...MANAGED_PLUGINS_OPTIONAL], ['maga-codex']);
+  assert.equal(buildInstallPlan({ withRules: true }).plugins.default.includes('maga-fast-io'), true);
+  assert.deepEqual(buildInstallPlan({ withRules: true }).plugins.optionalEnabled, []);
+  assert.deepEqual(buildInstallPlan({ codexPluginEnabled: true }).plugins.optionalEnabled, ['maga-codex']);
 
   const installDoc = fs.readFileSync(path.join(REPO, 'INSTALL.md'), 'utf8');
   for (const name of [...INSTALL_MANIFEST.managedPluginsDefault, ...INSTALL_MANIFEST.managedPluginsOptional]) {

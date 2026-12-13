@@ -106,6 +106,15 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           L('默认开启；管理 maga-fleet 规则与自动派发提醒，关闭后立即停用并卸载插件', 'Enabled by default; manages maga-fleet rules & delegation nudges; disabling removes the plugin'),
           p.fleetDelegationEnabled !== false, doc
         ),
+        renderSwitchRow(
+          'fastIoRulesEnabled', 'studio',
+          L('Agent 行为与人话汇报', 'Agent Conduct & Plain-Language Reporting'),
+          L(
+            '默认开启；结果先行的人话汇报、诚实实测、防静默降级与跨平台节奏规范（独立插件，不改写全局 AGENTS.md）',
+            'Enabled by default; plain-language outcome-first reporting, honest verification, no silent fallbacks & cross-platform rhythm (managed plugin; never writes global AGENTS.md)'
+          ),
+          p.fastIoRulesEnabled !== false, doc
+        ),
         renderSegRowL(
           L, 'fleetVerifyMode', '工作树验收与合入提醒 (Verify & Land)', 'Worktree Verify & Land Signal',
           '半自动在可安全合入或发现跨工作树冲突时于胶囊提示；全自动额外检查已提交未测试分支',

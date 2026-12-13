@@ -41,3 +41,8 @@ async function handleAppearance(action, payload) {
 for (const name of ['studio.appearance.get', 'studio.appearance.upload', 'studio.appearance.clear']) {
   defineServiceRpc(name, handleAppearance);
 }
+
+defineServiceRpc('studio.fastIo.sync', async (action, payload) => {
+  const { handleFastIoRpc } = await import('../../../../studio/daemon/fast-io-service.mjs');
+  return handleFastIoRpc(action, payload);
+});

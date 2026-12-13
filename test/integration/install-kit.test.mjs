@@ -107,10 +107,19 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
       encoding: 'utf8',
     });
     assert.match(planOut, /AGY Studio Install Plan \(darwin/);
+    assert.match(planOut, /conduct rules \(maga-fast-io\)=enabled \(default\)/);
     assert.match(planOut, /maga-fast-io/);
     assert.match(planOut, /Will NEVER modify:/);
     assert.match(planOut, /~\/\.gemini\/config\/config\.json/);
     assert.match(planOut, /auto-relaunch=disabled/);
+
+    const planNoRulesOut = execFileSync('bash', [path.join(REPO, 'install.sh'), '--plan', '--no-rules'], {
+      cwd: REPO,
+      env,
+      encoding: 'utf8',
+    });
+    assert.match(planNoRulesOut, /conduct rules \(maga-fast-io\)=disabled \(--no-rules\)/);
+    assert.match(planNoRulesOut, /5 managed Antigravity/);
 
     const installPreviewOut = execFileSync('bash', [path.join(REPO, 'install.sh'), '--dry-run', '--preview'], {
       cwd: REPO,
@@ -358,7 +367,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   }
 });
 
-test('studio CLI retires sync-rules and preserves fast-io migration and rollback', async () => {
+test('studio CLI retires sync-rules and preserves fast-io default-on, pref disable, legacy migration, and rollback', async () => {
   const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
   );
@@ -373,17 +382,35 @@ test('studio CLI retires sync-rules and preserves fast-io migration and rollback
     };
     const geminiDir = path.join(fakeHome, '.gemini');
     const pluginsDir = path.join(geminiDir, 'config', 'plugins');
+    const stateDir = path.join(geminiDir, 'antigravity', 'anti-claude');
+    const studioPrefsPath = path.join(stateDir, 'studio-prefs.json');
     const agentsMd = path.join(geminiDir, 'AGENTS.md');
     mkdirSync(geminiDir, { recursive: true });
-    writeFileSync(agentsMd, '# User Custom Rules\n- Keep my custom workflow.\n', 'utf8');
+    mkdirSync(stateDir, { recursive: true });
+    const initialUserRules = '# User Custom Rules\n- Keep my custom workflow.\n';
+    writeFileSync(agentsMd, initialUserRules, 'utf8');
 
-    // 1. Fresh default auto reconcile leaves AGENTS.md untouched and keeps maga-fast-io opt-in OFF
-    const freshAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir });
+    // 1. Fresh default-ON auto reconcile installs maga-fast-io and leaves ~/.gemini/AGENTS.md byte-for-byte untouched
+    const freshAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
     assert.equal(freshAuto.ok, true);
-    assert.equal(freshAuto.installed, false);
-    assert.equal(freshAuto.skipped, true);
+    assert.equal(freshAuto.installed, true);
+    assert.equal(freshAuto.migratedFromLegacy, false);
+    assert.equal(freshAuto.legacyRemoved, false);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+    assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
+    const installedPluginRule = readFileSync(path.join(pluginsDir, 'maga-fast-io', 'rules', 'AGENTS.md'), 'utf8');
+    assert.match(installedPluginRule, /<!-- BEGIN maga-fast-io-rule -->/);
+    assert.match(installedPluginRule, /<!-- END maga-fast-io-rule -->/);
+
+    // 1b. Explicit fastIoRulesEnabled: false pref disables auto reconcile and removes plugin without touching AGENTS.md
+    writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: false }), 'utf8');
+    const prefDisabled = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
+    assert.equal(prefDisabled.ok, true);
+    assert.equal(prefDisabled.installed, false);
+    assert.equal(prefDisabled.disabledByPref, true);
+    assert.equal(prefDisabled.removed, true);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
-    assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
+    assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
 
     assert.throws(
       () => execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
@@ -395,17 +422,19 @@ test('studio CLI retires sync-rules and preserves fast-io migration and rollback
       (err) => err.status === 1 && /Unknown command: sync-rules/.test(err.stderr)
     );
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
-    assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
+    assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
 
     // 3. Legacy ~/.gemini/AGENTS.md block is atomically stripped and migrated to maga-fast-io on auto reconcile
+    writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: true }), 'utf8');
     writeFileSync(
       agentsMd,
       '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nlegacy rule\n<!-- END agy-fast-io-pruned -->\n',
       'utf8'
     );
-    const migrated = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir });
+    const migrated = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
     assert.equal(migrated.ok, true);
     assert.equal(migrated.migratedFromLegacy, true);
+    assert.equal(migrated.legacyRemoved, true);
     assert.equal(migrated.installed, true);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
     const afterMigrate = readFileSync(agentsMd, 'utf8');
@@ -413,15 +442,17 @@ test('studio CLI retires sync-rules and preserves fast-io migration and rollback
     assert.match(afterMigrate, /# User Custom Rules/);
     assert.match(afterMigrate, /Keep my custom workflow\./);
 
-    // 3b. Missing END marker must never truncate user AGENTS.md content or rewrite disk
-    writeFileSync(
-      agentsMd,
-      '# User Custom Rules\n<!-- BEGIN agy-fast-io-pruned -->\nunclosed legacy line\n# Trailing User Section\n',
-      'utf8'
-    );
-    const unclosedRes = reconcileFastIoRules({ mode: 'disable', agentsMdPath: agentsMd, pluginsDir });
-    assert.equal(unclosedRes.legacyRemoved, false, 'missing END marker must report legacyRemoved=false without rewriting');
+    // 3b. Missing END marker must never truncate user AGENTS.md content or rewrite disk (disable or auto)
+    const unclosedContent = '# User Custom Rules\n<!-- BEGIN agy-fast-io-pruned -->\nunclosed legacy line\n# Trailing User Section\n';
+    writeFileSync(agentsMd, unclosedContent, 'utf8');
+    const unclosedDisable = reconcileFastIoRules({ mode: 'disable', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
+    assert.equal(unclosedDisable.legacyRemoved, false, 'missing END marker must report legacyRemoved=false without rewriting');
+    assert.equal(readFileSync(agentsMd, 'utf8'), unclosedContent, 'disable with unclosed marker must keep file byte-for-byte intact');
+    const unclosedAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
+    assert.equal(unclosedAuto.legacyRemoved, false, 'auto with unclosed marker must report legacyRemoved=false');
+    assert.equal(unclosedAuto.installed, true);
     const afterUnclosed = readFileSync(agentsMd, 'utf8');
+    assert.equal(afterUnclosed, unclosedContent, 'missing END marker must never cut to EOF');
     assert.match(afterUnclosed, /# Trailing User Section/, 'missing END marker must never cut to EOF');
 
     // 4. Rollback removes maga-fast-io + other managed plugins and still strips any legacy AGENTS.md block
@@ -517,10 +548,24 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
   );
   assert.equal(planJson.platform, 'win32');
   assert.equal(planJson.options.withRules, true);
+  assert.equal(planJson.options.noRules, false);
   assert.equal(planJson.options.autoRelaunch, false);
   assert.deepEqual(planJson.plugins.default, [...INSTALL_MANIFEST.managedPluginsDefault]);
-  assert.deepEqual(planJson.plugins.optionalEnabled, ['maga-fast-io']);
-  assert.equal(buildInstallPlan({ platform: 'darwin' }).options.withRules, false);
+  assert.equal(planJson.plugins.default.length, 6);
+  assert.equal(planJson.plugins.default.includes('maga-fast-io'), true);
+  assert.deepEqual(planJson.plugins.optionalAvailable, ['maga-codex']);
+  assert.deepEqual(planJson.plugins.optionalEnabled, []);
+
+  const defaultDarwinPlan = buildInstallPlan({ platform: 'darwin' });
+  assert.equal(defaultDarwinPlan.options.withRules, true);
+  assert.equal(defaultDarwinPlan.options.noRules, false);
+  assert.equal(defaultDarwinPlan.plugins.default.includes('maga-fast-io'), true);
+
+  const noRulesDarwinPlan = buildInstallPlan({ platform: 'darwin', noRules: true });
+  assert.equal(noRulesDarwinPlan.options.withRules, false);
+  assert.equal(noRulesDarwinPlan.options.noRules, true);
+  assert.equal(noRulesDarwinPlan.plugins.default.includes('maga-fast-io'), false);
+  assert.equal(noRulesDarwinPlan.plugins.default.length, 5);
 
   const installDoc = readFileSync(path.join(REPO, 'INSTALL.md'), 'utf8');
   const installAgentStub = readFileSync(path.join(REPO, 'docs', 'INSTALL_AGENT.md'), 'utf8');

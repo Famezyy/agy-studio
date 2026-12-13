@@ -49,8 +49,8 @@ Options:
   -DryRun          Print resolved Node binary, mode, channel, and commands without modifying files
   -Channel <name>  Release channel when syncing git clones: stable (default, latest Release tag) or edge (main)
   -Dir <path>      Target directory when cloning via irm | iex (default: %LOCALAPPDATA%\agy-studio)
-  -WithRules       Enable optional fast-io rules plugin (%USERPROFILE%\.gemini\config\plugins\maga-fast-io)
-  -NoRules         Disable/remove optional fast-io plugin and strip any legacy ~\.gemini\AGENTS.md block
+  -WithRules       Explicitly enable/re-enable the Agent Conduct & Plain-Language Reporting plugin (%USERPROFILE%\.gemini\config\plugins\maga-fast-io)
+  -NoRules         Disable/remove the default-on maga-fast-io conduct rules plugin and strip any legacy ~\.gemini\AGENTS.md block
   -NoAutoRelaunch  Persistently disable daemon cold-boot auto-relaunch (shortcut / manual CDP only)
   -AutoRelaunch    Re-enable daemon cold-boot auto-relaunch (clears a previous -NoAutoRelaunch)
   -NoShortcut      Skip creating the Start Menu "Antigravity (AGY Studio)" shortcut
@@ -350,34 +350,34 @@ process.exit(1);
         if ($NoShortcutArg) { $planArgs.Add('--no-shortcut') }
         Invoke-NativeStep 'studio/cli.mjs plan' $NodeBin ($planArgs.ToArray())
       } else {
-        $fastIoText = if ($WithRulesArg -and -not $NoRulesArg) { 'enabled' } else { 'off (opt-in)' }
+        $fastIoText = if ($NoRulesArg) { 'disabled (--no-rules)' } else { 'enabled (default)' }
         $relaunchText = if ($NoAutoRelaunchArg) { 'disabled (shortcut/manual CDP only)' } else { 'enabled' }
         $shortcutText = if ($NoShortcutArg) { 'skipped' } else { 'enabled' }
+        $pluginsLine = if ($NoRulesArg) {
+          '  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)'
+        } else {
+          '  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet,fast-io}\ — 6 managed Antigravity hook/skill/agent/conduct plugins (synced idempotently)'
+        }
         Write-Output "AGY Studio Install Plan (win32, channel=$ChannelVal, mode=$Mode)"
         Write-Output "Install directory: $TargetDir"
-        Write-Output "Options: fast-io plugin=$fastIoText | codex plugin=off (opt-in) | auto-relaunch=$relaunchText | start-menu shortcut=$shortcutText"
+        Write-Output "Options: conduct rules (maga-fast-io)=$fastIoText | codex plugin=off (opt-in) | auto-relaunch=$relaunchText | start-menu shortcut=$shortcutText"
         Write-Output ""
         Write-Output "Will create / manage:"
         Write-Output "  + %USERPROFILE%\.gemini\antigravity\anti-claude\ — AGY Studio runtime bundles (custom.js/css), prefs, and local state"
         Write-Output "  + Scheduled Task AGYStudioDaemon (Startup .vbs fallback on restricted GPOs) — User-level headless background daemon running core/daemon.mjs"
-        Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)"
+        Write-Output $pluginsLine
         if (-not $NoShortcutArg) {
           Write-Output "  + %APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity (AGY Studio).lnk — Optional launcher shortcut passing --remote-debugging-port=0 (skip via -NoShortcut)"
         }
-        if ($WithRulesArg -and -not $NoRulesArg) {
-          Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-fast-io\ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
-        }
         Write-Output ""
         Write-Output "Optional opt-in plugins (off by default):"
-        $fastIoShort = if ($WithRulesArg -and -not $NoRulesArg) { 'enabled' } else { 'off' }
-        Write-Output "  ? %USERPROFILE%\.gemini\config\plugins\maga-fast-io\ — Opt-in via --with-rules / -WithRules ($fastIoShort)"
         Write-Output "  ? %USERPROFILE%\.gemini\config\plugins\maga-codex\ — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (off)"
         Write-Output ""
         Write-Output "Will NEVER modify:"
         Write-Output "  - /Applications/Antigravity.app · Antigravity.exe · app.asar — 0 bytes modified; official signatures and auto-updates stay intact"
         Write-Output "  - ~/.gemini/config/config.json — Strictly read-only (never writes userSettings or permission grants)"
         Write-Output "  - ~/.gemini/antigravity/antigravity_state.pbtxt — Strictly read-only on install and upgrade"
-        Write-Output "  - ~/.gemini/AGENTS.md — Untouched on fresh install (optional fast-io rules install as plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)"
+        Write-Output "  - ~/.gemini/AGENTS.md — Untouched on fresh install (conduct & reporting rules install as toggleable plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)"
         Write-Output "  - ~/.gemini/antigravity/conversations/*.db — Read-only local telemetry; zero remote upload and zero CoT exfiltration"
         Write-Output ""
         Write-Output "Runtime & restart notes:"

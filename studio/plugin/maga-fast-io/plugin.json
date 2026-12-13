@@ -1,7 +1,7 @@
 {
   "name": "maga-fast-io",
-  "displayName": "AGY Studio · Fast I/O & Progress Rhythm",
-  "description": "Optional workspace execution, batch-read, and phase-gated progress rhythm rules.",
+  "displayName": "AGY Studio · Agent Conduct & Plain-Language Reporting",
+  "description": "Default-on, toggleable cross-platform agent conduct, plain-language reporting, honest verification, and progress rhythm rules.",
   "extensions": {
     "dev.agy-studio": {
       "pulse": {

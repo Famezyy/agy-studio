@@ -32,8 +32,8 @@ Options:
   --dry-run             Print resolved Node binary, mode, channel, and commands without modifying files
   --channel <name>      Release channel when syncing git clones: stable (default, latest Release tag) or edge (main)
   --dir <path>          Target directory when cloning via curl | bash (default: ~/.local/share/agy-studio)
-  --with-rules          Enable optional fast-io rules plugin (~/.gemini/config/plugins/maga-fast-io)
-  --no-rules            Disable/remove optional fast-io plugin and strip any legacy ~/.gemini/AGENTS.md block
+  --with-rules          Explicitly enable/re-enable the Agent Conduct & Plain-Language Reporting plugin (~/.gemini/config/plugins/maga-fast-io)
+  --no-rules            Disable/remove the default-on maga-fast-io conduct rules plugin and strip any legacy ~/.gemini/AGENTS.md block
   --no-auto-relaunch    Persistently disable daemon cold-boot auto-relaunch (manual --remote-debugging-port=0 only)
   --auto-relaunch       Re-enable daemon cold-boot auto-relaunch (clears a previous --no-auto-relaunch)
   --preview             Allow preview install from a non-main branch or linked worktree
@@ -312,27 +312,25 @@ if [[ "$SHOW_PLAN" -eq 1 ]]; then
     if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then PLAN_ARGS+=("--no-auto-relaunch"); fi
     "$NODE_BIN" "$TARGET_DIR/studio/cli.mjs" "${PLAN_ARGS[@]}"
   else
-    FAST_IO_STATUS="off (opt-in)"
-    if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then FAST_IO_STATUS="enabled"; fi
+    FAST_IO_STATUS="enabled (default)"
+    MANAGED_PLUGINS_LINE="  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet,fast-io}/ — 6 managed Antigravity hook/skill/agent/conduct plugins (synced idempotently)"
+    if [[ "$NO_RULES" -eq 1 ]]; then
+      FAST_IO_STATUS="disabled (--no-rules)"
+      MANAGED_PLUGINS_LINE="  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)"
+    fi
     RELAUNCH_STATUS="enabled"
     if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then RELAUNCH_STATUS="disabled (shortcut/manual CDP only)"; fi
     cat <<EOF
 AGY Studio Install Plan (darwin, channel=$CHANNEL, mode=$MODE)
 Install directory: $TARGET_DIR
-Options: fast-io plugin=$FAST_IO_STATUS | codex plugin=off (opt-in) | auto-relaunch=$RELAUNCH_STATUS
+Options: conduct rules (maga-fast-io)=$FAST_IO_STATUS | codex plugin=off (opt-in) | auto-relaunch=$RELAUNCH_STATUS
 
 Will create / manage:
   + ~/.gemini/antigravity/anti-claude/ — AGY Studio runtime bundles (custom.js/css), prefs, and local state
   + ~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist — User-level LaunchAgent running core/daemon.mjs on loopback CDP
-  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)
-EOF
-    if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then
-      echo "  + ~/.gemini/config/plugins/maga-fast-io/ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
-    fi
-    cat <<EOF
+$MANAGED_PLUGINS_LINE
 
 Optional opt-in plugins (off by default):
-  ? ~/.gemini/config/plugins/maga-fast-io/ — Opt-in via --with-rules / -WithRules ($([[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]] && echo enabled || echo off))
   ? ~/.gemini/config/plugins/maga-codex/ — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (off)
 EOF
     cat <<'EOF'
@@ -341,7 +339,7 @@ Will NEVER modify:
   - /Applications/Antigravity.app · Antigravity.exe · app.asar — 0 bytes modified; official signatures and auto-updates stay intact
   - ~/.gemini/config/config.json — Strictly read-only (never writes userSettings or permission grants)
   - ~/.gemini/antigravity/antigravity_state.pbtxt — Strictly read-only on install and upgrade
-  - ~/.gemini/AGENTS.md — Untouched on fresh install (optional fast-io rules install as plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)
+  - ~/.gemini/AGENTS.md — Untouched on fresh install (conduct & reporting rules install as toggleable plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)
   - ~/.gemini/antigravity/conversations/*.db — Read-only local telemetry; zero remote upload and zero CoT exfiltration
 
 Runtime & restart notes:

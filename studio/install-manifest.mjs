@@ -9,10 +9,10 @@ export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
   'maga-git-workflow',
   'maga-anchors',
   'maga-fleet',
+  'maga-fast-io',
 ]);
 
 export const MANAGED_PLUGIN_OPT_INS = Object.freeze({
-  'maga-fast-io': '--with-rules / -WithRules',
   'maga-codex': 'codexPluginEnabled',
 });
 
@@ -36,8 +36,8 @@ export const INSTALL_MANIFEST = Object.freeze({
       }),
       Object.freeze({
         id: 'managed-plugins',
-        path: '~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/',
-        purpose: '5 managed Antigravity hook/skill/agent plugins (synced idempotently)',
+        path: '~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet,fast-io}/',
+        purpose: '6 managed Antigravity hook/skill/agent/conduct plugins (synced idempotently)',
       }),
     ]),
     win32: Object.freeze([
@@ -53,8 +53,8 @@ export const INSTALL_MANIFEST = Object.freeze({
       }),
       Object.freeze({
         id: 'managed-plugins',
-        path: '%USERPROFILE%\\.gemini\\config\\plugins\\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\\',
-        purpose: '5 managed Antigravity hook/skill/agent plugins (synced idempotently)',
+        path: '%USERPROFILE%\\.gemini\\config\\plugins\\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet,fast-io}\\',
+        purpose: '6 managed Antigravity hook/skill/agent/conduct plugins (synced idempotently)',
       }),
       Object.freeze({
         id: 'start-menu-shortcut',
@@ -83,7 +83,7 @@ export const INSTALL_MANIFEST = Object.freeze({
     Object.freeze({
       id: 'global-agents-md',
       path: '~/.gemini/AGENTS.md',
-      guarantee: 'Untouched on fresh install (optional fast-io rules install as plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)',
+      guarantee: 'Untouched on fresh install (conduct & reporting rules install as toggleable plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)',
     }),
     Object.freeze({
       id: 'chat-history',
@@ -110,21 +110,24 @@ export function buildInstallPlan({
   noShortcut = false,
 } = {}) {
   const plat = platform === 'win32' ? 'win32' : 'darwin';
+  const fastIoEnabled = !noRules;
   const baseTouches = INSTALL_MANIFEST.touchesByPlatform[plat] || INSTALL_MANIFEST.touchesByPlatform.darwin;
   const touches = baseTouches
     .filter((item) => !(noShortcut && item.id === 'start-menu-shortcut'))
-    .map((item) => ({ ...item }));
-
-  if (withRules && !noRules) {
-    touches.push({
-      id: 'optional-fast-io-plugin',
-      path:
-        plat === 'win32'
-          ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-fast-io\\'
-          : '~/.gemini/config/plugins/maga-fast-io/',
-      purpose: 'Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)',
+    .map((item) => {
+      if (!fastIoEnabled && item.id === 'managed-plugins') {
+        return {
+          ...item,
+          path:
+            plat === 'win32'
+              ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\\'
+              : '~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/',
+          purpose: '5 managed Antigravity hook/skill/agent plugins (synced idempotently)',
+        };
+      }
+      return { ...item };
     });
-  }
+
   if (codexPluginEnabled) {
     touches.push({
       id: 'optional-codex-plugin',
@@ -143,19 +146,18 @@ export function buildInstallPlan({
     mode,
     ...(installDir ? { installDir } : {}),
     options: {
-      withRules: Boolean(withRules && !noRules),
+      withRules: Boolean(fastIoEnabled),
       noRules: Boolean(noRules),
       codexPlugin: Boolean(codexPluginEnabled),
       autoRelaunch: !noAutoRelaunch,
       createShortcut: plat === 'win32' ? !noShortcut : false,
     },
     plugins: {
-      default: [...MANAGED_PLUGINS_DEFAULT],
+      default: fastIoEnabled
+        ? [...MANAGED_PLUGINS_DEFAULT]
+        : MANAGED_PLUGINS_DEFAULT.filter((name) => name !== 'maga-fast-io'),
       optionalAvailable: [...MANAGED_PLUGINS_OPTIONAL],
-      optionalEnabled: [
-        ...(withRules && !noRules ? ['maga-fast-io'] : []),
-        ...(codexPluginEnabled ? ['maga-codex'] : []),
-      ],
+      optionalEnabled: codexPluginEnabled ? ['maga-codex'] : [],
     },
     touches,
     neverTouches: INSTALL_MANIFEST.neverTouches.map((item) => ({ ...item })),
@@ -173,7 +175,7 @@ export function formatInstallPlanText(plan) {
   lines.push(`AGY Studio Install Plan (${plan.platform}, channel=${plan.channel}, mode=${plan.mode})`);
   if (plan.installDir) lines.push(`Install directory: ${plan.installDir}`);
   lines.push(
-    `Options: fast-io plugin=${plan.options.withRules ? 'enabled' : 'off (opt-in)'} | codex plugin=${plan.options.codexPlugin ? 'enabled' : 'off (opt-in)'} | auto-relaunch=${plan.options.autoRelaunch ? 'enabled' : 'disabled (shortcut/manual CDP only)'}${plan.platform === 'win32' ? ` | start-menu shortcut=${plan.options.createShortcut ? 'enabled' : 'skipped'}` : ''}`
+    `Options: conduct rules (maga-fast-io)=${plan.options.withRules ? 'enabled (default)' : 'disabled (--no-rules)'} | codex plugin=${plan.options.codexPlugin ? 'enabled' : 'off (opt-in)'} | auto-relaunch=${plan.options.autoRelaunch ? 'enabled' : 'disabled (shortcut/manual CDP only)'}${plan.platform === 'win32' ? ` | start-menu shortcut=${plan.options.createShortcut ? 'enabled' : 'skipped'}` : ''}`
   );
   lines.push('');
   lines.push('Will create / manage:');
@@ -182,9 +184,6 @@ export function formatInstallPlanText(plan) {
   }
   lines.push('');
   lines.push('Optional opt-in plugins (off by default):');
-  lines.push(
-    `  ? ${plan.platform === 'win32' ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-fast-io\\' : '~/.gemini/config/plugins/maga-fast-io/'} — Opt-in via --with-rules / -WithRules (${plan.options.withRules ? 'enabled' : 'off'})`
-  );
   lines.push(
     `  ? ${plan.platform === 'win32' ? '%USERPROFILE%\\.gemini\\config\\plugins\\maga-codex\\' : '~/.gemini/config/plugins/maga-codex/'} — Opt-in via Settings (codexPluginEnabled; reuses ~/.codex/ auth without copying secrets) (${plan.options.codexPlugin ? 'enabled' : 'off'})`
   );

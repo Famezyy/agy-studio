@@ -26,7 +26,6 @@ const RELEASE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
 const CHECK_CACHE_TTL_MS = 120 * 1000;
 const STALE_WORKER_MAX_AGE_MS = 10 * 60 * 1000;
 const WORKER_START_GRACE_MS = 3000;
-const FAST_IO_BEGIN = '<!-- BEGIN agy-fast-io-pruned -->';
 
 export const STUDIO_UPDATE_RPC_ACTIONS = new Set([
   'getStudioVersionInfo',
@@ -700,22 +699,11 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
     };
   }
 
-  const agentsMdPath = path.join(ctx.home, '.gemini', 'AGENTS.md');
-  const fastIoPluginDir = path.join(ctx.home, '.gemini', 'config', 'plugins', 'maga-fast-io');
-  let hasFastIo = false;
-  try {
-    const hasPlugin =
-      ctx.fsImpl.existsSync(path.join(fastIoPluginDir, 'plugin.json')) &&
-      ctx.fsImpl.existsSync(path.join(fastIoPluginDir, 'rules', 'AGENTS.md'));
-    const hasLegacyBlock =
-      ctx.fsImpl.existsSync(agentsMdPath) &&
-      ctx.fsImpl.readFileSync(agentsMdPath, 'utf8').includes(FAST_IO_BEGIN);
-    hasFastIo = Boolean(hasPlugin || hasLegacyBlock);
-  } catch {
-    hasFastIo = false;
-  }
-  const preserveWithRules = hasFastIo;
-  const preserveNoRules = !hasFastIo;
+  // Do not snapshot fastIoRulesEnabled into explicit CLI override flags; the target
+  // CLI resolves the latest persisted studio-prefs.json at install time so Settings
+  // changes made during archive download are never overwritten.
+  const preserveWithRules = false;
+  const preserveNoRules = false;
 
   const nowMs = ctx.now();
   const jobId = `${nowMs}-${crypto.randomBytes(3).toString('hex')}`;

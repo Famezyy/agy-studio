@@ -16,6 +16,7 @@ export const RPC_CONTRACT = Object.freeze({
   'studio.appearance.get': canonicalAction(8000),
   'studio.appearance.upload': canonicalAction(15000),
   'studio.appearance.clear': canonicalAction(5000),
+  'studio.fastIo.sync': canonicalAction(),
   'project.context.list': action('listContexts', 8000),
   'project.context.read': action('readContext', 8000),
   'project.context.save': action('saveContext', 8000),

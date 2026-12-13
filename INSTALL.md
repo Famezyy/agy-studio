@@ -163,19 +163,20 @@ Preview every managed path and untouched host file with zero disk changes via `n
 - **Manages only**:
   - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, `lineage-v4/` working memory, `wallpapers/` custom appearance uploads, and local state.
   - User-level background daemon: macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon` (running headlessly via `conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs).
-  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors` (with local `anchor_record` MCP), `maga-fleet` (plus optional opt-in `maga-fast-io` via `--with-rules` and `maga-codex` via Settings **Models & Agents** `codexPluginEnabled`, supporting dual-slot OAuth/API-Key config and never copying `~/.codex/auth.json`).
+  - 6 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors` (with local `anchor_record` MCP), `maga-fleet`, and toggleable `maga-fast-io` (Agent Conduct & Plain-Language Reporting; disable via `--no-rules` / `-NoRules` or Settings `fastIoRulesEnabled`, explicitly enable/re-enable via `--with-rules` / `-WithRules`) — plus optional opt-in `maga-codex` via Settings **Models & Agents** `codexPluginEnabled` (supporting dual-slot OAuth/API-Key config and never copying `~/.codex/auth.json`).
   - Optional Windows Start Menu launcher `Antigravity (AGY Studio)` (`--remote-debugging-port=0`, skip via `-NoShortcut`).
 - **Never modifies**:
   - Official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed).
   - `~/.gemini/config/config.json` (strictly read-only).
   - `~/.gemini/antigravity/antigravity_state.pbtxt` (strictly read-only).
-  - `~/.gemini/AGENTS.md` (untouched on fresh installs; optional `fast-io` rules install as managed plugin `maga-fast-io` via `--with-rules` / `-WithRules`, auto-migrating any legacy `agy-fast-io-pruned` block cleanly on upgrade).
+  - `~/.gemini/AGENTS.md` (untouched on fresh installs; conduct & reporting rules install as toggleable plugin `maga-fast-io` by default — disable via `--no-rules` / `-NoRules` or Settings, or explicitly enable/re-enable via `--with-rules` / `-WithRules`, auto-migrating any legacy `agy-fast-io-pruned` block cleanly on upgrade).
   - Chat history databases (`~/.gemini/antigravity/conversations/*.db`, read-only local telemetry).
 
 | Command / Flag | Purpose |
 | :--- | :--- |
 | `node studio/cli.mjs plan` / `--plan` / `-Plan` | Preview managed paths and untouched host files with zero disk changes |
-| `--with-rules` / `-WithRules` | Enable the optional `maga-fast-io` rules plugin (never edits `~/.gemini/AGENTS.md`) |
+| `--no-rules` / `-NoRules` | Disable/remove the default-on `maga-fast-io` Agent Conduct & Plain-Language Reporting plugin and persist `fastIoRulesEnabled: false` (never edits `~/.gemini/AGENTS.md`) |
+| `--with-rules` / `-WithRules` | Explicitly enable/re-enable the `maga-fast-io` Agent Conduct & Plain-Language Reporting plugin and persist `fastIoRulesEnabled: true` |
 | `--no-auto-relaunch` / `-NoAutoRelaunch` | Persistently disable cold-boot relaunch (attach only via shortcut / manual CDP launch; re-enable with `--auto-relaunch` / `-AutoRelaunch`) |
 | `-NoShortcut` | Skip creating the Windows Start Menu shortcut |
 | `--channel edge` / `-Channel edge` | Track bleeding-edge `main` instead of the latest stable Release tag |
