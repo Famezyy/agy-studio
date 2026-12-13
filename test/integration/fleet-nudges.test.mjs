@@ -9,7 +9,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   buildPlanDelegationOverwrite,
+  checkSubagentRunCommandWaitGuard,
+  estimateWaitCommandSeconds,
   evaluateFleetPreInvocationNudge,
+  isChildReceiptSystemMessage,
+  isParentOnlyLandingCommand,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import {
   evaluateHookEvent,
@@ -479,4 +483,400 @@ test('compact-check.mjs fast-exits before prefs/SQLite on non-NO_TOOL_CALL, inva
     {}
   );
   assert.equal(fs.existsSync(requestsDir), false, 'fast-exit paths must not create auto-compact requests dir');
+});
+
+test('estimateWaitCommandSeconds: replays 10+ historical negative FP shapes (<=120) and blocks positive sleep/loop controls', () => {
+  const negativeFps = [
+    ["cat > \"$SCRIPT\" <<'EOF'\nimport time\nwhile True:\n    time.sleep(5)\nEOF", 0],
+    ["cat > /tmp/monitor.sh <<'EOF'\nwhile true; do sleep 5; done\nEOF", 0],
+    ["cat <<'EOF' > /tmp/poller.sh\nfor i in $(seq 1 30); do sleep 10; done\nEOF", 0],
+    ["tee /tmp/run.sh >/dev/null <<'EOF'\nwhile true; do sleep 5; done\nEOF", 0],
+    ["cat >> /tmp/run.sh <<-'EOF'\n\twhile true; do sleep 10; done\n\tEOF\nsleep 30", 30],
+    ['sleep 60; for i in {0..7}; do grep x log; done', 60],
+    ['sleep 85\nssh 192.0.2.10 "for ip in a b; do grep ok /tmp/log; done"', 85],
+    ['(while true; do echo tick; sleep 5; done) &', 0],
+    ['{ while true; do date; sleep 5; done; } >/tmp/mon.log 2>&1 &', 0],
+    ['for i in {0..7}; do echo $i; done && sleep 90', 90],
+    ['while true; do grep -q done log && break; done; sleep 45', 45],
+    ["ssh 192.0.2.10 'bash -s' <<'OUTER'\ncat > /tmp/bg.sh <<'INNER'\nwhile true; do sleep 5; done\nINNER\nsleep 15\nOUTER", 15],
+    ['while true; sleep 5', 0],
+  ];
+  for (const [cmd, expected] of negativeFps) {
+    const est = estimateWaitCommandSeconds(cmd);
+    assert.equal(est, expected, `unexpected wait estimate for negative FP:\n${cmd}`);
+    assert.ok(est <= 120, `negative FP must be <=120s: ${cmd}`);
+    assert.equal(checkSubagentRunCommandWaitGuard('run_command', { CommandLine: cmd }), null, `must allow negative FP: ${cmd}`);
+  }
+
+  const positiveControls = [
+    ['for i in $(seq 1 18); do tail -n 5 app.log; sleep 10; done', 180],
+    ["ssh 192.0.2.10 'bash -s' <<'EOF'\nsleep 180\nEOF", 180],
+    ["bash <<'EOF'\nsleep 180\nEOF", 180],
+    ["sh <<'EOF'\nfor i in {1..15}; do sleep 10; done\nEOF", 150],
+    ["python - <<'EOF'\nsleep 180\nEOF", 180],
+    ['while true; do sleep 5; done', Infinity],
+    ['while :; do grep -q ok log && break; sleep 5; done', Infinity],
+    ['while [ 1 ]; do sleep 5; done', Infinity],
+    ['until false; do sleep 5; done', Infinity],
+    ['(while true; do sleep 5; done) & wait', Infinity],
+    ['for i in 1 2; do for j in 1 2 3 4; do sleep 20; done; done', 160],
+  ];
+  for (const [cmd, expected] of positiveControls) {
+    const est = estimateWaitCommandSeconds(cmd);
+    assert.equal(est, expected, `unexpected wait estimate for positive control:\n${cmd}`);
+    const guard = checkSubagentRunCommandWaitGuard('run_command', { CommandLine: cmd });
+    assert.equal(guard?.decision, 'deny', `must block positive control: ${cmd}`);
+  }
+});
+
+test('Parent PreInvocation Nudge Precision: child-receipt 3-turn grace, receipt streak boundary & parent-only landing exemption', (t) => {
+  const env = makeTempEnv('fleet-parent-precision-');
+  t.after(env.cleanup);
+
+  // 1. isChildReceiptSystemMessage unit checks
+  assert.equal(
+    isChildReceiptSystemMessage({
+      type: 'SYSTEM_MESSAGE',
+      content: '[Message] timestamp=2026-12-13T00:00:00Z sender=399f86cc-00c6-48a8-badf-0299dd6c9e22 content=done',
+    }),
+    true
+  );
+  assert.equal(
+    isChildReceiptSystemMessage({
+      type: 'SYSTEM_MESSAGE',
+      content: '[Message] sender=system content=Subagent "scout" (conversationId: 399f86cc-00c6-48a8-badf-0299dd6c9e22) has gone idle. Most recent response: Fixed timer bug.',
+    }),
+    true
+  );
+  assert.equal(
+    isChildReceiptSystemMessage({
+      type: 'SYSTEM_MESSAGE',
+      content: '[Message] sender=system content=[MAGA Fleet · Exploration] Delegate to scout subagent.',
+    }),
+    false
+  );
+  assert.equal(
+    isChildReceiptSystemMessage({
+      type: 'SYSTEM_MESSAGE',
+      content: '[Message] sender=system content=Timer fired: check subagent status',
+    }),
+    false
+  );
+  assert.equal(
+    isChildReceiptSystemMessage({
+      type: 'SYSTEM_MESSAGE',
+      content: '[Message] sender=system content=Cron prompt: inspect subagent',
+    }),
+    false
+  );
+  assert.equal(isChildReceiptSystemMessage({ type: 'USER_INPUT', content: '[Message] sender=399f86cc-00c6-48a8-badf-0299dd6c9e22' }), false);
+
+  // 2. isParentOnlyLandingCommand unit checks
+  const customPolicy = { deployCommands: ['scripts/custom-deploy.sh'] };
+  for (const okCmd of [
+    'git status && git diff --stat',
+    'cd /repo && git merge --no-ff feat/x && npm run deploy && launchctl kickstart -k "gui/$(id -u)/com.demo.daemon" && sleep 2 && npm run doctor && npm run smoke:live -- --dry-run && git push origin main && npm run wt:clean -- feat/x --delete-branch',
+    'git tag -a v1.2.3 -m "Release" && git push origin v1.2.3',
+    'git worktree list && git branch -d feat/x && git checkout main && git reset --hard HEAD && git fetch && git pull',
+    'pnpm run deploy && yarn smoke:live && bun run wt:list',
+    'cd /repo && scripts/custom-deploy.sh --prod',
+  ]) {
+    assert.equal(isParentOnlyLandingCommand(okCmd, '', customPolicy), true, `expected landing=true for: ${okCmd}`);
+  }
+  for (const nonLandingCmd of [
+    '',
+    'cd /repo && echo ok && sleep 2 && true',
+    'git status && rg foo src/',
+    'git diff | grep secret',
+    'git status; cat README.md',
+    'git status && python3 check.py',
+    'git status && ssh 192.0.2.10 ls',
+    'npm run doctor && node -e "console.log(1)"',
+    'npm test',
+    'git log -n 5',
+  ]) {
+    assert.equal(isParentOnlyLandingCommand(nonLandingCmd, '', customPolicy), false, `expected landing=false for: ${nonLandingCmd}`);
+  }
+
+  // 3. 3-turn post-receipt grace suppresses Context & Exploration, leaves editFanout active, and resets Exploration streak cleanly
+  const tpGrace = path.join(env.root, 'post-receipt-grace.jsonl');
+  const appendGrace = (row) => fs.appendFileSync(tpGrace, `${JSON.stringify(row)}\n`, 'utf8');
+  let step = 0;
+  appendGrace({ step_index: step++, type: 'USER_INPUT', content: 'Review child work' });
+  for (let i = 0; i < 6; i += 1) {
+    appendGrace({
+      step_index: step++,
+      type: 'PLANNER_RESPONSE',
+      input_tokens: 20_000,
+      cache_read_tokens: 230_000, // 250k
+      tool_calls: [{ name: 'read_file', args: { Path: `/repo/pre${i}.mjs` } }],
+    });
+  }
+  // Child receipt arrives -> 0 turns after receipt: suppresses BOTH Context & Exploration
+  appendGrace({
+    step_index: step++,
+    type: 'SYSTEM_MESSAGE',
+    content: '[Message] sender=399f86cc-00c6-48a8-badf-0299dd6c9e22 content=Worker done',
+  });
+  const convGrace = {};
+  assert.equal(evaluateFleetPreInvocationNudge(convGrace, tpGrace, { cid: 'conv_grace_1' }), null, 'receipt at tail must suppress Context & Exploration');
+
+  // Turns 1..3 post-receipt stay suppressed
+  for (let tTurn = 1; tTurn <= 3; tTurn += 1) {
+    appendGrace({
+      step_index: step++,
+      type: 'PLANNER_RESPONSE',
+      input_tokens: 20_000,
+      cache_read_tokens: 230_000,
+      tool_calls: [{ name: 'read_file', args: { Path: `/repo/post${tTurn}.mjs` } }],
+    });
+    assert.equal(
+      evaluateFleetPreInvocationNudge(convGrace, tpGrace, { cid: 'conv_grace_1' }),
+      null,
+      `turn ${tTurn} after child receipt must stay within 3-turn grace`
+    );
+  }
+  // Turn 4 post-receipt exits grace -> Context 250k now fires
+  appendGrace({
+    step_index: step++,
+    type: 'PLANNER_RESPONSE',
+    input_tokens: 20_000,
+    cache_read_tokens: 230_000,
+    tool_calls: [{ name: 'read_file', args: { Path: '/repo/post4.mjs' } }],
+  });
+  const afterGraceCtx = evaluateFleetPreInvocationNudge(convGrace, tpGrace, { cid: 'conv_grace_1' });
+  assert.match(afterGraceCtx?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 250k\]/);
+
+  // Exploration boundary: 4 pre-receipt reads + receipt + 5 post-receipt reads stays <6; 6th post-receipt read resumes Exploration!
+  const tpBoundary = path.join(env.root, 'receipt-boundary.jsonl');
+  const appendB = (row) => fs.appendFileSync(tpBoundary, `${JSON.stringify(row)}\n`, 'utf8');
+  let bStep = 0;
+  appendB({ step_index: bStep++, type: 'USER_INPUT', content: 'Inspect' });
+  for (let i = 0; i < 4; i += 1) {
+    appendB({ step_index: bStep++, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/p${i}.mjs` } }] });
+  }
+  appendB({
+    step_index: bStep++,
+    type: 'SYSTEM_MESSAGE',
+    content: '[Message] sender=399f86cc-00c6-48a8-badf-0299dd6c9e22 content=Scout receipt',
+  });
+  const convB = {};
+  for (let i = 0; i < 5; i += 1) {
+    appendB({ step_index: bStep++, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/a${i}.mjs` } }] });
+  }
+  assert.equal(evaluateFleetPreInvocationNudge(convB, tpBoundary, { cid: 'conv_b_1' }), null, 'receipt resets pre-receipt streak (5 new < 6)');
+  appendB({ step_index: bStep++, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/a5.mjs' } }] });
+  const resumedExp = evaluateFleetPreInvocationNudge(convB, tpBoundary, { cid: 'conv_b_1' });
+  assert.match(resumedExp?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
+
+  // editFanout is NOT suppressed during 3-turn post-receipt grace
+  const fanRepo = path.join(env.root, 'fan-grace-repo');
+  ['areaA', 'areaB'].forEach((d) => fs.mkdirSync(path.join(fanRepo, d), { recursive: true }));
+  const tpFanGrace = path.join(env.root, 'fanout-during-grace.jsonl');
+  const fanRows = [
+    { step_index: 0, type: 'USER_INPUT', content: 'Integrate edits' },
+    { step_index: 1, type: 'SYSTEM_MESSAGE', content: '[Message] sender=399f86cc-00c6-48a8-badf-0299dd6c9e22 content=Scout done' },
+    {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: ['areaA/a1.mjs', 'areaA/a2.mjs', 'areaA/a3.mjs', 'areaB/b1.mjs', 'areaB/b2.mjs', 'areaB/b3.mjs'].map((f) => ({
+        name: 'edit_file',
+        args: { Path: path.join(fanRepo, f) },
+      })),
+    },
+  ];
+  fs.writeFileSync(tpFanGrace, `${fanRows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+  const fanRes = evaluateFleetPreInvocationNudge({}, tpFanGrace, { cwd: fanRepo, cid: 'conv_fan_grace' });
+  assert.match(fanRes?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Parallel Workers\] Edited 6 distinct files across 2 areas/);
+
+  // 4. Parent-only landing commands are exempted from Exploration & Context noisyCount via full hook path + repoPolicy.deployCommands
+  const landingRepo = path.join(env.root, 'landing-repo');
+  fs.mkdirSync(path.join(landingRepo, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(landingRepo, '.agents'), { recursive: true });
+  fs.writeFileSync(
+    path.join(landingRepo, '.agents', 'review-gate.json'),
+    JSON.stringify({ deployCommands: ['scripts/release-deploy.sh'] }),
+    'utf8'
+  );
+  fs.writeFileSync(env.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');
+
+  const tpLand = path.join(env.root, 'landing-seq.jsonl');
+  const landingCmds = [
+    'git status',
+    'git diff --stat',
+    'git merge --no-ff feat/x',
+    'npm run deploy',
+    'launchctl kickstart -k "gui/$(id -u)/com.demo.daemon" && sleep 2',
+    'npm run doctor',
+    'npm run smoke:live -- --dry-run',
+    'cd /repo && scripts/release-deploy.sh && git push origin main',
+  ];
+  fs.writeFileSync(
+    tpLand,
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Land and deploy' }),
+      ...landingCmds.map((cmd, idx) =>
+        JSON.stringify({
+          step_index: idx + 1,
+          type: 'PLANNER_RESPONSE',
+          input_tokens: 20_000,
+          cache_read_tokens: 240_000, // 260k
+          tool_calls: [{ name: 'run_command', args: { CommandLine: cmd } }],
+        })
+      ),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  const hookOpts = {
+    stateDir: env.stateDir,
+    proposalsDir: env.proposalsDir,
+    pluginDataDir: env.pluginDataDir,
+    studioPrefsFile: env.prefsFile,
+    quotaStateFile: env.quotaStateFile,
+    fleetEnabled: true,
+  };
+  assert.deepEqual(
+    evaluateHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv_landing_exempt', cwd: landingRepo, transcriptPath: tpLand },
+      hookOpts
+    ),
+    {},
+    'pure parent-only landing/deploy sequence must not trigger Context or Exploration nudges'
+  );
+
+  // Mixed investigative command (git status && rg ...) MUST still trigger
+  const tpMixed = path.join(env.root, 'mixed-landing.jsonl');
+  fs.writeFileSync(
+    tpMixed,
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Check' }),
+      ...Array.from({ length: 6 }, (_, idx) =>
+        JSON.stringify({
+          step_index: idx + 1,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: `git status && rg needle_${idx} src/` } }],
+        })
+      ),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  const mixedRes = evaluateHookEvent(
+    { hookEventName: 'PreInvocation', conversationId: 'conv_mixed_landing', cwd: landingRepo, transcriptPath: tpMixed },
+    hookOpts
+  );
+  assert.match(mixedRes.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
+
+  // Codex P1-1 regression: unquoted $(...) command substitution in parent transcript must NOT throw ReferenceError
+  const tpSubst = path.join(env.root, 'subst-parent.jsonl');
+  fs.writeFileSync(
+    tpSubst,
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Inspect repo' }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        input_tokens: 250_000,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'root=$(git rev-parse --show-toplevel); for f in $(git ls-files); do echo $f; done' } }],
+      }),
+      ...Array.from({ length: 5 }, (_, idx) =>
+        JSON.stringify({
+          step_index: idx + 2,
+          type: 'PLANNER_RESPONSE',
+          input_tokens: 250_000,
+          tool_calls: [{ name: 'read_file', args: { Path: `src/f${idx}.mjs` } }],
+        })
+      ),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  assert.equal(isParentOnlyLandingCommand('root=$(git rev-parse --show-toplevel)'), false);
+  const substRes = evaluateHookEvent(
+    { hookEventName: 'PreInvocation', conversationId: 'conv_subst_parent', cwd: landingRepo, transcriptPath: tpSubst },
+    hookOpts
+  );
+  assert.match(substRes.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 250k\]/);
+
+  // Codex P1-2 + P2-1/2/3 + real-corpus kill/wait regressions in wait-estimator
+  assert.equal(estimateWaitCommandSeconds('until grep -q done run.log; do sleep 10; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('until (test -f ready); do sleep 5; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('while true; do echo done; sleep 5; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('for x in done a; do sleep 70; done'), 140);
+  assert.equal(estimateWaitCommandSeconds('result=$(sleep 180; tail -n 1 run.log)'), 180);
+  assert.equal(estimateWaitCommandSeconds("echo '$(sleep 180)'"), 0);
+  assert.equal(estimateWaitCommandSeconds("cat <<'EOF'\n$(sleep 180)\nEOF"), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('ssh host bash -s <<EOF >monitor.log 2>&1 &\nwhile true; do sleep 5; done\nEOF'),
+    0
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('bash -s <<EOF &\nsleep 180\nEOF\nwait'),
+    180
+  );
+  assert.equal(estimateWaitCommandSeconds('sleep 90 & sleep 90 & wait'), 90);
+  assert.equal(
+    estimateWaitCommandSeconds('(while true; do sleep 5; done) & job=$!; sleep 2 & wait $!; kill $job'),
+    2
+  );
+  assert.equal(
+    estimateWaitCommandSeconds(
+      '( while true; do echo tick; sleep 5; done ) &\nMON_PID=$!\nbash launch.sh\nkill $MON_PID 2>/dev/null || true\nwait $MON_PID 2>/dev/null || true'
+    ),
+    0
+  );
+  // Codex R2 P1 regression: foreground loop/brace background jobs propagate to outer wait, while subshell ( ... ) stays isolated
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do (until grep -q READY "$log"; do sleep 5; done) & done; wait'),
+    Infinity
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do until grep -q done "$log"; do sleep 10; done & done; wait'),
+    Infinity
+  );
+  assert.equal(estimateWaitCommandSeconds('{ sleep 180 & }; wait'), 180);
+  assert.equal(estimateWaitCommandSeconds('( sleep 180 & ); wait'), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('(while true; do sleep 5; done) & MON_PID=$!; kill -0 $MON_PID; wait $MON_PID'),
+    Infinity
+  );
+  // Codex R3 P1 regressions: outer-job/inner-wait in foreground brace group, PID rebinding after kill, and multi-iter loop PID overwrite
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do (until grep -q READY "$log"; do sleep 5; done) & done; { wait; echo complete; }'),
+    Infinity
+  );
+  assert.equal(estimateWaitCommandSeconds('sleep 180 & pid=$!; { wait "$pid"; }'), 180);
+  assert.equal(estimateWaitCommandSeconds('sleep 180 & pid=$!; { kill "$pid"; }; wait'), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('{ sleep 1 & pid=$!; kill "$pid"; wait "$pid" || true; }; sleep 180 & pid=$!; wait "$pid"'),
+    180
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('for x in a b; do sleep 180 & pid=$!; done; kill "$pid"; wait'),
+    180
+  );
+  // Codex R4 P1/P2 regressions: loop PID carryover, non-assignment echo args, until condition scope & isolated bg brace wait
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 1 & pid=$!; for x in a b; do wait "$pid"; sleep 180 & pid=$!; done; kill "$pid"; wait'),
+    181
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; sleep 1 & echo "pid=$!"; wait "$pid"'),
+    180
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; until wait "$pid"; do echo retry; done'),
+    Infinity
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; { sleep 1 & wait; } & wait $!; kill "$pid"; wait'),
+    1
+  );
+  // Background for-loop bounded simulation & background while-loop isolated unbounded check
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; for x in a b; do wait; sleep 150 & done & wait $!; kill "$pid"; wait'),
+    150
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; while wait "$pid"; do sleep 1; done & wait $!; kill "$pid"; wait'),
+    1
+  );
 });

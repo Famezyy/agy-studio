@@ -65,7 +65,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     isEnabled: enabled,
     isDisposed: () => disposed,
     onOpenSubagent: (id, label) => handoff.openOrToggleSubagentSidePanel(id, { label, allowToggleClose: true }),
-    onPollActiveChild: (id) => fetchMetrics(id, { parentPoll: true }),
+    onPollActiveChild: (id, pollOpts = null) => fetchMetrics(id, { parentPoll: true, ...(pollOpts?.silent ? { silent: true } : {}) }),
     onLayoutChange,
   });
 
@@ -89,8 +89,13 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     if (!cid || disposed || !desktopRpc.isAvailable()) return;
     const now = Date.now();
     const prev = cache.get(cid) || null;
+    const isSilent = Boolean(opts.silent || prev?.data?.state === 'silent');
     const bg = prev?.data?.state === 'bg-running' || prev?.data?.state === 'stale';
-    const ttl = opts.parentPoll ? (bg ? 2000 : 4000) : (prev?.data?.state && prev.data.state !== 'done') || prev?.data?.running ? 1400 : 3500;
+    const ttl = isSilent
+      ? 15_000
+      : opts.parentPoll
+        ? (bg ? 2000 : 4000)
+        : (prev?.data?.state && prev.data.state !== 'done') || prev?.data?.running ? 1400 : 3500;
     if (prev && (prev.inFlight || now - prev.ts < ttl)) return;
     const gen = ++reqSeq;
     let ok = false;
@@ -185,12 +190,13 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     const tabCid = isAuxPanelOpen() ? getActiveSubagentTabId() : '';
     if (tabCid) {
       const d = cache.get(tabCid)?.data;
-      if (!d || d.running || d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale' || d.state === 'running') return true;
+      if (!d) return true;
+      if (d.state !== 'silent' && (d.running || d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale' || d.state === 'running')) return true;
     }
     const now = Date.now();
     for (const [, e] of cache) {
       const d = e?.data;
-      if (d && now - (e.ts || 0) < 15_000 && (d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale')) return true;
+      if (d && d.state !== 'silent' && now - (e.ts || 0) < 15_000 && (d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale')) return true;
     }
     return false;
   }

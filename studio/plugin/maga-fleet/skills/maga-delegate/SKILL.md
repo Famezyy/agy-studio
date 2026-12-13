@@ -34,33 +34,39 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 ## 3. Workspace & Shared-Safety Boundaries
 
 - **Default `Workspace: 'inherit'`**: `scout` and `runner` MUST default to `'inherit'`. Only use `Workspace: 'share'` when `>=2` `worker`s must run parallel colliding builds, because `share` does NOT copy gitignored files (`.env`, `ENV.md`, data/ckpt symlinks, local venvs) — `share` workers must return patch/commit info for parent integration.
-- **Disjoint Write Sets (`worker`)**:
-  1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` research repos.
-  2. Assign explicit `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent.
-  3. Workers run targeted owned-file checks ONLY — NEVER `git` writes, repo-wide bundle builds, or full `npm test`.
-  4. Parent owns builds, full `npm test`, and `git commit`; spawn `verifier` only when multi-worker scope, `run_id` provenance, or uncovered live ACs need checking without an overlapping `codex_review`/`review-opus` pass.
+- **Two-Mode Worker Contract (`worker`)**:
+  1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` repos.
+  2. **Shared-Worktree Slice Mode (default)**: assign explicit disjoint `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent; workers run targeted owned-file checks ONLY and NEVER `git` write/commit/checkout/reset, repo-wide bundle builds, or full `npm test`.
+  3. **Dedicated-Worktree Lane Mode (explicit parent grant only)**: when a brief explicitly grants an isolated linked worktree path, expected branch, owned paths, and allowed check/commit actions, those branch-local checks/commits are permitted; merge, push, deploy, release, and primary-checkout operations ALWAYS remain parent-only (linked worktrees do not isolate ports, shared services, or external build destinations).
+  4. Parent owns integration, builds, full `npm test`, and landing; spawn `verifier` only when multi-worker scope, `run_id` provenance, or uncovered live ACs need checking without an overlapping `codex_review`/`review-opus` pass.
 - **Harness-Only Fence (`runner`)**: Brief MUST list `Editable harness files` (e.g., `scripts/smoke_*` or test harness), exact `Repro / Env gotchas`, `Target host` (1 host max), and `Done criteria`. Forbid editing core logic/model/eval/metric files; if root cause is in core code, `runner` stops and reports diagnosis + proposed diff.
 
-## 4. Scoped Brief & Receipt Contract
+## 4. Anchor-Rich Brief & Receipt Contract
 
 Include in every brief: workspace/worktree path, `Owned files` / `Editable harness files`, `Do NOT touch` boundary, and `"You are not alone in this workspace; never revert edits made by others."`
+- **Anchor-Rich Worker Briefs**: Pre-supply known `file:line` symbols, acceptance probes, reusable helpers, explicit exclusions (`Do NOT touch`), and a clear stop condition so workers execute targeted `edit_file` changes in one clean implementation + verify pass (no mandatory `scout` pass and no arbitrary file-count ceiling).
 - Never ask `scout` for long prose (`<= 150`w target, `250`w hard ceiling).
-- Require `worker`/`verifier` (`<= 150`w) and `runner` (`<= 180`w) structured receipts: `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line`), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
-- **Receipt Size Cap (`<= 4096` chars)**: Keep every `send_message` receipt `<= 4096` chars — write full logs or raw JSON to scratch and pass only the path + concise summary.
+- Require structured receipts from `worker` (`<= 150`w) and `verifier`/`runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line`), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
+- **Receipt Size Cap (`<= 6144` chars) & Delivery**: Keep every `send_message` receipt `<= 6144` chars:
+  - Read-only roles (`scout`, `verifier`) NEVER write scratch files; cite existing paths and reproducible read-only commands/queries instead of pasting raw dumps.
+  - Writer roles (`worker`, `runner`) write bulky logs or raw JSON to scratch and pass only the path + concise summary.
+  - Do not repeat a successfully sent `send_message` receipt in the final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.
 
-## 5. Two-Stage Relay Handoff & Reuse Cap
+## 5. Two-Stage Relay Handoff, Reuse Cap & Lifecycle Hygiene
 
 1. **Two-Stage Context & Turn Thresholds**:
    - **Soft landing**: at `300k` context (or `25` read-only / `50` writer turns), finish the current atomic check/edit and prepare to hand off cleanly.
    - **Hard handoff**: at `420k` context, a 3-call grace window opens before mutating tools are denied while reads and `send_message` remain open.
-2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child hits soft/hard handoff, it returns via `send_message` (`<= 4096` chars) with:
+2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child hits soft/hard handoff, it returns via `send_message` (`<= 6144` chars) with:
    - `Status`: `HANDOFF_NEEDED` (or `PARTIAL` / `BLOCKED`; never combine two failing runs into a stitched `PASS`).
    - `Completed & Verified + paths`: verified outputs, `file:line` changes, and scratch log/JSON paths.
    - `Workspace/Remote State`: modified files, running processes/PIDs, or remote host state.
    - `Learned Env Facts`: non-obvious CLI/env quirks discovered.
    - `Next Concrete Step`: exact command, edit, or check to execute next.
 3. **Reuse Cap & Fresh Relay Child**: NEVER `send_message` a new work phase to a child with `>= 2` wakeups AND (`>= 220k` context or `HANDOFF_NEEDED`). Instead, spawn a fresh `0k`-context Relay child seeded with the 5-field handoff (max `<= 2` automatic relays before checking in with the user), or take over `>5m` waits in the parent via a native `schedule` timer.
-4. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
+4. **Fatal Child Cleanup Hygiene**: On confirmed fatal child failure, reconcile modified files, remote jobs, and file ownership before spawning a replacement, and `kill` the failed child so no zombie persists.
+5. **Pre-Compact Receipt Index**: When compacting after subagent work, include a compact **Subagent Receipt Index** (child ID, worktree/base rev, conclusion, key `file:line`, verified check, unresolved issue) in the pre-compact summary; after compaction, re-read source files only when stale, the worktree differs, or an AC requires independent verification.
+6. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
 
 ## 6. Escalation Handoff
 

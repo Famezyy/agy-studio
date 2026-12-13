@@ -8,10 +8,25 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { extractRemoteSubcommands, readTranscriptTailUtf8 } from './escalation.mjs';
+import {
+  extractRemoteSubcommands,
+  readTranscriptTailUtf8,
+  splitTopStatements,
+  tokenizeSimpleShell,
+} from './escalation.mjs';
+import {
+  MAX_SUBAGENT_WAIT_SEC,
+  WAIT_ENV_ASSIGN_RE,
+  estimateWaitCommandSeconds,
+  extractBinBase,
+  scanBalancedDollarParen,
+} from './wait-estimator.mjs';
+
+export { estimateWaitCommandSeconds };
 import {
   findGitRootSync,
   isComplexPlanText,
+  loadReviewGateConfig,
   matchesLongRunning,
   normalizeRelPath,
   realpathSafe,
@@ -272,56 +287,7 @@ export function checkSubagentClusterGuard(toolName, args, repoPolicy) {
   return null;
 }
 
-const MAX_SUBAGENT_WAIT_SEC = 120;
 
-function parseLoopMultiplier(cmd) {
-  let maxMult = 1;
-  for (const m of cmd.matchAll(/\\?\$\(\s*seq\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?\s*\)/g)) {
-    const nums = [m[1], m[2], m[3]].filter(Boolean).map(Number);
-    const [start, step, end] =
-      nums.length === 1 ? [1, 1, nums[0]] : nums.length === 2 ? [nums[0], 1, nums[1]] : [nums[0], nums[1], nums[2]];
-    if (step > 0 && end >= start) maxMult = Math.max(maxMult, Math.floor((end - start) / step) + 1);
-  }
-  for (const m of cmd.matchAll(/\{(\d+)\.\.(\d+)(?:\.\.(\d+))?\}/g)) {
-    const start = Number(m[1]);
-    const end = Number(m[2]);
-    const step = Math.max(1, Number(m[3] || 1));
-    if (end >= start) maxMult = Math.max(maxMult, Math.floor((end - start) / step) + 1);
-  }
-  for (const m of cmd.matchAll(/\bfor\s*\(\([^;]*;[^;<]*(<=|<)\s*(\d+)[^)]*\)\)/g)) {
-    const limit = Number(m[2]);
-    maxMult = Math.max(maxMult, m[1] === '<' ? limit : limit + 1);
-  }
-  for (const m of cmd.matchAll(/\bfor\s+[A-Za-z_]\w*\s+in\s+([^;\n]+?)(?=\s*(?:;|\bdo\b))/g)) {
-    const rawList = m[1].trim();
-    if (!rawList || /[$`{]/.test(rawList)) continue;
-    const items = rawList.split(/\s+/).filter(Boolean);
-    if (items.length > 1) maxMult = Math.max(maxMult, items.length);
-  }
-  return maxMult;
-}
-
-export function estimateWaitCommandSeconds(cmdLine) {
-  const scrubbed = String(cmdLine || '')
-    .replace(/\bcat\s+<<['"]?([A-Za-z0-9_-]+)['"]?[\s\S]*?\r?\n\1\b/g, ' ')
-    .replace(/\b(?:grep|egrep|fgrep|rg|sed|awk|echo|printf)\s+(?:-[A-Za-z]+\s+)*(?:'[^']*'|"(?:\\.|[^"$`])*")/g, ' ')
-    .replace(/--\S*sleep(?:=|\s+)\S+/gi, ' ');
-
-  const sleeps = [];
-  for (const m of scrubbed.matchAll(/(?:^|[;&|(\n"'`\s])sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=$|[\s;&|)"'`])/gi)) {
-    const n = Number(m[1]);
-    const unit = (m[2] || 's').toLowerCase();
-    const mult = unit === 'h' ? 3600 : unit === 'm' ? 60 : unit === 'd' ? 86400 : 1;
-    if (Number.isFinite(n) && n > 0) sleeps.push(n * mult);
-  }
-  if (!sleeps.length) return 0;
-
-  const totalSleep = sleeps.reduce((sum, s) => sum + s, 0);
-  if (/\b(?:while\s+(?:true|:|\[\s*1\s*\]|1\b)|until\b)/i.test(scrubbed)) {
-    return Infinity;
-  }
-  return totalSleep * parseLoopMultiplier(scrubbed);
-}
 
 /**
  * Guard subagent `run_command` calls against long sleep/polling loops (>120s).
@@ -477,7 +443,254 @@ function computeEditFanoutStats(rawPaths, cwd = '', fsModule = fs) {
 const CTX_NUDGE_BAND_TOKENS = 50_000;
 const CTX_NUDGE_MAX_PER_EPOCH = 2;
 const EXPLORE_AUTO_MUTE_LIMIT = 2;
-const ALLOWED_EXPLORE_BOUNDARIES = new Set(['user', 'enter_plan_mode', 'start', 'exit_plan_mode', 'invoke_subagent', 'swarm']);
+const POST_RECEIPT_GRACE_TURNS = 3;
+const ALLOWED_EXPLORE_BOUNDARIES = new Set([
+  'user',
+  'enter_plan_mode',
+  'start',
+  'exit_plan_mode',
+  'invoke_subagent',
+  'swarm',
+  'child_receipt',
+]);
+
+const CHILD_RECEIPT_SENDER_RE = /\bsender=(?!system\b)[A-Za-z0-9_-]{8,}(?=\s|$)/;
+const SYSTEM_SENDER_RE = /\bsender=system(?=\s|$)/i;
+const SYSTEM_SUBAGENT_IDLE_RE = /\b(?:subagent|gone idle|most recent response|conversationId)\b/i;
+const SYSTEM_NON_RECEIPT_RE =
+  /\[MAGA Fleet\b|\b(?:scheduled\s+timer|timer\s+(?:fired|expired|elapsed|wakeup|prompt)|cron\s+(?:job|trigger|fired|schedule|prompt))\b|\b(?:timer|cron)\s*[:\-(]/i;
+
+const TRIVIAL_LANDING_BINS = new Set(['cd', 'pushd', 'sleep', 'echo', 'true']);
+const PARENT_LANDING_GIT_SUBS = new Set([
+  'merge',
+  'push',
+  'tag',
+  'worktree',
+  'commit',
+  'status',
+  'diff',
+  'branch',
+  'checkout',
+  'reset',
+  'fetch',
+  'pull',
+]);
+const LANDING_PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const LANDING_GIT_GLOBAL_VALUE_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--exec-path',
+  '--config-env',
+]);
+
+export function isChildReceiptSystemMessage(row) {
+  if (!row || typeof row !== 'object' || row.type !== 'SYSTEM_MESSAGE') return false;
+  const content = typeof row.content === 'string' ? row.content : '';
+  if (!content.includes('[Message]')) return false;
+  if (CHILD_RECEIPT_SENDER_RE.test(content)) return true;
+  if (!SYSTEM_SENDER_RE.test(content)) return false;
+  const head = content.slice(0, 512);
+  if (SYSTEM_NON_RECEIPT_RE.test(head)) return false;
+  return SYSTEM_SUBAGENT_IDLE_RE.test(head);
+}
+
+function stripAllHeredocBodiesForLanding(cmd) {
+  const src = String(cmd || '');
+  if (!src.includes('<<')) return src;
+  const lines = src.split(/\r?\n/);
+  const out = [];
+  const pending = [];
+  for (const line of lines) {
+    if (pending.length > 0) {
+      const cur = pending[0];
+      const check = cur.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (check === cur.delim) pending.shift();
+      continue;
+    }
+    out.push(line);
+    let quote = '';
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quote === "'") {
+        if (ch === "'") quote = '';
+        continue;
+      }
+      if (quote === '"') {
+        if (ch === '\\' && i + 1 < line.length) i += 1;
+        else if (ch === '"') quote = '';
+        continue;
+      }
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<' && line[i - 1] !== '<') {
+        const m = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(line.slice(i));
+        if (m) {
+          const delim = m[2] || m[3] || m[4] || '';
+          if (delim) pending.push({ delim, stripTabs: m[1] === '-' });
+          i += m[0].length - 1;
+        }
+      }
+    }
+  }
+  return out.join('\n');
+}
+
+function splitLandingCommandSegments(cmdLine) {
+  const src = stripAllHeredocBodiesForLanding(cmdLine);
+  const segs = [];
+  for (const stmt of splitTopStatements(src)) {
+    let cur = '';
+    let quote = '';
+    for (let i = 0; i < stmt.length; i += 1) {
+      const ch = stmt[i];
+      if (quote === "'") {
+        cur += ch;
+        if (ch === "'") quote = '';
+        continue;
+      }
+      if (quote === '"') {
+        cur += ch;
+        if (ch === '\\' && i + 1 < stmt.length) cur += stmt[++i];
+        else if (ch === '"') quote = '';
+        continue;
+      }
+      if (ch === '\\' && i + 1 < stmt.length) {
+        cur += ch + stmt[++i];
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '$' && stmt[i + 1] === '(') {
+        const end = scanBalancedDollarParen(stmt, i);
+        cur += stmt.slice(i, end);
+        i = end - 1;
+        continue;
+      }
+      if (ch === '&') {
+        const prev = i > 0 ? stmt[i - 1] : '';
+        const next = stmt[i + 1] || '';
+        if (prev !== '>' && prev !== '<' && next !== '>') {
+          if (cur.trim()) segs.push(cur.trim());
+          cur = '';
+          continue;
+        }
+      }
+      if (ch === '|' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+        if (cur.trim()) segs.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim()) segs.push(cur.trim());
+  }
+  return segs;
+}
+
+function isLandingPkgScript(script) {
+  return script === 'deploy' || script === 'doctor' || script === 'smoke:live' || script.startsWith('wt:');
+}
+
+export function isParentOnlyLandingCommand(cmdLine, cwd = '', repoPolicy = null) {
+  const raw = String(cmdLine || '').trim();
+  if (!raw) return false;
+  const segs = splitLandingCommandSegments(raw);
+  if (!segs.length) return false;
+
+  const policy = repoPolicy || (cwd ? loadReviewGateConfig(cwd) : null);
+  const deployPrefixes = Array.isArray(policy?.deployCommands)
+    ? policy.deployCommands.map((c) => tokenizeSimpleShell(c)).filter((p) => p.length > 0)
+    : [];
+
+  let substantiveCount = 0;
+  for (const seg of segs) {
+    let tokens = tokenizeSimpleShell(seg);
+    let idx = 0;
+    while (idx < tokens.length && WAIT_ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
+    while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
+      idx += 1;
+      while (idx < tokens.length && (WAIT_ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === '-u')) {
+        if (tokens[idx] === '-u') idx += 1;
+        idx += 1;
+      }
+    }
+    tokens = tokens.slice(idx);
+    if (!tokens.length) continue;
+
+    const cmdBase = extractBinBase(tokens[0]);
+    if (!cmdBase) continue;
+    if (TRIVIAL_LANDING_BINS.has(cmdBase)) continue;
+
+    if (deployPrefixes.some((prefix) => prefix.every((tok, index) => tok === tokens[index]))) {
+      substantiveCount += 1;
+      continue;
+    }
+
+    if (cmdBase === 'launchctl') {
+      substantiveCount += 1;
+      continue;
+    }
+
+    if (cmdBase === 'git') {
+      let sub = '';
+      for (let i = 1; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        if (tok === '--') break;
+        if (LANDING_GIT_GLOBAL_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+          i += 1;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+        sub = tok.toLowerCase();
+        break;
+      }
+      if (sub && PARENT_LANDING_GIT_SUBS.has(sub)) {
+        substantiveCount += 1;
+        continue;
+      }
+      return false;
+    }
+
+    if (LANDING_PKG_MANAGERS.has(cmdBase)) {
+      const pos = [];
+      for (let i = 1; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        if ((tok === '--prefix' || tok === '-C' || tok === '--cwd') && i + 1 < tokens.length) {
+          i += 1;
+          continue;
+        }
+        if (tok.startsWith('--prefix=')) continue;
+        if (tok === '--') break;
+        if (tok.startsWith('-')) continue;
+        pos.push(tok.toLowerCase());
+      }
+      const p0 = pos[0] || '';
+      const p1 = pos[1] || '';
+      if ((p0 === 'run' && isLandingPkgScript(p1)) || isLandingPkgScript(p0)) {
+        substantiveCount += 1;
+        continue;
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  return substantiveCount > 0;
+}
 
 /**
  * Single-channel `PreInvocation` delegation nudge:
@@ -490,7 +703,7 @@ const ALLOWED_EXPLORE_BOUNDARIES = new Set(['user', 'enter_plan_mode', 'start', 
 export function evaluateFleetPreInvocationNudge(
   conv,
   transcriptPath,
-  { fsModule = fs, onStateChange, cwd = '', cid = '', compactionGen, checkpointCount } = {}
+  { fsModule = fs, onStateChange, cwd = '', cid = '', compactionGen, checkpointCount, repoPolicy = null } = {}
 ) {
   const st = ensureFleetNudgeState(conv);
   const markChanged = () => {
@@ -568,6 +781,33 @@ export function evaluateFleetPreInvocationNudge(
     markChanged();
   }
 
+  // Compute post-receipt integration grace window (<=3 planner turns since latest child receipt).
+  let lastReceiptIdx = -1;
+  for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
+    if (isChildReceiptSystemMessage(rowsAfterCp[i])) {
+      lastReceiptIdx = i;
+      break;
+    }
+  }
+  let inPostReceiptGrace = false;
+  if (lastReceiptIdx >= 0) {
+    let turnsSinceLastReceipt = 0;
+    for (let i = lastReceiptIdx + 1; i < rowsAfterCp.length; i += 1) {
+      if (rowsAfterCp[i].type === 'PLANNER_RESPONSE') turnsSinceLastReceipt += 1;
+    }
+    inPostReceiptGrace = turnsSinceLastReceipt <= POST_RECEIPT_GRACE_TURNS;
+  }
+
+  let resolvedRepoPolicy = repoPolicy;
+  let loadedRepoPolicy = Boolean(repoPolicy);
+  const getRepoPolicy = () => {
+    if (!loadedRepoPolicy) {
+      loadedRepoPolicy = true;
+      resolvedRepoPolicy = cwd ? loadReviewGateConfig(cwd) : null;
+    }
+    return resolvedRepoPolicy;
+  };
+
   // Compute current inline-work streak (reads/search/commands AND inline edits/writes).
   let boundaryIdx = cpEpoch ? `cp:${cpEpoch}` : 0;
   let boundaryKind = 'start';
@@ -579,6 +819,11 @@ export function evaluateFleetPreInvocationNudge(
     if (PLAN_BOUNDARY_TYPES.has(r.type)) {
       boundaryIdx = buildBoundaryEpochKey(r, 'user');
       boundaryKind = 'user';
+      break;
+    }
+    if (isChildReceiptSystemMessage(r)) {
+      boundaryIdx = buildBoundaryEpochKey(r, 'child_receipt');
+      boundaryKind = 'child_receipt';
       break;
     }
     if (r.type !== 'PLANNER_RESPONSE') continue;
@@ -613,6 +858,7 @@ export function evaluateFleetPreInvocationNudge(
       if (name === 'run_command') {
         const cmd = String(tc?.args?.CommandLine ?? tc?.args?.command ?? '');
         if (!cmd) hasOther = true;
+        else if (isParentOnlyLandingCommand(cmd, cwd, getRepoPolicy())) neutralCount += 1;
         else hasExplore = true;
       } else {
         hasExplore = true;
@@ -648,11 +894,19 @@ export function evaluateFleetPreInvocationNudge(
     getRowToolCalls(r).some((tc) => tc?.name === 'invoke_subagent' || tc?.name === 'swarm')
   );
   const noisyCount = recent10.filter((r) =>
-    getRowToolCalls(r).some((tc) => tc?.name === 'run_command' || tc?.name === 'read_file' || EDIT_TOOLS.has(tc?.name))
+    getRowToolCalls(r).some((tc) => {
+      if (tc?.name === 'read_file' || EDIT_TOOLS.has(tc?.name)) return true;
+      if (tc?.name === 'run_command') {
+        const cmd = String(tc?.args?.CommandLine ?? tc?.args?.command ?? '');
+        return !isParentOnlyLandingCommand(cmd, cwd, getRepoPolicy());
+      }
+      return false;
+    })
   ).length;
   const noisyRatio = recent10.length > 0 ? noisyCount / recent10.length : 0;
 
   if (
+    !inPostReceiptGrace &&
     latestTokens >= 200_000 &&
     st.ctxNudgeCount < CTX_NUDGE_MAX_PER_EPOCH &&
     recent10.length >= 6 &&
@@ -732,6 +986,7 @@ export function evaluateFleetPreInvocationNudge(
   const hasOnlyEdits = editStepsInStreak > 0 && exploreOnlyStepsInStreak === 0;
   const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 5 : hasOnlyEdits ? 8 : 6;
   if (
+    !inPostReceiptGrace &&
     !st.exploreMuted &&
     st.exploreIgnoredCount < EXPLORE_AUTO_MUTE_LIMIT &&
     ALLOWED_EXPLORE_BOUNDARIES.has(boundaryKind) &&

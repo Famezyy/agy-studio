@@ -63,6 +63,7 @@ export function getChildBudgetPaths(pluginDataDir, cid) {
 export function normalizeChildBudgetState(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const rawPoll = Number(src.pollCount);
+  const rawConsecPoll = Number(src.consecutivePollCount);
   const rawStart = Number(src.episodeStartAt);
   const rawLastPoll = Number(src.lastPollAt);
   const rawActiveMs = Number(src.activePollMs);
@@ -90,6 +91,7 @@ export function normalizeChildBudgetState(raw) {
     : [];
   return {
     pollCount: Number.isFinite(rawPoll) && rawPoll >= 0 ? Math.floor(rawPoll) : 0,
+    consecutivePollCount: Number.isFinite(rawConsecPoll) && rawConsecPoll >= 0 ? Math.floor(rawConsecPoll) : 0,
     episodeStartAt: Number.isFinite(rawStart) && rawStart > 0 ? Math.floor(rawStart) : 0,
     lastPollAt: Number.isFinite(rawLastPoll) && rawLastPoll > 0 ? Math.floor(rawLastPoll) : 0,
     activePollMs: Number.isFinite(rawActiveMs) && rawActiveMs >= 0 ? Math.floor(rawActiveMs) : 0,
@@ -230,6 +232,7 @@ function readChildTranscriptTelemetry(transcriptPath, fsModule = fs) {
 
 function resetPollEpisode(state) {
   state.pollCount = 0;
+  state.consecutivePollCount = 0;
   state.episodeStartAt = 0;
   state.lastPollAt = 0;
   state.activePollMs = 0;
@@ -365,6 +368,7 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
             state.lastPollAt = now;
             if (Number.isInteger(payload?.stepIdx)) state.lastPollStepIdx = payload.stepIdx;
             state.pollCount += 1;
+            state.consecutivePollCount += 1;
             recordDedupKey(state, dedupKey);
             stateDirty = true;
           }
@@ -380,7 +384,12 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
 
         if (lowerTool !== 'send_message' && !dedupHit) {
           state.lastToolWasPoll = false;
+          const isProductiveWork = EDIT_TOOLS.has(lowerTool) || lowerTool === 'run_command';
           if (EDIT_TOOLS.has(lowerTool)) state.hasEdited = true;
+          if (isProductiveWork && (state.consecutivePollCount > 0 || state.softPollNudgeSent)) {
+            state.consecutivePollCount = 0;
+            state.softPollNudgeSent = false;
+          }
           state.toolCallCount += 1;
           recordDedupKey(state, dedupKey);
           stateDirty = true;
@@ -415,12 +424,12 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
         }
 
         const episodeActive = !(state.lastPollAt > 0 && now - state.lastPollAt > CHILD_POLL_IDLE_GAP_MS);
-        if (episodeActive && state.pollCount >= MAX_CHILD_POLLS_SOFT && !state.softPollNudgeSent) {
+        if (episodeActive && state.consecutivePollCount >= MAX_CHILD_POLLS_SOFT && !state.softPollNudgeSent) {
           state.softPollNudgeSent = true;
           recordDedupKey(state, dedupKey);
           persistChildState(budgetsDir, stateFile, state, now);
           return injectSystemMsg(
-            `[MAGA Fleet · Subagent Poll Budget] This subagent has polled ${state.pollCount} times in the current episode (limit: 15 polls or 25m). ` +
+            `[MAGA Fleet · Subagent Poll Budget] This subagent has polled ${state.consecutivePollCount} times consecutively (${state.pollCount}/${MAX_CHILD_POLLS_HARD} in this episode; limit: 15 polls or 25m). ` +
               'Stop polling; end this turn to wait for background completion or return the log path and check command to the parent session.'
           );
         }
@@ -437,7 +446,15 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
           );
         }
 
-        const turnLimit = state.hasEdited ? CHILD_TURNS_SOFT_WRITER : CHILD_TURNS_SOFT_READONLY;
+        const childRole = String(ctx.childTypeName || '').trim().toLowerCase();
+        const turnLimit =
+          childRole === 'runner' || childRole === 'worker'
+            ? CHILD_TURNS_SOFT_WRITER
+            : childRole === 'scout' || childRole === 'verifier'
+              ? CHILD_TURNS_SOFT_READONLY
+              : state.hasEdited
+                ? CHILD_TURNS_SOFT_WRITER
+                : CHILD_TURNS_SOFT_READONLY;
         const turns = telemetry.plannerTurns > 0 ? telemetry.plannerTurns : state.toolCallCount;
         if (!state.turnWarnSent && turns >= turnLimit) {
           state.turnWarnSent = true;
