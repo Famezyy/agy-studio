@@ -776,7 +776,7 @@ test('core/studio/user/remote/vendor/install tracked sources stay free of domain
     'vendor',
   ])
     .split(/\r?\n/)
-    .filter(Boolean);
+    .filter((rel) => Boolean(rel) && fs.existsSync(path.join(REPO_ROOT, rel)));
   assert.ok(trackedFiles.length > 0, 'expected tracked source files');
 
   const bannedTermRe = /\b(?:cuda|torch_npu|ascend|slurm|sscl|tpami|neurips|icml|iclr|cvpr|imagenet|max_epochs)\b|论文|消融/i;

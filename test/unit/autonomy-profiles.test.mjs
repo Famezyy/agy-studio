@@ -41,7 +41,6 @@ const { createStudioPrefsRuntime } = await import(
 );
 
 const {
-  AUTONOMY_MENU_ID,
   AUTONOMY_PILL_ID,
   LEGACY_ROW1_NODE_IDS,
   cleanupLegacyRow1Pills,
@@ -299,9 +298,10 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
       proposal: { kind: 'risk', reason: 'x' },
     },
     compact: { available: true, request: { id: 'ac1', ctxPct: 62 }, ctxPct: 62 },
-    handoff: { enabled: true, compactionCount: 4 },
+    handoff: { enabled: true, compactionCount: 4, recommended: true },
   });
   assert.equal(vmRev.state, 'reviewing');
+  assert.equal(vmRev.visible, true);
   assert.equal(vmRev.reviewing, true);
   assert.equal(vmRev.canDismiss, false);
   assert.equal(vmRev.badgeText, '');
@@ -314,48 +314,27 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     resume: { available: true, reasonText: 'Previous run stopped' },
     review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' },
     compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
-    handoff: { enabled: true, compactionCount: 3 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true },
   });
   assert.equal(vmRes.state, 'resume');
+  assert.equal(vmRes.visible, true);
   assert.equal(vmRes.tone, 'warn');
   assert.equal(vmRes.canDismiss, true);
   assert.equal(vmRes.dismissTarget, 'resume');
-  assert.equal(vmRes.badgeText, '+3', 'shows count of additional ready contextual items');
+  assert.equal(vmRes.readyActionCount, 4);
 
-  // 3. Review beats compact & handoff
+  // 3. Review beats compact & handoff (and verifyLand is NOT duplicated in dock pill)
   const vmProp = resolveAutonomyPillViewModel({
     cid: 'c1',
     prefs: basePrefs,
     isZh: false,
     review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
     compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 },
-    handoff: { enabled: true, compactionCount: 3 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true },
   });
   assert.equal(vmProp.state, 'review');
   assert.equal(vmProp.reviewerModel, 'opus');
   assert.equal(vmProp.dismissTarget, 'review');
-
-  // 3b. verify_land beats compact & handoff while losing to review
-  const vmVl = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    verifyLand: {
-      active: true,
-      statusKind: 'ready',
-      pillLabel: '可合入',
-      badgeText: '可合入',
-      headline: '工作树 feat/demo 已通过验收',
-      hasConflict: false,
-    },
-    compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 },
-    handoff: { enabled: true, compactionCount: 3 },
-  });
-  assert.equal(vmVl.state, 'verify_land');
-  assert.equal(vmVl.tone, 'ready');
-  assert.equal(vmVl.iconKind, 'verify_land');
-  assert.equal(vmVl.dismissTarget, 'verify_land');
-  assert.equal(vmVl.badgeText, '+2');
 
   // 4. Compact beats handoff and stays available when isBusy=true, isHandoffBusy=false (timer wait)
   const vmAc = resolveAutonomyPillViewModel({
@@ -365,7 +344,7 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     isBusy: true,
     isHandoffBusy: false,
     compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
-    handoff: { enabled: true, compactionCount: 3 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true },
   });
   assert.equal(vmAc.state, 'compact');
   assert.equal(vmAc.label, '建议压缩 (64%)');
@@ -381,26 +360,38 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     handoff: { enabled: false, compactionCount: 0 },
   });
   assert.equal(vmAcBlocked.state, 'idle');
+  assert.equal(vmAcBlocked.visible, false);
 
-  // 5. Handoff (G >= 3) beats idle
+  // 5. Handed-off beats handoff; handoff (G >= 2, recommended) beats idle
+  const vmHo = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: false,
+    handoff: { enabled: true, compactionCount: 3, handedOff: true, handoffTarget: { cid: 'c2', title: 'Next' } },
+  });
+  assert.equal(vmHo.state, 'handed_off');
+  assert.equal(vmHo.targetCid, 'c2');
+  assert.equal(vmHo.label, 'Open new chat');
+
   const vmH = resolveAutonomyPillViewModel({
     cid: 'c1',
     prefs: basePrefs,
     isZh: false,
-    handoff: { enabled: true, compactionCount: 3 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true },
   });
   assert.equal(vmH.state, 'handoff');
-  assert.equal(vmH.label, 'G3 · Handoff');
+  assert.equal(vmH.label, 'Continue in new chat');
   assert.equal(vmH.tightLabel, 'G3');
 
-  // 6. Idle profile (badge hidden when no multi-item ready queue)
+  // 6. Idle hides pill completely (visible === false) while preserving profile/custom metadata
   const vmIdle0 = resolveAutonomyPillViewModel({
     cid: 'c1',
     prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')),
     isZh: false,
   });
   assert.equal(vmIdle0.state, 'idle');
-  assert.equal(vmIdle0.label, 'Fleet');
+  assert.equal(vmIdle0.visible, false);
+  assert.equal(vmIdle0.profile, 'fleet');
   assert.equal(vmIdle0.badgeText, '');
 
   const vmIdleCustom = resolveAutonomyPillViewModel({
@@ -409,10 +400,11 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     isZh: true,
   });
   assert.equal(vmIdleCustom.state, 'idle');
+  assert.equal(vmIdleCustom.visible, false);
   assert.equal(vmIdleCustom.isCustom, true);
   assert.equal(vmIdleCustom.badgeText, '');
 
-  // 7. While conversation is busy/running, unsolicited prompts recede to idle profile (keeping only active reviewing)
+  // 7. While conversation is busy/running, unsolicited prompts hide to idle (keeping only active reviewing)
   const vmBusySuppressed = resolveAutonomyPillViewModel({
     cid: 'c1',
     prefs: basePrefs,
@@ -420,12 +412,11 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     isBusy: true,
     resume: { available: true, reasonText: 'aborted' },
     review: { proposal: { kind: 'risk', reason: 'x' }, defaultModel: 'opus' },
-    verifyLand: { active: true, statusKind: 'ready', pillLabel: '可合入', headline: 'ready' },
     compact: { available: true, request: { id: 'ac1', ctxPct: 72 }, ctxPct: 72 },
-    handoff: { enabled: true, compactionCount: 3 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true },
   });
   assert.equal(vmBusySuppressed.state, 'idle');
-  assert.equal(vmBusySuppressed.label, '护航');
+  assert.equal(vmBusySuppressed.visible, false);
 
   const vmBusyActiveReview = resolveAutonomyPillViewModel({
     cid: 'c1',
@@ -438,13 +429,13 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     },
   });
   assert.equal(vmBusyActiveReview.state, 'reviewing');
+  assert.equal(vmBusyActiveReview.visible, true);
 });
 
-test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCount event & Row-1 overflow tier downgrade', { skip: skipDom }, async () => {
+test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss forwarding & Row-1 overflow tier downgrade', { skip: skipDom }, async () => {
   assert.deepEqual(Array.from(OWN_ROW1_PILL_IDS), [AUTONOMY_PILL_ID]);
   assert.equal(OWN_FOOTER_PILL_IDS.has(AUTONOMY_PILL_ID), true);
   assert.equal(OWN_HOST_IDS.has(AUTONOMY_PILL_ID), true);
-  assert.equal(OWN_HOST_IDS.has(AUTONOMY_MENU_ID), true);
 
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
@@ -456,6 +447,7 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
             <div id="agy-opus-gate-pill">stale-og</div>
             <div id="agy-auto-compact-pill">stale-ac</div>
             <div id="agy-anchors-pill">stale-anc</div>
+            <div id="agy-autonomy-menu">stale-menu</div>
             <button id="native-add-ctx" type="button">+</button>
           </div>
           <div class="right-group"><button type="button">Turbo</button><button type="button">Send</button></div>
@@ -474,46 +466,56 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
       triggerResume: (cid, idx) => {
         actionLog.push(['resume', cid, idx]);
         mockResume.available = false;
+        return true;
       },
       dismissResume: (cid) => {
         actionLog.push(['dismiss-resume', cid]);
         mockResume.available = false;
       },
     };
+    let reviewActive = true;
     const mockReview = {
       getSignal: () => ({
         enabled: true,
         mode: studioPrefs.get().opusGateMode,
         defaultModel: studioPrefs.get().opusGateModel,
         activeReview: null,
-        proposal: {
-          kind: 'risk',
-          kindLabel: '高风险变更',
-          formattedReason: '涉及核心文件',
-          quotaBlocked: false,
-          model: studioPrefs.get().opusGateModel,
-        },
-        computePoolState: (m) => ({
-          spec: m === 'codex' ? { shortLabel: 'Codex', poolLabel: 'Codex' } : { shortLabel: 'Opus High', poolLabel: 'Claude' },
-          fiveHourPct: m === 'codex' ? null : 65,
-          weeklyPct: m === 'codex' ? null : 80,
-          quotaBlocked: false,
-        }),
+        proposal: reviewActive
+          ? {
+              kind: 'risk',
+              diffHash: 'sha-exact-42',
+              kindLabel: '高风险变更',
+              formattedReason: '涉及核心文件',
+              quotaBlocked: false,
+              model: studioPrefs.get().opusGateModel,
+            }
+          : null,
+        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
       }),
       runReview: (kind, model) => actionLog.push(['review', kind, model]),
-      dismissProposal: (cid, prop) => actionLog.push(['dismiss-review', cid, prop?.diffHash || '']),
+      dismissProposal: (cid, prop) => {
+        actionLog.push(['dismiss-review', cid, prop?.diffHash || '']);
+        reviewActive = false;
+      },
     };
+    let compactActive = true;
     const mockCompact = {
-      getSignal: () => ({
-        available: true,
-        request: { id: 'ac-9', ctxPct: 61 },
-        ctxPct: 61,
-        label: '建议压缩 (61%)',
-        tip: '趁热执行 /compact',
-        inFlight: false,
-      }),
+      getSignal: () =>
+        compactActive
+          ? {
+              available: true,
+              request: { id: 'ac-9', ctxPct: 61 },
+              ctxPct: 61,
+              label: '建议压缩 (61%)',
+              tip: '趁热执行 /compact',
+              inFlight: false,
+            }
+          : { available: false },
       triggerCompact: (cid, req) => actionLog.push(['compact', cid, req.id]),
-      dismissCompact: (cid, req) => actionLog.push(['dismiss-compact', cid, req?.id || '']),
+      dismissCompact: (cid, req) => {
+        actionLog.push(['dismiss-compact', cid, req?.id || '']);
+        compactActive = false;
+      },
     };
     const mockHandoff = {
       getSignal: () => ({
@@ -522,18 +524,11 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
         recommended: true,
         repoRoot: '/tmp/repo',
         projectName: 'AGY',
-        composerDraft: '',
-        nextStep: '',
         inFlight: false,
         feedback: null,
-        legacyAnchorsFile: '/tmp/repo/.agents/rules/anchors.local.md',
       }),
-      setNextStep: () => {},
       executeHandoff: ({ copyOnly }) => actionLog.push(['handoff', copyOnly ? 'copy' : 'launch']),
-      cleanupLegacyAnchors: (cid) => {
-        actionLog.push(['cleanup-legacy-anchors', cid]);
-        return Promise.resolve(true);
-      },
+      dismissHandoff: (cid) => actionLog.push(['dismiss-handoff', cid]),
     };
 
     const rt = createAutonomyPillRuntime({
@@ -546,7 +541,7 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
     const footerRt = createFooterUnifiedRuntime();
 
     try {
-      // Mount cleans all 4 stale legacy Row-1 pills
+      // Mount cleans all stale legacy Row-1 pills & deleted #agy-autonomy-menu
       rt.mount();
       rt.sync();
       for (const legacyId of LEGACY_ROW1_NODE_IDS) {
@@ -556,78 +551,29 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
       const leftGroup = document.querySelector('.left-group');
       const nativeAdd = document.getElementById('native-add-ctx');
       const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(pill);
+      assert.ok(pill && !pill.hidden);
       assert.equal(pill.tagName, 'DIV');
       assert.equal(pill.getAttribute('data-maga-own'), '1');
       assert.equal(leftGroup.querySelector(':scope > button:first-of-type'), nativeAdd);
       assert.equal(pill.getAttribute('data-state'), 'resume');
-      assert.equal(pill.querySelector('.agy-auto-badge')?.textContent, '+3');
 
-      // Open unified popover -> switch profile to Fleet -> switch reviewer model to Carbon -> execute Resume
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 160, bottom: 668, width: 140, height: 28 });
+      // Direct click executes Resume immediately (no #agy-autonomy-menu)
       pill.querySelector('.agy-auto-main').click();
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      assert.equal(menu?.getAttribute('data-open'), 'true');
-      assert.equal(menu.getAttribute('data-maga-own'), '1');
-
-      menu.querySelector('[data-agy-auto-profile="fleet"]').click();
-      assert.equal(studioPrefs.get().autonomyProfile, 'fleet');
-      assert.equal(studioPrefs.get().opusGateMode, 'semi');
-      assert.equal(studioPrefs.get().autoCompactMode, 'auto');
-      assert.equal(studioPrefs.get().autoCompactHighWaterPct, 80);
-
-      menu.querySelector('[data-agy-auto-model="codex"]').click();
-      assert.equal(studioPrefs.get().opusGateModel, 'codex');
-      assert.equal(menu.getAttribute('data-reviewer-model'), 'codex');
-
-      menu.querySelector('[data-agy-auto-action="resume"]').click();
       assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
-      assert.notEqual(menu.getAttribute('data-open'), 'true');
-
-      // Opt-in legacy anchors.local.md cleanup card in popover
-      rt.openMenu({ anchorEl: pill });
-      const cleanLegacyBtn = menu.querySelector('[data-agy-auto-action="cleanup-legacy-anchors"]');
-      assert.ok(cleanLegacyBtn, 'opt-in legacy anchors cleanup action renders when legacyAnchorsFile is present');
-      cleanLegacyBtn.click();
-      assert.deepEqual(actionLog[1], ['cleanup-legacy-anchors', 'conv-auto-ui-1']);
-      rt.closeMenu();
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
 
       // Pill × dismiss forwards exact rendered proposal / compactRequest payload
-      mockResume.getSignal = () => ({ available: false });
-      mockReview.getSignal = () => ({
-        enabled: true,
-        mode: 'semi',
-        defaultModel: 'opus',
-        activeReview: null,
-        proposal: {
-          kind: 'risk',
-          diffHash: 'sha-exact-42',
-          kindLabel: '高风险变更',
-          formattedReason: '涉及核心文件',
-          quotaBlocked: false,
-          model: 'opus',
-        },
-        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
-      });
       rt.sync();
       assert.equal(pill.getAttribute('data-state'), 'review');
       pill.querySelector('.agy-auto-dismiss').click();
-      assert.deepEqual(actionLog[2], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
+      assert.deepEqual(actionLog[1], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
 
-      mockReview.getSignal = () => ({
-        enabled: true,
-        mode: 'semi',
-        defaultModel: 'opus',
-        activeReview: null,
-        proposal: null,
-        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
-      });
-      rt.sync();
       assert.equal(pill.getAttribute('data-state'), 'compact');
       pill.querySelector('.agy-auto-dismiss').click();
-      assert.deepEqual(actionLog[3], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
+      assert.deepEqual(actionLog[2], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
 
-      // Row-1 overflow check in footer-unified downgrades dock tier cleanly when narrow
+      // Next ready action is handoff (G3) -> Row-1 overflow check in footer-unified downgrades dock tier cleanly
+      assert.equal(pill.getAttribute('data-state'), 'handoff');
       const footer = document.querySelector('.agy-composer-footer');
       const rightGroup = footer.querySelector('.right-group');
       footer.getBoundingClientRect = () => ({ width: 380, height: 60, top: 0, left: 0, right: 380, bottom: 60 });
@@ -641,12 +587,13 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
       footerRt.sync();
       assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
 
-      // Switching conversation cid closes menu and clears prior chat signals
-      rt.openMenu({ anchorEl: pill });
-      assert.equal(menu.getAttribute('data-open'), 'true');
-      window.history.replaceState({}, '', '/c/conv-auto-ui-2');
-      rt.sync();
-      assert.notEqual(menu.getAttribute('data-open'), 'true', 'route change closes popover without cross-chat bleed');
+      // Direct click on handoff launches handoff; dismiss hides pill completely
+      pill.querySelector('.agy-auto-main').click();
+      assert.deepEqual(actionLog[3], ['handoff', 'launch']);
+      pill.querySelector('.agy-auto-dismiss').click();
+      assert.deepEqual(actionLog[4], ['dismiss-handoff', 'conv-auto-ui-1']);
+      assert.equal(pill.hidden, true, 'idle state hides pill completely');
+      assert.equal(pill.getAttribute('data-state'), 'idle');
     } finally {
       footerRt.dispose();
       rt.dispose();
@@ -799,7 +746,7 @@ test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => {
   assert.equal(cleanupLegacyRow1Pills(null), 0);
 });
 
-test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persistent popover skeleton, Home quota, reset plugin sync & Windows top-bar clamp', { skip: skipDom }, async () => {
+test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM footprint, openMenu settings delegation & CSS containment', { skip: skipDom }, async () => {
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
       <div id="antigravity.agentSidePanelInputBox">
@@ -873,70 +820,32 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
         'idle autonomy controllers must never re-trigger infinite MagaKernel composer flushes'
       );
 
-      // 1. Open popover on Home '/' (cid === '') -> global quota must already be displayed
+      // Zero idle DOM footprint on Home '/' (cid === '') and no #agy-autonomy-menu
       const pill = document.getElementById(AUTONOMY_PILL_ID);
-      document.documentElement.style.setProperty('--ag-win-top-bar', '30px');
-      Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
-      pill.getBoundingClientRect = () => ({ left: 24, top: 320, right: 110, bottom: 348, width: 86, height: 28 });
-      pill.querySelector('.agy-auto-main').click();
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      assert.equal(menu.getAttribute('data-open'), 'true');
-      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 84%/);
+      assert.ok(!pill || pill.hidden === true, 'idle state leaves zero visible pill');
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
 
-      // Windows top-bar clamping: availAbove = 320 - 40 - 8 = 272 -> --agy-am-max-h <= 272px
-      const maxH = parseFloat(menu.style.getPropertyValue('--agy-am-max-h'));
-      assert.ok(maxH > 0 && maxH <= 272, `popover max-height (${maxH}px) must stay clear of Windows top bar`);
+      // openMenu delegates cleanly to Studio Settings drawer, where Reset restores guarded preset & syncs opus-gate plugin
+      const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+      try {
+        autonomyPill.openMenu();
+        const drawer = document.getElementById('agy-maga-settings-drawer');
+        assert.equal(drawer?.getAttribute('data-open'), '1', 'openMenu delegates to Studio Settings drawer');
+        const resetBtn = drawer.querySelector('[data-ms-action="reset-autonomy-profile"]');
+        assert.ok(resetBtn, 'Settings L1 exposes Reset button when guarded preset is customized');
+        resetBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(studioPrefs.get().opusGateMode, 'semi');
+        assert.ok(
+          rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
+          'resetting autonomy profile via Studio Settings must sync activated managed plugins'
+        );
+      } finally {
+        settingsRt.dispose();
+      }
 
-      // 2. Persistent DOM skeleton identity across repeated syncs & profile/model clicks
-      const fleetBtn = menu.querySelector('[data-agy-auto-profile="fleet"]');
-      const opusBtn = menu.querySelector('[data-agy-auto-model="opus"]');
-      const settingsBtn = menu.querySelector('[data-agy-auto-action="open-settings"]');
-      const closeBtn = menu.querySelector('.agy-am-close');
-
-      // Repeated syncs while menu is open must NEVER destroy interactive buttons
-      autonomyPill.sync();
-      kernel.flush(true);
-      autonomyPill.sync();
-      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
-      assert.equal(menu.querySelector('[data-agy-auto-model="opus"]'), opusBtn);
-      assert.equal(menu.querySelector('[data-agy-auto-action="open-settings"]'), settingsBtn);
-      assert.equal(menu.querySelector('.agy-am-close'), closeBtn);
-
-      // 3. Reset profile from custom state syncs newly activated opus-gate plugin
-      const resetBtn = menu.querySelector('[data-agy-auto-action="reset-profile"]');
-      assert.equal(resetBtn.hidden, false, 'Reset button visible when opusGateMode is overridden to off');
-      resetBtn.click();
-      assert.equal(studioPrefs.get().opusGateMode, 'semi');
-      assert.ok(
-        rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
-        'reset-profile in popover must sync activated managed plugins'
-      );
-
-      // 4. Switching profile & reviewer model updates in-place without tearing down buttons
-      fleetBtn.click();
-      assert.equal(studioPrefs.get().autonomyProfile, 'fleet');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
-      opusBtn.click();
-      assert.equal(studioPrefs.get().opusGateModel, 'opus');
-      assert.equal(menu.querySelector('[data-agy-auto-model="opus"]'), opusBtn);
-      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 84%/);
-
-      // 5. Escape stops propagation so host composer/modals are not cancelled
-      let hostEscReached = false;
-      const onBubbleEsc = () => {
-        hostEscReached = true;
-      };
-      document.body.addEventListener('keydown', onBubbleEsc);
-      const escEv = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-      document.body.dispatchEvent(escEv);
-      document.body.removeEventListener('keydown', onBubbleEsc);
-      assert.notEqual(menu.getAttribute('data-open'), 'true');
-      assert.equal(escEv.defaultPrevented, true);
-      assert.equal(hostEscReached, false);
-
-      // 6. CSS anti-flicker containment check
+      // CSS anti-flicker containment check on #agy-autonomy-pill
       const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
-      assert.match(css, /#agy-autonomy-menu#agy-autonomy-menu[\s\S]*?contain:\s*layout style\s*!important/);
       assert.match(css, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?contain:\s*layout style\s*!important/);
     } finally {
       kernel.dispose();
@@ -945,66 +854,17 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
   });
 });
 
-test('Autonomy Popover defers dynamic card rebuild during active mousedown so clicks are never dropped', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group"><button type="button">Send</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-click-guard' }
-  );
-
-  await withMockDom(dom, async () => {
-    let reasonText = 'initial reason';
-    let resumedCount = 0;
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded' } });
-    const mockResume = {
-      getSignal: (cid) => ({ available: true, cid, lastIdx: 4, reason: 'error', reasonText, tip: 'resume' }),
-      triggerResume: () => {
-        resumedCount += 1;
-      },
-    };
-    const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume });
-    try {
-      rt.sync();
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
-      pill.querySelector('.agy-auto-main').click();
-
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      const resumeBtn = menu.querySelector('[data-agy-auto-action="resume"]');
-      assert.ok(resumeBtn);
-
-      // Simulate pointer pressed down on dynamic card button while background state mutates + syncs
-      resumeBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
-      reasonText = 'updated background reason mid-click';
-      rt.sync();
-
-      // Original button node MUST remain connected until mouseup + click complete
-      assert.equal(menu.querySelector('[data-agy-auto-action="resume"]'), resumeBtn);
-      assert.equal(resumeBtn.isConnected, true);
-
-      window.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true }));
-      resumeBtn.click();
-      assert.equal(resumedCount, 1, 'click on dynamic card button must not be dropped by mid-click sync');
-    } finally {
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
-});
-
-test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover & settings with high-contrast dark/light accents', { skip: skipDom }, async () => {
+test('Autonomy pill & Settings L1 render distinct Pure-DOM SVG icons with high-contrast dark/light accents', { skip: skipDom }, async () => {
   const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
   assert.match(css, /\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#2563EB/i);
   assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#60A5FA/i);
   assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="fleet"\][\s\S]*?--agy-auto-accent:\s*#A78BFA/i);
   assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="solo"\][\s\S]*?--agy-auto-accent:\s*#C7C4BC/i);
   assert.match(css, /#agy-autonomy-pill \.agy-auto-badge\[hidden\]/);
+  assert.match(
+    css,
+    /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-tone="warn"\]:hover[\s\S]*?\[data-tone="compact"\]\[data-menu-open="1"\]/
+  );
 
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN" data-ag-theme-mode="dark"><body>
@@ -1020,47 +880,32 @@ test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover 
 
   await withMockDom(dom, async () => {
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
-    const rt = createAutonomyPillRuntime({ studioPrefs });
+    let resumeOn = false;
+    let handoffOn = false;
+    const rt = createAutonomyPillRuntime({
+      studioPrefs,
+      resumeController: { getSignal: () => ({ available: resumeOn, cid: 'conv-profile-icons' }) },
+      handoffController: { getSignal: () => ({ enabled: true, compactionCount: handoffOn ? 3 : 0, recommended: handoffOn }) },
+    });
     try {
+      // Idle hides pill
+      rt.sync();
+      assert.equal(document.getElementById(AUTONOMY_PILL_ID), null);
+
+      // Active resume state renders resume SVG icon
+      resumeOn = true;
       rt.sync();
       const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(pill);
+      assert.ok(pill && !pill.hidden);
+      assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'resume');
 
-      // Default idle guarded renders shield SVG
-      const getPillIconKind = () => pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon');
-      assert.equal(getPillIconKind(), 'guarded');
+      // Active handoff state renders handoff SVG icon
+      resumeOn = false;
+      handoffOn = true;
+      rt.sync();
+      assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'handoff');
 
-      // Open popover: header status chip + all 3 switcher buttons carry distinct profile SVG icons
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
-      pill.querySelector('.agy-auto-main').click();
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="solo"] svg')?.getAttribute('data-agy-icon'), 'solo');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="guarded"] svg')?.getAttribute('data-agy-icon'), 'guarded');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"] svg')?.getAttribute('data-agy-icon'), 'fleet');
-
-      // Switch across solo -> fleet -> guarded: pill & header icons update in place while buttons keep node identity
-      const soloBtn = menu.querySelector('[data-agy-auto-profile="solo"]');
-      const fleetBtn = menu.querySelector('[data-agy-auto-profile="fleet"]');
-      const guardedBtn = menu.querySelector('[data-agy-auto-profile="guarded"]');
-
-      soloBtn.click();
-      assert.equal(getPillIconKind(), 'solo');
-      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'solo');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="solo"]'), soloBtn);
-      assert.equal(soloBtn.textContent.trim(), '专注');
-
-      fleetBtn.click();
-      assert.equal(getPillIconKind(), 'fleet');
-      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'fleet');
-      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
-      assert.equal(fleetBtn.textContent.trim(), '舰队');
-
-      guardedBtn.click();
-      assert.equal(getPillIconKind(), 'guarded');
-      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
-
-      // Settings L1 profile cards also carry matching profile SVG icons
+      // Settings L1 profile cards carry matching profile SVG icons (solo / guarded / fleet)
       const l1Host = document.createElement('div');
       l1Host.appendChild(
         renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
@@ -1072,95 +917,6 @@ test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover 
       assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
       assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
       assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
-
-      // Dark-mode contextual tone hover/menu-open specificity parity
-      assert.match(
-        css,
-        /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-tone="warn"\]:hover[\s\S]*?\[data-tone="compact"\]\[data-menu-open="1"\]/
-      );
-    } finally {
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
-});
-
-test('Autonomy Popover keeps Handoff launch/feedback live while editing input and ignores right-click pointer latch', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group"><button id="cancel-btn" data-testid="input-cancel-button" type="button">Stop</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-handoff-focus' }
-  );
-
-  await withMockDom(dom, async () => {
-    let feedback = null;
-    let launchCalls = 0;
-    let extraReason = 'initial';
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded' } });
-    const mockResume = {
-      getSignal: () => ({ available: true, cid: 'conv-handoff-focus', lastIdx: 1, reason: 'error', reasonText: extraReason, tip: 'resume' }),
-    };
-    const mockHandoff = {
-      getSignal: () => ({
-        enabled: true,
-        compactionCount: 3,
-        recommended: true,
-        repoRoot: '/tmp/repo',
-        projectName: 'AGY',
-        composerDraft: '',
-        nextStep: 'keep going',
-        inFlight: false,
-        feedback,
-      }),
-      setNextStep: () => {},
-      executeHandoff: () => {
-        launchCalls += 1;
-      },
-    };
-
-    const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, handoffController: mockHandoff });
-    try {
-      const cancelBtn = document.getElementById('cancel-btn');
-      cancelBtn.checkVisibility = () => true;
-      rt.sync();
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
-      pill.querySelector('.agy-auto-main').click();
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-
-      const input = menu.querySelector('.agy-am-input');
-      const launchBtn = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
-      assert.ok(input && launchBtn);
-      assert.equal(launchBtn.disabled, true, 'launch disabled while composer cancel button indicates streaming');
-
-      // Focus input while streaming completes & feedback arrives -> input stays focused, launchBtn enables in-place
-      input.focus();
-      document.getElementById('cancel-btn')?.remove();
-      feedback = { tone: 'ok', text: 'Ready to hand off' };
-      rt.sync();
-
-      assert.equal(menu.querySelector('.agy-am-input'), input, 'input node preserved while typing');
-      assert.equal(document.activeElement, input, 'input retains focus');
-      assert.equal(launchBtn.disabled, false, 'launch button enables in-place when streaming finishes');
-      assert.equal(menu.querySelector('.agy-am-feedback')?.textContent, 'Ready to hand off');
-
-      // Cmd+Enter triggers handoff immediately without reopening popover
-      input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
-      assert.equal(launchCalls, 1);
-
-      // Right-click (button: 2) on menu must NOT latch pointerDownInMenu suppression
-      input.blur();
-      await new Promise((r) => setTimeout(r, 15));
-      menu.dispatchEvent(new dom.window.MouseEvent('mousedown', { button: 2, bubbles: true }));
-      extraReason = 'updated-after-right-click';
-      rt.sync();
-      assert.match(menu.textContent || '', /updated-after-right-click/);
     } finally {
       rt.dispose();
       studioPrefs.dispose();
@@ -1399,7 +1155,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
   });
 });
 
-test('Autonomy Pill & Menu render verify_land card, trigger open-verify-land, and support dismiss', { skip: skipDom }, async () => {
+test('verify-land signal stays headless in topbar/wt-menu and is NOT duplicated in #agy-autonomy-pill', { skip: skipDom }, async () => {
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
       <div id="antigravity.agentSidePanelInputBox">
@@ -1414,53 +1170,12 @@ test('Autonomy Pill & Menu render verify_land card, trigger open-verify-land, an
 
   await withMockDom(dom, async () => {
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
-    let active = true;
-    let opened = 0;
-    const mockVl = {
-      getSignal: () =>
-        active
-          ? {
-              active: true,
-              cid: 'conv-vl-menu',
-              statusKind: 'ready',
-              branch: 'feat/vl-menu',
-              baseBranch: 'main',
-              ahead: 1,
-              collisionCount: 0,
-              hasConflict: false,
-              pillLabel: '可合入',
-              badgeText: '可合入',
-              headline: '工作树 feat/vl-menu 已通过验收',
-              summary: '测试与反作弊通过',
-            }
-          : { active: false },
-      openLandMenu: () => {
-        opened += 1;
-        return true;
-      },
-      dismiss: () => {
-        active = false;
-        return true;
-      },
-    };
-    const rt = createAutonomyPillRuntime({ studioPrefs, verifyLandController: mockVl });
+    const rt = createAutonomyPillRuntime({ studioPrefs });
     try {
       rt.sync();
       const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.equal(pill.getAttribute('data-state'), 'verify_land');
-      assert.equal(pill.getAttribute('data-tone'), 'ready');
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
-      pill.querySelector('.agy-auto-main').click();
-
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      assert.ok(menu.querySelector('.agy-am-card.is-ready'), 'renders is-ready verify_land card');
-      menu.querySelector('[data-agy-auto-action="open-verify-land"]').click();
-      assert.equal(opened, 1, 'clicking Open Verify & Land triggers openLandMenu and closes menu');
-
-      pill.querySelector('.agy-auto-main').click();
-      menu.querySelector('[data-agy-auto-action="dismiss-verify-land"]').click();
-      assert.equal(active, false);
-      assert.equal(pill.getAttribute('data-state'), 'idle');
+      assert.ok(!pill || pill.hidden === true, 'verify-land is surfaced in conv-topbar/#agy-wt-menu, never duplicated in dock pill');
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
     } finally {
       rt.dispose();
       studioPrefs.dispose();
@@ -1468,7 +1183,7 @@ test('Autonomy Pill & Menu render verify_land card, trigger open-verify-land, an
   });
 });
 
-test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & launch button enabled', { skip: skipDom }, async () => {
+test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & direct launch enabled', { skip: skipDom }, async () => {
   const cid = 'conv-timer-handoff-1';
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
@@ -1528,13 +1243,14 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
     assert.equal(isHandoffBusy(cid), false);
 
     // 2. One-shot timer wait (`notFullyIdle: true, backgroundTaskCount: 1` + visible idle-status-text):
-    //    `isConversationBusy` suppresses resume/review/verifyLand, while `isHandoffBusy` stays false (allowing handoff & compact)!
+    //    `isConversationBusy` suppresses resume/review, while `isHandoffBusy` stays false (allowing handoff & compact)!
     summaryMap[cid].notFullyIdle = true;
     idleVisible = true;
     assert.equal(isConversationBusy(cid), true);
     assert.equal(isHandoffBusy(cid), false);
 
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
+    let launchCalls = 0;
     const mockHandoff = {
       getSignal: () => ({
         enabled: true,
@@ -1542,12 +1258,11 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
         compactionCount: 4,
         recommended: true,
         handedOff: false,
-        phase: 'EXECUTING',
-        ancestors: [{ cid: 'hop-0', title: 'Root', hopIndex: 0 }],
-        hopIndex: 1,
-        options: { archiveParent: true, retireSchedules: true },
-        activeParentSchedules: [{ taskId: `${cid}/task-1`, summary: 'cron' }],
+        inFlight: false,
       }),
+      executeHandoff: () => {
+        launchCalls += 1;
+      },
     };
     const mockResume = { getSignal: () => ({ available: true, cid, lastIdx: 3, reason: 'canceled', reasonText: 'stop' }) };
     const rt = createAutonomyPillRuntime({
@@ -1559,25 +1274,20 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
     try {
       rt.sync();
       const pill = document.getElementById(AUTONOMY_PILL_ID);
+      assert.ok(pill && !pill.hidden);
       assert.equal(pill.getAttribute('data-state'), 'handoff', 'handoff pill remains visible during timer wait');
-      assert.match(pill.textContent || '', /G4/);
+      assert.equal(pill.querySelector('.agy-auto-tight')?.textContent, 'G4');
 
-      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
       pill.querySelector('.agy-auto-main').click();
-      const menu = document.getElementById(AUTONOMY_MENU_ID);
-      const launchBtn = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
-      assert.ok(launchBtn);
-      assert.equal(launchBtn.disabled, false, 'handoff launch button stays clickable during timer wait');
-      assert.equal(launchBtn.textContent, '一键新建并交接');
+      assert.equal(launchCalls, 1, 'direct click launches handoff during timer wait');
 
-      // 3. Active generation (`status: 2` / visible cancel button) blocks handoff button cleanly
+      // 3. Active generation (`status: 2` / visible cancel button) hides handoff pill cleanly
       summaryMap[cid].status = 2;
       cancelVisible = true;
       assert.equal(isHandoffBusy(cid), true);
       rt.sync();
-      const launchBtnBusy = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
-      assert.equal(launchBtnBusy.disabled, true, 'handoff launch button disables while actively generating');
-      assert.equal(launchBtnBusy.textContent, '等待回复完成');
+      assert.equal(pill.hidden, true, 'handoff pill hides while actively generating');
+      assert.equal(pill.getAttribute('data-state'), 'idle');
     } finally {
       rt.dispose();
       studioPrefs.dispose();

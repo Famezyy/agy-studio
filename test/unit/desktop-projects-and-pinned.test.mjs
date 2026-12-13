@@ -117,8 +117,8 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     doc.getElementById('ag-claude-projects-nav-btn').click();
     doc.querySelector('.ag-proj-card').click();
 
-    /* #1 UI: Immediately open Instructions modal BEFORE context cache resolves, edit, and click Save */
-    doc.querySelector('[data-ag-pd-edit-inst]').click();
+    /* #1 UI: Immediately open Working guidelines (falls back to Instructions modal when Studio Settings absent) BEFORE context cache resolves, edit, and click Save */
+    doc.querySelector('[data-ag-pd-open-guidelines]').click();
     const instBox = doc.getElementById('ag-pm-instructions');
     instBox.value = 'New instructions while loading';
     instBox.dispatchEvent(new window.Event('input', { bubbles: true }));
@@ -134,6 +134,13 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     if (resolveSlowRead) resolveSlowRead();
     await new Promise((r) => setTimeout(r, 20));
 
+    /* Working guidelines header button delegates to Studio Settings Working guidelines drawer when present */
+    const openedGuidelines = [];
+    window.__agyStudioSettings = { openDrawer: (tab) => { openedGuidelines.push(tab); return true; } };
+    doc.querySelector('[data-ag-pd-open-guidelines]').click();
+    assert.deepEqual(openedGuidelines, ['working-guidelines'], 'Working guidelines trigger opens Studio Settings drawer');
+    delete window.__agyStudioSettings;
+
     /* #12: Type unsent chat draft -> click folder dropdown -> draft & Send button stay intact */
     const comp = doc.getElementById('ag-pd-composer-input');
     comp.value = 'Draft message that must not disappear';
@@ -145,7 +152,8 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     assert.equal(compAfterMenu.value, 'Draft message that must not disappear', 'unsent compose draft preserved when opening folder menu');
     assert.equal(doc.querySelector('[data-ag-pd-send]').disabled, false);
 
-    /* #13: Open Scheduled Task modal -> select `+ Add folder…` -> links new folder without TypeError */
+    /* #13: Open Tasks modal -> Scheduled Task modal -> select `+ Add folder…` -> links new folder without TypeError */
+    doc.querySelector('[data-ag-pd-open-tasks]').click();
     doc.querySelector('[data-ag-pd-add-sched]').click();
     const folderSel = doc.getElementById('ag-sched-folder');
     folderSel.value = '__add_folder__';
@@ -1360,9 +1368,14 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
     searchInput.value = '';
     searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 
-    /* Enter project -> verify Sunday display (Bug #40) & 2-step delete confirm (Bug #2) */
+    /* Enter project -> open header Files/Tasks modals -> verify Sunday display (Bug #40) & 2-step delete confirm (Bug #2) */
     doc.querySelector('.ag-proj-card').click();
     await new Promise((r) => setTimeout(r, 40));
+    doc.querySelector('[data-ag-pd-open-files]').click();
+    assert.match(doc.getElementById('ag-claude-project-modal')?.textContent || '', /index\.ts/, 'Files modal lists project files');
+    doc.querySelector('[data-ag-pm-close]').click();
+
+    doc.querySelector('[data-ag-pd-open-tasks]').click();
     const schedHtml = doc.querySelector('.ag-pd-sched-list')?.textContent || '';
     assert.match(schedHtml, /Weekly Sun/, 'dayOfWeek=0 renders as Sunday, not Monday');
 
@@ -1370,6 +1383,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
     delBtn.click();
     assert.equal(deleteTaskCalls, 0, 'first click on task delete arms confirmation without deleting immediately');
     assert.equal(delBtn.getAttribute('data-confirm'), '1');
+    doc.querySelector('[data-ag-pm-close]').click();
 
     /* Bug #8: Same-name files src/a/index.ts and src/b/index.ts get distinct mention tokens */
     const comp = doc.getElementById('ag-pd-composer-input');

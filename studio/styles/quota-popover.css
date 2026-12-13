@@ -126,3 +126,46 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .
 #ag-claude-quota-popover .ag-qp-track {
   height: 5px;
 }
+
+#ag-claude-quota-popover .ag-qp-title-group {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+#ag-claude-quota-popover .ag-qp-handoff-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(31, 30, 29, 0.12);
+  background: transparent;
+  color: #575652;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+#ag-claude-quota-popover .ag-qp-handoff-btn:hover:not(:disabled) {
+  background-color: rgba(31, 30, 29, 0.06);
+  border-color: rgba(31, 30, 29, 0.22);
+  color: #191918;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-quota-popover .ag-qp-handoff-btn {
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #B4B3AE;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-quota-popover .ag-qp-handoff-btn:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #FAF9F5;
+}
+
+#ag-claude-quota-popover .ag-qp-handoff-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}

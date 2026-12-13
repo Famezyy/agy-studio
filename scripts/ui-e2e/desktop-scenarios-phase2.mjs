@@ -1,10 +1,10 @@
 /**
- * Phase-2 Real-Chrome UI E2E Scenarios (#25-#40) for AGY Studio Desktop Injected UI
+ * Phase-2 Real-Chrome UI E2E Scenarios for AGY Studio Desktop Injected UI
  * (`scripts/ui-e2e/desktop-scenarios-phase2.mjs`).
  * Covers Appearance Studio v2 L3/True Glass/Win32/Browser-Hole/Accent Contrast,
  * Settings L3 subviews (Opus Gate, Codex, Auto-Compact, Git Workflow, Remote & Update),
- * Native Settings Host, Expanded Lineage Charter Card, Autonomy Opus Gate/Auto-Compact/
- * Resume/Verify-Land signals, Quota Popover, Shadow DOM Capsule Picker, and Narrow Split.
+ * Native Settings Host, Compaction Generation Badge, On-Demand Autonomy Opus Gate/Auto-Compact/
+ * Resume signals + Topbar Verify-Land, Quota Popover, Shadow DOM Capsule Picker, and Narrow Split.
  */
 export function getDesktopPhase2Scenarios(
   baseUrl,
@@ -639,105 +639,85 @@ export function getDesktopPhase2Scenarios(
       }
     ),
 
-    // 35. Expanded Lineage Charter Card & Compaction Anchor Badge
+    // 35. Compaction Generation Badge & On-Demand Handoff Pill (Retired Lineage Bar Absent)
     makeScenario(
-      'desktop-anchors-pill-and-charter-expanded',
-      'Expanded Lineage Charter Card (Vetoes, Dead-Ends, Quant Anchors, Pitfall Radar) & Generation Badge',
-      { width: 1440, height: 900, colorScheme: 'light', tags: ['anchors', 'charter', 'lineage', 'pitfall-radar'] },
+      'desktop-compaction-gen-badge-and-handoff-pill',
+      'Compaction Generation Badge on Context Ring & Retired Lineage Bar Absence',
+      { width: 1440, height: 900, colorScheme: 'light', tags: ['anchors', 'compaction', 'handoff'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'stress' }, '#agy-handoff-lineage-bar .agy-hlb-expand');
-        await page.click('#agy-handoff-lineage-bar .agy-hlb-expand');
-        await page.waitForSelector('#agy-handoff-lineage-bar .agy-hlb-drawer:not([hidden])', { timeoutMs: 5000 });
-        await page.waitForSelector('#agy-handoff-lineage-bar .agy-hlb-sec-anchors:not([hidden])', { timeoutMs: 5000 });
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'stress', opusGate: 'manual' }, '#ag-claude-ctx-ring .agy-ctx-gen-badge');
         await sleep(220);
 
         const info = await page.eval(`(() => {
-          const bar = document.getElementById('agy-handoff-lineage-bar');
-          const drawer = bar?.querySelector('.agy-hlb-drawer');
+          const pill = document.getElementById('agy-autonomy-pill');
           return {
-            expandedAttr: bar?.getAttribute('data-expanded') || '',
-            drawerVisible: Boolean(drawer && !drawer.hidden),
-            drawerOverflowX: drawer ? drawer.scrollWidth > drawer.clientWidth + 2 : false,
-            hasReceiptSec: Boolean(bar?.querySelector('.agy-hlb-sec-receipt:not([hidden])')),
-            hasAnchorsSec: Boolean(bar?.querySelector('.agy-hlb-sec-anchors:not([hidden])')),
-            vetoBadges: bar ? bar.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-kind-badge--veto').length : 0,
-            deadBadges: bar ? bar.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-kind-badge--dead').length : 0,
-            quantBadges: bar ? bar.querySelectorAll('.agy-hlb-sec-anchors .agy-hlb-kind-badge--quant').length : 0,
-            hasPitfallsSec: Boolean(bar?.querySelector('.agy-hlb-sec-pitfalls:not([hidden])')),
-            escortBtns: bar ? bar.querySelectorAll('.agy-hlb-sec-pitfalls .agy-hlb-radar-btn').length : 0,
-            hasHopsSec: Boolean(bar?.querySelector('.agy-hlb-sec-hops:not([hidden])')),
             genBadgeText: document.querySelector('#ag-claude-ctx-ring .agy-ctx-gen-badge')?.textContent?.trim() || '',
+            pillState: pill && !pill.hidden ? pill.getAttribute('data-state') || '' : 'hidden',
             legacyAnchorsPillRemoved: !document.getElementById('agy-anchors-pill'),
+            legacyLineageBarRemoved: !document.getElementById('agy-handoff-lineage-bar'),
           };
         })()`);
-        await snap(page, screenshotDir, 'anchors-charter-expanded', screenshots);
-        const audit = await auditPage(page, { scopeSelector: '#agy-handoff-lineage-bar' });
+        await snap(page, screenshotDir, 'compaction-gen-badge-and-handoff-pill', screenshots);
+        const audit = await auditPage(page, { scopeSelector: '.agy-composer-footer' });
         const assertions = [
-          mkAssert('charter drawer expanded with zero horizontal overflow', info.expandedAttr === '1' && info.drawerVisible && !info.drawerOverflowX, { selector: '#agy-handoff-lineage-bar .agy-hlb-drawer', detail: info }),
-          mkAssert('veto, dead-end, and quant anchor hard facts all rendered', info.hasReceiptSec && info.hasAnchorsSec && info.vetoBadges >= 1 && info.deadBadges >= 1 && info.quantBadges >= 1, { selector: '.agy-hlb-sec-anchors', detail: info }),
-          mkAssert('pitfall radar section with escort buttons and lineage hops rendered', info.hasPitfallsSec && info.escortBtns >= 2 && info.hasHopsSec, { selector: '.agy-hlb-sec-pitfalls', detail: info }),
-          mkAssert('compaction generation badge shown on context ring and legacy pill retired', /^G\d+/.test(info.genBadgeText) && info.legacyAnchorsPillRemoved, { selector: '#ag-claude-ctx-ring .agy-ctx-gen-badge', detail: info }),
+          mkAssert('compaction generation badge shown on context ring', /^G\d+/.test(info.genBadgeText), { selector: '#ag-claude-ctx-ring .agy-ctx-gen-badge', detail: info }),
+          mkAssert('legacy anchors pill and lineage bar retired', info.legacyAnchorsPillRemoved && info.legacyLineageBarRemoved, { selector: '#agy-handoff-lineage-bar', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
       }
     ),
 
-    // 36. Opus Gate & Auto-Compact Dock Pills & Popover (Light & Dark)
+    // 36. Opus Gate & Auto-Compact On-Demand Autonomy Pill (Light & Dark)
     makeScenario(
       'desktop-opus-gate-and-autocompact-pills',
-      'Opus Gate & Auto-Compact Signals in Unified Autonomy Capsule & Menu (Light & Dark)',
-      { width: 1440, height: 900, colorScheme: 'light', tags: ['opus-gate', 'auto-compact', 'autonomy', 'popover'] },
+      'Opus Gate & Auto-Compact Signals in On-Demand Autonomy Capsule (Light & Dark)',
+      { width: 1440, height: 900, colorScheme: 'light', tags: ['opus-gate', 'auto-compact', 'autonomy'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
         const allFindings = [];
 
-        // Light: pending Opus Gate review + armed Auto-Compact
+        // Light: pending Opus Gate review takes priority over armed Auto-Compact
         await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', opusGate: 'pending', autoCompact: 'armed' }, '#agy-autonomy-pill[data-state="review"]');
-        await page.click('#agy-autonomy-pill .agy-auto-main');
-        await page.waitForSelector('#agy-autonomy-menu[data-open="true"]', { timeoutMs: 4000 });
         await sleep(160);
         const lightInfo = await page.eval(`(() => {
           const pill = document.getElementById('agy-autonomy-pill');
-          const menu = document.getElementById('agy-autonomy-menu');
-          const mr = menu ? menu.getBoundingClientRect() : null;
+          const pr = pill && !pill.hidden ? pill.getBoundingClientRect() : null;
           return {
             pillState: pill?.getAttribute('data-state') || '',
-            badge: pill?.querySelector('.agy-auto-badge')?.textContent?.trim() || '',
-            hasReviewCard: Boolean(menu?.querySelector('.agy-am-card.is-review')),
-            hasCompactCard: Boolean(menu?.querySelector('.agy-am-card.is-compact')),
-            inViewport: Boolean(mr && mr.left >= 0 && mr.right <= window.innerWidth && mr.top >= 0 && mr.bottom <= window.innerHeight),
+            label: pill?.querySelector('.agy-auto-label')?.textContent?.trim() || '',
+            dismissVisible: Boolean(pill?.querySelector('.agy-auto-dismiss:not([hidden])')),
+            hasRetiredMenu: Boolean(document.getElementById('agy-autonomy-menu')),
+            inViewport: Boolean(pr && pr.width > 0 && pr.left >= 0 && pr.right <= window.innerWidth && pr.top >= 0 && pr.bottom <= window.innerHeight),
           };
         })()`);
         await snap(page, screenshotDir, 'opus-gate-autocompact-light', screenshots);
-        const aLight = await auditPage(page, { scopeSelector: '#agy-autonomy-menu' });
+        const aLight = await auditPage(page, { scopeSelector: '#agy-autonomy-pill' });
         allFindings.push(...(aLight?.findings || []));
 
-        // Dark: manual Opus Gate + armed Auto-Compact
+        // Dark: manual Opus Gate + armed Auto-Compact surfaces compact state directly
         await page.emulateMedia({ colorScheme: 'dark' });
         await openHarness(page, baseUrl, { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'normal', opusGate: 'manual', autoCompact: 'armed' }, '#agy-autonomy-pill[data-state="compact"]');
-        await page.click('#agy-autonomy-pill .agy-auto-main');
-        await page.waitForSelector('#agy-autonomy-menu[data-open="true"]', { timeoutMs: 4000 });
         await sleep(160);
         const darkInfo = await page.eval(`(() => {
           const pill = document.getElementById('agy-autonomy-pill');
-          const menu = document.getElementById('agy-autonomy-menu');
-          const mr = menu ? menu.getBoundingClientRect() : null;
+          const pr = pill && !pill.hidden ? pill.getBoundingClientRect() : null;
           return {
             pillState: pill?.getAttribute('data-state') || '',
-            hasCompactCard: Boolean(menu?.querySelector('.agy-am-card.is-compact')),
-            hasManualReviewBtn: Boolean(menu?.querySelector('[data-agy-auto-action="manual-review"]:not([hidden])')),
-            inViewport: Boolean(mr && mr.left >= 0 && mr.right <= window.innerWidth && mr.top >= 0 && mr.bottom <= window.innerHeight),
+            label: pill?.querySelector('.agy-auto-label')?.textContent?.trim() || '',
+            dismissVisible: Boolean(pill?.querySelector('.agy-auto-dismiss:not([hidden])')),
+            hasRetiredMenu: Boolean(document.getElementById('agy-autonomy-menu')),
+            inViewport: Boolean(pr && pr.width > 0 && pr.left >= 0 && pr.right <= window.innerWidth && pr.top >= 0 && pr.bottom <= window.innerHeight),
           };
         })()`);
         await snap(page, screenshotDir, 'opus-gate-autocompact-dark', screenshots);
-        const aDark = await auditPage(page, { scopeSelector: '#agy-autonomy-menu' });
+        const aDark = await auditPage(page, { scopeSelector: '#agy-autonomy-pill' });
         allFindings.push(...(aDark?.findings || []));
 
         const meta = { lightInfo, darkInfo };
         const assertions = [
-          mkAssert('light mode surfaces pending Opus Gate pill + Review and Compact action cards inside viewport', lightInfo.pillState === 'review' && lightInfo.hasReviewCard && lightInfo.hasCompactCard && lightInfo.inViewport, { selector: '#agy-autonomy-menu', detail: meta }),
-          mkAssert('dark mode surfaces armed Auto-Compact card and manual Review trigger inside viewport', darkInfo.hasCompactCard && darkInfo.hasManualReviewBtn && darkInfo.inViewport, { selector: '#agy-autonomy-menu', detail: meta }),
+          mkAssert('light mode surfaces pending Opus Gate pill directly inside viewport without popover menu', lightInfo.pillState === 'review' && Boolean(lightInfo.label) && lightInfo.dismissVisible && !lightInfo.hasRetiredMenu && lightInfo.inViewport, { selector: '#agy-autonomy-pill', detail: meta }),
+          mkAssert('dark mode surfaces armed Auto-Compact pill directly inside viewport without popover menu', darkInfo.pillState === 'compact' && Boolean(darkInfo.label) && darkInfo.dismissVisible && !darkInfo.hasRetiredMenu && darkInfo.inViewport, { selector: '#agy-autonomy-pill', detail: meta }),
         ];
         return finishScenario({ findings: allFindings }, assertions, screenshots, [], meta);
       }
@@ -858,10 +838,10 @@ export function getDesktopPhase2Scenarios(
       }
     ),
 
-    // 39. Resume Banner & Verify-Land Signal
+    // 39. Resume Autonomy Pill & Topbar Worktree Verify-Land Card
     makeScenario(
       'desktop-resume-banner-and-verify-land',
-      'Interrupted Task Resume Signal & Worktree Verify-Land Signal Cards + Topbar Hit Areas',
+      'Interrupted Task Resume Pill & Topbar Worktree Verify-Land Card + Hit Areas',
       { width: 1440, height: 900, colorScheme: 'light', tags: ['resume', 'verify-land', 'autonomy', 'topbar'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
@@ -869,18 +849,18 @@ export function getDesktopPhase2Scenarios(
           page,
           baseUrl,
           { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', resumeBanner: '1', verifyLand: '1' },
-          '#agy-autonomy-pill[data-state="resume"] .agy-auto-badge:not([hidden])'
+          '#agy-autonomy-pill[data-state="resume"]'
         );
         await page.waitForSelector('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]', { timeoutMs: 5000 });
-        await page.click('#agy-autonomy-pill .agy-auto-main');
-        await page.waitForSelector('#agy-autonomy-menu[data-open="true"]', { timeoutMs: 5000 });
+        await page.click('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]');
+        await page.waitForSelector('#agy-wt-menu .ag-wt-verify', { timeoutMs: 5000 });
         await sleep(180);
 
         const info = await page.eval(`(() => {
           const pill = document.getElementById('agy-autonomy-pill');
-          const menu = document.getElementById('agy-autonomy-menu');
-          const resumeBtn = menu?.querySelector('[data-agy-auto-action="resume"]');
-          const landBtn = menu?.querySelector('[data-agy-auto-action="open-verify-land"]');
+          const wtMenu = document.getElementById('agy-wt-menu');
+          const resumeBtn = pill?.querySelector('.agy-auto-main');
+          const landBtn = wtMenu?.querySelector('[data-ag-wt-land]');
           const topbarWtBtn = document.querySelector('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]');
           const rectOf = (el) => {
             if (!el) return null;
@@ -889,63 +869,43 @@ export function getDesktopPhase2Scenarios(
           };
           return {
             pillState: pill?.getAttribute('data-state') || '',
-            pillBadge: pill?.querySelector('.agy-auto-badge')?.textContent?.trim() || '',
-            hasResumeCard: Boolean(resumeBtn),
-            hasVerifyLandCard: Boolean(landBtn),
+            hasRetiredAutonomyMenu: Boolean(document.getElementById('agy-autonomy-menu')),
+            hasVerifyLandCard: Boolean(wtMenu?.querySelector('.ag-wt-verify')),
             resumeBtnRect: rectOf(resumeBtn),
             landBtnRect: rectOf(landBtn),
             topbarWtRect: rectOf(topbarWtBtn),
           };
         })()`);
         await snap(page, screenshotDir, 'resume-banner-and-verify-land', screenshots);
-        const audit = await auditPage(page, { scopeSelector: '#agy-autonomy-menu' });
+        const audit = await auditPage(page, { scopeSelector: '#agy-wt-menu' });
         const assertions = [
-          mkAssert('autonomy pill enters resume priority state with stacked badge', info.pillState === 'resume' && info.pillBadge.startsWith('+'), { selector: '#agy-autonomy-pill', detail: info }),
-          mkAssert('autonomy menu renders both Resume and Verify & Land action cards', info.hasResumeCard && info.hasVerifyLandCard, { selector: '#agy-autonomy-menu', detail: info }),
-          mkAssert('action buttons and topbar worktree button have healthy hit areas', Boolean(info.resumeBtnRect && info.resumeBtnRect.w >= 44 && info.resumeBtnRect.h >= 24 && info.landBtnRect && info.landBtnRect.w >= 44 && info.landBtnRect.h >= 24 && info.topbarWtRect && info.topbarWtRect.h >= 20), { selector: '#agy-autonomy-menu .agy-am-btn', detail: info }),
+          mkAssert('autonomy pill enters direct resume state without popover menu', info.pillState === 'resume' && !info.hasRetiredAutonomyMenu, { selector: '#agy-autonomy-pill', detail: info }),
+          mkAssert('topbar worktree menu renders Verify & Land card', info.hasVerifyLandCard, { selector: '#agy-wt-menu', detail: info }),
+          mkAssert('resume pill, land button, and topbar worktree button have healthy hit areas', Boolean(info.resumeBtnRect && info.resumeBtnRect.w >= 44 && info.resumeBtnRect.h >= 24 && info.landBtnRect && info.landBtnRect.w >= 44 && info.landBtnRect.h >= 24 && info.topbarWtRect && info.topbarWtRect.h >= 20), { selector: '#agy-wt-menu .ag-wt-land-btn', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
       }
     ),
 
-    // 40. Narrow Split Lineage Bar + Radar + Composer Footer (900x700 Dark Stress)
+    // 40. Narrow Split Step Plan Bar + Composer Footer (900x700 Dark Stress)
     makeScenario(
-      'desktop-narrow-split-lineage-composer',
-      'Narrow Split Pane (900x700): Lineage Bar Clipping, Radar Text Width & Send Button Wrapping Guard',
-      { width: 900, height: 700, colorScheme: 'dark', tags: ['narrow-split', 'lineage', 'radar', 'composer', 'stress'] },
+      'desktop-narrow-split-step-plan-composer',
+      'Narrow Split Pane (900x700): Step Plan Bar, Topbar & Send Button Wrapping Guard',
+      { width: 900, height: 700, colorScheme: 'dark', tags: ['narrow-split', 'step-plan', 'composer', 'stress'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
         await openHarness(
           page,
           baseUrl,
           { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'stress', subagents: '1', overview: '1', narrowSplit: '1' },
-          '#agy-handoff-lineage-bar .agy-hlb-radar-bar'
+          '#agy-step-plan-bar'
         );
         await page.waitForSelector('#agy-conv-project-bar', { timeoutMs: 5000 }).catch(() => {});
         await sleep(220);
 
         const info = await page.eval(`(() => {
-          const bar = document.getElementById('agy-handoff-lineage-bar');
-          const barRect = bar && !bar.hidden ? bar.getBoundingClientRect() : null;
-          const clippedButtons = [];
-          if (bar && barRect) {
-            for (const btn of bar.querySelectorAll('button')) {
-              if (btn.hidden || getComputedStyle(btn).display === 'none') continue;
-              const r = btn.getBoundingClientRect();
-              if (r.width <= 0 || r.height <= 0) continue;
-              if (r.right > barRect.right + 1) {
-                clippedButtons.push({
-                  cls: btn.className,
-                  text: btn.textContent.trim(),
-                  btnRight: Math.round(r.right * 10) / 10,
-                  barRight: Math.round(barRect.right * 10) / 10,
-                });
-              }
-            }
-          }
-          const radarBar = bar?.querySelector('.agy-hlb-radar-bar');
-          const radarText = bar?.querySelector('.agy-hlb-radar-text');
-          const radarRect = radarText && radarBar && !radarBar.hidden ? radarText.getBoundingClientRect() : null;
+          const sp = document.getElementById('agy-step-plan-bar');
+          const spRect = sp && !sp.hidden ? sp.getBoundingClientRect() : null;
           const sendBtn = document.querySelector('#antigravity\\\\.agentSidePanelInputBox button[data-testid="input-send-button"]');
           const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
           const mainBody = document.querySelector('[data-main-content-body]');
@@ -953,22 +913,19 @@ export function getDesktopPhase2Scenarios(
           return {
             mainColW: mainRect ? Math.round(mainRect.width) : 0,
             hasConvBar: Boolean(document.getElementById('agy-conv-project-bar')),
-            hasLineageBar: Boolean(barRect && barRect.width > 0),
-            hasRadarBar: Boolean(radarBar && !radarBar.hidden),
-            radarTextWidth: radarRect ? Math.round(radarRect.width * 10) / 10 : 0,
-            clippedButtons,
+            hasStepPlanBar: Boolean(spRect && spRect.width > 0),
+            hasRetiredLineageBar: Boolean(document.getElementById('agy-handoff-lineage-bar')),
             sendBtnText: sendBtn?.textContent?.trim() || '',
             sendBtnHeight: sendRect ? Math.round(sendRect.height * 10) / 10 : 0,
             sendBtnScrollHeight: sendBtn ? Math.round(sendBtn.scrollHeight * 10) / 10 : 0,
             sendBtnWidth: sendRect ? Math.round(sendRect.width * 10) / 10 : 0,
           };
         })()`);
-        await snap(page, screenshotDir, 'narrow-split-lineage-composer', screenshots);
+        await snap(page, screenshotDir, 'narrow-split-step-plan-composer', screenshots);
         const audit = await auditPage(page, { scopeSelector: '[data-main-content-body]' });
         const assertions = [
-          mkAssert('narrow split main column, project bar, lineage bar, and radar bar mounted', info.hasLineageBar && info.hasRadarBar && info.hasConvBar && info.mainColW > 0 && info.mainColW <= 340, { selector: '#agy-handoff-lineage-bar', detail: info }),
-          mkAssert('no buttons clipped past #agy-handoff-lineage-bar right edge', info.clippedButtons.length === 0, { code: 'lineage_button_clipped_right', selector: '#agy-handoff-lineage-bar button', detail: info }),
-          mkAssert('radar text not crushed <= 28px wide', info.radarTextWidth > 28, { code: 'radar_text_crushed', selector: '#agy-handoff-lineage-bar .agy-hlb-radar-text', detail: info }),
+          mkAssert('narrow split main column, project bar, and step plan bar mounted', info.hasStepPlanBar && info.hasConvBar && info.mainColW > 0 && info.mainColW <= 340, { selector: '#agy-step-plan-bar', detail: info }),
+          mkAssert('retired handoff lineage bar remains absent', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
           mkAssert('"发送" button does not wrap vertically', info.sendBtnHeight > 0 && info.sendBtnHeight <= 34 && info.sendBtnScrollHeight <= info.sendBtnHeight + 2, { code: 'send_button_vertical_wrap', selector: 'button[data-testid="input-send-button"]', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);

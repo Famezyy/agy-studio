@@ -10,8 +10,6 @@ import { createProjectModals } from './modals.mjs';
 import { createProjectWorkspaceUi } from './workspace-ui.mjs';
 import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
-import { createProjectGovernanceUi } from './governance-ui.mjs';
-import { createProjectSuggestionsController } from './suggestions-ui.mjs';
 import { createHandoffLaunchHelper } from './handoff-launch.mjs';
 import { createProjectDetailView } from './detail-view.mjs';
 import {
@@ -58,7 +56,6 @@ export function createProjectsModule(rt, modelApi) {
   const modals = createProjectModals(ctx);
   const workspaceUi = createProjectWorkspaceUi(ctx);
   const worktreeUi = createWorktreeUiController(ctx);
-  const suggestionsUi = createProjectSuggestionsController(ctx);
 
   const {
     clearNewProjectWatcher,
@@ -94,17 +91,6 @@ export function createProjectsModule(rt, modelApi) {
     fetchProjectWorkspaceStatus,
     buildProjectsGridView,
   } = workspaceUi;
-
-  const governanceUi = createProjectGovernanceUi({
-    FEAT,
-    L,
-    rtState,
-    pState,
-    pHooks,
-    escapeHtml,
-    showProjectsFloatingNotice: (...args) => showProjectsFloatingNotice(...args),
-    fetchProjectWorkspaceStatus,
-  });
 
   let cachedTopBarHeight = -1;
   let cachedTopBarWinW = 0;
@@ -367,7 +353,6 @@ export function createProjectsModule(rt, modelApi) {
     startNewChatInProject: (...args) => startNewChatInProject(...args),
     showProjectsFloatingNotice: (...args) => showProjectsFloatingNotice(...args),
     worktreeUi,
-    governanceUi,
     fetchProjectWorkspaceStatus,
   });
 
@@ -381,8 +366,6 @@ export function createProjectsModule(rt, modelApi) {
     if (!keepCustModal) closeProjectsModal();
     pState.projectFolderDropdownOpen = false;
     pState.projectFolderSearch = '';
-    pState.pdDirtyExpanded = false;
-    pState.pdExpandedCommitHash = '';
     pState.pdBreadcrumbMenuOpen = false;
     rtState.projectsViewOpen = false;
     projectsOpenedPathname = '';
@@ -1010,8 +993,6 @@ export function createProjectsModule(rt, modelApi) {
     if (!proj) return;
     pState.activeProjectId = proj.id;
     pState.projectChatSearchQuery = '';
-    pState.pdDirtyExpanded = false;
-    pState.pdExpandedCommitHash = '';
     pState.pdBreadcrumbMenuOpen = false;
     pState.projectSelectedFolderPath = '';
     renderProjectsView();
@@ -1019,7 +1000,6 @@ export function createProjectsModule(rt, modelApi) {
     if (proj.dirPath) {
       worktreeUi.warmRepoWorktrees(proj.dirPath, { includeStats: true });
       fetchProjectWorkspaceStatus(proj.dirPath);
-      suggestionsUi.loadProjectSuggestions(proj, { force: false });
     }
     if (proj.dirPath && desktopRpc.isAvailable()) {
       const prevSig = JSON.stringify(pState.projectsContextMap[proj.dirPath] || null);
@@ -1039,6 +1019,7 @@ export function createProjectsModule(rt, modelApi) {
     formatProjectTimeAgo,
     closeProjectActionMenu,
     openProjectActionMenu,
+    closeProjectsModal,
     pickAndAddFolderToProject: nativeStore.pickAndAddFolderToProject,
     removeExtraFolderFromProject: nativeStore.removeExtraFolderFromProject,
     pickAndAddFilesToProject: nativeStore.pickAndAddFilesToProject,
@@ -1061,21 +1042,17 @@ export function createProjectsModule(rt, modelApi) {
     runProjectScheduledTask: modals.runProjectScheduledTask,
     deleteProjectScheduledTaskFromUi: modals.deleteProjectScheduledTaskFromUi,
     openProjectScheduledModal: modals.openProjectScheduledModal,
-    fetchProjectWorkspaceStatus,
     bindProjectWorkspaceEvents: workspaceUi.bindProjectWorkspaceEvents,
-    formatInstructionsPreview: workspaceUi.formatInstructionsPreview,
     buildTopbar: workspaceUi.buildTopbar,
     buildProjectHero: workspaceUi.buildProjectHero,
-    buildWorkspacePulseSection: workspaceUi.buildWorkspacePulseSection,
-    buildCockpitGovernanceCard: governanceUi.buildCockpitGovernanceCard,
-    bindCockpitGovernanceEvents: governanceUi.bindCockpitGovernanceEvents,
-    buildQuickActionsStrip: workspaceUi.buildQuickActionsStrip,
     buildRecentsHeader: workspaceUi.buildRecentsHeader,
     buildDetailChats: workspaceUi.buildDetailChats,
     buildDetailFiles: workspaceUi.buildDetailFiles,
     buildDetailScheduled: workspaceUi.buildDetailScheduled,
     buildFolderMenu: workspaceUi.buildFolderMenu,
-    suggestionsUi,
+    openRecentRowMenu: (...args) => ctx.hooks.openRecentRowMenu?.(...args),
+    mutateRecentConversationAnnotation: (...args) => ctx.hooks.mutateRecentConversationAnnotation?.(...args),
+    findSidebarBindings: ctx.findSidebarBindings,
     renderProjectsView,
     enterProjectWorkspace,
     startNewChatInProject,
@@ -1084,7 +1061,7 @@ export function createProjectsModule(rt, modelApi) {
     showProjectsFloatingNotice,
     closeProjectsView,
   });
-  const { renderProjectDetailView } = detailView;
+  const { renderProjectDetailView, renderProjectFilesModal, renderProjectTasksModal } = detailView;
 
   function renderProjectsView() {
     const el = ensureProjectsViewEl();
@@ -1099,6 +1076,13 @@ export function createProjectsModule(rt, modelApi) {
       const target = allProjects.find((p) => p.id === pState.activeProjectId);
       if (target) {
         renderProjectDetailView(el, target, allProjects);
+        if (rtState.projectsModalState?.kind === 'files' && rtState.projectsModalState.project?.id === target.id) {
+          rtState.projectsModalState.project = target;
+          renderProjectFilesModal();
+        } else if (rtState.projectsModalState?.kind === 'tasks' && rtState.projectsModalState.project?.id === target.id) {
+          rtState.projectsModalState.project = target;
+          renderProjectTasksModal();
+        }
         emitProjectsEvent('agy:projects-rendered');
         if (typeof window !== 'undefined') window.__agyMagaKernel?.markDirty?.(['composer'], false);
         return;
@@ -1216,8 +1200,6 @@ export function createProjectsModule(rt, modelApi) {
     pState.activeProjectId = typeof targetProjectId === 'string' && targetProjectId ? targetProjectId : null;
     pState.projectChatSearchQuery = '';
     pState.projectSelectedFolderPath = '';
-    pState.pdDirtyExpanded = false;
-    pState.pdExpandedCommitHash = '';
     pState.pdBreadcrumbMenuOpen = false;
     convTopbar.teardown();
     ensureProjectsSidebarObserver();
@@ -1234,7 +1216,6 @@ export function createProjectsModule(rt, modelApi) {
       if (target && target.dirPath) {
         worktreeUi.warmRepoWorktrees(target.dirPath, { includeStats: true });
         fetchProjectWorkspaceStatus(target.dirPath);
-        suggestionsUi.loadProjectSuggestions(target, { force: false });
       }
     }
   }
@@ -1243,8 +1224,6 @@ export function createProjectsModule(rt, modelApi) {
     if (rtState.projectsViewOpen && pState.activeProjectId) {
       pState.activeProjectId = null;
       pState.projectChatSearchQuery = '';
-      pState.pdDirtyExpanded = false;
-      pState.pdExpandedCommitHash = '';
       pState.pdBreadcrumbMenuOpen = false;
       pState.projectFolderDropdownOpen = false;
       pState.projectFolderSearch = '';
@@ -1264,6 +1243,8 @@ export function createProjectsModule(rt, modelApi) {
     if (pState.projectMenuState) renderProjectActionMenu();
     if (rtState.projectsModalState) {
       if (rtState.projectsModalState.kind === 'scheduled') renderProjectScheduledModal();
+      else if (rtState.projectsModalState.kind === 'files') renderProjectFilesModal();
+      else if (rtState.projectsModalState.kind === 'tasks') renderProjectTasksModal();
       else if (rtState.projectsModalState.kind === 'renameProject') renderRenameProjectModal();
       else renderProjectContextModal();
     }
@@ -1430,9 +1411,6 @@ export function createProjectsModule(rt, modelApi) {
       if (rtState.projectsViewOpen) renderProjectsView();
     },
     syncConvProjectTopbar,
-    buildCockpitPolicyBar: worktreeUi.buildCockpitPolicyBar,
-    buildCockpitWorktreeStrip: worktreeUi.buildCockpitWorktreeStrip,
-    bindCockpitWorktreeEvents: worktreeUi.bindCockpitWorktreeEvents,
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
   });
 

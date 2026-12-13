@@ -2266,7 +2266,7 @@ test('readProjectWorkspaceStatusAsync & handleProjectRpcRequest return Git commi
   assert.equal(unsafeRoot.ok, false);
 });
 
-test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, remote links, Quick Actions, Switcher & 3-state Grid sort', async () => {
+test('Project Detail renders single-column Hero/Composer/Recents, on-demand Files/Tasks/Guidelines triggers, Switcher & 3-state Grid sort', async () => {
   const { JSDOM } = await import('jsdom');
   const { createProjectsModule } = await import(
     pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'index.mjs')).href
@@ -2309,7 +2309,7 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
       instructions: '# MAGA — Project Rules\n\n> Core note\n\n**Single** root `MagaKernel` observer only.',
       files: [{ name: 'CHANGELOG.md', relPath: 'CHANGELOG.md', absPath: '/tmp/maga-repo/CHANGELOG.md', inlined: true, sizeText: '1.2 KB' }],
       extraFolders: [],
-      scheduledTasks: [],
+      scheduledTasks: [{ id: 'task-1', name: 'nightly-audit', description: 'Run checks', frequency: 'daily', time: '09:00' }],
       lastModifiedMs: Date.now(),
     };
     w.__agProjectCall = async (action, payload) => {
@@ -2337,19 +2337,6 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
           pkgVersion: '1.1.0',
           scripts: ['test', 'deploy', 'doctor'],
           fetchedAt: Date.now(),
-        };
-      }
-      if (action === 'git.commit.read' || action === 'readGitCommitDetail') {
-        return {
-          ok: true,
-          fullHash: 'abc1234567890abcdef1234567890',
-          hash: 'abc1234',
-          author: 'Dev',
-          date: '2026-11-25',
-          subject: 'feat: Projects Cockpit UI',
-          body: 'Detailed notes',
-          files: [{ path: 'user/custom.css', added: 10, deleted: 2 }],
-          totalFiles: 1,
         };
       }
       if (action === 'host.url.open' || action === 'openExternalUrl') return { ok: true, url: payload.url };
@@ -2396,44 +2383,42 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
     await new Promise((r) => setTimeout(r, 35));
 
     const view = d.getElementById('ag-claude-projects-view');
-    // Streamlined layout: Hero sits inside .ag-pd-left, `...` menu sits in topbar, no redundant copy/refresh icons
-    assert.ok(view.querySelector('.ag-pd-left .ag-pd-hero'), 'Hero Header sits inside .ag-pd-left so right rail starts at top');
-    assert.ok(view.querySelector('.ag-pd-topbar [data-ag-pd-proj-menu]'), 'More menu button moved to topbar');
-    assert.equal(view.querySelector('[data-ag-pd-copy-path]'), null, 'omits redundant copy button');
-    assert.equal(view.querySelector('[data-ag-pd-refresh-ws]'), null, 'omits redundant refresh button');
-    assert.equal(view.querySelector('.ag-pd-ver-badge')?.textContent, 'v1.0.0');
-    assert.match(view.querySelector('.ag-pd-meta-git')?.textContent || '', /main.*2 modified/);
+    // Pruned Phase 2.2 single-column layout: Hero, Composer & Recents inside .ag-pd-single, zero right rail / cockpit clutter
+    assert.ok(view.querySelector('.ag-pd-single .ag-pd-hero'), 'Hero Header sits inside single-column .ag-pd-single');
+    assert.equal(view.querySelector('.ag-pd-right, .ag-pd-sidecard, .ag-pd-ready-card, .ag-pd-quick-strip'), null, 'omits retired right rail & cockpit clutter');
+    assert.ok(view.querySelector('.ag-pd-topbar [data-ag-pd-proj-menu]'), 'More menu button sits in topbar');
     assert.ok(view.querySelector('[data-ag-pd-open-finder]'), 'path chip acts as Open in Finder trigger');
+    assert.equal(view.querySelector('[data-ag-pd-open-files] .ag-pd-hdr-cnt')?.textContent, '1', 'Files trigger displays attached count');
+    assert.equal(view.querySelector('[data-ag-pd-open-tasks] .ag-pd-hdr-cnt')?.textContent, '1', 'Tasks trigger displays scheduled task count');
 
-    // Interactive dirty drawer + mention dirty file
-    view.querySelector('[data-ag-pd-toggle-dirty]').click();
-    assert.ok(view.querySelector('[data-ag-pd-dirty-drawer]'), 'expands dirty files drawer');
-    view.querySelector('[data-ag-pd-mention-rel="studio/entry.mjs"]').click();
-    assert.match(d.getElementById('ag-pd-composer-input').value, /@\[entry\.mjs\]/, 'mentions dirty file into composer');
+    // On-demand Files & Tasks modals + Working guidelines trigger
+    view.querySelector('[data-ag-pd-open-files]').click();
+    const filesModal = d.getElementById('ag-claude-project-modal');
+    assert.ok(filesModal && /CHANGELOG\.md/.test(filesModal.textContent), 'Files modal renders attached project files');
+    assert.ok(filesModal.querySelector('[data-ag-pd-add-files]'), 'Files modal exposes Add files button');
+    filesModal.querySelector('[data-ag-pm-close]').click();
+    assert.equal(d.getElementById('ag-claude-project-modal'), null);
 
-    // Interactive commit row expands commit detail + Remote Commit link
-    view.querySelector('[data-ag-pd-commit-hash="abc1234"]').click();
-    await new Promise((r) => setTimeout(r, 25));
-    const cDetail = view.querySelector('[data-ag-pd-commit-detail="abc1234"]');
-    assert.ok(cDetail, 'expands commit detail inline');
-    assert.match(cDetail.textContent, /user\/custom\.css/);
-    assert.ok(
-      cDetail.querySelector('[data-ag-pd-open-remote="https://github.com/LiWithDream/MAGA/commit/abc1234567890abcdef1234567890"]'),
-      'renders Remote commit URL'
-    );
+    view.querySelector('[data-ag-pd-open-tasks]').click();
+    const tasksModal = d.getElementById('ag-claude-project-modal');
+    assert.ok(tasksModal && /nightly-audit/.test(tasksModal.textContent), 'Tasks modal renders scheduled tasks');
+    assert.ok(tasksModal.querySelector('[data-ag-pd-add-sched]'), 'Tasks modal exposes New task button');
+    tasksModal.querySelector('[data-ag-pm-close]').click();
 
-    // Clean Markdown preview (at most 3 body lines)
-    const instRich = view.querySelector('.ag-pd-inst-rich');
-    assert.ok(instRich, 'renders structured Instructions preview');
-    assert.equal(/\*\*|`|# /.test(instRich.textContent), false, 'strips raw markdown syntax');
+    const openedTabs = [];
+    w.__agyStudioSettings = { openDrawer: (tab) => { openedTabs.push(tab); return true; } };
+    view.querySelector('[data-ag-pd-open-guidelines]').click();
+    assert.deepEqual(openedTabs, ['working-guidelines'], 'Working guidelines button opens settings working-guidelines drawer');
+    delete w.__agyStudioSettings;
 
-    // Empty-state Quick Starters fill composer
-    const starters = view.querySelectorAll('.ag-pd-ready-card [data-ag-pd-starter-prompt]');
-    assert.equal(starters.length, 4, 'renders 4 starter tiles when empty');
-    starters[0].click();
-    assert.equal(view.querySelector('[data-ag-pd-send]').disabled, false, 'enables send button');
+    // Composer input enables send button
+    const compInput = d.getElementById('ag-pd-composer-input');
+    assert.equal(view.querySelector('[data-ag-pd-send]').disabled, true);
+    compInput.value = 'Draft release checklist';
+    compInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal(view.querySelector('[data-ag-pd-send]').disabled, false, 'enables send button when draft is non-empty');
 
-    // Populate 4 conversations: quick strip + search filter + breadcrumb switcher -> Remote project external URL
+    // Populate 4 conversations: recents search filter + per-chat usage placeholder + breadcrumb switcher -> Remote project external URL
     mockState.trajectorySummaries.indexes.byProject['proj-maga'] = ['c1', 'c2', 'c3', 'c4'];
     mockState.trajectorySummaries.summaries = {
       c1: { summary: 'Fix picker regression', lastModifiedTime: { seconds: 400 } },
@@ -2442,11 +2427,10 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
       c4: { summary: 'Update README images', lastModifiedTime: { seconds: 100 } },
     };
     projMod.openProjectsView('proj-maga');
-    assert.ok(view.querySelector('.ag-pd-quick-strip'), 'renders single-row quick actions strip when project has chats');
     assert.ok(view.querySelector('[data-ag-pd-chat-usage="c1"]'), 'renders per-chat usage badge placeholder');
 
     const searchEl = d.getElementById('ag-pd-chat-search');
-    assert.ok(searchEl, 'renders #ag-pd-chat-search when >= 4 conversations exist');
+    assert.ok(searchEl, 'renders #ag-pd-chat-search when conversations exist');
     assert.equal(view.querySelectorAll('.ag-pd-chat-row').length, 4);
     searchEl.value = 'kernel';
     searchEl.dispatchEvent(new w.Event('input', { bubbles: true }));

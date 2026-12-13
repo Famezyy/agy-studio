@@ -497,8 +497,12 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
     doc.querySelector('.ag-proj-card[data-ag-proj-id="p-1"]').click();
     await new Promise((r) => setTimeout(r, 20));
 
+    assert.ok(doc.querySelector('[data-ag-pd-composer-add]'), 'renders composer + add-files button on Project Detail');
+    const openFilesBtn = doc.querySelector('[data-ag-pd-open-files]');
+    assert.ok(openFilesBtn, 'renders header Files trigger on Project Detail');
+    openFilesBtn.click();
     const addFilesBtn = doc.querySelector('[data-ag-pd-add-files]');
-    assert.ok(addFilesBtn, 'renders Reference Files + button on Project Detail');
+    assert.ok(addFilesBtn, 'renders Add files button inside Project Detail Files modal');
 
     /* Path A: pickFiles succeeds -> calls saveContext */
     addFilesBtn.click();
@@ -514,7 +518,8 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
       if (this.type === 'file') fallbackFileClicks += 1;
       return origInputClick.apply(this, arguments);
     };
-    addFilesBtn.click();
+    const addFilesBtnAfterSave = doc.querySelector('[data-ag-pd-add-files]') || doc.querySelector('[data-ag-pd-composer-add]');
+    addFilesBtnAfterSave.click();
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(fallbackFileClicks, 1, 'triggers native file input picker fallback when RPC pickFiles fails');
 

@@ -147,6 +147,21 @@ export function createQuotaPopoverController(rt, deps) {
         if (!compactBtn.disabled) triggerConversationCompact();
         return;
       }
+      const handoffBtn = e.target.closest('[data-ag-qp-handoff]');
+      if (handoffBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!handoffBtn.disabled) {
+          const cid = handoffBtn.getAttribute('data-ag-qp-cid') || getActiveCascadeId() || '';
+          closeQuotaPopover();
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try {
+              window.dispatchEvent(new CustomEvent('agy:continue-in-new-chat', { detail: { cid } }));
+            } catch {}
+          }
+        }
+        return;
+      }
       const tabBtn = e.target.closest('[data-ag-quota-tab]');
       if (tabBtn) {
         e.stopPropagation();
@@ -327,6 +342,7 @@ export function createQuotaPopoverController(rt, deps) {
       });
     }
 
+    const handoffDisabled = compactState === 'empty' || compactState === 'busy' || !curCid;
     const tabsSig = groups.length > 1 ? groups.map((g) => localizeGroupShortName(g.displayName)).join('\x1f') : '';
     const rowsSig = quotaRowData.map((r) => `${r.title}|${r.resetTxt}|${r.pctLabel}|${r.barW}|${r.fillCol}`).join('\x1e');
     const bodySig = [
@@ -340,6 +356,7 @@ export function createQuotaPopoverController(rt, deps) {
       fillCompacting ? 1 : 0,
       compactState,
       compactUrgent,
+      handoffDisabled ? 1 : 0,
       preUsed || '',
       summaryLabel || '',
       tierSuffix,
@@ -416,6 +433,21 @@ export function createQuotaPopoverController(rt, deps) {
         compactUrgent
       );
     }
+
+    const handoffBtnNode = h(
+      'button',
+      {
+        type: 'button',
+        className: 'ag-qp-handoff-btn',
+        'data-ag-qp-handoff': 'true',
+        'data-ag-qp-cid': curCid || '',
+        disabled: handoffDisabled,
+        title: handoffDisabled
+          ? L('当前会话暂不可在新对话继续', 'Cannot continue in a new chat right now')
+          : L('携带当前上下文摘要在新对话继续', 'Carry context over and continue in a new chat'),
+      },
+      L('在新对话继续', 'Continue in new chat')
+    );
 
     const tabsNode =
       groups.length > 1
@@ -497,7 +529,8 @@ export function createQuotaPopoverController(rt, deps) {
             'span',
             { className: 'ag-qp-title-group' },
             h('span', { className: 'ag-qp-title' }, L('当前上下文', 'Context window')),
-            compactBtnNode
+            compactBtnNode,
+            handoffBtnNode
           ),
           h(
             'span',

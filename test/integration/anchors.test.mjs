@@ -439,17 +439,14 @@ test('Row 1 pill class invariant: unified #agy-autonomy-pill is sole OWN_ROW1_PI
       'native + button must remain :scope > button:first-of-type when #agy-autonomy-pill is visible'
     );
 
-    pill.getBoundingClientRect = () => ({ left: 40, top: 700, right: 160, bottom: 728, width: 120, height: 28 });
-    pill.querySelector('button.agy-auto-main').click();
-    const menu = dom.window.document.getElementById('agy-autonomy-menu');
-    assert.equal(menu?.getAttribute('data-open'), 'true');
-    assert.ok(menu?.querySelector('[data-agy-auto-action="handoff-launch"]'), 'G>=3 handoff button must render even before status RPC returns');
+    assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null, '#agy-autonomy-menu popover must not mount');
 
-    // Switching to G=0 returns pill to calm idle profile while keeping native + intact
+    // Switching to G=0 hides pill (idle) while keeping native + intact
     dom.window.history.replaceState({}, '', '/c/conv-g0-ui-test');
     dom.window.__ag_last_metrics = { cascadeId: 'conv-g0-ui-test', metrics: { compactionCount: 0 } };
     anchorsRt.sync();
     autonomyRt.sync();
+    assert.equal(pill.hidden, true, 'idle state hides #agy-autonomy-pill');
     assert.equal(pill.getAttribute('data-state'), 'idle');
     assert.equal(
       leftGroup.querySelector(':scope > button:first-of-type'),
@@ -675,7 +672,7 @@ test('Handoff scope guard & launcher: verifies project/ad-hoc scope, rolls back 
   }
 });
 
-test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, running disable, draft chip, focus preservation & fallbacks', async () => {
+test('Direct-click Autonomy Pill Handoff UI: 1-click launch, double-submit lock, running guard, copyOnly & fallbacks', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
@@ -714,22 +711,18 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     const rpcCalls = [];
     const launchCalls = [];
     const notices = [];
-    let pendingStatusResolve = null;
 
     dom.window.__ag_last_metrics = { cascadeId: 'conv-ui-handoff-1', metrics: { compactionCount: 4 } };
     dom.window.__agProjectCall = (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
-        return new Promise((resolve) => {
-          pendingStatusResolve = () =>
-            resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
-        });
+        return Promise.resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
       }
       if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
         return Promise.resolve({
           ok: true,
           mode: 'prompt_ready',
-          handoffPrompt: `# Handoff (${payload.nextStep || 'standby'})`,
+          handoffPrompt: '# Handoff (standby)',
           repoRoot: '/tmp/maga',
         });
       }
@@ -759,78 +752,62 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     try {
       rt.sync();
       autonomyRt.sync();
+      await new Promise((r) => setTimeout(r, 15));
 
       const pill = dom.window.document.getElementById('agy-autonomy-pill');
-      pill.getBoundingClientRect = () => ({ left: 40, top: 700, right: 160, bottom: 728, width: 120, height: 28 });
-      pill.querySelector('button.agy-auto-main').click();
+      assert.ok(pill && !pill.hidden);
+      assert.equal(pill.getAttribute('data-state'), 'handoff');
+      assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
 
-      const menu = dom.window.document.getElementById('agy-autonomy-menu');
-      const nextInput = menu.querySelector('.agy-am-input');
-      const draftChip = menu.querySelector('.agy-am-draft-chip');
-      assert.ok(nextInput && draftChip);
-
-      // 1. Clicking draft chip copies draft into nextInput WITHOUT clearing original composer
-      draftChip.click();
-      assert.equal(menu.querySelector('.agy-am-input').value, 'continue working on auth');
-      assert.equal(dom.window.document.querySelector('[data-lexical-editor="true"]').textContent, 'continue working on auth');
-
-      // 2. Typing in nextInput survives background fetchStatus resolution (focus guard)
-      const activeInp = menu.querySelector('.agy-am-input');
-      activeInp.focus();
-      activeInp.value = 'verify step 5';
-      activeInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      if (pendingStatusResolve) pendingStatusResolve();
-      await new Promise((r) => setTimeout(r, 15));
-      assert.equal(dom.window.document.querySelector('#agy-autonomy-menu .agy-am-input').value, 'verify step 5');
-
-      // 3. Copy Only invokes promptOnly: true and copies without launching
-      menu.querySelector('[data-agy-auto-action="handoff-copy"]').click();
-      await new Promise((r) => setTimeout(r, 20));
+      // 1. Copy Only invokes promptOnly: true and copies without launching
+      await rt.executeHandoff({ cid: 'conv-ui-handoff-1', copyOnly: true });
       assert.equal(launchCalls.length, 0);
       assert.equal(rpcCalls.at(-1).payload.promptOnly, true);
-      assert.equal(copied.at(-1), '# Handoff (verify step 5)');
+      assert.equal(copied.at(-1), '# Handoff (standby)');
 
-      // 4. Running composer disables primary handoff button
+      // 2. Running composer hides handoff pill and blocks executeHandoff with warning notice
       const footerEl = dom.window.document.querySelector('.agy-composer-footer');
       const cancelBtn = dom.window.document.createElement('button');
       cancelBtn.setAttribute('data-testid', 'input-cancel-button');
       Object.defineProperty(cancelBtn, 'offsetParent', { value: footerEl, configurable: true });
       footerEl.appendChild(cancelBtn);
-      pill.querySelector('button.agy-auto-main').click();
-      pill.querySelector('button.agy-auto-main').click();
-      assert.equal(menu.querySelector('[data-agy-auto-action="handoff-launch"]').disabled, true);
+      autonomyRt.sync();
+      assert.equal(pill.hidden, true, 'handoff pill hides while composer is running');
+      const blockedRes = await rt.executeHandoff({ cid: 'conv-ui-handoff-1', copyOnly: false });
+      assert.equal(blockedRes, false);
+      assert.match(notices.at(-1) || '', /仍在生成中|Wait for the active reply/i);
       cancelBtn.remove();
-      pill.querySelector('button.agy-auto-main').click();
-      pill.querySelector('button.agy-auto-main').click();
+      autonomyRt.sync();
+      assert.equal(pill.hidden, false);
 
-      // 5. Uncertain outcome copies prompt to clipboard & warns user
+      // 3. Uncertain outcome copies prompt to clipboard & warns user via floating notice
       nextLaunchOutcome = { ok: false, status: 'uncertain', error: 'postcondition_timeout' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(menu.getAttribute('data-open'), 'true');
-      assert.match(menu.querySelector('.agy-am-feedback')?.textContent || '', /侧边栏|sidebar/i);
-      assert.equal(copied.at(-1), '# Handoff (verify step 5)');
+      assert.match(notices.at(-1) || '', /侧边栏|sidebar/i);
+      assert.equal(copied.at(-1), '# Handoff (standby)');
 
-      // 6. Scope mismatch copies prompt to clipboard & shows scope mismatch warning
+      // 4. Scope mismatch copies prompt to clipboard & shows scope mismatch warning
       nextLaunchOutcome = { ok: false, status: 'failed', phase: 'scope_mismatch', error: 'sticky_project_selected' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
-      assert.match(menu.querySelector('.agy-am-feedback')?.textContent || '', /未绑定项目|scope mismatch/i);
+      assert.match(notices.at(-1) || '', /未绑定项目|workspace\/project mismatch/i);
 
-      // 7. Double-submit lock + successful launch switches & closes menu + shows floating notice
+      // 5. Double-submit lock + successful launch shows floating notice
       const rpcCountBefore = rpcCalls.length;
       const launchCountBefore = launchCalls.length;
+      const noticesBefore = notices.length;
       nextLaunchOutcome = { ok: true, status: 'created', newConversationId: 'new-cid-99' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
       const createRpcCount = rpcCalls
         .slice(rpcCountBefore)
         .filter((c) => c.action === 'anchors.handoff.create' || c.action === 'createMilestoneHandoff').length;
       assert.equal(createRpcCount, 1, 'module-scope lock prevents duplicate launches');
       assert.equal(launchCalls.length - launchCountBefore, 1, 'module-scope lock allows only one launch call');
-      assert.notEqual(menu.getAttribute('data-open'), 'true');
-      assert.equal(notices.length, 1);
+      assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
+      assert.equal(notices.length, noticesBefore + 1);
     } finally {
       autonomyRt.dispose();
       rt.dispose();

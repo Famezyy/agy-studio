@@ -1003,7 +1003,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   h.close();
 });
 
-test('projects workspace: 3-level Claude Projects flow (grid -> detail page with project chats & right Instructions/Context card -> chat navigation)', { skip }, async () => {
+test('projects workspace: 3-level Claude Projects flow (grid -> single-column detail page -> chat navigation)', { skip }, async () => {
   const html = `
     <div class="bg-sidebar">
       <div class="flex flex-col gap-1.5">
@@ -1207,19 +1207,22 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
   assert.match(cards[0].textContent, /Quotation/);
   assert.ok(cards.some((c) => /CLI Project/.test(c.textContent)), 'CLI Project included in Projects workspace');
 
-  /* 3. Level 2: Clicking a card navigates into the Project Detail Page with composer, Recents & Instructions/Context card */
+  /* 3. Level 2: Clicking a card navigates into the single-column Project Detail Page with header Files/Tasks/Guidelines triggers */
   cards[0].click();
   await h.microtasks();
   assert.equal(view.querySelector('.ag-pd-crumb-cur').textContent.trim(), 'Quotation');
+  assert.ok(view.querySelector('.ag-pd-single'), 'single-column Project Detail shell rendered');
+  assert.equal(view.querySelector('.ag-pd-sidecard'), null, 'retired right rail omitted');
   assert.ok(view.querySelector('#ag-pd-composer-input'), 'project quick-start composer rendered');
   const chatRows = [...view.querySelectorAll('.ag-pd-chat-row')];
   assert.equal(chatRows.length, 1, 'lists only conversations belonging to Quotation');
   assert.match(chatRows[0].textContent, /Switchgear BOM pricing/);
-  assert.match(view.querySelector('.ag-pd-sidecard').textContent, /Always output prices in CNY/);
-  assert.match(view.querySelector('.ag-pd-sidecard').textContent, /price\.md/);
+  view.querySelector('[data-ag-pd-open-files]').click();
+  assert.match(h.doc.getElementById('ag-claude-project-modal')?.textContent || '', /price\.md/);
+  h.doc.querySelector('[data-ag-pm-close]').click();
 
-  /* 4. Editing Instructions from the right-hand card saves via local RPC bridge */
-  view.querySelector('[data-ag-pd-edit-inst]').click();
+  /* 4. Header Working guidelines trigger opens instructions fallback modal (or Studio Settings drawer when available) */
+  view.querySelector('[data-ag-pd-open-guidelines]').click();
   await h.microtasks();
   const modal = h.doc.getElementById('ag-claude-project-modal');
   assert.ok(modal, 'instructions editor modal opened');
@@ -1228,50 +1231,43 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
   ta.dispatchEvent(new h.window.Event('input', { bubbles: true }));
   modal.querySelector('[data-ag-pm-save]').click();
   await h.microtasks();
-  assert.ok(savedPayload, 'saveContext RPC invoked');
-  assert.equal(savedPayload.instructions, 'Always output prices in CNY with tax breakdown.');
+  assert.ok(savedPayload && savedPayload.instructions === 'Always output prices in CNY with tax breakdown.');
   assert.equal(h.doc.getElementById('ag-claude-project-modal'), null, 'modal closes cleanly after save');
+  const openedTabs = [];
+  h.window.__agyStudioSettings = { openDrawer: (tab) => (openedTabs.push(tab), true) };
+  view.querySelector('[data-ag-pd-open-guidelines]').click();
+  assert.deepEqual(openedTabs, ['working-guidelines']); delete h.window.__agyStudioSettings;
 
   /* 4b. Adding an extra local folder from the composer dropdown persists it in extraFolders & switches active folder */
   view.querySelector('[data-ag-pd-folder-toggle]').click();
   const folderMenu = view.querySelector('[data-ag-pd-folder-menu]');
   assert.ok(folderMenu, 'folder picker dropdown opened');
   folderMenu.querySelector('[data-ag-pd-add-folder]').click();
-  await h.microtasks();
-  await h.microtasks();
+  await h.microtasks(); await h.microtasks();
   assert.equal(savedPayload.extraFolders.length, 1, 'extra folder persisted via saveContext');
   assert.equal(savedPayload.extraFolders[0].absPath, '/Volumes/GM7/CivilLaw/Guide');
   assert.match(view.querySelector('[data-ag-pd-folder-toggle]').textContent, /Guide/, 'active folder trigger reflects newly added folder');
 
-  /* 4c. Right-hand Scheduled section opens Claude-style Create scheduled task modal and saves recurring task */
-  const schedAddBtn = view.querySelector('[data-ag-pd-add-sched]');
-  assert.ok(schedAddBtn, 'Scheduled + button mounted in right card');
-  schedAddBtn.click();
-  await h.microtasks();
+  /* 4c. Header Tasks trigger opens on-demand Tasks modal -> Create scheduled task modal & saves recurring task */
+  view.querySelector('[data-ag-pd-open-tasks]').click();
+  const schedAddBtn = h.doc.querySelector('[data-ag-pd-add-sched]');
+  assert.ok(schedAddBtn, 'New task button mounted in Tasks modal');
+  schedAddBtn.click(); await h.microtasks();
   const schedModal = h.doc.getElementById('ag-claude-project-modal');
-  assert.ok(schedModal, 'Create scheduled task modal opened');
-  assert.equal(schedModal.querySelector('[data-ag-sched-save]').disabled, true, 'Save disabled until required fields filled');
-  const setVal = (sel, val, ev = 'input') => {
-    const el = schedModal.querySelector(sel);
-    el.value = val;
-    el.dispatchEvent(new h.window.Event(ev, { bubbles: true }));
-  };
-  setVal('#ag-sched-name', 'daily-briefing');
-  setVal('#ag-sched-desc', 'Summarize quote updates');
+  assert.ok(schedModal && schedModal.querySelector('[data-ag-sched-save]').disabled === true);
+  const setVal = (sel, val, ev = 'input') => { const el = schedModal.querySelector(sel); el.value = val; el.dispatchEvent(new h.window.Event(ev, { bubbles: true })); };
+  setVal('#ag-sched-name', 'daily-briefing'); setVal('#ag-sched-desc', 'Summarize quote updates');
   setVal('#ag-sched-instructions', 'Check latest BOM prices and produce daily report.');
-  setVal('#ag-sched-freq', 'daily', 'change');
-  await h.microtasks();
+  setVal('#ag-sched-freq', 'daily', 'change'); await h.microtasks();
   const saveSchedBtn = h.doc.getElementById('ag-claude-project-modal').querySelector('[data-ag-sched-save]');
   assert.equal(saveSchedBtn.disabled, false, 'Save enabled once required fields are filled');
-  saveSchedBtn.click();
-  await h.microtasks();
-  await h.microtasks();
-  assert.ok(savedScheduledPayload, 'saveScheduledTask RPC invoked');
-  assert.equal(savedScheduledPayload.task.name, 'daily-briefing');
-  assert.equal(savedScheduledPayload.task.frequency, 'daily');
+  saveSchedBtn.click(); await h.microtasks(); await h.microtasks();
+  assert.ok(savedScheduledPayload && savedScheduledPayload.task.name === 'daily-briefing' && savedScheduledPayload.task.frequency === 'daily');
   assert.equal(h.doc.getElementById('ag-claude-project-modal'), null, 'scheduled modal closes cleanly after save');
-  assert.match(view.querySelector('[data-ag-pd-sched-sec]').textContent, /daily-briefing/, 'saved scheduled task rendered in right Scheduled section');
-  assert.ok(view.querySelector('[data-ag-pd-run-sched]'), 'Run now button rendered for scheduled task');
+  view.querySelector('[data-ag-pd-open-tasks]').click();
+  assert.match(h.doc.querySelector('[data-ag-pd-sched-sec]').textContent, /daily-briefing/, 'saved scheduled task rendered in Tasks modal');
+  assert.ok(h.doc.querySelector('[data-ag-pd-run-sched]'), 'Run now button rendered for scheduled task');
+  h.doc.querySelector('[data-ag-pm-close]').click();
 
   /* 4d. Submitting a prompt from Project Detail composer dispatches official project-binding actions & navigates with search.project */
   const compInput = view.querySelector('#ag-pd-composer-input');

@@ -1,10 +1,9 @@
 /**
- * Projects Detail Cockpit UI builders: Streamlined Topbar with Project Switcher,
- * Hero Header in left column, Interactive Git drawer & commits, Quick Actions strip,
- * Remote Repo links, Clean Markdown preview & Recents filter header.
+ * Projects Workspace UI builders: Topbar Project Switcher, Clean Single-Column Header,
+ * Recents list & filter, Project Grid cards, On-demand Files/Tasks body builders, and Folder menu.
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
-import { h, mkSvg, strokeSvg, renderIcon } from '../../core/dom-svg.mjs';
+import { h, strokeSvg, renderIcon } from '../../core/dom-svg.mjs';
 import { renderRunningGlyphEl } from '../sidebar-status.mjs';
 
 export function createProjectWorkspaceUi(ctx) {
@@ -12,24 +11,18 @@ export function createProjectWorkspaceUi(ctx) {
   const {
     SVG_CLAUDE_PROJECTS_ICON,
     SVG_PROJ_SEARCH_ICON,
-    SVG_PROJ_GIT_BRANCH,
     SVG_PROJ_CHEVRON,
     SVG_PROJ_EXTERNAL,
     SVG_PROJ_FOLDER_OPEN,
     SVG_PROJ_FOLDER_ADD,
-    SVG_PROJ_REFRESH,
     RECENT_PIN_SVG,
     RECENT_MORE_SVG,
+    RECENT_RENAME_SVG,
+    RECENT_ARCHIVE_SVG,
   } = ICONS;
 
-  const iconAiSparkle = () =>
-    mkSvg({ width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor' }, [
-      'M8 1.25c.32 0 .59.22.66.53l.74 3.23c.2.88.88 1.56 1.76 1.76l3.23.74a.68.68 0 0 1 0 1.32l-3.23.74a2.4 2.4 0 0 0-1.76 1.76l-.74 3.23a.68.68 0 0 1-1.32 0l-.74-3.23a2.4 2.4 0 0 0-1.76-1.76l-3.23-.74a.68.68 0 0 1 0-1.32l3.23-.74a2.4 2.4 0 0 0 1.76-1.76l.74-3.23c.07-.31.34-.53.66-.53z',
-    ]);
   const iconCardChatTiny = () =>
     strokeSvg(12, ['M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6.2l-3.2 2.4V11.5h-.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z'], { 'stroke-width': '1.4' }, '0 0 16 16');
-  const iconRepoChev = () =>
-    strokeSvg(10, ['M4.5 2.5L8 6L4.5 9.5'], { class: 'ag-pd-repo-chev', 'stroke-width': '1.5' }, '0 0 12 12');
   const PROJECT_TONES = ['indigo', 'blue', 'teal', 'amber', 'rose', 'violet'];
 
   function pickProjectTone(p) {
@@ -77,44 +70,6 @@ export function createProjectWorkspaceUi(ctx) {
     try {
       window.open(url, '_blank', 'noopener,noreferrer');
     } catch {}
-  }
-
-  function encodeLocalFileUri(absPath) {
-    const norm = String(absPath || '').replace(/\\/g, '/');
-    if (!norm) return '';
-    try {
-      return ('file://' + encodeURI(norm.startsWith('/') ? norm : '/' + norm)).replace(/[?#]/g, encodeURIComponent);
-    } catch {
-      return '';
-    }
-  }
-
-  function buildFileMentionItem(project, relPath) {
-    const rel = String(relPath || '').replace(/^[\\/]+/, '').trim();
-    if (!project?.dirPath || !rel) return null;
-    const base = String(project.dirPath).replace(/[\\/]+$/, '');
-    const abs = `${base}/${rel}`;
-    const absUri = encodeLocalFileUri(abs);
-    const primaryUri = encodeLocalFileUri(project.dirPath);
-    if (!absUri) return null;
-    const name = rel.split(/[\\/]+/).pop() || rel;
-    return {
-      kind: 'file',
-      label: name,
-      desc: rel,
-      scopeItem: {
-        $typeName: 'exa.codeium_common_pb.ContextScopeItem',
-        scopeItem: {
-          case: 'file',
-          value: {
-            $typeName: 'exa.codeium_common_pb.PathScopeItem',
-            absoluteUri: absUri,
-            workspaceUrisToRelativePaths: primaryUri ? { [primaryUri]: rel } : {},
-            numFiles: 0,
-          },
-        },
-      },
-    };
   }
 
   function getWorkflowPolicyRank(wf) {
@@ -181,30 +136,6 @@ export function createProjectWorkspaceUi(ctx) {
       });
   }
 
-  function fetchCommitDetail(dirPath, hash) {
-    if (!dirPath || !hash || !desktopRpc.isAvailable()) return;
-    const key = `${dirPath}:${hash}`;
-    const cached = pState.pdCommitDetailMap[key];
-    if (cached && (cached.ok || Date.now() - (cached.ts || 0) <= 5000)) return;
-    if (pState.pdCommitBusyKey === key) return;
-    pState.pdCommitBusyKey = key;
-    desktopRpc.git.commit
-      .read({ dirPath, hash })
-      .then((res) => {
-        if (pState.pdCommitBusyKey === key) pState.pdCommitBusyKey = '';
-        if (rtState.disposed) return;
-        const mapKeys = Object.keys(pState.pdCommitDetailMap);
-        if (!Object.prototype.hasOwnProperty.call(pState.pdCommitDetailMap, key) && mapKeys.length >= 40) {
-          delete pState.pdCommitDetailMap[mapKeys[0]];
-        }
-        pState.pdCommitDetailMap[key] =
-          res && res.ok ? res : { ok: false, error: res?.error || 'unavailable', ts: Date.now() };
-        if (rtState.projectsViewOpen && pState.pdExpandedCommitHash === hash) {
-          pHooks.renderProjectsView?.();
-        }
-      });
-  }
-
   function bindProjectWorkspaceEvents({ el, project, hadChatSearchFocus, chatSelStart, onSwitchProject }) {
     el.querySelectorAll('[data-ag-pd-open-finder]').forEach((b) => {
       b.addEventListener('click', (e) => {
@@ -250,77 +181,6 @@ export function createProjectWorkspaceUi(ctx) {
       });
     });
 
-    el.querySelectorAll('[data-ag-pd-toggle-dirty]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdDirtyExpanded = !pState.pdDirtyExpanded;
-        pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-commit-hash]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const hash = b.getAttribute('data-ag-pd-commit-hash') || '';
-        if (!hash) return;
-        pState.pdExpandedCommitHash = pState.pdExpandedCommitHash === hash ? '' : hash;
-        pHooks.renderProjectsView?.();
-        const activeDir = (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || project.dirPath;
-        if (pState.pdExpandedCommitHash && activeDir) {
-          fetchCommitDetail(activeDir, hash);
-        }
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-copy-hash]').forEach((b) => {
-      b.addEventListener('click', async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const hash = b.getAttribute('data-ag-pd-copy-hash') || '';
-        if (!hash) return;
-        try {
-          await navigator.clipboard?.writeText?.(hash);
-          pHooks.showProjectsFloatingNotice?.(L(`已复制 Hash: ${hash}`, `Copied hash: ${hash}`));
-        } catch {
-          pHooks.showProjectsFloatingNotice?.(hash);
-        }
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-reveal-rel]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const rel = b.getAttribute('data-ag-pd-reveal-rel') || '';
-        const activeDir = (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || project.dirPath;
-        if (!rel || !activeDir || !desktopRpc.isAvailable()) return;
-        const targetPath = `${String(activeDir).replace(/[\\/]+$/, '')}/${rel.replace(/^\/+/, '')}`;
-        desktopRpc.host.file.reveal({ dirPath: project.dirPath, targetPath }, { timeoutMs: 5000 });
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-mention-rel]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const rel = b.getAttribute('data-ag-pd-mention-rel') || '';
-        const compInput = el.querySelector('#ag-pd-composer-input');
-        const activeDir = (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || project.dirPath;
-        const item = buildFileMentionItem({ ...project, dirPath: activeDir }, rel);
-        if (item && compInput) {
-          pHooks.appendDroppedMentionsToPdComposer?.(project, compInput, [item]);
-        }
-      });
-    });
-
-    pHooks.bindCockpitWorktreeEvents?.({
-      el,
-      project,
-      onRefreshStatus: (wtPath, force) => fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: wtPath, force }),
-    });
-
     const crumbToggle = el.querySelector('[data-ag-pd-crumb-toggle]');
     if (crumbToggle) {
       crumbToggle.addEventListener('click', (e) => {
@@ -360,60 +220,6 @@ export function createProjectWorkspaceUi(ctx) {
         pHooks.renderProjectsView?.();
       });
     }
-  }
-
-  function cleanInlineMarkdown(raw) {
-    return String(raw || '')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/^\s*(?:[-*+]|\d+\.)\s+/, '• ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function formatInstructionsPreview(rawMarkdown) {
-    const raw = String(rawMarkdown || '').trim();
-    if (!raw) return { node: null, lineCount: 0 };
-    const rawLines = raw.split(/\r?\n/);
-    let heading = '';
-    const lines = [];
-    let inFence = false;
-    let nonEmptyCount = 0;
-
-    for (const line of rawLines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (/^```/.test(trimmed)) {
-        inFence = !inFence;
-        continue;
-      }
-      nonEmptyCount += 1;
-      if (inFence || /^[-*_]{3,}$/.test(trimmed)) continue;
-
-      const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
-      if (headingMatch) {
-        const cleanHead = cleanInlineMarkdown(headingMatch[1]);
-        if (!heading && cleanHead) heading = cleanHead;
-        else if (cleanHead && lines.length < 3) lines.push(cleanHead);
-        continue;
-      }
-
-      const strippedQuote = trimmed.replace(/^>+\s*/, '');
-      const cleanLine = cleanInlineMarkdown(strippedQuote);
-      if (cleanLine && lines.length < 3) lines.push(cleanLine);
-    }
-
-    return {
-      lineCount: nonEmptyCount,
-      node: h(
-        'div',
-        { className: 'ag-pd-inst-rich' },
-        heading && h('div', { className: 'ag-pd-inst-title' }, heading),
-        lines.length > 0 && h('div', { className: 'ag-pd-inst-lines' }, lines.map((ln) => h('div', { className: 'ag-pd-inst-line' }, ln)))
-      ),
-    };
   }
 
   function buildTopbar({ project, allProjects }) {
@@ -465,24 +271,8 @@ export function createProjectWorkspaceUi(ctx) {
     );
   }
 
-  function buildGitMetaTag(git, remoteUrl) {
-    if (!git || !git.branch) return null;
-    const dirty = Number(git.changedFiles || 0);
-    const stateLabel = dirty > 0 ? L(`${dirty} 个修改`, `${dirty} modified`) : 'clean';
-    const diffTip = dirty > 0 ? ` (+${Number(git.added || 0)} / -${Number(git.deleted || 0)})` : '';
-    const inner = [renderIcon(SVG_PROJ_GIT_BRANCH), h('span', null, git.branch), h('span', { className: 'ag-pd-meta-dot', 'aria-hidden': 'true' }), h('span', { className: 'ag-pd-meta-state' }, stateLabel)];
-    if (dirty > 0) {
-      return h('button', { type: 'button', className: 'ag-pd-meta-chip ag-pd-meta-git', 'data-dirty': 'true', 'data-ag-pd-toggle-dirty': 'true', title: `${git.branch} · ${stateLabel}${diffTip} — ${L('点击展开改动清单', 'Click to view dirty files')}` }, inner);
-    }
-    if (remoteUrl) {
-      return h('button', { type: 'button', className: 'ag-pd-meta-chip ag-pd-meta-git', 'data-dirty': 'false', 'data-ag-pd-open-remote': remoteUrl, title: `${git.branch} · clean — ${L('点击打开远程仓库', 'Click to open remote repo')}` }, inner);
-    }
-    return h('span', { className: 'ag-pd-meta-chip ag-pd-meta-git', 'data-dirty': 'false', title: `${git.branch} · ${stateLabel}` }, inner);
-  }
-
-  function buildProjectHero({ project, wsStatus, hasLocalDir, shortPath }) {
+  function buildProjectHero({ project, wsStatus, hasLocalDir, shortPath, filesCount = 0, scheduledCount = 0 }) {
     const data = wsStatus && wsStatus.ok ? wsStatus : null;
-    const rawVer = data?.latestTag || (data?.pkgVersion ? `v${data.pkgVersion}` : '');
     const chatCount = Array.isArray(project?.chats) ? project.chats.length : 0;
     const remoteUrl = project?.remoteUrl || data?.remoteUrl || '';
     const remoteLabel = project?.remoteLabel || data?.remoteLabel || remoteUrl;
@@ -497,10 +287,33 @@ export function createProjectWorkspaceUi(ctx) {
         h('button', { type: 'button', className: 'ag-pd-meta-chip ag-pd-meta-path ag-pd-meta-remote', 'data-ag-pd-open-remote': remoteUrl, title: L('点击在浏览器打开 Git 仓库 · 右键复制链接：', 'Click to open Git repository · Right-click to copy: ') + remoteUrl }, renderIcon(SVG_PROJ_EXTERNAL), h('span', null, remoteLabel))
       );
     }
-    if (data?.git) metaChips.push(buildGitMetaTag(data.git, remoteUrl));
     metaChips.push(
-      h('span', { className: 'ag-pd-meta-chip' }, L(`${chatCount} 场对话`, `${chatCount} ${chatCount === 1 ? 'chat' : 'chats'}`)),
-      h('span', { id: 'agy-pd-hero-usage', 'data-maga-own': '1', className: 'ag-pd-meta-chip ag-pd-meta-usage', hidden: true })
+      h('span', { className: 'ag-pd-meta-chip' }, L(`${chatCount} 场对话`, `${chatCount} ${chatCount === 1 ? 'chat' : 'chats'}`))
+    );
+
+    const actionBtns = [];
+    if (hasLocalDir) {
+      actionBtns.push(
+        h(
+          'button',
+          { type: 'button', className: 'ag-pd-hdr-btn', 'data-ag-pd-open-files': 'true', title: L('管理本项目参考文件', 'Manage project context files') },
+          h('span', null, L('附件', 'Files')),
+          filesCount > 0 && h('span', { className: 'ag-pd-hdr-cnt' }, String(filesCount))
+        ),
+        h(
+          'button',
+          { type: 'button', className: 'ag-pd-hdr-btn', 'data-ag-pd-open-tasks': 'true', title: L('查看与创建项目定时任务', 'View and create scheduled tasks') },
+          h('span', null, L('定时任务', 'Tasks')),
+          scheduledCount > 0 && h('span', { className: 'ag-pd-hdr-cnt' }, String(scheduledCount))
+        )
+      );
+    }
+    actionBtns.push(
+      h(
+        'button',
+        { type: 'button', className: 'ag-pd-hdr-btn', 'data-ag-pd-open-guidelines': 'true', title: L('打开工作规范设置（规则、Git 保护与锁定）', 'Open Working guidelines settings') },
+        h('span', null, L('工作规范', 'Working guidelines'))
+      )
     );
 
     return h(
@@ -509,298 +322,10 @@ export function createProjectWorkspaceUi(ctx) {
       h(
         'div',
         { className: 'ag-pd-hero-main' },
-        h('div', { className: 'ag-pd-hero-title-wrap' }, h('h1', { className: 'ag-pd-title' }, project.name), rawVer && h('span', { className: 'ag-pd-ver-badge' }, rawVer)),
+        h('div', { className: 'ag-pd-hero-title-wrap' }, h('h1', { className: 'ag-pd-title' }, project.name)),
         h('div', { className: 'ag-pd-meta-strip' }, metaChips)
-      )
-    );
-  }
-
-  function buildCommitDetail({ project, commit, remoteUrl, activeDir }) {
-    if (pState.pdExpandedCommitHash !== commit.hash) return null;
-    const detailDir = activeDir || (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || project.dirPath;
-    const cacheKey = `${detailDir}:${commit.hash}`;
-    const detail = pState.pdCommitDetailMap[cacheKey] || null;
-    const isLoading = pState.pdCommitBusyKey === cacheKey;
-
-    if (!detail) {
-      return h('div', { className: 'ag-pd-commit-detail' }, h('div', { className: 'ag-pd-card-muted' }, isLoading ? L('正在加载提交详情…', 'Loading commit details…') : L('准备读取提交详情…', 'Reading commit metadata…')));
-    }
-    if (!detail.ok) {
-      return h('div', { className: 'ag-pd-commit-detail' }, h('div', { className: 'ag-pd-card-muted' }, L('无法读取该提交明细。', 'Commit details unavailable.')));
-    }
-
-    const shownFiles = (Array.isArray(detail.files) ? detail.files : []).slice(0, 7);
-    const askPrompt = L(
-      `请使用 \`git show ${commit.hash}\` 检查这次提交（"${commit.subject}"）的全部代码改动，梳理影响范围并指出潜在风险。`,
-      `Inspect commit \`${commit.hash}\` ("${commit.subject}") via \`git show ${commit.hash}\`, summarize the changes, and flag any risks.`
-    );
-    const fullHash = detail.fullHash || commit.fullHash || commit.hash;
-    let remoteCommitUrl = '';
-    if (remoteUrl) {
-      let host = '';
-      try { host = new URL(remoteUrl).hostname.toLowerCase(); } catch {}
-      remoteCommitUrl = host.includes('gitlab') ? `${remoteUrl}/-/commit/${fullHash}` : host.includes('bitbucket') ? `${remoteUrl}/commits/${fullHash}` : `${remoteUrl}/commit/${fullHash}`;
-    }
-
-    return h(
-      'div',
-      { className: 'ag-pd-commit-detail', 'data-ag-pd-commit-detail': commit.hash },
-      h('div', { className: 'ag-pd-commit-meta' }, [detail.author, detail.date, detail.totalFiles ? L(`${detail.totalFiles} 个文件`, `${detail.totalFiles} files`) : ''].filter(Boolean).join(' · ')),
-      detail.body && h('div', { className: 'ag-pd-commit-body' }, detail.body),
-      shownFiles.length > 0 &&
-        h(
-          'div',
-          { className: 'ag-pd-commit-files' },
-          shownFiles.map((f) =>
-            h('button', { type: 'button', className: 'ag-pd-commit-file-btn', 'data-ag-pd-reveal-rel': f.path, title: `${f.path} (+${f.added}/-${f.deleted})` }, h('span', { className: 'ag-pd-dirty-path-txt' }, f.path), h('span', { className: 'ag-pd-dirty-stat' }, `+${f.added} -${f.deleted}`))
-          ),
-          detail.totalFiles > shownFiles.length && h('div', { className: 'ag-pd-commit-more' }, L(`还有 ${detail.totalFiles - shownFiles.length} 个改动文件`, `+${detail.totalFiles - shownFiles.length} more files`))
-        ),
-      h(
-        'div',
-        { className: 'ag-pd-git-actions' },
-        h('button', { type: 'button', className: 'ag-pd-git-act-btn is-primary', 'data-ag-pd-starter-prompt': askPrompt }, L('让 Agent 分析', 'Ask Agent')),
-        h('button', { type: 'button', className: 'ag-pd-git-act-btn', 'data-ag-pd-copy-hash': commit.hash }, L('复制 Hash', 'Copy hash')),
-        remoteCommitUrl && h('button', { type: 'button', className: 'ag-pd-git-act-btn', 'data-ag-pd-open-remote': remoteCommitUrl }, L('Git 链接 ↗', 'Remote ↗'))
-      )
-    );
-  }
-
-  function buildWorkspacePulseSection({ project, hasLocalDir, wsStatus, isLoading }) {
-    const data = wsStatus && wsStatus.ok ? wsStatus : null;
-    const remoteUrl = project?.remoteUrl || data?.remoteUrl || '';
-    const remoteLabel = project?.remoteLabel || data?.remoteLabel || remoteUrl;
-
-    if (!hasLocalDir) {
-      if (!remoteUrl) return null;
-      return h(
-        'div',
-        { className: 'ag-pd-section ag-pd-repo-sec', 'data-ag-pd-repo-sec': 'true' },
-        h('div', { className: 'ag-pd-sec-hdr' }, h('span', { className: 'ag-pd-sec-title' }, L('代码仓库', 'Repository')), h('button', { type: 'button', className: 'ag-pd-repo-ext-btn', 'data-ag-pd-open-remote': remoteUrl, title: remoteUrl }, renderIcon(SVG_PROJ_EXTERNAL))),
-        h('button', { type: 'button', className: 'ag-pd-remote-link-row', 'data-ag-pd-open-remote': remoteUrl }, renderIcon(SVG_PROJ_GIT_BRANCH), h('span', null, remoteLabel), h('span', { className: 'ag-pd-remote-arrow' }, '↗'))
-      );
-    }
-
-    const git = data?.git || null;
-    const commits = Array.isArray(data?.recentCommits) ? data.recentCommits.slice(0, 3) : [];
-    const dirtyFiles = Array.isArray(data?.dirtyFiles) ? data.dirtyFiles : [];
-    const dirtyCount = Number(git?.changedFiles || 0);
-    const wtStripNode = pHooks.buildCockpitWorktreeStrip?.({ project, wsStatus }) || null;
-    const hasWtStrip = Boolean(wtStripNode);
-    const policyBarNode = !hasWtStrip && git ? pHooks.buildCockpitPolicyBar?.({ project, wsStatus }) || null : null;
-
-    const extBtn = remoteUrl
-      ? h('button', { type: 'button', className: 'ag-pd-repo-ext-btn', 'data-ag-pd-open-remote': remoteUrl, title: L('在浏览器打开远程仓库：', 'Open remote repo: ') + remoteLabel, 'aria-label': L('打开远程仓库', 'Open remote repo') }, renderIcon(SVG_PROJ_EXTERNAL))
-      : null;
-
-    const added = Number(git?.added || 0);
-    const deleted = Number(git?.deleted || 0);
-    const diffStat = added > 0 || deleted > 0
-      ? h('span', { className: 'ag-pd-repo-diff' }, added > 0 && h('span', { className: 'ag-pd-diff-add' }, `+${added}`), deleted > 0 && h('span', { className: 'ag-pd-diff-del' }, `-${deleted}`))
-      : null;
-
-    const dirtyPill = dirtyCount > 0
-      ? h('button', { type: 'button', className: 'ag-pd-repo-status ag-pd-repo-dirty ag-pd-repo-dirty-btn', 'data-ag-pd-toggle-dirty': 'true', 'aria-expanded': pState.pdDirtyExpanded ? 'true' : 'false', title: L('点击展开或收起未提交文件', 'Click to inspect uncommitted files') }, h('span', { className: 'ag-pd-repo-dirty-cnt' }, L(`${dirtyCount} 修改`, `${dirtyCount} mod`)), diffStat, iconRepoChev())
-      : h('span', { className: 'ag-pd-repo-status ag-pd-repo-clean' }, h('span', { className: 'ag-pd-repo-clean-dot', 'aria-hidden': 'true' }), h('span', null, L('干净', 'Clean')));
-
-    const rightPills = git
-      ? h('div', { className: 'ag-pd-repo-pills' }, !hasWtStrip && git?.branch && h('span', { className: 'ag-pd-repo-branch', title: git.branch }, git.branch), dirtyPill, extBtn)
-      : isLoading
-        ? h('div', { className: 'ag-pd-repo-pills' }, h('span', { className: 'ag-pd-repo-status ag-pd-repo-loading' }, L('读取中…', 'Loading…')), extBtn)
-        : extBtn
-          ? h('div', { className: 'ag-pd-repo-pills' }, extBtn)
-          : null;
-
-    let dirtyDrawer = null;
-    if (pState.pdDirtyExpanded && dirtyFiles.length > 0) {
-      const reviewPrompt = L(`请检查当前工作区全部 ${dirtyCount} 个未提交改动（\`git status\` / \`git diff\`），总结关键变更并排查潜在风险。`, `Inspect all ${dirtyCount} uncommitted changes (\`git status\` / \`git diff\`), summarize the diff, and check for bugs or risks.`);
-      const commitPrompt = L('请查看当前 `git diff`，为这批未提交改动拟定一条清晰规范的 Conventional Commit 提交信息（先不要自动提交）。', 'Review current `git diff` and draft a concise Conventional Commit message for these changes (do not commit yet).');
-      dirtyDrawer = h(
-        'div',
-        { className: 'ag-pd-dirty-drawer', 'data-ag-pd-dirty-drawer': 'true' },
-        h(
-          'div',
-          { className: 'ag-pd-dirty-list' },
-          dirtyFiles.map((f) => {
-            const statTxt = f.added || f.deleted ? `+${f.added} -${f.deleted}` : '';
-            return h(
-              'div',
-              { className: 'ag-pd-dirty-row' },
-              h('span', { className: 'ag-pd-dirty-st', 'data-st': f.status }, f.status),
-              h('button', { type: 'button', className: 'ag-pd-dirty-path', 'data-ag-pd-reveal-rel': f.path, title: L(`在${FILE_MANAGER_ZH}中定位：`, `Reveal in ${FILE_MANAGER_EN}: `) + f.path }, f.path),
-              statTxt && h('span', { className: 'ag-pd-dirty-stat' }, statTxt),
-              h('button', { type: 'button', className: 'ag-pd-dirty-mention-btn', 'data-ag-pd-mention-rel': f.path, title: L('引用 @文件 到输入框', 'Mention @file in composer'), 'aria-label': L('引用文件', 'Mention file') }, '+')
-            );
-          })
-        ),
-        h(
-          'div',
-          { className: 'ag-pd-git-actions' },
-          h('button', { type: 'button', className: 'ag-pd-git-act-btn is-primary', 'data-ag-pd-starter-prompt': reviewPrompt }, L('审查全部改动', 'Review changes')),
-          h('button', { type: 'button', className: 'ag-pd-git-act-btn', 'data-ag-pd-starter-prompt': commitPrompt }, L('生成 Commit', 'Draft commit'))
-        )
-      );
-    }
-
-    const bodyNode = commits.length
-      ? h(
-          'div',
-          { className: 'ag-pd-commit-list' },
-          commits.map((c) => {
-            const isExp = pState.pdExpandedCommitHash === c.hash;
-            return h(
-              'div',
-              { className: 'ag-pd-commit-item', 'data-expanded': isExp ? 'true' : 'false' },
-              h(
-                'button',
-                { type: 'button', className: 'ag-pd-commit-row', 'data-ag-pd-commit-hash': c.hash, 'data-expanded': isExp ? 'true' : 'false', title: `${c.hash} ${c.subject} — ${L('点击展开详情', 'Click for details')}` },
-                h('span', { className: 'ag-pd-commit-hash' }, c.hash),
-                h('span', { className: 'ag-pd-commit-subj' }, c.subject),
-                h('span', { className: 'ag-pd-commit-time' }, c.relTime)
-              ),
-              buildCommitDetail({ project, commit: c, remoteUrl, activeDir: data?.activeWorktreePath || project.dirPath })
-            );
-          })
-        )
-      : h('div', { className: 'ag-pd-card-muted' }, isLoading && !data ? L('正在读取本地 Git 状态与最近提交…', 'Reading Git branch & recent commits…') : !git ? L('当前目录未初始化 Git 仓库或暂无提交记录。', 'No Git repository or commits detected.') : L('当前分支工作区干净，暂无最近提交列表。', 'Clean working tree.'));
-
-    return h(
-      'div',
-      { className: 'ag-pd-section ag-pd-repo-sec', 'data-ag-pd-repo-sec': 'true' },
-      h('div', { className: 'ag-pd-sec-hdr' }, h('span', { className: 'ag-pd-sec-title' }, L('代码仓库', 'Repository')), rightPills),
-      wtStripNode,
-      policyBarNode,
-      dirtyDrawer,
-      bodyNode
-    );
-  }
-
-  function buildQuickActionsStrip({ project, hasLocalDir, wsStatus, instructions, aiSuggestionsState = null, isLoadingAi = false, isLoadingLearn = false }) {
-    if (!project || !Array.isArray(project.chats) || project.chats.length === 0) return null;
-    const data = wsStatus && wsStatus.ok ? wsStatus : null;
-    const git = data?.git || null;
-    const scripts = Array.isArray(data?.scripts) ? data.scripts : [];
-    const aiList = Array.isArray(aiSuggestionsState?.suggestions) ? aiSuggestionsState.suggestions.slice(0, 3) : [];
-    const showRefreshBtn = Boolean(hasLocalDir && aiSuggestionsState?.hasApiKey && aiSuggestionsState?.enabled);
-    const tailNode = h(
-      'div',
-      { className: 'ag-pd-quick-tail' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: `ag-pd-quick-pill ag-pd-learn-btn${isLoadingLearn ? ' is-busy' : ''}`,
-          'data-ag-pd-learn-pack': 'true',
-          disabled: isLoadingLearn,
-          title: L('跨会话扫描近期踩坑命令与中途纠偏，拉起审阅式经验提炼（按住 Shift 点击重扫最近 14 天全量）', 'Scan recent chats for command pivots & mid-chat corrections to launch a review-first distillation (Shift+Click to rescan full 14d)'),
-        },
-        isLoadingLearn ? L('提炼中…', 'Scanning…') : L('经验提炼', 'Distill')
       ),
-      showRefreshBtn &&
-        h('button', { type: 'button', className: `ag-pd-quick-refresh${isLoadingAi ? ' is-busy' : ''}`, 'data-ag-pd-sugg-refresh': 'true', title: L('基于最近对话刷新 AI 建议', 'Refresh AI suggestions from recent chats'), 'aria-label': L('刷新建议', 'Refresh suggestions') }, renderIcon(SVG_PROJ_REFRESH))
-    );
-
-    if (aiList.length > 0) {
-      return h(
-        'div',
-        { className: 'ag-pd-quick-strip', 'data-ag-pd-quick-strip': 'true', 'data-mode': 'ai', 'data-count': String(aiList.length) },
-        h(
-          'div',
-          { className: 'ag-pd-quick-pills' },
-          aiList.map((s, idx) => {
-            const branchName = typeof s.branch === 'string' ? s.branch.trim() : '';
-            const showBranch = Boolean(branchName && branchName !== 'main' && branchName !== 'master');
-            const tip = [showBranch ? `${s.label} (${branchName})` : s.label, s.reason, L('点击填入输入框 · 按住 Shift 直接发送', 'Click to fill · Shift+Click to send')].filter(Boolean).join('\n');
-            return h(
-              'button',
-              { type: 'button', className: 'ag-pd-quick-pill is-ai', 'data-ag-pd-ai-sugg-idx': String(idx), title: tip },
-              h('span', { className: 'ag-pd-quick-pill-spark', 'aria-hidden': 'true' }, iconAiSparkle()),
-              h('span', { className: 'ag-pd-quick-pill-label' }, s.label),
-              showBranch && h('span', { className: 'ag-pd-quick-pill-branch', title: branchName }, branchName)
-            );
-          })
-        ),
-        tailNode
-      );
-    }
-
-    const actions = [];
-    if (git && git.changedFiles > 0) {
-      actions.push({
-        label: L(`审查改动 (${git.changedFiles})`, `Review changes (${git.changedFiles})`),
-        prompt: L(`请先检查当前工作区 ${git.changedFiles} 个未提交改动（\`git status\` / \`git diff\`），总结变更并排查隐患。`, `Inspect the ${git.changedFiles} uncommitted changes (\`git status\` / \`git diff\`), summarize the delta, and check for risks.`),
-      });
-    }
-    if (scripts.includes('test')) {
-      actions.push({
-        label: L('运行测试', 'Run tests'),
-        prompt: L('请运行项目测试（`npm test`）并汇报通过情况与耗时；若有失败请定位原因。', 'Run the project test suite (`npm test`), report results, and diagnose any failures.'),
-      });
-    }
-    if (hasLocalDir && data?.recentCommits?.length) {
-      actions.push({
-        label: L('梳理最近提交', 'Summarize commits'),
-        prompt: L('请梳理最近几次 Git 提交的改动主线、当前阶段重点及下一步建议。', 'Summarize the recent Git commits, current project status, and suggested next steps.'),
-      });
-    }
-
-    return h(
-      'div',
-      { className: 'ag-pd-quick-strip', 'data-ag-pd-quick-strip': 'true', 'data-mode': 'static' },
-      h(
-        'div',
-        { className: 'ag-pd-quick-pills' },
-        actions.slice(0, 4).map((a) =>
-          h('button', { type: 'button', className: 'ag-pd-quick-pill', 'data-ag-pd-starter-prompt': a.prompt, title: L('点击填入输入框 · 按住 Shift 直接发送', 'Click to fill · Shift+Click to send') }, a.label)
-        )
-      ),
-      tailNode
-    );
-  }
-
-  function buildQuickStarters({ project, hasLocalDir, wsStatus, instructions, filesCount }) {
-    if (!project || (Array.isArray(project.chats) && project.chats.length > 0)) return null;
-    const data = wsStatus && wsStatus.ok ? wsStatus : null;
-    const git = data?.git || null;
-    const scripts = Array.isArray(data?.scripts) ? data.scripts : [];
-
-    const pills = [];
-    if (instructions) pills.push(h('span', { className: 'ag-pd-ready-pill is-ok' }, 'AGENTS.md ✓'));
-    if (git?.branch) {
-      const dirty = Number(git.changedFiles || 0);
-      pills.push(h('span', { className: `ag-pd-ready-pill${dirty > 0 ? ' is-warn' : ''}` }, `Git: ${git.branch}${dirty > 0 ? ` · ${L(`${dirty} 项未提交`, `${dirty} dirty`)}` : ''}`));
-    }
-    if (filesCount > 0) pills.push(h('span', { className: 'ag-pd-ready-pill' }, L(`已附加 ${filesCount} 个文件`, `${filesCount} context files`)));
-
-    const starters = [];
-    if (git && git.changedFiles > 0) {
-      starters.push({ label: L('审查未提交改动', 'Review uncommitted changes'), sub: L(`检查当前 ${git.changedFiles} 个修改文件并给出改进建议`, `Inspect ${git.changedFiles} modified files for bugs or risks`), prompt: L('请先检查当前工作区所有未提交改动（`git status` / `git diff`），总结变更内容并指出潜在风险或可优化点。', 'Inspect all uncommitted changes (`git status` / `git diff`), summarize the delta, and highlight any bugs or risks.') });
-    } else if (hasLocalDir) {
-      starters.push({ label: L('梳理最近提交与架构', 'Summarize repo & recent commits'), sub: L('快速建立项目上下文，准备下一轮开发', 'Catch up on recent commits and core module layout'), prompt: L('请结合项目 `AGENTS.md` 与最近几次提交记录，快速梳理当前项目的核心架构与待办脉络。', 'Review `AGENTS.md` and recent commits to summarize the current project architecture and active focus.') });
-    } else {
-      starters.push({ label: L('明确任务目标与范围', 'Define task scope'), sub: L('描述需求与预期产出，开启项目第一场对话', 'Outline requirements and deliverables to get started'), prompt: L('帮我梳理并规划这个任务的目标、边界与实施步骤：', 'Help me scope and plan this task step by step: ') });
-    }
-    if (scripts.includes('test')) {
-      starters.push({ label: L('运行测试并排查问题', 'Run test suite & check health'), sub: L('执行 `npm test` 验证当前代码库稳定性', 'Execute `npm test` and inspect any warnings or failures'), prompt: L('请运行本项目的测试套件（`npm test`）并汇报通过情况；如有失败项请定位根因。', 'Run the project test suite (`npm test`), report results, and diagnose any failures.') });
-    } else {
-      starters.push({ label: L('诊断与性能优化排查', 'Audit performance & bottlenecks'), sub: L('定位潜在冗余逻辑、边界异常或性能瓶颈', 'Check hot paths, state management, and error handling'), prompt: L('请从性能、冗余代码与边界异常处理三个维度检查本项目关键路径并给出重构建议。', 'Audit this codebase for performance bottlenecks, redundant logic, and missing edge-case handling.') });
-    }
-    starters.push(
-      { label: L('深度规划下一步 (/plan)', 'Plan next milestone (/plan)'), sub: L('拆解实现方案与验收标准后再动手编码', 'Design architecture & verification plan before editing'), prompt: `/plan ${L('请针对我接下来要做的需求先输出结构化方案与验证清单：', 'Design a concise plan and verification checklist for: ')}` },
-      { label: L('完善项目指令 (AGENTS.md)', 'Refine AGENTS.md rules'), sub: L('检查仓库结构与常用命令，更新协作规范', 'Keep build commands, invariants, and conventions sharp'), prompt: L('请检查当前项目结构与 `package.json` 脚本，帮我审阅并补充更精炼实用的 `AGENTS.md` 协作规范。', 'Inspect the repository layout and scripts, then suggest refinements to keep `AGENTS.md` concise and accurate.') }
-    );
-
-    return h(
-      'div',
-      { className: 'ag-pd-ready-card', 'data-ag-pd-ready': 'true' },
-      h('div', { className: 'ag-pd-ready-hdr' }, h('div', { className: 'ag-pd-ready-title' }, L('工作台已就绪 · 选个起点快速开聊', 'Workspace ready · Pick a starting point')), pills.length > 0 && h('div', { className: 'ag-pd-ready-pills' }, pills)),
-      h(
-        'div',
-        { className: 'ag-pd-starter-grid' },
-        starters.map((s) =>
-          h('button', { type: 'button', className: 'ag-pd-starter-btn', 'data-ag-pd-starter-prompt': s.prompt }, h('span', { className: 'ag-pd-starter-label' }, s.label), h('span', { className: 'ag-pd-starter-sub' }, s.sub))
-        )
-      )
+      h('div', { className: 'ag-pd-header-actions' }, actionBtns)
     );
   }
 
@@ -809,7 +334,7 @@ export function createProjectWorkspaceUi(ctx) {
       'div',
       { className: 'ag-pd-recents-hdr' },
       h('div', { className: 'ag-pd-recents-title-wrap' }, h('span', null, L('最近对话', 'Recents')), totalCount > 0 && h('span', { className: 'ag-pd-recents-count' }, String(totalCount))),
-      totalCount >= 4 &&
+      (totalCount > 0 || Boolean(query)) &&
         h('label', { className: 'ag-pd-chat-search' }, renderIcon(SVG_PROJ_SEARCH_ICON), h('input', { id: 'ag-pd-chat-search', type: 'search', value: query || '', placeholder: L('筛选历史对话…', 'Filter conversations…') }))
     );
   }
@@ -941,7 +466,7 @@ export function createProjectWorkspaceUi(ctx) {
     );
   }
 
-  function buildDetailChats({ project, hasLocalDir, wsStatus, instructions, filesCount, chatQueryRaw, formatProjectTimeAgo }) {
+  function buildDetailChats({ project, chatQueryRaw, formatProjectTimeAgo, renamingChatId = '' }) {
     const query = String(chatQueryRaw || '').trim().toLowerCase();
     const filteredChats = query ? project.chats.filter((c) => String(c.title || '').toLowerCase().includes(query)) : project.chats;
 
@@ -955,18 +480,35 @@ export function createProjectWorkspaceUi(ctx) {
             ? h('span', { className: 'ag-pd-chat-status', 'data-kind': 'running', 'data-subkind': runSub, title: runTip }, renderRunningGlyphEl(runSub))
             : null;
         const wtBranch = pHooks.getConversationBranchBadge?.(c.id) || '';
+        const isRenaming = Boolean(renamingChatId && renamingChatId === c.id);
+        const pinLabel = c.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin');
+        const mainNode = isRenaming
+          ? h('input', { type: 'text', className: 'ag-pd-chat-rename-input', 'data-ag-pd-chat-rename-input': c.id, 'data-orig-title': c.title || '', value: c.title || '', 'aria-label': L('重命名对话', 'Rename conversation') })
+          : h('span', { className: 'ag-pd-chat-title' }, statusDot, c.pinned && h('span', { className: 'ag-pd-chat-pin', title: L('已置顶', 'Pinned') }, renderIcon(RECENT_PIN_SVG)), c.title);
         return h(
           'div',
-          { role: 'button', tabindex: '0', className: 'ag-pd-chat-row', draggable: 'true', 'data-ag-pd-chat': c.id, 'data-ag-pd-chat-title': c.title },
-          h('div', { className: 'ag-pd-chat-main' }, h('span', { className: 'ag-pd-chat-title' }, statusDot, c.pinned && h('span', { className: 'ag-pd-chat-pin', title: L('已置顶', 'Pinned') }, renderIcon(RECENT_PIN_SVG)), c.title), wtBranch && h('span', { className: 'ag-pd-chat-branch' }, wtBranch)),
-          h('span', { className: 'ag-pd-chat-meta-r' }, h('span', { className: 'ag-pd-chat-usage', 'data-ag-pd-chat-usage': c.id, hidden: true }), h('span', { className: 'ag-pd-chat-time' }, c.lastSec ? formatProjectTimeAgo(c.lastSec) : ''))
+          { role: 'button', tabindex: '0', className: 'ag-pd-chat-row', draggable: isRenaming ? 'false' : 'true', 'data-ag-pd-chat': c.id, 'data-ag-pd-chat-title': c.title },
+          h('div', { className: 'ag-pd-chat-main' }, mainNode, !isRenaming && wtBranch && h('span', { className: 'ag-pd-chat-branch' }, wtBranch)),
+          h(
+            'span',
+            { className: 'ag-pd-chat-meta-r' },
+            h(
+              'span',
+              { className: 'ag-pd-chat-actions' },
+              h('button', { type: 'button', className: 'ag-pd-chat-act', 'data-ag-pd-chat-pin': c.id, 'data-pinned': c.pinned ? 'true' : 'false', title: pinLabel, 'aria-label': pinLabel }, renderIcon(RECENT_PIN_SVG)),
+              h('button', { type: 'button', className: 'ag-pd-chat-act', 'data-ag-pd-chat-rename': c.id, title: L('重命名', 'Rename'), 'aria-label': L('重命名', 'Rename') }, renderIcon(RECENT_RENAME_SVG)),
+              h('button', { type: 'button', className: 'ag-pd-chat-act', 'data-ag-pd-chat-archive': c.id, title: L('归档', 'Archive'), 'aria-label': L('归档', 'Archive') }, renderIcon(RECENT_ARCHIVE_SVG))
+            ),
+            h('span', { className: 'ag-pd-chat-usage', 'data-ag-pd-chat-usage': c.id, hidden: true }),
+            h('span', { className: 'ag-pd-chat-time' }, c.lastSec ? formatProjectTimeAgo(c.lastSec) : '')
+          )
         );
       });
     }
     if (project.chats.length > 0 && query) {
       return [h('div', { className: 'ag-pd-chat-empty' }, L(`没有匹配「${chatQueryRaw}」的对话`, `No conversations matching "${chatQueryRaw}"`))];
     }
-    return buildQuickStarters({ project, hasLocalDir, wsStatus, instructions, filesCount });
+    return [h('div', { className: 'ag-pd-chat-empty' }, L('暂无对话，在上方输入内容即可开始。', 'No conversations yet. Start typing above to begin.'))];
   }
 
   function buildDetailFiles({ files }) {
@@ -1062,12 +604,8 @@ export function createProjectWorkspaceUi(ctx) {
     emitProjectsEvent,
     fetchProjectWorkspaceStatus,
     bindProjectWorkspaceEvents,
-    formatInstructionsPreview,
     buildTopbar,
     buildProjectHero,
-    buildWorkspacePulseSection,
-    buildQuickActionsStrip,
-    buildQuickStarters,
     buildRecentsHeader,
     buildProjectsGridView,
     buildDetailChats,

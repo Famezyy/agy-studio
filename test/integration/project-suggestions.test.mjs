@@ -444,21 +444,12 @@ test('getProjectSuggestions & testProjectSuggestionsConfig: Gemini 3.8 Flash pay
   }
 });
 
-test('Frontend cockpit UI, suggestions controller & MAGA settings integration', { skip: skipDom }, async () => {
-  const { createProjectSharedContext } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'shared.mjs')).href
-  );
-  const { createProjectWorkspaceUi } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'workspace-ui.mjs')).href
-  );
-  const { createProjectSuggestionsController } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'suggestions-ui.mjs')).href
-  );
+test('Studio settings integration for AI suggestions config (save & test)', { skip: skipDom }, async () => {
   const { createStudioSettingsRuntime } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs')).href
   );
 
-  const dom = new JSDOM('<!doctype html><html><body><textarea id="ag-pd-composer-input"></textarea></body></html>', {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'http://127.0.0.1/c/conv-sugg',
     runScripts: 'outside-only',
   });
@@ -488,23 +479,8 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
       apiKeyMask: '',
     };
 
-    const aiSuggestion = {
-      label: 'Run opus-gate tests',
-      reason: 'Follows recent chat on feat/opus-gate',
-      prompt: 'In feat/opus-gate (/tmp/wt-opus), run npm test and verify hook behavior.',
-      sourceConvId: '11111111-2222-4333-8444-555555555555',
-      branch: 'feat/opus-gate',
-      worktreePath: '/tmp/wt-opus',
-    };
-
     win.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'project.suggestions.get' || action === 'getProjectSuggestions') {
-        if (payload.cacheOnly) {
-          return { ok: true, hasApiKey: true, enabled: true, autoRefresh: true, needsRefresh: true, suggestions: [] };
-        }
-        return { ok: true, hasApiKey: true, enabled: true, autoRefresh: true, needsRefresh: false, suggestions: [aiSuggestion] };
-      }
       if (action === 'project.suggestionsConfig.get' || action === 'getProjectSuggestionsConfig') return cfgState;
       if (action === 'project.suggestionsConfig.save' || action === 'saveProjectSuggestionsConfig') {
         cfgState = {
@@ -523,89 +499,6 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
       }
       return { ok: true };
     };
-
-    const rt = {
-      FEAT: { i18n: false },
-      L: (_zh, en) => en,
-      state: { disposed: false },
-      frame: (fn) => fn(),
-      later: (fn, ms) => setTimeout(fn, ms),
-      escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-      setLeafText: (el, txt) => {
-        if (el) el.textContent = txt;
-      },
-      syncAttrTargetSet: () => {},
-      hooks: {},
-    };
-    const ctx = createProjectSharedContext(rt, {});
-    const notices = [];
-    let renderCount = 0;
-    ctx.rtState.projectsViewOpen = true;
-    ctx.pState.activeProjectId = 'p1';
-    ctx.pHooks.renderProjectsView = () => {
-      renderCount += 1;
-    };
-    ctx.pHooks.showProjectsFloatingNotice = (msg) => notices.push(msg);
-
-    const wsUi = createProjectWorkspaceUi(ctx);
-    const suggCtrl = createProjectSuggestionsController(ctx);
-    const project = {
-      id: 'p1',
-      dirPath: '/tmp/repo',
-      chats: [{ id: '11111111-2222-4333-8444-555555555555', title: 'Opus chat', updatedAt: 100 }],
-    };
-
-    // Static fallback when no AI suggestions loaded
-    const staticEl = wsUi.buildQuickActionsStrip({
-      project,
-      hasLocalDir: true,
-      wsStatus: { ok: true, git: { changedFiles: 1 }, scripts: ['test'], recentCommits: [{ hash: 'a' }] },
-      instructions: 'rules',
-    });
-    const staticHtml = staticEl?.outerHTML || '';
-    assert.match(staticHtml, /Review changes \(1\)/);
-    assert.match(staticHtml, /Run tests/);
-
-    // Load triggers cacheOnly then background refresh
-    suggCtrl.loadProjectSuggestions(project, { force: false });
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(rpcCalls.filter((c) => c.action === 'project.suggestions.get' || c.action === 'getProjectSuggestions').length, 2);
-    assert.equal(ctx.pState.projectSuggestionsMap['/tmp/repo'].suggestions.length, 1);
-
-    const aiEl = wsUi.buildQuickActionsStrip({
-      project,
-      hasLocalDir: true,
-      wsStatus: { ok: true, git: { changedFiles: 2 }, scripts: ['test'], recentCommits: [] },
-      instructions: '',
-      aiSuggestionsState: ctx.pState.projectSuggestionsMap['/tmp/repo'],
-      isLoadingAi: false,
-    });
-    const aiHtml = aiEl?.outerHTML || '';
-    assert.match(aiHtml, /data-mode="ai" data-count="1"/);
-    assert.match(aiHtml, /ag-pd-quick-pills/);
-    assert.match(aiHtml, /ag-pd-quick-pill is-ai/);
-    assert.match(aiHtml, /ag-pd-quick-pill-spark/);
-    assert.match(aiHtml, /Run opus-gate tests/);
-    assert.match(aiHtml, /feat\/opus-gate/);
-    assert.match(aiHtml, /data-ag-pd-sugg-refresh="true"/);
-
-    // Apply suggestion switches worktree and fills cold-start prompt
-    const refreshedWts = [];
-    const compInput = doc.getElementById('ag-pd-composer-input');
-    suggCtrl.applySuggestion({
-      suggestion: aiSuggestion,
-      project,
-      el: doc.body,
-      compInput,
-      syncSend: () => {},
-      dispatchPrompt: () => {},
-      shiftKey: false,
-      onRefreshStatus: (wt) => refreshedWts.push(wt),
-    });
-    assert.equal(ctx.pState.pdActiveWorktreeByProj['/tmp/repo'], '/tmp/wt-opus');
-    assert.deepEqual(refreshedWts, ['/tmp/wt-opus']);
-    assert.equal(ctx.pState.projectComposerDrafts.get('p1'), aiSuggestion.prompt);
-    assert.match(notices[0] || '', /Switched worktree: feat\/opus-gate/);
 
     // Settings UI drill-down to workspace-ai-suggestions
     const studioPrefs = {
@@ -637,6 +530,9 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
     drawer.querySelector('[data-ms-action="ai-sugg-save"]').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(cfgState.hasApiKey, true);
+    assert.ok(
+      rpcCalls.some((c) => c.action === 'project.suggestionsConfig.save' || c.action === 'saveProjectSuggestionsConfig')
+    );
 
     drawer.querySelector('[data-ms-action="ai-sugg-test"]').click();
     await new Promise((r) => setTimeout(r, 20));

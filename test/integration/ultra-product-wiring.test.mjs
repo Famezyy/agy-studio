@@ -378,7 +378,7 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
   }
 });
 
-test('JSDOM Autonomy Menu exposes 2-way Opus High | Codex selector and shows Opus quota-blocked status without substitution', async () => {
+test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitution and executes direct review clicks', async () => {
   const cid = 'conv_fb_ui_1';
   await withDom(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
@@ -440,47 +440,32 @@ test('JSDOM Autonomy Menu exposes 2-way Opus High | Codex selector and shows Opu
         autonomy.sync();
         await new Promise((r) => setTimeout(r, 40));
         const pill = dom.window.document.getElementById('agy-autonomy-pill');
-        assert.ok(pill, 'expected #agy-autonomy-pill to mount');
+        assert.ok(pill && !pill.hidden, 'expected #agy-autonomy-pill to mount');
+        assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null, 'no #agy-autonomy-menu popover');
+        assert.equal(pill.getAttribute('data-state'), 'review');
+        assert.equal(pill.getAttribute('data-tone'), 'danger', 'expected danger tone when Opus quota is blocked');
+        assert.equal(pill.getAttribute('data-reviewer-model'), 'opus');
+        assert.equal(pill.getAttribute('data-quota-blocked'), '1');
+        assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '审查配额紧');
+
+        // Switching reviewer pref to Codex clears danger tone without mutating to Carbon
+        studioPrefs.patch({ opusGateModel: 'codex' });
+        assert.equal(pill.getAttribute('data-reviewer-model'), 'codex');
+        assert.equal(pill.getAttribute('data-quota-blocked'), '0');
+        assert.equal(pill.getAttribute('data-tone'), 'review');
+        assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查');
+
+        // Switch back to Opus High and direct-click pill -> dispatches Opus without model substitution
+        studioPrefs.patch({ opusGateModel: 'opus' });
         pill.querySelector('.agy-auto-main').click();
-        const menu = dom.window.document.getElementById('agy-autonomy-menu');
-        const modelBtns = [...menu.querySelectorAll('button[data-agy-auto-model]')].map((b) =>
-          b.getAttribute('data-agy-auto-model')
-        );
-        assert.deepEqual(modelBtns, ['opus', 'codex']);
-        assert.equal(menu.querySelector('button[data-agy-auto-action="review-carbon"]'), null);
-        assert.equal(menu.querySelector('button[data-agy-auto-action="manual-review-carbon"]'), null);
-
-        const reviewCard = menu.querySelector('.agy-am-card.is-review');
-        assert.ok(reviewCard?.classList.contains('is-danger'), 'expected danger tone when Opus quota is blocked');
-        assert.equal(reviewCard?.querySelector('.agy-am-card-badge')?.textContent, 'Opus High');
-        assert.match(menu.querySelector('.agy-am-warn-note')?.textContent || '', /Claude 配额低于熔断水位，已暂停自动拉起/);
-
-        const opusCta = menu.querySelector('button[data-agy-auto-action="review"]');
-        assert.ok(opusCta, 'expected manual Opus High CTA without model substitution');
-        assert.match(opusCta.textContent || '', /发起 Opus High 审查/);
-
-        // Switch manually to Codex in the 2-way toggle while proposal is open, then switch back to Opus High
-        menu.querySelector('button[data-agy-auto-model="codex"]').click();
-        assert.equal(studioPrefs.get().opusGateModel, 'codex');
-        assert.match(menu.querySelector('button[data-agy-auto-action="review"]')?.textContent || '', /发起 Codex 审查/);
-        assert.equal(menu.querySelector('.agy-am-card.is-review')?.classList.contains('is-danger'), false);
-        menu.querySelector('button[data-agy-auto-model="opus"]').click();
-        assert.equal(studioPrefs.get().opusGateModel, 'opus');
-
-        menu.querySelector('button[data-agy-auto-action="review"]').click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(submitted, 1);
         assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'opus'));
 
-        // Switch to Codex on manual-review footer action after proposal dismissal -> clean codex dispatch
+        // Explicit Codex review dispatch works cleanly after proposal dismissal
         rpcCalls.length = 0;
         submitted = 0;
-        pill.querySelector('.agy-auto-main').click();
-        menu.querySelector('button[data-agy-auto-model="codex"]').click();
-        const manualCodexBtn = menu.querySelector('button[data-agy-auto-action="manual-review"]');
-        assert.ok(manualCodexBtn && !manualCodexBtn.hidden);
-        manualCodexBtn.click();
-        await new Promise((r) => setTimeout(r, 30));
+        await reviewRt.runReview('manual', 'codex');
         assert.equal(submitted, 1);
         assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'codex'));
       } finally {

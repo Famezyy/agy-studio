@@ -274,6 +274,7 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
     await new Promise((r) => setTimeout(r, 20));
 
     /* 1. Editing existing task with unknown legacy-custom-id preserves & selects it */
+    doc.querySelector('[data-ag-pd-open-tasks]').click();
     doc.querySelector('[data-ag-pd-edit-sched="sched-legacy"]').click();
     await new Promise((r) => setTimeout(r, 10));
     const editSel = doc.getElementById('ag-sched-model');
@@ -281,6 +282,7 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
     doc.querySelector('[data-ag-pm-close]').click();
 
     /* 2. Creating new task dynamically lists all enabled models & effort tiers in grouped <optgroup>s */
+    doc.querySelector('[data-ag-pd-open-tasks]').click();
     doc.querySelector('[data-ag-pd-add-sched]').click();
     await new Promise((r) => setTimeout(r, 10));
     const modelSel = doc.getElementById('ag-sched-model');
@@ -317,6 +319,7 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
 
     /* 4. Clicking Run Now dispatches modelSelection/modelPicked for task.model (1535) */
     dispatched.length = 0;
+    doc.querySelector('[data-ag-pd-open-tasks]').click();
     doc.querySelector('[data-ag-pd-run-sched="sched-new"]').click();
     assert.ok(
       dispatched.some((a) => a && a.type === 'modelSelection/modelPicked' && a.payload && a.payload.model === 1535),

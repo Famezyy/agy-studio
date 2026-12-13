@@ -20,7 +20,6 @@ export const OWN_FOOTER_PILL_IDS = new Set([
 export const OWN_HOST_IDS = new Set([
   'agy-capsule-picker-host',
   'agy-autonomy-pill',
-  'agy-autonomy-menu',
   'agy-main-subagent-pill',
   'agy-subagent-menu',
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
@@ -30,10 +29,8 @@ export const OWN_HOST_IDS = new Set([
   'agy-auto-compact-pill',
   'agy-anchors-pill',
   'agy-anchors-menu',
-  'agy-handoff-lineage-bar',
   'agy-step-plan-bar',
   'agy-ov-usage-card',
-  'agy-ov-digest-card',
   'agy-pd-usage-slot',
   'agy-pd-usage-card',
   'agy-pd-hero-usage',
