@@ -3,8 +3,8 @@
  * - Acyclic leaf renderer imported by `studio/modules/autonomy-pill.mjs` (keeps `autonomy-pill.mjs` < 2,000 lines).
  * - Zero unsafe HTML or inline event handlers; uses `document.createElement` + `textContent` + `markOwn`.
  * - Surfaces `DISCUSS_PENDING` vs `EXECUTING` phase chip, clickable `Hop 0..K-1` ancestor breadcrumb,
- *   parent Model+Effort & active sub-worktree badge, plus 1-click checkboxes for archiving the old window,
- *   retiring parent schedules, and syncing detected `Doc-Drift` benchmark changes.
+ *   parent Model+Effort & active sub-worktree badge, plus 1-click checkboxes for archiving the old window
+ *   and retiring parent schedules.
  */
 import { makeOwnEl } from '../core/composer-dom.mjs';
 import { setAttr } from '../core/dom.mjs';
@@ -38,11 +38,8 @@ export function computeHandoffCardSig(handoff) {
     ? `${meta.approxKb || 0}:${meta.hasCheckpoint ? 1 : 0}:${meta.postTurnCount || 0}`
     : '';
   const opts = handoff.options || {};
-  const optSig = `${opts.archiveParent !== false ? 1 : 0}:${opts.retireSchedules !== false ? 1 : 0}:${opts.syncDocDrift !== false ? 1 : 0}`;
+  const optSig = `${opts.archiveParent !== false ? 1 : 0}:${opts.retireSchedules !== false ? 1 : 0}`;
   const ancSig = ancestors.map((a) => `${a.cid}:${a.title || ''}`).join(',');
-  const driftSig = (Array.isArray(handoff.docDrifts) ? handoff.docDrifts : [])
-    .map((d) => `${d.id}:${d.canApplyInPlace ? 1 : 0}`)
-    .join(',');
   const schedCount = Array.isArray(handoff.activeParentSchedules) ? handoff.activeParentSchedules.length : 0;
   const cs = handoff.charterSummary || null;
   const counts = getHardFactCounts(cs);
@@ -64,7 +61,6 @@ export function computeHandoffCardSig(handoff) {
     handoff.handoffTarget?.cid || '',
     handoff.handoffTarget?.title || '',
     ancSig,
-    driftSig,
     schedCount,
     optSig,
     csSig,
@@ -210,7 +206,7 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     });
     card.appendChild(nextInput);
 
-    // Interactive Handoff Lifecycle & Doc-Drift Checklist
+    // Interactive Handoff Lifecycle Checklist
     const opts = handoff.options || {};
     const optGroup = makeOwnEl('div', 'agy-am-opt-group');
 
@@ -236,42 +232,6 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
           ),
         })
       );
-    }
-
-    const docDrifts = Array.isArray(handoff.docDrifts) ? handoff.docDrifts : [];
-    if (docDrifts.length > 0) {
-      const writableDrifts = docDrifts.filter((d) => d.canApplyInPlace);
-      if (writableDrifts.length > 0) {
-        optGroup.appendChild(
-          buildOptionCheckboxRow({
-            key: 'syncDocDrift',
-            checked: opts.syncDocDrift !== false,
-            disabled: Boolean(handoff.inFlight),
-            labelText: tr(
-              `同步更新仓内陈旧基准 Diff (${writableDrifts.length} 处)`,
-              `Sync stale repo benchmark docs (${writableDrifts.length} diff${writableDrifts.length > 1 ? 's' : ''})`
-            ),
-          })
-        );
-      } else {
-        optGroup.appendChild(
-          makeOwnEl(
-            'div',
-            'agy-am-drift-readonly',
-            tr(
-              `已检测 ${docDrifts.length} 处主干文档陈旧项，将在交接单中置顶覆盖（不直改主分支）`,
-              `${docDrifts.length} stale doc value(s) overridden in handoff brief (main protected)`
-            )
-          )
-        );
-      }
-      const diffBox = makeOwnEl('div', 'agy-am-drift-preview');
-      for (const d of docDrifts.slice(0, 3)) {
-        diffBox.appendChild(
-          makeOwnEl('div', 'agy-am-drift-line', `${d.relPath}:L${d.lineNo}  -${d.docValue}  +${d.sessionValue} (${d.key})`)
-        );
-      }
-      optGroup.appendChild(diffBox);
     }
     card.appendChild(optGroup);
 

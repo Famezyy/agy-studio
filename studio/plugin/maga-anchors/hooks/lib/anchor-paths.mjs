@@ -12,6 +12,8 @@ export {
   resolveAnchorPaths,
   isZhUiConfigured,
   isAnchorsEnabled,
+  isDeterministicLocksEnabled,
+  isConversationMemoryEnabled,
   isSafeBoundedRegex,
   findGitRootsNoSpawn,
   findFastUpwardLocks,

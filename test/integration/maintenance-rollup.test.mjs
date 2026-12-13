@@ -40,6 +40,7 @@ const {
   getMaintenanceDigest,
   getScopedMaintenanceDigestAsync,
   handleMaintenanceRpc,
+  invalidateMaintenanceSchedule,
   invalidateRuleHealthCache,
   recordMaintenanceArchiveReceipt,
   removeOrphanWorktree,
@@ -192,38 +193,103 @@ function writeSubagentDb(conversationsDir, cid, parentCid) {
   }
 }
 
-test('prefs-schema defaults and maintenanceDigestEnabled opt-out gate', async (t) => {
+test('prefs-schema defaults and decoupled maintenanceDigestEnabled / ruleHealth / learnFromCorrections gates', async (t) => {
   assert.equal(DEFAULT_STUDIO_PREFS.maintenanceDigestEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.ruleHealthChecksEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.learnFromCorrectionsEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.conversationMemoryEnabled, true);
   assert.equal(sanitizeStudioPrefs({ maintenanceDigestEnabled: false }).maintenanceDigestEnabled, false);
   assert.equal(sanitizeStudioPrefs({ maintenanceDigestEnabled: 'bad' }).maintenanceDigestEnabled, true);
+  assert.equal(sanitizeStudioPrefs({ ruleHealthChecksEnabled: false }).ruleHealthChecksEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ learnFromCorrectionsEnabled: false }).learnFromCorrectionsEnabled, false);
 
   const sb = createSandbox(t);
+  const now = 1_760_000_000_000;
+  const staleConv = { id: '22222222-2222-4222-8222-222222222201', title: 'Old chat', repoRoot: sb.repoRoot, lastModifiedTime: new Date(now - 20 * 86_400_000).toISOString() };
+
+  // 1. maintenanceDigestEnabled:false STILL runs ruleHealth checks while skipping overview-only staleChats/orphanWorktrees
   fs.writeFileSync(
     path.join(sb.stateDir, 'studio-prefs.json'),
-    JSON.stringify({ schema: 2, maintenanceDigestEnabled: false }),
+    JSON.stringify({ schemaVersion: 3, maintenanceDigestEnabled: false }),
     'utf8'
   );
+  const gitCalls = [];
+  let rotCalls = 0;
+  const decoupledRes = await runMaintenanceTick({
+    ...sb.baseOpts,
+    now,
+    execGitImpl: async (_cwd, args) => {
+      gitCalls.push(Array.isArray(args) ? args.join(' ') : String(args || ''));
+      return '';
+    },
+    learnHarvestImpl: {
+      scanRuleStructuralRot: async () => {
+        rotCalls += 1;
+        return [{ file: 'AGENTS.md', kind: 'stale_ref', detail: 'missing path' }];
+      },
+    },
+    conversations: [staleConv],
+  });
+  assert.equal(decoupledRes.ok, true);
+  assert.equal(decoupledRes.skipped, undefined);
+  assert.equal(decoupledRes.enabled, false);
+  assert.equal(rotCalls, 1, 'ruleHealth checks stay active when only maintenanceDigestEnabled is off');
+  assert.equal(decoupledRes.ruleHealth.length, 1);
+  assert.equal(decoupledRes.staleChats.length, 0, 'overview staleChat scan skipped when maintenanceDigestEnabled is off');
+  assert.equal(decoupledRes.orphanWorktrees.length, 0, 'overview orphanWorktree scan skipped when maintenanceDigestEnabled is off');
+  assert.equal(
+    gitCalls.some((cmd) => /worktree|branch|rev-list|describe/.test(cmd)),
+    false,
+    'overview worktree/branch/release git scans skipped when maintenanceDigestEnabled is off'
+  );
 
+  // Honors daily fast-gate cadence right after decoupled run
+  const cadenceRes = await runMaintenanceTick({ ...sb.baseOpts, now: now + 5_000, conversations: [staleConv] });
+  assert.equal(cadenceRes.skipped, 'cadence');
+  assert.equal(cadenceRes.enabled, true);
+
+  // 2. Disabling all three switches disables the background maintenance engine completely
+  fs.writeFileSync(
+    path.join(sb.stateDir, 'studio-prefs.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      maintenanceDigestEnabled: false,
+      ruleHealthChecksEnabled: false,
+      learnFromCorrectionsEnabled: false,
+    }),
+    'utf8'
+  );
+  invalidateMaintenanceSchedule(sb.stateDir);
   let gitCalled = 0;
+  rotCalls = 0;
   const disabledRes = await runMaintenanceTick({
     ...sb.baseOpts,
+    now: now + 10_000,
     execGitImpl: async () => {
       gitCalled += 1;
       return '';
     },
-    conversations: [],
+    learnHarvestImpl: {
+      scanRuleStructuralRot: async () => {
+        rotCalls += 1;
+        return [{ file: 'AGENTS.md', kind: 'stale_ref', detail: 'missing path' }];
+      },
+    },
+    conversations: [staleConv],
   });
   assert.equal(disabledRes.ok, true);
   assert.equal(disabledRes.skipped, 'disabled');
   assert.equal(disabledRes.enabled, false);
   assert.equal(gitCalled, 0);
+  assert.equal(rotCalls, 0);
 
-  const rpcDisabled = await handleMaintenanceRpc('refreshMaintenanceDigest', {}, { ...sb.baseOpts, conversations: [] });
+  const rpcDisabled = await handleMaintenanceRpc('refreshMaintenanceDigest', {}, { ...sb.baseOpts, now: now + 11_000, conversations: [] });
   assert.equal(rpcDisabled.skipped, 'disabled');
   assert.equal(rpcDisabled.enabled, false);
 
   const forcedRes = await runMaintenanceTick({
     ...sb.baseOpts,
+    now: now + 12_000,
     force: true,
     execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
     conversations: [],

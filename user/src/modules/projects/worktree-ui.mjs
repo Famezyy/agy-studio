@@ -307,7 +307,8 @@ export function createWorktreeUiController(ctx) {
     const verifyEntry = isWorktree && projectDir ? getCachedVerifyEntry(projectDir, worktreePath, cid) : null;
     const verifyStatus = verifyEntry?.data?.ok ? verifyEntry.data : null;
     const verifyCollisions = Array.isArray(verifyStatus?.collisions) ? verifyStatus.collisions : [];
-    const verifyReady = Boolean(verifyStatus && verifyStatus.canLand && verifyCollisions.length === 0);
+    const verifyCollisionScanFailed = Boolean(verifyStatus?.collisionScanFailed || verifyStatus?.collisionScanStatus === 'failed');
+    const verifyReady = Boolean(verifyStatus && verifyStatus.canLand && verifyCollisions.length === 0 && !verifyCollisionScanFailed);
 
     return {
       branch,
@@ -322,6 +323,7 @@ export function createWorktreeUiController(ctx) {
       verifyStatus,
       verifyReady,
       verifyCollisions,
+      verifyCollisionScanFailed,
     };
   }
 
@@ -674,6 +676,9 @@ export function createWorktreeUiController(ctx) {
         if (hasConflict) {
           badgeState = 'collision';
           badgeLabel = L('冲突拦截', 'Conflict');
+        } else if (display.verifyCollisionScanFailed) {
+          badgeState = 'blocked';
+          badgeLabel = L('检查失败', 'Scan failed');
         } else if (st.canLand && cols.length === 0) {
           badgeState = 'ready';
           badgeLabel = L('可合入', 'Ready');
@@ -726,7 +731,14 @@ export function createWorktreeUiController(ctx) {
                 return h('div', { doc, className: 'ag-wt-radar-item' }, `${c.otherBranch} (${tag})${filesPreview}`);
               })
             )
-          : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
+          : display.verifyCollisionScanFailed
+            ? h(
+                'div',
+                { doc, className: 'ag-wt-radar', 'data-conflict': 'true', 'data-scan-failed': 'true' },
+                h('div', { doc, className: 'ag-wt-radar-title' }, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
+                h('div', { doc, className: 'ag-wt-radar-item' }, L('碰撞检查失败：无法确认其他工作树是否存在冲突，请点击刷新重试', 'Collision check failed: could not verify sibling worktrees. Refresh to retry.'))
+              )
+            : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
 
         const landLabel = landBusy
           ? L('合入中…', 'Landing…')

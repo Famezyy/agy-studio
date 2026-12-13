@@ -271,12 +271,10 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     assert.equal(scan1.nextByteOffset, fixtureSrc.length, 'cursor stops strictly at last \\n, leaving partial UTF-8 line for next read');
     assert.equal(scan1.checkpointCount, 3);
 
-    // Stop hook returns strictly valid StopHookResult `{}` and queues G>=3 zero-token user_markdown nudge for PreInvocation
-    assertStopQueuedUserNotice(
-      { conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') },
-      { stateDir, brainDir },
-      /G=3/
-    );
+    // Stop hook returns strictly valid StopHookResult `{}` and no longer queues retired G>=3 dock-pill notice
+    const stopPayload = { conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') };
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', ...stopPayload }, { stateDir, brainDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', ...stopPayload }, { stateDir, brainDir }), {});
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals', `${cid}.json`)), false);
     assert.equal(fs.existsSync(path.join(repo, '.agents', 'rules', 'anchors.local.md')), false);
 
@@ -846,7 +844,7 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
   }
 });
 
-test('Must 1: cumulative transcriptCheckpoints fallback triggers G>=3 nudge & status without node:sqlite', () => {
+test('Must 1: cumulative transcriptCheckpoints fallback tracks G>=3 status without node:sqlite or retired G3 notice', () => {
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-no-sql-')));
   const pluginsDir = path.join(stateDir, 'plugins');
@@ -867,26 +865,23 @@ test('Must 1: cumulative transcriptCheckpoints fallback triggers G>=3 nudge & st
     };
 
     appendCp(1);
-    const out1 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.deepEqual(out1, {});
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 1);
 
     appendCp(2);
-    const out2 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.deepEqual(out2, {});
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 2);
 
     appendCp(3);
-    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=3\*\*/);
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     const st3 = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir });
     assert.equal(st3.compactionCount, 3);
     assert.equal(st3.handoffRecommended, true);
 
+    appendCp(4);
     assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
-
-    appendCp(4);
-    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=4\*\*/);
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 4);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -956,7 +951,7 @@ test('Must 2: FILE_EDIT_TOOLS resolve .agents/locks.json from target file direct
   }
 });
 
-test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, disables hooks & clears handoff cue reactively', async () => {
+test('Must 3: anchorsMode decouples from locks, memory & zombie cron while clearing handoff cue reactively', async () => {
   const { renderAutonomyProfileSection } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
   );
@@ -993,40 +988,59 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   );
   assert.match(htmlSemi, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="semi"[^>]*aria-checked="true"/);
 
-  // Disabled hooks allow locked file edits and skip Stop G>=3 notice
+  // Decoupled switches: anchorsMode:'off' keeps locks, zombie cron & re-anchor active;
+  // conversationMemoryEnabled:false disables memory/re-anchor while keeping locks;
+  // deterministicLocksEnabled:false disables locks while keeping zombie cron.
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-off-')));
   const brainDir = path.join(stateDir, 'brain');
-  const cid = 'conv-anchors-off-01';
-  const logsDir = path.join(brainDir, cid, '.system_generated', 'logs');
-  fs.mkdirSync(logsDir, { recursive: true });
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  const reanchorDir = path.join(stateDir, 'lineage-v4', 'reanchor');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(reanchorDir, { recursive: true });
   fs.mkdirSync(path.join(repo, '.agents'), { recursive: true });
-  fs.writeFileSync(
-    path.join(repo, '.agents', 'locks.json'),
-    JSON.stringify({ schema: 1, lockedFiles: [{ id: 'f', path: 'README.md', quote: 'Locked' }] }),
-    'utf8'
-  );
-  fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'off' }), 'utf8');
-  fs.writeFileSync(
-    path.join(logsDir, 'transcript_full.jsonl'),
-    `${JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C1' })}\n` +
-      `${JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C2' })}\n` +
-      `${JSON.stringify({ step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C3' })}\n`,
-    'utf8'
-  );
+  fs.writeFileSync(path.join(repo, '.agents', 'locks.json'), JSON.stringify({ schema: 1, lockedFiles: [{ id: 'f', path: 'README.md', quote: 'Locked' }] }), 'utf8');
+  const seedReanchor = (cid) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${JSON.stringify({ step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C3' })}\n`, 'utf8');
+    fs.writeFileSync(path.join(reanchorDir, `${cid}.json`), JSON.stringify({ schema: 4, cid, completedCheckpointIdx: 3, verifiedWorktree: repo, items: [{ id: 'v1', kind: 'user_veto', statement: 'Keep locks enforced', evidenceRef: 'turn#1' }] }), 'utf8');
+  };
+  const cidRe1 = 'conv-anchors-off-01', cidRe2 = 'conv-mem-off-02', cidCron = 'conv-zombie-decoupled';
+  seedReanchor(cidRe1);
+  seedReanchor(cidRe2);
+  const cronLogs = path.join(brainDir, cidCron, '.system_generated', 'logs');
+  fs.mkdirSync(cronLogs, { recursive: true });
+  const cronTx = path.join(cronLogs, 'transcript_full.jsonl');
+  fs.writeFileSync(cronTx, [
+    { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Watch' },
+    { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"' } }] },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cidCron}/task-7` },
+    { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `[Message] sender=${cidCron}/task-7 content=tick` },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+  fs.writeFileSync(path.join(pluginDataDir, `${cidCron}.json`), JSON.stringify({ retiredParentSchedules: { toCid: 'cid-next', retiredAt: Date.parse('2026-12-06T01:02:00Z') } }), 'utf8');
+  const hookOpts = { stateDir, brainDir, pluginDataDir };
+  const editLocked = () => evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'README.md') } } }, hookOpts);
+  const runZombie = () => evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: cidCron, cwd: repo, transcriptPath: cronTx, toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }, hookOpts);
 
   try {
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        { hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'README.md') } } },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
-    assert.deepEqual(
-      evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }),
-      {}
-    );
+    // 1. anchorsMode:'off' keeps locks, zombie cron deny, AND post-compaction re-anchor active
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'off' }), 'utf8');
+    assert.equal(editLocked().decision, 'force_ask');
+    assert.equal(runZombie().decision, 'deny');
+    const preOff = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRe1, cwd: repo }, hookOpts);
+    assert.equal(preOff.injectSteps?.length, 1);
+    assert.match(preOff.injectSteps[0].systemMessage.systemMessage, /Post-Compaction Re-Anchor/);
+
+    // 2. conversationMemoryEnabled:false disables re-anchor while .agents/locks.json still enforces force_ask
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'semi', conversationMemoryEnabled: false }), 'utf8');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRe2, cwd: repo }, hookOpts), {});
+    assert.equal(editLocked().decision, 'force_ask');
+
+    // 3. deterministicLocksEnabled:false disables locks while zombie cron still denies
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'semi', deterministicLocksEnabled: false }), 'utf8');
+    assert.deepEqual(editLocked(), { decision: 'allow' });
+    assert.equal(runZombie().decision, 'deny');
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1074,71 +1088,50 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   }
 });
 
-test('Must 4: local file writes stay zero-friction (sanitization moved to Git boundary) and localizes G>=3 notice', () => {
+test('Must 4: local file writes stay zero-friction, G=3 notice is retired, and zombie cron notices localize in EN/ZH', () => {
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-m4-')));
   const brainDir = path.join(stateDir, 'brain');
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
 
   try {
     fs.mkdirSync(path.join(repo, '.agents'), { recursive: true });
-    fs.writeFileSync(
-      path.join(repo, '.agents', 'locks.json'),
-      JSON.stringify({
-        schema: 1,
-        bannedPatterns: [
-          {
-            id: 'no-ip-default',
-            appliesTo: ['file'],
-            pattern: '10\\.249\\.',
-            quote: 'Do not leak internal IPs',
-          },
-        ],
-      }),
-      'utf8'
-    );
+    fs.writeFileSync(path.join(repo, '.agents', 'locks.json'), JSON.stringify({ schema: 1, bannedPatterns: [{ id: 'no-ip-default', appliesTo: ['file'], pattern: '198\\.51\\.100\\.', quote: 'Do not leak internal IPs' }] }), 'utf8');
     // Local file writes (ENV.md, docs, scratch) never pop force_ask in anchor-guard; Git commit/push guards tracked leaks.
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        {
-          hookEventName: 'PreToolUse',
-          cwd: repo,
-          toolCall: { name: 'write_file', args: { Path: path.join(repo, 'ENV.md'), Content: 'IP=10.249.1.2\n' } },
-        },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        {
-          hookEventName: 'PreToolUse',
-          cwd: repo,
-          toolCall: { name: 'write_file', args: { Path: path.join(repo, 'docs', 'guide.md'), Content: 'IP=10.249.1.2\n' } },
-        },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
+    for (const rel of ['ENV.md', path.join('docs', 'guide.md')]) {
+      assert.deepEqual(evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'write_file', args: { Path: path.join(repo, rel), Content: 'IP=198.51.100.2\n' } } }, { stateDir }), { decision: 'allow' });
+    }
 
-    const makeCpTranscript = (cid) => {
+    // Routine G=3 Stop notice is retired
+    const cpDir = path.join(brainDir, 'conv-g3-quiet', '.system_generated', 'logs');
+    fs.mkdirSync(cpDir, { recursive: true });
+    fs.writeFileSync(path.join(cpDir, 'transcript_full.jsonl'), [1, 2, 3].map((i) => JSON.stringify({ step_index: i, source: 'SYSTEM', type: 'CHECKPOINT', content: `C${i}` })).join('\n') + '\n', 'utf8');
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv-g3-quiet', cwd: repo }, { stateDir, brainDir, pluginDataDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'conv-g3-quiet', cwd: repo }, { stateDir, brainDir, pluginDataDir }), {});
+
+    // Zombie standing cron Stop notices still queue and localize cleanly in EN & ZH
+    const makeZombieCron = (cid) => {
       const dir = path.join(brainDir, cid, '.system_generated', 'logs');
       fs.mkdirSync(dir, { recursive: true });
       const tf = path.join(dir, 'transcript_full.jsonl');
-      fs.writeFileSync(
-        tf,
-        [1, 2, 3].map((i) => JSON.stringify({ step_index: i, source: 'SYSTEM', type: 'CHECKPOINT', content: `C${i}` })).join('\n') + '\n',
-        'utf8'
-      );
+      fs.writeFileSync(tf, [
+        { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Monitor' },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"' } }] },
+        { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cid}/task-9` },
+        { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `[Message] sender=${cid}/task-9 content=tick` },
+      ].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      fs.writeFileSync(path.join(pluginDataDir, `${cid}.json`), JSON.stringify({ retiredParentSchedules: { toCid: 'cid-next', retiredAt: Date.parse('2026-12-06T01:02:00Z') } }), 'utf8');
       return tf;
     };
 
-    makeCpTranscript('conv-en-nudge');
-    assertStopQueuedUserNotice({ conversationId: 'conv-en-nudge', cwd: repo }, { stateDir, brainDir }, /This chat has reached \*\*G=3\*\* compactions/);
+    const enTx = makeZombieCron('conv-en-cron');
+    assertStopQueuedUserNotice({ conversationId: 'conv-en-cron', cwd: repo, transcriptPath: enTx }, { stateDir, brainDir, pluginDataDir }, /Handed-off conversation was woken by standing cron/, /manage_task/);
 
     fs.mkdirSync(path.join(stateDir, 'user'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'user', 'config.json'), JSON.stringify({ modules: { i18n: true } }), 'utf8');
-    makeCpTranscript('conv-zh-nudge');
-    assertStopQueuedUserNotice({ conversationId: 'conv-zh-nudge', cwd: repo }, { stateDir, brainDir }, /当前会话已完成 \*\*G=3\*\* 次上下文压缩/);
+    const zhTx = makeZombieCron('conv-zh-cron');
+    assertStopQueuedUserNotice({ conversationId: 'conv-zh-cron', cwd: repo, transcriptPath: zhTx }, { stateDir, brainDir, pluginDataDir }, /已交接会话仍被常驻定时任务/, /manage_task/);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1739,8 +1732,8 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     );
     const preMerged = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
     assert.equal(preMerged.injectSteps?.length, 2, 'charter step and zombie cron step both preserved');
-    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /Charter Goal Keep/);
-    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /manage_task/);
+    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /manage_task/);
+    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /Charter Goal Keep/);
 
     // PreToolUse blocks mutating, shell, and delegating tools while allowing manage_task
     for (const [tName, tArgs] of [

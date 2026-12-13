@@ -119,6 +119,8 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
   }
 
   let collisions = [];
+  let collisionScanStatus = receipt.repoRoot && receipt.isLinkedWorktree ? 'ok' : 'not_applicable';
+  let collisionScanError = '';
   if (receipt.repoRoot && receipt.isLinkedWorktree) {
     try {
       const scanRes = await scanInboxGitLayerAsync({
@@ -133,8 +135,22 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
         now,
       });
       collisions = extractWorktreeCollisions(scanRes, receipt);
-    } catch {
+      if (scanRes?.scanFailed) {
+        const repoNorm = normalizeRealPath(receipt.repoRoot);
+        const failedRepos = Array.isArray(scanRes.failedRepos) ? scanRes.failedRepos : [];
+        const matched = failedRepos.find((f) => {
+          const fNorm = f?.norm || normalizeRealPath(f?.repoRoot || '');
+          return Boolean(repoNorm && fNorm && fNorm === repoNorm);
+        });
+        if (failedRepos.length === 0 || matched) {
+          collisionScanStatus = 'failed';
+          collisionScanError = matched?.error || 'collision_scan_failed';
+        }
+      }
+    } catch (err) {
       collisions = [];
+      collisionScanStatus = 'failed';
+      collisionScanError = String(err?.message || 'collision_scan_failed').slice(0, 120);
     }
   }
 
@@ -167,11 +183,14 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
     blockReasons,
     collisions,
+    collisionScanStatus,
+    collisionScanFailed: collisionScanStatus === 'failed',
+    ...(collisionScanError ? { collisionScanError } : {}),
     updatedAt: Number(receipt.generatedAt || now),
     fromCache: false,
   };
 
-  if (key) {
+  if (key && collisionScanStatus !== 'failed') {
     statusCache.set(key, {
       ts: now,
       repoNorm: normalizeRealPath(receipt.repoRoot || receipt.worktreePath || ''),

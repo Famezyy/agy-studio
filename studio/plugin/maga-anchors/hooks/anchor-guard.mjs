@@ -15,7 +15,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
   CASE_INSENSITIVE_FS, CHARTER_ID_PREFIXES, CONSENT_TTL_MS, findFastUpwardLocks, getSafeCid,
-  hasValidLockedFileConsent, isAnchorsEnabled, isInsideDirPath, isReadOnlyShellInspection,
+  hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled, isInsideDirPath, isReadOnlyShellInspection,
   isSafeBoundedRegex, isZhUiConfigured, loadConvAnchorState, matchesShellScope, normalizeLocksSchema,
   normalizeRelCompare, readCompactionGenerationCount, readJsonSafe, redactSensitiveText,
   renameWithWinRetry, resolveAnchorPaths, resolveProjectShellLocksMode, sha1Short, writeAtomicJson,
@@ -679,7 +679,7 @@ function enqueuePendingUserNotice(state, notice) {
 
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
-  if (!isAnchorsEnabled(paths.prefsFile)) return { decision: 'allow' };
+  const locksEnabled = isDeterministicLocksEnabled(paths.prefsFile);
 
   const args = payload?.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const rawCwd = args.Cwd || args.cwd || payload?.cwd || process.cwd();
@@ -758,6 +758,8 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
       }
     }
   }
+
+  if (!locksEnabled) return { decision: 'allow' };
 
   if (FILE_EDIT_TOOLS.has(toolName)) {
     const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';
@@ -879,7 +881,8 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
 
 export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
-  if (!isAnchorsEnabled(paths.prefsFile)) return {};
+  const memoryEnabled = isConversationMemoryEnabled(paths.prefsFile);
+  const locksEnabled = isDeterministicLocksEnabled(paths.prefsFile);
   const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
 
@@ -930,7 +933,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
         dirty = true;
       }
-    } else if (mayBeAnchorRecordTool(toolName)) {
+    } else if (memoryEnabled && mayBeAnchorRecordTool(toolName)) {
       const reanchorMod = loadModSync('reanchor');
       if (reanchorMod.isAnchorRecordToolCall(payload?.toolCall)) {
         if (reanchorMod.recordAnchorToolPostUse(cid, payload, paths, state, opts)) dirty = true;
@@ -946,7 +949,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
-    if (FILE_EDIT_TOOLS.has(toolName)) {
+    if (locksEnabled && FILE_EDIT_TOOLS.has(toolName)) {
       const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';
       const rawCwd = args.Cwd || args.cwd || payload?.cwd || process.cwd();
       if (rawPath && typeof rawPath === 'string') {
@@ -977,6 +980,8 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
     if (dirty) writeAtomicJson(stateFile, state);
     return {};
   }
+
+  if (!memoryEnabled) return {};
 
   let targetKey = '';
   if (toolName === 'run_command') {
@@ -1296,27 +1301,14 @@ function buildIncrementalCharterSyncMessage(charter) {
 
 export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
-  if (!isAnchorsEnabled(paths.prefsFile)) return {};
+  const memoryEnabled = isConversationMemoryEnabled(paths.prefsFile);
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
-  loadModSync('pulse-adoption').recordSessionPulseAndHeartbeat(paths, cid, opts);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   const injectSteps = [];
   let dirty = false;
-
-  const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
-  const charter = readLatestV4CharterDoc(paths.stateDir, cid, rootCid);
-  const rev = Number(charter?.revision || 0);
-  if (charter && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
-    const msg = buildIncrementalCharterSyncMessage(charter);
-    if (msg) {
-      state.injectedCharterRevision = rev;
-      dirty = true;
-      injectSteps.push({ systemMessage: { systemMessage: msg } });
-    }
-  }
 
   const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
   if (zombie.stateDirty) dirty = true;
@@ -1324,17 +1316,32 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
   }
 
-  const reanchorMod = loadModSync('reanchor');
-  const reanchor = reanchorMod.evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
-  if (reanchor.dirty) dirty = true;
-  if (reanchor.step) injectSteps.push(reanchor.step);
-  const escort = reanchorMod.evaluateOptInRepoEscort(cid, paths, state, opts);
-  if (escort.dirty) dirty = true;
-  if (escort.step) injectSteps.push(escort.step);
-  if (!reanchor.step) {
-    const nudge = reanchorMod.evaluateHighWaterCaptureNudge(cid, payload, paths, state, { ...opts, completedCheckpointIdx: reanchor.completedCheckpointIdx });
-    if (nudge.dirty) dirty = true;
-    if (nudge.step) injectSteps.push(nudge.step);
+  if (memoryEnabled) {
+    loadModSync('pulse-adoption').recordSessionPulseAndHeartbeat(paths, cid, opts);
+    const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
+    const charter = readLatestV4CharterDoc(paths.stateDir, cid, rootCid);
+    const rev = Number(charter?.revision || 0);
+    if (charter && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
+      const msg = buildIncrementalCharterSyncMessage(charter);
+      if (msg) {
+        state.injectedCharterRevision = rev;
+        dirty = true;
+        injectSteps.push({ systemMessage: { systemMessage: msg } });
+      }
+    }
+
+    const reanchorMod = loadModSync('reanchor');
+    const reanchor = reanchorMod.evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
+    if (reanchor.dirty) dirty = true;
+    if (reanchor.step) injectSteps.push(reanchor.step);
+    const escort = reanchorMod.evaluateOptInRepoEscort(cid, paths, state, opts);
+    if (escort.dirty) dirty = true;
+    if (escort.step) injectSteps.push(escort.step);
+    if (!reanchor.step) {
+      const nudge = reanchorMod.evaluateHighWaterCaptureNudge(cid, payload, paths, state, { ...opts, completedCheckpointIdx: reanchor.completedCheckpointIdx });
+      if (nudge.dirty) dirty = true;
+      if (nudge.step) injectSteps.push(nudge.step);
+    }
   }
 
   const pendingNotices = Array.isArray(state.pendingUserNotices)
@@ -1358,72 +1365,71 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
 
 export function evaluateStopBoundary(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
-  if (!isAnchorsEnabled(paths.prefsFile)) return {};
+  const memoryEnabled = isConversationMemoryEnabled(paths.prefsFile);
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
-  const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: true });
+  const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: memoryEnabled });
   if (isChild) return {};
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  let stateDirty = false;
 
-  // 1. Incrementally count CHECKPOINT entries from `transcript_full.jsonl` (fallback when sqlite unavailable)
-  let transcriptFullPath = '';
-  if (typeof payload?.transcriptPath === 'string' && payload.transcriptPath.trim()) {
-    const sibling = path.join(path.dirname(payload.transcriptPath.trim()), 'transcript_full.jsonl');
-    if (fs.existsSync(sibling)) transcriptFullPath = sibling;
-    else if (fs.existsSync(payload.transcriptPath.trim())) transcriptFullPath = payload.transcriptPath.trim();
-  }
-  if (!transcriptFullPath) {
-    const fallback = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-    if (fs.existsSync(fallback)) transcriptFullPath = fallback;
+  if (memoryEnabled) {
+    // 1. Incrementally count CHECKPOINT entries from `transcript_full.jsonl` (fallback when sqlite unavailable)
+    let transcriptFullPath = '';
+    if (typeof payload?.transcriptPath === 'string' && payload.transcriptPath.trim()) {
+      const sibling = path.join(path.dirname(payload.transcriptPath.trim()), 'transcript_full.jsonl');
+      if (fs.existsSync(sibling)) transcriptFullPath = sibling;
+      else if (fs.existsSync(payload.transcriptPath.trim())) transcriptFullPath = payload.transcriptPath.trim();
+    }
+    if (!transcriptFullPath) {
+      const fallback = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+      if (fs.existsSync(fallback)) transcriptFullPath = fallback;
+    }
+
+    let observedAnchorNominations = [];
+    if (transcriptFullPath) {
+      const prevByteOffset = Number(state.byteOffset) || 0;
+      const scanRes = scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffset: prevByteOffset });
+      if (scanRes.nextByteOffset !== prevByteOffset || scanRes.checkpointCount > 0) {
+        state.byteOffset = scanRes.nextByteOffset;
+        if (scanRes.nextByteOffset < prevByteOffset) {
+          state.transcriptCheckpoints = scanRes.checkpointCount;
+        } else {
+          state.transcriptCheckpoints = (Number(state.transcriptCheckpoints) || 0) + scanRes.checkpointCount;
+        }
+        stateDirty = true;
+      }
+      if (Array.isArray(scanRes.anchorNominationIds) && scanRes.anchorNominationIds.length > 0) {
+        observedAnchorNominations = scanRes.anchorNominationIds;
+      }
+    }
+
+    const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
+    if (observedAnchorNominations.length > 0) {
+      const stopNow = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+      const pulseAdoptionMod = loadModSync('pulse-adoption');
+      for (const nomId of observedAnchorNominations) {
+        pulseAdoptionMod.recordAnchorAdoptionCall(paths, cid, { ...opts, now: stopNow, callKey: nomId });
+      }
+      if (Number(state.lastAnchorRecordEpoch ?? -1) < compactionGen) {
+        state.lastAnchorRecordEpoch = compactionGen;
+        stateDirty = true;
+      }
+    }
   }
 
-  let observedAnchorNominations = [];
-  if (transcriptFullPath) {
-    const prevByteOffset = Number(state.byteOffset) || 0;
-    const scanRes = scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffset: prevByteOffset });
-    state.byteOffset = scanRes.nextByteOffset;
-    if (scanRes.nextByteOffset < prevByteOffset) {
-      state.transcriptCheckpoints = scanRes.checkpointCount;
-    } else {
-      state.transcriptCheckpoints = (Number(state.transcriptCheckpoints) || 0) + scanRes.checkpointCount;
-    }
-    if (Array.isArray(scanRes.anchorNominationIds) && scanRes.anchorNominationIds.length > 0) {
-      observedAnchorNominations = scanRes.anchorNominationIds;
-    }
-  }
-
-  // 2. Queue compaction generation `G >= 3` zero-model-token inline user notice for PreInvocation delivery
-  //    (StopHookResult schema only permits `{}` or `{ decision: "continue", reason }`)
-  const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
-  if (observedAnchorNominations.length > 0) {
-    const stopNow = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-    const pulseAdoptionMod = loadModSync('pulse-adoption');
-    for (const nomId of observedAnchorNominations) {
-      pulseAdoptionMod.recordAnchorAdoptionCall(paths, cid, { ...opts, now: stopNow, callKey: nomId });
-    }
-    if (Number(state.lastAnchorRecordEpoch ?? -1) < compactionGen) {
-      state.lastAnchorRecordEpoch = compactionGen;
-    }
-  }
+  // 2. Queue zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
   const zh = isZhUiConfigured(paths, opts);
-  if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
-    state.lastNudgedCompactionGen = compactionGen;
-    const nudge = zh
-      ? `💡 **AGY Studio**: 当前会话已完成 **G=${compactionGen}** 次上下文压缩。可点击底栏 **G${compactionGen}** 状态胶囊一键打包当前进展与 Git 快照，无缝交接至全新会话。`
-      : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`;
-    enqueuePendingUserNotice(state, nudge);
-  }
-
-  // 3. Queue zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
   const zombie = inspectZombieStandingCron(cid, payload, paths, state, { ...opts, isChildKnown: false });
+  if (zombie.stateDirty) stateDirty = true;
   if (zombie.active && !zombie.killedInCurrentTick) {
     if (zombie.mode === 'retired_deny') {
       const warn = zh
         ? `⚠️ **AGY Studio**: 已交接会话仍被常驻定时任务 \`${zombie.taskId}\` 唤醒且尚未停止，请立即执行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
         : `⚠️ **AGY Studio**: Handed-off conversation was woken by standing cron \`${zombie.taskId}\` without killing it. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` to stop it.`;
-      enqueuePendingUserNotice(state, warn);
+      if (enqueuePendingUserNotice(state, warn)) stateDirty = true;
     } else if (zombie.mode === 'archived_soft') {
       const tickKey = `${zombie.taskId}:${zombie.tickStepKey}`;
       if (state.lastSoftNoticedCronTick !== tickKey) {
@@ -1432,11 +1438,12 @@ export function evaluateStopBoundary(payload, opts = {}) {
           ? `💡 **AGY Studio**: 已归档会话仍有活跃常驻定时任务 \`${zombie.taskId}\` 在后台触发；如无需继续监控，请运行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
           : `💡 **AGY Studio**: This archived chat still has active standing cron \`${zombie.taskId}\`. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` if unintended.`;
         enqueuePendingUserNotice(state, notice);
+        stateDirty = true;
       }
     }
   }
 
-  writeAtomicJson(stateFile, state);
+  if (stateDirty) writeAtomicJson(stateFile, state);
   return {};
 }
 

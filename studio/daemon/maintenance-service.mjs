@@ -669,7 +669,7 @@ export async function getScopedMaintenanceDigestAsync(payload = {}, opts = {}) {
   if (
     mode === 'repo' &&
     activeCanon.canonicalRoot &&
-    (prefs.maintenanceDigestEnabled !== false || opts.force === true) &&
+    (prefs.ruleHealthChecksEnabled !== false || opts.force === true) &&
     (opts.learnHarvestImpl || safeExists(fsImpl, activeCanon.canonicalRoot))
   ) {
     const freshRot = await resolveRepoRuleHealthAsync(
@@ -803,7 +803,11 @@ export async function runMaintenanceTick(opts = {}) {
   }
 
   const prefs = loadMergedStudioPrefs(opts);
-  if (prefs.maintenanceDigestEnabled === false && opts.force !== true) {
+  const overviewHygieneEnabled = prefs.maintenanceDigestEnabled !== false;
+  const ruleHealthEnabled = prefs.ruleHealthChecksEnabled !== false;
+  const learnHarvestEnabled = prefs.learnFromCorrectionsEnabled !== false;
+  const backgroundEngineEnabled = overviewHygieneEnabled || ruleHealthEnabled || learnHarvestEnabled;
+  if (!backgroundEngineEnabled && opts.force !== true) {
     if (canUseFastCache) {
       const nowDisabled = resolveNow(opts);
       setCadenceEntry(paths, false, nowDisabled, nowDisabled + DISABLED_RECHECK_MS, opts, fsImpl);
@@ -825,8 +829,15 @@ export async function runMaintenanceTick(opts = {}) {
     }
 
     const catalog = resolveCatalog(paths, opts, fsImpl);
-    const convWtMap = loadConversationWorktreeMap({ convWtDir: paths.convWtDir });
-    const rawConvs = loadConversations(paths, opts, false);
+    const runOverviewHygiene = overviewHygieneEnabled || opts.force === true;
+    const runRuleHealth = ruleHealthEnabled || opts.force === true;
+    const runLearnHarvest = learnHarvestEnabled || opts.force === true;
+    const lastWeeklyAt = Number(prevSnapshot?.lastWeeklyAt) || 0;
+    const shouldCollectWeeklyLearn = runLearnHarvest && Boolean(opts.force || opts.forceWeekly || !lastWeeklyAt || now - lastWeeklyAt >= WEEKLY_CADENCE_MS);
+    const needConversations = runOverviewHygiene || shouldCollectWeeklyLearn;
+
+    const convWtMap = needConversations ? loadConversationWorktreeMap({ convWtDir: paths.convWtDir }) : null;
+    const rawConvs = needConversations ? loadConversations(paths, opts, false) : [];
 
     const repoGitCache = new Map();
     const getRepoGitInfo = async (repoRoot) => {
@@ -838,7 +849,7 @@ export async function runMaintenanceTick(opts = {}) {
 
     const { isOrphanClean, isBoundCleanOnDisk } = createWorktreeCleanChecker(opts, fsImpl);
     const runningWorktreeNorms = new Set();
-    for (const conv of rawConvs) {
+    for (const conv of runOverviewHygiene ? rawConvs : []) {
       if (!isRunningConversation(conv)) continue;
       const cid = String(conv?.id || conv?.cid || '').trim();
       const bindWt = cid ? convWtMap?.entries?.[cid]?.worktreePath : '';
@@ -855,9 +866,7 @@ export async function runMaintenanceTick(opts = {}) {
       const cid = String(conv?.id || conv?.cid || '').trim();
       if (!cid || !SAFE_CID_RE.test(cid) || isChildOrSubagentConversation(cid, conv, paths, opts)) continue;
       topLevelConversations.push(conv);
-      if (isArchivedConversation(cid, paths, conv, fsImpl) || isPinnedOrStarredConversation(cid, paths, conv, fsImpl) || isRunningConversation(conv) || hasActiveStandingCron(cid, paths, fsImpl, opts)) {
-        continue;
-      }
+      if (!runOverviewHygiene || isArchivedConversation(cid, paths, conv, fsImpl) || isPinnedOrStarredConversation(cid, paths, conv, fsImpl) || isRunningConversation(conv) || hasActiveStandingCron(cid, paths, fsImpl, opts)) continue;
 
       const binding = convWtMap?.entries?.[cid] || null;
       if (binding?.worktreePath && !(await isBoundCleanOnDisk(binding.worktreePath))) continue;
@@ -896,19 +905,19 @@ export async function runMaintenanceTick(opts = {}) {
     staleChats.sort((a, b) => (a.reason === b.reason ? b.ageDays - a.ageDays : a.reason === 'merged' ? -1 : 1));
     const cappedStaleChats = staleChats.slice(0, MAX_STALE_CHATS);
 
-    const orphanWorktrees = [];
-    const releaseRadar = [];
-    const ruleHealth = [];
+    const orphanWorktrees = [], releaseRadar = [], ruleHealth = [];
     const ruleHealthByNorm = new Map();
     const includeRemotePrs = opts.includeRemotePrs === true;
-    let ghChecked = false;
-    let ghAvailable = false;
+    let ghChecked = false, ghAvailable = false;
 
     for (const repo of catalog.list) {
-      const gitInfo = await getRepoGitInfo(repo.dirPath);
-      const repoRotItems = await resolveRepoRuleHealthAsync({ ...repo, headSha: gitInfo?.headSha || '' }, paths, opts, fsImpl);
+      const gitInfo = runOverviewHygiene ? await getRepoGitInfo(repo.dirPath) : null;
+      const repoRotItems = runRuleHealth
+        ? await resolveRepoRuleHealthAsync(gitInfo?.headSha ? { ...repo, headSha: gitInfo.headSha } : repo, paths, opts, fsImpl)
+        : [];
       ruleHealthByNorm.set(repo.norm, repoRotItems);
       ruleHealth.push(...repoRotItems);
+      if (!runOverviewHygiene) continue;
 
       const wtRes = typeof opts.listWorktreesImpl === 'function'
         ? await Promise.resolve(opts.listWorktreesImpl(repo.dirPath)).catch(() => null)
@@ -974,25 +983,19 @@ export async function runMaintenanceTick(opts = {}) {
     }
 
     const guardFriction = collectGuardFriction(paths, now, fsImpl, opts);
-    const lastWeeklyAt = Number(prevSnapshot?.lastWeeklyAt) || 0;
-    const shouldRunWeekly = Boolean(opts.force || opts.forceWeekly || !lastWeeklyAt || now - lastWeeklyAt >= WEEKLY_CADENCE_MS);
-    const learnRadar = shouldRunWeekly
+    const learnRadar = shouldCollectWeeklyLearn
       ? await collectWeeklyLearnRadar(catalog, topLevelConversations, convWtMap, ruleHealthByNorm, paths, opts, fsImpl, now)
-      : mergeRuleHealthIntoLearnRadar(prevSnapshot?.learnRadar, catalog, ruleHealthByNorm, fsImpl);
+      : mergeRuleHealthIntoLearnRadar(runLearnHarvest ? prevSnapshot?.learnRadar : [], catalog, ruleHealthByNorm, fsImpl);
 
     const nextSnapshot = {
-      schema: SCHEMA_VERSION, generatedAtMs: now, lastDailyAt: now, lastWeeklyAt: shouldRunWeekly ? now : lastWeeklyAt,
+      schema: SCHEMA_VERSION, generatedAtMs: now, lastDailyAt: now, lastWeeklyAt: shouldCollectWeeklyLearn ? now : lastWeeklyAt,
       ruleHealth, staleChats: cappedStaleChats, orphanWorktrees, releaseRadar, guardFriction, learnRadar,
     };
     nextSnapshot.actionableCount = computeActionableCount(nextSnapshot);
     if (persist) {
       writeSnapshotAtomic(paths, nextSnapshot);
-      if (!opts.prefs) {
-        const isEnabled = prefs.maintenanceDigestEnabled !== false;
-        setCadenceEntry(paths, isEnabled, now, isEnabled ? now + DAILY_CADENCE_MS : now + DISABLED_RECHECK_MS, opts, fsImpl);
-      } else {
-        invalidateMaintenanceSchedule(paths.stateDir);
-      }
+      if (!opts.prefs) setCadenceEntry(paths, backgroundEngineEnabled, now, backgroundEngineEnabled ? now + DAILY_CADENCE_MS : now + DISABLED_RECHECK_MS, opts, fsImpl);
+      else invalidateMaintenanceSchedule(paths.stateDir);
     }
     return buildDigest(nextSnapshot, snooze, prefs, now, { fsImpl });
   })().finally(() => { inFlightTicks.delete(lockKey); });

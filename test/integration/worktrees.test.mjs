@@ -652,6 +652,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
       [cid]: { cid, worktreePath: wt1Path, branch: 'feat/wt-1', repoRoot: mainPath, source: 'hook', updatedAt: Date.now() },
     };
 
+    let simulateScanFailed = false;
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') return { ok: true, entries: convMap };
@@ -677,6 +678,15 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
       }
       if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
         const isWt1 = payload.worktreePath === wt1Path;
+        if (!isWt1 && simulateScanFailed) {
+          return {
+            ok: true, cid: payload.cid || '', isLinkedWorktree: true, repoRoot: mainPath, worktreePath: payload.worktreePath || wt2Path,
+            branch: 'feat/wt-2', baseBranch: 'main', headSha: 'deadbeef123456', headShortSha: 'deadbee', dirtyCount: 0, ahead: 2, behind: 0,
+            filesChanged: 1, added: 10, deleted: 2, verificationState: 'passed', editedAfterLastTest: false, antiCheatAvailable: true, antiCheatPassed: true,
+            antiCheatViolations: [], canLand: true, recommendedMode: 'merge', blockReasons: [], collisions: [],
+            collisionScanStatus: 'failed', collisionScanFailed: true, collisionScanError: 'git_status_failed',
+          };
+        }
         return {
           ok: true,
           cid: payload.cid || '',
@@ -818,7 +828,24 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     gitBtnAfterBind.getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
     gitBtnAfterBind.click();
     assert.equal(d.getElementById('agy-wt-menu'), null, 'Topbar pill closes open menu even after button node replacement');
+
+    // Fail-closed collision scan: worktree-ui renders 'Scan failed' badge & data-scan-failed="true" radar warning (never Ready / clear)
+    simulateScanFailed = true;
     gitBtnAfterBind.click();
+    await settle(30);
+    const wtMenuFail = d.getElementById('agy-wt-menu');
+    assert.ok(wtMenuFail?.querySelector('.ag-wt-verify[data-state="blocked"]'), 'scan failure sets blocked card state (never ready)');
+    assert.match(wtMenuFail.querySelector('.ag-wt-verify')?.textContent || '', /Scan failed/);
+    assert.doesNotMatch(wtMenuFail.querySelector('.ag-wt-verify')?.textContent || '', /\bReady\b|Collision Radar: clear/);
+    assert.ok(wtMenuFail.querySelector('.ag-wt-radar[data-scan-failed="true"]'), 'renders fail-closed collision radar warning');
+    assert.equal(wtMenuFail.querySelector('.ag-wt-radar-clear'), null, 'must never show clear radar on scan failure');
+    assert.notEqual(d.querySelector('#agy-conv-project-bar .ag-cpb-git')?.getAttribute('data-ready'), 'true');
+    simulateScanFailed = false;
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').click();
+    assert.equal(d.getElementById('agy-wt-menu'), null);
+
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').click();
     await settle(30);
     const wtMenu3 = d.getElementById('agy-wt-menu');
     assert.ok(wtMenu3);

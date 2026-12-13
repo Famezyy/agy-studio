@@ -989,3 +989,91 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
     dom.window.close();
   }
 });
+
+test('memory-sync.mjs fires anchors.status.get on cid switch & busy->idle settle even when anchorsMode is off, and stops when conversationMemoryEnabled is false', async (t) => {
+  const { JSDOM } = await import('jsdom');
+  const { createMemorySyncRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'memory-sync.mjs')).href
+  );
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/c/cid-mem-1' });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const rpcCalls = [];
+    dom.window.__agProjectCall = async (action, payload) => {
+      rpcCalls.push({ action, payload });
+      return { ok: true, compactionCount: 1, cid: payload?.cascadeId || '' };
+    };
+    let curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
+    const listeners = new Set();
+    const studioPrefs = {
+      get: () => curPrefs,
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const updates = [];
+    const flush = async () => {
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    };
+    const rt = createMemorySyncRuntime({ studioPrefs, onStatusUpdate: (cid, data) => updates.push({ cid, data }) });
+    try {
+      // 1. Initial cid + cid switch fire anchors.status.get even when anchorsMode === 'off'
+      rt.write(null, { cid: 'cid-mem-1', running: false, handoffBusy: false });
+      await flush();
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-1').length, 1);
+
+      dom.window.history.replaceState({}, '', '/c/cid-mem-2');
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
+      await flush();
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 1);
+
+      // 2. busy -> idle settle schedules 450ms refresh even when anchorsMode === 'off'
+      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true });
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
+      assert.equal(rpcCalls.filter((c) => c.payload?.cascadeId === 'cid-mem-2').length, 1, 'settle waits 450ms before firing');
+      t.mock.timers.tick(460);
+      await flush();
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 2);
+      assert.ok(updates.some((u) => u.cid === 'cid-mem-2' && u.data?.ok === true));
+
+      // 3. Disabling conversationMemoryEnabled stops cid-switch & busy->idle fetches and cancels pending settle timer
+      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true });
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
+      curPrefs = { anchorsMode: 'semi', conversationMemoryEnabled: false };
+      for (const fn of listeners) fn(curPrefs, 'patch');
+      t.mock.timers.tick(500);
+      await flush();
+      assert.equal(rpcCalls.filter((c) => c.payload?.cascadeId === 'cid-mem-2').length, 2, 'disabling clears pending settle timer');
+
+      const countBeforeOff = rpcCalls.length;
+      dom.window.history.replaceState({}, '', '/c/cid-mem-3');
+      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false });
+      rt.write(null, { cid: 'cid-mem-3', running: true, handoffBusy: true });
+      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false });
+      t.mock.timers.tick(500);
+      await flush();
+      assert.equal(rpcCalls.length, countBeforeOff, 'zero anchors.status.get calls while conversationMemoryEnabled is false');
+
+      // 4. Re-enabling conversationMemoryEnabled immediately fetches uncached active cid
+      curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
+      for (const fn of listeners) fn(curPrefs, 'patch');
+      await flush();
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-3').length, 1);
+    } finally {
+      rt.dispose();
+    }
+  } finally {
+    t.mock.timers.reset();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    dom.window.close();
+  }
+});

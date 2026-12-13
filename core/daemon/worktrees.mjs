@@ -352,7 +352,7 @@ async function fetchBaseWorktreeListAsync(absDir, { force = false } = {}) {
   if (!force) {
     const cached = worktreeListCache.get(repoKey);
     if (cached && Date.now() - cached.ts < WORKTREE_CACHE_TTL_MS) {
-      return cached.entries;
+      return { entries: cached.entries, gitListFailed: false };
     }
   }
   if (worktreeListInFlight.has(repoKey)) {
@@ -362,19 +362,23 @@ async function fetchBaseWorktreeListAsync(absDir, { force = false } = {}) {
 
   const task = (async () => {
     let entries = [];
+    let gitListFailed = false;
     const fsGit = findGitRootsNoSpawn(absDir);
     const out = await execGitAsync(absDir, ['worktree', 'list', '--porcelain', '-z'], 2500);
     if (out !== null) {
       const prot = getProtectedBranchesForRepo(fsGit?.commonDir || '');
       entries = parseWorktreeListPorcelainZ(out, prot);
       setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-    } else if (prevGood && prevGood.length > 0) {
-      entries = prevGood;
-      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-    } else if (!fsGit) {
-      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
+    } else {
+      if (fsGit) gitListFailed = true;
+      if (prevGood && prevGood.length > 0) {
+        entries = prevGood;
+        if (!gitListFailed) setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
+      } else if (!fsGit) {
+        setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
+      }
     }
-    return entries;
+    return { entries, gitListFailed };
   })().finally(() => {
     worktreeListInFlight.delete(repoKey);
   });
@@ -407,7 +411,7 @@ export async function listRepoWorktreesAsync(rawDir, options = {}) {
 }
 
 async function buildWorktreeList(absDir, { force = false, includeStats = false, activeWorktreePath = '', convWtDir = CONV_WORKTREES_DIR }) {
-  const baseEntries = await fetchBaseWorktreeListAsync(absDir, { force });
+  const { entries: baseEntries, gitListFailed } = await fetchBaseWorktreeListAsync(absDir, { force });
   const mainEntry = baseEntries.find((w) => w.isMain) || baseEntries[0] || null;
   const mainDirPath = mainEntry ? mainEntry.realPath : getRealPathPreserveCase(absDir);
   const baseBranch = mainEntry && mainEntry.branch && !mainEntry.detached ? mainEntry.branch : 'main';
@@ -469,6 +473,7 @@ async function buildWorktreeList(absDir, { force = false, includeStats = false, 
     mainDirPath,
     baseBranch,
     worktrees: enriched,
+    ...(gitListFailed ? { gitListFailed: true } : {}),
   };
 }
 

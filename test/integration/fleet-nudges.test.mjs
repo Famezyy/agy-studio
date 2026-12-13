@@ -426,9 +426,8 @@ test('anchor-guard.mjs Stop hot path opens <cid>.db at most ONCE', { skip: !Data
   assert.equal(opens, 1, 'Stop hot path must coalesce child-lineage + compactionGen into 1 SQLite open');
   assert.equal(closes, 1, 'opened SQLite handle must be closed cleanly');
 
-  const savedState = JSON.parse(fs.readFileSync(path.join(env.pluginDataDir, `${parentCid}.json`), 'utf8'));
-  assert.equal(savedState.lastNudgedCompactionGen, 3);
-  assert.equal(savedState.pendingUserNotices.length, 1);
+  // Routine G=3 notice is retired and clean stops without transcript delta or zombie cron skip redundant state writes
+  assert.equal(fs.existsSync(path.join(env.pluginDataDir, `${parentCid}.json`)), false);
 
   // 2. Child detected via trajectory_metadata_blob: 1 DB open, skips compaction query & writes no state
   opens = 0;

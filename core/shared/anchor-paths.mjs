@@ -123,6 +123,16 @@ export function isAnchorsEnabled(prefsFile) {
   return raw?.anchorsMode !== 'off';
 }
 
+export function isDeterministicLocksEnabled(prefsFile) {
+  const raw = readJsonSafe(prefsFile, null);
+  return raw?.deterministicLocksEnabled !== false;
+}
+
+export function isConversationMemoryEnabled(prefsFile) {
+  const raw = readJsonSafe(prefsFile, null);
+  return raw?.conversationMemoryEnabled !== false;
+}
+
 export function isSafeBoundedRegex(pattern) {
   if (typeof pattern !== 'string' || !pattern || pattern.length > 384) return false;
   // Reject nested repeating groups that risk catastrophic backtracking

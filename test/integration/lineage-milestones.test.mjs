@@ -529,6 +529,7 @@ test('4. Re-anchor supports bilingual high-water nudge, explicit activeMilestone
     const reanchor = evaluatePostCompactionReanchor(cid, { cwd: repo }, env.paths, rState);
     assert.ok(reanchor.step?.systemMessage?.systemMessage);
     assert.match(reanchor.step.systemMessage.systemMessage, /\[当前阶段\].*正在推进任务谱系中文护栏与阶段里程碑/);
+    assert.equal(reanchor.step.systemMessage.metadata?.user_markdown, undefined, 're-anchor omits routine user_markdown narration');
 
     // Dismissing the anchor filters it out of view.latestReceipt (banner vanishes) while disk receipt stays immutable
     const anchorId = built.v4Items[0].id;
@@ -586,7 +587,9 @@ test('4. Re-anchor supports bilingual high-water nudge, explicit activeMilestone
       items: [{ id: 'p-zh', kind: 'verified_dead_end', statement: '不要开启 minifyIdentifiers' }],
     }), 'utf8');
     const escRes = evaluateOptInRepoEscort(cid, env.paths, { consumedEscortRevision: 0 }, { cwd: repo });
-    assert.match(escRes.step.systemMessage.metadata.user_markdown, /近 72h 同仓避坑/);
+    assert.match(escRes.step.systemMessage.systemMessage, /不要开启 minifyIdentifiers/);
+    assert.equal(escRes.step.systemMessage.metadata?.user_markdown, undefined, 'opt-in repo escort omits routine user_markdown narration');
+    assert.equal(readEscortReceipts(cid, env.paths).latestReceipt?.type, 'escort_injected');
     assert.equal(buildCharterViewModel(cid, env.paths, { gitRoots }).view.repoPitfalls.length, 0);
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });

@@ -567,36 +567,40 @@ export async function landWorktreeFromReceipt(
 
     if (removeWorktree !== false) {
       const freshList = await listRepoWorktreesAsync(mainReal, { force: true, includeStats: false, convWtDir: authOpts.convWtDir });
-      const freshTarget = freshList.worktrees?.find((w) => normalizeRealPath(w.realPath) === targetNorm) || null;
-      const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-      const foreignActiveBounds = Array.isArray(freshTarget?.boundCids)
-        ? freshTarget.boundCids.filter(
-            (b) =>
-              b &&
-              b.updatedAt > 0 &&
-              nowMs - b.updatedAt <= ACTIVE_CID_TTL_MS &&
-              (!cleanCid || String(b.cid || '').trim() !== cleanCid)
-          )
-        : [];
-
-      if (foreignActiveBounds.length > 0) {
-        cleanupWarning = 'worktree_active_in_other_conversation';
+      if (!freshList?.ok || freshList.gitListFailed || !Array.isArray(freshList.worktrees)) {
+        cleanupWarning = cleanupWarning || 'worktree_check_failed';
       } else {
-        const rmRes = await removeRepoWorktreeAsync(mainReal, {
-          worktreePath: targetReal,
-          deleteBranch: false,
-          forceActive: true,
-          callerCid: cleanCid,
-          allowUnregistered: opts.allowUnregistered === true,
-          authorizedDirs: authOpts.authorizedDirs,
-          nativeProjectsDir: authOpts.nativeProjectsDir,
-          convWtDir: authOpts.convWtDir,
-        });
-        if (rmRes.ok) {
-          worktreeRemoved = true;
+        const freshTarget = freshList.worktrees.find((w) => normalizeRealPath(w.realPath) === targetNorm) || null;
+        const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+        const foreignActiveBounds = Array.isArray(freshTarget?.boundCids)
+          ? freshTarget.boundCids.filter(
+              (b) =>
+                b &&
+                b.updatedAt > 0 &&
+                nowMs - b.updatedAt <= ACTIVE_CID_TTL_MS &&
+                (!cleanCid || String(b.cid || '').trim() !== cleanCid)
+            )
+          : [];
+
+        if (foreignActiveBounds.length > 0) {
+          cleanupWarning = 'worktree_active_in_other_conversation';
         } else {
-          cleanupWarning = rmRes.error || 'worktree_remove_failed';
-          await gitExec(mainReal, ['worktree', 'prune'], { timeoutMs: 8000, optionalLocks: false });
+          const rmRes = await removeRepoWorktreeAsync(mainReal, {
+            worktreePath: targetReal,
+            deleteBranch: false,
+            forceActive: true,
+            callerCid: cleanCid,
+            allowUnregistered: opts.allowUnregistered === true,
+            authorizedDirs: authOpts.authorizedDirs,
+            nativeProjectsDir: authOpts.nativeProjectsDir,
+            convWtDir: authOpts.convWtDir,
+          });
+          if (rmRes.ok) {
+            worktreeRemoved = true;
+          } else {
+            cleanupWarning = rmRes.error || 'worktree_remove_failed';
+            await gitExec(mainReal, ['worktree', 'prune'], { timeoutMs: 8000, optionalLocks: false });
+          }
         }
       }
 

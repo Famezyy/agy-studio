@@ -37,11 +37,12 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
 
   function buildDismissKey(st) {
     const cols = Array.isArray(st?.collisions) ? st.collisions.map((c) => `${c.otherBranch || ''}${c.hasMergeConflict ? '!' : ''}`).join(',') : '';
-    return `${st?.headShortSha || st?.headSha || 'nosha'}:${st?.verificationState || ''}:${st?.canLand ? 1 : 0}:${cols}`;
+    const scanFail = Boolean(st?.collisionScanFailed || st?.collisionScanStatus === 'failed') ? 1 : 0;
+    return `${st?.headShortSha || st?.headSha || 'nosha'}:${st?.verificationState || ''}:${st?.canLand ? 1 : 0}:${scanFail}:${cols}`;
   }
 
   const computeSignalSig = (sig) =>
-    sig?.active ? `${sig.cid}|${sig.statusKind}|${sig.branch}|${sig.baseBranch}|${sig.ahead}|${sig.filesChanged}|${sig.canLand ? 1 : 0}|${sig.collisionCount}` : '0';
+    sig?.active ? `${sig.cid}|${sig.statusKind}|${sig.branch}|${sig.baseBranch}|${sig.ahead}|${sig.filesChanged}|${sig.canLand ? 1 : 0}|${sig.collisionCount}|${sig.collisionScanFailed ? 1 : 0}` : '0';
 
   const { emit: emitChange, syncSig } = createSignalEmitter({
     isDisposed: () => disposed,
@@ -128,11 +129,12 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     const collisions = Array.isArray(st.collisions) ? st.collisions : [];
     const hasCollision = collisions.length > 0;
     const hasConflict = collisions.some((c) => c.hasMergeConflict);
-    const isReady = Boolean(st.canLand && st.ahead > 0);
+    const collisionScanFailed = Boolean(st.collisionScanFailed || st.collisionScanStatus === 'failed');
+    const isReady = Boolean(st.canLand && st.ahead > 0 && !collisionScanFailed);
     const isFleetCommitIssue = mode === 'auto' && !isReady && st.ahead > 0 && st.dirtyCount === 0 && (st.verificationState === 'failed' || st.verificationState === 'stale' || (st.antiCheatAvailable && !st.antiCheatPassed));
-    if ((!hasCollision && !isReady && !isFleetCommitIssue) || dismissedKeyByCid.get(cleanCid) === buildDismissKey(st)) return { active: false };
+    if ((!hasCollision && !collisionScanFailed && !isReady && !isFleetCommitIssue) || dismissedKeyByCid.get(cleanCid) === buildDismissKey(st)) return { active: false };
 
-    const statusKind = hasConflict || hasCollision ? 'collision' : isReady ? 'ready' : 'blocked';
+    const statusKind = hasConflict || hasCollision ? 'collision' : collisionScanFailed ? 'scan_failed' : isReady ? 'ready' : 'blocked';
     const baseBranch = st.baseBranch || 'main';
     const branch = st.branch || 'worktree';
 
@@ -143,6 +145,11 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       headline = hasConflict ? L(`检测到与 ${peers} 存在合并冲突`, `Merge conflict with ${peers}`) : L(`检测到与 ${peers} 修改了重叠文件`, `Overlapping changes with ${peers}`);
       summary = L(`当前分支 ${branch} 与并行 worktree 存在共享文件改动，建议在顶栏碰撞雷达确认后合入。`, `Branch ${branch} touches files also modified in sibling worktrees. Inspect Collision Radar in Topbar.`);
       badgeText = hasConflict ? L('冲突', 'Conflict') : L('重叠', 'Overlap');
+    } else if (statusKind === 'scan_failed') {
+      pillLabel = L('检查失败', 'Scan failed');
+      headline = L(`分支 ${branch} 碰撞检查失败`, `Collision check failed for ${branch}`);
+      summary = L('无法确认其他 worktree 是否存在重叠或冲突，请打开顶栏刷新重试后再合入。', 'Could not verify sibling worktrees for overlaps or conflicts. Open Topbar and refresh before landing.');
+      badgeText = L('未确认', 'Unverified');
     } else if (statusKind === 'blocked') {
       pillLabel = st.verificationState === 'failed' ? L('测试未过', 'Tests failed') : !st.antiCheatPassed ? L('测试拦截', 'Integrity') : L('待重测', 'Retest');
       headline = L(`分支 ${branch} 尚需复核后再合入`, `Branch ${branch} needs verification before landing`);
@@ -158,7 +165,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     return {
       active: true, cid: cleanCid, mode, statusKind, branch, baseBranch,
       ahead: Number(st.ahead || 0), filesChanged: Number(st.filesChanged || 0), added: Number(st.added || 0), deleted: Number(st.deleted || 0),
-      canLand: Boolean(st.canLand), collisionCount: collisions.length, hasConflict,
+      canLand: Boolean(st.canLand), collisionCount: collisions.length, hasConflict, collisionScanFailed,
       repoRoot: st.repoRoot || '', worktreePath: st.worktreePath || '',
       pillLabel, headline, summary, badgeText,
     };

@@ -485,16 +485,48 @@ test('maintenance-service: nextDueAt fast-gate does zero disk work until invalid
   assert.equal(due.generatedAtMs, tNext);
   assert.ok(diskOps > 0);
 
-  // Disabled gate also short-circuits with zero disk I/O on warm ticks
+  // maintenanceDigestEnabled:false alone keeps ruleHealth/learn active and honors daily fast-gate cadence
   fs.writeFileSync(
     path.join(stateDir, 'studio-prefs.json'),
     JSON.stringify({ schemaVersion: 3, maintenanceDigestEnabled: false }),
     'utf8'
   );
   invalidateMaintenanceSchedule(stateDir);
-  const dis1 = await runMaintenanceTick({
+  const partial1 = await runMaintenanceTick({
     ...baseOpts,
     now: tNext + 2500,
+    fsImpl: countingFs,
+    fsStatsFn: countingStatsFn,
+  });
+  assert.equal(partial1.skipped, 'cadence');
+  assert.equal(partial1.enabled, false);
+
+  diskOps = 0;
+  const partial2 = await runMaintenanceTick({
+    ...baseOpts,
+    now: tNext + 5000,
+    fsImpl: countingFs,
+    fsStatsFn: countingStatsFn,
+  });
+  assert.equal(partial2.skipped, 'cadence');
+  assert.equal(partial2.enabled, true);
+  assert.equal(diskOps, 0, 'decoupled ruleHealth cadence fast-gate must perform zero disk I/O');
+
+  // Disabling all three switches enters disabled fast-gate with zero disk I/O within recheck window
+  fs.writeFileSync(
+    path.join(stateDir, 'studio-prefs.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      maintenanceDigestEnabled: false,
+      ruleHealthChecksEnabled: false,
+      learnFromCorrectionsEnabled: false,
+    }),
+    'utf8'
+  );
+  invalidateMaintenanceSchedule(stateDir);
+  const dis1 = await runMaintenanceTick({
+    ...baseOpts,
+    now: tNext + 7500,
     fsImpl: countingFs,
     fsStatsFn: countingStatsFn,
   });
@@ -504,7 +536,7 @@ test('maintenance-service: nextDueAt fast-gate does zero disk work until invalid
   diskOps = 0;
   const dis2 = await runMaintenanceTick({
     ...baseOpts,
-    now: tNext + 5000,
+    now: tNext + 10_000,
     fsImpl: countingFs,
     fsStatsFn: countingStatsFn,
   });

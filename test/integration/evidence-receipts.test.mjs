@@ -13,6 +13,7 @@ import {
   RECEIPT_SCHEMA_VERSION,
   analyzeShellCommand,
   buildEvidenceReceipt,
+  execGitStrict,
   formatReceiptMarkdown,
   handleReceiptRpc,
   landWorktreeFromReceipt,
@@ -21,6 +22,7 @@ import {
   sanitizeReceiptForRemote,
   withAsyncFileLock,
 } from '../../studio/daemon/receipt-service.mjs';
+import { resetInboxGitCache } from '../../studio/daemon/inbox-git-scan.mjs';
 import {
   getTopbarVerifyLandStatus,
   handleVerifyLandRpc,
@@ -1198,6 +1200,122 @@ test('landWorktreeFromReceipt respects pushOrigin false default, pushes to origi
     assert.ok(landPushFail.pushError && landPushFail.pushError.length > 0, 'surfaces push error without rolling back local merge');
     assert.equal(gitSync(sb.repoDir, ['rev-parse', 'main']), landPushFail.landedSha);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Collision scan fails closed (no cache) when scan fails or throws, and landWorktreeFromReceipt sets worktree_check_failed on post-land list failure', async (t) => {
+  const tmp = mkTmp('agy-fail-closed-');
+  resetVerifyLandCache();
+  resetInboxGitCache();
+  try {
+    const sb = setupSandboxRepoWithWorktree(tmp, { branch: 'feat/fail-closed' });
+    const stateDir = path.join(tmp, 'state');
+    const brainDir = path.join(tmp, 'brain');
+    const convWtDir = path.join(stateDir, 'conv-worktrees');
+    const nativeProjectsDir = path.join(tmp, 'native-projects');
+    const conversationsDir = path.join(tmp, 'conversations');
+    for (const d of [convWtDir, nativeProjectsDir, conversationsDir]) fs.mkdirSync(d, { recursive: true });
+
+    fs.writeFileSync(path.join(sb.wtDir, 'feature.mjs'), 'export const ok = 1;\n', 'utf8');
+    gitSync(sb.wtDir, ['add', 'feature.mjs']);
+    gitSync(sb.wtDir, ['commit', '-m', 'feat: fail-closed check']);
+    const wtHead = gitSync(sb.wtDir, ['rev-parse', 'HEAD']);
+
+    const cid = '99999999-9999-4999-8999-999999999901';
+    fs.writeFileSync(path.join(convWtDir, `${cid}.json`), JSON.stringify({ worktreePath: sb.wtDir, repoRoot: sb.repoDir, branch: 'feat/fail-closed', updatedAt: Date.now() }), 'utf8');
+    writeTranscript(brainDir, cid, [
+      { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-01T10:00:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test', Cwd: sb.wtDir } }] },
+      { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-01T10:00:02Z', content: 'Command exited with code 0.\nAll green' },
+    ]);
+
+    const t0 = 1_770_000_500_000;
+    const baseOpts = { stateDir, brainDir, convWtDir, nativeProjectsDir, conversationsDir, authorizedDirs: [sb.repoDir], allowUnregistered: true };
+
+    // 1. scanInboxGitLayerAsync returns scanFailed:true (read-only status fails) -> collisionScanStatus:'failed', collisionScanFailed:true, NOT cached
+    const failingScanExecGit = (absDir, args, gitOpts) => {
+      if (Array.isArray(args) && args[0] === '--no-optional-locks') {
+        return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: 'simulated_status_error', timedOut: false, signal: null, bufferOverflow: false });
+      }
+      return execGitStrict(absDir, args, gitOpts);
+    };
+    const resFail = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, execGit: failingScanExecGit, now: t0 }
+    );
+    assert.equal(resFail.ok, true);
+    assert.equal(resFail.collisionScanStatus, 'failed');
+    assert.equal(resFail.collisionScanFailed, true);
+    assert.equal(resFail.collisionScanError, 'git_status_failed');
+    assert.equal(resFail.fromCache, false);
+
+    // Follow-up within 15s TTL must NOT serve cached failure (neither statusCache nor gitScanCache cached it)
+    const resRecovered = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, now: t0 + 1000 }
+    );
+    assert.equal(resRecovered.ok, true);
+    assert.equal(resRecovered.fromCache, false, 'failed collision scan must skip verify-land cache');
+    assert.equal(resRecovered.collisionScanStatus, 'ok');
+    assert.equal(resRecovered.collisionScanFailed, false);
+
+    // 2. scanInboxGitLayerAsync invocation throws -> caught fail-closed & skips cache
+    resetVerifyLandCache();
+    const throwingScanOpts = {
+      ...baseOpts,
+      now: t0 + 2000,
+      get execGit() {
+        const st = String(new Error().stack || '');
+        if (st.includes('verify-land-service') && !st.includes('receipt-service')) {
+          throw new Error('scan_layer_exploded');
+        }
+        return execGitStrict;
+      },
+    };
+    const resThrow = await getTopbarVerifyLandStatus({ cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir }, throwingScanOpts);
+    assert.equal(resThrow.ok, true);
+    assert.equal(resThrow.collisionScanStatus, 'failed');
+    assert.equal(resThrow.collisionScanFailed, true);
+    assert.equal(resThrow.collisionScanError, 'scan_layer_exploded');
+    assert.equal(resThrow.fromCache, false);
+
+    const resAfterThrow = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, now: t0 + 3000 }
+    );
+    assert.equal(resAfterThrow.fromCache, false, 'thrown collision scan must skip verify-land cache');
+    assert.equal(resAfterThrow.collisionScanStatus, 'ok');
+
+    // 3. landWorktreeFromReceipt sets cleanupWarning:'worktree_check_failed' and keeps worktree intact when post-land list fails
+    let interceptPostLandList = false;
+    const origStatSync = fs.statSync.bind(fs);
+    const mainReal = fs.realpathSync(sb.repoDir);
+    t.mock.method(fs, 'statSync', (p, ...rest) => {
+      if (interceptPostLandList && typeof p === 'string' && path.resolve(p) === mainReal) {
+        interceptPostLandList = false;
+        return undefined;
+      }
+      return origStatSync(p, ...rest);
+    });
+    const landExecGit = async (absDir, args, gitOpts) => {
+      const res = await execGitStrict(absDir, args, gitOpts);
+      if (Array.isArray(args) && args[0] === 'rev-parse' && args[2] === 'HEAD^{tree}') {
+        interceptPostLandList = true;
+      }
+      return res;
+    };
+    const landRes = await landWorktreeFromReceipt(
+      { repoRoot: sb.repoDir, worktreePath: sb.wtDir, mode: 'merge', expectedHeadSha: wtHead, removeWorktree: true },
+      { stateDir, convWtDir, authorizedDirs: [sb.repoDir], allowUnregistered: true, activeConversationCids: [], execGit: landExecGit }
+    );
+    assert.equal(landRes.ok, true, landRes.error);
+    assert.equal(landRes.worktreeRemoved, false);
+    assert.equal(landRes.branchDeleted, false);
+    assert.equal(landRes.cleanupWarning, 'worktree_check_failed');
+    assert.equal(fs.existsSync(sb.wtDir), true, 'worktree must not be blindly removed when post-land worktree listing fails');
+  } finally {
+    resetVerifyLandCache();
+    resetInboxGitCache();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

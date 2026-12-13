@@ -136,8 +136,11 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactHighWaterTokens: 0,
   autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-  // Compaction Handoff & Deterministic Locks
+  // Compaction Handoff, Conversation Memory & Deterministic Locks
   anchorsMode: 'semi',
+  conversationMemoryEnabled: true,
+  learnFromCorrectionsEnabled: true,
+  ruleHealthChecksEnabled: true,
   // Fleet Delegation & Verify/Land Signal
   fleetDelegationEnabled: true,
   fastIoRulesEnabled: true,
@@ -559,6 +562,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactEosLeakGuard: boolOr('autoCompactEosLeakGuard', def.autoCompactEosLeakGuard !== false),
     autoCompactTriggers,
     anchorsMode,
+    conversationMemoryEnabled: boolOr('conversationMemoryEnabled', def.conversationMemoryEnabled !== false),
+    learnFromCorrectionsEnabled: boolOr('learnFromCorrectionsEnabled', def.learnFromCorrectionsEnabled !== false),
+    ruleHealthChecksEnabled: boolOr('ruleHealthChecksEnabled', def.ruleHealthChecksEnabled !== false),
     fleetDelegationEnabled: boolOr('fleetDelegationEnabled', def.fleetDelegationEnabled !== false),
     fastIoRulesEnabled: boolOr('fastIoRulesEnabled', def.fastIoRulesEnabled !== false),
     fleetVerifyMode,

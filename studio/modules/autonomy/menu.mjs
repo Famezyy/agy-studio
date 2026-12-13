@@ -266,7 +266,7 @@ export function createAutonomyMenuController({
         if (!cb || !menuEl?.contains?.(cb)) return;
         const optKey = cb.getAttribute('data-agy-handoff-opt') || '';
         const curCid = getActiveRouteCid();
-        if (curCid && (optKey === 'archiveParent' || optKey === 'retireSchedules' || optKey === 'syncDocDrift')) {
+        if (curCid && (optKey === 'archiveParent' || optKey === 'retireSchedules')) {
           handoffController?.patchHandoffOptions?.(curCid, { [optKey]: Boolean(cb.checked) });
         }
       });

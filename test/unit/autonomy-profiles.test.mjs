@@ -1271,6 +1271,11 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
       statusPayload = { ...statusPayload, headShortSha: '3333333', canLand: true, verificationState: 'passed' };
       await vl.refreshForCid('conv-vl-1', { force: true });
       assert.equal(vl.getSignal('conv-vl-1').active, true, 'new head SHA clears prior dismiss');
+      // Fail-closed: collisionScanFailed emits statusKind 'scan_failed' (never 'ready')
+      statusPayload = { ...statusPayload, headShortSha: '4444444', canLand: true, collisions: [], collisionScanStatus: 'failed', collisionScanFailed: true };
+      await vl.refreshForCid('conv-vl-1', { force: true });
+      assert.equal(vl.getSignal('conv-vl-1').statusKind, 'scan_failed');
+      assert.equal(vl.getSignal('conv-vl-1').collisionScanFailed, true);
     } finally {
       vl.dispose();
       studioPrefs.dispose();
@@ -1540,7 +1545,7 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
         phase: 'EXECUTING',
         ancestors: [{ cid: 'hop-0', title: 'Root', hopIndex: 0 }],
         hopIndex: 1,
-        options: { archiveParent: true, retireSchedules: true, syncDocDrift: true },
+        options: { archiveParent: true, retireSchedules: true },
         activeParentSchedules: [{ taskId: `${cid}/task-1`, summary: 'cron' }],
       }),
     };
