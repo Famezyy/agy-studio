@@ -726,8 +726,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       { studioPrefs: mockStudioPrefs, state: directState, L: (zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(l2ModelsHtml, /data-ms-seg-val="codex"/);
-  assert.match(l2ModelsHtml, /data-ms-seg-val="opus"/);
+  assert.match(l2ModelsHtml, /data-ms-nav="models-opus-gate"/);
+  assert.match(l2ModelsHtml, /Suggest · Codex/);
+  assert.doesNotMatch(l2ModelsHtml, /data-ms-seg-key="opusGateModel"/);
   assert.doesNotMatch(l2ModelsHtml, /data-ms-seg-val="carbon"/);
   assert.match(l2ModelsHtml, /data-ms-key="codexPluginEnabled"/);
   assert.match(l2ModelsHtml, /data-ms-key="codexExecEnabled"/);
@@ -754,6 +755,8 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.match(l3GateHtml, /data-ms-seg-val="opus"/);
   assert.match(l3GateHtml, /data-ms-seg-val="codex"/);
   assert.match(l3GateHtml, /data-ms-seg-val="split"/);
+  assert.match(l3GateHtml, /Codex uses its own rate limits/);
+  assert.doesNotMatch(l3GateHtml, /opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/);
   assert.doesNotMatch(l3GateHtml, /data-ms-seg-val="carbon"/);
   assert.doesNotMatch(l3GateHtml, /opusGateCarbonFallback/);
   assert.doesNotMatch(l3GateHtml, /codexPluginEnabled/);
@@ -767,8 +770,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(l1SplitHtml, /data-ms-seg-val="split"/);
-  assert.match(l1SplitHtml, /Split · Opus\+Codex/);
+  assert.match(l1SplitHtml, /data-ms-nav="models-opus-gate"/);
+  assert.match(l1SplitHtml, /Route automatically/);
+  assert.doesNotMatch(l1SplitHtml, /data-ms-seg-key="opusGateModel"/);
 
   const l3RelayTelHtml = renderToHtml(
     renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, {
@@ -777,7 +781,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     })
   );
   assert.match(l3RelayTelHtml, /crs · Relay/);
-  assert.match(l3RelayTelHtml, /7d: 4 runs · ~\$1\.25/);
+  assert.match(l3RelayTelHtml, /Last 7 days: 4 runs · ~\$1\.25/);
   assert.doesNotMatch(l3RelayTelHtml, /19 runs/);
 
   const l1Html = renderToHtml(
@@ -788,7 +792,8 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (zh, en) => `${zh}|${en}`, doc: viewDoc }
     )
   );
-  assert.match(l1Html, /data-ms-seg-val="codex"/);
+  assert.match(l1Html, /data-ms-nav="models-opus-gate"/);
+  assert.match(l1Html, /Codex/);
   assert.doesNotMatch(l1Html, /data-ms-seg-val="carbon"/);
   assert.match(l1Html, /模型与协同\|Models &amp; Agents/);
 
@@ -876,17 +881,12 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       });
 
       renderSettings('/tmp/active-ws', 'models');
+      assert.equal(settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]'), null, 'codexExecEnabled hidden when both flags off');
       rpcCalls.length = 0;
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, true);
       assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
-
-      renderSettings('/tmp/active-ws', 'models');
-      settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
-      await tick();
-      assert.equal(studioPrefs.get().codexPluginEnabled, false);
-      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       rpcCalls.length = 0;
       renderSettings('/tmp/active-ws', 'models');
@@ -894,6 +894,15 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       await tick();
       assert.equal(studioPrefs.get().codexExecEnabled, true);
       assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
+
+      rpcCalls.length = 0;
+      renderSettings('/tmp/active-ws', 'models');
+      settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().codexPluginEnabled, false);
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
+      renderSettings('/tmp/active-ws', 'models');
+      assert.ok(settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]'), 'codexExecEnabled stays visible while true even if plugin toggled off');
 
       let mockStatus = {
         ok: true, codexAvailable: true, codexVersion: 'codex-cli 0.26.0', provider: 'openai', isThirdPartyRelay: false,
@@ -966,7 +975,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.equal(saveCall.payload.baseUrl, 'https://custom-relay.example.com/v1');
       assert.equal(saveCall.payload.apiKey, ['sk', 'ui-save-secret'].join('-'));
       assert.equal(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').value, '');
-      assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Credential saved securely/);
+      assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Key saved \(leave blank to keep\)/);
       assert.equal(updatedEventCount, 1);
       assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.forceRefresh === true));
 
@@ -1003,7 +1012,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, ['/tmp/active-ws']);
       renderSettings('/tmp/active-ws');
       const toggleRemoveBtn = settingsRoot.querySelector('[data-ms-action="codex-toggle-current-repo"]');
-      assert.match(toggleRemoveBtn.textContent, /Remove Current Repo/);
+      assert.match(toggleRemoveBtn.textContent, /Remove current repo/);
       toggleRemoveBtn.click();
       await tick();
       assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, []);

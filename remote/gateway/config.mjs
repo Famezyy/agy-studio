@@ -430,5 +430,14 @@ export function clearPairing({ remoteDir = null } = {}) {
   const { pairingFile } = getRemotePaths(remoteDir);
   try {
     fs.rmSync(pairingFile, { force: true });
-  } catch {}
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return true;
+    throw err;
+  }
+}
+
+export function withPairingLock(fn, { remoteDir = null, staleMs = 5000, timeoutMs = 3000 } = {}) {
+  const { pairingFile } = getRemotePaths(remoteDir);
+  return withDevicesLock(fn, { remoteDir, lockFile: `${pairingFile}.lock`, staleMs, timeoutMs });
 }

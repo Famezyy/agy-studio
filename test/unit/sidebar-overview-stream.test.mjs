@@ -499,7 +499,7 @@ test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar pro
     assert.equal(prevEl?.getAttribute('data-hide-thinking'), '1');
     assert.ok(streamEl.querySelector('.agy-ms-sp-prose'));
     assert.ok(streamEl.querySelector('.agy-ms-sp-action.is-summary'));
-    assert.match(streamEl.textContent || '', /Explored files, Edited file, Ran command · 28s/);
+    assert.match(streamEl.textContent || '', /Explored, edited, ran command · 28s/);
     assert.doesNotMatch(streamEl.textContent || '', /Worked for 28s · Explored/);
     assert.equal(streamEl.querySelector('.agy-ms-sp-think'), null);
 

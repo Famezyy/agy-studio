@@ -274,7 +274,7 @@ export function createSettingsHostModule(rt) {
       settingsRightRef.appendChild(panel);
       settingsPanelEl = panel;
     }
-    settingsPanelEl.setAttribute('aria-label', L('界面增强设置', 'UI Enhancements Settings'));
+    settingsPanelEl.setAttribute('aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
     settingsPanelEl.hidden = false;
     settingsRightRef.scrollTop = 0;
     rt.scheduleSync(['settings'], true);
@@ -283,11 +283,11 @@ export function createSettingsHostModule(rt) {
   function updateSettingsNavLabel() {
     if (settingsNavBtn) {
       const span = settingsNavBtn.querySelector('span');
-      if (span) setLeafText(span, L('界面增强', 'UI Enhancements'));
-      else setChildren(settingsNavBtn, h('span', { className: 'truncate' }, L('界面增强', 'UI Enhancements')));
+      if (span) setLeafText(span, L('AGY Studio 设置', 'AGY Studio Settings'));
+      else setChildren(settingsNavBtn, h('span', { className: 'truncate' }, L('AGY Studio 设置', 'AGY Studio Settings')));
     }
     if (settingsPanelEl) {
-      settingsPanelEl.setAttribute('aria-label', L('界面增强设置', 'UI Enhancements Settings'));
+      settingsPanelEl.setAttribute('aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
     }
   }
 
@@ -366,7 +366,7 @@ export function createSettingsHostModule(rt) {
     btn.type = 'button';
     btn.setAttribute('data-testid', 'settings-nav-item-ClaudeUX');
     btn.className = (anchorBtn.className || '').replace(/\bbg-sidebar-secondary\b/g, 'hover:bg-sidebar-muted');
-    setChildren(btn, h('span', { className: 'truncate' }, L('界面增强', 'UI Enhancements')));
+    setChildren(btn, h('span', { className: 'truncate' }, L('AGY Studio 设置', 'AGY Studio Settings')));
     btn.addEventListener('click', () => openClaudeUxSettingsPane());
     navWrap.appendChild(btn);
 

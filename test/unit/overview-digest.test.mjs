@@ -36,11 +36,11 @@ test('overview-digest: Workspace Hygiene v2 zero-DOM defaults, badge===rows inva
     const wsEnHost = wsDoc.createElement('div');
     wsEnHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: true }, { modules: {} }, { state: {}, L: (_z, e) => e, doc: wsDoc }));
     assert.ok(wsEnHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'));
-    assert.match(wsEnHost.textContent || '', /Overview Workspace Hygiene/);
+    assert.match(wsEnHost.textContent || '', /Overview workspace hygiene/);
 
     const wsZhHost = wsDoc.createElement('div');
     wsZhHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: false }, { modules: {} }, { state: {}, L: (z) => z, doc: wsDoc }));
-    assert.match(wsZhHost.textContent || '', /Overview 工作区整理/);
+    assert.match(wsZhHost.textContent || '', /概览工作区整理/);
   } finally {
     wsDom.window.close();
   }

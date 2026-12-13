@@ -10,6 +10,7 @@ import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import { resolveCanonicalRpcAction } from '../../../studio/shared/rpc-contract.mjs';
 import {
   ALLOWED_TRANSPORT_SET,
+  clearPairing,
   DEFAULT_REMOTE_CONFIG,
   getRemotePaths,
   loadOrCreateGatewayIdentity,
@@ -20,8 +21,10 @@ import {
   readDeviceLastSeen,
   readDevices,
   readJsonSafe,
+  readPairing,
   saveRemoteConfig,
   withDevicesLock,
+  withPairingLock,
   writeDevices,
   writePairing,
 } from '../../../remote/gateway/config.mjs';
@@ -50,6 +53,31 @@ export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
 
 const VALID_PAIR_ROLES = new Set(['observe', 'steer']);
 const DEFAULT_PWA_DIST_DIR = path.join(REPO_ROOT, 'remote', 'pwa', 'dist');
+const PAIRING_INVALIDATING_CONFIG_KEYS = [
+  'enabled', 'transport', 'port', 'publicUrl', 'allowedHosts', 'allowedOrigins',
+  'proxyLocation', 'proxyListenIp', 'proxyPeerIp', 'proxyToken',
+  'cfAccessTeamDomain', 'cfAccessAud', 'tailscaleAllowedUsers',
+];
+const pairingEpochByFile = new Map();
+const configSaveQueueByFile = new Map();
+
+function bumpPairingEpoch(remoteDir) {
+  const key = getRemotePaths(remoteDir).pairingFile;
+  const epoch = (pairingEpochByFile.get(key) || 0) + 1;
+  pairingEpochByFile.set(key, epoch);
+  return { key, epoch };
+}
+
+function withConfigSaveQueue(remoteDir, fn) {
+  const key = getRemotePaths(remoteDir).configFile;
+  const prev = configSaveQueueByFile.get(key) || Promise.resolve();
+  const run = prev.then(fn);
+  const tail = run.then(() => {}, () => {}).finally(() => {
+    if (configSaveQueueByFile.get(key) === tail) configSaveQueueByFile.delete(key);
+  });
+  configSaveQueueByFile.set(key, tail);
+  return run;
+}
 
 function execFileAsync(bin, args, timeoutMs = 1000) {
   return new Promise((resolve) => {
@@ -416,7 +444,12 @@ export async function getRemoteControlStatus(opts = {}) {
   };
 }
 
-export async function saveRemoteControlConfig(payload = {}, opts = {}) {
+export function saveRemoteControlConfig(payload = {}, opts = {}) {
+  const remoteDir = opts.remoteDir || null;
+  return withConfigSaveQueue(remoteDir, () => saveRemoteControlConfigImpl(payload, opts));
+}
+
+async function saveRemoteControlConfigImpl(payload = {}, opts = {}) {
   const remoteDir = opts.remoteDir || null;
   const cur = loadSafeRemoteConfig(remoteDir);
   const next = {
@@ -537,6 +570,15 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
     }
   }
 
+  if (PAIRING_INVALIDATING_CONFIG_KEYS.some((k) => Object.prototype.hasOwnProperty.call(payload, k))) {
+    bumpPairingEpoch(remoteDir);
+    try {
+      await withPairingLock(() => clearPairing({ remoteDir }), { remoteDir });
+    } catch (err) {
+      return { ok: false, error: err?.code || 'pairing_clear_failed' };
+    }
+  }
+
   saveRemoteConfig(next, { remoteDir });
 
   if (typeof opts.onConfigChanged === 'function') {
@@ -554,6 +596,30 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
 
 export async function createRemotePairing(payload = {}, opts = {}) {
   const remoteDir = opts.remoteDir || null;
+  if (payload?.clear === true) {
+    const matchCode = typeof payload.code === 'string' ? payload.code.trim() : '';
+    if (matchCode) {
+      try {
+        return await withPairingLock(() => {
+          const cur = readPairing({ remoteDir });
+          if (cur?.code === matchCode) {
+            clearPairing({ remoteDir });
+            return { ok: true, cleared: true, matched: true };
+          }
+          return { ok: true, cleared: false, matched: false };
+        }, { remoteDir });
+      } catch (err) {
+        return { ok: false, cleared: false, error: err?.code || 'pairing_clear_failed' };
+      }
+    }
+    bumpPairingEpoch(remoteDir);
+    try {
+      await withPairingLock(() => clearPairing({ remoteDir }), { remoteDir });
+      return { ok: true, cleared: true };
+    } catch (err) {
+      return { ok: false, cleared: false, error: err?.code || 'pairing_clear_failed' };
+    }
+  }
   const role = typeof payload.role === 'string' ? payload.role.trim() : 'observe';
   if (!VALID_PAIR_ROLES.has(role)) {
     return { ok: false, error: 'invalid_role' };
@@ -563,6 +629,7 @@ export async function createRemotePairing(payload = {}, opts = {}) {
     return { ok: false, error: 'invalid_ttl' };
   }
 
+  const { key: epochKey, epoch: myEpoch } = bumpPairingEpoch(remoteDir);
   const nowTs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const cfg = loadSafeRemoteConfig(remoteDir);
   const gwInfo = await readGatewayRuntimeInfo(remoteDir, opts);
@@ -570,16 +637,23 @@ export async function createRemotePairing(payload = {}, opts = {}) {
   const code = crypto.randomBytes(8).toString('hex').toUpperCase();
   const expiresAt = nowTs + ttlRaw * 1000;
 
-  writePairing(
-    {
-      code,
-      expiresAt,
-      role,
-      gatewayFingerprint: identity.gatewayFingerprint,
-      createdAt: nowTs,
-    },
-    { remoteDir }
-  );
+  const wrote = await withPairingLock(() => {
+    if (pairingEpochByFile.get(epochKey) !== myEpoch) return false;
+    writePairing(
+      {
+        code,
+        expiresAt,
+        role,
+        gatewayFingerprint: identity.gatewayFingerprint,
+        createdAt: nowTs,
+      },
+      { remoteDir }
+    );
+    return true;
+  }, { remoteDir });
+  if (!wrote) {
+    return { ok: false, error: 'pairing_superseded', superseded: true };
+  }
 
   const port = gwInfo.port || cfg.port || 18791;
   const localUrl = `http://127.0.0.1:${port}/#pair=${encodeURIComponent(code)}`;

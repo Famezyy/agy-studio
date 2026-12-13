@@ -1,5 +1,5 @@
 /**
- * Static UI Constants, Pure-DOM SVG Icons & Preview Sample Definitions for MAGA Studio Settings.
+ * Static UI Constants, Pure-DOM SVG Icons & Preview Sample Definitions for AGY Studio Settings.
  */
 import { svgEl } from '../../shared/dom-kit.mjs';
 
@@ -8,6 +8,26 @@ export const DRAWER_ID = 'agy-maga-settings-drawer';
 export const ROOT_ID = 'agy-maga-settings-root';
 export const NAV_WRAP_ID = 'ag-claude-ux-settings-nav';
 export const PANEL_ID = 'ag-claude-ux-settings-panel';
+
+export const STUDIO_BRAND_NAME = 'AGY Studio';
+export const PREVIEW_THINKING_SAMPLE = Object.freeze([
+  '思考 · 正在检查鉴权中间件与会话过期逻辑…',
+  'Thinking · Checking auth middleware & session expiry…',
+]);
+export const PREVIEW_NEW_BADGE_LABEL = Object.freeze(['新', 'New']);
+export const CJK_SCALE_COPY = Object.freeze({
+  title: Object.freeze(['中文字号比例', 'Chinese text scale']),
+  desc: Object.freeze([
+    '调整中文与英文混排时的视觉字号比例（95% 为默认）',
+    'Balances Chinese glyph size alongside Latin text (95% default)',
+  ]),
+});
+export const REPO_PATH_PLACEHOLDER = Object.freeze(['输入仓库文件夹路径', 'Enter repository folder path']);
+export const CONFIG_DIR_LABEL = Object.freeze(['本地应用配置目录', 'local app data directory']);
+
+export function formatBrandVersionLabel(version) {
+  return version && version !== '0.0.0' ? `${STUDIO_BRAND_NAME} v${version}` : STUDIO_BRAND_NAME;
+}
 
 function buildStrokeSvg(attrs, shapes, doc) {
   return svgEl(
@@ -160,14 +180,14 @@ export const APPEARANCE_WALLPAPER_PRESETS = Object.freeze([
   ['wp-04', '澄澈海风', 'Azure Breeze'],
   ['wp-05', '紫藤月影', 'Wisteria Moon'],
   ['wp-06', '极光雪境', 'Aurora Snow'],
-  ['wp-07', '晨光花房', 'Morning Moss'],
+  ['wp-07', '晨光花房', 'Morning Conservatory'],
   ['wp-08', '绯红竹林', 'Crimson Bamboo'],
   ['wp-09', '银河列车', 'Galaxy Express'],
   ['wp-10', '琥珀咖啡馆', 'Amber Cafe'],
 ]);
 
 export const APPEARANCE_ACCENT_PRESETS = Object.freeze([
-  ['default', '默认蓝', 'Default', '#2F75C3'],
+  ['default', '默认蓝', 'Default blue', '#2F75C3'],
   ['terracotta', '暖陶', 'Terracotta', '#C96442'],
   ['indigo', '靛蓝', 'Indigo', '#4F46E5'],
   ['emerald', '松绿', 'Emerald', '#059669'],
@@ -205,10 +225,10 @@ export const TIER_NAMES = {
 
 export const PREVIEW_MODEL_LIST = [
   ['Gemini 4 Neon', 'Neon', 'high'],
-  ['Gemini 4 Carbon', 'Carbon', 'high'],
+  ['Gemini 4 Carbon', 'Carbon', 'medium'],
   ['Gemini 4 Argon', 'Argon', 'medium'],
-  ['Gemini 4 Hydrogen', 'Hydrogen', 'high'],
-  ['Claude Opus 5.5', 'Opus', 'high'],
+  ['Gemini 4 Hydrogen', 'Hydrogen', 'medium'],
+  ['Claude Opus 5.5', 'Opus', 'medium'],
 ];
 
 export const PREVIEW_SAMPLE_GROUPS = {

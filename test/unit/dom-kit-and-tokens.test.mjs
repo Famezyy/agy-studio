@@ -649,10 +649,10 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
       ['split', '智能分流', 'Split (Opus + Codex)'],
     ]);
     assert.deepEqual(getViewMeta('models', (zh) => zh), { title: '模型与协同', parent: 'AGY Studio 设置' });
-    assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'GPT / Codex Channel & Auth', parent: 'Models & Agents' });
+    assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'GPT / Codex Connection & Sign-in', parent: 'Models & Agents' });
     assert.deepEqual(getViewMeta('models-theme', (_z, en) => en), { title: 'Capsule & Effort Bar UI', parent: 'Models & Agents' });
-    assert.deepEqual(getViewMeta('models-opus-gate', (_z, en) => en), { title: 'Review Checkpoints & Floors', parent: 'Models & Agents' });
-    assert.deepEqual(getViewMeta('stream-auto-compact', (_z, en) => en), { title: 'Auto-Compact', parent: 'Conversation & Stream' });
+    assert.deepEqual(getViewMeta('models-opus-gate', (_z, en) => en), { title: 'Review Settings', parent: 'Models & Agents' });
+    assert.deepEqual(getViewMeta('stream-auto-compact', (_z, en) => en), { title: 'Context Compaction', parent: 'Conversation and steps' });
 
     const gateHost = doc.createElement('div');
     gateHost.appendChild(renderL3OpusGate({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
@@ -661,4 +661,30 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
 
     rt.dispose();
   });
+});
+
+test('domSignature redacts password, data-ms-sensitive, API key, proxyToken and sensitive textarea values', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const doc = dom.window.document;
+  try {
+    const pw = h('input', { doc, type: 'password', value: 'sk-secret-pw-1' });
+    const aiKey = h('input', { doc, type: 'text', 'data-ms-ai-input': 'apiKey', value: 'AIza-secret-ai-2' });
+    const codexKey = h('input', { doc, type: 'text', 'data-ms-codex-input': 'apiKey', value: 'sk-secret-codex-3' });
+    const proxyTok = h('input', { doc, type: 'text', 'data-ms-remote-input': 'proxyToken', value: 'tok-secret-proxy-4' });
+    const sensTa = h('textarea', { doc, 'data-ms-sensitive': '1' }, 'secret-textarea-body-5');
+    sensTa.value = 'secret-textarea-body-5';
+    const plain = h('input', { doc, type: 'text', value: 'visible-plain-val' });
+
+    const container = h('div', { doc }, pw, aiKey, codexKey, proxyTok, sensTa, plain);
+    const sig = domSignature(container);
+    for (const secret of ['sk-secret-pw-1', 'AIza-secret-ai-2', 'sk-secret-codex-3', 'tok-secret-proxy-4', 'secret-textarea-body-5']) {
+      assert.equal(sig.includes(secret), false, `domSignature must redact ${secret}`);
+    }
+    assert.match(sig, /\[redacted\]/);
+    assert.ok(sig.includes('visible-plain-val'), 'non-sensitive inputs still participate in domSignature');
+    plain.value = 'updated-plain-val';
+    assert.notEqual(domSignature(container), sig, 'changing non-sensitive input changes domSignature');
+  } finally {
+    dom.window.close();
+  }
 });

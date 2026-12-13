@@ -12,6 +12,7 @@ import {
   readPairing,
   updateDeviceLastSeen,
   withDevicesLock,
+  withPairingLock,
   writeDevices,
 } from './config.mjs';
 
@@ -168,7 +169,10 @@ export function createAuthManager({
     const expiresAtMs = parseTimestampMs(pairing.expiresAt);
     const ts = now();
     if (!Number.isFinite(expiresAtMs) || ts > expiresAtMs) {
-      clearPairing({ remoteDir });
+      await withPairingLock(() => {
+        const cur = readPairing({ remoteDir });
+        if (cur?.code === pairing.code) clearPairing({ remoteDir });
+      }, { remoteDir }).catch(() => {});
       const f = recordFailure(clientKey, 'pairing_expired');
       audit?.append('pair_failed', { reason: 'pairing_expired', clientKey, failedCount: f.count });
       return { ok: false, status: 401, error: 'pairing_expired' };
@@ -200,17 +204,54 @@ export function createAuthManager({
       return { ok: false, status: 400, error: 'turbo_acknowledgement_required' };
     }
 
-    // Consume single-use pairing code immediately before writing device
-    clearPairing({ remoteDir });
+    // Atomically re-verify and consume single-use pairing code under cross-process pairing lock
+    const consumed = await withPairingLock(
+      () => {
+        const cur = readPairing({ remoteDir });
+        if (!cur || typeof cur.code !== 'string' || !cur.code) {
+          return { ok: false, status: 401, error: 'no_active_pairing' };
+        }
+        const curExp = parseTimestampMs(cur.expiresAt);
+        const curTs = now();
+        if (!Number.isFinite(curExp) || curTs > curExp) {
+          try {
+            clearPairing({ remoteDir });
+          } catch {}
+          return { ok: false, status: 401, error: 'pairing_expired' };
+        }
+        const curDigest = crypto.createHash('sha256').update(String(cur.code).trim(), 'utf8').digest();
+        if (!crypto.timingSafeEqual(providedDigest, curDigest)) {
+          return { ok: false, status: 401, error: 'invalid_pairing_code' };
+        }
+        try {
+          clearPairing({ remoteDir });
+        } catch {
+          return { ok: false, status: 500, error: 'pairing_consume_failed' };
+        }
+        return { ok: true, pairing: cur, ts: curTs };
+      },
+      { remoteDir }
+    );
+    if (!consumed.ok) {
+      const status = consumed.status || 401;
+      if (status === 401) {
+        const f = recordFailure(clientKey, consumed.error);
+        audit?.append('pair_failed', { reason: consumed.error, clientKey, failedCount: f.count });
+      } else {
+        audit?.append('pair_failed', { reason: consumed.error, clientKey });
+      }
+      return { ok: false, status, error: consumed.error };
+    }
 
-    const role = ALLOWED_ROLE_SET.has(pairing.role) ? pairing.role : 'observe';
+    const role = ALLOWED_ROLE_SET.has(consumed.pairing.role) ? consumed.pairing.role : 'observe';
+    const createdTs = consumed.ts;
     const device = {
       deviceId: crypto.randomUUID(),
       name: deviceName,
       role,
       publicKeyJwk: cleanJwk,
-      createdAt: ts,
-      lastSeenAt: ts,
+      createdAt: createdTs,
+      lastSeenAt: createdTs,
       revokedAt: null,
       turboAcknowledged,
     };
@@ -225,7 +266,7 @@ export function createAuthManager({
     );
 
     try {
-      updateDeviceLastSeen(device.deviceId, ts, { remoteDir });
+      updateDeviceLastSeen(device.deviceId, createdTs, { remoteDir });
     } catch {}
     clearFailures(clientKey);
 

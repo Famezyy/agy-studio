@@ -1,5 +1,5 @@
 /**
- * Interactive Shadow DOM Live Preview Controller for MAGA Settings (Effort Bar + Orchestrator + Capsule Pill).
+ * Interactive Shadow DOM Live Preview Controller for AGY Studio Settings (Effort Bar + Orchestrator + Capsule Pill).
  */
 import { h } from '../../shared/dom-kit.mjs';
 import {
@@ -67,7 +67,7 @@ export function createFxPreviewController({
     styleEl.textContent = [
       shadowCss || '',
       ':host { display: block; width: 100%; }',
-      '.agy-fx-stage { display: flex; flex-direction: column; width: 100%; font-family: var(--font-sans, "Google Sans Flex", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif); }',
+      '.agy-fx-stage { display: flex; flex-direction: column; width: 100%; font-family: var(--font-sans, "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif); }',
       '.agy-fx-stage > :is(.agy-effort, .dk-orch-slot) { contain: inline-size; }',
       '.agy-fx-stage .dk-orch-slot { margin: 4px 0 2px !important; padding: 0 !important; }',
       '.agy-fx-stage .dk-orch-slot[data-style="dock"] { margin: 4px 0 0 !important; }',
@@ -140,8 +140,10 @@ export function createFxPreviewController({
     const secondaryModel = activeModel === 'Claude Opus 5.5' ? 'Gemini 4 Neon' : 'Claude Opus 5.5';
     const activeAccent = dotColorSafe(activeModel);
     const secAccent = dotColorSafe(secondaryModel);
-    const activeTier = extractPreviewTierName(state.fxPreviewSelectedByModel[activeModel], 'High');
-    const secTier = extractPreviewTierName(state.fxPreviewSelectedByModel[secondaryModel], 'Medium');
+    const activeDefaultTier = /\bneon\b/i.test(activeModel) ? 'High' : 'Medium';
+    const secDefaultTier = /\bneon\b/i.test(secondaryModel) ? 'High' : 'Medium';
+    const activeTier = extractPreviewTierName(state.fxPreviewSelectedByModel[activeModel], activeDefaultTier);
+    const secTier = extractPreviewTierName(state.fxPreviewSelectedByModel[secondaryModel], secDefaultTier);
     const showFxInPreview = Boolean(p.showEffortBar || state.fxStudioTab !== 'capsule');
 
     const railBtns = PREVIEW_MODEL_LIST.map(([name, shortLbl]) => {
@@ -169,7 +171,7 @@ export function createFxPreviewController({
       h(
         'div',
         { className: 'agy-ms-preview-hdr', doc },
-        h('span', { className: 'agy-ms-preview-cap', doc }, L('实时交互预览', 'Live Interactive Preview')),
+        h('span', { className: 'agy-ms-preview-cap', doc }, L('实时预览', 'Live preview')),
         h('span', { className: 'agy-ms-preview-sub', doc }, `${activeModel} · ${activeTier}`)
       ),
       h(
@@ -177,7 +179,7 @@ export function createFxPreviewController({
         { className: 'agy-ms-studio-split', doc },
         h(
           'div',
-          { className: 'agy-ms-model-rail', role: 'radiogroup', 'aria-label': L('预览模型元素', 'Preview model element'), doc },
+          { className: 'agy-ms-model-rail', role: 'radiogroup', 'aria-label': L('预览模型', 'Preview model'), doc },
           railBtns
         ),
         h(
@@ -199,7 +201,7 @@ export function createFxPreviewController({
                 !p.hideDefaultEffort
                   ? h('span', { className: 'agy-ms-prev-tier', style: { '--prev-accent': activeAccent }, doc }, activeTier)
                   : null,
-                !p.hideModelTags ? h('span', { className: 'agy-ms-prev-badge', doc }, 'New') : null
+                !p.hideModelTags ? h('span', { className: 'agy-ms-prev-badge', doc }, L('新', 'New')) : null
               ),
               createCheckSmIcon(doc)
             ),
@@ -221,7 +223,7 @@ export function createFxPreviewController({
             ),
             showFxInPreview ? h('div', { className: 'agy-ms-prev-fx-host agy-ms-fx-shadow-host', doc }) : null,
             !p.showEffortBar && state.fxStudioTab !== 'capsule'
-              ? h('div', { className: 'agy-ms-prev-hint', doc }, L('已在菜单中隐藏，当前仅作预览', 'Hidden in menu · preview only'))
+              ? h('div', { className: 'agy-ms-prev-hint', doc }, L('已在菜单中隐藏，此处仅作预览', 'Hidden in menu; preview only'))
               : null
           ),
           h(

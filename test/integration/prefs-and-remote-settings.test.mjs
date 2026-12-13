@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ const remViewMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules
 const remEventsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'remote-events.mjs')).href);
 const viewsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'views.mjs')).href);
 const gwConfigMod = await import(pathToFileURL(path.join(GW_DIR, 'config.mjs')).href);
+const authMod = await import(pathToFileURL(path.join(GW_DIR, 'auth.mjs')).href);
 
 function assertValidFormatBits(modules) {
   const size = modules.length;
@@ -236,6 +238,14 @@ test('Phase 3 settings-rpc manages config, Cloudflare/Tailscale fail-closed vali
     if (gwConfigMod.isPosixPermsEnforced()) {
       assert.equal(fs.lstatSync(path.join(remoteDir, 'pairing.json')).mode & 0o777, 0o600);
     }
+
+    // 4b. Clearing pairing via { clear: true } removes persisted pairing.json cleanly (direct + RPC dispatcher)
+    assert.equal(fs.existsSync(path.join(remoteDir, 'pairing.json')), true);
+    const cleared = await rpcMod.createRemotePairing({ clear: true }, { remoteDir });
+    assert.deepEqual(cleared, { ok: true, cleared: true });
+    assert.equal(fs.existsSync(path.join(remoteDir, 'pairing.json')), false);
+    const clearedAgain = await rpcMod.handleRemoteSettingsRpc('remote.pairing.create', { clear: true }, { remoteDir });
+    assert.deepEqual(clearedAgain, { ok: true, cleared: true });
 
     // 5. Device role update & revocation
     gwConfigMod.writeDevices(
@@ -697,4 +707,371 @@ test('manual newer user/config.json wins over stale ui-prefs.json during v3 migr
   fs.utimesSync(userConfigFile, future, future);
   const migrated = loadStudioPrefs({ ...paths, userConfigFile });
   assert.equal(migrated.uiModules.claudeUxProjects, false);
+});
+
+test('Remote pairing epoch fencing, scoped revocation, and config/toggle invalidation work end-to-end on disk', async (t) => {
+  const tmpDir = makeTempDir('agy-remote-pair-race-', t);
+  const remoteDir = path.join(tmpDir, 'remote');
+  const pwaDistDir = path.join(tmpDir, 'pwa-dist');
+  fs.mkdirSync(pwaDistDir, { recursive: true });
+  fs.writeFileSync(path.join(pwaDistDir, 'index.html'), '<!doctype html>', 'utf8');
+  fs.writeFileSync(path.join(pwaDistDir, 'app.js'), '// built', 'utf8');
+
+  // Seed live gateway PID file so createRemotePairing awaits opts.checkProcessCmd
+  gwConfigMod.writeGatewayPid({ remoteDir, port: 18791, pid: process.pid });
+
+  const gwCmd = 'node remote/gateway/server.mjs';
+  const baseOpts = {
+    remoteDir,
+    pwaDistDir,
+    hostCount: 1,
+    onConfigChanged: () => {},
+    fetchHealth: async () => 'ok',
+    checkProcessCmd: async () => gwCmd,
+  };
+
+  // 1a. Delayed steer pairing superseded by replacement observe QR aborts without overwriting pairing.json
+  let markSteerEntered = null;
+  const steerEntered = new Promise((resolve) => {
+    markSteerEntered = resolve;
+  });
+  let releaseSteerCmd = null;
+  const steerGate = new Promise((resolve) => {
+    releaseSteerCmd = resolve;
+  });
+
+  const delayedSteerPromise = rpcMod.handleRemoteSettingsRpc(
+    'remote.pairing.create',
+    { role: 'steer', ttlSec: 120 },
+    {
+      ...baseOpts,
+      checkProcessCmd: async () => {
+        markSteerEntered();
+        await steerGate;
+        return gwCmd;
+      },
+    }
+  );
+  await steerEntered;
+
+  const obsReplacement = await rpcMod.createRemotePairing({ role: 'observe', ttlSec: 120 }, baseOpts);
+  assert.equal(obsReplacement.ok, true);
+  assert.equal(obsReplacement.role, 'observe');
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, obsReplacement.code);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.role, 'observe');
+
+  releaseSteerCmd();
+  const delayedSteerRes = await delayedSteerPromise;
+  assert.deepEqual(delayedSteerRes, { ok: false, error: 'pairing_superseded', superseded: true });
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, obsReplacement.code, 'superseded steer must not overwrite replacement observe pairing');
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.role, 'observe');
+
+  // 1b. Steer completes first, observe replaces it, then scoped { clear: true, code } only revokes matching code
+  const steerFirst = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, baseOpts);
+  assert.equal(steerFirst.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, steerFirst.code);
+
+  const obsSecond = await rpcMod.createRemotePairing({ role: 'observe', ttlSec: 120 }, baseOpts);
+  assert.equal(obsSecond.ok, true);
+  assert.notEqual(obsSecond.code, steerFirst.code);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, obsSecond.code);
+
+  const staleClear = await rpcMod.handleRemoteSettingsRpc(
+    'remote.pairing.create',
+    { clear: true, code: steerFirst.code },
+    baseOpts
+  );
+  assert.deepEqual(staleClear, { ok: true, cleared: false, matched: false });
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, obsSecond.code, 'mismatched scoped clear must preserve newer observe pairing');
+
+  const matchingClear = await rpcMod.handleRemoteSettingsRpc(
+    'remote.pairing.create',
+    { clear: true, code: obsSecond.code },
+    baseOpts
+  );
+  assert.deepEqual(matchingClear, { ok: true, cleared: true, matched: true });
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null, 'matching scoped clear must remove pairing.json');
+
+  // 2. Saving connection config (transport/port) and toggling { enabled: false } both clear persisted pairing.json
+  const pairBeforeCfgSave = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, baseOpts);
+  assert.equal(pairBeforeCfgSave.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, pairBeforeCfgSave.code);
+
+  const cfgSaved = await rpcMod.saveRemoteControlConfig(
+    { enabled: true, transport: 'loopback', port: 18799 },
+    baseOpts
+  );
+  assert.equal(cfgSaved.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null, 'saving connection config must remove persisted pairing.json');
+
+  const pairBeforeToggle = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, baseOpts);
+  assert.equal(pairBeforeToggle.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, pairBeforeToggle.code);
+
+  const toggledOff = await rpcMod.handleRemoteSettingsRpc(
+    'remote.config.save',
+    { enabled: false },
+    baseOpts
+  );
+  assert.equal(toggledOff.ok, true);
+  assert.equal(toggledOff.config.enabled, false);
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null, 'toggling gateway enabled:false must remove persisted pairing.json');
+});
+
+test('Gateway completePairing re-verifies pairing atomically after getHealth and rejects replaced or cleared codes', async (t) => {
+  const tmpDir = makeTempDir('agy-remote-auth-race-', t);
+  const remoteDir = path.join(tmpDir, 'remote');
+  const pairOpts = { remoteDir, checkProcessCmd: async () => '' };
+  const publicKeyJwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
+
+  let onHealthEnter = null;
+  let healthGate = null;
+  const armHealthGate = () => {
+    let releaseHealth = null;
+    let enteredResolve = null;
+    const entered = new Promise((resolve) => {
+      enteredResolve = resolve;
+    });
+    healthGate = new Promise((resolve) => {
+      releaseHealth = resolve;
+    });
+    onHealthEnter = () => enteredResolve();
+    return { entered, release: (val = { globalPreset: 2 }) => releaseHealth(val) };
+  };
+
+  const auth = authMod.createAuthManager({
+    remoteDir,
+    getHealth: async () => {
+      onHealthEnter?.();
+      return await healthGate;
+    },
+  });
+
+  // (a) Steer pairing cleared and replaced with observe pairing while getHealth is pending
+  const steer = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, pairOpts);
+  assert.equal(steer.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, steer.code);
+
+  const gateA = armHealthGate();
+  const pairPromiseA = auth.completePairing({
+    code: steer.code,
+    deviceName: 'iPhone Steer Race',
+    publicKeyJwk,
+    turboAcknowledged: true,
+  });
+  await gateA.entered;
+
+  const clearedA = await rpcMod.createRemotePairing({ clear: true }, pairOpts);
+  assert.deepEqual(clearedA, { ok: true, cleared: true });
+  const obs = await rpcMod.createRemotePairing({ role: 'observe', ttlSec: 120 }, pairOpts);
+  assert.equal(obs.ok, true);
+  assert.equal(obs.role, 'observe');
+  assert.notEqual(obs.code, steer.code);
+
+  gateA.release({ globalPreset: 2 });
+  const resA = await pairPromiseA;
+  assert.deepEqual(resA, { ok: false, status: 401, error: 'invalid_pairing_code' });
+  assert.deepEqual(gwConfigMod.readDevices({ remoteDir }), []);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, obs.code, 'replacement observe QR must survive intact');
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.role, 'observe');
+
+  // (b) Clear-only (no replacement) while getHealth is pending
+  const gateB = armHealthGate();
+  const pairPromiseB = auth.completePairing({
+    code: obs.code,
+    deviceName: 'iPhone Clear Race',
+    publicKeyJwk,
+    turboAcknowledged: true,
+  });
+  await gateB.entered;
+
+  const clearedB = await rpcMod.createRemotePairing({ clear: true }, pairOpts);
+  assert.deepEqual(clearedB, { ok: true, cleared: true });
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null);
+
+  gateB.release({ globalPreset: 2 });
+  const resB = await pairPromiseB;
+  assert.deepEqual(resB, { ok: false, status: 401, error: 'no_active_pairing' });
+  assert.deepEqual(gwConfigMod.readDevices({ remoteDir }), []);
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null);
+});
+
+test('Scoped matching clear of older pairing code does not supersede an in-flight newer createRemotePairing', async (t) => {
+  const tmpDir = makeTempDir('agy-remote-scoped-clear-', t);
+  const remoteDir = path.join(tmpDir, 'remote');
+  gwConfigMod.writeGatewayPid({ remoteDir, port: 18791, pid: process.pid });
+
+  const gwCmd = 'node remote/gateway/server.mjs';
+  const baseOpts = {
+    remoteDir,
+    checkProcessCmd: async () => gwCmd,
+  };
+
+  const pair1 = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, baseOpts);
+  assert.equal(pair1.ok, true);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, pair1.code);
+
+  let markPair2Entered = null;
+  const pair2Entered = new Promise((resolve) => {
+    markPair2Entered = resolve;
+  });
+  let releasePair2Cmd = null;
+  const pair2Gate = new Promise((resolve) => {
+    releasePair2Cmd = resolve;
+  });
+
+  const pair2Promise = rpcMod.createRemotePairing(
+    { role: 'observe', ttlSec: 120 },
+    {
+      ...baseOpts,
+      checkProcessCmd: async () => {
+        markPair2Entered();
+        await pair2Gate;
+        return gwCmd;
+      },
+    }
+  );
+  await pair2Entered;
+
+  const scopedClear = await rpcMod.createRemotePairing({ clear: true, code: pair1.code }, baseOpts);
+  assert.deepEqual(scopedClear, { ok: true, cleared: true, matched: true });
+  assert.equal(gwConfigMod.readPairing({ remoteDir }), null);
+
+  releasePair2Cmd();
+  const pair2 = await pair2Promise;
+  assert.equal(pair2.ok, true, 'matching scoped clear of older code must not supersede newer in-flight pairing');
+  assert.notEqual(pair2.code, pair1.code);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, pair2.code);
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.role, 'observe');
+});
+
+test('Pairing revocation and consumption fail closed when deleting pairing.json throws EBUSY', async (t) => {
+  const tmpDir = makeTempDir('agy-remote-pair-ebusy-', t);
+  const remoteDir = path.join(tmpDir, 'remote');
+  let configChangedCalls = 0;
+  const pairOpts = {
+    remoteDir,
+    checkProcessCmd: async () => '',
+    onConfigChanged: () => {
+      configChangedCalls += 1;
+    },
+  };
+  const publicKeyJwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
+  const auth = authMod.createAuthManager({
+    remoteDir,
+    getHealth: async () => ({ globalPreset: 2 }),
+  });
+
+  // Seed initial disabled config on disk so we verify failed EBUSY save preserves previous config
+  const initCfg = await rpcMod.saveRemoteControlConfig({ enabled: false }, pairOpts);
+  assert.equal(initCfg.ok, true);
+  assert.equal(gwConfigMod.loadRemoteConfig({ remoteDir }).enabled, false);
+  configChangedCalls = 0;
+
+  // a) Create a steer pairing
+  const steer = await rpcMod.createRemotePairing({ role: 'steer', ttlSec: 120 }, pairOpts);
+  assert.equal(steer.ok, true);
+  assert.equal(steer.role, 'steer');
+  assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, steer.code);
+
+  const pairingFile = path.resolve(gwConfigMod.getRemotePaths(remoteDir).pairingFile);
+  const realRmSync = fs.rmSync;
+  fs.rmSync = function patchedRmSync(targetPath, ...args) {
+    if (path.resolve(String(targetPath)) === pairingFile) {
+      const err = new Error('EBUSY: resource busy or locked');
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return realRmSync.call(fs, targetPath, ...args);
+  };
+
+  try {
+    // b) Revocation must surface failure (not falsely report cleared: true)
+    const clearRes = await rpcMod.createRemotePairing({ clear: true, code: steer.code }, pairOpts);
+    assert.equal(clearRes.ok, false);
+    assert.equal(clearRes.cleared, false);
+    assert.equal(clearRes.error, 'EBUSY');
+    assert.equal(gwConfigMod.readPairing({ remoteDir })?.code, steer.code, 'pairing.json remains on disk after EBUSY');
+
+    // c) Both pairing attempts must fail closed BEFORE device registration
+    const firstAttempt = await auth.completePairing({
+      code: steer.code,
+      deviceName: 'dev1',
+      publicKeyJwk,
+      turboAcknowledged: true,
+    });
+    assert.deepEqual(firstAttempt, { ok: false, status: 500, error: 'pairing_consume_failed' });
+
+    const secondAttempt = await auth.completePairing({
+      code: steer.code,
+      deviceName: 'dev1',
+      publicKeyJwk,
+      turboAcknowledged: true,
+    });
+    assert.deepEqual(secondAttempt, { ok: false, status: 500, error: 'pairing_consume_failed' });
+    assert.equal(gwConfigMod.readDevices({ remoteDir }).length, 0, 'no device may be registered when pairing consumption fails');
+
+    // d) Config save invalidating pairing must fail closed BEFORE committing config changes
+    assert.equal(gwConfigMod.loadRemoteConfig({ remoteDir }).enabled, false);
+    const cfgSaveRes = await rpcMod.saveRemoteControlConfig({ enabled: true }, pairOpts);
+    assert.equal(cfgSaveRes.ok, false);
+    assert.equal(cfgSaveRes.error, 'EBUSY');
+    assert.equal(
+      gwConfigMod.loadRemoteConfig({ remoteDir }).enabled,
+      false,
+      'EBUSY during pairing clear must leave previous enabled:false config intact'
+    );
+    assert.equal(configChangedCalls, 0, 'EBUSY during pairing clear must not trigger gateway reconcile');
+  } finally {
+    fs.rmSync = realRmSync;
+  }
+});
+
+test('Concurrent saveRemoteControlConfig calls serialize per configFile and preserve both enabled:false and port updates', async (t) => {
+  const runCase = async (label, { contendPairingLock }) => {
+    const tmpDir = makeTempDir(`agy-remote-cfg-race-${label}-`, t);
+    const remoteDir = path.join(tmpDir, 'remote');
+    const opts = {
+      remoteDir,
+      checkProcessCmd: async () => '',
+      onConfigChanged: () => {},
+    };
+
+    const seed = await rpcMod.saveRemoteControlConfig({ enabled: true, transport: 'loopback', port: 18791 }, opts);
+    assert.equal(seed.ok, true);
+    assert.equal(gwConfigMod.loadRemoteConfig({ remoteDir }).enabled, true);
+    assert.equal(gwConfigMod.loadRemoteConfig({ remoteDir }).port, 18791);
+
+    let lockHolder = null;
+    if (contendPairingLock) {
+      let markAcquired = null;
+      const acquired = new Promise((resolve) => {
+        markAcquired = resolve;
+      });
+      lockHolder = gwConfigMod.withPairingLock(
+        async () => {
+          markAcquired();
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        },
+        { remoteDir }
+      );
+      await acquired;
+    }
+
+    const [resDisable, resPort] = await Promise.all([
+      rpcMod.saveRemoteControlConfig({ enabled: false }, opts),
+      rpcMod.saveRemoteControlConfig({ transport: 'loopback', port: 18799 }, opts),
+    ]);
+    if (lockHolder) await lockHolder;
+
+    assert.equal(resDisable.ok, true, `${label}: enabled:false save must return ok:true`);
+    assert.equal(resPort.ok, true, `${label}: port update save must return ok:true`);
+
+    const finalCfg = gwConfigMod.loadRemoteConfig({ remoteDir });
+    assert.equal(finalCfg.enabled, false, `${label}: final config must preserve enabled:false`);
+    assert.equal(finalCfg.port, 18799, `${label}: final config must preserve port:18799`);
+  };
+
+  await runCase('plain', { contendPairingLock: false });
+  await runCase('contended', { contendPairingLock: true });
 });

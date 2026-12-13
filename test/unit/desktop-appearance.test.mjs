@@ -733,7 +733,7 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
     const root = doc.getElementById('settings-root');
     const L = (_zh, en) => en;
 
-    assert.equal(getViewMeta('appearance-studio', L).title, 'Desktop Appearance Studio');
+    assert.equal(getViewMeta('appearance-studio', L).title, 'Desktop Appearance');
     assert.equal(getWallpaperLabel('none', L), 'Default Solid');
     assert.equal(getWallpaperLabel('wp-01', L), 'Starlight Neon');
     assert.equal(getAccentLabel('emerald', L), 'Emerald');

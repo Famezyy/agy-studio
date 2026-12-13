@@ -683,8 +683,8 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
       )
     );
     assert.match(l3InactiveHtml, /data-ms-wf-warn="true"/);
-    assert.match(l3InactiveHtml, /Guard inactive/);
-    assert.match(l3InactiveHtml, /Worktree · Repo Guard/);
+    assert.match(l3InactiveHtml, /Protection inactive/);
+    assert.match(l3InactiveHtml, /Worktree only · Repo rule/);
     assert.match(l3InactiveHtml, /prune-git-workflow-stale/);
     assert.match(l3InactiveHtml, /Blocked edit on main/);
 

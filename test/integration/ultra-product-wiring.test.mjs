@@ -194,7 +194,8 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
     )
   );
   assert.equal(splitHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="split"]')?.getAttribute('aria-checked'), 'true');
-  assert.match(splitHost.textContent || '', /Split · Opus\+Codex/);
+  assert.match(splitHost.textContent || '', /Route automatically/);
+  assert.match(splitHost.textContent || '', /plans use Opus High below; risky changes & errors use Codex/);
   settingsDom.window.close();
 
   const dirs = makeTempWorkspace('agy-pw-gate-');

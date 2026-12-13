@@ -10,9 +10,9 @@ import {
 import { renderActionBtn, renderNote, renderSectionL, renderSegRowL, renderTools } from './ui-primitives.mjs';
 
 const SLIDER_SPECS = [
-  ['appearanceWallpaperOpacity', '壁纸不透明度', 'Wallpaper Opacity', '控制背景壁纸可见强度', 'Background wallpaper intensity', 0, 100, '%', 35],
-  ['appearanceWallpaperBlur', '背景柔焦模糊', 'Background Blur', '仅模糊壁纸图层，正文与代码保持锐利', 'Blurred strictly on wallpaper layer; text stays crisp', 0, 32, 'px', 8],
-  ['appearanceWallpaperDim', '对比度遮罩', 'Contrast Scrim', '自动适配浅色/深色对比度保护文字', 'Adaptive light/dark scrim for crisp legibility', 0, 85, '%', 35],
+  ['appearanceWallpaperOpacity', '壁纸不透明度', 'Wallpaper opacity', '调整背景壁纸可见程度', 'Controls background wallpaper visibility', 0, 100, '%', 35],
+  ['appearanceWallpaperBlur', '背景模糊', 'Background blur', '仅模糊壁纸图层，文字与代码保持清晰', 'Blurs only the wallpaper layer while keeping text sharp', 0, 32, 'px', 8],
+  ['appearanceWallpaperDim', '对比度', 'Contrast', '自动适配浅色与深色背景，确保文字清晰可读', 'Balances light and dark backgrounds so text stays readable', 0, 85, '%', 35],
 ];
 
 const findLabel = (list, id, L, fallback) => {
@@ -27,7 +27,7 @@ export function getWallpaperLabel(wpId, L) {
 }
 
 export function getAccentLabel(accentId, L) {
-  return findLabel(APPEARANCE_ACCENT_PRESETS, accentId, L, L('默认蓝', 'Default'));
+  return findLabel(APPEARANCE_ACCENT_PRESETS, accentId, L, L('默认蓝', 'Default blue'));
 }
 
 export function getAppearanceEntrySummary(p, L) {
@@ -95,7 +95,7 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
           { className: 'agy-ap-preview-sub' },
           wp === 'none'
             ? L('原生纯色画布', 'Native solid canvas')
-            : L(`透明 ${opacity}% · 模糊 ${blur}px · 遮罩 ${dim}%`, `Opacity ${opacity}% · Blur ${blur}px · Dim ${dim}%`)
+            : L(`不透明度 ${opacity}% · 模糊 ${blur}px · 对比度 ${dim}%`, `Opacity ${opacity}% · Blur ${blur}px · Contrast ${dim}%`)
         ),
         node('span', { className: 'agy-ap-preview-pill' }, getAccentLabel(accent, L))
       ),
@@ -170,26 +170,26 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
         ),
         node('div', { className: 'agy-ap-grid', role: 'radiogroup', 'aria-label': L('壁纸预设', 'Wallpaper presets') }, tiles),
         renderNote(
-          L('支持拖拽或粘贴（⌘V / Ctrl+V）PNG / JPG / WebP（≤8 MB），持久化保存于用户数据目录。', 'Drop or paste (Ctrl/⌘+V) PNG / JPG / WebP up to 8 MB, persisted across upgrades.'),
+          L('支持拖拽或粘贴（⌘V / Ctrl+V）PNG / JPG / WebP（≤8 MB），保存在本机。', 'Drop or paste (Ctrl/⌘+V) PNG / JPG / WebP up to 8 MB, stored on this computer.'),
           doc
         ),
       ],
       '',
       doc
     ),
-    renderSectionL(L, '画质与清晰度校准', 'Wallpaper Calibration', sliders, '', doc),
+    renderSectionL(L, '壁纸效果', 'Wallpaper effects', sliders, '', doc),
     renderSectionL(
       L,
       '圆角与强调色',
-      'Corner Radius & Accent',
+      'Corner radius & accent',
       [
         renderSegRowL(
           L,
           'appearanceRadiusScale',
           '圆角尺度',
-          'Corner Radius',
-          '同步驱动面板、卡片、胶囊与输入框圆角',
-          'Drives --agy-radius-* across Studio panels & cards',
+          'Corner radius',
+          '调整面板、卡片、胶囊与输入框的圆角大小',
+          'Adjusts corner roundness across panels, cards, capsules, and inputs',
           APPEARANCE_RADIUS_OPTIONS,
           radius,
           'studio',

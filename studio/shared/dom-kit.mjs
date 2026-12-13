@@ -262,9 +262,34 @@ export function createDomKit(doc) {
   };
 }
 
+function isSensitiveNode(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (String(node.type || '').toLowerCase() === 'password') return true;
+  if (typeof node.getAttribute === 'function') {
+    if (String(node.getAttribute('type') || '').toLowerCase() === 'password') return true;
+    if (node.getAttribute('data-ms-sensitive') !== null) return true;
+    if (node.getAttribute('data-ms-ai-input') === 'apiKey') return true;
+    if (node.getAttribute('data-ms-codex-input') === 'apiKey') return true;
+    if (node.getAttribute('data-ms-remote-input') === 'proxyToken') return true;
+  }
+  const rawAttrs = node.attributes;
+  if (rawAttrs) {
+    for (let i = 0; i < rawAttrs.length; i++) {
+      const a = rawAttrs[i];
+      const name = String(a?.name || '').toLowerCase();
+      if (name === 'type' && String(a?.value || '').toLowerCase() === 'password') return true;
+      if (name === 'data-ms-sensitive') return true;
+      if ((name === 'data-ms-ai-input' || name === 'data-ms-codex-input') && a?.value === 'apiKey') return true;
+      if (name === 'data-ms-remote-input' && a?.value === 'proxyToken') return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Computes a deterministic structural signature for a DOM node or fragment
  * without serializing via innerHTML/outerHTML.
+ * Redacts values of sensitive inputs so credentials never linger in cached signatures.
  */
 export function domSignature(node) {
   if (!node) return '';
@@ -275,23 +300,29 @@ export function domSignature(node) {
     return `#F(${parts.join('')})`;
   }
   if (node.nodeType !== 1) return '';
+  const sensitive = isSensitiveNode(node);
   const attrs = [];
   const rawAttrs = node.attributes;
   if (rawAttrs) {
     for (let i = 0; i < rawAttrs.length; i++) {
       const a = rawAttrs[i];
-      attrs.push(`${a.name}=${a.value}`);
+      const val = sensitive && String(a.name || '').toLowerCase() === 'value' ? '[redacted]' : a.value;
+      attrs.push(`${a.name}=${val}`);
     }
     attrs.sort();
   }
   const stateParts = [];
   if (node.style?.cssText) stateParts.push(`css:${node.style.cssText}`);
   if (typeof node.value === 'string' && (node.tagName === 'INPUT' || node.tagName === 'SELECT' || node.tagName === 'TEXTAREA')) {
-    stateParts.push(`val:${node.value}`);
+    stateParts.push(`val:${sensitive ? '[redacted]' : node.value}`);
   }
   if (node.disabled) stateParts.push('disabled:1');
   if (node.hidden) stateParts.push('hidden:1');
   const childParts = [];
-  for (let c = node.firstChild; c; c = c.nextSibling) childParts.push(domSignature(c));
+  if (sensitive && node.tagName === 'TEXTAREA') {
+    if (node.firstChild) childParts.push('#T:[redacted]');
+  } else {
+    for (let c = node.firstChild; c; c = c.nextSibling) childParts.push(domSignature(c));
+  }
   return `<${node.tagName}${attrs.length ? ` ${attrs.join(' ')}` : ''}${stateParts.length ? ` [${stateParts.join(',')}]` : ''}>${childParts.join('')}</>`;
 }
