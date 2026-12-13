@@ -1,4 +1,4 @@
-// @generated from core/shared@e57d7ea0987ccedb24b1e927639e4773bfab76f0 DO NOT EDIT
+// @generated from core/shared@668b8f9091ed323211ab977369c2b04a3093c6e1 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os2 from "node:os";
 import path2 from "node:path";
@@ -250,17 +250,22 @@ function getDatabaseSync() {
   return cachedDatabaseSync;
 }
 var tempCopySeq = 0;
-var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database/i;
+var SQLITE_RETRYABLE_RE = /malformed|corrupt|busy|locked|disk i\/o|not a database|unable to open/i;
 function isUncOrWslSqlitePath(p) {
   const s = String(p || "");
   return s.startsWith("\\\\") || s.startsWith("//") || s.startsWith("/mnt/");
+}
+function isWinNonAsciiSqlitePath(p, platform = process.platform) {
+  const s = String(p || "");
+  if (!s || isUncOrWslSqlitePath(s)) return false;
+  return platform === "win32" && /[^\x00-\x7f]/.test(s);
 }
 function needsTempCopyForSqlite(dbPath, { platform = process.platform, forceTempCopy = false } = {}) {
   if (forceTempCopy === true) return true;
   const s = String(dbPath || "");
   if (!s) return false;
-  if (isUncOrWslSqlitePath(s)) return true;
-  return platform === "win32" && /[^\x00-\x7f]/.test(s);
+  void platform;
+  return isUncOrWslSqlitePath(s);
 }
 function withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir = os.tmpdir()) {
   tempCopySeq = (tempCopySeq + 1) % 1e5;
@@ -314,18 +319,33 @@ function inspectSqliteFiles(dbPath) {
   }
   if (!stat?.isFile()) return null;
   let hasSidecars = false;
+  let walSize = 0;
+  let walMtimeMs = 0;
   const stamp = [`${stat.mtimeMs}:${stat.size}`];
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     try {
       const sidecar = statSync(`${dbPath}${suffix}`, { throwIfNoEntry: false });
-      if (sidecar) hasSidecars = true;
+      if (sidecar) {
+        hasSidecars = true;
+        if (suffix === "-wal") {
+          walSize = sidecar.size;
+          walMtimeMs = sidecar.mtimeMs;
+        }
+      }
       stamp.push(sidecar ? `${sidecar.mtimeMs}:${sidecar.size}` : "missing");
     } catch {
       hasSidecars = true;
       stamp.push("unreadable");
     }
   }
-  return { hasSidecars, stamp: stamp.join("|") };
+  return {
+    hasSidecars,
+    stamp: stamp.join("|"),
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    walSize,
+    walMtimeMs
+  };
 }
 function withReadOnlyDb(dbPath, fn, {
   timeoutMs,
@@ -353,6 +373,9 @@ function withReadOnlyDb(dbPath, fn, {
   if (forceTempCopy === true || tempCopyFallback && needsTempCopyForSqlite(dbPath, { platform })) {
     return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
   }
+  const allowLazyTempCopy = Boolean(
+    tempCopyFallback === true || tempCopyFallback && isWinNonAsciiSqlitePath(dbPath, platform)
+  );
   const options = { readOnly: true, timeout };
   if (fileMeta === void 0) {
     fileMeta = meta !== void 0 ? meta : inspectSqliteFiles(dbPath);
@@ -366,7 +389,12 @@ function withReadOnlyDb(dbPath, fn, {
       db = new DbCtor(location, options);
       usedImmutable = true;
     } catch (error) {
-      if (!walTolerant) throw error;
+      if (!walTolerant) {
+        if (allowLazyTempCopy) {
+          return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
+        }
+        throw error;
+      }
     }
   } else if (!walTolerant && fileMeta?.hasSidecars) {
     throw new Error("sqlite_sidecars_present");
@@ -389,7 +417,7 @@ function withReadOnlyDb(dbPath, fn, {
         db = new DbCtor(dbPath, options);
         db.exec(`PRAGMA busy_timeout = ${timeout}`);
       } catch (error) {
-        if (tempCopyFallback === true && fileMeta) {
+        if (allowLazyTempCopy && fileMeta) {
           try {
             db?.close();
           } catch {
@@ -400,7 +428,19 @@ function withReadOnlyDb(dbPath, fn, {
         throw error;
       }
     }
-    return fn(db);
+    try {
+      return fn(db);
+    } catch (error) {
+      if (allowLazyTempCopy && fileMeta && SQLITE_RETRYABLE_RE.test(String(error?.message || ""))) {
+        try {
+          db.close();
+        } catch {
+        }
+        db = null;
+        return withTempCopyDb(dbPath, fn, DbCtor, timeout, tmpDir);
+      }
+      throw error;
+    }
   } finally {
     if (db) {
       try {

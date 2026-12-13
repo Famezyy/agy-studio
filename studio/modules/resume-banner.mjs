@@ -48,6 +48,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   let lastMetricsSig = '';
   let lastLiveSig = '';
   let lastSubStoreSig = '';
+  let lastSubStoreSnap = null;
   let kernelMarkDirty = null;
   let subscribedStore = null;
   let unsubStore = null;
@@ -81,11 +82,32 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     unsubStore = null;
     subscribedStore = store;
     lastSubStoreSig = '';
+    const readSubSnap = (cid) => {
+      const st = store.getState?.();
+      if (!st || typeof st !== 'object') return null;
+      const summaries = st.trajectorySummaries?.summaries;
+      return { root: st, cid, summaries, sum: cid ? summaries?.[cid] : undefined };
+    };
+    lastSubStoreSnap = readSubSnap(getActiveRouteCid());
     try {
       const maybeUnsub = store.subscribe(() => {
         if (disposed) return;
         const curCid = getActiveRouteCid();
         if (!curCid) return;
+        const st = store.getState?.();
+        const prev = lastSubStoreSnap;
+        if (
+          st &&
+          prev &&
+          st !== prev.root &&
+          curCid === prev.cid &&
+          (st.trajectorySummaries?.summaries === prev.summaries ||
+            st.trajectorySummaries?.summaries?.[curCid] === prev.sum)
+        ) {
+          prev.root = st;
+          return;
+        }
+        lastSubStoreSnap = readSubSnap(curCid);
         const summary = readLiveSummaryFromStore(store, curCid);
         const sig = summary ? `${curCid}:${summary.sig}` : `${curCid}:none`;
         if (sig !== lastSubStoreSig) {
@@ -369,7 +391,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     disposed = true;
     stateGuard.clear();
     offStudioPrefs?.();
-    unsubStore?.(); unsubStore = null; subscribedStore = null;
+    unsubStore?.(); unsubStore = null; subscribedStore = null; lastSubStoreSnap = null;
     offVisibility?.(); offVisibility = null;
     timers.clearAll();
     document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {

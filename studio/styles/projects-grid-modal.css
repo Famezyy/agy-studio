@@ -415,10 +415,16 @@
   backdrop-filter: none !important;
 }
 
-html[data-agy-perf="lite"] #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot,
-html[data-agy-perf="lite"] #ag-claude-projects-view .ag-proj-status-dot {
+html[data-agy-motion="off"] #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot,
+html[data-agy-motion="off"] #ag-claude-projects-view .ag-proj-status-dot {
   animation: none !important;
-  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot,
+  #ag-claude-projects-view .ag-proj-status-dot {
+    animation: none !important;
+  }
 }
 
 #ag-claude-project-modal .ag-pm-dialog {

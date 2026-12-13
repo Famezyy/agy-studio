@@ -12,6 +12,9 @@ import { captureFrameSnapshot } from './snapshot.mjs';
 
 const CLASS_WATCH_SEL =
   '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
+const EDITOR_SEL = '[contenteditable="true"], [data-lexical-editor="true"], textarea, input';
+const COMPOSER_CHROME_SEL = '.agy-composer-footer, [data-testid="input-cancel-button"]';
+const PORTAL_NOISE_SEL = '[role="tooltip"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]';
 
 export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120, fallbackPollMs = 15000 } = {}) {
   const features = [];
@@ -53,39 +56,104 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     return true;
   }
 
+  function hasUrgentTopic(topics, subagentStreamOnly = false) {
+    return (
+      topics.has('composer') ||
+      topics.has('overview') ||
+      topics.has('settings') ||
+      topics.has('route') ||
+      (topics.has('subagent') && !subagentStreamOnly)
+    );
+  }
+
+  function hasChromeMut(added, removed) {
+    for (const list of [added, removed]) {
+      for (let i = 0, n = Math.min(list.length, 6); i < n; i++) {
+        const el = list[i];
+        if (el?.nodeType === 1 && (el.matches?.(COMPOSER_CHROME_SEL) || el.querySelector?.(COMPOSER_CHROME_SEL))) return true;
+      }
+    }
+    return false;
+  }
+
   function scanNodeForTopics(el, topics) {
-    if (!el || el.nodeType !== 1) return;
+    if (!el || el.nodeType !== 1) return false;
+    let matched = false;
     if (el.matches?.('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]') ||
-        el.querySelector?.('.agy-composer-footer, [data-testid="input-cancel-button"]')) {
+        el.querySelector?.('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]')) {
       topics.add('composer');
       topics.add('stream');
       topics.add('subagent');
+      matched = true;
     }
     if (el.matches?.('[data-testid="overview-panel"], [data-testid="toggle-overview-panel"]') ||
         el.querySelector?.('[data-testid="overview-panel"]')) {
       topics.add('overview');
       topics.add('settings');
       topics.add('subagent');
+      matched = true;
     }
     if (el.matches?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"], [data-testid="toggle-aux-sidebar"]') ||
         el.querySelector?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]')) {
       topics.add('subagent');
       topics.add('composer');
       topics.add('stream');
+      matched = true;
     }
-    if (el.matches?.('[data-testid="settings-sidebar"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel') ||
-        el.querySelector?.('[data-testid="settings-sidebar"], #ag-claude-ux-settings-panel')) {
+    if (el.matches?.('[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel') ||
+        el.querySelector?.('[data-testid="settings-sidebar"], [role="dialog"], #ag-claude-ux-settings-panel')) {
       topics.add('settings');
+      matched = true;
     }
+    if (el.matches?.('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="step-plan"]') ||
+        el.querySelector?.('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="step-plan"]')) {
+      topics.add('stream');
+      matched = true;
+    }
+    if (el.matches?.('aside, [data-testid="sidebar"], .bg-sidebar, [data-testid="conversation-list-sidebar"]') ||
+        el.querySelector?.('[data-testid="conversation-list-sidebar"], [data-testid="sidebar"]')) {
+      topics.add('sidebar');
+      matched = true;
+    }
+    if (el.matches?.('[data-testid="customizations-search"]') || el.querySelector?.('[data-testid="customizations-search"]')) {
+      topics.add('route');
+      matched = true;
+    }
+    return matched;
+  }
+
+  function scanNodesForTopics(added, removed, topics) {
+    let matched = false;
+    for (const list of [added, removed]) {
+      for (let i = 0, n = Math.min(list.length, 6); i < n; i++) {
+        if (scanNodeForTopics(list[i], topics)) matched = true;
+      }
+    }
+    return matched;
+  }
+
+  function isPurePortalNoise(added, removed) {
+    let sawElem = false;
+    for (const list of [added, removed]) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]?.nodeType === 1) {
+          sawElem = true;
+          if (!list[i].matches?.(PORTAL_NOISE_SEL)) return false;
+        }
+      }
+    }
+    return sawElem;
   }
 
   function classifyMutation(m, topics) {
     if (m.type === 'attributes') {
       const t = m.target;
       if (m.attributeName === 'class') {
-        if (!t?.closest?.(CLASS_WATCH_SEL)) return null;
+        if (!t?.closest?.(CLASS_WATCH_SEL) || (t.closest?.(EDITOR_SEL) && !t.matches?.(CLASS_WATCH_SEL))) return null;
         if (t.closest?.('[id="antigravity.agentSidePanelInputBox"]')) {
           topics.add('composer');
+          if (t.closest?.('[data-testid="input-cancel-button"]')) topics.add('stream');
+          return false;
         }
         topics.add('stream');
         return false;
@@ -104,23 +172,29 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         return true;
       }
       if (t?.closest?.('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"]')) {
+        if (t.closest?.(EDITOR_SEL)) return null;
         topics.add('composer');
+        if (tid === 'input-cancel-button' || t.closest?.('[data-testid="input-cancel-button"]')) topics.add('stream');
         return true;
       }
       if (t?.closest?.('[data-testid="settings-sidebar"]')) {
         topics.add('settings');
         return true;
       }
+      if (t?.closest?.(PORTAL_NOISE_SEL)) return null;
       topics.add('stream');
       return false;
     }
 
     const t = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
+    const added = m.addedNodes || [];
+    const removed = m.removedNodes || [];
     let urgent = false;
     let subagentStreamOnly = false;
 
     if (t && t.closest) {
       if (t.closest('[data-testid="subagent-tab-composer"]')) {
+        if (t.closest(EDITOR_SEL) && !hasChromeMut(added, removed)) return null;
         topics.add('subagent');
         topics.add('composer');
         urgent = true;
@@ -129,8 +203,9 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         topics.add('stream');
         subagentStreamOnly = true;
       } else if (t.closest('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"]')) {
+        if (t.closest(EDITOR_SEL) && !hasChromeMut(added, removed)) return null;
         topics.add('composer');
-        topics.add('stream');
+        if (t.closest('[data-testid="input-cancel-button"]')) topics.add('stream');
         urgent = true;
       } else if (t.closest('[data-testid="overview-panel"], [data-testid="overview-panel-host"], [data-testid="toggle-overview-panel"]')) {
         topics.add('overview');
@@ -148,25 +223,23 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         topics.add('stream');
       } else if (t.closest('aside, [data-testid="sidebar"], .bg-sidebar')) {
         topics.add('sidebar');
+      } else if (t.closest(PORTAL_NOISE_SEL)) {
+        return scanNodesForTopics(added, removed, topics) ? hasUrgentTopic(topics) : null;
       } else {
+        if (scanNodesForTopics(added, removed, topics)) return hasUrgentTopic(topics);
+        const isRoot = (typeof document !== 'undefined' && m.target === document.body) || m.target?.id === 'root';
+        if (!isRoot || isPurePortalNoise(added, removed)) return null;
         topics.add('all');
-        urgent = true;
+        return false;
       }
     } else {
+      if (scanNodesForTopics(added, removed, topics)) return hasUrgentTopic(topics);
       topics.add('all');
-      urgent = true;
+      return false;
     }
 
-    const added = m.addedNodes || [];
-    const removed = m.removedNodes || [];
-    const cap = Math.min(added.length, 6);
-    for (let i = 0; i < cap; i++) scanNodeForTopics(added[i], topics);
-    const rCap = Math.min(removed.length, 6);
-    for (let i = 0; i < rCap; i++) scanNodeForTopics(removed[i], topics);
-    if (topics.has('composer') || topics.has('overview') || topics.has('settings') || (topics.has('subagent') && !subagentStreamOnly)) {
-      urgent = true;
-    }
-    return urgent;
+    scanNodesForTopics(added, removed, topics);
+    return urgent || hasUrgentTopic(topics, subagentStreamOnly);
   }
 
   function scheduleFlush(urgent = false) {

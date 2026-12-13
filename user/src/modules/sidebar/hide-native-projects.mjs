@@ -14,6 +14,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
   let tooltipMoScheduled = false;
   let pinnedMeasureRetryTimer = 0;
   let pinnedMeasureRetries = 0;
+  let keptMemo = null;
 
   const enqueueMoMicrotask = (fn) => {
     if (typeof queueMicrotask === 'function') queueMicrotask(fn);
@@ -101,8 +102,22 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
   function countActiveStoreKeptItems(state) {
     const ts = state && state.trajectorySummaries;
     const hasStore = Boolean(ts && typeof ts === 'object');
-    const summaries = (ts && ts.summaries) || {};
-    const indexes = (ts && ts.indexes) || {};
+    if (!hasStore) return { hasStore: false, pinnedCount: 0, coordCount: 0, total: 0 };
+    const rawSummaries = ts.summaries || null;
+    const rawIndexes = ts.indexes || null;
+    const rawPinned = rawIndexes ? rawIndexes.pinned : null;
+    const rawCoordinator = rawIndexes ? rawIndexes.coordinator : null;
+    if (
+      keptMemo &&
+      keptMemo.summaries === rawSummaries &&
+      keptMemo.indexes === rawIndexes &&
+      keptMemo.pinned === rawPinned &&
+      keptMemo.coordinator === rawCoordinator
+    ) {
+      return keptMemo.result;
+    }
+    const summaries = rawSummaries || {};
+    const indexes = rawIndexes || {};
     const toIds = (col) => {
       if (!col) return [];
       if (typeof col[Symbol.iterator] === 'function' && typeof col !== 'string') return Array.from(col);
@@ -120,7 +135,9 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     for (const id of toIds(indexes.coordinator)) {
       if (id && !(summaries[id] && summaries[id].annotations && summaries[id].annotations.archived)) coordCount += 1;
     }
-    return { hasStore, pinnedCount: pinnedIds.size, coordCount, total: pinnedIds.size + coordCount };
+    const result = { hasStore, pinnedCount: pinnedIds.size, coordCount, total: pinnedIds.size + coordCount };
+    keptMemo = { summaries: rawSummaries, indexes: rawIndexes, pinned: rawPinned, coordinator: rawCoordinator, result };
+    return result;
   }
 
   function estimatePinnedBootstrapHeight(cutIdx, storeKept) {
@@ -129,6 +146,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
   }
 
   function clearSidebarHideNativeProjects() {
+    keptMemo = null;
     clearPinnedMeasureRetry();
     if (sidebarHideScrollEl) {
       sidebarHideScrollEl.removeEventListener('scroll', onSidebarHideScroll);
@@ -165,24 +183,32 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     }
   }
 
+  function setPinnedHostState(el, mode, px) {
+    if (el.getAttribute('data-ag-sb-unified') !== mode) el.setAttribute('data-ag-sb-unified', mode);
+    if (el.style.getPropertyValue('--ag-sb-pinned-height') !== px) el.style.setProperty('--ag-sb-pinned-height', px);
+  }
+
   function onSidebarHideScroll() {
-    syncSidebarHideNativeProjects();
+    if (sidebarHideScrollEl && sidebarHideScrollEl.scrollTop > 0) {
+      try { sidebarHideScrollEl.scrollTop = 0; } catch {}
+    }
+    scheduleSidebarHideSync();
   }
 
   function syncSidebarHideNativeProjects() {
     const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
-    const needsScrollTopReset = Boolean(scrollBox && scrollBox.scrollTop > 0);
-    if (scrollBox && !rtState.disposed) {
-      syncPinnedSidebarRowTooltips(scrollBox);
-    }
     const capActive = Boolean(hooks.isSidebarProjectsCapActive?.());
     if (rtState.disposed || (!FEAT.hideSidebarProjects && !capActive)) {
+      if (scrollBox && !rtState.disposed) syncPinnedSidebarRowTooltips(scrollBox);
       clearSidebarHideNativeProjects();
       return;
     }
     const { host: sbParent } = getSidebarListHost(scrollBox);
     const list = scrollBox && scrollBox.firstElementChild;
-    if (!scrollBox || !sbParent || !list) return;
+    if (!scrollBox || !sbParent || !list) {
+      if (scrollBox && !rtState.disposed) syncPinnedSidebarRowTooltips(scrollBox);
+      return;
+    }
 
     /* Guard against hiding native sidebar lists when custom sidebar section failed to mount on a live React host */
     const hasReactHost = Boolean(
@@ -211,6 +237,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
         }
       }
       if (!document.getElementById(expectedSecId)) {
+        syncPinnedSidebarRowTooltips(scrollBox);
         clearSidebarHideNativeProjects();
         return;
       }
@@ -222,19 +249,16 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       const rawIdx = child.getAttribute('data-index');
       if (rawIdx === null || rawIdx === '') continue;
       const idx = Number(rawIdx);
-      if (Number.isFinite(idx)) indexed.push({ idx, el: child });
+      if (Number.isFinite(idx)) indexed.push({ idx, el: child, isPinnedRow: false, rectH: 0 });
     }
     if (!indexed.length) {
+      syncPinnedSidebarRowTooltips(scrollBox);
       if (storeKept.total > 0) {
-        const estH = estimatePinnedBootstrapHeight(0, storeKept);
-        const nextPinnedPx = `${estH}px`;
-        if (sbParent.getAttribute('data-ag-sb-unified') !== 'pinned') sbParent.setAttribute('data-ag-sb-unified', 'pinned');
-        if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== nextPinnedPx) sbParent.style.setProperty('--ag-sb-pinned-height', nextPinnedPx);
+        setPinnedHostState(sbParent, 'pinned', `${estimatePinnedBootstrapHeight(0, storeKept)}px`);
         schedulePinnedMeasureRetry();
       } else if (storeKept.hasStore && storeKept.total === 0 && sbParent.getAttribute('data-ag-sb-unified') === 'pinned') {
         clearPinnedMeasureRetry();
-        sbParent.setAttribute('data-ag-sb-unified', 'empty');
-        if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== '0px') sbParent.style.setProperty('--ag-sb-pinned-height', '0px');
+        setPinnedHostState(sbParent, 'empty', '0px');
       }
       return;
     }
@@ -250,24 +274,48 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
           KEPT_HDR_RE.test(String(sh.getAttribute('data-title') || '').trim()) ||
           KEPT_HDR_RE.test(String(sh.textContent || '').trim()))
       );
-    const hasPinnedHdr = indexed.some((x) => {
-      const sh = x.el.querySelector('[data-testid="section-header"]');
-      return isKeptSectionHeader(sh);
-    });
-    const hasPinnedRowInDom = indexed.some((x) =>
-      Boolean(x.el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'))
-    );
+    let hasPinnedHdr = false;
+    let hasPinnedRowInDom = false;
+    let projectsCutItem = null;
+    let fallbackCutItem = null;
+    for (let i = 0; i < indexed.length; i += 1) {
+      const item = indexed[i];
+      const sh = item.el.querySelector('[data-testid="section-header"]');
+      if (sh) {
+        if (isKeptSectionHeader(sh)) hasPinnedHdr = true;
+        else if (!fallbackCutItem) fallbackCutItem = item;
+      }
+      if (!projectsCutItem && item.el.querySelector('[data-testid="sidebar-add-project-button"]')) {
+        projectsCutItem = item;
+      }
+      const isPinnedRow = Boolean(item.el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'));
+      item.isPinnedRow = isPinnedRow;
+      if (isPinnedRow) hasPinnedRowInDom = true;
+    }
     const hasDomKept = hasPinnedHdr || hasPinnedRowInDom;
     const confirmedStoreEmpty = storeKept.hasStore && storeKept.total === 0;
+    const cutItem = projectsCutItem || fallbackCutItem;
+    const cutIsProjectsHeader = Boolean(projectsCutItem);
 
-    let cutItem = indexed.find((x) => Boolean(x.el.querySelector('[data-testid="sidebar-add-project-button"]')));
-    const cutIsProjectsHeader = Boolean(cutItem);
+    /* Layout READ phase: measure scrollTop & bounding rects BEFORE any DOM writes to avoid forced reflows */
+    const needsScrollTopReset = Boolean(scrollBox.scrollTop > 0);
+    let preReadLastRectH = 0;
     if (!cutItem) {
-      cutItem = indexed.find((x) => {
-        const sh = x.el.querySelector('[data-testid="section-header"]');
-        return Boolean(sh && !isKeptSectionHeader(sh));
-      });
+      if (list.dataset.agCutIdx === undefined && hasPinnedHdr) {
+        const lastEl = indexed[indexed.length - 1].el;
+        preReadLastRectH = (lastEl.getBoundingClientRect && lastEl.getBoundingClientRect().height) || 0;
+      } else if (list.dataset.agCutIdx !== undefined) {
+        for (let i = 0; i < indexed.length; i += 1) {
+          if (indexed[i].isPinnedRow) {
+            const el = indexed[i].el;
+            indexed[i].rectH = (el.getBoundingClientRect && el.getBoundingClientRect().height) || 0;
+          }
+        }
+      }
     }
+
+    /* DOM WRITE phase */
+    syncPinnedSidebarRowTooltips(scrollBox);
 
     if (cutItem) {
       const isStickyFallback =
@@ -341,11 +389,15 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
           });
         }
         if (needLayout && !layoutMoScheduled) {
-          layoutMoScheduled = true;
-          enqueueMoMicrotask(() => {
-            layoutMoScheduled = false;
-            if (!rtState.disposed && isNativeProjectsHidden()) syncSidebarHideNativeProjects();
-          });
+          if (typeof requestAnimationFrame === 'function') {
+            scheduleSidebarHideSync();
+          } else {
+            layoutMoScheduled = true;
+            enqueueMoMicrotask(() => {
+              layoutMoScheduled = false;
+              if (!rtState.disposed && isNativeProjectsHidden()) syncSidebarHideNativeProjects();
+            });
+          }
         }
       });
       sidebarListLayoutMo.observe(list, {
@@ -364,7 +416,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       // Only pinned section exists in virtual list (no native Projects/Conversations headers rendered)
       const last = indexed[indexed.length - 1];
       const lastY = parseVirtualTranslateY(last.el);
-      const lastRectH = (last.el.getBoundingClientRect && last.el.getBoundingClientRect().height) || 0;
+      const lastRectH = preReadLastRectH;
       let estH = Math.max(0, Math.round(lastY + (lastRectH || 33) + 12));
       if ((estH === 0 || (lastY === 0 && lastRectH === 0)) && (hasPinnedHdr || storeKept.total > 0)) {
         estH = estimatePinnedBootstrapHeight(indexed.length, storeKept);
@@ -372,10 +424,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       } else {
         clearPinnedMeasureRetry();
       }
-      const nextUnified = estH > 0 ? 'pinned' : 'empty';
-      const nextPinnedPx = `${estH}px`;
-      if (sbParent.getAttribute('data-ag-sb-unified') !== nextUnified) sbParent.setAttribute('data-ag-sb-unified', nextUnified);
-      if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== nextPinnedPx) sbParent.style.setProperty('--ag-sb-pinned-height', nextPinnedPx);
+      setPinnedHostState(sbParent, estH > 0 ? 'pinned' : 'empty', `${estH}px`);
       for (const { el } of indexed) {
         if (el.hasAttribute('data-ag-sb-hide-proj')) el.removeAttribute('data-ag-sb-hide-proj');
         if (el.hasAttribute('data-ag-sb-shift-up')) el.removeAttribute('data-ag-sb-shift-up');
@@ -385,15 +434,13 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
 
     let cutIdx = Number(list.dataset.agCutIdx);
     let pinnedH = Number(list.dataset.agPinnedH) || 0;
-    /* If a newly pinned row pushed past the cached cutIdx while the cut header scrolled out, expand cutIdx safely */
     if (!cutItem) {
       let maxPinnedIdx = -1;
       let maxPinnedBottom = pinnedH;
-      for (const { idx, el } of indexed) {
-        const rowEl = el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]');
-        if (rowEl) {
+      for (const { idx, el, isPinnedRow, rectH } of indexed) {
+        if (isPinnedRow) {
           if (idx > maxPinnedIdx) maxPinnedIdx = idx;
-          const b = Math.round(parseVirtualTranslateY(el) + ((el.getBoundingClientRect && el.getBoundingClientRect().height) || 33));
+          const b = Math.round(parseVirtualTranslateY(el) + (rectH || 33));
           if (b > maxPinnedBottom) maxPinnedBottom = b;
         }
       }
@@ -406,15 +453,11 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
         if (list.dataset.agPinnedH !== nextPinnedStr) list.dataset.agPinnedH = nextPinnedStr;
       }
     }
-    const nextUnified = pinnedH > 0 ? 'pinned' : 'empty';
-    const nextPinnedPx = `${pinnedH}px`;
-    if (sbParent.getAttribute('data-ag-sb-unified') !== nextUnified) sbParent.setAttribute('data-ag-sb-unified', nextUnified);
-    if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== nextPinnedPx) sbParent.style.setProperty('--ag-sb-pinned-height', nextPinnedPx);
+    setPinnedHostState(sbParent, pinnedH > 0 ? 'pinned' : 'empty', `${pinnedH}px`);
     if (list.style.getPropertyValue('--ag-sb-proj-shift')) list.style.removeProperty('--ag-sb-proj-shift');
 
-    for (const { idx, el } of indexed) {
+    for (const { idx, el, isPinnedRow } of indexed) {
       if (el.hasAttribute('data-ag-sb-shift-up')) el.removeAttribute('data-ag-sb-shift-up');
-      const isPinnedRow = Boolean(el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'));
       if (idx >= cutIdx && !isPinnedRow) {
         if (el.getAttribute('data-ag-sb-hide-proj') !== '1') el.setAttribute('data-ag-sb-hide-proj', '1');
       } else {
@@ -432,6 +475,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     clearPinnedSidebarRowTooltips,
     clearPinnedMeasureRetry,
     dispose() {
+      keptMemo = null;
       layoutMoScheduled = false;
       tooltipMoScheduled = false;
       clearPinnedMeasureRetry();

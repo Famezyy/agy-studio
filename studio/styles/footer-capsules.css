@@ -1774,7 +1774,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   opacity: 0.85 !important;
 }
 
-/* Windows / Lite Perf Mode: eliminate idle context-crit ring pulse and redundant speed-dot halo pseudo-element animations */
+/* Windows / Lite Perf Mode: eliminate idle context-crit ring pulse and redundant outer halo pseudo-element ripples */
 html[data-agy-perf="lite"] #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
 html[data-agy-perf="lite"] .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
 html[data-agy-perf="lite"] #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
@@ -1782,12 +1782,5 @@ html[data-agy-perf="lite"] .agy-sub-pill.agy-sub-speed[data-agy-motion="active"]
 html[data-agy-perf="lite"] #agy-main-subagent-pill .agy-sub-live-dot::after {
   animation: none !important;
   opacity: 0 !important;
-  will-change: auto !important;
-}
-
-html[data-agy-perf="lite"] #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot,
-html[data-agy-perf="lite"] .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot,
-html[data-agy-perf="lite"] #agy-main-subagent-pill .agy-sub-live-dot {
-  animation: none !important;
   will-change: auto !important;
 }

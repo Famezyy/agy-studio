@@ -1488,7 +1488,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
     // 2. Project creation creates optional subdir and writes canonical native project JSON
     const created = filesBridge.createHostProject(
       { name: 'My New App', folderPath: workDir, createSubdir: 'my-new-app' },
-      { nativeProjectsDir: projectsDir }
+      { homeDir: tmpRoot, nativeProjectsDir: projectsDir }
     );
     assert.equal(created.ok, true);
     assert.equal(created.project.name, 'My New App');
@@ -1503,7 +1503,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
     // 3. AGY download allows brain, authorized project, peer brain artifacts & regular host files, while still blocking .env, system dirs, and credentials
     const dlBrain = filesBridge.resolveDownloadableFile(
       { cascadeId: cid, filePath: path.join(convoBrainDir, 'chart.png') },
-      { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+      { homeDir: tmpRoot, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
     );
     assert.equal(dlBrain.ok, true);
     assert.equal(dlBrain.scope, 'brain');
@@ -1512,7 +1512,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
 
     const dlProj = filesBridge.resolveDownloadableFile(
       { cascadeId: cid, filePath: `file:///${gitRepoDir.replace(/\\/g, '/')}/report.pdf` },
-      { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+      { homeDir: tmpRoot, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
     );
     assert.equal(dlProj.ok, true);
     assert.equal(dlProj.scope, 'project');
@@ -1520,7 +1520,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
 
     const dlHost = filesBridge.resolveDownloadableFile(
       { cascadeId: cid, filePath: outsideFile },
-      { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+      { homeDir: tmpRoot, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
     );
     assert.equal(dlHost.ok, true);
     assert.equal(dlHost.scope, 'host');
@@ -1528,7 +1528,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
 
     const apk = path.join(gitRepoDir, 'release.apk');
     fs.writeFileSync(apk, '');
-    const resolveApk = () => filesBridge.resolveDownloadableFile({ filePath: apk }, { authorizedDirs: [gitRepoDir] });
+    const resolveApk = () => filesBridge.resolveDownloadableFile({ filePath: apk }, { homeDir: tmpRoot, authorizedDirs: [gitRepoDir] });
     fs.truncateSync(apk, 500 * 1024 * 1024);
     assert.equal(resolveApk().bytes, 500 * 1024 * 1024);
     fs.truncateSync(apk, 500 * 1024 * 1024 + 1);
@@ -1538,7 +1538,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
       () =>
         filesBridge.resolveDownloadableFile(
           { cascadeId: cid, filePath: path.join(gitRepoDir, '.env') },
-          { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+          { homeDir: tmpRoot, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
         ),
       /file_path_forbidden/
     );
@@ -1548,7 +1548,7 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
         () =>
           filesBridge.resolveDownloadableFile(
             { cascadeId: cid, filePath: sysSample },
-            { brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
+            { homeDir: tmpRoot, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [gitRepoDir] }
           ),
         /file_path_forbidden/
       );

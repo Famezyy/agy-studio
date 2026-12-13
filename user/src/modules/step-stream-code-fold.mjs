@@ -59,26 +59,39 @@ function findCodeBlockScrollContainer(el) {
   return null;
 }
 
-export function createCodeFoldController({ FEAT, L }) {
+export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
+  const hasDomInvalidatorFn = typeof hasDomInvalidator === 'function' ? hasDomInvalidator : () => false;
   const codeFoldUserState = new Map();
   let codeBlockMetricCache = new WeakMap();
 
-  function getCodeBlockMetrics(header, codeEl) {
+  function getCodeBlockMetrics(header, codeEl, { isActive = false } = {}) {
     if (!codeEl) return { lines: 0, key: '' };
     const langEl = header && header.firstElementChild;
     const lang = langEl && langEl.textContent ? langEl.textContent.trim() : '';
     const childCount = codeEl.childNodes ? codeEl.childNodes.length : 0;
     const firstNode = codeEl.firstChild;
     const lastNode = codeEl.lastChild;
+    const cached = codeBlockMetricCache.get(codeEl);
+    const trustInvalidator = Boolean(hasDomInvalidatorFn() && !isActive);
+    const baseMatch = Boolean(
+      cached &&
+        cached.lang === lang &&
+        cached.childCount === childCount &&
+        cached.firstNode === firstNode &&
+        cached.lastNode === lastNode
+    );
+    if (
+      trustInvalidator &&
+      baseMatch &&
+      (cached.descCount > 0 || (firstNode && firstNode.nodeType === 3 && firstNode.nodeValue === cached.singleText) || (childCount === 0 && cached.textLen === 0))
+    ) {
+      return cached;
+    }
     const descCount = codeEl.getElementsByTagName ? codeEl.getElementsByTagName('*').length : 0;
     const textLen = (codeEl.textContent || '').length;
-    const cached = codeBlockMetricCache.get(codeEl);
     if (
-      cached &&
-      cached.lang === lang &&
-      cached.childCount === childCount &&
-      cached.firstNode === firstNode &&
-      cached.lastNode === lastNode &&
+      !trustInvalidator &&
+      baseMatch &&
       cached.descCount === descCount &&
       cached.textLen === textLen &&
       (descCount > 0 || (firstNode && firstNode.nodeType === 3 && firstNode.nodeValue === cached.singleText))
@@ -120,12 +133,12 @@ export function createCodeFoldController({ FEAT, L }) {
     if (wrap) toggleCodeFold(wrap);
   }
 
-  function syncSingleCodeBlock(wrap, header, codeEl) {
+  function syncSingleCodeBlock(wrap, header, codeEl, opts = undefined) {
     if (!wrap || !header || !codeEl) return;
     if (wrap.getAttribute('data-ag-code-wrap') !== 'true') {
       wrap.setAttribute('data-ag-code-wrap', 'true');
     }
-    const { lines, key } = getCodeBlockMetrics(header, codeEl);
+    const { lines, key } = getCodeBlockMetrics(header, codeEl, opts);
     if (lines >= CODE_FOLD_MIN_LINES) {
       if (wrap.getAttribute('data-ag-code-long') !== 'true') {
         wrap.setAttribute('data-ag-code-long', 'true');
@@ -209,17 +222,28 @@ export function createCodeFoldController({ FEAT, L }) {
     }
   }
 
-  function syncCodeBlocks() {
+  function syncCodeBlocks(activeLastTurns = null) {
     if (!FEAT.codeFold) return;
+    const hasActiveTurns = Boolean(activeLastTurns && activeLastTurns.size);
     for (const { wrap, header, codeEl } of findNativeCodeBlocks()) {
-      syncSingleCodeBlock(wrap, header, codeEl);
+      const isActive = Boolean(hasActiveTurns && activeLastTurns.has(wrap.closest?.('[data-testid="agent-response"]')));
+      syncSingleCodeBlock(wrap, header, codeEl, { isActive });
     }
   }
 
   function invalidateCodeBlock(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
-    const codeEl = el && el.closest ? el.closest('div.code-block') : null;
-    if (codeEl) codeBlockMetricCache.delete(codeEl);
+    if (!el || !el.closest) return;
+    const codeEl = el.closest('div.code-block');
+    if (codeEl) {
+      codeBlockMetricCache.delete(codeEl);
+      return;
+    }
+    const wrap = el.closest('[data-ag-code-wrap]');
+    if (wrap) {
+      const inner = wrap.querySelector?.(':scope > div.p-3 > div.code-block');
+      if (inner) codeBlockMetricCache.delete(inner);
+    }
   }
 
   function teardownCodeBlocks() {

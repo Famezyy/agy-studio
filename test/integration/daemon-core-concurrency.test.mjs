@@ -574,6 +574,7 @@ test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent
   const {
     getDatabaseSync,
     isUncOrWslSqlitePath,
+    isWinNonAsciiSqlitePath,
     needsTempCopyForSqlite,
     withReadOnlySqlite,
   } = await importRepo('core/shared/sqlite.mjs');
@@ -582,13 +583,24 @@ test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent
   const { verifyLiveScheduleStepDecoder } = await importRepo('studio/daemon/auto-compact-service.mjs');
   const { isRevealPathAuthorized } = await importRepo('core/daemon/rpc/domains/host.mjs');
   const { isPathInsideDir, normalizePathForCompare } = await importRepo('core/daemon/projects.mjs');
+  const {
+    collectSubagentMetrics,
+    readConversationSummaryLiveness,
+    resetSubagentMetricsCache,
+  } = await importRepo('studio/daemon/subagent-metrics.mjs');
+  const { resetBackgroundTaskStatusCache } = await importRepo('studio/daemon/bg-task-status.mjs');
 
-  // 5a. UNC / WSL / Windows non-ASCII path classification
+  // 5a. UNC / WSL eager temp-copy vs local Windows non-ASCII lazy fallback classification
   assert.equal(isUncOrWslSqlitePath('\\\\wsl$\\Ubuntu\\home\\dev\\a.db'), true);
   assert.equal(isUncOrWslSqlitePath('//server/share/a.db'), true);
   assert.equal(isUncOrWslSqlitePath('/mnt/c/Users/dev/a.db'), true);
   assert.equal(isUncOrWslSqlitePath('C:\\Users\\dev\\a.db'), false);
-  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试用户\\a.db', { platform: 'win32' }), true);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\测试用户\\a.db', 'win32'), true);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\dev\\a.db', 'win32'), false);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\测试用户\\a.db', 'darwin'), false);
+  assert.equal(needsTempCopyForSqlite('\\\\wsl$\\Ubuntu\\home\\dev\\a.db', { platform: 'win32' }), true);
+  assert.equal(needsTempCopyForSqlite('/mnt/c/Users/dev/a.db'), true);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试用户\\a.db', { platform: 'win32' }), false);
   assert.equal(needsTempCopyForSqlite('C:\\Users\\dev\\a.db', { platform: 'win32' }), false);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hardening-f5-'));
@@ -664,6 +676,109 @@ test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent
       } finally {
         stepDb.close();
       }
+
+      // 5d-bis. subagent-metrics skips SQLite opens on unchanged DB stamps across active 1s expiry and log ticks
+      resetSubagentMetricsCache();
+      resetBackgroundTaskStatusCache();
+      const subCid = '33333333-4444-4444-8444-555555555555';
+      const subDbPath = path.join(convDir, `${subCid}.db`);
+      const sumDbPath = path.join(tmpDir, 'conversation_summaries.db');
+      const brainDir = path.join(tmpDir, 'brain');
+      const tasksDir = path.join(brainDir, subCid, '.system_generated', 'tasks');
+      fs.mkdirSync(tasksDir, { recursive: true });
+
+      const subWriter = new DatabaseSync(subDbPath);
+      try {
+        subWriter.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+        const cmdMeta = encodeLengthDelimited(
+          4,
+          Buffer.concat([
+            encodeLengthDelimited(2, 'run_command'),
+            encodeLengthDelimited(3, JSON.stringify({ CommandLine: 'npm test', NotificationTimeoutSeconds: 180 })),
+          ])
+        );
+        subWriter.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (1, 132, 2, ?, NULL)').run(cmdMeta);
+        subWriter.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (2, 15, 3, NULL, NULL)').run();
+      } finally {
+        subWriter.close();
+      }
+      const sumWriter = new DatabaseSync(sumDbPath);
+      try {
+        sumWriter.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER)');
+        sumWriter.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(subCid, 'CASCADE_RUN_STATUS_RUNNING', 1, 0);
+      } finally {
+        sumWriter.close();
+      }
+
+      const baseNow = 1_780_000_000_000;
+      fs.utimesSync(subDbPath, new Date(baseNow - 20_000), new Date(baseNow - 20_000));
+      const taskLogPath = path.join(tasksDir, 'task-1.log');
+      fs.writeFileSync(taskLogPath, 'tick 1\n', 'utf8');
+      fs.utimesSync(taskLogPath, new Date(baseNow - 5_000), new Date(baseNow - 5_000));
+
+      const subOpens = [];
+      class SubCountingDb extends DatabaseSync {
+        constructor(loc, opts) {
+          subOpens.push(String(loc));
+          super(loc, opts);
+        }
+      }
+
+      const m1 = collectSubagentMetrics(
+        { cascadeId: subCid },
+        { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow, DatabaseSyncImpl: SubCountingDb }
+      );
+      assert.equal(m1.ok, true);
+      assert.equal(m1.state, 'bg-running');
+      assert.equal(m1.silentMs, 5_000);
+      const opensAfterCold = subOpens.length;
+      assert.ok(opensAfterCold > 0);
+
+      // Active 1s TTL expiry (+200s -> stale) must recompute clock/state with ZERO SQLite opens
+      const m2 = collectSubagentMetrics(
+        { cascadeId: subCid },
+        { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow + 200_000, DatabaseSyncImpl: SubCountingDb }
+      );
+      assert.equal(m2.state, 'stale');
+      assert.equal(m2.silentMs, 205_000);
+      assert.equal(subOpens.length, opensAfterCold, 'active 1s cache expiry on unchanged DBs must not re-open SQLite');
+
+      // Task log update must update silentMs with ZERO SQLite opens
+      fs.writeFileSync(taskLogPath, 'tick 2\n', 'utf8');
+      fs.utimesSync(taskLogPath, new Date(baseNow + 201_000), new Date(baseNow + 201_000));
+      const m3 = collectSubagentMetrics(
+        { cascadeId: subCid },
+        { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow + 202_000, DatabaseSyncImpl: SubCountingDb }
+      );
+      assert.equal(m3.state, 'bg-running');
+      assert.equal(m3.silentMs, 1_000);
+      assert.equal(subOpens.length, opensAfterCold, 'task log activity must not re-open unchanged SQLite DBs');
+
+      // Mutating ONLY conversation_summaries.db must re-open ONLY summaries DB (not conversation DB)
+      const sumUpdater = new DatabaseSync(sumDbPath);
+      try {
+        sumUpdater.prepare('UPDATE conversation_summaries SET killed = 1 WHERE conversation_id = ?').run(subCid);
+      } finally {
+        sumUpdater.close();
+      }
+      const futureSum = new Date(Date.now() + 2000);
+      fs.utimesSync(sumDbPath, futureSum, futureSum);
+
+      const m4 = collectSubagentMetrics(
+        { cascadeId: subCid },
+        { conversationsDir: convDir, brainDir, summariesDbPath: sumDbPath, now: baseNow + 204_000, DatabaseSyncImpl: SubCountingDb }
+      );
+      assert.equal(m4.state, 'done');
+      assert.equal(m4.activeBgCount, 0);
+      assert.equal(subOpens.length, opensAfterCold + 1, 'summaries DB change must re-open only summaries DB');
+      assert.match(subOpens.at(-1), /conversation_summaries\.db/);
+
+      // Direct readConversationSummaryLiveness hits memo cache on unchanged DB stamp
+      const livenessHit = readConversationSummaryLiveness(subCid, sumDbPath, { DatabaseSyncImpl: SubCountingDb });
+      assert.equal(livenessHit.killed, true);
+      assert.equal(subOpens.length, opensAfterCold + 1, 'direct summary liveness read must hit file-stamp cache');
+      resetSubagentMetricsCache();
+      resetBackgroundTaskStatusCache();
     }
 
     // 5e. Windows case-insensitive path comparisons in host.mjs & projects.mjs

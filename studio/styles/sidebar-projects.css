@@ -906,11 +906,13 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   animation: agPendTermCursor 1.1s ease-in-out infinite !important;
 }
 
+html[data-agy-motion="off"] .ag-folder-orbit,
 html[data-agy-motion="off"] .ag-run-bg-dot,
 html[data-agy-motion="off"] .ag-run-bg-dot::after,
 html[data-agy-motion="off"] .ag-run-ico,
 html[data-agy-motion="off"] .ag-pend-svg,
 html[data-agy-motion="off"] svg[data-testid="status-task-running"],
+html[data-agy-motion="off"] svg[data-testid="status-task-running"] path,
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-body,
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-eyes,
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-antenna,
@@ -930,11 +932,13 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ag-folder-orbit,
   .ag-run-bg-dot,
   .ag-run-bg-dot::after,
   .ag-run-ico,
   .ag-pend-svg,
   svg[data-testid="status-task-running"],
+  svg[data-testid="status-task-running"] path,
   .ag-run-ico-subagent .ag-run-bot-body,
   .ag-run-ico-subagent .ag-run-bot-eyes,
   .ag-run-ico-subagent .ag-run-bot-antenna,
@@ -954,54 +958,21 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after {
   }
 }
 
-@keyframes agLiteStatusPulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.48;
-  }
-}
-
-/* Windows / Lite Perf Mode: eliminate all non-lite infinite sidebar orbit/SVG animations,
- * keeping only the lightweight opacity-only agLiteStatusPulse on .ag-run-ico unless motion="off". */
-html[data-agy-perf="lite"] .ag-folder-orbit,
-html[data-agy-perf="lite"] .ag-run-bg-dot,
-html[data-agy-perf="lite"] .ag-run-bg-dot::after,
-html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-body,
-html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-eyes,
-html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-antenna,
-html[data-agy-perf="lite"] .ag-run-ico-timer .ag-run-clock-min,
-html[data-agy-perf="lite"] .ag-run-ico-timer .ag-run-clock-hour,
-html[data-agy-perf="lite"] .ag-run-ico-command .ag-run-term-cursor,
-html[data-agy-perf="lite"] .ag-run-ico-command .ag-run-term-prompt,
-html[data-agy-perf="lite"] .ag-pend-svg-bell .ag-pend-bell-body,
-html[data-agy-perf="lite"] .ag-pend-svg-lock .ag-pend-lock-shackle,
-html[data-agy-perf="lite"] .ag-pend-svg-term .ag-pend-term-prompt,
-html[data-agy-perf="lite"] .ag-pend-svg-term .ag-pend-term-cursor,
-html[data-agy-perf="lite"] .ag-pend-svg,
-html[data-agy-perf="lite"] svg[data-testid="status-task-running"],
-html[data-agy-perf="lite"] svg[data-testid="status-task-running"] path {
+/* Windows / Lite Perf Mode: suppress outer halo ripple on background-wait dot while keeping
+ * visible sidebar status icons (.ag-folder-orbit, .ag-run-ico-*, .ag-pend-svg-*, running spinner) smooth. */
+html[data-agy-perf="lite"] .ag-run-bg-dot::after {
   animation: none !important;
+  opacity: 0 !important;
   will-change: auto !important;
 }
 
-html[data-agy-perf="lite"]:not([data-agy-motion="off"]) .ag-run-ico {
-  animation: agLiteStatusPulse 2.4s ease-in-out infinite !important;
-}
-
-html[data-agy-motion="off"] .ag-run-ico {
-  animation: none !important;
-}
-
-html[data-agy-perf="lite"] .ag-run-bg-dot::after {
-  opacity: 0 !important;
-}
-
-/* Guarantee hidden native project containers never leak animations even against lite-mode selectors */
+/* Guarantee hidden native project containers never leak animations */
 html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"],
 html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] *,
-html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"] {
+html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"],
+[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"],
+[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] *,
+[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"] {
   animation: none !important;
   will-change: auto !important;
 }

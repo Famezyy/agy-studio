@@ -577,7 +577,13 @@ test('5. isRevealPathAuthorized for brain/<safeCid>/*.md (allows .md, rejects .s
     ];
     for (const fp of [planMd, upperMd, hiddenMd, txtFile, sysGenMd, nestedMd, outsideMd]) fs.writeFileSync(fp, '# doc\n', 'utf8');
     const symlinkMd = path.join(cidDir, 'escape.md');
-    fs.symlinkSync(outsideMd, symlinkMd);
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideMd, symlinkMd);
+      symlinkCreated = true;
+    } catch (err) {
+      if (process.platform !== 'win32' || err?.code !== 'EPERM') throw err;
+    }
 
     const authOpts = { brainArtifactsDir: env.brainDir, allowedRoots: [] };
     assert.equal(isRevealPathAuthorized(planMd, authOpts), true);
@@ -588,7 +594,7 @@ test('5. isRevealPathAuthorized for brain/<safeCid>/*.md (allows .md, rejects .s
     assert.equal(isRevealPathAuthorized(nestedMd, authOpts), false);
     assert.equal(isRevealPathAuthorized(txtFile, authOpts), false);
     assert.equal(isRevealPathAuthorized(hiddenMd, authOpts), false);
-    assert.equal(isRevealPathAuthorized(symlinkMd, authOpts), false);
+    if (symlinkCreated) assert.equal(isRevealPathAuthorized(symlinkMd, authOpts), false);
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }

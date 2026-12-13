@@ -55,15 +55,24 @@ const VISIBLE_LEAF_TAGS = new Set([
 ]);
 const BARE_ROLE_BLOCK_TAGS = new Set(['P', 'DIV']);
 
-export function createEosLeakQuarantine({ isEnabled, L } = {}) {
+export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}) {
   const enabledFn = typeof isEnabled === 'function' ? isEnabled : () => true;
   const loc = typeof L === 'function' ? L : (zh, en) => en ?? zh;
+  const hasDomInvalidatorFn = typeof hasDomInvalidator === 'function' ? hasDomInvalidator : () => false;
 
   let disposed = false;
   const textEdits = new WeakMap();
   const userExpanded = new WeakMap();
   const rootRecords = new WeakMap();
+  let cleanRoots = new WeakMap();
   const activeRoots = new Set();
+
+  function invalidateNode(node) {
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    if (!el || !el.closest) return;
+    const root = el.closest(ROOT_SEL);
+    if (root) cleanRoots.delete(root);
+  }
 
   function readLogicalText(node) {
     const cur = node.nodeValue ?? '';
@@ -214,16 +223,26 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
     if (root.hasAttribute?.('data-ag-leak-collapsed')) {
       root.removeAttribute('data-ag-leak-collapsed');
     }
+    cleanRoots.delete(root);
     activeRoots.delete(root);
   }
 
-  function syncRoot(root) {
+  function syncRoot(root, isTail = false) {
     if (disposed || !root || !root.isConnected) return;
     const wasQuarantined = root.getAttribute('data-ag-leak-quarantined') === 'true';
+    const trustInvalidator = Boolean(hasDomInvalidatorFn());
+    const markClean = () => {
+      if (!isTail && trustInvalidator) cleanRoots.set(root, { n: root.childNodes.length, f: root.firstChild, l: root.lastChild });
+    };
 
     if (!wasQuarantined) {
+      if (!isTail && trustInvalidator) {
+        const snap = cleanRoots.get(root);
+        if (snap && snap.n === root.childNodes.length && snap.f === root.firstChild && snap.l === root.lastChild) return;
+      }
       const rawAll = root.textContent || '';
       if (!rawAll.includes('<SYSTEM_MESSAGE>') && !rawAll.includes('not actually sent by the user')) {
+        markClean();
         return;
       }
     }
@@ -256,8 +275,10 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
         restoreRoot(root);
         userExpanded.delete(root);
       }
+      markClean();
       return;
     }
+    cleanRoots.delete(root);
 
     const desiredTextMap = new Map();
     const tailEls = new Set();
@@ -449,9 +470,10 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
       document.querySelectorAll('.ag-leak-fold-bar').forEach((el) => el.remove());
     }
     activeRoots.clear();
+    cleanRoots = new WeakMap();
   }
 
-  function sync() {
+  function sync({ activeLastTurns = null } = {}) {
     if (disposed) return;
     if (!enabledFn()) {
       teardown();
@@ -464,10 +486,26 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
       }
     }
     const candidates = document.querySelectorAll(ROOT_SEL);
+    const eligible = [];
+    const lastByScope = new Map();
     for (const root of candidates) {
       if (root.closest?.(EXCLUDE_ROOT_ANCESTOR_SEL)) continue;
       if (root.parentElement?.closest?.(ROOT_SEL)) continue;
-      syncRoot(root);
+      eligible.push(root);
+      const scope =
+        root.closest?.(
+          '[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="subagent-tab-conversation"]'
+        ) || document;
+      lastByScope.set(scope, root);
+    }
+    const tailRoots = new Set(lastByScope.values());
+    const hasActiveTurns = Boolean(activeLastTurns && activeLastTurns.size);
+    for (let i = 0; i < eligible.length; i += 1) {
+      const root = eligible[i];
+      const isTail =
+        tailRoots.has(root) ||
+        Boolean(hasActiveTurns && activeLastTurns.has(root.closest?.('[data-testid="agent-response"]')));
+      syncRoot(root, isTail);
     }
   }
 
@@ -479,6 +517,7 @@ export function createEosLeakQuarantine({ isEnabled, L } = {}) {
 
   return {
     sync,
+    invalidateNode,
     teardown,
     dispose,
   };

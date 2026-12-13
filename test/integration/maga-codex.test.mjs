@@ -197,7 +197,7 @@ test('codex-policy: TOML dotted/inline tables, fail-closed relay classification,
     assert.equal(evaluateRepoAccess(subDir, { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: makeMockExec({ [subDir]: sb.allowedRepo }), env: {} }).allowed, true);
 
     const escapeLink = path.join(sb.allowedRepo, 'escape-link');
-    fs.symlinkSync(sb.researchDir, escapeLink);
+    fs.symlinkSync(sb.researchDir, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
     assert.equal(evaluateRepoAccess(escapeLink, { homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, execFileSyncFn: execFn, env: {} }).allowed, false);
 
     // AGY_CODEX_ALLOWED_REPOS (POSIX + win32) & auth zero-secret invariant
@@ -225,7 +225,7 @@ test('codex-runner: stdin prompt, provider pin, file containment, model validati
     let capturedStdin = '';
     let capturedSpawnOpts = null;
     fs.writeFileSync(path.join(sb.allowedRepo, 'src', 'app.mjs'), 'export const x = 1;\n', 'utf8');
-    fs.symlinkSync(sb.researchDir, path.join(sb.allowedRepo, 'escape-link'));
+    fs.symlinkSync(sb.researchDir, path.join(sb.allowedRepo, 'escape-link'), process.platform === 'win32' ? 'junction' : 'dir');
 
     // P1 #1: files containment rejects traversal, absolute outside path & symlink escape (with actionable symlink hint)
     for (const badFile of ['../secret.txt', path.join(sb.researchDir, 'src', 'p.tex')]) {

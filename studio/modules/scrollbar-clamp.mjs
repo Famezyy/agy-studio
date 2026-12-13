@@ -22,7 +22,7 @@ function parseTranslateY(tf) {
  * Clamp a single vertical overlay scrollbar thumb and its active ScrollTimeline
  * keyframes within the actual rendered bounds of `track`.
  */
-export function clampOverlayScrollbar(track, viewport, metrics = null) {
+export function clampOverlayScrollbar(track, viewport, metrics = null, outMeta = null) {
   const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
   if (!thumb) return false;
 
@@ -60,6 +60,7 @@ export function clampOverlayScrollbar(track, viewport, metrics = null) {
   if (thumb.style.height !== nextHeight) thumb.style.height = nextHeight;
   if (thumb.style.transform !== nextTransform) thumb.style.transform = nextTransform;
 
+  let hasSyncedScrollTimeline = false;
   const anims = typeof thumb.getAnimations === 'function' ? thumb.getAnimations() : null;
   if (Array.isArray(anims) && anims.length > 0) {
     for (let i = 0; i < anims.length; i += 1) {
@@ -76,7 +77,13 @@ export function clampOverlayScrollbar(track, viewport, metrics = null) {
           { transform: `translate(0px, ${animMaxOffset}px)` },
         ]);
       }
+      hasSyncedScrollTimeline = true;
     }
+  }
+
+  if (outMeta && typeof outMeta === 'object') {
+    outMeta.animMaxOffset = animMaxOffset;
+    outMeta.hasSyncedScrollTimeline = hasSyncedScrollTimeline;
   }
 
   return true;
@@ -84,7 +91,7 @@ export function clampOverlayScrollbar(track, viewport, metrics = null) {
 
 /**
  * Create the MagaKernel feature controller that keeps overlay scrollbars clamped
- * across scroll, pointer hover/drag, wheel, resize, and panel transitions.
+ * across scroll, pointer hover/drag, resize, and panel transitions.
  */
 export function createScrollbarClampRuntime() {
   let disposed = false;
@@ -98,18 +105,32 @@ export function createScrollbarClampRuntime() {
     return Math.floor(rectH || 0);
   }
 
-  function snapshotEntryState(track, viewport, metrics, entry) {
+  function snapshotEntryState(track, _viewport, metrics, entry, meta = null) {
     const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
     if (metrics.trackH > 0) entry.cachedTrackH = metrics.trackH;
     entry.dirtyGeometry = false;
-    entry.lastState = {
+    entry.lastGeom = {
       trackH: metrics.trackH,
       ch: metrics.ch,
       sh: metrics.sh,
       st: metrics.st,
+      animMaxOffset: meta ? meta.animMaxOffset : entry.lastGeom?.animMaxOffset ?? 0,
+      hasSyncedScrollTimeline: Boolean(meta ? meta.hasSyncedScrollTimeline : entry.lastGeom?.hasSyncedScrollTimeline),
       thumbH: thumb?.style?.height || '',
       thumbTf: thumb?.style?.transform || '',
     };
+  }
+
+  function canSkipClamp(entry, track, trackH, ch, sh, st) {
+    const g = entry?.lastGeom;
+    if (!g || entry.dirtyGeometry || trackH !== g.trackH || ch !== g.ch || sh !== g.sh) return false;
+    const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
+    if ((thumb?.style?.height || '') !== g.thumbH || (thumb?.style?.transform || '') !== g.thumbTf) return false;
+    if (g.hasSyncedScrollTimeline) {
+      g.st = st;
+      return true;
+    }
+    return st === g.st;
   }
 
   function scheduleClamp(track, markDirty = false) {
@@ -123,31 +144,23 @@ export function createScrollbarClampRuntime() {
     entry.scheduled = true;
     const run = () => {
       entry.scheduled = false;
+      entry.rafId = 0;
       if (disposed || !track.isConnected || bound.get(track) !== entry) return;
       const trackH = !entry.dirtyGeometry && entry.cachedTrackH > 0 ? entry.cachedTrackH : measureTrackHeight(track);
       const ch = Number(entry.viewport?.clientHeight) || 0;
       const sh = Number(entry.viewport?.scrollHeight) || 0;
       const st = Number(entry.viewport?.scrollTop) || 0;
-      const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
-      const thumbH = thumb?.style?.height || '';
-      const thumbTf = thumb?.style?.transform || '';
-      if (
-        !entry.dirtyGeometry &&
-        entry.lastState &&
-        trackH === entry.lastState.trackH &&
-        ch === entry.lastState.ch &&
-        sh === entry.lastState.sh &&
-        st === entry.lastState.st &&
-        thumbH === entry.lastState.thumbH &&
-        thumbTf === entry.lastState.thumbTf
-      ) {
+      if (canSkipClamp(entry, track, trackH, ch, sh, st)) {
         return;
       }
       const metrics = { trackH, ch, sh, st };
-      clampOverlayScrollbar(track, entry.viewport, metrics);
-      snapshotEntryState(track, entry.viewport, metrics, entry);
+      const meta = { animMaxOffset: 0, hasSyncedScrollTimeline: false };
+      clampOverlayScrollbar(track, entry.viewport, metrics, meta);
+      snapshotEntryState(track, entry.viewport, metrics, entry, meta);
     };
-    if (typeof queueMicrotask === 'function') {
+    if (typeof requestAnimationFrame === 'function') {
+      entry.rafId = requestAnimationFrame(run);
+    } else if (typeof queueMicrotask === 'function') {
       queueMicrotask(run);
     } else {
       Promise.resolve().then(run);
@@ -185,6 +198,10 @@ export function createScrollbarClampRuntime() {
     const entry = bound.get(track);
     if (!entry) return;
     entry.scheduled = false;
+    if (entry.rafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(entry.rafId);
+      entry.rafId = 0;
+    }
     entry.cleanup();
     bound.delete(track);
   }
@@ -201,12 +218,18 @@ export function createScrollbarClampRuntime() {
     }
     const onEvent = () => scheduleClamp(track, false);
     const onGeometryEvent = () => scheduleClamp(track, true);
-    const trackEvents = ['pointerdown', 'pointermove', 'pointerup', 'wheel'];
-    const vpEvents = ['scroll', 'pointerover', 'wheel'];
+    // Ignore child-to-child pointerover bubbles inside the viewport so hovering text spans does zero work.
+    const onViewportPointerOver = (ev) => {
+      if (ev?.relatedTarget && viewport.contains?.(ev.relatedTarget)) return;
+      scheduleClamp(track, false);
+    };
+    const trackEvents = ['pointerdown', 'pointermove', 'pointerup'];
+    const vpEvents = ['scroll'];
     for (const ev of trackEvents) track.addEventListener?.(ev, onEvent, { passive: true });
     for (const ev of vpEvents) viewport.addEventListener?.(ev, onEvent, { passive: true });
     track.addEventListener?.('pointerenter', onGeometryEvent, { passive: true });
     viewport.addEventListener?.('pointerenter', onGeometryEvent, { passive: true });
+    viewport.addEventListener?.('pointerover', onViewportPointerOver, { passive: true });
 
     let resizeObs = null;
     const observedContent = viewport.firstElementChild || null;
@@ -222,15 +245,17 @@ export function createScrollbarClampRuntime() {
       for (const ev of vpEvents) viewport.removeEventListener?.(ev, onEvent);
       track.removeEventListener?.('pointerenter', onGeometryEvent);
       viewport.removeEventListener?.('pointerenter', onGeometryEvent);
+      viewport.removeEventListener?.('pointerover', onViewportPointerOver);
       resizeObs?.disconnect?.();
       resizeObs = null;
     };
     bound.set(track, {
       viewport,
       scheduled: false,
+      rafId: 0,
       dirtyGeometry: true,
       cachedTrackH: 0,
-      lastState: null,
+      lastGeom: null,
       resizeObs,
       observedContent,
       cleanup,
@@ -279,10 +304,14 @@ export function createScrollbarClampRuntime() {
           Number.isFinite(entry.st)
             ? { trackH: entry.trackH, ch: entry.ch, sh: entry.sh, st: entry.st }
             : null;
-        clampOverlayScrollbar(track, viewport, metrics);
         const boundEntry = bound.get(track);
+        if (boundEntry && metrics && canSkipClamp(boundEntry, track, metrics.trackH, metrics.ch, metrics.sh, metrics.st)) {
+          continue;
+        }
+        const meta = { animMaxOffset: 0, hasSyncedScrollTimeline: false };
+        clampOverlayScrollbar(track, viewport, metrics, meta);
         if (boundEntry && metrics) {
-          snapshotEntryState(track, viewport, metrics, boundEntry);
+          snapshotEntryState(track, viewport, metrics, boundEntry, meta);
         }
       }
     }

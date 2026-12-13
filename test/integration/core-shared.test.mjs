@@ -16,6 +16,7 @@ import {
   getDatabaseSync,
   inspectSqliteFiles,
   isUncOrWslSqlitePath,
+  isWinNonAsciiSqlitePath,
   needsTempCopyForSqlite,
   withReadOnlyDb,
   withReadOnlySqlite,
@@ -181,12 +182,19 @@ test('SQLite reads active WAL and closes connections even when the callback thro
   );
 });
 
-test('SQLite unified helper handles UNC/WSL/win32 non-ASCII paths, forceTempCopy, and -journal sidecar cleanup', (t) => {
+test('SQLite unified helper handles UNC/WSL eager temp-copy, win32 non-ASCII lazy classification, forceTempCopy, and -journal sidecar cleanup', (t) => {
   assert.equal(isUncOrWslSqlitePath('\\\\server\\share\\a.db'), true);
   assert.equal(isUncOrWslSqlitePath('//server/share/a.db'), true);
   assert.equal(isUncOrWslSqlitePath('/mnt/c/Users/dev/a.db'), true);
   assert.equal(isUncOrWslSqlitePath('C:\\Users\\dev\\a.db'), false);
-  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'win32' }), true);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\测试\\a.db', 'win32'), true);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\dev\\a.db', 'win32'), false);
+  assert.equal(isWinNonAsciiSqlitePath('C:\\Users\\测试\\a.db', 'darwin'), false);
+  assert.equal(isWinNonAsciiSqlitePath('\\\\server\\测试\\a.db', 'win32'), false);
+  assert.equal(needsTempCopyForSqlite('\\\\server\\share\\a.db', { platform: 'win32' }), true);
+  assert.equal(needsTempCopyForSqlite('//server/share/a.db'), true);
+  assert.equal(needsTempCopyForSqlite('/mnt/c/Users/dev/a.db'), true);
+  assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'win32' }), false);
   assert.equal(needsTempCopyForSqlite('C:\\Users\\测试\\a.db', { platform: 'darwin' }), false);
   assert.equal(needsTempCopyForSqlite('/tmp/local.db', { forceTempCopy: true }), true);
 
@@ -304,7 +312,8 @@ test('SQLite temp-copy skips stale -shm, recovers hot -journal read-write withou
   assert.deepEqual(fs.readFileSync(`${hotDbPath}-journal`), origHotJournalBytes, 'live -journal must never be mutated');
   assert.deepEqual(fs.readdirSync(customTmpDir), [], 'all temp files must be cleaned up after hot-journal recovery');
 
-  // 3. Default tempCopyFallback = 'unc' automatically protects Windows non-ASCII paths; explicit false opts out
+  // 3. Local win32 non-ASCII paths open directly WITHOUT temp-copying when direct open works,
+  //    and lazily fall back to withTempCopyDb only when direct open or retryable query fails.
   const nonAsciiPath = path.join(dir, '测试-win.db');
   const naWriter = new DatabaseSync(nonAsciiPath);
   try {
@@ -319,19 +328,103 @@ test('SQLite temp-copy skips stale -shm, recovers hot -journal read-write withou
       super(loc, opts);
     }
   }
-  const defaultFallbackVal = withReadOnlyDb(
+  // 3a. Direct open (immutable URI) succeeds with zero temp-copying
+  const directImmutableVal = withReadOnlyDb(
+    nonAsciiPath,
+    (db) => db.prepare('SELECT n FROM t').get().n,
+    { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+  );
+  assert.equal(directImmutableVal, 7);
+  assert.equal(openedLocations.length, 1);
+  assert.equal(openedLocations.at(-1).loc, `${pathToFileURL(nonAsciiPath).href}?immutable=1`);
+  assert.equal(openedLocations.at(-1).readOnly, true);
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
+
+  // 3b. Direct open (non-immutable) receives the exact original non-ASCII path with zero temp-copying
+  const directPlainVal = withReadOnlyDb(
+    nonAsciiPath,
+    (db) => db.prepare('SELECT n FROM t').get().n,
+    { platform: 'win32', immutable: false, tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+  );
+  assert.equal(directPlainVal, 7);
+  assert.equal(openedLocations.at(-1).loc, nonAsciiPath);
+  assert.equal(openedLocations.at(-1).readOnly, true);
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
+
+  // 3c. Lazy fallback when direct open throws on local win32 non-ASCII path
+  const fallbackOpenAttempts = [];
+  class FailingDirectOpenSpyDb extends DatabaseSync {
+    constructor(loc, opts) {
+      const s = String(loc);
+      fallbackOpenAttempts.push({ loc: s, readOnly: opts?.readOnly });
+      if (path.dirname(s) !== customTmpDir) {
+        throw new Error('unable to open database file');
+      }
+      super(loc, opts);
+    }
+  }
+  const lazyOpenFallbackVal = withReadOnlyDb(
     nonAsciiPath,
     (db) => {
       assert.throws(() => db.exec('INSERT INTO t VALUES (99)'), /readonly/i, 'temp-copy DB must enforce PRAGMA query_only = ON');
       return db.prepare('SELECT n FROM t').get().n;
     },
-    { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+    { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: FailingDirectOpenSpyDb }
   );
-  assert.equal(defaultFallbackVal, 7);
-  assert.equal(path.dirname(openedLocations.at(-1).loc), customTmpDir, 'withReadOnlyDb must default tempCopyFallback to unc');
+  assert.equal(lazyOpenFallbackVal, 7);
+  assert.equal(fallbackOpenAttempts.length, 3, 'immutable URI -> direct path -> lazy temp-copy fallback');
+  assert.equal(path.dirname(fallbackOpenAttempts.at(-1).loc), customTmpDir, 'lazy fallback must open temp copy in tmpDir');
+  assert.equal(fallbackOpenAttempts.at(-1).readOnly, false);
   assert.deepEqual(fs.readdirSync(customTmpDir), []);
 
-  // walTolerant: false must still throw sqlite_sidecars_present on win32 non-ASCII paths before temp-copy fallback
+  // 3d. Lazy fallback when retryable query error happens during fn(db) on local win32 non-ASCII path
+  const queryFallbackAttempts = [];
+  class QueryFallbackSpyDb extends DatabaseSync {
+    constructor(loc, opts) {
+      const s = String(loc);
+      queryFallbackAttempts.push(s);
+      super(loc, opts);
+      this.__openedLoc = s;
+    }
+  }
+  const lazyQueryFallbackVal = withReadOnlyDb(
+    nonAsciiPath,
+    (db) => {
+      if (path.dirname(db.__openedLoc) !== customTmpDir) {
+        throw new Error('database is locked');
+      }
+      return db.prepare('SELECT n FROM t').get().n;
+    },
+    { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: QueryFallbackSpyDb }
+  );
+  assert.equal(lazyQueryFallbackVal, 7);
+  assert.equal(path.dirname(queryFallbackAttempts.at(-1)), customTmpDir);
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
+
+  // 3e. Non-retryable callback error on direct DB rethrows immediately without temp-copying
+  const nonRetryableBefore = openedLocations.length;
+  const appErr = new Error('callback app error');
+  assert.throws(
+    () => withReadOnlyDb(nonAsciiPath, () => { throw appErr; }, { platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }),
+    (err) => err === appErr
+  );
+  assert.equal(openedLocations.length, nonRetryableBefore + 1);
+  assert.notEqual(path.dirname(openedLocations.at(-1).loc), customTmpDir);
+
+  // 3f. WSL path still eagerly enters withTempCopyDb before attempting direct DbCtor open
+  let wslDirectOpenCalled = false;
+  class NeverDirectOpenDb {
+    constructor() {
+      wslDirectOpenCalled = true;
+    }
+  }
+  assert.throws(
+    () => withReadOnlyDb('/mnt/nonexistent-agy-test/a.db', () => {}, { tmpDir: customTmpDir, DatabaseSyncImpl: NeverDirectOpenDb }),
+    /ENOENT/i
+  );
+  assert.equal(wslDirectOpenCalled, false, 'WSL path must eagerly attempt temp copy before invoking DbCtor');
+
+  // 3g. walTolerant: false must still throw sqlite_sidecars_present on win32 non-ASCII paths before opening
   fs.writeFileSync(`${nonAsciiPath}-journal`, '');
   try {
     assert.throws(
@@ -342,14 +435,25 @@ test('SQLite temp-copy skips stale -shm, recovers hot -journal read-write withou
     fs.unlinkSync(`${nonAsciiPath}-journal`);
   }
 
-  const optOutVal = withReadOnlyDb(
-    nonAsciiPath,
-    (db) => db.prepare('SELECT n FROM t').get().n,
-    { tempCopyFallback: false, platform: 'win32', tmpDir: customTmpDir, DatabaseSyncImpl: LocationSpyDb }
+  // 3h. Explicit tempCopyFallback: false never temp-copies even when direct open throws
+  const optOutAttempts = [];
+  class FailingOptOutSpyDb extends DatabaseSync {
+    constructor(loc, opts) {
+      optOutAttempts.push(String(loc));
+      throw new Error('unable to open database file');
+    }
+  }
+  assert.throws(
+    () => withReadOnlyDb(nonAsciiPath, () => {}, {
+      tempCopyFallback: false,
+      platform: 'win32',
+      tmpDir: customTmpDir,
+      DatabaseSyncImpl: FailingOptOutSpyDb,
+    }),
+    /unable to open/i
   );
-  assert.equal(optOutVal, 7);
-  assert.notEqual(path.dirname(openedLocations.at(-1).loc), customTmpDir, 'explicit tempCopyFallback: false must opt out of temp copy');
-  assert.equal(openedLocations.at(-1).readOnly, true);
+  assert.ok(optOutAttempts.every((loc) => path.dirname(loc) !== customTmpDir), 'tempCopyFallback: false must never temp-copy even on error');
+  assert.deepEqual(fs.readdirSync(customTmpDir), []);
 });
 
 test('transcript readers preserve UTF-8 and offsets while dropping private reasoning', async (t) => {

@@ -133,9 +133,10 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
 }
 
 export function createSidebarProjectsModule(rt) {
-  const { FEAT, L, docRoot, state: rtState, frame, hooks } = rt;
+  const { FEAT, L, docRoot, state: rtState, frame, setLeafText, hooks } = rt;
 
   let lastSig = '';
+  let lastAgeSig = '';
   let lastActiveId = '';
   let lastDragEndTs = 0;
   let renamingId = '';
@@ -691,9 +692,9 @@ export function createSidebarProjectsModule(rt) {
       return [renderRunningGlyphEl(item.status.subkind, doc)];
     }
     if (item.status && item.status.kind === 'unread') {
-      return [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', null, age)];
+      return [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', { 'data-ag-age': '1' }, age)];
     }
-    return age ? [kh('span', null, age)] : [];
+    return age ? [kh('span', { 'data-ag-age': '1' }, age)] : [];
   }
 
   function renderCollapsedProjBadgeNodes(p, kh, doc) {
@@ -858,24 +859,31 @@ export function createSidebarProjectsModule(rt) {
 
     const projSecCollapsed = collapsedSections.has('projects');
     const convSecCollapsed = collapsedSections.has('conversations');
-    const rowAgeSig = (c) =>
+    const rowAgeText = (c) =>
       c.status && c.status.kind !== 'unread'
         ? ''
         : (hooks.formatRelativeAge ? hooks.formatRelativeAge(c.updatedAt, nowSec) : '');
     const statusDigest = (st) =>
       st ? `${st.pending}:${st.pendingSubkind || ''}:${st.running}:${st.runningSubkind || ''}:${st.unread}` : '0::0::0';
-    const chatSig = (c) =>
-      `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`;
+    const ageById = new Map();
+    const ageParts = [];
+    const chatStructSig = (c) => {
+      const age = rowAgeText(c);
+      if (age) ageById.set(c.id, age);
+      ageParts.push(`${c.id}=${age}`);
+      return `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${age ? 1 : 0}`;
+    };
 
-    const sig = [
+    const structSig = [
       FEAT.i18n ? 1 : 0, maxPerProject, maxTotal, sortMode, cooldownSec,
       orderRes.hasPendingDrift ? 1 : 0, projSecCollapsed ? 1 : 0, convSecCollapsed ? 1 : 0,
       standaloneLimit, renamingId,
       allocated.items
-        .map((p) => `${p.id}:${p.name}:${p.chats.length}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.canCollapseToCompact ? 1 : 0}:${p.hiddenCount}:${statusDigest(p.allStatus)}:${statusDigest(p.hiddenStatus)}:${p.visibleChats.map(chatSig).join(',')}`)
+        .map((p) => `${p.id}:${p.name}:${p.chats.length}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.canCollapseToCompact ? 1 : 0}:${p.hiddenCount}:${statusDigest(p.allStatus)}:${statusDigest(p.hiddenStatus)}:${p.visibleChats.map(chatStructSig).join(',')}`)
         .join('|'),
-      `${standaloneChats.length}:${standaloneShown.map(chatSig).join(',')}`,
+      `${standaloneChats.length}:${standaloneShown.map(chatStructSig).join(',')}`,
     ].join('||');
+    const ageSig = ageParts.join('|');
 
     let sec = document.getElementById('ag-claude-sidebar-projects');
     const wrongParent = !sec || sec.parentElement !== sbGrand;
@@ -1080,14 +1088,16 @@ export function createSidebarProjectsModule(rt) {
 
       sbGrand.insertBefore(sec, sbParent.nextSibling);
       lastSig = '';
+      lastAgeSig = '';
       lastActiveId = '';
     } else if (wrongPosition) {
       sbGrand.insertBefore(sec, sbParent.nextSibling);
       lastSig = '';
+      lastAgeSig = '';
       lastActiveId = '';
     }
 
-    if (sig === lastSig) {
+    if (structSig === lastSig) {
       if (activeId !== lastActiveId) {
         sec.querySelectorAll('.ag-sbp-row[data-ag-sbp-id]').forEach((row) => {
           const want = row.getAttribute('data-ag-sbp-id') === activeId ? 'true' : 'false';
@@ -1095,9 +1105,20 @@ export function createSidebarProjectsModule(rt) {
         });
         lastActiveId = activeId;
       }
+      if (ageSig !== lastAgeSig) {
+        sec.querySelectorAll('.ag-sbp-row[data-ag-sbp-id]').forEach((row) => {
+          const ageEl = row.querySelector('[data-ag-age="1"]');
+          if (!ageEl) return;
+          const nextAge = ageById.get(row.getAttribute('data-ag-sbp-id')) || '';
+          if (setLeafText) setLeafText(ageEl, nextAge);
+          else if (ageEl.textContent !== nextAge) ageEl.textContent = nextAge;
+        });
+        lastAgeSig = ageSig;
+      }
       return true;
     }
-    lastSig = sig;
+    lastSig = structSig;
+    lastAgeSig = ageSig;
     lastActiveId = activeId;
 
     const doc = sec.ownerDocument || document;

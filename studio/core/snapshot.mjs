@@ -3,6 +3,14 @@
  */
 import { getActiveRouteCid, hasValidMetricsForCurrentChat, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi } from './env.mjs';
 
+const EXCLUDED_FOOTER = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
+
+function lazy(fn) {
+  let done = false;
+  let val;
+  return () => (done ? val : ((done = true), (val = fn())));
+}
+
 export function captureFrameSnapshot(topics = new Set(['all'])) {
   const now = Date.now();
   const hasDoc = typeof document !== 'undefined';
@@ -12,28 +20,35 @@ export function captureFrameSnapshot(topics = new Set(['all'])) {
   const cid = getActiveRouteCid();
   const isZh = isZhUi();
   const langTag = isZh ? 'zh' : 'en';
-
-  const mainBox = hasDoc
-    ? document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]') ||
-      null
-    : null;
-
-  const excludedFooter = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
-  const footers = hasDoc
-    ? Array.from(document.querySelectorAll('.agy-composer-footer') || []).filter((f) => !f.closest?.(excludedFooter))
-    : [];
-
-  const isRunning = isComposerRunning();
-  const isBusy = isConversationBusy(cid, { isRunning });
-  const isHandoffBusyFlag = isHandoffBusy(cid, { isRunning });
-  const ovPanel = hasDoc ? document.querySelector('[data-testid="overview-panel"]') : null;
-  const overviewOpen = Boolean(ovPanel && !ovPanel.hidden && ovPanel.getAttribute?.('aria-hidden') !== 'true');
-  const auxSplit = hasDoc ? document.querySelector('[data-testid="aux-pane-split"]') : null;
-  const splitAnimating = Boolean(auxSplit && auxSplit.hasAttribute?.('data-split-transition'));
-  const settingsSidebar = hasDoc ? document.querySelector('[data-testid="settings-sidebar"]') : null;
   const metrics = typeof window !== 'undefined' ? window.__ag_last_metrics || null : null;
   const validMetrics = hasValidMetricsForCurrentChat(cid);
+
+  const getMainBox = lazy(() =>
+    hasDoc
+      ? document.getElementById('antigravity.agentSidePanelInputBox') ||
+        document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]') ||
+        null
+      : null
+  );
+  const getFooters = lazy(() =>
+    hasDoc
+      ? Array.from(document.querySelectorAll('.agy-composer-footer') || []).filter((f) => !f.closest?.(EXCLUDED_FOOTER))
+      : []
+  );
+  const getIsRunning = lazy(() => isComposerRunning());
+  const getIsBusy = lazy(() => isConversationBusy(cid, { isRunning: getIsRunning() }));
+  const getIsHandoffBusy = lazy(() => isHandoffBusy(cid, { isRunning: getIsRunning() }));
+  const getOvPanel = lazy(() => (hasDoc ? document.querySelector('[data-testid="overview-panel"]') : null));
+  const getOverviewOpen = lazy(() => {
+    const p = getOvPanel();
+    return Boolean(p && !p.hidden && p.getAttribute?.('aria-hidden') !== 'true');
+  });
+  const getAuxSplit = lazy(() => (hasDoc ? document.querySelector('[data-testid="aux-pane-split"]') : null));
+  const getSplitAnimating = lazy(() => {
+    const s = getAuxSplit();
+    return Boolean(s && s.hasAttribute?.('data-split-transition'));
+  });
+  const getSettingsSidebar = lazy(() => (hasDoc ? document.querySelector('[data-testid="settings-sidebar"]') : null));
 
   return {
     now,
@@ -43,16 +58,16 @@ export function captureFrameSnapshot(topics = new Set(['all'])) {
     cid,
     isZh,
     langTag,
-    mainBox,
-    footers,
-    isRunning,
-    isBusy,
-    isHandoffBusy: isHandoffBusyFlag,
-    ovPanel,
-    overviewOpen,
-    auxSplit,
-    splitAnimating,
-    settingsSidebar,
+    get mainBox() { return getMainBox(); },
+    get footers() { return getFooters(); },
+    get isRunning() { return getIsRunning(); },
+    get isBusy() { return getIsBusy(); },
+    get isHandoffBusy() { return getIsHandoffBusy(); },
+    get ovPanel() { return getOvPanel(); },
+    get overviewOpen() { return getOverviewOpen(); },
+    get auxSplit() { return getAuxSplit(); },
+    get splitAnimating() { return getSplitAnimating(); },
+    get settingsSidebar() { return getSettingsSidebar(); },
     metrics,
     validMetrics,
     topics,
