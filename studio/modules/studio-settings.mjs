@@ -197,6 +197,14 @@ export function createStudioSettingsRuntime({
     if (autoMenu) { autoMenu.removeAttribute('data-open'); const pill = document.getElementById('agy-autonomy-pill'); if (pill) setAttr(pill, 'data-menu-open', '0'); }
   }
 
+  const S_OPEN = 'data-agy-maga-settings-open';
+  const hasOpen = (e) => Boolean(e?.hasAttribute?.(S_OPEN));
+  const syncOpen = (on) => {
+    const b = document.body, d = document.documentElement;
+    on ? b?.setAttribute?.(S_OPEN, '1') : b?.removeAttribute?.(S_OPEN);
+    if (hasOpen(d)) d.removeAttribute(S_OPEN);
+  };
+  const clrRaf = () => { if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; } };
   function openDrawer() {
     if (disposed || drawerOpen) return;
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
@@ -204,10 +212,10 @@ export function createStudioSettingsRuntime({
     const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || document.getElementById(DRAWER_ID));
     dismissFloatingPopovers();
     if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = 0; }
-    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
+    clrRaf();
     restoreOverviewOnClose = isOverviewOpen();
     restoreRouteCid = getActiveCid();
-    document.documentElement.setAttribute('data-agy-maga-settings-open', '1');
+    syncOpen(true);
     if (isAuxOpen()) { try { auxBtn?.click?.(); } catch {} }
     if (restoreOverviewOnClose) { try { ovBtn?.click?.(); } catch {} }
     drawerOpen = true;
@@ -229,7 +237,7 @@ export function createStudioSettingsRuntime({
   }
 
   function closeDrawer({ restore = true } = {}) {
-    if (!drawerOpen && !document.documentElement?.hasAttribute?.('data-agy-maga-settings-open')) return;
+    if (!drawerOpen && !hasOpen(document.body) && !hasOpen(document.documentElement)) return;
     const shouldRestore = restore && restoreOverviewOnClose && restoreRouteCid && restoreRouteCid === getActiveCid();
     const targetCid = restoreRouteCid;
     drawerOpen = false;
@@ -239,18 +247,16 @@ export function createStudioSettingsRuntime({
     updateTriggerState();
     fxController.disposeFxPreview();
 
-    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
+    clrRaf();
     if (drawerEl) drawerEl.removeAttribute('data-open');
 
     const finish = () => {
       restoreTimer = 0;
       if (disposed || drawerOpen) return;
-      document.documentElement.removeAttribute('data-agy-maga-settings-open');
+      syncOpen(false);
       if (shouldRestore && targetCid === getActiveCid() && !isAuxOpen() && !isOverviewOpen()) {
         const ovBtn = getOvToggleBtn();
-        if (ovBtn && !ovBtn.disabled) {
-          try { ovBtn.click(); } catch {}
-        }
+        if (ovBtn && !ovBtn.disabled) { try { ovBtn.click(); } catch {} }
       }
     };
 
@@ -501,13 +507,13 @@ export function createStudioSettingsRuntime({
     offPrefsSub?.();
     fxController.disposeFxPreview();
     if (restoreTimer) clearTimeout(restoreTimer);
-    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
+    clrRaf();
     lastDrawerTopPx = -1;
     if (toastTimer) clearTimeout(toastTimer);
     stopUpdateStatusPolling(state);
     document.removeEventListener('keydown', onDocKeyDown, true);
     document.removeEventListener('click', onDocClickCapture, true);
-    document.documentElement?.removeAttribute?.('data-agy-maga-settings-open');
+    syncOpen(false);
     document.getElementById(TRIGGER_ID)?.remove();
     const drawer = drawerEl || document.getElementById(DRAWER_ID);
     drawer?.querySelector?.(`#${ROOT_ID}`)?.__agyMsDispose?.();
@@ -521,27 +527,14 @@ export function createStudioSettingsRuntime({
       panel.__agyMsDispose?.();
       panelRoot?.remove();
     }
-    if (typeof window === 'object' && window.__agyStudioSettings === api) {
-      window.__agyStudioSettings = null;
-    }
+    if (typeof window === 'object' && window.__agyStudioSettings === api) window.__agyStudioSettings = null;
   }
 
   const api = {
     topics: ['settings', 'overview', 'route', 'prefs'],
-    openDrawer,
-    closeDrawer,
-    pushView,
-    popView,
-    read,
-    write,
-    sync,
-    dispose,
+    openDrawer, closeDrawer, pushView, popView, read, write, sync, dispose,
     isDrawerOpen: () => drawerOpen,
   };
-
-  if (typeof window === 'object' && window) {
-    window.__agyStudioSettings = api;
-  }
-
+  if (typeof window === 'object' && window) window.__agyStudioSettings = api;
   return api;
 }
