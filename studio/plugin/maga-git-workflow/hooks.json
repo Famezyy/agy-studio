@@ -18,18 +18,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./hooks/git-guard.mjs",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

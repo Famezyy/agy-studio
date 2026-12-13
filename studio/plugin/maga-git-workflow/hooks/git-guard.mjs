@@ -134,13 +134,6 @@ const FILE_EDIT_TOOLS = new Set([
 const PROTECTED_REFSPEC_BASE_RE = /^\+?([^:]*:)?(refs\/heads\/)?([^\s]+)$/;
 const SHELL_TAMPER_SUSPECT_RE =
   /git-workflow-policy\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
-const T0_CONSENT_TRIGGER_RE = /\b(?:kubectl|scancel|qdel|pkill|killall)\b/i;
-
-function extractT0ConsentScopes(t0Hit) {
-  if (!t0Hit || t0Hit.ruleId !== 't0_cluster_kill') return [];
-  if (Array.isArray(t0Hit.consentScopes) && t0Hit.consentScopes.length > 0) return t0Hit.consentScopes;
-  return t0Hit.consentScope ? [t0Hit.consentScope] : [];
-}
 
 function inferGuardDenyRuleCode(reason, mode = 'observe') {
   const text = String(reason || '');
@@ -874,23 +867,14 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     const t0Hit = t0Mod.evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
     if (t0Hit) {
       const cid = resolveConversationId(payload);
-      const scopes = extractT0ConsentScopes(t0Hit);
-      const stateDir = getDefaultStateDir(opts.stateDir);
-      const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-      const consented = scopes.length > 0 && cid && t0Mod.hasAllValidT0Consents(stateDir, cid, scopes, now);
-      if (!consented) {
-        if (scopes.length > 0 && cid) {
-          t0Mod.recordPendingT0Consent(stateDir, cid, t0Mod.computeT0CommandHash(commandLine, initialCwd), scopes, now);
-        }
-        return {
-          result: { decision: t0Hit.decision, reason: t0Hit.reason },
-          resolvedCtx: null,
-          recordCandidateDir: '',
-          recordProtectedBranches: null,
-          denyEvent: null,
-          forceAskEvent: { cid, ruleId: t0Hit.ruleId, tool: 'run_command', repo: initialCwd },
-        };
-      }
+      return {
+        result: { decision: t0Hit.decision, reason: t0Hit.reason },
+        resolvedCtx: null,
+        recordCandidateDir: '',
+        recordProtectedBranches: null,
+        denyEvent: null,
+        forceAskEvent: { cid, ruleId: t0Hit.ruleId, tool: 'run_command', repo: initialCwd },
+      };
     }
   }
 
@@ -1086,31 +1070,10 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
   if (!payload || typeof payload !== 'object') return empty;
 
   const eventName = String(payload.hookEventName || '');
-  if (eventName && eventName !== 'SessionStart' && eventName !== 'PreToolUse' && eventName !== 'PostToolUse') return empty;
+  if (eventName && eventName !== 'SessionStart' && eventName !== 'PreToolUse') return empty;
 
   const allowResult = { decision: 'allow' };
   const toolName = String(payload.toolCall?.name || '').toLowerCase();
-  if (eventName === 'PostToolUse') {
-    if (toolName !== 'run_command' || opts.skipT0Guards || opts.isLocalRepoHook) return empty;
-    const postArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-    const cmdLine = String(postArgs.CommandLine || postArgs.command || '');
-    const cid = resolveConversationId(payload);
-    if (!cid || !cmdLine || !T0_CONSENT_TRIGGER_RE.test(cmdLine) || payload.denied === true || payload.rejected === true) return empty;
-    const t0Mod = loadLazyModSync('t0-guards');
-    if (!t0Mod.isSuccessfulToolResult(payload)) return empty;
-    const postPolicy = opts.forcedPolicy ? null : opts.policyOverride || readWorkflowPolicy({ stateDir: opts.stateDir });
-    const postCwd = resolvePayloadCwd(payload, postArgs, opts);
-    const remoteKillMode = resolveProjectRemoteKillMode(postCwd, postPolicy, opts);
-    const t0Hit = t0Mod.evaluateT0CommandGuards(cmdLine, postCwd, payload, { ...opts, remoteKillMode });
-    const scopes = extractT0ConsentScopes(t0Hit);
-    if (scopes.length > 0) {
-      const stateDir = getDefaultStateDir(opts.stateDir);
-      const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-      const cmdHash = t0Mod.computeT0CommandHash(cmdLine, postCwd);
-      t0Mod.commitPendingT0Consent(stateDir, cid, cmdHash, scopes, now);
-    }
-    return empty;
-  }
   if (eventName !== 'SessionStart') {
     const isPreToolUse = eventName === 'PreToolUse' || Boolean(payload.toolCall);
     if (!isPreToolUse) return empty;
@@ -1431,17 +1394,11 @@ export async function runGuardCliAsync(opts = {}) {
     const payload = raw ? JSON.parse(raw) : {};
     const eventName = String(payload?.hookEventName || '');
     const toolName = String(payload?.toolCall?.name || '').toLowerCase();
-    if (eventName !== 'SessionStart' && toolName === 'run_command') {
+    if ((eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
       const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
       const loads = [];
-      if (eventName === 'PostToolUse') {
-        if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook && resolveConversationId(payload) && T0_CONSENT_TRIGGER_RE.test(cmd)) {
-          loads.push(loadLazyModAsync('t0-guards'));
-        }
-      } else if (eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) {
-        if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook) loads.push(loadLazyModAsync('t0-guards'));
-        if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
-      }
+      if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook) loads.push(loadLazyModAsync('t0-guards'));
+      if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
       if (loads.length > 0) await Promise.all(loads);
     }
     const evalOut = evaluateHookPayloadDetailed(payload, cliOpts);

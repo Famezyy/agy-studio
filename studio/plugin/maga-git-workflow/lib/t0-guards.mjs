@@ -14,31 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CASE_INSENSITIVE_FS } from './worktree-core.mjs';
-import {
-  T0_CONSENT_TTL_MS,
-  commitPendingT0Consent,
-  computeT0CommandHash,
-  evaluateKubectlKill,
-  extractExecutableSubstitutions,
-  hasAllValidT0Consents,
-  hasValidT0Consent,
-  isSuccessfulToolResult,
-  recordForceAskTelemetry,
-  recordPendingT0Consent,
-  recordT0Consent,
-} from './t0-consent.mjs';
-export {
-  T0_CONSENT_TTL_MS,
-  commitPendingT0Consent,
-  computeT0CommandHash,
-  hasAllValidT0Consents,
-  hasValidT0Consent,
-  isSuccessfulToolResult,
-  recordForceAskTelemetry,
-  recordPendingT0Consent,
-  recordT0Consent,
-};
+import { CASE_INSENSITIVE_FS, writeAtomicUtf8 } from './worktree-core.mjs';
 import {
   ENV_ASSIGNMENT_RE,
   expandHome,
@@ -48,13 +24,16 @@ import {
   isGitBinary,
   parseCommandWrapper,
   resolveDirectoryChange,
-  splitShellSegmentsWithOps,
+  splitShellSegmentsWithOffsets,
   stripAndExtractHeredocs,
   stripUnquotedGroupDelimiters,
   tokenizeSegment,
 } from './shell-parser.mjs';
 
 const MAX_EVAL_DEPTH = 5;
+const MAX_SUB_EXTRACT = 24;
+const FATIGUE_EVENTS_MAX = 200;
+const FATIGUE_WINDOW_MS = 60 * 60 * 1000;
 
 const HTTP_OR_SCRIPT_RUNNERS = new Set([
   'curl', 'wget', 'http', 'node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl',
@@ -64,18 +43,26 @@ const HTTP_OR_SCRIPT_RUNNERS = new Set([
 const DELETE_BINS = new Set(['rm', 'unlink', 'rmdir', 'shred', 'del', 'erase', 'remove-item', 'ri']);
 const DELETE_CONV_RPC_RE = /ConversationService\/DeleteConversation\b/i;
 
-const SSH_IDENTITY_OVERRIDE_CHARS = new Set(['o', 'F', 'S', 'W', 'O', 'B', 'b']);
-const SSH_VALUE_CHARS = new Set(['c', 'D', 'E', 'e', 'I', 'i', 'J', 'L', 'l', 'm', 'p', 'Q', 'R', 'w']);
-const SCANCEL_BROAD_FLAGS = new Set([
-  '-u', '--user', '--me', '-n', '--name', '-p', '--partition',
-  '-A', '--account', '-q', '--qos', '-t', '--state', '-w', '--nodelist',
-  '-R', '--reservation', '--wckey',
+const KUBECTL_KIND_CANON = {
+  all: 'all',
+  pod: 'pod', pods: 'pod', po: 'pod',
+  job: 'job', jobs: 'job',
+  pytorchjob: 'pytorchjob', pytorchjobs: 'pytorchjob',
+  vcjob: 'vcjob', vcjobs: 'vcjob',
+  deployment: 'deployment', deployments: 'deployment', deploy: 'deployment',
+  statefulset: 'statefulset', statefulsets: 'statefulset', sts: 'statefulset',
+  namespace: 'namespace', namespaces: 'namespace', ns: 'namespace',
+  pvc: 'pvc', pvcs: 'pvc', persistentvolumeclaim: 'pvc', persistentvolumeclaims: 'pvc',
+};
+const KUBECTL_VALUE_FLAGS = new Set([
+  '-n', '--namespace', '--context', '--cluster', '--kubeconfig', '--server', '-s',
+  '--user', '-o', '--output', '--grace-period', '--timeout', '--request-timeout',
+  '--as', '--as-group', '--as-uid', '--token', '--username', '--password',
+  '--client-certificate', '--client-key', '--certificate-authority', '--tls-server-name',
 ]);
-const SCANCEL_VALUE_FLAGS = new Set([
-  '-s', '--signal', '-M', '--clusters', '-c', '--ctld', ...SCANCEL_BROAD_FLAGS,
-]);
-const QDEL_VALUE_FLAGS = new Set(['-W', '-m', '-t', '-u']);
-const CONCRETE_JOB_ID_RE = /^\d+(?:[._-][A-Za-z0-9._\[\]-]+|\[\d*(?:-\d+)?(?:,\d+(?:-\d+)?)*\])?$/;
+const KUBECTL_BULK_VALUE_FLAGS = new Set(['-f', '--filename', '-k', '--kustomize', '-l', '--selector', '--field-selector']);
+const KUBECTL_DRY_RUN_VAL_RE = /^(?:none|server|client|true|false)$/i;
+const KUBECTL_CASCADE_VAL_RE = /^(?:background|orphan|foreground|true|false)$/i;
 
 const MKTEMP_ASSIGN_RE = /^(?:["']?\$\(\s*mktemp\b|\s*`\s*mktemp\b)/;
 const STANDALONE_REDIR_OP_RE = /^(?:\d*(?:>>?|<<?|<>)|&>>?)$/;
@@ -647,86 +634,211 @@ function isBroadPkillPattern(rawPattern) {
   });
 }
 
-function hasDynamicShellExpr(value) {
-  const s = String(value || '');
-  return s.includes('$') || s.includes('`');
-}
+function extractExecutableSubstitutions(commandLine, platform = process.platform) {
+  const subs = [];
+  if (!commandLine || typeof commandLine !== 'string') return subs;
+  const isWin = platform === 'win32';
+  let inSingle = false;
+  let inDouble = false;
 
-function extractSshTarget(cmdTokens) {
-  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return '';
-  let i = 1;
-  let explicitUser = '';
-  let explicitPort = '';
-  let explicitJump = '';
-  while (i < cmdTokens.length) {
-    const tok = String(cmdTokens[i] || '');
-    if (!tok) { i += 1; continue; }
-    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 2; continue; }
-    if (INLINE_REDIR_TOKEN_RE.test(tok)) { i += 1; continue; }
-    if (tok === '--') { i += 1; break; }
-    if (tok.startsWith('--')) return '';
-    if (tok.startsWith('-') && tok.length > 1) {
-      let consumedNext = false;
-      for (let ci = 1; ci < tok.length; ci += 1) {
-        const ch = tok[ci];
-        if (SSH_IDENTITY_OVERRIDE_CHARS.has(ch)) {
-          // Options like -o (HostName/ProxyCommand/User/Port), -F (config), -S (ControlPath),
-          // -W, -O, -B, -b can redirect or override effective destination identity: disable consent.
-          return '';
-        }
-        if (SSH_VALUE_CHARS.has(ch)) {
-          const attached = tok.slice(ci + 1);
-          const val = attached ? attached : String(cmdTokens[i + 1] || '');
-          if (!attached) {
-            if (i + 1 >= cmdTokens.length) return '';
-            consumedNext = true;
-          }
-          if (!val || hasDynamicShellExpr(val)) return '';
-          if (ch === 'l') {
-            if (explicitUser) return '';
-            explicitUser = val;
-          } else if (ch === 'p') {
-            if (explicitPort) return '';
-            explicitPort = val;
-          } else if (ch === 'J') {
-            if (explicitJump) return '';
-            explicitJump = val;
-          }
-          break;
-        }
-      }
-      i += consumedNext ? 2 : 1;
+  const pushSub = (raw, offset) => {
+    const text = String(raw || '').trim();
+    if (text && subs.length < MAX_SUB_EXTRACT) {
+      subs.push({ text, offset });
+    }
+  };
+
+  for (let i = 0; i < commandLine.length; i += 1) {
+    const ch = commandLine[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
       continue;
     }
-    break;
+    if (!inDouble && ch === '#' && (i === 0 || /[\s;|&()\n\r]/.test(commandLine[i - 1]))) {
+      while (i + 1 < commandLine.length && commandLine[i + 1] !== '\n' && commandLine[i + 1] !== '\r') {
+        i += 1;
+      }
+      continue;
+    }
+    if (!isWin && ch === '\\') {
+      if (i + 1 >= commandLine.length) break;
+      i += 1;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+
+    const isDollarParen = ch === '$' && commandLine[i + 1] === '(';
+    const isProcSub = !inDouble && (ch === '<' || ch === '>') && commandLine[i + 1] === '(';
+    if (isDollarParen || isProcSub) {
+      let arithValid = isDollarParen && commandLine[i + 2] === '(';
+      let depth = 1;
+      let j = i + 2;
+      let sInS = false;
+      let sInD = false;
+      let sEsc = false;
+      while (j < commandLine.length && depth > 0) {
+        const c = commandLine[j];
+        if (sEsc) {
+          sEsc = false;
+          j += 1;
+          continue;
+        }
+        if (sInS) {
+          if (c === "'") sInS = false;
+          j += 1;
+          continue;
+        }
+        if (sInD) {
+          if (!isWin && c === '\\') sEsc = true;
+          else if (c === '"') sInD = false;
+          j += 1;
+          continue;
+        }
+        if (c === '#' && (j === i + 2 || /[\s;|&()\n\r]/.test(commandLine[j - 1]))) {
+          while (j < commandLine.length && commandLine[j] !== '\n' && commandLine[j] !== '\r') j += 1;
+          continue;
+        }
+        if (!isWin && c === '\\') {
+          sEsc = true;
+          j += 1;
+          continue;
+        }
+        if (c === "'") sInS = true;
+        else if (c === '"') sInD = true;
+        else if (c === '(') depth += 1;
+        else if (c === ')') {
+          depth -= 1;
+          if (arithValid && depth === 1 && commandLine[j + 1] !== ')') arithValid = false;
+        }
+        j += 1;
+      }
+      if (depth !== 0 || sInS || sInD || sEsc) {
+        pushSub(commandLine.slice(i + 2), i);
+        break;
+      }
+      const inner = commandLine.slice(i + 2, j - 1);
+      if (arithValid) {
+        if (inner.includes('$(') || inner.includes('`')) {
+          for (const ns of extractExecutableSubstitutions(inner, platform)) {
+            pushSub(ns.text, i + 2 + ns.offset);
+          }
+        }
+      } else {
+        pushSub(inner, i);
+      }
+      i = j - 1;
+      continue;
+    }
+
+    if (ch === '`') {
+      let j = i + 1;
+      let inner = '';
+      let closed = false;
+      while (j < commandLine.length) {
+        const c = commandLine[j];
+        if (!isWin && c === '\\') {
+          const next = commandLine[j + 1];
+          if (next === '`' || next === '$' || next === '\\' || (inDouble && next === '"')) {
+            inner += next;
+            j += 2;
+            continue;
+          }
+        }
+        if (c === '`') {
+          closed = true;
+          break;
+        }
+        inner += c;
+        j += 1;
+      }
+      pushSub(inner, i);
+      if (!closed) break;
+      i = j;
+    }
   }
-  const host = String(cmdTokens[i] || '').trim().toLowerCase();
-  if (!host || hasDynamicShellExpr(host) || hasDynamicShellExpr(explicitUser) || hasDynamicShellExpr(explicitPort) || hasDynamicShellExpr(explicitJump)) {
-    return '';
+
+  return subs;
+}
+
+function evaluateKubectlKill(cmdTokens) {
+  const positional = [];
+  let hasBulkOrFile = false;
+  let afterDD = false;
+  for (let i = 1; i < cmdTokens.length; i += 1) {
+    const tok = String(cmdTokens[i] || '');
+    if (!tok) continue;
+    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 1; continue; }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+    if (!afterDD) {
+      if (tok === '--') { afterDD = true; continue; }
+      if (
+        tok === '-A' || tok === '--all-namespaces' || /^--all-namespaces=(?:true|1)$/i.test(tok) ||
+        tok === '--all' || /^--all=(?:true|1)$/i.test(tok)
+      ) {
+        hasBulkOrFile = true;
+        continue;
+      }
+      if (KUBECTL_BULK_VALUE_FLAGS.has(tok)) {
+        hasBulkOrFile = true;
+        if (i + 1 < cmdTokens.length) i += 1;
+        continue;
+      }
+      if (
+        tok.startsWith('--filename=') || tok.startsWith('--kustomize=') ||
+        tok.startsWith('--selector=') || tok.startsWith('--field-selector=') ||
+        (tok.startsWith('-f') && tok.length > 2) ||
+        (tok.startsWith('-k') && tok.length > 2) ||
+        (tok.startsWith('-l') && tok.length > 2)
+      ) {
+        hasBulkOrFile = true;
+        continue;
+      }
+      if (tok === '--dry-run' && i + 1 < cmdTokens.length && KUBECTL_DRY_RUN_VAL_RE.test(String(cmdTokens[i + 1] || ''))) {
+        i += 1;
+        continue;
+      }
+      if (tok === '--cascade' && i + 1 < cmdTokens.length && KUBECTL_CASCADE_VAL_RE.test(String(cmdTokens[i + 1] || ''))) {
+        i += 1;
+        continue;
+      }
+      if (KUBECTL_VALUE_FLAGS.has(tok)) {
+        if (i + 1 < cmdTokens.length) i += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) {
+        if (!tok.startsWith('--') && !tok.startsWith('-n') && !tok.startsWith('-s') && !tok.startsWith('-o') && tok.includes('A')) {
+          hasBulkOrFile = true;
+        }
+        continue;
+      }
+    }
+    positional.push(tok.toLowerCase());
   }
-  const userPrefix = explicitUser && !host.includes('@') ? `${explicitUser.toLowerCase()}@` : '';
-  const portSuffix = explicitPort ? `:${explicitPort}` : '';
-  const jumpPrefix = explicitJump ? `${explicitJump.toLowerCase()}->` : '';
-  return `${jumpPrefix}${userPrefix}${host}${portSuffix}`;
+  if ((positional[0] || '') !== 'delete') return null;
+
+  const targetSpec = positional[1] || '';
+  const slashIdx = targetSpec.indexOf('/');
+  const rawKindSpec = slashIdx >= 0 ? targetSpec.slice(0, slashIdx) : targetSpec;
+  const kindParts = rawKindSpec.split(',').map((k) => k.trim()).filter(Boolean);
+  const hasGuardedKind = kindParts.some((k) => Boolean(KUBECTL_KIND_CANON[k]));
+  const hitByFileOrBulk = !hasGuardedKind && hasBulkOrFile && targetSpec === '';
+  if (!hasGuardedKind && !hitByFileOrBulk) return null;
+
+  return {
+    ruleId: 't0_cluster_kill',
+    decision: 'force_ask',
+    reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${rawKindSpec || 'resources'}\` will terminate live cluster resources. Confirm target before approving.`,
+  };
 }
 
-function extractSshTargetFromText(segText, platform) {
-  const cleaned = stripUnquotedGroupDelimiters(String(segText || ''));
-  const rawTokens = tokenizeSegment(cleaned, null, platform);
-  if (rawTokens.length === 0) return '';
-  const { cmdTokens: wrapped } = parseCommandWrapper(rawTokens, platform);
-  const cmdTokens = stripLeadingShellControlTokens(wrapped);
-  if (cmdTokens.length === 0 || baseBinName(cmdTokens[0], platform) !== 'ssh') return '';
-  return extractSshTarget(cmdTokens);
-}
-
-function combineRemoteHost(parentHost, target, parentIsRemote) {
-  if (!target) return '';
-  if (!parentIsRemote) return target;
-  return parentHost ? `${parentHost}>${target}` : '';
-}
-
-function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded', remoteHost = '' } = {}) {
+function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded' } = {}) {
   const isDedicated = remoteKillMode === 'dedicated';
 
   if (bin === 'kill') {
@@ -868,16 +980,10 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
       };
     }
     if (!isDedicated && patterns.some((p) => isBroadPkillPattern(p))) {
-      const sorted = [...new Set(patterns.map((p) => String(p || '').trim()).filter(Boolean))].sort();
-      const consentScope =
-        remoteHost && sorted.length > 0 && !sorted.some(hasDynamicShellExpr)
-          ? `remote_pkill:${remoteHost}:pkill:${sorted.join(',')}`
-          : undefined;
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
         reason: `[AGY Studio T0 Safety Guard] Broad remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may kill co-tenant compute. Verify host and pattern before approving.`,
-        ...(consentScope ? { consentScope } : {}),
       };
     }
     return null;
@@ -909,16 +1015,10 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
       };
     }
     if (!isDedicated && targets.some((p) => isBroadPkillPattern(p))) {
-      const sorted = [...new Set(targets.map((p) => String(p || '').trim()).filter(Boolean))].sort();
-      const consentScope =
-        remoteHost && sorted.length > 0 && !sorted.some(hasDynamicShellExpr)
-          ? `remote_pkill:${remoteHost}:killall:${sorted.join(',')}`
-          : undefined;
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
         reason: `[AGY Studio T0 Safety Guard] Broad remote \`killall\` (${targets.join(' ') || '-u'}) may kill co-tenant jobs. Confirm before approving.`,
-        ...(consentScope ? { consentScope } : {}),
       };
     }
     return null;
@@ -1026,83 +1126,13 @@ function extractRsyncDestTarget(cmdTokens, currentDir) {
   return { rawDest, destPath, resolvedDest, unresolvedToRoot };
 }
 
-function evaluateJobSchedulerKill(bin, cmdTokens, scopeHost) {
-  const valueFlags = bin === 'scancel' ? SCANCEL_VALUE_FLAGS : QDEL_VALUE_FLAGS;
-  let hasBroadSelector = false;
-  let clusterSpec = '';
-  const targets = [];
-  let afterDD = false;
-  for (let i = 1; i < cmdTokens.length; i += 1) {
-    const tok = String(cmdTokens[i] || '');
-    if (!tok) continue;
-    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 1; continue; }
-    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-    if (!afterDD) {
-      if (tok === '--') { afterDD = true; continue; }
-      const eqIdx = tok.startsWith('-') ? tok.indexOf('=') : -1;
-      const flag = eqIdx > 0 ? tok.slice(0, eqIdx) : tok;
-      if (bin === 'scancel' && SCANCEL_BROAD_FLAGS.has(flag)) {
-        hasBroadSelector = true;
-        if (eqIdx < 0 && flag !== '--me') i += 1;
-        continue;
-      }
-      if (bin === 'qdel' && flag === '-u') {
-        hasBroadSelector = true;
-        if (eqIdx < 0) i += 1;
-        continue;
-      }
-      if (bin === 'scancel' && (flag === '-M' || flag === '--clusters')) {
-        clusterSpec = eqIdx > 0 ? tok.slice(eqIdx + 1) : String(cmdTokens[++i] || '');
-        continue;
-      }
-      if (eqIdx < 0 && valueFlags.has(tok)) { i += 1; continue; }
-      if (tok.startsWith('-')) continue;
-    }
-    targets.push(tok.trim());
-  }
-  const allConcrete =
-    targets.length > 0 && targets.every((t) => !hasDynamicShellExpr(t) && CONCRETE_JOB_ID_RE.test(t));
-  const hostKey =
-    scopeHost && (!clusterSpec || !hasDynamicShellExpr(clusterSpec))
-      ? clusterSpec
-        ? `${scopeHost}@${clusterSpec.toLowerCase()}`
-        : scopeHost
-      : '';
-  const consentScope =
-    !hasBroadSelector && allConcrete && hostKey ? `${bin}:${hostKey}:${[...new Set(targets)].sort().join(',')}` : undefined;
-  return {
-    ruleId: 't0_cluster_kill',
-    decision: 'force_ask',
-    reason: `[AGY Studio T0 Safety Guard] Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`,
-    ...(consentScope ? { consentScope } : {}),
-  };
-}
-
-function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote = false, depth = 0, remoteHost = '', consentHits = null, consentState = null } = {}) {
-  if (!commandLine || typeof commandLine !== 'string') return null;
-  if (depth > MAX_EVAL_DEPTH) {
-    if (consentState) consentState.blocked = true;
-    return null;
-  }
+function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote = false, depth = 0 } = {}) {
+  if (!commandLine || typeof commandLine !== 'string' || depth > MAX_EVAL_DEPTH) return null;
   const platform = isRemote ? 'linux' : (opts.platform || process.platform);
   const parsed = stripAndExtractHeredocs(commandLine, platform);
-  if (parsed.unterminatedCount > 0 && consentState) consentState.blocked = true;
-  const scopeHost = isRemote ? remoteHost : 'local';
-  const recordHit = (hit) => {
-    if (!hit) return null;
-    if (hit.consentScope && consentHits) {
-      if (consentHits.length < 16) consentHits.push(hit);
-      else if (consentState) consentState.blocked = true;
-      return null;
-    }
-    return hit;
-  };
 
-  // Extract executable shell substitutions ($(...), backticks, <(...), >(...)) from ordinary segments
+  // Extract executable shell substitutions ($(...), $((...)), backticks, <(...), >(...)) with offsets
   const execSubs = extractExecutableSubstitutions(parsed.sanitizedCommand, platform);
-  if ((execSubs.hasSubstitution || execSubs.incomplete) && consentState) {
-    consentState.blocked = true;
-  }
 
   const agRoot = resolveAgRoot(opts);
   const convDir = path.join(agRoot, 'conversations');
@@ -1112,13 +1142,16 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
   const remoteKillMode = opts?.remoteKillMode === 'dedicated' ? 'dedicated' : 'guarded';
   const isDedicated = remoteKillMode === 'dedicated';
-  const segments = splitShellSegmentsWithOps(parsed.sanitizedCommand, platform);
+  const segments = splitShellSegmentsWithOffsets(parsed.sanitizedCommand, platform);
   const shellVars = new Map();
   const mktempVars = new Set();
-  let currentDir = isRemote ? '' : path.resolve(expandHome(initialCwd) || process.cwd());
+  const initialDir = isRemote ? '' : path.resolve(expandHome(initialCwd) || process.cwd());
+  let currentDir = initialDir;
   let prevDir = currentDir;
+  const segDirs = [];
 
   for (const seg of segments) {
+    segDirs.push({ start: seg.start, end: seg.end, dir: currentDir });
     const inPipeline = seg.sepBefore === '|' || seg.sepAfter === '|';
     const cleaned = stripUnquotedGroupDelimiters(seg.text);
     const rawTokens = tokenizeSegment(cleaned, shellVars, platform);
@@ -1163,11 +1196,9 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (depth < MAX_EVAL_DEPTH) {
       const inlineShell = extractInlineShellString(cmdTokens, platform);
       if (inlineShell) {
-        const nested = evaluateScopedScript(inlineShell, currentDir, payload, opts, { isRemote, depth: depth + 1, remoteHost, consentHits, consentState });
+        const nested = evaluateScopedScript(inlineShell, currentDir, payload, opts, { isRemote, depth: depth + 1 });
         if (nested) return nested;
       }
-    } else if (extractInlineShellString(cmdTokens, platform) && consentState) {
-      consentState.blocked = true;
     }
 
     const bin = baseBinName(cmdTokens[0], platform);
@@ -1229,17 +1260,20 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
     // 3. Direct cluster job killers (`scancel`, `qdel`, `kubectl delete pod/job/...`)
     if (bin === 'scancel' || bin === 'qdel') {
-      const jHit = recordHit(evaluateJobSchedulerKill(bin, cmdTokens, scopeHost));
-      if (jHit) return jHit;
+      return {
+        ruleId: 't0_cluster_kill',
+        decision: 'force_ask',
+        reason: `[AGY Studio T0 Safety Guard] Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`,
+      };
     }
     if (bin === 'kubectl') {
-      const kHit = recordHit(evaluateKubectlKill(cmdTokens, scopeHost));
+      const kHit = evaluateKubectlKill(cmdTokens);
       if (kHit) return kHit;
     }
 
     // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
     if (isRemote) {
-      const killHit = recordHit(evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode, remoteHost }));
+      const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode });
       if (killHit) return killHit;
 
       if (bin === 'rsync' && cmdTokens.slice(1).some((t) => /^--delete(?:-[a-z-]+)?$/i.test(t))) {
@@ -1314,56 +1348,49 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     }
 
     // 5. SSH inline remote invocation (`ssh host 'cmd'` or jump `ssh` inside remote script)
-    if (bin === 'ssh') {
+    if (bin === 'ssh' && depth < MAX_EVAL_DEPTH) {
       const inlineRemote = extractSshRemoteCommand(cmdTokens, platform);
       if (inlineRemote) {
-        if (depth < MAX_EVAL_DEPTH) {
-          const nextHost = combineRemoteHost(remoteHost, extractSshTarget(cmdTokens), isRemote);
-          const sshHit = evaluateScopedScript(inlineRemote, '', payload, opts, { isRemote: true, depth: depth + 1, remoteHost: nextHost, consentHits, consentState });
-          if (sshHit) return sshHit;
-        } else if (consentState) {
-          consentState.blocked = true;
-        }
+        const sshHit = evaluateScopedScript(inlineRemote, '', payload, opts, { isRemote: true, depth: depth + 1 });
+        if (sshHit) return sshHit;
       }
     }
   }
 
-  // Recursively evaluate executable command/process substitutions found in ordinary segments
-  for (const sub of execSubs.substitutions) {
-    if (depth < MAX_EVAL_DEPTH) {
-      const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1, remoteHost, consentHits, consentState });
+  // Recursively evaluate executable command/process substitutions at the segment dir active at each offset
+  if (depth < MAX_EVAL_DEPTH && execSubs.length > 0) {
+    const resolveDirForOffset = (offset) => {
+      let matchedDir = initialDir;
+      for (const sd of segDirs) {
+        if (offset >= sd.start && offset <= sd.end) return sd.dir;
+        if (sd.start <= offset) matchedDir = sd.dir;
+      }
+      return matchedDir;
+    };
+    for (const sub of execSubs) {
+      const subHit = evaluateScopedScript(sub.text, resolveDirForOffset(sub.offset), payload, opts, {
+        isRemote,
+        depth: depth + 1,
+      });
       if (subHit) return subHit;
-    } else if (consentState) {
-      consentState.blocked = true;
     }
   }
 
   // Evaluate command substitutions extracted from unquoted file-write heredocs in current scope
   for (const sub of parsed.inlineSubstitutions) {
-    if (consentState) consentState.blocked = true;
-    const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1, remoteHost, consentHits, consentState });
+    const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1 });
     if (subHit) return subHit;
   }
 
   // Evaluate SSH heredoc bodies in remote scope (plus local `$(...)` if outer heredoc was unquoted)
   for (const sshEntry of parsed.sshBodies) {
     if (!isRemote && !sshEntry.quoted) {
-      const localSubs = extractCommandSubstitutions(sshEntry.body, platform);
-      if (localSubs.length > 0 && consentState) consentState.blocked = true;
-      for (const sub of localSubs) {
-        const subsHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote: false, depth: depth + 1, remoteHost: '', consentHits, consentState });
+      for (const sub of extractCommandSubstitutions(sshEntry.body, platform)) {
+        const subsHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote: false, depth: depth + 1 });
         if (subsHit) return subsHit;
       }
     }
-    let sshTarget = extractSshTargetFromText(sshEntry.headerText, platform);
-    if (!sshTarget) {
-      const hIdx = segments.findIndex((s) => s.text === sshEntry.headerText);
-      if (hIdx >= 0 && hIdx + 1 < segments.length) {
-        sshTarget = extractSshTargetFromText(segments[hIdx + 1].text, platform);
-      }
-    }
-    const nextHost = combineRemoteHost(remoteHost, sshTarget, isRemote);
-    const remoteHit = evaluateScopedScript(sshEntry.body, '', payload, opts, { isRemote: true, depth: depth + 1, remoteHost: nextHost, consentHits, consentState });
+    const remoteHit = evaluateScopedScript(sshEntry.body, '', payload, opts, { isRemote: true, depth: depth + 1 });
     if (remoteHit) return remoteHit;
   }
 
@@ -1371,17 +1398,41 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 }
 
 export function evaluateT0CommandGuards(commandLine, initialCwd, payload = {}, opts = {}, depth = 0) {
-  const consentHits = [];
-  const consentState = { blocked: false };
-  const hardHit = evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote: false, depth, remoteHost: '', consentHits, consentState });
-  if (hardHit) return hardHit;
-  if (consentHits.length === 0) return null;
-  if (consentState.blocked) {
-    const { consentScope: _s, consentScopes: _m, ...strictHit } = consentHits[0];
-    return strictHit;
+  return evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote: false, depth });
+}
+
+/**
+ * Lightweight ring-buffer telemetry tracking `force_ask` events per conversation per hour
+ * so popup fatigue (> 1/hr in research flow) is measurable instead of invisible.
+ */
+export function recordForceAskTelemetry(event = {}, { stateDir = '' } = {}) {
+  try {
+    const dir = path.resolve(
+      stateDir || process.env.ANTI_CLAUDE_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
+    );
+    const file = path.join(dir, 'guard-fatigue-events.json');
+    let events = [];
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (Array.isArray(parsed?.events)) events = parsed.events;
+      }
+    } catch {}
+    const now = Number(event.ts) > 0 ? Number(event.ts) : Date.now();
+    const cid = String(event.cid || '').slice(0, 64);
+    const entry = {
+      ts: now,
+      cid,
+      ruleId: String(event.ruleId || 'force_ask').slice(0, 64),
+      tool: String(event.tool || '').slice(0, 32),
+      repo: String(event.repo || '').slice(0, 120),
+    };
+    const next = [...events, entry].slice(-FATIGUE_EVENTS_MAX);
+    writeAtomicUtf8(file, `${JSON.stringify({ schema: 1, updatedAt: now, events: next }, null, 2)}\n`);
+    const cutoff = now - FATIGUE_WINDOW_MS;
+    const count1h = cid ? next.filter((e) => e.cid === cid && Number(e.ts || 0) >= cutoff).length : 0;
+    return { ok: true, count1h, fatigueAlert: count1h > 1 };
+  } catch {
+    return { ok: false, count1h: 0, fatigueAlert: false };
   }
-  const uniqueScopes = [...new Set(consentHits.map((h) => h.consentScope).filter(Boolean))];
-  if (uniqueScopes.length <= 1) return consentHits[0];
-  const { consentScope: _single, ...baseHit } = consentHits[0];
-  return { ...baseHit, consentScopes: uniqueScopes };
 }

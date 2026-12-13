@@ -51,7 +51,6 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
   def('working-guidelines-prefs.json', 'file', 'studio/daemon/working-guidelines-service.mjs', 'working-guidelines-prefs@1'),
-  def('t0-guard-consent', 'dir', 'studio/plugin/maga-git-workflow/lib/t0-guards.mjs', 't0-guard-consent@1'),
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),

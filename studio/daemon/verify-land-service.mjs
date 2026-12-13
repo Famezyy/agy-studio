@@ -159,11 +159,15 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     }
   }
 
+  const collisionScanFailed = collisionScanStatus === 'failed';
   const antiCheatViolations = Array.isArray(receipt.antiCheat?.violations) ? receipt.antiCheat.violations : [];
   const antiCheatPassed = receipt.antiCheat?.available ? Boolean(receipt.antiCheat.passed) : true;
   const blockReasons = Array.isArray(receipt.landEligibility?.reasons) ? [...receipt.landEligibility.reasons] : [];
-  if (worktreeListFailed && !blockReasons.includes('worktree_list_failed')) {
-    blockReasons.push('worktree_list_failed');
+  if (collisionScanFailed) {
+    const scanReason = collisionScanError || 'collision_scan_failed';
+    if (!blockReasons.includes(scanReason)) {
+      blockReasons.push(scanReason);
+    }
   }
   const out = {
     ok: true,
@@ -187,26 +191,30 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
     antiCheatAvailable: Boolean(receipt.antiCheat?.available),
     antiCheatPassed,
     antiCheatViolations,
-    canLand: Boolean(receipt.landEligibility?.canLand) && !worktreeListFailed,
+    canLand: Boolean(receipt.landEligibility?.canLand) && !collisionScanFailed,
     recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
     blockReasons,
     collisions,
     collisionScanStatus,
-    collisionScanFailed: collisionScanStatus === 'failed',
+    collisionScanFailed,
     ...(collisionScanError ? { collisionScanError } : {}),
     updatedAt: Number(receipt.generatedAt || now),
     fromCache: false,
   };
 
-  if (key && collisionScanStatus !== 'failed') {
-    statusCache.set(key, {
-      ts: now,
-      repoNorm: normalizeRealPath(receipt.repoRoot || receipt.worktreePath || ''),
-      data: out,
-    });
-    if (statusCache.size > 48) {
-      const oldest = statusCache.keys().next().value;
-      if (oldest !== undefined) statusCache.delete(oldest);
+  if (key) {
+    if (collisionScanFailed) {
+      statusCache.delete(key);
+    } else {
+      statusCache.set(key, {
+        ts: now,
+        repoNorm: normalizeRealPath(receipt.repoRoot || receipt.worktreePath || ''),
+        data: out,
+      });
+      if (statusCache.size > 48) {
+        const oldest = statusCache.keys().next().value;
+        if (oldest !== undefined) statusCache.delete(oldest);
+      }
     }
   }
   return out;

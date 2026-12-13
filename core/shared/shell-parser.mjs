@@ -1054,46 +1054,46 @@ export function getShellSegmentWriteInfo(cmdTokens, rawSegText, platform = proce
   return { mutating: false, inlineScript: false };
 }
 
-const SSH_VALUE_FLAGS = new Set([
-  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
-  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
+const SSH_VALUE_CHARS = new Set([
+  'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J',
+  'L', 'l', 'm', 'O', 'o', 'p', 'Q', 'R', 'S', 'W', 'w',
 ]);
+const SSH_STANDALONE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)$/;
+const SSH_INLINE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)(?:&\d+|\S+)$/;
 
-export function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
-  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return '';
+export function parseSshInvocation(cmdTokens, platform = process.platform) {
+  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return { host: '', remoteCommand: '' };
   let i = 1;
   while (i < cmdTokens.length) {
     const tok = String(cmdTokens[i] || '');
-    if (!tok) {
-      i += 1;
+    if (!tok || SSH_INLINE_REDIR_RE.test(tok)) { i += 1; continue; }
+    if (SSH_STANDALONE_REDIR_RE.test(tok)) { i += 2; continue; }
+    if (tok === '--') { i += 1; break; }
+    if (tok.startsWith('-') && tok.length > 1 && !tok.startsWith('--')) {
+      let step = 1;
+      for (let ci = 1; ci < tok.length; ci += 1) {
+        if (SSH_VALUE_CHARS.has(tok[ci])) {
+          if (ci + 1 >= tok.length) step = 2;
+          break;
+        }
+      }
+      i += step;
       continue;
     }
-    if (tok === '--') {
-      i += 1;
-      break;
-    }
-    if (SSH_VALUE_FLAGS.has(tok)) {
-      i += 2;
-      continue;
-    }
-    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
-      i += 1;
-      continue;
-    }
-    if (tok.startsWith('-')) {
-      i += 1;
-      continue;
-    }
+    if (tok.startsWith('--')) { i += 1; continue; }
     break;
   }
-  if (i >= cmdTokens.length) return '';
-  // cmdTokens[i] is the remote host; everything after it is the remote command.
+  if (i >= cmdTokens.length) return { host: '', remoteCommand: '' };
+  const host = String(cmdTokens[i] || '');
   const remoteTokens = cmdTokens.slice(i + 1);
-  if (remoteTokens.length === 0) return '';
-  if (remoteTokens.length === 1) return String(remoteTokens[0] || '');
-  const unwrapped = extractInlineShellString(remoteTokens, platform);
-  if (unwrapped) return unwrapped;
-  return remoteTokens.join(' ');
+  let remoteCommand = '';
+  if (remoteTokens.length === 1) remoteCommand = String(remoteTokens[0] || '');
+  else if (remoteTokens.length > 1) remoteCommand = extractInlineShellString(remoteTokens, platform) || remoteTokens.join(' ');
+  return { host, remoteCommand };
+}
+
+export function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
+  return parseSshInvocation(cmdTokens, platform).remoteCommand;
 }
 
 /**

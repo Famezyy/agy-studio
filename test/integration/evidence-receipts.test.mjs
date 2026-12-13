@@ -23,7 +23,7 @@ import {
   withAsyncFileLock,
 } from '../../studio/daemon/receipt-service.mjs';
 import { resetInboxGitCache } from '../../studio/daemon/inbox-git-scan.mjs';
-import { invalidateWorktreeListCache } from '../../core/daemon/worktrees.mjs';
+import { invalidateWorktreeListCache, listRepoWorktreesAsync } from '../../core/daemon/worktrees.mjs';
 import { resolveCommonGitDirAsync } from '../../core/shared/git-paths.mjs';
 import {
   getTopbarVerifyLandStatus,
@@ -1246,9 +1246,11 @@ test('Collision scan fails closed (no cache) when scan fails or throws, and land
       { ...baseOpts, execGit: failingScanExecGit, now: t0 }
     );
     assert.equal(resFail.ok, true);
+    assert.equal(resFail.canLand, false);
     assert.equal(resFail.collisionScanStatus, 'failed');
     assert.equal(resFail.collisionScanFailed, true);
     assert.equal(resFail.collisionScanError, 'git_status_failed');
+    assert.ok(resFail.blockReasons.includes('git_status_failed'));
     assert.equal(resFail.fromCache, false);
 
     // Follow-up within 15s TTL must NOT serve cached failure (neither statusCache nor gitScanCache cached it)
@@ -1276,9 +1278,11 @@ test('Collision scan fails closed (no cache) when scan fails or throws, and land
     };
     const resThrow = await getTopbarVerifyLandStatus({ cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir }, throwingScanOpts);
     assert.equal(resThrow.ok, true);
+    assert.equal(resThrow.canLand, false);
     assert.equal(resThrow.collisionScanStatus, 'failed');
     assert.equal(resThrow.collisionScanFailed, true);
     assert.equal(resThrow.collisionScanError, 'scan_layer_exploded');
+    assert.ok(resThrow.blockReasons.includes('scan_layer_exploded'));
     assert.equal(resThrow.fromCache, false);
 
     const resAfterThrow = await getTopbarVerifyLandStatus(
@@ -1407,6 +1411,72 @@ test('Cold git worktree list failure fails closed in getTopbarVerifyLandStatus (
     assert.equal(recovered.collisionScanStatus, 'ok');
     assert.equal(recovered.collisionScanFailed, false);
     assert.equal(recovered.fromCache, false);
+
+    // Codex R2 #5 (a): Receipt succeeds via warm worktree list cache while scanInboxGitLayerAsync fails (worktree_list_failed)
+    // -> MUST block landing (canLand: false) and include 'worktree_list_failed' in blockReasons
+    const warmList = await listRepoWorktreesAsync(sb.repoDir, { force: true, includeStats: false, convWtDir });
+    assert.equal(warmList.ok, true);
+    resetVerifyLandCache();
+    resetInboxGitCache();
+    fs.writeFileSync(mainHeadPath, 'corrupt-head-for-scan-only-failure\n', 'utf8');
+    try {
+      const scanOnlyFail = await getTopbarVerifyLandStatus(
+        { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+        { ...baseOpts, now: t0 + 3000 }
+      );
+      assert.equal(scanOnlyFail.ok, true);
+      assert.equal(scanOnlyFail.collisionScanFailed, true);
+      assert.equal(scanOnlyFail.canLand, false, 'scanInboxGitLayerAsync worktree_list_failed must block canLand');
+      assert.ok(scanOnlyFail.blockReasons.includes('worktree_list_failed'));
+      assert.equal(scanOnlyFail.fromCache, false);
+    } finally {
+      fs.writeFileSync(mainHeadPath, origMainHead, 'utf8');
+    }
+
+    // Codex R2 #5 (b): Cached canLand:true -> forced refresh hits failed worktree list -> evicts statusCache
+    // so subsequent non-forced call within 15s TTL does NOT return stale cached canLand:true
+    resetVerifyLandCache();
+    resetInboxGitCache();
+    invalidateWorktreeListCache(sb.repoDir);
+    const healthySeed = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, now: t0 + 4000 }
+    );
+    assert.equal(healthySeed.ok, true);
+    assert.equal(healthySeed.canLand, true);
+    assert.equal(healthySeed.fromCache, false);
+    const cachedHit = await getTopbarVerifyLandStatus(
+      { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...baseOpts, now: t0 + 4500 }
+    );
+    assert.equal(cachedHit.fromCache, true);
+    assert.equal(cachedHit.canLand, true);
+
+    fs.writeFileSync(mainHeadPath, 'corrupt-head-after-cache-seed\n', 'utf8');
+    invalidateWorktreeListCache(sb.repoDir);
+    resetInboxGitCache();
+    try {
+      const forcedFail = await getTopbarVerifyLandStatus(
+        { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir, force: true },
+        { ...baseOpts, now: t0 + 5000 }
+      );
+      assert.equal(forcedFail.ok, true);
+      assert.equal(forcedFail.fromCache, false);
+      assert.equal(forcedFail.collisionScanFailed, true);
+      assert.equal(forcedFail.canLand, false);
+      assert.ok(forcedFail.blockReasons.includes('worktree_list_failed'));
+
+      const followUp = await getTopbarVerifyLandStatus(
+        { cid, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+        { ...baseOpts, now: t0 + 5500 }
+      );
+      assert.equal(followUp.ok, true);
+      assert.equal(followUp.fromCache, false, 'forced failed refresh must evict stale cached canLand:true');
+      assert.equal(followUp.collisionScanFailed, true);
+      assert.equal(followUp.canLand, false);
+    } finally {
+      fs.writeFileSync(mainHeadPath, origMainHead, 'utf8');
+    }
   } finally {
     resetVerifyLandCache();
     resetInboxGitCache();

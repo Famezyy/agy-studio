@@ -313,6 +313,10 @@ test('shell-parser: extractWriteRedirectTargets, getShellSegmentWriteInfo, extra
   assert.equal(sp.extractSshRemoteCommand(['ssh', '-p', '22', 'host', 'ls -la']), 'ls -la');
   assert.equal(sp.extractSshRemoteCommand(['ssh', 'host', 'bash', '-c', 'git status']), 'git status');
   assert.equal(sp.extractSshRemoteCommand(['ssh', 'host', 'ls', '-la']), 'ls -la');
+  assert.deepEqual(sp.parseSshInvocation(['ssh', '-tto', 'HostName=gpu2', 'gpu1', 'scancel', '42']), { host: 'gpu1', remoteCommand: 'scancel 42' });
+  assert.deepEqual(sp.parseSshInvocation(['ssh', '-ttF', '/tmp/cfg', 'gpu1', 'scancel', '42']), { host: 'gpu1', remoteCommand: 'scancel 42' });
+  assert.deepEqual(sp.parseSshInvocation(['ssh', '-ttF/tmp/cfg', 'gpu1', 'scancel', '42']), { host: 'gpu1', remoteCommand: 'scancel 42' });
+  assert.deepEqual(sp.parseSshInvocation(['ssh', '2>/dev/null', '-oHostName=gpu2', 'gpu1', 'scancel', '42']), { host: 'gpu1', remoteCommand: 'scancel 42' });
 
   assert.deepEqual(sp.extractCommandSubstitutions(''), []);
   assert.deepEqual(
