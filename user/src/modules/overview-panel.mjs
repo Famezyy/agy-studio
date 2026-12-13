@@ -6,7 +6,7 @@ import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
 import { setChildren, strokeSvg, renderIcon } from '../core/dom-svg.mjs';
 
 export function createOverviewPanelModule(rt, metricsQuota) {
-  const { FEAT, L, FILE_MANAGER_EN, state: rtState, later, cancelLater, setLeafText, hooks } = rt;
+  const { FEAT, L, FILE_MANAGER_EN, state: rtState, frame, later, cancelLater, setLeafText, hooks } = rt;
   const {
     SVG_COMPACT_ICON,
     SVG_COMPACT_DONE,
@@ -314,9 +314,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       ovRefreshSpinUntil = Date.now() + 600;
       const icon = actionEl.querySelector('svg');
       if (icon) {
-        icon.classList.remove('ag-ov-spinning');
-        void icon.offsetWidth;
-        icon.classList.add('ag-ov-spinning');
+        if (icon.classList.contains('ag-ov-spinning')) {
+          icon.classList.remove('ag-ov-spinning');
+          const restartSpin = () => {
+            if (!rtState.disposed && icon.isConnected && ovRefreshSpinUntil > Date.now()) {
+              icon.classList.add('ag-ov-spinning');
+            }
+          };
+          if (typeof frame === 'function') frame(restartSpin);
+          else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restartSpin);
+          else icon.classList.add('ag-ov-spinning');
+        } else {
+          icon.classList.add('ag-ov-spinning');
+        }
       }
       cancelLater(ovQuotaSpinTimer);
       ovQuotaSpinTimer = later(() => {

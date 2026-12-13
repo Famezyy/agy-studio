@@ -142,6 +142,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   cursor: pointer !important;
   flex-shrink: 0 !important;
   outline: none !important;
+  contain: layout paint style !important;
   transition: background-color 140ms ease !important;
 }
 
@@ -170,7 +171,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring .ag-ctx-ring-arc {
-  transition: stroke-dashoffset 220ms cubic-bezier(0.16, 1, 0.3, 1), stroke 180ms ease !important;
+  transition: stroke 160ms ease !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring:not([data-level="warn"]):not([data-level="crit"]) .ag-ctx-ring-arc {
@@ -488,6 +489,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .
   width: 100%;
   border-radius: 999px;
   overflow: hidden;
+  contain: layout paint style;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .ag-qp-track {
@@ -501,7 +503,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .
 #ag-claude-quota-popover .ag-qp-fill {
   height: 100%;
   border-radius: 999px;
-  transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease;
+  transition: background-color 160ms ease;
 }
 
 #ag-claude-quota-popover .ag-qp-fill[data-compacting="true"] {

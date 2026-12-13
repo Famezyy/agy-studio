@@ -10,12 +10,36 @@ export function createI18nModule(rt) {
    *     - Toggling `i18n` in Settings immediately translates or restores all native Antigravity
    *       text nodes & title/placeholder/aria-label attributes with zero page reload.
    * ========================================================================== */
-  const UX_I18N_COMMON_EXCLUDE =
-    'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], [data-testid="planner-response-text"], [data-lexical-editor="true"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
-  const UX_I18N_BASE_EXCLUDE = `${UX_I18N_COMMON_EXCLUDE}, textarea, input, [contenteditable="true"], [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title`;
-  const UX_I18N_ATTR_EXCLUDE = UX_I18N_COMMON_EXCLUDE;
-  const UX_I18N_FAST_IGNORE_TAGS = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA', 'INPUT', 'STYLE', 'SCRIPT', 'NOSCRIPT']);
-  const UX_I18N_FAST_IGNORE_TESTIDS = new Set(['user-message-content', 'planner-response-text']);
+  const UX_I18N_COMMON_TAGS = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'STYLE', 'SCRIPT', 'NOSCRIPT']);
+  const UX_I18N_TEXT_ONLY_TAGS = new Set(['TEXTAREA', 'INPUT']);
+  const UX_I18N_COMMON_IDS = new Set([
+    'ag-live-metrics-pill',
+    'ag-live-metrics-tooltip',
+    'ag-claude-quota-popover',
+    'ag-claude-ux-settings-nav',
+    'ag-claude-ux-settings-panel',
+    'ag-claude-recent-section',
+    'ag-recent-row-menu',
+    'ag-project-action-menu',
+  ]);
+  const UX_I18N_TEXT_ONLY_IDS = new Set(['raw', 'swarm-title']);
+  const UX_I18N_COMMON_TESTIDS = new Set([
+    'user-message-content',
+    'planner-response-text',
+    'skill-scope-item-pill',
+    'model-selector-trigger',
+    'permissions-selector-trigger',
+  ]);
+  const UX_I18N_TEXT_ONLY_TESTIDS = new Set(['conversation-navigator-turn']);
+  const UX_I18N_BUILTIN_EXTRA_TOKENS = new Set([
+    '[data-testid="permissions-selector-trigger"]',
+    "[data-testid='permissions-selector-trigger']",
+    '[data-testid="model-selector-trigger"]',
+    "[data-testid='model-selector-trigger']",
+    '[data-ag-i18n-ignore="1"]',
+    "[data-ag-i18n-ignore='1']",
+  ]);
+  const UX_I18N_ATTR_NAMES = ['title', 'placeholder', 'aria-label'];
   const UX_I18N_MIN_FLUSH_GAP_MS = 60;
   const UX_I18N_MAX_DIRTY_ROOTS = 256;
   const UX_I18N_SYNC_BURST_BUDGET = 2;
@@ -29,32 +53,125 @@ export function createI18nModule(rt) {
   let uxI18nDirtyRoots = new Set();
   let uxI18nDictRef = null;
   let uxI18nDictCi = null;
+  let uxExtraSelRaw = null;
+  let uxExtraSelParsed = '';
 
-  function isFastI18nIgnoredEl(el) {
+  function hasClassWord(cls, tok) {
+    let idx = cls.indexOf(tok);
+    while (idx !== -1) {
+      const beforeOk = idx === 0 || cls.charCodeAt(idx - 1) <= 32;
+      const afterIdx = idx + tok.length;
+      const afterOk = afterIdx === cls.length || cls.charCodeAt(afterIdx) <= 32;
+      if (beforeOk && afterOk) return true;
+      idx = cls.indexOf(tok, idx + 1);
+    }
+    return false;
+  }
+
+  function hasAncestorTestId(el, testId) {
+    let cur = el && el.parentElement;
+    const body = typeof document !== 'undefined' ? document.body : null;
+    while (cur && cur.nodeType === 1) {
+      if (cur.getAttribute && cur.getAttribute('data-testid') === testId) return true;
+      if (cur === body) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isInHeaderOrBreadcrumb(el) {
+    let cur = el && (el.nodeType === 1 ? el : el.parentElement);
+    const body = typeof document !== 'undefined' ? document.body : null;
+    while (cur && cur.nodeType === 1) {
+      if (cur.tagName === 'HEADER' || cur.getAttribute?.('data-testid') === 'breadcrumb-segment') return true;
+      if (cur === body) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isCommonExcludedEl(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (UX_I18N_FAST_IGNORE_TAGS.has(el.tagName)) return true;
+    const tag = el.tagName;
+    if (UX_I18N_COMMON_TAGS.has(tag)) return true;
+    if (el.hasAttributes && !el.hasAttributes()) return false;
+    const id = el.id;
+    if (id && UX_I18N_COMMON_IDS.has(id)) return true;
     if (
-      el.hasAttribute?.('data-ag-i18n-ignore') ||
       el.hasAttribute?.('data-maga-own') ||
       el.hasAttribute?.('data-markdown-root') ||
-      el.getAttribute?.('contenteditable') === 'true' ||
       el.getAttribute?.('data-lexical-editor') === 'true'
     ) {
       return true;
     }
+    const ign = el.getAttribute?.('data-ag-i18n-ignore');
+    if (ign !== null && ign !== undefined && ign !== '0' && ign !== 'false') return true;
     const tid = el.getAttribute?.('data-testid');
-    if (tid && UX_I18N_FAST_IGNORE_TESTIDS.has(tid)) return true;
-    const cl = el.classList;
-    if (
-      cl &&
-      (cl.contains('prose') ||
-        cl.contains('markdown') ||
-        cl.contains('monaco-editor') ||
-        cl.contains('monaco-diff-editor') ||
-        cl.contains('xterm') ||
-        cl.contains('agy-user-bubble'))
-    ) {
-      return true;
+    if (tid && UX_I18N_COMMON_TESTIDS.has(tid)) return true;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (cls) {
+      if (
+        (cls.includes('monaco-') && (hasClassWord(cls, 'monaco-editor') || hasClassWord(cls, 'monaco-diff-editor'))) ||
+        (cls.includes('agy-user-bubble') && hasClassWord(cls, 'agy-user-bubble')) ||
+        (cls.includes('xterm') && hasClassWord(cls, 'xterm')) ||
+        (tag === 'BDI' && cls.includes('context-scope-mention') && hasClassWord(cls, 'context-scope-mention'))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isTextOnlyExcludedEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (UX_I18N_TEXT_ONLY_TAGS.has(tag)) return true;
+    if (el.hasAttributes && !el.hasAttributes()) return false;
+    const id = el.id;
+    if (id && UX_I18N_TEXT_ONLY_IDS.has(id)) return true;
+    if (el.getAttribute?.('contenteditable') === 'true') return true;
+    const tid = el.getAttribute?.('data-testid');
+    if (tid && UX_I18N_TEXT_ONLY_TESTIDS.has(tid)) return true;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (cls) {
+      if (
+        cls.includes('onyx-key') ||
+        cls.includes('chat-message') ||
+        cls.includes('group/file-title') ||
+        (cls.includes('prose') && hasClassWord(cls, 'prose')) ||
+        (cls.includes('markdown') && hasClassWord(cls, 'markdown')) ||
+        (cls.includes('msg-body') && hasClassWord(cls, 'msg-body'))
+      ) {
+        return true;
+      }
+      if (
+        tag === 'SPAN' &&
+        cls.includes('truncate') &&
+        hasClassWord(cls, 'truncate') &&
+        hasAncestorTestId(el, 'conversation-row-sidebar')
+      ) {
+        return true;
+      }
+    }
+    if (tag === 'A') {
+      const href = el.getAttribute?.('href');
+      if (href && href.startsWith('/c/') && hasAncestorTestId(el, 'conversation-row-sidebar')) return true;
+    }
+    return false;
+  }
+
+  function isFastI18nIgnoredEl(el) {
+    return isCommonExcludedEl(el) || isTextOnlyExcludedEl(el);
+  }
+
+  function hasCommonExcludedInChain(node) {
+    let cur = node && (node.nodeType === 1 ? node : node.parentElement);
+    const body = typeof document !== 'undefined' ? document.body : null;
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    while (cur && cur.nodeType === 1) {
+      if (isCommonExcludedEl(cur)) return true;
+      if (cur === body || cur === docEl) break;
+      cur = cur.parentElement;
     }
     return false;
   }
@@ -71,12 +188,35 @@ export function createI18nModule(rt) {
     return false;
   }
 
-  function getUxI18nExcludeSelector() {
-    const extra =
+  function getUxI18nExtraExcludeSelector() {
+    const raw =
       typeof ctx !== 'undefined' && ctx && ctx.config && ctx.config.selectors && ctx.config.selectors.excludeI18n
         ? String(ctx.config.selectors.excludeI18n).trim()
         : '';
-    return extra ? `${UX_I18N_BASE_EXCLUDE}, ${extra}` : UX_I18N_BASE_EXCLUDE;
+    if (raw === uxExtraSelRaw) return uxExtraSelParsed;
+    uxExtraSelRaw = raw;
+    if (!raw) {
+      uxExtraSelParsed = '';
+      return '';
+    }
+    if (raw.includes('(')) {
+      uxExtraSelParsed = UX_I18N_BUILTIN_EXTRA_TOKENS.has(raw) ? '' : raw;
+      return uxExtraSelParsed;
+    }
+    uxExtraSelParsed = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && !UX_I18N_BUILTIN_EXTRA_TOKENS.has(s))
+      .join(', ');
+    return uxExtraSelParsed;
+  }
+
+  function hasTranslatableAttr(el) {
+    return Boolean(
+      el &&
+        el.nodeType === 1 &&
+        (el.hasAttribute('title') || el.hasAttribute('placeholder') || el.hasAttribute('aria-label'))
+    );
   }
 
   function getUxI18nDict() {
@@ -209,14 +349,13 @@ export function createI18nModule(rt) {
     if (UX_RE_EPHEMERAL_SUMMARY.test(trimmed)) {
       return trimmed.split(/,\s*/).map((part) => translateUxEphemeralClause(part)).join('、');
     }
-    const inHdr = Boolean(contextEl && contextEl.closest && contextEl.closest('header, [data-testid="breadcrumb-segment"]'));
-    if (!inHdr && (m = trimmed.match(UX_RE_EPHEMERAL_ACTIVE))) {
+    if ((m = trimmed.match(UX_RE_EPHEMERAL_ACTIVE)) && !isInHeaderOrBreadcrumb(contextEl)) {
       const noun = UX_EPHEMERAL_NOUN_MAP[m[2].toLowerCase()];
       const verbZh = UX_EPHEMERAL_VERB_MAP[m[1]];
       return noun ? (/^[A-Za-z0-9]/.test(noun) ? `${verbZh} ${noun}` : `${verbZh}${noun}`) : `${verbZh} ${m[2]}`;
     }
     if ((m = trimmed.match(UX_RE_RUNNING_FOR))) return `已运行 ${m[1]}`;
-    if (!inHdr && (m = trimmed.match(UX_RE_RUNNING_CMD))) return `正在运行 ${m[1]}`;
+    if ((m = trimmed.match(UX_RE_RUNNING_CMD)) && !isInHeaderOrBreadcrumb(contextEl)) return `正在运行 ${m[1]}`;
     if ((m = trimmed.match(/^(\d+)\s+files?\s+changed$/i))) return `${m[1]} 个文件变更`;
     if ((m = trimmed.match(/^(\d+)\s+tools?$/i))) return `${m[1]} 个工具`;
     if ((m = trimmed.match(/^(\d+)\s+updates?$/i))) return `${m[1]} 条进展`;
@@ -334,24 +473,46 @@ export function createI18nModule(rt) {
   function uxTranslateSubtree(root) {
     if (!root || !FEAT.i18n || rtState.disposed) return;
     if (!getUxI18nDict()) return;
-    const exclSel = getUxI18nExcludeSelector();
-    let activeExclSel = exclSel;
-    if (activeExclSel !== UX_I18N_BASE_EXCLUDE) {
+    let extraCustomSel = getUxI18nExtraExcludeSelector();
+    if (extraCustomSel) {
       try {
         const probe = root.nodeType === 1 ? root : root.parentElement;
-        if (probe && probe.matches) probe.matches(activeExclSel);
+        if (probe && probe.matches) probe.matches(extraCustomSel);
       } catch {
-        activeExclSel = UX_I18N_BASE_EXCLUDE;
+        extraCustomSel = '';
       }
     }
     const origMap = getOrigTextMap();
     const isExcluded = (el) => {
       if (!el || el.nodeType !== 1) return true;
       if (isFastI18nIgnored(el)) return true;
+      if (!extraCustomSel) return false;
       try {
-        return Boolean(el.closest(activeExclSel));
+        return Boolean(el.closest(extraCustomSel));
       } catch {
-        return Boolean(el.closest(UX_I18N_BASE_EXCLUDE));
+        return false;
+      }
+    };
+    const translateAttrs = (el) => {
+      for (let i = 0; i < UX_I18N_ATTR_NAMES.length; i += 1) {
+        const attr = UX_I18N_ATTR_NAMES[i];
+        const cur = el.getAttribute(attr);
+        if (!cur) continue;
+        const origAttr = `data-ag-orig-${attr}`;
+        const lastAttr = `${origAttr}-last`;
+        const savedOrig = el.getAttribute(origAttr);
+        const savedLast = el.getAttribute(lastAttr);
+        if (savedOrig !== null && savedLast === cur) continue;
+        const origVal = cur;
+        const trimmed = origVal.trim();
+        if (!trimmed) continue;
+        const hit = uxI18nLookup(trimmed, el);
+        if (typeof hit === 'string' && hit !== trimmed) {
+          const nextVal = origVal.replace(trimmed, () => hit);
+          if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
+          el.setAttribute(lastAttr, nextVal);
+          if (cur !== nextVal) el.setAttribute(attr, nextVal);
+        }
       }
     };
     try {
@@ -363,7 +524,7 @@ export function createI18nModule(rt) {
         if (!cur) return;
         const rec = origMap.get(node);
         if (rec && rec.lastVal === cur) return;
-        const origRaw = rec && rec.lastVal === cur ? rec.origRaw : cur;
+        const origRaw = cur;
         const trimmed = origRaw.trim();
         if (!trimmed) return;
         const hit = uxI18nLookup(trimmed, p);
@@ -378,48 +539,33 @@ export function createI18nModule(rt) {
         translateText(root, false);
         return;
       }
-      if (root.nodeType === 1 && isExcluded(root)) return;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-        acceptNode(n) {
-          if (n.nodeType === 1) {
-            if (isFastI18nIgnoredEl(n) || (n.matches && n.matches(activeExclSel))) {
-              return NodeFilter.FILTER_REJECT;
-            }
-            return NodeFilter.FILTER_SKIP;
-          }
-          return NodeFilter.FILTER_ACCEPT;
-        },
-      });
-      let node;
-      while ((node = walker.nextNode())) translateText(node, true);
-
-      const attrTargets = [];
-      if (root.nodeType === 1 && root.matches && root.matches('[title], [placeholder], [aria-label]')) {
-        attrTargets.push(root);
+      let rootTextExcl = false;
+      if (root.nodeType === 1) {
+        if (hasCommonExcludedInChain(root)) return;
+        if (extraCustomSel && root.closest && root.closest(extraCustomSel)) return;
+        rootTextExcl = isExcluded(root);
       }
-      if (root.querySelectorAll) {
-        root.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => attrTargets.push(el));
-      }
-      for (const el of attrTargets) {
-        try {
-          if (el.closest(UX_I18N_ATTR_EXCLUDE)) continue;
-        } catch {}
-        for (const attr of ['title', 'placeholder', 'aria-label']) {
-          const cur = el.getAttribute(attr);
-          if (!cur) continue;
-          const origAttr = `data-ag-orig-${attr}`;
-          const lastAttr = `${origAttr}-last`;
-          const savedOrig = el.getAttribute(origAttr);
-          const savedLast = el.getAttribute(lastAttr);
-          if (savedOrig !== null && savedLast === cur) continue;
-          const origVal = savedOrig !== null && savedLast === cur ? savedOrig : cur;
-          const hit = uxI18nLookup(origVal.trim(), el);
-          if (typeof hit === 'string' && hit !== origVal.trim()) {
-            const nextVal = origVal.replace(origVal.trim(), () => hit);
-            if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
-            el.setAttribute(lastAttr, nextVal);
-            if (cur !== nextVal) el.setAttribute(attr, nextVal);
+      const walkEl = (el, textExcl) => {
+        if (isCommonExcludedEl(el)) return;
+        if (extraCustomSel && el.matches && el.matches(extraCustomSel)) return;
+        const nextTextExcl = textExcl || isTextOnlyExcludedEl(el);
+        if (hasTranslatableAttr(el)) translateAttrs(el);
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
+          if (ch.nodeType === 3) {
+            if (!nextTextExcl) translateText(ch, true);
+          } else if (ch.nodeType === 1) {
+            walkEl(ch, nextTextExcl);
           }
+        }
+      };
+      if (root.nodeType === 1) {
+        walkEl(root, rootTextExcl);
+      } else {
+        for (let ch = root.firstChild; ch; ch = ch.nextSibling) {
+          if (ch.nodeType === 3) translateText(ch, false);
+          else if (ch.nodeType === 1) walkEl(ch, false);
         }
       }
     } catch {}
@@ -445,7 +591,12 @@ export function createI18nModule(rt) {
     uxI18nDirtyRoots = new Set();
     uxI18nLastFlushTs = Date.now();
     for (const r of batch) {
-      if (!r || !r.isConnected || isFastI18nIgnored(r)) continue;
+      if (!r || !r.isConnected) continue;
+      if (r.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(r.tagName)) {
+        if (hasCommonExcludedInChain(r.parentElement)) continue;
+      } else if (isFastI18nIgnored(r)) {
+        continue;
+      }
       let covered = false;
       let p = r.parentElement;
       while (p && p !== document.body) {
@@ -525,22 +676,29 @@ export function createI18nModule(rt) {
         uxI18nObserver = new MutationObserver((mutations) => {
           if (rtState.disposed || !FEAT.i18n) return;
           let addedAny = false;
-          const enqueue = (node) => {
-            if (!node || uxI18nDirtyRoots.has(node) || isFastI18nIgnored(node)) return;
+          const enqueue = (node, allowFormAttr = false) => {
+            if (!node || uxI18nDirtyRoots.has(node)) return;
+            if (allowFormAttr && node.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(node.tagName)) {
+              if (!hasTranslatableAttr(node) || hasCommonExcludedInChain(node.parentElement)) return;
+            } else if (isFastI18nIgnored(node)) {
+              return;
+            }
             if (uxI18nDirtyRoots.size >= UX_I18N_MAX_DIRTY_ROOTS) return;
             uxI18nDirtyRoots.add(node);
             addedAny = true;
           };
           for (const m of mutations) {
+            if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
+              enqueue(m.target, true);
+              continue;
+            }
             if (m.target && isFastI18nIgnored(m.target)) continue;
             if (m.type === 'characterData' && m.target) {
               enqueue(m.target);
             } else if (m.type === 'childList') {
               for (const n of m.addedNodes) {
-                if (n.nodeType === 1 || n.nodeType === 3) enqueue(n);
+                if (n.nodeType === 1 || n.nodeType === 3) enqueue(n, n.nodeType === 1);
               }
-            } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-              enqueue(m.target);
             }
           }
           if (!addedAny) return;

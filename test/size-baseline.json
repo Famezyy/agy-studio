@@ -16,7 +16,7 @@
   "bundleBytesMax": {
     "studio-entry IIFE": 947000,
     "studio/styles/*.css": 545000,
-    "user/custom.js": 1249000,
+    "user/custom.js": 1274000,
     "remote/pwa/dist/app.js": 675000,
     "remote/pwa/dist/styles.css": 188000
   },

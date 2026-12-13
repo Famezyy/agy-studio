@@ -687,12 +687,12 @@ export function createMetricsQuotaModule(rt) {
     return payload;
   }
 
-  function positionMetricsTooltip(pill, tt) {
-    if (!pill || !tt || !tt.querySelector('.ag-ux-tt')) return;
+  function computeMetricsTooltipPos(pill, tt) {
+    if (!pill || !tt || !tt.querySelector('.ag-ux-tt')) return null;
     const textEl = pill.querySelector('#ag-live-metrics-text');
     const anchor = textEl && textEl.offsetWidth > 0 ? textEl : pill;
     const r = anchor.getBoundingClientRect();
-    const pillRect = pill.getBoundingClientRect();
+    const pillRect = anchor === pill ? r : pill.getBoundingClientRect();
     const ttWidth = 272;
     const isBottomRow = pill.getAttribute('data-ag-row-mode') === 'bottom';
     const idealLeft = isBottomRow ? r.left + r.width / 2 - ttWidth / 2 : r.left;
@@ -700,20 +700,34 @@ export function createMetricsQuotaModule(rt) {
     const bottomPx = Math.round(
       Math.max(8, Math.min(window.innerHeight - pillRect.top + 8, window.innerHeight - (tt.offsetHeight || 220) - 12))
     );
-    tt.style.left = `${left}px`;
-    tt.style.bottom = `${bottomPx}px`;
+    return { leftStr: `${left}px`, bottomStr: `${bottomPx}px` };
+  }
+
+  function applyMetricsTooltipPos(tt, pos) {
+    if (!tt || !pos) return;
+    if (tt.style.left !== pos.leftStr) tt.style.left = pos.leftStr;
+    if (tt.style.bottom !== pos.bottomStr) tt.style.bottom = pos.bottomStr;
+  }
+
+  function positionMetricsTooltip(pill, tt) {
+    const pos = computeMetricsTooltipPos(pill, tt);
+    if (pos) applyMetricsTooltipPos(tt, pos);
   }
 
   const onMetricsPillMouseEnter = (e) => {
     if (rtState.disposed || !FEAT.contextRing) return;
     const pill = e.target && e.target.closest && e.target.closest('#ag-live-metrics-pill');
     if (!pill) return;
-    const syncPos = () => {
-      const tt = document.getElementById('ag-live-metrics-tooltip');
-      if (tt) positionMetricsTooltip(pill, tt);
-    };
-    syncPos();
-    queueMicrotask(syncPos);
+    const tt = document.getElementById('ag-live-metrics-tooltip');
+    if (!tt) return;
+    const pos = computeMetricsTooltipPos(pill, tt);
+    if (!pos) return;
+    applyMetricsTooltipPos(tt, pos);
+    queueMicrotask(() => {
+      if (rtState.disposed) return;
+      const curTt = document.getElementById('ag-live-metrics-tooltip');
+      if (curTt) applyMetricsTooltipPos(curTt, pos);
+    });
   };
 
   const onMetricsPillMouseLeave = (e) => {
@@ -771,7 +785,18 @@ export function createMetricsQuotaModule(rt) {
     let foundEmail = '';
 
     const walkObj = (obj, depth) => {
-      if (!obj || typeof obj !== 'object' || depth > 4 || seen.has(obj)) return;
+      if (
+        (foundSvc && foundTierName) ||
+        !obj ||
+        typeof obj !== 'object' ||
+        depth > 4 ||
+        obj.nodeType ||
+        obj === window ||
+        obj === document ||
+        seen.has(obj)
+      ) {
+        return;
+      }
       seen.add(obj);
       try {
         if (!foundSvc && typeof obj.retrieveUserQuotaSummary === 'function') {
@@ -783,11 +808,24 @@ export function createMetricsQuotaModule(rt) {
           foundEmail = typeof obj.email === 'string' ? obj.email : typeof obj.userEmail === 'string' ? obj.userEmail : '';
         }
       } catch {}
+      if (foundSvc && foundTierName) return;
       let keys = [];
       try {
         keys = Object.keys(obj).slice(0, 40);
       } catch {}
       for (const k of keys) {
+        if (foundSvc && foundTierName) return;
+        if (
+          k === 'children' ||
+          k === '_owner' ||
+          k === 'stateNode' ||
+          k === 'return' ||
+          k === 'sibling' ||
+          k === 'child' ||
+          k === 'alternate'
+        ) {
+          continue;
+        }
         try {
           const v = obj[k];
           if (v && typeof v === 'object') walkObj(v, depth + 1);

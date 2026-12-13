@@ -1138,32 +1138,32 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="thinking-col
 }
 
 .ag-collapse-ghost {
+  contain: layout style paint !important;
   overflow: hidden !important;
   box-sizing: border-box !important;
   pointer-events: none !important;
+  transform-origin: top center !important;
+  opacity: 1;
+  transform: translateY(0) scaleY(1);
   transition:
-    max-height 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-top 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-bottom 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding-top 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding-bottom 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-top-width 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-bottom-width 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease-out !important;
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 135ms ease-out !important;
 }
 
 .ag-collapse-ghost.is-collapsing {
-  will-change: max-height, opacity, transform;
-  max-height: 0 !important;
-  margin-top: 0 !important;
-  margin-bottom: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-  border-top-width: 0 !important;
-  border-bottom-width: 0 !important;
+  will-change: opacity, transform;
   opacity: 0 !important;
-  transform: translateY(-4px) !important;
+  transform: translateY(-6px) scaleY(0.92) !important;
+}
+
+html[data-agy-motion="off"] .ag-collapse-ghost {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-collapse-ghost {
+    transition: none !important;
+  }
 }
 
 [data-testid="tool-group-collapsible"][aria-expanded="true"] + div > div > * + *,

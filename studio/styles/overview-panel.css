@@ -565,18 +565,17 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   background-color: var(--ag-ov-track);
   overflow: hidden;
   display: flex;
+  contain: layout paint style;
 }
 
 #ag-claude-ov-sections .ag-ov-bar-cached {
   height: 100%;
   background-color: var(--ag-ov-blue);
-  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 #ag-claude-ov-sections .ag-ov-bar-uncached {
   height: 100%;
   background-color: #D97706;
-  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 #ag-claude-ov-sections .ag-ov-breakdown {

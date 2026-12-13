@@ -501,8 +501,16 @@ export function createStepStreamModule(rt) {
       autoCollapsedToolGroupRefs.delete(toolBtn);
       const nextPref = toolBtn.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
       userToolGroupPref.set(toolBtn, nextPref);
-      if (nextPref === 'closed') toolBtn.setAttribute('data-maga-user-collapsed', '1');
-      else toolBtn.removeAttribute('data-maga-user-collapsed');
+      if (nextPref === 'closed') {
+        const openPanel = toolBtn.nextElementSibling;
+        if (openPanel && !openPanel.classList.contains('ag-collapse-ghost')) {
+          const rectH = openPanel.getBoundingClientRect ? openPanel.getBoundingClientRect().height : 0;
+          openSnapshots.set(toolBtn, { panel: openPanel, height: Math.ceil(rectH || openPanel.scrollHeight || 0) });
+        }
+        toolBtn.setAttribute('data-maga-user-collapsed', '1');
+      } else {
+        toolBtn.removeAttribute('data-maga-user-collapsed');
+      }
       invalidateCachesForNode(toolBtn);
     } else if (e.target && e.target.closest) {
       invalidateCachesForNode(e.target);
@@ -522,47 +530,59 @@ export function createStepStreamModule(rt) {
     }
   }
 
+  function isCollapseMotionOff() {
+    if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-agy-motion') === 'off') {
+      return true;
+    }
+    try {
+      return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  }
+
   function animateCollapseIfNeeded(btn) {
     const snap = openSnapshots.get(btn);
     if (!snap) return;
     openSnapshots.delete(btn);
+    if (isCollapseMotionOff()) return;
     if (btn.getAttribute('aria-expanded') !== 'false') return;
     const parent = btn.parentElement;
     if (!parent || parent.querySelector(':scope > .ag-collapse-ghost')) return;
     const src = snap.panel;
     if (!src || !src.firstChild) return;
+    if (typeof snap.height === 'number' && snap.height <= 8) return;
 
     const ghost = document.createElement('div');
     ghost.className = `${src.className} ag-collapse-ghost`;
     ghost.setAttribute('aria-hidden', 'true');
     for (const n of Array.from(src.childNodes)) ghost.appendChild(n.cloneNode(true));
     ghost.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-    ghost.style.opacity = '1';
-    ghost.style.transform = 'translateY(0)';
+    ghost.style.maxHeight = `${Math.min(snap.height > 8 ? snap.height : 360, 360)}px`;
     btn.insertAdjacentElement('afterend', ghost);
 
-    const rectH = ghost.getBoundingClientRect ? ghost.getBoundingClientRect().height : 0;
-    const height = Math.min(Math.ceil(rectH || ghost.scrollHeight || 0), 360);
-    if (height <= 8) {
-      ghost.remove();
-      return;
-    }
-    ghost.style.maxHeight = `${height}px`;
-    /* Commit starting box in the same frame so collapse begins immediately with zero 2-frame stall */
-    void ghost.offsetHeight;
-    ghost.classList.add('is-collapsing');
-
     let cleaned = false;
+    let startRaf = 0;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      if (startRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(startRaf);
+      startRaf = 0;
       ghost.removeEventListener('transitionend', onEnd);
       if (ghost.parentNode) ghost.remove();
     };
     const onEnd = (ev) => {
-      if (ev && ev.target === ghost && ev.propertyName === 'max-height') cleanup();
+      if (ev && ev.target === ghost && (ev.propertyName === 'transform' || ev.propertyName === 'opacity')) cleanup();
     };
     ghost.addEventListener('transitionend', onEnd);
+    if (typeof requestAnimationFrame === 'function') {
+      startRaf = requestAnimationFrame(() => {
+        startRaf = 0;
+        if (!cleaned && ghost.isConnected) ghost.classList.add('is-collapsing');
+      });
+    } else {
+      ghost.classList.add('is-collapsing');
+    }
     setTimeout(cleanup, 220); /* intentionally untracked: must also run after dispose */
   }
 

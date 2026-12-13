@@ -12,13 +12,13 @@
  */
 import { OWN_FOOTER_PILL_IDS, OWN_ROW1_PILL_IDS, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi } from '../core/env.mjs';
+import { createSplitSettleScheduler, getActiveSplitTransitionEl } from '../core/kernel.mjs';
 import { installMetricsBus, renderSpeedSlots } from '../core/metrics-bus.mjs';
 
 export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   let disposed = false;
   let footerResizeObs = null;
   let resizeRafId = 0;
-  let transitionSettleTimer = 0;
   const observedFooters = new Set();
   const observedWidths = new WeakMap();
   const layoutSigCache = new WeakMap();
@@ -58,6 +58,8 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     window.__ag_ensure_metrics_pill_fn = wrapped;
   }
 
+  const splitSettle = createSplitSettleScheduler(() => { sync(); repositionOpenQuotaPopover(); }, () => disposed);
+
   function repositionOpenQuotaPopover() {
     const pop = document.getElementById('ag-claude-quota-popover');
     const ring = document.getElementById('ag-claude-ctx-ring');
@@ -65,10 +67,10 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     const r = ring.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     const popW = pop.offsetWidth || 296;
-    const left = Math.round(Math.max(12, Math.min(r.left, window.innerWidth - popW - 14)));
-    const bottom = Math.round(Math.max(10, window.innerHeight - r.top + 8));
-    pop.style.left = `${left}px`;
-    pop.style.bottom = `${bottom}px`;
+    const leftPx = `${Math.round(Math.max(12, Math.min(r.left, window.innerWidth - popW - 14)))}px`;
+    const bottomPx = `${Math.round(Math.max(10, window.innerHeight - r.top + 8))}px`;
+    if (pop.style.left !== leftPx) pop.style.left = leftPx;
+    if (pop.style.bottom !== bottomPx) pop.style.bottom = bottomPx;
   }
 
   function watchFooters(footers) {
@@ -83,22 +85,16 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
           if (lg) gapPxCache.delete(lg);
           if (entry?.target) gapPxCache.delete(entry.target);
         }
+        const activeSplit = getActiveSplitTransitionEl();
+        if (activeSplit) { splitSettle.schedule(activeSplit, 180, true); return; }
         if (resizeRafId) return;
         resizeRafId = requestAnimationFrame(() => {
           resizeRafId = 0;
           if (disposed) return;
+          const lateSplit = getActiveSplitTransitionEl();
+          if (lateSplit) { splitSettle.schedule(lateSplit, 180, true); return; }
           sync();
           repositionOpenQuotaPopover();
-          if (document.querySelector('[data-testid="aux-pane-split"][data-split-transition]')) {
-            if (transitionSettleTimer) clearTimeout(transitionSettleTimer);
-            transitionSettleTimer = setTimeout(() => {
-              transitionSettleTimer = 0;
-              if (!disposed) {
-                sync();
-                repositionOpenQuotaPopover();
-              }
-            }, 160);
-          }
         });
       });
     }
@@ -133,18 +129,20 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     window.addEventListener('agy:quota-popover-rendered', onQuotaPopRendered);
   }
 
-  function hasExtraVisibleChip(leftGroup, addCtxBtnArg) {
+  const ga = (el, a) => el?.getAttribute?.(a) || '';
+  const isExtraChip = (ch, addCtxBtn, includeMainSub) =>
+    ch.id !== 'agy-capsule-picker-host' && !ch.hasAttribute('data-agy-picker-host') &&
+    ga(ch, 'data-agy-model-wrap') !== '1' && !ch.hasAttribute('data-agy-sub-pill') &&
+    (includeMainSub ? ch.id === 'agy-main-subagent-pill' || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
+    ch.tagName !== 'INPUT' && ch !== addCtxBtn &&
+    ga(ch, 'data-deck-model-bubble') !== 'hidden' && !ch.querySelector?.('button[data-deck-model-bubble="hidden"]');
+
+  function hasExtraVisibleChip(leftGroup, addCtxBtnArg, skipRect = false) {
     if (!leftGroup) return false;
     const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
     for (const ch of leftGroup.children) {
-      if (ch.id === 'agy-capsule-picker-host' || ch.hasAttribute('data-agy-picker-host')) continue;
-      if (ch.getAttribute?.('data-agy-model-wrap') === '1') continue;
-      if (ch.hasAttribute('data-agy-sub-pill')) continue;
-      if (ch.id !== 'agy-main-subagent-pill' && OWN_FOOTER_PILL_IDS.has(ch.id)) continue;
-      if (ch.tagName === 'INPUT') continue;
-      if (ch === addCtxBtn) continue;
-      if (ch.getAttribute?.('data-deck-model-bubble') === 'hidden' || ch.querySelector?.('button[data-deck-model-bubble="hidden"]')) continue;
-      if (ch.hidden || ch.style.display === 'none') continue;
+      if (!isExtraChip(ch, addCtxBtn, true) || ch.hidden || ch.style.display === 'none') continue;
+      if (skipRect) return true;
       const r = ch.getBoundingClientRect();
       if (r.width > 1 && r.height > 1) return true;
     }
@@ -252,76 +250,37 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     return totalW > footerW - 2;
   }
 
+  const ensureSpan = (parent, cls, hidden = false) => {
+    let el = parent.querySelector(`.${cls}`);
+    if (!el) { el = document.createElement('span'); el.className = cls; if (hidden) el.hidden = true; parent.appendChild(el); }
+    return el;
+  };
+
   function buildFooterLayoutSig(footer, leftGroup, footerW, addCtxBtn, speedPill) {
-    const pickerHost = leftGroup?.querySelector(':scope > [data-agy-picker-host="1"]');
-    const strip = pickerHost?.shadowRoot?.getElementById('deck-metrics-strip');
-    const modelBtn = strip?.querySelector('button.dk-pill[data-el="modelPicker"]');
-    const modelLabel = modelBtn?.dataset?.label || '';
-    const modelOrch = modelBtn?.getAttribute('data-is-orch') || '';
-    const modelEffort = modelBtn?.querySelector('.dk-mp-effort')?.textContent || '';
-
+    const strip = leftGroup?.querySelector(':scope > [data-agy-picker-host="1"]')?.shadowRoot?.getElementById('deck-metrics-strip');
+    const mb = strip?.querySelector('button.dk-pill[data-el="modelPicker"]');
     const ring = footer.querySelector('#ag-claude-ctx-ring');
-    const ringHasRatio = ring?.getAttribute('data-agy-has-ratio') || '';
-    const ringHasTight = ring?.getAttribute('data-agy-has-tight') || '';
-    const ringHasGen = ring?.getAttribute('data-agy-has-gen') || '';
-    const ringGenText = ring?.querySelector('.agy-ctx-gen-badge')?.textContent || '';
-    const ringCompacting = ring?.getAttribute('data-agy-ctx-compacting') || '';
-    const ringFullText = ring?.querySelector('.agy-ctx-full')?.textContent || '';
-
     const spd = speedPill || footer.querySelector('#ag-live-metrics-pill');
-    const spdHidden = spd ? (spd.hidden ? '1' : '0') : '';
-    const spdPlaceholder = spd?.getAttribute('data-agy-working-placeholder') || '';
-    const spdTextLen = spd ? (spd.querySelector('#ag-live-metrics-text')?.textContent?.length || 0) : 0;
-
     const pillSigs = [];
     if (leftGroup) {
       for (const ch of leftGroup.children) {
+        const vis = `${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}`;
         if (ch.hasAttribute('data-agy-sub-pill') || ch.id === 'agy-main-subagent-pill' || OWN_ROW1_PILL_IDS.has(ch.id)) {
-          pillSigs.push(
-            `${ch.getAttribute('data-agy-sub-pill') || ch.id}:${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}:${ch.getAttribute('data-sig') || ''}`
-          );
-        } else if (
-          ch.id !== 'agy-capsule-picker-host' &&
-          !ch.hasAttribute('data-agy-picker-host') &&
-          !OWN_FOOTER_PILL_IDS.has(ch.id) &&
-          ch.tagName !== 'INPUT' &&
-          ch !== addCtxBtn &&
-          ch.getAttribute?.('data-deck-model-bubble') !== 'hidden' &&
-          !ch.querySelector?.('button[data-deck-model-bubble="hidden"]')
-        ) {
-          pillSigs.push(
-            `extra:${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}:${ch.getAttribute('data-sig') || ch.textContent?.trim() || ''}`
-          );
+          pillSigs.push(`${ga(ch, 'data-agy-sub-pill') || ch.id}:${vis}:${ga(ch, 'data-sig')}`);
+        } else if (isExtraChip(ch, addCtxBtn, false)) {
+          pillSigs.push(`extra:${vis}:${ga(ch, 'data-sig') || ch.textContent?.trim() || ''}`);
         }
       }
     }
-
-    const lang = document.documentElement.getAttribute('data-ag-ux-lang') || '';
-    const addLabel = addCtxBtn?.getAttribute('aria-label') || '';
-    const curTier = footer.getAttribute('data-agy-dock-tier') || '';
-    const stripTier = strip?.getAttribute('data-dock-tier') || '';
-    const hasRow2 = footer.getAttribute('data-agy-has-row2') || '';
-
     return [
-      footerW,
-      modelLabel,
-      modelOrch,
-      modelEffort,
-      ringHasRatio,
-      ringHasTight,
-      ringHasGen,
-      ringGenText,
-      ringCompacting,
-      ringFullText,
-      spdHidden,
-      spdPlaceholder,
-      spdTextLen,
-      pillSigs.join(';'),
-      lang,
-      addLabel,
-      curTier,
-      stripTier,
-      hasRow2,
+      footerW, mb?.dataset?.label || '', ga(mb, 'data-is-orch'), mb?.querySelector('.dk-mp-effort')?.textContent || '',
+      ga(ring, 'data-agy-has-ratio'), ga(ring, 'data-agy-has-tight'), ga(ring, 'data-agy-has-gen'),
+      ring?.querySelector('.agy-ctx-gen-badge')?.textContent || '', ga(ring, 'data-agy-ctx-compacting'),
+      ring?.querySelector('.agy-ctx-full')?.textContent || '',
+      spd ? (spd.hidden ? '1' : '0') : '', ga(spd, 'data-agy-working-placeholder'),
+      spd ? (spd.querySelector('#ag-live-metrics-text')?.textContent?.length || 0) : 0,
+      pillSigs.join(';'), ga(document.documentElement, 'data-ag-ux-lang'), ga(addCtxBtn, 'aria-label'),
+      ga(footer, 'data-agy-dock-tier'), ga(strip, 'data-dock-tier'), ga(footer, 'data-agy-has-row2'),
     ].join('|');
   }
 
@@ -414,31 +373,10 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     }
     lastRatioText = ratioText;
 
-    let ratioSpan = ring.querySelector('.agy-ctx-ratio');
-    if (!ratioSpan) {
-      ratioSpan = document.createElement('span');
-      ratioSpan.className = 'agy-ctx-ratio';
-      ring.appendChild(ratioSpan);
-    }
-    let fullSpan = ratioSpan.querySelector('.agy-ctx-full');
-    if (!fullSpan) {
-      fullSpan = document.createElement('span');
-      fullSpan.className = 'agy-ctx-full';
-      ratioSpan.appendChild(fullSpan);
-    }
-    let tightSpan = ratioSpan.querySelector('.agy-ctx-tight');
-    if (!tightSpan) {
-      tightSpan = document.createElement('span');
-      tightSpan.className = 'agy-ctx-tight';
-      ratioSpan.appendChild(tightSpan);
-    }
-    let genSpan = ring.querySelector('.agy-ctx-gen-badge');
-    if (!genSpan) {
-      genSpan = document.createElement('span');
-      genSpan.className = 'agy-ctx-gen-badge';
-      genSpan.hidden = true;
-      ring.appendChild(genSpan);
-    }
+    const ratioSpan = ensureSpan(ring, 'agy-ctx-ratio');
+    const fullSpan = ensureSpan(ratioSpan, 'agy-ctx-full');
+    const tightSpan = ensureSpan(ratioSpan, 'agy-ctx-tight');
+    const genSpan = ensureSpan(ring, 'agy-ctx-gen-badge', true);
 
     setAttr(ring, 'data-agy-ctx-compacting', compactingAttr);
     setLeafText(fullSpan, fullText);
@@ -486,15 +424,20 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
         || (footer.nextElementSibling?.id === 'ag-live-metrics-pill' ? footer.nextElementSibling : null)
         || footer.parentElement?.querySelector?.(':scope > #ag-live-metrics-pill')
         || null;
-      const sigW = splitAnimating ? Math.floor(footerW / 24) * 24 : footerW;
+      const sigW = splitAnimating ? `${Math.floor(footerW / 24) * 24}:anim` : footerW;
       items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW });
     }
-    return { footers, items };
+    return { footers, items, splitAnimating };
   }
 
   function writeFootersLayout(layoutData) {
     if (!layoutData) return;
     watchFooters(layoutData.footers);
+    const splitAnimating = Boolean(layoutData.splitAnimating);
+    if (splitAnimating) {
+      const activeSplit = getActiveSplitTransitionEl();
+      if (activeSplit) splitSettle.schedule(activeSplit);
+    }
 
     for (const item of layoutData.items) {
       const { footer, leftGroup, addCtxBtn, speedPill, footerW, sigW } = item;
@@ -527,25 +470,27 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       const prevSig = buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill);
       if (layoutSigCache.get(footer) === prevSig) continue;
 
-      const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn);
+      const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn, splitAnimating);
       const targetTier = computeDockTier(footerW, hasSubChip);
       const prevTier = footer.getAttribute('data-agy-dock-tier') || '';
       const prevTierIdx = DOCK_TIERS.indexOf(prevTier);
       let tierIdx = DOCK_TIERS.indexOf(targetTier);
       if (tierIdx < 0) tierIdx = 0;
-      const row1GapPx = readComputedGapPx(leftGroup, 6);
 
       applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
-      while (
-        tierIdx < DOCK_TIERS.length - 1 &&
-        (isRow2Overflowing(footer, leftGroup, footerW, addCtxBtn) ||
-          isRow1Overflowing(footer, leftGroup, footerW, addCtxBtn, {
-            gapPx: row1GapPx,
-            slackPx: prevTierIdx > tierIdx ? 4 : 0,
-          }))
-      ) {
-        tierIdx += 1;
-        applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
+      if (!splitAnimating) {
+        const row1GapPx = readComputedGapPx(leftGroup, 6);
+        while (
+          tierIdx < DOCK_TIERS.length - 1 &&
+          (isRow2Overflowing(footer, leftGroup, footerW, addCtxBtn) ||
+            isRow1Overflowing(footer, leftGroup, footerW, addCtxBtn, {
+              gapPx: row1GapPx,
+              slackPx: prevTierIdx > tierIdx ? 4 : 0,
+            }))
+        ) {
+          tierIdx += 1;
+          applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
+        }
       }
 
       layoutSigCache.set(
@@ -674,10 +619,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       cancelAnimationFrame(resizeRafId);
       resizeRafId = 0;
     }
-    if (transitionSettleTimer) {
-      clearTimeout(transitionSettleTimer);
-      transitionSettleTimer = 0;
-    }
+    splitSettle.clear();
     if (footerResizeObs) {
       footerResizeObs.disconnect();
       footerResizeObs = null;
@@ -688,17 +630,11 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       el.removeAttribute('data-agy-dock-tier');
       el.removeAttribute('data-agy-has-row2');
     });
-    document.querySelectorAll('[data-maga-footer-shell]').forEach((el) => {
-      el.removeAttribute('data-maga-footer-shell');
-    });
+    document.querySelectorAll('[data-maga-footer-shell]').forEach((el) => el.removeAttribute('data-maga-footer-shell'));
+    const rmAttrs = (el, list) => { for (const a of list) el.removeAttribute(a); };
     const ring = document.getElementById('ag-claude-ctx-ring');
     if (ring) {
-      ring.removeAttribute('data-agy-ctx-tier');
-      ring.removeAttribute('data-agy-ctx-compacting');
-      ring.removeAttribute('data-agy-has-ratio');
-      ring.removeAttribute('data-agy-has-tight');
-      ring.removeAttribute('data-agy-has-gen');
-      ring.removeAttribute('data-agy-gen-warn');
+      rmAttrs(ring, ['data-agy-ctx-tier', 'data-agy-ctx-compacting', 'data-agy-has-ratio', 'data-agy-has-tight', 'data-agy-has-gen', 'data-agy-gen-warn']);
       ring.querySelector('.agy-ctx-ratio')?.remove();
       ring.querySelector('.agy-ctx-gen-badge')?.remove();
     }
@@ -706,20 +642,11 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     document.querySelector('#ag-claude-ov-sections [data-ov-card="context"]')?.removeAttribute('data-agy-ctx-tier');
     const pill = document.getElementById('ag-live-metrics-pill');
     if (pill) {
-      pill.removeAttribute('data-agy-motion');
-      pill.removeAttribute('data-agy-speed-tier');
-      pill.removeAttribute('data-agy-has-speed-num');
-      pill.removeAttribute('data-agy-working-placeholder');
-      pill.querySelector(':scope > .agy-speed-dot')?.remove();
+      rmAttrs(pill, ['data-agy-motion', 'data-agy-speed-tier', 'data-agy-has-speed-num', 'data-agy-working-placeholder']);
+      for (const sel of [':scope > .agy-speed-dot', '[data-agy-working-label="1"]', '[data-agy-speed-short="1"]']) pill.querySelector(sel)?.remove();
       const textEl = pill.querySelector('#ag-live-metrics-text');
-      if (textEl) {
-        textEl.removeAttribute('data-agy-speed-slots');
-        delete textEl._agySlots;
-      }
-      pill.querySelector('[data-agy-working-label="1"]')?.remove();
-      pill.querySelector('[data-agy-speed-short="1"]')?.remove();
-      pill.querySelectorAll('[data-agy-speed-num="1"]').forEach((el) => el.removeAttribute('data-agy-speed-num'));
-      pill.querySelectorAll('[data-agy-speed-extra="1"]').forEach((el) => el.removeAttribute('data-agy-speed-extra'));
+      if (textEl) { textEl.removeAttribute('data-agy-speed-slots'); delete textEl._agySlots; }
+      for (const a of ['data-agy-speed-num', 'data-agy-speed-extra']) pill.querySelectorAll(`[${a}="1"]`).forEach((el) => el.removeAttribute(a));
     }
   }
 
