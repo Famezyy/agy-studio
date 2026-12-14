@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { killProcessTree, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
 import { isMissionPathAllowed, normalizeMissionPath } from './mission-predicate.mjs';
 
-const MAX_SPRINT_MS = 1_800_000;
+const MAX_SPRINT_MS = 5_400_000;
 const APP_SERVER = ['app-server', '--stdio'];
 
 function unquotePath(raw) {
@@ -211,12 +211,16 @@ export async function probeCodexAppServerCapabilities(opts = {}) {
 
 function measureUsage(usage, cap, previous, activeTurnId = '') {
   const tokens = usage?.total ?? usage?.last ?? usage ?? {};
-  const inputTokens = Number(tokens.inputTokens ?? tokens.input_tokens) || 0;
-  const outputTokens = Number(tokens.outputTokens ?? tokens.output_tokens) || 0;
+  const inputTokens = Math.max(0, Number(tokens.inputTokens ?? tokens.input_tokens) || 0);
+  const rawCached = tokens.cachedInputTokens ?? tokens.cached_input_tokens ?? tokens.input_tokens_details?.cached_tokens;
+  const cachedInputTokens = Math.min(inputTokens, Math.max(0, Number(rawCached) || 0));
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens);
+  const outputTokens = Math.max(0, Number(tokens.outputTokens ?? tokens.output_tokens) || 0);
   const totalTokens = inputTokens + outputTokens;
+  const effectiveTokens = uncachedInputTokens + outputTokens;
   return {
-    inputTokens, outputTokens, totalTokens, maxSprintTokens: cap,
-    pct: cap > 0 ? Math.round((totalTokens / cap) * 100) : 0,
+    inputTokens, cachedInputTokens, uncachedInputTokens, outputTokens, effectiveTokens, totalTokens, maxSprintTokens: cap,
+    pct: cap > 0 ? Math.round((effectiveTokens / cap) * 100) : 0,
     softInterrupted: previous?.softInterrupted ?? false, hardKilled: false,
     activeTurnId: activeTurnId || '',
   };
@@ -272,7 +276,8 @@ async function runAttempt(session, mission, text, opts, bounded) {
   }
   function updateUsage(usage) {
     liveUsage = measureUsage(usage, cap, liveUsage, finished ? '' : turnId);
-    if (cap > 0 && turnId && !liveUsage.softInterrupted && liveUsage.totalTokens >= Math.ceil(cap * 0.9)) {
+    const metered = liveUsage.effectiveTokens;
+    if (cap > 0 && turnId && !liveUsage.softInterrupted && metered >= Math.ceil(cap * 0.9)) {
       liveUsage.softInterrupted = true;
       interrupt();
       graceTimer = setTimeout(() => {
@@ -280,7 +285,7 @@ async function runAttempt(session, mission, text, opts, bounded) {
         finish();
       }, opts.interruptGraceMs ?? 5000);
     }
-    if (cap > 0 && liveUsage.totalTokens >= cap) {
+    if (cap > 0 && metered >= cap) {
       liveUsage.hardKilled = true;
       opts.onUsageUpdate?.({ ...liveUsage, activeTurnId: '' });
       finish();

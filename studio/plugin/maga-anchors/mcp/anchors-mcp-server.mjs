@@ -44,8 +44,8 @@ export const MCP_TOOLS = [
       read_only_test_paths: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 260 }, description: 'Optional repo-relative test files pinned read-only by SHA-256.' },
       worktree_path: { type: 'string', maxLength: 500, description: 'Optional absolute workspace or worktree path.' },
       engine: { type: 'string', enum: MISSION_ENGINES, description: 'Preferred execution engine (default auto).' },
-      max_sprints: { type: 'integer', minimum: 1, maximum: 6, description: 'Maximum sprint waves (1-6, default 4).' },
-      max_sprint_tokens: { type: 'integer', minimum: 10000, maximum: 8000000, description: 'Optional per-sprint Codex token budget cap.' },
+      max_sprints: { type: 'integer', minimum: 1, maximum: 24, description: 'Maximum sprint waves (1-24, default 4).' },
+      max_sprint_tokens: { type: 'integer', minimum: 10000, maximum: 100000000, description: 'Optional per-sprint Codex effective token budget cap (excludes cached input tokens).' },
       allow_persistent: { type: 'boolean', description: 'Optional opt-in for bounded Codex persistent reasoning.' },
       plan_summary: { type: 'string', maxLength: 1200, description: 'Distilled implementation plan carried across sprints and compactions.' },
       decisions: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 240 }, description: 'Locked design decisions.' },
@@ -133,11 +133,11 @@ export function handleMissionProposeCall(rawArgs = {}, opts = {}) {
 
   const engine = rawArgs.engine === undefined ? 'auto' : String(rawArgs.engine);
   if (!MISSION_ENGINES.includes(engine)) return failMission('invalid_engine', 'engine must be auto, codex, or host.');
-  if (rawArgs.max_sprints !== undefined && (!Number.isInteger(rawArgs.max_sprints) || rawArgs.max_sprints < 1 || rawArgs.max_sprints > 6)) {
-    return failMission('invalid_max_sprints', 'max_sprints must be an integer between 1 and 6.');
+  if (rawArgs.max_sprints !== undefined && (!Number.isInteger(rawArgs.max_sprints) || rawArgs.max_sprints < 1 || rawArgs.max_sprints > 24)) {
+    return failMission('invalid_max_sprints', 'max_sprints must be an integer between 1 and 24.');
   }
-  if (rawArgs.max_sprint_tokens !== undefined && (!Number.isInteger(rawArgs.max_sprint_tokens) || rawArgs.max_sprint_tokens < 10_000 || rawArgs.max_sprint_tokens > 8_000_000)) {
-    return failMission('invalid_max_sprint_tokens', 'max_sprint_tokens must be between 10000 and 8000000.');
+  if (rawArgs.max_sprint_tokens !== undefined && (!Number.isInteger(rawArgs.max_sprint_tokens) || rawArgs.max_sprint_tokens < 10_000 || rawArgs.max_sprint_tokens > 100_000_000)) {
+    return failMission('invalid_max_sprint_tokens', 'max_sprint_tokens must be between 10000 and 100000000.');
   }
   if (rawArgs.allow_persistent !== undefined && typeof rawArgs.allow_persistent !== 'boolean') {
     return failMission('invalid_type', 'allow_persistent must be a boolean.');
