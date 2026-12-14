@@ -106,7 +106,7 @@ test('codex timeline renders cohesive clickable Plan card and theme-adaptive Pla
     assert.match(css, /\.rc-codex-plan-card\{[^}]*var\(--rc-card-r/);
     assert.match(css, /\[data-glass=on\]\[data-wallpaper=on\] \.rc-viewer-sheet\{/);
     assert.match(css, /--rc-glass-a/);
-    assert.match(css, /\.rc-viewer-doc-chip\[aria-pressed=true\] \.rc-viewer-doc-kind\{background:var\(--rc-accent\);color:var\(--rc-accent-fg/);
+    assert.match(css, /\.rc-viewer-doc-chip\[aria-pressed=true\] \.rc-viewer-doc-kind\{background:color-mix\([^}]*var\(--rc-accent\)[^}]*color:var\(--rc-fg\)/);
     assert.equal(css.includes(':has('), false);
     assert.equal(/height:\s*100dvh/.test(css), false);
   });
