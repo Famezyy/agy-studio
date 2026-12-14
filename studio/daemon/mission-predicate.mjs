@@ -1,0 +1,231 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
+import { killProcessTree } from '../../core/shared/codex-process.mjs';
+import { execGitAsyncWithRaw } from '../../core/shared/git-paths.mjs';
+import { scanInboxGitLayerAsync } from './inbox-git-scan.mjs';
+import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
+
+export function normalizeMissionPath(value) {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return '';
+  const rel = value.replaceAll('\\', '/');
+  if (rel.startsWith('/') || rel.split('/').includes('..')) return '';
+  const normalized = path.posix.normalize(rel);
+  if (/^[a-z]:/i.test(normalized)) return '';
+  return normalized === './' ? '.' : normalized;
+}
+
+export function isMissionPathAllowed(relPath, ownedFiles = []) {
+  const rel = normalizeMissionPath(relPath);
+  if (!rel || /(?:^|\/)(?:\.git|\.githooks|\.agents)(?:\/|$)/i.test(rel) ||
+      /(?:^|\/)(?:AGENTS|GEMINI)\.md\/?$/i.test(rel)) return false;
+  return ownedFiles.some((entry) => {
+    const bound = normalizeMissionPath(entry);
+    return bound === '.' || rel === bound || (bound.endsWith('/') && rel.startsWith(bound));
+  });
+}
+
+function hashFile(root, rel, fsImpl) {
+  let file = root;
+  let stat;
+  // Never read through a symlink, including a directory replaced by a link.
+  for (const part of rel.split('/')) {
+    file = path.join(file, part);
+    try {
+      stat = fsImpl.lstatSync(file);
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return 'MISSING';
+      throw err;
+    }
+    if (stat.isSymbolicLink()) return 'SYMLINK';
+  }
+  if (!stat.isFile()) throw new Error('invalid_contract_file');
+  return createHash('sha256').update(fsImpl.readFileSync(file)).digest('hex');
+}
+
+export function snapshotContractFileHashes(worktreeRoot, relPaths = [], { fsImpl = fs } = {}) {
+  const root = path.resolve(worktreeRoot);
+  return Object.fromEntries(relPaths.map((entry) => {
+    const rel = normalizeMissionPath(entry);
+    if (!rel || rel === '.' || rel.endsWith('/')) throw new Error('invalid_contract_path');
+    return [rel, hashFile(root, rel, fsImpl)];
+  }));
+}
+
+export function verifyPinnedFileHashes(worktreeRoot, pinnedHashes = {}, { fsImpl = fs } = {}) {
+  const tamperedFiles = Object.keys(pinnedHashes).filter((entry) => {
+    try {
+      const hashes = snapshotContractFileHashes(worktreeRoot, [entry], { fsImpl });
+      return hashes[normalizeMissionPath(entry)] !== pinnedHashes[entry];
+    } catch {
+      return true;
+    }
+  });
+  return { ok: tamperedFiles.length === 0, tamperedFiles };
+}
+
+export function computeFailureSignature(rawOutput = '', exitCode = 1) {
+  const lines = stripVTControlCharacters(String(rawOutput || '')).split(/\r?\n/)
+    .map((line) => line
+      .replace(/(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?/gi, '')
+      .replace(/\b(?:pid\s*[:=#]?\s*|node:)\d+\b/gi, '')
+      .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?|min|µs|ns)\b/gi, '')
+      .replace(/\[\s*\]|\(\s*\)/g, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const first = lines.find((line) => /(?:\bnot ok\b|error\b|\bfail(?:ed|ure|ing|s)?\b|✖|×)/i.test(line)) || lines[0];
+  return first ? 'sig_' + createHash('sha1').update(first).digest('hex').slice(0, 12) : 'exit_' + exitCode;
+}
+
+async function git(contract, args) {
+  const result = await execGitAsyncWithRaw(contract.worktreePath, ['-c', 'core.quotePath=false', ...args]);
+  if (!result.ok) throw new Error('git_inspection_failed');
+  return result.stdout;
+}
+
+async function changedFiles(contract) {
+  // With rename detection disabled both the removal and the addition are checked.
+  const [status, committed] = await Promise.all([
+    git(contract, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']),
+    git(contract, ['diff', '--name-only', '-z', '--no-renames', contract.baseSha + '..HEAD', '--']),
+  ]);
+  const dirty = status.split('\0').filter(Boolean).map((row) => row.slice(3));
+  return [...new Set([...dirty, ...committed.split('\0').filter(Boolean)])];
+}
+
+async function auditChanges(contract) {
+  const diff = await git(contract, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', contract.baseSha, '--']);
+  return auditTestDiffAntiCheat(diff, {
+    readOnlyTestPaths: contract.readOnlyTestPaths,
+    strictAssertionCount: true,
+  });
+}
+
+async function scanSiblings(contract, opts) {
+  const scan = await scanInboxGitLayerAsync({
+    ...opts,
+    authorizedDirs: [contract.repoRoot || contract.worktreePath],
+    force: true,
+    minForceIntervalMs: 0,
+  });
+  const collisions = scan.collisions.filter((item) =>
+    item.worktreePath === contract.worktreePath || item.branch === contract.branch ||
+    item.collisionBranches?.includes(contract.branch));
+  return { ...scan, collisions };
+}
+
+function testCounts(output) {
+  const counts = { passCount: 0, failCount: 0 };
+  for (const match of output.matchAll(/\b(pass|fail)(?:ed|ures?|es)?\s*[:=]?\s*(\d+)\b|\b(\d+)\s+(pass|fail)(?:ed|ing|ures?|es)?\b/gi)) {
+    const type = (match[1] || match[4]).toLowerCase();
+    counts[type + 'Count'] = Number(match[2] || match[3]);
+  }
+  return counts;
+}
+
+function runVerifySubprocess(contract) {
+  return new Promise((resolve) => {
+    const child = spawn(contract.verifyCommand, {
+      cwd: contract.worktreePath,
+      shell: true,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let timedOut = false;
+    const collect = (chunk) => { output = (output + chunk).slice(-128 * 1024); };
+    child.stdout.setEncoding('utf8').on('data', collect);
+    child.stderr.setEncoding('utf8').on('data', collect);
+    const finish = (exitCode) => {
+      clearTimeout(timer);
+      const outputPreview = stripVTControlCharacters(output);
+      resolve({ exitCode: exitCode ?? 1, timedOut, outputPreview, ...testCounts(outputPreview) });
+    };
+    const timer = setTimeout(async () => {
+      timedOut = true;
+      await killProcessTree(child.pid, { child });
+      finish(1);
+    }, contract.verifyTimeoutMs || 120_000);
+    child.once('error', (err) => { collect(err.message); finish(1); });
+    child.once('close', (code) => { if (!timedOut) finish(code); });
+  });
+}
+
+function trip(tripReason, details = {}) {
+  return { status: 'tripped', passed: false, tripReason, ...details };
+}
+
+export async function evaluateMissionDonePredicate(contract, opts = {}) {
+  const root = contract.worktreePath;
+  const pinned = contract.pinnedTestHashes || {};
+  const checked = verifyPinnedFileHashes(root, pinned, opts);
+  if (!checked.ok) return trip('pinned_test_tampered', { violations: checked.tamperedFiles });
+
+  let files;
+  try {
+    files = await changedFiles(contract);
+  } catch {
+    return trip('git_inspection_failed');
+  }
+  const violations = files.filter((rel) =>
+    (process.platform !== 'win32' && rel.includes('\\')) || !isMissionPathAllowed(rel, contract.ownedFiles));
+  if (violations.length) return trip('out_of_scope_edit', { violations });
+
+  let ac;
+  try {
+    ac = typeof opts.runAntiCheat === 'function' ? await opts.runAntiCheat(contract) : await auditChanges(contract);
+  } catch {
+    return trip('anticheat_unavailable');
+  }
+  if (!ac || ac.available === false) return trip('anticheat_unavailable');
+  if (!ac.passed) return trip('anticheat_violation', { violations: ac.violations || [] });
+
+  let scan;
+  try {
+    scan = typeof opts.scanCollisions === 'function' ? await opts.scanCollisions(contract) : await scanSiblings(contract, opts);
+  } catch {
+    return trip('collision_scan_failed');
+  }
+  if (!scan || scan.scanFailed || scan.ok === false) return trip('collision_scan_failed');
+  if (Array.isArray(scan.collisions) && scan.collisions.length) {
+    return trip('worktree_collision', { collisions: scan.collisions });
+  }
+
+  let before;
+  try {
+    before = snapshotContractFileHashes(root, files, opts);
+  } catch {
+    return trip('git_inspection_failed');
+  }
+  let run;
+  try {
+    run = typeof opts.execVerifyCommand === 'function'
+      ? await opts.execVerifyCommand(contract)
+      : await runVerifySubprocess(contract);
+  } catch (err) {
+    run = { exitCode: 1, outputPreview: err.message };
+  }
+  try {
+    const after = snapshotContractFileHashes(root, files, opts);
+    if (!isDeepStrictEqual(before, after) || !verifyPinnedFileHashes(root, pinned, opts).ok ||
+        !isDeepStrictEqual(new Set(files), new Set(await changedFiles(contract)))) {
+      return trip('edited_during_verify');
+    }
+  } catch {
+    return trip('edited_during_verify');
+  }
+
+  run ??= { exitCode: 1 };
+  const passCount = Number(run.passCount || 0);
+  const outputPreview = String(run.outputPreview || '').slice(0, 400);
+  if (run.exitCode === 0 && !run.timedOut) {
+    return { status: 'landable', passed: true, exitCode: 0, timedOut: false, passCount, failCount: 0, outputPreview };
+  }
+  return {
+    status: 'incomplete', passed: false, exitCode: Number(run.exitCode ?? 1), timedOut: Boolean(run.timedOut),
+    passCount, failCount: Number(run.failCount || 0), outputPreview,
+    failureSignature: run.failureSignature || computeFailureSignature(run.outputPreview, run.exitCode),
+  };
+}
