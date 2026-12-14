@@ -1459,7 +1459,7 @@ export async function startDesktopHarnessServer() {
         autoCompact: sp.get('autoCompact') || '',
         resumeBanner: sp.get('resumeBanner') === '1',
         verifyLand: sp.get('verifyLand') || '',
-        mission: ['running', 'codex', 'tripped', 'drafted'].includes(sp.get('mission') || '') ? sp.get('mission') : '',
+        mission: ['running', 'codex', 'tripped', 'drafted', 'proposed', 'proposed_zero_tests', 'proposed_already_green'].includes(sp.get('mission') || '') ? sp.get('mission') : '',
         narrowSplit: sp.get('narrowSplit') === '1',
         themeAttr: themeAttrParam === 'class' || themeAttrParam === 'attr' ? themeAttrParam : 'both',
       });
