@@ -180,7 +180,7 @@ export function createWsRpcRouter({
     if (!UUID_RE.test(cascadeId) || typeof params.watch !== 'boolean') return failure('invalid_watch_params');
     const request = watch => udsClient.request('convo.watch', { cascadeId, watch });
     if (!params.watch) return success(dropWatch(client, watchRefCounts, cascadeId)
-      ? await request(false) : { ok: true, watching: false, activeStreams: watchRefCounts.size });
+      ? await request(false) : { ok: true, watching: false, activeStreams: [...watchRefCounts.keys()] });
     if (client.closed || client.socketDestroyed()) return;
     const result = await request(true);
     if (client.closed || client.socketDestroyed()) {

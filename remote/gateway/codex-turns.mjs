@@ -6,7 +6,7 @@ import path from 'node:path';
 import { prepareThreadUploadDir } from './codex-disk-fallback.mjs';
 import {
   buildUploadedFilesSummary, decodeDownloadFilePath, inferUploadMimeType, isPathInsideDir,
-  isSensitiveDownloadPath, normalizePathKey, resolveCodexDownloadScope, sanitizeUploadFileName,
+  isSensitiveDownloadPath, isUncOrDevicePath, normalizePathKey, resolveCodexDownloadScope, sanitizeUploadFileName,
   stripWinExtendedPrefix,
 } from './codex-normalizer.mjs';
 
@@ -42,8 +42,27 @@ export function createCodexTurns({
       }
     }
     const { finalText, attachments } = buildUploadedFilesSummary(text, uploadedFiles);
-    for (const att of attachments) {
-      cdpClient.rpc('thread/attachment/add', { threadId, attachmentType: 'file', identityKey: att.path, payload: att }, { timeoutMs: 3000 }).catch(() => {});
+    if (attachments.length > 0) {
+      const uploadDir = prepareThreadUploadDir(threadId, await resolveThreadCwd(threadId), uploadSubdir);
+      const realUploadDir = fs.realpathSync(uploadDir);
+      for (const att of attachments) {
+        const rawPath = String(att?.path || '');
+        if (!rawPath || isUncOrDevicePath(rawPath) || isSensitiveDownloadPath(rawPath)) {
+          throw fail('file_path_forbidden');
+        }
+        let realAtt = '';
+        try {
+          const st = fs.lstatSync(rawPath);
+          if (st.isSymbolicLink() || !st.isFile()) throw fail('file_path_forbidden');
+          realAtt = fs.realpathSync(rawPath);
+        } catch (err) {
+          throw err?.code === 'file_path_forbidden' ? err : fail('file_path_forbidden');
+        }
+        if (isUncOrDevicePath(realAtt) || isSensitiveDownloadPath(realAtt) || !isPathInsideDir(realUploadDir, realAtt)) {
+          throw fail('file_path_forbidden');
+        }
+        cdpClient.rpc('thread/attachment/add', { threadId, attachmentType: 'file', identityKey: realAtt, payload: { ...att, path: realAtt } }, { timeoutMs: 3000 }).catch(() => {});
+      }
     }
     const input = [];
     if (finalText.trim() || imageInputs.length === 0) input.push({ type: 'text', text: finalText });

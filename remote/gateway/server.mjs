@@ -296,6 +296,10 @@ export async function createGatewayServer(options = {}) {
           fileTickets.consume(ticket, 'download');
           return reject(403, 'device_revoked');
         }
+        if (liveDev.role === 'observe' && !['brain', 'media'].includes(entry.scope)) {
+          fileTickets.consume(ticket, 'download');
+          return reject(403, 'forbidden_role_observe');
+        }
         let st;
         let realTarget = '';
         try {
