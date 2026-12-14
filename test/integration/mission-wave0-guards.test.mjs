@@ -449,3 +449,65 @@ rl.on('line', (line) => {
   assert.equal(runRes.liveUsage.softInterrupted, false);
   assert.equal(runRes.liveUsage.hardKilled, false);
 });
+
+test('AC-W0-6: mission Done-Predicate handles >300KB refactor diffs without maxBuffer failure and honors explicitly owned plugin code while keeping governance/hooks.json locked', async (t) => {
+  const sb = makeWave0Sandbox('apsis-w0-ac6-');
+  t.after(sb.cleanup);
+
+  const [predMod, acMod] = await Promise.all([
+    import('../../studio/daemon/mission-predicate.mjs'),
+    import('../../studio/daemon/test-anticheat.mjs'),
+  ]);
+
+  const wtDir = path.join(sb.root, 'wt-ac6');
+  execFileSync('git', ['worktree', 'add', '-b', 'feat/ac6-large-diff', wtDir, 'HEAD'], { cwd: sb.mainRepo, stdio: 'pipe' });
+  const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wtDir, encoding: 'utf8' }).trim();
+
+  // Write >350KB into an owned file (exceeds default 256KB execGitAsyncWithRaw maxBuffer)
+  const bigLines = Array.from({ length: 6000 }, (_, i) => `export const v${i} = ${i}; // padding_line_for_large_diff_test_${i}`).join('\n') + '\n';
+  fs.writeFileSync(path.join(wtDir, 'src', 'feature.mjs'), 'export function calc() { return 42; }\n' + bigLines, 'utf8');
+  // Also touch a generated plugin file explicitly authorized via ownedFiles
+  const genFile = path.join(wtDir, 'studio', 'plugin', 'maga-git-workflow', 'hooks', 'lib', 'core.gen.mjs');
+  fs.mkdirSync(path.dirname(genFile), { recursive: true });
+  fs.writeFileSync(genFile, 'export const ok = true;\n', 'utf8');
+
+  const contract = {
+    worktreePath: wtDir,
+    repoRoot: sb.mainRepo,
+    branch: 'feat/ac6-large-diff',
+    baseSha,
+    ownedFiles: ['src/feature.mjs', 'studio/plugin/'],
+    readOnlyTestPaths: ['test/feature.test.mjs'],
+    pinnedTestHashes: predMod.snapshotContractFileHashes(wtDir, ['test/feature.test.mjs']),
+    verifyCommand: `"${process.execPath}" --test test/feature.test.mjs`,
+  };
+  const pred = await predMod.evaluateMissionDonePredicate(contract, {
+    scanCollisions: async () => ({ ok: true, collisions: [] }),
+  });
+  assert.equal(pred.status, 'landable', `Expected landable on >350KB owned diff, got ${JSON.stringify(pred)}`);
+
+  // Governance files & hooks.json MUST stay locked even if ownedFiles includes them
+  const hooksDiff = [
+    'diff --git a/studio/plugin/maga-git-workflow/hooks.json b/studio/plugin/maga-git-workflow/hooks.json',
+    '--- a/studio/plugin/maga-git-workflow/hooks.json',
+    '+++ b/studio/plugin/maga-git-workflow/hooks.json',
+    '@@ -1 +1 @@',
+    '-{}',
+    '+{"tampered":true}',
+  ].join('\n');
+  const hooksAudit = acMod.auditTestDiffAntiCheat(hooksDiff, { ownedFiles: ['studio/plugin/'] });
+  assert.equal(hooksAudit.passed, false);
+  assert.equal(hooksAudit.violations[0].code, 'protected_governance_modified');
+
+  const agentsDiff = [
+    'diff --git a/AGENTS.md b/AGENTS.md',
+    '--- a/AGENTS.md',
+    '+++ b/AGENTS.md',
+    '@@ -1 +1 @@',
+    '-# Rules',
+    '+# Tampered',
+  ].join('\n');
+  const agentsAudit = acMod.auditTestDiffAntiCheat(agentsDiff, { ownedFiles: ['AGENTS.md'] });
+  assert.equal(agentsAudit.passed, false);
+  assert.equal(agentsAudit.violations[0].code, 'protected_governance_modified');
+});

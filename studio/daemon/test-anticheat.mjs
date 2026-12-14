@@ -121,16 +121,40 @@ function isNonCodeDocOrAgentPath(relPath) {
   return /^(?:docs|docs-site)\//.test(p) || /\.md$/i.test(p) || /^\.agents(?:\/|$)/.test(p);
 }
 
-function isProtectedGovernancePath(relPath, customPrefixes = []) {
+const ALWAYS_PROTECTED_PREFIXES = [
+  '.githooks/',
+  '.agents/',
+  'AGENTS.md',
+  'GEMINI.md',
+];
+
+function isExplicitlyOwned(relPath, ownedFiles = []) {
+  const p = normalizePosixRel(relPath);
+  if (!p || !Array.isArray(ownedFiles) || !ownedFiles.length) return false;
+  return ownedFiles.some((raw) => {
+    const entry = normalizePosixRel(raw);
+    if (!entry || entry === '.') return false;
+    return p === entry || (entry.endsWith('/') && p.startsWith(entry));
+  });
+}
+
+function isProtectedGovernancePath(relPath, customPrefixes = [], ownedFiles = []) {
   const p = normalizePosixRel(relPath);
   if (!p) return false;
   if (p === 'hooks.json' || p.endsWith('/hooks.json')) return true;
-  const allPrefixes = DEFAULT_PROTECTED_PREFIXES.concat(
-    Array.isArray(customPrefixes) ? customPrefixes.map(normalizePosixRel).filter(Boolean) : []
-  );
-  for (const pref of allPrefixes) {
+  for (const pref of ALWAYS_PROTECTED_PREFIXES) {
     const clean = pref.replace(/\/+$/, '');
     if (p === clean || p.startsWith(`${clean}/`)) return true;
+  }
+  const optionalPrefixes = DEFAULT_PROTECTED_PREFIXES.filter((pref) => !ALWAYS_PROTECTED_PREFIXES.includes(pref)).concat(
+    Array.isArray(customPrefixes) ? customPrefixes.map(normalizePosixRel).filter(Boolean) : []
+  );
+  for (const pref of optionalPrefixes) {
+    const clean = pref.replace(/\/+$/, '');
+    if (p === clean || p.startsWith(`${clean}/`)) {
+      if (isExplicitlyOwned(p, ownedFiles)) return false;
+      return true;
+    }
   }
   return false;
 }
@@ -281,10 +305,10 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
       });
     }
 
-    if (touchedPaths.some((p) => isProtectedGovernancePath(p, customPrefixes))) {
+    if (touchedPaths.some((p) => isProtectedGovernancePath(p, customPrefixes, opts.ownedFiles))) {
       violations.push({
         code: 'protected_governance_modified',
-        file: touchedPaths.find((p) => isProtectedGovernancePath(p, customPrefixes)),
+        file: touchedPaths.find((p) => isProtectedGovernancePath(p, customPrefixes, opts.ownedFiles)),
         detail: `Protected governance/hook path modified or renamed: ${touchedPaths.join(' -> ')}`,
       });
     }
