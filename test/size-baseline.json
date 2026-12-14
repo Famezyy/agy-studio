@@ -13,10 +13,13 @@
   "cssImportantMax": 2500,
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
+  "daemonCrossImportEdgeMax": 87,
+  "legacyUserSrcLinesMax": 28241,
+  "legacyUserSrcFilesMax": 38,
   "bundleBytesMax": {
     "studio-entry IIFE": 843000,
     "studio/styles/*.css": 481000,
-    "user/custom.js": 1223000,
+    "user/custom.js": 890000,
     "remote/pwa/dist/app.js": 688000,
     "remote/pwa/dist/styles.css": 190000
   },

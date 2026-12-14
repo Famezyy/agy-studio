@@ -216,13 +216,15 @@ export async function readProjectWorkspaceStatusAsync(rawDir, { force = false, w
     let remoteLabel = '';
     let dirtyFiles = [];
     try {
-      const [gitRes, logOut, tagOut, remoteOut, porcelainZ] = await Promise.all([
+      const [gitRes, logOut, semverTagOut, anyTagOut, remoteOut, porcelainZ] = await Promise.all([
         readOverviewGitStatusAsync(targetDir, { force }),
         execGitAsync(targetDir, ['log', '-n', '3', '--format=%h%x1f%H%x1f%s%x1f%cr'], 2000),
+        execGitAsync(targetDir, ['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*'], 800),
         execGitAsync(targetDir, ['describe', '--tags', '--abbrev=0'], 800),
         execGitAsync(targetDir, ['config', '--get', 'remote.origin.url'], 800),
         execGitAsync(targetDir, ['status', '--porcelain=v1', '-z'], 1200)
       ]);
+      const tagOut = (semverTagOut && semverTagOut.trim()) ? semverTagOut : anyTagOut;
       git = gitRes || null;
       if (logOut !== null) {
         for (const line of logOut.split(/\r?\n/)) {

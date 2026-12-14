@@ -1275,7 +1275,7 @@ test('Gemini 4 Neon defaults to High thinking effort across picker rows and fall
   assert.match(modelPickerSrc, /const defaultTierFor = name => \{[\s\S]*?return \/\\bneon\\b\/i\.test\(key\) \? 'high' : 'medium';/);
   assert.match(modelPickerSrc, /showSubFor[\s\S]*?const defTier = defaultTierFor\(planner\.name\);/);
   assert.match(modelPickerSrc, /renderedGroups[\s\S]*?const defTier = defaultTierFor\(group\.name\);/);
-  assert.match(customJsSrc, /function pickVariantForFamily[\s\S]*?\/\\bneon\\b\/i[\s\S]*?v\.effort === ['"]High['"]/);
+  assert.match(customJsSrc, /function pickVariantForFamily[\s\S]*?\/\\bneon\\b\/i[\s\S]*?v\.effort\s*===\s*['"]High['"]/);
 
   const env = makeMockDomEnv({ pathname: '/c/conv-neon', lang: 'en', width: 620 });
   const enhanceEl = (el, rootRef) => {
