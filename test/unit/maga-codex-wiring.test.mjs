@@ -17,7 +17,7 @@ process.on('exit', () => {
   } catch {}
 });
 
-const { buildPinnedMcpConfigJson } = await import('../../studio/daemon/plugin-sync.mjs');
+const { buildPinnedMcpConfigJson } = await import('../../core/daemon/services/plugin-sync.mjs');
 const {
   CODEX_ACTIONS,
   CODEX_PLUGIN_FILES,
@@ -31,10 +31,10 @@ const {
   saveCodexConfig,
   startCodexOAuthLogin,
   syncCodexPlugin,
-} = await import('../../studio/daemon/codex-service.mjs');
+} = await import('../../core/daemon/services/codex-service.mjs');
 const { classifyCodexTransport, parseCodexConfigToml } = await import('../../core/shared/codex-core.mjs');
 const { RPC_CONTRACT } = await import('../../studio/shared/rpc-contract.mjs');
-const { STATE_REGISTRY } = await import('../../studio/daemon/state-gc.mjs');
+const { STATE_REGISTRY } = await import('../../core/daemon/services/state-gc.mjs');
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
 const {
   INSTALL_MANIFEST,
@@ -52,7 +52,7 @@ const {
 const { evaluateHookEvent, evaluatePreflight } = await import(
   '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs'
 );
-const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../../studio/daemon/opus-gate-service.mjs');
+const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../../core/daemon/services/opus-gate-service.mjs');
 const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
 const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../../studio/modules/settings/events.mjs');
 const { renderL1, renderL2Models, renderL3Codex, renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
@@ -640,7 +640,7 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
         conversationId: 'conv_codex_stop_1',
         cwd: dirs.root,
         modelName: 'Claude Opus 5.5 (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(dirs.root, 'studio', 'daemon', 'codex-service.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(dirs.root, 'core', 'daemon', 'services', 'codex-service.mjs') } },
       },
       hookOpts
     );
@@ -656,7 +656,7 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
         gitSummary: {
           changedFiles: 1,
           changedLines: 40,
-          gitHighRisk: ['studio/daemon/codex-service.mjs'],
+          gitHighRisk: ['core/daemon/services/codex-service.mjs'],
           diffHash: 'codex_h1',
         },
       }
@@ -1483,7 +1483,7 @@ test('Size ceilings and CSS :has() invariants hold across modified modules', () 
   const countLines = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8').split('\n').length;
   assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
   assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
-  assert.ok(countLines('studio/daemon/codex-service.mjs') < 1200, 'codex-service.mjs must stay < 1200 lines');
+  assert.ok(countLines('core/daemon/services/codex-service.mjs') < 1200, 'codex-service.mjs must stay < 1200 lines');
   assert.ok(countLines('studio/modules/studio-settings.mjs') < 600, 'studio-settings.mjs must stay < 600 lines');
   const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');

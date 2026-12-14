@@ -16,9 +16,9 @@ const {
   isCompactionCheckpointObserved,
   readAutoCompactRequest,
   writeAutoCompactRequest,
-} = await import('../../studio/daemon/auto-compact-service.mjs');
+} = await import('../../core/daemon/services/auto-compact-service.mjs');
 
-const { sweepAutoCompactRequests } = await import('../../studio/daemon/auto-compact-runner.mjs');
+const { sweepAutoCompactRequests } = await import('../../core/daemon/services/auto-compact-runner.mjs');
 
 async function loadCascadeLeaseMod() {
   return import('../../core/daemon/cascade-lease.mjs');

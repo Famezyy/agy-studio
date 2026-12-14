@@ -23,7 +23,7 @@ after(cleanSuiteEnv);
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
 const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
 const { renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
-const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../studio/daemon/opus-budget.mjs');
+const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../core/daemon/services/opus-budget.mjs');
 const {
   evaluateHookEvent,
   evaluatePreflight,
@@ -35,7 +35,7 @@ const {
   resolveCheckpointReviewer,
   saveQuotaState,
   writeOpusGateProposal,
-} = await import('../../studio/daemon/opus-gate-service.mjs');
+} = await import('../../core/daemon/services/opus-gate-service.mjs');
 const { computeReviewRepoFingerprint, appendReviewReceipt } = await import(
   '../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs'
 );
@@ -47,7 +47,7 @@ const {
   buildEvidenceReceipt,
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
-} = await import('../../studio/daemon/receipt-service.mjs');
+} = await import('../../core/daemon/services/receipt-service.mjs');
 
 function makeTempWorkspace(prefix = 'agy-pw-') {
   const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -319,7 +319,7 @@ test('3-way Opus/Codex/Split pref parity, Settings L3 gate UI, unified quota com
         conversationId: 'conv_pw_stop_1',
         cwd: repoDir,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'studio', 'daemon', 'receipt-service.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'core', 'daemon', 'services', 'receipt-service.mjs') } },
       },
       hookOpts
     );
@@ -327,7 +327,7 @@ test('3-way Opus/Codex/Split pref parity, Settings L3 gate UI, unified quota com
       { hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
       {
         ...hookOpts,
-        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['studio/daemon/receipt-service.mjs'], diffHash: 'd1' },
+        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['core/daemon/services/receipt-service.mjs'], diffHash: 'd1' },
       }
     );
     assert.deepEqual(stopRes, {});

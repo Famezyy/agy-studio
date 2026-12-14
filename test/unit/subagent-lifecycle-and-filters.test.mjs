@@ -13,15 +13,15 @@ import { REPO } from '../helpers/repo.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
 import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
 import { createMagaKernel } from '../../studio/core/kernel.mjs';
-import { resetBackgroundTaskStatusCache } from '../../studio/daemon/bg-task-status.mjs';
-import { buildDecisionInbox } from '../../studio/daemon/inbox-service.mjs';
-import { getOpusGateStatus, isSubagentConversationFromDb } from '../../studio/daemon/opus-gate-service.mjs';
+import { resetBackgroundTaskStatusCache } from '../../core/daemon/services/bg-task-status.mjs';
+import { buildDecisionInbox } from '../../core/daemon/services/inbox-service.mjs';
+import { getOpusGateStatus, isSubagentConversationFromDb } from '../../core/daemon/services/opus-gate-service.mjs';
 import {
   DEFAULT_LLM_SILENT_MS,
   SILENT_CACHE_TTL_MS,
   collectSubagentMetrics,
   resetSubagentMetricsCache,
-} from '../../studio/daemon/subagent-metrics.mjs';
+} from '../../core/daemon/services/subagent-metrics.mjs';
 import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
 import { buildSubagentMenu, renderSubSpeedPill, renderSubTaskPill } from '../../studio/modules/subagent/pills.mjs';
 import {

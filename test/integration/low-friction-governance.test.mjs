@@ -29,9 +29,9 @@ import {
   resolveProjectMode,
   resolveRepoPolicyForDir,
 } from '../../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
-import { loadGitWorkflowPolicy, setGitWorkflowPolicy } from '../../studio/daemon/git-workflow-service.mjs';
+import { loadGitWorkflowPolicy, setGitWorkflowPolicy } from '../../core/daemon/services/git-workflow-service.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
-import { createMilestoneHandoff } from '../../studio/daemon/memory-rules-service.mjs';
+import { createMilestoneHandoff } from '../../core/daemon/services/memory-rules-service.mjs';
 import {
   AUTONOMY_PROFILE_PRESETS,
   resolveAutonomyProfileState,

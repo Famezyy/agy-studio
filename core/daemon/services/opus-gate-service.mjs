@@ -15,15 +15,15 @@ import {
   STATE_DIR,
   readJsonOrFallback,
   writeAtomicUtf8,
-} from '../../core/daemon/env.mjs';
+} from '../env.mjs';
 import {
   getDatabaseSync,
   inspectSqliteFiles,
   withReadOnlySqlite,
-} from '../../core/shared/sqlite.mjs';
+} from '../../shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
-import { parseProtoFieldsLast as parseProtoFields } from '../../core/shared/proto-wire.mjs';
+import { parseProtoFieldsLast as parseProtoFields } from '../../shared/proto-wire.mjs';
 
 const subagentDbCache = new Map(); // dbPath -> { stamp, value }
 const MAX_SUBAGENT_DB_CACHE = 256;
@@ -108,8 +108,8 @@ import {
   syncManagedPlugin,
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
-import { loadStudioPrefs } from '../../core/daemon/prefs-bundle.mjs';
-import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { loadStudioPrefs } from '../prefs-bundle.mjs';
+import { resolveLocalProjectDir } from '../projects.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;

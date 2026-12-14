@@ -11,11 +11,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../core/shared/state-paths.mjs';
-import { isPathInsideDir } from '../../core/daemon/projects.mjs';
-import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
-import { expandHome, extractCdTarget, splitShellSegmentsWithOffsets, unwrapCommandText } from '../../core/shared/shell-parser.mjs';
-import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
+import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../shared/state-paths.mjs';
+import { isPathInsideDir } from '../projects.mjs';
+import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../shared/git-paths.mjs';
+import { expandHome, extractCdTarget, splitShellSegmentsWithOffsets, unwrapCommandText } from '../../shared/shell-parser.mjs';
+import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
 
 export const MAX_RECEIPT_COMMANDS = 30;
 const MAX_TRANSCRIPT_READ_BYTES = 4 * 1024 * 1024;
@@ -318,41 +318,6 @@ function parseGenericResultHeader(rawContent) {
   };
 }
 
-function readTranscriptLinesSafe(transcriptPath) {
-  let st;
-  try {
-    st = fs.statSync(transcriptPath);
-  } catch {
-    return { exists: false, sizeBytes: 0, lines: [] };
-  }
-  if (!st.isFile() || st.size <= 0) return { exists: true, sizeBytes: 0, lines: [] };
-  try {
-    const readFull = st.size <= MAX_FULL_TRANSCRIPT_BYTES;
-    const readSize = readFull ? st.size : MAX_TRANSCRIPT_READ_BYTES;
-    const buf = Buffer.alloc(readSize);
-    const fd = fs.openSync(transcriptPath, 'r');
-    let bytesRead = 0;
-    try {
-      bytesRead = fs.readSync(fd, buf, 0, readSize, st.size - readSize);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (bytesRead <= 0) return { exists: true, sizeBytes: st.size, lines: [] };
-    const valid = buf.subarray(0, bytesRead);
-    const lastNl = valid.lastIndexOf(0x0a);
-    const sliceEnd = lastNl >= 0 ? lastNl + 1 : bytesRead;
-    let sliceStart = 0;
-    if (!readFull) {
-      const firstNl = valid.indexOf(0x0a);
-      if (firstNl >= 0 && firstNl < sliceEnd) sliceStart = firstNl + 1;
-    }
-    const lines = valid.subarray(sliceStart, sliceEnd).toString('utf8').split(/\r?\n/).filter(Boolean);
-    return { exists: true, sizeBytes: st.size, lines };
-  } catch {
-    return { exists: false, sizeBytes: 0, lines: [] };
-  }
-}
-
 function isEditPathInScope(
   editPath,
   { worktreePath = '', repoRoot = '', brainDir = ANTIGRAVITY_BRAIN_DIR, platform = process.platform } = {}
@@ -394,17 +359,18 @@ export function parseTranscriptEvidence(
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
 
   const { full: transcriptPath } = transcriptPaths(cleanCid, { brainDir });
-  const { exists, sizeBytes, lines } = readTranscriptLinesSafe(transcriptPath);
-  if (!exists) return empty;
+  const snapshot = readTranscriptSnapshot(transcriptPath, {
+    maxBytes: MAX_TRANSCRIPT_READ_BYTES, fullBelowBytes: MAX_FULL_TRANSCRIPT_BYTES,
+    completeLinesOnly: true, indexRows: true, fresh: true,
+  });
+  if (!snapshot) return empty;
 
   const projected = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const raw = parseTranscriptLine(lines[i]);
-    if (!raw) continue;
+  for (const raw of snapshot.entries) {
     const type = String(raw.type || '');
     const source = String(raw.source || '');
     const status = String(raw.status || '');
-    const stepIndex = Number.isInteger(raw.step_index) ? raw.step_index : i;
+    const stepIndex = raw.step_index;
     const createdAtMs = parseIsoTimestampMs(raw.created_at);
 
     if (type === 'CHECKPOINT') {
@@ -601,7 +567,7 @@ export function parseTranscriptEvidence(
     }
   }
 
-  return { exists, transcriptBytes: sizeBytes, checkpointCount, executionModel, commands, edits, shellMutations, swarmReviews };
+  return { exists: true, transcriptBytes: snapshot.stat.size, checkpointCount, executionModel, commands, edits, shellMutations, swarmReviews };
 }
 
 function isAfterCommand(event, cmd) {

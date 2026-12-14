@@ -10,8 +10,8 @@ import {
   handleFleetRpc,
   isFleetPluginInstalled,
   syncFleetPlugin,
-} from '../../studio/daemon/fleet-service.mjs';
-import { buildBoostHandoffBrief, getOpusGateStatus } from '../../studio/daemon/opus-gate-service.mjs';
+} from '../../core/daemon/services/fleet-service.mjs';
+import { buildBoostHandoffBrief, getOpusGateStatus } from '../../core/daemon/services/opus-gate-service.mjs';
 import { loadReviewGateConfig } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import {

@@ -1,5 +1,5 @@
 /**
- * AGY Studio Self-Update Service (`studio/daemon/update-service.mjs`):
+ * AGY Studio Self-Update Service (`core/daemon/services/update-service.mjs`):
  * - Purely local install mode / channel / worktree / split-brain detection
  * - Manual-only GitHub Release + `git ls-remote` update checking with short TTL cache
  * - Strict eligibility guardrails (dirty/worktree/ahead/split-brain -> read-only fallback)
@@ -13,9 +13,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, PID_FILE, REPO_ROOT, STATE_DIR, STOP_SIGNAL_FILE } from '../../core/daemon/env.mjs';
-import { WIN_TASK_NAME } from '../../core/daemon/win-service.mjs';
-import { readDeployMeta } from '../deploy-meta.mjs';
+import { HOME, PID_FILE, REPO_ROOT, STATE_DIR, STOP_SIGNAL_FILE } from '../env.mjs';
+import { WIN_TASK_NAME } from '../win-service.mjs';
+import { readDeployMeta } from '../../../studio/deploy-meta.mjs';
 import { isAllowedDownloadUrl, writeStatusAtomic } from './update-worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

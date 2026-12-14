@@ -34,7 +34,7 @@ const {
   writeOpusGateProposal,
   readOpusGateProposal,
   handleOpusGateRpc,
-} = await import('../../studio/daemon/opus-gate-service.mjs');
+} = await import('../../core/daemon/services/opus-gate-service.mjs');
 const { computeReviewRepoFingerprint, appendReviewReceipt } = await import(
   '../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs'
 );
@@ -2799,7 +2799,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
   const shortFollowUp =
     '# Minor tweak\n1. Touch studio/a.mjs\n2. Touch studio/b.mjs\n3. Touch test/c.test.mjs\n4. Run test';
   const complexPlan2 =
-    '# Plan v2\n1. Refactor studio/daemon/git-workflow-service.mjs\n2. Update studio/plugin/maga-git-workflow/lib/repo-profile.mjs\n3. Update test/adaptive-governance.test.mjs\n4. Verify suites\n\nDetails: ' +
+    '# Plan v2\n1. Refactor core/daemon/services/git-workflow-service.mjs\n2. Update studio/plugin/maga-git-workflow/lib/repo-profile.mjs\n3. Update test/adaptive-governance.test.mjs\n4. Verify suites\n\nDetails: ' +
     'Ensure project-level governance entries created by auto-evolution use inherit unless explicitly pinned by the user, and keep full backward compatibility with observe/research-cluster repos while aligning Settings copy. '.repeat(3);
   const complexPlan3 =
     '# Plan v3\n1. Tune core/daemon.mjs\n2. Update core/runtime.js\n3. Update user/custom.css\n4. Run tests\n\nDetails: ' +

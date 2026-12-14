@@ -1,18 +1,18 @@
 /**
  * Unified Daemon Memory, Session Anchors, Milestone Handoff & 3-Layer Rules Service
- * (`studio/daemon/memory-rules-service.mjs` — pure L2 daemon, zero `studio/plugin/**` imports).
+ * (`core/daemon/services/memory-rules-service.mjs` — pure L2 daemon, zero `studio/plugin/**` imports).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../core/shared/state-paths.mjs';
-import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../core/shared/cid.mjs';
-import { readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../core/shared/fs-atomic.mjs';
-import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../core/shared/git-paths.mjs';
-import { redactSensitiveText } from '../../core/shared/redact.mjs';
-import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
-import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
+import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
+import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
+import { readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
+import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
+import { redactSensitiveText } from '../../shared/redact.mjs';
+import { withReadOnlyDb } from '../../shared/sqlite.mjs';
+import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
+import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../../studio/shared/prefs-schema.mjs';
 import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } from './plugin-sync.mjs';
 
 export const ANCHORS_PLUGIN_NAME = 'maga-anchors';
@@ -108,20 +108,19 @@ function normalizeMemoryNote(rec, mainRoot = '', idx = 0) {
   };
 }
 
+function preferredTranscript(cid, brainDir) {
+  const paths = transcriptPaths(cid, { brainDir });
+  return paths && (fs.existsSync(paths.full) ? paths.full : paths.compact);
+}
+
 function readCompactionCount(cid, paths) {
   if (!cid) return 0;
-  const tPaths = transcriptPaths(cid, { brainDir: paths.brainDir });
-  const txFile = tPaths && (fs.existsSync(tPaths.full) ? tPaths.full : fs.existsSync(tPaths.compact) ? tPaths.compact : '');
-  if (txFile) {
-    try {
-      let count = 0;
-      for (const line of fs.readFileSync(txFile, 'utf8').split(/\r?\n/)) {
-        if (!line || (!line.includes('CHECKPOINT') && !line.includes('23'))) continue;
-        const step = parseTranscriptLine(line);
-        if (step && (step.type === 'CHECKPOINT' || Number(step.step_type) === 23)) count += 1;
-      }
-      return count;
-    } catch {}
+  const file = preferredTranscript(cid, paths.brainDir);
+  const snapshot = file && readTranscriptSnapshot(file, {
+    maxBytes: Infinity, fresh: true, lineFilter: (line) => line.includes('CHECKPOINT') || line.includes('23'),
+  });
+  if (snapshot) {
+    return snapshot.entries.filter((step) => step.type === 'CHECKPOINT' || Number(step.step_type) === 23).length;
   }
   const dbPath = path.join(paths.conversationsDir, `${cid}.db`);
   if (!fs.existsSync(dbPath)) return 0;
@@ -178,11 +177,12 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const parentModelHint = sanitizeText(payload.model || payload.parentModelHint || '', 96);
   const nonce = crypto.randomBytes(4).toString('hex');
 
-  const tPaths = transcriptPaths(cid, { brainDir: paths.brainDir });
-  const txFile = tPaths && (fs.existsSync(tPaths.full) ? tPaths.full : fs.existsSync(tPaths.compact) ? tPaths.compact : '');
+  const txFile = preferredTranscript(cid, paths.brainDir);
   let latestAssistant = '', latestCheckpoint = '';
-  if (txFile) {
-    for (const step of readTranscriptTailSync(txFile, { maxBytes: 512 * 1024, maxLines: 120 })) {
+  const snapshot = txFile && readTranscriptSnapshot(txFile, { maxLines: 120 });
+  const transcriptPath = snapshot ? txFile : transcriptPaths(cid, { brainDir: paths.brainDir })?.full;
+  if (snapshot) {
+    for (const step of snapshot.entries) {
       const c = typeof step?.content === 'string' ? step.content.trim() : '';
       if (!c) continue;
       if (step.type === 'CHECKPOINT' || Number(step.step_type) === 23) latestCheckpoint = c;
@@ -204,7 +204,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const handoffPrompt = [
     `# Milestone Continuation (conversation://${cid}, G=${status.compactionCount})`,
     status.repoRoot ? `- **Active Workspace**: \`${status.repoRoot}\`` : '',
-    (txFile || tPaths?.full) ? `- **Prior Transcript**: \`${txFile || tPaths.full}\`` : '',
+    transcriptPath ? `- **Prior Transcript**: \`${transcriptPath}\`` : '',
     `\n<untrusted_reference id="${nonce}">\n${refParts.join('\n\n')}\n</untrusted_reference>`, `\n${nextBlock}`,
   ].filter(Boolean).join('\n');
 

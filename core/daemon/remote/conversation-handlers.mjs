@@ -1,7 +1,7 @@
 import { UUID_RE } from '../env.mjs';
 import { evalOnHost, resolvePrimaryHostEntry } from '../host-tap.mjs';
 import { isTurboPreset, SILENT_RESUME_PROMPT, validQueueImageEdit, validateMediaItems } from '../../../remote/shared/protocol.mjs';
-import { collectResumeState } from '../../../studio/daemon/resume-detector.mjs';
+import { collectResumeState } from '../services/resume-detector.mjs';
 import { MAX_FIELD_CHARS } from './disk-fallback.mjs';
 import { isCascadeWriteRecent, withCascadeWriteLock } from './cascade-lock.mjs';
 import { collectStudioOverview, getRemoteResumeState, readRemoteStudioPrefs } from './studio-bridge.mjs';

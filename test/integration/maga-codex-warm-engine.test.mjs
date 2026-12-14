@@ -21,8 +21,8 @@ import {
 import { createMcpServer } from '../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs';
 import { createCodexAppPool } from '../../core/shared/codex-app-client.mjs';
 import { acquireWorktreeLease, inspectWorktreeLease } from '../../core/shared/codex-lease.mjs';
-import { initCodexMcpJobsBroker, MAX_BROKER_JOBS } from '../../studio/daemon/codex-mcp-jobs.mjs';
-import { handleCodexRpc } from '../../studio/daemon/codex-service.mjs';
+import { initCodexMcpJobsBroker, MAX_BROKER_JOBS } from '../../core/daemon/services/codex-mcp-jobs.mjs';
+import { handleCodexRpc } from '../../core/daemon/services/codex-service.mjs';
 import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
 import { assertContractParity } from '../../core/daemon/rpc/registry.mjs';
 import { initRemoteBridge, shutdownRemoteBridge } from '../../core/daemon/remote-bridge.mjs';

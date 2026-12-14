@@ -32,17 +32,17 @@ const {
   resetInboxGitCache,
   sanitizeInboxForRemote,
   sanitizeLiveConversationsInput,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-service.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'inbox-service.mjs')).href);
 
 const {
   createConcurrencyLimiter,
   loadPrimaryRepoLocks,
   scanInboxGitLayerAsync,
   verifyWaitingStepAgainstLocks,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-git-scan.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'inbox-git-scan.mjs')).href);
 
 const { landWorktreeFromReceipt } = await import(
-  pathToFileURL(path.join(REPO, 'studio', 'daemon', 'receipt-service.mjs')).href
+  pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'receipt-service.mjs')).href
 );
 
 const { createOpusGatePillRuntime } = await import(

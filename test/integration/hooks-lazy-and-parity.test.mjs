@@ -36,8 +36,8 @@ import {
   resolveGitContextDetailed,
   resolveLocalHookCommonDirKey,
 } from '../../core/shared/git-workflow-core.mjs';
-import { reconcileCodexPlugin, isCodexPluginInstalled } from '../../studio/daemon/codex-service.mjs';
-import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../studio/daemon/plugin-sync.mjs';
+import { reconcileCodexPlugin, isCodexPluginInstalled } from '../../core/daemon/services/codex-service.mjs';
+import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../core/daemon/services/plugin-sync.mjs';
 import { buildInstallPlan, formatInstallPlanText } from '../../studio/install-manifest.mjs';
 import {
   evaluateHookEvent as evaluateAnchorHookEvent,

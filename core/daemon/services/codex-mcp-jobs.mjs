@@ -7,17 +7,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { HOME, STATE_DIR } from '../../core/shared/state-paths.mjs';
-import { isPathWithin } from '../../core/shared/codex-core.mjs';
+import { HOME, STATE_DIR } from '../../shared/state-paths.mjs';
+import { isPathWithin } from '../../shared/codex-core.mjs';
 import {
   MAX_CODEX_IPC_LINE_BYTES,
   isCodexWindowsNamedPipe,
   resolveCodexMcpIpcPaths,
   verifyCodexIpcToken,
-} from '../../core/shared/codex-ipc.mjs';
-import { inspectWorktreeLease } from '../../core/shared/codex-lease.mjs';
-import { resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
-import { renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
+} from '../../shared/codex-ipc.mjs';
+import { inspectWorktreeLease } from '../../shared/codex-lease.mjs';
+import { resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
+import { renameWithWinRetry } from '../../shared/fs-atomic.mjs';
 
 export const MAX_BROKER_JOBS = 48;
 export const CONTROL_REPLY_TIMEOUT_MS = 6000;

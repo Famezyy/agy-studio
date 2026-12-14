@@ -4,10 +4,7 @@
  * Extracted from the retired `gold-receipt.mjs` module to decouple Claude Opus
  * budget guarding and claim-anchored surgical briefs cleanly. Zero CoT inspection (I12).
  */
-
-function normalizePosixRel(raw) {
-  return String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-}
+import { normalizePosixRel } from '../../shared/platform-paths.mjs';
 
 /**
  * Evaluates Claude Opus weekly quota floor without substituting another model.

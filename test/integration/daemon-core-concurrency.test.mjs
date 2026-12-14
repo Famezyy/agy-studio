@@ -220,7 +220,7 @@ test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed eval and
 });
 
 test('Fix 2: createMilestoneHandoff honors hermetic preferRendererLaunch & explicit empty lsAddress/csrfToken overrides', async () => {
-  const { createMilestoneHandoff } = await importRepo('studio/daemon/memory-rules-service.mjs');
+  const { createMilestoneHandoff } = await importRepo('core/daemon/services/memory-rules-service.mjs');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hardening-f2-'));
   try {
@@ -492,16 +492,16 @@ test('Fix 5: UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent
     withReadOnlySqlite,
   } = await importRepo('core/shared/sqlite.mjs');
   const DatabaseSync = getDatabaseSync();
-  const { clearSubagentDbCache, isSubagentConversationFromDb } = await importRepo('studio/daemon/opus-gate-service.mjs');
-  const { verifyLiveScheduleStepDecoder } = await importRepo('studio/daemon/auto-compact-service.mjs');
+  const { clearSubagentDbCache, isSubagentConversationFromDb } = await importRepo('core/daemon/services/opus-gate-service.mjs');
+  const { verifyLiveScheduleStepDecoder } = await importRepo('core/daemon/services/auto-compact-service.mjs');
   const { isRevealPathAuthorized } = await importRepo('core/daemon/rpc/domains/host.mjs');
   const { isPathInsideDir, normalizePathForCompare } = await importRepo('core/daemon/projects.mjs');
   const {
     collectSubagentMetrics,
     readConversationSummaryLiveness,
     resetSubagentMetricsCache,
-  } = await importRepo('studio/daemon/subagent-metrics.mjs');
-  const { resetBackgroundTaskStatusCache } = await importRepo('studio/daemon/bg-task-status.mjs');
+  } = await importRepo('core/daemon/services/subagent-metrics.mjs');
+  const { resetBackgroundTaskStatusCache } = await importRepo('core/daemon/services/bg-task-status.mjs');
 
   // 5a. UNC / WSL eager temp-copy vs local Windows non-ASCII lazy fallback classification
   assert.equal(isUncOrWslSqlitePath('\\\\wsl$\\Ubuntu\\home\\dev\\a.db'), true);

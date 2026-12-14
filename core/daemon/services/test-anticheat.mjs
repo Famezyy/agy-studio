@@ -7,6 +7,8 @@
  * 3) skip/only/xfail/todo & timeout inflation,
  * 4) protected governance/hook immutability.
  */
+import { normalizePosixRel } from '../../shared/platform-paths.mjs';
+
 const DEFAULT_PROTECTED_PREFIXES = [
   '.githooks/',
   '.agents/',
@@ -39,10 +41,6 @@ const PY_DEF_TEST_RE = /\b(?:async\s+)?def\s+test_[A-Za-z0-9_]+\s*\(/g;
 const TIMEOUT_OPT_RE = /\btimeout\s*:\s*(\d+)/g;
 const SET_TIMEOUT_RE = /\bsetTimeout\s*\([^,]+,\s*(\d+)/g;
 const PY_TIMEOUT_RE = /(?:\btimeout\s*=\s*|@pytest\.mark\.timeout\s*\(\s*)(\d+)/g;
-
-function normalizePosixRel(raw) {
-  return String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-}
 
 function stripCommentsAndStringsForScan(line) {
   const src = String(line || '');

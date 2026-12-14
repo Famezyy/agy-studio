@@ -8,10 +8,10 @@ import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../core/shared/state-paths.mjs';
-import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, readCodexConfig, redactMaskedOutput, summarizeCodexTelemetry } from '../../core/shared/codex-core.mjs';
-import { killProcessTree, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
-import { readJsonSafe, renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
+import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../shared/state-paths.mjs';
+import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, readCodexConfig, redactMaskedOutput, summarizeCodexTelemetry } from '../../shared/codex-core.mjs';
+import { killProcessTree, resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
+import { readJsonSafe, renameWithWinRetry } from '../../shared/fs-atomic.mjs';
 import { getPluginTargetDir, isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
 import {
   handleCodexMcpJobsInterrupt,

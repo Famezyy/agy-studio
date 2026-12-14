@@ -21,6 +21,8 @@ import {
   withReadOnlyDb,
   withReadOnlySqlite,
 } from '../../core/shared/sqlite.mjs';
+import { readTranscriptSnapshot, readTranscriptTailMap } from '../../core/daemon/stores/transcript-store.mjs';
+import { fetchBaseWorktreeListAsync, readBranchStatus, readGitRef, readGitStatus } from '../../core/daemon/stores/git-service.mjs';
 import { iterateTranscript, parseTranscriptLine, readTranscriptTail, readTranscriptTailSync, stripThinking, transcriptPaths } from '../../core/shared/transcript.mjs';
 import {
   ALLOWED_MEDIA_MIMES,
@@ -49,7 +51,7 @@ const {
 } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'git-exec.mjs')).href);
 
 const { collectUsageStatsAsync } = await import(
-  pathToFileURL(path.join(REPO, 'studio', 'daemon', 'usage-service.mjs')).href
+  pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'usage-service.mjs')).href
 );
 
 const { createCompactController } = await import(
@@ -487,6 +489,55 @@ test('transcript readers preserve UTF-8 and offsets while dropping private reaso
   assert.deepEqual((await stream.next()).value, entries[0]);
   controller.abort();
   await assert.rejects(stream.next(), { name: 'AbortError' });
+});
+
+test('transcript store handles clipped UTF-8, corrupt rows, private fields, replacement and fresh evidence', (t) => {
+  const file = path.join(tempDir(t), '对话.jsonl');
+  const row = '{"step_index":2,"content":"中文","detail":{"rawThinking":"hidden"}}\r\n';
+  fs.writeFileSync(file, 'broken\n{"type":"THINKING"}\n' + row);
+  const tail = readTranscriptSnapshot(file);
+  assert.deepEqual(tail.entries, [{ step_index: 2, content: '中文', detail: {} }]);
+  assert.equal(readTranscriptSnapshot(file), tail);
+  assert.notEqual(readTranscriptSnapshot(file, { fresh: true }), tail);
+  assert.deepEqual([...readTranscriptTailMap(file, Buffer.byteLength(row)).values()], tail.entries);
+  assert.equal(readTranscriptTailMap(file, Buffer.byteLength(row) - 1).size, 0);
+  fs.appendFileSync(file, '{"step_index":3,"content":"pending"}');
+  assert.equal(readTranscriptSnapshot(file, { maxLines: 1 }).entries[0].step_index, 3);
+  assert.deepEqual(readTranscriptSnapshot(file, { completeLinesOnly: true }).entries, tail.entries);
+  const replacement = file + '.next';
+  fs.writeFileSync(replacement, fs.readFileSync(file, 'utf8').replace('中文', '替换'));
+  const before = readTranscriptSnapshot(file);
+  fs.utimesSync(replacement, before.stat.atime, before.stat.mtime);
+  fs.renameSync(replacement, file);
+  assert.equal(readTranscriptSnapshot(file).entries[0].content, '替换');
+  fs.unlinkSync(file);
+  assert.equal(readTranscriptSnapshot(file), null);
+});
+
+test('Git store refreshes worktree identity and HEAD and counts a Unicode rename once', async (t) => {
+  const dir = tempDir(t);
+  git(dir, 'init', '-b', 'main');
+  git(dir, 'config', 'user.email', 'test@example.com');
+  git(dir, 'config', 'user.name', 'Test');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'initial\n');
+  git(dir, 'add', 'a.txt');
+  git(dir, 'commit', '-m', 'initial');
+  const first = await fetchBaseWorktreeListAsync(dir);
+  assert.equal(first.entries[0].branch, 'main');
+  const head = await readGitRef(dir, 'HEAD');
+  git(dir, 'switch', '-c', 'feat/测试');
+  git(dir, 'mv', 'a.txt', '新 名.txt');
+  const status = await readGitStatus(dir);
+  assert.deepEqual(status.files, [{ path: '新 名.txt', oldPath: 'a.txt', status: 'R' }]);
+  const overview = await readBranchStatus(dir, execGitAsync);
+  assert.deepEqual(overview, { branch: 'feat/测试', files: status.files });
+  git(dir, 'commit', '-m', 'rename');
+  const fresh = await fetchBaseWorktreeListAsync(dir, { force: true });
+  assert.equal(fresh.entries[0].branch, 'feat/测试');
+  assert.notEqual(fresh.entries[0].head, head);
+  assert.equal(fresh.entries[0].head, await readGitRef(dir, 'HEAD'));
+  git(dir, 'switch', '--detach');
+  assert.equal((await readBranchStatus(dir, execGitAsync)).branch, 'HEAD');
 });
 
 test('Git path helpers resolve real linked worktrees from nested paths', async (t) => {

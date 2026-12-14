@@ -5,10 +5,11 @@
  * genuine interruptions (abort, cancel, error, max-steps, mid-tool stop, unanswered)
  * from normal completion or intentional waits (subagents, timers, swarm_wait, user input).
  */
+import { setBounded } from '../env.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { parseProtoFields, readUtf8 } from '../../core/shared/proto-wire.mjs';
+import { inspectSqliteFiles, withReadOnlyDb } from '../../shared/sqlite.mjs';
+import { parseProtoFields, readUtf8 } from '../../shared/proto-wire.mjs';
 
 const CONV_DIR = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
@@ -206,14 +207,6 @@ function readSummaryState(cid, sumDbPath, sumMeta) {
   }
 }
 
-function setBoundedCache(key, value) {
-  if (cache.size >= MAX_CACHE) {
-    const firstKey = cache.keys().next().value;
-    if (firstKey) cache.delete(firstKey);
-  }
-  cache.set(key, value);
-}
-
 export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   if (!cid || !SAFE_ID_RE.test(cid)) {
@@ -273,7 +266,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
 
     if (dbData.empty) {
       const emptyRes = { ok: true, cascadeId: cid, interrupted: false, reason: 'empty', lastIdx: -1 };
-      setBoundedCache(cacheKey, { stamp, result: emptyRes });
+      setBounded(cache, cacheKey, { stamp, result: emptyRes }, MAX_CACHE);
       return emptyRes;
     }
 
@@ -330,7 +323,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
           stepType: headStepType,
           status: headStatus,
         };
-        setBoundedCache(cacheKey, { stamp, result: res });
+        setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
         return res;
       }
       if (summary.isBackgroundWaiting) {
@@ -344,7 +337,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
           stepType: headStepType,
           status: headStatus,
         };
-        setBoundedCache(cacheKey, { stamp, result: res });
+        setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
         return res;
       }
     }
@@ -362,7 +355,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
         stepType,
         status,
       };
-      setBoundedCache(cacheKey, { stamp, result: res });
+      setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
       return res;
     }
 
@@ -378,7 +371,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
         stepType,
         status,
       };
-      setBoundedCache(cacheKey, { stamp, result: res });
+      setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
       return res;
     }
 
@@ -489,7 +482,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
       status,
     };
 
-    setBoundedCache(cacheKey, { stamp, result });
+    setBounded(cache, cacheKey, { stamp, result }, MAX_CACHE);
     return result;
   } catch (err) {
     return { ok: false, cascadeId: cid, interrupted: false, error: err?.message || 'read_failed' };

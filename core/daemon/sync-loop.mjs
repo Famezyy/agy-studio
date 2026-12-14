@@ -24,7 +24,7 @@ import {
   isAllowedOrigin,
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
-import { createHostDriftMonitor } from '../../studio/daemon/host-tripwire.mjs';
+import { createHostDriftMonitor } from './services/host-tripwire.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;

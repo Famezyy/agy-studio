@@ -1,7 +1,7 @@
 /** Reconcile the managed Fast I/O plugin with studio-prefs.json. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { STATE_DIR } from '../../core/daemon/env.mjs';
+import { STATE_DIR } from '../env.mjs';
 import { isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
 
 export const FAST_IO_PLUGIN_NAME = 'maga-fast-io';

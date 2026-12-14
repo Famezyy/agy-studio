@@ -13,7 +13,7 @@ import {
   NATIVE_PROJECTS_DIR,
   readJsonOrFallback,
   writeAtomicUtf8,
-} from '../../core/daemon/env.mjs';
+} from '../env.mjs';
 import {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
@@ -21,13 +21,13 @@ import {
   syncManagedPlugin,
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
-import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
-import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../../core/daemon/worktrees.mjs';
+import { resolveLocalProjectDir } from '../projects.mjs';
+import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../worktrees.mjs';
 import {
   hasValidLocalGuardrail,
   readWorkflowPolicy,
   resolveEffectiveProjectPolicy,
-} from '../../core/shared/git-workflow-core.mjs';
+} from '../../shared/git-workflow-core.mjs';
 import {
   VALID_WORKFLOW_MODES,
   findMatchingProjectEntry,
@@ -36,8 +36,8 @@ import {
   sanitizeExcludeList,
   sanitizeLocalOnlyPaths,
   sanitizeProjectGates,
-} from '../../core/shared/repo-profile.mjs';
-import { writeFileAtomicAsync } from '../../core/shared/fs-atomic.mjs';
+} from '../../shared/repo-profile.mjs';
+import { writeFileAtomicAsync } from '../../shared/fs-atomic.mjs';
 import {
   findGitRootsNoSpawn,
   inspectGitMarkerNoSpawn,
@@ -46,7 +46,7 @@ import {
   resolveCommonGitDirAsync,
   withFileLock,
   withFileLockAsync,
-} from '../../core/shared/git-paths.mjs';
+} from '../../shared/git-paths.mjs';
 
 const PLUGIN_NAME = 'maga-git-workflow';
 export const GIT_WORKFLOW_PLUGIN_FILES = Object.freeze([

@@ -1,6 +1,6 @@
 import { readGitCommitDetailAsync } from '../../project-workspace.mjs';
 import { handleWorktreeRpc } from '../../worktrees.mjs';
-import { handleGitWorkflowRpc } from '../../../../studio/daemon/git-workflow-service.mjs';
+import { handleGitWorkflowRpc } from '../../services/git-workflow-service.mjs';
 import { defineRpc, defineServiceRpc } from '../registry.mjs';
 
 defineRpc('git.commit.read', { handler: ({ dirPath, hash }) => readGitCommitDetailAsync(dirPath, hash) });
@@ -23,7 +23,7 @@ defineServiceRpc('git.worktreeBindings.get', handleWorktree);
 defineServiceRpc('git.worktreeBinding.set', handleWorktree);
 
 async function handleReceipt(action, payload, callerEntry) {
-  const { handleReceiptRpc } = await import('../../../../studio/daemon/receipt-service.mjs');
+  const { handleReceiptRpc } = await import('../../services/receipt-service.mjs');
   const conversationsDir = callerEntry?.endpoint?.conversationsDir;
   return handleReceiptRpc(action, payload, conversationsDir ? { conversationsDir } : {});
 }
@@ -35,7 +35,7 @@ defineServiceRpc('git.receipt.land', handleReceipt, [
 
 defineRpc('git.landingStatus.get', {
   handler: async (payload, callerEntry) => {
-    const { getTopbarVerifyLandStatus } = await import('../../../../studio/daemon/verify-land-service.mjs');
+    const { getTopbarVerifyLandStatus } = await import('../../services/verify-land-service.mjs');
     const conversationsDir = callerEntry?.endpoint?.conversationsDir;
     return getTopbarVerifyLandStatus(payload, conversationsDir ? { conversationsDir } : {});
   },

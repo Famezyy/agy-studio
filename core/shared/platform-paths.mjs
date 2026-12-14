@@ -25,3 +25,7 @@ export function normalizeComparePath(p) {
     .replace(/\/+$/, '')
     .toLowerCase();
 }
+
+export function normalizePosixRel(raw) {
+  return String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}

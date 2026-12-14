@@ -74,10 +74,10 @@ const {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
   formatPinnedHookCommand,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'plugin-sync.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'plugin-sync.mjs')).href);
 
 const { buildPinnedOpusGateHooksJson } = await import(
-  pathToFileURL(path.join(REPO, 'studio', 'daemon', 'opus-gate-service.mjs')).href
+  pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'opus-gate-service.mjs')).href
 );
 
 const { evaluateHookEvent } = await import(
@@ -1371,7 +1371,7 @@ test('isDirectEntryExecution and all 17 CLI entrypoints handle Windows 8.3 short
     'remote/gateway/server.mjs',
     'studio/capture-chrome-fixture.mjs',
     'studio/cli.mjs',
-    'studio/daemon/update-worker.mjs',
+    'core/daemon/services/update-worker.mjs',
     'studio/pack-release.mjs',
     'studio/plugin/maga-anchors/hooks/anchor-guard.mjs',
     'studio/plugin/maga-auto-compact/hooks/compact-check.mjs',

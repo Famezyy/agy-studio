@@ -2,12 +2,13 @@
  * Lean, fileStamp-cached SQLite metrics reader for side-panel subagent conversations.
  * Extracts model/effort, context ratio, generation tok/s, TTFT/Hold, and liveness-verified 4-state telemetry.
  */
+import { setBounded } from '../env.mjs';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
+import { inspectSqliteFiles, withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { inspectConversationBgState } from './bg-task-status.mjs';
-import { parsePbMap } from '../../core/shared/proto-wire.mjs';
+import { asBytes, parsePbMap } from '../../shared/proto-wire.mjs';
 
 const HOME = os.homedir();
 const ANTIGRAVITY_DIR = path.join(HOME, '.gemini', 'antigravity');
@@ -34,15 +35,6 @@ const MAX_SUMMARY_CACHE = 64;
 const cache = new Map();
 const dbSnapshotCache = new Map();
 const summaryLivenessCache = new Map();
-
-function setBoundedCache(map, key, value, maxSize) {
-  if (map.has(key)) map.delete(key);
-  map.set(key, value);
-  if (map.size > maxSize) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-}
 
 export function resetSubagentMetricsCache() {
   cache.clear();
@@ -96,7 +88,7 @@ export function readConversationSummaryLiveness(
       tempCopyFallback: 'unc',
       ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
     });
-    setBoundedCache(summaryLivenessCache, sumCacheKey, { stamp: sumMeta.stamp, value }, MAX_SUMMARY_CACHE);
+    setBounded(summaryLivenessCache, sumCacheKey, { stamp: sumMeta.stamp, value }, MAX_SUMMARY_CACHE);
     return value;
   } catch {
     return null;
@@ -147,12 +139,6 @@ export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetSt
   } catch {
     return empty;
   }
-}
-
-function asBytes(v) {
-  return v instanceof Uint8Array
-    ? Buffer.from(v.buffer, v.byteOffset, v.byteLength)
-    : Buffer.alloc(0);
 }
 
 function parseDurationSec(chat, field) {
@@ -290,7 +276,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
     tempCopyFallback: 'unc',
     ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
   });
-  setBoundedCache(dbSnapshotCache, dbPath, { stamp: dbMeta.stamp, snap }, MAX_SNAPSHOT_CACHE);
+  setBounded(dbSnapshotCache, dbPath, { stamp: dbMeta.stamp, snap }, MAX_SNAPSHOT_CACHE);
   return snap;
 }
 
@@ -479,7 +465,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       ...(hasIgnoredOnlyBg && state === 'done' ? { ignoredBgOnly: true } : {}),
       bgTasks: liveBgTasks,
     };
-    setBoundedCache(cache, cacheKey, { key: stampKey, cachedAtNow: nowMs, value }, MAX_METRICS_CACHE);
+    setBounded(cache, cacheKey, { key: stampKey, cachedAtNow: nowMs, value }, MAX_METRICS_CACHE);
     return value;
   } catch (err) {
     return cached?.value || { ok: false, error: String(err?.message || err) };

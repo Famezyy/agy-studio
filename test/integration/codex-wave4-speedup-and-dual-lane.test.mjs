@@ -44,7 +44,7 @@ import {
 import { loadConvState } from '../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs';
 import { buildPlanDelegationOverwrite } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
 import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/hooks/roles/review-gate.mjs';
-import { buildOpusHandoffBrief } from '../../studio/daemon/opus-gate-service.mjs';
+import { buildOpusHandoffBrief } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
 import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy/viewmodel.mjs';
@@ -449,7 +449,7 @@ test('Wave 4A.2: buildCodexExecPrompt allows scratchDir writes, enforces batched
   assert.match(promptCore, /core\/shared\//);
 
   // Non-core/shared resume prompt: does NOT demand build:hooks (or explicitly scopes it to core/shared/)
-  const promptDaemon = buildCodexExecPrompt('Implement feature', ['studio/daemon/foo.mjs'], {
+  const promptDaemon = buildCodexExecPrompt('Implement feature', ['core/daemon/services/foo.mjs'], {
     isResume: true,
     sessionId: 'sid-1',
     scratchDir: '/tmp/scratch-abc',
@@ -868,7 +868,7 @@ test('Wave 4A.5: Plan-Time single-field Lane reminder in buildPlanDelegationOver
 
   const multiFilePlan = [
     '1. Update core/shared/parser.mjs to add structured validation rules.',
-    '2. Wire studio/daemon/handler.mjs to consume the validator output.',
+    '2. Wire core/daemon/services/handler.mjs to consume the validator output.',
     '3. Add regression cases in test/unit/parser.test.mjs and run npm test.',
   ].join('\n');
 

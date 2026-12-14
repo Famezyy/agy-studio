@@ -1,7 +1,7 @@
 import { defineServiceRpc } from '../registry.mjs';
 
 async function handleAction(action, payload) {
-  const { handleAnchorsRpc } = await import('../../../../studio/daemon/memory-rules-service.mjs');
+  const { handleAnchorsRpc } = await import('../../services/memory-rules-service.mjs');
   return handleAnchorsRpc(action, payload);
 }
 

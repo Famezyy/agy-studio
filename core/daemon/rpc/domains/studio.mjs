@@ -19,13 +19,13 @@ defineRpc('studio.prefs.save', { handler: async (payload) => await saveStudioPre
 defineRpc('studio.overview.get', { handler: (payload) => collectOverviewSnapshotAsync(payload) });
 defineRpc('studio.usage.get', {
   handler: async (payload) => {
-    const { collectUsageStatsAsync } = await import('../../../../studio/daemon/usage-service.mjs');
+    const { collectUsageStatsAsync } = await import('../../services/usage-service.mjs');
     return collectUsageStatsAsync(payload);
   },
 });
 
 async function handleUpdate(action, payload) {
-  const { handleStudioUpdateRpc } = await import('../../../../studio/daemon/update-service.mjs');
+  const { handleStudioUpdateRpc } = await import('../../services/update-service.mjs');
   return handleStudioUpdateRpc(action, payload);
 }
 
@@ -34,7 +34,7 @@ for (const name of ['studio.version.get', 'studio.update.check', 'studio.update.
 }
 
 async function handleAppearance(action, payload) {
-  const { handleAppearanceRpc } = await import('../../../../studio/daemon/appearance-service.mjs');
+  const { handleAppearanceRpc } = await import('../../services/appearance-service.mjs');
   return handleAppearanceRpc(action, payload);
 }
 
@@ -43,12 +43,12 @@ for (const name of ['studio.appearance.get', 'studio.appearance.upload', 'studio
 }
 
 defineServiceRpc('studio.fastIo.sync', async (action, payload) => {
-  const { handleFastIoRpc } = await import('../../../../studio/daemon/fast-io-service.mjs');
+  const { handleFastIoRpc } = await import('../../services/fast-io-service.mjs');
   return handleFastIoRpc(action, payload);
 });
 
 async function handleGuidelines(action, payload) {
-  const { handleWorkingGuidelinesRpc } = await import('../../../../studio/daemon/memory-rules-service.mjs');
+  const { handleWorkingGuidelinesRpc } = await import('../../services/memory-rules-service.mjs');
   return handleWorkingGuidelinesRpc(action, payload);
 }
 

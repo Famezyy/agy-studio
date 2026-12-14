@@ -36,7 +36,7 @@ const {
   collectProjectBriefAsync,
   getProjectSuggestions,
   testProjectSuggestionsConfig,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'project-suggestions.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'project-suggestions.mjs')).href);
 
 const { sanitizeStudioPrefs } = await import(
   pathToFileURL(path.join(REPO, 'core', 'daemon', 'prefs-bundle.mjs')).href
@@ -294,7 +294,7 @@ test('getProjectSuggestions & testProjectSuggestionsConfig: Gemini 3.8 Flash pay
                             sourceTitle: 'Fix handoff',
                             branch: 'feat/demo',
                             worktreePath: sb.wtDir,
-                            anchorFiles: ['studio/daemon/project-suggestions.mjs', '../outside/secret.txt'],
+                            anchorFiles: ['core/daemon/services/project-suggestions.mjs', '../outside/secret.txt'],
                           },
                           {
                             label: 'Hallucinated worktree check',
@@ -379,7 +379,7 @@ test('getProjectSuggestions & testProjectSuggestionsConfig: Gemini 3.8 Flash pay
     // Post-validation preserves valid worktree/conv/relative path and drops hallucinations & merged branch
     assert.equal(r1.suggestions[0].worktreePath, sb.wtDir);
     assert.equal(r1.suggestions[0].sourceConvId, convId);
-    assert.deepEqual(r1.suggestions[0].anchorFiles, ['studio/daemon/project-suggestions.mjs']);
+    assert.deepEqual(r1.suggestions[0].anchorFiles, ['core/daemon/services/project-suggestions.mjs']);
     assert.equal(r1.suggestions[1].worktreePath, '');
     assert.equal(r1.suggestions[1].sourceConvId, '');
     assert.deepEqual(r1.suggestions[1].anchorFiles, []);

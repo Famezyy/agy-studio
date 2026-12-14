@@ -1,4 +1,4 @@
-/** Read-only protobuf primitives shared by both daemons and bundled standalone hooks. */
+/** Read-only protobuf primitives shared by the daemon and bundled standalone hooks. */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -163,4 +163,10 @@ export function parseProtoFieldsLast(buf) {
     if (vals.length > 0) out.set(fieldNo, vals[vals.length - 1]);
   }
   return out;
+}
+
+export function asBytes(value) {
+  return value instanceof Uint8Array
+    ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+    : Buffer.alloc(0);
 }

@@ -15,8 +15,8 @@ import {
   reconcileFastIoRules,
   resolveFastIoRulesEnabled,
   resolveInstallFastIoAction,
-} from '../../studio/daemon/fast-io-service.mjs';
-import { extractPluginHookNodeBin, syncManagedPlugin } from '../../studio/daemon/plugin-sync.mjs';
+} from '../../core/daemon/services/fast-io-service.mjs';
+import { extractPluginHookNodeBin, syncManagedPlugin } from '../../core/daemon/services/plugin-sync.mjs';
 import {
   ALWAYS_ACTIVE_HOOK_PLUGINS,
   CONDITIONAL_HOOK_PLUGINS,

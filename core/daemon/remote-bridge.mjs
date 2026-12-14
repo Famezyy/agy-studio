@@ -45,7 +45,7 @@ import {
   handleCodexMcpJobsInterrupt,
   handleCodexMcpJobsList,
   handleCodexMcpJobsSteer,
-} from '../../studio/daemon/codex-mcp-jobs.mjs';
+} from './services/codex-mcp-jobs.mjs';
 import { createConversationHandlers } from './remote/conversation-handlers.mjs';
 import {
   getRemoteConversationReceipt,

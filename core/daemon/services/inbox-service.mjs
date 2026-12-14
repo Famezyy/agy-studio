@@ -27,18 +27,18 @@ import {
   OPUS_GATE_PROPOSALS_DIR,
   STATE_DIR,
   readJsonOrFallback,
-} from '../../core/daemon/env.mjs';
+} from '../env.mjs';
 import {
   normalizeWaitingStepsWithSha,
   readConversationListFromDisk,
-} from '../../core/daemon/remote/disk-fallback.mjs';
-import { isSensitiveRepoPath } from '../../core/daemon/remote/git-bridge.mjs';
+} from '../remote/disk-fallback.mjs';
+import { isSensitiveRepoPath } from '../remote/git-bridge.mjs';
 import {
   CONV_WORKTREES_DIR,
   SAFE_CID_RE,
   loadConversationWorktreeMap,
   normalizeRealPath,
-} from '../../core/daemon/worktrees.mjs';
+} from '../worktrees.mjs';
 import { inspectConversationBgState, redactCommandPreview } from './bg-task-status.mjs';
 import {
   invalidateInboxGitCache,

@@ -32,7 +32,7 @@ const {
   setGitWorkflowPolicy,
   syncGitWorkflowPlugin,
   verifyGitWorkflowHookNodeRuntime,
-} = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'git-workflow-service.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO_ROOT, 'core', 'daemon', 'services', 'git-workflow-service.mjs')).href);
 
 function git(cwd, args, extraEnv = {}) {
   return execFileSync('git', ['-C', cwd, ...args], {
