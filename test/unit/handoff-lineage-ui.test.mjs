@@ -109,29 +109,27 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       rpcCalls.push({ action, payload });
       if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return statusOverride;
       if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
+        const lineage = {
+          directChildren: [{ toCid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now() }],
+          chain: [{ cid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now(), hops: 1 }],
+          chainTip: { cid: 'conv-new-2', title: '认证重构任务 · 续' },
+          latestCompactionCountAtHandoff: statusOverride.compactionCount,
+        };
+        statusOverride = {
+          ...statusOverride,
+          handoffRecommended: false,
+          handoffReArmed: false,
+          handoffLineage: lineage,
+        };
         return {
           ok: true,
-          mode: 'prompt',
+          mode: 'prompt_ready',
           handoffPrompt: '## Handoff Brief\nKeep going',
           handoffNonce: 'nonce-abc',
           fallbackTitle: '认证重构任务 · 续',
           repoRoot: '/tmp/repo',
-          phase: 'EXECUTING',
+          lineage,
         };
-      }
-      if (action === 'anchors.lineage.record' || action === 'recordHandoffLineage') {
-        return {
-          ok: true,
-          lineage: {
-            directChildren: [{ toCid: payload.toCid, title: payload.title, ts: Date.now() }],
-            chain: [{ cid: payload.toCid, title: payload.title, ts: Date.now(), hops: 1 }],
-            chainTip: { cid: payload.toCid, title: payload.title },
-            latestCompactionCountAtHandoff: payload.compactionCountAtHandoff,
-          },
-        };
-      }
-      if (action === 'anchors.handoffTitle.generate' || action === 'generateHandoffTitle') {
-        return { ok: true, source: 'ai', title: 'OAuth 令牌刷新续跑' };
       }
       return { ok: true };
     };
@@ -211,10 +209,8 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       await new Promise((r) => setTimeout(r, 35));
 
       assert.equal(rpcCalls.some((c) => c.action === 'anchors.handoff.create'), true);
-      assert.equal(rpcCalls.some((c) => c.action === 'anchors.lineage.record' && c.payload?.toCid === 'conv-new-2'), true);
       assert.deepEqual(archived, [{ cid: 'conv-old-1', flag: true }]);
       assert.equal(renamed.some((r) => r.cid === 'conv-new-2' && r.title === '认证重构任务 · 续'), true);
-      assert.equal(renamed.some((r) => r.cid === 'conv-new-2' && r.title === 'OAuth 令牌刷新续跑'), true);
       assert.ok(notices.length >= 1);
 
       autonomyRt.sync();
@@ -318,12 +314,15 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches agy:continue-in-
   }
 });
 
-test('memory-sync.mjs fires anchors.status.get on cid switch & busy->idle settle even when anchorsMode is off, and stops when conversationMemoryEnabled is false', async (t) => {
+test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversationMemoryEnabled is true, renders #agy-rule-proposal-bar apply/diff/undo chips, and stops when both are off', async (t) => {
   const { JSDOM } = await import('jsdom');
-  const { createMemorySyncRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'memory-sync.mjs')).href
+  const { createAnchorsPillRuntime, RULE_PROPOSAL_BAR_ID } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
   );
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/c/cid-mem-1' });
+  const dom = new JSDOM(
+    '<!doctype html><html data-ag-ux-lang="en"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></div></body></html>',
+    { url: 'http://localhost/c/cid-mem-1' }
+  );
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
   const prevLoc = globalThis.location;
@@ -333,9 +332,38 @@ test('memory-sync.mjs fires anchors.status.get on cid switch & busy->idle settle
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
     const rpcCalls = [];
+    let pendingProposals = [
+      {
+        proposalId: 'prop-1',
+        target: '.agents/rules/reporting.md',
+        why: 'Keep user summaries concise',
+        diff: '+ - Lead with outcomes.',
+      },
+    ];
+    let recentMemoryNote = {
+      noteId: 'note-1',
+      topic: 'quirks',
+      relPath: '.agents/memory/quirks.md',
+      text: 'Trigger glob loads on edit.',
+    };
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      return { ok: true, compactionCount: 1, cid: payload?.cascadeId || '' };
+      if (action === 'studio.guidelines.save') {
+        pendingProposals = [];
+        return { ok: true };
+      }
+      if (action === 'studio.guidelines.undo') {
+        recentMemoryNote = null;
+        return { ok: true };
+      }
+      return {
+        ok: true,
+        compactionCount: 1,
+        cid: payload?.cascadeId || '',
+        repoRoot: '/tmp/repo',
+        pendingProposals: [...pendingProposals],
+        recentMemoryNote,
+      };
     };
     let curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
     const listeners = new Set();
@@ -346,50 +374,64 @@ test('memory-sync.mjs fires anchors.status.get on cid switch & busy->idle settle
         return () => listeners.delete(fn);
       },
     };
-    const updates = [];
     const flush = async () => {
-      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
     };
-    const rt = createMemorySyncRuntime({ studioPrefs, onStatusUpdate: (cid, data) => updates.push({ cid, data }) });
+    const mainBox = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
+    const rt = createAnchorsPillRuntime({ studioPrefs });
     try {
-      // 1. Initial cid + cid switch fire anchors.status.get even when anchorsMode === 'off'
-      rt.write(null, { cid: 'cid-mem-1', running: false, handoffBusy: false });
+      // 1. Initial cid + cid switch fire anchors.status.get even when anchorsMode === 'off' and mount #agy-rule-proposal-bar
+      rt.write(null, { cid: 'cid-mem-1', running: false, handoffBusy: false, isZh: false, mainBox });
       await flush();
       assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-1').length, 1);
 
+      let bar = dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID);
+      assert.ok(bar, '#agy-rule-proposal-bar renders for pending proposal');
+      assert.equal(bar.getAttribute('data-kind'), 'proposal');
+      bar.querySelector('[data-rpb-act="diff"]').click();
+      assert.ok(bar.querySelector('.agy-rpb-diff'), 'clicking Diff reveals diff preview');
+      bar.querySelector('[data-rpb-act="apply"]').click();
+      await flush();
+      assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.save' && c.payload?.proposalId === 'prop-1'));
+
+      // After proposal is applied, chip transitions to recentMemoryNote undo chip
+      bar = dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID);
+      assert.ok(bar && bar.getAttribute('data-kind') === 'memory');
+      bar.querySelector('[data-rpb-act="undo"]').click();
+      await flush();
+      assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.undo' && c.payload?.noteId === 'note-1'));
+      assert.equal(dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID), null);
+
       dom.window.history.replaceState({}, '', '/c/cid-mem-2');
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
       await flush();
       assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 1);
 
       // 2. busy -> idle settle schedules 450ms refresh even when anchorsMode === 'off'
-      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true });
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
-      assert.equal(rpcCalls.filter((c) => c.payload?.cascadeId === 'cid-mem-2').length, 1, 'settle waits 450ms before firing');
+      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true, isZh: false, mainBox });
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 1);
       t.mock.timers.tick(460);
       await flush();
       assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 2);
-      assert.ok(updates.some((u) => u.cid === 'cid-mem-2' && u.data?.ok === true));
 
-      // 3. Disabling conversationMemoryEnabled stops cid-switch & busy->idle fetches and cancels pending settle timer
-      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true });
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
-      curPrefs = { anchorsMode: 'semi', conversationMemoryEnabled: false };
+      // 3. Disabling BOTH anchorsMode and conversationMemoryEnabled stops fetches and hides chip bar
+      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true, isZh: false, mainBox });
+      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
+      curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: false };
       for (const fn of listeners) fn(curPrefs, 'patch');
       t.mock.timers.tick(500);
       await flush();
-      assert.equal(rpcCalls.filter((c) => c.payload?.cascadeId === 'cid-mem-2').length, 2, 'disabling clears pending settle timer');
+      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 2);
 
       const countBeforeOff = rpcCalls.length;
       dom.window.history.replaceState({}, '', '/c/cid-mem-3');
-      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false });
-      rt.write(null, { cid: 'cid-mem-3', running: true, handoffBusy: true });
-      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false });
+      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false, isZh: false, mainBox });
       t.mock.timers.tick(500);
       await flush();
-      assert.equal(rpcCalls.length, countBeforeOff, 'zero anchors.status.get calls while conversationMemoryEnabled is false');
+      assert.equal(rpcCalls.length, countBeforeOff, 'zero anchors.status.get calls while both modes are off');
 
-      // 4. Re-enabling conversationMemoryEnabled immediately fetches uncached active cid
+      // 4. Re-enabling conversationMemoryEnabled immediately fetches active cid
       curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
       for (const fn of listeners) fn(curPrefs, 'patch');
       await flush();

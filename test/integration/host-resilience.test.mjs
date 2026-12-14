@@ -475,14 +475,16 @@ test('Track B: canonical proto-wire decoder matches standalone plugin hooks (dri
     Buffer.concat([goldenBuf, encodeVarint((9 << 3) | 1), Buffer.from([0x11, 0x22])]),
   ];
 
-  const anchorParse = extractStandaloneProtoDecoder('studio/plugin/maga-anchors/hooks/anchor-guard.mjs');
+  const { parseProtoFieldsLast: compactParse } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'hooks', 'core.gen.mjs')).href
+  );
   const { parseProtoFieldsLast: gateParse } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', 'core.gen.mjs')).href
   );
 
   for (const buf of [goldenBuf, ...truncatedCases]) {
     const canonical = normalizeProtoMap(protoMod.parseProtoFieldsLast(buf));
-    assert.deepEqual(normalizeProtoMap(anchorParse(buf)), canonical, 'anchor-guard parseProtoFields drifted');
+    assert.deepEqual(normalizeProtoMap(compactParse(buf)), canonical, 'compact-check core.gen parseProtoFieldsLast drifted');
     assert.deepEqual(normalizeProtoMap(gateParse(buf)), canonical, 'gate-check core.gen parseProtoFieldsLast drifted');
   }
 });

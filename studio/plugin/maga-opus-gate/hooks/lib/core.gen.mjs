@@ -1,4 +1,4 @@
-// @generated from core/shared@b3b9071c1e362c0f9dcc13bd72776e94167c986e DO NOT EDIT
+// @generated from core/shared@0643378f8a479edb96a38d53c2ec60474624c076 DO NOT EDIT
 // core/shared/git-paths.mjs
 import fs2 from "node:fs";
 import os from "node:os";
@@ -39,6 +39,7 @@ function normalizePolicyKey(p) {
   return gitPathKey(getRealPathPreserveCase(p), process.platform);
 }
 var LOCK_SLEEP_BUF = typeof SharedArrayBuffer === "function" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+var SHARED_DOT_AGENTS_LINK_DIRS = Object.freeze([".agents/rules", ".agents/memory"]);
 function gitPathKey(value, platform) {
   const key = value.replace(/\\/g, "/");
   return platform === "win32" || platform === "darwin" ? key.toLowerCase() : key.replace(/^[A-Z]:(?=\/)/, (letter) => letter.toLowerCase());

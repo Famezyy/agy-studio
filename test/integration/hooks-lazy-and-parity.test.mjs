@@ -34,11 +34,8 @@ import { reconcileCodexPlugin, isCodexPluginInstalled } from '../../studio/daemo
 import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../studio/daemon/plugin-sync.mjs';
 import { buildInstallPlan, formatInstallPlanText } from '../../studio/install-manifest.mjs';
 import {
-  evaluateActionLoopPostToolUse,
-  evaluateStopBoundary,
+  evaluateHookEvent as evaluateAnchorHookEvent,
 } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
-import { isAnchorRecordToolCall } from '../../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
-import { ADOPTION_FILE_NAME } from '../../studio/plugin/maga-anchors/hooks/lib/pulse-adoption.mjs';
 import { dispatchJsonRpcMessage } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import {
   buildWtCommandHint,
@@ -67,23 +64,26 @@ function initGitRepo(repoDir) {
   execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], { stdio: 'ignore' });
 }
 
-test('anchor-guard.mjs fast-path lazy dispatch skips reanchor, pulse-adoption & node:sqlite on PreToolUse / non-anchor PostToolUse / Stop', (t) => {
+test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads on PreToolUse / PostToolUse / Stop', (t) => {
   const tmp = makeTempDir(t, 'agy-anchor-lazy-');
-  const hooksDir = path.join(tmp, 'hooks');
+  const pluginRoot = path.join(tmp, 'maga-anchors');
+  const hooksDir = path.join(pluginRoot, 'hooks');
   const libDir = path.join(hooksDir, 'lib');
+  const mcpDir = path.join(pluginRoot, 'mcp');
   const stateDir = path.join(tmp, 'state');
   const pluginDataDir = path.join(tmp, 'plugin-data');
   fs.mkdirSync(libDir, { recursive: true });
+  fs.mkdirSync(mcpDir, { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(pluginDataDir, { recursive: true });
 
-  const srcHooksDir = path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks');
-  fs.copyFileSync(path.join(srcHooksDir, 'anchor-guard.mjs'), path.join(hooksDir, 'anchor-guard.mjs'));
-  fs.copyFileSync(path.join(srcHooksDir, 'lib', 'anchor-paths.mjs'), path.join(libDir, 'anchor-paths.mjs'));
-  fs.copyFileSync(path.join(srcHooksDir, 'lib', 'core.gen.mjs'), path.join(libDir, 'core.gen.mjs'));
-  // Sabotage lazy modules so any eager import immediately throws
-  fs.writeFileSync(path.join(libDir, 'reanchor.mjs'), "throw new Error('EAGER_LOAD_REANCHOR');\n", 'utf8');
-  fs.writeFileSync(path.join(libDir, 'pulse-adoption.mjs'), "throw new Error('EAGER_LOAD_PULSE');\n", 'utf8');
+  const srcPluginDir = path.join(REPO, 'studio', 'plugin', 'maga-anchors');
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'anchor-guard.mjs'), path.join(hooksDir, 'anchor-guard.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'anchor-paths.mjs'), path.join(libDir, 'anchor-paths.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'core.gen.mjs'), path.join(libDir, 'core.gen.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'reanchor.mjs'), path.join(libDir, 'reanchor.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'rule-guard.mjs'), path.join(libDir, 'rule-guard.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'mcp', 'anchors-mcp-server.mjs'), path.join(mcpDir, 'anchors-mcp-server.mjs'));
 
   const env = {
     ...process.env,
@@ -132,13 +132,13 @@ test('anchor-guard.mjs fast-path lazy dispatch skips reanchor, pulse-adoption & 
       '--input-type=module',
       '-e',
       `import { getDatabaseSync, inspectSqliteFiles } from ${JSON.stringify(sqliteUrl)};
-       import { evaluateLocksPreToolUse, evaluateActionLoopPostToolUse, evaluateStopBoundary, readCompactionGenerationCount } from ${JSON.stringify(guardUrl)};
+       import { evaluateLocksPreToolUse, evaluateHookEvent, readCompactionGenerationCount } from ${JSON.stringify(guardUrl)};
        import { evaluateCompactHookEvent, readConversationContextSnapshot } from ${JSON.stringify(compactUrl)};
        const opts = { stateDir: ${JSON.stringify(stateDir)}, pluginDataDir: ${JSON.stringify(pluginDataDir)}, conversationsDir: ${JSON.stringify(path.join(tmp, 'conversations'))} };
        inspectSqliteFiles(${JSON.stringify(path.join(tmp, 'missing.db'))});
        evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'read_file', args: {} } }, opts);
-       evaluateActionLoopPostToolUse({ hookEventName: 'PostToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } }, toolResult: { output: 'ok' } }, opts);
-       evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv_nosql_1' }, opts);
+       evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(tmp)}, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } }, toolResult: { output: 'ok' } }, opts);
+       evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_nosql_1' }, opts);
        readCompactionGenerationCount('conv_nosql_1', opts);
        evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_nosql_1', stopReason: 'TOOL_CALL' }, opts);
        readConversationContextSnapshot('conv_nosql_1', opts);
@@ -220,72 +220,65 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
   );
 });
 
-test('maga-anchors adoption matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
-  assert.equal(isAnchorRecordToolCall({ name: 'anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'mcp_maga-anchors_anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'mcp_maga-anchors_maga-anchors_anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'default_api:mcp_maga-anchors_maga-anchors_anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors:anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors/anchor_record' }), true);
-  assert.equal(isAnchorRecordToolCall({ name: 'maga-anchors.anchor_record' }), true);
-  // Negative tests: foreign servers or unrelated suffixes must NOT match
-  assert.equal(isAnchorRecordToolCall({ name: 'mcp_other-server_anchor_record' }), false);
-  assert.equal(isAnchorRecordToolCall({ name: 'foo_anchor_record' }), false);
-  assert.equal(isAnchorRecordToolCall({ name: 'other:anchor_record' }), false);
-  assert.equal(
-    isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_record' } }),
-    true
-  );
-  assert.equal(
-    isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'maga-anchors_maga-anchors', ToolName: 'anchor_record' } }),
-    true
-  );
-  assert.equal(
-    isAnchorRecordToolCall({ name: 'call_mcp_tool', args: { ServerName: 'other-server', ToolName: 'anchor_record' } }),
-    false
-  );
-  assert.equal(isAnchorRecordToolCall({ name: 'read_file' }), false);
-
-  // hooks.json PostToolUse matcher includes full prefixed MCP tool name
+test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
   const hooksCfg = JSON.parse(fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks.json'), 'utf8'));
   const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher;
   const matcherTokens = new Set(postMatcher.split('|'));
-  assert.ok(matcherTokens.has('anchor_record'));
-  assert.ok(matcherTokens.has('mcp_maga-anchors_anchor_record'));
-  assert.ok(matcherTokens.has('mcp_maga-anchors_maga-anchors_anchor_record'));
-  assert.ok(new RegExp(`^(?:${postMatcher})$`).test('mcp_maga-anchors_maga-anchors_anchor_record'));
+  for (const tool of ['anchor', 'memory_note', 'rule_propose']) {
+    assert.ok(matcherTokens.has(tool));
+    assert.ok(matcherTokens.has(`mcp_maga-anchors_${tool}`));
+    assert.ok(matcherTokens.has(`mcp_maga-anchors_maga-anchors_${tool}`));
+    assert.ok(matcherTokens.has(`default_api:mcp_maga-anchors_maga-anchors_${tool}`));
+    assert.ok(new RegExp(`^(?:${postMatcher})$`).test(`mcp_maga-anchors_maga-anchors_${tool}`));
+  }
 
-  // plugin.json metadata is updated and removes retired proposal wording
+  // plugin.json metadata reflects unified 3-tool rules/memory/locks contract
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'plugin.json'), 'utf8'));
   assert.doesNotMatch(pluginJson.description, /verbatim user-correction|CoT comprehension/i);
-  assert.match(pluginJson.description, /Lineage Working Memory v4/i);
-  assert.match(pluginJson.description, /anchor_record/);
+  assert.match(pluginJson.description, /Three-tool unified session anchors/i);
   assert.match(pluginJson.description, /\.agents\/locks\.json/);
+  assert.equal(pluginJson.extensions?.['dev.agy-studio']?.pulse?.adoptionMetric?.toolName, 'anchor');
 
-  // End-to-end PostToolUse with prefixed MCP name updates _adoption.json calls & lastAnchorRecordEpoch
+  // End-to-end PostToolUse with prefixed MCP name updates _adoption.json & sessions/<cid>.md, while ignoring foreign servers
   const tmp = makeTempDir(t, 'agy-anchor-adopt-');
   const opts = {
+    antigravityDir: tmp,
     stateDir: path.join(tmp, 'state'),
     pluginDataDir: path.join(tmp, 'plugin-data'),
     conversationsDir: path.join(tmp, 'conversations'),
     brainDir: path.join(tmp, 'brain'),
     now: 1796970000000,
-    completedCheckpointOverride: 12,
   };
-  evaluateActionLoopPostToolUse(
+  evaluateAnchorHookEvent(
     {
       hookEventName: 'PostToolUse',
       conversationId: 'conv_adopt_prefixed_1',
-      toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor_record', args: { kind: 'user_veto' } },
-      toolResult: { output: '{"ok":true,"received":true}' },
+      cwd: tmp,
+      toolCall: { name: 'mcp_other-server_anchor', args: { kind: 'veto', text: 'Foreign server ignored' } },
+      toolResult: { output: '{"ok":true}' },
     },
     opts
   );
-  const adoption = JSON.parse(fs.readFileSync(path.join(opts.pluginDataDir, ADOPTION_FILE_NAME), 'utf8'));
+  assert.equal(fs.existsSync(path.join(opts.pluginDataDir, '_adoption.json')), false);
+
+  evaluateAnchorHookEvent(
+    {
+      hookEventName: 'PostToolUse',
+      conversationId: 'conv_adopt_prefixed_1',
+      cwd: tmp,
+      toolCall: {
+        name: 'default_api:mcp_maga-anchors_maga-anchors_anchor',
+        args: { kind: 'veto', text: 'Never bypass sibling worktree isolation.' },
+      },
+      toolResult: { output: '{"ok":true,"anchorId":"anc-123","kind":"veto","text":"Never bypass sibling worktree isolation."}' },
+    },
+    opts
+  );
+  const adoption = JSON.parse(fs.readFileSync(path.join(opts.pluginDataDir, '_adoption.json'), 'utf8'));
   assert.equal(adoption.calls, 1);
   assert.equal(adoption.sessions, 1);
-  const convState = JSON.parse(fs.readFileSync(path.join(opts.pluginDataDir, 'conv_adopt_prefixed_1.json'), 'utf8'));
-  assert.equal(convState.lastAnchorRecordEpoch, 12);
+  assert.equal(adoption.toolName, 'anchor');
+  assert.match(fs.readFileSync(path.join(opts.pluginDataDir, 'sessions', 'conv_adopt_prefixed_1.md'), 'utf8'), /sibling worktree isolation/);
 });
 
 test('git-guard.mjs emits platform-aware wt.mjs hints (no ~ on Windows, concise ~ on POSIX)', (t) => {
@@ -656,7 +649,7 @@ test('studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs: depth limit, r
   assert.equal(preInvRes, null);
 });
 
-test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors/_adoption.json and deduplicates cleanly with PostToolUse & Stop', async (t) => {
+test('anchors-mcp-server stdio & in-process tools/call pair cleanly with PostToolUse adoption & session anchor persistence', async (t) => {
   const tmp = makeTempDir(t, 'agy-anchor-mcp-adopt-');
   const agyDir = path.join(tmp, 'antigravity');
   const stateDir = path.join(agyDir, 'anti-claude');
@@ -669,87 +662,38 @@ test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors
 
   const now = 1796970500000;
   const recordArgs = {
-    kind: 'verified_dead_end',
-    statement: 'Setting rgba alpha on nested host layers compounds to opaque white.',
-    evidence_ref: 'live-cdp-screenshot.png',
-    tried: 'Translucent --background alpha 0.72',
-    why_failed: 'Four nested containers multiply alpha to ~99.4% opacity',
-    scope: 'session',
+    kind: 'dead_end',
+    text: 'Setting rgba alpha on nested host layers compounds to ~99.4% opacity.',
   };
 
-  // 1. Direct MCP server tools/call with recordAdoption:true writes <antigravityDir>/plugin_data/maga-anchors/_adoption.json
-  //    even when PLUGIN_DATA is unset (matching studio/plugin-pulse.mjs).
+  // 1. In-process MCP tools/call validates & issues anchorId receipt
   const mcpResp = await dispatchJsonRpcMessage(
-    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'anchor_record', arguments: recordArgs } },
-    { antigravityDir: agyDir, recordAdoption: true, now }
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'anchor', arguments: recordArgs } }
   );
   const parsedToolRes = JSON.parse(mcpResp.result.content[0].text);
   assert.equal(parsedToolRes.ok, true);
-  assert.match(parsedToolRes.nominationId, /^nom:[0-9a-f]{12}$/);
+  assert.match(parsedToolRes.anchorId, /^anc:[0-9a-f]+$/);
 
-  const adoptionPath = path.join(pluginDataDir, ADOPTION_FILE_NAME);
-  assert.equal(fs.existsSync(adoptionPath), true, 'MCP server must write _adoption.json under plugin_data/maga-anchors');
-  let adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
-  assert.equal(adoption.calls, 1);
-  assert.equal(adoption.lastCallAt, now);
-
-  // 2. Subsequent PostToolUse for the SAME nominationId registers session cid without double-counting calls
+  // 2. PostToolUse persists session markdown & updates _adoption.json
   const hookOpts = { antigravityDir: agyDir, stateDir, pluginDataDir, brainDir, conversationsDir, now: now + 500 };
-  evaluateActionLoopPostToolUse(
+  evaluateAnchorHookEvent(
     {
       hookEventName: 'PostToolUse',
       conversationId: 'conv_mcp_dedup_1',
-      toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor_record', args: recordArgs },
+      cwd: tmp,
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor', args: recordArgs },
       toolResult: { output: JSON.stringify(parsedToolRes) },
     },
     hookOpts
   );
-  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
-  assert.equal(adoption.calls, 1, 'PostToolUse must deduplicate against MCP server by nominationId');
+  const adoptionPath = path.join(pluginDataDir, '_adoption.json');
+  const adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
+  assert.equal(adoption.calls, 1);
   assert.equal(adoption.sessions, 1);
-  assert.ok(adoption.recentSessionIds.includes('conv_mcp_dedup_1'));
+  assert.ok(adoption.sessionIds.includes('conv_mcp_dedup_1'));
 
-  // 3. Stop hook observing the same receipt in transcript_full.jsonl ALSO deduplicates (calls stays 1),
-  //    while a brand-new receipt in transcript_full.jsonl backfills calls -> 2 even if MCP/PostToolUse missed it!
-  const logDir = path.join(brainDir, 'conv_mcp_dedup_1', '.system_generated', 'logs');
-  fs.mkdirSync(logDir, { recursive: true });
-  const tfPath = path.join(logDir, 'transcript_full.jsonl');
-  const receipt2 = {
-    ok: true,
-    received: true,
-    nominationId: 'nom:abcdef012345',
-    kind: 'quant_anchor',
-    scope: 'session',
-    note: 'Nomination received; daemon verifies trajectory authority before durable commit.',
-  };
-  fs.writeFileSync(
-    tfPath,
-    [
-      JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(parsedToolRes)}` }),
-      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: `Completed\n${JSON.stringify(receipt2)}` }),
-      JSON.stringify({
-        step_index: 3,
-        type: 'GENERIC',
-        status: 'DONE',
-        content: `Created At: 2026-12-11T12:00:00+08:00\nShowing lines 1-2 of 2\n1: ${JSON.stringify({ ...receipt2, nominationId: 'nom:deadbeef0001' })}`,
-      }),
-      JSON.stringify({
-        step_index: 4,
-        type: 'GENERIC',
-        status: 'DONE',
-        content: `Command exited with code 0.\nCommand output:\n${JSON.stringify({ ...receipt2, nominationId: 'nom:deadbeef0002' })}`,
-      }),
-    ].join('\n') + '\n',
-    'utf8'
-  );
-  evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv_mcp_dedup_1', transcriptPath: tfPath }, { ...hookOpts, now: now + 2000 });
-  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
-  assert.equal(adoption.calls, 2, 'Stop deduplicates nom #1, backfills missed nom #2, and rejects read_file/run_command spoofs');
-
-  // 4. Child-process stdio MCP server execution (isDirectMain) records adoption cleanly without leaking stdout logs
+  // 3. Child-process stdio MCP server execution (isDirectEntryExecution) returns clean JSON-RPC without stdout log pollution
   const mcpServerPath = path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp', 'anchors-mcp-server.mjs');
-  const childEnv = { ...process.env, ANTI_CLAUDE_ANTIGRAVITY_DIR: agyDir };
-  delete childEnv.PLUGIN_DATA;
   const childOut = execFileSync(process.execPath, [mcpServerPath], {
     input:
       JSON.stringify({
@@ -757,24 +701,18 @@ test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors
         id: 2,
         method: 'tools/call',
         params: {
-          name: 'anchor_record',
+          name: 'anchor',
           arguments: {
-            kind: 'quant_anchor',
-            statement: 'Lock batch size to 32 for eval parity',
-            evidence_ref: 'eval-run#42',
-            metric_or_key: 'batch_size',
-            value: '32',
+            kind: 'quant',
+            text: 'Lock batch size to 32 for eval parity.',
           },
         },
       }) + '\n',
-    env: childEnv,
     encoding: 'utf8',
   }).trim();
   const childJson = JSON.parse(childOut);
   assert.equal(childJson.id, 2);
   assert.equal(JSON.parse(childJson.result.content[0].text).ok, true);
-  adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
-  assert.equal(adoption.calls, 3, 'Live stdio MCP server process records adoption directly');
 });
 
 test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache and keeps hooks.json macOS/Windows parity', (t) => {

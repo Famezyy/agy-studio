@@ -1,4 +1,4 @@
-// @generated from core/shared@1d2b1efbad5abd2659c04122f519b16e984f8107 DO NOT EDIT
+// @generated from core/shared@9e1e51c463b8077f6a70c83f54fe42809e5680a8 DO NOT EDIT
 // core/shared/git-paths.mjs
 import { execFile } from "node:child_process";
 import crypto2 from "node:crypto";
@@ -674,15 +674,53 @@ function collectSafeGovernanceDirFiles(baseDir, relPrefix, outFiles) {
     }
   }
 }
+var SHARED_DOT_AGENTS_LINK_DIRS = Object.freeze([".agents/rules", ".agents/memory"]);
 async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDir, commonDir = "") {
   if (!mainReal || !targetWorktreeDir) return { materialized: [] };
   const gitDirRes = await execGitAsyncWithRaw(targetWorktreeDir, ["rev-parse", "--git-dir"], 1e3);
   if (!gitDirRes.ok || !gitDirRes.stdout.trim()) return { materialized: [] };
   const wtGitDir = path2.resolve(targetWorktreeDir, gitDirRes.stdout.trim());
   const resolvedCommon = commonDir || (await resolveCommonGitDirAsync(mainReal))?.commonDir || path2.join(mainReal, ".git");
+  const linkedDirs = [];
+  const mainDotAgents = path2.join(mainReal, ".agents");
+  const mainDotAgentsStat = fs2.lstatSync(mainDotAgents, { throwIfNoEntry: false });
+  if (!mainDotAgentsStat || mainDotAgentsStat.isDirectory() && !mainDotAgentsStat.isSymbolicLink()) {
+    const linkableRelDirs = [];
+    for (const relDir of SHARED_DOT_AGENTS_LINK_DIRS) {
+      if (!await isPathTrackedInGitAsync(mainReal, relDir) && !await isPathTrackedInGitAsync(targetWorktreeDir, relDir)) {
+        linkableRelDirs.push(relDir);
+      }
+    }
+    if (linkableRelDirs.length > 0) {
+      const anyDotAgentsTracked = await isPathTrackedInGitAsync(mainReal, ".agents") || await isPathTrackedInGitAsync(targetWorktreeDir, ".agents");
+      const excludeToEnsure = anyDotAgentsTracked ? linkableRelDirs : [".agents/"];
+      if (ensureExcludeEntries(resolvedCommon, excludeToEnsure)) {
+        try {
+          fs2.mkdirSync(mainDotAgents, { recursive: true });
+          const wtDotAgents = path2.join(targetWorktreeDir, ".agents");
+          const wtDotAgentsStat = fs2.lstatSync(wtDotAgents, { throwIfNoEntry: false });
+          if (!wtDotAgentsStat || wtDotAgentsStat.isDirectory() && !wtDotAgentsStat.isSymbolicLink()) {
+            fs2.mkdirSync(wtDotAgents, { recursive: true });
+            for (const relDir of linkableRelDirs) {
+              const srcDir = path2.join(mainReal, ...relDir.split("/"));
+              const dstDir = path2.join(targetWorktreeDir, ...relDir.split("/"));
+              const srcStat = fs2.lstatSync(srcDir, { throwIfNoEntry: false });
+              if (srcStat && (srcStat.isSymbolicLink() || !srcStat.isDirectory())) continue;
+              if (!srcStat) fs2.mkdirSync(srcDir, { recursive: true });
+              if (fs2.lstatSync(dstDir, { throwIfNoEntry: false })) continue;
+              fs2.symlinkSync(srcDir, dstDir, process.platform === "win32" ? "junction" : "dir");
+              linkedDirs.push(relDir);
+            }
+          }
+        } catch {
+        }
+      }
+    }
+  }
   const filesToCopy = [];
   const excludeCandidates = [];
   for (const item of LOCAL_GOVERNANCE_ALLOWLIST) {
+    if (SHARED_DOT_AGENTS_LINK_DIRS.includes(item)) continue;
     const srcAbs = path2.join(mainReal, item);
     const lstat = fs2.lstatSync(srcAbs, { throwIfNoEntry: false });
     if (!lstat) continue;
@@ -716,9 +754,11 @@ async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDir, comm
       }
     }
   }
-  if (filesToCopy.length === 0) return { materialized: [] };
+  if (filesToCopy.length === 0) {
+    return { materialized: [], ...linkedDirs.length > 0 ? { linkedDirs } : {} };
+  }
   if (!ensureExcludeEntries(resolvedCommon, excludeCandidates)) {
-    return { materialized: [] };
+    return { materialized: [], ...linkedDirs.length > 0 ? { linkedDirs } : {} };
   }
   const recordedFiles = [];
   for (const f of filesToCopy) {
@@ -743,10 +783,14 @@ async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDir, comm
     } catch {
     }
   }
-  return { materialized: recordedFiles.map((r) => r.rel) };
+  return {
+    materialized: recordedFiles.map((r) => r.rel),
+    ...linkedDirs.length > 0 ? { linkedDirs } : {}
+  };
 }
 async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainReal = "") {
   const removedBackups = [];
+  const removedSymlinks = [];
   const skippedModified = [];
   const gitDirRes = await execGitAsyncWithRaw(worktreeRealPath, ["rev-parse", "--git-dir"], 1e3);
   if (!gitDirRes.ok || !gitDirRes.stdout.trim()) {
@@ -763,6 +807,29 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
     }
   })() : null;
   const canonicalMain = mainReal || manifest?.mainDirPath || "";
+  for (const linkRel of SHARED_DOT_AGENTS_LINK_DIRS) {
+    const linkAbs = path2.join(worktreeRealPath, ...linkRel.split("/"));
+    const lst = fs2.lstatSync(linkAbs, { throwIfNoEntry: false });
+    if (!lst || !lst.isSymbolicLink()) continue;
+    let linkTarget = "";
+    try {
+      const rawTarget = fs2.readlinkSync(linkAbs);
+      if (rawTarget) linkTarget = path2.resolve(path2.dirname(linkAbs), rawTarget);
+    } catch {
+    }
+    if (!linkTarget && canonicalMain) {
+      linkTarget = path2.join(canonicalMain, ...linkRel.split("/"));
+    }
+    try {
+      try {
+        fs2.unlinkSync(linkAbs);
+      } catch {
+        fs2.rmdirSync(linkAbs);
+      }
+      if (linkTarget) removedSymlinks.push({ linkAbs, linkTarget });
+    } catch {
+    }
+  }
   const files = Array.isArray(manifest?.files) ? manifest.files : [];
   const recordedRelSet = /* @__PURE__ */ new Set();
   for (const item of files) {
@@ -793,8 +860,11 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
     }
   }
   for (const govDir of [".agents/skills", ".agents/rules"]) {
+    const govDirAbs = path2.join(worktreeRealPath, ...govDir.split("/"));
+    const govDirStat = fs2.lstatSync(govDirAbs, { throwIfNoEntry: false });
+    if (!govDirStat || govDirStat.isSymbolicLink() || !govDirStat.isDirectory()) continue;
     const leftover = [];
-    collectSafeGovernanceDirFiles(path2.join(worktreeRealPath, ...govDir.split("/")), govDir, leftover);
+    collectSafeGovernanceDirFiles(govDirAbs, govDir, leftover);
     for (const f of leftover) {
       if (recordedRelSet.has(f.rel)) continue;
       let syncedInMain = false;
@@ -819,6 +889,8 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   }
   const pruneEmptyUpTo = (relDir) => {
     const absDir = path2.join(worktreeRealPath, ...relDir.split("/"));
+    const lst = fs2.lstatSync(absDir, { throwIfNoEntry: false });
+    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return;
     const walkEmpty = (dir) => {
       let ents = [];
       try {
@@ -834,18 +906,29 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
       } catch {
       }
     };
-    if (fs2.lstatSync(absDir, { throwIfNoEntry: false })?.isDirectory()) walkEmpty(absDir);
+    walkEmpty(absDir);
   };
   pruneEmptyUpTo(".agents/skills");
   pruneEmptyUpTo(".agents/rules");
+  pruneEmptyUpTo(".agents/memory");
   try {
     const dotAgents = path2.join(worktreeRealPath, ".agents");
-    if (fs2.lstatSync(dotAgents, { throwIfNoEntry: false })?.isDirectory() && fs2.readdirSync(dotAgents).length === 0) {
+    const daStat = fs2.lstatSync(dotAgents, { throwIfNoEntry: false });
+    if (daStat && !daStat.isSymbolicLink() && daStat.isDirectory() && fs2.readdirSync(dotAgents).length === 0) {
       fs2.rmdirSync(dotAgents);
     }
   } catch {
   }
   const restore = () => {
+    for (const sym of removedSymlinks) {
+      try {
+        if (fs2.existsSync(sym.linkTarget) && !fs2.lstatSync(sym.linkAbs, { throwIfNoEntry: false })) {
+          fs2.mkdirSync(path2.dirname(sym.linkAbs), { recursive: true });
+          fs2.symlinkSync(sym.linkTarget, sym.linkAbs, process.platform === "win32" ? "junction" : "dir");
+        }
+      } catch {
+      }
+    }
     for (const bak of removedBackups) {
       try {
         if (!fs2.lstatSync(bak.targetAbs, { throwIfNoEntry: false })) {

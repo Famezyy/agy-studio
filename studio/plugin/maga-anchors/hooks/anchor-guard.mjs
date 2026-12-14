@@ -68,6 +68,24 @@ function fileLocks(target, state, now) {
   return allow;
 }
 
+function recordLockedFileConsent(target, state, paths, now) {
+  if (!isDeterministicLocksEnabled(paths.prefsFile)) return false;
+  const loaded = findFastUpwardLocks(path.dirname(target));
+  if (!loaded) return false;
+  const relatives = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot]
+    .filter(root => root && isInsideDirPath(target, root)).map(root => normalizeRelCompare(target, root));
+  let recorded = false;
+  for (const entry of normalizeLocksSchema(loaded.locks).lockedFiles) {
+    if (typeof entry?.path !== 'string') continue;
+    const raw = entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const key = CASE_INSENSITIVE_FS ? raw.toLowerCase() : raw;
+    if (!key || !relatives.some(rel => rel === key || rel.startsWith(key + '/'))) continue;
+    (state.approvedLocks ??= {})['lockedFile:' + key] = now;
+    recorded = true;
+  }
+  return recorded;
+}
+
 function shellLocks(cwd, cmd, paths) {
   const loaded = findFastUpwardLocks(cwd);
   if (!loaded || !cmd || resolveProjectShellLocksMode(cwd, paths.stateDir) === 'launcher') return allow;
@@ -167,7 +185,11 @@ function postTool(payload, paths, cid, state, now) {
   const output = parsed(result?.output ?? result);
   if (result?.isError || result?.error || result?.success === false || output?.isError || output?.ok === false) return;
   const target = editTarget(payload);
-  if (target) return collectMatchingPathRuleOnEdit(target, state, paths);
+  if (target) {
+    const consented = recordLockedFileConsent(target, state, paths, now);
+    const matchedRule = collectMatchingPathRuleOnEdit(target, state, paths);
+    return consented || matchedRule;
+  }
   const tool = toolIdentity(payload);
   if (!tool) return;
   const returned = parsed(output?.content?.[0]?.text ?? output);

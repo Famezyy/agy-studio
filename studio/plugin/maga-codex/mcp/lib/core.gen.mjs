@@ -1,4 +1,4 @@
-// @generated from core/shared@2f5ab8b4ae04b36ac873f6714d1a236037b48d76 DO NOT EDIT
+// @generated from core/shared@578fa42a4bc292eaeb443a70653b8c07bda00220 DO NOT EDIT
 // core/shared/codex-core.mjs
 import { execFileSync, spawn as spawn2, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -171,6 +171,7 @@ var LOCAL_GOVERNANCE_ALLOWLIST = Object.freeze([
 var MAX_GOVERNANCE_FILE_BYTES = 512 * 1024;
 var realpathNative = fs3.realpathSync.native || fs3.realpathSync;
 var LOCK_SLEEP_BUF = typeof SharedArrayBuffer === "function" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+var SHARED_DOT_AGENTS_LINK_DIRS = Object.freeze([".agents/rules", ".agents/memory"]);
 function gitPathKey(value, platform) {
   const key = value.replace(/\\/g, "/");
   return platform === "win32" || platform === "darwin" ? key.toLowerCase() : key.replace(/^[A-Z]:(?=\/)/, (letter) => letter.toLowerCase());

@@ -14,6 +14,17 @@ import {
   dispatchJsonRpcMessage,
   handleToolCall,
 } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
+import {
+  createMilestoneHandoff,
+  getAnchorsStatus,
+  handleAnchorsRpc,
+  handleWorkingGuidelinesRpc,
+  syncAnchorsPlugin,
+} from '../../studio/daemon/memory-rules-service.mjs';
+import {
+  createRepoWorktreeAsync,
+  removeRepoWorktreeAsync,
+} from '../../core/daemon/worktrees.mjs';
 
 function makeTempEnv() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'apsis-unified-mem-')));
@@ -312,6 +323,282 @@ test('AC3: Why-Pin removal guard blocks deleting pinned clauses unless moved to 
     );
     assert.equal(lockHit.decision, 'force_ask');
     assert.match(lockHit.reason, /frozen LR/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-layer guidelines save/undo/dismiss, and handoff model guardrails', async () => {
+  const env = makeTempEnv();
+  const cid = '5f92a7b1-2345-4c8d-9abc-1234567890ef';
+  const pluginsDir = path.join(env.root, 'plugins');
+  const homeDir = path.join(env.root, 'home');
+  fs.mkdirSync(path.join(homeDir, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# Global Kernel\n- Stay concise.\n', 'utf8');
+  fs.writeFileSync(path.join(env.repoRoot, 'AGENTS.md'), '# Repo Router\n- Keep L0 isomorphic.\n', 'utf8');
+
+  const svcOpts = {
+    homeDir,
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+    pluginsDir,
+    now: Date.parse('2026-12-14T12:00:00.000Z'),
+  };
+  const hookOpts = {
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+    now: svcOpts.now,
+  };
+
+  try {
+    // 1. syncAnchorsPlugin installs and removes managed plugin cleanly
+    const syncOn = syncAnchorsPlugin({ remove: false }, svcOpts);
+    assert.equal(syncOn.ok, true);
+    assert.equal(syncOn.installed, true);
+    const syncOff = await handleAnchorsRpc('anchors.plugin.sync', { remove: true }, svcOpts);
+    assert.equal(syncOff.ok, true);
+    assert.equal(syncOff.installed, false);
+    syncAnchorsPlugin({ remove: false }, svcOpts);
+
+    // 2. Seed session anchor + memory_note + 2 rule_propose entries via hooks + compaction checkpoint
+    writeCheckpointTranscript(env.brainDir, cid, 3);
+    const ancOut = await handleToolCall('anchor', { kind: 'veto', text: 'Keep core/shared zero-plugin.' });
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: env.repoRoot,
+        toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep core/shared zero-plugin.' } },
+        toolResult: { output: ancOut.content[0].text },
+      },
+      hookOpts
+    );
+
+    const noteOut = await handleToolCall('memory_note', { topic: 'build-tips', text: 'Run npm run build:hooks after core/shared edits.' });
+    const parsedNote = JSON.parse(noteOut.content[0].text);
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: env.repoRoot,
+        toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'build-tips', text: 'Run npm run build:hooks after core/shared edits.' } },
+        toolResult: { output: noteOut.content[0].text },
+      },
+      hookOpts
+    );
+
+    const prop1Out = await handleToolCall('rule_propose', {
+      target: '.agents/rules/reporting.md',
+      diff: '+ - Lead completion summaries with user-visible behavior.',
+      why: 'Keep user summaries outcome-first',
+    });
+    const parsedProp1 = JSON.parse(prop1Out.content[0].text);
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: env.repoRoot,
+        toolCall: {
+          name: 'mcp_maga-anchors_maga-anchors_rule_propose',
+          args: { target: '.agents/rules/reporting.md', diff: '+ - Lead completion summaries with user-visible behavior.', why: 'Keep user summaries outcome-first' },
+        },
+        toolResult: { output: prop1Out.content[0].text },
+      },
+      hookOpts
+    );
+
+    const prop2Out = await handleToolCall('rule_propose', {
+      target: '.agents/rules/testing.md',
+      diff: '- Keep unit tests pure in-memory.',
+      why: 'Avoid child processes in unit tier',
+    });
+    const parsedProp2 = JSON.parse(prop2Out.content[0].text);
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: env.repoRoot,
+        toolCall: {
+          name: 'mcp_maga-anchors_maga-anchors_rule_propose',
+          args: { target: '.agents/rules/testing.md', diff: '- Keep unit tests pure in-memory.', why: 'Avoid child processes in unit tier' },
+        },
+        toolResult: { output: prop2Out.content[0].text },
+      },
+      hookOpts
+    );
+
+    // 3. getAnchorsStatus reads sessions/<cid>.md + rule-proposals.jsonl + memory-journal.jsonl + G=3
+    const status = getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
+    assert.equal(status.ok, true);
+    assert.equal(status.pluginInstalled, true);
+    assert.equal(status.compactionCount, 3);
+    assert.equal(status.handoffRecommended, true);
+    assert.equal(status.sessionAnchors.length, 1);
+    assert.equal(status.sessionAnchors[0].kind, 'veto');
+    assert.equal(status.pendingProposals.length, 2);
+    assert.equal(status.recentMemoryNote?.noteId, parsedNote.noteId);
+
+    // 4. studio.guidelines.save applies proposal into .agents/rules/reporting.md with frontmatter + auto-injected Why-Pin
+    const saveRes = await handleWorkingGuidelinesRpc(
+      'studio.guidelines.save',
+      { proposalId: parsedProp1.proposalId, cascadeId: cid, repoRoot: env.repoRoot },
+      svcOpts
+    );
+    assert.equal(saveRes.ok, true);
+    const reportingRulePath = path.join(env.repoRoot, '.agents', 'rules', 'reporting.md');
+    assert.equal(fs.existsSync(reportingRulePath), true);
+    const reportingContent = fs.readFileSync(reportingRulePath, 'utf8');
+    assert.match(reportingContent, /^---\ntrigger: model_decision\ndescription: Keep user summaries outcome-first\n---/);
+    assert.match(reportingContent, /- Lead completion summaries with user-visible behavior\. <!-- why: 2026-12-14 cid:5f92a7b1 Keep user summaries outcome-first -->/);
+
+    // 5. studio.guidelines.get exposes all 3 layers (AGENTS.md + .agents/rules/reporting.md + .agents/memory/MEMORY.md)
+    const gl = await handleWorkingGuidelinesRpc('studio.guidelines.get', { cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
+    assert.equal(gl.ok, true);
+    assert.equal(gl.rootAgents.exists, true);
+    assert.equal(gl.onDemandRules.length, 1);
+    assert.equal(gl.onDemandRules[0].relPath, '.agents/rules/reporting.md');
+    assert.equal(gl.onDemandRules[0].trigger, 'model_decision');
+    assert.equal(gl.memory.exists, true);
+    assert.equal(gl.memory.topicCount, 1);
+    assert.equal(gl.pendingProposals.length, 1);
+    assert.equal(gl.pendingProposals[0].proposalId, parsedProp2.proposalId);
+
+    // 6. studio.guidelines.dismiss marks second proposal dismissed
+    const disRes = await handleWorkingGuidelinesRpc('studio.guidelines.dismiss', { proposalId: parsedProp2.proposalId }, svcOpts);
+    assert.equal(disRes.ok, true);
+    assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts).pendingCount, 0);
+
+    // 7. studio.guidelines.undo rolls back noteId (removing empty topic card & MEMORY.md link) AND rolls back applied proposalId
+    const topicCardPath = path.join(env.repoRoot, '.agents', 'memory', 'build-tips.md');
+    const memIndexPath = path.join(env.repoRoot, '.agents', 'memory', 'MEMORY.md');
+    assert.equal(fs.existsSync(topicCardPath), true);
+    const undoNote = await handleWorkingGuidelinesRpc(
+      'studio.guidelines.undo',
+      { noteId: parsedNote.noteId, repoRoot: env.repoRoot },
+      svcOpts
+    );
+    assert.equal(undoNote.ok, true);
+    assert.equal(undoNote.kind, 'memory_note');
+    assert.equal(fs.existsSync(topicCardPath), false);
+    assert.doesNotMatch(fs.readFileSync(memIndexPath, 'utf8'), /build-tips\.md/);
+
+    const undoProp = await handleWorkingGuidelinesRpc(
+      'studio.guidelines.undo',
+      { proposalId: parsedProp1.proposalId, repoRoot: env.repoRoot },
+      svcOpts
+    );
+    assert.equal(undoProp.ok, true);
+    assert.equal(undoProp.kind, 'rule_proposal');
+    assert.equal(fs.existsSync(reportingRulePath), false);
+
+    // 8. createMilestoneHandoff supports prompt_ready, blocks top-level claude-opus-*, and maps 'pro' -> 'gemini-4-neon-xhigh'
+    const promptReady = await createMilestoneHandoff(
+      { cascadeId: cid, repoRoot: env.repoRoot, fromTitle: 'Unified Memory', userInitiated: true, promptOnly: true, lang: 'en' },
+      svcOpts
+    );
+    assert.equal(promptReady.ok, true);
+    assert.equal(promptReady.mode, 'prompt_ready');
+    assert.equal(promptReady.fallbackTitle, 'Unified Memory (cont.)');
+    assert.match(promptReady.handoffPrompt, /Keep core\/shared zero-plugin/);
+
+    const opusBlocked = await createMilestoneHandoff(
+      { cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, model: 'claude-opus-5-5-high' },
+      { ...svcOpts, lsAddress: '127.0.0.1:43210', csrfToken: 'fake-csrf-token', fetchImpl: async () => ({ ok: true }) }
+    );
+    assert.deepEqual(opusBlocked, { ok: false, error: 'disallowed_top_level_opus_model' });
+
+    const wirePayloads = [];
+    const newCid = '7a11b22c-3344-4556-8778-99aabbccddee';
+    const proMapped = await createMilestoneHandoff(
+      { cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, model: 'pro', archiveParent: true },
+      {
+        ...svcOpts,
+        lsAddress: '127.0.0.1:43210',
+        csrfToken: 'fake-csrf-token',
+        fetchImpl: async (url, init) => {
+          wirePayloads.push({ url, body: JSON.parse(init.body) });
+          return { ok: true, json: async () => ({ conversation: { id: newCid } }) };
+        },
+      }
+    );
+    assert.equal(proMapped.ok, true);
+    assert.equal(proMapped.mode, 'created');
+    assert.equal(proMapped.newConversationId, newCid);
+    assert.equal(wirePayloads[0].body.model, 'gemini-4-neon-xhigh');
+    assert.equal(wirePayloads[1].body.annotations?.archived, true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('AC5: wt:new creates cross-worktree .agents/{rules,memory} symlinks/junctions sharing live edits, and wt:clean removes worktrees without touching mainRoot files', async () => {
+  const env = makeTempEnv();
+  const mainRepo = path.join(env.root, 'wt-main-repo');
+  const convWtDir = path.join(env.stateDir, 'conv-worktrees');
+  fs.mkdirSync(mainRepo, { recursive: true });
+  fs.mkdirSync(convWtDir, { recursive: true });
+  try {
+    // Seed initial commit on main so git worktree add has a valid HEAD
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: mainRepo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: mainRepo });
+    fs.writeFileSync(path.join(mainRepo, 'README.md'), '# Main Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: mainRepo });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: mainRepo });
+
+    // Seed untracked 3-layer .agents/rules/ui.md and .agents/memory/MEMORY.md in mainRoot
+    const mainRulesDir = path.join(mainRepo, '.agents', 'rules');
+    const mainMemDir = path.join(mainRepo, '.agents', 'memory');
+    fs.mkdirSync(mainRulesDir, { recursive: true });
+    fs.mkdirSync(mainMemDir, { recursive: true });
+    fs.writeFileSync(path.join(mainRulesDir, 'ui.md'), '---\ntrigger: glob\nglobs: ["studio/modules/**"]\n---\n- Pure DOM only.\n', 'utf8');
+    fs.writeFileSync(path.join(mainMemDir, 'MEMORY.md'), '- [gotchas](.agents/memory/gotchas.md)\n', 'utf8');
+    fs.writeFileSync(path.join(mainMemDir, 'gotchas.md'), '- [2026-12-14] Keep symlinks untracked.\n', 'utf8');
+
+    const created = await createRepoWorktreeAsync(mainRepo, {
+      type: 'feat',
+      slug: 'shared-rule-tree',
+      allowUnregistered: true,
+      convWtDir,
+    });
+    assert.equal(created.ok, true, `createRepoWorktreeAsync failed: ${JSON.stringify(created)}`);
+    const wtPath = created.worktreePath;
+
+    const wtRulesDir = path.join(wtPath, '.agents', 'rules');
+    const wtMemDir = path.join(wtPath, '.agents', 'memory');
+    assert.equal(fs.lstatSync(wtRulesDir).isSymbolicLink(), true, 'sibling worktree .agents/rules must be a symlink/junction');
+    assert.equal(fs.lstatSync(wtMemDir).isSymbolicLink(), true, 'sibling worktree .agents/memory must be a symlink/junction');
+
+    // Live bidirectional edits are immediately visible across mainRoot and sibling worktree
+    fs.writeFileSync(path.join(wtRulesDir, 'from-wt.md'), '- Shared rule authored from worktree.\n', 'utf8');
+    assert.equal(fs.readFileSync(path.join(mainRulesDir, 'from-wt.md'), 'utf8'), '- Shared rule authored from worktree.\n');
+
+    fs.appendFileSync(path.join(mainMemDir, 'MEMORY.md'), '- [perf](.agents/memory/perf.md)\n', 'utf8');
+    assert.match(fs.readFileSync(path.join(wtMemDir, 'MEMORY.md'), 'utf8'), /perf\.md/);
+
+    // Both mainRoot and sibling worktree stay clean under git status (.git/info/exclude)
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: mainRepo, encoding: 'utf8' }).trim(), '');
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: wtPath, encoding: 'utf8' }).trim(), '');
+
+    // Removing the sibling worktree unlinks symlinks cleanly and leaves mainRoot/.agents/{rules,memory} 100% intact
+    const removed = await removeRepoWorktreeAsync(mainRepo, {
+      worktreePath: wtPath,
+      deleteBranch: true,
+      allowUnregistered: true,
+      convWtDir,
+    });
+    assert.equal(removed.ok, true, `removeRepoWorktreeAsync failed: ${JSON.stringify(removed)}`);
+    assert.equal(fs.existsSync(wtPath), false);
+    assert.match(fs.readFileSync(path.join(mainRulesDir, 'ui.md'), 'utf8'), /Pure DOM only/);
+    assert.equal(fs.readFileSync(path.join(mainRulesDir, 'from-wt.md'), 'utf8'), '- Shared rule authored from worktree.\n');
+    assert.match(fs.readFileSync(path.join(mainMemDir, 'MEMORY.md'), 'utf8'), /perf\.md/);
+    assert.match(fs.readFileSync(path.join(mainMemDir, 'gotchas.md'), 'utf8'), /Keep symlinks untracked/);
   } finally {
     env.cleanup();
   }

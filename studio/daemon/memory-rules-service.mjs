@@ -33,7 +33,14 @@ export const syncAnchorsPlugin = ({ remove = false } = {}, opts = {}) => syncMan
 
 const resolveNow = (opts = {}) => { const n = Number(typeof opts.now === 'function' ? opts.now() : opts.now); return Number.isFinite(n) && n > 0 ? Math.floor(n) : Date.now(); };
 const parseTsMs = (raw) => { if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw); const p = Date.parse(String(raw || '').trim()); return Number.isFinite(p) && p > 0 ? p : 0; };
-const sanitizeText = (raw, maxLen = 2000) => redactSensitiveText(String(raw || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/<\s*\/?\s*untrusted_reference\b[^>]*>/gi, '[sanitized-tag]').trim()).slice(0, maxLen);
+const sanitizeClean = (raw) => redactSensitiveText(String(raw || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/<\s*\/?\s*untrusted_reference\b[^>]*>/gi, '[sanitized-tag]').trim());
+const sanitizeText = (raw, maxLen = 2000) => sanitizeClean(raw).slice(0, maxLen);
+const sanitizeTailPreserving = (raw, maxLen = 2400) => {
+  const clean = sanitizeClean(raw);
+  if (clean.length <= maxLen) return clean;
+  const headLen = Math.floor(maxLen * 0.45), tailLen = Math.max(1, maxLen - headLen - 5);
+  return `${clean.slice(0, headLen).trimEnd()}\n…\n${clean.slice(-tailLen).trimStart()}`;
+};
 
 function resolvePaths(opts = {}) {
   const defaultAg = path.join(HOME, '.gemini', 'antigravity'), defaultState = path.resolve(path.join(defaultAg, 'anti-claude'));
@@ -184,8 +191,8 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const refParts = [
     fromTitle ? `Prior Title: ${fromTitle}` : '', status.repoRoot ? `Workspace: ${status.repoRoot}` : '',
     `Compaction Generation: G=${status.compactionCount}`, anchorLines.length ? `Session Anchors:\n${anchorLines.join('\n')}` : '',
-    latestCheckpoint ? `Latest Checkpoint:\n${sanitizeText(latestCheckpoint, 2400)}` : '',
-    latestAssistant ? `Recent Assistant Summary:\n${sanitizeText(latestAssistant, 2400)}` : '',
+    latestCheckpoint ? `Latest Checkpoint:\n${sanitizeTailPreserving(latestCheckpoint, 2400)}` : '',
+    latestAssistant ? `Recent Assistant Summary:\n${sanitizeTailPreserving(latestAssistant, 2400)}` : '',
   ].filter(Boolean);
   const nextBlock = cleanNextStep
     ? `## Next Step\nVerify workspace ground truth (\`git status\`) and continue with:\n${cleanNextStep}`

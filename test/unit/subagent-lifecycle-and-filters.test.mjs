@@ -32,9 +32,8 @@ import {
   isSubagentChildActive,
 } from '../../studio/modules/subagent/state.mjs';
 import {
-  evaluateActionLoopPostToolUse,
+  evaluateHookEvent as evaluateAnchorHookEvent,
   evaluateLocksPreToolUse,
-  evaluateStopBoundary,
 } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
   evaluateHookEvent,
@@ -441,7 +440,7 @@ test('Hook source exclusion: opus-gate & anchor-guard skip subagents for reviews
     lang: 'zh',
   };
   for (let i = 0; i < 4; i += 1) {
-    evaluateActionLoopPostToolUse(
+    evaluateAnchorHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidChildByParent,
@@ -457,7 +456,7 @@ test('Hook source exclusion: opus-gate & anchor-guard skip subagents for reviews
     false,
     'subagent action_loop must not create opus-gate proposal'
   );
-  const anchorStopChild = evaluateStopBoundary(
+  const anchorStopChild = evaluateAnchorHookEvent(
     { hookEventName: 'Stop', conversationId: cidChildByParent, cwd: repoDir },
     anchorOpts
   );

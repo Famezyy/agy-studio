@@ -1,4 +1,4 @@
-// @generated from core/shared@34dbf8cbd0caa9c67b65e68d9195b27be8849f94 DO NOT EDIT
+// @generated from core/shared@86789f3f0143872d346f987e17334c067c1c14fe DO NOT EDIT
 // core/shared/git-workflow-core.mjs
 import { execFileSync } from "node:child_process";
 import fs2 from "node:fs";
@@ -62,6 +62,7 @@ function getProtectedBranchesForRepo(commonDir, customProtectedBranches = null, 
   if (detected && detected !== "HEAD") set.add(detected);
   return set;
 }
+var SHARED_DOT_AGENTS_LINK_DIRS = Object.freeze([".agents/rules", ".agents/memory"]);
 function gitPathKey(value, platform) {
   const key = value.replace(/\\/g, "/");
   return platform === "win32" || platform === "darwin" ? key.toLowerCase() : key.replace(/^[A-Z]:(?=\/)/, (letter) => letter.toLowerCase());

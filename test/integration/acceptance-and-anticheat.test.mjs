@@ -9,10 +9,7 @@ import {
   discoverPluginPulseSpecs,
   inspectPluginPulses,
 } from '../../studio/plugin-pulse.mjs';
-import {
-  recordSessionPulseAndHeartbeat,
-  recordAnchorAdoptionCall,
-} from '../../studio/plugin/maga-anchors/hooks/lib/pulse-adoption.mjs';
+import { evaluateHookEvent as evaluateAnchorHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
   ACCEPTANCE_CONFIG_REL_PATH,
   loadAcceptanceConfig,
@@ -76,7 +73,7 @@ test('Phase 2: all 7 managed plugin manifests declare extensions["dev.agy-studio
   assert.equal(byName.get('maga-opus-gate')?.mode, 'always');
   assert.equal(byName.get('maga-anchors')?.mode, 'always');
   assert.equal(byName.get('maga-auto-compact')?.mode, 'conditional');
-  assert.equal(byName.get('maga-anchors')?.adoptionMetric?.toolName, 'anchor_record');
+  assert.equal(byName.get('maga-anchors')?.adoptionMetric?.toolName, 'anchor');
   assert.equal(byName.get('maga-anchors')?.adoptionMetric?.file, '_adoption.json');
 });
 
@@ -102,19 +99,13 @@ test('Phase 2: pulse-adoption heartbeat + organic adoption alert transitions wit
   fs.writeFileSync(path.join(dataDir, 'maga-opus-gate', 'sess-1.json'), '{"ok":true}\n', 'utf8');
 
   const now = Date.now() + 60_000;
-  const anchorPaths = { pluginDataDir: path.join(dataDir, 'maga-anchors') };
-
-  // Record 5 distinct parent sessions with 0 anchor_record calls -> triggers zero_adoption_alert warning (non-blocking)
-  for (let i = 1; i <= 5; i += 1) {
-    const r = recordSessionPulseAndHeartbeat(anchorPaths, `sess-${i}`, { now: now + i * 1000, manifestMtimeMs: now - 5000 });
-    assert.equal(r.written, true);
-  }
-  // Same session within 5m without fresh deploy is throttled (no disk write)
-  const throttled = recordSessionPulseAndHeartbeat(anchorPaths, 'sess-5', { now: now + 10_000, manifestMtimeMs: now - 5000 });
-  assert.equal(throttled.written, false);
-  // Fresh deploy manifest mtime forces immediate heartbeat write
-  const postDeploy = recordSessionPulseAndHeartbeat(anchorPaths, 'sess-5', { now: now + 15_000, manifestMtimeMs: now + 14_000 });
-  assert.equal(postDeploy.written, true);
+  const anchorsDataDir = path.join(dataDir, 'maga-anchors');
+  fs.writeFileSync(
+    path.join(anchorsDataDir, '_adoption.json'),
+    JSON.stringify({ calls: 0, sessions: 5, sessionIds: ['s1', 's2', 's3', 's4', 's5'], toolName: 'anchor' }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(anchorsDataDir, 's5.json'), '{"ok":true}\n', 'utf8');
 
   const beforeCall = inspectPluginPulses({ pluginsDir, pluginDataDir: dataDir, now: now + 20_000 });
   assert.equal(beforeCall.ok, true);
@@ -122,12 +113,19 @@ test('Phase 2: pulse-adoption heartbeat + organic adoption alert transitions wit
   assert.equal(anchorsBefore?.adoption?.sessions, 5);
   assert.equal(anchorsBefore?.adoption?.calls, 0);
   assert.equal(anchorsBefore?.adoption?.status, 'zero_adoption_alert');
-  assert.ok(beforeCall.warnings.some((w) => w.includes('plugin_zero_adoption(maga-anchors:anchor_record,sessions=5)')));
+  assert.ok(beforeCall.warnings.some((w) => w.includes('plugin_zero_adoption(maga-anchors:anchor,sessions=5)')));
 
-  // Organic call transitions status to adopted and clears alert
-  const callRes = recordAnchorAdoptionCall(anchorPaths, 'sess-5', { now: now + 25_000 });
-  assert.equal(callRes.written, true);
-  assert.equal(callRes.data.calls, 1);
+  // Organic anchor PostToolUse transitions status to adopted and clears alert
+  evaluateAnchorHookEvent(
+    {
+      hookEventName: 'PostToolUse',
+      conversationId: 'sess-5',
+      cwd: root,
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep Pure-DOM invariants.' } },
+      toolResult: { output: '{"ok":true,"anchorId":"anc-1","kind":"veto","text":"Keep Pure-DOM invariants."}' },
+    },
+    { antigravityDir: root, stateDir: path.join(root, 'state'), pluginDataDir: anchorsDataDir, now: now + 25_000 }
+  );
 
   const afterCall = inspectPluginPulses({ pluginsDir, pluginDataDir: dataDir, now: now + 30_000 });
   const anchorsAfter = afterCall.plugins.find((p) => p.name === 'maga-anchors');
@@ -306,15 +304,15 @@ test('Phase 2 Opus P1/P2 regressions: scratch-only artifact is artifact_only (ne
   assert.ok(md.includes('artifact_only'));
   assert.equal(md.includes('Fresh Observed'), false);
 
-  // 2) deploy-meta.json deployedAt triggers fresh heartbeat even if hooks.json mtime is older, and leaves no lockfile
+  // 2) PreInvocation hook writes pluginDataDir/<cid>.json cleanly without leaving lockfiles
   const pluginDataDir = path.join(root, 'plugin_data', 'maga-anchors');
   fs.mkdirSync(stateDir, { recursive: true });
   const now = Date.now() + 120_000;
-  const r1 = recordSessionPulseAndHeartbeat({ pluginDataDir, stateDir }, 'sess-lock-1', { now, manifestMtimeMs: now - 5000 });
-  assert.equal(r1.written, true);
-  fs.writeFileSync(path.join(stateDir, 'deploy-meta.json'), JSON.stringify({ deployedAt: now + 10_000 }), 'utf8');
-  const r2 = recordSessionPulseAndHeartbeat({ pluginDataDir, stateDir }, 'sess-lock-1', { now: now + 15_000, manifestMtimeMs: now - 5000 });
-  assert.equal(r2.written, true);
+  evaluateAnchorHookEvent(
+    { hookEventName: 'PreInvocation', conversationId: 'sess-lock-1', cwd: repoDir },
+    { antigravityDir: root, pluginDataDir, stateDir, now }
+  );
+  assert.equal(fs.existsSync(path.join(pluginDataDir, 'sess-lock-1.json')), true);
   assert.equal(fs.existsSync(path.join(pluginDataDir, '_adoption.lock')), false);
 
   // 3) strictSharedModeOverdue: false (doctor mode) warns instead of failing on idle post-deploy host
@@ -339,7 +337,7 @@ test('Phase 2 Opus P1/P2 regressions: scratch-only artifact is artifact_only (ne
   assert.ok(doctorPulse.warnings.some((w) => w.includes('unconfirmed_since_deploy')));
 });
 
-test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, stays read-only, and leaks zero CoT', async (t) => {
+test('Phase 2: shadow-e2e handles empty-corpus, catches invalid rule-proposals traversal, stays read-only, and leaks zero CoT', async (t) => {
   const emptyRes = await runShadowCorpusE2E({ emptyCorpus: true });
   assert.equal(emptyRes.ok, true);
   assert.equal(emptyRes.mode, 'empty_corpus');
@@ -348,14 +346,13 @@ test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, sta
   const stateDir = path.join(root, 'anti-claude');
   const brainDir = path.join(root, 'brain');
   const pluginDataDir = path.join(root, 'plugin_data');
-  fs.mkdirSync(path.join(stateDir, 'lineage-v4'), { recursive: true });
-  fs.mkdirSync(path.join(stateDir, 'evolution'), { recursive: true });
-  fs.mkdirSync(path.join(pluginDataDir, 'maga-anchors'), { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(path.join(pluginDataDir, 'maga-anchors', 'sessions'), { recursive: true });
 
   const cid = 'conv-shadow-1';
   fs.writeFileSync(
-    path.join(stateDir, 'lineage-v4', `${cid}--none.json`),
-    JSON.stringify({ schema: 4, cid, rootCid: cid, tipCid: cid, storageKey: `${cid}--none`, v4Items: [] }),
+    path.join(pluginDataDir, 'maga-anchors', 'sessions', `${cid}.md`),
+    '<!-- repo: none -->\n- [veto] Keep zero-CoT privacy across shadow scans\n',
     'utf8'
   );
   const logDir = path.join(brainDir, cid, '.system_generated', 'logs');
@@ -367,34 +364,35 @@ test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, sta
       step_index: 1,
       type: 'PLANNER_RESPONSE',
       thinking: COT_SECRET,
-      tool_calls: [{ id: 't1', name: 'mcp_maga-anchors_maga-anchors_anchor_record', args: { kind: 'user_veto' } }],
+      tool_calls: [{ id: 't1', name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep clean' } }],
     })}\n`,
     'utf8'
   );
   fs.writeFileSync(
     path.join(pluginDataDir, 'maga-anchors', '_adoption.json'),
-    JSON.stringify({ schema: 1, toolName: 'anchor_record', calls: 1, sessions: 2, recentSessionIds: [cid] }),
+    JSON.stringify({ toolName: 'anchor', calls: 1, sessions: 2, sessionIds: [cid] }),
     'utf8'
   );
 
-  // 1) Broken legacy `.edges` shape is explicitly caught
-  const lineagePath = path.join(stateDir, 'handoff-lineage.json');
-  fs.writeFileSync(lineagePath, JSON.stringify({ edges: [{ from: 'a', to: 'b' }] }), 'utf8');
+  // 1) Invalid path-traversal target in rule-proposals.jsonl is explicitly caught
+  const proposalsPath = path.join(stateDir, 'rule-proposals.jsonl');
+  fs.writeFileSync(proposalsPath, `${JSON.stringify({ proposalId: 'bad-1', target: '../outside.md', status: 'pending', diff: '+ bad' })}\n`, 'utf8');
   const broken = await runShadowCorpusE2E({ antigravityDir: root, stateDir, brainDir, pluginDataDir, sampleSessions: 5 });
   assert.equal(broken.ok, false);
-  assert.ok(broken.failures.some((f) => /edges|byTo|byFrom/i.test(f)));
+  assert.ok(broken.failures.some((f) => /rule_proposals/i.test(f)));
 
-  // 2) Valid `{ byTo, byFrom }` passes read-only with zero CoT leak and atomic --out write
+  // 2) Valid rule-proposals.jsonl + memory-journal.jsonl passes read-only with zero CoT leak and atomic --out write
   fs.writeFileSync(
-    lineagePath,
-    JSON.stringify({
-      schema: 1,
-      byTo: { 'conv-child-0001': { fromCid: 'conv-root-0001', title: 'Child', ts: Date.now() } },
-      byFrom: { 'conv-root-0001': [{ toCid: 'conv-child-0001', title: 'Child', ts: Date.now() }] },
-    }),
+    proposalsPath,
+    `${JSON.stringify({ proposalId: 'prop-1', cid, target: '.agents/rules/ui.md', status: 'pending', diff: '+ - Pure DOM.', why: 'No innerHTML' })}\n`,
     'utf8'
   );
-  const beforeMtime = fs.statSync(lineagePath).mtimeMs;
+  fs.writeFileSync(
+    path.join(stateDir, 'memory-journal.jsonl'),
+    `${JSON.stringify({ noteId: 'note-1', cid, topic: 'ui', text: 'Use dom-kit helpers.', undone: false })}\n`,
+    'utf8'
+  );
+  const beforeMtime = fs.statSync(proposalsPath).mtimeMs;
   const outPath = path.join(root, 'scratch', 'shadow-out.json');
   const healthy = await runShadowCorpusE2E({
     antigravityDir: root,
@@ -405,9 +403,9 @@ test('Phase 2: shadow-e2e handles empty-corpus, catches legacy .edges drift, sta
     outPath,
   });
   assert.equal(healthy.ok, true);
-  assert.equal(healthy.checks.charters.scannedCount, 1);
-  assert.equal(healthy.checks.charters.viewModelOkCount, 1);
-  assert.equal(fs.statSync(lineagePath).mtimeMs, beforeMtime);
+  assert.equal(healthy.checks.ruleProposals.count, 1);
+  assert.equal(healthy.checks.anchorsAdoption.totalToolCalls, 1);
+  assert.equal(fs.statSync(proposalsPath).mtimeMs, beforeMtime);
   assert.equal(fs.existsSync(outPath), true);
   assert.equal(JSON.stringify(healthy).includes(COT_SECRET), false);
 });
@@ -417,7 +415,7 @@ test('Phase 2: probe-organic-trigger dry-run validates prompt hygiene, trigger s
     const hygiene = validateUnnamedPrompt(scenario);
     assert.equal(hygiene.ok, true, `Scenario ${scenario.id} leaked forbidden terms: ${hygiene.leakedTerms.join(',')}`);
   }
-  const leaked = validateUnnamedPrompt({ id: 'bad', targetTool: 'anchor_record', prompt: 'Please call anchor_record now.' });
+  const leaked = validateUnnamedPrompt({ id: 'bad', targetTool: 'anchor', prompt: 'Please call anchor now.' });
   assert.equal(leaked.ok, false);
 
   const root = makeTempDir(t, 'agy-p2-organic-');
