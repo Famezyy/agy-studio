@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import { killProcessTree } from '../../core/shared/codex-process.mjs';
 import { execGitAsyncWithRaw } from '../../core/shared/git-paths.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { scanInboxGitLayerAsync } from './inbox-git-scan.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 
@@ -177,6 +178,50 @@ function runVerifySubprocess(contract) {
   });
 }
 
+export async function inspectMissionWorktree(cwd) {
+  const [root, head, ref] = await Promise.all([
+    execGitAsyncWithRaw(cwd, ['rev-parse', '--show-toplevel']),
+    execGitAsyncWithRaw(cwd, ['rev-parse', 'HEAD']),
+    execGitAsyncWithRaw(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']),
+  ]);
+  if (!root.ok || !head.ok || (!ref.ok && ref.errorCode !== 1)) return null;
+  const branch = ref.stdout.trim();
+  return {
+    worktreePath: path.resolve(root.stdout.trim()), headSha: head.stdout.trim(), branch,
+    isProtectedBranch: /^(?:main|master|release\/.+)$/i.test(branch),
+  };
+}
+
+async function verify(contract, opts) {
+  try {
+    const execute = typeof opts.execVerifyCommand === 'function' ? opts.execVerifyCommand : runVerifySubprocess;
+    return (await execute(contract)) ?? { exitCode: 1 };
+  } catch (err) {
+    return { exitCode: 1, outputPreview: err.message };
+  }
+}
+
+export async function probeMissionBaseline(contract, opts = {}) {
+  const repo = opts.missionRepo ?? await inspectMissionWorktree(contract.worktreePath);
+  if (!repo) throw new Error('invalid_worktree');
+  const run = await verify(contract, opts);
+  const passCount = Number(run.passCount) || 0;
+  const failCount = Number(run.failCount) || 0;
+  const totalTests = passCount + failCount;
+  const exitCode = run.exitCode ?? 1;
+  const timedOut = Boolean(run.timedOut);
+  const red = exitCode !== 0 || failCount > 0 || timedOut;
+  const now = typeof opts.now === 'function' ? opts.now() : opts.now;
+  return {
+    probedAt: Number.isFinite(now) ? now : Date.now(),
+    headSha: repo.headSha, branch: repo.branch, isProtectedBranch: repo.isProtectedBranch,
+    exitCode, timedOut, passCount, failCount, totalTests,
+    failureSignature: red ? run.failureSignature || computeFailureSignature(run.outputPreview, exitCode) : '',
+    outputPreview: redactSensitiveText(run.outputPreview).slice(0, 400),
+    tier: totalTests === 0 ? 'zero_tests' : red ? 'red' : 'already_green',
+  };
+}
+
 function trip(tripReason, details = {}) {
   return { status: 'tripped', passed: false, tripReason, ...details };
 }
@@ -223,14 +268,7 @@ export async function evaluateMissionDonePredicate(contract, opts = {}) {
   } catch {
     return trip('git_inspection_failed');
   }
-  let run;
-  try {
-    run = typeof opts.execVerifyCommand === 'function'
-      ? await opts.execVerifyCommand(contract)
-      : await runVerifySubprocess(contract);
-  } catch (err) {
-    run = { exitCode: 1, outputPreview: err.message };
-  }
+  const run = await verify(contract, opts);
   try {
     const after = snapshotContractFileHashes(root, files, opts);
     if (!isDeepStrictEqual(before, after) || !verifyPinnedFileHashes(root, pinned, opts).ok ||
@@ -241,11 +279,20 @@ export async function evaluateMissionDonePredicate(contract, opts = {}) {
     return trip('edited_during_verify');
   }
 
-  run ??= { exitCode: 1 };
   const passCount = Number(run.passCount || 0);
   const failCount = Number(run.failCount || 0);
   const outputPreview = String(run.outputPreview || '').slice(0, 400);
   if (run.exitCode === 0 && !run.timedOut && !(failCount > 0)) {
+    const baselineTotal = Number(contract.baseline?.totalTests ??
+      ((contract.baseline?.passCount || 0) + (contract.baseline?.failCount || 0))) || 0;
+    const requireTestCounts = Boolean(contract.baseline && typeof contract.baseline === 'object') ||
+      contract.requireTestCounts === true;
+    if ((requireTestCounts && passCount <= 0) ||
+        (baselineTotal > 0 && (passCount <= 0 || passCount + failCount < baselineTotal))) {
+      return trip('insufficient_test_count', {
+        exitCode: 0, timedOut: false, passCount, failCount, baselineTotal, outputPreview,
+      });
+    }
     return { status: 'landable', passed: true, exitCode: 0, timedOut: false, passCount, failCount: 0, outputPreview };
   }
   return {
