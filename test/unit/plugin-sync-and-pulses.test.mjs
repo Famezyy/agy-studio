@@ -159,6 +159,31 @@ test('managed plugin sync cannot write a stale Homebrew Cellar Node path back in
   }
 });
 
+test('syncManagedPlugin fails closed without pruning targetDir when required or generated .gen.mjs files are missing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-plugin-sync-missing-'));
+  try {
+    const pluginName = 'maga-missing-gen-test';
+    const pluginSrcDir = path.join(root, 'src', pluginName);
+    const pluginsDir = path.join(root, 'installed');
+    const existingGen = path.join(pluginsDir, pluginName, 'lib', 'core.gen.mjs');
+    fs.mkdirSync(pluginSrcDir, { recursive: true });
+    fs.mkdirSync(path.dirname(existingGen), { recursive: true });
+    fs.writeFileSync(path.join(pluginSrcDir, 'plugin.json'), '{"name":"maga-missing-gen-test"}\n');
+    fs.writeFileSync(existingGen, '// live installed bundle\n');
+
+    const res = syncManagedPlugin(
+      { pluginName, pluginFiles: ['plugin.json', 'lib/core.gen.mjs'], requiredFiles: ['plugin.json'] },
+      { pluginSrcDir, pluginsDir }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'missing_required_plugin_files');
+    assert.deepEqual(res.missing, ['lib/core.gen.mjs']);
+    assert.equal(fs.existsSync(existingGen), true, 'must never prune existing installed core.gen.mjs on unbuilt checkout');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('smoke-live exports plugin pulse defaults and CLI flag parser', () => {
   assert.deepEqual(ALWAYS_ACTIVE_HOOK_PLUGINS, ['maga-opus-gate', 'maga-anchors']);
   assert.deepEqual(CONDITIONAL_HOOK_PLUGINS, ['maga-auto-compact']);
