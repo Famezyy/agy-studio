@@ -14,6 +14,7 @@ export const OWN_FOOTER_PILL_IDS = new Set([
   'ag-claude-ctx-ring',
   'ag-live-metrics-pill',
   'agy-main-subagent-pill',
+  'agy-codex-live-pill',
   ...OWN_ROW1_PILL_IDS,
 ]);
 
@@ -23,6 +24,8 @@ export const OWN_HOST_IDS = new Set([
   'agy-mission-popover',
   'agy-main-subagent-pill',
   'agy-subagent-menu',
+  'agy-codex-live-pill',
+  'agy-codex-live-drawer',
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill',
   'agy-opus-gate-pill',

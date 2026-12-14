@@ -7,9 +7,11 @@ import { READ_METHODS, READ_PASSTHROUGH_SPECS, UUID_RE, validateAndBuildWriteSpe
 const MAX_IDEMPOTENCY_ENTRIES = 2048;
 export const ROLE_RANK = Object.freeze({ observe: 0, steer: 1, admin: 2 });
 export const UI_STATE_WRITE_METHODS = new Set(['convo.project.state', 'codex.project.state']);
+const CODEX_MCP_JOB_WRITE_METHODS = new Set(['codex.mcpJobs.steer', 'codex.mcpJobs.interrupt']);
 export const WRITE_METHODS = new Set([
   ...Array.from(REMOTE_WRITE_ACTIONS).filter((m) => m !== 'file.prepareUpload'),
   'convo.project.state',
+  ...CODEX_MCP_JOB_WRITE_METHODS,
 ]);
 
 // Upload preparation is internal. Clients obtain upload access through file.uploadTicket.
@@ -436,6 +438,113 @@ export function createWsRpcRouter({
         ok: Boolean(bindRes?.ok),
         ...(bindRes?.ok ? { result: { bound: true } } : { error: bindRes?.error || 'watcher_bind_failed' }),
       });
+      return;
+    }
+
+    if (method === 'codex.mcpJobs.list') {
+      const rawCwd = typeof params.cwd === 'string' ? params.cwd.trim() : '';
+      if (rawCwd && (rawCwd.length > 512 || rawCwd.includes('\0'))) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cwd' });
+        return;
+      }
+      try {
+        const result = await udsClient.request('codex.mcpJobs.list', rawCwd ? { cwd: rawCwd } : {}, { timeoutMs: 5000 });
+        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
+      } catch (err) {
+        if (!client.closed) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
+        }
+      }
+      return;
+    }
+
+    if (CODEX_MCP_JOB_WRITE_METHODS.has(method)) {
+      const deviceId = liveDevice.deviceId;
+      const role = String(liveDevice.role || 'observe');
+      if ((ROLE_RANK[role] ?? 0) < ROLE_RANK.steer) {
+        if (!checkAndRecordWriteRate(deviceId, method)) {
+          auditRateLimitedWrite(deviceId, method, client.clientKey);
+          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
+          return;
+        }
+        audit?.append('ws_write_forbidden_role', { deviceId, role, method, clientKey: client.clientKey });
+        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
+        return;
+      }
+      const instanceId = typeof params.instanceId === 'string' ? params.instanceId.trim() : '';
+      const jobId = typeof params.jobId === 'string' ? params.jobId.trim() : '';
+      if (!CODEX_ID_RE.test(instanceId) || !CODEX_ID_RE.test(jobId)) {
+        if (!client.closed) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: !CODEX_ID_RE.test(instanceId) ? 'invalid_instance_id' : 'invalid_job_id' });
+        }
+        return;
+      }
+      const rpcParams = { instanceId, jobId };
+      if (method === 'codex.mcpJobs.steer') {
+        const expectedTurnId = typeof params.expectedTurnId === 'string' ? params.expectedTurnId.trim() : '';
+        const text = typeof params.text === 'string' ? params.text : '';
+        if (!expectedTurnId || expectedTurnId.length > 128) {
+          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_turn_id' });
+          return;
+        }
+        if (!text.trim() || text.length > 4000) {
+          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_steer_text' });
+          return;
+        }
+        rpcParams.expectedTurnId = expectedTurnId;
+        rpcParams.text = text.trim();
+        if (typeof params.threadId === 'string' && CODEX_ID_RE.test(params.threadId.trim())) {
+          rpcParams.threadId = params.threadId.trim();
+        }
+      } else if (typeof params.reason === 'string' && params.reason.trim()) {
+        rpcParams.reason = params.reason.trim().slice(0, 120);
+      }
+      const currentInFlight = inFlightWritesByDevice.get(deviceId) || 0;
+      if (currentInFlight >= maxConcurrentWrites) {
+        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_concurrent_writes' });
+        return;
+      }
+      if (!checkAndRecordWriteRate(deviceId, method)) {
+        auditRateLimitedWrite(deviceId, method, client.clientKey);
+        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
+        return;
+      }
+      inFlightWritesByDevice.set(deviceId, currentInFlight + 1);
+      try {
+        const result = await udsClient.request(method, rpcParams, { timeoutMs: 8000, write: true });
+        const ok = result?.ok !== false;
+        audit?.append('remote_write', {
+          deviceId,
+          role,
+          method,
+          instanceId,
+          jobId,
+          ok,
+          ...(!ok && result?.error ? { error: result.error } : {}),
+        });
+        if (!client.closed) {
+          client.sendJson(
+            ok
+              ? { type: 'res', reqId, ok: true, result }
+              : {
+                  type: 'res',
+                  reqId,
+                  ok: false,
+                  error: result?.error || 'codex_error',
+                  ...(result?.activeTurnId !== undefined ? { activeTurnId: result.activeTurnId } : {}),
+                  ...(result?.message ? { detail: String(result.message).slice(0, 240) } : {}),
+                },
+          );
+        }
+      } catch (err) {
+        const errCode = String(err?.code || err?.message || 'uds_error');
+        audit?.append('remote_write', { deviceId, role, method, instanceId, jobId, ok: false, error: errCode });
+        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: errCode });
+      } finally {
+        const cur = inFlightWritesByDevice.get(deviceId) || 1;
+        if (cur <= 1) inFlightWritesByDevice.delete(deviceId);
+        else inFlightWritesByDevice.set(deviceId, cur - 1);
+      }
       return;
     }
 

@@ -35,9 +35,17 @@ export { sha1Short } from './cid.mjs';
 export { readJsonSafe } from './fs-atomic.mjs';
 export { parseProtoFieldsLast } from './proto-wire.mjs';`,
   }],
-  'maga-codex': [{
-    output: 'mcp/lib/core.gen.mjs',
-    entry: `export * from './codex-core.mjs';
+  'maga-codex': [
+    {
+      output: 'mcp/lib/core.gen.mjs',
+      entry: `export * from './codex-core.mjs';
 export * from './codex-process.mjs';`,
-  }],
+    },
+    {
+      output: 'mcp/lib/warm-core.gen.mjs',
+      entry: `export { computeCodexConfigFingerprint, createCodexAppPool, normalizeAppServerTokenUsage } from './codex-app-client.mjs';
+export { acquireWorktreeLease } from './codex-lease.mjs';
+export { createCodexMcpIpcClient, resolveCodexMcpIpcPaths } from './codex-ipc.mjs';`,
+    },
+  ],
 });

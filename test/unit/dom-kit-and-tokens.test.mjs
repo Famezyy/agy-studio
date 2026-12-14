@@ -197,7 +197,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
   // < settings-drawer == drag-ghost (9500) < quota-popover (9999) < wt-menu (99999)
   // < conv-project-menu (2147482600) < sbp-sort-menu (2147482900)
   // < project-modal == row/action-menu (2147483640) < subagent-menu (2147483646) < usage-tooltip == live-metrics-tooltip (2147483647)
-  assert.equal(resolvedByFileSelector.length, 16, `Expected 16 tokenized z-index > 5 rules, got ${resolvedByFileSelector.length}`);
+  assert.equal(resolvedByFileSelector.length, 17, `Expected 17 tokenized z-index > 5 rules, got ${resolvedByFileSelector.length}`);
   const findVal = (relSubstr, expectedVal) => {
     const hit = resolvedByFileSelector.find((r) => r.rel.endsWith(relSubstr) && r.value === expectedVal);
     assert.ok(hit, `Missing expected resolved z-index=${expectedVal} in ${relSubstr}`);
@@ -210,6 +210,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
   const vMention = findVal('projects-pickers-tasks.css', 65);
   const vDrawer = findVal('studio-settings.css', 9500);
   const vGhost = findVal('user/custom.css', 9500);
+  const vCodexLive = findVal('codex-live-capsule.css', 9500);
   const vQuota = findVal('composer-bar-undo.css', 9999);
   const vWtMenu = findVal('topbar-worktree.css', 99999);
   const vConvMenu = findVal('topbar-worktree.css', 2147482600);
@@ -227,6 +228,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
       vModelMenu < vMention &&
       vMention < vDrawer &&
       vDrawer === vGhost &&
+      vDrawer === vCodexLive &&
       vGhost < vQuota &&
       vQuota < vWtMenu &&
       vWtMenu < vConvMenu &&

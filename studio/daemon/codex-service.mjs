@@ -13,6 +13,12 @@ import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, 
 import { killProcessTree, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
 import { readJsonSafe, renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
 import { getPluginTargetDir, isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
+import {
+  handleCodexMcpJobsInterrupt,
+  handleCodexMcpJobsList,
+  handleCodexMcpJobsOpenTui,
+  handleCodexMcpJobsSteer,
+} from './codex-mcp-jobs.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 
 export const CODEX_PLUGIN_NAME = 'maga-codex';
@@ -32,6 +38,7 @@ export const CODEX_PLUGIN_FILES = Object.freeze([
   'mcp/lib/codex-exec.mjs',
   'mcp/lib/codex-quota.mjs',
   'mcp/lib/core.gen.mjs',
+  'mcp/lib/warm-core.gen.mjs',
   'mcp/lib/review-schema.json',
   'mcp/lib/analysis-schema.json',
   'mcp/lib/exec-schema.json',
@@ -69,6 +76,10 @@ export const CODEX_ACTIONS = new Set([
   'saveCodexConfig',
   'codex.login.start',
   'startCodexOAuthLogin',
+  'codex.mcpJobs.list',
+  'codex.mcpJobs.steer',
+  'codex.mcpJobs.interrupt',
+  'codex.mcpJobs.openTui',
 ]);
 
 function resolveCodexHome(opts = {}) {
@@ -1071,6 +1082,14 @@ export async function handleCodexRpc(action, payload = {}, opts = {}) {
       return saveCodexConfig(payload, opts);
     case 'codex.login.start':
       return startCodexOAuthLogin(payload, opts);
+    case 'codex.mcpJobs.list':
+      return handleCodexMcpJobsList(payload, opts);
+    case 'codex.mcpJobs.steer':
+      return handleCodexMcpJobsSteer(payload, opts);
+    case 'codex.mcpJobs.interrupt':
+      return handleCodexMcpJobsInterrupt(payload, opts);
+    case 'codex.mcpJobs.openTui':
+      return handleCodexMcpJobsOpenTui(payload, opts);
     default:
       return { ok: false, error: `unsupported_codex_action:${action}` };
   }

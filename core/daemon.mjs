@@ -58,6 +58,10 @@ import {
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
 import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
+import {
+  initDefaultCodexMcpJobsBroker,
+  shutdownDefaultCodexMcpJobsBroker,
+} from '../studio/daemon/codex-mcp-jobs.mjs';
 import { runReversibleStartupStateGc } from '../studio/daemon/state-gc.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -150,11 +154,17 @@ if (isMainModule) {
           autoCompactRunner.stop();
         } catch {}
         try {
+          shutdownDefaultCodexMcpJobsBroker();
+        } catch {}
+        try {
           missionRunner?.stop?.();
         } catch {}
         try {
           shutdownRemoteBridgeSync();
         } catch {}
+      });
+      await initDefaultCodexMcpJobsBroker({ stateDir: STATE_DIR }).catch((err) => {
+        console.warn(`[Anti-Claude Daemon] Codex MCP jobs broker init failed: ${err?.message || err}`);
       });
       await initRemoteBridge().catch((err) => {
         console.warn(`[Anti-Claude Daemon] Remote bridge init failed: ${err?.message || err}`);

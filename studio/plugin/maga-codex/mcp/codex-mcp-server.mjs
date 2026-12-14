@@ -18,6 +18,8 @@ import {
 } from './lib/codex-policy.mjs';
 import {
   cancelJob,
+  closeSharedCodexRuntime,
+  createManagedIpcClient,
   defaultActiveJobs,
   killAllActiveJobs,
   listActiveJobs,
@@ -25,6 +27,7 @@ import {
   reapStaleRecordedPids,
   runCodexReview,
 } from './lib/codex-runner.mjs';
+import { createCodexAppPool } from './lib/warm-core.gen.mjs';
 import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
 import { probeOfficialCodexQuota, summarizeCodexTelemetry } from './lib/codex-quota.mjs';
 
@@ -382,7 +385,30 @@ export async function dispatchJsonRpcMessage(msg, runtimeOpts = {}) {
     if (!toolName) {
       return makeJsonRpcError(id, -32602, 'Invalid params: missing tool name');
     }
-    const toolRes = await handleToolCall(toolName, msg.params?.arguments || {}, runtimeOpts);
+    const progressToken = msg.params?._meta?.progressToken;
+    const hasProgressToken =
+      (typeof progressToken === 'string' && progressToken.length > 0) ||
+      (typeof progressToken === 'number' && Number.isFinite(progressToken));
+    const baseOpts = typeof runtimeOpts.prepareToolRuntimeOpts === 'function'
+      ? runtimeOpts.prepareToolRuntimeOpts(toolName)
+      : runtimeOpts;
+    const callOpts = hasProgressToken && typeof baseOpts.emitNotification === 'function'
+      ? {
+          ...baseOpts,
+          onProgress: (info = {}) => {
+            try { baseOpts.onProgress?.(info); } catch {}
+            try {
+              baseOpts.emitNotification('notifications/progress', {
+                progressToken,
+                progress: Number.isFinite(info.progress) ? info.progress : 0,
+                ...(Number.isFinite(info.total) ? { total: info.total } : {}),
+                ...(typeof info.message === 'string' && info.message ? { message: info.message.slice(0, 240) } : {}),
+              });
+            } catch {}
+          },
+        }
+      : baseOpts;
+    const toolRes = await handleToolCall(toolName, msg.params?.arguments || {}, callOpts);
     if (!toolRes) {
       return makeJsonRpcError(id, -32602, `Invalid params: unknown tool '${toolName}'`);
     }
@@ -399,12 +425,48 @@ export function createMcpServer(opts = {}) {
   const baseProbeQuota = opts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
   let shuttingDown = false;
   const mcpDir = opts.mcpDir || MCP_DIR;
+  let ownedAppPool = null;
+  let ownedIpcClient = null;
+  const registry = opts.jobRegistry || defaultActiveJobs;
+  const fsUse = opts.fsMod || opts.fsImpl || fs;
+
+  const ensureServerWarmRuntime = () => {
+    const appPool = opts.appPool || (ownedAppPool ||= createCodexAppPool({
+      maxWorkers: Math.max(2, Number.isFinite(opts.maxConcurrentJobs) ? Math.floor(opts.maxConcurrentJobs) : 2),
+      idleTtlMs: opts.idleTtlMs ?? 600_000,
+      codexBin: opts.codexBin || 'codex',
+      codexHome: opts.codexHome,
+      env: opts.env || process.env,
+      platform: opts.platform || process.platform,
+      spawnFn: opts.spawnFn,
+      killFn: opts.killFn,
+      killGraceMs: opts.killGraceMs,
+      handshakeTimeoutMs: opts.handshakeTimeoutMs,
+      interruptGraceMs: opts.interruptGraceMs,
+      fsMod: fsUse,
+    }));
+    const ipcClient = opts.disableIpc === true
+      ? null
+      : (opts.ipcClient || (ownedIpcClient ||= createManagedIpcClient({ ...opts, fsImpl: fsUse, jobRegistry: registry })));
+    return { appPool, ipcClient };
+  };
+
   const runtimeOpts = {
     ...opts,
     mcpDir,
     serverStartedAt: new Date().toISOString(),
-    startupFingerprint: computeMcpModuleFingerprint(mcpDir, opts.fsMod || fs),
-    jobRegistry: opts.jobRegistry || defaultActiveJobs,
+    startupFingerprint: computeMcpModuleFingerprint(mcpDir, fsUse),
+    jobRegistry: registry,
+    emitNotification: (notifMethod, notifParams) => {
+      if (!shuttingDown) writeMessage({ jsonrpc: '2.0', method: notifMethod, params: notifParams });
+    },
+    prepareToolRuntimeOpts: (toolName) => {
+      if (toolName === 'codex_review' || toolName === 'codex_exec' || toolName === 'codex_resume') {
+        const { appPool, ipcClient } = ensureServerWarmRuntime();
+        return { ...runtimeOpts, appPool, ipcClient };
+      }
+      return runtimeOpts;
+    },
     probeOfficialCodexQuotaFn: (probeOpts = {}) => {
       const ac = new AbortController();
       if (shuttingDown) ac.abort();
@@ -484,6 +546,11 @@ export function createMcpServer(opts = {}) {
       await Promise.allSettled([
         Promise.resolve().then(() => killAllFn(reason, runtimeOpts)),
         quotaWait,
+      ]);
+      await Promise.allSettled([
+        ownedAppPool ? ownedAppPool.closeAll() : Promise.resolve(),
+        Promise.resolve().then(() => ownedIpcClient?.close()),
+        closeSharedCodexRuntime(),
       ]);
       if (inFlight.size > 0) {
         await Promise.race([
