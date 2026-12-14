@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom';
+
 // Small tree for Pure-DOM builders. Selectors support tags, IDs, classes and attributes.
 class MockNode extends EventTarget {
   childNodes = [];
@@ -210,4 +212,65 @@ export function withDomGlobals(t, overrides = {}) {
     saved.set(key, descriptor);
   }
   return globals;
+}
+
+/** Use a fresh window for each test. Restore Node's own globals, including accessors. */
+export function mountPwa(t, html = '<div id="root"></div>', options = {}, overrides = {}) {
+  const dom = new JSDOM(html, { url: 'http://localhost/', ...options });
+  const { window } = dom;
+  window.matchMedia ??= media => ({ media, matches: false, addEventListener() {}, removeEventListener() {} });
+  withDomGlobals(t, { window, CSS: { supports: () => true }, ...overrides });
+  t.after(() => window.close());
+  return dom;
+}
+
+export function query(root, selector) {
+  return root.querySelector(selector);
+}
+
+export function queryAll(root, selector) {
+  return root.querySelectorAll(selector);
+}
+
+/** Browser websocket with synchronous delivery under the test's control. */
+export class TestSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  readyState = TestSocket.OPEN;
+  listeners = new Map();
+  sent = [];
+
+  constructor(url) { this.url = url; }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+  emit(type, event = {}) {
+    for (const fn of [...(this.listeners.get(type) || [])]) fn(event);
+  }
+  emitJson(message) { this.emit('message', { data: JSON.stringify(message) }); }
+  send(raw) {
+    const msg = JSON.parse(raw);
+    this.sent.push(msg);
+    this.respond?.(msg);
+  }
+  close(code = 1000, reason = 'closed') {
+    if (this.readyState === TestSocket.CLOSED) return;
+    this.readyState = TestSocket.CLOSED;
+    this.emit('close', { code, reason });
+  }
+}
+
+/** Attach the timeline to the document so focus, scroll and disclosure state are observable. */
+export function mountTimeline(t, heading = 'h2', extra = '') {
+  const { window: { document } } = mountPwa(t,
+    `<${heading} id="t"></${heading}><div id="s"></div><div id="tl"></div>${extra}`);
+  return {
+    detailTitle: document.getElementById('t'),
+    detailSub: document.getElementById('s'),
+    timeline: document.getElementById('tl'),
+  };
 }
