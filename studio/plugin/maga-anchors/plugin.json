@@ -1,7 +1,7 @@
 {
   "name": "maga-anchors",
-  "displayName": "AGY Studio · Anti-Drift Anchors & Locks",
-  "description": "Lineage Working Memory v4 (anchor_record MCP nomination, post-compaction re-anchor & compaction generation tracker) and zero-LLM .agents/locks.json PreToolUse guard.",
+  "displayName": "AGY Studio · Unified Rules, Memory & Anti-Drift",
+  "description": "Three-tool unified session anchors, topic memory, Why-Pin rule guard, and deterministic .agents/locks.json PreToolUse guard.",
   "extensions": {
     "dev.agy-studio": {
       "pulse": {
@@ -11,7 +11,7 @@
           "file": "_adoption.json",
           "callsKey": "calls",
           "sessionsKey": "sessions",
-          "toolName": "anchor_record",
+          "toolName": "anchor",
           "minSessionsForAlert": 5
         }
       }
