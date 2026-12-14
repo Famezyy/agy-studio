@@ -31,7 +31,9 @@ export function computeRemoteInboxItemFingerprint(item) {
     return `${files}|${String(item.meta?.collisionMode || '')}`;
   }
   if (item.kind === 'mission') {
-    return `${String(item.meta?.missionState || item.state || '')}|${Number(item.meta?.currentSprint || 0)}|${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
+    const mState = item.missionState || item.meta?.missionState || item.state || '';
+    const currentSprint = item.currentSprint ?? item.meta?.currentSprint ?? 0;
+    return `${String(mState)}|${Number(currentSprint)}|${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
   }
   return `${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
 }
@@ -210,7 +212,7 @@ function renderInboxCard(item, { ws = null, onRefresh = null, onJumpToConversati
     headerChildren.push(span('rc-inbox-tag', mode === 'merge_conflict' ? '合并冲突' : mode === 'mixed' ? '并发编辑+冲突' : '并发编辑', { 'data-tone': mode === 'merge_conflict' || mode === 'mixed' ? 'danger' : 'warn' }));
   }
   if (item.kind === 'mission') {
-    const mState = String(item.meta?.missionState || item.state || '').toUpperCase();
+    const mState = String(item.missionState || item.meta?.missionState || item.state || '').toUpperCase();
     if (mState) {
       const mTone = mState === 'TRIPPED' || mState === 'STALLED' ? 'danger' : mState === 'PAUSED' ? 'warn' : 'info';
       headerChildren.push(span('rc-inbox-tag is-mono', mState, { 'data-tone': mTone }));
@@ -238,19 +240,18 @@ function renderInboxCard(item, { ws = null, onRefresh = null, onJumpToConversati
   if (itemCid && (item.kind === 'landable' || item.kind === 'review' || item.kind === 'swarm_alert')) actions.push(btnSm('', '查看回执', () => onOpenReceipt?.(itemCid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }));
   if (itemCid && item.kind === 'mission' && !isDismissed) {
     const actIds = resolveMissionActionIds(item);
-    const hasMissionAct = (id) => (actIds.size > 0 ? actIds.has(id) : true);
-    const isPaused = String(item.meta?.missionState || item.state || '').toUpperCase() === 'PAUSED';
+    const mState = String(item.missionState || item.meta?.missionState || item.state || '').toUpperCase();
+    const hasMissionAct = (id) =>
+      actIds.size > 0 ? actIds.has(id) : id !== 'mission_pause' || (mState !== 'PAUSED' && mState !== 'TRIPPED' && mState !== 'STALLED' && mState !== 'LANDABLE');
     if (hasMissionAct('mission_pause')) {
       actions.push(
         btnSm(
           'inbox-act-btn',
-          isPaused ? '恢复任务' : '暂停任务',
+          '暂停任务',
           () => {
             const op = typeof onMissionPause === 'function'
               ? onMissionPause(itemCid, item)
-              : isPaused
-                ? ws?.missionPause?.(itemCid, { resume: true })
-                : ws?.missionPause?.(itemCid);
+              : ws?.missionPause?.(itemCid);
             Promise.resolve(op).catch(() => {}).finally(() => { onRefresh?.(); });
           },
           { 'data-rc-inbox-action': 'mission_pause' }

@@ -442,78 +442,50 @@ export function getCodexSessionBinding(sessionId, opts = {}) {
 
 /** Fail-closed verification that a session binding matches mode, canonical cwd, provider_id, and base_url. */
 export function verifyCodexSessionBinding(params = {}, opts = {}) {
+  const verifyFail = (code, message, extra = {}) => ({ ok: false, error: code, code, message, ...extra });
   const merged = { ...params, ...opts };
   const rawSid = params.session_id ?? params.sessionId;
   const sessionId = typeof rawSid === 'string' ? rawSid.trim() : '';
   if (!SESSION_ID_RE.test(sessionId)) {
-    return {
-      ok: false,
-      error: 'invalid_session_id',
-      code: 'invalid_session_id',
-      message: `Invalid Codex session_id '${String(rawSid || '')}'.`,
-    };
+    return verifyFail('invalid_session_id', `Invalid Codex session_id '${String(rawSid || '')}'.`);
   }
 
   const binding = getCodexSessionBinding(sessionId, merged);
   if (!binding) {
-    return {
-      ok: false,
-      error: 'session_not_bound',
-      code: 'session_not_bound',
-      message: `Codex session '${sessionId}' is not bound in the server session store.`,
-    };
+    return verifyFail('session_not_bound', `Codex session '${sessionId}' is not bound in the server session store.`);
   }
 
   const expectedMode = String(params.expectedMode ?? params.mode ?? '').trim().toLowerCase();
   const boundMode = String(binding.mode || '').trim().toLowerCase();
   if (!expectedMode || !boundMode || boundMode !== expectedMode) {
-    return {
-      ok: false,
-      error: 'session_mode_mismatch',
-      code: 'session_mode_mismatch',
-      message: `Codex session '${sessionId}' is bound to mode '${binding.mode}', expected '${expectedMode || ''}'.`,
-      binding,
-    };
+    return verifyFail(
+      'session_mode_mismatch',
+      `Codex session '${sessionId}' is bound to mode '${binding.mode}', expected '${expectedMode || ''}'.`,
+      { binding },
+    );
   }
 
   const targetCwd = params.canonical_cwd ?? params.cwd;
   const expectedCwdKey = normalizeSessionCwdKey(targetCwd, merged);
   const boundCwdKey = normalizeSessionCwdKey(binding.canonical_cwd, merged);
   if (!expectedCwdKey || !boundCwdKey || boundCwdKey !== expectedCwdKey) {
-    return {
-      ok: false,
-      error: 'session_cwd_mismatch',
-      code: 'session_cwd_mismatch',
-      message: `Codex session '${sessionId}' is bound to a different working directory.`,
-      binding,
-    };
+    return verifyFail('session_cwd_mismatch', `Codex session '${sessionId}' is bound to a different working directory.`, { binding });
   }
 
   const expectedProvider = normalizeProviderId(params.provider_id ?? params.providerId ?? params.transport?.providerId);
   const expectedBaseUrl = normalizeBaseUrl(params.base_url ?? params.baseUrl ?? params.transport?.baseUrl);
   if (binding.provider_id !== expectedProvider || binding.base_url !== expectedBaseUrl) {
-    return {
-      ok: false,
-      error: 'session_provider_mismatch',
-      code: 'session_provider_mismatch',
-      message: `Codex session '${sessionId}' is bound to a different provider or base_url.`,
-      binding,
-    };
+    return verifyFail('session_provider_mismatch', `Codex session '${sessionId}' is bound to a different provider or base_url.`, { binding });
   }
 
   if (boundMode === 'exec' && Array.isArray(merged.candidateOwnedFiles) && binding.owned_files.length) {
     const widened = merged.candidateOwnedFiles.filter(entry => !isOwnedFilesSubset([entry], binding.owned_files));
     if (widened.length) {
-      return {
-        ok: false,
-        error: 'codex_owned_files_widened',
-        code: 'codex_owned_files_widened',
-        session_id: sessionId,
-        widened_files: widened,
-        bound_owned_files: binding.owned_files,
-        message: `Resume requests paths outside the original owned_files grant: ${widened.join(', ')}.`,
-        binding,
-      };
+      return verifyFail(
+        'codex_owned_files_widened',
+        `Resume requests paths outside the original owned_files grant: ${widened.join(', ')}.`,
+        { session_id: sessionId, widened_files: widened, bound_owned_files: binding.owned_files, binding },
+      );
     }
   }
 
@@ -525,18 +497,16 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
     const maxCostUsd = limit(merged.maxExecCostUsd, env.AGY_CODEX_MAX_EXEC_COST_USD, MAX_EXEC_CUMULATIVE_COST_USD);
     if (binding.resume_count >= maxRounds || binding.cumulative_input_tokens >= maxInputTokens ||
         binding.cumulative_cost_usd >= maxCostUsd) {
-      return {
-        ok: false,
-        error: 'codex_exec_budget_exceeded',
-        code: 'codex_exec_budget_exceeded',
-        session_id: sessionId,
-        resume_count: binding.resume_count,
-        cumulative_input_tokens: binding.cumulative_input_tokens,
-        cumulative_output_tokens: binding.cumulative_output_tokens,
-        cumulative_cost_usd: binding.cumulative_cost_usd,
-        message: `Codex exec budget reached for session '${sessionId}' (${binding.resume_count}/${maxRounds} resumes, ${binding.cumulative_input_tokens}/${maxInputTokens} input tokens, USD ${binding.cumulative_cost_usd}/${maxCostUsd}).`,
-        binding,
-      };
+      return verifyFail(
+        'codex_exec_budget_exceeded',
+        `Codex exec budget reached for session '${sessionId}' (${binding.resume_count}/${maxRounds} resumes, ${binding.cumulative_input_tokens}/${maxInputTokens} input tokens, USD ${binding.cumulative_cost_usd}/${maxCostUsd}).`,
+        {
+          session_id: sessionId, resume_count: binding.resume_count,
+          cumulative_input_tokens: binding.cumulative_input_tokens,
+          cumulative_output_tokens: binding.cumulative_output_tokens,
+          cumulative_cost_usd: binding.cumulative_cost_usd, binding,
+        },
+      );
     }
   }
 
@@ -551,18 +521,10 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
     const cumulativeInputTokens = binding.cumulative_input_tokens || 0;
     if (resumeCount >= maxRounds || cumulativeInputTokens >= maxTokens) {
       const hint = 'Resume budget reached (max 2 resume rounds or 2M cumulative input tokens). Escalate the concise file:line delta to review-opus to judge architecture redesign vs. downgrade/approve — do NOT restart an unbounded fresh ephemeral review loop.';
-      return {
-        ok: false,
-        error: 'codex_resume_budget_exceeded',
-        code: 'codex_resume_budget_exceeded',
-        session_id: sessionId,
-        resume_count: resumeCount,
-        cumulative_input_tokens: cumulativeInputTokens,
-        escalate: 'review-opus',
-        hint,
-        message: hint,
-        binding,
-      };
+      return verifyFail('codex_resume_budget_exceeded', hint, {
+        session_id: sessionId, resume_count: resumeCount, cumulative_input_tokens: cumulativeInputTokens,
+        escalate: 'review-opus', hint, binding,
+      });
     }
   }
 

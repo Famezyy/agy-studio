@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
 import { REMOTE_WRITE_ACTIONS } from '../../remote/shared/protocol.mjs';
+import { validateAndBuildWriteSpec } from '../../remote/gateway/ws-rpc-specs.mjs';
 import {
   acquireCascadeLease,
   resetCascadeWriteLocksForTest,
@@ -97,6 +98,54 @@ test('L0 protocol invariants: mission.contract.arm is Desktop-only and excluded 
   assert.equal(REMOTE_WRITE_ACTIONS.has('mission.steer'), true);
   assert.equal(REMOTE_WRITE_ACTIONS.has('mission.arm'), false);
   assert.equal(REMOTE_WRITE_ACTIONS.has('mission.contract.arm'), false);
+
+  const cid = '11111111-aaaa-4bbb-8ccc-111111111111';
+  const ikey = 'idem-mission-spec-0001';
+
+  const steerOk = validateAndBuildWriteSpec('mission.steer', {
+    cascadeId: cid,
+    idempotencyKey: ikey,
+    text: '  Focus on edge-case error handling  ',
+  });
+  assert.equal(steerOk.ok, true);
+  assert.deepEqual(steerOk.rpcParams, { cascadeId: cid, text: 'Focus on edge-case error handling' });
+  assert.equal('killBackgroundTasks' in steerOk.rpcParams, false);
+
+  const steerEmpty = validateAndBuildWriteSpec('mission.steer', {
+    cascadeId: cid,
+    idempotencyKey: ikey,
+    text: '   ',
+  });
+  assert.deepEqual(steerEmpty, { ok: false, error: 'invalid_steer' });
+
+  const steerNoKey = validateAndBuildWriteSpec('mission.steer', {
+    cascadeId: cid,
+    text: 'Valid steer text',
+  });
+  assert.deepEqual(steerNoKey, { ok: false, error: 'invalid_idempotency_key' });
+
+  const pauseOk = validateAndBuildWriteSpec('mission.pause', {
+    cascadeId: cid,
+    idempotencyKey: ikey,
+    resume: true,
+    killBackgroundTasks: true,
+    reason: '  operator\ncheck  ',
+  });
+  assert.equal(pauseOk.ok, true);
+  assert.deepEqual(pauseOk.rpcParams, { cascadeId: cid, reason: 'operator check' });
+  assert.equal('resume' in pauseOk.rpcParams, false);
+  assert.equal('killBackgroundTasks' in pauseOk.rpcParams, false);
+
+  const killOk = validateAndBuildWriteSpec('mission.kill', {
+    cascadeId: cid,
+    idempotencyKey: ikey,
+    resume: true,
+    killBackgroundTasks: true,
+  });
+  assert.equal(killOk.ok, true);
+  assert.deepEqual(killOk.rpcParams, { cascadeId: cid });
+  assert.equal('resume' in killOk.rpcParams, false);
+  assert.equal('killBackgroundTasks' in killOk.rpcParams, false);
 });
 
 test('AC1: Desktop-only Arm, Solo-profile rejection, and fail-closed Done-Predicate (red verifyCommand, test tampering, out-of-scope edits, collisions)', async (t) => {
@@ -507,6 +556,7 @@ test('AC3: Zero-progress & quota-floor circuit breakers, LANDABLE transition, an
   const missionItem = inbox.items.find((it) => it.kind === 'mission' && it.cascadeId === cid);
   assert.ok(missionItem, 'Expected stalled mission in Decision Inbox');
 
+  const { computeRemoteInboxItemFingerprint } = await import('../../remote/pwa/src/inbox-view.mjs');
   const remoteInbox = sanitizeInboxForRemote(inbox, { homeDir: sb.root });
   const remoteItem = remoteInbox.items.find((it) => it.kind === 'mission' && it.cascadeId === cid);
   assert.ok(remoteItem);
@@ -514,6 +564,7 @@ test('AC3: Zero-progress & quota-floor circuit breakers, LANDABLE transition, an
   assert.equal(remoteItem.actions.includes('land'), false);
   assert.equal(remoteItem.actions.includes('mission_kill'), true);
   assert.equal(JSON.stringify(remoteItem).includes(sb.wtDir), false, 'Remote inbox must scrub host worktree paths');
+  assert.match(computeRemoteInboxItemFingerprint(remoteItem), /^STALLED\|3\|/);
 
   // Quota floor trip test on a second conversation
   const cid2 = '44444444-dddd-4eee-8fff-444444444444';
