@@ -661,7 +661,7 @@ async function removeManagedStudioPlugins() {
     ['opus-gate-service.mjs', 'syncOpusGatePlugin', () => ({ remove: true })],
     ['auto-compact-service.mjs', 'syncAutoCompactPlugin', () => ({ remove: true })],
     ['git-workflow-service.mjs', 'syncGitWorkflowPlugin', () => ({ remove: true })],
-    ['anchors-service.mjs', 'syncAnchorsPlugin', () => ({ remove: true })],
+    ['memory-rules-service.mjs', 'syncAnchorsPlugin', () => ({ remove: true })],
     ['fleet-service.mjs', 'syncFleetPlugin', () => ({ remove: true })],
     ['codex-service.mjs', 'syncCodexPlugin', () => ({ remove: true })],
   ];

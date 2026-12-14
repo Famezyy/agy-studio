@@ -9,7 +9,6 @@ import './domains/opus.mjs';
 import './domains/compact.mjs';
 import './domains/anchors.mjs';
 import './domains/remote.mjs';
-import './domains/maintenance.mjs';
 
 assertContractParity();
 

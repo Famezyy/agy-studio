@@ -239,14 +239,12 @@ test('AI Suggestions preserves unsaved draft across Test Connection, toasts fail
     await flush();
     assert.equal(panel.querySelector('[data-ms-ai-input="apiKey"]')?.value, '', 'navigating back wipes sensitive AI key draft');
 
-    // 2. Honest plugin-sync failure toast (via working-guidelines Advanced fastIoRulesEnabled) & host-write failure toast
+    // 2. Honest plugin-sync failure toast (via working-guidelines fastIoRulesEnabled) & host-write failure toast
     rt.popView();
     rt.popView();
     rt.pushView('working-guidelines');
     await flush();
-    panel.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
-    await flush();
-    panel.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
+    panel.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
     await flush();
     assert.equal(panel.querySelector('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
     assert.match(panel.querySelector('.agy-ms-toast')?.textContent || '', /Plugin sync failed/);
@@ -592,34 +590,38 @@ test('Wave 2 views show Custom badges for imported out-of-preset values, collaps
   }
 });
 
-test('Working guidelines view renders EN/ZH scope switch, inline suggestions, primary switches & collapsible Advanced sections', () => {
+test('Working guidelines view renders EN/ZH 3-layer rule & memory tree, pending rule proposals, switches & read-only locks', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>');
   const doc = dom.window.document;
   const sampleData = {
     ok: true,
-    scope: 'project',
     repoRoot: '/tmp/demo-repo',
     projectName: 'demo-repo',
-    alwaysFollow: [
-      { id: 'pref-1', text: 'Always run npm test before pushing', sourceKind: 'personal_pref', removable: true },
-      { id: 'repo-1', text: 'Never commit secrets', sourceKind: 'repo_rule', removable: false },
+    rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, lineCount: 42 },
+    onDemandRules: [
+      { layer: 2, kind: 'on_demand_rule', relPath: '.agents/rules/reporting.md', path: '/tmp/demo-repo/.agents/rules/reporting.md', exists: true, trigger: 'model_decision', description: 'Outcome-first completion reporting' },
     ],
-    pendingSuggestion: {
-      id: 'sugg-1',
-      sig: 'sig-1',
-      scope: 'project',
-      trigger: 'recurring',
-      chatCount: 3,
-      proposedText: 'Use pnpm instead of npm in this repo',
-      evidencePreview: 'Quoted from 3 recent chats',
-      requiresRepoApproval: false,
+    memory: {
+      layer: 3,
+      kind: 'memory',
+      indexPath: '/tmp/demo-repo/.agents/memory/MEMORY.md',
+      exists: true,
+      topicCount: 1,
+      recentNotes: [
+        { noteId: 'note-1', cid: 'conv-1', topic: 'quirks', relPath: '.agents/memory/quirks.md', path: '/tmp/demo-repo/.agents/memory/quirks.md', text: 'Trigger glob requires edit event' },
+      ],
     },
-    sources: [
-      { kind: 'agents_md', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, count: 4 },
-      { kind: 'global_rules', label: 'Global rules', path: '/tmp/.gemini/rules.md', exists: false, count: 0 },
+    recentNotes: [
+      { noteId: 'note-1', cid: 'conv-1', topic: 'quirks', relPath: '.agents/memory/quirks.md', path: '/tmp/demo-repo/.agents/memory/quirks.md', text: 'Trigger glob requires edit event' },
     ],
-    ruleHealth: [
-      { fingerprint: 'rot-1', ruleFile: '/tmp/demo-repo/AGENTS.md', ruleRelPath: 'AGENTS.md', line: 12, missingPath: 'scripts/old.sh', repoRoot: '/tmp/demo-repo' },
+    pendingProposals: [
+      {
+        proposalId: 'prop-1',
+        cid: 'conv-1',
+        target: '.agents/rules/testing.md',
+        why: 'Keep unit tier pure in-memory',
+        diff: '+ - Avoid child processes in test/unit/.',
+      },
     ],
     gitProtection: {
       repoRoot: '/tmp/demo-repo',
@@ -643,78 +645,60 @@ test('Working guidelines view renders EN/ZH scope switch, inline suggestions, pr
   };
 
   try {
-    // 1. EN view with Advanced collapsed by default
+    // 1. EN view with 3-layer rule & memory tree, pending proposal, switches, and locks
     const enHost = doc.createElement('div');
     enHost.appendChild(
       renderL2WorkingGuidelines(
-        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, learnFromCorrectionsEnabled: true, fastIoRulesEnabled: true },
-        { state: { guidelinesScope: 'project', guidelinesData: sampleData, guidelinesAdvancedOpen: false }, L: (_zh, en) => en, doc }
+        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, fastIoRulesEnabled: true },
+        { state: { guidelinesData: sampleData }, L: (_zh, en) => en, doc }
       )
     );
-    assert.equal(enHost.querySelector('[data-ms-gl-view="1"]')?.getAttribute('data-ms-gl-active-scope'), 'project');
+    assert.ok(enHost.querySelector('[data-ms-gl-view="1"]'));
     assert.equal(enHost.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'demo-repo');
-    assert.equal(enHost.querySelector('[data-ms-gl-scope="project"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(enHost.querySelector('[data-ms-gl-scope="global"]')?.getAttribute('aria-checked'), 'false');
-    assert.ok(enHost.querySelector('[data-ms-gl-suggestion="1"]'), 'pending suggestion renders when learnFromCorrectionsEnabled is ON');
-    assert.match(enHost.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Use pnpm instead of npm/);
-    assert.match(enHost.querySelector('.agy-ms-gl-sugg-evidence')?.textContent || '', /Quoted from 3 recent chats/);
-    assert.ok(enHost.querySelector('[data-ms-action="gl-save-suggestion"]'));
-    assert.ok(enHost.querySelector('[data-ms-action="gl-dismiss-suggestion"]'));
-    assert.equal(enHost.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 2);
-    assert.ok(enHost.querySelector('[data-ms-gl-remove="pref-1"]'), 'removable personal pref shows remove button');
-    assert.equal(enHost.querySelector('[data-ms-gl-remove="repo-1"]'), null, 'non-removable repo rule has no remove button');
+    assert.ok(enHost.querySelector('[data-ms-gl-proposal="prop-1"]'), 'pending rule proposal card renders');
+    assert.match(enHost.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Avoid child processes/);
+    assert.ok(enHost.querySelector('[data-ms-action="gl-apply-proposal"]'));
+    assert.ok(enHost.querySelector('[data-ms-action="gl-dismiss-proposal"]'));
     assert.equal(enHost.querySelector('[data-ms-key="conversationMemoryEnabled"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(enHost.querySelector('[data-ms-key="learnFromCorrectionsEnabled"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(enHost.querySelector('[data-ms-gl-adv-body="1"]'), null, 'Advanced section is collapsed by default');
+    assert.equal(enHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'true');
+    assert.match(enHost.textContent || '', /Layer 1 · Root AGENTS\.md/);
+    assert.match(enHost.textContent || '', /Layer 2 · On-demand rules/);
+    assert.match(enHost.textContent || '', /Layer 3 · Project memory/);
+    assert.ok(enHost.querySelector('[data-ms-action="gl-undo-note"][data-ms-gl-note-id="note-1"]'));
 
-    // 2. ZH view with Advanced expanded + requiresRepoApproval copy-only suggestion
+    // 2. ZH view with gitProtection + read-only deterministicLocks
     const zhHost = doc.createElement('div');
-    const approvalData = {
-      ...sampleData,
-      pendingSuggestion: { ...sampleData.pendingSuggestion, trigger: 'explicit_rule', requiresRepoApproval: true },
-    };
     zhHost.appendChild(
       renderL2WorkingGuidelines(
-        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, learnFromCorrectionsEnabled: true, fastIoRulesEnabled: false },
-        { state: { guidelinesScope: 'project', guidelinesData: approvalData, guidelinesAdvancedOpen: true }, L: (zh) => zh, doc }
+        { ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, fastIoRulesEnabled: false },
+        { state: { guidelinesData: sampleData }, L: (zh) => zh, doc }
       )
     );
     assert.match(zhHost.textContent || '', /工作规范/);
-    assert.match(zhHost.textContent || '', /当前项目/);
-    assert.match(zhHost.textContent || '', /全局/);
-    assert.match(zhHost.textContent || '', /始终遵守/);
     assert.match(zhHost.textContent || '', /对话记忆/);
-    assert.match(zhHost.textContent || '', /从纠正中学习/);
-    assert.equal(zhHost.querySelector('[data-ms-action="gl-save-suggestion"]'), null, 'requiresRepoApproval must not render direct Save button');
-    assert.ok(zhHost.querySelector('[data-ms-action="gl-copy-suggestion"]'), 'requiresRepoApproval renders Copy button');
-
-    const advBody = zhHost.querySelector('[data-ms-gl-adv-body="1"]');
-    assert.ok(advBody, 'Advanced body renders when guidelinesAdvancedOpen is true');
-    assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
-    assert.match(advBody.textContent || '', /通用行为准则/);
-    assert.match(advBody.textContent || '', /规则来源/);
-    assert.ok(advBody.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/AGENTS.md"]'));
-    assert.ok(advBody.querySelector('[data-ms-gl-rot="rot-1"]'));
-    assert.ok(advBody.querySelector('[data-ms-gl-dismiss-rot="rot-1"]'));
-    assert.ok(advBody.querySelector('[data-ms-gl-git-block="1"]'));
-    assert.equal(advBody.querySelector('[data-ms-wf-proj-mode="protect-main"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(advBody.querySelector('[data-ms-wf-proj-remote-kill="guarded"]')?.getAttribute('aria-checked'), 'true');
-    assert.ok(advBody.querySelector('[data-ms-nav="workspace-git-workflow"]'));
-    const locksBox = advBody.querySelector('[data-ms-gl-locks="present"]');
+    assert.match(zhHost.textContent || '', /通用行为准则/);
+    assert.match(zhHost.textContent || '', /三层规则与备忘/);
+    assert.equal(zhHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
+    assert.ok(zhHost.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/AGENTS.md"]'));
+    assert.ok(zhHost.querySelector('[data-ms-gl-git-block="1"]'));
+    assert.equal(zhHost.querySelector('[data-ms-wf-proj-mode="protect-main"]')?.getAttribute('aria-checked'), 'true');
+    assert.equal(zhHost.querySelector('[data-ms-wf-proj-remote-kill="guarded"]')?.getAttribute('aria-checked'), 'true');
+    assert.ok(zhHost.querySelector('[data-ms-nav="workspace-git-workflow"]'));
+    const locksBox = zhHost.querySelector('[data-ms-gl-locks="present"]');
     assert.ok(locksBox, 'Deterministic locks renders read-only box when present');
     assert.equal(locksBox.querySelectorAll('input, textarea, select').length, 0, 'Deterministic locks must stay strictly read-only');
     assert.match(locksBox.textContent || '', /只读展示/);
     assert.ok(locksBox.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]'));
 
-    // 3. Disabling learnFromCorrectionsEnabled suppresses pending suggestion card & absent locks shows empty state
+    // 3. Empty proposals & absent locks render clean empty state
     const quietHost = doc.createElement('div');
     quietHost.appendChild(
       renderL2WorkingGuidelines(
-        { ...DEFAULT_STUDIO_PREFS, learnFromCorrectionsEnabled: false },
-        { state: { guidelinesScope: 'global', guidelinesData: { ...sampleData, scope: 'global', deterministicLocks: { present: false } }, guidelinesAdvancedOpen: true }, L: (_zh, en) => en, doc }
+        DEFAULT_STUDIO_PREFS,
+        { state: { guidelinesData: { ...sampleData, pendingProposals: [], deterministicLocks: { present: false } } }, L: (_zh, en) => en, doc }
       )
     );
-    assert.equal(quietHost.querySelector('[data-ms-gl-suggestion="1"]'), null, 'pending suggestion hidden when learnFromCorrectionsEnabled is false');
+    assert.equal(quietHost.querySelector('[data-ms-gl-proposal]'), null);
     assert.equal(quietHost.querySelector('[data-ms-gl-locks="present"]'), null);
     assert.match(quietHost.textContent || '', /No \.agents\/locks\.json configured/);
   } finally {
@@ -722,29 +706,35 @@ test('Working guidelines view renders EN/ZH scope switch, inline suggestions, pr
   }
 });
 
-test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, save/undo/dismiss, primary switches & Advanced RPCs', async () => {
+test('Working guidelines runtime: openDrawer(working-guidelines), apply/dismiss proposal, undo memory note, primary switches & file reveal', async () => {
   const rpcCalls = [];
-  let projectSaved = [];
-  let projectSuggestion = {
-    id: 'sugg-p1',
-    sig: 'sig-p1',
-    scope: 'project',
-    repoRoot: '/tmp/demo-repo',
-    trigger: 'recurring',
-    chatCount: 2,
-    proposedText: 'Always run targeted tests before full suite',
-    targetKind: 'personal_pref',
-  };
-  let globalSuggestion = {
-    id: 'sugg-g1',
-    sig: 'sig-g1',
-    scope: 'global',
-    trigger: 'explicit_rule',
-    proposedText: 'Prefer concise plain-language summaries',
-    targetKind: 'personal_pref',
-  };
-  let ruleHealth = [
-    { fingerprint: 'fp-rot-1', ruleFile: '/tmp/demo-repo/AGENTS.md', ruleRelPath: 'AGENTS.md', line: 8, missingPath: 'docs/gone.md', repoRoot: '/tmp/demo-repo' },
+  let pendingProposals = [
+    {
+      proposalId: 'prop-p1',
+      cid: 'conv-settings-1',
+      repoRoot: '/tmp/demo-repo',
+      target: '.agents/rules/testing.md',
+      why: 'Run targeted tests before full suite',
+      diff: '+ - Run targeted tests first.',
+    },
+    {
+      proposalId: 'prop-p2',
+      cid: 'conv-settings-1',
+      repoRoot: '/tmp/demo-repo',
+      target: 'AGENTS.md',
+      why: 'Prefer concise plain-language summaries',
+      diff: '+ - Keep summaries concise.',
+    },
+  ];
+  let recentNotes = [
+    {
+      noteId: 'note-1',
+      cid: 'conv-settings-1',
+      topic: 'build',
+      relPath: '.agents/memory/build.md',
+      path: '/tmp/demo-repo/.agents/memory/build.md',
+      text: 'Rebuild hooks after core/shared changes.',
+    },
   ];
 
   const env = withDom(
@@ -755,37 +745,30 @@ test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, 
       rpc: async (action, payload) => {
         rpcCalls.push({ action, payload });
         if (action === 'studio.guidelines.get') {
-          const scope = payload?.scope === 'global' ? 'global' : 'project';
           return {
             ok: true,
-            scope,
-            repoRoot: scope === 'project' ? '/tmp/demo-repo' : '',
-            projectName: scope === 'project' ? 'demo-repo' : '',
-            alwaysFollow: scope === 'project' ? [...projectSaved] : [],
-            pendingSuggestion: scope === 'project' ? projectSuggestion : globalSuggestion,
-            sources: [{ kind: 'agents_md', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, count: 1 }],
-            ruleHealth: [...ruleHealth],
-            gitProtection: scope === 'project' ? { repoRoot: '/tmp/demo-repo', effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' } : null,
+            repoRoot: '/tmp/demo-repo',
+            projectName: 'demo-repo',
+            rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, lineCount: 18 },
+            onDemandRules: [],
+            memory: { layer: 3, kind: 'memory', indexPath: '/tmp/demo-repo/.agents/memory/MEMORY.md', exists: true, topicCount: recentNotes.length, recentNotes: [...recentNotes] },
+            recentNotes: [...recentNotes],
+            pendingProposals: [...pendingProposals],
+            gitProtection: { repoRoot: '/tmp/demo-repo', effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' },
             deterministicLocks: { present: true, locksFile: '/tmp/demo-repo/.agents/locks.json', lockedFilesCount: 1, paramLocksCount: 0, bannedPatternsCount: 0, items: [{ kind: 'file', label: 'README.md' }] },
           };
         }
         if (action === 'studio.guidelines.save') {
-          const savedItem = { id: 'saved-1', text: payload.text, sourceKind: 'personal_pref', removable: true };
-          projectSaved = [savedItem, ...projectSaved];
-          projectSuggestion = null;
-          return { ok: true, undoId: 'saved-1', savedItem };
-        }
-        if (action === 'studio.guidelines.undo') {
-          projectSaved = projectSaved.filter((it) => it.id !== payload.id);
-          return { ok: true };
+          pendingProposals = pendingProposals.filter((p) => p.proposalId !== payload?.proposalId);
+          return { ok: true, proposalId: payload?.proposalId, status: 'applied' };
         }
         if (action === 'studio.guidelines.dismiss') {
-          if (payload.sig === 'sig-g1') globalSuggestion = null;
-          return { ok: true };
+          pendingProposals = pendingProposals.filter((p) => p.proposalId !== payload?.proposalId);
+          return { ok: true, proposalId: payload?.proposalId, status: 'dismissed' };
         }
-        if (action === 'maintenance.item.dismiss') {
-          ruleHealth = ruleHealth.filter((it) => it.fingerprint !== payload.fingerprint);
-          return { ok: true };
+        if (action === 'studio.guidelines.undo') {
+          recentNotes = recentNotes.filter((n) => n.noteId !== payload?.noteId);
+          return { ok: true, kind: 'memory_note', noteId: payload?.noteId, undone: true };
         }
         if (action === 'studio.fastIo.sync') {
           return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
@@ -804,33 +787,27 @@ test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, 
     const drawer = doc.getElementById('agy-maga-settings-drawer');
     assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
     assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings');
-    assert.ok(drawer.querySelector('[data-ms-gl-suggestion="1"]'));
+    assert.ok(drawer.querySelector('[data-ms-gl-proposal="prop-p1"]'));
 
-    // 2. Save inline suggestion -> prepends to Always follow & shows Undo bar -> Undo removes it cleanly
-    drawer.querySelector('[data-ms-action="gl-save-suggestion"]').click();
+    // 2. Apply pending proposal -> calls studio.guidelines.save & removes card
+    drawer.querySelector('[data-ms-action="gl-apply-proposal"][data-ms-gl-proposal-id="prop-p1"]').click();
     await flush(10);
-    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.save'));
-    assert.equal(drawer.querySelector('[data-ms-gl-suggestion="1"]'), null);
-    assert.equal(drawer.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 1);
-    assert.ok(drawer.querySelector('[data-ms-gl-undo-bar="1"]'), 'Undo bar renders after save');
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.save' && c.payload?.proposalId === 'prop-p1'));
+    assert.equal(drawer.querySelector('[data-ms-gl-proposal="prop-p1"]'), null);
 
-    drawer.querySelector('[data-ms-action="gl-undo"]').click();
+    // 3. Dismiss remaining proposal -> calls studio.guidelines.dismiss & removes card
+    drawer.querySelector('[data-ms-action="gl-dismiss-proposal"][data-ms-gl-proposal-id="prop-p2"]').click();
     await flush(10);
-    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.undo' && c.payload?.id === 'saved-1'));
-    assert.equal(drawer.querySelector('[data-ms-gl-undo-bar="1"]'), null);
-    assert.equal(drawer.querySelectorAll('[data-ms-gl-always-list="1"] .agy-ms-gl-item').length, 0);
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.dismiss' && c.payload?.proposalId === 'prop-p2'));
+    assert.equal(drawer.querySelector('[data-ms-gl-proposal="prop-p2"]'), null);
 
-    // 3. Switch scope to Global -> renders global suggestion -> Ignore calls studio.guidelines.dismiss
-    drawer.querySelector('[data-ms-gl-scope="global"]').click();
+    // 4. Undo memory note -> calls studio.guidelines.undo with noteId & removes note row
+    drawer.querySelector('[data-ms-action="gl-undo-note"][data-ms-gl-note-id="note-1"]').click();
     await flush(10);
-    assert.equal(drawer.querySelector('[data-ms-gl-view="1"]')?.getAttribute('data-ms-gl-active-scope'), 'global');
-    assert.match(drawer.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Prefer concise plain-language summaries/);
-    drawer.querySelector('[data-ms-action="gl-dismiss-suggestion"]').click();
-    await flush(10);
-    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.dismiss' && c.payload?.sig === 'sig-g1'));
-    assert.equal(drawer.querySelector('[data-ms-gl-suggestion="1"]'), null);
+    assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.undo' && c.payload?.noteId === 'note-1'));
+    assert.equal(drawer.querySelector('[data-ms-gl-note-id="note-1"]'), null);
 
-    // 4. Primary switches: toggle conversationMemoryEnabled OFF -> ON (triggers anchors.plugin.sync) & learnFromCorrectionsEnabled OFF
+    // 5. Primary switches & Reveal locks.json
     drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click();
     await flush();
     assert.equal(studioPrefs.get().conversationMemoryEnabled, false);
@@ -839,23 +816,9 @@ test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, 
     assert.equal(studioPrefs.get().conversationMemoryEnabled, true);
     assert.ok(rpcCalls.some((c) => c.action === 'anchors.plugin.sync'));
 
-    drawer.querySelector('[data-ms-kind="studio"][data-ms-key="learnFromCorrectionsEnabled"]').click();
-    await flush();
-    assert.equal(studioPrefs.get().learnFromCorrectionsEnabled, false);
-
-    // 5. Collapsible Advanced section: toggle fastIoRulesEnabled, reveal file, and dismiss ruleHealth finding
-    drawer.querySelector('[data-ms-gl-scope="project"]').click();
-    await flush(10);
-    drawer.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
-    await flush();
-    assert.ok(drawer.querySelector('[data-ms-gl-adv-body="1"]'));
     drawer.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]').click();
     await flush();
     assert.ok(rpcCalls.some((c) => c.action === 'host.file.reveal' && c.payload?.targetPath === '/tmp/demo-repo/.agents/locks.json'));
-    drawer.querySelector('[data-ms-gl-dismiss-rot="fp-rot-1"]').click();
-    await flush(10);
-    assert.ok(rpcCalls.some((c) => c.action === 'maintenance.item.dismiss' && c.payload?.fingerprint === 'fp-rot-1'));
-    assert.equal(drawer.querySelector('[data-ms-gl-rot="fp-rot-1"]'), null);
 
     // 6. Calling openDrawer('working-guidelines') while drawer is already open on another view jumps straight back to working-guidelines
     rt.pushView('models');
@@ -873,25 +836,27 @@ test('Working guidelines runtime: openDrawer(working-guidelines), scope switch, 
 
 test('Working guidelines repoRoot override targets /proj/B over active /proj/A, clears on closeDrawer, and wires from detail-view', async () => {
   const rpcCalls = [];
-  const suggestionsByRepo = {
-    '/proj/A': {
-      id: 'sugg-a',
-      sig: 'sig-a',
-      scope: 'project',
-      trigger: 'recurring',
-      chatCount: 2,
-      proposedText: 'Use npm test in proj A',
-      targetKind: 'personal_pref',
-    },
-    '/proj/B': {
-      id: 'sugg-b',
-      sig: 'sig-b',
-      scope: 'project',
-      trigger: 'recurring',
-      chatCount: 2,
-      proposedText: 'Use pytest in proj B',
-      targetKind: 'personal_pref',
-    },
+  const proposalsByRepo = {
+    '/proj/A': [
+      {
+        proposalId: 'prop-a',
+        cid: 'conv-settings-1',
+        repoRoot: '/proj/A',
+        target: 'AGENTS.md',
+        why: 'Use npm test in proj A',
+        diff: '+ - Run npm test.',
+      },
+    ],
+    '/proj/B': [
+      {
+        proposalId: 'prop-b',
+        cid: 'conv-settings-1',
+        repoRoot: '/proj/B',
+        target: '.agents/rules/python.md',
+        why: 'Use pytest in proj B',
+        diff: '+ - Run pytest.',
+      },
+    ],
   };
 
   const env = withDom(
@@ -907,21 +872,20 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
           const projectName = repoRoot ? repoRoot.split('/').pop() : '';
           return {
             ok: true,
-            scope: payload?.scope === 'global' ? 'global' : 'project',
             repoRoot,
             projectName,
-            alwaysFollow: [],
-            pendingSuggestion: suggestionsByRepo[repoRoot] || null,
-            sources: [],
-            ruleHealth: [],
+            rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: `${repoRoot}/AGENTS.md`, exists: false, lineCount: 0 },
+            onDemandRules: [],
+            memory: { layer: 3, kind: 'memory', indexPath: `${repoRoot}/.agents/memory/MEMORY.md`, exists: false, topicCount: 0, recentNotes: [] },
+            recentNotes: [],
+            pendingProposals: [...(proposalsByRepo[repoRoot] || [])],
             gitProtection: repoRoot ? { repoRoot, effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' } : null,
             deterministicLocks: { present: false },
           };
         }
         if (action === 'studio.guidelines.save') {
-          const savedItem = { id: `saved-${payload.repoRoot}`, text: payload.text, sourceKind: 'personal_pref', removable: true };
-          suggestionsByRepo[payload.repoRoot] = null;
-          return { ok: true, undoId: savedItem.id, savedItem };
+          proposalsByRepo[payload.repoRoot] = [];
+          return { ok: true, proposalId: payload.proposalId, status: 'applied' };
         }
         return { ok: true };
       },
@@ -1052,15 +1016,15 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
     assert.deepEqual(detailOpenCalls, [{ view: 'working-guidelines', opts: { repoRoot: '/proj/B' } }]);
     const drawer = doc.getElementById('agy-maga-settings-drawer');
     const firstGet = rpcCalls.find((c) => c.action === 'studio.guidelines.get');
-    assert.deepEqual(firstGet?.payload, { scope: 'project', repoRoot: '/proj/B' });
+    assert.equal(firstGet?.payload?.repoRoot, '/proj/B');
     assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'B');
 
-    // 2. Saving a suggestion saves against /proj/B (NOT active workspace /proj/A)
-    drawer.querySelector('[data-ms-action="gl-save-suggestion"]').click();
+    // 2. Applying a proposal saves against /proj/B (NOT active workspace /proj/A)
+    drawer.querySelector('[data-ms-action="gl-apply-proposal"]').click();
     await flush(10);
     const saveCall = rpcCalls.find((c) => c.action === 'studio.guidelines.save');
     assert.equal(saveCall?.payload?.repoRoot, '/proj/B');
-    assert.equal(saveCall?.payload?.text, 'Use pytest in proj B');
+    assert.equal(saveCall?.payload?.proposalId, 'prop-b');
 
     // 3. Closing drawer clears guidelinesRepoOverride -> plain openDrawer('working-guidelines') loads active /proj/A
     rpcCalls.length = 0;
@@ -1068,7 +1032,7 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
     rt.openDrawer('working-guidelines');
     await flush(10);
     const reopenGet = rpcCalls.find((c) => c.action === 'studio.guidelines.get');
-    assert.deepEqual(reopenGet?.payload, { scope: 'project', repoRoot: '/proj/A' });
+    assert.equal(reopenGet?.payload?.repoRoot, '/proj/A');
     assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'A');
   } finally {
     detailView.dispose();

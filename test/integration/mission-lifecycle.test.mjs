@@ -915,7 +915,7 @@ test('Review regressions: syncAnchorsPlugin mission-guard deploy, live CLI PreTo
   const { DatabaseSync } = await import('node:sqlite');
   const missionMod = await import('../../studio/daemon/mission-service.mjs');
   const { evaluateMissionDonePredicate, testCounts } = await import('../../studio/daemon/mission-predicate.mjs');
-  const { isAnchorsPluginInstalled, syncAnchorsPlugin } = await import('../../studio/daemon/anchors-service.mjs');
+  const { isAnchorsPluginInstalled, syncAnchorsPlugin } = await import('../../studio/daemon/memory-rules-service.mjs');
 
   // 1. Anchored runner summary parsing & additive multi-suite summing (P1-3)
   assert.deepEqual(

@@ -311,7 +311,7 @@ export function createProjectWorkspaceUi(ctx) {
     actionBtns.push(
       h(
         'button',
-        { type: 'button', className: 'ag-pd-hdr-btn', 'data-ag-pd-open-guidelines': 'true', title: L('打开工作规范设置（规则、Git 保护与锁定）', 'Open Working guidelines settings') },
+        { type: 'button', className: 'ag-pd-hdr-btn', 'data-ag-pd-open-guidelines': 'true', title: L('打开工作规范设置（三层规则树、项目备忘与 Git 保护）', 'Open Working guidelines settings') },
         h('span', null, L('工作规范', 'Working guidelines'))
       )
     );

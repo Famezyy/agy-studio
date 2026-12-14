@@ -19,7 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  evaluateActionLoopPostToolUse,
+  evaluateHookEvent as evaluateAnchorHookEvent,
   evaluateLocksPreToolUse,
 } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
@@ -32,7 +32,7 @@ import {
 } from '../../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
 import { loadGitWorkflowPolicy, setGitWorkflowPolicy } from '../../studio/daemon/git-workflow-service.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
-import { createMilestoneHandoff } from '../../studio/daemon/anchors-service.mjs';
+import { createMilestoneHandoff } from '../../studio/daemon/memory-rules-service.mjs';
 import {
   AUTONOMY_PROFILE_PRESETS,
   resolveAutonomyProfileState,
@@ -197,7 +197,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
     );
     assert.equal(firstAsk.decision, 'force_ask');
 
-    evaluateActionLoopPostToolUse(
+    evaluateAnchorHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cid,
@@ -616,19 +616,11 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
     );
     const handoff = await createMilestoneHandoff(
       { cascadeId: cid, repoRoot: repo, userInitiated: true, promptOnly: true },
-      {
-        stateDir,
-        brainDir,
-        activeParentSchedulesOverride: [
-          { taskId: `${cid}/task-1219`, stepIdx: 1219, summary: 'cron `35 * * * *`', preview: 'Check Track B pod' },
-        ],
-      }
+      { stateDir, brainDir }
     );
     assert.equal(handoff.ok, true);
     assert.match(handoff.handoffPrompt, /CRITICAL_TAIL_NEXT_STEP_KEEP_ME/, 'tail-preserving digest keeps Next Steps intact');
-    assert.match(handoff.handoffPrompt, /Active Parent Schedules/, 'surfaces active parent cron for handover');
-    assert.match(handoff.handoffPrompt, /task-1219/);
-    assert.match(handoff.handoffPrompt, /continue directly with the unfinished next step/i);
+    assert.match(handoff.handoffPrompt, /continue directly with the unfinished task/i);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });

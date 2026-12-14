@@ -2,7 +2,7 @@
   "maga-anchors": {
     "PreToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|schedule|invoke_subagent|send_message|swarm|call_mcp_tool",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|schedule|manage_task|invoke_subagent|send_message|swarm|call_mcp_tool|anchor|mcp_maga-anchors_anchor|mcp_maga-anchors_maga-anchors_anchor|default_api:mcp_maga-anchors_maga-anchors_anchor|memory_note|mcp_maga-anchors_memory_note|mcp_maga-anchors_maga-anchors_memory_note|default_api:mcp_maga-anchors_maga-anchors_memory_note|rule_propose|mcp_maga-anchors_rule_propose|mcp_maga-anchors_maga-anchors_rule_propose|default_api:mcp_maga-anchors_maga-anchors_rule_propose",
         "hooks": [
           {
             "type": "command",
@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|schedule|manage_task|anchor_record|mcp_maga-anchors_anchor_record|mcp_maga-anchors_maga-anchors_anchor_record|default_api:mcp_maga-anchors_maga-anchors_anchor_record|call_mcp_tool",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|schedule|manage_task|invoke_subagent|send_message|swarm|call_mcp_tool|anchor|mcp_maga-anchors_anchor|mcp_maga-anchors_maga-anchors_anchor|default_api:mcp_maga-anchors_maga-anchors_anchor|memory_note|mcp_maga-anchors_memory_note|mcp_maga-anchors_maga-anchors_memory_note|default_api:mcp_maga-anchors_maga-anchors_memory_note|rule_propose|mcp_maga-anchors_rule_propose|mcp_maga-anchors_maga-anchors_rule_propose|default_api:mcp_maga-anchors_maga-anchors_rule_propose",
         "hooks": [
           {
             "type": "command",

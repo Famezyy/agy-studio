@@ -1,6 +1,7 @@
 <!-- BEGIN maga-anchors-rule -->
-## Session Memory (`maga-anchors`)
-- **`anchor_record`** (at most once per turn; durable facts NOT in `AGENTS.md`): `user_veto`, `verified_dead_end` (`scope: "repo"` if cross-session), or `quant_anchor`. Write `statement` as one concise sentence in the user's language (no raw log fragments), and put rationale, constraints, `tried`/`why_failed`/`reopen_if`, and `evidence_ref` in `detail` and structured fields. Never log routine edits, typos, or micro-steps.
-- **`milestone_record`** (major stage kickoff/completion only; 3–8 stages per session): upsert coarse cross-turn milestones via a stable `stage_key` (`active` -> `done`) with a concise user-language `title` naming concrete subject + outcome (no bare workflow verbs) and deliverables/commits/metrics in `detail`.
-- **`mission_propose`** (only after agreeing on a plan when the user asks to execute it continuously/persistently): submit `goal`, deterministic `verify_command`, `owned_files`, optional `read_only_test_paths`, and distilled `plan_summary`/`decisions`/`rejected_options`/`constraints`/`acceptance_criteria`; the daemon verifies baseline tests and surfaces a 1-click Desktop confirmation card (never auto-arms).
+## Unified Memory & Rules (`maga-anchors`)
+- **`anchor`** (`veto` | `dead_end` | `quant`): Record high-signal session decisions, falsified dead-ends, or locked target metrics not already in `AGENTS.md` so they survive `/compact` across worktrees and nested sub-repos. Skip routine progress steps.
+- **`memory_note`** (`topic`, `text`; `<= 3`/session): Append verified repo/env quirks or cross-session dead-ends to `.agents/memory/<topic>.md` (indexed in `MEMORY.md`) and mention the noted path with undo transparency at the end of your reply.
+- **`rule_propose`** (`target`, `diff`, `why`): When the user states a durable workflow/conduct correction, propose a 1–3 line patch to `AGENTS.md` or `.agents/rules/<topic>.md` for 1-click user confirmation—never silently mutate rule files. <!-- why: 2026-12-15 cid:3a206201 zero-silent-rule-mutation -->
+- **`mission_propose`** (`goal`, `verify_command`, `owned_files`, context packet): Only after agreeing on a plan when the user asks to run it continuously/persistently, propose a verified contract so Desktop surfaces a 1-click Arm confirmation card (never auto-arms).
 <!-- END maga-anchors-rule -->

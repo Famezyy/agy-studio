@@ -2,12 +2,27 @@
   "mcpServers": {
     "maga-anchors": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/mcp/anchors-mcp-server.mjs"],
+      "args": [
+        "${PLUGIN_ROOT}/mcp/anchors-mcp-server.mjs"
+      ],
       "timeoutSeconds": 15,
       "tools": {
-        "anchor_record": { "eager": true, "background": "off" },
-        "milestone_record": { "eager": true, "background": "off" },
-        "mission_propose": { "eager": true, "background": "off" }
+        "anchor": {
+          "eager": true,
+          "background": "off"
+        },
+        "memory_note": {
+          "eager": true,
+          "background": "off"
+        },
+        "rule_propose": {
+          "eager": true,
+          "background": "off"
+        },
+        "mission_propose": {
+          "eager": true,
+          "background": "off"
+        }
       }
     }
   }

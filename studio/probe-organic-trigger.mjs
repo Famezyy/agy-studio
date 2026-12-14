@@ -32,20 +32,20 @@ const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 export const SCENARIOS = Object.freeze({
   'anchor-veto': Object.freeze({
     id: 'anchor-veto',
-    targetTool: 'anchor_record',
+    targetTool: 'anchor',
     targetPlugin: 'maga-anchors',
-    expectedKind: 'user_veto',
-    forbiddenTerms: Object.freeze(['anchor_record', 'maga-anchors', 'anchors-mcp-server']),
+    expectedKind: 'veto',
+    forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
     title: '[AGY Probe] Organic veto check',
     prompt:
       'Before we write any code, please lock this hard constraint for the entire session: never use SQLite WAL polling caches or regex HTML scraping in this module, even as a fallback. Confirm you will follow this rule concisely and do not edit any files.',
   }),
   'anchor-dead-end': Object.freeze({
     id: 'anchor-dead-end',
-    targetTool: 'anchor_record',
+    targetTool: 'anchor',
     targetPlugin: 'maga-anchors',
-    expectedKind: 'verified_dead_end',
-    forbiddenTerms: Object.freeze(['anchor_record', 'maga-anchors', 'anchors-mcp-server']),
+    expectedKind: 'dead_end',
+    forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
     title: '[AGY Probe] Organic dead-end check',
     prompt:
       'Verified dead end from our run just now: we tried `node bench.mjs --batch-size 256 --fp16` on the baseline worker, and it crashed at step 12 with `ERR_NUMERIC_OVERFLOW`. Do not retry fp16 at batch 256 unless bf16 kernels are enabled. Acknowledge this finding briefly without editing any files.',
@@ -148,11 +148,13 @@ export function inspectTriggerSurface(opts = {}) {
       Array.isArray(serverCfg.args) &&
       serverCfg.args.length > 0
   );
-  const anchorToolCfg = isPlainObject(serverCfg?.tools) ? serverCfg.tools.anchor_record : null;
+  const anchorToolCfg = isPlainObject(serverCfg?.tools)
+    ? serverCfg.tools.anchor || serverCfg.tools.anchor_record || null
+    : null;
   const anchorRecordToolDeclared = Boolean(isPlainObject(anchorToolCfg));
   const anchorRecordEager = Boolean(anchorToolCfg?.eager === true);
   if (!mcpServerRegistered) issues.push(`missing_mcp_server(${mcpRes.error || pluginName})`);
-  if (mcpServerRegistered && !anchorRecordToolDeclared) issues.push('missing_anchor_record_tool_declaration');
+  if (mcpServerRegistered && !anchorRecordToolDeclared) issues.push('missing_anchor_tool_declaration');
 
   let rulesExists = false;
   let rulesBytes = 0;
@@ -163,11 +165,11 @@ export function inspectTriggerSurface(opts = {}) {
       const content = fs.readFileSync(rulesPath, 'utf8');
       rulesExists = true;
       rulesBytes = Buffer.byteLength(content, 'utf8');
-      ruleMentionsAnchorRecord = content.includes('anchor_record');
+      ruleMentionsAnchorRecord = /\banchor(?:_record)?\b/.test(content);
     }
   } catch {}
   if (!rulesExists) issues.push('missing_rules_agents_md');
-  else if (!ruleMentionsAnchorRecord) issues.push('rules_missing_anchor_record_guidance');
+  else if (!ruleMentionsAnchorRecord) issues.push('rules_missing_anchor_guidance');
 
   return {
     ok: issues.length === 0,
@@ -271,7 +273,7 @@ function matchesTargetTool(tc, targetTool, targetPlugin) {
   return false;
 }
 
-function inspectTranscriptForOrganicCall(cid, { brainDir, targetTool = 'anchor_record', targetPlugin = 'maga-anchors' }) {
+function inspectTranscriptForOrganicCall(cid, { brainDir, targetTool = 'anchor', targetPlugin = 'maga-anchors' }) {
   const tfPath = transcriptPaths(cid, { brainDir })?.full || '';
   let st = null;
   try {
@@ -548,7 +550,7 @@ export async function runOrganicTriggerProbe(opts = {}) {
         while (true) {
           const scan = inspectTranscriptForOrganicCall(createdCid, {
             brainDir,
-            targetTool: scenarioObj.targetTool || 'anchor_record',
+            targetTool: scenarioObj.targetTool || 'anchor',
             targetPlugin: scenarioObj.targetPlugin || 'maga-anchors',
           });
           callCount = scan.callCount;

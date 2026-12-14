@@ -632,7 +632,7 @@ export function getDesktopPhase2Scenarios(
         const meta = { ...l1Info, hasEmbeddedAppearance };
         const assertions = [
           mkAssert('native settings nav item mounted and relabeled to AGY Studio', l1Info.navLabel === 'AGY Studio', { selector: '#ag-claude-ux-settings-nav', detail: meta }),
-          mkAssert('embedded settings renders in is-page mode without drawer chrome collision', l1Info.isPageMode && !l1Info.hasDrawerCloseBtn && !l1Info.drawerOpen && l1Info.catCount === 5, { selector: '#ag-claude-ux-settings-panel #agy-maga-settings-root', detail: meta }),
+          mkAssert('embedded settings renders in is-page mode without drawer chrome collision', l1Info.isPageMode && !l1Info.hasDrawerCloseBtn && !l1Info.drawerOpen && l1Info.catCount === 6, { selector: '#ag-claude-ux-settings-panel #agy-maga-settings-root', detail: meta }),
           mkAssert('drill-down inside native embedded settings works cleanly', hasEmbeddedAppearance, { selector: '#ag-claude-ux-settings-panel .agy-ap-preview', detail: meta }),
         ];
         return finishScenario({ findings: [...(a1?.findings || []), ...(a2?.findings || [])] }, assertions, screenshots, [], meta);
