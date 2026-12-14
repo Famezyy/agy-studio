@@ -1,15 +1,18 @@
 /**
  * Pure-DOM Hard-Problem `/boost` Escalation Card & Native Slash Dispatcher (`studio/modules/boost-escalate-card.mjs`).
  */
+import { messageChunk, scopeItem } from '../../user/src/core/runtime-ctx.mjs';
+import { hasDocument, isArray, isCallable, isRecord, trimText } from '../core/env.mjs';
+import { appendNode, reactFiberKey } from '../core/dom.mjs';
 import { makeOwnEl } from '../core/composer-dom.mjs';
 
 export function findAgentPropsWithSlash(box) {
-  if (!box || typeof box !== 'object') return null;
-  const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
+  if (!isRecord(box)) return null;
+  const fk = reactFiberKey(box);
   let fiber = fk ? box[fk] : null;
   for (let i = 0; i < 120 && fiber; i += 1, fiber = fiber.return) {
     const p = fiber.memoizedProps;
-    if (p && typeof p.handleSubmit === 'function' && Array.isArray(p.slashCommandItems)) return p;
+    if (isCallable(p?.handleSubmit) && isArray(p.slashCommandItems)) return p;
   }
   return null;
 }
@@ -25,33 +28,19 @@ export const hasNativeBoostSlashCommand = (box) => Boolean(findBoostSlashCommand
 export function dispatchNativeBoostSlash(box, briefText = '') {
   const found = findBoostSlashCommandDef(box);
   if (!found) return false;
-  const cleanBrief = String(briefText || '').trim();
+  const cleanBrief = trimText(briefText);
   const submitItems = [
-    {
-      $typeName: 'exa.codeium_common_pb.TextOrScopeItem',
-      chunk: {
-        case: 'item',
-        value: {
-          $typeName: 'exa.codeium_common_pb.ContextScopeItem',
-          scopeItem: {
-            case: 'slashCommand',
-            value: {
-              $typeName: 'exa.codeium_common_pb.SlashCommandScopeItem',
-              argumentValues: {},
-              info: found.boostDef.info,
-            },
-          },
-        },
-      },
-    },
-    { $typeName: 'exa.codeium_common_pb.TextOrScopeItem', chunk: { case: 'text', value: cleanBrief ? ` ${cleanBrief}` : ' ' } },
+    messageChunk('item', scopeItem('slashCommand', {
+      $typeName: 'exa.codeium_common_pb.SlashCommandScopeItem',
+      argumentValues: {},
+      info: found.boostDef.info,
+    })),
+    messageChunk('text', cleanBrief ? ` ${cleanBrief}` : ' '),
   ];
   try {
     Promise.resolve(found.agentProps.handleSubmit(submitItems, [], () => {})).catch(() => {});
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function computeBoostCardSig(prop, boostState) {
@@ -83,7 +72,7 @@ export function appendBoostEscalateCardToFragment(
   const effectiveBrief = String(boostState.draft !== undefined && boostState.draft !== null ? boostState.draft : boostState.brief || '');
   if (boostState.editing) {
     let textarea = boostState.textareaEl;
-    const doc = frag.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const doc = frag.ownerDocument || (hasDocument() ? document : null);
     if (!textarea && doc) {
       textarea = makeOwnEl('textarea', 'agy-am-input agy-am-textarea agy-boost-textarea', null, {
         doc, rows: 4, maxlength: 2000, 'data-agy-boost-input': cid || '', onInput: () => onDraftChange?.(textarea.value),
@@ -94,10 +83,10 @@ export function appendBoostEscalateCardToFragment(
       textarea.disabled = Boolean(boostState.sending);
       textarea.placeholder = tr('输入或微调给 /boost 的上下文简报…', 'Edit distilled /boost brief…');
       if ((!doc || doc.activeElement !== textarea) && textarea.value !== effectiveBrief) textarea.value = effectiveBrief;
-      card.appendChild(textarea);
+      appendNode(card, textarea);
     }
   } else {
-    card.appendChild(makeOwnEl(
+    appendNode(card, makeOwnEl(
       'div', 'agy-boost-preview',
       boostState.loading && !effectiveBrief
         ? tr('正在蒸馏故障上下文简报…', 'Distilling failure context brief…')
@@ -105,7 +94,7 @@ export function appendBoostEscalateCardToFragment(
     ));
   }
 
-  if (boostState.error) card.appendChild(makeOwnEl('div', 'agy-am-warn-note', boostState.error));
+  if (boostState.error) appendNode(card, makeOwnEl('div', 'agy-am-warn-note', boostState.error));
 
   const mkBtn = (cls, lbl, action, disabled = false) =>
     makeOwnEl('button', `agy-am-btn ${cls}`, lbl, { 'data-agy-auto-action': action, disabled: Boolean(disabled) });
@@ -116,7 +105,7 @@ export function appendBoostEscalateCardToFragment(
     mkBtn('is-ghost', tr('改用审查', 'Review'), 'review', isRunning || boostState.sending),
     mkBtn('is-ghost', tr('忽略', 'Dismiss'), 'dismiss-review')
   );
-  card.appendChild(row);
-  frag.appendChild(card);
+  appendNode(card, row);
+  appendNode(frag, card);
   return card;
 }

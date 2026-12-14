@@ -3,6 +3,10 @@
  * Used by Projects Detail / Scheduled Tasks modal and the Settings FX Orchestrator bridge.
  * (Legacy standalone #ag-claude-model-popover UI has been retired cleanly.)
  */
+import { elementById, findOne, hasAttr, pageElement, reactFiberKey, readAttr, ATTR_ARIA_LABEL, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, UI_AG_PD_MODEL_BTN } from '../../../studio/core/dom.mjs';
+import {
+  findHostProvider, isPrefStore, asList, asText, isArray, isCallable, isRecord, isString, lowerText, trimText,
+} from '../../../studio/core/env.mjs';
 export function createModelApi(rt) {
   const { L, later, state } = rt;
 
@@ -19,25 +23,19 @@ export function createModelApi(rt) {
   let executorRolesFetchInFlight = false;
   let executorRolesLastTryTs = 0;
 
-  function displayEffortLabel(effort) {
-    return (effort && EFFORT_DISPLAY[effort]) || effort;
-  }
+  function displayEffortLabel(effort) { return (effort && EFFORT_DISPLAY[effort]) || effort; }
 
   function isOrchestratorModelOpt(opt) {
     if (!opt) return false;
-    const id = typeof opt.modelId === 'string' ? opt.modelId : '';
+    const id = isString(opt.modelId) ? opt.modelId : '';
     if (
-      id === 'gemini-pro-coordinator' ||
-      id === 'gemini-pro-orchestrator' ||
-      id.startsWith('gemini-pro-orchestrator-')
-    ) {
-      return true;
-    }
-    return /orchestrator|编排器/i.test(String(opt.label || ''));
+      id === 'gemini-pro-coordinator' || id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')
+    ) { return true; }
+    return /orchestrator|编排器/i.test(asText(opt.label));
   }
 
   function parseModelLabelEffort(rawLabel) {
-    const normalizedLabel = String(rawLabel || '')
+    const normalizedLabel = asText(rawLabel)
       .replace(/编排器\s*\(([^)]+)\)/g, 'Orchestrator ($1)')
       .replace(/\s*\(Extra High\)\s*$/i, ' (XHigh)');
     const m = normalizedLabel.match(EFFORT_LABEL_RE);
@@ -64,7 +62,7 @@ export function createModelApi(rt) {
   }
 
   function pickVariantForFamily(fam, desiredEffort) {
-    if (!fam || !Array.isArray(fam.variants) || !fam.variants.length) return null;
+    if (!fam || !isArray(fam.variants) || !fam.variants.length) return null;
     if (desiredEffort) {
       const exact = fam.variants.find((v) => v.effort === desiredEffort);
       if (exact) return exact;
@@ -73,7 +71,7 @@ export function createModelApi(rt) {
         if (high) return high;
       }
     }
-    if (/\bneon\b/i.test(String(fam.baseName || fam.title || fam.name || fam.base || fam.variants[0]?.opt?.label || ''))) {
+    if (/\bneon\b/i.test(asText(fam.baseName || fam.title || fam.name || fam.base || fam.variants[0]?.opt?.label))) {
       const high = fam.variants.find((v) => v.effort === 'High');
       if (high) return high;
     }
@@ -82,12 +80,9 @@ export function createModelApi(rt) {
   }
 
   function matchPlannerFromTriggerText(rawText, planners) {
-    let txt = String(rawText || '').trim().replace(/\s+/g, ' ');
+    let txt = trimText(rawText).replace(/\s+/g, ' ');
     if (!txt) return null;
-    txt = txt
-      .replace(/^Select model,\s*current:\s*/i, '')
-      .replace(/\s*·\s*[^·]*$/, '')
-      .trim();
+    txt = txt .replace(/^Select model,\s*current:\s*/i, '') .replace(/\s*·\s*[^·]*$/, '') .trim();
     if (!/^(?:Orchestrator|编排器)\s+/i.test(txt)) return null;
     txt = txt.replace(/^(?:Orchestrator|编排器)\s+/i, '').trim();
     const m = txt.match(/^(.*?)\s+(Low|Medium|High|Extra High|XHigh|Extra|Max)$/i);
@@ -106,15 +101,15 @@ export function createModelApi(rt) {
   }
 
   function resolveActiveOrchestratorPlanner(api, planners) {
-    if (!Array.isArray(planners) || !planners.length) return null;
+    if (!isArray(planners) || !planners.length) return null;
     const pickVal = api && api.orchestratorPick ? api.orchestratorPick.model : undefined;
     if (pickVal && pickVal !== 0) {
       const byPick = planners.find((p) => p.value === pickVal);
       if (byPick) return byPick;
     }
-    const nativeBtn = document.querySelector('button[data-testid="model-selector-trigger"]');
+    const nativeBtn = pageElement(SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     if (nativeBtn) {
-      const candidates = [nativeBtn.getAttribute('aria-label'), nativeBtn.textContent];
+      const candidates = [readAttr(nativeBtn, ATTR_ARIA_LABEL), nativeBtn.textContent];
       for (const raw of candidates) {
         const matched = matchPlannerFromTriggerText(raw, planners);
         if (matched) return matched;
@@ -135,22 +130,22 @@ export function createModelApi(rt) {
   }
 
   function matchModelBaseId(modelId, baseIds) {
-    if (typeof modelId !== 'string' || !modelId || !Array.isArray(baseIds) || !baseIds.length) return false;
+    if (!isString(modelId) || !modelId || !isArray(baseIds) || !baseIds.length) return false;
     const lower = modelId.toLowerCase();
     return baseIds.some((base) => {
-      const b = String(base || '').trim().toLowerCase();
+      const b = lowerText(base);
       return Boolean(b && (lower === b || lower.startsWith(`${b}-`)));
     });
   }
 
   function synthesizeReduxOrchestratorPlanners(modelOptions, orchOpts) {
-    if (!Array.isArray(modelOptions) || !modelOptions.length) return [];
-    if (!Array.isArray(orchOpts) || !orchOpts.length) return [];
+    if (!isArray(modelOptions) || !modelOptions.length) return [];
+    if (!isArray(orchOpts) || !orchOpts.length) return [];
     const usableNonOrch = modelOptions.filter((o) => o && !o.disabled && !isOrchestratorModelOpt(o));
     if (!usableNonOrch.length) return [];
 
     // 1. Prefer cached native planner list re-bound to fresh Redux option objects
-    if (cachedNativeMeta && Array.isArray(cachedNativeMeta.orchestratorPlanners) && cachedNativeMeta.orchestratorPlanners.length) {
+    if (isArray(cachedNativeMeta?.orchestratorPlanners) && cachedNativeMeta.orchestratorPlanners.length) {
       const byVal = new Map();
       const byLabel = new Map();
       for (const o of usableNonOrch) {
@@ -162,17 +157,14 @@ export function createModelApi(rt) {
       for (const p of cachedNativeMeta.orchestratorPlanners) {
         if (!p) continue;
         const hit = (p.value !== undefined && byVal.get(p.value)) || (p.label && byLabel.get(p.label)) || null;
-        if (hit && !seen.has(hit)) {
-          seen.add(hit);
-          rebound.push(hit);
-        }
+        if (hit && !seen.has(hit)) { seen.add(hit); rebound.push(hit); }
       }
       if (rebound.length) return rebound;
     }
 
     // 2. Exact match from Mendel orchestrator-model-roles.orchestrators
     ensureOrchestratorRolesLoaded();
-    if (Array.isArray(cachedOrchestratorRoleBaseIds) && cachedOrchestratorRoleBaseIds.length) {
+    if (isArray(cachedOrchestratorRoleBaseIds) && cachedOrchestratorRoleBaseIds.length) {
       const byMendel = usableNonOrch.filter((o) => matchModelBaseId(o.modelId, cachedOrchestratorRoleBaseIds));
       if (byMendel.length) return byMendel;
     }
@@ -182,9 +174,9 @@ export function createModelApi(rt) {
     //    while excluding known executors (Hydrogen / Flash / Sonnet / GPT-OSS / Mendel executors).
     const advertisedTokens = new Set();
     for (const o of orchOpts) {
-      const m = String(o.label || '').match(/\(([^)]+)\)/);
+      const m = asText(o.label).match(/\(([^)]+)\)/);
       if (m && m[1]) advertisedTokens.add(m[1].trim().toLowerCase());
-      const idMatch = String(o.modelId || '').match(/^gemini-pro-orchestrator-(.+)$/i);
+      const idMatch = asText(o.modelId).match(/^gemini-pro-orchestrator-(.+)$/i);
       if (idMatch && idMatch[1]) advertisedTokens.add(idMatch[1].trim().toLowerCase());
     }
     const isLikelyExecutor = (o) =>
@@ -205,19 +197,17 @@ export function createModelApi(rt) {
   function getReduxCascadeConfigData() {
     try {
       const resolver = rt.projects?.resolveProjectsStoreAndBindings;
-      const { store } = typeof resolver === 'function' ? resolver() : { store: null };
-      if (!store || typeof store.getState !== 'function') return { store: null, st: null, cfgData: null };
+      const { store } = isCallable(resolver) ? resolver() : { store: null };
+      if (!store || !isCallable(store.getState)) return { store: null, st: null, cfgData: null };
       const st = store.getState();
-      const cfgData = (st && st.userStatus && st.userStatus.cascadeModelConfigData) || null;
+      const cfgData = (st?.userStatus?.cascadeModelConfigData) || null;
       return { store, st, cfgData };
-    } catch {
-      return { store: null, st: null, cfgData: null };
-    }
+    } catch { return { store: null, st: null, cfgData: null }; }
   }
 
   function computeReduxOptionsSignature(cfgData) {
-    if (!cfgData || typeof cfgData !== 'object') return '';
-    const rawCfgs = Array.isArray(cfgData.clientModelConfigs) ? cfgData.clientModelConfigs : [];
+    if (!isRecord(cfgData)) return '';
+    const rawCfgs = asList(cfgData.clientModelConfigs);
     const labels = [];
     for (const c of rawCfgs) {
       if (c && c.label) labels.push(String(c.label));
@@ -230,9 +220,7 @@ export function createModelApi(rt) {
   function invalidateNativeMetaIfReduxChanged(cfgData, hasStore = true) {
     if (!hasStore) return '';
     const sig = computeReduxOptionsSignature(cfgData);
-    if (cachedNativeMeta && cachedNativeMeta.reduxSig !== sig) {
-      cachedNativeMeta = null;
-    }
+    if (cachedNativeMeta && cachedNativeMeta.reduxSig !== sig) { cachedNativeMeta = null; }
     return sig;
   }
 
@@ -242,7 +230,7 @@ export function createModelApi(rt) {
       if (!store) return null;
       invalidateNativeMetaIfReduxChanged(cfgData, true);
       const rawCfgs = (cfgData && cfgData.clientModelConfigs) || [];
-      if (!Array.isArray(rawCfgs) || rawCfgs.length === 0) return null;
+      if (!isArray(rawCfgs) || rawCfgs.length === 0) return null;
       const modelOptions = [];
       for (const c of rawCfgs) {
         if (!c || !c.label) continue;
@@ -252,27 +240,21 @@ export function createModelApi(rt) {
           value: val,
           modelId: c.modelId || '',
           disabled: Boolean(c.disabled),
-          tagTitle: typeof c.tagTitle === 'string' ? c.tagTitle : '',
-          tagDescription: typeof c.tagDescription === 'string' ? c.tagDescription : '',
+          tagTitle: isString(c.tagTitle) ? c.tagTitle : '',
+          tagDescription: isString(c.tagDescription) ? c.tagDescription : '',
         });
       }
       if (!modelOptions.length) return null;
       const rawCustom =
-        st && st.customModels && Array.isArray(st.customModels.models)
+        st && st.customModels && isArray(st.customModels.models)
           ? st.customModels.models
-          : Array.isArray(st && st.customModels)
-            ? st.customModels
-            : [];
+          : isArray(st && st.customModels) ? st.customModels : [];
       const customModels = rawCustom
         .filter((c) => c && c.label)
         .map((c) => ({
-          label: c.label,
-          value: c.value,
-          modelId: c.modelId || '',
-          customLabel: c.label,
-          disabled: Boolean(c.disabled),
+          label: c.label, value: c.value, modelId: c.modelId || '', customLabel: c.label, disabled: Boolean(c.disabled),
         }));
-      const def = (st && st.modelSelection && st.modelSelection.default) || null;
+      const def = (st?.modelSelection?.default) || null;
       const defVal = def && def.model;
       const selectedModel =
         (def && def.customLabel ? customModels.find((m) => m.value === defVal && m.label === def.customLabel) : null) ||
@@ -280,19 +262,19 @@ export function createModelApi(rt) {
         customModels.find((m) => m.value === defVal) ||
         modelOptions.find((m) => !m.disabled) ||
         modelOptions[0];
-      const orchMap = (st && st.modelSelection && st.modelSelection.orchestratorByConversation) || {};
+      const orchMap = (st?.modelSelection?.orchestratorByConversation) || {};
       const hasDraftOrchPick = orchMap[''] !== undefined;
       const draftOrchModel = hasDraftOrchPick ? orchMap[''] : 0;
 
       // Build groups in native shape ({ title, options }) so model_picker always resolves hostRoot
       const optByLabel = new Map(modelOptions.map((o) => [o.label, o]));
-      const rawSortGroups = cfgData && Array.isArray(cfgData.clientModelSorts) ? cfgData.clientModelSorts[0]?.groups : null;
+      const rawSortGroups = isArray(cfgData?.clientModelSorts) ? cfgData.clientModelSorts[0]?.groups : null;
       const reduxGroups =
-        Array.isArray(rawSortGroups) && rawSortGroups.length
+        isArray(rawSortGroups) && rawSortGroups.length
           ? rawSortGroups
               .map((g) => ({
-                title: g && typeof g.groupName === 'string' ? g.groupName : '',
-                options: (Array.isArray(g && g.modelLabels) ? g.modelLabels : [])
+                title: g && isString(g.groupName) ? g.groupName : '',
+                options: (isArray(g && g.modelLabels) ? g.modelLabels : [])
                   .map((lbl) => optByLabel.get(lbl))
                   .filter(Boolean),
               }))
@@ -327,7 +309,7 @@ export function createModelApi(rt) {
         orchestratorPick: {
           model: draftOrchModel,
           select: (modelVal) => {
-            if (modelVal === undefined || typeof store.dispatch !== 'function') return;
+            if (modelVal === undefined || !isCallable(store.dispatch)) return;
             store.dispatch({
               type: 'modelSelection/orchestratorModelPicked',
               payload: { model: modelVal },
@@ -335,7 +317,7 @@ export function createModelApi(rt) {
           },
         },
         setSelectedModel: (opt) => {
-          if (!opt || opt.value === undefined || typeof store.dispatch !== 'function') return;
+          if (!opt || opt.value === undefined || !isCallable(store.dispatch)) return;
           store.dispatch({
             type: 'modelSelection/modelPicked',
             payload: {
@@ -345,41 +327,39 @@ export function createModelApi(rt) {
           });
         },
       };
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
 
   function snapshotNativeMeta(nativeApi) {
-    if (!nativeApi || typeof nativeApi !== 'object') return;
-    const hasGroups = Array.isArray(nativeApi.groups) && nativeApi.groups.length > 0;
-    const hasPlanners = Array.isArray(nativeApi.orchestratorPlanners) && nativeApi.orchestratorPlanners.length > 0;
-    if (!hasGroups && !hasPlanners && !Array.isArray(nativeApi.modelOptions)) return;
+    if (!isRecord(nativeApi)) return;
+    const hasGroups = isArray(nativeApi.groups) && nativeApi.groups.length > 0;
+    const hasPlanners = isArray(nativeApi.orchestratorPlanners) && nativeApi.orchestratorPlanners.length > 0;
+    if (!hasGroups && !hasPlanners && !isArray(nativeApi.modelOptions)) return;
     const { store, cfgData } = getReduxCascadeConfigData();
     const reduxSig = store ? computeReduxOptionsSignature(cfgData) : cachedNativeMeta?.reduxSig || '';
     const prev = cachedNativeMeta && cachedNativeMeta.reduxSig === reduxSig ? cachedNativeMeta : {};
     cachedNativeMeta = {
       reduxSig,
       groups: hasGroups ? nativeApi.groups : prev.groups,
-      modelSorts: Array.isArray(nativeApi.modelSorts) && nativeApi.modelSorts.length ? nativeApi.modelSorts : prev.modelSorts,
+      modelSorts: isArray(nativeApi.modelSorts) && nativeApi.modelSorts.length ? nativeApi.modelSorts : prev.modelSorts,
       bestOfNConfig: nativeApi.bestOfNConfig ?? prev.bestOfNConfig,
       orchestratorPlanners: hasPlanners ? nativeApi.orchestratorPlanners : prev.orchestratorPlanners,
       orchestratorPlannerIndex: nativeApi.orchestratorPlannerIndex ?? prev.orchestratorPlannerIndex,
       orchestratorDefaultPlanner: nativeApi.orchestratorDefaultPlanner || prev.orchestratorDefaultPlanner || null,
-      modelOptions: Array.isArray(nativeApi.modelOptions) && nativeApi.modelOptions.length ? nativeApi.modelOptions : prev.modelOptions,
+      modelOptions: isArray(nativeApi.modelOptions) && nativeApi.modelOptions.length ? nativeApi.modelOptions : prev.modelOptions,
     };
   }
 
   function discoverModelSelectorApi(btnEl) {
     const { store: reduxStore, cfgData: reduxCfgData } = getReduxCascadeConfigData();
     invalidateNativeMetaIfReduxChanged(reduxCfgData, Boolean(reduxStore));
-    const isProjectTrigger = Boolean(btnEl && btnEl.hasAttribute && btnEl.hasAttribute('data-ag-pd-model-trigger'));
-    const nativeBtn = document.querySelector('button[data-testid="model-selector-trigger"]');
+    const isProjectTrigger = Boolean(btnEl && btnEl.hasAttribute && hasAttr(btnEl, 'data-ag-pd-model-trigger'));
+    const nativeBtn = pageElement(SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     const isValidApi = (obj) =>
-      Boolean(obj && typeof obj === 'object' && typeof obj.setSelectedModel === 'function' && Array.isArray(obj.modelOptions) && obj.modelOptions.length > 0);
+      Boolean(obj && typeof obj === 'object' && isCallable(obj.setSelectedModel) && isArray(obj.modelOptions) && obj.modelOptions.length > 0);
     const readNativeApi = (btn) => {
       if (!btn) return null;
-      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
+      const fk = reactFiberKey(btn);
       let f = fk ? btn[fk] : null;
       if (f && f.alternate) {
         let root = f;
@@ -403,7 +383,7 @@ export function createModelApi(rt) {
       if (reduxApi) {
         const metaSrc = nativeApi || cachedNativeMeta;
         const enrichOptions = (baseOptions, refOptions) => {
-          if (!Array.isArray(refOptions) || !refOptions.length) return baseOptions;
+          if (!isArray(refOptions) || !refOptions.length) return baseOptions;
           const refByVal = new Map();
           const refByLabel = new Map();
           for (const opt of refOptions) {
@@ -413,14 +393,12 @@ export function createModelApi(rt) {
           }
           return baseOptions.map((opt) => {
             const nat =
-              (opt.value !== undefined && refByVal.get(opt.value)) ||
-              (opt.label && refByLabel.get(opt.label)) ||
-              null;
+              (opt.value !== undefined && refByVal.get(opt.value)) || (opt.label && refByLabel.get(opt.label)) || null;
             return nat
               ? {
                   ...opt,
-                  tagTitle: typeof nat.tagTitle === 'string' ? nat.tagTitle : opt.tagTitle || '',
-                  tagDescription: typeof nat.tagDescription === 'string' ? nat.tagDescription : opt.tagDescription || '',
+                  tagTitle: isString(nat.tagTitle) ? nat.tagTitle : opt.tagTitle || '',
+                  tagDescription: isString(nat.tagDescription) ? nat.tagDescription : opt.tagDescription || '',
                   isDisabled: Boolean(nat.isDisabled),
                   isAvailable: nat.isAvailable !== false,
                   isHidden: Boolean(nat.isHidden),
@@ -430,19 +408,18 @@ export function createModelApi(rt) {
         };
         const enrichedOptions = metaSrc ? enrichOptions(reduxApi.modelOptions, metaSrc.modelOptions) : reduxApi.modelOptions;
         const mergedGroups =
-          (Array.isArray(nativeApi?.groups) && nativeApi.groups.length && nativeApi.groups) ||
-          (Array.isArray(cachedNativeMeta?.groups) && cachedNativeMeta.groups.length && cachedNativeMeta.groups) ||
+          (isArray(nativeApi?.groups) && nativeApi.groups.length && nativeApi.groups) ||
+          (isArray(cachedNativeMeta?.groups) && cachedNativeMeta.groups.length && cachedNativeMeta.groups) ||
           reduxApi.groups;
         const mergedPlanners =
-          (Array.isArray(nativeApi?.orchestratorPlanners) && nativeApi.orchestratorPlanners.length && nativeApi.orchestratorPlanners) ||
+          (isArray(nativeApi?.orchestratorPlanners) && nativeApi.orchestratorPlanners.length && nativeApi.orchestratorPlanners) ||
           reduxApi.orchestratorPlanners;
         const mergedDefaultPlanner =
-          nativeApi?.orchestratorDefaultPlanner ||
-          reduxApi.orchestratorDefaultPlanner ||
+          nativeApi?.orchestratorDefaultPlanner || reduxApi.orchestratorDefaultPlanner ||
           cachedNativeMeta?.orchestratorDefaultPlanner ||
           null;
         const mergedModelSorts =
-          (Array.isArray(nativeApi?.modelSorts) && nativeApi.modelSorts.length && nativeApi.modelSorts) ||
+          (isArray(nativeApi?.modelSorts) && nativeApi.modelSorts.length && nativeApi.modelSorts) ||
           cachedNativeMeta?.modelSorts;
         const mergedBestOfN = nativeApi?.bestOfNConfig ?? cachedNativeMeta?.bestOfNConfig;
 
@@ -453,19 +430,13 @@ export function createModelApi(rt) {
             ? reduxPick?.model ?? 0
             : (reduxPick && reduxPick.model) || (nativePick && nativePick.model) || 0;
           const mergedPick =
-            (reduxPick && typeof reduxPick.select === 'function') || (nativePick && typeof nativePick.select === 'function')
+            (isCallable(reduxPick?.select)) || (isCallable(nativePick?.select))
               ? {
                   model: mergedPickModel,
                   select: (val) => {
-                    try {
-                      if (reduxPick && typeof reduxPick.select === 'function') reduxPick.select(val);
-                    } catch {}
-                    try {
-                      if (nativePick && typeof nativePick.select === 'function') nativePick.select(val);
-                    } catch {}
-                    later(() => {
-                      syncProjectDetailModelTrigger();
-                    }, 20);
+                    try { if (isCallable(reduxPick?.select)) reduxPick.select(val); } catch {}
+                    try { if (isCallable(nativePick?.select)) nativePick.select(val); } catch {}
+                    later(() => { syncProjectDetailModelTrigger(); }, 20);
                   },
                 }
               : undefined;
@@ -484,12 +455,8 @@ export function createModelApi(rt) {
               const match = nativeApi.modelOptions.find(
                 (o) => o && ((opt.value !== undefined && o.value === opt.value) || o.label === opt.label)
               );
-              try {
-                nativeApi.setSelectedModel(match || opt);
-              } catch {}
-              later(() => {
-                syncProjectDetailModelTrigger();
-              }, 20);
+              try { nativeApi.setSelectedModel(match || opt); } catch {}
+              later(() => { syncProjectDetailModelTrigger(); }, 20);
             },
           };
         }
@@ -506,20 +473,13 @@ export function createModelApi(rt) {
             ? {
                 orchestratorPick: {
                   ...reduxApi.orchestratorPick,
-                  select: (val) => {
-                    origOrchSelect(val);
-                    later(() => {
-                      syncProjectDetailModelTrigger();
-                    }, 20);
-                  },
+                  select: (val) => { origOrchSelect(val); later(() => { syncProjectDetailModelTrigger(); }, 20); },
                 },
               }
             : {}),
           setSelectedModel: (opt) => {
             reduxApi.setSelectedModel(opt);
-            later(() => {
-              syncProjectDetailModelTrigger();
-            }, 20);
+            later(() => { syncProjectDetailModelTrigger(); }, 20);
           },
         };
       }
@@ -527,12 +487,9 @@ export function createModelApi(rt) {
       return null;
     }
 
-    if (btnEl && btnEl.matches && btnEl.matches('button[data-testid="model-selector-trigger"]')) {
+    if (btnEl && btnEl.matches && btnEl.matches(SEL_BUTTON_MODEL_SELECTOR_TRIGGER)) {
       const ownApi = readNativeApi(btnEl);
-      if (ownApi) {
-        snapshotNativeMeta(ownApi);
-        return ownApi;
-      }
+      if (ownApi) { snapshotNativeMeta(ownApi); return ownApi; }
       return buildReduxModelSelectorApi();
     }
     const candidates = [];
@@ -547,9 +504,7 @@ export function createModelApi(rt) {
 
   function buildModelCatalog(api) {
     const rawOpts = (api.modelOptions || []).filter((o) => o && !o.disabled && o.label);
-    const customOpts = Array.isArray(api.customModels)
-      ? api.customModels.filter((o) => o && !o.disabled && o.label)
-      : [];
+    const customOpts = isArray(api.customModels) ? api.customModels.filter((o) => o && !o.disabled && o.label) : [];
     const allOpts = rawOpts.concat(customOpts);
 
     const rawOrchOpts = rawOpts.filter(isOrchestratorModelOpt);
@@ -558,14 +513,11 @@ export function createModelApi(rt) {
       rawOrchOpts[0] ||
       (api.modelOptions || []).find(isOrchestratorModelOpt) ||
       null;
-    const orchPlanners = Array.isArray(api.orchestratorPlanners)
+    const orchPlanners = isArray(api.orchestratorPlanners)
       ? api.orchestratorPlanners.filter((o) => o && !o.disabled && o.label)
       : [];
     const hasDynamicOrch = Boolean(
-      orchPlanners.length > 0 &&
-      canonicalOrchOpt &&
-      api.orchestratorPick &&
-      typeof api.orchestratorPick.select === 'function'
+      orchPlanners.length > 0 && canonicalOrchOpt && api.orchestratorPick && isCallable(api.orchestratorPick.select)
     );
 
     const familyMap = new Map();
@@ -575,16 +527,11 @@ export function createModelApi(rt) {
       const baseName = parsed.baseName;
       const effort = parsed.effort;
       let fam = familyMap.get(baseName);
-      if (!fam) {
-        fam = { baseName, variants: [] };
-        familyMap.set(baseName, fam);
-      }
+      if (!fam) { fam = { baseName, variants: [] }; familyMap.set(baseName, fam); }
       fam.variants.push({ effort, opt });
     }
 
-    for (const fam of familyMap.values()) {
-      sortFamilyVariants(fam.variants);
-    }
+    for (const fam of familyMap.values()) { sortFamilyVariants(fam.variants); }
 
     const orchFamilies = [];
     if (hasDynamicOrch) {
@@ -613,17 +560,12 @@ export function createModelApi(rt) {
       .filter(isCoreGemini)
       .sort((a, b) => modelCoreRank(a.baseName) - modelCoreRank(b.baseName))
       .slice(0, 5);
-    if (!primaryFamilies.length) {
-      primaryFamilies = families.filter((f) => !isOrch(f)).slice(0, 5);
-    }
+    if (!primaryFamilies.length) { primaryFamilies = families.filter((f) => !isOrch(f)).slice(0, 5); }
 
     const primarySet = new Set(primaryFamilies);
     const nonPrimaryEntries = families
       .filter((f) => !primarySet.has(f))
-      .map((f) => ({
-        group: isOrch(f) ? 'orch' : 'other',
-        fam: f,
-      }));
+      .map((f) => ({ group: isOrch(f) ? 'orch' : 'other', fam: f }));
     const orchEntries = hasDynamicOrch ? orchFamilies.map((f) => ({ group: 'orch', fam: f })) : [];
     const moreFamilies = orchEntries
       .concat(nonPrimaryEntries)
@@ -659,8 +601,7 @@ export function createModelApi(rt) {
         for (const fam of families) {
           for (const v of fam.variants) {
             if (
-              (sel.value !== undefined && v.opt.value === sel.value) ||
-              (sel.modelId && v.opt.modelId === sel.modelId) ||
+              (sel.value !== undefined && v.opt.value === sel.value) || (sel.modelId && v.opt.modelId === sel.modelId) ||
               v.opt.label === sel.label
             ) {
               activeFamily = fam;
@@ -678,12 +619,7 @@ export function createModelApi(rt) {
       activeVariant = activeFamily.variants[0] || null;
     }
 
-    return {
-      primaryFamilies,
-      moreFamilies,
-      activeFamily,
-      activeVariant,
-    };
+    return { primaryFamilies, moreFamilies, activeFamily, activeVariant };
   }
 
   function formatProjectComposerModelParts(api) {
@@ -696,7 +632,7 @@ export function createModelApi(rt) {
         return { name, effort: eff };
       }
     }
-    const nativeBtn = document.querySelector('button[data-testid="model-selector-trigger"]');
+    const nativeBtn = pageElement(SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     const raw = nativeBtn ? (nativeBtn.textContent || '').trim().replace(/\s+/g, ' ') : '';
     if (!raw) return { name: L('默认模型', 'Default model'), effort: '' };
     const m = raw.match(/^(.*?)\s+(Low|Medium|High|Extra High|XHigh|Extra|Minimal)$/i);
@@ -705,17 +641,14 @@ export function createModelApi(rt) {
   }
 
   function syncProjectDetailModelTrigger() {
-    const pdBtn = document.getElementById('ag-pd-model-btn');
+    const pdBtn = elementById(UI_AG_PD_MODEL_BTN);
     if (!pdBtn) return;
     const api = discoverModelSelectorApi(pdBtn);
     const parts = formatProjectComposerModelParts(api);
-    const nameEl = pdBtn.querySelector('.ag-pd-model-name');
-    const effEl = pdBtn.querySelector('.ag-pd-model-effort');
+    const nameEl = findOne(pdBtn, '.ag-pd-model-name');
+    const effEl = findOne(pdBtn, '.ag-pd-model-effort');
     if (nameEl) nameEl.textContent = parts.name;
-    if (effEl) {
-      effEl.textContent = parts.effort;
-      effEl.style.display = parts.effort ? '' : 'none';
-    }
+    if (effEl) { effEl.textContent = parts.effort; effEl.style.display = parts.effort ? '' : 'none'; }
   }
 
   function applyModelSelectionOption(api, targetOpt, orchestratorPlannerOpt) {
@@ -724,7 +657,7 @@ export function createModelApi(rt) {
     const resolveStore = rt.projects?.resolveProjectsStoreAndBindings;
     if (orchestratorPlannerOpt && orchestratorPlannerOpt.value !== undefined) {
       let calledNativeOrch = false;
-      if (api && api.orchestratorPick && typeof api.orchestratorPick.select === 'function') {
+      if (api && api.orchestratorPick && isCallable(api.orchestratorPick.select)) {
         try {
           api.orchestratorPick.select(orchestratorPlannerOpt.value);
           calledNativeOrch = true;
@@ -732,8 +665,8 @@ export function createModelApi(rt) {
       }
       if (!calledNativeOrch || isReduxFallback) {
         try {
-          const { store } = typeof resolveStore === 'function' ? resolveStore() : { store: null };
-          if (store && typeof store.dispatch === 'function') {
+          const { store } = isCallable(resolveStore) ? resolveStore() : { store: null };
+          if (isCallable(store?.dispatch)) {
             store.dispatch({
               type: 'modelSelection/orchestratorModelPicked',
               payload: { model: orchestratorPlannerOpt.value },
@@ -743,7 +676,7 @@ export function createModelApi(rt) {
       }
     }
     let calledNativeSelect = false;
-    if (api && typeof api.setSelectedModel === 'function') {
+    if (isCallable(api?.setSelectedModel)) {
       try {
         api.setSelectedModel(targetOpt);
         calledNativeSelect = true;
@@ -751,8 +684,8 @@ export function createModelApi(rt) {
     }
     if ((!calledNativeSelect || isReduxFallback) && targetOpt.value !== undefined) {
       try {
-        const { store } = typeof resolveStore === 'function' ? resolveStore() : { store: null };
-        if (store && typeof store.dispatch === 'function') {
+        const { store } = isCallable(resolveStore) ? resolveStore() : { store: null };
+        if (isCallable(store?.dispatch)) {
           store.dispatch({
             type: 'modelSelection/modelPicked',
             payload: {
@@ -763,33 +696,24 @@ export function createModelApi(rt) {
         }
       } catch {}
     }
-    later(() => {
-      syncProjectDetailModelTrigger();
-    }, 30);
+    later(() => { syncProjectDetailModelTrigger(); }, 30);
   }
 
   function bindPrefStoreSubscription(ps) {
-    if (prefStoreUnsub) {
-      try {
-        prefStoreUnsub();
-      } catch {}
-      prefStoreUnsub = null;
-    }
-    if (ps && typeof ps.onDidChange === 'function') {
+    if (prefStoreUnsub) { try { prefStoreUnsub(); } catch {} prefStoreUnsub = null; }
+    if (isCallable(ps?.onDidChange)) {
       try {
         const sub = ps.onDidChange(() => {});
-        if (typeof sub === 'function') prefStoreUnsub = sub;
-        else if (sub && typeof sub.dispose === 'function') prefStoreUnsub = () => sub.dispose();
+        if (isCallable(sub)) prefStoreUnsub = sub;
+        else if (isCallable(sub?.dispose)) prefStoreUnsub = () => sub.dispose();
       } catch {}
     }
   }
 
   function discoverPrefStore() {
     if (
-      typeof window === 'object' &&
-      window &&
-      window.__ag_test_pref_store &&
-      typeof window.__ag_test_pref_store.getState === 'function'
+      typeof window === 'object' && window && window.__ag_test_pref_store &&
+      isCallable(window.__ag_test_pref_store.getState)
     ) {
       if (cachedPrefStore !== window.__ag_test_pref_store) {
         cachedPrefStore = window.__ag_test_pref_store;
@@ -797,102 +721,33 @@ export function createModelApi(rt) {
       }
       return cachedPrefStore;
     }
-    if (cachedPrefStore && typeof cachedPrefStore.getState === 'function') {
-      try {
-        const st = cachedPrefStore.getState();
-        if (st && typeof st.getPrefValue === 'function' && typeof st.setPrefValue === 'function') {
-          return cachedPrefStore;
-        }
-      } catch {}
-    }
-    const root = document.getElementById('root') || (document.body && document.body.firstElementChild);
-    if (!root) return null;
-    const fk = Object.keys(root).find((k) => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'));
-    const start = fk ? root[fk] : null;
-    if (!start) return null;
-    const queue = [start];
-    const seen = new Set();
-    let steps = 0;
-    const isPrefStore = (cand) => {
-      if (!cand || typeof cand.getState !== 'function') return false;
-      try {
-        const st = cand.getState();
-        return Boolean(st && typeof st.getPrefValue === 'function' && typeof st.setPrefValue === 'function');
-      } catch {
-        return false;
-      }
-    };
-    while (queue.length && steps < 600) {
-      const f = queue.shift();
-      if (!f || seen.has(f)) continue;
-      seen.add(f);
-      steps++;
-      const mp = f.memoizedProps;
-      if (mp && isPrefStore(mp.value)) {
-        cachedPrefStore = mp.value;
-        bindPrefStoreSubscription(mp.value);
-        return mp.value;
-      }
-      for (let dep = f.dependencies && f.dependencies.firstContext; dep; dep = dep.next) {
-        if (isPrefStore(dep.memoizedValue)) {
-          cachedPrefStore = dep.memoizedValue;
-          bindPrefStoreSubscription(dep.memoizedValue);
-          return dep.memoizedValue;
-        }
-      }
-      if (f.child) queue.push(f.child);
-      if (f.sibling) queue.push(f.sibling);
-    }
-    return null;
+    if (isPrefStore(cachedPrefStore)) return cachedPrefStore;
+    const store = findHostProvider(600, value => isPrefStore(value) && value);
+    if (store) { cachedPrefStore = store; bindPrefStoreSubscription(store); }
+    return store;
   }
 
   function extractLsClientCandidate(cand) {
-    if (!cand || typeof cand !== 'object') return null;
-    if (typeof cand.getMendelFlags === 'function') return cand;
-    if (cand.lsClient && typeof cand.lsClient.getMendelFlags === 'function') return cand.lsClient;
-    if (cand.client && typeof cand.client.getMendelFlags === 'function') return cand.client;
+    if (!isRecord(cand)) return null;
+    if (isCallable(cand.getMendelFlags)) return cand;
+    if (cand.lsClient && isCallable(cand.lsClient.getMendelFlags)) return cand.lsClient;
+    if (cand.client && isCallable(cand.client.getMendelFlags)) return cand.client;
     return null;
   }
 
   function ensureOrchestratorRolesLoaded() {
-    if (typeof window === 'object' && window && Array.isArray(window.__ag_test_executor_roles)) {
-      cachedExecutorRoleBaseIds = window.__ag_test_executor_roles.filter((s) => typeof s === 'string');
-      if (Array.isArray(window.__ag_test_orchestrator_roles)) {
-        cachedOrchestratorRoleBaseIds = window.__ag_test_orchestrator_roles.filter((s) => typeof s === 'string');
+    if (typeof window === 'object' && isArray(window?.__ag_test_executor_roles)) {
+      cachedExecutorRoleBaseIds = window.__ag_test_executor_roles.filter((s) => isString(s));
+      if (isArray(window.__ag_test_orchestrator_roles)) {
+        cachedOrchestratorRoleBaseIds = window.__ag_test_orchestrator_roles.filter((s) => isString(s));
       }
       return;
     }
-    if (Array.isArray(cachedExecutorRoleBaseIds) && Array.isArray(cachedOrchestratorRoleBaseIds)) return;
+    if (isArray(cachedExecutorRoleBaseIds) && isArray(cachedOrchestratorRoleBaseIds)) return;
     const now = Date.now();
     if (executorRolesFetchInFlight || now - executorRolesLastTryTs < 3000) return;
 
-    const root = document.getElementById('root') || (document.body && document.body.firstElementChild);
-    const fk = root && Object.keys(root).find((k) => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'));
-    if (!fk) return;
-    const queue = [root[fk]];
-    const seen = new Set();
-    let lsClient = null;
-    while (queue.length && seen.size < 600 && !lsClient) {
-      const f = queue.shift();
-      if (!f || seen.has(f)) continue;
-      seen.add(f);
-      const mp = f.memoizedProps;
-      lsClient = extractLsClientCandidate(mp) || extractLsClientCandidate(mp && mp.value);
-      if (!lsClient) {
-        for (let dep = f.dependencies && f.dependencies.firstContext; dep; dep = dep.next) {
-          lsClient = extractLsClientCandidate(dep.memoizedValue);
-          if (lsClient) break;
-        }
-      }
-      if (!lsClient && f.memoizedState) {
-        let s = f.memoizedState;
-        for (let k = 0; k < 15 && s && !lsClient; k++, s = s.next) {
-          lsClient = extractLsClientCandidate(s.memoizedState);
-        }
-      }
-      if (f.child) queue.push(f.child);
-      if (f.sibling) queue.push(f.sibling);
-    }
+    const lsClient = findHostProvider(600, extractLsClientCandidate, true);
     if (!lsClient) return;
     executorRolesLastTryTs = now;
     executorRolesFetchInFlight = true;
@@ -901,55 +756,44 @@ export function createModelApi(rt) {
         .then((resp) => {
           executorRolesFetchInFlight = false;
           if (state.disposed) return;
-          const exps = (resp && resp.experimentConfig && resp.experimentConfig.experiments) || [];
-          const hit = Array.isArray(exps) ? exps.find((x) => x && x.keyString === 'orchestrator-model-roles') : null;
-          const rawStr = hit && hit.payload && hit.payload.value;
-          if (typeof rawStr === 'string' && rawStr) {
+          const exps = (resp?.experimentConfig?.experiments) || [];
+          const hit = isArray(exps) ? exps.find((x) => x && x.keyString === 'orchestrator-model-roles') : null;
+          const rawStr = hit?.payload?.value;
+          if (isString(rawStr) && rawStr) {
             const parsed = JSON.parse(rawStr);
             let rolesChanged = false;
-            if (parsed && Array.isArray(parsed.executors) && parsed.executors.every((s) => typeof s === 'string')) {
+            if (isArray(parsed?.executors) && parsed.executors.every((s) => isString(s))) {
               cachedExecutorRoleBaseIds = parsed.executors.slice();
               rolesChanged = true;
             }
-            if (parsed && Array.isArray(parsed.orchestrators) && parsed.orchestrators.every((s) => typeof s === 'string')) {
+            if (isArray(parsed?.orchestrators) && parsed.orchestrators.every((s) => isString(s))) {
               cachedOrchestratorRoleBaseIds = parsed.orchestrators.slice();
               rolesChanged = true;
             }
             if (rolesChanged) {
               try { syncProjectDetailModelTrigger(); } catch {}
-              try { if (typeof rt.scheduleSync === 'function') rt.scheduleSync('composer'); } catch {}
+              try { if (isCallable(rt.scheduleSync)) rt.scheduleSync('composer'); } catch {}
             }
           }
         })
-        .catch(() => {
-          executorRolesFetchInFlight = false;
-        });
-    } catch {
-      executorRolesFetchInFlight = false;
-    }
+        .catch(() => { executorRolesFetchInFlight = false; });
+    } catch { executorRolesFetchInFlight = false; }
   }
 
   function getExecutorBaseIds() {
     ensureOrchestratorRolesLoaded();
-    return Array.isArray(cachedExecutorRoleBaseIds) ? cachedExecutorRoleBaseIds.slice() : null;
+    return isArray(cachedExecutorRoleBaseIds) ? cachedExecutorRoleBaseIds.slice() : null;
   }
 
   function getOrchestratorPrefModel() {
     try {
       const ps = discoverPrefStore();
       return ps?.getState?.()?.getPrefValue?.('orchestratorModel');
-    } catch {
-      return undefined;
-    }
+    } catch { return undefined; }
   }
 
   function dispose() {
-    if (prefStoreUnsub) {
-      try {
-        prefStoreUnsub();
-      } catch {}
-      prefStoreUnsub = null;
-    }
+    if (prefStoreUnsub) { try { prefStoreUnsub(); } catch {} prefStoreUnsub = null; }
     cachedPrefStore = null;
     cachedExecutorRoleBaseIds = null;
     cachedOrchestratorRoleBaseIds = null;
@@ -959,28 +803,10 @@ export function createModelApi(rt) {
   }
 
   return {
-    EFFORT_NORM,
-    EFFORT_DISPLAY,
-    EFFORT_RANK,
-    displayEffortLabel,
-    isOrchestratorModelOpt,
-    parseModelLabelEffort,
-    modelCoreRank,
-    sortFamilyVariants,
-    matchPlannerFromTriggerText,
-    resolveActiveOrchestratorPlanner,
-    buildReduxModelSelectorApi,
-    discoverModelSelectorApi,
-    buildModelCatalog,
-    pickVariantForFamily,
-    formatProjectComposerModelParts,
-    syncProjectDetailModelTrigger,
-    applyModelSelectionOption,
-    discoverPrefStore,
-    extractLsClientCandidate,
-    ensureOrchestratorRolesLoaded,
-    getExecutorBaseIds,
-    getOrchestratorPrefModel,
-    dispose,
+    EFFORT_NORM, EFFORT_DISPLAY, EFFORT_RANK, displayEffortLabel, isOrchestratorModelOpt, parseModelLabelEffort,
+    modelCoreRank, sortFamilyVariants, matchPlannerFromTriggerText, resolveActiveOrchestratorPlanner,
+    buildReduxModelSelectorApi, discoverModelSelectorApi, buildModelCatalog, pickVariantForFamily,
+    formatProjectComposerModelParts, syncProjectDetailModelTrigger, applyModelSelectionOption, discoverPrefStore,
+    extractLsClientCandidate, ensureOrchestratorRolesLoaded, getExecutorBaseIds, getOrchestratorPrefModel, dispose,
   };
 }

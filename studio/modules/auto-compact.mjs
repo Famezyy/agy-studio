@@ -2,14 +2,12 @@
  * Headless MAGA Auto-Compact Controller (Zero-Intervention Auto Execution & Unified Capsule Signal).
  */
 import {
-  createDismissedStore,
-  createGenerationRpcGuard,
-  createTimerBag,
-  getMainComposerBox,
-  isComposerEditorEmpty,
+  createDismissedStore, createGenerationRpcGuard, createTimerBag, getMainComposerBox, isComposerEditorEmpty,
 } from '../core/composer-dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isHandoffBusy, L } from '../core/env.mjs';
-import { bindVisibilityChange, createSignalEmitter } from '../core/ui-helpers.mjs';
+import {
+  getActiveRouteCid, isComposerRunning, isHandoffBusy, L, asText, isArray, isCallable, isFiniteNumber,
+} from '../core/env.mjs';
+import { bindVisibilityChange, createSignalEmitter, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createAutoCompactRuntime({
@@ -21,11 +19,9 @@ export function createAutoCompactRuntime({
   commitRetryDelayMs = 150,
   onStateChange,
 } = {}) {
-  const retrySchedule = Array.isArray(retryDelaysMs)
-    ? retryDelaysMs.map(Number).filter((n) => Number.isFinite(n) && n > 0)
-    : retryDelayMs !== undefined
-      ? Number(retryDelayMs) > 0 ? [Number(retryDelayMs)] : []
-      : [1250, 2500];
+  const retrySchedule = isArray(retryDelaysMs)
+    ? retryDelaysMs.map(Number).filter((n) => isFiniteNumber(n) && n > 0)
+    : retryDelayMs !== undefined ? Number(retryDelayMs) > 0 ? [Number(retryDelayMs)] : [] : [1250, 2500];
 
   let disposed = false, prevCid = '', prevBusy = null, inFlightClaim = false;
   const statusGuard = createGenerationRpcGuard({ maxSize: 48 });
@@ -60,9 +56,7 @@ export function createAutoCompactRuntime({
     desktopRpc.compact.request[op]({ cascadeId: cid, requestId: requestId || '', ...(extra || {}) }, opts);
 
   function getCompactStatus(cid) {
-    try {
-      return compact?.detectCompactStatus?.(cid) || 'idle';
-    } catch {}
+    try { return compact?.detectCompactStatus?.(cid) || 'idle'; } catch {}
     return 'idle';
   }
 
@@ -75,16 +69,16 @@ export function createAutoCompactRuntime({
     if (!cid || !req) return false;
     if (persist) dismissed.mark(requestKey(cid, req));
     clearCachedRequest(cid, req.id);
-    if (desktopRpc.isAvailable()) reqRpc('dismiss', cid, req.id);
+    if (rpcReady()) reqRpc('dismiss', cid, req.id);
     emitChange();
     return true;
   }
 
   async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null, { requireEmptyDraft = true } = {}) {
     const req = reqArg || statusGuard.get(cid)?.data?.request || null;
-    if (disposed || inFlightClaim || !cid || !req?.id || !desktopRpc.isAvailable()) return false;
+    if (disposed || inFlightClaim || !cid || !req?.id || !rpcReady()) return false;
     const triggerCompact = compact?.triggerConversationCompact;
-    if (typeof triggerCompact !== 'function') return false;
+    if (!isCallable(triggerCompact)) return false;
 
     inFlightClaim = true;
     emitChange();
@@ -137,7 +131,7 @@ export function createAutoCompactRuntime({
     const req = statusGuard.get(cid)?.data?.request || null;
     if (req && !req.consumed && !req.dismissed) return executeClaimAndCompact(cid, req, { requireEmptyDraft: false });
     const triggerCompact = compact?.triggerConversationCompact;
-    if (typeof triggerCompact !== 'function') return false;
+    if (!isCallable(triggerCompact)) return false;
     return Boolean(await Promise.resolve(triggerCompact({ expectedCid: cid, requireEmptyDraft: false })).catch(() => false));
   }
 
@@ -152,7 +146,7 @@ export function createAutoCompactRuntime({
   }
 
   function fetchStatus(cid, { force = false, allowRetry = false, retryIndex = 0 } = {}) {
-    if (disposed || !cid || !desktopRpc.isAvailable()) return;
+    if (disposed || !cid || !rpcReady()) return;
     const mode = getLiveMode();
     const myGen = statusGuard.begin(cid, { force, ttlMs: 8000, extra: { cid } });
     if (!myGen) return;
@@ -183,15 +177,15 @@ export function createAutoCompactRuntime({
   }
 
   function isTokenCapHighWater(req) {
-    const kind = String(req?.kind || '');
+    const kind = asText(req?.kind);
     if (kind && kind !== 'high_water') return false;
     const ctxTokens = Number(req?.ctxTokens || 0);
-    return Number.isFinite(ctxTokens) && ctxTokens >= 1000 && /\b(?:cap|tokens?)\b/i.test(String(req?.reason || ''));
+    return isFiniteNumber(ctxTokens) && ctxTokens >= 1000 && /\b(?:cap|tokens?)\b/i.test(asText(req?.reason));
   }
 
   function formatTooltip(req) {
     const pct = Number(req?.ctxPct || 0);
-    const kind = String(req?.kind || '');
+    const kind = asText(req?.kind);
     if (kind === 'eos_leak') {
       const sfx = pct > 0 ? L(`（${pct}%）`, ` (${pct}%)`) : '';
       return L(`检测到模型越界续写 <SYSTEM_MESSAGE> 幻觉${sfx}，点击立即执行 /compact 清理污染上下文`, `Detected hallucinated <SYSTEM_MESSAGE> turn-boundary leak${sfx} · click to run /compact and clear polluted context`);
@@ -224,7 +218,7 @@ export function createAutoCompactRuntime({
     if (dismissed.has(key)) return empty();
     if (mode === 'auto' && !fallbackPillIds.has(req.id)) return empty(req);
     const pct = Number(req.ctxPct || 0);
-    const label = String(req.kind || '') === 'eos_leak'
+    const label = asText(req.kind) === 'eos_leak'
       ? L('建议压缩 (越界清理)', 'Compact (Leak Cleanup)')
       : isTokenCapHighWater(req)
         ? L(`建议压缩 (${Math.round(Number(req.ctxTokens) / 1000)}k)`, `Compact (${Math.round(Number(req.ctxTokens) / 1000)}k)`)
@@ -238,8 +232,7 @@ export function createAutoCompactRuntime({
     const curCid = getActiveRouteCid();
     const curReq = statusGuard.get(curCid)?.data?.request || null;
     if (mode === 'off') {
-      if (curCid && curReq) dismissRequest(curCid, curReq, { persist: false });
-      else emitChange();
+      if (curCid && curReq) dismissRequest(curCid, curReq, { persist: false }); else emitChange();
       return;
     }
     if (curCid && curReq) processFetchedRequest(curCid, curReq);

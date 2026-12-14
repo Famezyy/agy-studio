@@ -3,35 +3,22 @@
  * Reuses shared aggregation/chart/tooltip core from usage-card-core.mjs with zero extra disk scans
  * and zero background polling (on-demand per open/refresh via unified daemon getUsageStats).
  */
-import { markOwn, setAttr, setStyle } from '../core/dom.mjs';
-import { isZhUi, L } from '../core/env.mjs';
-import {
-  bindWindowEvent,
-  createUsageUiStateStore,
-  dispatchWindowCustomEvent,
-  setBoundedMapEntry,
-} from '../core/ui-helpers.mjs';
+import { markOwn, setAttr, setStyle, appendNode, elementById, findAll, findOne, readAttr, classSpan, ATTR_AG_PD_PROJ_ID, ATTR_AG_PROJ_ID, ATTR_OPEN, EVENT_PROJECTS_RENDERED, EVENT_PROJECTS_USAGE_UPDATED, UI_AG_CLAUDE_PROJECTS_VIEW } from '../core/dom.mjs';
+import { isZhUi, L, asText, isFiniteNumber } from '../core/env.mjs';
+import { bindWindowEvent, dispatchWindowCustomEvent, setBoundedMapEntry, rpcReady } from '../core/ui-helpers.mjs';
 import { h } from '../shared/dom-kit.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
-  SPANS,
-  fmtTokens,
-  exact,
-  localDay,
-  reqFmt,
-  computeTotals,
-  createModelColorResolver,
-  formatShareLabel,
-  buildUsageBody,
-  buildUsageCardHeader,
-  bindUsageCardShell,
-  applyUsageCardAction,
-  createSharedUsageTooltip,
+  usagePreferences, createUsageSection, fmtTokens, exact, localDay, reqFmt, computeTotals, createModelColorResolver,
+  formatShareLabel, buildUsageBody, buildUsageCardHeader, applyUsageCardAction, createSharedUsageTooltip,
 } from './usage-card-core.mjs';
+
+const SEL_AG_PROJ_CARD_AG_PROJ_ID = '.ag-proj-card[data-ag-proj-id]';
+
 
 export function classifyUsageTier(totalTokens) {
   const n = Number(totalTokens || 0);
-  if (!Number.isFinite(n) || n <= 0) return 'none';
+  if (!isFiniteNumber(n) || n <= 0) return 'none';
   if (n < 1_000_000) return 'light';
   if (n < 50_000_000) return 'mid';
   if (n < 500_000_000) return 'heavy';
@@ -41,12 +28,12 @@ export function classifyUsageTier(totalTokens) {
 export function computeLogUsageRatio(totalTokens, maxTokens) {
   const v = Number(totalTokens || 0);
   const m = Number(maxTokens || 0);
-  if (!Number.isFinite(v) || !Number.isFinite(m) || v <= 0 || m <= 0) return 0;
+  if (!isFiniteNumber(v) || !isFiniteNumber(m) || v <= 0 || m <= 0) return 0;
   const den = Math.log10(m / 1000 + 1);
   return den > 0 ? Math.max(0.08, Math.min(1, Number((Math.log10(v / 1000 + 1) / den).toFixed(3)))) : 0;
 }
 
-const parseIds = (raw) => String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+const parseIds = (raw) => asText(raw).split(',').map((s) => s.trim()).filter(Boolean);
 
 function syncBadgeNode(el, text, title = null) {
   if (!el) return;
@@ -87,24 +74,19 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   const colorForModel = createModelColorResolver(motionThemes);
   const tooltip = createSharedUsageTooltip();
-  const { state: uiState, save: saveUiState, getDefaultPeriod } = createUsageUiStateStore({
-    storageKey: 'agy_studio_project_usage_ui_v1',
-    studioPrefs,
-    validPeriods: SPANS,
-  });
-  let lastDefaultPeriod = getDefaultPeriod();
+  const { state: uiState, save: saveUiState, updatePeriod } = usagePreferences('agy_studio_project_usage_ui_v1', studioPrefs);
   let lastIsZh = isZhUi();
 
   function buildTarget(view, slot) {
-    const projectId = slot.getAttribute('data-ag-pd-proj-id') || '';
-    const rawChatIds = slot.getAttribute('data-ag-pd-chat-ids') || '';
+    const projectId = readAttr(slot, ATTR_AG_PD_PROJ_ID) || '';
+    const rawChatIds = readAttr(slot, 'data-ag-pd-chat-ids') || '';
     return { view, slot, projectId, rawChatIds, chatIds: parseIds(rawChatIds), cacheKey: `${projectId}|${rawChatIds}` };
   }
 
   function readActiveDetailTarget() {
-    const view = document.getElementById('ag-claude-projects-view');
-    if (!view || view.getAttribute('data-open') !== 'true') return null;
-    const slot = view.querySelector(`#${SLOT_ID}`);
+    const view = elementById(UI_AG_CLAUDE_PROJECTS_VIEW);
+    if (!view || readAttr(view, ATTR_OPEN) !== 'true') return null;
+    const slot = findOne(view, `#${SLOT_ID}`);
     return slot ? buildTarget(view, slot) : null;
   }
 
@@ -123,24 +105,18 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function ensureDetailCard(slot) {
     if (!detailCardEl) {
-      detailCardEl = document.createElement('section');
-      detailCardEl.id = CARD_ID;
-      detailCardEl.className = 'ag-pd-usage-card agy-usage-card';
-      markOwn(detailCardEl);
-      detailCardEl.setAttribute('data-ag-i18n-ignore', '1');
-      bindUsageCardShell(detailCardEl, { onInteract: applyDetailInteraction, tooltip, getRenderCtx: () => lastRenderCtx });
+      detailCardEl = createUsageSection(CARD_ID, 'ag-pd-usage-card', {
+        onInteract: applyDetailInteraction, tooltip, getRenderCtx: () => lastRenderCtx,
+      });
     }
-    if (detailCardEl.parentElement !== slot) {
-      slot.textContent = '';
-      slot.appendChild(detailCardEl);
-    }
+    if (detailCardEl.parentElement !== slot) { slot.textContent = ''; appendNode(slot, detailCardEl); }
     return detailCardEl;
   }
 
   function syncChatUsageBadges(view, byChat) {
     if (!view) return;
-    for (const badge of view.querySelectorAll('.ag-pd-chat-row [data-ag-pd-chat-usage]')) {
-      const cid = badge.getAttribute('data-ag-pd-chat-usage') || '';
+    for (const badge of findAll(view, '.ag-pd-chat-row [data-ag-pd-chat-usage]')) {
+      const cid = readAttr(badge, 'data-ag-pd-chat-usage') || '';
       const entry = cid && byChat ? byChat[cid] : null;
       syncBadgeNode(
         badge,
@@ -193,9 +169,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
       });
       lastRenderCtx = res.renderCtx;
       bodyEl = res.bodyEl;
-    } else {
-      lastRenderCtx = null;
-    }
+    } else { lastRenderCtx = null; }
 
     const badgeText = !data || !totals
       ? L('读取中…', 'Loading…')
@@ -210,7 +184,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
       open: uiState.open,
       title: L('项目用量', 'Project Usage'),
       badgeText,
-      extraRightEl: shareLabel ? h('span', { className: 'agy-usage-share-pill', doc }, shareLabel) : null,
+      extraRightEl: shareLabel ? classSpan(h, 'agy-usage-share-pill', doc, shareLabel) : null,
       refreshLabel: L('刷新项目用量', 'Refresh project usage'),
       spinning: detailInFlight.has(target.cacheKey),
       showRefresh: !isEmptyChats,
@@ -223,7 +197,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
   }
 
   function fetchDetailUsage(target, force = false) {
-    if (disposed || !target || target.chatIds.length === 0 || !desktopRpc.isAvailable()) return;
+    if (disposed || !target || target.chatIds.length === 0 || !rpcReady()) return;
     const { cacheKey, chatIds } = target;
     if (detailInFlight.has(cacheKey)) return;
     const cached = detailCache.get(cacheKey);
@@ -247,16 +221,16 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
   }
 
   function applyGridBadges(view) {
-    const cards = Array.from(view.querySelectorAll('.ag-proj-card[data-ag-proj-id]'));
+    const cards = Array.from(findAll(view, SEL_AG_PROJ_CARD_AG_PROJ_ID));
     let maxTokens = 0;
     let sumTokens = 0;
     for (const card of cards) {
-      const tot = Number(gridCache.byProject[card.getAttribute('data-ag-proj-id') || '']?.totalTokens || 0);
+      const tot = Number(gridCache.byProject[readAttr(card, ATTR_AG_PROJ_ID) || '']?.totalTokens || 0);
       if (tot > 0) { sumTokens += tot; if (tot > maxTokens) maxTokens = tot; }
     }
 
     for (const card of cards) {
-      const entry = gridCache.byProject[card.getAttribute('data-ag-proj-id') || ''] || null;
+      const entry = gridCache.byProject[readAttr(card, ATTR_AG_PROJ_ID) || ''] || null;
       const tot = Number(entry?.totalTokens || 0);
       const tier = classifyUsageTier(tot);
       setAttr(card, 'data-usage-tier', tier);
@@ -266,7 +240,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
       const sharePct = hasUsage && sumTokens > 0 ? (tot / sumTokens) * 100 : null;
       const pctLabel = sharePct === null ? '' : sharePct >= 10 ? `${Math.round(sharePct)}%` : sharePct >= 0.1 ? `${sharePct.toFixed(1)}%` : '<0.1%';
 
-      const badge = card.querySelector('[data-ag-proj-usage-badge]');
+      const badge = findOne(card, '[data-ag-proj-usage-badge]');
       if (badge) {
         setAttr(badge, 'data-usage-tier', tier);
         const shareLbl = sharePct !== null ? formatShareLabel(sharePct) : '';
@@ -276,11 +250,11 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
           hasUsage ? `${exact(tot)} tokens · ${reqFmt(entry.requests || 0)}${shareLbl ? ` (${L('占比', 'share')} ${shareLbl})` : ''}` : null
         );
       }
-      syncBadgeNode(card.querySelector('[data-ag-proj-usage-share]'), hasUsage && pctLabel ? `${L('占比 ', '')}${pctLabel}` : '');
+      syncBadgeNode(findOne(card, '[data-ag-proj-usage-share]'), hasUsage && pctLabel ? `${L('占比 ', '')}${pctLabel}` : '');
     }
 
     syncBadgeNode(
-      view.querySelector('[data-ag-proj-total-usage]'),
+      findOne(view, '[data-ag-proj-total-usage]'),
       sumTokens > 0 ? `${L('累计消耗 ', 'Total ')}${fmtTokens(sumTokens)}` : '',
       sumTokens > 0 ? `${exact(sumTokens)} tokens` : null
     );
@@ -291,7 +265,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     activeDetailKey = '';
     activeProjectId = '';
 
-    const cards = view.querySelectorAll('.ag-proj-card[data-ag-proj-id]');
+    const cards = findAll(view, SEL_AG_PROJ_CARD_AG_PROJ_ID);
     if (!cards.length) return;
 
     const projectGroups = {};
@@ -299,9 +273,9 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     let hasAnyIds = false;
     let missingOrChanged = false;
     for (const card of cards) {
-      const pid = card.getAttribute('data-ag-proj-id') || '';
+      const pid = readAttr(card, ATTR_AG_PROJ_ID) || '';
       if (!pid) continue;
-      const chatIds = parseIds(card.getAttribute('data-ag-proj-chat-ids'));
+      const chatIds = parseIds(readAttr(card, 'data-ag-proj-chat-ids'));
       const joined = chatIds.join(',');
       projectGroups[pid] = chatIds;
       sigParts.push(`${pid}:${joined}`);
@@ -315,7 +289,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     }
 
     applyGridBadges(view);
-    if (!hasAnyIds || !desktopRpc.isAvailable() || (!missingOrChanged && now - gridCache.ts < CACHE_TTL_MS)) return;
+    if (!hasAnyIds || !rpcReady() || (!missingOrChanged && now - gridCache.ts < CACHE_TTL_MS)) return;
 
     const sig = sigParts.sort().join('|');
     if (gridInFlightSig === sig) return;
@@ -329,47 +303,33 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
         Object.assign(gridCache.byProject, res.byProject);
         for (const [pid, ids] of Object.entries(projectGroups)) gridCache.sigByProj.set(pid, ids.join(','));
         gridCache.ts = Date.now();
-        dispatchWindowCustomEvent('agy:projects-usage-updated', { byProject: { ...gridCache.byProject } });
-        const curView = document.getElementById('ag-claude-projects-view');
-        if (curView?.getAttribute('data-open') === 'true' && !curView.querySelector(`#${SLOT_ID}`)) applyGridBadges(curView);
+        dispatchWindowCustomEvent(EVENT_PROJECTS_USAGE_UPDATED, { byProject: { ...gridCache.byProject } });
+        const curView = elementById(UI_AG_CLAUDE_PROJECTS_VIEW);
+        if (readAttr(curView, ATTR_OPEN) === 'true' && !findOne(curView, `#${SLOT_ID}`)) applyGridBadges(curView);
       })
       .catch(() => {})
-      .finally(() => {
-        if (seq === gridReqSeq && gridInFlightSig === sig) gridInFlightSig = '';
-      });
+      .finally(() => { if (seq === gridReqSeq && gridInFlightSig === sig) gridInFlightSig = ''; });
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.((nextPrefs) => {
     if (disposed) return;
-    const nextDef = SPANS[nextPrefs.overviewUsageDefaultPeriod] ? nextPrefs.overviewUsageDefaultPeriod : 'day';
-    let needRerender = false;
-    if (nextDef !== lastDefaultPeriod) {
-      lastDefaultPeriod = nextDef;
-      uiState.period = nextDef;
-      uiState.shift = 0;
-      uiState.selectedBarIdx = null;
-      saveUiState();
-      needRerender = true;
-    }
+    let needRerender = updatePeriod(nextPrefs);
     const curZh = isZhUi();
     if (curZh !== lastIsZh) { lastIsZh = curZh; needRerender = true; }
-    if (needRerender) {
-      const target = readActiveDetailTarget();
-      if (target) renderDetailCard(target);
-    }
+    if (needRerender) { const target = readActiveDetailTarget(); if (target) renderDetailCard(target); }
     sync();
   });
 
   function read(snapshot = null) {
     if (disposed) return null;
-    const view = document.getElementById('ag-claude-projects-view');
-    if (!view || view.getAttribute('data-open') !== 'true') return { open: false };
-    const slot = view.querySelector(`#${SLOT_ID}`);
+    const view = elementById(UI_AG_CLAUDE_PROJECTS_VIEW);
+    if (!view || readAttr(view, ATTR_OPEN) !== 'true') return { open: false };
+    const slot = findOne(view, `#${SLOT_ID}`);
     return {
       open: true,
       view,
       slot,
-      hasGrid: !slot && Boolean(view.querySelector('.ag-proj-grid')),
+      hasGrid: !slot && Boolean(findOne(view, '.ag-proj-grid')),
       curZh: snapshot ? snapshot.isZh : isZhUi(),
       now: snapshot ? snapshot.now : Date.now(),
     };
@@ -396,10 +356,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
       }
       const cached = detailCache.get(target.cacheKey);
       const needsRender =
-        langChanged ||
-        target.cacheKey !== activeDetailKey ||
-        !detailCardEl ||
-        detailCardEl.parentElement !== plan.slot ||
+        langChanged || target.cacheKey !== activeDetailKey || !detailCardEl || detailCardEl.parentElement !== plan.slot ||
         !detailCardEl.isConnected;
       activeDetailKey = target.cacheKey;
       if (needsRender) renderDetailCard(target);
@@ -412,7 +369,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function sync() { if (!disposed) write(null, read(null)); }
 
-  const offProjectsRendered = bindWindowEvent('agy:projects-rendered', () => sync());
+  const offProjectsRendered = bindWindowEvent(EVENT_PROJECTS_RENDERED, () => sync());
   const offProjectRefresh = bindWindowEvent('agy:project-usage-refresh', () => {
     if (disposed) return;
     const target = readActiveDetailTarget();

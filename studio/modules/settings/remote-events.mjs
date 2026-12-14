@@ -1,6 +1,9 @@
 /**
  * Delegated Events & RPC Helpers for AGY Studio Settings -> Remote Control View.
  */
+import { isArray, isFiniteNumber, trimText } from '../../core/env.mjs';
+import { findOne, nearest, readAttr, writeAttr, ATTR_ARIA_CHECKED, ATTR_MS_REMOTE_PAIR_ROLE, ATTR_MS_REMOTE_PAIR_TTL, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_TRANSPORT } from '../../core/dom.mjs';
+import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../shared/rpc-client.mjs';
 
 const REMOTE_ERR = {
@@ -18,10 +21,14 @@ const REMOTE_ERR = {
 };
 
 const TRANSPORT_KEYS = ['transport', 'port', 'publicUrl', 'cfAccessTeamDomain', 'cfAccessAud', 'tailscaleUsers', 'proxyLocation', 'proxyListenIp', 'proxyPeerIp'];
+const pairingControls = [
+  [ATTR_MS_REMOTE_PAIR_ROLE, 'remotePairRole', 'observe'],
+  [ATTR_MS_REMOTE_PAIR_TTL, 'remotePairTtl', 120],
+];
 const ANDROID_KEYS = ['androidIncludeUaTag', 'androidUaTag'];
 const DRAFT_INPUTS = ['port', 'publicUrl', 'cfAccessTeamDomain', 'cfAccessAud', 'tailscaleUsers', 'proxyListenIp', 'proxyPeerIp', 'androidUaTag'];
 
-const isLoopback = (h) => /^(?:127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(String(h || '').trim());
+const isLoopback = (h) => /^(?:127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(trimText(h));
 const qIn = (root, k) => root?.querySelector?.(`[data-ms-remote-input="${k}"]`) || null;
 const isExpired = (p) => Boolean(p && Number(p.expiresAt || 0) > 0 && Date.now() >= Number(p.expiresAt));
 
@@ -38,7 +45,7 @@ export function stopRemotePairingTimer(state) {
 }
 
 function revokeDaemonPairing(code = '') {
-  if (!desktopRpc.isAvailable()) return;
+  if (!rpcReady()) return;
   const payload = code ? { clear: true, code } : { clear: true };
   desktopRpc.remote.pairing.create(payload, { timeoutMs: 3000 }).catch(() => null);
 }
@@ -89,16 +96,16 @@ function captureDraft(root, state) {
 
 export function handleRemoteSettingsInput(target, root, { state }) {
   if (!target?.matches?.('[data-ms-remote-input]') || !state) return false;
-  const k = target.getAttribute('data-ms-remote-input');
+  const k = readAttr(target, 'data-ms-remote-input');
   if (!k || k === 'proxyToken') return true;
   state.remoteDraft = { ...(state.remoteDraft || {}), [k]: target.value };
   if (k === 'port' || k === 'proxyListenIp' || k === 'proxyPeerIp') {
-    const tun = root?.querySelector?.('[data-ms-remote-tunnel-target]');
+    const tun = findOne(root, '[data-ms-remote-tunnel-target]');
     if (tun) tun.textContent = `http://127.0.0.1:${livePortStr(root, state)}`;
     const px = liveProxyTarget(root, state);
-    const pxEl = root?.querySelector?.('[data-ms-remote-proxy-target]');
+    const pxEl = findOne(root, '[data-ms-remote-proxy-target]');
     if (pxEl) pxEl.textContent = px;
-    root?.querySelector?.('[data-ms-remote-action="copy-proxy-target"]')?.setAttribute('data-ms-copy-val', px);
+    writeAttr(findOne(root, '[data-ms-remote-action="copy-proxy-target"]'), 'data-ms-copy-val', px);
   }
   return true;
 }
@@ -136,7 +143,7 @@ function buildTransportPayload(root, state) {
     };
   }
   if (transport === 'tailscale-serve') {
-    const fb = Array.isArray(cur.tailscaleAllowedUsers) ? cur.tailscaleAllowedUsers.join(', ') : '';
+    const fb = isArray(cur.tailscaleAllowedUsers) ? cur.tailscaleAllowedUsers.join(', ') : '';
     return { ok: true, payload: { transport, port, publicUrl: val('publicUrl'), tailscaleAllowedUsers: val('tailscaleUsers', fb) } };
   }
   return { ok: true, payload: { transport, port } };
@@ -145,10 +152,7 @@ function buildTransportPayload(root, state) {
 async function copyText(text) {
   if (!text) return false;
   try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(String(text));
-      return true;
-    }
+    if (navigator?.clipboard?.writeText) { await navigator.clipboard.writeText(String(text)); return true; }
   } catch {}
   return false;
 }
@@ -164,26 +168,19 @@ export function loadRemoteControlStatusIfNeeded(state, viewName, onLoaded) {
   state._remoteLastView = viewName || '';
   if (viewName !== 'l1' && viewName !== 'remote') return;
   const refresh = viewName === 'remote' && prev !== 'remote' && Boolean(state.remoteNeedsRefresh);
-  if ((!refresh && state.remoteStatus) || state.remoteLoading || !desktopRpc.isAvailable()) return;
+  if ((!refresh && state.remoteStatus) || state.remoteLoading || !rpcReady()) return;
   if (refresh) state.remoteNeedsRefresh = false;
   state.remoteLoading = true;
   desktopRpc.remote.status.get().then(
-    (res) => {
-      state.remoteLoading = false;
-      if (res?.ok) {
-        state.remoteStatus = res;
-        onLoaded?.();
-      }
-    },
+    (res) => { state.remoteLoading = false; if (res?.ok) { state.remoteStatus = res; onLoaded?.(); } },
     () => { state.remoteLoading = false; }
   );
 }
 
 export async function handleRemoteSettingsClick(target, root, { state, renderActiveHost, flashToast }) {
   const rerender = () => renderActiveHost(true);
-  const attr = (el, k) => el.getAttribute(k);
   const needRpc = () => {
-    if (desktopRpc.isAvailable()) return true;
+    if (rpcReady()) return true;
     flashToast('守护进程未连接', 'Daemon not connected', 'error');
     return false;
   };
@@ -192,45 +189,41 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     else flashToast('复制失败，请手动复制', 'Copy failed. Copy it manually.', 'error');
   };
 
-  const toggleBtn = target.closest('[data-ms-remote-toggle="enabled"]');
+  const toggleBtn = nearest(target, '[data-ms-remote-toggle="enabled"]');
   if (toggleBtn) {
     if (!needRpc()) return true;
     captureDraft(root, state);
-    const on = attr(toggleBtn, 'aria-checked') !== 'true';
+    const on = readAttr(toggleBtn, ATTR_ARIA_CHECKED) !== 'true';
     const res = await desktopRpc.remote.config.save({ enabled: on }, { timeoutMs: 6000 });
     if (res?.ok) {
       state.remoteStatus = res;
       clearPairing(state, { revokeDaemon: true });
       rerender();
       flashToast(on ? '✓ 远程网关已启用' : '✓ 远程网关已关闭', on ? '✓ Remote enabled' : '✓ Remote disabled');
-    } else {
-      toastErr(flashToast, res?.error, '切换网关状态失败', 'Failed to toggle gateway');
-    }
+    } else { toastErr(flashToast, res?.error, '切换网关状态失败', 'Failed to toggle gateway'); }
     return true;
   }
 
-  const localPairBtn = target.closest('[data-ms-kind="remote-local-pair"][data-ms-key="allowLocalPairingWithoutEdge"]');
+  const localPairBtn = nearest(target, '[data-ms-kind="remote-local-pair"][data-ms-key="allowLocalPairingWithoutEdge"]');
   if (localPairBtn) {
     if (!needRpc()) return true;
     captureDraft(root, state);
-    const nextVal = attr(localPairBtn, 'aria-checked') !== 'true';
+    const nextVal = readAttr(localPairBtn, ATTR_ARIA_CHECKED) !== 'true';
     const res = await desktopRpc.remote.config.save({ allowLocalPairingWithoutEdge: nextVal });
     if (res?.ok) {
       state.remoteStatus = res;
       clearDraftKeys(state, ['allowLocalPairingWithoutEdge']);
       rerender();
       flashToast('✓ 已保存', '✓ Saved');
-    } else {
-      toastErr(flashToast, res?.error, '保存失败', 'Save failed');
-    }
+    } else { toastErr(flashToast, res?.error, '保存失败', 'Save failed'); }
     return true;
   }
 
-  const androidBtn = target.closest('[data-ms-kind="remote-android-ua"][data-ms-key="androidIncludeUaTag"]');
+  const androidBtn = nearest(target, '[data-ms-kind="remote-android-ua"][data-ms-key="androidIncludeUaTag"]');
   if (androidBtn) {
     if (!needRpc()) return true;
     captureDraft(root, state);
-    const nextVal = attr(androidBtn, 'aria-checked') !== 'true';
+    const nextVal = readAttr(androidBtn, ATTR_ARIA_CHECKED) !== 'true';
     const curTag = String(state.remoteDraft?.androidUaTag ?? state.remoteStatus?.config?.androidUaTag ?? '').trim();
     if (!nextVal) {
       const res = await desktopRpc.remote.config.save({ androidIncludeUaTag: false });
@@ -239,9 +232,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
         clearDraftKeys(state, ['androidIncludeUaTag']);
         rerender();
         flashToast('✓ 已关闭自定义 User-Agent 标记', '✓ Custom User-Agent tag disabled');
-      } else {
-        toastErr(flashToast, res?.error, '保存失败', 'Save failed');
-      }
+      } else { toastErr(flashToast, res?.error, '保存失败', 'Save failed'); }
       return true;
     }
     state.remoteDraft = { ...(state.remoteDraft || {}), androidIncludeUaTag: true, ...(curTag ? { androidUaTag: curTag } : {}) };
@@ -260,79 +251,66 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     return true;
   }
 
-  const proxyLocBtn = target.closest('[data-ms-remote-proxy-loc]');
+  const proxyLocBtn = nearest(target, '[data-ms-remote-proxy-loc]');
   if (proxyLocBtn) {
     captureDraft(root, state);
-    const loc = attr(proxyLocBtn, 'data-ms-remote-proxy-loc') === 'lan' ? 'lan' : 'local';
+    const loc = readAttr(proxyLocBtn, ATTR_MS_REMOTE_PROXY_LOC) === 'lan' ? 'lan' : 'local';
     state.remoteDraft = { ...(state.remoteDraft || {}), proxyLocation: loc, ...(loc === 'local' ? { proxyListenIp: '127.0.0.1', proxyPeerIp: '127.0.0.1' } : {}) };
     rerender();
     return true;
   }
 
-  const transportBtn = target.closest('[data-ms-remote-transport]');
+  const transportBtn = nearest(target, '[data-ms-remote-transport]');
   if (transportBtn) {
     captureDraft(root, state);
-    state.remoteDraft = { ...(state.remoteDraft || {}), transport: attr(transportBtn, 'data-ms-remote-transport') || 'loopback' };
+    state.remoteDraft = { ...(state.remoteDraft || {}), transport: readAttr(transportBtn, ATTR_MS_REMOTE_TRANSPORT) || 'loopback' };
     rerender();
     return true;
   }
 
-  const pairRoleBtn = target.closest('[data-ms-remote-pair-role]');
-  if (pairRoleBtn) {
-    const nextRole = attr(pairRoleBtn, 'data-ms-remote-pair-role') || 'observe';
-    if (state.remotePairRole !== nextRole) {
-      state.remotePairRole = nextRole;
+  for (const [attrName, field, fallback] of pairingControls) {
+    const button = nearest(target, '[' + attrName + ']');
+    if (!button) continue;
+    const raw = readAttr(button, attrName) || fallback;
+    const next = typeof fallback === 'number' ? Number(raw) : raw;
+    if ((typeof next !== 'number' || Number.isInteger(next)) && state[field] !== next) {
+      state[field] = next;
       clearPairing(state, { revokeDaemon: true });
     }
     rerender();
     return true;
   }
 
-  const pairTtlBtn = target.closest('[data-ms-remote-pair-ttl]');
-  if (pairTtlBtn) {
-    const n = Number(attr(pairTtlBtn, 'data-ms-remote-pair-ttl') || 120);
-    if (Number.isInteger(n) && state.remotePairTtl !== n) {
-      state.remotePairTtl = n;
-      clearPairing(state, { revokeDaemon: true });
-    }
-    rerender();
-    return true;
-  }
-
-  const roleBtn = target.closest('[data-ms-remote-device-id][data-ms-remote-device-role]');
+  const roleBtn = nearest(target, '[data-ms-remote-device-id][data-ms-remote-device-role]');
   if (roleBtn) {
     if (!needRpc()) return true;
     const res = await desktopRpc.remote.deviceRole.update({
-      deviceId: attr(roleBtn, 'data-ms-remote-device-id') || '',
-      role: attr(roleBtn, 'data-ms-remote-device-role') || 'observe',
+      deviceId: readAttr(roleBtn, 'data-ms-remote-device-id') || '',
+      role: readAttr(roleBtn, 'data-ms-remote-device-role') || 'observe',
     });
     if (res?.ok) {
       state.remoteStatus = res;
       rerender();
       flashToast('✓ 设备权限已更新', '✓ Device permission updated');
-    } else {
-      flashToast('更新设备权限失败', 'Failed to update permission', 'error');
-    }
+    } else { flashToast('更新设备权限失败', 'Failed to update permission', 'error'); }
     return true;
   }
 
-  const revokeBtn = target.closest('[data-ms-remote-revoke]');
+  const revokeBtn = nearest(target, '[data-ms-remote-revoke]');
   if (revokeBtn) {
     if (!needRpc()) return true;
-    const res = await desktopRpc.remote.device.revoke({ deviceId: attr(revokeBtn, 'data-ms-remote-revoke') || '' });
+    const res = await desktopRpc.remote.device.revoke({ deviceId: readAttr(revokeBtn, 'data-ms-remote-revoke') || '' });
     if (res?.ok) {
       state.remoteStatus = res;
       rerender();
       flashToast('✓ 设备已吊销', '✓ Device revoked');
-    } else {
-      flashToast('吊销失败', 'Revoke failed', 'error');
-    }
+    } else { flashToast('吊销失败', 'Revoke failed', 'error'); }
     return true;
   }
 
-  const actBtn = target.closest('[data-ms-remote-action]');
+  const actBtn = nearest(target, '[data-ms-remote-action]');
   if (!actBtn) return false;
-  const act = attr(actBtn, 'data-ms-remote-action');
+  const act = readAttr(actBtn, 'data-ms-remote-action');
 
   if (act === 'generate-android-ua') {
     const tag = `AGYRemote/${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -356,18 +334,14 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       clearDraftKeys(state, ANDROID_KEYS);
       rerender();
       flashToast('✓ 打包配置已保存', '✓ Build config saved');
-    } else {
-      toastErr(flashToast, res?.error, '保存打包配置失败', 'Failed to save build config');
-    }
+    } else { toastErr(flashToast, res?.error, '保存打包配置失败', 'Failed to save build config'); }
   } else if (act === 'generate-proxy-token') {
     const tok = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
     if (await copyText(tok)) {
       const el = qIn(root, 'proxyToken');
       if (el) el.value = tok;
       flashToast('已复制，请粘贴到反向代理请求头后保存', 'Copied. Paste into reverse proxy header, then save.');
-    } else {
-      flashToast('复制失败，请手动填写代理密钥', 'Copy failed. Enter a proxy key manually.', 'error');
-    }
+    } else { flashToast('复制失败，请手动填写代理密钥', 'Copy failed. Enter a proxy key manually.', 'error'); }
   } else if (act === 'refresh') {
     if (!needRpc()) return true;
     const res = await desktopRpc.remote.status.get();
@@ -376,15 +350,11 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       state.remoteNeedsRefresh = false;
       rerender();
       flashToast('✓ 状态已刷新', '✓ Status refreshed');
-    } else {
-      flashToast('刷新失败', 'Refresh failed', 'error');
-    }
+    } else { flashToast('刷新失败', 'Refresh failed', 'error'); }
   } else if (act === 'diagnose') {
     let res = null;
-    if (desktopRpc.isAvailable()) {
-      try { res = await desktopRpc.remote.diagnostics.run({}, { timeoutMs: 6000 }); } catch {}
-    }
-    if (!res || typeof res.ok !== 'boolean' || !Array.isArray(res.items)) {
+    if (rpcReady()) { try { res = await desktopRpc.remote.diagnostics.run({}, { timeoutMs: 6000 }); } catch {} }
+    if (!res || typeof res.ok !== 'boolean' || !isArray(res.items)) {
       state.remoteDiagnostics = { ok: false, failed: true, error: res?.error || 'diagnostics_failed', items: [] };
       rerender();
       flashToast('运行诊断失败', 'Diagnostics failed', 'error');
@@ -401,10 +371,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     if (!needRpc()) return true;
     captureDraft(root, state);
     const built = buildTransportPayload(root, state);
-    if (!built.ok) {
-      toastErr(flashToast, built.error, '保存失败', 'Save failed');
-      return true;
-    }
+    if (!built.ok) { toastErr(flashToast, built.error, '保存失败', 'Save failed'); return true; }
     const res = await desktopRpc.remote.config.save(built.payload, { timeoutMs: 6000 });
     if (res?.ok) {
       state.remoteStatus = res;
@@ -415,9 +382,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       if (pt) pt.value = '';
       rerender();
       flashToast('✓ 通道配置已保存', '✓ Connection settings saved');
-    } else {
-      toastErr(flashToast, res?.error, '保存通道配置失败', 'Save failed');
-    }
+    } else { toastErr(flashToast, res?.error, '保存通道配置失败', 'Save failed'); }
   } else if (act === 'pair') {
     if (!needRpc()) return true;
     const gen = (state.remotePairGen = (state.remotePairGen || 0) + 1);
@@ -436,7 +401,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       state.remotePairing = res;
       state.remoteNeedsRefresh = true;
       const ms = Number(res.expiresAt || 0) - Date.now();
-      if (Number.isFinite(ms) && ms > 0) {
+      if (isFiniteNumber(ms) && ms > 0) {
         state.remotePairingTimer = setTimeout(() => {
           state.remotePairingTimer = 0;
           if (isExpired(state.remotePairing)) rerender();
@@ -445,9 +410,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       }
       rerender();
       flashToast('✓ 配对二维码已生成', '✓ Pairing QR code ready');
-    } else {
-      flashToast('生成配对码失败', 'Failed to generate pairing code', 'error');
-    }
+    } else { flashToast('生成配对码失败', 'Failed to generate pairing code', 'error'); }
   } else if (act === 'copy-pair-url' || act === 'copy-pair-code') {
     const val = act === 'copy-pair-url' ? state.remotePairing?.pairingUrl : state.remotePairing?.code;
     if (!val || isExpired(state.remotePairing)) {
@@ -457,12 +420,9 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
       await copyOrToast(val, act === 'copy-pair-url' ? '✓ 已复制配对链接' : '✓ 已复制配对码', act === 'copy-pair-url' ? '✓ Pairing URL copied' : '✓ Pairing code copied');
     }
   } else if (act === 'copy-proxy-target') {
-    await copyOrToast(liveProxyTarget(root, state) || attr(actBtn, 'data-ms-copy-val'), '✓ 已复制转发目标', '✓ Reverse proxy target copied');
+    await copyOrToast(liveProxyTarget(root, state) || readAttr(actBtn, 'data-ms-copy-val'), '✓ 已复制转发目标', '✓ Reverse proxy target copied');
   } else if (act === 'copy-tunnel-target') {
     await copyOrToast(`http://127.0.0.1:${livePortStr(root, state)}`, '✓ 已复制本地地址', '✓ Local origin copied');
-  } else if (act === 'clear-pair') {
-    clearPairing(state, { revokeDaemon: true });
-    rerender();
-  }
+  } else if (act === 'clear-pair') { clearPairing(state, { revokeDaemon: true }); rerender(); }
   return true;
 }

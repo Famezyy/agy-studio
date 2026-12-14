@@ -1,21 +1,22 @@
 /**
  * Project Context/Instructions Modal & Scheduled Task Editor Modal.
  */
+import { asList, asText, isArray, isFiniteNumber, readText, trimText } from '../../../../studio/core/env.mjs';
+import { bindEvent, findOne, actionButton, classDiv, classSpan, UI_AG_PM_DIALOG_AG_PM_SCHED_DIALOG, UI_AG_PM_ERROR, UI_AG_PM_FOOTER_ACTIONS, UI_AG_PM_FOOTER_AG_SCHED_FOOTER, UI_AG_PM_HDR_AG_SCHED_HDR, UI_AG_PM_ICON, UI_AG_PM_PRIMARY_BTN, UI_AG_PM_SECONDARY_BTN, UI_AG_PM_TEXTAREA, UI_AG_PM_TITLE, UI_AG_PM_TITLE_WRAP, UI_AG_SCHED_FIELD, UI_AG_SCHED_FOOTER_RIGHT, UI_AG_SCHED_INPUT, UI_AG_SCHED_LABEL, UI_AG_SCHED_REQ } from '../../../../studio/core/dom.mjs';
+import { rpcReady } from '../../../../studio/core/ui-helpers.mjs';
+import { ensureModalHost, modalCloseButton, bindModalClose } from './shared.mjs';
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
 import { h, setChildren, renderIcon } from '../../core/dom-svg.mjs';
+
+const UI_AG_SCHED_SELECT = 'ag-sched-select';
+
 
 export function createProjectModals(ctx) {
   const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, later, invalidateOverviewSnapshotCache, pState, ICONS, pHooks, modelApi } = ctx;
   const { SVG_CLAUDE_PROJECTS_ICON } = ICONS;
   const {
-    displayEffortLabel,
-    isOrchestratorModelOpt,
-    parseModelLabelEffort,
-    modelCoreRank,
-    sortFamilyVariants,
-    buildReduxModelSelectorApi,
-    discoverModelSelectorApi,
-    applyModelSelectionOption,
+    displayEffortLabel, isOrchestratorModelOpt, parseModelLabelEffort, modelCoreRank, sortFamilyVariants,
+    buildReduxModelSelectorApi, discoverModelSelectorApi, applyModelSelectionOption,
   } = modelApi;
   const closeProjectsModal = (...args) => pHooks.closeProjectsModal?.(...args);
   const renderProjectsView = (...args) => pHooks.renderProjectsView?.(...args);
@@ -39,53 +40,37 @@ export function createProjectModals(ctx) {
     rtState.projectsModalState = modalRef;
     renderProjectContextModal();
 
-    if (desktopRpc.isAvailable()) {
+    if (rpcReady()) {
       const fresh = await desktopRpc.project.context.read({ dirPath: project.dirPath });
       if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
       if (fresh && fresh.ok) {
         pState.projectsContextMap[project.dirPath] = fresh;
         const nextHasAgents = Boolean(fresh.hasAgentsMd || (fresh.instructions && fresh.instructions.trim()));
         const needRender = !modalRef.userEdited || modalRef.hasAgentsMd !== nextHasAgents;
-        if (!modalRef.userEdited) {
-          modalRef.instructions = fresh.instructions || '';
-        }
+        if (!modalRef.userEdited) { modalRef.instructions = fresh.instructions || ''; }
         modalRef.hasAgentsMd = nextHasAgents;
-        if (needRender && !modalRef.userEdited) {
-          renderProjectContextModal();
-        }
+        if (needRender && !modalRef.userEdited) { renderProjectContextModal(); }
       }
     }
   }
 
   function renderProjectContextModal() {
     if (!rtState.projectsModalState) return;
-    if (!rtState.projectsModalEl || !rtState.projectsModalEl.isConnected) {
-      rtState.projectsModalEl = document.createElement('div');
-      rtState.projectsModalEl.id = 'ag-claude-project-modal';
-      rtState.projectsModalEl.setAttribute('data-ag-i18n-ignore', '1');
-      rtState.projectsModalEl.addEventListener('click', (e) => {
-        if (e.target === rtState.projectsModalEl) closeProjectsModal();
-      });
-      document.body.appendChild(rtState.projectsModalEl);
-    }
+    const modalHost = ensureModalHost(rtState, closeProjectsModal);
 
     const st = rtState.projectsModalState;
-    const doc = rtState.projectsModalEl.ownerDocument || document;
+    const doc = modalHost.ownerDocument || document;
     setChildren(
-      rtState.projectsModalEl,
+      modalHost,
       h(
         'div',
         { doc, className: 'ag-pm-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': L('编辑项目 AGENTS.md', 'Edit project AGENTS.md') },
-        h(
-          'div',
-          { doc, className: 'ag-pm-hdr' },
-          h(
-            'div',
-            { doc, className: 'ag-pm-title-wrap' },
-            h('span', { doc, className: 'ag-pm-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
-            h('h2', { doc, className: 'ag-pm-title' }, `${st.project.name} · AGENTS.md`)
+        classDiv(h, 'ag-pm-hdr', doc,
+          classDiv(h, UI_AG_PM_TITLE_WRAP, doc,
+            classSpan(h, UI_AG_PM_ICON, doc, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+            h('h2', { doc, className: UI_AG_PM_TITLE }, `${st.project.name} · AGENTS.md`)
           ),
-          h('button', { doc, type: 'button', className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×')
+          modalCloseButton(L, doc)
         ),
         h(
           'p',
@@ -95,15 +80,13 @@ export function createProjectModals(ctx) {
             'Directly reads and writes root AGENTS.md for this project (attached context files and linked folders are maintained automatically at the end of the file).'
           )
         ),
-        h(
-          'div',
-          { doc, className: 'ag-pm-field' },
+        classDiv(h, 'ag-pm-field', doc,
           h(
             'textarea',
             {
               doc,
               id: 'ag-pm-instructions',
-              className: 'ag-pm-textarea',
+              className: UI_AG_PM_TEXTAREA,
               rows: '12',
               value: st.instructions,
               placeholder: L('例如：填写本项目的架构约定、目录结构、测试命令或回复风格约束……', 'Write project rules, architecture notes, or constraints for AGENTS.md…'),
@@ -111,23 +94,15 @@ export function createProjectModals(ctx) {
             st.instructions
           )
         ),
-        st.error && h('div', { doc, className: 'ag-pm-error' }, st.error),
-        h(
-          'div',
-          { doc, className: `ag-pm-footer${st.hasAgentsMd ? ' ag-pm-footer-split' : ''}` },
+        st.error && classDiv(h, UI_AG_PM_ERROR, doc, st.error),
+        classDiv(h, `ag-pm-footer${st.hasAgentsMd ? ' ag-pm-footer-split' : ''}`, doc,
           st.hasAgentsMd &&
-            h(
-              'button',
-              { doc, type: 'button', className: 'ag-pm-reveal-link', 'data-ag-pm-reveal-agents': 'true' },
+            actionButton(h, { doc, className: 'ag-pm-reveal-link', 'data-ag-pm-reveal-agents': 'true' },
               L(`在 ${FILE_MANAGER_ZH} 中定位 AGENTS.md`, `Reveal AGENTS.md in ${FILE_MANAGER_EN}`)
             ),
-          h(
-            'div',
-            { doc, className: 'ag-pm-footer-actions' },
-            h('button', { doc, type: 'button', className: 'ag-pm-secondary-btn', 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
-            h(
-              'button',
-              { doc, type: 'button', className: 'ag-pm-primary-btn', 'data-ag-pm-save': 'true', disabled: Boolean(st.saving) },
+          classDiv(h, UI_AG_PM_FOOTER_ACTIONS, doc,
+            actionButton(h, { doc, className: UI_AG_PM_SECONDARY_BTN, 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
+            actionButton(h, { doc, className: UI_AG_PM_PRIMARY_BTN, 'data-ag-pm-save': 'true', disabled: Boolean(st.saving) },
               st.saving ? L('保存中…', 'Saving…') : L('保存 AGENTS.md', 'Save AGENTS.md')
             )
           )
@@ -135,10 +110,10 @@ export function createProjectModals(ctx) {
       )
     );
 
-    const textarea = rtState.projectsModalEl.querySelector('#ag-pm-instructions');
+    const textarea = findOne(modalHost, '#ag-pm-instructions');
     if (textarea) {
       textarea.focus();
-      textarea.addEventListener('input', () => {
+      bindEvent(textarea, 'input', () => {
         if (rtState.projectsModalState) {
           rtState.projectsModalState.instructions = textarea.value;
           rtState.projectsModalState.userEdited = true;
@@ -146,26 +121,24 @@ export function createProjectModals(ctx) {
       });
     }
 
-    const revealBtn = rtState.projectsModalEl.querySelector('[data-ag-pm-reveal-agents]');
+    const revealBtn = findOne(modalHost, '[data-ag-pm-reveal-agents]');
     if (revealBtn) {
-      revealBtn.addEventListener('click', () => {
-        if (st.dirPath && desktopRpc.isAvailable()) {
+      bindEvent(revealBtn, 'click', () => {
+        if (st.dirPath && rpcReady()) {
           const targetPath = `${String(st.dirPath).replace(/[\\/]+$/, '')}/AGENTS.md`;
           desktopRpc.host.file.reveal({ dirPath: st.dirPath, targetPath }, { timeoutMs: 5000 });
         }
       });
     }
 
-    rtState.projectsModalEl.querySelectorAll('[data-ag-pm-close]').forEach((b) => {
-      b.addEventListener('click', () => closeProjectsModal());
-    });
+    bindModalClose(modalHost, closeProjectsModal);
 
-    const saveBtn = rtState.projectsModalEl.querySelector('[data-ag-pm-save]');
+    const saveBtn = findOne(modalHost, '[data-ag-pm-save]');
     if (saveBtn) {
-      saveBtn.addEventListener('click', async () => {
+      bindEvent(saveBtn, 'click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (!desktopRpc.isAvailable()) {
+        if (!rpcReady()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderProjectContextModal();
           return;
@@ -175,10 +148,7 @@ export function createProjectModals(ctx) {
         renderProjectContextModal();
         /* Submit only `instructions` so in-flight context loads can never overwrite existing attachments or folders */
         const res = await desktopRpc.project.context.save(
-          {
-            dirPath: modalRef.dirPath,
-            instructions: modalRef.instructions
-          },
+          { dirPath: modalRef.dirPath, instructions: modalRef.instructions },
           { timeoutMs: 20000 }
         );
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
@@ -198,21 +168,19 @@ export function createProjectModals(ctx) {
 
   function runProjectScheduledTask(project, task) {
     if (!project || !task) return;
-    const raw = String(task.instructions || '').trim();
+    const raw = trimText(task.instructions);
     if (!raw) return;
-    const taskModelId = String(task.model || '').trim();
+    const taskModelId = trimText(task.model);
     if (taskModelId) {
       const api = discoverModelSelectorApi() || buildReduxModelSelectorApi();
       if (api) {
-        const allOpts = []
-          .concat(Array.isArray(api.modelOptions) ? api.modelOptions : [])
-          .concat(Array.isArray(api.customModels) ? api.customModels : []);
+        const allOpts = [] .concat(asList(api.modelOptions)) .concat(asList(api.customModels));
         const matched = allOpts.find((o) => o && !o.disabled && o.modelId === taskModelId);
         if (matched) applyModelSelectionOption(api, matched);
       }
     }
-    const normProj = String(project.dirPath || '').replace(/[\\/]+$/, '');
-    const normTaskDir = String(task.folderPath || '').replace(/[\\/]+$/, '');
+    const normProj = asText(project.dirPath).replace(/[\\/]+$/, '');
+    const normTaskDir = asText(task.folderPath).replace(/[\\/]+$/, '');
     const finalPrompt =
       normTaskDir && normTaskDir !== normProj
         ? `[${L('关联文件夹', 'Linked folder')}: ${normTaskDir}]\n${raw}`
@@ -221,9 +189,7 @@ export function createProjectModals(ctx) {
   }
 
   async function deleteProjectScheduledTaskFromUi(project, task) {
-    if (!project || !project.dirPath || !task || !desktopRpc.isAvailable()) {
-      return { ok: false, error: 'unavailable' };
-    }
+    if (!project || !project.dirPath || !task || !rpcReady()) { return { ok: false, error: 'unavailable' }; }
     const res = await desktopRpc.project.task.delete(
       { dirPath: project.dirPath, taskId: task.id, sidecarId: task.sidecarId || '' },
       { timeoutMs: 10000 }
@@ -239,11 +205,7 @@ export function createProjectModals(ctx) {
     if (!project || !project.dirPath) return;
     closeProjectsModal();
     const tz = (() => {
-      try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-      } catch {
-        return 'Asia/Shanghai';
-      }
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; }
     })();
     rtState.projectsModalState = {
       kind: 'scheduled',
@@ -258,8 +220,8 @@ export function createProjectModals(ctx) {
       model: existingTask ? existingTask.model || '' : '',
       frequency: existingTask ? existingTask.frequency || 'manual' : 'manual',
       time: existingTask ? existingTask.time || '09:00' : '09:00',
-      dayOfWeek: existingTask && Number.isFinite(Number(existingTask.dayOfWeek)) ? Number(existingTask.dayOfWeek) : 1,
-      minute: existingTask && Number.isFinite(Number(existingTask.minute)) ? Number(existingTask.minute) : 0,
+      dayOfWeek: existingTask && isFiniteNumber(Number(existingTask.dayOfWeek)) ? Number(existingTask.dayOfWeek) : 1,
+      minute: existingTask && isFiniteNumber(Number(existingTask.minute)) ? Number(existingTask.minute) : 0,
       customCron: existingTask ? existingTask.customCron || '0 9 * * *' : '0 9 * * *',
       timezone: (existingTask && existingTask.timezone) || tz,
       saving: false,
@@ -270,13 +232,13 @@ export function createProjectModals(ctx) {
 
   function buildScheduledTaskModelGroups(currentModelId) {
     const api = discoverModelSelectorApi() || buildReduxModelSelectorApi();
-    const rawOpts = api && Array.isArray(api.modelOptions) ? api.modelOptions : [];
-    const customOpts = api && Array.isArray(api.customModels) ? api.customModels : [];
+    const rawOpts = isArray(api?.modelOptions) ? api.modelOptions : [];
+    const customOpts = isArray(api?.customModels) ? api.customModels : [];
     const seenIds = new Set();
     const dynamicOpts = [];
     for (const o of rawOpts.concat(customOpts)) {
       if (!o || o.disabled || !o.label) continue;
-      const id = typeof o.modelId === 'string' ? o.modelId.trim() : '';
+      const id = readText(o.modelId);
       if (!id || seenIds.has(id)) continue;
       seenIds.add(id);
       dynamicOpts.push(o);
@@ -300,10 +262,7 @@ export function createProjectModals(ctx) {
       const isOrch = isOrchestratorModelOpt(o);
       const famMap = buckets[isOrch ? 'orch' : /^gemini\b/i.test(parsed.baseName) ? 'primary' : 'other'];
       let fam = famMap.get(parsed.baseName);
-      if (!fam) {
-        fam = { baseName: parsed.baseName, variants: [] };
-        famMap.set(parsed.baseName, fam);
-      }
+      if (!fam) { fam = { baseName: parsed.baseName, variants: [] }; famMap.set(parsed.baseName, fam); }
       fam.variants.push({
         effort: parsed.effort,
         opt: o,
@@ -338,20 +297,12 @@ export function createProjectModals(ctx) {
 
   function renderProjectScheduledModal() {
     if (!rtState.projectsModalState || rtState.projectsModalState.kind !== 'scheduled') return;
-    if (!rtState.projectsModalEl || !rtState.projectsModalEl.isConnected) {
-      rtState.projectsModalEl = document.createElement('div');
-      rtState.projectsModalEl.id = 'ag-claude-project-modal';
-      rtState.projectsModalEl.setAttribute('data-ag-i18n-ignore', '1');
-      rtState.projectsModalEl.addEventListener('click', (e) => {
-        if (e.target === rtState.projectsModalEl) closeProjectsModal();
-      });
-      document.body.appendChild(rtState.projectsModalEl);
-    }
+    const modalHost = ensureModalHost(rtState, closeProjectsModal);
 
     const st = rtState.projectsModalState;
     const isEdit = Boolean(st.editingId);
     const ctx = pState.projectsContextMap[st.dirPath] || null;
-    const extraFolders = ctx && Array.isArray(ctx.extraFolders) ? ctx.extraFolders : [];
+    const extraFolders = isArray(ctx?.extraFolders) ? ctx.extraFolders : [];
     const folderOptions = [
       { absPath: st.dirPath, label: `${st.project.name} (${L('主目录', 'Primary')})` },
       ...extraFolders.map((f) => ({ absPath: f.absPath, label: f.name || f.absPath }))
@@ -361,7 +312,7 @@ export function createProjectModals(ctx) {
       folderOptions.push({ absPath: st.folderPath, label: segs[segs.length - 1] || st.folderPath });
     }
 
-    const doc = rtState.projectsModalEl.ownerDocument || document;
+    const doc = modalHost.ownerDocument || document;
     const modelData = buildScheduledTaskModelGroups(st.model);
     const mkModelOpt = (m) => h('option', { doc, value: m.value, selected: m.value === st.model }, m.label);
     const modelOptNodes = [
@@ -385,7 +336,7 @@ export function createProjectModals(ctx) {
       freqExtraNodes.push(
         h(
           'select',
-          { doc, id: 'ag-sched-minute', className: 'ag-sched-select', 'aria-label': L('分钟', 'Minute'), value: String(Number(st.minute) || 0) },
+          { doc, id: 'ag-sched-minute', className: UI_AG_SCHED_SELECT, 'aria-label': L('分钟', 'Minute'), value: String(Number(st.minute) || 0) },
           [0, 15, 30, 45].map((m) => h('option', { doc, value: String(m), selected: Number(st.minute) === m }, `:${String(m).padStart(2, '0')}`))
         )
       );
@@ -393,18 +344,14 @@ export function createProjectModals(ctx) {
       freqExtraNodes.push(h('input', { doc, id: 'ag-sched-time', className: 'ag-sched-time-input', type: 'time', value: st.time || '09:00' }));
     } else if (st.frequency === 'weekly') {
       const days = [
-        { v: 1, l: L('周一', 'Monday') },
-        { v: 2, l: L('周二', 'Tuesday') },
-        { v: 3, l: L('周三', 'Wednesday') },
-        { v: 4, l: L('周四', 'Thursday') },
-        { v: 5, l: L('周五', 'Friday') },
-        { v: 6, l: L('周六', 'Saturday') },
+        { v: 1, l: L('周一', 'Monday') }, { v: 2, l: L('周二', 'Tuesday') }, { v: 3, l: L('周三', 'Wednesday') },
+        { v: 4, l: L('周四', 'Thursday') }, { v: 5, l: L('周五', 'Friday') }, { v: 6, l: L('周六', 'Saturday') },
         { v: 0, l: L('周日', 'Sunday') },
       ];
       freqExtraNodes.push(
         h(
           'select',
-          { doc, id: 'ag-sched-dow', className: 'ag-sched-select', 'aria-label': L('星期', 'Day of week'), value: String(Number(st.dayOfWeek)) },
+          { doc, id: 'ag-sched-dow', className: UI_AG_SCHED_SELECT, 'aria-label': L('星期', 'Day of week'), value: String(Number(st.dayOfWeek)) },
           days.map((d) => h('option', { doc, value: String(d.v), selected: Number(st.dayOfWeek) === d.v }, d.l))
         ),
         h('input', { doc, id: 'ag-sched-time', className: 'ag-sched-time-input', type: 'time', value: st.time || '09:00' })
@@ -418,30 +365,24 @@ export function createProjectModals(ctx) {
     const canSave = Boolean(st.name.trim() && st.description.trim() && st.instructions.trim() && !st.saving);
     const titleStr = isEdit ? L('编辑定时任务', 'Edit scheduled task') : L('创建定时任务', 'Create scheduled task');
     setChildren(
-      rtState.projectsModalEl,
+      modalHost,
       h(
         'div',
-        { doc, className: 'ag-pm-dialog ag-pm-sched-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': titleStr },
-        h(
-          'div',
-          { doc, className: 'ag-pm-hdr ag-sched-hdr' },
-          h('h2', { doc, className: 'ag-pm-title' }, titleStr),
-          h('button', { doc, type: 'button', className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×')
+        { doc, className: UI_AG_PM_DIALOG_AG_PM_SCHED_DIALOG, role: 'dialog', 'aria-modal': 'true', 'aria-label': titleStr },
+        classDiv(h, UI_AG_PM_HDR_AG_SCHED_HDR, doc,
+          h('h2', { doc, className: UI_AG_PM_TITLE }, titleStr),
+          modalCloseButton(L, doc)
         ),
-        h(
-          'div',
-          { doc, className: 'ag-sched-field' },
-          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-name' }, `${L('名称', 'Name')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
-          h('input', { doc, id: 'ag-sched-name', className: 'ag-sched-input', type: 'text', value: st.name, placeholder: 'daily-briefing' })
+        classDiv(h, UI_AG_SCHED_FIELD, doc,
+          h('label', { doc, className: UI_AG_SCHED_LABEL, for: 'ag-sched-name' }, `${L('名称', 'Name')} `, classSpan(h, UI_AG_SCHED_REQ, doc, '*')),
+          h('input', { doc, id: 'ag-sched-name', className: UI_AG_SCHED_INPUT, type: 'text', value: st.name, placeholder: 'daily-briefing' })
         ),
-        h(
-          'div',
-          { doc, className: 'ag-sched-field' },
-          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-desc' }, `${L('描述', 'Description')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
+        classDiv(h, UI_AG_SCHED_FIELD, doc,
+          h('label', { doc, className: UI_AG_SCHED_LABEL, for: 'ag-sched-desc' }, `${L('描述', 'Description')} `, classSpan(h, UI_AG_SCHED_REQ, doc, '*')),
           h('input', {
             doc,
             id: 'ag-sched-desc',
-            className: 'ag-sched-input',
+            className: UI_AG_SCHED_INPUT,
             type: 'text',
             value: st.description,
             placeholder: L('汇总今日日程与待办事项', 'Summarize my calendar and inbox for the day'),
@@ -449,11 +390,9 @@ export function createProjectModals(ctx) {
         ),
         h(
           'div',
-          { doc, className: 'ag-sched-field' },
-          h('label', { doc, className: 'ag-sched-label', for: 'ag-sched-instructions' }, `${L('执行指令', 'Instructions')} `, h('span', { doc, className: 'ag-sched-req' }, '*')),
-          h(
-            'div',
-            { doc, className: 'ag-sched-inst-box' },
+          { doc, className: UI_AG_SCHED_FIELD },
+          h('label', { doc, className: UI_AG_SCHED_LABEL, for: 'ag-sched-instructions' }, `${L('执行指令', 'Instructions')} `, classSpan(h, UI_AG_SCHED_REQ, doc, '*')),
+          classDiv(h, 'ag-sched-inst-box', doc,
             h(
               'textarea',
               {
@@ -466,13 +405,11 @@ export function createProjectModals(ctx) {
               },
               st.instructions
             ),
-            h(
-              'div',
-              { doc, className: 'ag-sched-inst-bar' },
+            classDiv(h, 'ag-sched-inst-bar', doc,
               h(
                 'label',
                 { doc, className: 'ag-sched-picker-wrap' },
-                h('span', { doc, className: 'ag-sched-picker-icon' }, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
+                classSpan(h, 'ag-sched-picker-icon', doc, renderIcon(SVG_CLAUDE_PROJECTS_ICON, doc)),
                 h(
                   'select',
                   { doc, id: 'ag-sched-folder', className: 'ag-sched-inline-select', 'aria-label': L('工作文件夹', 'Work in a folder'), value: st.folderPath },
@@ -488,44 +425,32 @@ export function createProjectModals(ctx) {
             )
           )
         ),
-        h(
-          'div',
-          { doc, className: 'ag-sched-freq-row' },
+        classDiv(h, 'ag-sched-freq-row', doc,
           h('label', { doc, className: 'ag-sched-label ag-sched-freq-lbl', for: 'ag-sched-freq' }, L('执行频率', 'Frequency')),
-          h(
-            'div',
-            { doc, className: 'ag-sched-freq-controls' },
+          classDiv(h, 'ag-sched-freq-controls', doc,
             h(
               'select',
-              { doc, id: 'ag-sched-freq', className: 'ag-sched-select', value: st.frequency },
+              { doc, id: 'ag-sched-freq', className: UI_AG_SCHED_SELECT, value: st.frequency },
               freqOptions.map((o) => h('option', { doc, value: o.value, selected: o.value === st.frequency }, o.label))
             ),
             freqExtraNodes
           )
         ),
         st.frequency !== 'manual' &&
-          h(
-            'div',
-            { doc, className: 'ag-sched-hint' },
+          classDiv(h, 'ag-sched-hint', doc,
             L(
               `保存后同步写入 Antigravity 原生「自动化任务」（时区 ${st.timezone}），可在左侧「自动化任务」中启用调度，或直接点 ▶ 立即试跑。`,
               `Syncs to Antigravity Automations (${st.timezone}). Enable it in the Automations dashboard or click ▶ to run now.`
             )
           ),
-        st.error && h('div', { doc, className: 'ag-pm-error' }, st.error),
-        h(
-          'div',
-          { doc, className: 'ag-pm-footer ag-sched-footer' },
+        st.error && classDiv(h, UI_AG_PM_ERROR, doc, st.error),
+        classDiv(h, UI_AG_PM_FOOTER_AG_SCHED_FOOTER, doc,
           isEdit
-            ? h('button', { doc, type: 'button', className: 'ag-sched-del-btn', 'data-ag-sched-del': 'true', disabled: Boolean(st.saving) }, L('删除任务', 'Delete'))
+            ? actionButton(h, { doc, className: 'ag-sched-del-btn', 'data-ag-sched-del': 'true', disabled: Boolean(st.saving) }, L('删除任务', 'Delete'))
             : h('span', { doc }),
-          h(
-            'div',
-            { doc, className: 'ag-sched-footer-right' },
-            h('button', { doc, type: 'button', className: 'ag-pm-secondary-btn', 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
-            h(
-              'button',
-              { doc, type: 'button', className: 'ag-pm-primary-btn', 'data-ag-sched-save': 'true', disabled: !canSave },
+          classDiv(h, UI_AG_SCHED_FOOTER_RIGHT, doc,
+            actionButton(h, { doc, className: UI_AG_PM_SECONDARY_BTN, 'data-ag-pm-close': 'true' }, L('取消', 'Cancel')),
+            actionButton(h, { doc, className: UI_AG_PM_PRIMARY_BTN, 'data-ag-sched-save': 'true', disabled: !canSave },
               st.saving ? L('保存中…', 'Saving…') : L('保存', 'Save')
             )
           )
@@ -533,49 +458,48 @@ export function createProjectModals(ctx) {
       )
     );
 
-    const nameEl = rtState.projectsModalEl.querySelector('#ag-sched-name');
-    const descEl = rtState.projectsModalEl.querySelector('#ag-sched-desc');
-    const instEl = rtState.projectsModalEl.querySelector('#ag-sched-instructions');
-    const saveBtn = rtState.projectsModalEl.querySelector('[data-ag-sched-save]');
+    const nameEl = findOne(modalHost, '#ag-sched-name');
+    const descEl = findOne(modalHost, '#ag-sched-desc');
+    const instEl = findOne(modalHost, '#ag-sched-instructions');
+    const saveBtn = findOne(modalHost, '[data-ag-sched-save]');
     const syncSaveDisabled = () => {
       if (!saveBtn || !rtState.projectsModalState) return;
       saveBtn.disabled = !(
-        rtState.projectsModalState.name.trim() &&
-        rtState.projectsModalState.description.trim() &&
+        rtState.projectsModalState.name.trim() && rtState.projectsModalState.description.trim() &&
         rtState.projectsModalState.instructions.trim() &&
         !rtState.projectsModalState.saving
       );
     };
     if (nameEl) {
       if (!isEdit && !st.name) nameEl.focus();
-      nameEl.addEventListener('input', () => {
+      bindEvent(nameEl, 'input', () => {
         if (!rtState.projectsModalState) return;
         rtState.projectsModalState.name = nameEl.value;
         syncSaveDisabled();
       });
     }
     if (descEl) {
-      descEl.addEventListener('input', () => {
+      bindEvent(descEl, 'input', () => {
         if (!rtState.projectsModalState) return;
         rtState.projectsModalState.description = descEl.value;
         syncSaveDisabled();
       });
     }
     if (instEl) {
-      instEl.addEventListener('input', () => {
+      bindEvent(instEl, 'input', () => {
         if (!rtState.projectsModalState) return;
         rtState.projectsModalState.instructions = instEl.value;
         syncSaveDisabled();
       });
     }
 
-    const folderSel = rtState.projectsModalEl.querySelector('#ag-sched-folder');
+    const folderSel = findOne(modalHost, '#ag-sched-folder');
     if (folderSel) {
-      folderSel.addEventListener('change', async () => {
+      bindEvent(folderSel, 'change', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef) return;
         if (folderSel.value === '__add_folder__') {
-          if (desktopRpc.isAvailable()) {
+          if (rpcReady()) {
             try {
               const picked = await desktopRpc.host.folder.pick();
               if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
@@ -594,8 +518,7 @@ export function createProjectModals(ctx) {
                   });
                   if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
                   if (saveRes && saveRes.ok === false) {
-                    modalRef.error =
-                      L('关联文件夹保存失败：', 'Failed to link folder: ') + String(saveRes.error || 'unknown');
+                    modalRef.error = L('关联文件夹保存失败：', 'Failed to link folder: ') + String(saveRes.error || 'unknown');
                   } else {
                     modalRef.folderPath = nextPath;
                     modalRef.error = '';
@@ -607,8 +530,7 @@ export function createProjectModals(ctx) {
               }
             } catch (err) {
               if (!rtState.disposed && rtState.projectsModalState === modalRef) {
-                modalRef.error =
-                  L('关联文件夹保存失败：', 'Failed to link folder: ') + String((err && err.message) || err);
+                modalRef.error = L('关联文件夹保存失败：', 'Failed to link folder: ') + String((err && err.message) || err);
               }
             }
           }
@@ -619,54 +541,52 @@ export function createProjectModals(ctx) {
       });
     }
 
-    const modelSel = rtState.projectsModalEl.querySelector('#ag-sched-model');
+    const modelSel = findOne(modalHost, '#ag-sched-model');
     if (modelSel) {
-      modelSel.addEventListener('change', () => {
+      bindEvent(modelSel, 'change', () => {
         if (rtState.projectsModalState) rtState.projectsModalState.model = modelSel.value || '';
       });
     }
 
-    const freqSel = rtState.projectsModalEl.querySelector('#ag-sched-freq');
+    const freqSel = findOne(modalHost, '#ag-sched-freq');
     if (freqSel) {
-      freqSel.addEventListener('change', () => {
+      bindEvent(freqSel, 'change', () => {
         if (!rtState.projectsModalState) return;
         rtState.projectsModalState.frequency = freqSel.value || 'manual';
         renderProjectScheduledModal();
       });
     }
 
-    const minSel = rtState.projectsModalEl.querySelector('#ag-sched-minute');
+    const minSel = findOne(modalHost, '#ag-sched-minute');
     if (minSel) {
-      minSel.addEventListener('change', () => {
+      bindEvent(minSel, 'change', () => {
         if (rtState.projectsModalState) rtState.projectsModalState.minute = Number(minSel.value) || 0;
       });
     }
-    const timeEl = rtState.projectsModalEl.querySelector('#ag-sched-time');
+    const timeEl = findOne(modalHost, '#ag-sched-time');
     if (timeEl) {
-      timeEl.addEventListener('input', () => {
+      bindEvent(timeEl, 'input', () => {
         if (rtState.projectsModalState) rtState.projectsModalState.time = timeEl.value || '09:00';
       });
     }
-    const dowSel = rtState.projectsModalEl.querySelector('#ag-sched-dow');
+    const dowSel = findOne(modalHost, '#ag-sched-dow');
     if (dowSel) {
-      dowSel.addEventListener('change', () => {
+      bindEvent(dowSel, 'change', () => {
         if (rtState.projectsModalState) rtState.projectsModalState.dayOfWeek = Number(dowSel.value);
       });
     }
-    const cronEl = rtState.projectsModalEl.querySelector('#ag-sched-cron');
+    const cronEl = findOne(modalHost, '#ag-sched-cron');
     if (cronEl) {
-      cronEl.addEventListener('input', () => {
+      bindEvent(cronEl, 'input', () => {
         if (rtState.projectsModalState) rtState.projectsModalState.customCron = cronEl.value;
       });
     }
 
-    rtState.projectsModalEl.querySelectorAll('[data-ag-pm-close]').forEach((b) => {
-      b.addEventListener('click', () => closeProjectsModal());
-    });
+    bindModalClose(modalHost, closeProjectsModal);
 
-    const delBtn = rtState.projectsModalEl.querySelector('[data-ag-sched-del]');
+    const delBtn = findOne(modalHost, '[data-ag-sched-del]');
     if (delBtn) {
-      delBtn.addEventListener('click', async () => {
+      bindEvent(delBtn, 'click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
         if (!modalRef.confirmDelete) {
@@ -682,9 +602,7 @@ export function createProjectModals(ctx) {
           sidecarId: modalRef.sidecarId
         });
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
-        if (res && res.ok) {
-          closeProjectsModal();
-        } else {
+        if (res && res.ok) { closeProjectsModal(); } else {
           modalRef.saving = false;
           modalRef.confirmDelete = false;
           modalRef.error = L('删除失败：', 'Delete failed: ') + String((res && res.error) || 'unknown');
@@ -694,10 +612,10 @@ export function createProjectModals(ctx) {
     }
 
     if (saveBtn) {
-      saveBtn.addEventListener('click', async () => {
+      bindEvent(saveBtn, 'click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (!desktopRpc.isAvailable()) {
+        if (!rpcReady()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderProjectScheduledModal();
           return;
@@ -709,19 +627,10 @@ export function createProjectModals(ctx) {
           {
             dirPath: modalRef.dirPath,
             task: {
-              id: modalRef.editingId || undefined,
-              sidecarId: modalRef.sidecarId || undefined,
-              name: modalRef.name,
-              description: modalRef.description,
-              instructions: modalRef.instructions,
-              folderPath: modalRef.folderPath,
-              model: modalRef.model,
-              frequency: modalRef.frequency,
-              time: modalRef.time,
-              dayOfWeek: modalRef.dayOfWeek,
-              minute: modalRef.minute,
-              customCron: modalRef.customCron,
-              timezone: modalRef.timezone
+              id: modalRef.editingId || undefined, sidecarId: modalRef.sidecarId || undefined, name: modalRef.name,
+              description: modalRef.description, instructions: modalRef.instructions, folderPath: modalRef.folderPath,
+              model: modalRef.model, frequency: modalRef.frequency, time: modalRef.time, dayOfWeek: modalRef.dayOfWeek,
+              minute: modalRef.minute, customCron: modalRef.customCron, timezone: modalRef.timezone,
             }
           },
           { timeoutMs: 20000 }
@@ -743,12 +652,7 @@ export function createProjectModals(ctx) {
 
 
   return {
-    openProjectInstructionsModal,
-    renderProjectContextModal,
-    runProjectScheduledTask,
-    deleteProjectScheduledTaskFromUi,
-    openProjectScheduledModal,
-    buildScheduledTaskModelGroups,
-    renderProjectScheduledModal,
+    openProjectInstructionsModal, renderProjectContextModal, runProjectScheduledTask, deleteProjectScheduledTaskFromUi,
+    openProjectScheduledModal, buildScheduledTaskModelGroups, renderProjectScheduledModal,
   };
 }

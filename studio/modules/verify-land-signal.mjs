@@ -1,27 +1,32 @@
+import { EVENT_OPEN_VERIFY_LAND_MENU, EVENT_VERIFY_LAND_STATUS } from '../core/dom.mjs';
 /**
  * Headless Turn-Settle Verify & Land Signal Controller (`studio/modules/verify-land-signal.mjs`):
  * Single-observer MagaKernel citizen watching busy -> idle transitions on linked worktrees.
  */
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, L } from '../core/env.mjs';
-import { bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent, setBoundedMapEntry } from '../core/ui-helpers.mjs';
+import {
+  getActiveRouteCid, isComposerRunning, isConversationBusy, L, asList, asText, isArray, isCallable, trimText,
+} from '../core/env.mjs';
+import {
+  bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent, setBoundedMapEntry,
+} from '../core/ui-helpers.mjs';
 import { createRpcClient, desktopRpc } from '../shared/rpc-client.mjs';
 
 const CONV_MAP_TTL_MS = 10_000;
 const STATUS_TTL_MS = 15_000;
 const SETTLE_DEBOUNCE_MS = 800;
 
-const normPathKey = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+const normPathKey = (p) => asText(p).replace(/[\\/]+$/, '').toLowerCase();
 
 function isLinkedWorktreeRecord(rec) {
   if (!rec?.worktreePath) return false;
-  const branch = String(rec.branch || '').trim();
+  const branch = trimText(rec.branch);
   if (!branch || branch === 'main' || branch === 'master') return false;
   return !(rec.repoRoot && normPathKey(rec.worktreePath) === normPathKey(rec.repoRoot));
 }
 
 export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, callProject, clock, loadWorktreeBindings } = {}) {
-  const nowFn = typeof clock?.now === 'function' ? () => clock.now() : () => Date.now();
-  const rpc = typeof callProject === 'function' ? createRpcClient({ call: callProject }) : desktopRpc;
+  const nowFn = isCallable(clock?.now) ? () => clock.now() : () => Date.now();
+  const rpc = isCallable(callProject) ? createRpcClient({ call: callProject }) : desktopRpc;
 
   let disposed = false, prevCid = '', prevBusy = null, settleTimer = 0;
   let convMapCache = { ts: 0, promise: null, entries: {} };
@@ -36,7 +41,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
   const getMode = () => { const m = studioPrefs?.get?.()?.fleetVerifyMode; return m === 'off' || m === 'auto' ? m : 'semi'; };
 
   function buildDismissKey(st) {
-    const cols = Array.isArray(st?.collisions) ? st.collisions.map((c) => `${c.otherBranch || ''}${c.hasMergeConflict ? '!' : ''}`).join(',') : '';
+    const cols = isArray(st?.collisions) ? st.collisions.map((c) => `${c.otherBranch || ''}${c.hasMergeConflict ? '!' : ''}`).join(',') : '';
     const scanFail = Boolean(st?.collisionScanFailed || st?.collisionScanStatus === 'failed') ? 1 : 0;
     return `${st?.headShortSha || st?.headSha || 'nosha'}:${st?.verificationState || ''}:${st?.canLand ? 1 : 0}:${scanFail}:${cols}`;
   }
@@ -55,7 +60,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     if (!force && convMapCache.ts && nowFn() - convMapCache.ts < CONV_MAP_TTL_MS) return convMapCache.entries?.[cid] || null;
     if (!convMapCache.promise || force) {
       const fetchEntries =
-        typeof loadWorktreeBindings === 'function'
+        isCallable(loadWorktreeBindings)
           ? loadWorktreeBindings(force)
           : rpc.git.worktreeBindings.get().then((res) => (res?.ok && res.entries && typeof res.entries === 'object' ? res.entries : null));
       const req = Promise.resolve(fetchEntries)
@@ -67,10 +72,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
           }
           return convMapCache.entries;
         })
-        .catch(() => {
-          if (convMapCache.promise === req) convMapCache.promise = null;
-          return convMapCache.entries;
-        });
+        .catch(() => { if (convMapCache.promise === req) convMapCache.promise = null; return convMapCache.entries; });
       convMapCache.promise = req;
     }
     return (await convMapCache.promise)?.[cid] || null;
@@ -95,7 +97,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       if (!res?.ok || !res.isLinkedWorktree) { statusByCid.delete(cid); emitChange(); return null; }
       setBoundedMapEntry(statusByCid, cid, { ts: nowFn(), data: res }, 32);
       const repoRoot = res.repoRoot || rec.repoRoot || '';
-      dispatchWindowCustomEvent('agy:verify-land-status', {
+      dispatchWindowCustomEvent(EVENT_VERIFY_LAND_STATUS, {
         dirPath: repoRoot, repoRoot, worktreePath: res.worktreePath || rec.worktreePath || '', cid, status: res, source: 'signal',
       });
       emitChange();
@@ -106,10 +108,10 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     }
   }
 
-  const offStatusEvent = bindWindowEvent('agy:verify-land-status', (ev) => {
+  const offStatusEvent = bindWindowEvent(EVENT_VERIFY_LAND_STATUS, (ev) => {
     const detail = ev?.detail;
     if (disposed || !detail || detail.source === 'signal') return;
-    const targetCid = String(detail.cid || prevCid || getActiveRouteCid() || '').trim();
+    const targetCid = trimText(detail.cid || prevCid || getActiveRouteCid());
     if (detail.status === null) {
       if (targetCid) { bumpCidGen(targetCid); statusByCid.delete(targetCid); }
       if (detail.worktreePath) {
@@ -131,12 +133,12 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
 
   function getSignal(cid = getActiveRouteCid()) {
     const mode = getMode();
-    const cleanCid = String(cid || '').trim();
+    const cleanCid = trimText(cid);
     if (!cleanCid || mode === 'off' || isConversationBusy(cleanCid)) return { active: false };
     const st = statusByCid.get(cleanCid)?.data;
     if (!st?.ok || !st.isLinkedWorktree) return { active: false };
 
-    const collisions = Array.isArray(st.collisions) ? st.collisions : [];
+    const collisions = asList(st.collisions);
     const hasCollision = collisions.length > 0;
     const hasConflict = collisions.some((c) => c.hasMergeConflict);
     const collisionScanFailed = Boolean(st.collisionScanFailed || st.collisionScanStatus === 'failed');
@@ -173,22 +175,21 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     }
 
     return {
-      active: true, cid: cleanCid, mode, statusKind, branch, baseBranch,
-      ahead: Number(st.ahead || 0), filesChanged: Number(st.filesChanged || 0), added: Number(st.added || 0), deleted: Number(st.deleted || 0),
+      active: true, cid: cleanCid, mode, statusKind, branch, baseBranch, ahead: Number(st.ahead || 0),
+      filesChanged: Number(st.filesChanged || 0), added: Number(st.added || 0), deleted: Number(st.deleted || 0),
       canLand: Boolean(st.canLand), collisionCount: collisions.length, hasConflict, collisionScanFailed,
-      repoRoot: st.repoRoot || '', worktreePath: st.worktreePath || '',
-      pillLabel, headline, summary, badgeText,
+      repoRoot: st.repoRoot || '', worktreePath: st.worktreePath || '', pillLabel, headline, summary, badgeText,
     };
   }
 
   function openLandMenu(cid = getActiveRouteCid()) {
-    const cleanCid = String(cid || getActiveRouteCid() || '').trim();
+    const cleanCid = trimText(cid || getActiveRouteCid());
     const st = statusByCid.get(cleanCid)?.data;
-    return dispatchWindowCustomEvent('agy:open-verify-land-menu', { cid: cleanCid, repoRoot: st?.repoRoot || '', worktreePath: st?.worktreePath || '' });
+    return dispatchWindowCustomEvent(EVENT_OPEN_VERIFY_LAND_MENU, { cid: cleanCid, repoRoot: st?.repoRoot || '', worktreePath: st?.worktreePath || '' });
   }
 
   function dismiss(cid = getActiveRouteCid()) {
-    const cleanCid = String(cid || getActiveRouteCid() || '').trim();
+    const cleanCid = trimText(cid || getActiveRouteCid());
     const st = cleanCid ? statusByCid.get(cleanCid)?.data : null;
     if (!st) return false;
     dismissedKeyByCid.set(cleanCid, buildDismissKey(st));

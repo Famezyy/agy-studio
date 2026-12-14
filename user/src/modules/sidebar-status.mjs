@@ -7,16 +7,14 @@
  *   4. timer    : Waiting on schedule timer / Cron
  *   5. bg-wait  : Other background wait / fallback when SQLite unavailable
  */
+import {
+  asList, asText, isArray, isCallable, isRecord, isString, trimText, indexesOf, summariesOf,
+} from '../../../studio/core/env.mjs';
+import { bindEvent, dropAttr, findAll, findOne, nearest, readAttr, stopEvent, writeAttr, actionButton, classDiv, classSpan, ATTR_ACTIVE, ATTR_DRAGGING, ATTR_MODE, UI_AG_CLAUDE_FOLDER_BADGE, UI_AG_CLAUDE_UNREAD_DOT } from '../../../studio/core/dom.mjs';
 
-import { h, strokeSvg } from '../core/dom-svg.mjs';
+import { h, strokeSvg, iconRecentPin, iconRecentMore, iconPendingGlyph } from '../core/dom-svg.mjs';
 
-export const RUNNING_SUBKIND_PRIORITY = Object.freeze({
-  orbit: 5,
-  subagent: 4,
-  command: 3,
-  timer: 2,
-  'bg-wait': 1,
-});
+export const RUNNING_SUBKIND_PRIORITY = Object.freeze({ orbit: 5, subagent: 4, command: 3, timer: 2, 'bg-wait': 1 });
 
 const SUBKIND_ORDER = ['orbit', 'subagent', 'command', 'timer', 'bg-wait'];
 
@@ -34,12 +32,9 @@ export function pickDominantRunningSubkind(subkinds) {
   let best = '';
   let bestRank = -1;
   for (const raw of subkinds || []) {
-    const k = typeof raw === 'string' ? raw : '';
+    const k = isString(raw) ? raw : '';
     const rank = RUNNING_SUBKIND_PRIORITY[k] || 0;
-    if (rank > bestRank) {
-      bestRank = rank;
-      best = k;
-    }
+    if (rank > bestRank) { bestRank = rank; best = k; }
   }
   return best || 'orbit';
 }
@@ -54,9 +49,7 @@ export function renderRunningGlyphHtml(subkind) {
   if (subkind === 'command') {
     return `<span class="ag-run-ico ag-run-ico-command" data-subkind="command" aria-hidden="true">${RUN_TERMINAL_SVG}</span>`;
   }
-  if (subkind === 'bg-wait') {
-    return '<span class="ag-run-bg-dot" data-subkind="bg-wait" aria-hidden="true"></span>';
-  }
+  if (subkind === 'bg-wait') { return '<span class="ag-run-bg-dot" data-subkind="bg-wait" aria-hidden="true"></span>'; }
   return '<span class="ag-folder-orbit" aria-hidden="true"></span>';
 }
 
@@ -125,30 +118,22 @@ export function renderRunningGlyphEl(subkind, doc = null) {
 }
 
 function hasActiveChildInRedux(id, state) {
-  const summaries = state?.trajectorySummaries?.summaries;
-  const byParent = state?.trajectorySummaries?.indexes?.byParent;
+  const summaries = summariesOf(state);
+  const byParent = indexesOf(state)?.byParent;
   const rawChildren = byParent && byParent[id];
   if (!rawChildren || !summaries) return false;
   const childIds =
-    typeof rawChildren[Symbol.iterator] === 'function'
+    isCallable(rawChildren[Symbol.iterator])
       ? rawChildren
-      : typeof rawChildren === 'object'
-        ? Object.keys(rawChildren)
-        : [];
+      : typeof rawChildren === 'object' ? Object.keys(rawChildren) : [];
   for (const cid of childIds) {
     const ch = summaries[cid];
     if (!ch || ch.killed) continue;
     const cs = ch.status ?? 0;
     if (
-      cs === 2 ||
-      cs === 3 ||
-      cs === 4 ||
-      Boolean(ch.hasRunningSubagents) ||
-      Boolean(ch.hasActiveChildren) ||
+      cs === 2 || cs === 3 || cs === 4 || Boolean(ch.hasRunningSubagents) || Boolean(ch.hasActiveChildren) ||
       Boolean(ch.notFullyIdle)
-    ) {
-      return true;
-    }
+    ) { return true; }
   }
   return false;
 }
@@ -156,20 +141,14 @@ function hasActiveChildInRedux(id, state) {
 export function classifyRunningSubkind(id, summary, state, bgTaskState = null) {
   if (!summary || summary.killed) return null;
   const status = summary.status ?? 0;
-  if (status === 2 || status === 3 || status === 4) {
-    return { subkind: 'orbit', detail: '', needsBgLookup: false };
-  }
+  if (status === 2 || status === 3 || status === 4) { return { subkind: 'orbit', detail: '', needsBgLookup: false }; }
   if (
-    Boolean(summary.hasRunningSubagents) ||
-    Boolean(summary.hasActiveChildren) ||
-    hasActiveChildInRedux(id, state)
-  ) {
-    return { subkind: 'subagent', detail: '', needsBgLookup: false };
-  }
+    Boolean(summary.hasRunningSubagents) || Boolean(summary.hasActiveChildren) || hasActiveChildInRedux(id, state)
+  ) { return { subkind: 'subagent', detail: '', needsBgLookup: false }; }
   if (Boolean(summary.notFullyIdle) || Number(summary.backgroundTaskCount || 0) > 0) {
-    const kind = bgTaskState && typeof bgTaskState.kind === 'string' ? bgTaskState.kind : '';
+    const kind = bgTaskState && isString(bgTaskState.kind) ? bgTaskState.kind : '';
     if (kind === 'subagent' || kind === 'command' || kind === 'timer' || kind === 'bg-wait') {
-      return { subkind: kind, detail: String(bgTaskState.detail || ''), needsBgLookup: true };
+      return { subkind: kind, detail: asText(bgTaskState.detail), needsBgLookup: true };
     }
     return { subkind: 'bg-wait', detail: '', needsBgLookup: true };
   }
@@ -186,8 +165,8 @@ export function getRunningSubkindLabel(subkind, L) {
 }
 
 export function formatRunningStatusTooltip(statusOrSubkind, L) {
-  const subkind = typeof statusOrSubkind === 'string' ? statusOrSubkind : statusOrSubkind?.subkind || 'orbit';
-  const detail = typeof statusOrSubkind === 'object' && statusOrSubkind ? String(statusOrSubkind.detail || '').trim() : '';
+  const subkind = isString(statusOrSubkind) ? statusOrSubkind : statusOrSubkind?.subkind || 'orbit';
+  const detail = typeof statusOrSubkind === 'object' && statusOrSubkind ? trimText(statusOrSubkind.detail) : '';
   const base = getRunningSubkindLabel(subkind, L);
   return detail ? `${base} · ${detail}` : base;
 }
@@ -206,7 +185,7 @@ export function formatRunningPillText(subkind, count, isMixed, L) {
 
 export function formatRunningBreakdownTooltip(runningItems, L) {
   const tr = typeof L === 'function' ? L : (_zh, en) => en;
-  const items = Array.isArray(runningItems) ? runningItems : [];
+  const items = asList(runningItems);
   if (!items.length) return '';
   const counts = Object.create(null);
   for (const it of items) {
@@ -231,43 +210,31 @@ export function formatRunningBreakdownTooltip(runningItems, L) {
     : summaryParts.join(' · ');
 }
 
-export function createBgTaskStatusClient({
-  onUpdated,
-  callRpc,
-  nowFn = () => Date.now(),
-  ttlMs = 6000,
-} = {}) {
+export function createBgTaskStatusClient({ onUpdated, callRpc, nowFn = () => Date.now(), ttlMs = 6000 } = {}) {
   const cache = new Map(); // cid -> { kind, detail, toolName, sig, fetchedAt }
   let inFlightKey = '';
   let pollTimer = 0;
   let lastCandidates = [];
   let disposed = false;
 
-  function clearPollTimer() {
-    if (pollTimer) {
-      clearTimeout(pollTimer);
-      pollTimer = 0;
-    }
-  }
+  function clearPollTimer() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = 0; } }
 
   function schedulePoll() {
     clearPollTimer();
-    if (disposed || !lastCandidates.length || typeof callRpc !== 'function') return;
+    if (disposed || !lastCandidates.length || !isCallable(callRpc)) return;
     pollTimer = setTimeout(() => {
       pollTimer = 0;
       if (disposed || !lastCandidates.length) return;
       syncCandidates(lastCandidates);
     }, ttlMs);
-    if (typeof pollTimer.unref === 'function') pollTimer.unref();
+    if (isCallable(pollTimer.unref)) pollTimer.unref();
   }
 
-  function getCachedState(cid) {
-    return cache.get(cid) || null;
-  }
+  function getCachedState(cid) { return cache.get(cid) || null; }
 
   function syncCandidates(rawCandidates) {
     if (disposed) return false;
-    const candidates = Array.isArray(rawCandidates) ? rawCandidates.filter((c) => c && c.id) : [];
+    const candidates = isArray(rawCandidates) ? rawCandidates.filter((c) => c && c.id) : [];
     lastCandidates = candidates;
 
     const activeIds = new Set(candidates.map((c) => c.id));
@@ -275,20 +242,15 @@ export function createBgTaskStatusClient({
       if (!activeIds.has(key)) cache.delete(key);
     }
 
-    if (!candidates.length) {
-      clearPollTimer();
-      return false;
-    }
+    if (!candidates.length) { clearPollTimer(); return false; }
 
-    if (typeof callRpc !== 'function') return false;
+    if (!isCallable(callRpc)) return false;
 
     const now = nowFn();
     const toFetch = [];
     for (const c of candidates) {
       const hit = cache.get(c.id);
-      if (!hit || hit.sig !== c.sig || now - hit.fetchedAt >= ttlMs) {
-        toFetch.push(c);
-      }
+      if (!hit || hit.sig !== c.sig || now - hit.fetchedAt >= ttlMs) { toFetch.push(c); }
     }
 
     schedulePoll();
@@ -311,28 +273,22 @@ export function createBgTaskStatusClient({
         const fetchedAt = nowFn();
         for (const cid of cascadeIds) {
           const next = res.states[cid];
-          if (!next || typeof next !== 'object') continue;
-          const nextKind = typeof next.kind === 'string' && next.kind ? next.kind : 'bg-wait';
-          const nextDetail = String(next.detail || '');
-          const nextTool = String(next.toolName || '');
+          if (!isRecord(next)) continue;
+          const nextKind = isString(next.kind) && next.kind ? next.kind : 'bg-wait';
+          const nextDetail = asText(next.detail);
+          const nextTool = asText(next.toolName);
           const prev = cache.get(cid);
           if (!prev || prev.kind !== nextKind || prev.detail !== nextDetail || prev.toolName !== nextTool) {
             changed = true;
           }
           cache.set(cid, {
-            kind: nextKind,
-            detail: nextDetail,
-            toolName: nextTool,
-            sig: sigById.get(cid) || '',
-            fetchedAt,
+            kind: nextKind, detail: nextDetail, toolName: nextTool, sig: sigById.get(cid) || '', fetchedAt,
           });
         }
         if (changed) onUpdated?.();
       })
       .catch(() => {})
-      .finally(() => {
-        if (inFlightKey === batchKey) inFlightKey = '';
-      });
+      .finally(() => { if (inFlightKey === batchKey) inFlightKey = ''; });
 
     return true;
   }
@@ -346,9 +302,103 @@ export function createBgTaskStatusClient({
     inFlightKey = '';
   }
 
-  return {
-    getCachedState,
-    syncCandidates,
-    dispose,
-  };
+  return { getCachedState, syncCandidates, dispose };
+}
+
+export function renderConversationRow(item, {
+  prefix, activeId, age, branch, renaming, actions = true, indented = false,
+  kh, doc, L, runningTip = formatRunningStatusTooltip,
+}) {
+  const { id, title, project, status } = item;
+  const recent = prefix === 'recent';
+  const cls = 'ag-' + prefix, data = 'data-' + cls;
+  const tip = [title];
+  const side = [];
+  if (status?.kind === 'pending') {
+    side.push(kh('span', { className: UI_AG_CLAUDE_FOLDER_BADGE, 'data-kind': 'pending' }, iconPendingGlyph(status.subkind, doc)));
+  } else if (status?.kind === 'running') {
+    side.push(renderRunningGlyphEl(status.subkind, doc));
+    tip.push(runningTip(status, L));
+  } else {
+    if (status?.kind === 'unread') {
+      side.push(classSpan(kh, UI_AG_CLAUDE_UNREAD_DOT, null));
+      if (!recent) tip.push(L('未读对话', 'Unread conversation'));
+    }
+    if (age || (recent && status?.kind !== 'unread')) side.push(kh('span', { 'data-ag-age': '1' }, age));
+  }
+  if (project) tip.push(L('所属项目：', 'Project: ') + project);
+  if (branch) tip.push('Worktree: ' + branch);
+  const action = (key, label, icon) => actionButton(kh, { className: cls + '-act-btn', [data + '-' + key]: id, title: label, 'aria-label': label }, icon(doc));
+  const content = renaming
+    ? kh('input', { type: 'text', className: cls + '-rename-input', [data + '-rename-input']: id, 'data-orig-title': title, value: title })
+    : classDiv(kh, cls + '-title', null, title);
+  return kh('div', {
+    className: cls + '-row' + (indented ? ' is-indented' : ''), role: 'button', tabindex: '0',
+    ...(renaming ? { 'data-renaming': 'true' } : { draggable: 'true' }),
+    [data + '-id']: id, [data + '-title']: title, 'data-active': id === activeId ? 'true' : 'false',
+    ...(recent ? (project ? { 'data-has-project': 'true' } : {}) : { 'data-status': status?.kind || 'idle' }),
+    title: tip.join('\n'),
+  }, classDiv(kh, cls + '-main', null, content),
+  !renaming && classDiv(kh, cls + '-side', null, side),
+  actions && !renaming && classDiv(kh, cls + '-actions', null,
+    action('pin', L('置顶对话', 'Pin'), iconRecentPin), action('menu', L('更多选项', 'More options'), iconRecentMore)));
+}
+
+export function syncRowMeta(sec, prefix, activeId, previous, ages, setText) {
+  if (activeId === previous && !ages) return;
+  const attr = 'data-ag-' + prefix + '-id';
+  findAll(sec, '.ag-' + prefix + '-row[' + attr + ']').forEach(row => {
+    const id = readAttr(row, attr);
+    const active = String(id === activeId);
+    if (activeId !== previous && readAttr(row, ATTR_ACTIVE) !== active) writeAttr(row, ATTR_ACTIVE, active);
+    const age = ages && findOne(row, '[data-ag-age="1"]');
+    if (!age) return;
+    const next = ages.get(id) || '';
+    if (setText) setText(age, next); else if (age.textContent !== next) age.textContent = next;
+  });
+}
+
+// Resolve the current item and rename target at event time. Rows can be reused
+// across store updates and the initial render's bindings may have gone stale.
+export function bindConversationRows(sec, prefix, { getItem, getRenaming, commit, menu, drag, dragEnded, navigate }) {
+  const data = 'data-ag-' + prefix + '-';
+  const rowFor = ev => ev.target?.closest?.('[' + data + 'id]');
+  const inputFor = ev => ev.target?.closest?.('[' + data + 'rename-input]');
+  const disabled = ['pin', 'menu', 'rename-input', ...(prefix === 'recent' ? ['open-proj'] : [])]
+    .map(key => '[' + data + key + ']').join(', ');
+  bindEvent(sec, 'dragstart', ev => {
+    if (nearest(ev.target, disabled)) return ev.preventDefault();
+    const row = rowFor(ev);
+    if (!row) return;
+    const id = readAttr(row, data + 'id');
+    if (!id || getRenaming() === id) return ev.preventDefault();
+    drag(ev.dataTransfer, id, getItem(id)?.title || readAttr(row, data + 'title') || '');
+    writeAttr(row, ATTR_DRAGGING, 'true');
+  });
+  bindEvent(sec, 'dragend', ev => {
+    dragEnded(Date.now());
+    dropAttr(rowFor(ev), ATTR_DRAGGING);
+    findAll(sec, '[data-dragging="true"]').forEach(n => dropAttr(n, ATTR_DRAGGING));
+  });
+  bindEvent(sec, 'contextmenu', ev => {
+    if (prefix === 'recent' && readAttr(sec, ATTR_MODE) !== 'unified') return;
+    const id = rowFor(ev)?.getAttribute(data + 'id');
+    if (!id || getRenaming() === id) return;
+    const item = getItem(id);
+    if (!item) return;
+    stopEvent(ev);
+    menu(item, ev.clientX + 2, ev.clientY + 2);
+  });
+  bindEvent(sec, 'keydown', ev => {
+    const input = inputFor(ev);
+    if (input) {
+      if (ev.key !== 'Enter' && ev.key !== 'Escape') return;
+      stopEvent(ev);
+      commit(input, ev.key === 'Enter');
+      return;
+    }
+    const row = rowFor(ev);
+    if (row && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); navigate(readAttr(row, data + 'id')); }
+  });
+  bindEvent(sec, 'blur', ev => { const input = inputFor(ev); if (input) commit(input, true); }, true);
 }

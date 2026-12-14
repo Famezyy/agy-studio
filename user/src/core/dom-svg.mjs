@@ -1,16 +1,10 @@
 /**
  * Shared Pure-DOM & SVG builder utilities for user/src/* modules.
- * Thin layer over studio/shared/dom-kit.mjs — zero innerHTML/outerHTML/insertAdjacentHTML.
+ * Thin layer over studio/shared/dom-kit.mjs.
  */
-import {
-  h,
-  svgEl,
-  clear,
-  fragmentWithDoc,
-  text,
-  setLeafText,
-  resolveDoc,
-} from '../../../studio/shared/dom-kit.mjs';
+import { appendNode } from '../../../studio/core/dom.mjs';
+import { hasDocument, isArray, isCallable, isNumeric, isString } from '../../../studio/core/env.mjs';
+import { h, svgEl, clear, fragmentWithDoc, text, setLeafText, resolveDoc } from '../../../studio/shared/dom-kit.mjs';
 
 export { h, svgEl, clear, fragmentWithDoc, text, setLeafText, resolveDoc };
 
@@ -18,41 +12,31 @@ function appendItems(parent, items, doc) {
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (item === null || item === undefined || item === false || item === true) continue;
-    if (Array.isArray(item)) {
-      appendItems(parent, item, doc);
-    } else if (typeof item === 'string' || typeof item === 'number') {
-      parent.appendChild(
-        doc && typeof doc.createTextNode === 'function'
-          ? doc.createTextNode(String(item))
-          : text(String(item), doc)
-      );
-    } else if (typeof item === 'object' && item.nodeType === 11 && Array.isArray(item._fallbackNodes)) {
+    if (isArray(item)) { appendItems(parent, item, doc); } else if (isString(item) || isNumeric(item)) {
+      appendNode(parent, isCallable(doc?.createTextNode) ? doc.createTextNode(String(item)) : text(String(item), doc));
+    } else if (typeof item === 'object' && item.nodeType === 11 && isArray(item._fallbackNodes)) {
       appendItems(parent, item._fallbackNodes, doc);
-    } else if (typeof item === 'object' && typeof item.nodeType === 'number') {
-      parent.appendChild(item);
-    }
+    } else if (typeof item === 'object' && isNumeric(item.nodeType)) { appendNode(parent, item); }
   }
 }
 
 export function setChildren(el, ...items) {
   if (!el) return el;
   clear(el);
-  const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const doc = el.ownerDocument || (hasDocument() ? document : null);
   appendItems(el, items, doc);
   return el;
 }
 
 function buildSvgShape(spec, doc) {
   if (!spec) return null;
-  if (typeof spec === 'string') {
-    return svgEl('path', doc ? { doc, d: spec } : { d: spec });
-  }
-  if (Array.isArray(spec)) {
+  if (isString(spec)) { return svgEl('path', doc ? { doc, d: spec } : { d: spec }); }
+  if (isArray(spec)) {
     const [tag, attrs, ...children] = spec;
     const props = doc ? { doc, ...(attrs || {}) } : attrs || {};
     return svgEl(tag, props, ...children.map((c) => buildSvgShape(c, doc)));
   }
-  if (typeof spec === 'object' && typeof spec.nodeType === 'number') return spec;
+  if (typeof spec === 'object' && isNumeric(spec.nodeType)) return spec;
   return null;
 }
 
@@ -65,15 +49,8 @@ export function mkSvg(attrs = {}, shapes = [], doc = null) {
 export function strokeSvg(size, shapes, extra = {}, vb = '0 0 16 16', doc = null) {
   return mkSvg(
     {
-      width: size,
-      height: size,
-      viewBox: vb,
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.5',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      ...extra,
+      width: size, height: size, viewBox: vb, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra,
     },
     shapes,
     doc
@@ -82,17 +59,15 @@ export function strokeSvg(size, shapes, extra = {}, vb = '0 0 16 16', doc = null
 
 export function renderIcon(icon, doc = null) {
   if (!icon) return null;
-  if (typeof icon === 'function') {
+  if (isCallable(icon)) {
     const out = icon(doc);
-    if (typeof out === 'string') return out ? text(out, doc) : null;
+    if (isString(out)) return out ? text(out, doc) : null;
     return out || null;
   }
-  if (typeof icon === 'object' && typeof icon.nodeType === 'number') {
-    return typeof icon.cloneNode === 'function' ? icon.cloneNode(true) : icon;
+  if (typeof icon === 'object' && isNumeric(icon.nodeType)) {
+    return isCallable(icon.cloneNode) ? icon.cloneNode(true) : icon;
   }
-  if (typeof icon === 'string') {
-    return text(icon, doc);
-  }
+  if (isString(icon)) { return text(icon, doc); }
   return null;
 }
 

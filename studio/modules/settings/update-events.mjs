@@ -1,6 +1,8 @@
 /**
  * Delegated Events & Cross-Restart Polling State Machine for Settings -> Version & Updates.
  */
+import { appendNode, nearest, newElement, readAttr, writeAttr } from '../../core/dom.mjs';
+import { hasDocument, isCallable } from '../../core/env.mjs';
 import { createRpcClient, desktopRpc } from '../../shared/rpc-client.mjs';
 
 const DEFAULT_POLL_INTERVAL_MS = 1200;
@@ -10,18 +12,15 @@ const UPDATE_ACTS = new Set(['update-check', 'update-arm', 'update-cancel', 'upd
 async function copyText(text) {
   if (!text) return false;
   try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(String(text));
-      return true;
-    }
+    if (navigator?.clipboard?.writeText) { await navigator.clipboard.writeText(String(text)); return true; }
   } catch {}
   try {
-    if (typeof document !== 'undefined') {
-      const ta = document.createElement('textarea');
+    if (hasDocument()) {
+      const ta = newElement('textarea');
       ta.value = String(text);
-      ta.setAttribute('readonly', '');
+      writeAttr(ta, 'readonly', '');
       ta.style.cssText = 'position:fixed;opacity:0';
-      document.body.appendChild(ta);
+      appendNode(document.body, ta);
       ta.select();
       const ok = document.execCommand?.('copy') === true;
       ta.remove();
@@ -35,10 +34,7 @@ export function stopUpdateStatusPolling(state) {
   if (!state) return;
   state.updatePollGen = Number(state.updatePollGen || 0) + 1;
   state.updatePollActive = false;
-  if (state.updatePollTimer) {
-    clearTimeout(state.updatePollTimer);
-    state.updatePollTimer = 0;
-  }
+  if (state.updatePollTimer) { clearTimeout(state.updatePollTimer); state.updatePollTimer = 0; }
 }
 
 function didReachUpdateTarget(status, local) {
@@ -66,7 +62,7 @@ export function startUpdateStatusPolling(
   const tick = async () => {
     if (isStale()) return;
     state.updatePollTimer = 0;
-    const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
+    const rpc = isCallable(callRpc) ? createRpcClient({ call: callRpc }) : desktopRpc;
     const res = rpc.isAvailable() ? await rpc.studio.update.get({}, { timeoutMs: 4000 }) : null;
     if (isStale()) return;
 
@@ -103,9 +99,7 @@ export function startUpdateStatusPolling(
       renderActiveHost?.(true);
       scheduleNext();
       return;
-    } else {
-      state.updatePollActive = false;
-    }
+    } else { state.updatePollActive = false; }
     renderActiveHost?.(true);
   };
 
@@ -114,7 +108,7 @@ export function startUpdateStatusPolling(
 
 export function loadStudioVersionInfoIfNeeded(state, viewName, onLoaded, callRpc) {
   if (!state || viewName !== 'l1' || state.updateVersionInfo || state.updateVersionLoading) return;
-  const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
+  const rpc = isCallable(callRpc) ? createRpcClient({ call: callRpc }) : desktopRpc;
   if (!rpc.isAvailable()) return;
   state.updateVersionLoading = true;
   rpc.studio.version.get().then(
@@ -134,7 +128,7 @@ export function loadStudioVersionInfoIfNeeded(state, viewName, onLoaded, callRpc
 }
 
 export async function handleUpdateSettingsClick(target, { state, renderActiveHost, flashToast, callRpc } = {}) {
-  const act = target?.closest?.('[data-ms-action]')?.getAttribute('data-ms-action');
+  const act = readAttr(nearest(target, '[data-ms-action]'), 'data-ms-action');
   if (!act || !UPDATE_ACTS.has(act)) return false;
 
   if (act === 'update-copy-cmd') {
@@ -150,18 +144,12 @@ export async function handleUpdateSettingsClick(target, { state, renderActiveHos
     return true;
   }
   if (act === 'update-cancel') {
-    if (!state.updateStarting) {
-      state.updateArmed = false;
-      renderActiveHost?.(true);
-    }
+    if (!state.updateStarting) { state.updateArmed = false; renderActiveHost?.(true); }
     return true;
   }
 
-  const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
-  if (!rpc.isAvailable()) {
-    flashToast?.('守护进程未连接', 'Daemon not connected', 'error');
-    return true;
-  }
+  const rpc = isCallable(callRpc) ? createRpcClient({ call: callRpc }) : desktopRpc;
+  if (!rpc.isAvailable()) { flashToast?.('守护进程未连接', 'Daemon not connected', 'error'); return true; }
 
   if (act === 'update-check') {
     if (state.updateChecking || state.updateStarting || state.updateJob?.inProgress) return true;

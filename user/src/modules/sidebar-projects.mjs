@@ -4,28 +4,28 @@
  * & prioritizing recently active projects over dormant ones), reset-to-compact on collapse,
  * configurable sorting (`recent` / `fixed` / `name` / `usage`), and anti-jump cooldown.
  */
+import { rpcReady } from '../../../studio/core/ui-helpers.mjs';
 import {
-  formatRunningBreakdownTooltip,
-  formatRunningStatusTooltip,
-  pickDominantRunningSubkind,
-  renderRunningGlyphEl,
+  asList, asText, hasDocument, hasWindow, isArray, isCallable, isFiniteNumber, isRecord, isString, trimText, summariesOf,
+} from '../../../studio/core/env.mjs';
+import { appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement, pageElement, pageElements, readAttr, rectOf, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, setAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_COLLAPSED, ATTR_INDEX, ATTR_MAGA_OWN, ATTR_ORIG_TITLE, ATTR_SIDEBAR_SECTION_DROP_ID, EVENT_PROJECTS_USAGE_UPDATED, EVENT_SIDEBAR_CAP_PREFS_CHANGED, SEL_BUTTON_PROJECT_HEADER, SEL_PINNED_SECTION_HEADER_COORDINATOR_SECTION_HEADER, SEL_SECTION_HEADER, SEL_SIDEBAR_ADD_PROJECT_BUTTON, SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_FOLDER_BADGE, UI_AG_CLAUDE_SIDEBAR_PROJECTS, UI_AG_CLAUDE_UNREAD_DOT, UI_AG_SBP_SORT_MENU } from '../../../studio/core/dom.mjs';
+import {
+  formatRunningBreakdownTooltip, pickDominantRunningSubkind, renderRunningGlyphEl, renderConversationRow,
+  bindConversationRows, syncRowMeta,
 } from './sidebar-status.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
 import { hasIndexKey } from '../core/runtime-ctx.mjs';
-import {
-  setChildren,
-  strokeSvg,
-  renderIcon,
-  iconPlus16,
-  iconChevronDown16,
-  iconRecentPin,
-  iconRecentMore,
-  iconPendingGlyph,
-} from '../core/dom-svg.mjs';
+import { setChildren, strokeSvg, iconPlus16, iconChevronDown16, iconPendingGlyph } from '../core/dom-svg.mjs';
 import {
   summarizeChatStatuses, emptyStatus, selectVisibleChatsWithPriority, allocateExpandedProjects,
 } from './sidebar-project-allocation.mjs';
+
+const SEL_AG_CLAUDE_SIDEBAR_PROJECTS_AG_SBP_SORT_TOGGLE = '#ag-claude-sidebar-projects [data-ag-sbp-sort-toggle]';
+const SEL_SCOPE_AG_SBP_SEC_HDR_BAR = ':scope > .ag-sbp-sec-hdr-bar';
+const UI_AG_SBP_MORE_BTN_IS_INDENTED = 'ag-sbp-more-btn is-indented';
+const UI_AG_SBP_MORE_HINT = 'ag-sbp-more-hint';
+
 
 const COLLAPSED_PROJS_KEY = 'agy_sbp_collapsed_v1';
 const COLLAPSED_SECS_KEY = 'agy_sbp_sec_collapsed_v1';
@@ -49,11 +49,11 @@ export function computeSidebarProjectAllocation(
   projects,
   { maxPerProject = DEFAULT_MAX_PER_PROJECT, maxTotal = DEFAULT_MAX_TOTAL, activeId = '', nowSec } = {}
 ) {
-  const list = Array.isArray(projects) ? projects : [];
+  const list = asList(projects);
   const perCap = Number(maxPerProject) > 0 ? Math.floor(Number(maxPerProject)) : Infinity;
   const totCap = Number(maxTotal) > 0 ? Math.floor(Number(maxTotal)) : Infinity;
-  const effectiveNowSec = Number.isFinite(Number(nowSec)) && Number(nowSec) > 0 ? Math.floor(Number(nowSec)) : Math.floor(Date.now() / 1000);
-  const hasChats = (p) => Boolean(p && !p.collapsed && Array.isArray(p.chats) && p.chats.length > 0);
+  const effectiveNowSec = isFiniteNumber(Number(nowSec)) && Number(nowSec) > 0 ? Math.floor(Number(nowSec)) : Math.floor(Date.now() / 1000);
+  const hasChats = (p) => Boolean(p && !p.collapsed && isArray(p.chats) && p.chats.length > 0);
   const allocOpts = { perCap, totCap, activeId, nowSec: effectiveNowSec };
   const allocMap = allocateExpandedProjects(list.filter((p) => hasChats(p) && !p.expandedOverride), allocOpts);
   const compactAllocMap =
@@ -63,7 +63,7 @@ export function computeSidebarProjectAllocation(
 
   let totalVisible = 0, totalChats = 0, hiddenTotal = 0, attentionTotal = 0, expandedOverrideCount = 0;
   const items = list.map((p) => {
-    const chats = Array.isArray(p?.chats) ? p.chats : [];
+    const chats = asList(p?.chats);
     totalChats += chats.length;
     const allStatus = summarizeChatStatuses(chats);
     attentionTotal += allStatus.pending + allStatus.running + allStatus.unread;
@@ -91,12 +91,12 @@ export function computeSidebarProjectAllocation(
  * Pure project ordering resolver with anti-jump cooldown snapshot for `recent` mode.
  */
 export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {}) {
-  const list = Array.isArray(projects) ? projects.slice() : [];
+  const list = isArray(projects) ? projects.slice() : [];
   const sortMode = VALID_SORT_MODES.has(opts.sortMode) ? opts.sortMode : DEFAULT_SORT_MODE;
   const rawCd = opts.cooldownSec === undefined || opts.cooldownSec === null ? DEFAULT_SORT_COOLDOWN_SEC : Number(opts.cooldownSec);
-  const cooldownSec = Number.isFinite(rawCd) && VALID_SORT_COOLDOWNS.has(Math.round(rawCd)) ? Math.round(rawCd) : DEFAULT_SORT_COOLDOWN_SEC;
+  const cooldownSec = isFiniteNumber(rawCd) && VALID_SORT_COOLDOWNS.has(Math.round(rawCd)) ? Math.round(rawCd) : DEFAULT_SORT_COOLDOWN_SEC;
   const usageByProject = opts.usageByProject && typeof opts.usageByProject === 'object' ? opts.usageByProject : null;
-  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const nowMs = isFiniteNumber(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
   const forceRefresh = Boolean(opts.forceRefresh);
   const done = (ordered) => ({
     orderedProjects: ordered,
@@ -107,7 +107,7 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
 
   if (sortMode === 'fixed') return done(list.sort((a, b) => (a.origIdx ?? 0) - (b.origIdx ?? 0)));
   if (sortMode === 'name') {
-    return done(list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN') || (a.origIdx ?? 0) - (b.origIdx ?? 0)));
+    return done(list.sort((a, b) => asText(a.name).localeCompare(asText(b.name), 'zh-Hans-CN') || (a.origIdx ?? 0) - (b.origIdx ?? 0)));
   }
   if (sortMode === 'usage') {
     return done(list.sort((a, b) => (Number(usageByProject?.[b.id]?.totalTokens || 0) - Number(usageByProject?.[a.id]?.totalTokens || 0)) || (a.origIdx ?? 0) - (b.origIdx ?? 0)));
@@ -116,10 +116,10 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
   // `recent` mode with anti-jump order snapshot
   const fresh = list.sort((a, b) => ((b.chats?.[0]?.updatedAt || 0) - (a.chats?.[0]?.updatedAt || 0)) || (a.origIdx ?? 0) - (b.origIdx ?? 0));
   const freshIds = fresh.map((p) => p.id);
-  const prevIds = Array.isArray(snapshot?.orderIds) ? snapshot.orderIds : [];
+  const prevIds = asList(snapshot?.orderIds);
   const prevSet = new Set(prevIds);
   const sameSet = snapshot?.mode === 'recent' && prevIds.length === freshIds.length && freshIds.every((id) => prevSet.has(id));
-  const cooldownExpired = cooldownSec > 0 && Number.isFinite(snapshot?.lastSortedAt) && nowMs - snapshot.lastSortedAt >= cooldownSec * 1000;
+  const cooldownExpired = cooldownSec > 0 && isFiniteNumber(snapshot?.lastSortedAt) && nowMs - snapshot.lastSortedAt >= cooldownSec * 1000;
   if (forceRefresh || !sameSet || cooldownExpired) return done(fresh);
 
   const byId = new Map(fresh.map((p) => [p.id, p]));
@@ -133,6 +133,10 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
 
 export function createSidebarProjectsModule(rt) {
   const { FEAT, L, docRoot, state: rtState, frame, setLeafText } = rt;
+  const sidebar = () => rt.sidebarRecents;
+  const requestSync = () => sidebar()?.scheduleSidebarSync?.();
+  const closeRowMenu = (...args) => sidebar()?.closeRecentRowMenu?.(...args);
+  const currentBindings = fallback => sidebar()?.findSidebarBindings?.() || fallback;
 
   let lastSig = '';
   let lastAgeSig = '';
@@ -169,10 +173,8 @@ export function createSidebarProjectsModule(rt) {
       const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(key) : null;
       if (!raw) return new Set(fallback);
       const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set(fallback);
-    } catch {
-      return new Set(fallback);
-    }
+      return isArray(arr) ? new Set(arr.filter((x) => isString(x))) : new Set(fallback);
+    } catch { return new Set(fallback); }
   }
 
   function saveJsonSet(key, set) {
@@ -187,23 +189,21 @@ export function createSidebarProjectsModule(rt) {
   const collapsedSections = loadJsonSet(COLLAPSED_SECS_KEY, []);
 
   function readCapPrefs() {
-    const attrOn = docRoot?.getAttribute?.('data-agy-sb-cap');
+    const attrOn = readAttr(docRoot, 'data-agy-sb-cap');
     const enabled = attrOn !== '0';
-    const rawPer = docRoot?.getAttribute?.('data-agy-sb-cap-per');
-    const rawTot = docRoot?.getAttribute?.('data-agy-sb-cap-total');
-    const maxPerProject = rawPer !== null && rawPer !== '' && Number.isFinite(Number(rawPer))
+    const rawPer = readAttr(docRoot, 'data-agy-sb-cap-per');
+    const rawTot = readAttr(docRoot, 'data-agy-sb-cap-total');
+    const maxPerProject = rawPer !== null && rawPer !== '' && isFiniteNumber(Number(rawPer))
       ? Math.max(0, Math.round(Number(rawPer)))
       : DEFAULT_MAX_PER_PROJECT;
-    const maxTotal = rawTot !== null && rawTot !== '' && Number.isFinite(Number(rawTot))
+    const maxTotal = rawTot !== null && rawTot !== '' && isFiniteNumber(Number(rawTot))
       ? Math.max(0, Math.round(Number(rawTot)))
       : DEFAULT_MAX_TOTAL;
     return { enabled, maxPerProject, maxTotal };
   }
 
   function publishSidebarProjectState({ cap = readCapPrefs(), allocMap = null, notify = true } = {}) {
-    if (allocMap instanceof Map) {
-      lastAllocByKey = Object.fromEntries(allocMap);
-    }
+    if (allocMap instanceof Map) { lastAllocByKey = Object.fromEntries(allocMap); }
     const collapsedKeys = Array.from(collapsedProjects);
     const expandedGroupKeys = Array.from(expandedProjectIds);
     const nextCap = {
@@ -212,35 +212,25 @@ export function createSidebarProjectsModule(rt) {
       maxTotal: Number(cap?.maxTotal ?? DEFAULT_MAX_TOTAL),
     };
     const nextState = {
-      collapsedKeys,
-      expandedGroupKeys,
-      cap: nextCap,
-      allocByKey: { ...lastAllocByKey },
-      updatedAt: Date.now(),
+      collapsedKeys, expandedGroupKeys, cap: nextCap, allocByKey: { ...lastAllocByKey }, updatedAt: Date.now(),
     };
-    if (typeof window !== 'undefined') {
-      window.__agySidebarProjectState = nextState;
-    }
+    if (hasWindow()) { window.__agySidebarProjectState = nextState; }
     const stateSig = JSON.stringify([collapsedKeys, expandedGroupKeys, nextCap, nextState.allocByKey]);
     if (stateSig !== lastPublishedStateSig) {
       lastPublishedStateSig = stateSig;
-      if (notify) {
-        try {
-          window.__agRemoteTap?.notifyProjectOrderChanged?.();
-        } catch {}
-      }
+      if (notify) { try { window.__agRemoteTap?.notifyProjectOrderChanged?.(); } catch {} }
     }
   }
 
   function readSortPrefs() {
-    const attrMode = docRoot?.getAttribute?.('data-agy-sb-sort');
-    const attrCd = docRoot?.getAttribute?.('data-agy-sb-sort-cd');
+    const attrMode = readAttr(docRoot, 'data-agy-sb-sort');
+    const attrCd = readAttr(docRoot, 'data-agy-sb-sort-cd');
     const sortMode = VALID_SORT_MODES.has(attrMode) ? attrMode : DEFAULT_SORT_MODE;
 
     const parseCd = (v) => {
       if (v === null || v === undefined || v === '') return null;
       const n = Number(v);
-      return Number.isFinite(n) && VALID_SORT_COOLDOWNS.has(Math.round(n)) ? Math.round(n) : null;
+      return isFiniteNumber(n) && VALID_SORT_COOLDOWNS.has(Math.round(n)) ? Math.round(n) : null;
     };
     const cooldownSec = parseCd(attrCd) ?? DEFAULT_SORT_COOLDOWN_SEC;
     return { sortMode, cooldownSec };
@@ -248,8 +238,8 @@ export function createSidebarProjectsModule(rt) {
 
   function applySortAttributes(sortMode, cooldownSec) {
     if (docRoot) {
-      docRoot.setAttribute('data-agy-sb-sort', sortMode);
-      docRoot.setAttribute('data-agy-sb-sort-cd', String(cooldownSec));
+      writeAttr(docRoot, 'data-agy-sb-sort', sortMode);
+      writeAttr(docRoot, 'data-agy-sb-sort-cd', String(cooldownSec));
     }
   }
 
@@ -259,22 +249,17 @@ export function createSidebarProjectsModule(rt) {
     const nextCd = VALID_SORT_COOLDOWNS.has(cooldownSec) ? cooldownSec : cur.cooldownSec;
     applySortAttributes(nextMode, nextCd);
     try {
-      if (typeof window === 'object' && window.__agyStudioPrefs && typeof window.__agyStudioPrefs.patch === 'function') {
-        window.__agyStudioPrefs.patch({
-          sidebarProjectSortMode: nextMode,
-          sidebarProjectSortCooldownSec: nextCd,
-        });
+      if (typeof window === 'object' && window.__agyStudioPrefs && isCallable(window.__agyStudioPrefs.patch)) {
+        window.__agyStudioPrefs.patch({ sidebarProjectSortMode: nextMode, sidebarProjectSortCooldownSec: nextCd });
       }
     } catch {}
     forceSortRefresh = true;
     lastSig = '';
     if (sortMenuOpen) renderSortMenu();
-    rt.sidebarRecents?.scheduleSidebarSync?.();
+    requestSync();
   }
 
-  function isCapActive() {
-    return !FEAT.hideSidebarProjects && readCapPrefs().enabled;
-  }
+  function isCapActive() { return !FEAT.hideSidebarProjects && readCapPrefs().enabled; }
 
   function hasNativeVirtualizedSidebar(scrollBox) {
     const list = scrollBox && scrollBox.firstElementChild;
@@ -282,14 +267,14 @@ export function createSidebarProjectsModule(rt) {
     if (list.dataset?.agCutIdx !== undefined) return true;
     const KEPT_RE = /^(pinned|置顶对话|coordinators|协调器|编排器)$/i;
     for (const child of list.children || []) {
-      if (child.getAttribute?.('data-index') === null || !child.hasAttribute?.('data-index')) continue;
-      if (child.querySelector?.('[data-testid="sidebar-add-project-button"]')) return true;
-      const sh = child.querySelector?.('[data-testid="section-header"]');
+      if (readAttr(child, ATTR_INDEX) === null || !hasAttr(child, ATTR_INDEX)) continue;
+      if (findOne(child, SEL_SIDEBAR_ADD_PROJECT_BUTTON)) return true;
+      const sh = findOne(child, SEL_SECTION_HEADER);
       if (sh) {
         const isKept = Boolean(
-          sh.querySelector?.('[data-testid="pinned-section-header"], [data-testid="coordinator-section-header"]') ||
-            KEPT_RE.test(String(sh.getAttribute?.('data-title') || '').trim()) ||
-            KEPT_RE.test(String(sh.textContent || '').trim())
+          findOne(sh, SEL_PINNED_SECTION_HEADER_COORDINATOR_SECTION_HEADER) ||
+            KEPT_RE.test(trimText(readAttr(sh, 'data-title'))) ||
+            KEPT_RE.test(trimText(sh.textContent))
         );
         if (!isKept) return true;
       }
@@ -299,116 +284,95 @@ export function createSidebarProjectsModule(rt) {
 
   function seedCollapsedFromNative(sidebar) {
     if (seededNativeCollapsed || !sidebar) return;
-    const headers = sidebar.querySelectorAll?.('button[data-testid="project-header"]');
+    const headers = findAll(sidebar, SEL_BUTTON_PROJECT_HEADER);
     if (!headers || !headers.length) return;
     seededNativeCollapsed = true;
     let changed = false;
     for (const hdr of headers) {
-      const drop = hdr.closest?.('[data-sidebar-section-drop-id]');
-      const pid = drop?.getAttribute?.('data-sidebar-section-drop-id');
-      if (pid && hdr.getAttribute?.('aria-expanded') === 'false' && !collapsedProjects.has(pid)) {
+      const drop = nearest(hdr, SEL_SIDEBAR_SECTION_DROP_ID);
+      const pid = readAttr(drop, ATTR_SIDEBAR_SECTION_DROP_ID);
+      if (pid && readAttr(hdr, ATTR_ARIA_EXPANDED) === 'false' && !collapsedProjects.has(pid)) {
         collapsedProjects.add(pid);
         changed = true;
       }
     }
-    if (changed) {
-      saveJsonSet(COLLAPSED_PROJS_KEY, collapsedProjects);
-      publishSidebarProjectState();
-    }
+    if (changed) { saveJsonSet(COLLAPSED_PROJS_KEY, collapsedProjects); publishSidebarProjectState(); }
   }
 
   function closeSortMenu() {
     sortMenuOpen = false;
-    if (typeof document !== 'undefined') {
-      const menu = document.getElementById('ag-sbp-sort-menu');
+    if (hasDocument()) {
+      const menu = elementById(UI_AG_SBP_SORT_MENU);
       if (menu) menu.remove();
-      const btn = document.querySelector('#ag-claude-sidebar-projects [data-ag-sbp-sort-toggle]');
-      if (btn) btn.setAttribute('aria-expanded', 'false');
+      const btn = pageElement(SEL_AG_CLAUDE_SIDEBAR_PROJECTS_AG_SBP_SORT_TOGGLE);
+      if (btn) writeAttr(btn, ATTR_ARIA_EXPANDED, 'false');
     }
-    if (sortMenuDocBound && typeof document !== 'undefined') {
-      document.removeEventListener('mousedown', onSortMenuDocDown, true);
-      document.removeEventListener('keydown', onSortMenuDocKey, true);
-      if (typeof window !== 'undefined') window.removeEventListener('resize', closeSortMenu);
+    if (sortMenuDocBound && hasDocument()) {
+      unbindEvent(document, 'mousedown', onSortMenuDocDown, true);
+      unbindEvent(document, 'keydown', onSortMenuDocKey, true);
+      if (hasWindow()) unbindEvent(window, 'resize', closeSortMenu);
       sortMenuDocBound = false;
     }
   }
 
   function onSortMenuDocDown(ev) {
     const t = ev && ev.target;
-    if (t && t.closest && t.closest('#ag-sbp-sort-menu, [data-ag-sbp-sort-toggle]')) return;
+    if (nearest(t, '#ag-sbp-sort-menu, [data-ag-sbp-sort-toggle]')) return;
     closeSortMenu();
   }
 
-  function onSortMenuDocKey(ev) {
-    if (ev && ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeSortMenu();
-    }
-  }
+  function onSortMenuDocKey(ev) { if (ev && ev.key === 'Escape') { stopEvent(ev); closeSortMenu(); } }
 
   function renderSortMenu(anchorBtn = null) {
-    if (typeof document === 'undefined' || !document.body) return;
-    const trigger = anchorBtn || document.querySelector('#ag-claude-sidebar-projects [data-ag-sbp-sort-toggle]');
-    if (!trigger) {
-      closeSortMenu();
-      return;
-    }
-    let menu = document.getElementById('ag-sbp-sort-menu');
+    if (!hasDocument() || !document.body) return;
+    const trigger = anchorBtn || pageElement(SEL_AG_CLAUDE_SIDEBAR_PROJECTS_AG_SBP_SORT_TOGGLE);
+    if (!trigger) { closeSortMenu(); return; }
+    let menu = elementById(UI_AG_SBP_SORT_MENU);
     if (!menu) {
-      menu = document.createElement('div');
-      menu.id = 'ag-sbp-sort-menu';
-      menu.setAttribute('role', 'menu');
-      menu.setAttribute('data-maga-own', '1');
-      menu.setAttribute('data-ag-i18n-ignore', '1');
-      menu.addEventListener('click', (ev) => {
-        const modeBtn = ev.target?.closest?.('[data-ag-sbp-sort-mode]');
+      menu = newElement('div');
+      menu.id = UI_AG_SBP_SORT_MENU;
+      writeAttr(menu, 'role', 'menu');
+      writeAttr(menu, ATTR_MAGA_OWN, '1');
+      writeAttr(menu, ATTR_AG_I18N_IGNORE, '1');
+      bindEvent(menu, 'click', (ev) => {
+        const modeBtn = nearest(ev.target, '[data-ag-sbp-sort-mode]');
         if (modeBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const nextMode = modeBtn.getAttribute('data-ag-sbp-sort-mode');
+          stopEvent(ev);
+          const nextMode = readAttr(modeBtn, 'data-ag-sbp-sort-mode');
           applySortPrefUpdate({ sortMode: nextMode });
           closeSortMenu();
           return;
         }
-        const cdBtn = ev.target?.closest?.('[data-ag-sbp-sort-cd]');
+        const cdBtn = nearest(ev.target, '[data-ag-sbp-sort-cd]');
         if (cdBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const nextCd = Number(cdBtn.getAttribute('data-ag-sbp-sort-cd'));
-          if (VALID_SORT_COOLDOWNS.has(nextCd)) {
-            applySortPrefUpdate({ cooldownSec: nextCd });
-          }
+          stopEvent(ev);
+          const nextCd = Number(readAttr(cdBtn, 'data-ag-sbp-sort-cd'));
+          if (VALID_SORT_COOLDOWNS.has(nextCd)) { applySortPrefUpdate({ cooldownSec: nextCd }); }
           return;
         }
-        const refreshNow = ev.target?.closest?.('[data-ag-sbp-menu-refresh]');
+        const refreshNow = nearest(ev.target, '[data-ag-sbp-menu-refresh]');
         if (refreshNow) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           forceSortRefresh = true;
           usageFetchedAt = 0;
           lastSig = '';
           closeSortMenu();
-          rt.sidebarRecents?.scheduleSidebarSync?.();
+          requestSync();
         }
       });
-      document.body.appendChild(menu);
+      appendNode(document.body, menu);
     }
 
     const { sortMode, cooldownSec } = readSortPrefs();
     const modeOpts = [
-      ['recent', L('最近活跃', 'Recent activity')],
-      ['fixed', L('固定顺序', 'Fixed order')],
-      ['name', L('按名称 (A–Z)', 'Name (A–Z)')],
-      ['usage', L('按用量 (Token)', 'Token usage')],
+      ['recent', L('最近活跃', 'Recent activity')], ['fixed', L('固定顺序', 'Fixed order')],
+      ['name', L('按名称 (A–Z)', 'Name (A–Z)')], ['usage', L('按用量 (Token)', 'Token usage')],
     ];
     const doc = menu.ownerDocument || document;
     const { h: kh } = createDomKit(doc);
     const itemEls = modeOpts.map(([val, lbl]) => {
       const active = sortMode === val;
-      return kh(
-        'button',
-        { type: 'button', className: 'ag-sbp-sm-item', role: 'menuitemradio', 'aria-checked': active ? 'true' : 'false', 'data-ag-sbp-sort-mode': val },
+      return actionButton(kh, { className: 'ag-sbp-sm-item', role: 'menuitemradio', 'aria-checked': active ? 'true' : 'false', 'data-ag-sbp-sort-mode': val },
         kh('span', null, lbl),
         kh('span', { className: 'ag-sbp-sm-check', 'aria-hidden': 'true' }, active ? '✓' : '')
       );
@@ -416,67 +380,52 @@ export function createSidebarProjectsModule(rt) {
     const cdNodes =
       sortMode === 'recent'
         ? [
-            kh('div', { className: 'ag-sbp-sm-sep' }),
-            kh(
-              'div',
-              { className: 'ag-sbp-sm-cd-wrap' },
-              kh(
-                'div',
-                { className: 'ag-sbp-sm-cd-hdr' },
+            classDiv(kh, 'ag-sbp-sm-sep', null),
+            classDiv(kh, 'ag-sbp-sm-cd-wrap', null,
+              classDiv(kh, 'ag-sbp-sm-cd-hdr', null,
                 kh('span', null, L('重排冷却', 'Reorder cooldown')),
-                kh('button', { type: 'button', className: 'ag-sbp-sm-now', 'data-ag-sbp-menu-refresh': '1' }, L('立即重排', 'Refresh'))
+                actionButton(kh, { className: 'ag-sbp-sm-now', 'data-ag-sbp-menu-refresh': '1' }, L('立即重排', 'Refresh'))
               ),
-              kh(
-                'div',
-                { className: 'ag-sbp-sm-cd-pills' },
-                [
-                  [60, '1m'],
-                  [300, '5m'],
-                  [0, L('仅手动', 'Manual')],
-                ].map(([val, lbl]) =>
-                  kh('button', { type: 'button', className: 'ag-sbp-sm-cd-pill', 'data-active': cooldownSec === val ? 'true' : 'false', 'data-ag-sbp-sort-cd': String(val) }, lbl)
+              classDiv(kh, 'ag-sbp-sm-cd-pills', null,
+                [[60, '1m'], [300, '5m'], [0, L('仅手动', 'Manual')]].map(([val, lbl]) =>
+                  actionButton(kh, { className: 'ag-sbp-sm-cd-pill', 'data-active': cooldownSec === val ? 'true' : 'false', 'data-ag-sbp-sort-cd': String(val) }, lbl)
                 )
               )
             ),
           ]
         : [];
-    setChildren(menu, kh('div', { className: 'ag-sbp-sm-hdr' }, L('项目排序', 'Sort Projects')), ...itemEls, ...cdNodes);
+    setChildren(menu, classDiv(kh, 'ag-sbp-sm-hdr', null, L('项目排序', 'Sort Projects')), ...itemEls, ...cdNodes);
 
-    const r = trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : { left: 16, right: 180, bottom: 40 };
+    const r = trigger.getBoundingClientRect ? rectOf(trigger) : { left: 16, right: 180, bottom: 40 };
     const menuW = 196;
     const menuH = Math.max(132, menu.offsetHeight || 168);
-    const vw = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
-    const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+    const vw = hasWindow() ? window.innerWidth || 1200 : 1200;
+    const vh = hasWindow() ? window.innerHeight || 800 : 800;
     const left = Math.min(Math.max(8, (r.right || 180) - menuW), Math.max(8, vw - menuW - 8));
     const top = (r.bottom || 40) + 4 + menuH > vh - 8 ? Math.max(8, (r.top || 40) - menuH - 4) : Math.max(8, (r.bottom || 40) + 4);
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
-    trigger.setAttribute('aria-expanded', 'true');
+    writeAttr(trigger, ATTR_ARIA_EXPANDED, 'true');
 
     if (!sortMenuDocBound) {
-      document.addEventListener('mousedown', onSortMenuDocDown, true);
-      document.addEventListener('keydown', onSortMenuDocKey, true);
-      if (typeof window !== 'undefined') window.addEventListener('resize', closeSortMenu);
+      bindEvent(document, 'mousedown', onSortMenuDocDown, true);
+      bindEvent(document, 'keydown', onSortMenuDocKey, true);
+      if (hasWindow()) bindEvent(window, 'resize', closeSortMenu);
       sortMenuDocBound = true;
     }
   }
 
   function toggleSortMenu(btn) {
-    if (sortMenuOpen) {
-      closeSortMenu();
-    } else {
-      sortMenuOpen = true;
-      renderSortMenu(btn);
-    }
+    if (sortMenuOpen) { closeSortMenu(); } else { sortMenuOpen = true; renderSortMenu(btn); }
   }
 
   function ensureSidebarUsageIfNeeded(projects, force = false) {
-    if (!desktopRpc.isAvailable()) return;
+    if (!rpcReady()) return;
     const projectGroups = {};
     const sigParts = [];
     let hasIds = false;
     for (const p of projects || []) {
-      const ids = Array.isArray(p?.chats) ? p.chats.map((c) => c.id).filter(Boolean) : [];
+      const ids = isArray(p?.chats) ? p.chats.map((c) => c.id).filter(Boolean) : [];
       projectGroups[p.id] = ids;
       sigParts.push(`${p.id}:${ids.join(',')}`);
       if (ids.length > 0) hasIds = true;
@@ -497,18 +446,16 @@ export function createSidebarProjectsModule(rt) {
         usageFetchSig = sig;
         usageFetchedAt = Date.now();
         lastSig = '';
-        rt.sidebarRecents?.scheduleSidebarSync?.();
+        requestSync();
       })
-      .finally(() => {
-        if (usageInFlightSig === sig) usageInFlightSig = '';
-      });
+      .finally(() => { if (usageInFlightSig === sig) usageInFlightSig = ''; });
   }
 
   function remove() {
     closeSortMenu();
-    rt.sidebarRecents?.closeRecentRowMenu?.('sbp');
+    closeRowMenu('sbp');
     renamingId = '';
-    const el = typeof document !== 'undefined' ? document.getElementById('ag-claude-sidebar-projects') : null;
+    const el = hasDocument() ? elementById(UI_AG_CLAUDE_SIDEBAR_PROJECTS) : null;
     if (el) el.remove();
     resetRenderCache();
     sortSnapshot = null;
@@ -519,43 +466,35 @@ export function createSidebarProjectsModule(rt) {
 
   function startInlineRename(id) {
     if (!id) return;
-    rt.sidebarRecents?.closeRecentRowMenu?.();
+    closeRowMenu();
     renamingId = id;
     lastSig = '';
-    rt.sidebarRecents?.syncSidebarEnhancements?.();
+    sidebar()?.syncSidebarEnhancements?.();
     frame?.(() => {
-      const input =
-        typeof document !== 'undefined'
-          ? document.querySelector('#ag-claude-sidebar-projects [data-ag-sbp-rename-input]')
-          : null;
-      if (input) {
-        input.focus();
-        try {
-          input.select();
-        } catch {}
-      }
+      const input = hasDocument() ? pageElement('#ag-claude-sidebar-projects [data-ag-sbp-rename-input]') : null;
+      if (input) { input.focus(); try { input.select(); } catch {} }
     });
   }
 
   function commitInlineRename(input, commit) {
     if (!input || !renamingId || input.dataset?.agSbpCommitted === '1') return;
     if (input.dataset) input.dataset.agSbpCommitted = '1';
-    const id = input.getAttribute('data-ag-sbp-rename-input') || renamingId;
-    const orig = input.getAttribute('data-orig-title') || '';
-    const nextVal = String(input.value || '').trim();
+    const id = readAttr(input, 'data-ag-sbp-rename-input') || renamingId;
+    const orig = readAttr(input, ATTR_ORIG_TITLE) || '';
+    const nextVal = trimText(input.value);
     renamingId = '';
     lastSig = '';
     if (commit && id && nextVal && nextVal !== orig) {
-      rt.sidebarRecents?.mutateRecentConversationAnnotation?.(id, { title: nextVal }, rt.sidebarRecents?.findSidebarBindings?.());
+      sidebar()?.mutateRecentConversationAnnotation?.(id, { title: nextVal }, sidebar()?.findSidebarBindings?.());
     }
-    rt.sidebarRecents?.syncSidebarEnhancements?.();
-    rt.sidebarRecents?.scheduleSidebarSync?.();
+    sidebar()?.syncSidebarEnhancements?.();
+    requestSync();
   }
 
   function collectSectionsData(bindings, state, activeId, hasFocus) {
-    const rawProjects = (state && state.sidebarProjects && state.sidebarProjects.projects) || [];
-    const summaries = (state && state.trajectorySummaries && state.trajectorySummaries.summaries) || {};
-    const indexes = (state && state.trajectorySummaries && state.trajectorySummaries.indexes) || {};
+    const rawProjects = (state?.sidebarProjects?.projects) || [];
+    const summaries = (summariesOf(state)) || {};
+    const indexes = (state?.trajectorySummaries?.indexes) || {};
     const byProject = indexes.byProject || {};
     const idxCoord = indexes.coordinator;
 
@@ -564,23 +503,19 @@ export function createSidebarProjectsModule(rt) {
     const folderToProjId = new Map();
     const decodePath = (u) => {
       if (rt.projects?.decodeFileUriToPath) return rt.projects?.decodeFileUriToPath(u);
-      const s = String(u || '').trim();
+      const s = trimText(u);
       if (!s) return '';
       if (!/^file:\/\//i.test(s)) return s;
-      try {
-        return decodeURIComponent(new URL(s).pathname).replace(/^\/([A-Za-z]:)/, '$1');
-      } catch {
-        return '';
-      }
+      try { return decodeURIComponent(new URL(s).pathname).replace(/^\/([A-Za-z]:)/, '$1'); } catch { return ''; }
     };
 
     rawProjects.forEach((p, idx) => {
       if (!p || !p.id || p.archived) return;
-      const rawName = String(p.name || '').trim();
+      const rawName = trimText(p.name);
       if (!rawName || rawName === 'swarm/swarm_board' || p.id === 'outside-of-project') return;
       const isCli = p.id === 'default-cli-project';
       const label = isCli ? L('CLI 项目', 'CLI Project') : (bindings.projectLabels?.get(p.id) || rawName);
-      const uris = Array.isArray(p.folderUris) ? p.folderUris : [];
+      const uris = asList(p.folderUris);
       const folderPaths = [];
       for (const u of uris) {
         const decoded = decodePath(u);
@@ -606,29 +541,24 @@ export function createSidebarProjectsModule(rt) {
     for (const [pid, rawIds] of Object.entries(byProject)) {
       if (!projectMap.has(pid) || !rawIds) continue;
       const arr =
-        typeof rawIds[Symbol.iterator] === 'function'
-          ? Array.from(rawIds)
-          : typeof rawIds === 'object'
-            ? Object.keys(rawIds)
-            : [];
+        isCallable(rawIds[Symbol.iterator]) ? Array.from(rawIds) : typeof rawIds === 'object' ? Object.keys(rawIds) : [];
       for (const cid of arr) {
         if (cid && !cidToByProj.has(cid)) cidToByProj.set(cid, pid);
       }
     }
 
     const standaloneChats = [];
-    const protoSec = (ts) => (rt.sidebarRecents?.protoSeconds ? rt.sidebarRecents?.protoSeconds(ts) : Number(ts?.seconds ?? ts ?? 0) || 0);
+    const protoSec = (ts) => (sidebar()?.protoSeconds ? sidebar()?.protoSeconds(ts) : Number(ts?.seconds ?? ts ?? 0) || 0);
 
     for (const [cid, summary] of Object.entries(summaries)) {
-      if (!summary || !rt.sidebarRecents?.isSidebarVisibleSummary?.(cid, summary, state)) continue;
-      if (rt.sidebarRecents?.isSummaryPinned?.(cid, summary, state)) continue;
+      if (!summary || !sidebar()?.isSidebarVisibleSummary?.(cid, summary, state)) continue;
+      if (sidebar()?.isSummaryPinned?.(cid, summary, state)) continue;
 
-      const status = rt.sidebarRecents?.classifySidebarConversation?.(cid, summary, state, activeId, hasFocus) || null;
-      const rawTitle = (summary.annotations && summary.annotations.title) || summary.summary;
+      const status = sidebar()?.classifySidebarConversation?.(cid, summary, state, activeId, hasFocus) || null;
+      const rawTitle = summary.annotations?.title || summary.summary;
       const isLiveOrActiveUntitled =
         !rawTitle &&
-        (cid === activeId ||
-          (status && (status.kind === 'running' || status.kind === 'pending')) ||
+        (cid === activeId || (status && (status.kind === 'running' || status.kind === 'pending')) ||
           Number(summary.stepCount || 0) > 0);
       if (!rawTitle && !isLiveOrActiveUntitled) continue;
 
@@ -636,17 +566,14 @@ export function createSidebarProjectsModule(rt) {
       const updatedAt = Math.max(protoSec(summary.lastModifiedTime), protoSec(summary.createdTime));
 
       const meta = summary.trajectoryMetadata || {};
-      let ownerPid = String(meta.projectId || summary.projectId || '');
+      let ownerPid = asText(meta.projectId || summary.projectId);
       if (!projectMap.has(ownerPid)) ownerPid = cidToByProj.get(cid) || '';
       if (!ownerPid && folderToProjId.size) {
         const wsList = (summary.workspaces || []).concat(meta.workspaces || []);
         for (const ws of wsList) {
           const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
           const norm = rawUri ? decodePath(rawUri).replace(/[\\/]+$/, '').toLowerCase() : '';
-          if (norm && folderToProjId.has(norm)) {
-            ownerPid = folderToProjId.get(norm);
-            break;
-          }
+          if (norm && folderToProjId.has(norm)) { ownerPid = folderToProjId.get(norm); break; }
         }
       }
 
@@ -659,46 +586,26 @@ export function createSidebarProjectsModule(rt) {
         status,
       };
 
-      if (item.projectId) {
-        projectMap.get(item.projectId).chats.push(item);
-      } else if (!hasIndexKey(idxCoord, cid)) {
-        standaloneChats.push(item);
-      }
+      if (item.projectId) { projectMap.get(item.projectId).chats.push(item); } else if (!hasIndexKey(idxCoord, cid)) { standaloneChats.push(item); }
     }
 
-    for (const proj of projects) {
-      proj.chats.sort((a, b) => b.updatedAt - a.updatedAt);
-    }
+    for (const proj of projects) { proj.chats.sort((a, b) => b.updatedAt - a.updatedAt); }
     standaloneChats.sort((a, b) => b.updatedAt - a.updatedAt);
 
     return { projects, standaloneChats };
   }
 
-  function renderSideNodes(item, nowSec, kh, doc) {
-    const age = rt.sidebarRecents?.formatRelativeAge ? rt.sidebarRecents?.formatRelativeAge(item.updatedAt, nowSec) : '';
-    if (item.status && item.status.kind === 'pending') {
-      return [kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(item.status.subkind, doc))];
-    }
-    if (item.status && item.status.kind === 'running') {
-      return [renderRunningGlyphEl(item.status.subkind, doc)];
-    }
-    if (item.status && item.status.kind === 'unread') {
-      return [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', { 'data-ag-age': '1' }, age)];
-    }
-    return age ? [kh('span', { 'data-ag-age': '1' }, age)] : [];
-  }
-
   function renderCollapsedProjBadgeNodes(p, kh, doc) {
-    const st = rt.sidebarRecents?.pickDominantRunningSubkind ? summarizeChatStatuses(p.chats, rt.sidebarRecents?.pickDominantRunningSubkind) : p.allStatus;
+    const st = sidebar()?.pickDominantRunningSubkind ? summarizeChatStatuses(p.chats, sidebar()?.pickDominantRunningSubkind) : p.allStatus;
     const parts = [];
     if (st.pending > 0) {
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(st.pendingSubkind, doc), kh('span', null, String(st.pending))));
+      parts.push(kh('span', { className: UI_AG_CLAUDE_FOLDER_BADGE, 'data-kind': 'pending' }, iconPendingGlyph(st.pendingSubkind, doc), kh('span', null, String(st.pending))));
     }
     if (st.running > 0) {
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'running', 'data-subkind': st.runningSubkind }, renderRunningGlyphEl(st.runningSubkind, doc), kh('span', null, String(st.running))));
+      parts.push(kh('span', { className: UI_AG_CLAUDE_FOLDER_BADGE, 'data-kind': 'running', 'data-subkind': st.runningSubkind }, renderRunningGlyphEl(st.runningSubkind, doc), kh('span', null, String(st.running))));
     }
     if (st.unread > 0 && parts.length < 2) {
-      parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'unread' }, kh('span', { className: 'ag-claude-unread-dot' }), kh('span', null, String(st.unread))));
+      parts.push(kh('span', { className: UI_AG_CLAUDE_FOLDER_BADGE, 'data-kind': 'unread' }, classSpan(kh, UI_AG_CLAUDE_UNREAD_DOT, null), kh('span', null, String(st.unread))));
     }
     return parts.slice(0, 2);
   }
@@ -713,61 +620,26 @@ export function createSidebarProjectsModule(rt) {
     const parts = [base];
     if (st.pending > 0) parts.push(L(`${st.pending} 个待确认`, `${st.pending} pending`));
     if (st.unread > 0) parts.push(L(`${st.unread} 条未读`, `${st.unread} unread`));
-    if (runningItems.length) parts.push((rt.sidebarRecents?.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L));
+    if (runningItems.length) parts.push((sidebar()?.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L));
     return parts.join('\n');
   }
 
   function renderHiddenStatusHints(hiddenStatus, kh) {
     if (!hiddenStatus) return null;
     const badges = [
-      hiddenStatus.pending > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'pending' }, L(`${hiddenStatus.pending} 待确认`, `${hiddenStatus.pending} pending`)),
-      hiddenStatus.running > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'running' }, L(`${hiddenStatus.running} 活跃`, `${hiddenStatus.running} active`)),
-      hiddenStatus.unread > 0 && kh('span', { className: 'ag-sbp-more-hint', 'data-kind': 'unread' }, L(`${hiddenStatus.unread} 未读`, `${hiddenStatus.unread} unread`)),
+      hiddenStatus.pending > 0 && kh('span', { className: UI_AG_SBP_MORE_HINT, 'data-kind': 'pending' }, L(`${hiddenStatus.pending} 待确认`, `${hiddenStatus.pending} pending`)),
+      hiddenStatus.running > 0 && kh('span', { className: UI_AG_SBP_MORE_HINT, 'data-kind': 'running' }, L(`${hiddenStatus.running} 活跃`, `${hiddenStatus.running} active`)),
+      hiddenStatus.unread > 0 && kh('span', { className: UI_AG_SBP_MORE_HINT, 'data-kind': 'unread' }, L(`${hiddenStatus.unread} 未读`, `${hiddenStatus.unread} unread`)),
     ].filter(Boolean);
-    return badges.length > 0 ? kh('span', { className: 'ag-sbp-more-hints' }, badges) : null;
+    return badges.length > 0 ? classSpan(kh, 'ag-sbp-more-hints', null, badges) : null;
   }
 
   function renderRowEl(it, activeId, nowSec, indented, kh, doc) {
-    const isAct = it.id === activeId;
-    const isRenaming = Boolean(renamingId && renamingId === it.id);
-    const wtBranch = rt.projects?.getConversationBranchBadge?.(it.id) || '';
-    const sideNodes = renderSideNodes(it, nowSec, kh, doc);
-    const tipParts = [it.title];
-    if (it.status && it.status.kind === 'running') {
-      tipParts.push((rt.sidebarRecents?.formatRunningStatusTooltip || formatRunningStatusTooltip)(it.status, L));
-    } else if (it.status && it.status.kind === 'unread') {
-      tipParts.push(L('未读对话', 'Unread conversation'));
-    }
-    if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
-    if (wtBranch) tipParts.push(`Worktree: ${wtBranch}`);
-    const pinIcon = renderIcon(iconRecentPin, doc);
-    const moreIcon = renderIcon(iconRecentMore, doc);
-    const mainInner = isRenaming
-      ? kh('input', { type: 'text', className: 'ag-sbp-rename-input', 'data-ag-sbp-rename-input': it.id, 'data-orig-title': it.title, value: it.title })
-      : kh('div', { className: 'ag-sbp-title' }, it.title);
-    return kh(
-      'div',
-      {
-        className: indented ? 'ag-sbp-row is-indented' : 'ag-sbp-row',
-        role: 'button',
-        tabindex: '0',
-        ...(isRenaming ? { 'data-renaming': 'true' } : { draggable: 'true' }),
-        'data-ag-sbp-id': it.id,
-        'data-ag-sbp-title': it.title,
-        'data-active': isAct ? 'true' : 'false',
-        'data-status': it.status?.kind || 'idle',
-        title: tipParts.join('\n'),
-      },
-      kh('div', { className: 'ag-sbp-main' }, mainInner),
-      !isRenaming && kh('div', { className: 'ag-sbp-side' }, sideNodes),
-      !isRenaming &&
-        kh(
-          'div',
-          { className: 'ag-sbp-actions' },
-          kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-pin': it.id, title: L('置顶对话', 'Pin'), 'aria-label': L('置顶对话', 'Pin') }, pinIcon),
-          kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-menu': it.id, title: L('更多选项', 'More options'), 'aria-label': L('更多选项', 'More options') }, moreIcon)
-        )
-    );
+    return renderConversationRow(it, {
+      prefix: 'sbp', activeId, age: sidebar()?.formatRelativeAge?.(it.updatedAt, nowSec) || '',
+      renaming: Boolean(renamingId && renamingId === it.id), indented, kh, doc, L,
+      branch: rt.projects?.getConversationBranchBadge?.(it.id), runningTip: sidebar()?.formatRunningStatusTooltip,
+    });
   }
 
   const setTxt = (el, txt) => { if (!el) return; if (setLeafText) setLeafText(el, txt); else if (el.textContent !== txt) el.textContent = txt; };
@@ -783,17 +655,7 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function syncRowsMetaInPlace(sec, activeId, prevActiveId, ageSig, prevAgeSig, ageById) {
-    if (activeId !== prevActiveId) {
-      sec.querySelectorAll('.ag-sbp-row[data-ag-sbp-id]').forEach((row) => {
-        const want = row.getAttribute('data-ag-sbp-id') === activeId ? 'true' : 'false';
-        if (row.getAttribute('data-active') !== want) row.setAttribute('data-active', want);
-      });
-    }
-    if (ageSig !== prevAgeSig) {
-      sec.querySelectorAll('.ag-sbp-row[data-ag-sbp-id]').forEach((row) => {
-        setTxt(row.querySelector('[data-ag-age="1"]'), ageById.get(row.getAttribute('data-ag-sbp-id')) || '');
-      });
-    }
+    syncRowMeta(sec, 'sbp', activeId, prevActiveId, ageSig !== prevAgeSig && ageById, setTxt);
   }
 
   function buildRenderModel({ orderedProjects, standaloneChats, capPrefs, sortMode, cooldownSec, hasPendingDrift, activeId, nowSec }) {
@@ -805,7 +667,7 @@ export function createSidebarProjectsModule(rt) {
     const statusDigest = (st) => (st ? `${st.pending}:${st.pendingSubkind || ''}:${st.running}:${st.runningSubkind || ''}:${st.unread}` : '0::0::0');
     const ageById = new Map(), ageParts = [];
     const makeRowSig = (c) => {
-      const age = c.status && c.status.kind !== 'unread' ? '' : (rt.sidebarRecents?.formatRelativeAge ? rt.sidebarRecents?.formatRelativeAge(c.updatedAt, nowSec) : '');
+      const age = c.status && c.status.kind !== 'unread' ? '' : (sidebar()?.formatRelativeAge ? sidebar()?.formatRelativeAge(c.updatedAt, nowSec) : '');
       if (age) ageById.set(c.id, age);
       ageParts.push(`${c.id}=${age}`);
       return `${c.id}:${c.title}:${rt.projects?.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${age ? 1 : 0}:${renamingId === c.id ? 1 : 0}:${i18nBit}`;
@@ -844,46 +706,46 @@ export function createSidebarProjectsModule(rt) {
     const badgeNodes = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgeNodes(p, kh, doc) : [];
     const el = kh(
       'div', { className: 'ag-sbp-proj-hdr-wrap', 'data-collapsed': p.collapsed ? 'true' : 'false' },
-      kh('button', { type: 'button', className: 'ag-sbp-proj-hdr', 'data-ag-sbp-proj-toggle': p.id, 'aria-expanded': p.collapsed ? 'false' : 'true', title: hdrTitle },
-        kh('span', { className: 'ag-sbp-proj-chev' }, svgChev(doc)),
-        kh('span', { className: 'ag-sbp-proj-ico' }, svgFolder(doc)),
-        kh('span', { className: 'ag-sbp-proj-name' }, p.name)),
+      actionButton(kh, { className: 'ag-sbp-proj-hdr', 'data-ag-sbp-proj-toggle': p.id, 'aria-expanded': p.collapsed ? 'false' : 'true', title: hdrTitle },
+        classSpan(kh, 'ag-sbp-proj-chev', null, svgChev(doc)),
+        classSpan(kh, 'ag-sbp-proj-ico', null, svgFolder(doc)),
+        classSpan(kh, 'ag-sbp-proj-name', null, p.name)),
       badgeNodes.length > 0 && kh('div', { className: 'ag-sbp-proj-badges', 'aria-hidden': 'true' }, badgeNodes),
-      kh('div', { className: 'ag-sbp-proj-actions' },
-        FEAT.projects && kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-open': p.id, title: L('在项目页打开', 'Open in Projects'), 'aria-label': L('在项目页打开', 'Open in Projects') }, svgCockpit(doc)),
-        kh('button', { type: 'button', className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-new': p.id, title: L('在项目中新建对话', 'New chat in project'), 'aria-label': L('在项目中新建对话', 'New chat in project') }, svgPlus(doc)))
+      classDiv(kh, 'ag-sbp-proj-actions', null,
+        FEAT.projects && actionButton(kh, { className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-open': p.id, title: L('在项目页打开', 'Open in Projects'), 'aria-label': L('在项目页打开', 'Open in Projects') }, svgCockpit(doc)),
+        actionButton(kh, { className: 'ag-sbp-act-btn', 'data-ag-sbp-proj-new': p.id, title: L('在项目中新建对话', 'New chat in project'), 'aria-label': L('在项目中新建对话', 'New chat in project') }, svgPlus(doc)))
     );
     hdrFeatWeakMap.set(el, `${FEAT.i18n ? 1 : 0}:${FEAT.projects ? 1 : 0}`);
     return el;
   }
 
   function patchProjHdrWrap(blockEl, p, hdrTitle, kh, doc) {
-    const hdrWrap = blockEl.querySelector(':scope > .ag-sbp-proj-hdr-wrap');
+    const hdrWrap = findOne(blockEl, ':scope > .ag-sbp-proj-hdr-wrap');
     if (!hdrWrap || hdrFeatWeakMap.get(hdrWrap) !== `${FEAT.i18n ? 1 : 0}:${FEAT.projects ? 1 : 0}`) {
       const next = buildProjHdrWrap(p, hdrTitle, kh, doc);
       if (hdrWrap) blockEl.replaceChild(next, hdrWrap); else blockEl.insertBefore(next, blockEl.firstChild);
       return;
     }
     const colStr = p.collapsed ? 'true' : 'false';
-    if (hdrWrap.getAttribute('data-collapsed') !== colStr) hdrWrap.setAttribute('data-collapsed', colStr);
-    const hdrBtn = hdrWrap.querySelector(':scope > .ag-sbp-proj-hdr');
+    setAttr(hdrWrap, ATTR_COLLAPSED, colStr);
+    const hdrBtn = findOne(hdrWrap, ':scope > .ag-sbp-proj-hdr');
     if (hdrBtn) {
       const expStr = p.collapsed ? 'false' : 'true';
-      if (hdrBtn.getAttribute('aria-expanded') !== expStr) hdrBtn.setAttribute('aria-expanded', expStr);
-      if (hdrBtn.getAttribute('title') !== hdrTitle) hdrBtn.setAttribute('title', hdrTitle);
-      setTxt(hdrBtn.querySelector('.ag-sbp-proj-name'), p.name);
+      setAttr(hdrBtn, ATTR_ARIA_EXPANDED, expStr);
+      setAttr(hdrBtn, 'title', hdrTitle);
+      setTxt(findOne(hdrBtn, '.ag-sbp-proj-name'), p.name);
     }
     const badgeNodes = p.collapsed && FEAT.folderStatus ? renderCollapsedProjBadgeNodes(p, kh, doc) : [];
-    const oldBadges = hdrWrap.querySelector(':scope > .ag-sbp-proj-badges');
+    const oldBadges = findOne(hdrWrap, ':scope > .ag-sbp-proj-badges');
     if (badgeNodes.length > 0) {
       if (oldBadges) setChildren(oldBadges, badgeNodes);
-      else hdrWrap.insertBefore(kh('div', { className: 'ag-sbp-proj-badges', 'aria-hidden': 'true' }, badgeNodes), hdrWrap.querySelector(':scope > .ag-sbp-proj-actions'));
+      else hdrWrap.insertBefore(kh('div', { className: 'ag-sbp-proj-badges', 'aria-hidden': 'true' }, badgeNodes), findOne(hdrWrap, ':scope > .ag-sbp-proj-actions'));
     } else if (oldBadges) oldBadges.remove();
   }
 
   function reconcileRowList(container, chats, rowSigs, indented, footerEl, activeId, nowSec, kh, doc) {
     const existingByCid = new Map();
-    for (const ch of container.children) { const cid = ch.getAttribute?.('data-ag-sbp-id'); if (cid) existingByCid.set(cid, ch); }
+    for (const ch of container.children) { const cid = readAttr(ch, 'data-ag-sbp-id'); if (cid) existingByCid.set(cid, ch); }
     const desired = chats.map((c) => {
       const sig = rowSigs.get(c.id), oldRow = existingByCid.get(c.id);
       if (oldRow && rowSigWeakMap.get(oldRow) === sig) return oldRow;
@@ -896,20 +758,20 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function reconcileProjBody(blockEl, p, rowSigs, activeId, nowSec, kh, doc) {
-    let rowsWrap = blockEl.querySelector(':scope > .ag-sbp-proj-rows');
+    let rowsWrap = findOne(blockEl, ':scope > .ag-sbp-proj-rows');
     if (p.collapsed) { if (rowsWrap) rowsWrap.remove(); return; }
     let footerToggle = null;
     if (p.hiddenCount > 0) {
       const moreLabel = p.visibleChats.length === 0
         ? (FEAT.i18n ? `展开全部 ${p.hiddenCount} 条` : `Show all ${p.hiddenCount}`)
         : (FEAT.i18n ? `展开余下 ${p.hiddenCount} 条` : `Show ${p.hiddenCount} more`);
-      footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-more-proj': p.id },
-        kh('span', { className: 'ag-sbp-more-label' }, moreLabel), renderHiddenStatusHints(p.hiddenStatus, kh));
+      footerToggle = actionButton(kh, { className: UI_AG_SBP_MORE_BTN_IS_INDENTED, 'data-ag-sbp-more-proj': p.id },
+        classSpan(kh, 'ag-sbp-more-label', null, moreLabel), renderHiddenStatusHints(p.hiddenStatus, kh));
     } else if (p.canCollapseToCompact) {
-      footerToggle = kh('button', { type: 'button', className: 'ag-sbp-more-btn is-indented', 'data-ag-sbp-less-proj': p.id }, L('收起至精简视图', 'Show less'));
+      footerToggle = actionButton(kh, { className: UI_AG_SBP_MORE_BTN_IS_INDENTED, 'data-ag-sbp-less-proj': p.id }, L('收起至精简视图', 'Show less'));
     }
     if (!p.visibleChats.length && !footerToggle) { if (rowsWrap) rowsWrap.remove(); return; }
-    if (!rowsWrap) { rowsWrap = kh('div', { className: 'ag-sbp-proj-rows' }); blockEl.appendChild(rowsWrap); }
+    if (!rowsWrap) { rowsWrap = classDiv(kh, 'ag-sbp-proj-rows', null); appendNode(blockEl, rowsWrap); }
     reconcileRowList(rowsWrap, p.visibleChats, rowSigs, true, footerToggle, activeId, nowSec, kh, doc);
   }
 
@@ -919,71 +781,71 @@ export function createSidebarProjectsModule(rt) {
     const pillEl = pillSpec ? kh('span', { className: 'ag-sbp-budget-pill', ...(pillSpec.expandedOverride ? { 'data-expanded-override': '1' } : {}), title: pillSpec.title }, pillSpec.text) : null;
     const sortModeLabel = sortMode === 'fixed' ? L('固定顺序', 'Fixed') : sortMode === 'name' ? L('按名称', 'Name') : sortMode === 'usage' ? L('按用量', 'Usage') : L('最近活跃', 'Recent');
     const refreshTip = getRefreshTip(sortMode, hasPendingDrift);
-    return kh('div', { className: 'ag-sbp-sec-hdr-bar' },
-      kh('button', { type: 'button', className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'projects', 'aria-expanded': !projSecCollapsed },
-        kh('span', null, L('项目', 'Projects')), pillEl, kh('span', { className: 'ag-sbp-sec-chev' }, svgChev(doc))),
-      kh('div', { className: 'ag-sbp-sec-tools' },
+    return classDiv(kh, 'ag-sbp-sec-hdr-bar', null,
+      actionButton(kh, { className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'projects', 'aria-expanded': !projSecCollapsed },
+        kh('span', null, L('项目', 'Projects')), pillEl, classSpan(kh, 'ag-sbp-sec-chev', null, svgChev(doc))),
+      classDiv(kh, 'ag-sbp-sec-tools', null,
         (sortMode === 'recent' || sortMode === 'usage') && kh('button', { type: 'button', className: 'ag-sbp-sec-tool ag-sbp-refresh-btn', 'data-ag-sbp-sort-refresh': '1', 'data-stale': hasPendingDrift ? '1' : '0', title: refreshTip, 'aria-label': refreshTip }, svgRefresh(doc)),
         kh('button', { type: 'button', className: 'ag-sbp-sec-tool ag-sbp-sort-btn', 'data-ag-sbp-sort-toggle': '1', 'data-sort-mode': sortMode, 'aria-haspopup': 'menu', 'aria-expanded': sortMenuOpen ? 'true' : 'false', title: L(`排序方式：${sortModeLabel}`, `Sort: ${sortModeLabel}`), 'aria-label': L('切换项目排序方式', 'Sort projects') }, svgSort(doc)),
-        kh('button', { type: 'button', className: 'ag-sbp-sec-add', 'data-ag-sbp-new-proj': '1', title: L('新建项目', 'New project'), 'aria-label': L('新建项目', 'New project') }, svgPlus(doc)))
+        actionButton(kh, { className: 'ag-sbp-sec-add', 'data-ag-sbp-new-proj': '1', title: L('新建项目', 'New project'), 'aria-label': L('新建项目', 'New project') }, svgPlus(doc)))
     );
   }
 
   function patchProjectsSecHdrInPlace(projectsSecEl, model, kh) {
     const { allocated, maxPerProject, maxTotal, sortMode, hasPendingDrift, projSecCollapsed } = model;
-    projectsSecEl.setAttribute('data-collapsed', projSecCollapsed ? '1' : '0');
-    const toggleBtn = projectsSecEl.querySelector('[data-ag-sbp-sec-toggle="projects"]');
+    writeAttr(projectsSecEl, ATTR_COLLAPSED, projSecCollapsed ? '1' : '0');
+    const toggleBtn = findOne(projectsSecEl, '[data-ag-sbp-sec-toggle="projects"]');
     if (toggleBtn) {
-      toggleBtn.setAttribute('aria-expanded', projSecCollapsed ? 'false' : 'true');
+      writeAttr(toggleBtn, ATTR_ARIA_EXPANDED, projSecCollapsed ? 'false' : 'true');
       const pillSpec = buildBudgetPillSpec(allocated, maxPerProject, maxTotal);
-      let pillEl = toggleBtn.querySelector('.ag-sbp-budget-pill');
+      let pillEl = findOne(toggleBtn, '.ag-sbp-budget-pill');
       if (pillSpec) {
-        if (!pillEl) { pillEl = kh('span', { className: 'ag-sbp-budget-pill' }, pillSpec.text); toggleBtn.insertBefore(pillEl, toggleBtn.querySelector('.ag-sbp-sec-chev')); }
+        if (!pillEl) { pillEl = classSpan(kh, 'ag-sbp-budget-pill', null, pillSpec.text); toggleBtn.insertBefore(pillEl, findOne(toggleBtn, '.ag-sbp-sec-chev')); }
         else setTxt(pillEl, pillSpec.text);
-        if (pillEl.getAttribute('title') !== pillSpec.title) pillEl.setAttribute('title', pillSpec.title);
-        if (pillSpec.expandedOverride) pillEl.setAttribute('data-expanded-override', '1'); else pillEl.removeAttribute('data-expanded-override');
+        setAttr(pillEl, 'title', pillSpec.title);
+        if (pillSpec.expandedOverride) writeAttr(pillEl, 'data-expanded-override', '1'); else dropAttr(pillEl, 'data-expanded-override');
       } else if (pillEl) pillEl.remove();
     }
-    const refreshBtn = projectsSecEl.querySelector('[data-ag-sbp-sort-refresh]');
+    const refreshBtn = findOne(projectsSecEl, '[data-ag-sbp-sort-refresh]');
     if (refreshBtn) {
       const tip = getRefreshTip(sortMode, hasPendingDrift);
-      refreshBtn.setAttribute('data-stale', hasPendingDrift ? '1' : '0');
-      refreshBtn.setAttribute('title', tip);
-      refreshBtn.setAttribute('aria-label', tip);
+      writeAttr(refreshBtn, 'data-stale', hasPendingDrift ? '1' : '0');
+      writeAttr(refreshBtn, 'title', tip);
+      writeAttr(refreshBtn, ATTR_ARIA_LABEL, tip);
     }
-    const sortBtn = projectsSecEl.querySelector('[data-ag-sbp-sort-toggle]');
-    if (sortBtn) sortBtn.setAttribute('aria-expanded', sortMenuOpen ? 'true' : 'false');
+    const sortBtn = findOne(projectsSecEl, '[data-ag-sbp-sort-toggle]');
+    if (sortBtn) writeAttr(sortBtn, ATTR_ARIA_EXPANDED, sortMenuOpen ? 'true' : 'false');
   }
 
   function reconcileSectionDom(sec, model, prevActiveId, prevAgeSig) {
     const doc = sec.ownerDocument || document, { h: kh } = createDomKit(doc);
     const { allocated, standaloneChats, standaloneShown, activeId, nowSec, projSecCollapsed, convSecCollapsed } = model;
 
-    let projectsSecEl = sec.querySelector(':scope > .ag-sbp-section[data-section="projects"]');
+    let projectsSecEl = findOne(sec, ':scope > .ag-sbp-section[data-section="projects"]');
     if (!allocated.items.length) {
       if (projectsSecEl) projectsSecEl.remove();
       projectsSecEl = null; lastProjSecHdrSig = ''; lastProjSecHdrKey = ''; lastProjSigs.clear();
     } else {
       const hdrKey = `${FEAT.i18n ? 1 : 0}:${model.sortMode}`;
       if (!projectsSecEl) {
-        projectsSecEl = kh('div', { className: 'ag-sbp-section', 'data-section': 'projects', 'data-collapsed': projSecCollapsed ? '1' : '0' }, buildProjectsSecHdrBar(model, kh, doc), kh('div', { className: 'ag-sbp-proj-list' }));
+        projectsSecEl = kh('div', { className: 'ag-sbp-section', 'data-section': 'projects', 'data-collapsed': projSecCollapsed ? '1' : '0' }, buildProjectsSecHdrBar(model, kh, doc), classDiv(kh, 'ag-sbp-proj-list', null));
         lastProjSecHdrSig = model.projSecHdrSig; lastProjSecHdrKey = hdrKey;
       } else if (model.projSecHdrSig !== lastProjSecHdrSig) {
         if (hdrKey !== lastProjSecHdrKey) {
-          projectsSecEl.setAttribute('data-collapsed', projSecCollapsed ? '1' : '0');
-          const oldBar = projectsSecEl.querySelector(':scope > .ag-sbp-sec-hdr-bar'), nextBar = buildProjectsSecHdrBar(model, kh, doc);
+          writeAttr(projectsSecEl, ATTR_COLLAPSED, projSecCollapsed ? '1' : '0');
+          const oldBar = findOne(projectsSecEl, SEL_SCOPE_AG_SBP_SEC_HDR_BAR), nextBar = buildProjectsSecHdrBar(model, kh, doc);
           if (oldBar) projectsSecEl.replaceChild(nextBar, oldBar); else projectsSecEl.insertBefore(nextBar, projectsSecEl.firstChild);
           lastProjSecHdrKey = hdrKey;
         } else patchProjectsSecHdrInPlace(projectsSecEl, model, kh);
         lastProjSecHdrSig = model.projSecHdrSig;
       }
-      const listEl = projectsSecEl.querySelector(':scope > .ag-sbp-proj-list');
+      const listEl = findOne(projectsSecEl, ':scope > .ag-sbp-proj-list');
       if (projSecCollapsed) {
         if (listEl && listEl.firstChild) setChildren(listEl);
         lastProjSigs.clear();
       } else if (listEl) {
         const existingBlocks = new Map();
-        for (const ch of listEl.children) { const pid = ch.getAttribute?.('data-proj-id'); if (pid) existingBlocks.set(pid, ch); }
+        for (const ch of listEl.children) { const pid = readAttr(ch, 'data-proj-id'); if (pid) existingBlocks.set(pid, ch); }
         const desiredBlocks = [], nextSigs = new Map();
         for (const p of allocated.items) {
           const sigs = model.projSigMap.get(p.id), prev = lastProjSigs.get(p.id);
@@ -1003,36 +865,36 @@ export function createSidebarProjectsModule(rt) {
       }
     }
 
-    let standaloneSecEl = sec.querySelector(':scope > .ag-sbp-section[data-section="conversations"]');
+    let standaloneSecEl = findOne(sec, ':scope > .ag-sbp-section[data-section="conversations"]');
     if (!standaloneChats.length) {
       if (standaloneSecEl) standaloneSecEl.remove();
       standaloneSecEl = null; lastStandaloneSig = ''; lastStandaloneLang = '';
     } else if (!standaloneSecEl || model.standaloneSig !== lastStandaloneSig) {
       const langKey = FEAT.i18n ? '1' : '0';
-      const buildConvHdr = () => kh('div', { className: 'ag-sbp-sec-hdr-bar' },
-        kh('button', { type: 'button', className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'conversations', 'aria-expanded': !convSecCollapsed },
-          kh('span', null, L('对话', 'Conversations')), kh('span', { className: 'ag-sbp-sec-chev' }, svgChev(doc))),
-        kh('button', { type: 'button', className: 'ag-sbp-sec-add', 'data-ag-sbp-new-chat': '1', title: L('新建对话', 'New conversation'), 'aria-label': L('新建对话', 'New conversation') }, svgPlus(doc)));
+      const buildConvHdr = () => classDiv(kh, 'ag-sbp-sec-hdr-bar', null,
+        actionButton(kh, { className: 'ag-sbp-sec-hdr', 'data-ag-sbp-sec-toggle': 'conversations', 'aria-expanded': !convSecCollapsed },
+          kh('span', null, L('对话', 'Conversations')), classSpan(kh, 'ag-sbp-sec-chev', null, svgChev(doc))),
+        actionButton(kh, { className: 'ag-sbp-sec-add', 'data-ag-sbp-new-chat': '1', title: L('新建对话', 'New conversation'), 'aria-label': L('新建对话', 'New conversation') }, svgPlus(doc)));
       if (!standaloneSecEl) {
         standaloneSecEl = kh('div', { className: 'ag-sbp-section', 'data-section': 'conversations', 'data-collapsed': convSecCollapsed ? '1' : '0' }, buildConvHdr());
         lastStandaloneLang = langKey;
       } else {
-        standaloneSecEl.setAttribute('data-collapsed', convSecCollapsed ? '1' : '0');
+        writeAttr(standaloneSecEl, ATTR_COLLAPSED, convSecCollapsed ? '1' : '0');
         if (lastStandaloneLang !== langKey) {
-          const oldBar = standaloneSecEl.querySelector(':scope > .ag-sbp-sec-hdr-bar'), nextBar = buildConvHdr();
+          const oldBar = findOne(standaloneSecEl, SEL_SCOPE_AG_SBP_SEC_HDR_BAR), nextBar = buildConvHdr();
           if (oldBar) standaloneSecEl.replaceChild(nextBar, oldBar); else standaloneSecEl.insertBefore(nextBar, standaloneSecEl.firstChild);
           lastStandaloneLang = langKey;
         } else {
-          const btn = standaloneSecEl.querySelector('[data-ag-sbp-sec-toggle="conversations"]');
-          if (btn) btn.setAttribute('aria-expanded', convSecCollapsed ? 'false' : 'true');
+          const btn = findOne(standaloneSecEl, '[data-ag-sbp-sec-toggle="conversations"]');
+          if (btn) writeAttr(btn, ATTR_ARIA_EXPANDED, convSecCollapsed ? 'false' : 'true');
         }
       }
-      let convList = standaloneSecEl.querySelector(':scope > .ag-sbp-conv-list');
+      let convList = findOne(standaloneSecEl, ':scope > .ag-sbp-conv-list');
       if (convSecCollapsed) { if (convList) convList.remove(); }
       else {
-        if (!convList) { convList = kh('div', { className: 'ag-sbp-conv-list' }); standaloneSecEl.appendChild(convList); }
+        if (!convList) { convList = classDiv(kh, 'ag-sbp-conv-list', null); appendNode(standaloneSecEl, convList); }
         const moreEl = standaloneChats.length > standaloneShown.length
-          ? kh('button', { type: 'button', className: 'ag-sbp-more-btn', 'data-ag-sbp-more-chats': '1' }, FEAT.i18n ? `显示更多（还有 ${standaloneChats.length - standaloneShown.length} 条）` : `Show more (${standaloneChats.length - standaloneShown.length} left)`)
+          ? actionButton(kh, { className: 'ag-sbp-more-btn', 'data-ag-sbp-more-chats': '1' }, FEAT.i18n ? `显示更多（还有 ${standaloneChats.length - standaloneShown.length} 条）` : `Show more (${standaloneChats.length - standaloneShown.length} left)`)
           : null;
         reconcileRowList(convList, standaloneShown, model.standaloneRowSigs, false, moreEl, activeId, nowSec, kh, doc);
       }
@@ -1065,54 +927,35 @@ export function createSidebarProjectsModule(rt) {
       remove();
       return false;
     }
-    const { host: sbParent, container: sbGrand } = rt.sidebarRecents?.getSidebarListHost?.(bindings.sidebar) || {};
-    if (!sbParent || !sbGrand) {
-      remove();
-      return false;
-    }
-    if (!hasNativeVirtualizedSidebar(bindings.sidebar)) {
-      remove();
-      return false;
-    }
+    const { host: sbParent, container: sbGrand } = sidebar()?.getSidebarListHost?.(bindings.sidebar) || {};
+    if (!sbParent || !sbGrand) { remove(); return false; }
+    if (!hasNativeVirtualizedSidebar(bindings.sidebar)) { remove(); return false; }
     seedCollapsedFromNative(bindings.sidebar);
 
-    const existingSec = typeof document !== 'undefined' ? document.getElementById('ag-claude-sidebar-projects') : null;
-    if (renamingId && existingSec && existingSec.querySelector('[data-ag-sbp-rename-input]')) {
-      return true;
-    }
+    const existingSec = hasDocument() ? elementById(UI_AG_CLAUDE_SIDEBAR_PROJECTS) : null;
+    if (renamingId && existingSec && findOne(existingSec, '[data-ag-sbp-rename-input]')) { return true; }
 
     const capPrefs = readCapPrefs();
     const { sortMode, cooldownSec } = readSortPrefs();
     const { projects: rawProjects, standaloneChats } = collectSectionsData(bindings, state, activeId, hasFocus);
     latestProjects = rawProjects;
-    if (!rawProjects.length && !standaloneChats.length) {
-      remove();
-      return false;
-    }
+    if (!rawProjects.length && !standaloneChats.length) { remove(); return false; }
 
-    if (sortMode === 'usage') {
-      ensureSidebarUsageIfNeeded(rawProjects, forceSortRefresh);
-    }
+    if (sortMode === 'usage') { ensureSidebarUsageIfNeeded(rawProjects, forceSortRefresh); }
 
     const orderRes = resolveSidebarProjectOrder(rawProjects, sortSnapshot, {
-      sortMode,
-      cooldownSec,
-      usageByProject: sidebarUsageMap,
-      nowMs: Date.now(),
-      forceRefresh: forceSortRefresh,
+      sortMode, cooldownSec, usageByProject: sidebarUsageMap, nowMs: Date.now(), forceRefresh: forceSortRefresh,
     });
     sortSnapshot = orderRes.nextSnapshot;
     forceSortRefresh = false;
     const liveOrderIds = orderRes.orderedProjects.map((p) => p.id);
     const liveOrderSig = `${sortMode}|${liveOrderIds.join(',')}`;
-    if (typeof window !== 'undefined') {
+    if (hasWindow()) {
       window.__agySidebarProjectOrder = { mode: sortMode, orderIds: liveOrderIds, updatedAt: Date.now() };
     }
     if (liveOrderSig !== lastPublishedOrderSig) {
       lastPublishedOrderSig = liveOrderSig;
-      try {
-        window.__agRemoteTap?.notifyProjectOrderChanged?.();
-      } catch {}
+      try { window.__agRemoteTap?.notifyProjectOrderChanged?.(); } catch {}
     }
 
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1127,34 +970,34 @@ export function createSidebarProjectsModule(rt) {
     for (const p of model.allocated.items) for (const c of p.chats) itemsById.set(c.id, c);
     for (const c of standaloneChats) itemsById.set(c.id, c);
 
-    let sec = document.getElementById('ag-claude-sidebar-projects');
+    let sec = elementById(UI_AG_CLAUDE_SIDEBAR_PROJECTS);
     const wrongParent = !sec || sec.parentElement !== sbGrand;
     const wrongPosition = sec && sec.parentElement === sbGrand && sec.previousSibling !== sbParent;
 
     if (wrongParent) {
       if (sec) sec.remove();
-      sec = document.createElement('section');
-      sec.id = 'ag-claude-sidebar-projects';
-      sec.setAttribute('data-maga-own', '1');
-      sec.setAttribute('data-ag-i18n-ignore', '1');
-      sec.setAttribute('aria-label', L('项目与对话', 'Projects & Conversations'));
-      sec.addEventListener('click', (ev) => {
+      sec = newElement('section');
+      sec.id = UI_AG_CLAUDE_SIDEBAR_PROJECTS;
+      writeAttr(sec, ATTR_MAGA_OWN, '1');
+      writeAttr(sec, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(sec, ATTR_ARIA_LABEL, L('项目与对话', 'Projects & Conversations'));
+      bindEvent(sec, 'click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
-        const stop = () => { ev.preventDefault(); ev.stopPropagation(); };
+        const stop = () => { stopEvent(ev); };
         const resync = () => {
           publishSidebarProjectState({ notify: false });
           try { window.__agRemoteTap?.notifyProjectOrderChanged?.(); } catch {}
           lastSig = '';
-          rt.sidebarRecents?.scheduleSidebarSync?.();
+          requestSync();
         };
         const patchOrResync = () => { if (!applyLocalTogglePatch(sec)) resync(); };
-        const hit = (sel) => t.closest(sel);
+        const hit = (sel) => nearest(t, sel);
         let el;
 
         if ((el = hit('[data-ag-sbp-sec-toggle]'))) {
           stop();
-          const secKey = el.getAttribute('data-ag-sbp-sec-toggle');
+          const secKey = readAttr(el, 'data-ag-sbp-sec-toggle');
           if (secKey === 'projects') expandedProjectIds.clear();
           else if (secKey === 'conversations') standaloneLimit = DEFAULT_STANDALONE_LIMIT;
           if (collapsedSections.has(secKey)) collapsedSections.delete(secKey); else collapsedSections.add(secKey);
@@ -1162,18 +1005,18 @@ export function createSidebarProjectsModule(rt) {
           return patchOrResync();
         }
         if (hit('[data-ag-sbp-sort-refresh]')) { stop(); closeSortMenu(); forceSortRefresh = true; usageFetchedAt = 0; return resync(); }
-        if ((el = hit('[data-ag-sbp-sort-toggle]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); return toggleSortMenu(el); }
-        if (hit('[data-ag-sbp-new-proj]')) { stop(); closeSortMenu(); rt.sidebarRecents?.closeRecentRowMenu?.(); return rt.projects?.triggerNativeNewProject?.(); }
+        if ((el = hit('[data-ag-sbp-sort-toggle]'))) { stop(); closeRowMenu(); return toggleSortMenu(el); }
+        if (hit('[data-ag-sbp-new-proj]')) { stop(); closeSortMenu(); closeRowMenu(); return rt.projects?.triggerNativeNewProject?.(); }
         if (hit('[data-ag-sbp-new-chat]')) {
-          stop(); closeSortMenu(); rt.sidebarRecents?.closeRecentRowMenu?.();
+          stop(); closeSortMenu(); closeRowMenu();
           if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
-          return rt.sidebarRecents?.triggerNewConversationFromSidebar?.(rt.sidebarRecents?.findSidebarBindings?.() || bindings);
+          return sidebar()?.triggerNewConversationFromSidebar?.(currentBindings(bindings));
         }
-        if ((el = hit('[data-ag-sbp-proj-new]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-new'); if (pid) rt.projects?.startNewChatInProjectById?.(pid); return; }
-        if ((el = hit('[data-ag-sbp-proj-open]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-open'); if (pid && FEAT.projects) rt.projects?.openProjectsView?.(pid); return; }
+        if ((el = hit('[data-ag-sbp-proj-new]'))) { stop(); closeRowMenu(); const pid = readAttr(el, 'data-ag-sbp-proj-new'); if (pid) rt.projects?.startNewChatInProjectById?.(pid); return; }
+        if ((el = hit('[data-ag-sbp-proj-open]'))) { stop(); closeRowMenu(); const pid = readAttr(el, 'data-ag-sbp-proj-open'); if (pid && FEAT.projects) rt.projects?.openProjectsView?.(pid); return; }
         if ((el = hit('[data-ag-sbp-proj-toggle]'))) {
           stop();
-          const pid = el.getAttribute('data-ag-sbp-proj-toggle');
+          const pid = readAttr(el, 'data-ag-sbp-proj-toggle');
           if (pid) {
             expandedProjectIds.delete(pid);
             if (collapsedProjects.has(pid)) collapsedProjects.delete(pid); else collapsedProjects.add(pid);
@@ -1182,73 +1025,42 @@ export function createSidebarProjectsModule(rt) {
           }
           return;
         }
-        if ((el = hit('[data-ag-sbp-more-proj]'))) { stop(); const pid = el.getAttribute('data-ag-sbp-more-proj'); if (pid) { expandedProjectIds.add(pid); patchOrResync(); } return; }
-        if ((el = hit('[data-ag-sbp-less-proj]'))) { stop(); const pid = el.getAttribute('data-ag-sbp-less-proj'); if (pid) { expandedProjectIds.delete(pid); patchOrResync(); } return; }
+        if ((el = hit('[data-ag-sbp-more-proj]'))) { stop(); const pid = readAttr(el, 'data-ag-sbp-more-proj'); if (pid) { expandedProjectIds.add(pid); patchOrResync(); } return; }
+        if ((el = hit('[data-ag-sbp-less-proj]'))) { stop(); const pid = readAttr(el, 'data-ag-sbp-less-proj'); if (pid) { expandedProjectIds.delete(pid); patchOrResync(); } return; }
         if (hit('[data-ag-sbp-more-chats]')) { stop(); standaloneLimit += 20; return patchOrResync(); }
-        if ((el = hit('[data-ag-sbp-pin]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); return rt.sidebarRecents?.mutateRecentConversationAnnotation?.(el.getAttribute('data-ag-sbp-pin'), { pinned: true }, rt.sidebarRecents?.findSidebarBindings?.() || bindings); }
+        if ((el = hit('[data-ag-sbp-pin]'))) { stop(); closeRowMenu(); return sidebar()?.mutateRecentConversationAnnotation?.(readAttr(el, 'data-ag-sbp-pin'), { pinned: true }, currentBindings(bindings)); }
         if ((el = hit('[data-ag-sbp-menu]'))) {
           stop(); closeSortMenu();
-          const item = itemsById.get(el.getAttribute('data-ag-sbp-menu')), r = el.getBoundingClientRect();
-          if (item) rt.sidebarRecents?.openRecentRowMenu?.(item, r.right + 4, r.bottom + 4, 'sbp');
+          const item = itemsById.get(readAttr(el, 'data-ag-sbp-menu')), r = rectOf(el);
+          if (item) sidebar()?.openRecentRowMenu?.(item, r.right + 4, r.bottom + 4, 'sbp');
           return;
         }
         if (hit('[data-ag-sbp-rename-input]')) { ev.stopPropagation(); return; }
         if ((el = hit('[data-ag-sbp-id]'))) {
           if (Date.now() - lastDragEndTs < 260) return;
-          const cid = el.getAttribute('data-ag-sbp-id');
+          const cid = readAttr(el, 'data-ag-sbp-id');
           if (renamingId && renamingId === cid) return;
-          rt.sidebarRecents?.closeRecentRowMenu?.();
+          closeRowMenu();
           if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
-          rt.sidebarRecents?.navigateSidebarConversation?.(cid, rt.sidebarRecents?.findSidebarBindings?.() || bindings);
-          rt.sidebarRecents?.scheduleSidebarSync?.();
+          sidebar()?.navigateSidebarConversation?.(cid, currentBindings(bindings));
+          requestSync();
         }
       });
 
-      sec.addEventListener('contextmenu', (ev) => {
-        const row = ev.target?.closest?.('[data-ag-sbp-id]');
-        if (!row) return;
-        const cid = row.getAttribute('data-ag-sbp-id');
-        if (renamingId && renamingId === cid) return;
-        const item = itemsById.get(cid);
-        if (!item) return;
-        ev.preventDefault(); ev.stopPropagation(); closeSortMenu();
-        rt.sidebarRecents?.openRecentRowMenu?.(item, ev.clientX + 2, ev.clientY + 2, 'sbp');
-      });
-
-      sec.addEventListener('dragstart', (ev) => {
-        if (ev.target?.closest?.('[data-ag-sbp-pin], [data-ag-sbp-menu], [data-ag-sbp-rename-input]')) { ev.preventDefault(); return; }
-        const row = ev.target?.closest?.('[data-ag-sbp-id]');
-        if (!row) return;
-        const cid = row.getAttribute('data-ag-sbp-id');
-        if (!cid || (renamingId && renamingId === cid)) { ev.preventDefault(); return; }
-        const item = itemsById.get(cid);
-        rt.sidebarRecents?.attachConversationDragTransfer?.(ev.dataTransfer, cid, (item && item.title) || row.getAttribute('data-ag-sbp-title') || '');
-        row.setAttribute('data-dragging', 'true');
-      });
-
-      sec.addEventListener('dragend', (ev) => {
-        lastDragEndTs = Date.now();
-        ev.target?.closest?.('[data-ag-sbp-id]')?.removeAttribute('data-dragging');
-        sec.querySelectorAll('[data-dragging="true"]').forEach((n) => n.removeAttribute('data-dragging'));
-      });
-
-      sec.addEventListener('keydown', (ev) => {
-        const input = ev.target?.closest?.('[data-ag-sbp-rename-input]');
-        if (input) {
-          if (ev.key === 'Enter' || ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); commitInlineRename(input, ev.key === 'Enter'); }
-          return;
-        }
-        const row = ev.target?.closest?.('[data-ag-sbp-id]');
-        if (row && (ev.key === 'Enter' || ev.key === ' ')) {
-          ev.preventDefault();
+      bindConversationRows(sec, 'sbp', {
+        getItem: id => itemsById.get(id), getRenaming: () => renamingId, commit: commitInlineRename,
+        menu(item, x, y) {
+          closeSortMenu();
+          sidebar()?.openRecentRowMenu?.(item, x, y, 'sbp');
+        },
+        drag: (...args) => sidebar()?.attachConversationDragTransfer?.(...args),
+        dragEnded: ts => { lastDragEndTs = ts; },
+        navigate(id) {
           if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
-          rt.sidebarRecents?.navigateSidebarConversation?.(row.getAttribute('data-ag-sbp-id'), rt.sidebarRecents?.findSidebarBindings?.() || bindings);
-          rt.sidebarRecents?.scheduleSidebarSync?.();
-        }
+          sidebar()?.navigateSidebarConversation?.(id, currentBindings(bindings));
+          requestSync();
+        },
       });
-
-      sec.addEventListener('blur', (ev) => { const input = ev.target?.closest?.('[data-ag-sbp-rename-input]'); if (input) commitInlineRename(input, true); }, true);
-
       sbGrand.insertBefore(sec, sbParent.nextSibling);
       resetRenderCache();
     } else if (wrongPosition) {
@@ -1282,27 +1094,23 @@ export function createSidebarProjectsModule(rt) {
     lastSig = '';
     publishSidebarProjectState({ cap: readCapPrefs() });
     if (sortMenuOpen) renderSortMenu();
-    rt.sidebarRecents?.scheduleSidebarSync?.();
-    rt.sidebarRecents?.syncSidebarHideNativeProjects?.();
+    requestSync();
+    sidebar()?.syncSidebarHideNativeProjects?.();
   };
   const onProjectsUsageUpdated = (e) => {
     const next = e?.detail?.byProject;
-    if (!next || typeof next !== 'object') return;
+    if (!isRecord(next)) return;
     Object.assign(sidebarUsageMap, next);
     usageFetchedAt = Date.now();
-    if (readSortPrefs().sortMode === 'usage') {
-      lastSig = '';
-      rt.sidebarRecents?.scheduleSidebarSync?.();
-    }
+    if (readSortPrefs().sortMode === 'usage') { lastSig = ''; requestSync(); }
   };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:sidebar-cap-prefs-changed', onPrefsChanged);
-    window.addEventListener('agy:projects-usage-updated', onProjectsUsageUpdated);
+  if (hasWindow() && isCallable(window.addEventListener)) {
+    bindEvent(window, EVENT_SIDEBAR_CAP_PREFS_CHANGED, onPrefsChanged);
+    bindEvent(window, EVENT_PROJECTS_USAGE_UPDATED, onProjectsUsageUpdated);
   }
 
   function normProjectPath(s) {
-    return String(s || '')
-      .trim()
+    return trimText(s)
       .replace(/^file:\/\//i, '')
       .replace(/^\/([A-Za-z]:)/, '$1')
       .replace(/\\/g, '/')
@@ -1311,17 +1119,15 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function resolveTargetProjectId(projectKey = '', projectName = '') {
-    const reqKey = String(projectKey || '').trim();
-    const reqName = String(projectName || '').trim();
+    const reqKey = trimText(projectKey);
+    const reqName = trimText(projectName);
     if (!reqKey && !reqName) return '';
     const domBtns =
-      typeof document !== 'undefined'
-        ? Array.from(document.querySelectorAll('#ag-claude-sidebar-projects [data-ag-sbp-proj-toggle]'))
-        : [];
+      hasDocument() ? Array.from(pageElements('#ag-claude-sidebar-projects [data-ag-sbp-proj-toggle]')) : [];
     const domEntries = domBtns
       .map((b) => ({
-        id: String(b.getAttribute('data-ag-sbp-proj-toggle') || '').trim(),
-        name: String(b.querySelector('.ag-sbp-proj-name')?.textContent || '').trim(),
+        id: trimText(readAttr(b, 'data-ag-sbp-proj-toggle')),
+        name: trimText(findOne(b, '.ag-sbp-proj-name')?.textContent),
       }))
       .filter((e) => e.id);
     const known = [...latestProjects, ...domEntries];
@@ -1336,7 +1142,7 @@ export function createSidebarProjectsModule(rt) {
     }
     const normTargets = [reqKey, reqName].map(normProjectPath).filter(Boolean);
     for (const p of known) {
-      const cands = [p.id, p.name, p.rawName, ...(Array.isArray(p.folderPaths) ? p.folderPaths : [])].map(normProjectPath).filter(Boolean);
+      const cands = [p.id, p.name, p.rawName, ...(asList(p.folderPaths))].map(normProjectPath).filter(Boolean);
       if (normTargets.some((t) => cands.includes(t))) return p.id;
     }
     for (const set of [collapsedProjects, expandedProjectIds]) {
@@ -1355,49 +1161,32 @@ export function createSidebarProjectsModule(rt) {
     const hasExpandedMore = typeof expandedMore === 'boolean';
     if (!hasCollapsed && !hasExpandedMore) return { ok: false, error: 'invalid_project_state' };
     if (hasCollapsed) {
-      if (collapsed) collapsedProjects.add(pid);
-      else collapsedProjects.delete(pid);
+      if (collapsed) collapsedProjects.add(pid); else collapsedProjects.delete(pid);
       saveJsonSet(COLLAPSED_PROJS_KEY, collapsedProjects);
     }
-    if (hasExpandedMore) {
-      if (expandedMore) expandedProjectIds.add(pid);
-      else expandedProjectIds.delete(pid);
-    }
+    if (hasExpandedMore) { if (expandedMore) expandedProjectIds.add(pid); else expandedProjectIds.delete(pid); }
     publishSidebarProjectState({ notify: false });
-    try {
-      window.__agRemoteTap?.notifyProjectOrderChanged?.();
-    } catch {}
+    try { window.__agRemoteTap?.notifyProjectOrderChanged?.(); } catch {}
     lastSig = '';
-    rt.sidebarRecents?.scheduleSidebarSync?.();
+    requestSync();
     return {
-      ok: true,
-      projectKey: pid,
-      collapsed: collapsedProjects.has(pid),
-      expandedMore: expandedProjectIds.has(pid),
+      ok: true, projectKey: pid, collapsed: collapsedProjects.has(pid), expandedMore: expandedProjectIds.has(pid),
     };
   }
 
   const projectControl = { setProjectState };
-  if (typeof window !== 'undefined') {
-    window.__agySidebarProjectControl = projectControl;
-  }
+  if (hasWindow()) { window.__agySidebarProjectControl = projectControl; }
 
   function dispose() {
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:sidebar-cap-prefs-changed', onPrefsChanged);
-      window.removeEventListener('agy:projects-usage-updated', onProjectsUsageUpdated);
+    if (hasWindow() && isCallable(window.removeEventListener)) {
+      unbindEvent(window, EVENT_SIDEBAR_CAP_PREFS_CHANGED, onPrefsChanged);
+      unbindEvent(window, EVENT_PROJECTS_USAGE_UPDATED, onProjectsUsageUpdated);
     }
-    if (typeof window !== 'undefined' && window.__agySidebarProjectControl === projectControl) {
+    if (hasWindow() && window.__agySidebarProjectControl === projectControl) {
       window.__agySidebarProjectControl = null;
     }
     remove();
   }
 
-  return {
-    isCapActive,
-    sync,
-    remove,
-    dispose,
-    startInlineRename,
-  };
+  return { isCapActive, sync, remove, dispose, startInlineRename };
 }

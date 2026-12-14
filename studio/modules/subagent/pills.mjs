@@ -1,8 +1,8 @@
 /**
  * Pure Formatting, Main-Footer Capsule/Menu & Side-Panel Pill DOM Renderers for Subagents.
  */
-import { setAttr } from '../../core/dom.mjs';
-import { isZhUi, L } from '../../core/env.mjs';
+import { setAttr, readAttr, actionButton, classDiv, classSpan, ATTR_ACTIVE, ATTR_AGY_CTX_TIER, ATTR_AGY_HAS_RATIO, ATTR_AGY_MOTION, ATTR_AGY_SPEED_TIER, ATTR_AGY_SUB_STATE, ATTR_SIG } from '../../core/dom.mjs';
+import { isZhUi, L, isCallable, isFiniteNumber, trimText } from '../../core/env.mjs';
 import { fragmentWithDoc, h, svgEl } from '../../shared/dom-kit.mjs';
 import { computeLiveTaskState, getSubagentDisplayMeta, isSubagentChildActive } from './state.mjs';
 
@@ -13,16 +13,8 @@ function createBotSvg(doc) {
   return svgEl(
     'svg',
     {
-      doc,
-      className: 'agy-sub-ico',
-      width: '12.5',
-      height: '12.5',
-      viewBox: '0 0 16 16',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.45',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
+      doc, className: 'agy-sub-ico', width: '12.5', height: '12.5', viewBox: '0 0 16 16', fill: 'none',
+      stroke: 'currentColor', 'stroke-width': '1.45', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
       'aria-hidden': 'true',
     },
     svgEl('rect', { doc, x: '3', y: '5', width: '10', height: '8', rx: '2' }),
@@ -32,7 +24,7 @@ function createBotSvg(doc) {
 
 export function fmtTok(n) {
   const v = Number(n || 0);
-  if (!Number.isFinite(v) || v <= 0) return '0';
+  if (!isFiniteNumber(v) || v <= 0) return '0';
   if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 10e6 ? 0 : 1).replace(/\.0$/, '')}M`;
   return v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(Math.round(v));
 }
@@ -48,8 +40,8 @@ export function fmtElapsed(ms) {
 export const getSubagentLabel = (ch) => getSubagentDisplayMeta(ch).primary;
 
 function commitPill(el, sig, attrs, title, buildNodes) {
-  if (el.getAttribute('data-sig') === sig) return;
-  setAttr(el, 'data-sig', sig);
+  if (readAttr(el, ATTR_SIG) === sig) return;
+  setAttr(el, ATTR_SIG, sig);
   for (const [k, v] of attrs) setAttr(el, k, v);
   if (el.title !== title) el.title = title;
   const nodes = buildNodes(el.ownerDocument).filter(Boolean);
@@ -75,13 +67,13 @@ export function renderMainSubagentPill(pill, { relevant = [], active = [], histo
   commitPill(
     pill,
     sig,
-    [['data-agy-sub-state', subState], ['data-active', open ? 'true' : 'false'], ['data-has-count', '1']],
+    [[ATTR_AGY_SUB_STATE, subState], [ATTR_ACTIVE, open ? 'true' : 'false'], ['data-has-count', '1']],
     tip,
     (doc) => [
       h('span', { className: 'agy-sub-live-dot', 'aria-hidden': 'true', doc }),
       createBotSvg(doc),
-      h('span', { className: 'agy-sub-name', doc }, label),
-      h('span', { className: 'agy-sub-count', doc }, String(list.length)),
+      classSpan(h, 'agy-sub-name', doc, label),
+      classSpan(h, 'agy-sub-count', doc, String(list.length)),
     ]
   );
 }
@@ -100,57 +92,34 @@ export function buildSubagentMenu({ active = [], history = [], auxOpen = false, 
     return h(
       'div',
       { className: `${prefix}-item${cur ? ' is-active' : ''}`, doc },
-      h(
-        'button',
-        {
-          doc,
-          type: 'button',
-          className: `${prefix}-row`,
-          'data-agy-open-sub': ch.id,
-          'data-agy-sub-label': meta.primary,
-          title: meta.full,
-        },
-        h(
-          'span',
-          { className: `${prefix}-left`, doc },
-          h('span', { className: `${prefix}-dot ${dot}`, doc }),
-          h('span', { className: `${prefix}-name`, doc }, meta.primary),
-          meta.tag ? h('span', { className: `${prefix}-tag`, doc }, meta.tag) : null
+      actionButton(h, { doc, className: `${prefix}-row`, 'data-agy-open-sub': ch.id, 'data-agy-sub-label': meta.primary, title: meta.full },
+        classSpan(h, `${prefix}-left`, doc,
+          classSpan(h, `${prefix}-dot ${dot}`, doc),
+          classSpan(h, `${prefix}-name`, doc, meta.primary),
+          meta.tag ? classSpan(h, `${prefix}-tag`, doc, meta.tag) : null
         ),
-        h('span', { className: `${prefix}-meta`, doc }, `${statusText}${cur ? ' ✓' : ''}`)
+        classSpan(h, `${prefix}-meta`, doc, `${statusText}${cur ? ' ✓' : ''}`)
       )
     );
   };
 
   const listChildren = [];
-  if (active.length) {
-    for (const c of active) listChildren.push(buildMenuRow(c));
-  }
+  if (active.length) { for (const c of active) listChildren.push(buildMenuRow(c)); }
   if (history.length) {
     listChildren.push(
-      h(
-        'button',
-        {
-          doc,
-          type: 'button',
-          className: `${prefix}-hist-toggle`,
-          'data-agy-toggle-sub-history': '1',
-          'aria-expanded': showHistory ? 'true' : 'false',
-        },
+      actionButton(h, { doc, className: `${prefix}-hist-toggle`, 'data-agy-toggle-sub-history': '1', 'aria-expanded': showHistory ? 'true' : 'false' },
         `${showHistory ? '▾' : '▸'} ${L(`历史会话 (${history.length})`, `History (${history.length})`)}`
       )
     );
-    if (showHistory) {
-      for (const c of history) listChildren.push(buildMenuRow(c));
-    }
+    if (showHistory) { for (const c of history) listChildren.push(buildMenuRow(c)); }
   }
 
   const hdrTitle = `${L('子代理', 'Subagents')} · ${active.length > 0 ? active.length : history.length}`;
 
   return fragmentWithDoc(
     doc,
-    h('div', { className: `${prefix}-hdr`, doc }, h('span', { doc }, hdrTitle)),
-    h('div', { className: `${prefix}-list`, doc }, listChildren)
+    classDiv(h, `${prefix}-hdr`, doc, h('span', { doc }, hdrTitle)),
+    classDiv(h, `${prefix}-list`, doc, listChildren)
   );
 }
 
@@ -162,12 +131,12 @@ export function renderSubagentMenu(el, opts = {}) {
 export function renderSubModelPill(el, data, { motionThemes, shortenModelName, shortenEffortBadge }) {
   const zh = isZhUi();
   const full = data.modelName || L('子代理', 'Subagent');
-  const short = typeof shortenModelName === 'function' ? shortenModelName(full, zh) : full;
+  const short = isCallable(shortenModelName) ? shortenModelName(full, zh) : full;
   let accent = '#7c5ce6';
   try { accent = motionThemes().dotColorFor(full) || accent; } catch {}
   if (el.style.getPropertyValue('--agy-model-accent') !== accent) el.style.setProperty('--agy-model-accent', accent);
-  const rawEff = String(data.effort || '').trim();
-  const eff = rawEff ? (typeof shortenEffortBadge === 'function' ? shortenEffortBadge(rawEff) : rawEff) : '';
+  const rawEff = trimText(data.effort);
+  const eff = rawEff ? (isCallable(shortenEffortBadge) ? shortenEffortBadge(rawEff) : rawEff) : '';
   const sig = `${zh ? 'zh' : 'en'}|${full}|${short}|${eff}|${accent}`;
   commitPill(
     el,
@@ -176,9 +145,9 @@ export function renderSubModelPill(el, data, { motionThemes, shortenModelName, s
     `${full}${rawEff ? ` · ${rawEff}` : ''}`,
     (doc) => [
       h('span', { className: 'agy-sub-mdot', 'aria-hidden': 'true', doc }),
-      h('span', { className: 'agy-sub-mname agy-sub-mname-full', doc }, full),
-      h('span', { className: 'agy-sub-mname agy-sub-mname-short', doc }, short),
-      eff ? h('span', { className: 'agy-sub-effort', doc }, eff) : null,
+      classSpan(h, 'agy-sub-mname agy-sub-mname-full', doc, full),
+      classSpan(h, 'agy-sub-mname agy-sub-mname-short', doc, short),
+      eff ? classSpan(h, 'agy-sub-effort', doc, eff) : null,
     ]
   );
 }
@@ -187,7 +156,7 @@ export function renderSubCtxPill(el, data) {
   const max = Number(data.maxContextTokens || 0);
   const used = Number(data.contextTokens || 0);
   const has = max > 0 || used > 0;
-  const pct = has && Number.isFinite(data.pct) ? Math.max(0, Math.min(100, Math.round(data.pct))) : 0;
+  const pct = has && isFiniteNumber(data.pct) ? Math.max(0, Math.min(100, Math.round(data.pct))) : 0;
   const tier = has ? (pct < 60 ? 'cool' : pct >= 75 ? 'crit' : 'warn') : 'cool';
   const ratio = has ? `${fmtTok(used)} / ${fmtTok(max)}` : '';
   const pctTxt = has ? `${pct}%` : '';
@@ -196,7 +165,7 @@ export function renderSubCtxPill(el, data) {
   commitPill(
     el,
     `${lang()}|${has ? 1 : 0}|${ratio}|${pctTxt}|${tier}`,
-    [['data-agy-has-ratio', has ? 'true' : null], ['data-agy-ctx-tier', tier]],
+    [[ATTR_AGY_HAS_RATIO, has ? 'true' : null], [ATTR_AGY_CTX_TIER, tier]],
     tip,
     (doc) => [
       svgEl(
@@ -217,19 +186,19 @@ export function renderSubCtxPill(el, data) {
           'stroke-opacity': has && pct > 0 ? '1' : '0',
         })
       ),
-      has ? h('span', { className: 'agy-sub-ctx-txt agy-sub-ctx-full', doc }, ratio) : null,
-      has ? h('span', { className: 'agy-sub-ctx-txt agy-sub-ctx-pct', doc }, pctTxt) : null,
+      has ? classSpan(h, 'agy-sub-ctx-txt agy-sub-ctx-full', doc, ratio) : null,
+      has ? classSpan(h, 'agy-sub-ctx-txt agy-sub-ctx-pct', doc, pctTxt) : null,
     ]
   );
 }
 
 export function renderSubSpeedPill(el, data) {
   const tps = Number(data.tps);
-  const hasTps = Number.isFinite(tps) && tps > 0;
+  const hasTps = isFiniteNumber(tps) && tps > 0;
   const llm = data.state === 'silent' ? false : Boolean(data.llmRunning ?? data.running);
   const tier = !hasTps ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow';
   const motion = llm ? 'active' : 'idle';
-  const ttft = Number.isFinite(data.ttft) ? `${data.isHold ? 'Hold' : 'TTFT'} ${data.ttft.toFixed(1)}s` : '';
+  const ttft = isFiniteNumber(data.ttft) ? `${data.isHold ? 'Hold' : 'TTFT'} ${data.ttft.toFixed(1)}s` : '';
   const tip = [hasTps ? `${Math.round(tps)} tok/s` : '', ttft].filter(Boolean).join(' · ') || (llm ? L('生成中…', 'Working…') : '');
   if (!tip) { el.hidden = true; return; }
   el.hidden = false;
@@ -239,23 +208,23 @@ export function renderSubSpeedPill(el, data) {
   commitPill(
     el,
     `${lang()}|${full ? 1 : 0}|${full}|${tight}|${ttft}|${tier}|${motion}`,
-    [['data-has-spd-num', full ? '1' : '0'], ['data-agy-speed-tier', tier], ['data-agy-motion', motion]],
+    [['data-has-spd-num', full ? '1' : '0'], [ATTR_AGY_SPEED_TIER, tier], [ATTR_AGY_MOTION, motion]],
     tip,
     (doc) => {
       const txtParts = [];
       if (full) {
-        txtParts.push(h('span', { className: `${prefix}-num ${prefix}-full`, doc }, full));
-        txtParts.push(h('span', { className: `${prefix}-num ${prefix}-tight`, doc }, tight));
+        txtParts.push(classSpan(h, `${prefix}-num ${prefix}-full`, doc, full));
+        txtParts.push(classSpan(h, `${prefix}-num ${prefix}-tight`, doc, tight));
         if (ttft) {
-          txtParts.push(h('span', { className: `${prefix}-sep`, doc }, '·'));
-          txtParts.push(h('span', { className: `${prefix}-ttft`, doc }, ttft));
+          txtParts.push(classSpan(h, `${prefix}-sep`, doc, '·'));
+          txtParts.push(classSpan(h, `${prefix}-ttft`, doc, ttft));
         }
       } else if (ttft) {
-        txtParts.push(h('span', { className: `${prefix}-ttft`, doc }, ttft));
+        txtParts.push(classSpan(h, `${prefix}-ttft`, doc, ttft));
       }
       return [
         h('span', { className: 'agy-sub-sdot', 'aria-hidden': 'true', doc }),
-        txtParts.length ? h('span', { className: 'agy-sub-stxt', doc }, txtParts) : null,
+        txtParts.length ? classSpan(h, 'agy-sub-stxt', doc, txtParts) : null,
       ];
     }
   );
@@ -269,7 +238,7 @@ export function renderSubTaskPill(el, data, { liveDeltaMs = 0 } = {}) {
   const taskState = isStale ? 'stale' : 'running';
   const timeStr = fmtElapsed(elapsedMs);
   const prefix = 'agy-sub-task';
-  const pv = String(primary?.detail || primary?.toolName || '').trim();
+  const pv = trimText(primary?.detail || primary?.toolName);
   const title = [
     ...(count > 1 ? [L(`${count} 个后台任务`, `${count} background tasks`)] : []),
     pv || (isStale ? L('后台任务静默中', 'Background task silent') : L('后台任务运行中', 'Background task running')),
@@ -283,9 +252,9 @@ export function renderSubTaskPill(el, data, { liveDeltaMs = 0 } = {}) {
     title,
     (doc) => [
       h('span', { className: `${prefix}-ico`, 'aria-hidden': 'true', doc }, isStale ? '⚠' : '⏱'),
-      count > 1 ? h('span', { className: `${prefix}-cnt`, doc }, String(count)) : null,
+      count > 1 ? classSpan(h, `${prefix}-cnt`, doc, String(count)) : null,
       count > 1 ? h('span', { className: `${prefix}-sep`, 'aria-hidden': 'true', doc }, '·') : null,
-      h('span', { className: `${prefix}-time`, doc }, timeStr),
+      classSpan(h, `${prefix}-time`, doc, timeStr),
     ]
   );
 }

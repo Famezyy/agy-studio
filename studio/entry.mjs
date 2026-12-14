@@ -1,8 +1,12 @@
-/* global __PICKER_SHADOW_CSS__ */
+import { dropAttr, hasAttr, writeAttr, ATTR_AGY_PERF, ATTR_AGY_PLATFORM } from './core/dom.mjs';
+import { hasDocument } from './core/env.mjs';
+import { AGENT_ENTRY_CSS } from '../vendor/agy-capsule/agent_entry.mjs';
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
 import { CAPSULE_LABELS } from './shared/capsule-labels.mjs';
 import { DEFAULT_STUDIO_PREFS } from './shared/prefs-schema.mjs';
-import { createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from './modules/capsule-picker.mjs';
+import {
+  buildPickerShadowCss, createCapsulePickerRuntime, shortenEffortBadge, shortenModelName,
+} from './modules/capsule-picker.mjs';
 import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
 import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
@@ -19,19 +23,22 @@ import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
 import { createStudioSettingsRuntime } from './modules/studio-settings.mjs';
 import { createSubagentFooterRuntime } from './modules/subagent-footer.mjs';
 import { createCodexLiveCapsuleRuntime } from './modules/codex-live-capsule.mjs';
-import { effortEffects, mountEffortBar, mountOrchestratorSwitch } from '../vendor/agy-capsule/effort_bar.mjs';
+import {
+  EFFORT_BAR_CSS, effortEffects, mountEffortBar, mountOrchestratorSwitch,
+} from '../vendor/agy-capsule/effort_bar.mjs';
 import { syncModelPicker } from '../vendor/agy-capsule/model_picker.mjs';
 import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
 
 export function registerStudio(rt, desktop) {
   const { ctx, kernel, platform: detectedPlatform, metricsQuota, overviewPanel } = rt;
-  const shadowCss = __PICKER_SHADOW_CSS__;
+  // Compose once from the same assets the picker imports, avoiding a second embedded copy.
+  const shadowCss = buildPickerShadowCss({ effortBarCss: EFFORT_BAR_CSS, agentEntryCss: AGENT_ENTRY_CSS });
   const prefs = ctx.studioPrefs || DEFAULT_STUDIO_PREFS;
   let didSetPerfAttr = false;
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.setAttribute('data-agy-platform', detectedPlatform);
-    if (detectedPlatform === 'win32' && !document.documentElement.hasAttribute('data-agy-perf')) {
-      document.documentElement.setAttribute('data-agy-perf', 'lite');
+  if (hasDocument() && document.documentElement) {
+    writeAttr(document.documentElement, ATTR_AGY_PLATFORM, detectedPlatform);
+    if (detectedPlatform === 'win32' && !hasAttr(document.documentElement, ATTR_AGY_PERF)) {
+      writeAttr(document.documentElement, ATTR_AGY_PERF, 'lite');
       didSetPerfAttr = true;
     }
   }
@@ -50,30 +57,16 @@ export function registerStudio(rt, desktop) {
   });
 
   const picker = createCapsulePickerRuntime({
-    kernel,
-    prefs,
-    studioPrefs,
-    labelsByLang: CAPSULE_LABELS,
-    shadowCss,
-    syncModelPicker,
-    effortEffects,
-    motionThemes,
-    shortenModelName,
-    shortenEffortBadge,
+    kernel, prefs, studioPrefs, labelsByLang: CAPSULE_LABELS, shadowCss, syncModelPicker, effortEffects, motionThemes,
+    shortenModelName, shortenEffortBadge,
   });
 
-  const footer = createFooterUnifiedRuntime({
-    onTierChange: () => kernel.markDirty(['composer', 'subagent'], true),
-  });
+  const footer = createFooterUnifiedRuntime({ onTierChange: () => kernel.markDirty(['composer', 'subagent'], true) });
 
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
   let autonomyPill = null;
-  const onAutonomySignalChange = () => {
-    if (autonomyPill?.sync?.()) {
-      kernel.markDirty('composer', false);
-    }
-  };
+  const onAutonomySignalChange = () => { if (autonomyPill?.sync?.()) { kernel.markDirty('composer', false); } };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const subagentFooter = createSubagentFooterRuntime({
     motionThemes,
@@ -109,13 +102,7 @@ export function registerStudio(rt, desktop) {
   const scrollbarClamp = createScrollbarClampRuntime();
   const appearance = createAppearanceRuntime({ studioPrefs });
   const studioSettings = rt.settings = createStudioSettingsRuntime({
-    runtime: rt,
-    studioPrefs,
-    appearance,
-    mountEffortBar,
-    mountOrchestratorSwitch,
-    motionThemes,
-    shadowCss,
+    runtime: rt, studioPrefs, appearance, mountEffortBar, mountOrchestratorSwitch, motionThemes, shadowCss,
     labelsByLang: CAPSULE_LABELS,
   });
 
@@ -152,20 +139,15 @@ export function registerStudio(rt, desktop) {
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {
       kernel.markDirty(['all'], true);
-    } else if (reason === 'patch') {
-      kernel.markDirty(['sidebar', 'stream', 'prefs'], false);
-    }
+    } else if (reason === 'patch') { kernel.markDirty(['sidebar', 'stream', 'prefs'], false); }
   });
 
   return () => {
     offPrefsSync();
     studioPrefs.dispose();
-    if (typeof document !== 'undefined' && document.documentElement) {
-      document.documentElement.removeAttribute('data-agy-platform');
-      if (didSetPerfAttr) {
-        document.documentElement.removeAttribute('data-agy-perf');
-        didSetPerfAttr = false;
-      }
+    if (hasDocument() && document.documentElement) {
+      dropAttr(document.documentElement, ATTR_AGY_PLATFORM);
+      if (didSetPerfAttr) { dropAttr(document.documentElement, ATTR_AGY_PERF); didSetPerfAttr = false; }
     }
   };
 }

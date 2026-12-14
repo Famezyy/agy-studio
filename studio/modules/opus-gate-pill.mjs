@@ -4,48 +4,32 @@
  *   and live per-pool quota state to `#agy-autonomy-pill` (Opus High, Carbon & Codex CLI).
  */
 import {
-  createDismissedStore,
-  createGenerationRpcGuard,
-  createTimerBag,
-  extractWorkspaceRootFromSummary,
-  findAgentHandleSubmit,
-  findComposerSendButton,
-  getMainComposerBox,
-  insertComposerText,
-  isComposerEditorEmpty,
+  createDismissedStore, createGenerationRpcGuard, createTimerBag, extractWorkspaceRootFromSummary, findAgentHandleSubmit,
+  findComposerSendButton, getMainComposerBox, insertComposerText, isComposerEditorEmpty,
 } from '../core/composer-dom.mjs';
-import { findLiveTrajectoryStore, getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
-import { bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent } from '../core/ui-helpers.mjs';
+import {
+  findLiveTrajectoryStore, getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L, asList, isArray,
+  isCallable, isFiniteNumber, isString, lowerText, readText, trimText,
+} from '../core/env.mjs';
+import { bindWindowEvent, createSignalEmitter, dispatchWindowCustomEvent, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
+const KEY_CODEX_AUTHORED = 'codex_authored';
+
+
 export const REVIEWER_META = Object.freeze({
   opus: Object.freeze({
-    key: 'opus',
-    modelId: 'claude-opus-5-5-high',
-    workerName: 'review-opus',
-    label: 'Claude Opus 5.5 (High)',
-    shortLabel: 'Opus High',
-    pool: 'claude',
-    poolLabel: 'Claude',
+    key: 'opus', modelId: 'claude-opus-5-5-high', workerName: 'review-opus', label: 'Claude Opus 5.5 (High)',
+    shortLabel: 'Opus High', pool: 'claude', poolLabel: 'Claude',
   }),
   carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    shortLabel: 'Carbon',
-    pool: 'gemini',
-    poolLabel: 'Gemini',
+    key: 'carbon', modelId: 'gemini-4-carbon-high', workerName: 'review-carbon', label: 'Gemini 4 Carbon (High)',
+    shortLabel: 'Carbon', pool: 'gemini', poolLabel: 'Gemini',
   }),
   codex: Object.freeze({
-    key: 'codex',
-    modelId: 'codex-cli',
-    workerName: 'codex_review',
-    label: 'Codex CLI (Read-Only)',
-    shortLabel: 'Codex',
-    pool: 'codex',
-    poolLabel: 'Codex',
+    key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)', shortLabel: 'Codex',
+    pool: 'codex', poolLabel: 'Codex',
   }),
 });
 
@@ -54,15 +38,15 @@ const SPLIT_OPUS_RE = /^(?:plan|brainstorm|architect|ui-review)$/;
 const SPLIT_SUB_RE = /^(?:risk|diff|release|code_audit)$/;
 const UI_ONLY_EXT_RE = /\.(?:css|scss|sass|less|styl|tsx|jsx|vue|svelte|html)$/i;
 
-const isCodexAuthoredProp = (prop) => Boolean(prop && (prop.authorOverride === 'codex_authored' || prop.codexAuthored === true));
+const isCodexAuthoredProp = (prop) => Boolean(prop && (prop.authorOverride === KEY_CODEX_AUTHORED || prop.codexAuthored === true));
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
-  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const s = isString(raw) ? raw.trim().toLowerCase() : '';
   return s === 'codex' ? 'codex' : s === 'opus' ? 'opus' : fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {
-  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const s = isString(raw) ? raw.trim().toLowerCase() : '';
   return Object.hasOwn(REVIEWER_META, s) ? s : '';
 }
 
@@ -75,18 +59,15 @@ export function resolveAlternateReviewerModel(modelKey, prop = null) {
 }
 
 export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride = '', preferProp = false) {
-  const cfg = typeof cfgRaw === 'string' ? cfgRaw.trim().toLowerCase() : '';
-  const ko = typeof kindOverride === 'string' ? kindOverride.trim().toLowerCase() : '';
-  const pk = String(prop?.kind || '').trim().toLowerCase();
+  const cfg = isString(cfgRaw) ? cfgRaw.trim().toLowerCase() : '';
+  const ko = isString(kindOverride) ? kindOverride.trim().toLowerCase() : '';
+  const pk = lowerText(prop?.kind);
   const sameKind = (!ko || ko === pk) && Boolean(prop);
   const kind = ko || pk || 'review';
   const deadlock = Boolean(sameKind && (prop.codexEscalationRequired === true || Number(prop.consecutiveCodexRevises || 0) >= 2));
   const uiOnlyRisk = Boolean(
-    sameKind &&
-    kind === 'risk' &&
-    Array.isArray(prop.changedRelPaths) &&
-    prop.changedRelPaths.length > 0 &&
-    prop.changedRelPaths.every((p) => UI_ONLY_EXT_RE.test(String(p || '').trim()))
+    sameKind && kind === 'risk' && isArray(prop.changedRelPaths) && prop.changedRelPaths.length > 0 &&
+    prop.changedRelPaths.every((p) => UI_ONLY_EXT_RE.test(trimText(p)))
   );
   const propModel = sameKind
     ? normConcrete(prop.reviewerModel) || normConcrete(prop.effectiveModel) || normConcrete(prop.model)
@@ -94,7 +75,7 @@ export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride =
   if (preferProp && propModel) {
     if (cfg === 'split') {
       if (deadlock || SPLIT_OPUS_RE.test(kind) || uiOnlyRisk) return 'opus';
-      if (prop.authorOverride === 'codex_authored') return 'carbon';
+      if (prop.authorOverride === KEY_CODEX_AUTHORED) return 'carbon';
       return propModel;
     }
     if (propModel === 'carbon') {
@@ -104,11 +85,11 @@ export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride =
   }
   if (cfg !== 'split') return cfg === 'codex' ? 'codex' : 'opus';
   if (deadlock || SPLIT_OPUS_RE.test(kind) || uiOnlyRisk) return 'opus';
-  if (sameKind && prop.authorOverride === 'codex_authored') return 'carbon';
+  if (sameKind && prop.authorOverride === KEY_CODEX_AUTHORED) return 'carbon';
   if (propModel) return propModel;
   const codexAuthored = Boolean(sameKind && isCodexAuthoredProp(prop));
   if (SPLIT_CODEX_RE.test(kind)) return codexAuthored ? 'carbon' : 'codex';
-  const sub = String(prop?.auditSubtype || '').trim().toLowerCase();
+  const sub = lowerText(prop?.auditSubtype);
   if ((!kind || kind === 'review' || kind === 'stop') && SPLIT_SUB_RE.test(sub)) {
     return codexAuthored ? 'carbon' : 'codex';
   }
@@ -116,7 +97,7 @@ export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride =
 }
 
 export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, prefs = null, zh = isZhUi()) {
-  const rawKey = String(modelKey || '').trim().toLowerCase();
+  const rawKey = lowerText(modelKey);
   const key = rawKey === 'split'
     ? resolveProposalReviewerModel('split', prop)
     : normConcrete(rawKey) || normalizeReviewerModel(rawKey, 'opus');
@@ -148,9 +129,7 @@ export function computeReviewerPoolState(modelKey, quotaState = null, prop = nul
 }
 
 const KIND_COPY = {
-  debug: ['连续报错排障', 'Debug Escalation'],
-  risk: ['高风险变更', 'High-Risk Diff'],
-  stop: ['收尾终审', 'Final Audit'],
+  debug: ['连续报错排障', 'Debug Escalation'], risk: ['高风险变更', 'High-Risk Diff'], stop: ['收尾终审', 'Final Audit'],
   plan: ['方案定型', 'Plan Review'],
 };
 
@@ -176,14 +155,14 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   const timers = createTimerBag(() => disposed);
   const dismissed = createDismissedStore('agy_studio_opus_gate_dismissed_v1', 120);
   let boostBriefCache = { key: '', cid: '', brief: '', loading: false, error: '', ts: 0 };
-  let manualTriggerHandler = typeof onManualTrigger === 'function' ? onManualTrigger : null;
+  let manualTriggerHandler = isCallable(onManualTrigger) ? onManualTrigger : null;
 
-  const cacheKeyForCid = (cid) => (typeof cid === 'string' ? cid : '') || '__global__';
+  const cacheKeyForCid = (cid) => (isString(cid) ? cid : '') || '__global__';
   const getCachedEntry = (cid) => statusGuard.get(cacheKeyForCid(cid));
 
   function fmtCompactTok(n) {
     const v = Number(n || 0);
-    if (!Number.isFinite(v) || v <= 0) return '';
+    if (!isFiniteNumber(v) || v <= 0) return '';
     if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 10e6 ? 0 : 1).replace(/\.0$/, '')}M`;
     return v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(Math.round(v));
   }
@@ -194,7 +173,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   };
   const isEnabled = () => getMode() !== 'off';
   const getCfgModel = () => {
-    const s = String(studioPrefs?.get?.()?.opusGateModel || '').trim().toLowerCase();
+    const s = lowerText(studioPrefs?.get?.()?.opusGateModel);
     return s === 'codex' || s === 'split' ? s : 'opus';
   };
   const getDefaultReviewerModel = () => normalizeReviewerModel(studioPrefs?.get?.()?.opusGateModel, 'opus');
@@ -227,7 +206,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   }
 
   function submitPromptIntoBox(box, promptText) {
-    const prompt = String(promptText || '').trim();
+    const prompt = trimText(promptText);
     if (!box || !prompt) return false;
     const handleSubmit = findAgentHandleSubmit(box);
     if (handleSubmit) {
@@ -244,11 +223,11 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   function findActiveReviewChild(cid = getActiveRouteCid()) {
     const m = typeof window === 'object' ? window.__ag_last_metrics : null;
     if (!cid || !m || (m.cascadeId && m.cascadeId !== cid)) return null;
-    const raw = Array.isArray(m?.stats?.children) ? m.stats.children : [];
+    const raw = asList(m?.stats?.children);
     for (let i = raw.length - 1; i >= 0; i--) {
       const ch = raw[i];
       if (!ch?.id || ch.running !== true || ch.killed) continue;
-      const rawName = String(ch.agentName || ch.role || ch.title || '').trim();
+      const rawName = trimText(ch.agentName || ch.role || ch.title);
       if (!/(?:^|[\s@_-])(?:opus|carbon|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
       const detectModel = (s) =>
         /carbon/i.test(s) ? 'carbon' : /codex/i.test(s) ? 'codex' : /opus|claude/i.test(s) ? 'opus' : '';
@@ -257,7 +236,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
       const shortLabel = model === 'codex' ? 'Codex' : model === 'carbon' ? 'Carbon' : 'Opus';
       const calls = Number(ch.calls || 0);
       const outTok = Number(ch.outTok || 0);
-      const linkedOpen = Boolean(typeof isSubagentOpen === 'function' && isSubagentOpen(ch.id));
+      const linkedOpen = Boolean(isCallable(isSubagentOpen) && isSubagentOpen(ch.id));
       const tipParts = [rawName || REVIEWER_META[model]?.workerName || 'review-opus'];
       if (calls > 0) tipParts.push(L(`${calls} 次调用`, `${calls} calls`));
       const tokText = outTok > 0 ? fmtCompactTok(outTok) : '';
@@ -271,7 +250,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   const kindLabel = (kind) => L(...(KIND_COPY[kind] || ['手动把关', 'On-Demand Check']));
 
   function formatReason(rawReason) {
-    const raw = String(rawReason || '').trim();
+    const raw = trimText(rawReason);
     if (!raw) return L('对当前工作区发起只读审查', 'Run a focused read-only review');
     if (!isZhUi()) return raw;
     for (const [re, fmt] of REASON_ZH_RULES) {
@@ -298,8 +277,8 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     if (key) dismissed.mark(key);
     const prevProposal = curEntry?.data?.proposal || null;
     statusGuard.patch(cacheKey, (cur) => (cur.data ? { ...cur, data: { ...cur.data, proposal: null } } : null));
-    if (desktopRpc.isAvailable()) {
-      const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
+    if (rpcReady()) {
+      const diffHash = isString(prop?.diffHash) ? prop.diffHash : '';
       const ts = Number(prop?.ts || prop?.createdAt || 0);
       desktopRpc.opus.proposal
         .dismiss({ cascadeId: cid, diffHash, ts, strictCas: Boolean(diffHash || ts > 0) })
@@ -315,9 +294,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
           if (res.matched === false && res.currentPresent) fetchStatus(cid, { force: true });
           dispatchDecisionStateChanged('dismiss-review', cid);
         });
-    } else {
-      dispatchDecisionStateChanged('dismiss-review', cid);
-    }
+    } else { dispatchDecisionStateChanged('dismiss-review', cid); }
     emitChange();
     return true;
   }
@@ -326,7 +303,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     const cid = getActiveRouteCid();
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const box = getMainComposerBox();
-    if (!box || !desktopRpc.isAvailable()) return false;
+    if (!box || !rpcReady()) return false;
     const configuredModel = getCfgModel();
     const concreteOverride = normConcrete(modelOverride);
     const sameKindProp = curProp && (!kind || kind === 'review' || kind === curProp.kind) ? curProp : null;
@@ -343,19 +320,16 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
       dirPath: resolveActiveDirPath(),
       kind: kind || curProp?.kind || 'review',
       model: resolvedModel,
-      ...(sameKindProp?.authorOverride === 'codex_authored' ? { authorOverride: 'codex_authored' } : {}),
+      ...(sameKindProp?.authorOverride === KEY_CODEX_AUTHORED ? { authorOverride: KEY_CODEX_AUTHORED } : {}),
     });
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
     const ok = submitPromptIntoBox(box, res.swarmPrompt);
-    if (ok && cid) {
-      if (curProp) dismissCurrent(cid, curProp);
-      else dispatchDecisionStateChanged('run-review', cid);
-    }
+    if (ok && cid) { if (curProp) dismissCurrent(cid, curProp); else dispatchDecisionStateChanged('run-review', cid); }
     return ok;
   }
 
   async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
-    if (disposed || !cid || !desktopRpc.isAvailable()) return null;
+    if (disposed || !cid || !rpcReady()) return null;
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
     if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) return boostBriefCache;
@@ -377,11 +351,11 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     const box = getMainComposerBox();
     if (!cid || !box || !hasNativeBoostSlashCommand(box)) return false;
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
-    let brief = String(customBrief || '').trim();
+    let brief = trimText(customBrief);
     if (!brief) {
       const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
       if (boostBriefCache.key === cacheKey && boostBriefCache.brief) brief = boostBriefCache.brief;
-      else if (desktopRpc.isAvailable()) {
+      else if (rpcReady()) {
         const res = await desktopRpc.opus.boostHandoff.build({ cascadeId: cid, dirPath: resolveActiveDirPath() });
         if (disposed) return false;
         if (res?.ok && res.brief) brief = res.brief;
@@ -389,16 +363,13 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     }
     if (!brief) brief = `Investigate and fix this persistent failure: ${curProp?.errorSig || curProp?.lastErrorSig || curProp?.reason || 'persistent failure'}`;
     const ok = dispatchNativeBoostSlash(box, brief);
-    if (ok) {
-      if (curProp) dismissCurrent(cid, curProp);
-      else dispatchDecisionStateChanged('run-boost', cid);
-    }
+    if (ok) { if (curProp) dismissCurrent(cid, curProp); else dispatchDecisionStateChanged('run-boost', cid); }
     return ok;
   }
 
   function openActiveReview(cid = getActiveRouteCid()) {
     const liveRev = findActiveReviewChild(cid);
-    if (!liveRev || typeof openSubagent !== 'function') return false;
+    if (!liveRev || !isCallable(openSubagent)) return false;
     openSubagent(liveRev.id, liveRev.label);
     return true;
   }
@@ -411,8 +382,8 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   if (typeof window === 'object' && window) window.__agyOpusGateTrigger = openManualMenu;
 
   function fetchStatus(cid = '', { force = false } = {}) {
-    if (disposed || !desktopRpc.isAvailable()) return;
-    const normCid = typeof cid === 'string' ? cid : '';
+    if (disposed || !rpcReady()) return;
+    const normCid = isString(cid) ? cid : '';
     const cacheKey = normCid || '__global__';
     const myGen = statusGuard.begin(cacheKey, { force, ttlMs: normCid ? 4000 : 15000, extra: { key: cacheKey, cid: normCid } });
     if (!myGen) return;
@@ -503,13 +474,10 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     if (cid !== prevCid) {
       prevCid = cid;
       timers.clear('settle');
-      if (cid && !busy) fetchStatus(cid, { force: true });
-      else if (!lastQuotaState) fetchStatus('', { force: false });
+      if (cid && !busy) fetchStatus(cid, { force: true }); else if (!lastQuotaState) fetchStatus('', { force: false });
     } else if (prevBusy === true && !busy && cid) {
       timers.schedule('settle', () => { if (!isConversationBusy(cid) && getActiveRouteCid() === cid) fetchStatus(cid, { force: true }); }, 650);
-    } else if (cid && !busy && !getCachedEntry(cid)?.data && !getCachedEntry(cid)?.inFlight) {
-      fetchStatus(cid);
-    } else if (!cid && !lastQuotaState && !statusGuard.get('__global__')?.inFlight) {
+    } else if (cid && !busy && !getCachedEntry(cid)?.data && !getCachedEntry(cid)?.inFlight) { fetchStatus(cid); } else if (!cid && !lastQuotaState && !statusGuard.get('__global__')?.inFlight) {
       fetchStatus('', { force: false });
     }
     prevBusy = busy;
@@ -517,16 +485,15 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   }
 
   function sync() { if (!disposed) write(null, read(null)); }
-  function setManualTriggerHandler(fn) { manualTriggerHandler = typeof fn === 'function' ? fn : null; }
+  function setManualTriggerHandler(fn) { manualTriggerHandler = isCallable(fn) ? fn : null; }
 
   const offDecisionChanged = bindWindowEvent('agy:decision-state-changed', (ev) => {
     if (disposed || ev?.detail?.source === 'opus-gate-pill') return;
     const activeCid = getActiveRouteCid();
-    const targetCid = typeof ev?.detail?.cid === 'string' ? ev.detail.cid.trim() : '';
+    const targetCid = readText(ev?.detail?.cid);
     if (targetCid && activeCid && targetCid !== activeCid) return;
     const invalidateCid = targetCid || activeCid;
-    if (invalidateCid) statusGuard.delete(cacheKeyForCid(invalidateCid));
-    else statusGuard.clear();
+    if (invalidateCid) statusGuard.delete(cacheKeyForCid(invalidateCid)); else statusGuard.clear();
     emitChange(true);
     if (activeCid && !isConversationBusy(activeCid)) fetchStatus(activeCid, { force: true });
   });

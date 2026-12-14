@@ -3,12 +3,14 @@
  * Single-observer MagaKernel citizen rendering a deduplicated `update_steps` drawer.
  */
 import { getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
-import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
+import { markOwn, setAttr, setLeafText, appendNode, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement, readAttr, writeAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_SIG, ATTR_TONE, SEL_BUTTON_STEP_PLAN_CHIP, SEL_CONVERSATION_VIEW, UI_AGY_STEP_PLAN_BAR } from '../core/dom.mjs';
+import {
+  getActiveRouteCid, isZhUi, asText, hasDocument, hasWindow, isArray, isCallable, isRecord, trimText,
+} from '../core/env.mjs';
 import { mountComposerTopBar, setBoundedMapEntry } from '../core/ui-helpers.mjs';
 import { svgEl } from '../shared/dom-kit.mjs';
 
-export const STEP_PLAN_BAR_ID = 'agy-step-plan-bar';
+export const STEP_PLAN_BAR_ID = UI_AGY_STEP_PLAN_BAR;
 const DOCKED_ATTR = 'data-agy-step-plan-docked';
 const REFRESH_THROTTLE_MS = 350;
 
@@ -29,9 +31,9 @@ function fnv1aHash(str) {
   return (h >>> 0).toString(36);
 }
 
-function createStepSvg(kind, { size = 14, className = 'agy-spb-svg', doc = typeof document !== 'undefined' ? document : null } = {}) {
-  if (!doc || typeof doc.createElementNS !== 'function') return null;
-  const norm = Object.prototype.hasOwnProperty.call(STEP_SVG_SPECS, kind) ? kind : 'pending';
+function createStepSvg(kind, { size = 14, className = 'agy-spb-svg', doc = hasDocument() ? document : null } = {}) {
+  if (!doc || !isCallable(doc.createElementNS)) return null;
+  const norm = Object.hasOwn(STEP_SVG_SPECS, kind) ? kind : 'pending';
   const spec = STEP_SVG_SPECS[norm];
   return markOwn(
     svgEl(
@@ -48,49 +50,48 @@ function createStepSvg(kind, { size = 14, className = 'agy-spb-svg', doc = typeo
 
 function renderStepSvgInto(container, kind, opts = {}) {
   if (!container) return false;
-  const norm = Object.prototype.hasOwnProperty.call(STEP_SVG_SPECS, kind) ? kind : 'pending';
+  const norm = Object.hasOwn(STEP_SVG_SPECS, kind) ? kind : 'pending';
   const size = opts.size ?? 14;
   const key = `${norm}:${size}`;
-  if (container.getAttribute?.('data-icon-key') === key && container.firstElementChild?.tagName?.toLowerCase() === 'svg') return false;
-  const doc = opts.doc || container.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (readAttr(container, 'data-icon-key') === key && container.firstElementChild?.tagName?.toLowerCase() === 'svg') return false;
+  const doc = opts.doc || container.ownerDocument || (hasDocument() ? document : null);
   const svg = createStepSvg(norm, { ...opts, size, doc });
   if (!svg) return false;
-  container.setAttribute?.('data-icon-key', key);
+  writeAttr(container, 'data-icon-key', key);
   container.replaceChildren(svg);
   return true;
 }
 
 function setNativePlanDocked(active) {
-  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  const root = hasDocument() ? document.documentElement : null;
   if (!root) return;
-  if (active) setAttr(root, DOCKED_ATTR, '1');
-  else if (root.hasAttribute(DOCKED_ATTR)) root.removeAttribute(DOCKED_ATTR);
+  if (active) setAttr(root, DOCKED_ATTR, '1'); else if (hasAttr(root, DOCKED_ATTR)) dropAttr(root, DOCKED_ATTR);
 }
 
 function readStepPlanDomSig(mainBox) {
-  if (typeof document === 'undefined' || document.hidden || !mainBox) return '';
-  const scope = mainBox.closest?.('[data-testid="conversation-view"]') || mainBox.closest?.('[data-main-content-body]') || document;
-  const plans = scope.querySelectorAll?.('[data-testid="step-plan"]');
-  const chips = scope.querySelectorAll?.('button[data-testid="step-plan-chip"]');
+  if (!hasDocument() || document.hidden || !mainBox) return '';
+  const scope = nearest(mainBox, SEL_CONVERSATION_VIEW) || nearest(mainBox, '[data-main-content-body]') || document;
+  const plans = findAll(scope, '[data-testid="step-plan"]');
+  const chips = findAll(scope, SEL_BUTTON_STEP_PLAN_CHIP);
   const planCount = plans?.length || 0;
   const chipCount = chips?.length || 0;
   if (planCount === 0 && chipCount === 0) return '';
   let planSig = '';
   if (planCount > 0) {
     const lastPlan = plans[planCount - 1];
-    const pTxt = String(lastPlan?.textContent || '').replace(/\s+/g, ' ').trim();
+    const pTxt = asText(lastPlan?.textContent).replace(/\s+/g, ' ').trim();
     planSig = `P${planCount}:${lastPlan?.querySelectorAll?.('[data-testid="step-plan-item"], li')?.length || 0}:${pTxt.length}:${fnv1aHash(pTxt)}`;
   }
-  const chipSig = chipCount > 0 ? `C${chipCount}:${String(chips[chipCount - 1]?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80)}` : '';
+  const chipSig = chipCount > 0 ? `C${chipCount}:${asText(chips[chipCount - 1]?.textContent).replace(/\s+/g, ' ').trim().slice(0, 80)}` : '';
   return `${planSig}|${chipSig}`;
 }
 
 export function buildStepPlanSummary(rawPlan) {
-  if (!rawPlan || typeof rawPlan !== 'object' || !Array.isArray(rawPlan.items) || rawPlan.items.length === 0) return null;
+  if (!isRecord(rawPlan) || !isArray(rawPlan.items) || rawPlan.items.length === 0) return null;
   const items = [];
   for (const s of rawPlan.items.slice(0, 24)) {
-    if (!s || typeof s !== 'object') continue;
-    const title = String(s.title || s.Title || s.description || s.text || '').trim().slice(0, 160);
+    if (!isRecord(s)) continue;
+    const title = trimText(s.title || s.Title || s.description || s.text).slice(0, 160);
     if (!title) continue;
     items.push({ title, status: String(s.status || s.Status || 'pending').trim().toLowerCase().slice(0, 24) || 'pending' });
   }
@@ -120,34 +121,34 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
 
   function ensureBarEl() {
     if (barEl?.isConnected && headEl && statusEl && bodyEl) return barEl;
-    const existing = typeof document !== 'undefined' ? document.getElementById(STEP_PLAN_BAR_ID) : null;
+    const existing = hasDocument() ? elementById(STEP_PLAN_BAR_ID) : null;
     if (existing) {
       markOwn(existing);
       barEl = existing;
-      headEl = existing.querySelector('.agy-spb-head');
-      statusEl = existing.querySelector('.agy-spb-status');
-      headlineEl = existing.querySelector('.agy-spb-headline');
-      countEl = existing.querySelector('.agy-spb-count');
-      chevEl = existing.querySelector('.agy-spb-chev');
-      progressFillEl = existing.querySelector('.agy-spb-progress-fill');
-      bodyEl = existing.querySelector('.agy-spb-body');
-      if (headEl && statusEl && headlineEl && countEl && chevEl?.firstElementChild?.tagName?.toLowerCase() === 'svg' && !existing.querySelector('.agy-spb-dismiss') && progressFillEl && bodyEl) {
+      headEl = findOne(existing, '.agy-spb-head');
+      statusEl = findOne(existing, '.agy-spb-status');
+      headlineEl = findOne(existing, '.agy-spb-headline');
+      countEl = findOne(existing, '.agy-spb-count');
+      chevEl = findOne(existing, '.agy-spb-chev');
+      progressFillEl = findOne(existing, '.agy-spb-progress-fill');
+      bodyEl = findOne(existing, '.agy-spb-body');
+      if (headEl && statusEl && headlineEl && countEl && chevEl?.firstElementChild?.tagName?.toLowerCase() === 'svg' && !findOne(existing, '.agy-spb-dismiss') && progressFillEl && bodyEl) {
         return barEl;
       }
     }
 
-    barEl = existing || document.createElement('div');
+    barEl = existing || newElement('div');
     barEl.id = STEP_PLAN_BAR_ID;
-    barEl.className = 'agy-step-plan-bar';
+    barEl.className = UI_AGY_STEP_PLAN_BAR;
     markOwn(barEl);
-    barEl.setAttribute('role', 'region');
-    barEl.setAttribute('data-ag-i18n-ignore', '1');
-    barEl.setAttribute('data-no-drag', '');
+    writeAttr(barEl, 'role', 'region');
+    writeAttr(barEl, ATTR_AG_I18N_IGNORE, '1');
+    writeAttr(barEl, ATTR_NO_DRAG, '');
     barEl.replaceChildren();
 
     const toggleExpanded = () => {
       if (disposed || !currentCid) return;
-      setBoundedMapEntry(expandedByCid, currentCid, headEl?.getAttribute('aria-expanded') !== 'true');
+      setBoundedMapEntry(expandedByCid, currentCid, readAttr(headEl, ATTR_ARIA_EXPANDED) !== 'true');
       write(null, read(null));
     };
 
@@ -166,12 +167,12 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     countEl = makeOwnEl('span', 'agy-spb-count');
     chevEl = makeOwnEl('span', 'agy-spb-chev', null, { 'aria-hidden': 'true' });
     const chevSvg = createStepSvg('chevron', { size: 12, className: 'agy-spb-chev-svg', doc: barEl.ownerDocument });
-    if (chevSvg) chevEl.appendChild(chevSvg);
+    if (chevSvg) appendNode(chevEl, chevSvg);
     rightEl.append(countEl, chevEl);
 
     const progressEl = makeOwnEl('span', 'agy-spb-progress', null, { 'aria-hidden': 'true' });
     progressFillEl = makeOwnEl('span', 'agy-spb-progress-fill');
-    progressEl.appendChild(progressFillEl);
+    appendNode(progressEl, progressFillEl);
 
     headEl.append(leftEl, rightEl, progressEl);
     bodyEl = makeOwnEl('div', 'agy-spb-body', null, { hidden: true });
@@ -188,7 +189,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
       cid,
       isZh: snapshot ? snapshot.isZh : isZhUi(),
       mainBox,
-      metrics: snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null),
+      metrics: snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null),
       now: snapshot ? snapshot.now : Date.now(),
       enabled,
       domSig: enabled && cid && mainBox ? readStepPlanDomSig(mainBox) : '',
@@ -196,7 +197,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
   }
 
   function write(snapshot = null, planArg = undefined) {
-    if (disposed || typeof document === 'undefined') return false;
+    if (disposed || !hasDocument()) return false;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return false;
 
@@ -204,7 +205,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     if (enabled && cid && (domSig || (cid !== currentCid && (!metrics || metrics.cascadeId !== cid)))) {
       if ((lastDomSigByCid.get(cid) || '') !== domSig || (cid !== currentCid && (!metrics || metrics.cascadeId !== cid))) {
         if (domSig) setBoundedMapEntry(lastDomSigByCid, cid, domSig);
-        if (now - (lastRefreshAtByCid.get(cid) || 0) >= REFRESH_THROTTLE_MS && typeof window !== 'undefined' && typeof window.__agRequestMetrics === 'function') {
+        if (now - (lastRefreshAtByCid.get(cid) || 0) >= REFRESH_THROTTLE_MS && hasWindow() && isCallable(window.__agRequestMetrics)) {
           setBoundedMapEntry(lastRefreshAtByCid, cid, now);
           try { window.__agRequestMetrics(cid); } catch {}
         }
@@ -219,7 +220,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     if (cid && hasAuthoritativeMetrics && (!summary || summary.allDone)) expandedByCid.delete(cid);
 
     if (!summary || summary.allDone) {
-      const existing = barEl || document.getElementById(STEP_PLAN_BAR_ID);
+      const existing = barEl || elementById(STEP_PLAN_BAR_ID);
       if (existing && !existing.hidden) existing.hidden = true;
       currentCid = cid || '';
       return false;
@@ -231,25 +232,25 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     const bar = ensureBarEl();
     mountComposerTopBar(bar, mainBox);
     if (bar.hidden) bar.hidden = false;
-    if (bar.getAttribute('data-sig') === nextSig) return false;
+    if (readAttr(bar, ATTR_SIG) === nextSig) return false;
 
     const pct = Math.max(0, Math.min(100, Math.round(((summary.done + summary.skipped) / Math.max(1, summary.total)) * 100)));
     const tone = summary.failed > 0 ? 'danger' : summary.inProgress > 0 ? 'info' : 'neutral';
     const fallbackHeadline = summary.failed > 0 ? (isZh ? '步骤执行异常' : 'Step failed') : (isZh ? '步骤进度' : 'Steps');
     const headline = expanded ? fallbackHeadline : (summary.activeTitle || fallbackHeadline);
 
-    setAttr(bar, 'data-sig', nextSig);
+    setAttr(bar, ATTR_SIG, nextSig);
     setAttr(bar, 'data-expanded', expanded ? '1' : '0');
-    setAttr(bar, 'aria-label', isZh ? '步骤进度' : 'Steps');
-    setAttr(headEl, 'aria-expanded', expanded ? 'true' : 'false');
-    setAttr(bar, 'data-tone', tone);
-    setAttr(statusEl, 'data-tone', tone);
+    setAttr(bar, ATTR_ARIA_LABEL, isZh ? '步骤进度' : 'Steps');
+    setAttr(headEl, ATTR_ARIA_EXPANDED, expanded ? 'true' : 'false');
+    setAttr(bar, ATTR_TONE, tone);
+    setAttr(statusEl, ATTR_TONE, tone);
     renderStepSvgInto(statusEl, summary.inProgress > 0 ? 'in_progress' : summary.failed > 0 ? 'failed' : 'pending', { size: 14, className: 'agy-spb-svg', doc: bar.ownerDocument });
     setLeafText(headlineEl, headline);
     if (headlineEl.title !== headline) headlineEl.title = headline;
-    setAttr(countEl, 'data-tone', tone);
+    setAttr(countEl, ATTR_TONE, tone);
     setLeafText(countEl, `${summary.done}/${summary.total}`);
-    setAttr(progressFillEl, 'data-tone', tone);
+    setAttr(progressFillEl, ATTR_TONE, tone);
     progressFillEl.style.width = `${pct}%`;
 
     bodyEl.hidden = !expanded;
@@ -258,13 +259,11 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
         const row = makeOwnEl('div', 'agy-spb-item', null, { 'data-status': item.status });
         const iconEl = makeOwnEl('span', 'agy-spb-icon', null, { 'aria-hidden': 'true' });
         const rowSvg = createStepSvg(item.status, { size: 14, className: 'agy-spb-svg', doc: bar.ownerDocument });
-        if (rowSvg) iconEl.appendChild(rowSvg);
+        if (rowSvg) appendNode(iconEl, rowSvg);
         row.append(iconEl, makeOwnEl('span', 'agy-spb-text', item.title));
         return row;
       }));
-    } else if (bodyEl.childNodes.length > 0) {
-      bodyEl.replaceChildren();
-    }
+    } else if (bodyEl.childNodes.length > 0) { bodyEl.replaceChildren(); }
     return true;
   }
 
@@ -275,7 +274,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     disposed = true;
     setNativePlanDocked(false);
     expandedByCid.clear(); lastDomSigByCid.clear(); lastRefreshAtByCid.clear(); planByCid.clear();
-    if (typeof document !== 'undefined') (barEl || document.getElementById(STEP_PLAN_BAR_ID))?.remove();
+    if (hasDocument()) (barEl || elementById(STEP_PLAN_BAR_ID))?.remove();
     barEl = headEl = statusEl = headlineEl = countEl = chevEl = progressFillEl = bodyEl = null;
     currentCid = '';
   }

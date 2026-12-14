@@ -1,27 +1,19 @@
 /**
  * Direct-click & dismiss action dispatcher for on-demand `#agy-autonomy-pill`.
  */
-import { getActiveRouteCid } from '../../core/env.mjs';
+import { elementById } from '../../core/dom.mjs';
+import { getActiveRouteCid, hasDocument, isCallable, lowerText } from '../../core/env.mjs';
 import { normalizeConcreteReviewerModel, normalizeReviewerModel } from '../opus-gate-pill.mjs';
 
 export function createAutonomyActions({
-  resumeController,
-  reviewController,
-  compactController,
-  handoffController,
-  onPillVisualChange,
-  isDisposed,
-  collectSignals,
-  getLastViewModel,
-  syncPill,
+  resumeController, reviewController, compactController, handoffController, onPillVisualChange, isDisposed,
+  collectSignals, getLastViewModel, syncPill,
 } = {}) {
   const dismissedHandoffByCid = new Map();
 
   function notifyFailure(msg) {
     if (!msg) return;
-    try {
-      window?.__agyStudio?.showProjectsFloatingNotice?.(msg);
-    } catch {}
+    try { window?.__agyStudio?.showProjectsFloatingNotice?.(msg); } catch {}
   }
 
   function isHandoffDismissed(cid, compactionCount = 0) {
@@ -30,15 +22,12 @@ export function createAutonomyActions({
   }
 
   function openSettingsDrawer() {
-    if (typeof window?.__agyStudio?.settings?.openDrawer === 'function') {
+    if (isCallable(window?.__agyStudio?.settings?.openDrawer)) {
       window.__agyStudio?.settings.openDrawer();
       return true;
     }
-    const trigger = typeof document !== 'undefined' ? document.getElementById('agy-maga-settings-trigger') : null;
-    if (trigger && typeof trigger.click === 'function') {
-      trigger.click();
-      return true;
-    }
+    const trigger = hasDocument() ? elementById('agy-maga-settings-trigger') : null;
+    if (isCallable(trigger?.click)) { trigger.click(); return true; }
     return false;
   }
 
@@ -63,7 +52,7 @@ export function createAutonomyActions({
         return true;
       }
       case 'review': {
-        const cfgModel = String(snap?.prefs?.opusGateModel || snap?.review?.configuredModel || '').trim().toLowerCase();
+        const cfgModel = lowerText(snap?.prefs?.opusGateModel || snap?.review?.configuredModel);
         const prop = snap?.review?.proposal || null;
         const concreteModel =
           normalizeConcreteReviewerModel(vm.reviewerModel) ||
@@ -98,32 +87,18 @@ export function createAutonomyActions({
     if (!vm || !vm.canDismiss) return false;
     const cid = vm.cid || getActiveRouteCid();
     if (!cid) return false;
-    if (vm.dismissTarget === 'resume') {
-      resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null);
-    } else if (vm.dismissTarget === 'review') {
-      reviewController?.dismissProposal?.(cid, vm.dismissPayload || null);
-    } else if (vm.dismissTarget === 'compact') {
+    if (vm.dismissTarget === 'resume') { resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null); } else if (vm.dismissTarget === 'review') { reviewController?.dismissProposal?.(cid, vm.dismissPayload || null); } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
     } else if (vm.dismissTarget === 'handoff') {
       dismissedHandoffByCid.set(cid, Number(vm.dismissPayload || 0));
       handoffController?.dismissHandoff?.(cid);
-    } else {
-      return false;
-    }
+    } else { return false; }
     const pillChanged = syncPill?.();
     if (pillChanged) onPillVisualChange?.();
     return true;
   }
 
-  function dispose() {
-    dismissedHandoffByCid.clear();
-  }
+  function dispose() { dismissedHandoffByCid.clear(); }
 
-  return {
-    handleDirectPillClick,
-    handleDismissClick,
-    openSettingsDrawer,
-    isHandoffDismissed,
-    dispose,
-  };
+  return { handleDirectPillClick, handleDismissClick, openSettingsDrawer, isHandoffDismissed, dispose };
 }

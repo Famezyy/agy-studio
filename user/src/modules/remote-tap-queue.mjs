@@ -5,39 +5,25 @@
  * Sending item #1 transitions the conversation to RUNNING; remaining items stay queued
  * until that turn finishes and becomes idle again.
  */
+import {
+  asList, asText, hasWindow, isArray, isCallable, isRecord, trimText, summariesOf,
+} from '../../../studio/core/env.mjs';
 import { isTurboPreset } from '../../../remote/shared/protocol.mjs';
 import {
-  DELIVERY_STRATEGY_NEXT_INVOCATION,
-  DELIVERY_STRATEGY_WHEN_IDLE,
-  MAX_QUEUED_MESSAGES,
-  buildMessageItemsWithSlashCommands,
-  extractPendingAgentMessages,
-  isSummaryTurnActive,
-  normalizeSummaryStatus,
+  DELIVERY_STRATEGY_NEXT_INVOCATION, DELIVERY_STRATEGY_WHEN_IDLE, MAX_QUEUED_MESSAGES,
+  buildMessageItemsWithSlashCommands, extractPendingAgentMessages, isSummaryTurnActive, normalizeSummaryStatus,
+  errorResult,
 } from './remote-tap-helpers.mjs';
 
 const DEFAULT_AUTO_DISPATCH_DELAY_MS = 350;
 const DEFAULT_AWAIT_START_MS = 8000;
 
 function getSharedStore(injectedStore) {
-  if (injectedStore && typeof injectedStore === 'object') return injectedStore;
-  if (typeof window !== 'undefined') {
-    if (!window.__agRemoteAgyQueueStore || typeof window.__agRemoteAgyQueueStore !== 'object') {
-      window.__agRemoteAgyQueueStore = {
-        queuesByCid: new Map(),
-        pausedByCancel: new Set(),
-        awaitingTurnStartUntil: new Map(),
-        seq: 0,
-      };
-    }
-    return window.__agRemoteAgyQueueStore;
-  }
-  return {
-    queuesByCid: new Map(),
-    pausedByCancel: new Set(),
-    awaitingTurnStartUntil: new Map(),
-    seq: 0,
-  };
+  if (isRecord(injectedStore)) return injectedStore;
+  const create = () => ({ queuesByCid: new Map(), pausedByCancel: new Set(), awaitingTurnStartUntil: new Map(), seq: 0 });
+  if (!hasWindow()) return create();
+  if (!isRecord(window.__agRemoteAgyQueueStore)) window.__agRemoteAgyQueueStore = create();
+  return window.__agRemoteAgyQueueStore;
 }
 
 export function createTapQueueManager({
@@ -64,20 +50,14 @@ export function createTapQueueManager({
     return `agq-${now().toString(36)}-${shared.seq}`;
   };
 
-  function clearTimer(cid) {
-    const t = autoTimers.get(cid);
-    if (t) {
-      clearTimeout(t);
-      autoTimers.delete(cid);
-    }
-  }
+  function clearTimer(cid) { const t = autoTimers.get(cid); if (t) { clearTimeout(t); autoTimers.delete(cid); } }
 
   function toPublicItem(item) {
     return {
       id: item.id,
       text: item.text,
       deliveryStrategy: DELIVERY_STRATEGY_WHEN_IDLE,
-      mediaCount: Array.isArray(item.media) ? item.media.length : Number(item.mediaCount || 0),
+      mediaCount: isArray(item.media) ? item.media.length : Number(item.mediaCount || 0),
       createdAt: item.createdAt || '',
       source: 'managed',
       ...(item.media?.length ? { mediaNames: item.media.map((m) => m.displayName || m.description || '图片') } : {}),
@@ -89,12 +69,10 @@ export function createTapQueueManager({
     if (!streamEntry) return [];
     const liveAs = streamEntry.ap ? safeCall(() => streamEntry.ap.getState()) : null;
     if (liveAs) return extractPendingAgentMessages(liveAs);
-    return Array.isArray(streamEntry.lastQueuedMessages) ? streamEntry.lastQueuedMessages : [];
+    return asList(streamEntry.lastQueuedMessages);
   }
 
-  function getManagedList(cid) {
-    return queuesByCid.get(cid) || [];
-  }
+  function getManagedList(cid) { return queuesByCid.get(cid) || []; }
 
   function getCombinedQueue(cid) {
     const nativeItems = getNativeQueued(cid);
@@ -102,10 +80,7 @@ export function createTapQueueManager({
     return nativeItems.length ? [...nativeItems, ...managedItems] : managedItems;
   }
 
-  function hasManagedQueue(cid) {
-    const list = queuesByCid.get(cid);
-    return Boolean(Array.isArray(list) && list.length > 0);
-  }
+  function hasManagedQueue(cid) { const list = queuesByCid.get(cid); return Boolean(isArray(list) && list.length > 0); }
 
   function emitQueueDelta(cid) {
     const queuedMessages = getCombinedQueue(cid);
@@ -116,16 +91,12 @@ export function createTapQueueManager({
   function readConvoRunState(cid) {
     const { store } = locateHandles();
     const st = store ? safeCall(() => store.getState()) : null;
-    const sum = st?.trajectorySummaries?.summaries?.[cid] || null;
+    const sum = summariesOf(st)?.[cid] || null;
     const streamEntry = streams?.get?.(cid) || null;
     const sumStatus = sum ? normalizeSummaryStatus(sum) : '';
-    const waitingCount = Array.isArray(sum?.waitingSteps) ? sum.waitingSteps.length : 0;
+    const waitingCount = isArray(sum?.waitingSteps) ? sum.waitingSteps.length : 0;
     const liveAs = streamEntry?.ap ? safeCall(() => streamEntry.ap.getState()) : null;
-    const nativePending = liveAs
-      ? extractPendingAgentMessages(liveAs)
-      : Array.isArray(streamEntry?.lastQueuedMessages)
-        ? streamEntry.lastQueuedMessages
-        : [];
+    const nativePending = liveAs ? extractPendingAgentMessages(liveAs) : asList(streamEntry?.lastQueuedMessages);
     const activeRun = Boolean(
       (sum && (isSummaryTurnActive(sum) || sum.notFullyIdle || sumStatus === 'RUNNING' || sumStatus === 'WAITING')) ||
         waitingCount > 0 ||
@@ -137,24 +108,15 @@ export function createTapQueueManager({
   function isAwaitingStart(cid) {
     const until = awaitingTurnStartUntil.get(cid) || 0;
     if (!until) return false;
-    if (now() >= until) {
-      awaitingTurnStartUntil.delete(cid);
-      return false;
-    }
+    if (now() >= until) { awaitingTurnStartUntil.delete(cid); return false; }
     return true;
   }
 
   function isBusyForQueue(cid) {
     const rs = readConvoRunState(cid);
-    if (rs.activeRun) {
-      awaitingTurnStartUntil.delete(cid);
-      return true;
-    }
+    if (rs.activeRun) { awaitingTurnStartUntil.delete(cid); return true; }
     return Boolean(
-      dispatchingCids.has(cid) ||
-        isAwaitingStart(cid) ||
-        rs.nativePending.length > 0 ||
-        hasManagedQueue(cid)
+      dispatchingCids.has(cid) || isAwaitingStart(cid) || rs.nativePending.length > 0 || hasManagedQueue(cid)
     );
   }
 
@@ -174,14 +136,12 @@ export function createTapQueueManager({
 
   function enqueue(cid, { text = '', media = [], turboWriteConfirmed = false } = {}) {
     const list = getManagedList(cid).slice();
-    if (list.length >= MAX_QUEUED_MESSAGES) {
-      return { ok: false, error: 'queue_limit_reached' };
-    }
+    if (list.length >= MAX_QUEUED_MESSAGES) { return errorResult('queue_limit_reached'); }
     const item = {
       id: makeId(),
-      text: String(text || ''),
-      media: Array.isArray(media) ? media.slice() : [],
-      mediaCount: Array.isArray(media) ? media.length : 0,
+      text: asText(text),
+      media: isArray(media) ? media.slice() : [],
+      mediaCount: isArray(media) ? media.length : 0,
       turboWriteConfirmed: Boolean(turboWriteConfirmed),
       createdAt: new Date(now()).toISOString(),
     };
@@ -194,7 +154,7 @@ export function createTapQueueManager({
   }
 
   async function withQueueLock(cid, operation) {
-    if (dispatchingCids.has(cid)) return { ok: false, error: 'queue_start_in_flight' };
+    if (dispatchingCids.has(cid)) return errorResult('queue_start_in_flight');
     dispatchingCids.add(cid);
     clearTimer(cid);
     try {
@@ -212,7 +172,7 @@ export function createTapQueueManager({
     const idx = list.findIndex((m) => m.id === messageId);
     if (idx < 0) return null;
     const next = list.slice();
-    next[idx] = { ...next[idx], text: String(nextText || ''), ...(media ? { media, mediaCount: media.length } : {}) };
+    next[idx] = { ...next[idx], text: asText(nextText), ...(media ? { media, mediaCount: media.length } : {}) };
     queuesByCid.set(cid, next);
     const queuedMessages = emitQueueDelta(cid);
     return { ok: true, cascadeId: cid, messageId, text: next[idx].text, queuedMessages };
@@ -237,8 +197,8 @@ export function createTapQueueManager({
     const byId = new Map(list.map((m) => [m.id, m]));
     const seen = new Set();
     const next = [];
-    for (const rawId of Array.isArray(messageIds) ? messageIds : []) {
-      const id = String(rawId || '').trim();
+    for (const rawId of asList(messageIds)) {
+      const id = trimText(rawId);
       if (!id || seen.has(id) || !byId.has(id)) continue;
       seen.add(id);
       next.push(byId.get(id));
@@ -251,9 +211,7 @@ export function createTapQueueManager({
     return { ok: true, cascadeId: cid, queuedMessages };
   }
 
-  function peekManaged(cid, messageId) {
-    return getManagedList(cid).find((m) => m.id === messageId) || null;
-  }
+  function peekManaged(cid, messageId) { return getManagedList(cid).find((m) => m.id === messageId) || null; }
 
   function removeManagedMany(cid, idSet) {
     const list = getManagedList(cid);
@@ -261,8 +219,7 @@ export function createTapQueueManager({
     const removed = [];
     const kept = [];
     for (const m of list) {
-      if (idSet.has(m.id)) removed.push(m);
-      else kept.push(m);
+      if (idSet.has(m.id)) removed.push(m); else kept.push(m);
     }
     if (kept.length > 0) queuesByCid.set(cid, kept);
     else {
@@ -277,27 +234,18 @@ export function createTapQueueManager({
     const list = getManagedList(cid);
     if (list.length === 0) return false;
     const rs = readConvoRunState(cid);
-    if (rs.activeRun) {
-      awaitingTurnStartUntil.delete(cid);
-      return false;
-    }
+    if (rs.activeRun) { awaitingTurnStartUntil.delete(cid); return false; }
     if (rs.nativePending.length > 0) return false;
-    if (isAwaitingStart(cid)) {
-      scheduleIdleDispatch(cid);
-      return false;
-    }
+    if (isAwaitingStart(cid)) { scheduleIdleDispatch(cid); return false; }
 
     let { store, lsClient, prefStore } = locateHandles();
     if (!lsClient) ({ store, lsClient, prefStore } = locateHandles(true));
-    if (!lsClient || typeof lsClient.sendUserCascadeMessage !== 'function') return false;
+    if (!lsClient || !isCallable(lsClient.sendUserCascadeMessage)) return false;
 
     const head = list[0];
     const st = store ? safeCall(() => store.getState()) : null;
     const { globalPreset } = readPresetInfo(st, prefStore);
-    if (isTurboPreset(globalPreset) && head.turboWriteConfirmed !== true) {
-      pausedByCancel.add(cid);
-      return false;
-    }
+    if (isTurboPreset(globalPreset) && head.turboWriteConfirmed !== true) { pausedByCancel.add(cid); return false; }
 
     dispatchingCids.add(cid);
     try {
@@ -310,8 +258,7 @@ export function createTapQueueManager({
       });
       const cur = getManagedList(cid);
       const remaining = cur.filter((m) => m.id !== head.id);
-      if (remaining.length > 0) queuesByCid.set(cid, remaining);
-      else queuesByCid.delete(cid);
+      if (remaining.length > 0) queuesByCid.set(cid, remaining); else queuesByCid.delete(cid);
       markDispatched(cid);
       emitQueueDelta(cid);
       flushSummaries?.(false);
@@ -319,9 +266,7 @@ export function createTapQueueManager({
     } catch {
       pausedByCancel.add(cid);
       return false;
-    } finally {
-      dispatchingCids.delete(cid);
-    }
+    } finally { dispatchingCids.delete(cid); }
   }
 
   function scheduleIdleDispatch(cid) {
@@ -337,10 +282,7 @@ export function createTapQueueManager({
     const awaitUntil = awaitingTurnStartUntil.get(cid) || 0;
     const remainAwait = awaitUntil > now() ? awaitUntil - now() : 0;
     const delay = Math.max(Number(autoDispatchDelayMs) || 0, remainAwait);
-    const timer = setTimeout(() => {
-      autoTimers.delete(cid);
-      tryDispatchHead(cid).catch(() => {});
-    }, delay);
+    const timer = setTimeout(() => { autoTimers.delete(cid); tryDispatchHead(cid).catch(() => {}); }, delay);
     timer?.unref?.();
     autoTimers.set(cid, timer);
   }
@@ -354,9 +296,7 @@ export function createTapQueueManager({
       clearTimer(cid);
       return;
     }
-    if (hasManagedQueue(cid)) {
-      scheduleIdleDispatch(cid);
-    }
+    if (hasManagedQueue(cid)) { scheduleIdleDispatch(cid); }
   }
 
   function observeAll() {
@@ -365,33 +305,13 @@ export function createTapQueueManager({
     for (const cid of cids) observeConversation(cid);
   }
 
-  function clearAutoTimers() {
-    for (const cid of Array.from(autoTimers.keys())) clearTimer(cid);
-  }
+  function clearAutoTimers() { for (const cid of Array.from(autoTimers.keys())) clearTimer(cid); }
 
-  function dispose() {
-    disposed = true;
-    clearAutoTimers();
-  }
+  function dispose() { disposed = true; clearAutoTimers(); }
 
   return {
-    getCombinedQueue,
-    hasManagedQueue,
-    isBusyForQueue,
-    markDispatched,
-    markPausedByCancel,
-    enqueue,
-    withQueueLock,
-    updateManaged,
-    deleteManaged,
-    reorderManaged,
-    peekManaged,
-    removeManagedMany,
-    emitQueueDelta,
-    observeConversation,
-    observeAll,
-    scheduleIdleDispatch,
-    clearAutoTimers,
-    dispose,
+    getCombinedQueue, hasManagedQueue, isBusyForQueue, markDispatched, markPausedByCancel, enqueue, withQueueLock,
+    updateManaged, deleteManaged, reorderManaged, peekManaged, removeManagedMany, emitQueueDelta, observeConversation,
+    observeAll, scheduleIdleDispatch, clearAutoTimers, dispose,
   };
 }

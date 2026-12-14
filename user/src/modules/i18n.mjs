@@ -1,6 +1,8 @@
 /**
  * Live Zero-Reload UI Localization Engine (i18n) & native macOS Context Menu localization.
  */
+import { hasDocument, hasWindow, isArray, isCallable, isString, trimText } from '../../../studio/core/env.mjs';
+import { bindEvent, dropAttr, findAll, hasAttr, nearest, reactFiberKey, readAttr, stopEvent, unbindEvent, writeAttr, ATTR_AG_CJK_SCALE, ATTR_AG_I18N_IGNORE, ATTR_AG_UX_LANG, ATTR_ARIA_LABEL, ATTR_MAGA_OWN, ATTR_TESTID, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_CLAUDE_RECENT_SECTION, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP, UI_AG_PROJECT_ACTION_MENU, UI_AG_RECENT_ROW_MENU } from '../../../studio/core/dom.mjs';
 export function createI18nModule(rt) {
   const { FEAT, state: rtState, frame, later, cancelLater, docRoot } = rt;
 
@@ -13,21 +15,12 @@ export function createI18nModule(rt) {
   const UX_I18N_COMMON_TAGS = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'STYLE', 'SCRIPT', 'NOSCRIPT']);
   const UX_I18N_TEXT_ONLY_TAGS = new Set(['TEXTAREA', 'INPUT']);
   const UX_I18N_COMMON_IDS = new Set([
-    'ag-live-metrics-pill',
-    'ag-live-metrics-tooltip',
-    'ag-claude-quota-popover',
-    'ag-claude-ux-settings-nav',
-    'ag-claude-ux-settings-panel',
-    'ag-claude-recent-section',
-    'ag-recent-row-menu',
-    'ag-project-action-menu',
+    UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP, UI_AG_CLAUDE_QUOTA_POPOVER, 'ag-claude-ux-settings-nav',
+    'ag-claude-ux-settings-panel', UI_AG_CLAUDE_RECENT_SECTION, UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU,
   ]);
   const UX_I18N_TEXT_ONLY_IDS = new Set(['raw', 'swarm-title']);
   const UX_I18N_COMMON_TESTIDS = new Set([
-    'user-message-content',
-    'planner-response-text',
-    'skill-scope-item-pill',
-    'model-selector-trigger',
+    'user-message-content', 'planner-response-text', 'skill-scope-item-pill', 'model-selector-trigger',
     'permissions-selector-trigger',
   ]);
   const UX_I18N_TEXT_ONLY_TESTIDS = new Set(['conversation-navigator-turn']);
@@ -39,7 +32,7 @@ export function createI18nModule(rt) {
     '[data-ag-i18n-ignore="1"]',
     "[data-ag-i18n-ignore='1']",
   ]);
-  const UX_I18N_ATTR_NAMES = ['title', 'placeholder', 'aria-label'];
+  const UX_I18N_ATTR_NAMES = ['title', 'placeholder', ATTR_ARIA_LABEL];
   const UX_I18N_MIN_FLUSH_GAP_MS = 60;
   const UX_I18N_MAX_DIRTY_ROOTS = 256;
   const UX_I18N_SYNC_BURST_BUDGET = 2;
@@ -69,9 +62,9 @@ export function createI18nModule(rt) {
 
   function hasAncestorTestId(el, testId) {
     let cur = el && el.parentElement;
-    const body = typeof document !== 'undefined' ? document.body : null;
+    const body = hasDocument() ? document.body : null;
     while (cur && cur.nodeType === 1) {
-      if (cur.getAttribute && cur.getAttribute('data-testid') === testId) return true;
+      if (cur.getAttribute && readAttr(cur, ATTR_TESTID) === testId) return true;
       if (cur === body) break;
       cur = cur.parentElement;
     }
@@ -80,9 +73,9 @@ export function createI18nModule(rt) {
 
   function isInHeaderOrBreadcrumb(el) {
     let cur = el && (el.nodeType === 1 ? el : el.parentElement);
-    const body = typeof document !== 'undefined' ? document.body : null;
+    const body = hasDocument() ? document.body : null;
     while (cur && cur.nodeType === 1) {
-      if (cur.tagName === 'HEADER' || cur.getAttribute?.('data-testid') === 'breadcrumb-segment') return true;
+      if (cur.tagName === 'HEADER' || readAttr(cur, ATTR_TESTID) === 'breadcrumb-segment') return true;
       if (cur === body) break;
       cur = cur.parentElement;
     }
@@ -97,26 +90,21 @@ export function createI18nModule(rt) {
     const id = el.id;
     if (id && UX_I18N_COMMON_IDS.has(id)) return true;
     if (
-      el.hasAttribute?.('data-maga-own') ||
-      el.hasAttribute?.('data-markdown-root') ||
-      el.getAttribute?.('data-lexical-editor') === 'true'
-    ) {
-      return true;
-    }
-    const ign = el.getAttribute?.('data-ag-i18n-ignore');
+      hasAttr(el, ATTR_MAGA_OWN) || hasAttr(el, 'data-markdown-root') ||
+      readAttr(el, 'data-lexical-editor') === 'true'
+    ) { return true; }
+    const ign = readAttr(el, ATTR_AG_I18N_IGNORE);
     if (ign !== null && ign !== undefined && ign !== '0' && ign !== 'false') return true;
-    const tid = el.getAttribute?.('data-testid');
+    const tid = readAttr(el, ATTR_TESTID);
     if (tid && UX_I18N_COMMON_TESTIDS.has(tid)) return true;
-    const cls = typeof el.className === 'string' ? el.className : '';
+    const cls = isString(el.className) ? el.className : '';
     if (cls) {
       if (
         (cls.includes('monaco-') && (hasClassWord(cls, 'monaco-editor') || hasClassWord(cls, 'monaco-diff-editor'))) ||
         (cls.includes('agy-user-bubble') && hasClassWord(cls, 'agy-user-bubble')) ||
         (cls.includes('xterm') && hasClassWord(cls, 'xterm')) ||
         (tag === 'BDI' && cls.includes('context-scope-mention') && hasClassWord(cls, 'context-scope-mention'))
-      ) {
-        return true;
-      }
+      ) { return true; }
     }
     return false;
   }
@@ -128,45 +116,35 @@ export function createI18nModule(rt) {
     if (el.hasAttributes && !el.hasAttributes()) return false;
     const id = el.id;
     if (id && UX_I18N_TEXT_ONLY_IDS.has(id)) return true;
-    if (el.getAttribute?.('contenteditable') === 'true') return true;
-    const tid = el.getAttribute?.('data-testid');
+    if (readAttr(el, 'contenteditable') === 'true') return true;
+    const tid = readAttr(el, ATTR_TESTID);
     if (tid && UX_I18N_TEXT_ONLY_TESTIDS.has(tid)) return true;
-    const cls = typeof el.className === 'string' ? el.className : '';
+    const cls = isString(el.className) ? el.className : '';
     if (cls) {
       if (
-        cls.includes('onyx-key') ||
-        cls.includes('chat-message') ||
-        cls.includes('group/file-title') ||
+        cls.includes('onyx-key') || cls.includes('chat-message') || cls.includes('group/file-title') ||
         (cls.includes('prose') && hasClassWord(cls, 'prose')) ||
         (cls.includes('markdown') && hasClassWord(cls, 'markdown')) ||
         (cls.includes('msg-body') && hasClassWord(cls, 'msg-body'))
-      ) {
-        return true;
-      }
+      ) { return true; }
       if (
-        tag === 'SPAN' &&
-        cls.includes('truncate') &&
-        hasClassWord(cls, 'truncate') &&
+        tag === 'SPAN' && cls.includes('truncate') && hasClassWord(cls, 'truncate') &&
         hasAncestorTestId(el, 'conversation-row-sidebar')
-      ) {
-        return true;
-      }
+      ) { return true; }
     }
     if (tag === 'A') {
-      const href = el.getAttribute?.('href');
+      const href = readAttr(el, 'href');
       if (href && href.startsWith('/c/') && hasAncestorTestId(el, 'conversation-row-sidebar')) return true;
     }
     return false;
   }
 
-  function isFastI18nIgnoredEl(el) {
-    return isCommonExcludedEl(el) || isTextOnlyExcludedEl(el);
-  }
+  function isFastI18nIgnoredEl(el) { return isCommonExcludedEl(el) || isTextOnlyExcludedEl(el); }
 
   function hasCommonExcludedInChain(node) {
     let cur = node && (node.nodeType === 1 ? node : node.parentElement);
-    const body = typeof document !== 'undefined' ? document.body : null;
-    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    const body = hasDocument() ? document.body : null;
+    const docEl = hasDocument() ? document.documentElement : null;
     while (cur && cur.nodeType === 1) {
       if (isCommonExcludedEl(cur)) return true;
       if (cur === body || cur === docEl) break;
@@ -177,8 +155,8 @@ export function createI18nModule(rt) {
 
   function isFastI18nIgnored(node) {
     let cur = node && (node.nodeType === 1 ? node : node.parentElement);
-    const body = typeof document !== 'undefined' ? document.body : null;
-    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    const body = hasDocument() ? document.body : null;
+    const docEl = hasDocument() ? document.documentElement : null;
     while (cur && cur.nodeType === 1) {
       if (isFastI18nIgnoredEl(cur)) return true;
       if (cur === body || cur === docEl) break;
@@ -189,15 +167,12 @@ export function createI18nModule(rt) {
 
   function getUxI18nExtraExcludeSelector() {
     const raw =
-      typeof ctx !== 'undefined' && ctx && ctx.config && ctx.config.selectors && ctx.config.selectors.excludeI18n
+      typeof ctx !== 'undefined' && ctx?.config?.selectors?.excludeI18n
         ? String(ctx.config.selectors.excludeI18n).trim()
         : '';
     if (raw === uxExtraSelRaw) return uxExtraSelParsed;
     uxExtraSelRaw = raw;
-    if (!raw) {
-      uxExtraSelParsed = '';
-      return '';
-    }
+    if (!raw) { uxExtraSelParsed = ''; return ''; }
     if (raw.includes('(')) {
       uxExtraSelParsed = UX_I18N_BUILTIN_EXTRA_TOKENS.has(raw) ? '' : raw;
       return uxExtraSelParsed;
@@ -212,9 +187,7 @@ export function createI18nModule(rt) {
 
   function hasTranslatableAttr(el) {
     return Boolean(
-      el &&
-        el.nodeType === 1 &&
-        (el.hasAttribute('title') || el.hasAttribute('placeholder') || el.hasAttribute('aria-label'))
+      el && el.nodeType === 1 && (hasAttr(el, 'title') || hasAttr(el, 'placeholder') || hasAttr(el, ATTR_ARIA_LABEL))
     );
   }
 
@@ -228,16 +201,14 @@ export function createI18nModule(rt) {
       uxI18nDictCi = Object.create(null);
       for (const k of Object.keys(d)) {
         const v = d[k];
-        if (typeof v === 'string') uxI18nDictCi[k.toLowerCase()] = v;
+        if (isString(v)) uxI18nDictCi[k.toLowerCase()] = v;
       }
     }
     return d;
   }
 
   function getOrigTextMap() {
-    if (!window.__ag_orig_text_map) {
-      window.__ag_orig_text_map = new WeakMap();
-    }
+    if (!window.__ag_orig_text_map) { window.__ag_orig_text_map = new WeakMap(); }
     return window.__ag_orig_text_map;
   }
 
@@ -269,14 +240,8 @@ export function createI18nModule(rt) {
   const UX_RE_EPHEMERAL_ACTIVE = /^(Editing|Reading|Listing|Searching)\s+(.+)$/;
   const UX_EPHEMERAL_VERB_MAP = { Editing: '正在编辑', Reading: '正在读取', Listing: '正在列出', Searching: '正在搜索' };
   const UX_EPHEMERAL_NOUN_MAP = {
-    file: '文件',
-    files: '文件',
-    artifact: 'Artifact',
-    artifacts: 'Artifact',
-    'file and artifact': '文件与 Artifact',
-    'files and artifact': '文件与 Artifact',
-    'file and artifacts': '文件与 Artifact',
-    'files and artifacts': '文件与 Artifact'
+    file: '文件', files: '文件', artifact: 'Artifact', artifacts: 'Artifact', 'file and artifact': '文件与 Artifact',
+    'files and artifact': '文件与 Artifact', 'file and artifacts': '文件与 Artifact', 'files and artifacts': '文件与 Artifact',
   };
   const UX_RE_RUNNING_FOR = /^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
   const UX_RE_RUNNING_CMD = /^Running\s+(?!commands?\b|processes\b|for\b|\(Dev\b)(.+)$/;
@@ -294,7 +259,7 @@ export function createI18nModule(rt) {
   }
 
   function translateUxQuotaWindow(rawWin) {
-    const w = String(rawWin || '').trim();
+    const w = trimText(rawWin);
     const low = w.toLowerCase();
     if (low === 'weekly' || low === '7-day' || low === '7d') return '每周';
     if (low === 'daily' || low === '24-hour' || low === '24h') return '每日';
@@ -308,7 +273,7 @@ export function createI18nModule(rt) {
   }
 
   function translateUxDurationPhrase(rawDur) {
-    let s = String(rawDur || '').trim().replace(/\.$/, '');
+    let s = trimText(rawDur).replace(/\.$/, '');
     if (!s) return '';
     if (/^(?:<1m|less than a minute|under a minute)$/i.test(s)) return '不到 1 分钟';
     s = s
@@ -331,15 +296,13 @@ export function createI18nModule(rt) {
   function uxI18nLookup(trimmed, contextEl) {
     const dict = getUxI18nDict();
     if (!dict || !trimmed) return null;
-    if (typeof dict[trimmed] === 'string') return dict[trimmed];
-    if (uxI18nDictCi && typeof uxI18nDictCi[trimmed.toLowerCase()] === 'string') {
-      return uxI18nDictCi[trimmed.toLowerCase()];
-    }
+    if (isString(dict[trimmed])) return dict[trimmed];
+    if (uxI18nDictCi && isString(uxI18nDictCi[trimmed.toLowerCase()])) { return uxI18nDictCi[trimmed.toLowerCase()]; }
     if (trimmed.endsWith('.')) {
       const base = trimmed.slice(0, -1);
       const hit =
-        (typeof dict[base] === 'string' && dict[base]) ||
-        (uxI18nDictCi && typeof uxI18nDictCi[base.toLowerCase()] === 'string' && uxI18nDictCi[base.toLowerCase()]);
+        (isString(dict[base]) && dict[base]) ||
+        (uxI18nDictCi && isString(uxI18nDictCi[base.toLowerCase()]) && uxI18nDictCi[base.toLowerCase()]);
       if (hit) return hit.endsWith('。') ? hit : `${hit}。`;
     }
     /* High-frequency dynamic Antigravity UI strings when runtime.js i18n is disabled */
@@ -437,16 +400,11 @@ export function createI18nModule(rt) {
       let node;
       while ((node = walker.nextNode())) {
         const rec = origMap.get(node);
-        if (rec) {
-          if (node.nodeValue === rec.lastVal) {
-            node.nodeValue = rec.origRaw;
-          }
-          origMap.delete(node);
-        }
+        if (rec) { if (node.nodeValue === rec.lastVal) { node.nodeValue = rec.origRaw; } origMap.delete(node); }
       }
-      const attrNames = ['title', 'placeholder', 'aria-label'];
+      const attrNames = ['title', 'placeholder', ATTR_ARIA_LABEL];
       const els = scope.querySelectorAll
-        ? scope.querySelectorAll(
+        ? findAll(scope,
             '[data-ag-orig-title], [data-ag-orig-title-last], [data-ag-orig-placeholder], [data-ag-orig-placeholder-last], [data-ag-orig-aria-label], [data-ag-orig-aria-label-last]'
           )
         : [];
@@ -454,15 +412,13 @@ export function createI18nModule(rt) {
         for (const attr of attrNames) {
           const origAttr = `data-ag-orig-${attr}`;
           const lastAttr = `${origAttr}-last`;
-          if (el.hasAttribute(origAttr) || el.hasAttribute(lastAttr)) {
-            const savedOrig = el.getAttribute(origAttr);
-            const savedLast = el.getAttribute(lastAttr);
-            const cur = el.getAttribute(attr);
-            if (savedOrig !== null && (savedLast === null || cur === savedLast)) {
-              el.setAttribute(attr, savedOrig);
-            }
-            el.removeAttribute(origAttr);
-            el.removeAttribute(lastAttr);
+          if (hasAttr(el, origAttr) || hasAttr(el, lastAttr)) {
+            const savedOrig = readAttr(el, origAttr);
+            const savedLast = readAttr(el, lastAttr);
+            const cur = readAttr(el, attr);
+            if (savedOrig !== null && (savedLast === null || cur === savedLast)) { writeAttr(el, attr, savedOrig); }
+            dropAttr(el, origAttr);
+            dropAttr(el, lastAttr);
           }
         }
       }
@@ -477,40 +433,34 @@ export function createI18nModule(rt) {
       try {
         const probe = root.nodeType === 1 ? root : root.parentElement;
         if (probe && probe.matches) probe.matches(extraCustomSel);
-      } catch {
-        extraCustomSel = '';
-      }
+      } catch { extraCustomSel = ''; }
     }
     const origMap = getOrigTextMap();
     const isExcluded = (el) => {
       if (!el || el.nodeType !== 1) return true;
       if (isFastI18nIgnored(el)) return true;
       if (!extraCustomSel) return false;
-      try {
-        return Boolean(el.closest(extraCustomSel));
-      } catch {
-        return false;
-      }
+      try { return Boolean(nearest(el, extraCustomSel)); } catch { return false; }
     };
     const translateAttrs = (el) => {
       for (let i = 0; i < UX_I18N_ATTR_NAMES.length; i += 1) {
         const attr = UX_I18N_ATTR_NAMES[i];
-        const cur = el.getAttribute(attr);
+        const cur = readAttr(el, attr);
         if (!cur) continue;
         const origAttr = `data-ag-orig-${attr}`;
         const lastAttr = `${origAttr}-last`;
-        const savedOrig = el.getAttribute(origAttr);
-        const savedLast = el.getAttribute(lastAttr);
+        const savedOrig = readAttr(el, origAttr);
+        const savedLast = readAttr(el, lastAttr);
         if (savedOrig !== null && savedLast === cur) continue;
         const origVal = cur;
         const trimmed = origVal.trim();
         if (!trimmed) continue;
         const hit = uxI18nLookup(trimmed, el);
-        if (typeof hit === 'string' && hit !== trimmed) {
+        if (isString(hit) && hit !== trimmed) {
           const nextVal = origVal.replace(trimmed, () => hit);
-          if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
-          el.setAttribute(lastAttr, nextVal);
-          if (cur !== nextVal) el.setAttribute(attr, nextVal);
+          if (savedOrig !== origVal) writeAttr(el, origAttr, origVal);
+          writeAttr(el, lastAttr, nextVal);
+          if (cur !== nextVal) writeAttr(el, attr, nextVal);
         }
       }
     };
@@ -527,21 +477,18 @@ export function createI18nModule(rt) {
         const trimmed = origRaw.trim();
         if (!trimmed) return;
         const hit = uxI18nLookup(trimmed, p);
-        if (typeof hit === 'string' && hit !== trimmed) {
+        if (isString(hit) && hit !== trimmed) {
           const next = origRaw.replace(trimmed, () => hit);
           origMap.set(node, { origRaw, lastVal: next, ver: 'ux' });
           if (node.nodeValue !== next) node.nodeValue = next;
         }
       };
 
-      if (root.nodeType === 3) {
-        translateText(root, false);
-        return;
-      }
+      if (root.nodeType === 3) { translateText(root, false); return; }
       let rootTextExcl = false;
       if (root.nodeType === 1) {
         if (hasCommonExcludedInChain(root)) return;
-        if (extraCustomSel && root.closest && root.closest(extraCustomSel)) return;
+        if (extraCustomSel && root.closest && nearest(root, extraCustomSel)) return;
         rootTextExcl = isExcluded(root);
       }
       const walkEl = (el, textExcl) => {
@@ -554,27 +501,20 @@ export function createI18nModule(rt) {
         for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
           if (ch.nodeType === 3) {
             if (!nextTextExcl) translateText(ch, true);
-          } else if (ch.nodeType === 1) {
-            walkEl(ch, nextTextExcl);
-          }
+          } else if (ch.nodeType === 1) { walkEl(ch, nextTextExcl); }
         }
       };
-      if (root.nodeType === 1) {
-        walkEl(root, rootTextExcl);
-      } else {
+      if (root.nodeType === 1) { walkEl(root, rootTextExcl); } else {
         for (let ch = root.firstChild; ch; ch = ch.nextSibling) {
-          if (ch.nodeType === 3) translateText(ch, false);
-          else if (ch.nodeType === 1) walkEl(ch, false);
+          if (ch.nodeType === 3) translateText(ch, false); else if (ch.nodeType === 1) walkEl(ch, false);
         }
       }
     } catch {}
   }
 
   function disconnectLegacyI18nObserver() {
-    if (typeof window !== 'undefined' && window.__ag_i18n_observer) {
-      try {
-        window.__ag_i18n_observer.disconnect();
-      } catch {}
+    if (hasWindow() && window.__ag_i18n_observer) {
+      try { window.__ag_i18n_observer.disconnect(); } catch {}
       window.__ag_i18n_observer = null;
     }
   }
@@ -582,10 +522,7 @@ export function createI18nModule(rt) {
   function flushUxI18nDirtyRoots() {
     uxI18nFlushRaf = 0;
     uxI18nFlushTimer = 0;
-    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) {
-      uxI18nDirtyRoots.clear();
-      return;
-    }
+    if (rtState.disposed || !FEAT.i18n || !uxI18nDirtyRoots.size) { uxI18nDirtyRoots.clear(); return; }
     const batch = uxI18nDirtyRoots;
     uxI18nDirtyRoots = new Set();
     uxI18nLastFlushTs = Date.now();
@@ -593,16 +530,11 @@ export function createI18nModule(rt) {
       if (!r || !r.isConnected) continue;
       if (r.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(r.tagName)) {
         if (hasCommonExcludedInChain(r.parentElement)) continue;
-      } else if (isFastI18nIgnored(r)) {
-        continue;
-      }
+      } else if (isFastI18nIgnored(r)) { continue; }
       let covered = false;
       let p = r.parentElement;
       while (p && p !== document.body) {
-        if (batch.has(p)) {
-          covered = true;
-          break;
-        }
+        if (batch.has(p)) { covered = true; break; }
         p = p.parentElement;
       }
       if (!covered) uxTranslateSubtree(r);
@@ -614,32 +546,22 @@ export function createI18nModule(rt) {
     if (uxI18nFlushRaf || uxI18nFlushTimer) return;
     const elapsed = Date.now() - uxI18nLastFlushTs;
     if (elapsed >= UX_I18N_MIN_FLUSH_GAP_MS && typeof requestAnimationFrame === 'function') {
-      uxI18nFlushRaf =
-        typeof frame === 'function'
-          ? frame(flushUxI18nDirtyRoots)
-          : requestAnimationFrame(flushUxI18nDirtyRoots);
+      uxI18nFlushRaf = isCallable(frame) ? frame(flushUxI18nDirtyRoots) : requestAnimationFrame(flushUxI18nDirtyRoots);
       return;
     }
     const delay = Math.max(16, UX_I18N_MIN_FLUSH_GAP_MS - Math.max(0, elapsed));
     uxI18nFlushTimer =
-      typeof later === 'function'
-        ? later(flushUxI18nDirtyRoots, delay)
-        : setTimeout(flushUxI18nDirtyRoots, delay);
+      isCallable(later) ? later(flushUxI18nDirtyRoots, delay) : setTimeout(flushUxI18nDirtyRoots, delay);
   }
 
   function stopUxI18nObserver() {
     disconnectLegacyI18nObserver();
     if (uxI18nFlushRaf) {
-      if (typeof cancelAnimationFrame === 'function') {
-        try {
-          cancelAnimationFrame(uxI18nFlushRaf);
-        } catch {}
-      }
+      if (typeof cancelAnimationFrame === 'function') { try { cancelAnimationFrame(uxI18nFlushRaf); } catch {} }
       uxI18nFlushRaf = 0;
     }
     if (uxI18nFlushTimer) {
-      if (typeof cancelLater === 'function') cancelLater(uxI18nFlushTimer);
-      else clearTimeout(uxI18nFlushTimer);
+      if (isCallable(cancelLater)) cancelLater(uxI18nFlushTimer); else clearTimeout(uxI18nFlushTimer);
       uxI18nFlushTimer = 0;
     }
     uxI18nDirtyRoots.clear();
@@ -649,18 +571,13 @@ export function createI18nModule(rt) {
   }
 
   function applyUiI18nState(enabled) {
-    if (docRoot) {
-      docRoot.setAttribute('data-ag-ux-lang', enabled ? 'zh' : 'en');
-    }
+    if (docRoot) { writeAttr(docRoot, ATTR_AG_UX_LANG, enabled ? 'zh' : 'en'); }
     if (!enabled) {
       stopUxI18nObserver();
       if (document.body) uxRestoreAllTranslations(document.body);
       return;
     }
-    if (document.body) {
-      disconnectLegacyI18nObserver();
-      uxTranslateSubtree(document.body);
-    }
+    if (document.body) { disconnectLegacyI18nObserver(); uxTranslateSubtree(document.body); }
   }
 
   function handleMutations(mutations) {
@@ -670,9 +587,7 @@ export function createI18nModule(rt) {
       if (!node || uxI18nDirtyRoots.has(node)) return;
       if (allowFormAttr && node.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(node.tagName)) {
         if (!hasTranslatableAttr(node) || hasCommonExcludedInChain(node.parentElement)) return;
-      } else if (isFastI18nIgnored(node)) {
-        return;
-      }
+      } else if (isFastI18nIgnored(node)) { return; }
       if (uxI18nDirtyRoots.size >= UX_I18N_MAX_DIRTY_ROOTS) return;
       uxI18nDirtyRoots.add(node);
       addedAny = true;
@@ -681,7 +596,7 @@ export function createI18nModule(rt) {
       if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
         const attr = m.attributeName;
         if (UX_I18N_ATTR_NAMES.includes(attr) &&
-            m.target.getAttribute('data-ag-orig-' + attr + '-last') !== m.target.getAttribute(attr)) {
+            readAttr(m.target, 'data-ag-orig-' + attr + '-last') !== readAttr(m.target, attr)) {
           enqueue(m.target, true);
         }
         continue;
@@ -698,14 +613,9 @@ export function createI18nModule(rt) {
     }
     if (!addedAny) return;
     const now = Date.now();
-    if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) {
-      uxI18nBurstWindowTs = now;
-      uxI18nBurstCount = 0;
-    }
+    if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) { uxI18nBurstWindowTs = now; uxI18nBurstCount = 0; }
     if (
-      !uxI18nFlushRaf &&
-      !uxI18nFlushTimer &&
-      uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
+      !uxI18nFlushRaf && !uxI18nFlushTimer && uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
       uxI18nDirtyRoots.size <= UX_I18N_SYNC_MAX_ROOTS
     ) {
       uxI18nBurstCount += 1;
@@ -717,7 +627,7 @@ export function createI18nModule(rt) {
 
   /* ---- Native Electron NSMenu Context Menu Localization (e.g., Pinned Conversations) ---- */
   function normalizeNativeMenuAccelerator(acc) {
-    if (typeof acc !== 'string' || !acc) return undefined;
+    if (!isString(acc) || !acc) return undefined;
     return acc
       .replace(/\u2303/g, 'Control+')
       .replace(/\u2325/g, 'Alt+')
@@ -727,11 +637,11 @@ export function createI18nModule(rt) {
   }
 
   function translateNativeMenuLabel(rawLabel) {
-    if (typeof rawLabel !== 'string' || !rawLabel) return rawLabel;
+    if (!isString(rawLabel) || !rawLabel) return rawLabel;
     const trimmed = rawLabel.trim();
     if (!trimmed) return rawLabel;
     const hit = uxI18nLookup(trimmed, null);
-    if (typeof hit === 'string' && hit) return hit;
+    if (isString(hit) && hit) return hit;
     const mGroup = trimmed.match(/^Move to Group:\s*(.+)$/i);
     if (mGroup) return `移至分组：${mGroup[1]}`;
     return rawLabel;
@@ -743,7 +653,7 @@ export function createI18nModule(rt) {
     let cur = startEl;
     let startFiber = null;
     for (let up = 0; up < 8 && cur && !startFiber; up++, cur = cur.parentElement) {
-      const fk = Object.keys(cur).find((k) => k.startsWith('__reactFiber$'));
+      const fk = reactFiberKey(cur);
       if (fk && cur[fk]) startFiber = cur[fk];
     }
     if (!startFiber) return null;
@@ -751,30 +661,20 @@ export function createI18nModule(rt) {
     for (let depth = 0; depth < 16 && f; depth++, f = f.return) {
       const p = f.memoizedProps;
       if (!p || p.disabled) continue;
-      if (typeof p.items !== 'function' && !Array.isArray(p.items)) continue;
-      const childHasCtx = Boolean(
-        f.child && f.child.memoizedProps && typeof f.child.memoizedProps.onContextMenu === 'function'
-      );
+      if (!isCallable(p.items) && !isArray(p.items)) continue;
+      const childHasCtx = Boolean(f.child && f.child.memoizedProps && isCallable(f.child.memoizedProps.onContextMenu));
       if (!childHasCtx) continue;
       let rawItems;
-      try {
-        rawItems = typeof p.items === 'function' ? p.items(nativeEv) : p.items;
-      } catch {
-        return null;
-      }
-      if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
+      try { rawItems = isCallable(p.items) ? p.items(nativeEv) : p.items; } catch { return null; }
+      if (!isArray(rawItems) || rawItems.length === 0) return null;
       const valid = rawItems.some(
         (it) =>
           it &&
           (it.type === 'separator' ||
-            (typeof it.label === 'string' &&
-              (typeof it.onClick === 'function' || typeof it.click === 'function' || Array.isArray(it.items))))
+            (isString(it.label) && (isCallable(it.onClick) || isCallable(it.click) || isArray(it.items))))
       );
       if (!valid) continue;
-      return {
-        items: rawItems,
-        onOpenChange: typeof p.onOpenChange === 'function' ? p.onOpenChange : null
-      };
+      return { items: rawItems, onOpenChange: isCallable(p.onOpenChange) ? p.onOpenChange : null };
     }
     return null;
   }
@@ -785,25 +685,21 @@ export function createI18nModule(rt) {
       const d = items[idx];
       if (!d) continue;
       const id = d.id || `${prefix}-${idx}`;
-      const handler = typeof d.onClick === 'function' ? d.onClick : typeof d.click === 'function' ? d.click : null;
+      const handler = isCallable(d.onClick) ? d.onClick : isCallable(d.click) ? d.click : null;
       if (handler) cbMap.set(id, handler);
       const disabled =
         d.type === 'label'
           ? true
-          : d.disabled !== undefined
-            ? Boolean(d.disabled)
-            : d.enabled !== undefined
-              ? !d.enabled
-              : false;
+          : d.disabled !== undefined ? Boolean(d.disabled) : d.enabled !== undefined ? !d.enabled : false;
       const entry = {
         id,
-        label: typeof d.label === 'string' ? translateNativeMenuLabel(d.label) : d.label,
+        label: isString(d.label) ? translateNativeMenuLabel(d.label) : d.label,
         type: d.type && d.type !== 'item' && d.type !== 'label' ? d.type : 'normal',
         checked: d.checked,
         disabled,
         accelerator: normalizeNativeMenuAccelerator(d.accelerator)
       };
-      if (Array.isArray(d.items) && d.items.length > 0) {
+      if (isArray(d.items) && d.items.length > 0) {
         entry.submenu = buildLocalizedNativeMenuPayload(d.items, cbMap, `${id}-sub`);
       }
       out.push(entry);
@@ -813,18 +709,16 @@ export function createI18nModule(rt) {
 
   const onNativeContextMenuCapture = (e) => {
     if (rtState.disposed || !FEAT.i18n || e.altKey) return;
-    if (typeof window.electronNative?.showContextMenu !== 'function') return;
+    if (!isCallable(window.electronNative?.showContextMenu)) return;
     const t = e.target;
     const el = t && t.nodeType === 1 ? t : t && t.parentElement;
     if (!el || !el.closest) return;
     if (
-      el.closest(
+      nearest(el,
         'input, textarea, [contenteditable="true"], .monaco-editor, .monaco-diff-editor, .xterm, #ag-recent-row-menu, #ag-project-action-menu'
       )
-    ) {
-      return;
-    }
-    if (el.closest('.prose, .markdown, [data-markdown-root], [data-testid="user-message-content"]')) {
+    ) { return; }
+    if (nearest(el, '.prose, .markdown, [data-markdown-root], [data-testid="user-message-content"]')) {
       try {
         const sel = window.getSelection && window.getSelection();
         if (sel && String(sel).trim()) return;
@@ -835,54 +729,30 @@ export function createI18nModule(rt) {
     const cbMap = new Map();
     const payload = buildLocalizedNativeMenuPayload(resolved.items, cbMap);
     if (!payload.length) return;
-    e.preventDefault();
-    e.stopPropagation();
+    stopEvent(e);
     e.stopImmediatePropagation();
-    try {
-      if (resolved.onOpenChange) resolved.onOpenChange(true);
-    } catch {}
+    try { if (resolved.onOpenChange) resolved.onOpenChange(true); } catch {}
     try {
       Promise.resolve(window.electronNative.showContextMenu(payload))
-        .then((chosenId) => {
-          if (chosenId && cbMap.has(chosenId)) {
-            try {
-              cbMap.get(chosenId)();
-            } catch {}
-          }
-        })
+        .then((chosenId) => { if (chosenId && cbMap.has(chosenId)) { try { cbMap.get(chosenId)(); } catch {} } })
         .catch(() => {})
-        .finally(() => {
-          try {
-            if (resolved.onOpenChange) resolved.onOpenChange(false);
-          } catch {}
-        });
+        .finally(() => { try { if (resolved.onOpenChange) resolved.onOpenChange(false); } catch {} });
     } catch {
-      try {
-        if (resolved.onOpenChange) resolved.onOpenChange(false);
-      } catch {}
+      try { if (resolved.onOpenChange) resolved.onOpenChange(false); } catch {}
     }
   };
-  document.addEventListener('contextmenu', onNativeContextMenuCapture, true);
+  bindEvent(document, 'contextmenu', onNativeContextMenuCapture, true);
 
 
   function dispose() {
     stopUxI18nObserver();
-    document.removeEventListener('contextmenu', onNativeContextMenuCapture, true);
-    if (docRoot && docRoot.getAttribute('lang') === 'zh-CN') {
-      if (rt.hadDocLang && rt.origDocLang !== null) docRoot.setAttribute('lang', rt.origDocLang);
-      else docRoot.removeAttribute('lang');
+    unbindEvent(document, 'contextmenu', onNativeContextMenuCapture, true);
+    if (docRoot && readAttr(docRoot, 'lang') === 'zh-CN') {
+      if (rt.hadDocLang && rt.origDocLang !== null) writeAttr(docRoot, 'lang', rt.origDocLang);
+      else dropAttr(docRoot, 'lang');
     }
-    if (docRoot) {
-      docRoot.removeAttribute('data-ag-ux-lang');
-      docRoot.removeAttribute('data-ag-cjk-scale');
-    }
+    if (docRoot) { dropAttr(docRoot, ATTR_AG_UX_LANG); dropAttr(docRoot, ATTR_AG_CJK_SCALE); }
   }
 
-  return {
-    uxTranslateSubtree,
-    applyUiI18nState,
-    handleMutations,
-    stopUxI18nObserver,
-    dispose,
-  };
+  return { uxTranslateSubtree, applyUiI18nState, handleMutations, stopUxI18nObserver, dispose };
 }

@@ -7,13 +7,21 @@
  *    via ResizeObserver (`data-agy-dock-tier`) with zero wrapping or clipping.
  * 3. Syncs Context Ratio + unified 0/60/75 3-tier warnings across Footer, Quota Popover,
  *    and Overview Context card.
- * 4. Enhances #ag-live-metrics-pill with permanent child slots (0 innerHTML / 0 childList churn),
+ * 4. Enhances #ag-live-metrics-pill with permanent child slots (0 childList churn),
  *    live working dot, color-coded tok/s tiers, and progressive compression.
  */
-import { OWN_FOOTER_PILL_IDS, OWN_ROW1_PILL_IDS, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isZhUi } from '../core/env.mjs';
+import { OWN_FOOTER_PILL_IDS, OWN_ROW1_PILL_IDS, markOwn, setAttr, setLeafText, appendNode, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement, pageElement, pageElements, readAttr, rectOf, writeAttr, ATTR_AGY_CTX_TIER, ATTR_AGY_DOCK_TIER, ATTR_AGY_HAS_RATIO, ATTR_AGY_HAS_ROW2, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_MODEL_WRAP, ATTR_AGY_MOTION, ATTR_AGY_PICKER_HOST, ATTR_AGY_SPEED_TIER, ATTR_AGY_SUB_PILL, ATTR_AGY_WORKING_PLACEHOLDER, ATTR_AG_ROW_MODE, ATTR_AG_UX_LANG, ATTR_ARIA_LABEL, ATTR_DECK_MODEL_BUBBLE, ATTR_DOCK_TIER, ATTR_MAGA_FOOTER_SHELL, ATTR_OPEN, ATTR_SIG, SEL_AGENT_INPUT_BOX, SEL_AGY_COMPOSER_FOOTER, SEL_AG_LIVE_METRICS_PILL, SEL_AG_LIVE_METRICS_TEXT, SEL_AUX_PANE_SPLIT_SPLIT_TRANSITION, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN, SEL_SCOPE_BUTTON_FIRST_OF_TYPE, SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER, UI_AGY_CAPSULE_PICKER_HOST, UI_AGY_MAIN_SUBAGENT_PILL, UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP } from '../core/dom.mjs';
+import { getActiveRouteCid, isComposerRunning, isZhUi, hasWindow, isCallable, isFiniteNumber } from '../core/env.mjs';
 import { createSplitSettleScheduler, getActiveSplitTransitionEl } from '../core/kernel.mjs';
-import { renderSpeedSlots } from '../core/metrics-bus.mjs';
+import { renderSpeedSlots, RING_CIRC, applyQuotaPosition, hideMetricsTooltip } from '../core/metrics-bus.mjs';
+
+const ATTR_AGY_CTX_COMPACTING = 'data-agy-ctx-compacting';
+const ATTR_AGY_GEN_WARN = 'data-agy-gen-warn';
+const ATTR_AGY_HAS_GEN = 'data-agy-has-gen';
+const ATTR_AGY_HAS_TIGHT = 'data-agy-has-tight';
+const SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT = '#ag-claude-ov-sections [data-ov-card="context"]';
+const SEL_SCOPE_AGY_PICKER_HOST_1 = ':scope > [data-agy-picker-host="1"]';
+
 
 export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   let disposed = false;
@@ -23,26 +31,21 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   const observedWidths = new WeakMap();
   const layoutSigCache = new WeakMap();
   let gapPxCache = new WeakMap();
-  const speedActivity = {
-    running: false,
-    coolUntil: 0,
-    lastMetricsText: '',
-    lastCid: '',
-  };
+  const speedActivity = { running: false, coolUntil: 0, lastMetricsText: '', lastCid: '' };
 
   const splitSettle = createSplitSettleScheduler(() => { sync(); repositionOpenQuotaPopover(); }, () => disposed);
 
   function repositionOpenQuotaPopover() {
-    const pop = document.getElementById('ag-claude-quota-popover');
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (!pop || !ring || pop.getAttribute('data-open') !== 'true') return;
-    const r = ring.getBoundingClientRect();
+    const pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
+    if (!pop || !ring || readAttr(pop, ATTR_OPEN) !== 'true') return;
+    const r = rectOf(ring);
     if (r.width <= 0 || r.height <= 0) return;
     const popW = pop.offsetWidth || 296;
-    const leftPx = `${Math.round(Math.max(12, Math.min(r.left, window.innerWidth - popW - 14)))}px`;
-    const bottomPx = `${Math.round(Math.max(10, window.innerHeight - r.top + 8))}px`;
-    if (pop.style.left !== leftPx) pop.style.left = leftPx;
-    if (pop.style.bottom !== bottomPx) pop.style.bottom = bottomPx;
+    applyQuotaPosition(pop, {
+      left: Math.round(Math.max(12, Math.min(r.left, window.innerWidth - popW - 14))),
+      bottom: Math.round(Math.max(10, window.innerHeight - r.top + 8)),
+    });
   }
 
   function watchFooters(footers) {
@@ -71,41 +74,34 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
       });
     }
     for (const f of footers) {
-      if (!observedFooters.has(f)) {
-        observedFooters.add(f);
-        footerResizeObs.observe(f);
-      }
+      if (!observedFooters.has(f)) { observedFooters.add(f); footerResizeObs.observe(f); }
     }
     for (const f of Array.from(observedFooters)) {
-      if (!f.isConnected) {
-        try { footerResizeObs.unobserve(f); } catch {}
-        observedFooters.delete(f);
-      }
+      if (!f.isConnected) { try { footerResizeObs.unobserve(f); } catch {} observedFooters.delete(f); }
     }
   }
 
   function simplifyPopoverReset(pop, ratioText) {
     if (!pop || !ratioText) return;
-    const firstReset = pop.querySelector(':scope > .ag-qp-item .ag-qp-reset');
+    const firstReset = findOne(pop, ':scope > .ag-qp-item .ag-qp-reset');
     // The popover also reports output tokens. Only repair a stale ratio.
     if (firstReset && !firstReset.textContent.startsWith(ratioText)) setLeafText(firstReset, ratioText);
   }
 
-  const ga = (el, a) => el?.getAttribute?.(a) || '';
+  const ga = (el, a) => readAttr(el, a) || '';
   const isExtraChip = (ch, addCtxBtn, includeMainSub) =>
-    ch.id !== 'agy-capsule-picker-host' && !ch.hasAttribute('data-agy-picker-host') &&
-    ga(ch, 'data-agy-model-wrap') !== '1' && !ch.hasAttribute('data-agy-sub-pill') &&
-    (includeMainSub ? ch.id === 'agy-main-subagent-pill' || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
+    ch.id !== UI_AGY_CAPSULE_PICKER_HOST && !hasAttr(ch, ATTR_AGY_PICKER_HOST) && ga(ch, ATTR_AGY_MODEL_WRAP) !== '1' && !hasAttr(ch, ATTR_AGY_SUB_PILL) &&
+    (includeMainSub ? ch.id === UI_AGY_MAIN_SUBAGENT_PILL || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
     ch.tagName !== 'INPUT' && ch !== addCtxBtn &&
-    ga(ch, 'data-deck-model-bubble') !== 'hidden' && !ch.querySelector?.('button[data-deck-model-bubble="hidden"]');
+    ga(ch, ATTR_DECK_MODEL_BUBBLE) !== 'hidden' && !findOne(ch, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN);
 
   function hasExtraVisibleChip(leftGroup, addCtxBtnArg, skipRect = false) {
     if (!leftGroup) return false;
-    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
+    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE);
     for (const ch of leftGroup.children) {
       if (!isExtraChip(ch, addCtxBtn, true) || ch.hidden || ch.style.display === 'none') continue;
       if (skipRect) return true;
-      const r = ch.getBoundingClientRect();
+      const r = rectOf(ch);
       if (r.width > 1 && r.height > 1) return true;
     }
     return false;
@@ -127,13 +123,13 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   }
 
   function applyDockTier(footer, leftGroup, dockTier) {
-    setAttr(footer, 'data-agy-has-row2', 'true');
-    setAttr(footer, 'data-agy-dock-tier', dockTier);
-    const pickerHost = leftGroup?.querySelector(':scope > [data-agy-picker-host="1"]');
+    setAttr(footer, ATTR_AGY_HAS_ROW2, 'true');
+    setAttr(footer, ATTR_AGY_DOCK_TIER, dockTier);
+    const pickerHost = findOne(leftGroup, SEL_SCOPE_AGY_PICKER_HOST_1);
     if (pickerHost) {
-      setAttr(pickerHost, 'data-agy-dock-tier', dockTier);
+      setAttr(pickerHost, ATTR_AGY_DOCK_TIER, dockTier);
       const strip = pickerHost.shadowRoot?.getElementById('deck-metrics-strip');
-      if (strip) setAttr(strip, 'data-dock-tier', dockTier);
+      if (strip) setAttr(strip, ATTR_DOCK_TIER, dockTier);
     }
   }
 
@@ -143,42 +139,29 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     try {
       const cs = getComputedStyle(el);
       const raw = parseFloat(cs?.columnGap || cs?.gap || '');
-      const val = Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+      const val = isFiniteNumber(raw) && raw >= 0 ? raw : fallback;
       gapPxCache.set(el, val);
       return val;
-    } catch {
-      return fallback;
-    }
+    } catch { return fallback; }
   }
 
   function isRow1Overflowing(footer, leftGroup, footerW, addCtxBtnArg, { gapPx = 6, slackPx = 0 } = {}) {
     if (!footer || !leftGroup || footerW <= 0) return false;
     const rightGroup = footer.children?.[1];
     if (!rightGroup) return false;
-    const rightRect = rightGroup.getBoundingClientRect?.();
+    const rightRect = rectOf(rightGroup);
     if (!rightRect || rightRect.width <= 1) return false;
-    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
+    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE);
     let leftRow1W = 0;
     let count = 0;
-    if (addCtxBtn) {
-      const ar = addCtxBtn.getBoundingClientRect?.();
-      if (ar && ar.width > 1) {
-        leftRow1W += ar.width;
-        count += 1;
-      }
-    }
+    if (addCtxBtn) { const ar = rectOf(addCtxBtn); if (ar && ar.width > 1) { leftRow1W += ar.width; count += 1; } }
     for (const ch of leftGroup.children) {
       if (!OWN_ROW1_PILL_IDS.has(ch.id) || ch.hidden || ch.style?.display === 'none') continue;
       if (typeof getComputedStyle === 'function') {
-        try {
-          if (getComputedStyle(ch)?.display === 'none') continue;
-        } catch {}
+        try { if (getComputedStyle(ch)?.display === 'none') continue; } catch {}
       }
-      const r = ch.getBoundingClientRect?.();
-      if (r && r.width > 1 && r.height > 1) {
-        leftRow1W += r.width;
-        count += 1;
-      }
+      const r = rectOf(ch);
+      if (r && r.width > 1 && r.height > 1) { leftRow1W += r.width; count += 1; }
     }
     if (count === 0) return false;
     const totalW = leftRow1W + Math.max(0, count - 1) * gapPx + rightRect.width + 8 + slackPx;
@@ -187,21 +170,18 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
 
   function isRow2Overflowing(footer, leftGroup, footerW, addCtxBtnArg) {
     if (!leftGroup) return false;
-    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
+    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE);
     const rects = [];
 
-    const pickerHost = leftGroup.querySelector(':scope > [data-agy-picker-host="1"]');
-    const modelBtn = pickerHost?.shadowRoot?.querySelector('button.dk-pill[data-el="modelPicker"]');
-    if (modelBtn) {
-      const mr = modelBtn.getBoundingClientRect();
-      if (mr.width > 1 && mr.height > 1) rects.push(mr);
-    }
+    const pickerHost = findOne(leftGroup, SEL_SCOPE_AGY_PICKER_HOST_1);
+    const modelBtn = findOne(pickerHost?.shadowRoot, 'button.dk-pill[data-el="modelPicker"]');
+    if (modelBtn) { const mr = rectOf(modelBtn); if (mr.width > 1 && mr.height > 1) rects.push(mr); }
 
     for (const ch of leftGroup.children) {
       if (ch === addCtxBtn || OWN_ROW1_PILL_IDS.has(ch.id)) continue;
-      if (ch.tagName === 'INPUT' || ch.hasAttribute('data-agy-picker-host') || ch.getAttribute?.('data-agy-model-wrap') === '1') continue;
-      if (ch.getAttribute?.('data-deck-model-bubble') === 'hidden' || ch.querySelector?.('button[data-deck-model-bubble="hidden"]')) continue;
-      const r = ch.getBoundingClientRect();
+      if (ch.tagName === 'INPUT' || hasAttr(ch, ATTR_AGY_PICKER_HOST) || readAttr(ch, ATTR_AGY_MODEL_WRAP) === '1') continue;
+      if (readAttr(ch, ATTR_DECK_MODEL_BUBBLE) === 'hidden' || findOne(ch, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN)) continue;
+      const r = rectOf(ch);
       if (r.width > 1 && r.height > 1) rects.push(r);
     }
 
@@ -213,47 +193,47 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   }
 
   const ensureSpan = (parent, cls, hidden = false) => {
-    let el = parent.querySelector(`.${cls}`);
-    if (!el) { el = document.createElement('span'); el.className = cls; if (hidden) el.hidden = true; parent.appendChild(el); }
+    let el = findOne(parent, `.${cls}`);
+    if (!el) { el = newElement('span'); el.className = cls; if (hidden) el.hidden = true; appendNode(parent, el); }
     return el;
   };
 
   function buildFooterLayoutSig(footer, leftGroup, footerW, addCtxBtn, speedPill) {
-    const strip = leftGroup?.querySelector(':scope > [data-agy-picker-host="1"]')?.shadowRoot?.getElementById('deck-metrics-strip');
-    const mb = strip?.querySelector('button.dk-pill[data-el="modelPicker"]');
-    const ring = footer.querySelector('#ag-claude-ctx-ring');
-    const spd = speedPill || footer.querySelector('#ag-live-metrics-pill');
+    const strip = leftGroup?.querySelector(SEL_SCOPE_AGY_PICKER_HOST_1)?.shadowRoot?.getElementById('deck-metrics-strip');
+    const mb = findOne(strip, 'button.dk-pill[data-el="modelPicker"]');
+    const ring = findOne(footer, '#ag-claude-ctx-ring');
+    const spd = speedPill || findOne(footer, SEL_AG_LIVE_METRICS_PILL);
     const pillSigs = [];
     if (leftGroup) {
       for (const ch of leftGroup.children) {
         const vis = `${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}`;
-        if (ch.hasAttribute('data-agy-sub-pill') || ch.id === 'agy-main-subagent-pill' || OWN_ROW1_PILL_IDS.has(ch.id)) {
-          pillSigs.push(`${ga(ch, 'data-agy-sub-pill') || ch.id}:${vis}:${ga(ch, 'data-sig')}`);
+        if (hasAttr(ch, ATTR_AGY_SUB_PILL) || ch.id === UI_AGY_MAIN_SUBAGENT_PILL || OWN_ROW1_PILL_IDS.has(ch.id)) {
+          pillSigs.push(`${ga(ch, ATTR_AGY_SUB_PILL) || ch.id}:${vis}:${ga(ch, ATTR_SIG)}`);
         } else if (isExtraChip(ch, addCtxBtn, false)) {
-          pillSigs.push(`extra:${vis}:${ga(ch, 'data-sig') || ch.textContent?.trim() || ''}`);
+          pillSigs.push(`extra:${vis}:${ga(ch, ATTR_SIG) || ch.textContent?.trim() || ''}`);
         }
       }
     }
     return [
       footerW, mb?.dataset?.label || '', ga(mb, 'data-is-orch'), mb?.querySelector('.dk-mp-effort')?.textContent || '',
-      ga(ring, 'data-agy-has-ratio'), ga(ring, 'data-agy-has-tight'), ga(ring, 'data-agy-has-gen'),
-      ring?.querySelector('.agy-ctx-gen-badge')?.textContent || '', ga(ring, 'data-agy-ctx-compacting'),
+      ga(ring, ATTR_AGY_HAS_RATIO), ga(ring, ATTR_AGY_HAS_TIGHT), ga(ring, ATTR_AGY_HAS_GEN),
+      ring?.querySelector('.agy-ctx-gen-badge')?.textContent || '', ga(ring, ATTR_AGY_CTX_COMPACTING),
       ring?.querySelector('.agy-ctx-full')?.textContent || '',
-      spd ? (spd.hidden ? '1' : '0') : '', ga(spd, 'data-agy-working-placeholder'),
-      spd ? (spd.querySelector('#ag-live-metrics-text')?.textContent?.length || 0) : 0,
-      pillSigs.join(';'), ga(document.documentElement, 'data-ag-ux-lang'), ga(addCtxBtn, 'aria-label'),
-      ga(footer, 'data-agy-dock-tier'), ga(strip, 'data-dock-tier'), ga(footer, 'data-agy-has-row2'),
+      spd ? (spd.hidden ? '1' : '0') : '', ga(spd, ATTR_AGY_WORKING_PLACEHOLDER),
+      spd ? (findOne(spd, SEL_AG_LIVE_METRICS_TEXT)?.textContent?.length || 0) : 0,
+      pillSigs.join(';'), ga(document.documentElement, ATTR_AG_UX_LANG), ga(addCtxBtn, ATTR_ARIA_LABEL),
+      ga(footer, ATTR_AGY_DOCK_TIER), ga(strip, ATTR_DOCK_TIER), ga(footer, ATTR_AGY_HAS_ROW2),
     ].join('|');
   }
 
   function readContextData(snapshot) {
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    const pop = document.getElementById('ag-claude-quota-popover');
-    const ovCtxCard = document.querySelector('#ag-claude-ov-sections [data-ov-card="context"]');
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
+    const pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
+    const ovCtxCard = pageElement(SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT);
     if (!ring) return null;
 
-    const cState = ring.getAttribute('data-compact-state');
-    const title = ring.getAttribute('title') || '';
+    const cState = readAttr(ring, 'data-compact-state');
+    const title = readAttr(ring, 'title') || '';
     let ratioText = '';
     const rm = title.match(/(\d+(?:\.\d+)?[kKmM]?\s*\/\s*\d+(?:\.\d+)?[kKmM]?)/);
     if (rm) ratioText = rm[1].replace(/\s*\/\s*/, ' / ');
@@ -262,22 +242,18 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const m = title.match(/\((\d+(?:\.\d+)?)%/);
     if (m) pct = parseFloat(m[1]);
     let pm = null;
-    if (!Number.isFinite(pct) && ratioText && pop && pop.getAttribute('data-open') === 'true') {
-      const pctEl = pop.querySelector('.ag-qp-item .ag-qp-pct');
+    if (!isFiniteNumber(pct) && ratioText && pop && readAttr(pop, ATTR_OPEN) === 'true') {
+      const pctEl = findOne(pop, '.ag-qp-item .ag-qp-pct');
       pm = (pctEl?.textContent || '').match(/(\d+(?:\.\d+)?)%/);
       if (pm) pct = parseFloat(pm[1]);
     }
-    const arc = ring.querySelector('.ag-ctx-ring-arc');
+    const arc = findOne(ring, '.ag-ctx-ring-arc');
     let hasArcPct = false;
-    if (!Number.isFinite(pct) && cState !== 'compacted') {
+    if (!isFiniteNumber(pct) && cState !== 'compacted') {
       const offset = parseFloat(arc?.style?.strokeDashoffset || '');
-      if (Number.isFinite(offset)) {
-        const circ = 2 * Math.PI * 7;
-        const arcPct = Math.max(0, Math.min(100, Math.round((1 - offset / circ) * 100)));
-        if (arc?.style?.strokeOpacity !== '0' && arcPct > 0) {
-          pct = arcPct;
-          hasArcPct = true;
-        }
+      if (isFiniteNumber(offset)) {
+        const arcPct = Math.max(0, Math.min(100, Math.round((1 - offset / RING_CIRC) * 100)));
+        if (arc?.style?.strokeOpacity !== '0' && arcPct > 0) { pct = arcPct; hasArcPct = true; }
       }
     }
 
@@ -290,7 +266,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
       tightText = '';
     } else {
       const hasPctSource = Boolean(ratioText || m || pm || hasArcPct);
-      tightText = hasPctSource && Number.isFinite(pct)
+      tightText = hasPctSource && isFiniteNumber(pct)
         ? `${Math.round(pct)}%`
         : (ratioText ? ratioText.split('/')[0].trim() : '');
       fullText = ratioText || tightText;
@@ -299,8 +275,8 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const hasTight = Boolean(tightText);
     const tier = isCompacting || cState === 'compacted'
       ? null
-      : (!Number.isFinite(pct) || pct < 60 ? 'cool' : pct >= 75 ? 'crit' : 'warn');
-    const metricsPayload = snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null);
+      : (!isFiniteNumber(pct) || pct < 60 ? 'cool' : pct >= 75 ? 'crit' : 'warn');
+    const metricsPayload = snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null);
     const activeCid = snapshot ? snapshot.cid : getActiveRouteCid();
     const validGenPayload =
       activeCid && metricsPayload && metricsPayload.hasData && (!metricsPayload.cascadeId || metricsPayload.cascadeId === activeCid)
@@ -333,7 +309,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const tightSpan = ensureSpan(ratioSpan, 'agy-ctx-tight');
     const genSpan = ensureSpan(ring, 'agy-ctx-gen-badge', true);
 
-    setAttr(ring, 'data-agy-ctx-compacting', compactingAttr);
+    setAttr(ring, ATTR_AGY_CTX_COMPACTING, compactingAttr);
     setLeafText(fullSpan, fullText);
     setLeafText(tightSpan, tightText);
 
@@ -341,43 +317,43 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     if (showGen) {
       setLeafText(genSpan, `G${compactionCount}`);
       if (genSpan.hidden) genSpan.hidden = false;
-      setAttr(ring, 'data-agy-has-gen', 'true');
-      setAttr(ring, 'data-agy-gen-warn', compactionCount >= 2 ? '1' : null);
+      setAttr(ring, ATTR_AGY_HAS_GEN, 'true');
+      setAttr(ring, ATTR_AGY_GEN_WARN, compactionCount >= 2 ? '1' : null);
     } else {
       if (!genSpan.hidden) genSpan.hidden = true;
-      setAttr(ring, 'data-agy-has-gen', null);
-      setAttr(ring, 'data-agy-gen-warn', null);
+      setAttr(ring, ATTR_AGY_HAS_GEN, null);
+      setAttr(ring, ATTR_AGY_GEN_WARN, null);
     }
 
     if (ratioSpan.hidden !== !hasRatio) ratioSpan.hidden = !hasRatio;
-    setAttr(ring, 'data-agy-has-ratio', hasRatio ? 'true' : null);
-    setAttr(ring, 'data-agy-has-tight', hasTight ? '1' : '0');
+    setAttr(ring, ATTR_AGY_HAS_RATIO, hasRatio ? 'true' : null);
+    setAttr(ring, ATTR_AGY_HAS_TIGHT, hasTight ? '1' : '0');
 
-    if (!isCompacting && pop && ratioText && pop.getAttribute('data-open') === 'true') simplifyPopoverReset(pop, ratioText);
-    setAttr(ring, 'data-agy-ctx-tier', tier);
-    if (pop) setAttr(pop, 'data-agy-ctx-tier', tier);
-    if (ovCtxCard) setAttr(ovCtxCard, 'data-agy-ctx-tier', tier);
+    if (!isCompacting && pop && ratioText && readAttr(pop, ATTR_OPEN) === 'true') simplifyPopoverReset(pop, ratioText);
+    setAttr(ring, ATTR_AGY_CTX_TIER, tier);
+    if (pop) setAttr(pop, ATTR_AGY_CTX_TIER, tier);
+    if (ovCtxCard) setAttr(ovCtxCard, ATTR_AGY_CTX_TIER, tier);
   }
 
   function readFootersLayout(snapshot) {
-    const excluded = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
+    const excluded = SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER;
     const footers = snapshot
       ? snapshot.footers
-      : Array.from(document.querySelectorAll('.agy-composer-footer')).filter((f) => !f.closest(excluded));
+      : Array.from(pageElements(SEL_AGY_COMPOSER_FOOTER)).filter((f) => !nearest(f, excluded));
     const splitAnimating = snapshot
       ? snapshot.splitAnimating
-      : Boolean(document.querySelector('[data-testid="aux-pane-split"][data-split-transition]'));
+      : Boolean(pageElement(SEL_AUX_PANE_SPLIT_SPLIT_TRANSITION));
 
     const items = [];
     for (const footer of footers) {
       const cachedW = observedWidths.get(footer);
-      const footerW = cachedW > 0 ? cachedW : Math.round(footer.getBoundingClientRect().width);
+      const footerW = cachedW > 0 ? cachedW : Math.round(rectOf(footer).width);
       if (footerW <= 0) continue;
       const leftGroup = footer.children[0];
-      const addCtxBtn = leftGroup?.querySelector(':scope > button:first-of-type') || null;
-      const speedPill = footer.querySelector('#ag-live-metrics-pill')
-        || (footer.nextElementSibling?.id === 'ag-live-metrics-pill' ? footer.nextElementSibling : null)
-        || footer.parentElement?.querySelector?.(':scope > #ag-live-metrics-pill')
+      const addCtxBtn = findOne(leftGroup, SEL_SCOPE_BUTTON_FIRST_OF_TYPE) || null;
+      const speedPill = findOne(footer, SEL_AG_LIVE_METRICS_PILL)
+        || (footer.nextElementSibling?.id === UI_AG_LIVE_METRICS_PILL ? footer.nextElementSibling : null)
+        || findOne(footer.parentElement, ':scope > #ag-live-metrics-pill')
         || null;
       const sigW = splitAnimating ? `${Math.floor(footerW / 24) * 24}:anim` : footerW;
       items.push({ footer, leftGroup, addCtxBtn, speedPill, footerW, sigW });
@@ -397,27 +373,24 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     for (const item of layoutData.items) {
       const { footer, leftGroup, addCtxBtn, speedPill, footerW, sigW } = item;
       const shell = footer.parentElement;
-      if (shell && shell.tagName === 'DIV' && footer.closest?.('[data-testid="agent-input-box"]')) {
-        setAttr(shell, 'data-maga-footer-shell', '1');
+      if (shell && shell.tagName === 'DIV' && nearest(footer, SEL_AGENT_INPUT_BOX)) {
+        setAttr(shell, ATTR_MAGA_FOOTER_SHELL, '1');
       }
       if (addCtxBtn) {
-        const tipId = addCtxBtn.getAttribute('data-tooltip-id');
-        if (tipId) {
-          addCtxBtn.setAttribute('data-agy-suppressed-tip', tipId);
-          addCtxBtn.removeAttribute('data-tooltip-id');
-        }
-        if (addCtxBtn.hasAttribute('title')) addCtxBtn.removeAttribute('title');
-        const suppressed = addCtxBtn.getAttribute('data-agy-suppressed-tip');
+        const tipId = readAttr(addCtxBtn, 'data-tooltip-id');
+        if (tipId) { writeAttr(addCtxBtn, 'data-agy-suppressed-tip', tipId); dropAttr(addCtxBtn, 'data-tooltip-id'); }
+        if (hasAttr(addCtxBtn, 'title')) dropAttr(addCtxBtn, 'title');
+        const suppressed = readAttr(addCtxBtn, 'data-agy-suppressed-tip');
         if (suppressed) {
-          const tipNode = document.getElementById(suppressed);
+          const tipNode = elementById(suppressed);
           if (tipNode && tipNode.style.display !== 'none') tipNode.style.display = 'none';
         }
       }
 
       if (leftGroup && speedPill && speedPill.parentElement !== leftGroup) {
-        leftGroup.appendChild(speedPill);
-        setAttr(speedPill, 'data-ag-row-mode', 'middle');
-        setAttr(footer, 'data-ag-row-mode', 'middle');
+        appendNode(leftGroup, speedPill);
+        setAttr(speedPill, ATTR_AG_ROW_MODE, 'middle');
+        setAttr(footer, ATTR_AG_ROW_MODE, 'middle');
         layoutSigCache.delete(footer);
       }
 
@@ -427,7 +400,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
 
       const hasSubChip = hasExtraVisibleChip(leftGroup, addCtxBtn, splitAnimating);
       const targetTier = computeDockTier(footerW, hasSubChip);
-      const prevTier = footer.getAttribute('data-agy-dock-tier') || '';
+      const prevTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || '';
       const prevTierIdx = DOCK_TIERS.indexOf(prevTier);
       let tierIdx = DOCK_TIERS.indexOf(targetTier);
       if (tierIdx < 0) tierIdx = 0;
@@ -448,14 +421,9 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
         }
       }
 
-      layoutSigCache.set(
-        footer,
-        buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill)
-      );
+      layoutSigCache.set(footer, buildFooterLayoutSig(footer, leftGroup, sigW, addCtxBtn, speedPill));
 
-      if (DOCK_TIERS[tierIdx] !== prevTier && typeof onTierChange === 'function') {
-        onTierChange();
-      }
+      if (DOCK_TIERS[tierIdx] !== prevTier && isCallable(onTierChange)) { onTierChange(); }
     }
   }
 
@@ -464,34 +432,19 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const { pill, textEl, cid, running, isZh, now, payload } = speedData;
     const { parsed } = renderSpeedSlots(pill, textEl, payload, { cid, running, isZh });
 
-    if (cid !== speedActivity.lastCid) {
+    const changedChat = cid !== speedActivity.lastCid;
+    if (changedChat) {
       speedActivity.lastCid = cid;
       speedActivity.coolUntil = 0;
       speedActivity.lastMetricsText = '';
       speedActivity.running = running;
-      const tt = document.getElementById('ag-live-metrics-tooltip');
-      if (tt) {
-        tt.removeAttribute('data-visible');
-        tt.removeAttribute('data-ag-pinned');
-      }
-    } else if (!parsed) {
-      const tt = document.getElementById('ag-live-metrics-tooltip');
-      if (tt) {
-        tt.removeAttribute('data-visible');
-        tt.removeAttribute('data-ag-pinned');
-      }
     }
+    if (changedChat || !parsed) hideMetricsTooltip(elementById(UI_AG_LIVE_METRICS_TOOLTIP));
 
     const currentText = parsed?.fullText || '';
-    if (currentText && pill.title !== currentText) {
-      pill.title = currentText;
-    }
+    if (currentText && pill.title !== currentText) { pill.title = currentText; }
 
-    if (running) {
-      speedActivity.coolUntil = 0;
-    } else if (speedActivity.running) {
-      speedActivity.coolUntil = now + 15000;
-    } else if (currentText && speedActivity.lastMetricsText && currentText !== speedActivity.lastMetricsText) {
+    if (running) { speedActivity.coolUntil = 0; } else if (speedActivity.running) { speedActivity.coolUntil = now + 15000; } else if (currentText && speedActivity.lastMetricsText && currentText !== speedActivity.lastMetricsText) {
       speedActivity.coolUntil = Math.max(speedActivity.coolUntil, now + 15000);
     }
     speedActivity.running = running;
@@ -499,27 +452,21 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
 
     const motion = running ? 'active' : speedActivity.coolUntil > now ? 'recent' : 'idle';
     const tps = parsed ? parsed.tps : NaN;
-    const tier = !Number.isFinite(tps) || tps <= 0
-      ? 'unknown'
-      : tps >= 25
-        ? 'fast'
-        : tps >= 10
-          ? 'mid'
-          : 'slow';
+    const tier = !isFiniteNumber(tps) || tps <= 0 ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow';
 
-    setAttr(pill, 'data-agy-motion', motion);
-    setAttr(pill, 'data-agy-speed-tier', tier);
+    setAttr(pill, ATTR_AGY_MOTION, motion);
+    setAttr(pill, ATTR_AGY_SPEED_TIER, tier);
   }
 
   function read(snapshot = null) {
     if (disposed) return null;
-    const pill = document.getElementById('ag-live-metrics-pill');
-    const textEl = pill?.querySelector('#ag-live-metrics-text') || null;
+    const pill = elementById(UI_AG_LIVE_METRICS_PILL);
+    const textEl = findOne(pill, SEL_AG_LIVE_METRICS_TEXT) || null;
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const isZh = snapshot ? snapshot.isZh : isZhUi();
     const now = snapshot ? snapshot.now : Date.now();
-    const payload = snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null);
+    const payload = snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null);
 
     return {
       speedData: pill && textEl ? { pill, textEl, cid, running, isZh, now, payload } : null,
@@ -537,54 +484,39 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     writeFootersLayout(plan.layoutData);
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (disposed) return; write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (resizeRafId) {
-      cancelAnimationFrame(resizeRafId);
-      resizeRafId = 0;
-    }
+    if (resizeRafId) { cancelAnimationFrame(resizeRafId); resizeRafId = 0; }
     splitSettle.clear();
-    if (footerResizeObs) {
-      footerResizeObs.disconnect();
-      footerResizeObs = null;
-    }
+    if (footerResizeObs) { footerResizeObs.disconnect(); footerResizeObs = null; }
     observedFooters.clear();
     gapPxCache = new WeakMap();
-    document.querySelectorAll('.agy-composer-footer[data-agy-dock-tier]').forEach((el) => {
-      el.removeAttribute('data-agy-dock-tier');
-      el.removeAttribute('data-agy-has-row2');
+    pageElements('.agy-composer-footer[data-agy-dock-tier]').forEach((el) => {
+      dropAttr(el, ATTR_AGY_DOCK_TIER);
+      dropAttr(el, ATTR_AGY_HAS_ROW2);
     });
-    document.querySelectorAll('[data-maga-footer-shell]').forEach((el) => el.removeAttribute('data-maga-footer-shell'));
-    const rmAttrs = (el, list) => { for (const a of list) el.removeAttribute(a); };
-    const ring = document.getElementById('ag-claude-ctx-ring');
+    pageElements('[data-maga-footer-shell]').forEach((el) => dropAttr(el, ATTR_MAGA_FOOTER_SHELL));
+    const rmAttrs = (el, list) => { for (const a of list) dropAttr(el, a); };
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if (ring) {
-      rmAttrs(ring, ['data-agy-ctx-tier', 'data-agy-ctx-compacting', 'data-agy-has-ratio', 'data-agy-has-tight', 'data-agy-has-gen', 'data-agy-gen-warn']);
-      ring.querySelector('.agy-ctx-ratio')?.remove();
-      ring.querySelector('.agy-ctx-gen-badge')?.remove();
+      rmAttrs(ring, [ATTR_AGY_CTX_TIER, ATTR_AGY_CTX_COMPACTING, ATTR_AGY_HAS_RATIO, ATTR_AGY_HAS_TIGHT, ATTR_AGY_HAS_GEN, ATTR_AGY_GEN_WARN]);
+      findOne(ring, '.agy-ctx-ratio')?.remove();
+      findOne(ring, '.agy-ctx-gen-badge')?.remove();
     }
-    document.getElementById('ag-claude-quota-popover')?.removeAttribute('data-agy-ctx-tier');
-    document.querySelector('#ag-claude-ov-sections [data-ov-card="context"]')?.removeAttribute('data-agy-ctx-tier');
-    const pill = document.getElementById('ag-live-metrics-pill');
+    dropAttr(elementById(UI_AG_CLAUDE_QUOTA_POPOVER), ATTR_AGY_CTX_TIER);
+    dropAttr(pageElement(SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT), ATTR_AGY_CTX_TIER);
+    const pill = elementById(UI_AG_LIVE_METRICS_PILL);
     if (pill) {
-      rmAttrs(pill, ['data-agy-motion', 'data-agy-speed-tier', 'data-agy-has-speed-num', 'data-agy-working-placeholder']);
-      for (const sel of [':scope > .agy-speed-dot', '[data-agy-working-label="1"]', '[data-agy-speed-short="1"]']) pill.querySelector(sel)?.remove();
-      const textEl = pill.querySelector('#ag-live-metrics-text');
-      if (textEl) { textEl.removeAttribute('data-agy-speed-slots'); delete textEl._agySlots; }
-      for (const a of ['data-agy-speed-num', 'data-agy-speed-extra']) pill.querySelectorAll(`[${a}="1"]`).forEach((el) => el.removeAttribute(a));
+      rmAttrs(pill, [ATTR_AGY_MOTION, ATTR_AGY_SPEED_TIER, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_WORKING_PLACEHOLDER]);
+      for (const sel of [':scope > .agy-speed-dot', '[data-agy-working-label="1"]', '[data-agy-speed-short="1"]']) findOne(pill, sel)?.remove();
+      const textEl = findOne(pill, SEL_AG_LIVE_METRICS_TEXT);
+      if (textEl) { dropAttr(textEl, 'data-agy-speed-slots'); delete textEl._agySlots; }
+      for (const a of ['data-agy-speed-num', 'data-agy-speed-extra']) findAll(pill, `[${a}="1"]`).forEach((el) => dropAttr(el, a));
     }
   }
 
-  return {
-    topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'],
-    read,
-    write,
-    sync,
-    dispose,
-  };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose };
 }

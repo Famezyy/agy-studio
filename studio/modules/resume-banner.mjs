@@ -4,28 +4,19 @@
  * waiting-state false positives, and renders Style B timeline divider (`─── ▸ Resumed ───`).
  */
 import {
-  createDismissedStore,
-  createGenerationRpcGuard,
-  createTimerBag,
-  findAgentHandleSubmit,
-  findComposerSendButton,
-  getMainComposerBox,
-  insertComposerText,
-  isComposerEditorEmpty,
+  createDismissedStore, createGenerationRpcGuard, createTimerBag, findAgentHandleSubmit, findComposerSendButton,
+  getMainComposerBox, insertComposerText, isComposerEditorEmpty,
 } from '../core/composer-dom.mjs';
-import { setAttr } from '../core/dom.mjs';
+import { setAttr, dropAttr, findOne, pageElements, readAttr, SEL_USER_MESSAGE_CONTENT } from '../core/dom.mjs';
 import {
-  findLiveTrajectoryStore,
-  getActiveRouteCid,
-  hasRunningSubagentFromMetrics,
-  hasVisibleIdleStatusText,
-  isComposerRunning,
-  isZhUi,
-  L,
-  readLiveSummaryFromStore,
+  findLiveTrajectoryStore, getActiveRouteCid, hasRunningSubagentFromMetrics, hasVisibleIdleStatusText, isComposerRunning,
+  isZhUi, L, readLiveSummaryFromStore, asList, asText, hasWindow, isCallable, isRecord, summariesOf,
 } from '../core/env.mjs';
-import { bindVisibilityChange, createSignalEmitter } from '../core/ui-helpers.mjs';
+import { bindVisibilityChange, createSignalEmitter, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
+
+const ATTR_AGY_RESUMED_STEP = 'data-agy-resumed-step';
+
 
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 const REASON_COPY = {
@@ -77,15 +68,15 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   function ensureStoreSubscription() {
     if (disposed) return;
     const store = findLiveTrajectoryStore();
-    if (!store || typeof store.subscribe !== 'function' || (subscribedStore === store && unsubStore)) return;
+    if (!store || !isCallable(store.subscribe) || (subscribedStore === store && unsubStore)) return;
     unsubStore?.();
     unsubStore = null;
     subscribedStore = store;
     lastSubStoreSig = '';
     const readSubSnap = (cid) => {
       const st = store.getState?.();
-      if (!st || typeof st !== 'object') return null;
-      const summaries = st.trajectorySummaries?.summaries;
+      if (!isRecord(st)) return null;
+      const summaries = summariesOf(st);
       return { root: st, cid, summaries, sum: cid ? summaries?.[cid] : undefined };
     };
     lastSubStoreSnap = readSubSnap(getActiveRouteCid());
@@ -97,12 +88,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         const st = store.getState?.();
         const prev = lastSubStoreSnap;
         if (
-          st &&
-          prev &&
-          st !== prev.root &&
-          curCid === prev.cid &&
-          (st.trajectorySummaries?.summaries === prev.summaries ||
-            st.trajectorySummaries?.summaries?.[curCid] === prev.sum)
+          st && prev && st !== prev.root && curCid === prev.cid &&
+          (summariesOf(st) === prev.summaries || summariesOf(st)?.[curCid] === prev.sum)
         ) {
           prev.root = st;
           return;
@@ -112,21 +99,20 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         const sig = summary ? `${curCid}:${summary.sig}` : `${curCid}:none`;
         if (sig !== lastSubStoreSig) {
           lastSubStoreSig = sig;
-          if (kernelMarkDirty) kernelMarkDirty(['composer'], true);
-          else sync();
+          if (kernelMarkDirty) kernelMarkDirty(['composer'], true); else sync();
         }
       });
-      if (typeof maybeUnsub === 'function') unsubStore = maybeUnsub;
+      if (isCallable(maybeUnsub)) unsubStore = maybeUnsub;
     } catch {}
   }
 
   function getMetricsSig(cid) {
-    if (typeof window === 'undefined' || !cid) return '';
+    if (!hasWindow() || !cid) return '';
     const m = window.__ag_last_metrics;
     if (!m || (m.cascadeId && m.cascadeId !== cid)) return '';
     const st = m.stats || {};
     const mk = m.metrics || {};
-    const children = Array.isArray(st.children) ? st.children : [];
+    const children = asList(st.children);
     const runningCnt = children.filter((c) => c?.running && !c.killed).length;
     if (!m.hasData && !children.length && st.turns == null && st.calls == null && mk.genIdx == null) return '';
     return `${st.turns ?? ''}|${st.calls ?? ''}|${mk.genIdx ?? ''}|${children.length}|${runningCnt}`;
@@ -203,16 +189,16 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const lastIdx = Number(data.lastIdx ?? -1);
     if (dismissed.has(key)) return empty(lastIdx);
     const rText = reasonText(data.reason);
-    return { enabled, available: true, cid, key, lastIdx, reason: String(data.reason || ''), reasonText: rText, tip: `${rText} · ${L('点击自动续跑', 'Click to resume')}` };
+    return { enabled, available: true, cid, key, lastIdx, reason: asText(data.reason), reasonText: rText, tip: `${rText} · ${L('点击自动续跑', 'Click to resume')}` };
   }
 
   function readStepTags() {
     const dividerLabel = L('已从中断处继续', 'Resumed');
     const updates = [];
-    for (const step of document.querySelectorAll('[data-testid="conversation-view"] [data-testid="user-input-step"]')) {
+    for (const step of pageElements('[data-testid="conversation-view"] [data-testid="user-input-step"]')) {
       if (scannedSteps.has(step)) continue;
-      if (step.getAttribute('data-agy-resumed-step') === '1') { updates.push({ step, label: dividerLabel }); continue; }
-      const txt = step.querySelector('[data-testid="user-message-content"]')?.textContent || '';
+      if (readAttr(step, ATTR_AGY_RESUMED_STEP) === '1') { updates.push({ step, label: dividerLabel }); continue; }
+      const txt = findOne(step, SEL_USER_MESSAGE_CONTENT)?.textContent || '';
       if (!txt) continue;
       if (txt.startsWith(RESUME_SENTINEL) || LEGACY_RESUME_RE.test(txt.trim())) updates.push({ step, label: dividerLabel });
       else if (txt.trim()) scannedSteps.add(step);
@@ -223,7 +209,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   function writeStepTags(updates) {
     if (!updates?.length) return;
     for (const { step, label } of updates) {
-      setAttr(step, 'data-agy-resumed-step', '1');
+      setAttr(step, ATTR_AGY_RESUMED_STEP, '1');
       setAttr(step, 'data-agy-resumed-label', label);
     }
   }
@@ -238,7 +224,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function fetchResumeState(cid, { force = false, supersede = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
-    if (!cid || disposed || !desktopRpc.isAvailable()) return;
+    if (!cid || disposed || !rpcReady()) return;
     const prev = stateGuard.get(cid);
     if (!force && prev && (prev.inFlight || Date.now() - prev.ts < 3500)) return;
     if (prev?.inFlight && !supersede) {
@@ -292,12 +278,9 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
           if (!flags.busy) {
             const res = resolvedRes;
             const needRetry =
-              !res?.ok ||
-              res.active === true ||
-              (!res.interrupted &&
-                flags.liveSummary &&
-                (flags.liveSummary.stepCount > (res.lastIdx ?? -1) + 1 ||
-                  flags.liveSummary.interrupted ||
+              !res?.ok || res.active === true ||
+              (!res.interrupted && flags.liveSummary &&
+                (flags.liveSummary.stepCount > (res.lastIdx ?? -1) + 1 || flags.liveSummary.interrupted ||
                   ABNORMAL_TERM_REASONS.has(flags.liveSummary.termReason))) ||
               (!res.interrupted && retryOnClean);
             if (needRetry) scheduleSettleRetry(cid, retryLeft >= 2 ? 750 : 1500, retryLeft - 1, false);
@@ -309,7 +292,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function mount({ markDirty } = {}) {
     if (disposed) return;
-    if (typeof markDirty === 'function') kernelMarkDirty = markDirty;
+    if (isCallable(markDirty)) kernelMarkDirty = markDirty;
     if (!offVisibility) {
       offVisibility = bindVisibilityChange(() => {
         if (disposed || document.hidden) return;
@@ -332,7 +315,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const enabled = isEnabled();
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainComposerBox();
-    const { running, busy, liveIdle, liveSummary } = getLiveBusyFlags(cid, snapshot ? snapshot.isRunning : undefined);
+    const { running, busy, liveIdle, liveSummary } = getLiveBusyFlags(cid, snapshot?.isRunning);
     return {
       enabled, cid, box, running, busy, liveIdle,
       metricsSig: getMetricsSig(cid),
@@ -369,9 +352,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     } else if (busy) {
       timers.clear('settle');
       stateGuard.invalidate(cid, { pendingForce: false, pendingOpts: null });
-    } else if (prevBusy === true && cid) {
-      scheduleSettleRetry(cid, 350, 2, true);
-    } else if (cid) {
+    } else if (prevBusy === true && cid) { scheduleSettleRetry(cid, 350, 2, true); } else if (cid) {
       const cur = stateGuard.get(cid);
       if (!cur || (!timers.has('settle') && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig)))) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
@@ -394,9 +375,9 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     unsubStore?.(); unsubStore = null; subscribedStore = null; lastSubStoreSnap = null;
     offVisibility?.(); offVisibility = null;
     timers.clearAll();
-    document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {
-      el.removeAttribute('data-agy-resumed-step');
-      el.removeAttribute('data-agy-resumed-label');
+    pageElements('[data-agy-resumed-step="1"]').forEach((el) => {
+      dropAttr(el, ATTR_AGY_RESUMED_STEP);
+      dropAttr(el, 'data-agy-resumed-label');
     });
   }
 

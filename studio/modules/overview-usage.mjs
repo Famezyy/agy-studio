@@ -2,26 +2,13 @@
  * Internalized Daily & Per-Model Token Usage Card for MAGA's Right Overview Panel.
  * Slim stacked bars (14d / 12w / 12m), floating hover tooltip, and incremental SQLite usage stats.
  */
-import { markOwn } from '../core/dom.mjs';
-import { isZhUi, L } from '../core/env.mjs';
-import {
-  anchorOverviewCard,
-  bindWindowEvent,
-  createUsageUiStateStore,
-  isOverviewPanelOpen,
-} from '../core/ui-helpers.mjs';
+import { elementById, findOne, EVENT_OVERVIEW_RENDERED, UI_AG_CLAUDE_OV_SECTIONS, UI_AG_OV_CARD, UI_AG_OV_SPINNING } from '../core/dom.mjs';
+import { isZhUi, L, hasWindow } from '../core/env.mjs';
+import { anchorOverviewCard, bindWindowEvent, isOverviewPanelOpen, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
-  SPANS,
-  fmtTokens,
-  localDay,
-  computeTotals,
-  createModelColorResolver,
-  buildUsageBody,
-  buildUsageCardHeader,
-  bindUsageCardShell,
-  applyUsageCardAction,
-  createSharedUsageTooltip,
+  usagePreferences, createUsageSection, fmtTokens, localDay, computeTotals, createModelColorResolver, buildUsageBody,
+  buildUsageCardHeader, applyUsageCardAction, createSharedUsageTooltip,
 } from './usage-card-core.mjs';
 
 export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
@@ -39,12 +26,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const lastTurnSigByCid = new Map();
   const colorForModel = createModelColorResolver(motionThemes);
   const tooltip = createSharedUsageTooltip();
-  const { state: uiState, save: saveUiState, getDefaultPeriod } = createUsageUiStateStore({
-    storageKey: 'agy_studio_usage_ui_v1',
-    studioPrefs,
-    validPeriods: SPANS,
-  });
-  let lastDefaultPeriod = getDefaultPeriod();
+  const { state: uiState, save: saveUiState, updatePeriod } = usagePreferences('agy_studio_usage_ui_v1', studioPrefs);
   let lastIsZh = isZhUi();
 
   function removeCardElement() {
@@ -58,16 +40,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const offStudioPrefs = studioPrefs?.subscribe?.((nextPrefs) => {
     if (disposed) return;
     if (nextPrefs.overviewUsageEnabled === false) { removeCardElement(); return; }
-    const nextDef = SPANS[nextPrefs.overviewUsageDefaultPeriod] ? nextPrefs.overviewUsageDefaultPeriod : 'day';
-    let needRerender = false;
-    if (nextDef !== lastDefaultPeriod) {
-      lastDefaultPeriod = nextDef;
-      uiState.period = nextDef;
-      uiState.shift = 0;
-      uiState.selectedBarIdx = null;
-      saveUiState();
-      needRerender = true;
-    }
+    let needRerender = updatePeriod(nextPrefs);
     const curZh = isZhUi();
     if (curZh !== lastIsZh) { lastIsZh = curZh; needRerender = true; }
     if (needRerender && cardEl) renderCard();
@@ -83,13 +56,8 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     let bodyEl = null;
     if (uiState.open) {
       const res = buildUsageBody({
-        data: usageData,
-        today,
-        period: uiState.period,
-        shift: uiState.shift,
-        selectedBarIdx: uiState.selectedBarIdx,
-        colorForModel,
-        doc,
+        data: usageData, today, period: uiState.period, shift: uiState.shift, selectedBarIdx: uiState.selectedBarIdx,
+        colorForModel, doc,
       });
       todayTotals = res.totals;
       lastRenderCtx = res.renderCtx;
@@ -124,24 +92,20 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function ensureCardElement() {
     if (cardEl) return cardEl;
-    cardEl = document.createElement('section');
-    cardEl.id = CARD_ID;
-    cardEl.className = 'ag-ov-card agy-usage-card';
-    markOwn(cardEl);
-    cardEl.setAttribute('data-ov-card', 'usage');
-    cardEl.setAttribute('data-ag-i18n-ignore', '1');
-    bindUsageCardShell(cardEl, { onInteract: applyInteraction, tooltip, getRenderCtx: () => lastRenderCtx });
+    cardEl = createUsageSection(CARD_ID, UI_AG_OV_CARD, {
+      onInteract: applyInteraction, tooltip, getRenderCtx: () => lastRenderCtx,
+    }, true);
     renderCard();
     return cardEl;
   }
 
   function setRefreshSpin(spinning) {
-    const svg = cardEl?.querySelector?.('[data-agy-usage-action="refresh"] svg');
-    if (svg) svg.classList.toggle('ag-ov-spinning', Boolean(spinning));
+    const svg = findOne(cardEl, '[data-agy-usage-action="refresh"] svg');
+    if (svg) svg.classList.toggle(UI_AG_OV_SPINNING, Boolean(spinning));
   }
 
   function fetchUsage(force = false) {
-    if (disposed || fetchInFlight || !desktopRpc.isAvailable()) return;
+    if (disposed || fetchInFlight || !rpcReady()) return;
     if (!force && usageData && Date.now() - lastFetchTs < CACHE_TTL_MS) return;
     fetchInFlight = true;
     const shouldSpin = force || !usageData;
@@ -158,19 +122,18 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
       .finally(() => {
         fetchInFlight = false;
         if (disposed) return;
-        if (dataUpdated || !usageData) renderCard();
-        else if (shouldSpin) setRefreshSpin(false);
+        if (dataUpdated || !usageData) renderCard(); else if (shouldSpin) setRefreshSpin(false);
       });
   }
 
   function anchorCardInSections(sections) {
     if (!sections) return;
-    anchorOverviewCard(sections, ensureCardElement(), sections.querySelector(':scope > [data-ov-card="quota"]'));
+    anchorOverviewCard(sections, ensureCardElement(), findOne(sections, ':scope > [data-ov-card="quota"]'));
   }
 
-  const offOverviewRendered = bindWindowEvent('agy:overview-rendered', () => {
+  const offOverviewRendered = bindWindowEvent(EVENT_OVERVIEW_RENDERED, () => {
     if (disposed || studioPrefs?.get?.()?.overviewUsageEnabled === false) return;
-    const sections = document.getElementById('ag-claude-ov-sections');
+    const sections = elementById(UI_AG_CLAUDE_OV_SECTIONS);
     if (sections?.isConnected) anchorCardInSections(sections);
   });
 
@@ -181,9 +144,9 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     return {
       enabled: true,
       overviewOpen: true,
-      sections: document.getElementById('ag-claude-ov-sections'),
+      sections: elementById(UI_AG_CLAUDE_OV_SECTIONS),
       curZh: snapshot ? snapshot.isZh : isZhUi(),
-      metrics: snapshot ? snapshot.metrics : (typeof window !== 'undefined' ? window.__ag_last_metrics || null : null),
+      metrics: snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null),
       now: snapshot ? snapshot.now : Date.now(),
     };
   }
@@ -207,10 +170,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
       if (prevSig === undefined) {
         lastTurnSigByCid.set(cid, turnSig);
         if (m.stats.calls > 0 || m.stats.turns > 0) turnChanged = !usageData;
-      } else if (prevSig !== turnSig) {
-        lastTurnSigByCid.set(cid, turnSig);
-        turnChanged = true;
-      }
+      } else if (prevSig !== turnSig) { lastTurnSigByCid.set(cid, turnSig); turnChanged = true; }
     }
     if (!usageData || turnChanged || plan.now - lastFetchTs >= CACHE_TTL_MS) fetchUsage(turnChanged);
   }

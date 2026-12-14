@@ -1,12 +1,17 @@
 /**
  * Desktop Appearance Studio Runtime (`studio/modules/appearance.mjs`).
- * Pure-DOM, zero innerHTML, zero bundled JPEG assets.
+ * Pure-DOM, zero bundled JPEG assets.
  */
-import { markOwn, setAttr, setStyle } from '../core/dom.mjs';
+import { asText, isArray, isCallable, isString } from '../core/env.mjs';
+import { markOwn, setAttr, setStyle, appendNode, dropAttr, hasAttr } from '../core/dom.mjs';
 import { h } from '../shared/dom-kit.mjs';
 import { clampInt } from '../shared/prefs-schema.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import { APPEARANCE_RESET_PATCH } from './settings/constants.mjs';
+
+const ATTR_AGY_WALLPAPER = 'data-agy-wallpaper';
+const ATTR_AGY_WP_TONE = 'data-agy-wp-tone';
+
 
 export const APPEARANCE_BG_ID = 'agy-appearance-bg';
 export const APPEARANCE_BG_IMG_ID = 'agy-appearance-bg-img';
@@ -20,16 +25,8 @@ const RANGE_SPECS = {
 
 const VALID_WP_TONES = new Set(['dark', 'light', 'both']);
 const DEFAULT_PRESET_TONES = Object.freeze({
-  'wp-01': 'dark',
-  'wp-02': 'both',
-  'wp-03': 'dark',
-  'wp-04': 'light',
-  'wp-05': 'dark',
-  'wp-06': 'dark',
-  'wp-07': 'light',
-  'wp-08': 'dark',
-  'wp-09': 'dark',
-  'wp-10': 'both',
+  'wp-01': 'dark', 'wp-02': 'both', 'wp-03': 'dark', 'wp-04': 'light', 'wp-05': 'dark', 'wp-06': 'dark',
+  'wp-07': 'light', 'wp-08': 'dark', 'wp-09': 'dark', 'wp-10': 'both',
 });
 
 export function setAppearanceRangeVar(el, key, val, prefix = '--agy-wp-') {
@@ -60,11 +57,9 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   const readPrefs = () => studioPrefs?.get?.() || {};
   const fail = (error) => ({ ok: false, error });
 
-  const recordTone = (id, mode) => {
-    if (id && VALID_WP_TONES.has(mode)) tones.set(id, mode);
-  };
+  const recordTone = (id, mode) => { if (id && VALID_WP_TONES.has(mode)) tones.set(id, mode); };
   const recordPresetTones = (presets) => {
-    if (!Array.isArray(presets)) return;
+    if (!isArray(presets)) return;
     for (const item of presets) recordTone(item?.id, item?.mode);
   };
   const resolveTone = (wp) => {
@@ -95,11 +90,10 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       host.insertBefore(img, host.firstChild);
     }
     if (!doc.getElementById(APPEARANCE_BG_SCRIM_ID)) {
-      host.appendChild(h('div', { doc, id: APPEARANCE_BG_SCRIM_ID, className: APPEARANCE_BG_SCRIM_ID, 'aria-hidden': true }));
+      appendNode(host, h('div', { doc, id: APPEARANCE_BG_SCRIM_ID, className: APPEARANCE_BG_SCRIM_ID, 'aria-hidden': true }));
     }
     if (doc.body.firstChild !== host) {
-      if (typeof doc.body.prepend === 'function') doc.body.prepend(host);
-      else doc.body.insertBefore(host, doc.body.firstChild);
+      if (isCallable(doc.body.prepend)) doc.body.prepend(host); else doc.body.insertBefore(host, doc.body.firstChild);
     }
     return img;
   }
@@ -107,11 +101,11 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
   function disableBg() {
     const doc = getDoc();
     if (doc?.documentElement) {
-      setAttr(doc.documentElement, 'data-agy-wallpaper', null);
-      setAttr(doc.documentElement, 'data-agy-wp-tone', null);
+      setAttr(doc.documentElement, ATTR_AGY_WALLPAPER, null);
+      setAttr(doc.documentElement, ATTR_AGY_WP_TONE, null);
     }
     const img = doc?.getElementById?.(APPEARANCE_BG_IMG_ID);
-    if (img?.hasAttribute?.('src')) img.removeAttribute('src');
+    if (hasAttr(img, 'src')) dropAttr(img, 'src');
   }
 
   function mountUrl(wp, url) {
@@ -120,16 +114,16 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     if (!url || !doc?.documentElement) return disableBg();
     const img = ensureBg();
     if (!img) return;
-    if (img.getAttribute('src') !== url) img.setAttribute('src', url);
-    setAttr(doc.documentElement, 'data-agy-wallpaper', 'on');
-    setAttr(doc.documentElement, 'data-agy-wp-tone', resolveTone(wp));
+    setAttr(img, 'src', url);
+    setAttr(doc.documentElement, ATTR_AGY_WALLPAPER, 'on');
+    setAttr(doc.documentElement, ATTR_AGY_WP_TONE, resolveTone(wp));
   }
 
   function apply(prefsInput) {
     if (disposed) return;
     const p = prefsInput || readPrefs();
     applyAppearanceRootTokens(getDoc(), p);
-    const wp = typeof p.appearanceWallpaper === 'string' ? p.appearanceWallpaper : 'none';
+    const wp = isString(p.appearanceWallpaper) ? p.appearanceWallpaper : 'none';
     if (wp !== activeWp) {
       activeWp = wp;
       missing.delete(wp);
@@ -194,7 +188,7 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
     if (!canRpc()) return fail('bridge_unavailable');
     const res = await rpc.studio.appearance.upload({ dataUrl, fileName });
     if (!res?.ok) return res || fail('upload_failed');
-    const localUrl = typeof res.dataUrl === 'string' && res.dataUrl ? res.dataUrl : String(dataUrl || '');
+    const localUrl = isString(res.dataUrl) && res.dataUrl ? res.dataUrl : asText(dataUrl);
     setThumb('custom', localUrl);
     state.hasCustom = true;
     studioPrefs?.patch?.({ appearanceWallpaper: 'custom' }, { immediate: true });
@@ -245,7 +239,7 @@ export function createAppearanceRuntime({ studioPrefs, rpc = desktopRpc, doc: do
       doc?.getElementById?.(APPEARANCE_BG_ID)?.remove?.();
       const root = doc?.documentElement;
       if (root) {
-        for (const a of ['data-agy-wallpaper', 'data-agy-wp-tone', 'data-agy-radius', 'data-agy-accent']) setAttr(root, a, null);
+        for (const a of [ATTR_AGY_WALLPAPER, ATTR_AGY_WP_TONE, 'data-agy-radius', 'data-agy-accent']) setAttr(root, a, null);
         for (const s of Object.values(RANGE_SPECS)) setStyle(root, `--agy-wp-${s[0]}`, '');
       }
       cache.clear();

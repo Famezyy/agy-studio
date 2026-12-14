@@ -1,39 +1,33 @@
 /**
  * Reversible DOM Quarantine for hallucinated `<SYSTEM_MESSAGE>` EOS role-crossover tails.
- * Zero `innerHTML`, zero MutationObserver, zero React Fiber childList breakage:
+ * zero React Fiber childList breakage:
  * - Mutates `Text.nodeValue` reversibly (tracked in WeakMap, restored on expand/teardown/dispose).
  * - Hides trailing leaked elements via `data-ag-leak-tail="true"` + CSS.
  * - Appends at most one `[data-maga-own="1"]` toggle button at the end of the markdown root.
  */
-import {
-  findDomHallucinatedSystemTextIndex,
-  isBareRoleOnlyText,
-} from '../../../studio/shared/eos-leak-guard.mjs';
+import { asText, hasDocument, isCallable } from '../../../studio/core/env.mjs';
+import { appendNode, bindEvent, dropAttr, findAll, findOne, hasAttr, nearest, newElement, pageElements, readAttr, stopEvent, writeAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED, ATTR_MAGA_OWN, SEL_AGENT_RESPONSE, SEL_LEXICAL_EDITOR_TRUE, SEL_SYSTEM_MESSAGE_ROW, SEL_THINKING_COLLAPSIBLE_TRIGGER_DIV, SEL_TOOL_GROUP_COLLAPSIBLE_DIV, SEL_USER_MESSAGE_CONTENT } from '../../../studio/core/dom.mjs';
+import { findDomHallucinatedSystemTextIndex, isBareRoleOnlyText } from '../../../studio/shared/eos-leak-guard.mjs';
+
+const ATTR_AG_LEAK_COLLAPSED = 'data-ag-leak-collapsed';
+const ATTR_AG_LEAK_QUARANTINED = 'data-ag-leak-quarantined';
+const ATTR_AG_LEAK_TAIL = 'data-ag-leak-tail';
+const UI_AG_LEAK_FOLD_BAR = 'ag-leak-fold-bar';
+
 
 const ROOT_SEL = '[data-testid="planner-response-text"], [data-markdown-root]';
 const EXCLUDE_ROOT_ANCESTOR_SEL = [
-  '[data-testid="user-message-content"]',
+  SEL_USER_MESSAGE_CONTENT,
   '.agy-user-bubble',
-  '[data-testid="system-message-row"]',
-  '[data-testid="thinking-collapsible-trigger"] + div',
-  '[data-testid="tool-group-collapsible"] + div',
+  SEL_SYSTEM_MESSAGE_ROW,
+  SEL_THINKING_COLLAPSIBLE_TRIGGER_DIV,
+  SEL_TOOL_GROUP_COLLAPSIBLE_DIV,
   '[contenteditable="true"]',
-  '[data-lexical-editor="true"]',
+  SEL_LEXICAL_EDITOR_TRUE,
   '[data-maga-own]',
 ].join(', ');
 const SKIP_WALK_TAGS = new Set([
-  'CODE',
-  'PRE',
-  'KBD',
-  'SAMP',
-  'BLOCKQUOTE',
-  'TD',
-  'TH',
-  'SCRIPT',
-  'STYLE',
-  'SVG',
-  'TEXTAREA',
-  'INPUT',
+  'CODE', 'PRE', 'KBD', 'SAMP', 'BLOCKQUOTE', 'TD', 'TH', 'SCRIPT', 'STYLE', 'SVG', 'TEXTAREA', 'INPUT',
 ]);
 const BR_SPLIT_OPEN_TAG_RE = /<SYSTEM_MESSAGE>[ \t]*$/i;
 const BR_SPLIT_NEXT_ENVELOPE_RE =
@@ -41,24 +35,14 @@ const BR_SPLIT_NEXT_ENVELOPE_RE =
 const BARE_ROLE_SUFFIX_RE = /(?:^|[\r\n])[ \t]*(?:user|system|model|assistant)[ \t]*[\r\n]*$/i;
 const SOFT_ROLE_SUFFIX_RE = /(?:[。！？.!?）】\]])\s+(?:user|system|model|assistant)[ \t]*$/i;
 const VISIBLE_LEAF_TAGS = new Set([
-  'CODE',
-  'PRE',
-  'KBD',
-  'SAMP',
-  'IMG',
-  'SVG',
-  'HR',
-  'TABLE',
-  'VIDEO',
-  'CANVAS',
-  'IFRAME',
+  'CODE', 'PRE', 'KBD', 'SAMP', 'IMG', 'SVG', 'HR', 'TABLE', 'VIDEO', 'CANVAS', 'IFRAME',
 ]);
 const BARE_ROLE_BLOCK_TAGS = new Set(['P', 'DIV']);
 
 export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}) {
-  const enabledFn = typeof isEnabled === 'function' ? isEnabled : () => true;
+  const enabledFn = isCallable(isEnabled) ? isEnabled : () => true;
   const loc = typeof L === 'function' ? L : (zh, en) => en ?? zh;
-  const hasDomInvalidatorFn = typeof hasDomInvalidator === 'function' ? hasDomInvalidator : () => false;
+  const hasDomInvalidatorFn = isCallable(hasDomInvalidator) ? hasDomInvalidator : () => false;
 
   let disposed = false;
   const textEdits = new WeakMap();
@@ -70,7 +54,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
   function invalidateNode(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
     if (!el || !el.closest) return;
-    const root = el.closest(ROOT_SEL);
+    const root = nearest(el, ROOT_SEL);
     if (root) cleanRoots.delete(root);
   }
 
@@ -86,17 +70,13 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
 
   function applyTrimmedText(node, orig, trimmed) {
     textEdits.set(node, { orig, written: trimmed });
-    if (node.nodeValue !== trimmed) {
-      node.nodeValue = trimmed;
-    }
+    if (node.nodeValue !== trimmed) { node.nodeValue = trimmed; }
   }
 
   function restoreTextNode(node) {
     const rec = textEdits.get(node);
     if (!rec) return;
-    if (node.nodeValue === rec.written && rec.written !== rec.orig) {
-      node.nodeValue = rec.orig;
-    }
+    if (node.nodeValue === rec.written && rec.written !== rec.orig) { node.nodeValue = rec.orig; }
     textEdits.delete(node);
   }
 
@@ -104,10 +84,8 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     const out = [];
     const walk = (node) => {
       for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
-        if (ch.nodeType === 3) {
-          out.push(ch);
-        } else if (ch.nodeType === 1) {
-          if (ch.hasAttribute?.('data-maga-own') || SKIP_WALK_TAGS.has(ch.tagName)) continue;
+        if (ch.nodeType === 3) { out.push(ch); } else if (ch.nodeType === 1) {
+          if (hasAttr(ch, ATTR_MAGA_OWN) || SKIP_WALK_TAGS.has(ch.tagName)) continue;
           walk(ch);
         }
       }
@@ -117,13 +95,9 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
   }
 
   function findBrSplitSystemEnvelopeIndex(tNode, orig) {
-    if (!orig || !orig.includes('<SYSTEM_MESSAGE>')) {
-      return { matched: false, index: -1 };
-    }
+    if (!orig || !orig.includes('<SYSTEM_MESSAGE>')) { return { matched: false, index: -1 }; }
     const openMatch = BR_SPLIT_OPEN_TAG_RE.exec(orig);
-    if (!openMatch) {
-      return { matched: false, index: -1 };
-    }
+    if (!openMatch) { return { matched: false, index: -1 }; }
     let seenBr = false;
     let sib = tNode.nextSibling;
     while (sib) {
@@ -132,46 +106,29 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
         sib = sib.nextSibling;
         continue;
       }
-      if (sib.nodeType === 3 && readLogicalText(sib).trim() === '') {
-        sib = sib.nextSibling;
-        continue;
-      }
+      if (sib.nodeType === 3 && readLogicalText(sib).trim() === '') { sib = sib.nextSibling; continue; }
       break;
     }
-    if (!seenBr || !sib) {
-      return { matched: false, index: -1 };
-    }
+    if (!seenBr || !sib) { return { matched: false, index: -1 }; }
     let nextText = '';
-    if (sib.nodeType === 3) {
-      nextText = readLogicalText(sib);
-    } else if (
-      sib.nodeType === 1 &&
-      !SKIP_WALK_TAGS.has(sib.tagName) &&
-      !sib.hasAttribute?.('data-maga-own') &&
-      !sib.querySelector?.('code, pre, kbd, samp, blockquote, td, th, [data-maga-own]')
-    ) {
-      nextText = sib.textContent || '';
-    }
-    if (!BR_SPLIT_NEXT_ENVELOPE_RE.test(nextText)) {
-      return { matched: false, index: -1 };
-    }
+    if (sib.nodeType === 3) { nextText = readLogicalText(sib); } else if (
+      sib.nodeType === 1 && !SKIP_WALK_TAGS.has(sib.tagName) && !hasAttr(sib, ATTR_MAGA_OWN) &&
+      !findOne(sib, 'code, pre, kbd, samp, blockquote, td, th, [data-maga-own]')
+    ) { nextText = sib.textContent || ''; }
+    if (!BR_SPLIT_NEXT_ENVELOPE_RE.test(nextText)) { return { matched: false, index: -1 }; }
     let idx = openMatch.index;
     const before = orig.slice(0, idx);
     const roleTail = before.match(BARE_ROLE_SUFFIX_RE);
-    if (roleTail && roleTail.index !== undefined) {
-      idx = roleTail.index;
-    } else {
+    if (roleTail && roleTail.index !== undefined) { idx = roleTail.index; } else {
       const softRole = before.match(SOFT_ROLE_SUFFIX_RE);
-      if (softRole && softRole.index !== undefined) {
-        idx = softRole.index + 1;
-      }
+      if (softRole && softRole.index !== undefined) { idx = softRole.index + 1; }
     }
     return { matched: true, index: idx };
   }
 
   function findFoldBar(root) {
     for (let ch = root.firstElementChild; ch; ch = ch.nextElementSibling) {
-      if (ch.classList?.contains('ag-leak-fold-bar')) return ch;
+      if (ch.classList?.contains(UI_AG_LEAK_FOLD_BAR)) return ch;
     }
     return null;
   }
@@ -182,7 +139,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
         const eff = desiredTextMap.has(ch) ? desiredTextMap.get(ch).trimmed : readLogicalText(ch);
         if (eff.trim().length > 0) return true;
       } else if (ch.nodeType === 1) {
-        if (hiddenTailEls.has(ch) || ch.hasAttribute?.('data-maga-own')) continue;
+        if (hiddenTailEls.has(ch) || hasAttr(ch, ATTR_MAGA_OWN)) continue;
         if (ch.tagName === 'BR') continue;
         if (VISIBLE_LEAF_TAGS.has(ch.tagName)) return true;
         if (hasRemainingVisibleContent(ch, hiddenTailEls, desiredTextMap)) return true;
@@ -194,7 +151,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
   function countHiddenLines(chunks) {
     let total = 0;
     for (const chunk of chunks) {
-      const cleaned = String(chunk || '').replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
+      const cleaned = asText(chunk).replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
       if (!cleaned) continue;
       total += cleaned.split(/\r?\n/).length;
     }
@@ -207,29 +164,23 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     if (rec) {
       for (const tNode of rec.textNodes) restoreTextNode(tNode);
       for (const el of rec.tailEls) {
-        if (el.hasAttribute?.('data-ag-leak-tail')) {
-          el.removeAttribute('data-ag-leak-tail');
-        }
+        if (hasAttr(el, ATTR_AG_LEAK_TAIL)) { dropAttr(el, ATTR_AG_LEAK_TAIL); }
       }
       rootRecords.delete(root);
     }
     if (root.querySelectorAll) {
-      root.querySelectorAll('[data-ag-leak-tail]').forEach((el) => el.removeAttribute('data-ag-leak-tail'));
-      root.querySelectorAll('.ag-leak-fold-bar').forEach((el) => el.remove());
+      findAll(root, '[data-ag-leak-tail]').forEach((el) => dropAttr(el, ATTR_AG_LEAK_TAIL));
+      findAll(root, '.ag-leak-fold-bar').forEach((el) => el.remove());
     }
-    if (root.hasAttribute?.('data-ag-leak-quarantined')) {
-      root.removeAttribute('data-ag-leak-quarantined');
-    }
-    if (root.hasAttribute?.('data-ag-leak-collapsed')) {
-      root.removeAttribute('data-ag-leak-collapsed');
-    }
+    if (hasAttr(root, ATTR_AG_LEAK_QUARANTINED)) { dropAttr(root, ATTR_AG_LEAK_QUARANTINED); }
+    if (hasAttr(root, ATTR_AG_LEAK_COLLAPSED)) { dropAttr(root, ATTR_AG_LEAK_COLLAPSED); }
     cleanRoots.delete(root);
     activeRoots.delete(root);
   }
 
   function syncRoot(root, isTail = false) {
     if (disposed || !root || !root.isConnected) return;
-    const wasQuarantined = root.getAttribute('data-ag-leak-quarantined') === 'true';
+    const wasQuarantined = readAttr(root, ATTR_AG_LEAK_QUARANTINED) === 'true';
     const trustInvalidator = Boolean(hasDomInvalidatorFn());
     const markClean = () => {
       if (!isTail && trustInvalidator) cleanRoots.set(root, { n: root.childNodes.length, f: root.firstChild, l: root.lastChild });
@@ -271,10 +222,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     }
 
     if (!matchNode) {
-      if (wasQuarantined || rootRecords.has(root)) {
-        restoreRoot(root);
-        userExpanded.delete(root);
-      }
+      if (wasQuarantined || rootRecords.has(root)) { restoreRoot(root); userExpanded.delete(root); }
       markClean();
       return;
     }
@@ -305,9 +253,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
         }
         break;
       }
-      for (const br of leadingBrs) {
-        tailEls.add(br);
-      }
+      for (const br of leadingBrs) { tailEls.add(br); }
       if (cursor && cursor.nodeType === 3) {
         const prevOrig = readLogicalText(cursor);
         if (isBareRoleOnlyText(prevOrig)) {
@@ -335,18 +281,13 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     while (cur && cur !== root) {
       for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) {
         if (sib.nodeType === 1) {
-          if (sib.hasAttribute?.('data-maga-own') || sib.classList?.contains('ag-leak-fold-bar')) {
-            continue;
-          }
+          if (hasAttr(sib, ATTR_MAGA_OWN) || sib.classList?.contains(UI_AG_LEAK_FOLD_BAR)) { continue; }
           tailEls.add(sib);
           const sibTxt = sib.textContent || '';
           if (sibTxt) hiddenChunks.push(sibTxt);
         } else if (sib.nodeType === 3) {
           const sibOrig = readLogicalText(sib);
-          if (sibOrig) {
-            desiredTextMap.set(sib, { orig: sibOrig, trimmed: '' });
-            hiddenChunks.push(sibOrig);
-          }
+          if (sibOrig) { desiredTextMap.set(sib, { orig: sibOrig, trimmed: '' }); hiddenChunks.push(sibOrig); }
         }
       }
       cur = cur.parentNode;
@@ -360,19 +301,15 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
         tailEls.add(anc);
         topEmptyBlock = anc;
         anc = anc.parentElement;
-      } else {
-        break;
-      }
+      } else { break; }
     }
 
     // Handle blank-line separated `<p>user</p>` immediately before an all-leaked block.
     if (topEmptyBlock) {
       const prevEl = topEmptyBlock.previousElementSibling;
       if (
-        prevEl &&
-        BARE_ROLE_BLOCK_TAGS.has(prevEl.tagName) &&
-        !prevEl.hasAttribute?.('data-maga-own') &&
-        !prevEl.querySelector?.('code, pre, kbd, samp, blockquote, img, svg, table, [data-maga-own]') &&
+        prevEl && BARE_ROLE_BLOCK_TAGS.has(prevEl.tagName) && !hasAttr(prevEl, ATTR_MAGA_OWN) &&
+        !findOne(prevEl, 'code, pre, kbd, samp, blockquote, img, svg, table, [data-maga-own]') &&
         isBareRoleOnlyText(prevEl.textContent || '')
       ) {
         tailEls.add(prevEl);
@@ -387,87 +324,68 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     const nextTrackedTextNodes = new Set();
     if (prevRec) {
       for (const oldNode of prevRec.textNodes) {
-        if (!collapsed || !desiredTextMap.has(oldNode)) {
-          restoreTextNode(oldNode);
-        }
+        if (!collapsed || !desiredTextMap.has(oldNode)) { restoreTextNode(oldNode); }
       }
     }
     for (const [tNode, entry] of desiredTextMap.entries()) {
       if (collapsed) {
         applyTrimmedText(tNode, entry.orig, entry.trimmed);
         nextTrackedTextNodes.add(tNode);
-      } else {
-        restoreTextNode(tNode);
-      }
+      } else { restoreTextNode(tNode); }
     }
 
     if (prevRec) {
       for (const oldEl of prevRec.tailEls) {
-        if (!tailEls.has(oldEl) && oldEl.hasAttribute?.('data-ag-leak-tail')) {
-          oldEl.removeAttribute('data-ag-leak-tail');
-        }
+        if (!tailEls.has(oldEl) && hasAttr(oldEl, ATTR_AG_LEAK_TAIL)) { dropAttr(oldEl, ATTR_AG_LEAK_TAIL); }
       }
     }
     for (const el of tailEls) {
-      if (el.getAttribute('data-ag-leak-tail') !== 'true') {
-        el.setAttribute('data-ag-leak-tail', 'true');
-      }
+      if (readAttr(el, ATTR_AG_LEAK_TAIL) !== 'true') { writeAttr(el, ATTR_AG_LEAK_TAIL, 'true'); }
     }
 
     rootRecords.set(root, { textNodes: nextTrackedTextNodes, tailEls });
     activeRoots.add(root);
 
-    if (root.getAttribute('data-ag-leak-quarantined') !== 'true') {
-      root.setAttribute('data-ag-leak-quarantined', 'true');
-    }
+    if (readAttr(root, ATTR_AG_LEAK_QUARANTINED) !== 'true') { writeAttr(root, ATTR_AG_LEAK_QUARANTINED, 'true'); }
     const nextCollapsedAttr = collapsed ? 'true' : 'false';
-    if (root.getAttribute('data-ag-leak-collapsed') !== nextCollapsedAttr) {
-      root.setAttribute('data-ag-leak-collapsed', nextCollapsedAttr);
+    if (readAttr(root, ATTR_AG_LEAK_COLLAPSED) !== nextCollapsedAttr) {
+      writeAttr(root, ATTR_AG_LEAK_COLLAPSED, nextCollapsedAttr);
     }
 
     let bar = findFoldBar(root);
     if (!bar) {
-      bar = document.createElement('button');
+      bar = newElement('button');
       bar.type = 'button';
-      bar.className = 'ag-leak-fold-bar';
-      bar.setAttribute('data-maga-own', '1');
-      bar.setAttribute('data-ag-i18n-ignore', '1');
-      bar.addEventListener('click', (e) => {
+      bar.className = UI_AG_LEAK_FOLD_BAR;
+      writeAttr(bar, ATTR_MAGA_OWN, '1');
+      writeAttr(bar, ATTR_AG_I18N_IGNORE, '1');
+      bindEvent(bar, 'click', (e) => {
         if (disposed) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const isCurrentlyCollapsed = root.getAttribute('data-ag-leak-collapsed') !== 'false';
+        stopEvent(e);
+        const isCurrentlyCollapsed = readAttr(root, ATTR_AG_LEAK_COLLAPSED) !== 'false';
         userExpanded.set(root, isCurrentlyCollapsed);
         syncRoot(root);
       });
-      root.appendChild(bar);
-    } else if (root.lastElementChild !== bar) {
-      root.appendChild(bar);
-    }
+      appendNode(root, bar);
+    } else if (root.lastElementChild !== bar) { appendNode(root, bar); }
 
     const ariaExp = collapsed ? 'false' : 'true';
-    if (bar.getAttribute('aria-expanded') !== ariaExp) {
-      bar.setAttribute('aria-expanded', ariaExp);
-    }
+    if (readAttr(bar, ATTR_ARIA_EXPANDED) !== ariaExp) { writeAttr(bar, ATTR_ARIA_EXPANDED, ariaExp); }
     const label = collapsed
       ? loc(
           `已自动折叠越界系统消息幻觉（约 ${hiddenLines} 行）· 点击展开`,
           `Quarantined hallucinated system tail (~${hiddenLines} ${hiddenLines === 1 ? 'line' : 'lines'}) · Show`
         )
       : loc('收起越界系统消息幻觉', 'Hide hallucinated system tail');
-    if (bar.textContent !== label) {
-      bar.textContent = label;
-    }
+    if (bar.textContent !== label) { bar.textContent = label; }
   }
 
   function teardown() {
-    for (const root of Array.from(activeRoots)) {
-      restoreRoot(root);
-    }
-    if (typeof document !== 'undefined' && document.querySelectorAll) {
-      document.querySelectorAll('[data-ag-leak-quarantined]').forEach((root) => restoreRoot(root));
-      document.querySelectorAll('[data-ag-leak-tail]').forEach((el) => el.removeAttribute('data-ag-leak-tail'));
-      document.querySelectorAll('.ag-leak-fold-bar').forEach((el) => el.remove());
+    for (const root of Array.from(activeRoots)) { restoreRoot(root); }
+    if (hasDocument() && document.querySelectorAll) {
+      pageElements('[data-ag-leak-quarantined]').forEach((root) => restoreRoot(root));
+      pageElements('[data-ag-leak-tail]').forEach((el) => dropAttr(el, ATTR_AG_LEAK_TAIL));
+      pageElements('.ag-leak-fold-bar').forEach((el) => el.remove());
     }
     activeRoots.clear();
     cleanRoots = new WeakMap();
@@ -475,25 +393,20 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
 
   function sync({ activeLastTurns = null } = {}) {
     if (disposed) return;
-    if (!enabledFn()) {
-      teardown();
-      return;
-    }
-    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    if (!enabledFn()) { teardown(); return; }
+    if (!hasDocument() || !document.querySelectorAll) return;
     for (const prevRoot of Array.from(activeRoots)) {
-      if (!prevRoot || !prevRoot.isConnected) {
-        activeRoots.delete(prevRoot);
-      }
+      if (!prevRoot || !prevRoot.isConnected) { activeRoots.delete(prevRoot); }
     }
-    const candidates = document.querySelectorAll(ROOT_SEL);
+    const candidates = pageElements(ROOT_SEL);
     const eligible = [];
     const lastByScope = new Map();
     for (const root of candidates) {
-      if (root.closest?.(EXCLUDE_ROOT_ANCESTOR_SEL)) continue;
-      if (root.parentElement?.closest?.(ROOT_SEL)) continue;
+      if (nearest(root, EXCLUDE_ROOT_ANCESTOR_SEL)) continue;
+      if (nearest(root.parentElement, ROOT_SEL)) continue;
       eligible.push(root);
       const scope =
-        root.closest?.(
+        nearest(root,
           '[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="subagent-tab-conversation"]'
         ) || document;
       lastByScope.set(scope, root);
@@ -504,7 +417,7 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
       const root = eligible[i];
       const isTail =
         tailRoots.has(root) ||
-        Boolean(hasActiveTurns && activeLastTurns.has(root.closest?.('[data-testid="agent-response"]')));
+        Boolean(hasActiveTurns && activeLastTurns.has(nearest(root, SEL_AGENT_RESPONSE)));
       syncRoot(root, isTail);
     }
   }
@@ -515,10 +428,5 @@ export function createEosLeakQuarantine({ isEnabled, L, hasDomInvalidator } = {}
     teardown();
   }
 
-  return {
-    sync,
-    invalidateNode,
-    teardown,
-    dispose,
-  };
+  return { sync, invalidateNode, teardown, dispose };
 }

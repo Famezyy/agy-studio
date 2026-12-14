@@ -2,6 +2,8 @@
  * Canvas FX animation loop controller for `#agy-autonomy-pill` during active reviews.
  * Manages ResizeObserver sizing, reduced-motion / hidden-tab pausing, and rAF throttling.
  */
+import { hasDocument, isCallable, isNumeric } from '../../core/env.mjs';
+import { bindEvent, readAttr, rectOf, unbindEvent, ATTR_AGY_PERF, ATTR_AGY_PLATFORM } from '../../core/dom.mjs';
 export function createAutonomyFxController({ studioPrefs, motionThemes, isDisposed } = {}) {
   let fxRaf = 0;
   let fxDelayTimer = 0;
@@ -23,23 +25,16 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
   function isLightTheme() {
     if (typeof document !== 'object' || !document.documentElement) return false;
     const root = document.documentElement;
-    if (root.getAttribute('data-ag-theme-mode') === 'dark') return false;
+    if (readAttr(root, 'data-ag-theme-mode') === 'dark') return false;
     if (root.classList.contains('dark')) return false;
     if (document.body?.classList?.contains('dark')) return false;
     return true;
   }
 
   function stopFxLoop() {
-    if (fxDelayTimer) {
-      clearTimeout(fxDelayTimer);
-      fxDelayTimer = 0;
-    }
-    if (fxRaf && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(fxRaf);
-    }
-    try {
-      fxRo?.disconnect?.();
-    } catch {}
+    if (fxDelayTimer) { clearTimeout(fxDelayTimer); fxDelayTimer = 0; }
+    if (fxRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(fxRaf); }
+    try { fxRo?.disconnect?.(); } catch {}
     fxRo = null;
     fxRaf = 0;
     fxActiveModel = '';
@@ -52,18 +47,10 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
   function paintFxFrame(canvas, model, measureRect = false) {
     if (disposedNow() || !canvas) return false;
     let mt = null;
-    try {
-      mt = typeof motionThemes === 'function' ? motionThemes() : motionThemes;
-    } catch {
-      mt = null;
-    }
+    try { mt = isCallable(motionThemes) ? motionThemes() : motionThemes; } catch { mt = null; }
     if (!mt) return false;
     let ctx = null;
-    try {
-      ctx = canvas.getContext?.('2d') || null;
-    } catch {
-      ctx = null;
-    }
+    try { ctx = canvas.getContext?.('2d') || null; } catch { ctx = null; }
     if (!ctx) return false;
 
     if (measureRect) {
@@ -74,7 +61,7 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
         fxCachedW = Math.round(cw);
         fxCachedH = Math.round(ch);
       } else {
-        const rect = parent?.getBoundingClientRect?.() || canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
+        const rect = rectOf(parent) || rectOf(canvas) || { width: 0, height: 0 };
         fxCachedW = rect.width > 0 ? Math.round(rect.width) : 116;
         fxCachedH = rect.height > 0 ? Math.round(rect.height) : 28;
       }
@@ -87,14 +74,14 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
     const pxH = Math.max(1, Math.round(h * dpr));
     if (canvas.width !== pxW) canvas.width = pxW;
     if (canvas.height !== pxH) canvas.height = pxH;
-    if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (isCallable(ctx.setTransform)) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const prefs = studioPrefs?.get?.() || {};
     const pal = mt.CLAUDE_PALETTES?.opus;
     const isLight = isLightTheme();
-    if (model === 'codex' && typeof mt.paintCodexSlider === 'function') {
+    if (model === 'codex' && isCallable(mt.paintCodexSlider)) {
       mt.paintCodexSlider(ctx, w, h, fxFlow, fxClock, 0.78);
-    } else if (typeof mt.paintClaudeSlider === 'function') {
+    } else if (isCallable(mt.paintClaudeSlider)) {
       mt.paintClaudeSlider(ctx, pal, prefs.claudeTheme || 'matrix', w, h, fxFlow, fxClock, 0.76, { isLight });
     }
     return { mt, pal, prefs };
@@ -109,10 +96,7 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
 
     const isHidden = typeof document === 'object' && Boolean(document.hidden);
     if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxDelayTimer || (fxTickFn && isHidden) || staticOnly)) {
-      if (staticOnly) {
-        if (fxRaf || fxDelayTimer || fxTickFn) stopFxLoop();
-        paintFxFrame(canvas, model, true);
-      }
+      if (staticOnly) { if (fxRaf || fxDelayTimer || fxTickFn) stopFxLoop(); paintFxFrame(canvas, model, true); }
       return;
     }
 
@@ -137,45 +121,26 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
           }
         });
         fxRo.observe(canvas.parentElement || canvas);
-      } catch {
-        fxRo = null;
-      }
+      } catch { fxRo = null; }
     }
 
     const scheduleNextFx = (waitMs) => {
-      if (fxDelayTimer) {
-        clearTimeout(fxDelayTimer);
-        fxDelayTimer = 0;
-      }
+      if (fxDelayTimer) { clearTimeout(fxDelayTimer); fxDelayTimer = 0; }
       fxRaf = 0;
       fxDelayTimer = setTimeout(() => {
         fxDelayTimer = 0;
         if (fxCanvas !== canvas) return;
-        if (disposedNow() || !canvas.isConnected) {
-          stopFxLoop();
-          return;
-        }
-        if (typeof document === 'object' && document.hidden) {
-          fxLastTs = 0;
-          return;
-        }
-        if (!fxRaf) {
-          fxRaf = requestAnimationFrame(tickFx);
-        }
+        if (disposedNow() || !canvas.isConnected) { stopFxLoop(); return; }
+        if (typeof document === 'object' && document.hidden) { fxLastTs = 0; return; }
+        if (!fxRaf) { fxRaf = requestAnimationFrame(tickFx); }
       }, Math.max(4, Math.ceil(waitMs)));
     };
 
     const tickFx = (ts) => {
       fxRaf = 0;
       if (fxCanvas !== canvas) return;
-      if (disposedNow() || !canvas.isConnected) {
-        stopFxLoop();
-        return;
-      }
-      if (typeof document === 'object' && document.hidden) {
-        fxLastTs = 0;
-        return;
-      }
+      if (disposedNow() || !canvas.isConnected) { stopFxLoop(); return; }
+      if (typeof document === 'object' && document.hidden) { fxLastTs = 0; return; }
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
       if (fxFrameCounter % 60 === 0) {
@@ -188,15 +153,13 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
       }
       const rootEl = typeof document === 'object' ? document.documentElement : null;
       const isLiteOrWin = Boolean(
-        rootEl && (rootEl.getAttribute('data-agy-platform') === 'win32' || rootEl.getAttribute('data-agy-perf') === 'lite')
+        rootEl && (readAttr(rootEl, ATTR_AGY_PLATFORM) === 'win32' || readAttr(rootEl, ATTR_AGY_PERF) === 'lite')
       );
       const minInterval = curMotion === 'reduced' || isLiteOrWin ? 48 : 33;
       const nowTs =
-        typeof ts === 'number' && ts > 0
+        isNumeric(ts) && ts > 0
           ? ts
-          : typeof performance === 'object' && typeof performance.now === 'function'
-            ? performance.now()
-            : Date.now();
+          : typeof performance === 'object' && isCallable(performance.now) ? performance.now() : Date.now();
       if (fxLastDrawTs > 0 && nowTs - fxLastDrawTs < minInterval) {
         scheduleNextFx(minInterval - (nowTs - fxLastDrawTs));
         return;
@@ -212,31 +175,18 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
       scheduleNextFx(minInterval);
     };
     fxTickFn = tickFx;
-    if (typeof document === 'object' && document.hidden) {
-      fxRaf = 0;
-    } else {
-      fxRaf = requestAnimationFrame(tickFx);
-    }
+    if (typeof document === 'object' && document.hidden) { fxRaf = 0; } else { fxRaf = requestAnimationFrame(tickFx); }
   }
 
   const onVisibilityChange = () => {
     if (disposedNow()) return;
     if (document.hidden) {
-      if (fxDelayTimer) {
-        clearTimeout(fxDelayTimer);
-        fxDelayTimer = 0;
-      }
-      if (fxRaf && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(fxRaf);
-        fxRaf = 0;
-      }
+      if (fxDelayTimer) { clearTimeout(fxDelayTimer); fxDelayTimer = 0; }
+      if (fxRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(fxRaf); fxRaf = 0; }
       fxLastTs = 0;
       return;
     }
-    if (fxCanvas && !fxCanvas.isConnected) {
-      stopFxLoop();
-      return;
-    }
+    if (fxCanvas && !fxCanvas.isConnected) { stopFxLoop(); return; }
     if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && !fxDelayTimer && typeof requestAnimationFrame === 'function') {
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
@@ -252,20 +202,16 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
     }
   };
 
-  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('visibilitychange', onVisibilityChange);
+  if (hasDocument() && isCallable(document.addEventListener)) {
+    bindEvent(document, 'visibilitychange', onVisibilityChange);
   }
 
   function dispose() {
     stopFxLoop();
-    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (hasDocument() && isCallable(document.removeEventListener)) {
+      unbindEvent(document, 'visibilitychange', onVisibilityChange);
     }
   }
 
-  return {
-    startFxLoop,
-    stopFxLoop,
-    dispose,
-  };
+  return { startFxLoop, stopFxLoop, dispose };
 }

@@ -1,3 +1,5 @@
+import { isArray, isRecord, trimText } from '../../studio/core/env.mjs';
+import { dropAttr, elementById, nearest, pageElement, pageElements, writeAttr, ATTR_AG_CJK_SCALE, ATTR_AG_UX_LANG, ATTR_ARIA_EXPANDED, SEL_SETTINGS_SIDEBAR } from '../../studio/core/dom.mjs';
 /* global ctx */
 import { createMagaKernel } from '../../studio/core/kernel.mjs';
 import { createDesktopMetrics } from '../../studio/core/metrics-bus.mjs';
@@ -29,12 +31,10 @@ function mountDesktop(context) {
     console.warn('[AGY Studio] Studio CSS missing or disabled (customCss=false); keeping native Antigravity UI.');
   }
 
-  if (docRoot && rt.origDocLang !== 'zh-CN') {
-    docRoot.setAttribute('lang', 'zh-CN');
-  }
+  if (docRoot && rt.origDocLang !== 'zh-CN') { writeAttr(docRoot, 'lang', 'zh-CN'); }
   if (docRoot) {
-    docRoot.setAttribute('data-ag-ux-lang', FEAT.i18n ? 'zh' : 'en');
-    docRoot.setAttribute('data-ag-cjk-scale', rt.getCjkScale());
+    writeAttr(docRoot, ATTR_AG_UX_LANG, FEAT.i18n ? 'zh' : 'en');
+    writeAttr(docRoot, ATTR_AG_CJK_SCALE, rt.getCjkScale());
   }
 
   const modelApi = createModelApi(rt);
@@ -64,31 +64,20 @@ function mountDesktop(context) {
   function syncByTopics(topicSetOrArray) {
     if (rtState.disposed) return;
     const topics =
-      topicSetOrArray instanceof Set
-        ? topicSetOrArray
-        : new Set(Array.isArray(topicSetOrArray) ? topicSetOrArray : ['all']);
-    if (!topics.size || topics.has('all')) {
-      syncStepStream();
-      return;
-    }
+      topicSetOrArray instanceof Set ? topicSetOrArray : new Set(isArray(topicSetOrArray) ? topicSetOrArray : ['all']);
+    if (!topics.size || topics.has('all')) { syncStepStream(); return; }
     rtState.lastSyncTs = Date.now();
     if (!studioCssReady) return;
     const isRoute = topics.has('route');
-    if (topics.has('stream')) {
-      stepStream.sync();
-    } else if (topics.has('composer') || topics.has('metrics')) {
+    if (topics.has('stream')) { stepStream.sync(); } else if (topics.has('composer') || topics.has('metrics')) {
       stepStream.syncCustomDomFlags({ composerOnly: true });
     }
-    if (topics.has('composer') || topics.has('metrics') || isRoute) {
-      metricsQuota.sync();
-    }
+    if (topics.has('composer') || topics.has('metrics') || isRoute) { metricsQuota.sync(); }
     if (topics.has('sidebar') || isRoute) {
       sidebarRecents.syncSidebarEnhancements();
       projects.syncProjectsWorkspace();
     }
-    if (topics.has('overview') || isRoute) {
-      overviewPanel.syncOverviewPanel(false);
-    }
+    if (topics.has('overview') || isRoute) { overviewPanel.syncOverviewPanel(false); }
   }
 
   function handleImmediateMutation(mutations) {
@@ -100,26 +89,19 @@ function mountDesktop(context) {
       if (m.type === 'attributes') {
         const t = m.target;
         if (!t || !t.getAttribute) continue;
-        if (m.attributeName === 'aria-expanded') {
-          stepStream.handleAriaExpandedMutation(t);
-        } else if (m.attributeName === 'class') {
-          if (!rt.isOwnNode(t) && t.closest && t.closest(rt.CLASS_WATCH_SEL)) {
+        if (m.attributeName === ATTR_ARIA_EXPANDED) { stepStream.handleAriaExpandedMutation(t); } else if (m.attributeName === 'class') {
+          if (!rt.isOwnNode(t) && t.closest && nearest(t, rt.CLASS_WATCH_SEL)) {
             stepStream.invalidateCachesForNode(t);
           }
         }
       } else if (m.type === 'childList') {
         if (!rt.isOwnChildListMutation(m)) {
           sawChildList = true;
-          if (m.target) {
-            childListTargets.push(m.target);
-            stepStream.invalidateCachesForNode(m.target);
-          }
+          if (m.target) { childListTargets.push(m.target); stepStream.invalidateCachesForNode(m.target); }
           if (m.addedNodes && m.addedNodes.length) {
             for (let j = 0; j < m.addedNodes.length; j++) {
               const added = m.addedNodes[j];
-              if (added && added.nodeType === 1) {
-                stepStream.reconcileToolGroupButtons(added);
-              }
+              if (added && added.nodeType === 1) { stepStream.reconcileToolGroupButtons(added); }
             }
           }
         }
@@ -127,8 +109,8 @@ function mountDesktop(context) {
     }
     /* Synchronously translate & reconcile Settings in the microtask BEFORE Frame 0 paints */
     if (!sawChildList) return;
-    const sidebar = document.querySelector('[data-testid="settings-sidebar"]');
-    const root = sidebar?.closest('[role="dialog"], [data-split-root]') || sidebar?.parentElement;
+    const sidebar = pageElement(SEL_SETTINGS_SIDEBAR);
+    const root = nearest(sidebar, '[role="dialog"], [data-split-root]') || sidebar?.parentElement;
     if (sidebar !== rt.settingsHost.getSidebarRef() ||
         (root && childListTargets.some((node) => root.contains(node) || node.contains(root)))) {
       if (root && FEAT.i18n) i18n.uxTranslateSubtree(root);
@@ -137,16 +119,15 @@ function mountDesktop(context) {
   }
 
   function prepareBody() {
-    const staleThemeToggle = document.getElementById('ag-claude-topbar-theme');
+    const staleThemeToggle = elementById('ag-claude-topbar-theme');
     if (staleThemeToggle) staleThemeToggle.remove();
-    document.querySelectorAll('[data-ag-todo-dock], [data-ag-todo-mount]').forEach((el) => el.remove());
-    document
-      .querySelectorAll('[data-ag-todo-primary], [data-ag-todo-merged], [data-ag-todo-empty-wrap], [data-ag-todo-marker-line]')
+    pageElements('[data-ag-todo-dock], [data-ag-todo-mount]').forEach((el) => el.remove());
+    pageElements('[data-ag-todo-primary], [data-ag-todo-merged], [data-ag-todo-empty-wrap], [data-ag-todo-marker-line]')
       .forEach((el) => {
-        el.removeAttribute('data-ag-todo-primary');
-        el.removeAttribute('data-ag-todo-merged');
-        el.removeAttribute('data-ag-todo-empty-wrap');
-        el.removeAttribute('data-ag-todo-marker-line');
+        dropAttr(el, 'data-ag-todo-primary');
+        dropAttr(el, 'data-ag-todo-merged');
+        dropAttr(el, 'data-ag-todo-empty-wrap');
+        dropAttr(el, 'data-ag-todo-marker-line');
       });
     i18n.applyUiI18nState(FEAT.i18n);
   }
@@ -193,10 +174,7 @@ function mountDesktop(context) {
       for (const [modKey, featKey] of Object.entries(rt.BRIDGED_MOD_FEAT_MAP)) {
         modules[modKey] = Boolean(FEAT[featKey]);
       }
-      return {
-        modules,
-        cjkFontScale: rt.getCjkScale(),
-      };
+      return { modules, cjkFontScale: rt.getCjkScale() };
     },
     setModule(modKey, nextBool) {
       const featKey = rt.BRIDGED_MOD_FEAT_MAP[modKey];
@@ -220,8 +198,8 @@ function mountDesktop(context) {
     launchMilestoneHandoffChat: projects.launchMilestoneHandoffChat,
     showProjectsFloatingNotice: projects.showProjectsFloatingNotice,
     renameConversation(cid, title) {
-      const cleanId = String(cid || '').trim();
-      const cleanTitle = String(title || '').trim().slice(0, 120);
+      const cleanId = trimText(cid);
+      const cleanTitle = trimText(title).slice(0, 120);
       if (!cleanId || !cleanTitle) return Promise.resolve(false);
       return sidebarRecents.mutateRecentConversationAnnotation(
         cleanId,
@@ -230,7 +208,7 @@ function mountDesktop(context) {
       );
     },
     archiveConversation(cid, archived = true) {
-      const cleanId = String(cid || '').trim();
+      const cleanId = trimText(cid);
       if (!cleanId) return Promise.resolve(false);
       return sidebarRecents.mutateRecentConversationAnnotation(
         cleanId,
@@ -239,17 +217,17 @@ function mountDesktop(context) {
       );
     },
     getConversationInfo(cid) {
-      const cleanId = String(cid || '').trim();
+      const cleanId = trimText(cid);
       if (!cleanId) return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };
       const bindings = sidebarRecents.findSidebarBindings?.();
       const summaries = bindings?.store?.getState?.()?.trajectorySummaries?.summaries;
-      if (!summaries || typeof summaries !== 'object') {
+      if (!isRecord(summaries)) {
         return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };
       }
       const sum = summaries[cleanId];
       if (!sum) return { storeReady: true, exists: false, archived: false, title: '', customTitle: '' };
-      const customTitle = String(sum?.annotations?.title || '').trim();
-      const summaryTitle = String(sum?.summary || '').trim();
+      const customTitle = trimText(sum?.annotations?.title);
+      const summaryTitle = trimText(sum?.summary);
       return {
         storeReady: true,
         exists: true,
@@ -267,10 +245,7 @@ function mountDesktop(context) {
     if (studioCssReady) disposeStudio = registerStudio(rt, window.__agyStudio);
     rt.metrics.start();
     kernel.start();
-    if (document.hidden) {
-      syncStepStream();
-      rt.settingsHost?.reconcileSettingsPanel();
-    }
+    if (document.hidden) { syncStepStream(); rt.settingsHost?.reconcileSettingsPanel(); }
     window.__ag_custom_js_mounted = true;
     if (window.__AG_ENABLE_TEST_HOOKS__) {
       window.__t = {

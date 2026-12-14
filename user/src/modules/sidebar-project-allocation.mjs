@@ -1,3 +1,4 @@
+import { asList, isFiniteNumber } from '../../../studio/core/env.mjs';
 import { pickDominantRunningSubkind } from './sidebar-status.mjs';
 
 const RECENT_ACTIVE_WINDOW_SEC = 24 * 3600;
@@ -23,9 +24,7 @@ function summarizeChatStatuses(chats, pickDominant = pickDominantRunningSubkind)
     } else if (kind === 'running') {
       running += 1;
       runSubkinds.push(c.status.subkind || 'orbit');
-    } else if (kind === 'unread') {
-      unread += 1;
-    }
+    } else if (kind === 'unread') { unread += 1; }
   }
   return { pending, pendingSubkind, running, runningSubkind: running > 0 ? pickDominant(runSubkinds) : '', unread };
 }
@@ -33,7 +32,7 @@ function summarizeChatStatuses(chats, pickDominant = pickDominantRunningSubkind)
 const emptyStatus = () => ({ pending: 0, pendingSubkind: null, running: 0, runningSubkind: '', unread: 0 });
 
 function selectVisibleChatsWithPriority(chats, limit, activeId) {
-  const list = Array.isArray(chats) ? chats : [];
+  const list = asList(chats);
   const k = Math.min(list.length, Math.max(0, limit));
   if (k <= 0) return [];
   if (k >= list.length) return list.slice();
@@ -62,8 +61,7 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
       const kind = c?.status?.kind;
       if (kind === 'pending') pendingCount += 1;
       else if (kind === 'running') runningCount += 1;
-      else if (kind === 'unread') unreadCount += 1;
-      else if (isRecent(c)) recentIdleCount += 1;
+      else if (kind === 'unread') unreadCount += 1; else if (isRecent(c)) recentIdleCount += 1;
     }
     const maxForProj = Math.min(p.chats.length, perCap);
     const urgentCount = pendingCount + runningCount;
@@ -85,8 +83,7 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
 
   const byUrgency = profiles.slice().sort(
     (a, b) =>
-      (b.pendingCount > 0 ? 1 : 0) - (a.pendingCount > 0 ? 1 : 0) ||
-      b.urgentCount - a.urgentCount ||
+      (b.pendingCount > 0 ? 1 : 0) - (a.pendingCount > 0 ? 1 : 0) || b.urgentCount - a.urgentCount ||
       b.unreadCount - a.unreadCount ||
       b.latestUpdatedAt - a.latestUpdatedAt ||
       a.displayIdx - b.displayIdx
@@ -100,10 +97,7 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
   const grantOne = (ordered, pred, bounded = true) => {
     for (const p of ordered) {
       if (bounded && used >= totCap) break;
-      if (pred(p) && !(allocMap.get(p.id) || 0)) {
-        allocMap.set(p.id, 1);
-        used += 1;
-      }
+      if (pred(p) && !(allocMap.get(p.id) || 0)) { allocMap.set(p.id, 1); used += 1; }
     }
   };
   const roundRobinFill = (ordered, targetOf) => {
@@ -141,20 +135,16 @@ function allocateExpandedProjects(eligible, { perCap, totCap, activeId = '', now
   if (activeId) {
     const activeProj = profiles.find((p) => p.hasActiveId);
     if (activeProj && !(allocMap.get(activeProj.id) || 0)) {
-      if (used >= totCap && Number.isFinite(totCap)) {
+      if (used >= totCap && isFiniteNumber(totCap)) {
         const donor = profiles
           .filter((p) => p.id !== activeProj.id && (allocMap.get(p.id) || 0) > p.urgentCount)
           .sort(
             (a, b) =>
-              a.activityScore - b.activityScore ||
-              a.latestUpdatedAt - b.latestUpdatedAt ||
+              a.activityScore - b.activityScore || a.latestUpdatedAt - b.latestUpdatedAt ||
               (allocMap.get(b.id) || 0) - (allocMap.get(a.id) || 0) ||
               b.displayIdx - a.displayIdx
           )[0];
-        if (donor) {
-          allocMap.set(donor.id, (allocMap.get(donor.id) || 0) - 1);
-          used -= 1;
-        }
+        if (donor) { allocMap.set(donor.id, (allocMap.get(donor.id) || 0) - 1); used -= 1; }
       }
       allocMap.set(activeProj.id, 1);
       used += 1;

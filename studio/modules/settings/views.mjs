@@ -1,45 +1,23 @@
 /**
  * Pure-DOM View Entrypoints & Orchestration Helpers for AGY Studio Settings (L1 Overview -> L2/L3 Drill-down Pages).
  */
+import { actionButton, classDiv, classSpan, UI_AGY_MS_ROW_DESC, UI_AGY_MS_ROW_TEXT, UI_AGY_MS_ROW_TITLE } from '../../core/dom.mjs';
+import { asList, isCallable, isString } from '../../core/env.mjs';
+import { settingsElement } from './ui-primitives.mjs';
 import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
 import {
-  TIER_NAMES,
-  TIER_ORDER,
-  createBackIcon,
-  createCategoryIcon,
-  createChevRightIcon,
-  createCloseIcon,
+  TIER_NAMES, TIER_ORDER, createBackIcon, createCategoryIcon, createChevRightIcon, createCloseIcon,
 } from './constants.mjs';
 import { getRemoteL1Summary, renderL2Remote } from './remote-view.mjs';
 import {
-  SHARED_3D_TAIL,
-  mapLocalizedOptions,
-  percentOptions,
-  pickReviewModel,
-  renderActionBtn,
-  renderCard,
-  renderDescRow,
-  renderDrillRow,
-  renderOptGroup,
-  renderSectionL,
-  renderSegRow,
-  renderSegRowL,
-  renderStackRow,
-  renderSwitchList,
-  renderSwitchRow,
-  renderToolbar,
-  renderTools,
+  SHARED_3D_TAIL, mapLocalizedOptions, percentOptions, pickReviewModel, renderActionBtn, renderCard, renderDescRow,
+  renderDrillRow, renderOptGroup, renderSectionL, renderSegRow, renderSegRowL, renderStackRow, renderSwitchList,
+  renderSwitchRow, renderToolbar, renderTools,
 } from './ui-primitives.mjs';
 import { renderUpdateCard } from './update-view.mjs';
 import {
-  formatCompactionSummary,
-  formatReviewSummary,
-  formatReviewerLabel,
-  renderAutonomyProfileSection,
-  renderCodexStatusRow,
-  renderL3AutoCompact,
-  renderL3Codex,
-  renderL3OpusGate,
+  formatCompactionSummary, formatReviewSummary, formatReviewerLabel, renderAutonomyProfileSection, renderCodexStatusRow,
+  renderL3AutoCompact, renderL3Codex, renderL3OpusGate,
 } from './views-autonomy.mjs';
 import { renderL2Workspace, renderL3AiSuggestions, renderL3GitWorkflow } from './views-workspace.mjs';
 import { getAppearanceEntrySummary, renderL3AppearanceStudio } from './views-appearance.mjs';
@@ -73,11 +51,7 @@ const STEP_MODE_OPTIONS = [
   ['compact', '紧凑折叠', 'Compact'],
   ['verbose', '全量详细', 'Verbose'],
 ];
-const MOTION_OPTIONS = [
-  ['full', '完整', 'Full'],
-  ['reduced', '精简', 'Reduced'],
-  ['off', '关闭', 'Off'],
-];
+const MOTION_OPTIONS = [['full', '完整', 'Full'], ['reduced', '精简', 'Reduced'], ['off', '关闭', 'Off']];
 const optionLabel = (opts, val, L) => {
   const hit = opts.find((o) => o[0] === val) || opts[0];
   return L(hit[1], hit[2]);
@@ -120,7 +94,7 @@ export function getViewMeta(view, L, parentView = '') {
 }
 
 export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
-  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const span = settingsElement(doc, 'span', true);
   const btn = (a, lbl, cls = '', attrs = {}) => renderActionBtn(a, lbl, cls, attrs, doc);
   const execVal = studioPrefs.getHostPref('orchestratorExecutorModel');
   const modelsSummary = `${formatReviewerLabel(pickReviewModel(p), L)} · ${getHostExecutorSummary(catalog, execVal, L)}`;
@@ -146,16 +120,14 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   ];
 
   const catButtons = cats.map(([id, title, desc, sum]) =>
-    h(
-      'button',
-      { type: 'button', className: 'agy-ms-cat', 'data-ms-nav': id, doc },
+    actionButton(h, { className: 'agy-ms-cat', 'data-ms-nav': id, doc },
       span(
         'agy-ms-cat-main',
         span('agy-ms-cat-ico', createCategoryIcon(id, doc)),
         span(
-          'agy-ms-row-text',
-          span({ className: 'agy-ms-row-title', style: { display: 'block' } }, title),
-          span({ className: 'agy-ms-row-desc', style: { display: 'block' } }, desc)
+          UI_AGY_MS_ROW_TEXT,
+          span({ className: UI_AGY_MS_ROW_TITLE, style: { display: 'block' } }, title),
+          span({ className: UI_AGY_MS_ROW_DESC, style: { display: 'block' } }, desc)
         )
       ),
       span('agy-ms-drill-end', span('agy-ms-summary', sum), createChevRightIcon(doc))
@@ -163,9 +135,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   );
 
   const resetConfirm = state.resetArmed
-    ? h(
-        'div',
-        { className: 'agy-ms-reset-confirm', doc },
+    ? classDiv(h, 'agy-ms-reset-confirm', doc,
         span('', L('确认恢复 AGY Studio 设置、外观与步骤显示为默认？（外部密钥保留）', 'Reset AGY Studio preferences, appearance & step display? Saved keys are kept.')),
         span({ style: { display: 'inline-flex', gap: '6px', flexShrink: '0' } }, btn('reset-cancel', L('取消', 'Cancel')), btn('reset-confirm', L('确认重置', 'Confirm Reset'), 'is-danger-solid'))
       )
@@ -193,9 +163,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
       '', doc
     ),
     renderUpdateCard(state, L, doc),
-    h(
-      'div',
-      { className: 'agy-ms-foot-meta', doc },
+    classDiv(h, 'agy-ms-foot-meta', doc,
       span('', `AGY Studio${verLabel}`),
       span('', L('常规设置自动保存，表单与部分规范需保存或重启生效', 'General preferences save automatically; some forms and rules apply after save or restart'))
     )
@@ -223,7 +191,7 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
 
   const tierCount = Object.keys(p.defaultTierByFamily || {}).length;
   const catalogNames = new Set((catalog.families || []).map((f) => f.displayName));
-  const storedHidden = Array.isArray(p.hiddenModels) ? p.hiddenModels : [];
+  const storedHidden = asList(p.hiddenModels);
   const activeHidden = catalogNames.size ? storedHidden.filter((n) => catalogNames.has(n)).length : storedHidden.length;
   const hiddenSum = p.customizeModelList
     ? L(`隐藏 ${activeHidden} 项`, `${activeHidden} hidden`)
@@ -307,13 +275,13 @@ export function renderL3ModelsTheme(p, { state = {}, L, renderCapsulePreview, do
 
   const activeTabNodes = activeStudioTab === 'slider' ? sliderTabNodes : activeStudioTab === 'orch' ? orchTabNodes : capsuleTabNodes;
   const tabBtn = (id, label) =>
-    h('button', { doc, type: 'button', className: 'agy-ms-tab', role: 'tab', 'data-ms-studio-tab': id, 'aria-selected': activeStudioTab === id ? 'true' : 'false' }, label);
+    actionButton(h, { doc, className: 'agy-ms-tab', role: 'tab', 'data-ms-studio-tab': id, 'aria-selected': activeStudioTab === id ? 'true' : 'false' }, label);
 
   return renderSectionL(
     L, '胶囊与视觉主题', 'Capsule & visual themes',
     [
-      typeof renderCapsulePreview === 'function' ? renderCapsulePreview(p, doc) : null,
-      h('div', { className: 'agy-ms-card-tabs', doc }, h('div', { className: 'agy-ms-tabs is-3', role: 'tablist', 'aria-label': L('胶囊与主题分页', 'Capsule & theme tabs'), doc }, tabBtn('capsule', L('胶囊显示', 'Capsule')), tabBtn('slider', L('滑条样式', 'Slider')), tabBtn('orch', 'Orchestrator'))),
+      isCallable(renderCapsulePreview) ? renderCapsulePreview(p, doc) : null,
+      classDiv(h, 'agy-ms-card-tabs', doc, h('div', { className: 'agy-ms-tabs is-3', role: 'tablist', 'aria-label': L('胶囊与主题分页', 'Capsule & theme tabs'), doc }, tabBtn('capsule', L('胶囊显示', 'Capsule')), tabBtn('slider', L('滑条样式', 'Slider')), tabBtn('orch', 'Orchestrator'))),
       activeTabNodes,
     ],
     '', doc
@@ -330,7 +298,7 @@ export function renderL3ModelTiers(p, catalog, { L, doc }) {
     const seenTiers = new Set(fam.items.map((i) => i.tier).filter(Boolean));
     const tiers = TIER_ORDER.filter((t) => seenTiers.has(t));
     const curTier =
-      (typeof tierMap[fam.name] === 'string' && seenTiers.has(tierMap[fam.name].toLowerCase()) ? tierMap[fam.name].toLowerCase() : '') ||
+      (isString(tierMap[fam.name]) && seenTiers.has(tierMap[fam.name].toLowerCase()) ? tierMap[fam.name].toLowerCase() : '') ||
       (/\bneon\b/i.test(fam.name) && seenTiers.has('high') ? 'high' : seenTiers.has('medium') ? 'medium' : tiers[0]);
     return renderSegRow(fam.name, 'tier', fam.name, '', tiers.map((t) => [t, TIER_NAMES[t] || t]), curTier, true, doc);
   });
@@ -345,11 +313,9 @@ export function renderL3HiddenModels(p, catalog, { L, doc }) {
     ? allFamilies.map((fam) => {
         const key = fam.displayName;
         const isHidden = hiddenSet.has(key);
-        return h(
-          'button',
-          { doc, type: 'button', className: 'agy-ms-model-item', 'data-ms-hide-model': key, 'aria-pressed': isHidden ? 'true' : 'false' },
+        return actionButton(h, { doc, className: 'agy-ms-model-item', 'data-ms-hide-model': key, 'aria-pressed': isHidden ? 'true' : 'false' },
           h('span', { style: { minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, doc }, key),
-          h('span', { className: 'agy-ms-model-badge', doc }, isHidden ? (p.customizeModelList ? L('已隐藏', 'Hidden') : L('已勾选', 'Selected')) : L('显示中', 'Visible'))
+          classSpan(h, 'agy-ms-model-badge', doc, isHidden ? (p.customizeModelList ? L('已隐藏', 'Hidden') : L('已勾选', 'Selected')) : L('显示中', 'Visible'))
         );
       })
     : [renderDescRow(L('暂无模型目录，请先打开任意对话视图。', 'No model list cached yet. Open any chat first.'), doc)];
@@ -366,8 +332,8 @@ export function renderL3HiddenModels(p, catalog, { L, doc }) {
 }
 
 export function renderStepStreamPreview(mode, hideThinking, L, doc) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
-  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span', true);
   const normMode = mode === 'compact' || mode === 'verbose' ? mode : 'inline';
   const modeSub = optionLabel(STEP_MODE_OPTIONS, normMode, L);
   const thinkEl = !hideThinking && normMode !== 'compact'
@@ -443,18 +409,18 @@ export function renderL2Appearance(p, base, { L, doc }) {
 }
 
 export function renderSettingsHeader(meta, { canBack, mode, toastText, toastTone, toastVisible, L, doc }) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
   return div(
     'agy-ms-header',
     div(
       'agy-ms-header-left',
-      canBack ? h('button', { type: 'button', className: 'agy-ms-back', 'data-ms-action': 'back', doc }, createBackIcon(doc), h('span', { doc }, L('返回', 'Back'))) : null,
+      canBack ? actionButton(h, { className: 'agy-ms-back', 'data-ms-action': 'back', doc }, createBackIcon(doc), h('span', { doc }, L('返回', 'Back'))) : null,
       div({ style: { minWidth: '0' } }, canBack && meta.parent ? div('agy-ms-crumb', meta.parent) : null, h('h2', { className: 'agy-ms-title', doc }, meta.title))
     ),
     div(
       'agy-ms-header-right',
       h('span', { doc, className: 'agy-ms-toast', role: 'status', 'aria-live': 'polite', 'data-tone': toastTone, 'data-visible': toastVisible ? '1' : '0' }, toastText),
-      mode === 'drawer' ? h('button', { doc, type: 'button', className: 'agy-ms-close', 'data-ms-action': 'close-drawer', 'aria-label': L('关闭设置', 'Close settings') }, createCloseIcon(doc)) : null
+      mode === 'drawer' ? actionButton(h, { doc, className: 'agy-ms-close', 'data-ms-action': 'close-drawer', 'aria-label': L('关闭设置', 'Close settings') }, createCloseIcon(doc)) : null
     )
   );
 }

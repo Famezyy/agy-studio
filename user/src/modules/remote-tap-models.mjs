@@ -1,15 +1,19 @@
 /**
  * Model catalog & selection helpers for Remote Tap.
- * Zero MutationObserver, zero DOM mutations.
+ * zero DOM mutations.
  */
-import { sanitizeSlashCommands, toJsonSafe } from './remote-tap-helpers.mjs';
+import { pageElement, readAttr, ATTR_CASCADE_ID, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE } from '../../../studio/core/dom.mjs';
+import {
+  asList, asText, hasDocument, hasWindow, isArray, isCallable, isFiniteNumber, isNumeric, isString, readText, isRecord,
+} from '../../../studio/core/env.mjs';
+import { sanitizeSlashCommands, toJsonSafe, errorResult } from './remote-tap-helpers.mjs';
 
 const EFFORT_LABEL_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
 const EFFORT_NORM = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'XHigh', max: 'Max' };
 const EFFORT_DISPLAY = { XHigh: 'Extra' };
 
 export function parseEffortSuffix(rawLabel) {
-  const normalized = String(rawLabel || '')
+  const normalized = asText(rawLabel)
     .replace(/编排器\s*\(([^)]+)\)/g, 'Orchestrator ($1)')
     .replace(/\s*\(Extra High\)\s*$/i, ' (XHigh)');
   const m = normalized.match(EFFORT_LABEL_RE);
@@ -18,52 +22,33 @@ export function parseEffortSuffix(rawLabel) {
   return { baseName, effort };
 }
 
-export function formatDisplayEffort(effort) {
-  return (effort && EFFORT_DISPLAY[effort]) || effort || '';
-}
+export function formatDisplayEffort(effort) { return (effort && EFFORT_DISPLAY[effort]) || effort || ''; }
 
 export function readReduxModelOptions(st) {
   const cfgData = st?.userStatus?.cascadeModelConfigData || null;
-  const rawCfgs = Array.isArray(cfgData?.clientModelConfigs) ? cfgData.clientModelConfigs : [];
+  const rawCfgs = asList(cfgData?.clientModelConfigs);
   const modelOptions = [];
   for (const c of rawCfgs) {
     if (!c || !c.label) continue;
     const val = c.modelOrAlias?.choice ? c.modelOrAlias.choice.value : c.value;
     if (val === undefined || val === null) continue;
     modelOptions.push({
-      label: String(c.label),
-      value: val,
-      modelId: String(c.modelId || ''),
-      disabled: Boolean(c.disabled),
-      customLabel: '',
+      label: String(c.label), value: val, modelId: asText(c.modelId), disabled: Boolean(c.disabled), customLabel: '',
     });
   }
-  const rawCustom = Array.isArray(st?.customModels?.models)
-    ? st.customModels.models
-    : Array.isArray(st?.customModels)
-      ? st.customModels
-      : [];
+  const rawCustom = isArray(st?.customModels?.models) ? st.customModels.models : asList(st?.customModels);
   const customModels = [];
   for (const c of rawCustom) {
     if (!c || !c.label || c.value === undefined || c.value === null) continue;
     customModels.push({
-      label: String(c.label),
-      value: c.value,
-      modelId: String(c.modelId || ''),
-      disabled: Boolean(c.disabled),
+      label: String(c.label), value: c.value, modelId: asText(c.modelId), disabled: Boolean(c.disabled),
       customLabel: String(c.label),
     });
   }
   return { modelOptions, customModels };
 }
 
-export function createTapModelController({
-  modelApi,
-  locateHandles,
-  safeCall,
-  discoverSlashCommandItems,
-  uuidRe,
-}) {
+export function createTapModelController({ modelApi, locateHandles, safeCall, discoverSlashCommandItems, uuidRe }) {
   function normalizeModelCatalog(store, cid = '') {
     const st = safeCall(() => store.getState()) || {};
     const api = safeCall(() => modelApi?.discoverModelSelectorApi?.()) || null;
@@ -77,11 +62,11 @@ export function createTapModelController({
 
     let fallbackSelected = null;
 
-    if (api && typeof modelApi?.buildModelCatalog === 'function') {
+    if (api && isCallable(modelApi?.buildModelCatalog)) {
       const cat = safeCall(() => modelApi.buildModelCatalog(api));
-      if (cat && (Array.isArray(cat.primaryFamilies) || Array.isArray(cat.moreFamilies))) {
+      if (cat && (isArray(cat.primaryFamilies) || isArray(cat.moreFamilies))) {
         const pushFamily = (fam, group) => {
-          if (!fam || !Array.isArray(fam.variants) || !fam.variants.length) return;
+          if (!fam || !isArray(fam.variants) || !fam.variants.length) return;
           const variants = [];
           for (const v of fam.variants) {
             const opt = v?.opt;
@@ -93,9 +78,9 @@ export function createTapModelController({
               displayEffort: formatDisplayEffort(effort),
               label: String(plannerOpt?.label || opt.label || fam.baseName),
               value: toJsonSafe(opt.value),
-              customLabel: String(opt.customLabel || ''),
+              customLabel: asText(opt.customLabel),
               plannerValue: plannerOpt && plannerOpt.value !== undefined ? toJsonSafe(plannerOpt.value) : null,
-              modelId: String(plannerOpt?.modelId || opt.modelId || ''),
+              modelId: asText(plannerOpt?.modelId || opt.modelId),
             });
           }
           if (variants.length > 0) {
@@ -117,12 +102,12 @@ export function createTapModelController({
           const eff = cat.activeVariant.effort || null;
           fallbackSelected = {
             label: String(ap?.label || ao.label || cat.activeFamily.baseName),
-            baseName: String(cat.activeFamily.baseName || ''),
+            baseName: asText(cat.activeFamily.baseName),
             effort: eff,
             displayEffort: formatDisplayEffort(eff),
             value: toJsonSafe(ao.value),
-            customLabel: String(ao.customLabel || ''),
-            modelId: String(ap?.modelId || ao.modelId || ''),
+            customLabel: asText(ao.customLabel),
+            modelId: asText(ap?.modelId || ao.modelId),
             isOrchestrator: Boolean(cat.activeFamily.isOrchestratorFamily),
             plannerValue: ap && ap.value !== undefined ? toJsonSafe(ap.value) : null,
             plannerLabel: ap?.label ? String(ap.label) : '',
@@ -160,9 +145,9 @@ export function createTapModelController({
     }
 
     let selected = null;
-    const convModelVal = convPick && typeof convPick === 'object' ? convPick.model : convPick;
-    const convCustomLbl = convPick && typeof convPick === 'object' ? String(convPick.customLabel || '') : '';
-    const convOrchVal = convOrch && typeof convOrch === 'object' ? convOrch.model : convOrch;
+    const convModelVal = isRecord(convPick) ? convPick.model : convPick;
+    const convCustomLbl = isRecord(convPick) ? asText(convPick.customLabel) : '';
+    const convOrchVal = isRecord(convOrch) ? convOrch.model : convOrch;
 
     if (convModelVal !== undefined && convModelVal !== null) {
       for (const fam of familiesOut) {
@@ -170,10 +155,7 @@ export function createTapModelController({
           const valMatch = v.value === convModelVal || String(v.value) === String(convModelVal);
           const customOk = !convCustomLbl || v.customLabel === convCustomLbl || v.label === convCustomLbl;
           const plannerOk =
-            !fam.isOrchestrator ||
-            convOrchVal === undefined ||
-            convOrchVal === null ||
-            convOrchVal === 0 ||
+            !fam.isOrchestrator || convOrchVal === undefined || convOrchVal === null || convOrchVal === 0 ||
             v.plannerValue === convOrchVal ||
             String(v.plannerValue) === String(convOrchVal);
           if (valMatch && customOk && plannerOk) {
@@ -197,9 +179,7 @@ export function createTapModelController({
     }
 
     if (!selected) {
-      if (fallbackSelected) {
-        selected = fallbackSelected;
-      } else if (familiesOut.length > 0 && familiesOut[0].variants.length > 0) {
+      if (fallbackSelected) { selected = fallbackSelected; } else if (familiesOut.length > 0 && familiesOut[0].variants.length > 0) {
         const f0 = familiesOut[0];
         const v0 = f0.variants[0];
         selected = {
@@ -217,61 +197,49 @@ export function createTapModelController({
       }
     }
 
-    return {
-      ok: true,
-      cascadeId: cid || '',
-      selected,
-      families: familiesOut,
-    };
+    return { ok: true, cascadeId: cid || '', selected, families: familiesOut };
   }
 
   function listModels(payload = {}) {
-    const rawCid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-    if (rawCid && !uuidRe.test(rawCid)) {
-      return { ok: false, error: 'invalid_cascade_id' };
-    }
+    const rawCid = readText(payload?.cascadeId);
+    if (rawCid && !uuidRe.test(rawCid)) { return errorResult('invalid_cascade_id'); }
     let { store } = locateHandles();
     if (!store) ({ store } = locateHandles(true));
-    if (!store) return { ok: false, error: 'store_unavailable' };
+    if (!store) return errorResult('store_unavailable');
     const catalog = normalizeModelCatalog(store, rawCid);
-    return {
-      ...catalog,
-      slashCommands: sanitizeSlashCommands(discoverSlashCommandItems()),
-    };
+    return { ...catalog, slashCommands: sanitizeSlashCommands(discoverSlashCommandItems()) };
   }
 
   function selectModel(payload = {}) {
-    const rawCid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-    if (rawCid && !uuidRe.test(rawCid)) {
-      return { ok: false, error: 'invalid_cascade_id' };
-    }
+    const rawCid = readText(payload?.cascadeId);
+    if (rawCid && !uuidRe.test(rawCid)) { return errorResult('invalid_cascade_id'); }
     const targetModel = payload?.model;
     const validTarget =
-      (typeof targetModel === 'number' && Number.isFinite(targetModel)) ||
-      (typeof targetModel === 'string' && targetModel.trim().length > 0 && targetModel.trim().length <= 128);
-    if (!validTarget) return { ok: false, error: 'invalid_model' };
+      (isNumeric(targetModel) && isFiniteNumber(targetModel)) ||
+      (isString(targetModel) && targetModel.trim().length > 0 && targetModel.trim().length <= 128);
+    if (!validTarget) return errorResult('invalid_model');
 
-    const customLabel = typeof payload?.customLabel === 'string' ? payload.customLabel.trim().slice(0, 128) : '';
+    const customLabel = isString(payload?.customLabel) ? payload.customLabel.trim().slice(0, 128) : '';
     const hasPlanner =
       payload?.plannerModel !== undefined && payload?.plannerModel !== null && payload?.plannerModel !== '';
     const plannerTarget = payload?.plannerModel;
     if (hasPlanner) {
       const validPlanner =
-        (typeof plannerTarget === 'number' && Number.isFinite(plannerTarget)) ||
-        (typeof plannerTarget === 'string' && plannerTarget.trim().length > 0 && plannerTarget.trim().length <= 128);
-      if (!validPlanner) return { ok: false, error: 'invalid_planner_model' };
+        (isNumeric(plannerTarget) && isFiniteNumber(plannerTarget)) ||
+        (isString(plannerTarget) && plannerTarget.trim().length > 0 && plannerTarget.trim().length <= 128);
+      if (!validPlanner) return errorResult('invalid_planner_model');
     }
 
     let { store } = locateHandles();
     if (!store) ({ store } = locateHandles(true));
-    if (!store || typeof store.dispatch !== 'function') return { ok: false, error: 'store_unavailable' };
+    if (!store || !isCallable(store.dispatch)) return errorResult('store_unavailable');
 
     const st = safeCall(() => store.getState()) || {};
     const api = safeCall(() => modelApi?.discoverModelSelectorApi?.()) || null;
     const reduxOpts = readReduxModelOptions(st);
     const allOpts = []
-      .concat(Array.isArray(api?.modelOptions) ? api.modelOptions : reduxOpts.modelOptions)
-      .concat(Array.isArray(api?.customModels) ? api.customModels : reduxOpts.customModels)
+      .concat(isArray(api?.modelOptions) ? api.modelOptions : reduxOpts.modelOptions)
+      .concat(isArray(api?.customModels) ? api.customModels : reduxOpts.customModels)
       .filter((o) => o && !o.disabled);
 
     const findMatch = (val, prefCustom) => {
@@ -287,33 +255,33 @@ export function createTapModelController({
     };
 
     const matched = findMatch(targetModel, customLabel);
-    if (!matched) return { ok: false, error: 'model_not_found' };
+    if (!matched) return errorResult('model_not_found');
 
     let matchedPlanner = null;
     if (hasPlanner) {
-      const plannerPool = Array.isArray(api?.orchestratorPlanners)
+      const plannerPool = isArray(api?.orchestratorPlanners)
         ? api.orchestratorPlanners.filter((o) => o && !o.disabled)
         : allOpts;
       matchedPlanner =
         plannerPool.find(
           (o) => o.value === plannerTarget || String(o.value) === String(plannerTarget) || o.modelId === plannerTarget
         ) || null;
-      if (!matchedPlanner) return { ok: false, error: 'model_not_found' };
+      if (!matchedPlanner) return errorResult('model_not_found');
     }
 
     const selCid =
-      typeof document !== 'undefined'
-        ? document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]')?.getAttribute('data-cascade-id')
+      hasDocument()
+        ? readAttr(pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE), ATTR_CASCADE_ID)
         : '';
     const isActivePane =
       !rawCid ||
-      (typeof window !== 'undefined' &&
-        ((typeof window.location?.pathname === 'string' && window.location.pathname.includes(rawCid)) ||
+      (hasWindow() &&
+        ((isString(window.location?.pathname) && window.location.pathname.includes(rawCid)) ||
           window.__ag_watched_cascade_id === rawCid ||
           selCid === rawCid));
 
     let appliedViaNative = false;
-    if (isActivePane && api && typeof modelApi?.applyModelSelectionOption === 'function') {
+    if (isActivePane && api && isCallable(modelApi?.applyModelSelectionOption)) {
       try {
         modelApi.applyModelSelectionOption(api, matched, matchedPlanner);
         appliedViaNative = true;
@@ -341,12 +309,7 @@ export function createTapModelController({
     }
 
     const catalog = normalizeModelCatalog(store, rawCid);
-    return {
-      ok: true,
-      cascadeId: rawCid || '',
-      selected: catalog.selected,
-      catalog,
-    };
+    return { ok: true, cascadeId: rawCid || '', selected: catalog.selected, catalog };
   }
 
   return { normalizeModelCatalog, listModels, selectModel };

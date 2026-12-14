@@ -1,6 +1,9 @@
+import { UI_AGY_MS_ROW_DESC, UI_AGY_MS_ROW_TEXT, UI_AGY_MS_ROW_TITLE } from '../../core/dom.mjs';
 /**
  * Pure-DOM Views for AGY Studio Settings -> Version & Self-Update Card (L1).
  */
+import { asText, isArray } from '../../core/env.mjs';
+import { settingsElement } from './ui-primitives.mjs';
 import { h } from '../../shared/dom-kit.mjs';
 import { renderActionBtn, renderSection } from './ui-primitives.mjs';
 
@@ -28,9 +31,7 @@ const WORKER_ERR_TEXT = {
 };
 
 const CHANNELS = {
-  prebuilt: ['预编译包', 'Prebuilt'],
-  stable: ['稳定版', 'Stable'],
-  edge: ['开发版 (main)', 'Edge (main)'],
+  prebuilt: ['预编译包', 'Prebuilt'], stable: ['稳定版', 'Stable'], edge: ['开发版 (main)', 'Edge (main)'],
   custom: ['自定义分支', 'Custom branch'],
 };
 
@@ -52,7 +53,7 @@ function mapPhaseView(job, disconnectCount, L) {
 
 function safeHttpsReleaseUrl(rawUrl) {
   try {
-    const u = new URL(String(rawUrl || ''));
+    const u = new URL(asText(rawUrl));
     if (u.protocol === 'https:' && u.hostname === 'github.com') return u.toString();
   } catch {}
   return 'https://github.com/LiWithDream/agy-studio/releases/latest';
@@ -61,18 +62,18 @@ function safeHttpsReleaseUrl(rawUrl) {
 function formatErrorText(code, rawMessage, L) {
   const hit = code && WORKER_ERR_TEXT[code];
   if (hit) return L(hit[0], hit[1]);
-  if (String(rawMessage || code || '').startsWith('sha256_mismatch')) {
+  if (asText(rawMessage || code).startsWith('sha256_mismatch')) {
     return L('下载包校验不匹配，已阻止安装。', 'Package checksum mismatch. Installation blocked.');
   }
   return L('更新未能完成，请重试或使用下方手动更新命令。', 'Update could not be completed. Try again or use the command below.');
 }
 
 export function renderUpdateCard(state, L, doc) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
-  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span', true);
   const panel = (tone, ...ch) => div(tone ? `agy-ms-upd-panel ${tone}` : 'agy-ms-upd-panel', ...ch);
   const statusTitle = (txt) => div('agy-ms-upd-status-title', txt);
-  const desc = (txt) => div('agy-ms-row-desc', txt);
+  const desc = (txt) => div(UI_AGY_MS_ROW_DESC, txt);
   const btn = (a, lbl, cls = '', attrs = {}) => renderActionBtn(a, lbl, cls, attrs, doc);
 
   const info = state?.updateVersionInfo || null;
@@ -141,7 +142,7 @@ export function renderUpdateCard(state, L, doc) {
       '',
       statusTitle(headline),
       check.channel === 'edge' && check.latestTag ? desc(L(`最近正式版：${check.latestTag}`, `Latest release: ${check.latestTag}`)) : null,
-      Array.isArray(check.notes) && check.notes.length ? h('ul', { className: 'agy-ms-upd-notes', doc }, check.notes.map((line) => h('li', { doc }, line))) : null,
+      isArray(check.notes) && check.notes.length ? h('ul', { className: 'agy-ms-upd-notes', doc }, check.notes.map((line) => h('li', { doc }, line))) : null,
       reasonPair ? div('agy-ms-upd-reason', L(reasonPair[0], reasonPair[1])) : null,
       elig.canSelfUpdate
         ? [
@@ -161,8 +162,8 @@ export function renderUpdateCard(state, L, doc) {
   const hdrEl = div(
     'agy-ms-upd-hdr',
     div(
-      'agy-ms-row-text',
-      div('agy-ms-upd-title-line', span('agy-ms-row-title', `AGY Studio ${verStr}`), span({ className: 'agy-ms-upd-badge', 'data-channel': channel }, channelLabel)),
+      UI_AGY_MS_ROW_TEXT,
+      div('agy-ms-upd-title-line', span(UI_AGY_MS_ROW_TITLE, `AGY Studio ${verStr}`), span({ className: 'agy-ms-upd-badge', 'data-channel': channel }, channelLabel)),
       desc(subMeta)
     ),
     btn('update-check', checking ? L('检查中…', 'Checking…') : L('检查更新', 'Check for updates'), '', { disabled: checking || inProgress || starting })

@@ -1,22 +1,28 @@
 /**
  * Delegated DOM Click & Change Event Wiring for AGY Studio Unified Settings Root.
  */
-import { getActiveRouteCid, resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { rpcReady } from '../../core/ui-helpers.mjs';
+import { appendNode, bindEvent, dropAttr, findAll, findOne, hasAttr, nearest, newElement, readAttr, unbindEvent, writeAttr, ATTR_AG_UX_LANG, ATTR_ARIA_CHECKED, ATTR_MS_CODEX_EFFORT, ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL, ATTR_MS_HOST, ATTR_MS_REMOTE_PAIR_ROLE, ATTR_MS_REMOTE_PAIR_TTL, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_TRANSPORT, ATTR_MS_WF_PROJ_MODE, ATTR_MS_WF_PROJ_REMOTE_KILL, ATTR_OPEN, EVENT_CODEX_STATUS_UPDATED, EVENT_GUIDELINES_UPDATED } from '../../core/dom.mjs';
+import {
+  getActiveRouteCid, resolveActiveWorkspacePath, asList, asText, hasWindow, isArray, isCallable, isFiniteNumber,
+  isNumeric, isRecord, isString, readText, trimText,
+} from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
 import { desktopRpc } from '../../shared/rpc-client.mjs';
 import { setAppearanceRangeVar } from '../appearance.mjs';
 import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import {
-  handleRemoteSettingsClick,
-  handleRemoteSettingsInput,
-  loadRemoteControlStatusIfNeeded,
-  stopRemotePairingTimer,
+  handleRemoteSettingsClick, handleRemoteSettingsInput, loadRemoteControlStatusIfNeeded, stopRemotePairingTimer,
 } from './remote-events.mjs';
-import {
-  handleUpdateSettingsClick,
-  loadStudioVersionInfoIfNeeded,
-  stopUpdateStatusPolling,
-} from './update-events.mjs';
+import { handleUpdateSettingsClick, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './update-events.mjs';
+
+const ATTR_MS_SEG_KEY = 'data-ms-seg-key';
+const ATTR_MS_SEG_KIND = 'data-ms-seg-kind';
+const ATTR_MS_SEG_VAL = 'data-ms-seg-val';
+const ATTR_MS_WP = 'data-ms-wp';
+const SEL_MS_CODEX_INPUT_API_KEY = '[data-ms-codex-input="apiKey"]';
+const UI_AGY_AP_DROP_ACTIVE = 'agy-ap-drop-active';
+
 
 export {
   loadRemoteControlStatusIfNeeded,
@@ -31,19 +37,15 @@ const AP_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
 const AP_DROP_SELECTOR = '.agy-ap-preview, .agy-ap-grid';
 const RADIO_NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']);
 const TAB_NAV_KEYS = new Set(['ArrowRight', 'ArrowLeft', 'Home', 'End']);
+const previewControls = [
+  ['data-ms-fx-model', 'fxPreviewModel', value => value && PREVIEW_SAMPLE_GROUPS[value]],
+  ['data-ms-studio-tab', 'fxStudioTab', value => ['capsule', 'slider', 'orch'].includes(value)],
+];
 const AI_FIELDS = ['apiKey', 'model', 'baseUrl'];
 const SINGLE_FOCUS_ATTRS = [
-  'data-ms-wp',
-  'data-ms-profile',
-  'data-ms-fx-model',
-  'data-ms-studio-tab',
-  'data-ms-codex-mode',
-  'data-ms-codex-model',
-  'data-ms-codex-effort',
-  'data-ms-remote-transport',
-  'data-ms-remote-proxy-loc',
-  'data-ms-remote-pair-role',
-  'data-ms-remote-pair-ttl',
+  ATTR_MS_WP, 'data-ms-profile', 'data-ms-fx-model', 'data-ms-studio-tab', ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL,
+  ATTR_MS_CODEX_EFFORT, ATTR_MS_REMOTE_TRANSPORT, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_PAIR_ROLE,
+  ATTR_MS_REMOTE_PAIR_TTL,
 ];
 const CODEX_ERR = {
   api_key_required: ['请先输入 API Key（尚未保存密钥）', 'Enter an API Key first (no saved key found)'],
@@ -57,12 +59,12 @@ const CODEX_ERR = {
 
 const cssEsc = (v) => String(v).replace(/["\\]/g, '\\$&');
 const qAi = (root, k) => root?.querySelector?.(`[data-ms-ai-input="${k}"]`) || null;
-const isZhLangDoc = () => /^zh/i.test(String(document.documentElement?.getAttribute?.('data-ag-ux-lang') || ''));
+const isZhLangDoc = () => /^zh/i.test(asText(readAttr(document.documentElement, ATTR_AG_UX_LANG)));
 
 function readFileDataUrl(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(String(r.result || ''));
+    r.onload = () => resolve(asText(r.result));
     r.onerror = () => reject(new Error('read_failed'));
     r.readAsDataURL(file);
   });
@@ -71,19 +73,19 @@ function readFileDataUrl(file) {
 function buildRadioFocusSelector(el) {
   if (!el?.getAttribute) return '';
   for (const attr of SINGLE_FOCUS_ATTRS) {
-    const v = el.getAttribute(attr);
+    const v = readAttr(el, attr);
     if (v) return `[${attr}="${cssEsc(v)}"]`;
   }
-  const segKey = el.getAttribute('data-ms-seg-key');
-  const segVal = el.getAttribute('data-ms-seg-val');
+  const segKey = readAttr(el, ATTR_MS_SEG_KEY);
+  const segVal = readAttr(el, ATTR_MS_SEG_VAL);
   if (segKey && segVal !== null) {
-    const kind = el.getAttribute('data-ms-seg-kind');
+    const kind = readAttr(el, ATTR_MS_SEG_KIND);
     return `${kind ? `[data-ms-seg-kind="${cssEsc(kind)}"]` : ''}[data-ms-seg-key="${cssEsc(segKey)}"][data-ms-seg-val="${cssEsc(segVal)}"]`;
   }
-  const dir = el.getAttribute('data-ms-wf-proj-dir');
+  const dir = readAttr(el, 'data-ms-wf-proj-dir');
   if (dir !== null) {
-    for (const k of ['data-ms-wf-proj-mode', 'data-ms-wf-proj-remote-kill']) {
-      const v = el.getAttribute(k);
+    for (const k of [ATTR_MS_WF_PROJ_MODE, ATTR_MS_WF_PROJ_REMOTE_KILL]) {
+      const v = readAttr(el, k);
       if (v !== null) return `[data-ms-wf-proj-dir="${cssEsc(dir)}"][${k}="${cssEsc(v)}"]`;
     }
   }
@@ -101,17 +103,17 @@ function stepNavIndex(key, cur, len, allowVert) {
 function isEditableTarget(el) {
   if (!el || el.nodeType !== 1) return false;
   if (el.isContentEditable) return true;
-  const tag = String(el.tagName || '').toUpperCase();
+  const tag = asText(el.tagName).toUpperCase();
   if (tag === 'TEXTAREA') return true;
   if (tag === 'INPUT') return !['range', 'button', 'checkbox', 'radio', 'file', 'submit', 'reset'].includes(String(el.type || 'text').toLowerCase());
-  return Boolean(el.closest?.('[contenteditable="true"], [contenteditable=""], [role="textbox"]'));
+  return Boolean(nearest(el, '[contenteditable="true"], [contenteditable=""], [role="textbox"]'));
 }
 
 function isAppearanceViewActive(root) {
-  if (!root?.isConnected || !root.querySelector?.('[data-ap-preview]')) return false;
-  const drawer = root.closest?.('#agy-maga-settings-drawer');
-  if (drawer && drawer.getAttribute('data-open') !== '1') return false;
-  const panel = root.closest?.('#ag-claude-ux-settings-panel');
+  if (!root?.isConnected || !findOne(root, '[data-ap-preview]')) return false;
+  const drawer = nearest(root, '#agy-maga-settings-drawer');
+  if (drawer && readAttr(drawer, ATTR_OPEN) !== '1') return false;
+  const panel = nearest(root, '#ag-claude-ux-settings-panel');
   return !(panel && panel.hidden);
 }
 
@@ -137,29 +139,23 @@ export function loadAppearancePresetsIfNeeded(state, viewName, appearance, onLoa
   if (cached?.loaded || cached?.loading) return;
   state.appearanceLoading = true;
   appearance.loadAllPresets().then(
-    (next) => {
-      state.appearanceLoading = false;
-      if (next) { state.appearanceCache = next; onLoaded?.(); }
-    },
+    (next) => { state.appearanceLoading = false; if (next) { state.appearanceCache = next; onLoaded?.(); } },
     () => { state.appearanceLoading = false; }
   );
 }
 
 function loadOnce(state, flagKey, dataKey, callFn, onLoaded) {
-  if (!state || state[dataKey] || state[flagKey] || !desktopRpc.isAvailable()) return;
+  if (!state || state[dataKey] || state[flagKey] || !rpcReady()) return;
   state[flagKey] = true;
   callFn().then(
-    (res) => {
-      state[flagKey] = false;
-      if (res?.ok) { state[dataKey] = res; onLoaded?.(); }
-    },
+    (res) => { state[flagKey] = false; if (res?.ok) { state[dataKey] = res; onLoaded?.(); } },
     () => { state[flagKey] = false; }
   );
 }
 
 export function loadAiSuggestionsConfigIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-ai-suggestions')) return;
-  if (state.aiSuggestionsCfg || state.aiSuggestionsLoading || state._aiCfgPending > 0 || !desktopRpc.isAvailable()) return;
+  if (state.aiSuggestionsCfg || state.aiSuggestionsLoading || state._aiCfgPending > 0 || !rpcReady()) return;
   state.aiSuggestionsLoading = true;
   const seq = (state._aiCfgSeq = (state._aiCfgSeq || 0) + 1);
   desktopRpc.project.suggestionsConfig.get().then(
@@ -179,15 +175,15 @@ export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
 
 function callGuidelinesRpc(method, payload = {}, opts = {}) {
   const fn = desktopRpc?.studio?.guidelines?.[method];
-  if (typeof fn === 'function') return fn(payload, opts);
-  if (typeof desktopRpc?.call === 'function' && desktopRpc.isAvailable?.()) {
+  if (isCallable(fn)) return fn(payload, opts);
+  if (isCallable(desktopRpc?.call) && desktopRpc.isAvailable?.()) {
     return desktopRpc.call(`studio.guidelines.${method}`, payload, opts);
   }
   return Promise.resolve({ ok: false, error: 'rpc_unavailable' });
 }
 
 function resolveGuidelinesRepoRoot(state) {
-  const override = typeof state?.guidelinesRepoOverride === 'string' ? state.guidelinesRepoOverride.trim() : '';
+  const override = readText(state?.guidelinesRepoOverride);
   return override || resolveActiveWorkspacePath() || '';
 }
 
@@ -224,7 +220,7 @@ export function loadWorkingGuidelinesIfNeeded(state, viewName, onLoaded, { force
 }
 
 function buildCodexFormDraft(ch) {
-  if (!ch || typeof ch !== 'object') return null;
+  if (!isRecord(ch)) return null;
   const providerId = ch.providerId && ch.providerId !== 'openai' ? ch.providerId : ch.savedRelayProviderId || 'custom_relay';
   return { authMode: ch.authMode === 'api_key' ? 'api_key' : 'oauth', model: ch.model || 'gpt-6.2-sol', reasoningEffort: ch.reasoningEffort || 'high', providerId, baseUrl: ch.baseUrl || '', apiKey: '' };
 }
@@ -242,8 +238,8 @@ function ensureCodexForm(state) {
 
 function captureCodexFormInputs(root, state) {
   const form = ensureCodexForm(state);
-  const baseEl = root.querySelector('[data-ms-codex-input="baseUrl"]');
-  const keyEl = root.querySelector('[data-ms-codex-input="apiKey"]');
+  const baseEl = findOne(root, '[data-ms-codex-input="baseUrl"]');
+  const keyEl = findOne(root, SEL_MS_CODEX_INPUT_API_KEY);
   if (baseEl) { form.baseUrl = baseEl.value.trim(); form.baseUrlCleared = !form.baseUrl; }
   if (keyEl) form.apiKey = keyEl.value;
   return form;
@@ -251,7 +247,7 @@ function captureCodexFormInputs(root, state) {
 
 function restoreCodexApiKey(root, state) {
   const key = state?.codexForm?.apiKey;
-  const el = key ? root?.querySelector?.('[data-ms-codex-input="apiKey"]') : null;
+  const el = key ? findOne(root, SEL_MS_CODEX_INPUT_API_KEY) : null;
   if (el && el.value !== key) el.value = key;
 }
 
@@ -271,16 +267,16 @@ export function clearSensitiveSettingsDrafts(state, root = null) {
     state._codexRetryPaused = false;
   }
   if (root?.querySelectorAll) {
-    for (const el of root.querySelectorAll('input[type="password"], [data-ms-sensitive="1"], [data-ms-ai-input="apiKey"], [data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) {
+    for (const el of findAll(root, 'input[type="password"], [data-ms-sensitive="1"], [data-ms-ai-input="apiKey"], [data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) {
       el.value = '';
-      el.removeAttribute?.('value');
+      dropAttr(el, 'value');
     }
   }
 }
 
 function emitWindowEvent(name) {
-  const Ctor = typeof window !== 'undefined' && (window.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null));
-  if (Ctor && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Ctor(name));
+  const Ctor = hasWindow() && (window.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null));
+  if (Ctor && isCallable(window.dispatchEvent)) window.dispatchEvent(new Ctor(name));
 }
 
 function formatCodexSaveError(errCode, isZh) {
@@ -292,7 +288,7 @@ function formatCodexSaveError(errCode, isZh) {
 export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
   if (!state || (viewName !== 'models' && viewName !== 'models-codex')) return;
   if (!force && (state.codexStatus || state.codexLoading || state._codexRetryPaused)) return;
-  if (!desktopRpc.isAvailable()) return;
+  if (!rpcReady()) return;
   state._codexRetryPaused = false;
   state.codexLoading = true;
   const reqId = (state._codexLoadId = (state._codexLoadId || 0) + 1);
@@ -304,9 +300,7 @@ export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = fal
       if (epoch === (state._codexEpoch || 0) && res?.ok) {
         state.codexStatus = res;
         if (!state.codexFormDirty && res.channel) state.codexForm = buildCodexFormDraft(res.channel);
-      } else {
-        state._codexRetryPaused = true;
-      }
+      } else { state._codexRetryPaused = true; }
       onLoaded?.();
     },
     () => {
@@ -340,7 +334,7 @@ function readAiInputs(root, state) {
   const out = {};
   for (const k of AI_FIELDS) {
     const el = qAi(root, k);
-    out[k] = (el ? el.value : String(d[k] || '')).trim();
+    out[k] = (el ? el.value : asText(d[k])).trim();
   }
   return out;
 }
@@ -351,29 +345,29 @@ function restoreAiDraft(root, state) {
   if (d) {
     for (const k of AI_FIELDS) {
       const el = qAi(root, k);
-      if (el && typeof d[k] === 'string' && el.value !== d[k]) el.value = d[k];
+      if (el && isString(d[k]) && el.value !== d[k]) el.value = d[k];
     }
-    if (typeof d.model === 'string') {
+    if (isString(d.model)) {
       const m = d.model.trim();
-      for (const b of root.querySelectorAll('[data-ms-ai-model-preset]')) {
-        b.setAttribute('aria-checked', b.getAttribute('data-ms-ai-model-preset') === m ? 'true' : 'false');
+      for (const b of findAll(root, '[data-ms-ai-model-preset]')) {
+        writeAttr(b, ATTR_ARIA_CHECKED, readAttr(b, 'data-ms-ai-model-preset') === m ? 'true' : 'false');
       }
     }
   }
-  const btn = root.querySelector('[data-ms-action="ai-sugg-test"]');
+  const btn = findOne(root, '[data-ms-action="ai-sugg-test"]');
   if (btn) btn.disabled = Boolean(state?.aiSuggestionsTesting);
 }
 
-const syncFleet = (on) => (desktopRpc.isAvailable() ? desktopRpc.fleet.plugin.sync({ remove: on === false }, { timeoutMs: 5000 }).catch(() => null) : Promise.resolve(null));
+const syncFleet = (on) => (rpcReady() ? desktopRpc.fleet.plugin.sync({ remove: on === false }, { timeoutMs: 5000 }).catch(() => null) : Promise.resolve(null));
 const syncFastIo = (on) => {
-  if (!desktopRpc.isAvailable()) return Promise.resolve(null);
+  if (!rpcReady()) return Promise.resolve(null);
   const f = on !== false;
   return desktopRpc.studio.fastIo.sync({ remove: !f, enabled: f }, { timeoutMs: 5000 }).catch(() => null);
 };
 const isFastIoOk = (res, on) => Boolean(res?.ok && (on ? res.installed !== false : res.installed === false));
 
 async function syncChangedPlugins(prev, after, { includeRemovals = false } = {}) {
-  if (!desktopRpc.isAvailable()) return { attempted: 0, failed: 0 };
+  if (!rpcReady()) return { attempted: 0, failed: 0 };
   const checks = [];
   if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') checks.push(desktopRpc.opus.plugin.sync().then((r) => Boolean(r?.ok), () => false));
   if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') checks.push(desktopRpc.compact.plugin.sync().then((r) => Boolean(r?.ok), () => false));
@@ -396,7 +390,7 @@ async function syncChangedPlugins(prev, after, { includeRemovals = false } = {})
 
 function isWriteFailed(res) {
   if (res === false) return true;
-  if (!res || typeof res !== 'object') return false;
+  if (!isRecord(res)) return false;
   return Boolean(res.ok === false || res.hostOk === false || res.partial || res.hostWriteFailed || res.failedHostKeys?.length || res.failedHostPrefs?.length);
 }
 
@@ -412,17 +406,17 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     const g = state._aiFormGen || 0;
     return () => isRootActive() && (state._aiFormGen || 0) === g;
   };
-  const hasRpc = () => desktopRpc.isAvailable();
+  const hasRpc = () => rpcReady();
   const rerender = () => renderActiveHost(true);
-  const attr = (el, k) => el.getAttribute(k);
-  const qs = (s) => root.querySelector(s);
+  const attr = (el, k) => readAttr(el, k);
+  const qs = (s) => findOne(root, s);
   const getP = () => studioPrefs.get();
   const patchP = (o, opt) => studioPrefs.patch(o, opt);
   const reconcileAiDraft = (res) => {
     if (!state.aiSuggestionsDraft || !res) return;
     const dirty = state.aiSuggestionsDirty || {};
-    if (!dirty.baseUrl && typeof res.baseUrl === 'string') state.aiSuggestionsDraft.baseUrl = res.baseUrl;
-    if (!dirty.model && typeof res.model === 'string') state.aiSuggestionsDraft.model = res.model;
+    if (!dirty.baseUrl && isString(res.baseUrl)) state.aiSuggestionsDraft.baseUrl = res.baseUrl;
+    if (!dirty.model && isString(res.model)) state.aiSuggestionsDraft.model = res.model;
   };
   let everConnected = Boolean(root.isConnected);
   let kbFocusGen = 0;
@@ -434,7 +428,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
 
   const finishKbFocus = (gen, sel) => {
     if (!sel || gen !== kbFocusGen || !root.isConnected) return;
-    const el = root.querySelector(sel);
+    const el = findOne(root, sel);
     if (el?.isConnected && doc?.activeElement !== el) el.focus?.();
   };
   const scheduleKbFocus = (gen, sel) => {
@@ -445,7 +439,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
   };
 
   const clearDropZones = (except = null) => {
-    for (const z of root.querySelectorAll('.agy-ap-drop-active')) if (z !== except) z.classList.remove('agy-ap-drop-active');
+    for (const z of findAll(root, '.agy-ap-drop-active')) if (z !== except) z.classList.remove(UI_AGY_AP_DROP_ACTIVE);
   };
 
   const applyGitPolicy = async (patch, okZh, okEn, errZh = '保存失败', errEn = 'Save failed') => {
@@ -461,9 +455,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       flashToast(okZh, okEn);
     } else if (res?.error === 'policy_locked' || res?.retryable) {
       flashToast('策略文件正忙，请重试', 'Policy busy (locked), please retry', 'error');
-    } else {
-      flashToast(errZh, errEn, 'error');
-    }
+    } else { flashToast(errZh, errEn, 'error'); }
   };
 
   const applyStudioSeg = async (key, val) => {
@@ -480,7 +472,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
 
   async function uploadAppearanceFile(file) {
     if (!file) return false;
-    if (typeof file.size === 'number' && file.size > MAX_AP_BYTES) {
+    if (isNumeric(file.size) && file.size > MAX_AP_BYTES) {
       flashToast('图片超过 8 MB 限制', 'Image exceeds 8 MB limit', 'error');
       return false;
     }
@@ -500,40 +492,32 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       }
       const big = res?.error === 'image_too_large';
       flashToast(big ? '图片超过 8 MB 限制' : '无效的图片格式', big ? 'Image exceeds 8 MB limit' : 'Unsupported image format', 'error');
-    } catch {
-      flashToast('读取图片失败', 'Failed to read image', 'error');
-    }
+    } catch { flashToast('读取图片失败', 'Failed to read image', 'error'); }
     return false;
   }
 
-  root.addEventListener('pointerdown', () => { kbFocusGen += 1; });
+  bindEvent(root, 'pointerdown', () => { kbFocusGen += 1; });
 
-  root.addEventListener('click', async (e) => {
+  bindEvent(root, 'click', async (e) => {
     const kbCtx = activeKbClick;
     try {
       const target = e.target;
       if (!target?.closest) return;
 
-      const fxBtn = target.closest('[data-ms-fx-model]');
-      if (fxBtn) {
-        const m = attr(fxBtn, 'data-ms-fx-model');
-        if (m && PREVIEW_SAMPLE_GROUPS[m]) { state.fxPreviewModel = m; rerender(); }
+      for (const [name, field, valid] of previewControls) {
+        const control = nearest(target, '[' + name + ']');
+        if (!control) continue;
+        const value = attr(control, name);
+        if (valid(value)) { state[field] = value; rerender(); }
         return;
       }
 
-      const tabBtn = target.closest('[data-ms-studio-tab]');
-      if (tabBtn) {
-        const t = attr(tabBtn, 'data-ms-studio-tab');
-        if (t === 'capsule' || t === 'slider' || t === 'orch') { state.fxStudioTab = t; rerender(); }
-        return;
-      }
-
-      const profBtn = target.closest('[data-ms-profile]');
+      const profBtn = nearest(target, '[data-ms-profile]');
       if (profBtn) {
         const np = attr(profBtn, 'data-ms-profile');
         if (np === 'solo' || np === 'guarded' || np === 'fleet') {
           const prev = getP();
-          if (typeof studioPrefs.applyAutonomyProfile === 'function') studioPrefs.applyAutonomyProfile(np);
+          if (isCallable(studioPrefs.applyAutonomyProfile)) studioPrefs.applyAutonomyProfile(np);
           else patchP({ autonomyProfile: np });
           const syncRes = await syncChangedPlugins(prev, getP());
           if (syncRes.failed) flashSyncFail();
@@ -545,17 +529,17 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const wpBtn = target.closest('[data-ms-wp]');
+      const wpBtn = nearest(target, '[data-ms-wp]');
       if (wpBtn) {
-        const id = attr(wpBtn, 'data-ms-wp');
+        const id = attr(wpBtn, ATTR_MS_WP);
         if (id) { patchP({ appearanceWallpaper: id }); flashToast('✓ 已切换壁纸', '✓ Wallpaper updated'); }
         return;
       }
 
-      const navBtn = target.closest('[data-ms-nav]');
+      const navBtn = nearest(target, '[data-ms-nav]');
       if (navBtn) { pushView(attr(navBtn, 'data-ms-nav')); return; }
 
-      const glRevealBtn = target.closest('[data-ms-gl-reveal]');
+      const glRevealBtn = nearest(target, '[data-ms-gl-reveal]');
       if (glRevealBtn) {
         if (!hasRpc()) { flashPartial(); return; }
         const targetPath = attr(glRevealBtn, 'data-ms-gl-reveal') || '';
@@ -569,17 +553,17 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       if (await handleRemoteSettingsClick(target, root, { state, renderActiveHost, flashToast })) return;
       if (await handleUpdateSettingsClick(target, { state, renderActiveHost, flashToast })) return;
 
-      if (target.closest('[data-ms-codex-refresh]')) {
+      if (nearest(target, '[data-ms-codex-refresh]')) {
         loadCodexStatusIfNeeded(state, 'models-codex', rerender, { force: true });
         return;
       }
 
-      const codexSeg = target.closest('[data-ms-codex-mode], [data-ms-codex-model], [data-ms-codex-effort]');
+      const codexSeg = nearest(target, '[data-ms-codex-mode], [data-ms-codex-model], [data-ms-codex-effort]');
       if (codexSeg) {
         const form = captureCodexFormInputs(root, state);
-        if (codexSeg.hasAttribute('data-ms-codex-mode')) form.authMode = attr(codexSeg, 'data-ms-codex-mode') === 'api_key' ? 'api_key' : 'oauth';
-        else if (codexSeg.hasAttribute('data-ms-codex-model')) form.model = attr(codexSeg, 'data-ms-codex-model') || form.model;
-        else form.reasoningEffort = attr(codexSeg, 'data-ms-codex-effort') || form.reasoningEffort;
+        if (hasAttr(codexSeg, ATTR_MS_CODEX_MODE)) form.authMode = attr(codexSeg, ATTR_MS_CODEX_MODE) === 'api_key' ? 'api_key' : 'oauth';
+        else if (hasAttr(codexSeg, ATTR_MS_CODEX_MODEL)) form.model = attr(codexSeg, ATTR_MS_CODEX_MODEL) || form.model;
+        else form.reasoningEffort = attr(codexSeg, ATTR_MS_CODEX_EFFORT) || form.reasoningEffort;
         state.codexFormDirty = true;
         state.codexConfigMsg = null;
         rerender();
@@ -587,7 +571,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const actionBtn = target.closest('[data-ms-action]');
+      const actionBtn = nearest(target, '[data-ms-action]');
       if (actionBtn) {
         const act = attr(actionBtn, 'data-ms-action');
         if (act === 'back') {
@@ -624,18 +608,16 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           let res = null;
           try {
             res = await callGuidelinesRpc(isApply ? 'save' : 'dismiss', { proposalId, cascadeId, repoRoot }, { timeoutMs: 8000 });
-          } finally {
-            state.guidelinesBusy = false;
-          }
+          } finally { state.guidelinesBusy = false; }
           if (res?.ok) {
-            if (state.guidelinesData && Array.isArray(state.guidelinesData.pendingProposals)) {
+            if (state.guidelinesData && isArray(state.guidelinesData.pendingProposals)) {
               state.guidelinesData = {
                 ...state.guidelinesData,
                 pendingProposals: state.guidelinesData.pendingProposals.filter((it) => (it?.proposalId || it?.id) !== proposalId),
               };
             }
             state._guidelinesLoadedKey = '';
-            emitWindowEvent('agy:guidelines-updated');
+            emitWindowEvent(EVENT_GUIDELINES_UPDATED);
             rerender();
             loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
             flashToast(isApply ? '✓ 已采纳规则更新' : '已忽略规则建议', isApply ? '✓ Rule update applied' : 'Proposal dismissed');
@@ -653,14 +635,10 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           state.guidelinesBusy = true;
           rerender();
           let res = null;
-          try {
-            res = await callGuidelinesRpc('undo', { noteId, cascadeId, repoRoot }, { timeoutMs: 6000 });
-          } finally {
-            state.guidelinesBusy = false;
-          }
+          try { res = await callGuidelinesRpc('undo', { noteId, cascadeId, repoRoot }, { timeoutMs: 6000 }); } finally { state.guidelinesBusy = false; }
           if (res?.ok) {
             if (state.guidelinesData) {
-              const dropNote = (arr) => (Array.isArray(arr) ? arr.filter((n) => (n?.noteId || n?.id) !== noteId) : arr);
+              const dropNote = (arr) => (isArray(arr) ? arr.filter((n) => (n?.noteId || n?.id) !== noteId) : arr);
               state.guidelinesData = {
                 ...state.guidelinesData,
                 recentNotes: dropNote(state.guidelinesData.recentNotes),
@@ -668,7 +646,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
               };
             }
             state._guidelinesLoadedKey = '';
-            emitWindowEvent('agy:guidelines-updated');
+            emitWindowEvent(EVENT_GUIDELINES_UPDATED);
             rerender();
             loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
             flashToast('✓ 已撤销项目备忘', '✓ Memory note undone');
@@ -680,17 +658,16 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           const prev = getP();
           studioPrefs.resetAutonomyProfile?.();
           const s = await syncChangedPlugins(prev, getP());
-          if (s.failed) flashSyncFail();
-          else flashToast('✓ 已还原档位预设', '✓ Preset restored');
+          if (s.failed) flashSyncFail(); else flashToast('✓ 已还原档位预设', '✓ Preset restored');
         } else if (act === 'close-drawer') {
           clearSensitiveSettingsDrafts(state, root);
           closeDrawer({ restore: true });
         } else if (act === 'export') {
           const url = URL.createObjectURL(new Blob([JSON.stringify(studioPrefs.exportConfig(), null, 2) + '\n'], { type: 'application/json' }));
-          const a = document.createElement('a');
+          const a = newElement('a');
           a.href = url;
           a.download = `agy-studio-config-${new Date().toISOString().slice(0, 10)}.json`;
-          document.body.appendChild(a);
+          appendNode(document.body, a);
           a.click();
           a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -706,8 +683,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           state.fxPreviewSelectedByModel = buildDefaultPreviewSelectionMap(after.defaultTierByFamily);
           const s = await syncChangedPlugins(prev, after, { includeRemovals: true });
           if (s.failed) flashSyncFail();
-          else if (isWriteFailed(res)) flashPartial();
-          else flashToast('✓ 已恢复默认设置', '✓ Defaults restored');
+          else if (isWriteFailed(res)) flashPartial(); else flashToast('✓ 已恢复默认设置', '✓ Defaults restored');
         } else if (act === 'show-all-models') {
           patchP({ hiddenModels: [], customizeModelList: false });
           flashToast('✓ 已恢复全部显示', '✓ All models shown');
@@ -738,7 +714,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         } else if (act === 'trigger-compact-now') {
           closeDrawer({ restore: false });
           const fn = window.__agyStudio?.triggerConversationCompact;
-          if (typeof fn === 'function' && !(await Promise.resolve(fn()).catch(() => false))) {
+          if (isCallable(fn) && !(await Promise.resolve(fn()).catch(() => false))) {
             flashToast('当前会话暂不可压缩', 'Cannot compact right now', 'error');
           }
         } else if (act === 'codex-toggle-current-repo' || act === 'codex-add-repo') {
@@ -748,7 +724,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             flashToast(inp ? '请输入有效仓库路径' : '未检测到有效工作区路径', inp ? 'Enter a valid repository path' : 'No valid workspace repo detected', 'error');
             return;
           }
-          const cur = Array.isArray(getP().codexRelayAllowedRepos) ? getP().codexRelayAllowedRepos : [];
+          const cur = asList(getP().codexRelayAllowedRepos);
           const exists = cur.some((r) => isSameRepoAllowlistPath(r, repo));
           if (inp) {
             if (!exists) patchP({ codexRelayAllowedRepos: [...cur, repo] });
@@ -760,7 +736,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           }
         } else if (act === 'codex-fill-saved-relay') {
           const form = captureCodexFormInputs(root, state);
-          const savedUrl = String(state.codexStatus?.channel?.savedRelayBaseUrl || '').trim();
+          const savedUrl = trimText(state.codexStatus?.channel?.savedRelayBaseUrl);
           if (savedUrl) {
             form.baseUrl = savedUrl;
             form.baseUrlCleared = false;
@@ -789,7 +765,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             state.codexLoading = false;
             state.codexStatus = res.status || null;
             if (!state.codexFormDirty) state.codexForm = res.status?.channel ? buildCodexFormDraft(res.status.channel) : null;
-            emitWindowEvent('agy:codex-status-updated');
+            emitWindowEvent(EVENT_CODEX_STATUS_UPDATED);
           }
           if (!isValid()) {
             if (res?.ok && mutEpoch === state._codexEpoch) {
@@ -798,7 +774,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             }
             return;
           }
-          const keyEl = qs('[data-ms-codex-input="apiKey"]');
+          const keyEl = qs(SEL_MS_CODEX_INPUT_API_KEY);
           if (keyEl) keyEl.value = '';
           if (res?.ok) {
             state.codexFormDirty = false;
@@ -830,13 +806,10 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             state._codexEpoch = (state._codexEpoch || 0) + 1;
             state.codexLoading = false;
             state.codexStatus = null;
-            emitWindowEvent('agy:codex-status-updated');
+            emitWindowEvent(EVENT_CODEX_STATUS_UPDATED);
             loadCodexStatusIfNeeded(state, 'models-codex', rerender, { force: true });
           }
-          if (!isValid()) {
-            if (res?.ok && res.completed && !state.codexFormDirty) rerender();
-            return;
-          }
+          if (!isValid()) { if (res?.ok && res.completed && !state.codexFormDirty) rerender(); return; }
           if (res?.ok) {
             if (res.authUrl) state.codexLoginUrl = res.authUrl;
             state.codexConfigMsg = { tone: 'ok', text: isZh ? '请在浏览器完成授权后点击刷新' : 'Complete sign-in in browser, then click Refresh' };
@@ -863,9 +836,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           state._aiCfgPending = (state._aiCfgPending || 0) + 1;
           const postSaveDirty = !isClear ? (state._aiPostSaveDirty = {}) : null;
           let res = null;
-          try {
-            res = await desktopRpc.project.suggestionsConfig.save(payload);
-          } finally {
+          try { res = await desktopRpc.project.suggestionsConfig.save(payload); } finally {
             state._aiCfgPending = Math.max(0, (state._aiCfgPending || 1) - 1);
             if (postSaveDirty && state._aiPostSaveDirty === postSaveDirty) state._aiPostSaveDirty = null;
           }
@@ -895,10 +866,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
               state.aiSuggestionsDraft = null;
               state.aiSuggestionsDirty = null;
             }
-            if (!postSaveDirty?.apiKey) {
-              const k = qAi(root, 'apiKey');
-              if (k) k.value = '';
-            }
+            if (!postSaveDirty?.apiKey) { const k = qAi(root, 'apiKey'); if (k) k.value = ''; }
             rerender();
             if (isClear || hasPostEdits) restoreAiDraft(root, state);
             flashToast(isClear ? '✓ 已清除 API Key' : '✓ 已保存 API 配置', isClear ? '✓ API key cleared' : '✓ API config saved');
@@ -935,22 +903,22 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const rmRepoBtn = target.closest('[data-ms-codex-remove-repo]');
+      const rmRepoBtn = nearest(target, '[data-ms-codex-remove-repo]');
       if (rmRepoBtn) {
         const repo = attr(rmRepoBtn, 'data-ms-codex-remove-repo') || '';
-        const cur = Array.isArray(getP().codexRelayAllowedRepos) ? getP().codexRelayAllowedRepos : [];
+        const cur = asList(getP().codexRelayAllowedRepos);
         patchP({ codexRelayAllowedRepos: cur.filter((r) => !isSameRepoAllowlistPath(r, repo)) });
         flashToast('✓ 已从白名单移除', '✓ Removed from allowlist');
         return;
       }
 
-      const wfProjBtn = target.closest('[data-ms-wf-proj-dir][data-ms-wf-proj-mode], [data-ms-wf-proj-dir][data-ms-wf-proj-remote-kill]');
+      const wfProjBtn = nearest(target, '[data-ms-wf-proj-dir][data-ms-wf-proj-mode], [data-ms-wf-proj-dir][data-ms-wf-proj-remote-kill]');
       if (wfProjBtn) {
         const dirPath = attr(wfProjBtn, 'data-ms-wf-proj-dir') || '';
         if (!dirPath) return;
-        const rk = attr(wfProjBtn, 'data-ms-wf-proj-remote-kill');
+        const rk = attr(wfProjBtn, ATTR_MS_WF_PROJ_REMOTE_KILL);
         await applyGitPolicy(
-          rk ? { dirPath, gatesPatch: { remoteKill: rk } } : { dirPath, mode: attr(wfProjBtn, 'data-ms-wf-proj-mode') || 'default' },
+          rk ? { dirPath, gatesPatch: { remoteKill: rk } } : { dirPath, mode: attr(wfProjBtn, ATTR_MS_WF_PROJ_MODE) || 'default' },
           rk ? '✓ 已更新远端清理策略' : '✓ 已更新项目护栏',
           rk ? '✓ Remote cleanup policy saved' : '✓ Project workflow saved',
           '更新失败', 'Update failed'
@@ -958,7 +926,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const aiPresetBtn = target.closest('[data-ms-ai-model-preset]');
+      const aiPresetBtn = nearest(target, '[data-ms-ai-model-preset]');
       if (aiPresetBtn) {
         const preset = attr(aiPresetBtn, 'data-ms-ai-model-preset') || '';
         if (preset) {
@@ -971,11 +939,11 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const swBtn = target.closest('[data-ms-kind][data-ms-key]');
+      const swBtn = nearest(target, '[data-ms-kind][data-ms-key]');
       if (swBtn) {
         const kind = attr(swBtn, 'data-ms-kind');
         const key = attr(swBtn, 'data-ms-key');
-        const nextVal = attr(swBtn, 'aria-checked') !== 'true';
+        const nextVal = attr(swBtn, ATTR_ARIA_CHECKED) !== 'true';
         if (kind === 'studio') {
           patchP({ [key]: nextVal });
           if (key === 'fleetDelegationEnabled') {
@@ -1031,32 +999,25 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             if (res?.ok) { reconcileAiDraft(res); rerender(); restoreAiDraft(root, state); flashToast('✓ 已保存', '✓ Saved'); }
             else flashToast('保存配置失败', 'Failed to save config', 'error');
           }
-        } else if (kind === 'wf-global') {
-          await applyGitPolicy({ [key]: nextVal }, '✓ 已保存', '✓ Saved');
-        }
+        } else if (kind === 'wf-global') { await applyGitPolicy({ [key]: nextVal }, '✓ 已保存', '✓ Saved'); }
         return;
       }
 
-      const segBtn = target.closest('[data-ms-seg-kind]');
+      const segBtn = nearest(target, '[data-ms-seg-kind]');
       if (segBtn) {
-        const kind = attr(segBtn, 'data-ms-seg-kind');
-        const key = attr(segBtn, 'data-ms-seg-key');
-        const val = attr(segBtn, 'data-ms-seg-val');
-        if (kind === 'wf-global') {
-          await applyGitPolicy({ [key]: val }, '✓ 已保存', '✓ Saved');
-        } else if (kind === 'studio') {
-          await applyStudioSeg(key, val);
-        } else if (kind === 'studio-num') {
+        const kind = attr(segBtn, ATTR_MS_SEG_KIND);
+        const key = attr(segBtn, ATTR_MS_SEG_KEY);
+        const val = attr(segBtn, ATTR_MS_SEG_VAL);
+        if (kind === 'wf-global') { await applyGitPolicy({ [key]: val }, '✓ 已保存', '✓ Saved'); } else if (kind === 'studio') { await applyStudioSeg(key, val); } else if (kind === 'studio-num') {
           const n = Number(val);
-          if (Number.isFinite(n)) { patchP({ [key]: n }); flashLocal(); }
+          if (isFiniteNumber(n)) { patchP({ [key]: n }); flashLocal(); }
         } else if (kind === 'cjk') {
           studioPrefs.setCjkScale(val);
           flashLocal();
         } else if (kind === 'step') {
           const res = await studioPrefs.setStepStreamMode(val);
-          const vFail = val === 'verbose' && typeof studioPrefs.getStepStreamMode === 'function' && studioPrefs.getStepStreamMode() !== 'verbose';
-          if (isWriteFailed(res) || vFail) flashPartial();
-          else flashLocal();
+          const vFail = val === 'verbose' && isCallable(studioPrefs.getStepStreamMode) && studioPrefs.getStepStreamMode() !== 'verbose';
+          if (isWriteFailed(res) || vFail) flashPartial(); else flashLocal();
         } else if (kind === 'tier') {
           const curMap = { ...(getP().defaultTierByFamily || {}), [key]: val };
           const grp = PREVIEW_SAMPLE_GROUPS[key];
@@ -1068,7 +1029,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         return;
       }
 
-      const hideRow = target.closest('[data-ms-hide-model]');
+      const hideRow = nearest(target, '[data-ms-hide-model]');
       if (hideRow) {
         const name = attr(hideRow, 'data-ms-hide-model');
         if (!name) return;
@@ -1084,12 +1045,12 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     }
   });
 
-  root.addEventListener('input', (e) => {
+  bindEvent(root, 'input', (e) => {
     const target = e.target;
     if (target?.matches?.('input[data-ms-ap-range]')) {
       const key = attr(target, 'data-ms-ap-range');
       const numVal = Number(target.value);
-      if (key && Number.isFinite(numVal)) {
+      if (key && isFiniteNumber(numVal)) {
         const valEl = qs(`[data-ms-ap-val="${key}"]`);
         if (valEl) valEl.textContent = `${Math.round(numVal)}${attr(target, 'data-ms-ap-unit') || ''}`;
         appearance?.previewRange?.(key, numVal);
@@ -1108,7 +1069,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     state.codexFormDirty = true;
   });
 
-  root.addEventListener('keydown', (e) => {
+  bindEvent(root, 'keydown', (e) => {
     if (e.key === 'Tab') { kbFocusGen += 1; return; }
     if (e.key === 'Enter' && e.target?.matches?.('[data-ms-codex-repo-input]')) {
       e.preventDefault();
@@ -1117,29 +1078,29 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     }
     if (e.altKey || e.ctrlKey || e.metaKey) return;
 
-    const isTab = TAB_NAV_KEYS.has(e.key) && Boolean(e.target?.closest?.('[role="tab"]'));
+    const isTab = TAB_NAV_KEYS.has(e.key) && Boolean(nearest(e.target, '[role="tab"]'));
     const role = isTab ? 'tab' : RADIO_NAV_KEYS.has(e.key) ? 'radio' : '';
     if (!role) return;
     const item = e.target?.closest?.(`[role="${role}"]`);
     const group = item?.closest?.(isTab ? '[role="tablist"]' : '[role="radiogroup"]');
     if (!item || !group || !root.contains(group)) return;
-    const items = Array.from(group.querySelectorAll(`[role="${role}"]`)).filter((el) => !el.disabled && !el.hidden);
+    const items = Array.from(findAll(group, `[role="${role}"]`)).filter((el) => !el.disabled && !el.hidden);
     const curIdx = items.indexOf(item);
     if (curIdx < 0 || items.length < 2) return;
     const nextEl = items[stepNavIndex(e.key, curIdx, items.length, !isTab)];
     if (!nextEl) return;
     e.preventDefault();
-    const stateAttr = isTab ? 'aria-selected' : 'aria-checked';
+    const stateAttr = isTab ? 'aria-selected' : ATTR_ARIA_CHECKED;
     if (nextEl === item && attr(item, stateAttr) === 'true') { item.focus?.(); return; }
 
     const liveSel = buildRadioFocusSelector(nextEl);
     const gen = ++kbFocusGen;
-    if (!isTab && nextEl.hasAttribute('data-ms-wp')) {
-      const wpId = attr(nextEl, 'data-ms-wp');
+    if (!isTab && hasAttr(nextEl, ATTR_MS_WP)) {
+      const wpId = attr(nextEl, ATTR_MS_WP);
       if (wpId) { patchP({ appearanceWallpaper: wpId }); flashToast('✓ 已切换壁纸', '✓ Wallpaper updated'); }
-    } else if (!isTab && attr(nextEl, 'data-ms-seg-kind') === 'studio') {
-      const k = attr(nextEl, 'data-ms-seg-key');
-      const v = attr(nextEl, 'data-ms-seg-val');
+    } else if (!isTab && attr(nextEl, ATTR_MS_SEG_KIND) === 'studio') {
+      const k = attr(nextEl, ATTR_MS_SEG_KEY);
+      const v = attr(nextEl, ATTR_MS_SEG_VAL);
       if (k && v !== null) applyStudioSeg(k, v).finally(() => scheduleKbFocus(gen, liveSel));
     } else {
       activeKbClick = { gen, sel: liveSel };
@@ -1148,47 +1109,43 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     if (nextEl.isConnected) {
       for (const el of items) {
         const on = el === nextEl;
-        el.setAttribute(stateAttr, on ? 'true' : 'false');
-        if (el.hasAttribute('tabindex')) el.tabIndex = on ? 0 : -1;
+        writeAttr(el, stateAttr, on ? 'true' : 'false');
+        if (hasAttr(el, 'tabindex')) el.tabIndex = on ? 0 : -1;
       }
       nextEl.focus?.();
-    } else if (liveSel) {
-      scheduleKbFocus(gen, liveSel);
-    }
+    } else if (liveSel) { scheduleKbFocus(gen, liveSel); }
   });
 
-  root.addEventListener('dragenter', (e) => {
-    const z = e.target?.closest?.(AP_DROP_SELECTOR);
+  bindEvent(root, 'dragenter', (e) => {
+    const z = nearest(e.target, AP_DROP_SELECTOR);
     if (!z) return;
     e.preventDefault();
     clearDropZones(z);
-    z.classList.add('agy-ap-drop-active');
+    z.classList.add(UI_AGY_AP_DROP_ACTIVE);
   });
-  root.addEventListener('dragover', (e) => {
-    const z = e.target?.closest?.(AP_DROP_SELECTOR);
+  bindEvent(root, 'dragover', (e) => {
+    const z = nearest(e.target, AP_DROP_SELECTOR);
     if (!z) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-    if (!z.classList.contains('agy-ap-drop-active')) { clearDropZones(z); z.classList.add('agy-ap-drop-active'); }
+    if (!z.classList.contains(UI_AGY_AP_DROP_ACTIVE)) { clearDropZones(z); z.classList.add(UI_AGY_AP_DROP_ACTIVE); }
   });
-  root.addEventListener('dragleave', (e) => {
-    const z = e.target?.closest?.(AP_DROP_SELECTOR);
-    if (z && (!e.relatedTarget || !z.contains(e.relatedTarget))) z.classList.remove('agy-ap-drop-active');
+  bindEvent(root, 'dragleave', (e) => {
+    const z = nearest(e.target, AP_DROP_SELECTOR);
+    if (z && (!e.relatedTarget || !z.contains(e.relatedTarget))) z.classList.remove(UI_AGY_AP_DROP_ACTIVE);
   });
-  root.addEventListener('dragend', () => clearDropZones());
-  root.addEventListener('drop', async (e) => {
-    const z = e.target?.closest?.(AP_DROP_SELECTOR);
+  bindEvent(root, 'dragend', () => clearDropZones());
+  bindEvent(root, 'drop', async (e) => {
+    const z = nearest(e.target, AP_DROP_SELECTOR);
     if (!z) return;
     e.preventDefault();
     clearDropZones();
     const f = extractTransferFile(e.dataTransfer);
-    if (!f) flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error');
-    else await uploadAppearanceFile(f);
+    if (!f) flashToast('仅支持 PNG / JPG / WebP', 'PNG / JPG / WebP only', 'error'); else await uploadAppearanceFile(f);
   });
 
   const onDocPaste = async (e) => {
-    if (root.isConnected) everConnected = true;
-    else if (everConnected) { dispose(); return; }
+    if (root.isConnected) everConnected = true; else if (everConnected) { dispose(); return; }
     if (e.defaultPrevented || e.__agyApPasteHandled || !isAppearanceViewActive(root)) return;
     if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement)) return;
     const f = extractTransferFile(e.clipboardData, { imageOnly: true });
@@ -1197,13 +1154,13 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     e.preventDefault();
     await uploadAppearanceFile(f);
   };
-  doc?.addEventListener?.('paste', onDocPaste, true);
+  bindEvent(doc, 'paste', onDocPaste, true);
 
   function dispose() {
     if (rootDisposed) return;
     rootDisposed = true;
     if (state._eventsRootGen === rootGen) state._eventsRootGen += 1;
-    doc?.removeEventListener?.('paste', onDocPaste, true);
+    unbindEvent(doc, 'paste', onDocPaste, true);
     stopRemotePairingTimer(state);
     clearSensitiveSettingsDrafts(state, root);
     clearDropZones();
@@ -1211,13 +1168,13 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
   }
   root.__agyMsDispose = dispose;
 
-  root.addEventListener('change', async (e) => {
+  bindEvent(root, 'change', async (e) => {
     const target = e.target;
     if (!target) return;
     if (target.matches?.('select[data-ms-host]')) {
-      const hostKey = target.getAttribute('data-ms-host');
+      const hostKey = readAttr(target, ATTR_MS_HOST);
       const numVal = Number(target.value);
-      if (hostKey && Number.isFinite(numVal)) {
+      if (hostKey && isFiniteNumber(numVal)) {
         if (isWriteFailed(await studioPrefs.setHostPref(hostKey, numVal))) {
           renderActiveHost(true);
           flashPartial();
@@ -1226,15 +1183,12 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       return;
     }
     if (target.matches?.('input[data-ms-ap-range]')) {
-      const key = target.getAttribute('data-ms-ap-range');
+      const key = readAttr(target, 'data-ms-ap-range');
       const numVal = Number(target.value);
-      if (key && Number.isFinite(numVal)) { studioPrefs.patch({ [key]: Math.round(numVal) }); flashLocal(); }
+      if (key && isFiniteNumber(numVal)) { studioPrefs.patch({ [key]: Math.round(numVal) }); flashLocal(); }
       return;
     }
-    if (target.matches?.('input[data-ms-ap-file]')) {
-      await uploadAppearanceFile(target.files?.[0]);
-      return;
-    }
+    if (target.matches?.('input[data-ms-ap-file]')) { await uploadAppearanceFile(target.files?.[0]); return; }
     if (target.matches?.('input[data-ms-file-input]')) {
       const file = target.files?.[0];
       if (!file) return;
@@ -1248,12 +1202,9 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           renderActiveHost(true);
           const s = await syncChangedPlugins(prev, after, { includeRemovals: true });
           if (s.failed) flashSyncFail();
-          else if (isWriteFailed(res)) flashPartial();
-          else flashToast('✓ 已导入配置', '✓ Config imported');
+          else if (isWriteFailed(res)) flashPartial(); else flashToast('✓ 已导入配置', '✓ Config imported');
         } else flashToast('配置格式无效', 'Invalid config JSON', 'error');
-      } catch {
-        flashToast('读取配置文件失败', 'Failed to read JSON file', 'error');
-      }
+      } catch { flashToast('读取配置文件失败', 'Failed to read JSON file', 'error'); }
     }
   });
 
