@@ -516,7 +516,7 @@ async function resolveStudioComposeOptions(flags, warnings, sourceRoot = __dirna
 }
 
 async function removeManagedStudioPlugins() {
-  const daemonDir = path.join(__dirname, 'studio', 'daemon');
+  const daemonDir = path.join(__dirname, 'core', 'daemon', 'services');
   if (!fs.existsSync(daemonDir)) return { skipped: true };
   const removed = [];
   const specs = [

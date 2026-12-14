@@ -18,25 +18,25 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../worktrees.mjs';
-import { collectResumeState } from '../../../studio/daemon/resume-detector.mjs';
+import { collectResumeState } from '../services/resume-detector.mjs';
 import {
   dismissOpusGateProposal,
   getOpusGateStatus,
   loadQuotaState,
   normalizeConcreteReviewerModel,
-} from '../../../studio/daemon/opus-gate-service.mjs';
-import { getAutoCompactStatus } from '../../../studio/daemon/auto-compact-service.mjs';
-import { getAnchorsStatus } from '../../../studio/daemon/memory-rules-service.mjs';
+} from '../services/opus-gate-service.mjs';
+import { getAutoCompactStatus } from '../services/auto-compact-service.mjs';
+import { getAnchorsStatus } from '../services/memory-rules-service.mjs';
 import {
   buildEvidenceReceipt,
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
-} from '../../../studio/daemon/receipt-service.mjs';
+} from '../services/receipt-service.mjs';
 import {
   buildDecisionInbox,
   sanitizeInboxForRemote,
-} from '../../../studio/daemon/inbox-service.mjs';
-import { collectUsageStatsAsync } from '../../../studio/daemon/usage-service.mjs';
+} from '../services/inbox-service.mjs';
+import { collectUsageStatsAsync } from '../services/usage-service.mjs';
 import { isCascadeWriteActiveOrRecent } from './cascade-lock.mjs';
 
 export { SILENT_RESUME_PROMPT, SILENT_RESUME_SENTINEL } from '../../../remote/shared/protocol.mjs';

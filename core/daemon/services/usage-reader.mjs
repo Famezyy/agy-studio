@@ -2,17 +2,11 @@
  * Lean, zero-dependency protobuf + SQLite usage row reader for Antigravity conversation DBs.
  * Opens idle databases with immutable=1 so SQLite never leaves stray -wal/-shm sidecar files.
  */
-import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { parsePbMap, readVarintAt as readVarint } from '../../core/shared/proto-wire.mjs';
+import { withReadOnlyDb } from '../../shared/sqlite.mjs';
+import { asBytes, parsePbMap, readVarintAt as readVarint } from '../../shared/proto-wire.mjs';
 
 const MIN_USAGE_EPOCH_S = 1577836800; // 2020-01-01T00:00:00Z
 const isValidEpochSec = (v) => Number.isSafeInteger(v) && v >= MIN_USAGE_EPOCH_S && v < 4e9;
-
-function asBytes(value) {
-  return value instanceof Uint8Array
-    ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
-    : Buffer.alloc(0);
-}
 
 export function parseUsageRow(data, stepMetadata) {
   const top = parsePbMap(asBytes(data));

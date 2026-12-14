@@ -12,8 +12,8 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(TEST_DIR, '..', '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
-const workerMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'update-worker.mjs')).href);
-const serviceMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'update-service.mjs')).href);
+const workerMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'update-worker.mjs')).href);
+const serviceMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'update-service.mjs')).href);
 const updateViewMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'update-view.mjs')).href);
 const updateEventsMod = await import(
   pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'update-events.mjs')).href
@@ -1115,7 +1115,7 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
 });
 
 test('security & packaging invariants: zero relative imports in update-worker, desktop-only RPC, and out of custom.js', () => {
-  const workerSrc = fs.readFileSync(path.join(REPO, 'studio', 'daemon', 'update-worker.mjs'), 'utf8');
+  const workerSrc = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'services', 'update-worker.mjs'), 'utf8');
   const importMatches = workerSrc.match(/^\s*import\s+[^;]+;/gm) || [];
   for (const imp of importMatches) {
     assert.match(imp, /from\s+['"]node:[^'"]+['"]/, `update-worker.mjs must only import node: built-ins: ${imp}`);

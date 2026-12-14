@@ -20,7 +20,7 @@ import {
   handleAnchorsRpc,
   handleWorkingGuidelinesRpc,
   syncAnchorsPlugin,
-} from '../../studio/daemon/memory-rules-service.mjs';
+} from '../../core/daemon/services/memory-rules-service.mjs';
 import {
   createRepoWorktreeAsync,
   removeRepoWorktreeAsync,

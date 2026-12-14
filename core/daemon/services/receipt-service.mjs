@@ -19,15 +19,14 @@ import {
   STATE_DIR,
   UUID_RE,
   readJsonOrFallback,
-} from '../../core/daemon/env.mjs';
+} from '../env.mjs';
 import {
   parseNumstatPerFile,
   parseNumstatZ,
-  parsePorcelainDirtyFiles,
-} from '../../core/daemon/git-exec.mjs';
-import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
-import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
-import { isSensitiveRepoPath } from '../../core/daemon/remote/git-bridge.mjs';
+} from '../git-exec.mjs';
+import { parseConversationMetrics } from '../metrics-db.mjs';
+import { resolveLocalProjectDir } from '../projects.mjs';
+import { isSensitiveRepoPath } from '../remote/git-bridge.mjs';
 import {
   CONV_WORKTREES_DIR,
   SAFE_CID_RE,
@@ -35,17 +34,16 @@ import {
   isAuthorizedProjectDir,
   listRepoWorktreesAsync,
   loadConversationWorktreeMap,
-} from '../../core/daemon/worktrees.mjs';
+} from '../worktrees.mjs';
 import {
   getRealPathPreserveCase,
   normalizeRealPath,
-  resolveCommonGitDirAsync,
-} from '../../core/shared/git-paths.mjs';
+} from '../../shared/git-paths.mjs';
 import {
   compileAcceptanceProbePatterns,
   loadAcceptanceConfig,
-} from '../../core/shared/acceptance-config.mjs';
-import { readDeployMeta } from '../deploy-meta.mjs';
+} from '../../shared/acceptance-config.mjs';
+import { readDeployMeta } from '../../../studio/deploy-meta.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import {
   MAX_RECEIPT_COMMANDS,
@@ -59,9 +57,13 @@ import {
   sanitizeInline,
 } from './receipt-transcript.mjs';
 
-import { SHA40_RE, detectProtectedMainPreCommitHookAsync, execGitStrict, landWorktreeFromReceipt } from './receipt-landing.mjs';
+import {
+  SHA40_RE, execGitStrict, findWorktree, parseAheadBehind, parsePorcelainDirtyFiles, readGitRef, readGitStatus, resolveCommonGitDir,
+} from '../stores/git-service.mjs';
+import { detectProtectedMainPreCommitHookAsync, landWorktreeFromReceipt } from './receipt-landing.mjs';
 
-export { execGitStrict, getRepoLockFilePath, landWorktreeFromReceipt, withAsyncFileLock } from './receipt-landing.mjs';
+export { execGitStrict };
+export { getRepoLockFilePath, landWorktreeFromReceipt, withAsyncFileLock } from './receipt-landing.mjs';
 export { analyzeShellCommand, parseTranscriptEvidence, redactCommandText };
 
 export const RECEIPT_SCHEMA_VERSION = 1;
@@ -414,7 +416,7 @@ async function resolveTargetRepoAndWorktreeAsync(
   const probeDir = candWt || candRepo;
   if (!probeDir) return { ok: true, hasRepo: false };
 
-  const gitCtx = await resolveCommonGitDirAsync(probeDir);
+  const gitCtx = resolveCommonGitDir(probeDir);
   if (!gitCtx) return { ok: true, hasRepo: false };
 
   const mainRootReal = getRealPathPreserveCase(gitCtx.mainRoot || gitCtx.topLevel);
@@ -432,7 +434,7 @@ async function resolveTargetRepoAndWorktreeAsync(
   }
 
   const listRes = await listRepoWorktreesAsync(mainRootReal, {
-    force: Boolean(opts.force),
+    force: true,
     includeStats: false,
     convWtDir: authOpts.convWtDir,
   });
@@ -461,9 +463,7 @@ async function resolveTargetRepoAndWorktreeAsync(
   }
 
   const mainEntry = listEntries.find((w) => w.isMain) || listEntries[0];
-  const targetNorm = normalizeRealPath(candWt || gitCtx.topLevel);
-  const targetEntry =
-    listEntries.find((w) => !w.prunable && normalizeRealPath(w.realPath) === targetNorm) || mainEntry;
+  const targetEntry = findWorktree(listEntries, candWt || gitCtx.topLevel) || mainEntry;
 
   return {
     ok: true,
@@ -485,16 +485,15 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
   const branch = resolved.targetEntry.branch || (resolved.targetEntry.detached ? 'HEAD' : '');
   const detached = Boolean(resolved.targetEntry.detached || !resolved.targetEntry.branch);
 
-  const [headRes, headTsRes, porcelainRes, headNumstatRes, mainPorcelainRes, hasPreCommitMainGuard] = await Promise.all([
-    gitExec(targetReal, ['rev-parse', 'HEAD']),
+  const [headSha, headTsRes, porcelainRes, headNumstatRes, mainPorcelainRes, hasPreCommitMainGuard] = await Promise.all([
+    readGitRef(targetReal, 'HEAD', gitExec),
     gitExec(targetReal, ['show', '-s', '--format=%ct', 'HEAD']),
-    gitExec(targetReal, ['status', '--porcelain=v1', '-z']),
+    readGitStatus(targetReal, gitExec),
     gitExec(targetReal, ['diff', 'HEAD', '--numstat', '-z']),
-    isLinkedWorktree ? gitExec(mainReal, ['status', '--porcelain=v1', '-z']) : Promise.resolve(null),
+    isLinkedWorktree ? readGitStatus(mainReal, gitExec) : Promise.resolve(null),
     detectProtectedMainPreCommitHookAsync(mainReal, resolved.commonDir, gitExec),
   ]);
 
-  const headSha = headRes.ok && SHA40_RE.test(headRes.stdout.trim()) ? headRes.stdout.trim() : '';
   const headShortSha = headSha ? headSha.slice(0, 7) : '';
   const rawHeadEpoch = headTsRes?.ok ? Number.parseInt(headTsRes.stdout.trim(), 10) : 0;
   const headCommitTs = Number.isFinite(rawHeadEpoch) && rawHeadEpoch > 0 ? rawHeadEpoch * 1000 : 0;
@@ -503,10 +502,9 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
   let dirtyFiles = [];
   let dirtyCount = 0;
   if (!statusFailed) {
-    dirtyCount = porcelainRes.stdout.split('\0').filter(Boolean).length;
+    dirtyCount = porcelainRes.files.length;
     const numstatMap = headNumstatRes.ok ? parseNumstatPerFile(headNumstatRes.stdout) : new Map();
-    dirtyFiles = parsePorcelainDirtyFiles(porcelainRes.stdout, numstatMap)
-      .slice(0, MAX_DIRTY_FILES)
+    dirtyFiles = parsePorcelainDirtyFiles(porcelainRes.files, numstatMap, MAX_DIRTY_FILES)
       .map((f) => ({
         path: f.path,
         status: f.status,
@@ -520,7 +518,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
   let mainStatusFailed = false;
   if (isLinkedWorktree) {
     if (!mainPorcelainRes || !mainPorcelainRes.ok) mainStatusFailed = true;
-    else mainDirtyCount = mainPorcelainRes.stdout.split('\0').filter(Boolean).length;
+    else mainDirtyCount = mainPorcelainRes.files.length;
   } else {
     mainDirtyCount = dirtyCount;
     mainStatusFailed = statusFailed;
@@ -533,20 +531,13 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
   let mergeBaseSha = '';
 
   const baseRef = `refs/heads/${baseBranch}`;
-  const baseValidRes = await gitExec(targetReal, ['rev-parse', '--verify', '--quiet', baseRef]);
-  if (headSha && baseValidRes.ok && SHA40_RE.test(baseValidRes.stdout.trim())) {
-    const baseSha = baseValidRes.stdout.trim();
+  const baseSha = await readGitRef(targetReal, baseRef, gitExec);
+  if (headSha && baseSha) {
     const [abRes, mbRes] = await Promise.all([
       gitExec(targetReal, ['rev-list', '--left-right', '--count', `${baseSha}...${headSha}`]),
       gitExec(targetReal, ['merge-base', baseSha, headSha]),
     ]);
-    if (abRes.ok) {
-      const parts = abRes.stdout.trim().split(/\s+/);
-      const b = Number.parseInt(parts[0], 10);
-      const a = Number.parseInt(parts[1], 10);
-      if (Number.isFinite(b)) behind = b;
-      if (Number.isFinite(a)) ahead = a;
-    }
+    if (abRes.ok) ({ ahead, behind } = parseAheadBehind(abRes.stdout));
     if (mbRes.ok && SHA40_RE.test(mbRes.stdout.trim())) mergeBaseSha = mbRes.stdout.trim();
 
     if (ahead > 0 && mergeBaseSha) {
@@ -701,7 +692,7 @@ function computeReceiptFingerprint(parts) {
  * Builds a canonical `ReceiptV1` object strictly from deterministic local ground truth.
  */
 export async function buildEvidenceReceipt(
-  { cid = '', repoRoot = '', worktreePath = '', dirPath = '', parentCid = null, raceGroupId = null, force = false } = {},
+  { cid = '', repoRoot = '', worktreePath = '', dirPath = '', parentCid = null, raceGroupId = null } = {},
   opts = {}
 ) {
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
@@ -713,7 +704,7 @@ export async function buildEvidenceReceipt(
   const gitExec = opts.execGit || execGitStrict;
   const resolved = await resolveTargetRepoAndWorktreeAsync(
     { cid: cleanCid, repoRoot, worktreePath, dirPath },
-    { ...opts, force }
+    opts
   );
   if (!resolved.ok) {
     return { ok: false, error: resolved.error || 'unregistered_project_dir' };

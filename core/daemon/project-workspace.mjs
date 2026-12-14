@@ -10,7 +10,7 @@ import {
   readOverviewGitStatusAsync,
 } from './git-exec.mjs';
 import { listRepoWorktreesAsync, normalizeRealPath } from './worktrees.mjs';
-import { getProjectWorkflowPolicyBadgeAsync } from '../../studio/daemon/git-workflow-service.mjs';
+import { getProjectWorkflowPolicyBadgeAsync } from './services/git-workflow-service.mjs';
 import { readJsonOrFallback, setBounded } from './env.mjs';
 import { normalizeGitRemoteUrl, resolveLocalProjectDir } from './projects.mjs';
 

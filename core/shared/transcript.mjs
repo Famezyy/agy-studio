@@ -44,30 +44,58 @@ function tailReadSpec(size, maxBytes) {
   return { position, buffer: Buffer.alloc(size - position), clipped: start > 0 };
 }
 
-function tailEntries({ buffer, clipped }, bytesRead, maxLines) {
+function tailEntries({ buffer, clipped }, bytesRead, maxLines, { completeLinesOnly, lineFilter, indexRows } = {}) {
   const start = clipped ? buffer.subarray(0, bytesRead).indexOf(10) + 1 : 0;
   if (clipped && !start) return [];
-  const entries = buffer.toString('utf8', start, bytesRead).split('\n').map(parseTranscriptLine).filter(Boolean);
+  // A writer may still be appending the last evidence row.
+  const lastLf = completeLinesOnly ? buffer.subarray(start, bytesRead).lastIndexOf(10) : -1;
+  const end = lastLf >= 0 ? start + lastLf + 1 : bytesRead;
+  const entries = [];
+  let index = 0;
+  for (const line of buffer.toString('utf8', start, end).split(/\r?\n/)) {
+    if (!line) continue;
+    const row = index++;
+    if (lineFilter && !lineFilter(line)) continue;
+    const entry = parseTranscriptLine(line);
+    if (!entry) continue;
+    if (indexRows && !Number.isInteger(entry.step_index)) entry.step_index = row;
+    entries.push(entry);
+  }
   if (maxLines === undefined) return entries;
   const limit = Math.floor(maxLines);
   return limit > 0 ? entries.slice(-limit) : [];
 }
 
-export function readTranscriptTailSync(file, { maxBytes = 2 << 20, maxLines } = {}) {
-  if (!(maxBytes > 0) || (maxLines !== undefined && !(maxLines > 0))) return [];
+// Return metadata from the open descriptor so a rotated file cannot be cached
+// under the identity of its replacement. Callers choose their own cache policy.
+export function readTranscriptSnapshotSync(file, {
+  maxBytes = 2 << 20, maxLines, fullBelowBytes = 0, ...options
+} = {}) {
   let fd;
   try {
     fd = fs.openSync(file, 'r');
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return [];
-    const spec = tailReadSpec(stat.size, Math.floor(maxBytes));
-    const bytesRead = fs.readSync(fd, spec.buffer, 0, spec.buffer.length, spec.position);
-    return tailEntries(spec, bytesRead, maxLines);
+    if (!stat.isFile()) return null;
+    const limit = stat.size <= fullBelowBytes ? stat.size : Math.floor(maxBytes);
+    const spec = tailReadSpec(stat.size, limit);
+    let bytesRead = 0;
+    while (bytesRead < spec.buffer.length) {
+      const n = fs.readSync(fd, spec.buffer, bytesRead, spec.buffer.length - bytesRead, spec.position + bytesRead);
+      if (!n) return null;
+      bytesRead += n;
+    }
+    return { stat, entries: tailEntries(spec, bytesRead, maxLines, options) };
   } catch {
-    return [];
+    return null;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
+}
+
+export function readTranscriptTailSync(file, options = {}) {
+  const { maxBytes = 2 << 20, maxLines } = options;
+  if (!(maxBytes > 0) || (maxLines !== undefined && !(maxLines > 0))) return [];
+  return readTranscriptSnapshotSync(file, options)?.entries ?? [];
 }
 
 export async function readTranscriptTail(file, { maxBytes = 2 << 20, maxLines } = {}) {

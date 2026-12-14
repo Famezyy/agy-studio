@@ -5,7 +5,7 @@
  * - Generates 3 cold-start context handoff suggestions via Gemini 3.8 Flash (`responseSchema` JSON)
  * - Caches per-project suggestions on disk keyed by deterministic context fingerprint
  */
-import { readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
+import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,15 +16,15 @@ import {
   UUID_RE,
   readJsonOrFallback,
   writeAtomicUtf8,
-} from '../../core/daemon/env.mjs';
-import { execGitAsync } from '../../core/daemon/git-exec.mjs';
-import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+} from '../env.mjs';
+import { execGitAsync } from '../git-exec.mjs';
+import { resolveLocalProjectDir } from '../projects.mjs';
 import {
   CONV_WORKTREES_DIR,
   listRepoWorktreesAsync,
   loadConversationWorktreeMap,
   normalizeRealPath,
-} from '../../core/daemon/worktrees.mjs';
+} from '../worktrees.mjs';
 
 export const DEFAULT_SUGGESTIONS_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
@@ -214,37 +214,35 @@ export function readTranscriptTailSummary(convId, brainDir = ANTIGRAVITY_BRAIN_D
 
   const convBrainDir = path.join(brainDir, convId);
   const transcriptPath = transcriptPaths(convId, { brainDir }).compact;
-  try {
-    const st = fs.statSync(transcriptPath, { throwIfNoEntry: false });
-    if (st && st.isFile() && st.size > 0) {
-      out.size = st.size;
-      out.mtimeMs = Math.floor(st.mtimeMs);
-      for (const rec of readTranscriptTailSync(transcriptPath, { maxBytes: Math.max(1024, tailBytes) })) {
-        const isUser =
-          (rec.type === 'USER_INPUT' || rec.source === 'USER' || rec.source === 'USER_EXPLICIT') &&
-          typeof rec.content === 'string';
-        const isModel =
-          rec.source === 'MODEL' && rec.type === 'PLANNER_RESPONSE' && typeof rec.content === 'string';
-        if (isUser) {
-          const cleaned = cleanUserTranscriptContent(rec.content);
-          if (cleaned) {
-            out.lastUserText = cleaned;
-            if (typeof rec.created_at === 'string' && rec.created_at.trim()) {
-              out.lastCreatedAt = rec.created_at.trim();
-            }
+  const snapshot = readTranscriptSnapshot(transcriptPath, { maxBytes: Math.max(1024, tailBytes) });
+  if (snapshot?.stat.size) {
+    out.size = snapshot.stat.size;
+    out.mtimeMs = Math.floor(snapshot.stat.mtimeMs);
+    for (const rec of snapshot.entries) {
+      const isUser =
+        (rec.type === 'USER_INPUT' || rec.source === 'USER' || rec.source === 'USER_EXPLICIT') &&
+        typeof rec.content === 'string';
+      const isModel =
+        rec.source === 'MODEL' && rec.type === 'PLANNER_RESPONSE' && typeof rec.content === 'string';
+      if (isUser) {
+        const cleaned = cleanUserTranscriptContent(rec.content);
+        if (cleaned) {
+          out.lastUserText = cleaned;
+          if (typeof rec.created_at === 'string' && rec.created_at.trim()) {
+            out.lastCreatedAt = rec.created_at.trim();
           }
-        } else if (isModel) {
-          const cleaned = collapseHeadTail(rec.content, 520, 280, 220);
-          if (cleaned) {
-            out.lastModelText = cleaned;
-            if (typeof rec.created_at === 'string' && rec.created_at.trim()) {
-              out.lastCreatedAt = rec.created_at.trim();
-            }
+        }
+      } else if (isModel) {
+        const cleaned = collapseHeadTail(rec.content, 520, 280, 220);
+        if (cleaned) {
+          out.lastModelText = cleaned;
+          if (typeof rec.created_at === 'string' && rec.created_at.trim()) {
+            out.lastCreatedAt = rec.created_at.trim();
           }
         }
       }
     }
-  } catch {}
+  }
 
   try {
     const entries = fs.readdirSync(convBrainDir, { withFileTypes: true });
@@ -303,7 +301,7 @@ export async function collectProjectBriefAsync(
     if (typeof opts.readWorkspaceStatus === 'function') {
       wsStatus = await opts.readWorkspaceStatus(absDir, { force: false, convWtDir }).catch(() => null);
     } else {
-      const { readProjectWorkspaceStatusAsync } = await import('../../core/daemon/project-workspace.mjs');
+      const { readProjectWorkspaceStatusAsync } = await import('../project-workspace.mjs');
       wsStatus = await readProjectWorkspaceStatusAsync(absDir, { force: false, convWtDir }).catch(() => null);
     }
   }

@@ -8,9 +8,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTO_COMPACT_REQUESTS_DIR, DAEMON_OPTIONS_FILE, readJsonOrFallback } from '../../core/daemon/env.mjs';
-import { withCascadeWriteLock } from '../../core/daemon/cascade-lease.mjs';
-import { inspectCascadeHostPresence, invokeTapOnHost } from '../../core/daemon/host-tap.mjs';
+import { AUTO_COMPACT_REQUESTS_DIR, DAEMON_OPTIONS_FILE, readJsonOrFallback } from '../env.mjs';
+import { withCascadeWriteLock } from '../cascade-lease.mjs';
+import { inspectCascadeHostPresence, invokeTapOnHost } from '../host-tap.mjs';
 import {
   AUTO_COMPACT_MAX_AUTO_PER_SESSION,
   AUTO_COMPACT_SETTLE_GRACE_MS,

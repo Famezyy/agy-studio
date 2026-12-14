@@ -41,12 +41,12 @@ const {
   classifyQuietBoundary,
   verifyCommittedCompaction,
   handleAutoCompactRpc,
-} = await import('../../studio/daemon/auto-compact-service.mjs');
+} = await import('../../core/daemon/services/auto-compact-service.mjs');
 const {
   AUTO_COMPACT_FG_FALLBACK_MS,
   createAutoCompactRunner,
   sweepAutoCompactRequests,
-} = await import('../../studio/daemon/auto-compact-runner.mjs');
+} = await import('../../core/daemon/services/auto-compact-runner.mjs');
 const { attachedTargets } = await import('../../core/daemon/env.mjs');
 const { inspectCascadeHostPresence } = await import('../../core/daemon/host-tap.mjs');
 const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs');

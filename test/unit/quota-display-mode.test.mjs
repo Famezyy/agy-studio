@@ -10,7 +10,7 @@ import { renderL2Workspace } from '../../studio/modules/settings/views.mjs';
 import { createCustomRuntime } from '../../user/src/core/runtime-ctx.mjs';
 import { createMetricsQuotaModule } from '../../user/src/modules/metrics-quota.mjs';
 import { createOverviewPanelModule } from '../../user/src/modules/overview-panel.mjs';
-import { saveQuotaState, loadQuotaState } from '../../studio/daemon/opus-gate-service.mjs';
+import { saveQuotaState, loadQuotaState } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOverviewPanel as renderRemoteOverviewPanel } from '../../remote/pwa/src/overview-panel.mjs';
 import { renderComposerFooterBar } from '../../remote/pwa/src/composer-bar.mjs';

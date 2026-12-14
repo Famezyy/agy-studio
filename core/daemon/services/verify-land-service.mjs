@@ -7,7 +7,7 @@
  */
 import { scanInboxGitLayerAsync } from './inbox-git-scan.mjs';
 import { buildEvidenceReceipt } from './receipt-service.mjs';
-import { normalizeRealPath } from '../../core/shared/git-paths.mjs';
+import { normalizeRealPath } from '../../shared/git-paths.mjs';
 
 export const VERIFY_LAND_CACHE_TTL_MS = 15_000;
 export const VERIFY_LAND_ACTIONS = new Set(['git.landingStatus.get']);
@@ -136,7 +136,8 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
         brainDir: opts.brainDir,
         conversationsDir: opts.conversationsDir,
         execGit: opts.execGit,
-        force: false,
+        force,
+        minForceIntervalMs: force ? 0 : undefined,
         now,
       });
       collisions = extractWorktreeCollisions(scanRes, receipt);

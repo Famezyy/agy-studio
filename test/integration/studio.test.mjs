@@ -20,7 +20,7 @@ import { createResumeBannerRuntime } from '../../studio/modules/resume-banner.mj
 import { clampOverlayScrollbar, createScrollbarClampRuntime } from '../../studio/modules/scrollbar-clamp.mjs';
 import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
 import { createUsageHistory } from '../../vendor/agy-capsule/usage_history.mjs';
-import { collectResumeState } from '../../studio/daemon/resume-detector.mjs';
+import { collectResumeState } from '../../core/daemon/services/resume-detector.mjs';
 import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
 import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS, OWN_ATTR, setAttr, setLeafText } from '../../studio/core/dom.mjs';
 import { createDomFlagsFeature } from '../../studio/core/dom-flags.mjs';
@@ -3589,7 +3589,7 @@ test('readGitCommitDetailAsync rejects tree/blob hashes via ^{commit} and parseN
 
 test('readConversationUsageRecord and parseConversationMetrics discover Opus swarm descendants via SQLite lineage', async () => {
   const { readConversationUsage, readConversationUsageRecord } = await import(
-    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'usage-reader.mjs')).href
+    pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'usage-reader.mjs')).href
   );
   const { parseConversationMetrics } = await import(
     pathToFileURL(path.join(REPO, 'core', 'daemon', 'metrics-db.mjs')).href
@@ -5820,14 +5820,14 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
 
 test('Pillar 2 Daemon: bg-task-status tasks[] & subagent-metrics liveness-verified 4-state model + orphan/log/300s-cap/cache-expiry', async () => {
   const { inspectConversationBgState, resetBackgroundTaskStatusCache } = await import(
-    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'bg-task-status.mjs')).href
+    pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'bg-task-status.mjs')).href
   );
   const {
     collectSubagentMetrics,
     inspectTaskLogActivity,
     readConversationSummaryLiveness,
     resetSubagentMetricsCache,
-  } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'subagent-metrics.mjs')).href);
+  } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'subagent-metrics.mjs')).href);
 
   const encVarint = (n) => {
     let v = Math.max(0, Math.floor(n));

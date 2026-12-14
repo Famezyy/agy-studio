@@ -19,8 +19,8 @@ const configMod = await import(pathToFileURL(path.join(GW_DIR, 'config.mjs')).hr
 const serverMod = await import(pathToFileURL(path.join(GW_DIR, 'server.mjs')).href);
 const lockMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'cascade-lock.mjs')).href);
 const studioBridgeMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'studio-bridge.mjs')).href);
-const opusService = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'opus-gate-service.mjs')).href);
-const acService = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'auto-compact-service.mjs')).href);
+const opusService = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'opus-gate-service.mjs')).href);
+const acService = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'auto-compact-service.mjs')).href);
 
 function writeInterruptedConvDb(convDir, cid, { lastIdx = 4, stepType = 15, status = 8 } = {}) {
   fs.mkdirSync(convDir, { recursive: true });

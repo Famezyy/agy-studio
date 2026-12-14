@@ -1,4 +1,3 @@
-import { createConcurrencyLimiter } from '../../core/daemon/git-exec.mjs';
 /**
  * AGY Studio v2.0 — Daemon-Wide Cached Git Scan Layer for Decision Inbox
  *
@@ -11,25 +10,26 @@ import { createConcurrencyLimiter } from '../../core/daemon/git-exec.mjs';
  * - Landable worktree queue enriched with deterministic `buildEvidenceReceipt()` summaries.
  * - Primary-checkout `.agents/locks.json` reader & waiting-step lock verifier (anti-spoofing).
  */
-import crypto from 'node:crypto';
+import { sha1Short as hashPrefix } from '../../shared/cid.mjs';
+import {
+  SHA40_RE, collectBoundCidsForWorktree, computeRepoFastSignature, createConcurrencyLimiter,
+  execGitStrict, readAuthorizedProjectCatalog, readGitRef, readGitStatus, resolveCommonGitDir,
+} from '../stores/git-service.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, NATIVE_PROJECTS_DIR, readJsonOrFallback } from '../../core/daemon/env.mjs';
+import { NATIVE_PROJECTS_DIR, readJsonOrFallback } from '../env.mjs';
 import {
   CONV_WORKTREES_DIR,
-  SAFE_CID_RE,
-  extractNativeProjectFolderUris,
-  getAuthorizedProjectDirs,
   listRepoWorktreesAsync,
   loadConversationWorktreeMap,
   normalizeRealPath,
-} from '../../core/daemon/worktrees.mjs';
+} from '../worktrees.mjs';
 import {
   getProtectedBranchesForRepo,
   getRealPathPreserveCase,
-  resolveCommonGitDirAsync,
-} from '../../core/shared/git-paths.mjs';
-import { buildEvidenceReceipt, execGitStrict } from './receipt-service.mjs';
+  CASE_INSENSITIVE_FS,
+} from '../../shared/git-paths.mjs';
+import { buildEvidenceReceipt } from './receipt-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 
 export const GIT_SCAN_TTL_MS = 20_000;
@@ -38,10 +38,6 @@ export const MAX_GIT_CONCURRENCY = 4;
 export const MAX_SCAN_REPOS = 12;
 export const MAX_WORKTREES_PER_REPO = 8;
 export const MAX_LANDABLE_RECEIPTS = 12;
-const SHA40_RE = /^[0-9a-f]{40}$/i;
-const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
 const gitScanCache = new Map(); // cacheKey -> { ts, signature, data }
 const gitScanInFlight = new Map(); // inFlightKey -> Promise
 
@@ -65,88 +61,10 @@ export function invalidateInboxGitCache(repoRoot = '') {
   }
 }
 
-export { createConcurrencyLimiter };
+export { createConcurrencyLimiter, readAuthorizedProjectCatalog };
+export const sha1Short = (text, len = 16) => hashPrefix(text, len);
 
 const defaultGitLimiter = createConcurrencyLimiter(MAX_GIT_CONCURRENCY);
-
-export function sha1Short(text, len = 16) {
-  return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, len);
-}
-
-function decodeFolderPath(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  if (/^file:\/\//i.test(s)) {
-    try {
-      let p = decodeURIComponent(new URL(s).pathname);
-      if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-      return p;
-    } catch {
-      return '';
-    }
-  }
-  return s;
-}
-
-export function readAuthorizedProjectCatalog({
-  authorizedDirs,
-  nativeProjectsDir = NATIVE_PROJECTS_DIR,
-} = {}) {
-  const rawDirs = Array.isArray(authorizedDirs)
-    ? authorizedDirs
-    : getAuthorizedProjectDirs({ nativeProjectsDir });
-
-  const nativeMetaByNorm = new Map();
-  try {
-    const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
-    for (const ent of entries) {
-      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
-      const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
-      if (!rec || typeof rec !== 'object') continue;
-      const id = String(rec.id || ent.name.slice(0, -'.json'.length)).trim();
-      const name = String(rec.name || rec.title || '').trim();
-      const folders = extractNativeProjectFolderUris(rec);
-      for (const rawFolder of folders) {
-        const fsPath = decodeFolderPath(rawFolder);
-        if (!fsPath) continue;
-        const norm = normalizeRealPath(fsPath);
-        if (norm && !nativeMetaByNorm.has(norm)) {
-          nativeMetaByNorm.set(norm, { id, name: name || path.basename(fsPath) || id });
-        }
-      }
-    }
-  } catch {}
-
-  const byNorm = new Map();
-  const byProjectId = new Map();
-  const list = [];
-
-  for (const dirPath of rawDirs) {
-    if (!dirPath || typeof dirPath !== 'string') continue;
-    const norm = normalizeRealPath(dirPath);
-    if (!norm || byNorm.has(norm)) continue;
-    const meta = nativeMetaByNorm.get(norm) || null;
-    const fallbackId = `proj-${crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 12)}`;
-    const id = meta?.id || fallbackId;
-    const name = sanitizeInline(meta?.name || path.basename(dirPath.replace(/\\/g, '/')) || 'Project', 80);
-    const entry = { id, name, dirPath, norm };
-    byNorm.set(norm, entry);
-    if (!byProjectId.has(id)) byProjectId.set(id, entry);
-    list.push(entry);
-  }
-
-  return { list, byNorm, byProjectId };
-}
-
-function statStamp(filePath) {
-  try {
-    const st = fs.statSync(filePath, { throwIfNoEntry: false });
-    if (!st) return '0';
-    return `${st.size}:${Math.trunc(st.mtimeMs)}`;
-  } catch {
-    return '0';
-  }
-}
 
 function statMtimeMs(filePath) {
   try {
@@ -154,101 +72,6 @@ function statMtimeMs(filePath) {
     if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) return Math.floor(st.mtimeMs);
   } catch {}
   return 0;
-}
-
-function readHeadSymbolicRefPath(headFile) {
-  try {
-    const txt = fs.readFileSync(headFile, 'utf8').trim();
-    const m = txt.match(/^ref:\s*(refs\/[^\s]+)$/);
-    if (!m) return '';
-    const refRel = m[1];
-    if (refRel.includes('..') || refRel.includes('\\')) return '';
-    return refRel;
-  } catch {
-    return '';
-  }
-}
-
-function resolveWorktreeAdminGitDirSync(wtReal) {
-  if (!wtReal) return '';
-  try {
-    const dotGit = path.join(wtReal, '.git');
-    const st = fs.statSync(dotGit, { throwIfNoEntry: false });
-    if (!st) return '';
-    if (st.isDirectory()) return dotGit;
-    if (st.isFile()) {
-      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
-      const m = ptr.match(/^gitdir:\s*(.+)$/i);
-      if (m) return path.resolve(wtReal, m[1].trim());
-    }
-  } catch {}
-  return '';
-}
-
-function computeRepoFastSignature(repoDir) {
-  const parts = [normalizeRealPath(repoDir)];
-  const dotGit = path.join(repoDir, '.git');
-  let gitDir = dotGit;
-  try {
-    const st = fs.statSync(dotGit, { throwIfNoEntry: false });
-    if (!st) return parts.join('|');
-    if (st.isFile()) {
-      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
-      const m = ptr.match(/^gitdir:\s*(.+)$/i);
-      if (m) {
-        const wtGitDir = path.resolve(repoDir, m[1].trim());
-        const common = path.resolve(wtGitDir, '..', '..');
-        gitDir = path.basename(common) === '.git' ? common : wtGitDir;
-      }
-    }
-  } catch {
-    return parts.join('|');
-  }
-
-  const mainHeadFile = path.join(gitDir, 'HEAD');
-  const mainRefRel = readHeadSymbolicRefPath(mainHeadFile);
-  parts.push(statStamp(mainHeadFile));
-  parts.push(statStamp(path.join(gitDir, 'logs', 'HEAD')));
-  if (mainRefRel) parts.push(`mref:${mainRefRel}:${statStamp(path.join(gitDir, mainRefRel))}`);
-  parts.push(statStamp(path.join(gitDir, 'index')));
-  parts.push(statStamp(path.join(gitDir, 'packed-refs')));
-  parts.push(statStamp(path.join(gitDir, 'refs', 'heads')));
-
-  const wtAdminRoot = path.join(gitDir, 'worktrees');
-  try {
-    if (fs.existsSync(wtAdminRoot)) {
-      const names = fs.readdirSync(wtAdminRoot).sort().slice(0, 64);
-      for (const name of names) {
-        const wtAdmin = path.join(wtAdminRoot, name);
-        const wtHeadFile = path.join(wtAdmin, 'HEAD');
-        const wtRefRel = readHeadSymbolicRefPath(wtHeadFile);
-        parts.push(
-          `${name}:${statStamp(wtHeadFile)}:${statStamp(path.join(wtAdmin, 'logs', 'HEAD'))}:${statStamp(path.join(wtAdmin, 'index'))}:${statStamp(path.join(wtAdmin, 'gitdir'))}${
-            wtRefRel ? `:${wtRefRel}:${statStamp(path.join(gitDir, wtRefRel))}` : ''
-          }`
-        );
-      }
-    }
-  } catch {}
-  return parts.join('|');
-}
-
-function parsePorcelainZPaths(stdout) {
-  const out = [];
-  if (!stdout) return out;
-  const tokens = String(stdout).split('\0');
-  for (let i = 0; i < tokens.length; i += 1) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) continue;
-    const x = entry[0];
-    const y = entry[1];
-    const filePath = entry.slice(3).replace(/\\/g, '/').replace(/^\.\//, '');
-    if (filePath) out.push(filePath);
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
-      i += 1; // skip original source path in -z porcelain format
-    }
-  }
-  return out;
 }
 
 function parseNullPaths(stdout) {
@@ -458,37 +281,8 @@ function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defau
   );
 }
 
-function collectBoundCidsForWorktree(wtEntry, convWtMap) {
-  const wtNorm = normalizeRealPath(wtEntry.realPath || wtEntry.path || '');
-  const tsByCid = new Map();
-
-  if (Array.isArray(wtEntry.boundCids)) {
-    for (const b of wtEntry.boundCids) {
-      const cid = typeof b?.cid === 'string' ? b.cid.trim() : '';
-      if (!cid || !SAFE_CID_RE.test(cid)) continue;
-      const ts = Number(b?.updatedAt || 0);
-      if (!tsByCid.has(cid) || ts > tsByCid.get(cid)) tsByCid.set(cid, ts);
-    }
-  }
-
-  if (wtNorm && convWtMap?.entries) {
-    for (const [cid, rec] of Object.entries(convWtMap.entries)) {
-      if (!SAFE_CID_RE.test(cid) || !rec || typeof rec !== 'object') continue;
-      const recNorm = normalizeRealPath(rec.worktreePath || '');
-      if (recNorm && recNorm === wtNorm) {
-        const ts = Number(rec.updatedAt || 0);
-        if (!tsByCid.has(cid) || ts > tsByCid.get(cid)) tsByCid.set(cid, ts);
-      }
-    }
-  }
-
-  return Array.from(tsByCid.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([cid]) => cid);
-}
-
 function resolveWorktreeActivityMeta(wtReal) {
-  const wtGitDir = resolveWorktreeAdminGitDirSync(wtReal);
+  const wtGitDir = resolveCommonGitDir(wtReal)?.gitDir;
   const logHeadMs = wtGitDir ? statMtimeMs(path.join(wtGitDir, 'logs', 'HEAD')) : 0;
   const indexMs = wtGitDir ? statMtimeMs(path.join(wtGitDir, 'index')) : 0;
   const dirMs = statMtimeMs(wtReal);
@@ -533,7 +327,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
 
   const mainReal = getRealPathPreserveCase(mainWt.realPath || mainWt.path || repoEntry.dirPath);
   const baseBranch = String(mainWt.branch || '').trim();
-  const gitCtx = await resolveCommonGitDirAsync(mainReal);
+  const gitCtx = resolveCommonGitDir(mainReal);
   const protectedBranches = gitCtx?.commonDir ? getProtectedBranchesForRepo(gitCtx.commonDir) : new Set(['main', 'master']);
 
   const linkedWts = activeWts.filter((w) => !w.isMain).slice(0, MAX_WORKTREES_PER_REPO);
@@ -551,12 +345,13 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     })),
   ];
 
+  const readGit = (dir, args) => runReadOnlyGit(dir, args, { execGit, limiter });
   const inspected = await Promise.all(
     inspectTargets.map(async (target) => {
       if (!target.realPath) return null;
-      const statusRes = await runReadOnlyGit(target.realPath, ['status', '--porcelain=v1', '-z'], { execGit, limiter });
+      const statusRes = await readGitStatus(target.realPath, readGit);
       const statusFailed = !statusRes?.ok;
-      const dirtyPaths = statusRes?.ok ? parsePorcelainZPaths(statusRes.stdout) : [];
+      const dirtyPaths = statusRes.files.map((file) => file.path.replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
       const dirtySet = new Set(dirtyPaths);
       let headSha = SHA40_RE.test(String(target.wt.head || '').trim())
         ? String(target.wt.head).trim().toLowerCase()
@@ -574,7 +369,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
           }),
         ];
         if (!headSha) {
-          jobs.push(runReadOnlyGit(target.realPath, ['rev-parse', '--verify', 'HEAD'], { execGit, limiter }));
+          jobs.push(readGitRef(target.realPath, 'HEAD', readGit));
         }
         const [diffRes, aheadRes, headRes] = await Promise.all(jobs);
         diffFailed = Boolean(diffRes && !diffRes.ok);
@@ -583,10 +378,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
           const parsedAhead = Number.parseInt(aheadRes.stdout.trim(), 10);
           if (Number.isFinite(parsedAhead) && parsedAhead > 0) ahead = parsedAhead;
         }
-        if (!headSha && headRes?.ok) {
-          const parsedHead = headRes.stdout.trim().toLowerCase();
-          if (SHA40_RE.test(parsedHead)) headSha = parsedHead;
-        }
+        if (headRes) headSha = headRes.toLowerCase();
       }
 
       const touchedSet = new Set();
@@ -1029,52 +821,9 @@ function isSafeBoundedRegex(pattern) {
   return true;
 }
 
-function resolvePrimaryMainRootSync(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') return '';
-  let cur = path.resolve(dirPath);
-  for (let depth = 0; depth < 12; depth += 1) {
-    const dotGit = path.join(cur, '.git');
-    try {
-      const st = fs.statSync(dotGit, { throwIfNoEntry: false });
-      if (st?.isDirectory()) {
-        try {
-          return realpathNative(cur);
-        } catch {
-          return cur;
-        }
-      }
-      if (st?.isFile()) {
-        const ptr = fs.readFileSync(dotGit, 'utf8').trim();
-        const m = ptr.match(/^gitdir:\s*(.+)$/i);
-        if (m) {
-          const wtGitDir = path.resolve(cur, m[1].trim());
-          const commonCandidate = path.resolve(wtGitDir, '..', '..');
-          if (path.basename(commonCandidate) === '.git') {
-            const mainRoot = path.dirname(commonCandidate);
-            try {
-              return realpathNative(mainRoot);
-            } catch {
-              return mainRoot;
-            }
-          }
-        }
-        break;
-      }
-    } catch {}
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  try {
-    return realpathNative(path.resolve(dirPath));
-  } catch {
-    return path.resolve(dirPath);
-  }
-}
-
 export function loadPrimaryRepoLocks(repoRoot) {
   if (!repoRoot || typeof repoRoot !== 'string') return null;
-  const mainRoot = resolvePrimaryMainRootSync(repoRoot);
+  const mainRoot = resolveCommonGitDir(repoRoot)?.mainRoot || getRealPathPreserveCase(repoRoot);
   if (!mainRoot) return null;
   const locksFile = path.join(mainRoot, '.agents', 'locks.json');
   const raw = readJsonOrFallback(locksFile, null);

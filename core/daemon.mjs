@@ -57,12 +57,12 @@ import {
 } from './daemon/cdp-attach.mjs';
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
-import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
+import { createAutoCompactRunner } from './daemon/services/auto-compact-runner.mjs';
 import {
   initDefaultCodexMcpJobsBroker,
   shutdownDefaultCodexMcpJobsBroker,
-} from '../studio/daemon/codex-mcp-jobs.mjs';
-import { runReversibleStartupStateGc } from '../studio/daemon/state-gc.mjs';
+} from './daemon/services/codex-mcp-jobs.mjs';
+import { runReversibleStartupStateGc } from './daemon/services/state-gc.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 

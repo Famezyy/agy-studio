@@ -21,8 +21,8 @@ import {
   redactCommandText,
   sanitizeReceiptForRemote,
   withAsyncFileLock,
-} from '../../studio/daemon/receipt-service.mjs';
-import { resetInboxGitCache } from '../../studio/daemon/inbox-git-scan.mjs';
+} from '../../core/daemon/services/receipt-service.mjs';
+import { resetInboxGitCache } from '../../core/daemon/services/inbox-git-scan.mjs';
 import { invalidateWorktreeListCache, listRepoWorktreesAsync } from '../../core/daemon/worktrees.mjs';
 import { resolveCommonGitDirAsync } from '../../core/shared/git-paths.mjs';
 import {
@@ -30,7 +30,7 @@ import {
   handleVerifyLandRpc,
   invalidateVerifyLandCache,
   resetVerifyLandCache,
-} from '../../studio/daemon/verify-land-service.mjs';
+} from '../../core/daemon/services/verify-land-service.mjs';
 import { getRemoteConversationReceipt } from '../../core/daemon/remote/studio-bridge.mjs';
 import { OWN_HOST_IDS } from '../../studio/core/dom.mjs';
 import { createInitialViewerState, renderViewerDrawer } from '../../remote/pwa/src/viewer-drawer.mjs';
@@ -503,7 +503,7 @@ test('landWorktreeFromReceipt safely lands merge & squash, blocks dirty/conflict
     assert.equal(hookReceipt.landEligibility.hasPreCommitMainGuard, true);
     assert.equal(hookReceipt.landEligibility.recommendedMode, 'merge');
 
-    const { execGitStrict } = await import('../../studio/daemon/receipt-service.mjs');
+    const { execGitStrict } = await import('../../core/daemon/services/receipt-service.mjs');
     const squashGitCalls = [];
     const blockedSq = await landWorktreeFromReceipt(
       { repoRoot: sb2.repoDir, worktreePath: sb2.wtDir, mode: 'squash' },

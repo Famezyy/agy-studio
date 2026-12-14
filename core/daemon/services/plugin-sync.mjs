@@ -10,8 +10,8 @@ import {
   REPO_ROOT,
   readJsonOrFallback,
   writeAtomicUtf8,
-} from '../../core/daemon/env.mjs';
-import { stableNodePath } from '../../core/install/paths.mjs';
+} from '../env.mjs';
+import { stableNodePath } from '../../install/paths.mjs';
 
 export function getPluginTargetDir(pluginName, opts = {}) {
   return path.join(opts.pluginsDir || GLOBAL_PLUGINS_DIR, pluginName);

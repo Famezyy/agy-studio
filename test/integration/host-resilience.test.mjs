@@ -18,14 +18,13 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 const contractsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'host', 'contracts.mjs')).href);
 const {
-  HOST_CONTRACTS,
   HOST_CONTRACT_TIERS,
   buildReadOnlyCdpContractProbeExpression,
   evaluateHostContractReport,
 } = contractsMod;
-const tripwireMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'host-tripwire.mjs')).href);
+const tripwireMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'host-tripwire.mjs')).href);
 const protoMod = await import(pathToFileURL(path.join(REPO, 'core', 'shared', 'proto-wire.mjs')).href);
-const acRunnerMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'auto-compact-runner.mjs')).href);
+const acRunnerMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'auto-compact-runner.mjs')).href);
 
 const {
   createRepoWorktreeCore,
@@ -40,7 +39,7 @@ const { evaluateHookPayloadWithOptions } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-git-workflow', 'hooks', 'git-guard.mjs')).href
 );
 
-const { inspectReadOnlyConversationSqlite, runHostContractProbe } = await import(
+const { HOST_CONTRACTS, inspectReadOnlyConversationSqlite, runHostContractProbe } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'probe-host.mjs')).href
 );
 

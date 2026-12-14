@@ -1,12 +1,14 @@
 /**
- * Leaf Git Execution & Diff/Status Helpers for MAGA Daemon.
+ * Daemon overview cache, operation markers and diff statistics.
  * Uses `GIT_OPTIONAL_LOCKS=0` on every background read so status polling never
  * contends with user or agent `git add` / `git commit` index.lock operations.
  */
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setBounded } from './env.mjs';
+
+import { execGitAsync, readBranchStatus } from './stores/git-service.mjs';
+export { createConcurrencyLimiter, execGitAsync, parsePorcelainDirtyFiles } from './stores/git-service.mjs';
 
 const overviewGitCache = new Map();
 const overviewGitInFlight = new Map();
@@ -28,56 +30,6 @@ export function hasInProgressGitOp(gitDir) {
     } catch {}
   }
   return '';
-}
-
-export function createConcurrencyLimiter(maxConcurrent = 4) {
-  const limit = Math.max(1, Math.floor(Number(maxConcurrent) || 4));
-  let active = 0;
-  const queue = [];
-
-  const pump = () => {
-    while (active < limit && queue.length > 0) {
-      const next = queue.shift();
-      active += 1;
-      Promise.resolve()
-        .then(next.fn)
-        .then(next.resolve, next.reject)
-        .finally(() => {
-          active -= 1;
-          pump();
-        });
-    }
-  };
-
-  return function runLimited(fn) {
-    return new Promise((resolve, reject) => {
-      queue.push({ fn, resolve, reject });
-      pump();
-    });
-  };
-}
-
-// All overview callers share a budget, including concurrent requests from different desktop windows.
-const limitOverviewGit = createConcurrencyLimiter(4);
-
-export function execGitAsync(absDir, args, timeoutMs = 1200) {
-  return limitOverviewGit(() => new Promise((resolve) => {
-    execFile(
-      'git',
-      ['-C', absDir, ...args],
-      {
-        timeout: timeoutMs,
-        maxBuffer: 256 * 1024,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      },
-      (err, stdout) => {
-        if (err) resolve(null);
-        else resolve(String(stdout || ''));
-      }
-    );
-  }));
 }
 
 export function normalizeNumstatPath(rawPath) {
@@ -140,28 +92,6 @@ export function parseNumstatOutput(numstatZ) {
   return { added, deleted };
 }
 
-export function parsePorcelainDirtyFiles(porcelainZ, numstatMap) {
-  const files = [];
-  if (!porcelainZ) return files;
-  const entries = String(porcelainZ).split('\0');
-  for (let i = 0; i < entries.length && files.length < 30; i += 1) {
-    const rec = entries[i];
-    if (!rec || rec.length < 4) continue;
-    const xy = rec.slice(0, 2);
-    const filePath = rec.slice(3);
-    if (!filePath) continue;
-    if (xy.includes('R') || xy.includes('C')) i += 1;
-    let status = 'M';
-    if (xy === '??') status = '?';
-    else if (xy.includes('D')) status = 'D';
-    else if (xy.includes('A')) status = 'A';
-    else if (xy.includes('R')) status = 'R';
-    const stat = numstatMap.get(filePath) || { added: 0, deleted: 0 };
-    files.push({ path: filePath, status, added: stat.added, deleted: stat.deleted });
-  }
-  return files;
-}
-
 export function invalidateOverviewGitCache(absDir = '') {
   if (absDir) {
     overviewGitCache.delete(absDir);
@@ -182,21 +112,12 @@ export async function readOverviewGitStatusAsync(absDir, { force = false } = {})
     let git = null;
     try {
       const [statusOut, headNumstat] = await Promise.all([
-        execGitAsync(absDir, ['status', '--porcelain=v2', '--branch'], 1200),
+        readBranchStatus(absDir, execGitAsync),
         execGitAsync(absDir, ['diff', 'HEAD', '--numstat', '-z'], 1200),
       ]);
       if (statusOut !== null) {
-        let branch = '';
-        let changedFiles = 0;
-        for (const line of statusOut.split(/\r?\n/)) {
-          if (!line) continue;
-          if (line.startsWith('# branch.head ')) {
-            const rawHead = line.slice('# branch.head '.length).trim();
-            branch = rawHead === '(detached)' ? 'HEAD' : rawHead;
-          } else if (!line.startsWith('#')) {
-            changedFiles += 1;
-          }
-        }
+        const { branch, files } = statusOut;
+        const changedFiles = files.length;
         if (branch) {
           let numstatZ = headNumstat;
           if (numstatZ === null && changedFiles > 0) {

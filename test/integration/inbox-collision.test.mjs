@@ -21,13 +21,13 @@ const {
   buildDecisionInbox,
   resetInboxGitCache,
   sanitizeInboxForRemote,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-service.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'inbox-service.mjs')).href);
 
 const {
   parseDiffRawZ,
   parseMergeTreeConflictPaths,
   scanInboxGitLayerAsync,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-git-scan.mjs')).href);
+} = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'inbox-git-scan.mjs')).href);
 
 function gitSync(cwd, args) {
   return execFileSync('git', args, {

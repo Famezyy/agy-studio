@@ -1,5 +1,5 @@
 /**
- * Host-Drift Tripwire & One-Switch Pause/Safe-Mode Persistence (`studio/daemon/host-tripwire.mjs`).
+ * Host-Drift Tripwire & One-Switch Pause/Safe-Mode Persistence (`core/daemon/services/host-tripwire.mjs`).
  *
  * Persists `paused` and `safeMode` state in `daemon-options.json` (preserving `autoRelaunch`
  * and all existing keys) so AGY Studio can be paused/resumed cleanly without uninstalling,
@@ -9,9 +9,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
-import { getAntigravityAppFingerprint } from '../../core/install/app-fingerprint.mjs';
-import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from '../host/contracts.mjs';
+import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../env.mjs';
+import { getAntigravityAppFingerprint } from '../../install/app-fingerprint.mjs';
+import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from '../../../studio/host/contracts.mjs';
 
 const DEFAULT_CONFIRM_DELAY_MS = 20_000;
 const DEFAULT_POLL_INTERVAL_MS = 60_000;

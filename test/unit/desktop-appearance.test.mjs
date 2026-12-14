@@ -20,8 +20,8 @@ import {
   getAppearanceWallpaper,
   handleAppearanceRpc,
   uploadCustomWallpaper,
-} from '../../studio/daemon/appearance-service.mjs';
-import { STATE_REGISTRY } from '../../studio/daemon/state-gc.mjs';
+} from '../../core/daemon/services/appearance-service.mjs';
+import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
 import {
   APPEARANCE_BG_ID,
   APPEARANCE_BG_IMG_ID,
@@ -969,7 +969,7 @@ test('RPC contract, typed client, state-gc registry, and studio domain dispatche
   assert.ok(wpState, 'STATE_REGISTRY must declare wallpapers dir');
   assert.equal(wpState.kind, 'dir');
   assert.equal(wpState.status, 'active');
-  assert.equal(wpState.owner, 'studio/daemon/appearance-service.mjs');
+  assert.equal(wpState.owner, 'core/daemon/services/appearance-service.mjs');
 });
 
 test('v3 polish: preset mode/tone propagation, adaptive contrast scrim, accent unification & focus-visible CSS', async (t) => {

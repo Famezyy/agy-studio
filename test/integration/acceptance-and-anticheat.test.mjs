@@ -20,10 +20,10 @@ import {
   buildEvidenceReceipt,
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
-} from '../../studio/daemon/receipt-service.mjs';
-import { parseTranscriptEvidence } from '../../studio/daemon/receipt-transcript.mjs';
-import { auditTestDiffAntiCheat } from '../../studio/daemon/test-anticheat.mjs';
-import { buildOpusScalpelBrief, checkOpusBudget } from '../../studio/daemon/opus-budget.mjs';
+} from '../../core/daemon/services/receipt-service.mjs';
+import { parseTranscriptEvidence } from '../../core/daemon/services/receipt-transcript.mjs';
+import { auditTestDiffAntiCheat } from '../../core/daemon/services/test-anticheat.mjs';
+import { buildOpusScalpelBrief, checkOpusBudget } from '../../core/daemon/services/opus-budget.mjs';
 import { runShadowCorpusE2E } from '../../studio/shadow-e2e.mjs';
 import {
   SCENARIOS,
@@ -32,7 +32,7 @@ import {
   validateUnnamedPrompt,
 } from '../../studio/probe-organic-trigger.mjs';
 import { evaluate as evaluatePlanLicense } from '../../studio/plugin/maga-opus-gate/hooks/roles/plan-license.mjs';
-import { buildOpusHandoffBrief } from '../../studio/daemon/opus-gate-service.mjs';
+import { buildOpusHandoffBrief } from '../../core/daemon/services/opus-gate-service.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -653,7 +653,7 @@ test('checkOpusBudget enforces daily cap & 15% weekly floor, and buildOpusScalpe
   const brief = buildOpusScalpelBrief(
     {
       userPromptVerbatim: 'Audit ports',
-      unverifiedUpstreamClaims: ['Listen on 127.0.0.1:18791 at 10:30', 'Verified in studio/daemon/test-anticheat.mjs:10'],
+      unverifiedUpstreamClaims: ['Listen on 127.0.0.1:18791 at 10:30', 'Verified in core/daemon/services/test-anticheat.mjs:10'],
       upstreamConclusion: 'SHOULD_BE_OMITTED',
     },
     { quotaState: { claude: {} } }
@@ -1102,7 +1102,7 @@ test('auditTestDiffAntiCheat blocks test deletion when prod code is touched unle
       [],
       { deletedFile: true }
     ),
-    buildUnifiedDiff('studio/daemon/example.mjs', ['export const v = 1;'], ['export const v = 2;']),
+    buildUnifiedDiff('core/daemon/services/example.mjs', ['export const v = 1;'], ['export const v = 2;']),
   ].join('\n');
 
   const jsBlocked = auditTestDiffAntiCheat(jsWithProdDiff, { allowTestRefactor: true });
@@ -1124,7 +1124,7 @@ test('auditTestDiffAntiCheat blocks test deletion when prod code is touched unle
   // Python test appears BEFORE prod file in diff to verify nonTestCodeFilesTouched is order-independent
   const pyWithProdDiff = [
     buildUnifiedDiff('tests/test_loss.py', ['def test_kl():', '    assert x == 1'], ['# removed']),
-    buildUnifiedDiff('studio/daemon/example.mjs', ['export const v = 1;'], ['export const v = 2;']),
+    buildUnifiedDiff('core/daemon/services/example.mjs', ['export const v = 1;'], ['export const v = 2;']),
   ].join('\n');
 
   const pyBlocked = auditTestDiffAntiCheat(pyWithProdDiff, { allowTestRefactor: true });

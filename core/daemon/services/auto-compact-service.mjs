@@ -15,14 +15,14 @@ import {
   STUDIO_PREFS_FILE,
   readJsonOrFallback,
   writeAtomicUtf8,
-} from '../../core/daemon/env.mjs';
-import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../core/shared/proto-wire.mjs';
+} from '../env.mjs';
+import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../shared/proto-wire.mjs';
 import {
   classifyQuietBoundary,
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
-} from '../../core/shared/auto-compact-core.mjs';
-import { getDatabaseSync, withReadOnlySqlite } from '../../core/shared/sqlite.mjs';
+} from '../../shared/auto-compact-core.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import {
   extractPluginHookNodeBin,
   getPluginTargetDir as resolveManagedPluginTargetDir,
@@ -31,7 +31,7 @@ import {
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 
-import { SAFE_CID_RE } from '../../core/shared/cid.mjs';
+import { SAFE_CID_RE } from '../../shared/cid.mjs';
 
 export { classifyQuietBoundary, readCompletedCheckpointWatermark, readValidCheckpointCount };
 export const AUTO_COMPACT_REQUEST_TTL_MS = 5 * 60 * 1000;

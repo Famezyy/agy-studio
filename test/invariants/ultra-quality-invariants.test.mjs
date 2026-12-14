@@ -23,7 +23,7 @@ const CANONICAL_FILE_EDIT_TOOLS = [
 ];
 
 function gitLsFiles(patternArgs = []) {
-  const out = execFileSync('git', ['-C', REPO, 'ls-files', ...patternArgs], {
+  const out = execFileSync('git', ['-C', REPO, 'ls-files', '--cached', '--others', '--exclude-standard', ...patternArgs], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -183,7 +183,7 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
 
   // 4. Zero untrusted payload.(lsAddress|csrfToken) reads in daemon handlers
   const daemonFiles = gitLsFiles(['*.mjs']).filter(
-    (f) => f === 'core/daemon.mjs' || f.startsWith('core/daemon/') || f.startsWith('studio/daemon/')
+    (f) => f === 'core/daemon.mjs' || f.startsWith('core/daemon/')
   );
   assert.ok(daemonFiles.length >= 15);
   for (const rel of daemonFiles) {

@@ -6,7 +6,7 @@ import { build, transformSync } from 'esbuild';
 import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { buildHookCore } from '../../studio/build-hooks.mjs';
 import * as protocol from '../../remote/shared/protocol.mjs';
-import { STATE_REGISTRY } from '../../studio/daemon/state-gc.mjs';
+import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
@@ -31,7 +31,7 @@ const pluginFiles = [...new Set([
 ])];
 const pluginModules = pluginFiles.filter((file) => file.endsWith('.mjs'));
 const appSources = runtimeSources.filter((file) => !file.startsWith(pluginRoot));
-const daemonSource = /^(?:core|studio)\/daemon\//;
+const daemonSource = /^core\/daemon\//;
 const browserSource = /^(?:user\/src|studio\/(?:core|modules)|remote\/pwa\/src)\//;
 const htmlApi = /(?:\?\.|\.)\s*(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\[\s*"(?:innerHTML|outerHTML|insertAdjacentHTML)"\s*\]|\bdocument\s*(?:\?\.|\.)\s*write\b|\bdocument\s*(?:\?\.)?\[\s*"write"\s*\]/g;
 const normalizedSources = new Map();
@@ -271,20 +271,13 @@ test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle event
   }
 });
 
-test('Wave 0 caps cross-daemon imports and legacy user source files and lines', () => {
-  const isCore = (file) => file === 'core/daemon.mjs' || file.startsWith('core/daemon/');
-  const isStudio = (file) => file.startsWith('studio/daemon/');
-  let edges = 0;
-  for (const file of appSources) {
-    if (!isCore(file) && !isStudio(file)) continue;
-    const crosses = isCore(file) ? isStudio : isCore;
-    for (const [, specifier] of normalizedCode(file).matchAll(/\b(?:from\s+|import\s*\(\s*)"(\.{1,2}\/[^"]+)"/g)) {
-      if (crosses(relativeTarget(file, specifier))) edges++;
-    }
-  }
+test('One daemon tree, zero legacy imports and bounded legacy user sources', async () => {
+  assert.equal(existsSync(path.join(REPO, 'studio', 'daemon')), false);
+  assert.equal(baseline.daemonCrossImportEdgeMax, 0);
+  const legacy = (file) => file?.startsWith('studio/daemon/');
+  assertImportRules(await imports(), ({ file, target }) => !legacy(file) && !legacy(target));
   const files = repoFiles(['user/src/'], /\.mjs$/);
   const lines = files.reduce((total, file) => total + countLines(file), 0);
-  assert.ok(edges <= baseline.daemonCrossImportEdgeMax, edges + ' cross-daemon imports exceed budget');
   assert.ok(files.length <= baseline.legacyUserSrcFilesMax, files.length + ' legacy user files exceed budget');
   assert.ok(lines <= baseline.legacyUserSrcLinesMax, lines + ' legacy user lines exceed budget');
 });
@@ -292,7 +285,7 @@ test('Wave 0 caps cross-daemon imports and legacy user source files and lines', 
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));
-  for (const file of tracked.filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
+  for (const file of [...new Set([...tracked, ...runtimeSources])].filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
     const lines = countLines(file);
     if (exceptions.has(file)) {
       assert.ok(lines >= 1500, `Remove the line exception for ${file}`);
@@ -347,7 +340,7 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     const removeTuple = parseTuple(entry.removeIn, strictRe, `STATE_REGISTRY[${entry.name}].removeIn`);
     assert.ok(
       compareTuple(removeTuple, currentTuple) > 0,
-      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in studio/daemon/state-gc.mjs (${entry.owner}).`
+      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in core/daemon/services/state-gc.mjs (${entry.owner}).`
     );
   }
 });
@@ -398,8 +391,7 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
 });
 
 test('AC-W0-3: Wave 0 freeze ratchets exist in size-baseline.json and user bundle stays minified below 890 KB', async () => {
-  assert.ok(Number.isInteger(baseline.daemonCrossImportEdgeMax) && baseline.daemonCrossImportEdgeMax <= 87,
-    `Expected daemonCrossImportEdgeMax <= 87, got ${baseline.daemonCrossImportEdgeMax}`);
+  assert.equal(baseline.daemonCrossImportEdgeMax, 0);
   assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax <= 28241,
     `Expected legacyUserSrcLinesMax <= 28241, got ${baseline.legacyUserSrcLinesMax}`);
   assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax <= 38,

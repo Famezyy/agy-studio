@@ -9,27 +9,19 @@ import {
   NATIVE_PROJECTS_DIR,
   STATE_DIR,
   readJsonOrFallback,
-  setBounded,
   writeAtomicUtf8,
 } from './env.mjs';
 import {
-  execGitAsync,
   invalidateOverviewGitCache,
   readOverviewGitStatusAsync,
 } from './git-exec.mjs';
-import {
-  getRegisteredProjectDirs,
-  resolveLocalProjectDir,
-} from './projects.mjs';
+import { resolveLocalProjectDir } from './projects.mjs';
 import {
   ACTIVE_CID_TTL_MS,
   ALLOWED_WORKTREE_TYPES,
   WORKTREE_CID_RE as SAFE_CID_RE,
   SAFE_SLUG_RE,
   createRepoWorktreeCore,
-  execGitAsyncWithRaw,
-  getProtectedBranchesForRepo,
-  findGitRootsNoSpawn,
   getRealPathPreserveCase,
   normalizeRealPath,
   parseWorktreeListPorcelainZ,
@@ -37,6 +29,16 @@ import {
   withFileLockAsync,
 } from '../shared/git-paths.mjs';
 
+import {
+  extractNativeProjectFolderUris,
+  fetchBaseWorktreeListAsync,
+  findWorktree,
+  getAuthorizedProjectDirs,
+  invalidateWorktreeListCache,
+  readAheadBehindAsync,
+} from './stores/git-service.mjs';
+
+export { extractNativeProjectFolderUris, getAuthorizedProjectDirs, invalidateWorktreeListCache };
 export const CONV_WORKTREES_DIR = path.join(STATE_DIR, 'conv-worktrees');
 export const PINS_FILE_NAME = 'pins.json';
 export {
@@ -49,12 +51,7 @@ export {
 };
 
 const MAX_HOOK_FILES = 64;
-const WORKTREE_CACHE_TTL_MS = 5000;
 const STATS_CONCURRENCY = 3;
-
-const worktreeListCache = new Map();
-const worktreeListInFlight = new Map();
-const worktreeAheadCache = new Map();
 
 function getPinsFilePath(convWtDir = CONV_WORKTREES_DIR) {
   return path.join(convWtDir, PINS_FILE_NAME);
@@ -183,52 +180,6 @@ export async function pruneWorktreeBindingsAsync(
   return { ok: true, prunedPins, prunedBindings };
 }
 
-export function extractNativeProjectFolderUris(record) {
-  const uris = [];
-  if (!record || typeof record !== 'object') return uris;
-  if (Array.isArray(record.folderUris)) uris.push(...record.folderUris);
-  const resources = Array.isArray(record.projectResources?.resources) ? record.projectResources.resources : [];
-  for (const res of resources) {
-    if (!res || typeof res !== 'object') continue;
-    for (const candidate of [res, res.gitFolder, res.folder, res.workspace]) {
-      if (!candidate || typeof candidate !== 'object') continue;
-      for (const key of ['folderUri', 'workspaceFolderAbsoluteUri', 'uri', 'dirPath', 'path']) {
-        if (typeof candidate[key] === 'string' && candidate[key].trim()) {
-          uris.push(candidate[key].trim());
-        }
-      }
-    }
-  }
-  return uris;
-}
-
-export function getAuthorizedProjectDirs({ nativeProjectsDir = NATIVE_PROJECTS_DIR } = {}) {
-  const byNorm = new Map();
-  const addDir = (raw) => {
-    const resolved = resolveLocalProjectDir(raw);
-    if (!resolved) return;
-    const norm = normalizeRealPath(resolved);
-    if (!byNorm.has(norm)) byNorm.set(norm, getRealPathPreserveCase(resolved));
-  };
-
-  for (const d of getRegisteredProjectDirs()) {
-    addDir(d);
-  }
-
-  try {
-    const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
-    for (const ent of entries) {
-      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
-      const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
-      for (const uri of extractNativeProjectFolderUris(rec)) {
-        addDir(uri);
-      }
-    }
-  } catch {}
-
-  return Array.from(byNorm.values());
-}
-
 export function isAuthorizedProjectDir(absDir, opts = {}) {
   if (!absDir) return false;
   if (Array.isArray(opts.authorizedDirs)) {
@@ -322,78 +273,6 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-async function readAheadBehindAsync(wtDir, baseBranch, { force = false } = {}) {
-  if (!wtDir || !baseBranch) return { ahead: 0, behind: 0 };
-  const key = `${normalizeRealPath(wtDir)}::${baseBranch}`;
-  const now = Date.now();
-  const cached = worktreeAheadCache.get(key);
-  if (!force && cached && now - cached.ts < WORKTREE_CACHE_TTL_MS) {
-    return cached.val;
-  }
-  const prevGood = cached?.val || { ahead: 0, behind: 0 };
-  const out = await execGitAsync(wtDir, ['rev-list', '--left-right', '--count', `${baseBranch}...HEAD`], 1000);
-  if (out !== null) {
-    const parts = out.trim().split(/\s+/);
-    const behind = parseInt(parts[0], 10);
-    const ahead = parseInt(parts[1], 10);
-    const val = {
-      ahead: Number.isFinite(ahead) ? ahead : 0,
-      behind: Number.isFinite(behind) ? behind : 0,
-    };
-    setBounded(worktreeAheadCache, key, { ts: Date.now(), val }, 64);
-    return val;
-  }
-  return prevGood;
-}
-
-async function fetchBaseWorktreeListAsync(absDir, { force = false } = {}) {
-  const repoKey = normalizeRealPath(absDir);
-  if (!force) {
-    const cached = worktreeListCache.get(repoKey);
-    if (cached && Date.now() - cached.ts < WORKTREE_CACHE_TTL_MS) {
-      return { entries: cached.entries, gitListFailed: false };
-    }
-  }
-  if (worktreeListInFlight.has(repoKey)) {
-    return worktreeListInFlight.get(repoKey);
-  }
-  const prevGood = worktreeListCache.get(repoKey)?.entries || null;
-
-  const task = (async () => {
-    let entries = [];
-    let gitListFailed = false;
-    const fsGit = findGitRootsNoSpawn(absDir);
-    const out = await execGitAsync(absDir, ['worktree', 'list', '--porcelain', '-z'], 2500);
-    if (out !== null) {
-      const prot = getProtectedBranchesForRepo(fsGit?.commonDir || '');
-      entries = parseWorktreeListPorcelainZ(out, prot);
-      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-    } else {
-      if (fsGit) gitListFailed = true;
-      if (prevGood && prevGood.length > 0) {
-        entries = prevGood;
-        if (!gitListFailed) setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-      } else if (!fsGit) {
-        setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-      }
-    }
-    return { entries, gitListFailed };
-  })().finally(() => {
-    worktreeListInFlight.delete(repoKey);
-  });
-
-  worktreeListInFlight.set(repoKey, task);
-  return task;
-}
-
-export function invalidateWorktreeListCache(dirPath = '') {
-  if (dirPath) {
-    worktreeListCache.delete(normalizeRealPath(dirPath));
-  } else {
-    worktreeListCache.clear();
-  }
-}
-
 const runningStatsLists = new Map();
 
 export async function listRepoWorktreesAsync(rawDir, options = {}) {
@@ -401,8 +280,8 @@ export async function listRepoWorktreesAsync(rawDir, options = {}) {
   if (!absDir) {
     return { ok: false, error: 'invalid_project_dir', mainDirPath: '', baseBranch: '', worktrees: [] };
   }
-  if (!options.includeStats) return buildWorktreeList(absDir, options);
-  const key = JSON.stringify([absDir, options.convWtDir || CONV_WORKTREES_DIR, Boolean(options.force)]);
+  if (options.force || !options.includeStats) return buildWorktreeList(absDir, options);
+  const key = JSON.stringify([absDir, options.convWtDir || CONV_WORKTREES_DIR]);
   if (runningStatsLists.has(key)) return runningStatsLists.get(key);
   const task = buildWorktreeList(absDir, options).finally(() => runningStatsLists.delete(key));
   runningStatsLists.set(key, task);
@@ -517,8 +396,7 @@ export async function resolveConversationWorktreeAsync(
   const convMap = loadConversationWorktreeMap({ convWtDir });
   for (const rec of [convMap.pinsByCid?.[cleanCid], convMap.hooksByCid?.[cleanCid]]) {
     if (!rec || !rec.worktreePath) continue;
-    const recNorm = normalizeRealPath(rec.worktreePath);
-    const matched = listRes.worktrees.find((w) => !w.prunable && normalizeRealPath(w.realPath) === recNorm);
+    const matched = findWorktree(listRes.worktrees, rec.worktreePath);
     if (matched) {
       return {
         ok: true,
@@ -578,8 +456,7 @@ export async function setConversationWorktreeBindingAsync(
   }
 
   const listRes = await listRepoWorktreesAsync(absDir, { force: true, convWtDir });
-  const targetNorm = normalizeRealPath(rawTarget);
-  const matched = listRes.worktrees.find((w) => !w.prunable && normalizeRealPath(w.realPath) === targetNorm);
+  const matched = findWorktree(listRes.worktrees, rawTarget);
   if (!matched) {
     return { ok: false, error: 'worktree_not_found' };
   }

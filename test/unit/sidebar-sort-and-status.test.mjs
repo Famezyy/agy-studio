@@ -89,7 +89,7 @@ test('daemon bg-task-status classifies schedule, redacted command, subagent, pri
     inspectConversationBgState,
     redactCommandPreview,
     resetBackgroundTaskStatusCache,
-  } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'bg-task-status.mjs')).href);
+  } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'bg-task-status.mjs')).href);
 
   // Command secret redaction & truncation
   assert.equal(

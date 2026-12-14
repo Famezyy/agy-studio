@@ -1,7 +1,7 @@
 import { defineServiceRpc } from '../registry.mjs';
 
 async function handleAction(action, payload) {
-  const { handleAutoCompactRpc } = await import('../../../../studio/daemon/auto-compact-service.mjs');
+  const { handleAutoCompactRpc } = await import('../../services/auto-compact-service.mjs');
   return handleAutoCompactRpc(action, payload);
 }
 

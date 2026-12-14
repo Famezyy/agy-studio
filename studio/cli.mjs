@@ -44,42 +44,42 @@ import {
   writeAtomicUtf8,
 } from '../core/daemon/env.mjs';
 import { HOOK_CORE_OUTPUTS } from './hook-core/manifest.mjs';
-import { collectUsageStatsAsync } from './daemon/usage-service.mjs';
+import { collectUsageStatsAsync } from '../core/daemon/services/usage-service.mjs';
 import {
   isFastIoPluginInstalled,
   reconcileFastIoRules,
   resolveInstallFastIoAction,
-} from './daemon/fast-io-service.mjs';
+} from '../core/daemon/services/fast-io-service.mjs';
 import { buildInstallPlan, formatInstallPlanText } from './install-manifest.mjs';
 import {
   isOpusGatePluginInstalled,
   syncOpusGatePlugin,
   verifyOpusGateHookNodeRuntime,
-} from './daemon/opus-gate-service.mjs';
+} from '../core/daemon/services/opus-gate-service.mjs';
 import {
   isAutoCompactPluginInstalled,
   syncAutoCompactPlugin,
   verifyInstalledHookNodeRuntime,
   verifyLiveScheduleStepDecoder,
-} from './daemon/auto-compact-service.mjs';
+} from '../core/daemon/services/auto-compact-service.mjs';
 import {
   findStalePolicyProjects,
   isGitWorkflowPluginInstalled,
   loadGitWorkflowPolicy,
   syncGitWorkflowPlugin,
   verifyGitWorkflowHookNodeRuntime,
-} from './daemon/git-workflow-service.mjs';
+} from '../core/daemon/services/git-workflow-service.mjs';
 import {
   isAnchorsPluginInstalled,
   syncAnchorsPlugin,
   verifyAnchorsHookNodeRuntime,
-} from './daemon/memory-rules-service.mjs';
-import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
-import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from './daemon/codex-service.mjs';
+} from '../core/daemon/services/memory-rules-service.mjs';
+import { isFleetPluginInstalled, syncFleetPlugin } from '../core/daemon/services/fleet-service.mjs';
+import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from '../core/daemon/services/codex-service.mjs';
 import { inspectEffectiveConfig, loadStudioPrefs, saveStudioPrefsAsync } from '../core/daemon/prefs-bundle.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
-import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
+import { readDaemonControlState, setPausedState, setSafeModeState } from '../core/daemon/services/host-tripwire.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from './host/contracts.mjs';
 import { handleConfigCommand } from './config-cli.mjs';
 import { collectRemoteControlDiagnostics, handleRemoteCommand } from './remote-cli.mjs';

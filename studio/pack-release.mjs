@@ -116,6 +116,7 @@ function stagePackageTree(stageRoot, hookBundles) {
   const skipBuiltPaths = new Set([
     normCmp(path.dirname(PREBUILT_STUDIO_ENTRY)),
     normCmp(REMOTE_PWA_DIST),
+    normCmp(path.join(REPO_ROOT, 'studio', 'daemon')),
     normCmp(path.join(REPO_ROOT, 'user', 'custom.js')),
   ]);
 
@@ -171,6 +172,10 @@ function stagePackageTree(stageRoot, hookBundles) {
         },
       });
     }
+  }
+
+  for (const rel of ['services/update-worker.mjs', 'stores/git-service.mjs', 'stores/transcript-store.mjs']) {
+    if (!existsSync(path.join(stageRoot, 'core', 'daemon', rel))) throw new Error(`Missing daemon module: ${rel}`);
   }
 
   // Only ship declared outputs, even if a prior build left other bundles behind.

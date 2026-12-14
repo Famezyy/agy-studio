@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { NATIVE_PROJECTS_DIR, STATE_DIR } from '../../core/shared/state-paths.mjs';
-import { hasIndexLock, hasInProgressGitOp, invalidateOverviewGitCache } from '../../core/daemon/git-exec.mjs';
-import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
-import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
+import { NATIVE_PROJECTS_DIR, STATE_DIR } from '../../shared/state-paths.mjs';
+import { hasIndexLock, hasInProgressGitOp, invalidateOverviewGitCache } from '../git-exec.mjs';
+import { resolveLocalProjectDir } from '../projects.mjs';
+import { readConversationListFromDisk } from '../remote/disk-fallback.mjs';
 import {
   CONV_WORKTREES_DIR,
   SAFE_CID_RE,
@@ -14,7 +13,7 @@ import {
   listRepoWorktreesAsync,
   loadConversationWorktreeMap,
   removeRepoWorktreeAsync,
-} from '../../core/daemon/worktrees.mjs';
+} from '../worktrees.mjs';
 import {
   ACTIVE_CID_TTL_MS,
   ensureNodeModulesExcludedIfNeededAsync,
@@ -22,73 +21,15 @@ import {
   getRealPathPreserveCase,
   normalizePolicyKey,
   normalizeRealPath,
-  resolveCommonGitDirAsync,
-} from '../../core/shared/git-paths.mjs';
+} from '../../shared/git-paths.mjs';
 
-export const SHA40_RE = /^[0-9a-f]{40}$/i;
-const READ_GIT_TIMEOUT_MS = 8_000;
-const READ_GIT_MAX_BUFFER = 2 * 1024 * 1024;
+import {
+  SHA40_RE, collectBoundCidsForWorktree, execGitStrict, findWorktree, readGitRef, readGitStatus, resolveCommonGitDir,
+} from '../stores/git-service.mjs';
+
+export { SHA40_RE, execGitStrict };
 const LAND_GIT_TIMEOUT_MS = 120_000;
 const LAND_GIT_MAX_BUFFER = 4 * 1024 * 1024;
-
-/**
- * Strict fail-closed Git execution returning exit code, stdout, stderr, and timeout flag.
- * Never silently swallows non-zero exit codes or buffer overflows.
- */
-export function execGitStrict(
-  absDir,
-  args,
-  {
-    timeoutMs = READ_GIT_TIMEOUT_MS,
-    maxBuffer = READ_GIT_MAX_BUFFER,
-    optionalLocks = true,
-    disableFsMonitor = true,
-  } = {}
-) {
-  return new Promise((resolve) => {
-    const gitArgs = ['-C', absDir];
-    if (disableFsMonitor) gitArgs.push('-c', 'core.fsmonitor=false');
-    gitArgs.push(...args);
-    const env = optionalLocks ? { ...process.env, GIT_OPTIONAL_LOCKS: '0' } : { ...process.env };
-    execFile(
-      'git',
-      gitArgs,
-      {
-        timeout: timeoutMs,
-        maxBuffer,
-        encoding: 'utf8',
-        windowsHide: true,
-        env,
-      },
-      (err, stdout, stderr) => {
-        if (!err) {
-          resolve({
-            ok: true,
-            code: 0,
-            stdout: String(stdout || ''),
-            stderr: String(stderr || ''),
-            timedOut: false,
-            signal: null,
-            bufferOverflow: false,
-          });
-          return;
-        }
-        const timedOut = Boolean(err.killed && (err.signal === 'SIGTERM' || err.signal === 'SIGKILL'));
-        const bufferOverflow = err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-        const code = typeof err.code === 'number' ? err.code : -1;
-        resolve({
-          ok: false,
-          code,
-          stdout: String(stdout || ''),
-          stderr: String(stderr || err.message || ''),
-          timedOut,
-          signal: err.signal || null,
-          bufferOverflow,
-        });
-      }
-    );
-  });
-}
 
 export async function detectProtectedMainPreCommitHookAsync(mainReal, commonDir, gitExec) {
   try {
@@ -250,7 +191,7 @@ export async function landWorktreeFromReceipt(
   const landTimeoutMs = Number(opts.landTimeoutMs) > 0 ? Number(opts.landTimeoutMs) : LAND_GIT_TIMEOUT_MS;
   const stateDir = opts.stateDir || STATE_DIR;
 
-  const gitCtx = await resolveCommonGitDirAsync(rawRepo);
+  const gitCtx = resolveCommonGitDir(rawRepo);
   if (!gitCtx) return { ok: false, error: 'not_git_repo' };
   const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
 
@@ -263,9 +204,7 @@ export async function landWorktreeFromReceipt(
     if (!mainEntry) return { ok: false, error: 'not_git_repo' };
 
     const targetNorm = normalizeRealPath(rawWt);
-    const targetEntry = listRes.worktrees.find(
-      (w) => !w.prunable && (normalizeRealPath(w.realPath) === targetNorm || normalizeRealPath(w.path) === targetNorm)
-    );
+    const targetEntry = findWorktree(listRes.worktrees, rawWt);
     if (!targetEntry) return { ok: false, error: 'worktree_not_found' };
     if (targetEntry.isMain) return { ok: false, error: 'cannot_land_main_worktree' };
     if (targetEntry.locked) return { ok: false, error: 'worktree_locked' };
@@ -293,20 +232,8 @@ export async function landWorktreeFromReceipt(
     if (targetBranch === baseBranch) return { ok: false, error: 'same_branch' };
 
     // Active-conversation server-side guard: refuse landing/removing a worktree while ANY bound chat or subagent is RUNNING/WAITING
-    const boundCidSet = new Set();
-    if (Array.isArray(targetEntry.boundCids)) {
-      for (const b of targetEntry.boundCids) {
-        const bc = typeof b?.cid === 'string' ? b.cid.trim() : '';
-        if (bc && SAFE_CID_RE.test(bc)) boundCidSet.add(bc);
-      }
-    }
     const convWtMap = loadConversationWorktreeMap({ convWtDir: authOpts.convWtDir });
-    if (convWtMap?.entries && typeof convWtMap.entries === 'object') {
-      for (const [entryCid, rec] of Object.entries(convWtMap.entries)) {
-        if (!SAFE_CID_RE.test(entryCid) || !rec || typeof rec !== 'object') continue;
-        if (normalizeRealPath(rec.worktreePath || '') === targetNorm) boundCidSet.add(entryCid);
-      }
-    }
+    const boundCidSet = new Set(collectBoundCidsForWorktree(targetEntry, convWtMap));
     const cleanCallerCid = SAFE_CID_RE.test(String(cid || '').trim()) ? String(cid).trim() : '';
     if (cleanCallerCid) {
       const callerRec = convWtMap?.entries?.[cleanCallerCid];
@@ -380,7 +307,7 @@ export async function landWorktreeFromReceipt(
       }
     }
 
-    const targetGitCtx = await resolveCommonGitDirAsync(targetReal);
+    const targetGitCtx = resolveCommonGitDir(targetReal);
     if (hasIndexLock(gitCtx.commonDir) || hasIndexLock(targetGitCtx?.gitDir)) {
       return { ok: false, error: 'git_index_locked' };
     }
@@ -390,14 +317,14 @@ export async function landWorktreeFromReceipt(
     await ensureNodeModulesExcludedIfNeededAsync(mainReal, targetReal);
 
     const [targetStatus, mainStatus] = await Promise.all([
-      gitExec(targetReal, ['status', '--porcelain=v1', '-z'], { optionalLocks: false }),
-      gitExec(mainReal, ['status', '--porcelain=v1', '-z'], { optionalLocks: false }),
+      readGitStatus(targetReal, gitExec),
+      readGitStatus(mainReal, gitExec),
     ]);
     if (!targetStatus.ok) return { ok: false, error: 'git_status_failed', detail: targetStatus.stderr.trim() };
-    const targetDirtyCount = targetStatus.stdout.split('\0').filter(Boolean).length;
+    const targetDirtyCount = targetStatus.files.length;
     if (targetDirtyCount > 0) return { ok: false, error: 'worktree_dirty', dirtyCount: targetDirtyCount };
     if (!mainStatus.ok) return { ok: false, error: 'main_git_status_failed', detail: mainStatus.stderr.trim() };
-    const mainDirtyCount = mainStatus.stdout.split('\0').filter(Boolean).length;
+    const mainDirtyCount = mainStatus.files.length;
     if (mainDirtyCount > 0) return { ok: false, error: 'main_worktree_dirty', dirtyCount: mainDirtyCount };
 
     // Pre-flight check: refuse squash BEFORE touching primary checkout if a protected-main pre-commit hook will block it
@@ -413,12 +340,10 @@ export async function landWorktreeFromReceipt(
       }
     }
 
-    const [mainHeadRes, targetHeadRes] = await Promise.all([
-      gitExec(mainReal, ['rev-parse', '--verify', `refs/heads/${baseBranch}`], { optionalLocks: false }),
-      gitExec(targetReal, ['rev-parse', '--verify', `refs/heads/${targetBranch}`], { optionalLocks: false }),
+    const [mainHeadSha, targetHeadSha] = await Promise.all([
+      readGitRef(mainReal, 'refs/heads/' + baseBranch, gitExec),
+      readGitRef(targetReal, 'refs/heads/' + targetBranch, gitExec),
     ]);
-    const mainHeadSha = mainHeadRes.ok ? mainHeadRes.stdout.trim() : '';
-    const targetHeadSha = targetHeadRes.ok ? targetHeadRes.stdout.trim() : '';
     if (!SHA40_RE.test(mainHeadSha) || !SHA40_RE.test(targetHeadSha)) return { ok: false, error: 'invalid_head_sha' };
 
     const expSha = String(expectedHeadSha || '').trim();
@@ -537,14 +462,11 @@ export async function landWorktreeFromReceipt(
       }
     }
 
-    const [landedHeadRes, firstParentRes, landedTreeRes] = await Promise.all([
-      gitExec(mainReal, ['rev-parse', '--verify', 'HEAD'], { optionalLocks: false }),
-      gitExec(mainReal, ['rev-parse', '--verify', 'HEAD^1'], { optionalLocks: false }),
-      gitExec(mainReal, ['rev-parse', '--verify', 'HEAD^{tree}'], { optionalLocks: false }),
+    const [landedSha, firstParentSha, landedTreeSha] = await Promise.all([
+      readGitRef(mainReal, 'HEAD', gitExec),
+      readGitRef(mainReal, 'HEAD^1', gitExec),
+      readGitRef(mainReal, 'HEAD^{tree}', gitExec),
     ]);
-    const landedSha = landedHeadRes.ok ? landedHeadRes.stdout.trim() : '';
-    const firstParentSha = firstParentRes.ok ? firstParentRes.stdout.trim() : '';
-    const landedTreeSha = landedTreeRes.ok ? landedTreeRes.stdout.trim() : '';
     if (!SHA40_RE.test(landedSha) || landedSha === mainHeadSha || firstParentSha !== mainHeadSha) {
       const didLand = Boolean(SHA40_RE.test(landedSha) && landedSha !== mainHeadSha);
       return {
@@ -571,7 +493,7 @@ export async function landWorktreeFromReceipt(
       if (!freshList?.ok || freshList.gitListFailed || !Array.isArray(freshList.worktrees)) {
         cleanupWarning = cleanupWarning || 'worktree_check_failed';
       } else {
-        const freshTarget = freshList.worktrees.find((w) => normalizeRealPath(w.realPath) === targetNorm) || null;
+        const freshTarget = findWorktree(freshList.worktrees, targetReal);
         const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
         const foreignActiveBounds = Array.isArray(freshTarget?.boundCids)
           ? freshTarget.boundCids.filter(

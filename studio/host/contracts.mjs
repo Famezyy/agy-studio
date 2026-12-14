@@ -165,7 +165,7 @@ export const HOST_CONTRACTS = Object.freeze([
     wireSpec: 'POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/{ListConversations,GetConversation,CreateConversation,UpdateConversation} with Connect-Protocol-Version: 1 & x-antigravity-csrf-token.',
     precondition: 'Valid ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN; explicit user click for CreateConversation.',
     postcondition: 'HTTP 200 JSON containing conversation.id matching UUID/CID pattern; never auto-retry on 4xx/5xx.',
-    modulePaths: ['studio/daemon/memory-rules-service.mjs'],
+    modulePaths: ['core/daemon/services/memory-rules-service.mjs'],
     fallbackBehavior: 'Displays copyable handoff prompt if Connect endpoint is unavailable.',
   },
   {
@@ -206,8 +206,8 @@ export const HOST_CONTRACTS = Object.freeze([
     ],
     modulePaths: [
       'studio/plugin/maga-auto-compact/hooks/compact-check.mjs',
-      'studio/daemon/usage-service.mjs',
-      'studio/daemon/bg-task-status.mjs',
+      'core/daemon/services/usage-service.mjs',
+      'core/daemon/services/bg-task-status.mjs',
     ],
     fallbackBehavior: 'Opens strictly readOnly; returns 0/empty metrics on schema drift without throwing.',
   },

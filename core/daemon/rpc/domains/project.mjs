@@ -46,7 +46,7 @@ defineRpc('project.task.save', { handler: (payload) => saveProjectScheduledTask(
 defineRpc('project.task.delete', { handler: (payload) => deleteProjectScheduledTask(payload) });
 
 async function handleSuggestions(action, payload) {
-  const { handleProjectSuggestionsRpc } = await import('../../../../studio/daemon/project-suggestions.mjs');
+  const { handleProjectSuggestionsRpc } = await import('../../services/project-suggestions.mjs');
   return handleProjectSuggestionsRpc(action, payload, { readWorkspaceStatus: readProjectWorkspaceStatusAsync });
 }
 

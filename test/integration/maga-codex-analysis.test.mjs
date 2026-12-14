@@ -14,7 +14,7 @@ const PLUGIN_DIR = path.join(REPO, 'studio', 'plugin', 'maga-codex');
 const OPUS_GATE_SKILL_PATH = path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'skills', 'opus-gate', 'SKILL.md');
 const realNative = fs.realpathSync.native || fs.realpathSync;
 
-const { CODEX_PLUGIN_FILES } = await import('../../studio/daemon/codex-service.mjs');
+const { CODEX_PLUGIN_FILES } = await import('../../core/daemon/services/codex-service.mjs');
 const { summarizeCodexTelemetry } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-quota.mjs');
 const {
   DEFAULT_ANALYSIS_SCHEMA_PATH,

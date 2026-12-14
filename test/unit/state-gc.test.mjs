@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { getAnchorsStatus } from '../../studio/daemon/memory-rules-service.mjs';
-import { STATE_REGISTRY, runReversibleStartupStateGc } from '../../studio/daemon/state-gc.mjs';
+import { getAnchorsStatus } from '../../core/daemon/services/memory-rules-service.mjs';
+import { STATE_REGISTRY, runReversibleStartupStateGc } from '../../core/daemon/services/state-gc.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FIXED_NOW = Date.parse('2026-12-11T02:30:00.000Z');

@@ -4,18 +4,15 @@
  * Blocks sensitive repo files (.env*, *.pem, *.key, *secret*, *credential*, rc dotfiles, etc.),
  * git flag injection (--output=), textconv execution, symlink escapes, and oversized diffs.
  */
-import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execSafeGitAsync, parseAheadBehind, readBranchStatus, readAuthorizedProjectCatalog } from '../stores/git-service.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { NATIVE_PROJECTS_DIR, UUID_RE, readJsonOrFallback } from '../env.mjs';
+import { NATIVE_PROJECTS_DIR, UUID_RE } from '../env.mjs';
 import { parseNumstatPerFile, parseNumstatZ } from '../git-exec.mjs';
 import { isPathInsideDir, isSensitiveSourcePath } from '../projects.mjs';
 import {
   collectAuthorizedWorktreeRootsAsync,
-  extractNativeProjectFolderUris,
-  getAuthorizedProjectDirs,
   getRealPathPreserveCase,
   loadConversationWorktreeMap,
   normalizeRealPath,
@@ -66,89 +63,6 @@ function formatShortPath(absPath) {
   return s;
 }
 
-function decodeFolderPath(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  if (/^file:\/\//i.test(s)) {
-    try {
-      let p = decodeURIComponent(new URL(s).pathname);
-      if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-      return p;
-    } catch {
-      return '';
-    }
-  }
-  return s;
-}
-
-function execSafeGitAsync(absDir, args, { timeoutMs = 2500, maxBuffer = 512 * 1024 } = {}) {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['-C', absDir, '-c', 'core.fsmonitor=false', ...args],
-      {
-        timeout: timeoutMs,
-        maxBuffer,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      },
-      (err, stdout) => {
-        if (err) resolve(null);
-        else resolve(String(stdout || ''));
-      }
-    );
-  });
-}
-
-function buildAuthorizedProjectMap(opts = {}) {
-  const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
-  const authorizedDirs = Array.isArray(opts.authorizedDirs)
-    ? opts.authorizedDirs
-    : getAuthorizedProjectDirs({ nativeProjectsDir });
-
-  const nativeMetaByNorm = new Map();
-  try {
-    const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
-    for (const ent of entries) {
-      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
-      const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
-      if (!rec || typeof rec !== 'object') continue;
-      const id = String(rec.id || ent.name.slice(0, -'.json'.length)).trim();
-      const name = String(rec.name || rec.title || '').trim();
-      const folders = extractNativeProjectFolderUris(rec);
-      for (const rawFolder of folders) {
-        const fsPath = decodeFolderPath(rawFolder);
-        if (!fsPath) continue;
-        const norm = normalizeRealPath(fsPath);
-        if (!nativeMetaByNorm.has(norm)) {
-          nativeMetaByNorm.set(norm, { id, name: name || path.basename(fsPath) || id });
-        }
-      }
-    }
-  } catch {}
-
-  const byId = new Map();
-  const normRoots = new Set();
-  for (const dirPath of authorizedDirs) {
-    const norm = normalizeRealPath(dirPath);
-    if (!norm) continue;
-    normRoots.add(norm);
-    const meta = nativeMetaByNorm.get(norm) || null;
-    const fallbackId = `proj-${crypto
-      .createHash('sha256')
-      .update(norm || String(dirPath || ''), 'utf8')
-      .digest('hex')
-      .slice(0, 12)}`;
-    const id = meta?.id || fallbackId;
-    const name = meta?.name || path.basename(norm) || 'Project';
-    if (!byId.has(id)) {
-      byId.set(id, { id, name, realPath: norm });
-    }
-  }
-  return { byId, normRoots, authorizedDirs };
-}
-
 async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}, opts = {}) {
   const pid = typeof projectId === 'string' ? projectId.trim() : '';
   const cid = typeof cascadeId === 'string' ? cascadeId.trim() : '';
@@ -162,7 +76,9 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
     throw Object.assign(new Error('project_or_cascade_required'), { code: 'project_or_cascade_required' });
   }
 
-  const { byId, normRoots, authorizedDirs } = buildAuthorizedProjectMap(opts);
+  const { byProjectId: byId, byNorm, list } = readAuthorizedProjectCatalog(opts);
+  const normRoots = new Set(byNorm.keys());
+  const authorizedDirs = list.map((entry) => entry.dirPath);
 
   let targetDir = '';
   let repoName = '';
@@ -194,7 +110,7 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
   if (!targetDir && pid) {
     const hit = byId.get(pid);
     if (hit) {
-      targetDir = hit.realPath;
+      targetDir = hit.dirPath;
       repoName = hit.name;
     }
   }
@@ -258,7 +174,7 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
 
   if (!resolvedProjectId) {
     for (const [id, meta] of byId.entries()) {
-      if (meta.realPath === repoRootReal) {
+      if (meta.norm === repoRootReal) {
         resolvedProjectId = id;
         if (!repoName) repoName = meta.name;
         break;
@@ -349,27 +265,9 @@ export function validateSafeRepoFilePath(repoRootReal, rawFilePath) {
   return { normRel, absCandidate, existsOnDisk };
 }
 
-function parsePorcelainWithRenames(porcelainZ, numstatMap, repoRootReal) {
+function remoteDirtyFiles(records, numstatMap, repoRootReal) {
   const files = [];
-  if (!porcelainZ) return files;
-  const entries = String(porcelainZ).split('\0');
-  for (let i = 0; i < entries.length && files.length < MAX_DIRTY_FILES; i += 1) {
-    const rec = entries[i];
-    if (!rec || rec.length < 4) continue;
-    const xy = rec.slice(0, 2);
-    const filePath = rec.slice(3);
-    if (!filePath) continue;
-    let oldPath = '';
-    if (xy.includes('R') || xy.includes('C')) {
-      oldPath = entries[i + 1] || '';
-      i += 1;
-    }
-    let status = 'M';
-    if (xy === '??') status = '?';
-    else if (xy.includes('D')) status = 'D';
-    else if (xy.includes('A')) status = 'A';
-    else if (xy.includes('R')) status = 'R';
-
+  for (const { path: filePath, oldPath, status } of records.slice(0, MAX_DIRTY_FILES)) {
     const absNew = path.resolve(repoRootReal, filePath);
     const absOld = oldPath ? path.resolve(repoRootReal, oldPath) : '';
     const sensitive =
@@ -472,28 +370,19 @@ export async function getRemoteProjectGitStatus(params = {}, opts = {}) {
   const ctx = await resolveAuthorizedRepoRoot(params, opts);
   const { repoRootReal, gitExec } = ctx;
 
-  const [branchOut, aheadOut, porcelainZ, numstatHeadZ, numstatCachedZ, logOut] = await Promise.all([
-    gitExec(repoRootReal, ['rev-parse', '--abbrev-ref', 'HEAD']),
+  const [status, aheadOut, numstatHeadZ, numstatCachedZ, logOut] = await Promise.all([
+    readBranchStatus(repoRootReal, gitExec),
     gitExec(repoRootReal, ['rev-list', '--left-right', '--count', '@{u}...HEAD']),
-    gitExec(repoRootReal, ['status', '--porcelain=v1', '-z']),
     gitExec(repoRootReal, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', 'HEAD']),
     gitExec(repoRootReal, ['diff', '--no-ext-diff', '--no-textconv', '--cached', '--numstat', '-z']),
     gitExec(repoRootReal, ['log', `-n${MAX_RECENT_COMMITS}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%cI']),
   ]);
 
-  const branch = String(branchOut || '').trim() || 'HEAD';
-  let behind = 0;
-  let ahead = 0;
-  if (aheadOut) {
-    const parts = aheadOut.trim().split(/\s+/);
-    if (parts.length === 2) {
-      behind = Number.parseInt(parts[0], 10) || 0;
-      ahead = Number.parseInt(parts[1], 10) || 0;
-    }
-  }
+  const branch = status?.branch || 'HEAD';
+  const { ahead, behind } = parseAheadBehind(aheadOut);
 
   const numstatMap = parseNumstatPerFile(numstatHeadZ || numstatCachedZ || '');
-  const dirtyFiles = parsePorcelainWithRenames(porcelainZ || '', numstatMap, repoRootReal);
+  const dirtyFiles = remoteDirtyFiles(status?.files || [], numstatMap, repoRootReal);
   let totalAdded = 0;
   let totalDeleted = 0;
   for (const f of dirtyFiles) {

@@ -1,7 +1,7 @@
 import { defineServiceRpc } from '../registry.mjs';
 
 async function handleOpus(action, payload) {
-  const { handleOpusGateRpc } = await import('../../../../studio/daemon/opus-gate-service.mjs');
+  const { handleOpusGateRpc } = await import('../../services/opus-gate-service.mjs');
   return handleOpusGateRpc(action, payload);
 }
 
@@ -13,12 +13,12 @@ for (const name of [
 }
 
 defineServiceRpc('fleet.plugin.sync', async (action, payload) => {
-  const { handleFleetRpc } = await import('../../../../studio/daemon/fleet-service.mjs');
+  const { handleFleetRpc } = await import('../../services/fleet-service.mjs');
   return handleFleetRpc(action, payload);
 });
 
 async function handleCodex(action, payload) {
-  const { handleCodexRpc } = await import('../../../../studio/daemon/codex-service.mjs');
+  const { handleCodexRpc } = await import('../../services/codex-service.mjs');
   return handleCodexRpc(action, payload);
 }
 

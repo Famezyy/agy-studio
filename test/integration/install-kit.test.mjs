@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import { waitFor } from '../helpers/wait.mjs';
 import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { gitLsFiles } from '../helpers/repo.mjs';
-import { assertPrebuiltPluginAssets } from '../../scripts/ci/smoke-prebuilt.mjs';
+import { assertPrebuiltDaemonAssets, assertPrebuiltPluginAssets } from '../../scripts/ci/smoke-prebuilt.mjs';
 import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/install-manifest.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -206,6 +206,7 @@ async function assertArchiveRuntimeTree(extractedRoot) {
     .filter((rel) => rel.endsWith('.gen.mjs'))
     .map((rel) => 'studio/plugin/' + rel.split(path.sep).join('/'));
   assert.deepEqual(bundled.sort(), [...HOOK_CORE_OUTPUTS].sort());
+  assertPrebuiltDaemonAssets(extractedRoot, REPO);
   assertPrebuiltPluginAssets(extractedRoot, REPO);
 }
 
@@ -375,7 +376,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
 
 test('Fast I/O plugin follows studio-prefs.json and rollback preserves user rules', async () => {
   const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
-    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
+    pathToFileURL(path.join(REPO, 'core', 'daemon', 'services', 'fast-io-service.mjs')).href
   );
   const fakeHome = mkdtempSync(path.join(tmpdir(), 'agy-rollback-home-'));
   try {

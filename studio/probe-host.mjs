@@ -11,10 +11,16 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateOnAntigravityPage } from './cdp-probe.mjs';
 import {
-  HOST_CONTRACTS,
+  HOST_CONTRACTS as registry,
   buildReadOnlyCdpContractProbeExpression,
   evaluateHostContractReport,
 } from './host/contracts.mjs';
+
+// Registry provenance predates the daemon move. Resolve it at the probe boundary.
+export const HOST_CONTRACTS = registry.map((contract) => ({
+  ...contract,
+  modulePaths: contract.modulePaths.map((file) => file.replace(/^studio\/daemon\//, 'core/daemon/services/')),
+}));
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');

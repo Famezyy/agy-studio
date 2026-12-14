@@ -1,5 +1,5 @@
 /**
- * Desktop Appearance Studio Daemon Service (`studio/daemon/appearance-service.mjs`).
+ * Desktop Appearance Studio Daemon Service (`core/daemon/services/appearance-service.mjs`).
  *
  * Serves curated built-in wallpapers from `remote/pwa/wallpapers/wp-01.jpg..wp-10.jpg`
  * as validated base64 data URLs with in-memory caching, and manages atomic persistence
@@ -8,12 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STATE_DIR } from '../../core/shared/state-paths.mjs';
-import { writeFileAtomicAsync } from '../../core/shared/fs-atomic.mjs';
+import { STATE_DIR } from '../../shared/state-paths.mjs';
+import { writeFileAtomicAsync } from '../../shared/fs-atomic.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-export const DEFAULT_WALLPAPERS_DIR = path.resolve(__dirname, '..', '..', 'remote', 'pwa', 'wallpapers');
+export const DEFAULT_WALLPAPERS_DIR = path.resolve(__dirname, '..', '..', '..', 'remote', 'pwa', 'wallpapers');
 export const MAX_WALLPAPER_BYTES = 8 * 1024 * 1024;
 
 export const BUILTIN_WALLPAPER_PRESETS = Object.freeze([

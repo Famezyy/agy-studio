@@ -26,8 +26,8 @@ const {
   readCompletedCheckpointWatermark,
   readValidCheckpointCount,
   verifyCommittedCompaction,
-} = await import('../../studio/daemon/auto-compact-service.mjs');
-const { sweepAutoCompactRequests } = await import('../../studio/daemon/auto-compact-runner.mjs');
+} = await import('../../core/daemon/services/auto-compact-service.mjs');
+const { sweepAutoCompactRequests } = await import('../../core/daemon/services/auto-compact-runner.mjs');
 const { extractPlannerResponseTextFromStepPayload } = await import('../../core/shared/auto-compact-core.mjs');
 const {
   evaluateCompactHookEvent,

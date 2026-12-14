@@ -76,6 +76,8 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
 test('L0 Static: repo-wide <2000-line ceiling, shrink-only size-baseline ratchet, and thin orchestrator caps', () => {
   const sizeBaseline = JSON.parse(readSrc('test/size-baseline.json'));
   assert.equal(sizeBaseline.schema, 1);
+  assert.equal(sizeBaseline.daemonCrossImportEdgeMax, 0);
+  assert.ok(fs.existsSync(path.join(REPO, 'core', 'daemon', 'services', 'state-gc.mjs')));
   assert.equal(sizeBaseline.defaultMaxLines, 2000);
   const excludedPrefixes = Array.isArray(sizeBaseline.excludedPrefixes) ? sizeBaseline.excludedPrefixes : [];
   const ratchetMap = sizeBaseline.oversizeRatchet || {};
@@ -111,7 +113,7 @@ test('L0 Static: repo-wide <2000-line ceiling, shrink-only size-baseline ratchet
 });
 
 test('L0 Static: in-process JS/ESM syntax check across all tracked source files', () => {
-  const jsFiles = gitLsFiles().filter(
+  const jsFiles = gitLsFiles(['--cached', '--others', '--exclude-standard']).filter(
     (rel) =>
       /\.(mjs|js)$/.test(rel) &&
       !rel.startsWith('test/') &&

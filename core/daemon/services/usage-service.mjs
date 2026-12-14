@@ -5,7 +5,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import { createUsageHistory } from '../../vendor/agy-capsule/usage_history.mjs';
+import { createUsageHistory } from '../../../vendor/agy-capsule/usage_history.mjs';
 import { readConversationUsageRecord } from './usage-reader.mjs';
 
 const HOME = os.homedir();

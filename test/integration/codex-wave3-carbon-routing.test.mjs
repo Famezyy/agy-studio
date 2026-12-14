@@ -30,7 +30,7 @@ import {
   getOpusGateStatus,
   normalizeReviewerModel as daemonNormalizeReviewerModel,
   resolveCheckpointReviewer as daemonResolveCheckpointReviewer,
-} from '../../studio/daemon/opus-gate-service.mjs';
+} from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import {
   buildOpusReviewPrompt,

@@ -3,15 +3,16 @@
  * Inspects active steps (`WHERE status IN (1, 2, 8)`) only for `notFullyIdle` conversations
  * to classify `subagent`, `command` (`run_command`), `timer` (`schedule`), or `bg-wait`.
  */
+import { setBounded } from '../env.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
   getDatabaseSync,
   inspectSqliteFiles,
   withReadOnlyDb,
-} from '../../core/shared/sqlite.mjs';
-import { parseProtoFields } from '../../core/shared/proto-wire.mjs';
-import { extractToolCallFromStep } from '../../core/shared/auto-compact-core.mjs';
+} from '../../shared/sqlite.mjs';
+import { parseProtoFields } from '../../shared/proto-wire.mjs';
+import { extractToolCallFromStep } from '../../shared/auto-compact-core.mjs';
 
 export { extractToolCallFromStep };
 
@@ -32,15 +33,6 @@ const cache = new Map();
 
 export function resetBackgroundTaskStatusCache() {
   cache.clear();
-}
-
-function setBoundedCache(key, value) {
-  if (cache.has(key)) cache.delete(key);
-  if (cache.size >= MAX_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.set(key, value);
 }
 
 function parsePbTimestampMs(buf) {
@@ -266,7 +258,7 @@ export function inspectConversationBgState(
           tasks: [],
         };
 
-    setBoundedCache(cacheKey, { stamp: meta.stamp, result });
+    setBounded(cache, cacheKey, { stamp: meta.stamp, result }, MAX_CACHE);
     return result;
   } catch {
     return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };

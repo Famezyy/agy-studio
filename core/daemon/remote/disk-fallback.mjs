@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync, HOME, STATE_DIR, UUID_RE, readJsonOrFallback } from '../env.mjs';
+import { readTranscriptTailMap, transcriptPaths } from '../stores/transcript-store.mjs';
 import { isPathInsideDir } from '../projects.mjs';
 import {
   ensureRemoteDir as ensureSharedRemoteDir,
@@ -246,52 +247,6 @@ export function readConversationListFromDisk({
       db?.close();
     } catch {}
   }
-}
-
-function readTranscriptTailMap(transcriptPath, maxTailBytes = MAX_TRANSCRIPT_TAIL_BYTES) {
-  const map = new Map();
-  let st = null;
-  try {
-    st = fs.statSync(transcriptPath, { throwIfNoEntry: false });
-  } catch {}
-  if (!st || !st.isFile() || st.size === 0) return map;
-
-  let fd = null;
-  try {
-    fd = fs.openSync(transcriptPath, 'r');
-    const readSize = Math.min(st.size, maxTailBytes);
-    const offset = st.size - readSize;
-    const buf = Buffer.allocUnsafe(readSize);
-    let totalRead = 0;
-    while (totalRead < readSize) {
-      const n = fs.readSync(fd, buf, totalRead, readSize - totalRead, offset + totalRead);
-      if (n <= 0) break;
-      totalRead += n;
-    }
-    let raw = buf.subarray(0, totalRead).toString('utf8');
-    if (offset > 0) {
-      const firstNl = raw.indexOf('\n');
-      raw = firstNl !== -1 ? raw.slice(firstNl + 1) : '';
-    }
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed);
-        if (Number.isInteger(obj?.step_index)) {
-          map.set(obj.step_index, obj);
-        }
-      } catch {}
-    }
-  } catch {
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
-  return map;
 }
 
 function formatArtifactTitle(fileName) {
@@ -631,13 +586,13 @@ export function readConversationSnapshotFromDisk(
   const convDir = path.join(antigravityDir, 'conversations');
   const brainDir = path.join(antigravityDir, 'brain');
   const dbPath = path.join(convDir, `${cascadeId}.db`);
-  const transcriptPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
+  const transcriptPath = transcriptPaths(cascadeId, { brainDir }).compact;
   const safeDb = isPathInsideDir(convDir, dbPath) && fs.existsSync(dbPath);
   const safeTx = isPathInsideDir(brainDir, transcriptPath) && fs.existsSync(transcriptPath);
   let txMap = null;
   const getTxMap = () => {
     if (txMap === null) {
-      txMap = safeTx ? readTranscriptTailMap(transcriptPath) : new Map();
+      txMap = safeTx ? readTranscriptTailMap(transcriptPath, MAX_TRANSCRIPT_TAIL_BYTES) : new Map();
     }
     return txMap;
   };
@@ -674,7 +629,6 @@ export function readConversationSnapshotFromDisk(
           const normStatus = normalizeStepStatus(row.status, tx?.status);
           const rawTxContent = typeof tx?.content === 'string' ? tx.content : '';
           const txContent = finalType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
-          const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
           const txTools =
             Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
           let toolCalls = pb.toolCalls;
@@ -693,7 +647,6 @@ export function readConversationSnapshotFromDisk(
           const rawText = pb.text || (allowTxText ? txContent : '');
           const { text, eosLeak } =
             finalType === 'PLANNER_RESPONSE' ? splitPlannerEosLeak(rawText) : { text: rawText, eosLeak: null };
-          const thinking = pb.thinking || txThinking;
           const mediaInfo =
             pb.mediaCount > 0
               ? pb
@@ -706,7 +659,7 @@ export function readConversationSnapshotFromDisk(
             status: normStatus,
             createdAt: pb.createdAt || tx?.created_at || '',
             text: truncateText(text),
-            thinking: truncateText(thinking),
+            thinking: truncateText(pb.thinking || ''),
             toolCalls,
             ...(eosLeak ? { eosLeak } : {}),
             ...(hasArtifactFeedback ? { artifactFeedback: pb.artifactFeedback } : {}),
@@ -840,7 +793,7 @@ export function readConversationSnapshotFromDisk(
           status: String(tx.status || 'DONE'),
           createdAt: String(tx.created_at || ''),
           text: truncateText(resolved.text),
-          thinking: truncateText(tx.thinking || ''),
+          thinking: '',
           toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
           ...(resolved.eosLeak ? { eosLeak: resolved.eosLeak } : {}),
           ...(mediaInfo.mediaCount > 0
@@ -1159,7 +1112,7 @@ export function extractLatestStepPlanFromDisk(
   const convDir = path.join(antigravityDir, 'conversations');
   const brainDir = path.join(antigravityDir, 'brain');
   const dbPath = path.join(convDir, `${cascadeId}.db`);
-  const transcriptPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
+  const transcriptPath = transcriptPaths(cascadeId, { brainDir }).compact;
 
   let bestFromDb = null;
   if (DatabaseSync && isPathInsideDir(convDir, dbPath) && fs.existsSync(dbPath)) {

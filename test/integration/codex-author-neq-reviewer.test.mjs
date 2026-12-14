@@ -19,7 +19,7 @@ import {
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/lib/gate-preflight.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
-import { resolveCheckpointReviewer as daemonResolveCheckpointReviewer } from '../../studio/daemon/opus-gate-service.mjs';
+import { resolveCheckpointReviewer as daemonResolveCheckpointReviewer } from '../../core/daemon/services/opus-gate-service.mjs';
 
 function makeTempDir(prefix = 'agy-codex-author-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

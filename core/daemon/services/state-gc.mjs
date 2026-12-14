@@ -1,5 +1,5 @@
 /**
- * Declarative State Registry & Reversible Startup State GC (`studio/daemon/state-gc.mjs`).
+ * Declarative State Registry & Reversible Startup State GC (`core/daemon/services/state-gc.mjs`).
  *
  * Inventories top-level entries under `<stateDir>` (`~/.gemini/antigravity/anti-claude/`)
  * and reversibly moves retired entries into `<stateDir>/.archive/<YYYY-MM-DD>/` on daemon boot.
@@ -8,8 +8,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { copyPathRecursiveSync } from '../../core/daemon/env.mjs';
-import { readJsonSafe, renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
+import { copyPathRecursiveSync } from '../env.mjs';
+import { readJsonSafe, renameWithWinRetry } from '../../shared/fs-atomic.mjs';
 
 const def = (name, kind, owner, schema, status = 'active', removeIn) =>
   Object.freeze(removeIn ? { name, kind, owner, schema, status, removeIn } : { name, kind, owner, schema, status });
@@ -19,46 +19,46 @@ export const STATE_REGISTRY = Object.freeze([
   def('studio-prefs.json', 'file', 'core/daemon/prefs-bundle.mjs', 'studio-prefs@3'),
   def('base', 'dir', 'core/install/paths.mjs', 'base-assets@1'),
   def('local-saves', 'dir', 'core/install/paths.mjs', 'local-saves@1'),
-  def('opus-gate-data', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-data@1'),
-  def('opus-gate-proposals', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-proposals@1'),
-  def('auto-compact-requests', 'dir', 'studio/daemon/auto-compact-service.mjs', 'auto-compact-requests@1'),
+  def('opus-gate-data', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-data@1'),
+  def('opus-gate-proposals', 'dir', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-proposals@1'),
+  def('auto-compact-requests', 'dir', 'core/daemon/services/auto-compact-service.mjs', 'auto-compact-requests@1'),
   def('cascade-leases', 'dir', 'core/daemon/cascade-lease.mjs', 'cascade-leases@1'),
   def('conv-worktrees', 'dir', 'core/daemon/worktrees.mjs', 'conv-worktrees@1'),
   def('daemon-options.json', 'file', 'core/daemon/env.mjs', 'daemon-options@1'),
   def('daemon.log', 'file', 'core/daemon/env.mjs', 'daemon-log@1'),
   def('daemon.pid', 'file', 'core/daemon/pid.mjs', 'daemon-pid@1'),
-  def('deploy-meta.json', 'file', 'studio/daemon/update-service.mjs', 'deploy-meta@1'),
-  def('git-workflow-events.json', 'file', 'studio/daemon/git-workflow-service.mjs', 'git-workflow-events@1'),
-  def('git-workflow-policy.json', 'file', 'studio/daemon/git-workflow-service.mjs', 'git-workflow-policy@1'),
-  def('governance-snapshots.json', 'file', 'studio/daemon/git-workflow-service.mjs', 'governance-snapshots@1'),
+  def('deploy-meta.json', 'file', 'core/daemon/services/update-service.mjs', 'deploy-meta@1'),
+  def('git-workflow-events.json', 'file', 'core/daemon/services/git-workflow-service.mjs', 'git-workflow-events@1'),
+  def('git-workflow-policy.json', 'file', 'core/daemon/services/git-workflow-service.mjs', 'git-workflow-policy@1'),
+  def('governance-snapshots.json', 'file', 'core/daemon/services/git-workflow-service.mjs', 'governance-snapshots@1'),
   def('install-state.json', 'file', 'core/install/state.mjs', 'install-state@1'),
   def('codex-leases', 'dir', 'core/shared/codex-lease.mjs', 'codex-leases@1'),
-  def('project-suggestions-cache', 'dir', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-cache@1'),
-  def('project-suggestions-config.json', 'file', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-config@1'),
-  def('quota-state.json', 'file', 'studio/daemon/opus-gate-service.mjs', 'quota-state@1'),
-  def('receipt-locks', 'dir', 'studio/daemon/receipt-landing.mjs', 'receipt-locks@1'),
+  def('project-suggestions-cache', 'dir', 'core/daemon/services/project-suggestions.mjs', 'project-suggestions-cache@1'),
+  def('project-suggestions-config.json', 'file', 'core/daemon/services/project-suggestions.mjs', 'project-suggestions-config@1'),
+  def('quota-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'quota-state@1'),
+  def('receipt-locks', 'dir', 'core/daemon/services/receipt-landing.mjs', 'receipt-locks@1'),
   def('remote', 'dir', 'core/daemon/remote-bridge.mjs', 'remote-state@1'),
   def('user', 'dir', 'core/daemon/env.mjs', 'user-overrides@1'),
-  def('wallpapers', 'dir', 'studio/daemon/appearance-service.mjs', 'wallpapers@1'),
+  def('wallpapers', 'dir', 'core/daemon/services/appearance-service.mjs', 'wallpapers@1'),
   def('codex-active-pids.json', 'file', 'core/shared/codex-process.mjs', 'codex-active-pids@1'),
   def('codex-session-bindings.json', 'file', 'core/shared/codex-core.mjs', 'codex-session-bindings@1'),
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
-  def('rule-proposals.jsonl', 'file', 'studio/daemon/memory-rules-service.mjs', 'rule-proposals@1'),
-  def('memory-journal.jsonl', 'file', 'studio/daemon/memory-rules-service.mjs', 'memory-journal@1'),
-  def('rule-snapshots', 'dir', 'studio/daemon/memory-rules-service.mjs', 'rule-snapshots@1'),
+  def('rule-proposals.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'rule-proposals@1'),
+  def('memory-journal.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'memory-journal@1'),
+  def('rule-snapshots', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'rule-snapshots@1'),
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
-  def('opus-gate-state.json', 'file', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
-  def('lineage-charter', 'dir', 'studio/daemon/memory-rules-service.mjs', 'lineage-charter@1', 'retired'),
-  def('handoff-lineage.json', 'file', 'studio/daemon/memory-rules-service.mjs', 'handoff-lineage@1', 'retired'),
-  def('lineage-v4', 'dir', 'studio/daemon/memory-rules-service.mjs', 'lineage-charter@4', 'retired'),
-  def('anchors-data', 'dir', 'studio/daemon/memory-rules-service.mjs', 'anchors-data@1', 'retired'),
-  def('evolution', 'dir', 'studio/daemon/memory-rules-service.mjs', 'evolution@1', 'retired'),
-  def('guard-fatigue-events.json', 'file', 'studio/daemon/memory-rules-service.mjs', 'guard-fatigue-events@1', 'retired'),
-  def('learn-packs', 'dir', 'studio/daemon/memory-rules-service.mjs', 'learn-packs@1', 'retired'),
-  def('learn-state', 'dir', 'studio/daemon/memory-rules-service.mjs', 'learn-state@1', 'retired'),
-  def('working-guidelines-prefs.json', 'file', 'studio/daemon/memory-rules-service.mjs', 'working-guidelines-prefs@1', 'retired'),
+  def('opus-gate-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
+  def('lineage-charter', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@1', 'retired'),
+  def('handoff-lineage.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'handoff-lineage@1', 'retired'),
+  def('lineage-v4', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'lineage-charter@4', 'retired'),
+  def('anchors-data', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'anchors-data@1', 'retired'),
+  def('evolution', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'evolution@1', 'retired'),
+  def('guard-fatigue-events.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'guard-fatigue-events@1', 'retired'),
+  def('learn-packs', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'learn-packs@1', 'retired'),
+  def('learn-state', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'learn-state@1', 'retired'),
+  def('working-guidelines-prefs.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'working-guidelines-prefs@1', 'retired'),
 ]);
 
 const RETIRED_ENTRIES = Object.freeze(STATE_REGISTRY.filter((item) => item.status === 'retired'));

@@ -11,12 +11,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { makeTempDir } from '../helpers/tmp.mjs';
-import { resetBackgroundTaskStatusCache } from '../../studio/daemon/bg-task-status.mjs';
+import { resetBackgroundTaskStatusCache } from '../../core/daemon/services/bg-task-status.mjs';
 import {
   INTER_STEP_GRACE_MS,
   collectSubagentMetrics,
   resetSubagentMetricsCache,
-} from '../../studio/daemon/subagent-metrics.mjs';
+} from '../../core/daemon/services/subagent-metrics.mjs';
 import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
 import {
   collectEnrichedChildren,
