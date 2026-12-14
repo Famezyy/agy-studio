@@ -152,7 +152,7 @@ node studio/cli.mjs config set i18n true   # Enable Simplified Chinese UI
 node studio/cli.mjs config get             # Inspect current AGY Studio config
 ```
 
-*(Never edit host `~/.gemini/config/config.json` — `studio/cli.mjs config set` persists to `~/.gemini/antigravity/anti-claude/studio-prefs.json`, and manual edits to `~/.gemini/antigravity/anti-claude/user/config.json` are also detected automatically by content diff without wiping other Settings toggles.)*
+*(Never edit host `~/.gemini/config/config.json` — `studio/cli.mjs config set` persists directly to `~/.gemini/antigravity/anti-claude/studio-prefs.json`.)*
 
 **AI-assisted install & troubleshooting guardrails**: always use `install.sh` / `install.ps1` or `node studio/cli.mjs install`, verify with `node studio/cli.mjs doctor` (`status: "ok"` with `ok: true` / exit `0`, or `status: "needs_restart"` with `installOk: true`, `liveAttached: false`, `ok: false`, exit `1` — restart Antigravity once instead of reinstalling), and never leave `modules.customCss: false` or run `npm run build:user` alone.
 

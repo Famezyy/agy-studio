@@ -38,7 +38,7 @@ export function registerStudio(rt, desktop) {
   if (hasDocument() && document.documentElement) {
     writeAttr(document.documentElement, ATTR_AGY_PLATFORM, detectedPlatform);
     if (detectedPlatform === 'win32' && !hasAttr(document.documentElement, ATTR_AGY_PERF)) {
-      writeAttr(document.documentElement, ATTR_AGY_PERF, 'lite');
+      document.documentElement.setAttribute('data-agy-perf', 'lite');
       didSetPerfAttr = true;
     }
   }
@@ -147,7 +147,7 @@ export function registerStudio(rt, desktop) {
     studioPrefs.dispose();
     if (hasDocument() && document.documentElement) {
       dropAttr(document.documentElement, ATTR_AGY_PLATFORM);
-      if (didSetPerfAttr) { dropAttr(document.documentElement, ATTR_AGY_PERF); didSetPerfAttr = false; }
+      if (didSetPerfAttr) { document.documentElement.removeAttribute('data-agy-perf'); didSetPerfAttr = false; }
     }
   };
 }

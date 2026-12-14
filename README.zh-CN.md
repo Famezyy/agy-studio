@@ -152,7 +152,7 @@ node studio/cli.mjs config set i18n true   # 启用简体中文界面
 node studio/cli.mjs config get             # 查看当前 AGY Studio 配置
 ```
 
-*（请勿手动修改宿主 `~/.gemini/config/config.json`：`studio/cli.mjs config set` 会持久化到 `~/.gemini/antigravity/anti-claude/studio-prefs.json`，手动修改 `~/.gemini/antigravity/anti-claude/user/config.json` 也会按内容差异自动生效且不会覆盖其它设置开关。）*
+*（请勿手动修改宿主 `~/.gemini/config/config.json`：`studio/cli.mjs config set` 会直接持久化到 `~/.gemini/antigravity/anti-claude/studio-prefs.json`。）*
 
 **AI 协助安装与排障原则**：始终通过 `install.sh` / `install.ps1` 或 `node studio/cli.mjs install` 安装修复，完成后运行 `node studio/cli.mjs doctor` 核对状态（`status: "ok"` 表示 `ok: true`、退出码 `0`；`status: "needs_restart"` 表示 `installOk: true`、`liveAttached: false`、`ok: false`、退出码 `1`，此时只需重启一次 Antigravity 而不要重装循环），切勿保留 `modules.customCss: false` 或只单独运行 `npm run build:user`。
 

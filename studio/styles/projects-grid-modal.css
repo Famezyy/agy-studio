@@ -163,7 +163,7 @@
 
 /* Modal overlay (Claude "Use an existing folder" style) */
 #ag-claude-project-modal {
-  position: fixed; right: 0; bottom: 0;
+  position: fixed; top: var(--ag-win-top-bar, 0px); right: 0; bottom: 0;
   left: 0; z-index: var(--agy-z-host-toast); display: flex; align-items: center;
   justify-content: center; padding: 20px; background-color: rgba(18, 18, 17, 0.36);
   backdrop-filter: blur(2px); font-family: var(--font-sans);

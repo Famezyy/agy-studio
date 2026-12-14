@@ -14,12 +14,12 @@
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 0,
   "daemonCrossImportEdgeMax": 0,
-  "legacyUserSrcLinesMax": 27250,
+  "legacyUserSrcLinesMax": 23300,
   "legacyUserSrcFilesMax": 37,
   "bundleBytesMax": {
     "studio/styles/*.css": 430000,
-    "user/custom.js": 1300000,
-    "remote/pwa/dist/app.js": 688000,
+    "user/custom.js": 1160000,
+    "remote/pwa/dist/app.js": 655000,
     "remote/pwa/dist/styles.css": 190000
   },
   "authoredMjsLineExceptions": {

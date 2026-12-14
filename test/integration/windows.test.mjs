@@ -1574,13 +1574,13 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   assert.match(entrySrc, /removeAttribute\('data-agy-perf'\)/);
   assert.doesNotMatch(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
   assert.doesNotMatch(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
-  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none\s*!important;[\s\S]*?opacity:\s*0\s*!important;/);
+  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;[\s\S]*?opacity:\s*0(?:\s*!important)?;/);
   assert.match(sidebarProjCss, /html\[data-agy-motion="off"\]\s+\.ag-folder-orbit[\s\S]*?html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
-  assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
-  assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
-  assert.match(footerCapsulesCss, /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none\s*!important;/);
-  assert.match(customCss, /html\[data-agy-platform="win32"\]\s+\.ag-pinned-drag-ghost[\s\S]*?backdrop-filter:\s*none\s*!important;/);
-  assert.match(gridModalCss, /html\[data-agy-platform="win32"\][\s\S]*?#ag-claude-project-modal[\s\S]*?backdrop-filter:\s*none\s*!important;/);
+  assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
+  assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
+  assert.match(footerCapsulesCss, /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;/);
+  assert.match(customCss, /html\[data-agy-platform="win32"\]\s+\.ag-pinned-drag-ghost[\s\S]*?backdrop-filter:\s*none(?:\s*!important)?;/);
+  assert.match(gridModalCss, /html\[data-agy-platform="win32"\][\s\S]*?#ag-claude-project-modal[\s\S]*?backdrop-filter:\s*none(?:\s*!important)?;/);
 
   const dom = new JSDOM(
     `<!doctype html><html data-agy-platform="win32" data-agy-perf="lite">

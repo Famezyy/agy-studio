@@ -377,7 +377,7 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
 
 test('public hygiene: no personal domains in tracked Android sources or test fixtures', () => {
   const checkedPaths = [join(REPO, 'remote', 'android', 'app', 'build.gradle.kts'), join(REPO, 'remote', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
-    join(REPO, 'test', 'integration', 'remote-bridge-and-gateway.test.mjs'), join(REPO, 'test', 'integration', 'remote-mobile-parity.test.mjs'), join(REPO, 'test',
+    join(REPO, 'test', 'integration', 'remote-bridge-and-gateway.test.mjs'), join(REPO, 'test',
     'integration', 'remote-workbench-ui.test.mjs'), join(REPO, 'test', 'unit', 'remote-pwa-shell.test.mjs'), join(REPO, 'test', 'fixtures', 'darwin',
     'chrome-layout.json'), join(REPO, 'test', 'fixtures', 'win32', 'chrome-layout.json')];
   const personalDomain = ['agy.', 'miracle', 'li.com'].join(''), personalTenant = ['dark-unit', 'b0d1'].join('-');

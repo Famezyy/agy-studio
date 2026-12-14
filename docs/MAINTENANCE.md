@@ -59,9 +59,9 @@ npm run studio:on
 
 ## 3. Intentionally Frozen Boundaries (Do Not Refactor Casually)
 
-- **Dual browser IIFE runtime (`user/src/` + `studio/`)**: `user/custom.js` (legacy `anti-claude` runtime) and `studio/entry.mjs` compile separately and communicate over `window.__agClaudeUxBridge` / `rt.hooks`. Keep that contract stable; avoid merging or renaming `~/.gemini/antigravity/anti-claude/` or `com.antigravity.anti-claude.daemon`.
+- **Unified desktop runtime (`user/src/` + `studio/`)**: `user/src/` and `studio/` compile into a single Pure-DOM `user/custom.js` bundle exposed via a single frozen `window.__agyStudio` handle (zero `RUNTIME_HOOK_KEYS`, zero `new Function`). Keep `~/.gemini/antigravity/anti-claude/` and `com.antigravity.anti-claude.daemon` stable for seamless upgrades.
 - **Headless pill controllers**: `studio/modules/opus-gate-pill.mjs`, `anchors-pill.mjs`, `resume-banner.mjs`, and `auto-compact.mjs` are headless controllers feeding `#agy-autonomy-pill` (`autonomy-pill.mjs`); their filenames and `MagaKernel` registrations are kept stable for compatibility.
-- **Standalone plugin hooks (`studio/plugin/`)**: Hooks under `studio/plugin/maga-*/hooks/` are copied standalone into `~/.gemini/config/plugins/` and must stay free of relative imports outside their own plugin directory. Shared protobuf wire decoding logic between `studio/daemon/lib/proto-wire.mjs` and standalone plugin hooks is locked by a golden-buffer drift test in [`test/lts-consolidation.test.mjs`](../test/lts-consolidation.test.mjs).
+- **Standalone plugin hooks (`studio/plugin/`)**: Hooks under `studio/plugin/maga-*/hooks/` are copied standalone into `~/.gemini/config/plugins/` and must stay free of relative imports outside their own plugin directory. Shared foundation logic (`core/shared/proto-wire.mjs`, `shell-parser.mjs`, etc.) is bundled deterministically via `npm run build:hooks` and locked by [`test/invariants/architecture.invariants.test.mjs`](../test/invariants/architecture.invariants.test.mjs).
 - **Host files remain strictly read-only**: Never write `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, or `/Applications/Antigravity.app`.
 
 ---
