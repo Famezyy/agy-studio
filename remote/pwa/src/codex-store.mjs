@@ -226,16 +226,12 @@ export function parseCodexHeartbeatText(rawText, { streaming = false, role = '' 
   return null;
 }
 
-function attachHeartbeatMeta(step, raw, role) {
-  const existing = isObj(raw?.codexHeartbeat) ? raw.codexHeartbeat : isObj(raw?.heartbeat) ? raw.heartbeat : null;
-  const parsed = parseCodexHeartbeatText(step.text, { role });
-  if (existing) {
-    step.codexHeartbeat = { ...existing };
-    if (parsed) step.text = parsed.cleanText;
-  } else if (parsed) {
-    step.codexHeartbeat = parsed;
-    step.text = parsed.cleanText;
-  }
+function attachHeartbeatMeta(step, raw, role, streaming = false) {
+  const existing = raw && (isObj(raw.codexHeartbeat) ? raw.codexHeartbeat : isObj(raw.heartbeat) ? raw.heartbeat : null);
+  const parsed = parseCodexHeartbeatText(step.text, { role, streaming });
+  if (existing) step.codexHeartbeat = { ...existing };
+  else if (parsed) step.codexHeartbeat = parsed;
+  if (parsed) step.text = parsed.cleanText;
   return step;
 }
 
@@ -498,15 +494,16 @@ export const computeCodexInboxBadgeCount = (s) => Math.min(99, (isArr(s?.inbox?.
 export function getCodexVisibleSteps(codexState, threadId) {
   if (!codexState || !threadId) return [];
   const snapSteps = isArr(codexState.snapshots?.[threadId]?.steps) ? codexState.snapshots[threadId].steps : [], out = [], seenIds = new Set(), stream = codexState.streams?.[threadId];
+  const withLiveHb = (o) => (o.type === 'PLANNER_RESPONSE' ? attachHeartbeatMeta(o, null, 'assistant', true) : o);
   for (const s of snapSteps) {
     if (!s) continue;
     const id = getStepItemId(s); if (id) seenIds.add(id);
     const live = id && !isStepDone(s) ? stream?.itemsById?.[id] : null;
     if (live) {
-      const o = { ...s, text: live.text || s.text, isStreaming: true };
-      const hb = o.type === 'PLANNER_RESPONSE' ? parseCodexHeartbeatText(o.text, { streaming: true, role: 'assistant' }) : null;
-      if (hb) { o.codexHeartbeat = hb; o.text = hb.cleanText; }
-      if (live.thinking) o.thinking = live.thinking; if (live.output) o.output = live.output; out.push(o);
+      const o = withLiveHb({ ...s, text: live.text || s.text, isStreaming: true });
+      if (live.thinking) o.thinking = live.thinking;
+      if (live.output) o.output = live.output;
+      out.push(o);
     } else out.push(s);
   }
   if (stream?.itemsById) {
@@ -515,9 +512,7 @@ export function getCodexVisibleSteps(codexState, threadId) {
       const e = stream.itemsById[itemId];
       if (!e || (!e.text && !e.thinking && !e.output && !e.toolCalls?.length && e.status !== 'RUNNING')) continue;
       seenIds.add(itemId);
-      const o = { itemId, turnId: e.turnId || stream.activeTurnId || '', idx: out.length, type: e.type || 'PLANNER_RESPONSE', codexKind: e.codexKind || 'agentMessage', status: e.status || 'RUNNING', text: e.text || '', createdAt: e.startedAt || e.updatedAt, isStreaming: true };
-      const hb = o.type === 'PLANNER_RESPONSE' ? parseCodexHeartbeatText(o.text, { streaming: true, role: 'assistant' }) : null;
-      if (hb) { o.codexHeartbeat = hb; o.text = hb.cleanText; }
+      const o = withLiveHb({ itemId, turnId: e.turnId || stream.activeTurnId || '', idx: out.length, type: e.type || 'PLANNER_RESPONSE', codexKind: e.codexKind || 'agentMessage', status: e.status || 'RUNNING', text: e.text || '', createdAt: e.startedAt || e.updatedAt, isStreaming: true });
       if (e.thinking) o.thinking = e.thinking;
       if (e.output) o.output = e.output;
       if (isArr(e.toolCalls)) o.toolCalls = e.toolCalls;
