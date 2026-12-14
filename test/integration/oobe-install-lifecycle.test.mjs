@@ -479,7 +479,8 @@ test('config truth reacts immediately to user/config.json edits, studio/cli.mjs 
       assert.equal(savedI18nOn.ok, true);
       assert.equal(inspectEffectiveConfig({ stateDir: hSync.stateDir }).effectiveModules.i18n, true);
 
-      syncLiveConfigForStudio({ configPath: syncCfgPath });
+      const syncPrefsPath = path.join(hSync.stateDir, 'studio-prefs.json');
+      syncLiveConfigForStudio({ configPath: syncCfgPath, studioPrefsFile: syncPrefsPath });
       const afterInternalSync = inspectEffectiveConfig({ stateDir: hSync.stateDir });
       assert.equal(
         afterInternalSync.effectiveModules.i18n,
@@ -502,6 +503,128 @@ test('config truth reacts immediately to user/config.json edits, studio/cli.mjs 
         true,
         'partial edit to claudeUxCodeFold in user/config.json preserves i18n: true from studio-prefs.json'
       );
+
+      // Partial syncedConfigModules (missing i18n) must NOT clobber studio-prefs.json's i18n: true
+      // when config.json has default i18n: false, while non-default external edits still apply.
+      const hPartial = makeSandboxHome();
+      try {
+        fs.mkdirSync(hPartial.userDir, { recursive: true });
+        const partialConfigPath = path.join(hPartial.userDir, 'config.json');
+        const partialPrefsPath = path.join(hPartial.stateDir, 'studio-prefs.json');
+        fs.writeFileSync(
+          partialConfigPath,
+          JSON.stringify({ enabled: true, modules: { i18n: false, customCss: true, claudeUxCodeFold: true } }, null, 2) + '\n',
+          'utf8'
+        );
+        const savedPartial = saveUiPrefs({ modules: { i18n: true, claudeUxCodeFold: true } }, { stateDir: hPartial.stateDir });
+        assert.equal(savedPartial.ok, true);
+        const prefsDoc = JSON.parse(fs.readFileSync(partialPrefsPath, 'utf8'));
+        prefsDoc.syncedConfigSha = 'stale-partial-sha';
+        prefsDoc.syncedConfigModules = { claudeUxStepUnfold: true };
+        fs.writeFileSync(partialPrefsPath, JSON.stringify(prefsDoc, null, 2) + '\n', 'utf8');
+
+        const afterPartialSynced = inspectEffectiveConfig({ stateDir: hPartial.stateDir });
+        assert.equal(
+          afterPartialSynced.effectiveModules.i18n,
+          true,
+          'partial syncedConfigModules missing i18n must not clobber studio-prefs.json i18n: true on default config.json i18n: false'
+        );
+        assert.equal(afterPartialSynced.sources.i18n, 'studio-prefs.json');
+
+        fs.writeFileSync(
+          partialConfigPath,
+          JSON.stringify({ enabled: true, modules: { i18n: false, customCss: false, claudeUxCodeFold: false } }, null, 2) + '\n',
+          'utf8'
+        );
+        const afterNonDefaultEdit = inspectEffectiveConfig({ stateDir: hPartial.stateDir });
+        assert.equal(afterNonDefaultEdit.effectiveModules.i18n, true, 'i18n: true still preserved when other keys change');
+        assert.equal(afterNonDefaultEdit.effectiveModules.customCss, false, 'non-default customCss: false external edit applies');
+        assert.equal(afterNonDefaultEdit.sources.customCss, 'user/config.json');
+        assert.equal(afterNonDefaultEdit.effectiveModules.claudeUxCodeFold, false, 'non-default claudeUxCodeFold: false external edit applies');
+        assert.equal(afterNonDefaultEdit.sources.claudeUxCodeFold, 'user/config.json');
+      } finally {
+        hPartial.cleanup();
+      }
+
+      // Hermeticity: calling syncStudioPrefsConfigSha({ userConfigFile }) or syncLiveConfigForStudio({ configPath })
+      // without studioPrefsFile derives the sibling studio-prefs.json and NEVER touches global STUDIO_PREFS_FILE.
+      const hGlobal = makeSandboxHome();
+      const tmpIsolated = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hermetic-prefs-'));
+      try {
+        fs.mkdirSync(hGlobal.stateDir, { recursive: true });
+        const globalPrefsPath = path.join(hGlobal.stateDir, 'studio-prefs.json');
+        const globalSentinel = JSON.stringify(
+          {
+            schema: 3,
+            schemaVersion: 3,
+            uiModules: { i18n: true },
+            uiPrefsUpdatedAt: 1700000000000,
+            syncedConfigSha: 'global-sentinel',
+            syncedConfigModules: { i18n: false },
+          },
+          null,
+          2
+        ) + '\n';
+        fs.writeFileSync(globalPrefsPath, globalSentinel, 'utf8');
+
+        const tmpUserDir = path.join(tmpIsolated, 'nested', 'user');
+        fs.mkdirSync(tmpUserDir, { recursive: true });
+        const tmpUserConfig = path.join(tmpUserDir, 'config.json');
+        const tmpDerivedPrefs = path.join(tmpIsolated, 'nested', 'studio-prefs.json');
+        fs.writeFileSync(tmpUserConfig, JSON.stringify({ enabled: true, modules: { i18n: false } }, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(
+          tmpDerivedPrefs,
+          JSON.stringify({ schema: 3, schemaVersion: 3, uiModules: { i18n: true }, syncedConfigSha: 'old-local' }, null, 2) + '\n',
+          'utf8'
+        );
+
+        const flatDir = path.join(tmpIsolated, 'flat');
+        fs.mkdirSync(flatDir, { recursive: true });
+        const flatConfig = path.join(flatDir, 'config.json');
+        const flatPrefs = path.join(flatDir, 'studio-prefs.json');
+        fs.writeFileSync(flatConfig, JSON.stringify({ cjkFontScale: '80', modules: {} }, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(
+          flatPrefs,
+          JSON.stringify({ schema: 3, schemaVersion: 3, uiModules: { i18n: true }, syncedConfigSha: 'old-flat' }, null, 2) + '\n',
+          'utf8'
+        );
+
+        const probeScript = `
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { STUDIO_PREFS_FILE } from ${JSON.stringify(pathToFileURL(path.join(REPO, 'core', 'daemon', 'env.mjs')).href)};
+          import { computeConfigModulesSha, syncStudioPrefsConfigSha } from ${JSON.stringify(pathToFileURL(path.join(REPO, 'core', 'daemon', 'prefs-bundle.mjs')).href)};
+          import { syncLiveConfigForStudio } from ${JSON.stringify(pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href)};
+
+          assert.equal(STUDIO_PREFS_FILE, ${JSON.stringify(globalPrefsPath)});
+          const res = syncStudioPrefsConfigSha({ userConfigFile: ${JSON.stringify(tmpUserConfig)} });
+          assert.equal(res.ok, true);
+          assert.equal(res.updated, true);
+          const localAfter = JSON.parse(fs.readFileSync(${JSON.stringify(tmpDerivedPrefs)}, 'utf8'));
+          assert.equal(localAfter.syncedConfigSha, computeConfigModulesSha({ enabled: true, modules: { i18n: false } }));
+
+          syncLiveConfigForStudio({ configPath: ${JSON.stringify(flatConfig)} });
+          const flatCfgAfter = JSON.parse(fs.readFileSync(${JSON.stringify(flatConfig)}, 'utf8'));
+          const flatPrefsAfter = JSON.parse(fs.readFileSync(${JSON.stringify(flatPrefs)}, 'utf8'));
+          assert.equal(flatPrefsAfter.syncedConfigSha, computeConfigModulesSha(flatCfgAfter));
+          console.log(JSON.stringify({ ok: true }));
+        `;
+        const probe = spawnSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+          cwd: REPO,
+          encoding: 'utf8',
+          env: makeIsolatedEnv(hGlobal.home),
+          windowsHide: true,
+        });
+        assert.equal(probe.status, 0, probe.stderr || probe.stdout);
+        assert.equal(
+          fs.readFileSync(globalPrefsPath, 'utf8'),
+          globalSentinel,
+          'global STUDIO_PREFS_FILE must remain untouched when syncing temp userConfigFile without studioPrefsFile'
+        );
+      } finally {
+        hGlobal.cleanup();
+        fs.rmSync(tmpIsolated, { recursive: true, force: true });
+      }
     } finally {
       hSync.cleanup();
     }

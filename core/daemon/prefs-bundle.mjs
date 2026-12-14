@@ -103,7 +103,20 @@ function diffChangedConfigModules(configModules, syncedConfigModules) {
   for (const key of UI_MODULE_KEYS) {
     const val = configModules[key];
     if (typeof val !== 'boolean') continue;
-    if (syncedConfigModules[key] !== val) {
+    const syncedVal = syncedConfigModules[key];
+    if (typeof syncedVal === 'boolean') {
+      if (syncedVal !== val) {
+        changed[key] = val;
+      }
+      continue;
+    }
+    const defaultVal =
+      typeof DEFAULT_STUDIO_PREFS.uiModules?.[key] === 'boolean'
+        ? DEFAULT_STUDIO_PREFS.uiModules[key]
+        : typeof DEFAULT_RUNTIME_MODULES[key] === 'boolean'
+          ? DEFAULT_RUNTIME_MODULES[key]
+          : undefined;
+    if (typeof defaultVal === 'boolean' && val !== defaultVal) {
       changed[key] = val;
     }
   }
@@ -271,17 +284,29 @@ export function resolveEffectiveUserConfig(userConfigFile, rawCfg, prefs) {
 
 export { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs };
 
+function inferStateDirFromConfigPath(configPath) {
+  const configDir = path.dirname(path.resolve(configPath));
+  return path.basename(configDir).toLowerCase() === 'user'
+    ? path.dirname(configDir)
+    : configDir;
+}
+
 function getPrefsPaths(opts = {}) {
-  const baseDir = opts.stateDir ? path.resolve(opts.stateDir) : null;
+  const baseDir = opts.stateDir
+    ? path.resolve(opts.stateDir)
+    : !opts.studioPrefsFile && opts.userConfigFile
+      ? inferStateDirFromConfigPath(opts.userConfigFile)
+      : null;
   const studioPrefsFile = opts.studioPrefsFile || (baseDir ? path.join(baseDir, 'studio-prefs.json') : STUDIO_PREFS_FILE);
   const resolvedDir = path.dirname(studioPrefsFile);
-  const uiPrefsFile = opts.uiPrefsFile || (opts.studioPrefsFile || baseDir
+  const hasScopedDir = Boolean(opts.studioPrefsFile || baseDir);
+  const uiPrefsFile = opts.uiPrefsFile || (hasScopedDir
     ? path.join(resolvedDir, 'ui-prefs.json')
     : UI_PREFS_FILE);
-  const userConfigFile = opts.userConfigFile || (opts.studioPrefsFile || baseDir
+  const userConfigFile = opts.userConfigFile || (hasScopedDir
     ? path.join(resolvedDir, 'user', 'config.json')
     : path.join(USER_DIR, 'config.json'));
-  const daemonOptionsFile = opts.daemonOptionsFile || (opts.studioPrefsFile || baseDir
+  const daemonOptionsFile = opts.daemonOptionsFile || (hasScopedDir
     ? path.join(resolvedDir, 'daemon-options.json')
     : DAEMON_OPTIONS_FILE);
   return { studioPrefsFile, uiPrefsFile, userConfigFile, daemonOptionsFile };
