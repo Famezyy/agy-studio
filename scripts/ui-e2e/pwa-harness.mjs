@@ -6,6 +6,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { fixtureProfile, listenLocal, respond, serveFile, sleep, usageHistory, waitVisible } from './harness-common.mjs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,23 +24,11 @@ const LONG_BRANCH = 'feat/super-long-worktree-branch-name-overflow-check';
 export const E2E_GATEWAY_FINGERPRINT = GATEWAY_FINGERPRINT;
 
 function buildValidPngBuffer(width = 16, height = 16) {
-  const crcTable = new Uint32Array(256);
-  for (let n = 0; n < 256; n += 1) {
-    let c = n;
-    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    crcTable[n] = c >>> 0;
-  }
-  const crc32 = (buf) => {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
   const makeChunk = (type, data) => {
-    const typeBuf = Buffer.from(type, 'ascii');
-    const lenBuf = Buffer.alloc(4);
+    const typeBuf = Buffer.from(type, 'ascii'), lenBuf = Buffer.alloc(4);
     lenBuf.writeUInt32BE(data.length, 0);
     const crcBuf = Buffer.alloc(4);
-    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])), 0);
     return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
   };
   const ihdr = Buffer.alloc(13);
@@ -59,8 +48,7 @@ function buildValidPngBuffer(width = 16, height = 16) {
       raw[p + 3] = 255;
     }
   }
-  const idat = zlib.deflateSync(raw);
-  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const idat = zlib.deflateSync(raw), sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   return Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('IDAT', idat), makeChunk('IEND', Buffer.alloc(0))]);
 }
 
@@ -75,8 +63,7 @@ function parseByteRange(rangeHeader, totalSize) {
   if (!m || totalSize <= 0) return { unsatisfiable: true };
   const [, rawStart, rawEnd] = m;
   if (!rawStart && !rawEnd) return { unsatisfiable: true };
-  let start;
-  let end;
+  let start, end;
   if (!rawStart) {
     const suffix = Number(rawEnd);
     if (!Number.isInteger(suffix) || suffix <= 0) return { unsatisfiable: true };
@@ -85,9 +72,7 @@ function parseByteRange(rangeHeader, totalSize) {
   } else {
     start = Number(rawStart);
     end = rawEnd ? Number(rawEnd) : totalSize - 1;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= totalSize || start > end) {
-      return { unsatisfiable: true };
-    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= totalSize || start > end) return { unsatisfiable: true };
     end = Math.min(end, totalSize - 1);
   }
   return { start, end, unsatisfiable: false };
@@ -113,28 +98,22 @@ function guessMimeType(filePath) {
 }
 
 export const PWA_FIXTURE_IDS = Object.freeze({
-  normalActive: '11111111-1111-4111-8111-111111111101',
-  normalWaiting: '11111111-1111-4111-8111-111111111102',
-  normalPinned: '11111111-1111-4111-8111-111111111103',
-  normalDone: '11111111-1111-4111-8111-111111111104',
-  stressPrimary: '22222222-2222-4222-8222-222222222201',
-  stressResume: '22222222-2222-4222-8222-222222222202',
+  normalActive: '11111111-1111-4111-8111-111111111101', normalWaiting: '11111111-1111-4111-8111-111111111102',
+  normalPinned: '11111111-1111-4111-8111-111111111103', normalDone: '11111111-1111-4111-8111-111111111104',
+  stressPrimary: '22222222-2222-4222-8222-222222222201', stressResume: '22222222-2222-4222-8222-222222222202',
   stressPinnedUnread: '22222222-2222-4222-8222-222222222203',
 });
 
 const isoMinsAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
 
 function makeUsageDays(count = 14) {
-  const days = [];
   const base = Date.now();
-  for (let i = count - 1; i >= 0; i -= 1) {
+  return usageHistory(count, (i) => {
     const date = new Date(base - i * 86_400_000).toISOString().slice(0, 10);
-    const cacheRead = 140_000 + ((i * 37_000) % 190_000);
-    const uncached = 26_000 + ((i * 11_000) % 48_000);
+    const cacheRead = 140_000 + ((i * 37_000) % 190_000), uncached = 26_000 + ((i * 11_000) % 48_000);
     const output = 18_000 + ((i * 9_500) % 34_000);
-    days.push({ date, totalTokens: cacheRead + uncached + output, requests: 14 + ((i * 5) % 28), cacheRead, uncached, output });
-  }
-  return days;
+    return { date, totalTokens: cacheRead + uncached + output, requests: 14 + ((i * 5) % 28), cacheRead, uncached, output };
+  });
 }
 
 function buildModelCatalog() {
@@ -152,72 +131,40 @@ function buildModelCatalog() {
     ],
     studioPrefs: { showModelDots: true, showEffortBar: true, hiddenModels: ['Gemini 3.8 Flash'] },
     slashCommands: [
-      { cmd: '/compact', desc: '压缩当前会话上下文', trailingSpace: false },
-      { cmd: '/plan', desc: '先规划方案并拆解步骤', trailingSpace: true },
+      { cmd: '/compact', desc: '压缩当前会话上下文', trailingSpace: false }, { cmd: '/plan', desc: '先规划方案并拆解步骤', trailingSpace: true },
       { cmd: '/review', desc: '发起只读代码审查', trailingSpace: true, kind: 'skill' },
-      { cmd: '/test', desc: '运行针对性单元测试', trailingSpace: true, kind: 'skill' },
-      { cmd: '/goal', desc: '持续执行到底', trailingSpace: true },
+      { cmd: '/test', desc: '运行针对性单元测试', trailingSpace: true, kind: 'skill' }, { cmd: '/goal', desc: '持续执行到底', trailingSpace: true },
     ],
   };
 }
 
 function buildStressMarkdownBody() {
   return [
-    '### 架构对比与多模态损失分析',
-    '',
+    '### 架构对比与多模态损失分析', '',
     '这里包含嵌套强调 **bold with *italic* inside**、单下划线 _underscores_、双下划线 __double_emphasis__，以及双反引号行内代码 ``const fmt = (x) => `val:${x}` `` 与平衡括号链接 [Wiki](https://en.wikipedia.org/wiki/Foo_(bar))。',
-    '',
-    '> 引用区块第一行：检查移动端与桌面端折叠与对比度表现。',
-    '> 引用区块第二行：确认长链接和内联数学公式不会破坏布局边界。',
-    '',
+    '', '> 引用区块第一行：检查移动端与桌面端折叠与对比度表现。', '> 引用区块第二行：确认长链接和内联数学公式不会破坏布局边界。', '',
     '| Benchmark Architecture | Throughput (tok/s) | Context Window (k) | Memory Footprint (GiB) | Verification Status & Notes |',
-    '| :--- | ---: | ---: | ---: | :--- |',
-    '| Multimodal-Transformer-XL-v4-Sparse | 142.8 | 256k | 24.6 | Verified on 8xH100 NVLink cluster |',
+    '| :--- | ---: | ---: | ---: | :--- |', '| Multimodal-Transformer-XL-v4-Sparse | 142.8 | 256k | 24.6 | Verified on 8xH100 NVLink cluster |',
     '| FlashAttention-3-Ring-Parallel-Kernel | 198.4 | 512k | 18.2 | Zero regression across long-context eval |',
-    '| Speculative-Draft-Verifier-Hybrid | 231.0 | 128k | 14.9 | Needs mobile table horizontal scroll audit |',
-    '',
+    '| Speculative-Draft-Verifier-Hybrid | 231.0 | 128k | 14.9 | Needs mobile table horizontal scroll audit |', '',
     '宽行内公式检验：$\\mathcal{L}(\\theta) = \\sum_{i=1}^{N} \\frac{\\exp(f_\\theta(x_i, y_i))}{\\sum_{j=1}^{K} \\exp(f_\\theta(x_i, y_j))} + \\lambda \\|\\theta\\|_2^2$ 用于验证移动端横向溢出。',
-    '',
-    '$$',
-    '\\begin{array}{lcc}',
-    'a & b & c \\\\',
-    '\\hline',
-    '1 & 2 & 3',
-    '\\end{array}',
-    '$$',
-    '',
-    '$$\\text{Loss with } \\alpha + \\beta \\cdot \\gamma$$',
-    '',
-    '~~~python',
-    'def compute_contrastive_loss(logits, targets, temperature=0.07):',
-    '    return cross_entropy(logits / temperature, targets)',
-    '~~~',
-    '',
-    '```txt',
-    'TOKEN_SUPER_LONG_UNBREAKABLE_HEX_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
-    '```',
-    '',
-    '- 列表项 1：检查 `rc-md-table-wrap` 与代码块滚动行为',
-    '- 列表项 2：检查 MathML Core 与 LaTeX 命令降级渲染',
+    '', '$$', '\\begin{array}{lcc}', 'a & b & c \\\\', '\\hline', '1 & 2 & 3', '\\end{array}', '$$', '',
+    '$$\\text{Loss with } \\alpha + \\beta \\cdot \\gamma$$', '', '~~~python', 'def compute_contrastive_loss(logits, targets, temperature=0.07):',
+    '    return cross_entropy(logits / temperature, targets)', '~~~', '', '```txt',
+    'TOKEN_SUPER_LONG_UNBREAKABLE_HEX_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789', '```', '',
+    '- 列表项 1：检查 `rc-md-table-wrap` 与代码块滚动行为', '- 列表项 2：检查 MathML Core 与 LaTeX 命令降级渲染',
   ].join('\n');
 }
 
 function buildNormalMarkdownBody() {
   return [
-    '已完成核心模块重构与回归验证：',
-    '',
-    '- 统一了 `studio/shared/prefs-schema.mjs` 的默认值来源',
-    '- 核对公式 $E = mc^2 + \\sum_{i=1}^{n} w_i x_i$ 渲染正常',
-    '',
-    '```js',
-    'export const clampRatio = (v) => Math.max(0, Math.min(1, Number(v) || 0));',
-    '```',
+    '已完成核心模块重构与回归验证：', '', '- 统一了 `studio/shared/prefs-schema.mjs` 的默认值来源', '- 核对公式 $E = mc^2 + \\sum_{i=1}^{n} w_i x_i$ 渲染正常', '', '```js',
+    'export const clampRatio = (v) => Math.max(0, Math.min(1, Number(v) || 0));', '```',
   ].join('\n');
 }
 
 const buildDefaultQuota = () => ({
-  tierName: 'Pro',
-  codexPlanType: 'pro',
+  tierName: 'Pro', codexPlanType: 'pro',
   claude: { fiveHourRemainingPct: 68, fiveHourResetSec: 7400, weeklyRemainingPct: 54, weeklyResetSec: 216_000 },
   gemini: { fiveHourRemainingPct: 84, fiveHourResetSec: 5200, weeklyRemainingPct: 79, weeklyResetSec: 345_600 },
   codex: { fiveHourRemainingPct: 91, fiveHourResetSec: 10_800, weeklyRemainingPct: 86, weeklyResetSec: 410_000 },
@@ -268,8 +215,7 @@ function buildGitFixtures(projectId = 'proj-agy-studio', branch = 'feat/remote-p
         { path: 'remote/pwa/src/composer-bar.mjs', status: 'M', added: 31, deleted: 10, sensitive: false },
         { path: 'remote/pwa/src/styles/inbox-view.css', status: 'M', added: 11, deleted: 0, sensitive: false },
       ];
-  const targetFile = filePath || dirtyFiles[0].path;
-  const commitTag = commitHash ? ` (${commitHash.slice(0, 7)})` : '';
+  const targetFile = filePath || dirtyFiles[0].path, commitTag = commitHash ? ` (${commitHash.slice(0, 7)})` : '';
   const commitFilesList = commitHash && commitHash.startsWith('9f8e7d6')
     ? [
         { path: 'remote/pwa/src/styles/inbox-view.css', status: 'M', added: 18, deleted: 4, sensitive: false },
@@ -278,39 +224,25 @@ function buildGitFixtures(projectId = 'proj-agy-studio', branch = 'feat/remote-p
     : dirtyFiles.slice(0, 2);
   return {
     status: {
-      ok: true, projectId,
-      repoName: isVlm ? 'VLM Benchmark' : 'AGY Studio',
-      shortPath: isVlm ? '~/Research/vlm-benchmark' : '~/Developer/agy-studio',
-      branch, dirtyCount: dirtyFiles.length, added: 84, deleted: 19, ahead: 2, behind: 0,
-      dirtyFiles,
-      commits,
+      ok: true, projectId, repoName: isVlm ? 'VLM Benchmark' : 'AGY Studio',
+      shortPath: isVlm ? '~/Research/vlm-benchmark' : '~/Developer/agy-studio', branch, dirtyCount: dirtyFiles.length, added: 84, deleted: 19, ahead: 2, behind: 0, dirtyFiles, commits,
     },
     diff: {
       ok: true, truncated: false,
       diff: [
-        `diff --git a/${targetFile} b/${targetFile}`,
-        `--- a/${targetFile}`,
-        `+++ b/${targetFile}`,
-        `@@ -122,4 +122,7 @@${commitTag}`,
-        ' .rc-composer-footer {',
-        '-  max-height: 55dvh;',
+        `diff --git a/${targetFile} b/${targetFile}`, `--- a/${targetFile}`, `+++ b/${targetFile}`, `@@ -122,4 +122,7 @@${commitTag}`,
+        ' .rc-composer-footer {', '-  max-height: 55dvh;',
         '+  max-height: min(55dvh, calc(var(--rc-app-h, 100dvh) - 140px)); /* Prevent top-edge overflow when soft keyboard shrinks visualViewport height significantly */',
-        ' }',
-        `+.rc-viewer-meta-row .rc-dock-group { flex-wrap: wrap; } /* ${projectId}${commitTag} */`,
+        ' }', `+.rc-viewer-meta-row .rc-dock-group { flex-wrap: wrap; } /* ${projectId}${commitTag} */`,
       ].join('\n'),
     },
-    commitFiles: {
-      ok: true,
-      files: commitFilesList,
-    },
+    commitFiles: { ok: true, files: commitFilesList },
   };
 }
 
 function buildReceiptFixture(cid, branch = 'feat/remote-polish') {
   return {
-    ok: true, cascadeId: cid, repoName: 'AGY Studio', worktreePath: '~/Developer/MAGA-wt/remote-polish',
-    branch, baseBranch: 'main', headShortSha: 'a1b2c3d', ahead: 2, behind: 0, dirtyCount: 0, compactionGen: 1,
-    verificationState: 'passed', reviewVerdict: { status: 'approved' }, warnings: [],
+    ok: true, cascadeId: cid, repoName: 'AGY Studio', worktreePath: '~/Developer/MAGA-wt/remote-polish', branch, baseBranch: 'main', headShortSha: 'a1b2c3d', ahead: 2, behind: 0, dirtyCount: 0, compactionGen: 1, verificationState: 'passed', reviewVerdict: { status: 'approved' }, warnings: [],
     diffStat: {
       added: 84, deleted: 19, filesChanged: 3,
       files: [
@@ -428,29 +360,22 @@ function buildStressProfile(usageDays, todayUsage, models, quota) {
     { id: c3, title: '置顶未读测试：超长分支名与徽标挤压检测（360px Android Narrow Viewport）', summary: '置顶未读测试', status: 'IDLE', stepCount: 8, projectId: 'proj-agy-studio', projectName: 'AGY Studio 核心工程', lastModifiedTime: isoMinsAgo(4), pinned: true, waitingSteps: [] },
   ];
   const extras = [
-    ['正在运行：并行编译 8 个远程前端包与 CSS 对比度检查', 'RUNNING', 'proj-agy-studio'],
-    ['后台任务监控：长序列 FlashAttention 评测作业 #42', 'IDLE', 'proj-vlm-eval'],
-    ['待审批：执行数据库迁移与本地 SQLite WAL 快照验证', 'WAITING', 'proj-agy-studio'],
-    ['Android 原生保活服务与 WebView 暗黑主题同步', 'RUNNING', 'proj-mobile-app'],
-    ['修复 Viewer Drawer 顶部动作组在 360px 下不换行溢出', 'IDLE', 'proj-agy-studio'],
-    ['评估 Liquid Glass 低/中/高档位在浅色壁纸上的文字可读性', 'DONE', 'proj-agy-studio'],
+    ['正在运行：并行编译 8 个远程前端包与 CSS 对比度检查', 'RUNNING', 'proj-agy-studio'], ['后台任务监控：长序列 FlashAttention 评测作业 #42', 'IDLE', 'proj-vlm-eval'],
+    ['待审批：执行数据库迁移与本地 SQLite WAL 快照验证', 'WAITING', 'proj-agy-studio'], ['Android 原生保活服务与 WebView 暗黑主题同步', 'RUNNING', 'proj-mobile-app'],
+    ['修复 Viewer Drawer 顶部动作组在 360px 下不换行溢出', 'IDLE', 'proj-agy-studio'], ['评估 Liquid Glass 低/中/高档位在浅色壁纸上的文字可读性', 'DONE', 'proj-agy-studio'],
     ['排查 960px 桌面三栏宽度分配导致的中间栏挤压问题', 'IDLE', 'proj-agy-studio'],
     ['Multi-GPU Distributed Gradient Checkpointing Ablation Run #17', 'RUNNING', 'proj-vlm-eval'],
     ['LaTeX Array Column Alignment & Hline MathML Rendering Audit', 'IDLE', 'proj-vlm-eval'],
-    ['验证 Esc 关闭模态框后移动端 history.state 栈一致性', 'IDLE', 'proj-mobile-app'],
-    ['文档站点搜索索引与双语切换无障碍键盘焦点测试', 'DONE', 'proj-docs-site'],
-    ['压缩历史对话上下文并生成可合入交付回执 (Receipt)', 'DONE', 'proj-agy-studio'],
-    ['修复嵌套 role="button" 与未绑定键盘激活的柱状图节点', 'IDLE', 'proj-agy-studio'],
-    ['WebSocket 断线重连 seq 增量回放与环形缓冲区溢出恢复', 'DONE', 'proj-mobile-app'],
-    ['端到端压测：18 会话并发列表分组与筛选性能基准', 'DONE', 'proj-docs-site'],
+    ['验证 Esc 关闭模态框后移动端 history.state 栈一致性', 'IDLE', 'proj-mobile-app'], ['文档站点搜索索引与双语切换无障碍键盘焦点测试', 'DONE', 'proj-docs-site'],
+    ['压缩历史对话上下文并生成可合入交付回执 (Receipt)', 'DONE', 'proj-agy-studio'], ['修复嵌套 role="button" 与未绑定键盘激活的柱状图节点', 'IDLE', 'proj-agy-studio'],
+    ['WebSocket 断线重连 seq 增量回放与环形缓冲区溢出恢复', 'DONE', 'proj-mobile-app'], ['端到端压测：18 会话并发列表分组与筛选性能基准', 'DONE', 'proj-docs-site'],
   ];
   for (let i = 0; i < extras.length; i += 1) {
     const idxNum = String(i + 4).padStart(2, '0');
     const [title, status, projectId] = extras[i];
     const proj = projects.find((p) => p.id === projectId);
     conversations.push({
-      id: `22222222-2222-4222-8222-2222222222${idxNum}`, title, summary: title, status, stepCount: 5 + (i % 14),
-      projectId, projectName: proj?.name || '', lastModifiedTime: isoMinsAgo(6 + i * 7), pinned: false, backgroundRunning: i === 1,
+      id: `22222222-2222-4222-8222-2222222222${idxNum}`, title, summary: title, status, stepCount: 5 + (i % 14), projectId, projectName: proj?.name || '', lastModifiedTime: isoMinsAgo(6 + i * 7), pinned: false, backgroundRunning: i === 1,
       waitingSteps: status === 'WAITING' ? [{ stepIndex: 3, waitingStepHash: `hash-wait-extra-${idxNum}`, interactionCase: 'permission', toolName: 'run_command', commandLine: 'sqlite3 state.vscdb "PRAGMA integrity_check;"' }] : [],
     });
   }
@@ -501,16 +426,12 @@ function buildStressProfile(usageDays, todayUsage, models, quota) {
 }
 
 function buildProfileData(profileName) {
-  const usageDays = makeUsageDays(14);
-  const todayUsage = usageDays[usageDays.length - 1];
-  const models = buildModelCatalog();
-  const quota = buildDefaultQuota();
+  const usageDays = makeUsageDays(14), todayUsage = usageDays[usageDays.length - 1];
+  const models = buildModelCatalog(), quota = buildDefaultQuota();
   if (profileName === 'empty') {
     return { profile: 'empty', projects: [], conversations: [], snapshots: new Map(), worktreeByCid: {}, opusByCid: {}, metricsByCid: {}, inboxItems: [], quota: null, todayUsage: { date: todayUsage.date, totalTokens: 0, requests: 0, uncached: 0, cacheRead: 0, output: 0 }, usageDays: [], models };
   }
-  return profileName === 'stress'
-    ? buildStressProfile(usageDays, todayUsage, models, quota)
-    : buildNormalProfile(usageDays, todayUsage, models, quota);
+  return profileName === 'stress' ? buildStressProfile(usageDays, todayUsage, models, quota) : buildNormalProfile(usageDays, todayUsage, models, quota);
 }
 
 function parseCookies(cookieHeader) {
@@ -527,49 +448,29 @@ function parseCookies(cookieHeader) {
 
 const extractProfileFromName = (name, fb = 'normal') => {
   const m = /\[(empty|normal|stress)\]/i.exec(String(name || ''));
-  return m ? m[1].toLowerCase() : fb === 'empty' || fb === 'stress' ? fb : 'normal';
+  return m ? m[1].toLowerCase() : fixtureProfile(fb);
 };
 
 const extractProfileFromDeviceId = (deviceId, fb = 'normal') => {
   const m = /^e2e-(empty|normal|stress)-/i.exec(String(deviceId || ''));
-  return m ? m[1].toLowerCase() : fb === 'empty' || fb === 'stress' ? fb : 'normal';
+  return m ? m[1].toLowerCase() : fixtureProfile(fb);
 };
 
-function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bytes = 0;
-    req.on('data', (c) => {
-      bytes += c.length;
-      if (bytes > 512 * 1024) return reject(new Error('payload_too_large'));
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8').trim();
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch {
-        resolve({});
-      }
-    });
-    req.on('error', reject);
-  });
+async function readJsonBody(req) {
+  const body = await readRawBody(req, 512 * 1024, new Error('payload_too_large'));
+  try { return JSON.parse(body.toString('utf8')); } catch { return {}; }
 }
 
-function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+function readRawBody(req, maxBytes, error = Object.assign(new Error('file_too_large'), { status: 413 })) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let bytes = 0;
-    req.on('data', (c) => {
-      bytes += c.length;
-      if (bytes > maxBytes) {
-        const err = new Error('file_too_large');
-        err.status = 413;
-        return reject(err);
-      }
-      chunks.push(c);
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) return reject(error);
+      chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks, bytes)));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -578,16 +479,15 @@ function sendJson(res, status, data) {
   applySecurityHeaders(res);
   res.setHeader('Content-Security-Policy', STRICT_CSP);
   const body = JSON.stringify(data);
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Length', Buffer.byteLength(body, 'utf8'));
-  res.end(body);
+  respond(res, status, body, 'application/json; charset=utf-8', { 'Content-Length': Buffer.byteLength(body) });
+}
+
+function health(turboActive) {
+  return { ok: true, protocol: 'maga-remote/1', transport: 'loopback', gatewayFingerprint: GATEWAY_FINGERPRINT, hostAttached: true, turboActive: Boolean(turboActive), globalPreset: turboActive ? 3 : 1, capabilities: { compact: true } };
 }
 
 function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, sessionTag = '', deviceId = '' } = {}) {
-  const data = buildProfileData(profileName);
-  const globalPreset = turboActive ? 3 : 1;
+  const data = buildProfileData(profileName), globalPreset = turboActive ? 3 : 1;
 
   function getOrBuildSnapshot(cid) {
     if (data.snapshots.has(cid)) return data.snapshots.get(cid);
@@ -603,13 +503,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
     data.snapshots.set(cid, snap);
     return snap;
   }
-
-  const getHealth = () => ({
-    ok: true, protocol: 'maga-remote/1', transport: 'loopback', gatewayFingerprint: GATEWAY_FINGERPRINT,
-    hostAttached: true, turboActive: Boolean(turboActive), globalPreset,
-    capabilities: { compact: true }, slashCommands: data.models.slashCommands,
-  });
-
+  const getHealth = () => ({ ...health(turboActive), slashCommands: data.models.slashCommands });
   function handleRpc(method, params = {}) {
     const cid = String(params?.cascadeId || '').trim();
     switch (method) {
@@ -625,8 +519,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
       case 'convo.watch':
         return { ok: true, cascadeId: cid, watched: Boolean(params?.watch !== false) };
       case 'convo.send': {
-        const snap = getOrBuildSnapshot(cid);
-        const text = String(params?.text || '');
+        const snap = getOrBuildSnapshot(cid), text = String(params?.text || '');
         const media = Array.isArray(params?.media) ? params.media : [];
         const nextIdx = (snap.lastStepIdx ?? snap.steps.length - 1) + 1;
         snap.steps.push({
@@ -648,8 +541,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
         return { ok: true, accepted: true, cascadeId: cid };
       }
       case 'convo.approve': {
-        const snap = getOrBuildSnapshot(cid);
-        const hash = String(params?.waitingStepHash || '');
+        const snap = getOrBuildSnapshot(cid), hash = String(params?.waitingStepHash || '');
         const decision = String(params?.decision || 'allow_once');
         snap.waitingSteps = (snap.waitingSteps || []).filter((w) => !hash || w.waitingStepHash !== hash);
         if (snap.waitingSteps.length === 0) snap.status = 'IDLE';
@@ -660,10 +552,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
         }
         if (decision === 'answer_question') {
           const nextIdx = (snap.lastStepIdx ?? snap.steps.length - 1) + 1;
-          snap.steps.push({
-            idx: nextIdx, type: 'PLANNER_RESPONSE', status: 'DONE', createdAt: new Date().toISOString(),
-            text: '已收到你的方案选择，正在按所选策略继续推进。',
-          });
+          snap.steps.push({ idx: nextIdx, type: 'PLANNER_RESPONSE', status: 'DONE', createdAt: new Date().toISOString(), text: '已收到你的方案选择，正在按所选策略继续推进。' });
           snap.lastStepIdx = nextIdx;
           snap.totalSteps = nextIdx + 1;
         }
@@ -683,8 +572,7 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
       case 'convo.compact':
         return { ok: true, cascadeId: cid, compacted: true };
       case 'convo.create': {
-        const newId = crypto.randomUUID();
-        const title = String(params?.text || '新会话').slice(0, 60);
+        const newId = crypto.randomUUID(), title = String(params?.text || '新会话').slice(0, 60);
         const proj = data.projects.find((p) => p.id === params?.projectId);
         data.conversations.unshift({ id: newId, title, summary: title, status: 'IDLE', stepCount: 1, projectId: proj?.id || '', projectName: proj?.name || '', lastModifiedTime: new Date().toISOString(), pinned: false, waitingSteps: [] });
         return { ok: true, cascadeId: newId };
@@ -793,21 +681,15 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
         const ticket = serverCtx.issueFileTicket('upload', {
           cascadeId: targetCid, deviceId, sessionTag, fileName: safeName, mimeType, maxBytes: MAX_UPLOAD_BYTES, hostPath, simulate,
         });
-        return {
-          ok: true, ticket, url: `/api/files/upload?ticket=${encodeURIComponent(ticket)}`,
-          fileName: safeName, mimeType, maxBytes: MAX_UPLOAD_BYTES,
-        };
+        return { ok: true, ticket, url: `/api/files/upload?ticket=${encodeURIComponent(ticket)}`, fileName: safeName, mimeType, maxBytes: MAX_UPLOAD_BYTES };
       }
       case 'file.downloadTicket': {
         if (!serverCtx) throw new Error('file_transfer_unavailable');
         const rawPath = String(params?.filePath || '').trim();
         if (!rawPath || rawPath.includes('\0')) throw new Error('invalid_file_path');
-        const cleanPath = rawPath.replace(/^file:\/\//i, '');
-        const baseName = path.basename(cleanPath) || 'download.bin';
-        let mimeType = guessMimeType(baseName);
-        let contentBuffer = null;
-        const uploadedHit = serverCtx.uploadedFiles.get(cleanPath) ||
-          Array.from(serverCtx.uploadedFiles.values()).find((u) => u.fileName === baseName);
+        const cleanPath = rawPath.replace(/^file:\/\//i, ''), baseName = path.basename(cleanPath) || 'download.bin';
+        let mimeType = guessMimeType(baseName), contentBuffer = null;
+        const uploadedHit = serverCtx.uploadedFiles.get(cleanPath) || Array.from(serverCtx.uploadedFiles.values()).find((u) => u.fileName === baseName);
         if (uploadedHit) {
           contentBuffer = uploadedHit.contentBuffer;
           mimeType = uploadedHit.mimeType || mimeType;
@@ -815,18 +697,15 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
           contentBuffer = TINY_PNG_BUFFER;
           mimeType = 'image/png';
         } else {
-          const art = buildArtifactsMap(cid || PWA_FIXTURE_IDS.normalActive);
-          const doc = art.docs[baseName];
+          const art = buildArtifactsMap(cid || PWA_FIXTURE_IDS.normalActive), doc = art.docs[baseName];
           const textBody = doc?.content || `# Remote E2E Download (${baseName})\nPath: ${cleanPath}\n`;
           contentBuffer = Buffer.from(textBody, 'utf8');
         }
         const ticket = serverCtx.issueFileTicket('download', {
-          cascadeId: cid || PWA_FIXTURE_IDS.normalActive, deviceId, sessionTag,
-          fileName: baseName, mimeType, contentBuffer, bytes: contentBuffer.length,
+          cascadeId: cid || PWA_FIXTURE_IDS.normalActive, deviceId, sessionTag, fileName: baseName, mimeType, contentBuffer, bytes: contentBuffer.length,
         });
         return {
-          ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}`,
-          fileName: baseName, mimeType, bytes: contentBuffer.length,
+          ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}`, fileName: baseName, mimeType, bytes: contentBuffer.length,
         };
       }
       case 'context.suggest':
@@ -850,70 +729,50 @@ function createSessionRpcHandler(profileName, turboActive, { serverCtx = null, s
         return { ok: true };
     }
   }
-
   return { data, getHealth, handleRpc };
 }
 
 function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx }) {
-  const cookies = parseCookies(req.headers.cookie);
-  const url = new URL(req.url || '/ws', 'http://127.0.0.1');
+  const cookies = parseCookies(req.headers.cookie), url = new URL(req.url || '/ws', 'http://127.0.0.1');
   const cookieProfile = url.searchParams.get('profile') || cookies.e2e_profile || 'normal';
   const cookieTurbo = url.searchParams.get('turbo') === '1' || cookies.e2e_turbo === '1';
   const sessionTag = url.searchParams.get('session') || cookies.e2e_session || '';
-
   activeSockets.add(socket);
   socket.setNoDelay?.(true);
-  let rxBuf = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
-  let fragChunks = null;
-  let fragBytes = 0;
-  let fragCompressed = false;
-  let closed = false;
-  let session = null;
-  let currentDeviceId = '';
+  let rxBuf = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0), fragChunks = null, fragBytes = 0;
+  let fragCompressed = false, closed = false, session = null, currentDeviceId = '';
   let heldWelcomePayload = null;
-
   const sendJson = (obj) => {
     if (closed || socket.destroyed || !socket.writable) return;
     try { socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8'))); } catch {}
   };
-
-  const closeSocket = (code = 1000, reason = '') => {
-    if (closed) return;
+  function detach() {
     closed = true;
     activeSockets.delete(socket);
     serverCtx.socketRecords.delete(rec);
+  }
+  const closeSocket = (code = 1000, reason = '') => {
+    if (closed) return;
+    detach();
     if (!socket.destroyed && socket.writable) {
       try { socket.write(encodeWsFrame(0x8, encodeClosePayload(code, reason))); } catch {}
     }
     try { socket.destroy(); } catch {}
   };
-
   const flushHeldWelcome = () => {
     if (!heldWelcomePayload || closed) return;
     const payload = heldWelcomePayload;
     heldWelcomePayload = null;
     sendJson(payload);
   };
-
-  const rec = {
-    socket,
-    get sessionTag() { return sessionTag; },
-    get deviceId() { return currentDeviceId; },
-    sendJson,
-    closeSocket,
-    flushHeldWelcome,
-  };
+  const rec = { socket, get sessionTag() { return sessionTag; }, get deviceId() { return currentDeviceId; }, sendJson, closeSocket, flushHeldWelcome };
   serverCtx.socketRecords.add(rec);
-
   const getOrCreateSession = (profile, isTurbo, devId) => {
-    if (sessionTag && serverCtx.sessionsByTag.has(sessionTag)) {
-      return serverCtx.sessionsByTag.get(sessionTag);
-    }
+    if (sessionTag && serverCtx.sessionsByTag.has(sessionTag)) return serverCtx.sessionsByTag.get(sessionTag);
     const created = createSessionRpcHandler(profile, isTurbo, { serverCtx, sessionTag, deviceId: devId });
     if (sessionTag) serverCtx.sessionsByTag.set(sessionTag, created);
     return created;
   };
-
   const handleText = (rawText) => {
     let msg;
     try { msg = JSON.parse(rawText); } catch { return; }
@@ -924,8 +783,7 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx
       const isTurbo = cookieTurbo || /-turbo-/i.test(currentDeviceId);
       session = getOrCreateSession(profile, isTurbo, currentDeviceId);
       const welcomePayload = {
-        type: 'welcome', epoch, seq: 1, deviceRole: 'steer', gatewayFingerprint: GATEWAY_FINGERPRINT,
-        health: session.getHealth(), conversations: session.data.conversations, projects: session.data.projects, projectSortMode: 'fixed',
+        type: 'welcome', epoch, seq: 1, deviceRole: 'steer', gatewayFingerprint: GATEWAY_FINGERPRINT, health: session.getHealth(), conversations: session.data.conversations, projects: session.data.projects, projectSortMode: 'fixed',
       };
       const ctrl = sessionTag ? serverCtx.wsControlByTag.get(sessionTag) : null;
       if (ctrl?.holdWelcome) {
@@ -939,8 +797,7 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx
     if (msg.type === 'pong') return;
     if (msg.type === 'req') {
       if (!session) session = getOrCreateSession(cookieProfile, cookieTurbo, currentDeviceId);
-      const methodName = String(msg.method || '');
-      const reqParams = msg.params || {};
+      const methodName = String(msg.method || ''), reqParams = msg.params || {};
       const ctrl = sessionTag ? serverCtx.wsControlByTag.get(sessionTag) : null;
       const delayMs = Number(ctrl?.rpcDelays?.[methodName] || ctrl?.rpcDelays?.['*'] || 0);
       const execute = () => {
@@ -955,24 +812,16 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx
           sendJson({ type: 'res', reqId: msg.reqId, ok: false, error: errCode });
         }
       };
-      if (delayMs > 0) {
-        setTimeout(execute, delayMs);
-      } else {
-        execute();
-      }
+      if (delayMs > 0) setTimeout(execute, delayMs);
+      else execute();
     }
   };
-
   const consumeFrames = () => {
     while (rxBuf.length >= 2 && !closed) {
-      const b0 = rxBuf[0];
-      const b1 = rxBuf[1];
-      const fin = (b0 & 0x80) !== 0;
-      const rsv1 = (b0 & 0x40) !== 0;
+      const b0 = rxBuf[0], b1 = rxBuf[1], fin = (b0 & 0x80) !== 0, rsv1 = (b0 & 0x40) !== 0;
       const opcode = b0 & 0x0f;
       if ((b1 & 0x80) === 0) return closeSocket(1002, 'unmasked_frame');
-      let offset = 2;
-      let payloadLen = b1 & 0x7f;
+      let offset = 2, payloadLen = b1 & 0x7f;
       if (payloadLen === 126) {
         if (rxBuf.length < offset + 2) return;
         payloadLen = rxBuf.readUInt16BE(offset);
@@ -987,8 +836,7 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx
       if (payloadLen > MAX_WS_FRAME_BYTES) return closeSocket(1009, 'frame_too_large');
       const totalLen = offset + 4 + payloadLen;
       if (rxBuf.length < totalLen) return;
-      const maskKey = rxBuf.subarray(offset, offset + 4);
-      const rawPayload = rxBuf.subarray(offset + 4, totalLen);
+      const maskKey = rxBuf.subarray(offset, offset + 4), rawPayload = rxBuf.subarray(offset + 4, totalLen);
       rxBuf = rxBuf.subarray(totalLen);
       const unmasked = Buffer.allocUnsafe(payloadLen);
       for (let i = 0; i < payloadLen; i += 1) unmasked[i] = rawPayload[i] ^ maskKey[i & 3];
@@ -1012,36 +860,28 @@ function attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx
       }
     }
   };
-
   socket.on('data', (chunk) => {
     rxBuf = rxBuf.length > 0 ? Buffer.concat([rxBuf, chunk]) : Buffer.from(chunk);
     try { consumeFrames(); } catch { closeSocket(1002, 'frame_parse_error'); }
   });
-  socket.on('close', () => { closed = true; activeSockets.delete(socket); serverCtx.socketRecords.delete(rec); });
-  socket.on('error', () => { closed = true; activeSockets.delete(socket); serverCtx.socketRecords.delete(rec); });
+  socket.on('close', detach);
+  socket.on('error', detach);
   if (rxBuf.length > 0) consumeFrames();
 }
 
 export async function startPwaHarnessServer() {
   const tmpDistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-pwa-e2e-dist-'));
-  await buildRemotePwa({ outDir: tmpDistDir });
-
-  const epoch = crypto.randomBytes(8).toString('hex');
-  const activeSockets = new Set();
-  const fileTickets = new Map();
-  const uploadedFiles = new Map();
-  const rpcLog = [];
+  const removeDist = () => fs.rmSync(tmpDistDir, { recursive: true, force: true });
+  try { await buildRemotePwa({ outDir: tmpDistDir }); }
+  catch (error) { removeDist(); throw error; }
+  const epoch = crypto.randomBytes(8).toString('hex'), activeSockets = new Set(), fileTickets = new Map();
+  const uploadedFiles = new Map(), rpcLog = [];
   const serverCtx = {
-    socketRecords: new Set(),
-    sessionsByTag: new Map(),
-    wsControlByTag: new Map(),
-    uploadedFiles,
+    socketRecords: new Set(), sessionsByTag: new Map(), wsControlByTag: new Map(), uploadedFiles,
     issueFileTicket(kind, payload, ttlMs = 120_000) {
       const now = Date.now();
       if (fileTickets.size > 500) {
-        for (const [k, v] of fileTickets.entries()) {
-          if (v.expiresAt < now) fileTickets.delete(k);
-        }
+        for (const [k, v] of fileTickets.entries()) { if (v.expiresAt < now) fileTickets.delete(k); }
       }
       const ticket = crypto.randomBytes(16).toString('hex');
       fileTickets.set(ticket, { kind, ...payload, createdAt: now, expiresAt: now + ttlMs });
@@ -1053,88 +893,47 @@ export async function startPwaHarnessServer() {
     },
   };
   let deviceSeq = 0;
-
   const server = http.createServer(async (req, res) => {
     try {
-      const method = String(req.method || 'GET').toUpperCase();
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const method = String(req.method || 'GET').toUpperCase(), url = new URL(req.url || '/', 'http://127.0.0.1');
       const cookies = parseCookies(req.headers.cookie);
-
       if (url.pathname === '/__e2e/blank') {
         applySecurityHeaders(res);
         const body = '<!doctype html><html><head><meta charset="utf-8"><title>E2E Blank</title></head><body></body></html>';
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Content-Length', Buffer.byteLength(body, 'utf8'));
-        return res.end(body);
+        return respond(res, 200, body, 'text/html; charset=utf-8', { 'Content-Length': Buffer.byteLength(body) });
       }
-
       if (url.pathname === '/__e2e/rpc-log' && method === 'GET') {
-        const qTag = url.searchParams.get('sessionTag') || '';
-        const qDev = url.searchParams.get('deviceId') || '';
-        const qMethod = url.searchParams.get('method') || '';
-        const qSince = Number(url.searchParams.get('since') || 0);
+        const qTag = url.searchParams.get('sessionTag') || '', qDev = url.searchParams.get('deviceId') || '';
+        const qMethod = url.searchParams.get('method') || '', qSince = Number(url.searchParams.get('since') || 0);
         const calls = rpcLog.filter((c) =>
-          (!qTag || c.sessionTag === qTag) &&
-          (!qDev || c.deviceId === qDev) &&
-          (!qMethod || c.method === qMethod) &&
-          (!qSince || c.ts >= qSince)
+          (!qTag || c.sessionTag === qTag) && (!qDev || c.deviceId === qDev) && (!qMethod || c.method === qMethod) && (!qSince || c.ts >= qSince)
         );
         return sendJson(res, 200, { ok: true, calls });
       }
-
       if (url.pathname === '/__e2e/ws-control' && method === 'POST') {
         const body = await readJsonBody(req);
         const tag = String(body?.sessionTag || cookies.e2e_session || '').trim();
-        const dev = String(body?.deviceId || '').trim();
-        const action = String(body?.action || '').trim();
-        const matches = (r) => (tag && r.sessionTag === tag) || (dev && r.deviceId === dev);
-        if (action === 'disconnect') {
-          if (tag) {
-            const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
-            cur.holdWelcome = Boolean(body?.holdWelcome);
+        const dev = String(body?.deviceId || '').trim(), action = String(body?.action || '').trim();
+        const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
+        const counts = { disconnect: 'closedCount', resume: 'resumedCount', revoke: 'revokedCount' };
+        if (Object.hasOwn(counts, action)) {
+          if (tag && action !== 'revoke') {
+            cur.holdWelcome = action === 'disconnect' && Boolean(body?.holdWelcome);
             serverCtx.wsControlByTag.set(tag, cur);
           }
-          let closedCount = 0;
-          for (const r of Array.from(serverCtx.socketRecords)) {
-            if (matches(r)) {
-              r.closeSocket(Number(body?.closeCode) || 4000, String(body?.closeReason || 'simulated_disconnect'));
-              closedCount += 1;
-            }
-          }
-          return sendJson(res, 200, { ok: true, closedCount });
-        }
-        if (action === 'resume') {
-          if (tag) {
-            const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
-            cur.holdWelcome = false;
-            serverCtx.wsControlByTag.set(tag, cur);
-          }
-          let resumedCount = 0;
-          for (const r of Array.from(serverCtx.socketRecords)) {
-            if (matches(r)) {
-              r.flushHeldWelcome();
-              resumedCount += 1;
-            }
-          }
-          return sendJson(res, 200, { ok: true, resumedCount });
-        }
-        if (action === 'revoke') {
-          let revokedCount = 0;
-          for (const r of Array.from(serverCtx.socketRecords)) {
-            if (matches(r)) {
+          const records = [...serverCtx.socketRecords].filter((r) => (tag && r.sessionTag === tag) || (dev && r.deviceId === dev));
+          for (const r of records) {
+            if (action === 'resume') r.flushHeldWelcome();
+            else if (action === 'disconnect') r.closeSocket(Number(body?.closeCode) || 4000, String(body?.closeReason || 'simulated_disconnect'));
+            else {
               r.sendJson({ type: 'error', error: 'device_revoked', message: '设备已被吊销' });
               r.closeSocket(4001, 'device_revoked');
-              revokedCount += 1;
             }
           }
-          return sendJson(res, 200, { ok: true, revokedCount });
+          return sendJson(res, 200, { ok: true, [counts[action]]: records.length });
         }
         if (action === 'set_rpc_delay' && tag) {
-          const cur = serverCtx.wsControlByTag.get(tag) || { holdWelcome: false, rpcDelays: {} };
-          const targetMethod = String(body?.method || '*');
-          const delayMs = Math.max(0, Number(body?.delayMs || 0));
+          const targetMethod = String(body?.method || '*'), delayMs = Math.max(0, Number(body?.delayMs || 0));
           if (delayMs === 0) delete cur.rpcDelays[targetMethod];
           else cur.rpcDelays[targetMethod] = delayMs;
           serverCtx.wsControlByTag.set(tag, cur);
@@ -1148,99 +947,56 @@ export async function startPwaHarnessServer() {
         }
         return sendJson(res, 400, { ok: false, error: 'invalid_ws_control_action' });
       }
-
       if (url.pathname === '/api/health') {
         const turbo = url.searchParams.get('turbo') === '1' || cookies.e2e_turbo === '1';
-        return sendJson(res, 200, {
-          ok: true, protocol: 'maga-remote/1', transport: 'loopback', gatewayFingerprint: GATEWAY_FINGERPRINT,
-          hostAttached: true, turboActive: turbo, globalPreset: turbo ? 3 : 1, capabilities: { compact: true },
-        });
+        return sendJson(res, 200, health(turbo));
       }
-
       if (url.pathname === '/api/pair/complete' && method === 'POST') {
         const body = await readJsonBody(req);
         const code = String(body?.code || '').trim().toUpperCase();
-        if (code === 'BADCODE000000000' || /^INVALID/i.test(code)) {
-          return sendJson(res, 401, { ok: false, error: 'invalid_pairing_code' });
-        }
-        if (/^EXPIRED/i.test(code)) {
-          return sendJson(res, 410, { ok: false, error: 'pairing_expired' });
-        }
-        if (/^NOACTIVE/i.test(code)) {
-          return sendJson(res, 409, { ok: false, error: 'no_active_pairing' });
-        }
-        if (/^RATELIMIT/i.test(code)) {
-          return sendJson(res, 429, { ok: false, error: 'rate_limited', retryAfterSec: 30 });
-        }
-        if (cookies.e2e_turbo === '1' && !body?.turboAcknowledged) {
-          return sendJson(res, 403, { ok: false, error: 'turbo_acknowledgement_required' });
-        }
+        if (code === 'BADCODE000000000' || /^INVALID/i.test(code)) return sendJson(res, 401, { ok: false, error: 'invalid_pairing_code' });
+        if (/^EXPIRED/i.test(code)) return sendJson(res, 410, { ok: false, error: 'pairing_expired' });
+        if (/^NOACTIVE/i.test(code)) return sendJson(res, 409, { ok: false, error: 'no_active_pairing' });
+        if (/^RATELIMIT/i.test(code)) return sendJson(res, 429, { ok: false, error: 'rate_limited', retryAfterSec: 30 });
+        if (cookies.e2e_turbo === '1' && !body?.turboAcknowledged) return sendJson(res, 403, { ok: false, error: 'turbo_acknowledgement_required' });
         const profile = extractProfileFromName(body?.deviceName, cookies.e2e_profile || 'normal');
         const turbo = cookies.e2e_turbo === '1' || Boolean(body?.turboAcknowledged);
         deviceSeq += 1;
         return sendJson(res, 200, { ok: true, deviceId: `e2e-${profile}${turbo ? '-turbo' : ''}-${deviceSeq}`, role: 'steer', gatewayFingerprint: GATEWAY_FINGERPRINT });
       }
-
       if (url.pathname === '/api/auth/challenge') {
         return sendJson(res, 200, { ok: true, nonce: crypto.randomBytes(16).toString('hex'), expiresAt: Date.now() + 60_000 });
       }
-
-      if (url.pathname === '/api/files/upload') {
-        if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
-        const ticket = url.searchParams.get('ticket') || '';
-        const simulate = url.searchParams.get('simulate') || '';
-        const entry = fileTickets.get(ticket);
-        if (!entry || entry.kind !== 'upload' || Date.now() > entry.expiresAt) {
+      if (['/api/files/upload', '/api/files/download'].includes(url.pathname)) {
+        const upload = url.pathname.endsWith('/upload');
+        if (upload ? method !== 'POST' : !['GET', 'HEAD'].includes(method)) return sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        const ticket = url.searchParams.get('ticket') || '', entry = fileTickets.get(ticket);
+        if (!entry || entry.kind !== (upload ? 'upload' : 'download') || Date.now() > entry.expiresAt) {
           if (entry) fileTickets.delete(ticket);
           return sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
         }
-        fileTickets.delete(ticket);
-        const effSim = simulate || entry.simulate || '';
-        if (effSim === 'auth_expired') {
-          applySecurityHeaders(res);
-          const html = '<!doctype html><html><head><title>Cloudflare Access Sign In</title></head><body>Session expired</body></html>';
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
-          return res.end(html);
-        }
-        const buf = await readRawBody(req, entry.maxBytes || MAX_UPLOAD_BYTES);
-        if (buf.length === 0 || effSim === 'empty') {
-          return sendJson(res, 400, { ok: false, error: 'empty_upload' });
-        }
-        const effectiveMime = String(req.headers['content-type'] || entry.mimeType || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
-        uploadedFiles.set(entry.hostPath, {
-          fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length, cascadeId: entry.cascadeId, uploadedAt: Date.now(),
-        });
-        const dlTicket = serverCtx.issueFileTicket('download', {
-          cascadeId: entry.cascadeId, deviceId: entry.deviceId, sessionTag: entry.sessionTag,
-          fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length,
-        });
-        const downloadUrl = `/api/files/download?ticket=${encodeURIComponent(dlTicket)}`;
-        return sendJson(res, 200, {
-          ok: true, hostPath: entry.hostPath, fileName: entry.fileName, bytes: buf.length, mimeType: effectiveMime, downloadUrl,
-          ...(effectiveMime.startsWith('image/') ? { thumbnailUrl: downloadUrl } : {}),
-        });
-      }
-
-      if (url.pathname === '/api/files/download') {
-        if (method !== 'GET' && method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
-        const ticket = url.searchParams.get('ticket') || '';
-        const simulate = url.searchParams.get('simulate') || '';
-        const entry = fileTickets.get(ticket);
-        if (!entry || entry.kind !== 'download' || Date.now() > entry.expiresAt) {
-          if (entry) fileTickets.delete(ticket);
-          return sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
-        }
+        if (upload) fileTickets.delete(ticket);
+        const simulate = url.searchParams.get('simulate') || (upload && entry.simulate);
         if (simulate === 'auth_expired') {
           applySecurityHeaders(res);
           const html = '<!doctype html><html><head><title>Cloudflare Access Sign In</title></head><body>Session expired</body></html>';
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
-          return res.end(html);
+          return respond(res, 200, html, 'text/html; charset=utf-8', { 'Content-Length': Buffer.byteLength(html) });
+        }
+        if (upload) {
+          const buf = await readRawBody(req, entry.maxBytes || MAX_UPLOAD_BYTES);
+          if (buf.length === 0 || simulate === 'empty') return sendJson(res, 400, { ok: false, error: 'empty_upload' });
+          const effectiveMime = String(req.headers['content-type'] || entry.mimeType || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+          uploadedFiles.set(entry.hostPath, {
+            fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length, cascadeId: entry.cascadeId, uploadedAt: Date.now(),
+          });
+          const dlTicket = serverCtx.issueFileTicket('download', {
+            cascadeId: entry.cascadeId, deviceId: entry.deviceId, sessionTag: entry.sessionTag, fileName: entry.fileName, mimeType: effectiveMime, contentBuffer: buf, bytes: buf.length,
+          });
+          const downloadUrl = `/api/files/download?ticket=${encodeURIComponent(dlTicket)}`;
+          return sendJson(res, 200, {
+            ok: true, hostPath: entry.hostPath, fileName: entry.fileName, bytes: buf.length, mimeType: effectiveMime, downloadUrl,
+            ...(effectiveMime.startsWith('image/') ? { thumbnailUrl: downloadUrl } : {}),
+          });
         }
         const buf = simulate === 'empty' ? Buffer.alloc(0) : (entry.contentBuffer || TINY_PNG_BUFFER);
         const inline = url.searchParams.get('inline') === '1';
@@ -1273,17 +1029,13 @@ export async function startPwaHarnessServer() {
         res.setHeader('Content-Length', buf.length);
         return res.end(buf);
       }
-
       if (url.pathname.startsWith('/api/')) return sendJson(res, 404, { ok: false, error: 'not_found' });
-
       const resolved = resolveStaticFile(url.pathname, tmpDistDir);
       if (!resolved.ok) return sendJson(res, resolved.status || 404, { ok: false, error: resolved.error || 'not_found' });
-
       applySecurityHeaders(res);
       res.setHeader('Content-Security-Policy', STRICT_CSP);
       if (url.pathname === '/' || url.pathname === '/index.html') {
-        const setCookies = [];
-        const qProfile = url.searchParams.get('profile');
+        const setCookies = [], qProfile = url.searchParams.get('profile');
         if (qProfile === 'empty' || qProfile === 'normal' || qProfile === 'stress') setCookies.push(`e2e_profile=${qProfile}; Path=/; SameSite=Lax`);
         const qTurbo = url.searchParams.get('turbo');
         if (qTurbo === '1' || qTurbo === '0') setCookies.push(`e2e_turbo=${qTurbo}; Path=/; SameSite=Lax`);
@@ -1291,17 +1043,11 @@ export async function startPwaHarnessServer() {
         if (qSession && /^[a-zA-Z0-9._-]{1,64}$/.test(qSession)) setCookies.push(`e2e_session=${encodeURIComponent(qSession)}; Path=/; SameSite=Lax`);
         if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
       }
-      res.statusCode = 200;
-      res.setHeader('Content-Type', resolved.contentType);
-      res.setHeader('Content-Length', resolved.size);
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      if (method === 'HEAD') return res.end();
-      fs.createReadStream(resolved.filePath).pipe(res);
+      serveFile(req, res, resolved, 'no-store, no-cache, must-revalidate');
     } catch (err) {
       if (!res.headersSent) sendJson(res, err?.status || 500, { ok: false, error: String(err?.message || 'internal_error') });
     }
   });
-
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     if (url.pathname !== '/ws') return writeHttpRejection(socket, 404, 'not_found');
@@ -1311,22 +1057,17 @@ export async function startPwaHarnessServer() {
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     attachMockWsSocket(socket, req, head, { epoch, activeSockets, serverCtx });
   });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+  const { baseUrl, port, close: closeServer } = await listenLocal(server).catch((error) => {
+    removeDist();
+    throw error;
   });
-  const addr = server.address();
-  const port = typeof addr === 'object' && addr ? addr.port : 0;
   return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    port,
-    distDir: tmpDistDir,
+    baseUrl, port, distDir: tmpDistDir,
     async close() {
       for (const s of Array.from(activeSockets)) { try { s.destroy(); } catch {} }
       activeSockets.clear();
-      await new Promise((resolve) => server.close(() => resolve()));
-      try { fs.rmSync(tmpDistDir, { recursive: true, force: true }); } catch {}
+      await closeServer();
+      try { removeDist(); } catch {}
     },
   };
 }
@@ -1338,88 +1079,86 @@ export async function seedPwaStorage(
 ) {
   await page.goto(`${baseUrl}/__e2e/blank`, { waitAfterLoadMs: 30 });
   const chosenWp = wallpaperId || (wallpaper === true ? (theme === 'light' ? 'wp-04' : 'wp-01') : wallpaper ? String(wallpaper) : 'none');
-  await page.evalFn(
-    (cfg) => {
-      localStorage.setItem('agy_remote_theme_v2', cfg.theme);
-      localStorage.setItem('ui.liquidGlass', cfg.glass === false || cfg.glass === 'off' ? 'off' : 'on');
-      localStorage.setItem('ui.liquidGlassLevel', cfg.glassLevel || 'medium');
-      localStorage.setItem('ui.wallpaper', cfg.wallpaper);
-      if (cfg.wallpaper && cfg.wallpaper !== 'none') {
-        localStorage.setItem('ui.wallpaperTone', 'vivid');
-        localStorage.setItem('ui.wallpaperOpacity', '52');
-      }
-      if (cfg.surfaceAlpha !== null && cfg.surfaceAlpha !== undefined) localStorage.setItem('ui.surfaceAlpha', String(cfg.surfaceAlpha));
-      if (cfg.layoutPref) localStorage.setItem('agy_remote_layout_mode', cfg.layoutPref);
-      if (cfg.sidebarCollapsed !== null) localStorage.setItem('agy_remote_sidebar_collapsed', cfg.sidebarCollapsed ? 'true' : 'false');
-      if (cfg.overviewCollapsed !== null) localStorage.setItem('agy_remote_overview_collapsed', cfg.overviewCollapsed ? 'true' : 'false');
-      if (cfg.extraStorage && typeof cfg.extraStorage === 'object') {
-        for (const [k, v] of Object.entries(cfg.extraStorage)) localStorage.setItem(k, String(v));
-      }
-    },
-    { theme, glass, glassLevel, wallpaper: chosenWp, surfaceAlpha, layoutPref, sidebarCollapsed, overviewCollapsed, extraStorage }
-  );
+  await page.evalFn((cfg) => {
+    localStorage.setItem('agy_remote_theme_v2', cfg.theme);
+    localStorage.setItem('ui.liquidGlass', cfg.glass === false || cfg.glass === 'off' ? 'off' : 'on');
+    localStorage.setItem('ui.liquidGlassLevel', cfg.glassLevel || 'medium');
+    localStorage.setItem('ui.wallpaper', cfg.wallpaper);
+    if (cfg.wallpaper && cfg.wallpaper !== 'none') {
+      localStorage.setItem('ui.wallpaperTone', 'vivid');
+      localStorage.setItem('ui.wallpaperOpacity', '52');
+    }
+    if (cfg.surfaceAlpha !== null && cfg.surfaceAlpha !== undefined) localStorage.setItem('ui.surfaceAlpha', String(cfg.surfaceAlpha));
+    if (cfg.layoutPref) localStorage.setItem('agy_remote_layout_mode', cfg.layoutPref);
+    if (cfg.sidebarCollapsed !== null) localStorage.setItem('agy_remote_sidebar_collapsed', cfg.sidebarCollapsed ? 'true' : 'false');
+    if (cfg.overviewCollapsed !== null) localStorage.setItem('agy_remote_overview_collapsed', cfg.overviewCollapsed ? 'true' : 'false');
+    if (cfg.extraStorage && typeof cfg.extraStorage === 'object') {
+      for (const [k, v] of Object.entries(cfg.extraStorage)) localStorage.setItem(k, String(v));
+    }
+  }, { theme, glass, glassLevel, wallpaper: chosenWp, surfaceAlpha, layoutPref, sidebarCollapsed, overviewCollapsed, extraStorage });
 }
 
-export async function pairAndBootPwa(
-  page,
-  baseUrl,
-  { profile = 'normal', theme = 'dark', glass = 'on', glassLevel = 'medium', wallpaper = false, wallpaperId = '', surfaceAlpha = null, layoutPref = 'auto', turbo = false, sidebarCollapsed = null, overviewCollapsed = null, extraStorage = null, sessionTag = '' } = {}
-) {
+export async function pairAndBootPwa(page, baseUrl, options = {}) {
+  const { profile = 'normal', turbo = false, sessionTag = '' } = options;
   const effectiveSessionTag = sessionTag || `e2e-${crypto.randomBytes(4).toString('hex')}`;
-  await seedPwaStorage(page, baseUrl, { theme, glass, glassLevel, wallpaper, wallpaperId, surfaceAlpha, layoutPref, sidebarCollapsed, overviewCollapsed, extraStorage });
+  await seedPwaStorage(page, baseUrl, options);
   const pairUrl = `${baseUrl}/?profile=${encodeURIComponent(profile)}&turbo=${turbo ? '1' : '0'}&session=${encodeURIComponent(effectiveSessionTag)}#pair=TESTE2E123456789`;
   await page.goto(pairUrl, { waitAfterLoadMs: 80 });
-
-  const pairReady = await page.waitForSelector('#rc-pair-submit', { timeoutMs: 12_000, visible: true });
+  const pairReady = await waitVisible(page, '#rc-pair-submit', 12_000);
   if (!pairReady) throw new Error(`PWA pairing screen did not render at ${pairUrl}`);
-
-  await page.evalFn(
-    ({ deviceLabel, needTurbo }) => {
-      const nameInput = document.getElementById('rc-device-name');
-      if (nameInput) {
-        nameInput.value = deviceLabel;
-        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await page.evalFn(({ deviceLabel, needTurbo }) => {
+    const nameInput = document.getElementById('rc-device-name');
+    if (nameInput) {
+      nameInput.value = deviceLabel;
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (needTurbo) {
+      const cb = document.getElementById('rc-turbo-ack');
+      if (cb && !cb.checked) {
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      if (needTurbo) {
-        const cb = document.getElementById('rc-turbo-ack');
-        if (cb && !cb.checked) {
-          cb.checked = true;
-          cb.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-      const btn = document.getElementById('rc-pair-submit');
-      if (btn && !btn.disabled) btn.click();
-    },
-    { deviceLabel: `Chrome E2E [${profile}]`, needTurbo: Boolean(turbo) }
-  );
-
-  const booted = await page.waitForFn(
-    (expectNonEmpty) => {
-      const dot = document.querySelector('.rc-brand-dot');
-      if (!dot || dot.getAttribute('data-state') !== 'connected') return false;
-      return !expectNonEmpty || Boolean(document.querySelector('.rc-convo-item'));
-    },
-    { timeoutMs: 15_000, args: [profile !== 'empty'] }
-  );
+    }
+    const btn = document.getElementById('rc-pair-submit');
+    if (btn && !btn.disabled) btn.click();
+  }, { deviceLabel: `Chrome E2E [${profile}]`, needTurbo: Boolean(turbo) });
+  const booted = await page.waitForFn((expectNonEmpty) => {
+    const dot = document.querySelector('.rc-brand-dot');
+    if (!dot || dot.getAttribute('data-state') !== 'connected') return false;
+    return !expectNonEmpty || Boolean(document.querySelector('.rc-convo-item'));
+  }, { timeoutMs: 15_000, args: [profile !== 'empty'] });
   if (!booted) {
     const diag = await page.evalFn(() => ({
       hasTopbar: Boolean(document.querySelector('.rc-topbar')),
       wsState: document.querySelector('.rc-brand-dot')?.getAttribute('data-state') || '',
-      pairError: document.querySelector('.rc-error-banner')?.textContent || '',
-      convoCount: document.querySelectorAll('.rc-convo-item').length,
+      pairError: document.querySelector('.rc-error-banner')?.textContent || '', convoCount: document.querySelectorAll('.rc-convo-item').length,
     }));
     throw new Error(`PWA workspace failed to boot (${profile}): ${JSON.stringify(diag)}`);
   }
-
-  await page.waitForFn(
-    (isEmpty) => {
-      const mode = document.getElementById('app')?.getAttribute('data-layout-mode');
-      const hasOverview = Boolean(document.querySelector('.rc-ov-card'));
-      if (isEmpty) return hasOverview;
-      return mode === 'desktop' ? hasOverview && Boolean(document.querySelector('.rc-step, .rc-waiting-card, .rc-empty-card')) : hasOverview;
-    },
-    { timeoutMs: 8_000, args: [profile === 'empty'] }
-  );
-  await new Promise((r) => setTimeout(r, 120));
+  await page.waitForFn((isEmpty) => {
+    const mode = document.getElementById('app')?.getAttribute('data-layout-mode');
+    const hasOverview = Boolean(document.querySelector('.rc-ov-card'));
+    if (isEmpty) return hasOverview;
+    return mode === 'desktop' ? hasOverview && Boolean(document.querySelector('.rc-step, .rc-waiting-card, .rc-empty-card')) : hasOverview;
+  }, { timeoutMs: 8_000, args: [profile === 'empty'] });
+  await sleep(120);
   return { sessionTag: effectiveSessionTag };
+}
+
+// The pairing screens seed local storage but must stay unpaired for their interactions.
+export function pwaCases(baseUrl, { makeScenario, openConversationByTitle }) {
+  return (id, title, size, theme, tags, setup, exercise) => {
+    const config = { id: `pwa-${id}`, title, viewport: size, colorScheme: theme, tags: tags.split(' ') };
+    return makeScenario(config, async (ctx) => {
+      const { page } = ctx;
+      const { conversation, unpaired, ...options } = setup;
+      const session = unpaired ? await seedPwaStorage(page, baseUrl, { theme }) : await pairAndBootPwa(page, baseUrl, { theme, ...options });
+      const opened = conversation && await openConversationByTitle(page, conversation);
+      const capture = async (name, tag, opts) => {
+        await ctx.snap(name);
+        return ctx.audit(tag, opts);
+      };
+      await exercise({ ...ctx, ...session, opened, capture });
+    });
+  };
 }
