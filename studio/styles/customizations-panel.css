@@ -41,14 +41,14 @@
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-cust-cat-bar .ag-cust-cat-cnt {
   background-color: rgba(255, 255, 255, 0.09);
 }
-[data-ag-cust-page="1"]:not([data-ag-cust-searching="1"]) section[data-ag-cust-hidden="1"] { display: none !important; }
+[data-ag-cust-page="1"]:not([data-ag-cust-searching="1"]) section[data-ag-cust-hidden="1"] { display: none; }
 [data-ag-cust-page="1"] section[data-ag-cust-sec] > div:first-child { padding-left: 2px; }
 [data-ag-cust-page="1"] section[data-ag-cust-sec] > div:first-child h3 { font-size: 15px; font-weight: 500; }
 
 /* Framed Claude-style card list for Skills & Rules rows */
 [data-ag-cust-page="1"] section[data-ag-cust-sec="skills"] > div:last-child > div.flex.flex-col:first-child {
   border: 1px solid var(--card-border, rgba(31, 30, 29, 0.09)); border-radius: 14px;
-  background-color: var(--card, #FFFFFF) !important; overflow: hidden;
+  background-color: var(--card, #FFFFFF); overflow: hidden;
 }
 [data-ag-cust-page="1"] section[data-ag-cust-sec="skills"] > div:last-child > div.flex.flex-col:first-child > div.group {
   border-radius: 0; padding: 3px 6px; border-bottom: 1px solid var(--border, rgba(31, 30, 29, 0.06));
@@ -58,10 +58,10 @@
   border-bottom: none;
 }
 [data-ag-cust-page="1"] section[data-ag-cust-sec="skills"] > div:last-child > div.flex.flex-col:first-child > div.group:hover {
-  background-color: rgba(31, 30, 29, 0.035) !important;
+  background-color: rgba(31, 30, 29, 0.035);
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-ag-cust-page="1"] section[data-ag-cust-sec="skills"] > div:last-child > div.flex.flex-col:first-child > div.group:hover {
-  background-color: rgba(255, 255, 255, 0.04) !important;
+  background-color: rgba(255, 255, 255, 0.04);
 }
 #ag-cust-skill-actions,
 #ag-cust-agent-actions {
@@ -196,14 +196,14 @@
   box-sizing: border-box; cursor: pointer; user-select: none;
 }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] #ag-settings-stats-toggle:not(.bg-sidebar-secondary) .ag-settings-stats-lbl {
-  color: var(--foreground, #141413) !important;
+  color: var(--foreground, #141413);
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] #ag-settings-stats-toggle:not(.bg-sidebar-secondary) .ag-settings-stats-lbl {
-  color: #ECECEA !important;
+  color: #ECECEA;
 }
 [data-testid="settings-sidebar"] :is(.ag-settings-stats-chev, .ag-settings-subhdr-chev) {
   display: inline-flex; align-items: center; justify-content: center; width: 14px;
-  height: 14px; color: var(--muted-foreground, #8E8D88) !important; opacity: 0.78 !important;
+  height: 14px; color: var(--muted-foreground, #8E8D88); opacity: 0.78;
   transform: rotate(-90deg); transition: transform 140ms ease, opacity 120ms ease; flex-shrink: 0;
 }
 [data-testid="settings-sidebar"] #ag-settings-stats-toggle[data-open="true"] .ag-settings-stats-chev,
@@ -221,29 +221,29 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   flex: 1 1 auto; min-width: 0; margin: 0; padding: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-sans);
   font-size: 14px; font-weight: 400; line-height: 20px; letter-spacing: 0;
-  color: var(--foreground, #141413) !important; -webkit-font-smoothing: antialiased;
+  color: var(--foreground, #141413); -webkit-font-smoothing: antialiased;
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"][data-ag-stats-open] h2 {
   font-family: var(--font-sans); font-size: 14px; font-weight: 400; line-height: 20px;
-  color: #ECECEA !important; -webkit-font-smoothing: antialiased;
+  color: #ECECEA; -webkit-font-smoothing: antialiased;
 }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"]:not([data-ag-stats-active="true"]):hover {
-  background-color: #F2F2F2 !important;
+  background-color: #F2F2F2;
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"]:not([data-ag-stats-active="true"]):hover {
-  background-color: rgba(255, 255, 255, 0.06) !important;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"][data-ag-stats-active="true"] {
-  background-color: #E5E5E5 !important;
+  background-color: #E5E5E5;
 }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"][data-ag-stats-active="true"] h2 {
-  font-weight: 500; color: var(--foreground, #141413) !important;
+  font-weight: 500; color: var(--foreground, #141413);
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"][data-ag-stats-active="true"] {
-  background-color: #30302E !important;
+  background-color: #30302E;
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] [data-ag-stats-subhdr="1"][data-ag-stats-active="true"] h2 {
-  font-weight: 500; color: #FFFFFF !important;
+  font-weight: 500; color: #FFFFFF;
 }
 [data-testid="settings-sidebar"] [data-ag-stats-list="1"],
 [data-testid="settings-sidebar"] div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"] {
@@ -256,13 +256,4 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 [data-testid="settings-sidebar"] div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"] > button {
   margin: 0 10px 0 30px; padding: 6px 10px; min-height: 32px; border-radius: 8px;
   font-size: 13px; font-weight: 400;
-}
-
-/* Only hide classified or JS-managed Stats headers/lists once JS confirms the native structure matches */
-[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-subhdr="1"]):not([data-ag-stats-passthrough="1"]),
-[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-passthrough="1"]) + div.flex.flex-col.gap-0\.5:not([data-ag-stats-list="1"]),
-[data-testid="settings-sidebar"] [data-ag-stats-hidden="1"],
-[data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.mt-2[data-ag-stats-subhdr="1"][data-ag-stats-hidden="1"],
-[data-testid="settings-sidebar"] div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"][data-ag-stats-hidden="1"] {
-  display: none !important;
 }

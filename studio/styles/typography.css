@@ -7,17 +7,13 @@ body { font-weight: 400; }
   font-weight: 600;
 }
 
-/* Hide English thinking prose & remove expand/collapse chevron on Thinking/Thought rows */
-html:not([data-agy-show-thinking="1"]) [data-testid="thinking-collapsible-trigger"] + div,
-html:not([data-agy-show-thinking="1"]) [data-testid="thinking-collapsible-trigger"] > svg:last-of-type {
-  display: none !important;
-}
+/* Disable the trigger while the native thinking details are hidden. */
 html:not([data-agy-show-thinking="1"]) [data-testid="thinking-collapsible-trigger"] {
-  cursor: default; pointer-events: none !important;
+  cursor: default; pointer-events: none;
 }
 
 /* Avoid duplicate elapsed timers when Antigravity already renders its native tool-group-elapsed */
-[data-testid="tool-group-collapsible"][data-maga-native-elapsed="1"] .ag-elapsed-timer { display: none !important; }
+[data-testid="tool-group-collapsible"][data-maga-native-elapsed="1"] .ag-elapsed-timer { display: none; }
 
 /* Inline Briefs & Unified Action-Row Chrome: quiet borderless 12.5px inline disclosures */
 button[data-testid="worked-for-collapsible"],
@@ -33,10 +29,10 @@ button[data-testid="progress-updates-collapsible"],
 button[data-maga-action-card="1"],
 [role="button"][data-maga-action-card="1"] {
   display: inline-flex; align-items: center; align-self: flex-start; gap: 6px;
-  width: auto; min-width: 0; max-width: 100% !important; font-family: var(--font-sans);
+  width: auto; min-width: 0; max-width: 100%; font-family: var(--font-sans);
   font-size: 12.5px; line-height: 1.4; font-weight: 400; min-height: 26px;
-  padding: 3px 8px; border-radius: 7px; border: 0; background-color: transparent !important;
-  box-shadow: none; color: var(--muted-foreground, #6E6D68) !important; opacity: 0.92 !important;
+  padding: 3px 8px; border-radius: 7px; border: 0; background-color: transparent;
+  box-shadow: none; color: var(--muted-foreground, #6E6D68); opacity: 0.92;
   transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
@@ -58,7 +54,7 @@ button[data-maga-action-card="1"],
 [data-maga-step-static="1"]
 ) > div:first-of-type :is(span, p, div) {
   font-family: inherit; font-size: inherit; line-height: inherit; font-weight: inherit;
-  color: inherit !important;
+  color: inherit;
 }
 :is(
 [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
@@ -83,8 +79,8 @@ button[data-testid="progress-updates-collapsible"],
 button[data-maga-action-card="1"],
 [role="button"][data-maga-action-card="1"]
 ):hover {
-  opacity: 1 !important; color: var(--foreground, #1C1C1A) !important;
-  background-color: rgba(0, 0, 0, 0.04) !important;
+  opacity: 1; color: var(--foreground, #1C1C1A);
+  background-color: rgba(0, 0, 0, 0.04);
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(
 button[data-testid="worked-for-collapsible"],
@@ -97,17 +93,17 @@ button[data-testid="progress-updates-collapsible"],
 button[data-maga-action-card="1"],
 [role="button"][data-maga-action-card="1"]
 ):hover {
-  background-color: rgba(255, 255, 255, 0.06) !important;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 button[data-testid="step-plan-chip"] {
   font-family: var(--font-sans); font-size: 12px; line-height: 1.35; font-weight: 400;
   min-height: 22px; padding: 2px 6px; margin-left: 4px; border-radius: 6px;
-  border: 0; background-color: transparent !important; color: var(--muted-foreground, #6E6D68) !important;
-  opacity: 0.8 !important; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+  border: 0; background-color: transparent; color: var(--muted-foreground, #6E6D68);
+  opacity: 0.8; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 button[data-testid="step-plan-chip"]:hover {
-  opacity: 1 !important; color: var(--foreground, #1C1C1A) !important;
-  background-color: rgba(0, 0, 0, 0.04) !important;
+  opacity: 1; color: var(--foreground, #1C1C1A);
+  background-color: rgba(0, 0, 0, 0.04);
 }
 button[data-testid="step-plan-chip"] svg, button[data-testid="worked-for-collapsible"] svg { width: 13px; height: 13px; }
 
@@ -157,7 +153,7 @@ button[data-maga-action-card="1"],
 [role="button"][data-maga-action-card="1"],
 [data-testid="system-message-row"] button
 )[data-maga-running="1"]::before {
-  display: none !important;
+  display: none;
 }
 :is(
 button[data-testid="worked-for-collapsible"] > svg:last-of-type,
@@ -172,7 +168,7 @@ button[data-maga-action-card="1"] > div > svg:last-of-type,
 [role="button"][data-maga-action-card="1"] > div > svg:last-of-type,
 [data-testid="system-message-row"] button > svg:last-of-type
 ) {
-  display: none !important;
+  display: none;
 }
 [data-maga-action-card-wrap="1"] {
   background: transparent; border: 0; box-shadow: none; padding: 0;
@@ -180,12 +176,11 @@ button[data-maga-action-card="1"] > div > svg:last-of-type,
 }
 :is(button[data-maga-action-card="1"], [role="button"][data-maga-action-card="1"]) :is(span, p, div) {
   font-family: var(--font-sans); font-size: 12.5px; line-height: 1.4; font-weight: 400;
-  color: inherit !important; background: transparent; border: 0; padding: 0;
+  color: inherit; background: transparent; border: 0; padding: 0;
   margin: 0; min-height: 0;
 }
 
-/* Harmonize expanded tool-group card typography with the 12.5px step chrome */
-[data-testid="tool-group-collapsible"][aria-expanded="true"] + div, .ag-collapse-ghost { font-size: 12.5px; }
+/* Expanded groups and collapse ghosts share their 13px sizing in user/custom.css. */
 [data-testid="system-message-row"] { margin: 4px 0; font-size: 12.5px; line-height: 1.4; }
 div[data-ag-inline-stream="true"][data-ag-inline-kind="tools"],
 [data-step-rows="true"] {
@@ -193,20 +188,20 @@ div[data-ag-inline-stream="true"][data-ag-inline-kind="tools"],
 }
 [data-step-rows="true"] { gap: 2px; }
 button[data-testid="worked-for-collapsible"] .ag-worked-inline-summary {
-  margin-left: 0; opacity: 1 !important; max-width: 420px !important; overflow: hidden !important;
+  margin-left: 0; opacity: 1; max-width: 420px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; font-weight: 400;
 }
 button[data-testid="worked-for-collapsible"][data-ag-has-summary="1"][aria-expanded="false"] > span:not(.ag-worked-inline-summary) {
-  display: none !important;
+  display: none;
 }
 button[data-testid="worked-for-collapsible"][aria-expanded="true"] .ag-worked-inline-summary {
-  display: none !important;
+  display: none;
 }
 div[data-ag-inline-stream="true"][data-ag-inline-kind="prose"]:not([data-ag-has-plan-chip="true"])
 > button[data-testid="worked-for-collapsible"][aria-expanded="true"] {
-  display: none !important;
+  display: none;
 }
 div[data-ag-inline-stream="true"] > button[data-testid="worked-for-collapsible"] + div,
 div[data-ag-inline-stream="true"] > .flex + div {
-  padding-left: 0; padding-top: 0; overflow: visible !important;
+  padding-left: 0; padding-top: 0;
 }

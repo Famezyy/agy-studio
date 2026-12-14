@@ -76,6 +76,7 @@ export const STYLE_FILES = [
   'sidebar-projects.css',
   'projects-overview.css',
   'appearance.css',
+  'host-overrides.css',
 ];
 
 const DEFAULT_PREFS = DEFAULT_STUDIO_PREFS;

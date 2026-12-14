@@ -555,6 +555,8 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
   assert.equal(STYLE_FILES.includes('appearance.css'), true);
 
   const appearanceCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'appearance.css'), 'utf8');
+  const hostOverridesCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'host-overrides.css'), 'utf8');
+  const combinedAppearanceCss = `${appearanceCss}\n${hostOverridesCss}`;
   const tokensCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', '00-tokens.css'), 'utf8');
   assert.equal(appearanceCss.includes(':has('), false, 'appearance.css must contain zero :has()');
   assert.equal(tokensCss.includes(':has('), false, '00-tokens.css must contain zero :has()');
@@ -607,7 +609,7 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
     const ratio = contrastRatio(bgHex, fgHex);
     assert.ok(ratio >= 4.5, `dark ${accent} contrast (${bgHex} vs ${fgHex} = ${ratio.toFixed(2)}:1) must be >= 4.5:1`);
   }
-  assert.ok(appearanceCss.includes('--primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;'));
+  assert.ok(combinedAppearanceCss.includes('--primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;'));
   assert.ok(appearanceCss.includes('.agy-ms-btn.is-primary'));
   assert.ok(appearanceCss.includes('color: var(--agy-accent-fg, #FFFFFF);'));
 
@@ -641,12 +643,12 @@ test('appearance runtime: Pure-DOM mount/update/race-guard/preview/upload/clear/
     'intermediate structural shells (.agy-shell, .agy-inset-shell, .agy-sheet[data-sheet-inset]) must neutralize --shell-canvas and background-color to transparent'
   );
   assert.match(
-    appearanceCss,
+    combinedAppearanceCss,
     /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\)\s*\{[^}]*background-color\s*:\s*var\(--agy-wp-sidebar\)\s*!important\s*;/,
     'outer .bg-sidebar must bind directly to --agy-wp-sidebar (immune to host --sidebar: var(--shell-canvas) re-binding)'
   );
   assert.match(
-    appearanceCss,
+    combinedAppearanceCss,
     /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar\s+\.bg-sidebar[^{]*\{[^}]*background-color\s*:\s*transparent\s*!important\s*;[^}]*backdrop-filter\s*:\s*none\s*;/,
     'nested .bg-sidebar section/project headers must stay transparent with backdrop-filter: none so opacity/blur never stack'
   );

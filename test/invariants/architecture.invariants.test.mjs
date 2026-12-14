@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { build, transformSync } from 'esbuild';
+import { STYLE_FILES, composeStudioUserFiles, stripCssComments } from '../../studio/build.mjs';
 import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { buildHookCore } from '../../studio/build-hooks.mjs';
 import * as protocol from '../../remote/shared/protocol.mjs';
@@ -208,21 +209,65 @@ test('Law 6: dependency direction and thin gate orchestrator', async () => {
   assert.ok(countLines(gate) <= 250, `${gate} must stay at or below 250 lines`);
 });
 
-test('Law 7: use z-index tokens and keep desktop !important declarations within budget', () => {
-  const desktopStyles = [...gitLsFiles(['studio/styles/*.css']), 'user/custom.css'];
-  const cssCode = (file) => readSrc(file).replace(/\/\*[\s\S]*?\*\//g, '');
+test('Law 7: use z-index tokens and confine desktop !important to tagged host overrides', () => {
+  const overrides = 'studio/styles/host-overrides.css';
+  // Include newly authored styles even before they reach the Git index.
+  const studioStyles = readdirSync(path.join(REPO, 'studio/styles'))
+    .filter((file) => file.endsWith('.css'))
+    .map((file) => 'studio/styles/' + file);
+  assert.equal(STYLE_FILES.at(-1), path.basename(overrides));
+  assert.ok(studioStyles.includes(overrides));
+  const important = /!\s*important\b/gi;
   const validZValue =
     /^(?:auto|inherit|initial|unset|revert|-\d+|[+]?[0-5]|var\(\s*--agy-z-[a-z0-9-]+(?:\s*,\s*(?:[+-]?\d+|var\(\s*--agy-z-[a-z0-9-]+\s*\)))?\s*\))$/i;
-  for (const file of [...desktopStyles, 'core/base.css']) {
+  let studioBytes = 0;
+  for (const file of ['core/base.css', 'user/custom.css', ...studioStyles]) {
+    const source = readSrc(file);
+    if (file.startsWith('studio/styles/')) studioBytes += Buffer.byteLength(source);
+    assert.doesNotMatch(source, /:has\(|100dvh/i, file);
+    const css = stripCssComments(source);
+    if (file !== overrides) {
+      assert.doesNotMatch(css, important, file + ' must use normal cascade priority');
+    }
     if (file === 'studio/styles/00-tokens.css') continue;
-    const declarations = cssCode(file).matchAll(/(?:^|[;{])\s*z-index\s*:\s*([^;}!]+?)(?:\s*!\s*important)?\s*(?=[;}]|$)/gi);
+    const declarations = css.matchAll(/(?:^|[;{])\s*z-index\s*:\s*([^;}!]+?)(?:\s*!\s*important)?\s*(?=[;}]|$)/gi);
     for (const [, rawValue] of declarations) {
       const value = rawValue.trim();
       assert.match(value, validZValue, `${file}: disallowed z-index '${value}' (use 0-5 or var(--agy-z-*))`);
     }
   }
-  const count = desktopStyles.reduce((total, file) => total + [...cssCode(file).matchAll(/!\s*important\b/gi)].length, 0);
-  assert.ok(count <= baseline.cssImportantMax, `Desktop !important declarations ${count} > ${baseline.cssImportantMax}`);
+  assert.ok(studioBytes <= baseline.bundleBytesMax['studio/styles/*.css'], studioBytes + ' studio CSS bytes');
+
+  // Preserve only standalone reason comments. A tag cannot carry over a closing brace.
+  const tag = /^\/\* host: (?:tailwind-important|jetbox|inline) \*\/$/;
+  const rules = readSrc(overrides).replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g,
+    (token) => tag.test(token) ? token : ' ');
+  const count = (stripCssComments(rules).match(important) ?? []).length;
+  assert.ok(count <= baseline.cssImportantMax, count + ' host overrides exceed ' + baseline.cssImportantMax);
+  let tagged = 0;
+  for (const [, header, body] of rules.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const declarations = (stripCssComments(body).match(important) ?? []).length;
+    if (!declarations) continue;
+    assert.ok(header.trimStart().startsWith('/* host: '), 'Missing host reason before ' + header.trim());
+    tagged += declarations;
+  }
+  assert.equal(tagged, count, 'Every important declaration must belong to a tagged rule');
+});
+
+test('Law 7: composed desktop CSS retains tooltip states and host surfaces before the readiness marker', async () => {
+  const { cssText } = await composeStudioUserFiles();
+  const start = cssText.indexOf('/* --- studio/styles/host-overrides.css --- */');
+  const ready = cssText.indexOf('--ag-studio-css-ready: 1;');
+  assert.ok(start > 0 && ready > start);
+  const controls = cssText.slice(0, start);
+  const host = cssText.slice(start, ready);
+  assert.match(controls, /#ag-live-metrics-tooltip\[data-ag-ux-tt="1"\]:not\(\[data-visible="1"\]\)\s*\{[^}]*opacity: 0;[^}]*visibility: hidden;/);
+  assert.match(controls, /#ag-live-metrics-tooltip\[data-ag-ux-tt="1"\]\[data-visible="1"\]\s*\{[^}]*opacity: 1;[^}]*visibility: visible;/);
+  assert.match(controls, /html\[data-agy-perf="lite"\] \.ag-run-bg-dot::after\s*\{[^}]*animation: none;/);
+  assert.match(host, /body:not\(\[data-has-browser-hole="true"\]\):not\(\[data-has-drawer-browser-hole="true"\]\)\s*\{[^}]*background-color: var\(--background\) !important;/);
+  assert.match(host, /html\[data-agy-accent\][^{]*\{[^}]*--primary-foreground: var\(--agy-accent-fg, #FFFFFF\) !important;/);
+  assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\)\s*\{[^}]*background-color: var\(--agy-wp-sidebar\) !important;/);
+  assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar \.bg-sidebar[^{]*\{[^}]*background-color: transparent !important;[^}]*backdrop-filter: none;/);
 });
 
 test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle events', () => {

@@ -46,37 +46,37 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   position: relative; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 3px; height: 46px; min-height: 46px;
   width: 100%; padding: 5px 4px; border-radius: 8px; border: 1px solid var(--ag-ov-border);
-  background-color: var(--ag-ov-card) !important; text-align: center;
+  background-color: var(--ag-ov-card); text-align: center;
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] > button[data-testid^="overview-panel-row-"]:hover {
-  background-color: var(--ag-ov-hover) !important;
+  background-color: var(--ag-ov-hover);
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] > button[data-testid^="overview-panel-row-"] > svg {
   width: 15px; height: 15px; opacity: 0.78; flex-shrink: 0;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] > button[data-testid^="overview-panel-row-"] > span.agy-hover-label {
   flex: 0 0 auto; font-size: 11.5px; line-height: 1.15; font-weight: 500;
-  opacity: 0.9; max-width: 100% !important;
+  opacity: 0.9; max-width: 100%;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] [data-testid="overview-panel-row-plugins"] > div.ml-auto {
-  display: none !important;
+  display: none;
 }
 
 /* When Review tile has live git diff stats (+N -M), render them cleanly in the
    top 15px slot instead of overlapping the icon via absolute positioning. */
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] > button[data-testid="overview-panel-row-review"][data-ag-has-detail="1"] > svg {
-  display: none !important;
+  display: none;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] [data-testid="overview-panel-row-review-detail"]:not(:empty) {
-  position: static; order: -1 !important; flex: 0 0 auto; flex-basis: auto !important;
-  display: inline-flex; align-items: center; justify-content: center; max-width: 100% !important;
+  position: static; order: -1; flex: 0 0 auto; flex-basis: auto;
+  display: inline-flex; align-items: center; justify-content: center; max-width: 100%;
   height: 15px; font-size: 10.5px; line-height: 1; font-weight: 600;
   color: var(--ag-ov-blue); overflow: hidden;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] [data-testid="overview-panel-row-review-diff-stats"] {
   display: inline-flex; align-items: center; justify-content: center; gap: 2.5px;
-  max-width: 100% !important; font-size: 10.5px; line-height: 1; font-weight: 600;
+  max-width: 100%; font-size: 10.5px; line-height: 1; font-weight: 600;
   letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] [data-testid="overview-panel-row-review-diff-stats"] .text-green-500 {
@@ -88,7 +88,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-artifact="1"] {
   order: 1; flex-shrink: 0; margin: 0 8px 8px; padding: 0;
   border: 1px solid var(--ag-ov-border); border-radius: 10px;
-  background-color: var(--ag-ov-card) !important; overflow: hidden; box-sizing: border-box;
+  background-color: var(--ag-ov-card); overflow: hidden; box-sizing: border-box;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections {
   order: 2; flex-shrink: 0; display: flex; flex-direction: column;
@@ -102,7 +102,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"]:not(:empty) {
   order: 3; flex-shrink: 0; margin: 0 8px 8px; padding: 0;
   border: 1px solid var(--ag-ov-border); border-radius: 10px;
-  background-color: var(--ag-ov-card) !important; overflow: hidden; box-sizing: border-box;
+  background-color: var(--ag-ov-card); overflow: hidden; box-sizing: border-box;
 }
 
 /* Align native collapsible Overview sections (Artifacts, Subagents, Background tasks)
@@ -112,22 +112,22 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   padding: 7px 10px; border-radius: 0; background: transparent; font-family: var(--font-sans);
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > svg {
-  order: -1 !important; width: 14px; height: 14px; opacity: 1;
+  order: -1; width: 14px; height: 14px; opacity: 1;
   color: var(--ag-ov-muted); flex-shrink: 0;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > span:first-of-type {
-  order: 0 !important; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  order: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-size: 12px; font-weight: 600; line-height: 1.45;
   color: var(--ag-ov-fg); opacity: 1;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > span:nth-of-type(2) {
-  order: 1 !important; margin-left: auto !important; flex-shrink: 0; opacity: 1;
-  background-color: var(--ag-ov-subtle) !important; color: var(--ag-ov-muted);
+  order: 1; margin-left: auto; flex-shrink: 0; opacity: 1;
+  background-color: var(--ag-ov-subtle); color: var(--ag-ov-muted);
   border-radius: var(--agy-radius-pill); padding: 1px 6px; min-width: 18px; text-align: center;
   font-size: 11px; font-weight: 600; line-height: 1.35; font-variant-numeric: tabular-nums;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded="true"] + div {
-  border-top: 1px solid var(--ag-ov-border) !important; padding: 4px 6px 5px; gap: 2px; font-size: 12px;
+  border-top: 1px solid var(--ag-ov-border); padding: 4px 6px 5px; gap: 2px; font-size: 12px;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:not(:first-child) {
   display: flex; width: 100%; min-height: 26px; padding: 3px 10px 6px;
@@ -371,7 +371,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 }
 [data-testid="overview-panel"]:is([hidden], [aria-hidden="true"]),
 [data-testid="overview-panel"]:is([hidden], [aria-hidden="true"]) * {
-  animation: none !important;
+  animation: none;
 }
 #ag-claude-ov-sections [data-ov-card="context"][data-agy-ctx-tier="warn"] .ag-ov-ctx-pct,
 #ag-claude-ov-sections [data-ov-card="context"][data-agy-ctx-tier="warn"] .ag-ov-compact-btn[data-state="ready"] {

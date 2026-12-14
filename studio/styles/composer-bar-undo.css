@@ -5,33 +5,24 @@
 
 /* 底栏模型选择按钮：对齐 Claude 柔和浅灰胶囊 + 主名深黑 / 档位次灰 */
 #antigravity\.agentSidePanelInputBox button[data-testid="model-selector-trigger"] {
-  border-radius: 8px; height: 28px !important; padding: 0 8px 0 9px; gap: 5px;
+  border-radius: 8px; height: 28px; padding: 0 8px 0 9px; gap: 5px;
   font-size: 13px; font-weight: 400; transition: background-color 130ms ease;
 }
 #antigravity\.agentSidePanelInputBox button[data-testid="model-selector-trigger"] { color: var(--agy-ink); }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePanelInputBox button[data-testid="model-selector-trigger"]:is(:hover, [data-ag-model-open="true"]) {
-  background-color: #EFEFED !important;
+  background-color: #EFEFED;
 }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button[data-testid="model-selector-trigger"]:is(:hover, [data-ag-model-open="true"]) {
-  background-color: rgba(255, 255, 255, 0.09) !important;
+  background-color: rgba(255, 255, 255, 0.09);
 }
 #antigravity\.agentSidePanelInputBox button[data-testid="model-selector-trigger"] span.opacity-70 {
   opacity: 1; color: var(--agy-subtle); margin-left: 3px;
 }
 
 /* --- Long Code Block Folding & Sticky Header (claudeUxCodeFold) --- */
-[data-ag-code-wrap="true"] > div.min-h-7:first-child {
-  position: sticky !important; top: 0 !important; z-index: 3 !important;
-  background-color: inherit !important; border-top-left-radius: inherit !important;
-  border-top-right-radius: inherit !important;
-}
-[data-ag-code-collapsed="true"] > div.p-3 {
-  max-height: 352px !important; overflow: hidden !important;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent) !important;
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent) !important;
-}
+
 .ag-code-fold-toggle svg { transition: transform 160ms ease; }
-[data-ag-code-collapsed="false"] .ag-code-fold-toggle svg { transform: rotate(180deg) !important; }
+[data-ag-code-collapsed="false"] .ag-code-fold-toggle svg { transform: rotate(180deg); }
 .ag-code-fold-bar {
   display: flex; align-items: center; justify-content: center; width: 100%;
   height: 30px; padding: 0 12px; margin: 0; border: none;
@@ -87,8 +78,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 /* 3.12 原地撤回重编消息（Inline Undo & Edit — 浅灰/暖炭圆角内联编辑卡） */
-.ag-claude-inline-hidden { display: none !important; }
-.ag-claude-editing-host { max-width: min(100%, 620px) !important; width: clamp(310px, 54vw, 600px) !important; }
+.ag-claude-inline-hidden { display: none; }
+.ag-claude-editing-host { max-width: min(100%, 620px); width: clamp(310px, 54vw, 600px); }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="user-message-bubble"].ag-claude-editing-bubble {
   background-color: #F6F6F4; border: 1px solid #DCDCD8; border-radius: 16px; padding: 12px 14px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
