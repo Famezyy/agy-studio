@@ -3,6 +3,8 @@
  * Helpers for `maga-opus-gate`.
  * Standalone hook helper (Node built-ins + `./{git-landing,escalation,quota-probe}.mjs` only).
  */
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -614,12 +616,33 @@ function relPathMatchesOwnedEntry(normChanged, rawOwned, platform = process.plat
   return normChanged === normOwned;
 }
 
-/**
- * Inspect recent `exec` / `resume` records in `${stateDir}/codex-telemetry.jsonl` to check
- * whether any changed worktree-relative path overlaps a recent Codex write job's `changed_files`
- * or `owned_files` within the same worktree (enforcing Author != Reviewer under split routing).
- * Fail-soft: missing, unreadable, stale, or different-worktree records never throw or match.
- */
+function recentMergeTokens(gitRoot) {
+  try {
+    const subjects = execFileSync('git', ['-C', gitRoot, 'log', '--merges', '--first-parent', '-n', '25', '--format=%s'], {
+      encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    // Keep punctuation inside branch names so a shorter prefix cannot match.
+    return new Set(subjects.split(/[\s'"`]+/));
+  } catch {
+    return new Set();
+  }
+}
+
+function transferredFileHash(gitRoot, relPath) {
+  try {
+    if (relPath.split('/').includes('..') || path.isAbsolute(relPath)) return '';
+    const file = path.join(gitRoot, relPath);
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) return '';
+    const rel = path.relative(realpathSafe(gitRoot), fs.realpathSync(file));
+    if (path.isAbsolute(rel) || rel.startsWith(`..${path.sep}`)) return '';
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+/** Cross-worktree attribution requires a shared repository and a merge or exact file transfer. */
 export function detectCodexAuthoredOverlap({
   stateDir = '',
   gitRoot = '',
@@ -652,6 +675,8 @@ export function detectCodexAuthoredOverlap({
     return platform === 'win32' ? base.toLowerCase() : normFsPathKey(base);
   };
   const canonTarget = canonDirKey(gitRoot);
+  let targetCommonDir, mergeTokens;
+  const targetHashes = new Map();
   const matchedFiles = [];
   const seenFiles = new Set();
   const jobIds = [];
@@ -672,14 +697,11 @@ export function detectCodexAuthoredOverlap({
     if (!Number.isFinite(recTs) || tsNow - recTs > effectiveTtl) continue;
 
     const recCwd = String(rec.cwd || rec.worktree_root || '').trim();
-    if (!recCwd) continue;
-    const canonRec = canonDirKey(recCwd);
-    let cwdMatches = canonRec === canonTarget;
-    if (!cwdMatches) {
+    let cwdMatches = Boolean(recCwd && canonDirKey(recCwd) === canonTarget);
+    if (!cwdMatches && recCwd) {
       const recGitRoot = findGitRootSync(recCwd);
       if (recGitRoot && canonDirKey(recGitRoot) === canonTarget) cwdMatches = true;
     }
-    if (!cwdMatches) continue;
 
     const changedList = Array.isArray(rec.changed_files)
       ? rec.changed_files.map((p) => normRepoRelPath(p, platform)).filter(Boolean)
@@ -689,17 +711,43 @@ export function detectCodexAuthoredOverlap({
     if (changedList.length === 0 && ownedList.length === 0) continue;
 
     const changedSet = new Set(changedList);
-    let hitThisJob = false;
-    for (const item of normalizedInputs) {
-      const hit =
-        changedSet.has(item.norm) ||
-        ownedList.some((owned) => relPathMatchesOwnedEntry(item.norm, owned, platform));
-      if (hit) {
-        hitThisJob = true;
-        if (!seenFiles.has(item.norm) && matchedFiles.length < 16) {
-          seenFiles.add(item.norm);
-          matchedFiles.push(item.display);
+    const candidates = normalizedInputs.filter((item) =>
+      changedSet.has(item.norm) || ownedList.some((owned) => relPathMatchesOwnedEntry(item.norm, owned, platform))
+    );
+    if (!candidates.length) continue;
+
+    let requiredHashes = null;
+    if (!cwdMatches) {
+      targetCommonDir ??= canonDirKey(getGitCommonDirNoSpawn(gitRoot));
+      if (!targetCommonDir) continue;
+      const common = typeof rec.git_common_dir === 'string' && rec.git_common_dir.trim();
+      if (canonDirKey(common || getGitCommonDirNoSpawn(recCwd)) !== targetCommonDir) continue;
+
+      const branch = String(rec.branch || '').trim();
+      if (branch) mergeTokens ??= recentMergeTokens(gitRoot);
+      if (!branch || !mergeTokens.has(branch)) {
+        const hashes = rec.changed_file_hashes;
+        if (!hashes || typeof hashes !== 'object' || Array.isArray(hashes)) continue;
+        requiredHashes = new Map();
+        for (const [file, hash] of Object.entries(hashes)) {
+          if (typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash)) {
+            requiredHashes.set(normRepoRelPath(file, platform), hash.toLowerCase());
+          }
         }
+      }
+    }
+    let hitThisJob = false;
+    for (const item of candidates) {
+      if (requiredHashes) {
+        const expected = requiredHashes.get(item.norm);
+        if (!expected) continue;
+        if (!targetHashes.has(item.norm)) targetHashes.set(item.norm, transferredFileHash(gitRoot, item.display));
+        if (targetHashes.get(item.norm) !== expected) continue;
+      }
+      hitThisJob = true;
+      if (!seenFiles.has(item.norm) && matchedFiles.length < 16) {
+        seenFiles.add(item.norm);
+        matchedFiles.push(item.display);
       }
     }
     if (hitThisJob) {

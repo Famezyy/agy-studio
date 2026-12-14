@@ -134,12 +134,24 @@ function fingerprintWorktreeFile(worktreeRoot, relPath, fsMod) {
     const st = fsMod.lstatSync(abs);
     if (st.isSymbolicLink()) return `SYM:${typeof fsMod.readlinkSync === 'function' ? fsMod.readlinkSync(abs) : ''}`;
     if (st.isDirectory()) return 'DIR';
-    if (st.size <= 2 * 1024 * 1024 && typeof fsMod.readFileSync === 'function') {
+    if (st.isFile() && st.size <= 2 * 1024 * 1024 && typeof fsMod.readFileSync === 'function') {
       return `SHA:${crypto.createHash('sha256').update(fsMod.readFileSync(abs)).digest('hex')}`;
     }
     return `STAT:${st.size}:${st.mtimeMs}`;
   } catch (err) {
     return err?.code === 'ENOENT' ? 'MISSING' : null;
+  }
+}
+
+function resolveGitCommonDir(root, execFn, fsMod) {
+  try {
+    const dir = String(execFn('git', ['-C', root, 'rev-parse', '--git-common-dir'], {
+      encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    }) || '').trim();
+    const realpath = fsMod.realpathSync.native || fsMod.realpathSync;
+    return dir ? realpath(path.resolve(root, dir)) : '';
+  } catch {
+    return '';
   }
 }
 
@@ -730,6 +742,15 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       }
     }
 
+    const gitCommonDir = resolveGitCommonDir(wt.worktreeRoot, execFn, fsMod);
+    const changedFiles = delta.changedFiles.slice(0, 64);
+    const changedFileHashes = Object.create(null);
+    for (const relPath of changedFiles) {
+      // Committed files may already be clean and absent from the porcelain snapshot.
+      let fp = postSnap.byPath.get(relPath)?.fingerprint;
+      if (!fp?.startsWith('SHA:')) fp = fingerprintWorktreeFile(wt.worktreeRoot, relPath, fsMod);
+      if (fp?.startsWith('SHA:')) changedFileHashes[relPath] = fp.slice(4);
+    }
     appendTelemetryReceipt({
       ts: new Date(nowFn()).toISOString(),
       kind: isResume ? 'resume' : 'exec',
@@ -746,7 +767,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       is_third_party_relay: accessRoot.transport.isThirdPartyRelay,
       changed_files_count: delta.changedFiles.length,
       owned_files: ownedCheck.normalized.slice(0, 64),
-      changed_files: delta.changedFiles.slice(0, 64),
+      changed_files: changedFiles,
+      ...(gitCommonDir ? { git_common_dir: gitCommonDir } : {}),
+      ...(Object.keys(changedFileHashes).length ? { changed_file_hashes: changedFileHashes } : {}),
       out_of_scope_count: audit.outOfScopeFiles.length,
       protected_path_violations_count: audit.protectedPathViolations.length,
       needs_audit: needsAudit,

@@ -1,5 +1,5 @@
 /**
- * Spec-First TDD integration tests for Codex Wave 4A:
+ * Spec-First TDD integration tests for Codex Wave 4A & 4B:
  *   4A.1: Canonical scratchDir isolation, TMPDIR/TEMP/TMP/NODE_DISABLE_COMPILE_CACHE/CLT PATH,
  *         resume --add-dir & writable_roots placement, and unresolved-kill cleanup deferral
  *   4A.2: buildCodexExecPrompt scratchDir permission, batched reads, single targeted verification,
@@ -8,17 +8,23 @@
  *   4A.4: D2 Carbon deadlock parity, duplicate structured REVISE guard, namespace separator parity,
  *         and buildOpusHandoffBrief explicit override precedence
  *   4A.5: Plan-Time single-field Lane reminder in buildPlanDelegationOverwrite (fresh Pro & >=3 files)
+ *   4B.1: runCodexExec git_common_dir & changed_file_hashes persistence; detectCodexAuthoredOverlap
+ *         across merged child worktrees (after removal, post-merge tweak, squash transfer) with sibling isolation
+ *   4B.2: Full zero-mock Dual-Lane producer->consumer seam chain (child codex_exec -> merge -> remove ->
+ *         evaluatePreflight -> collectStudioOverview -> Remote PWA & Desktop UI)
  *
  * Hermetic (Law 8 / I8): mkdtemp + explicit DI only; zero live host state.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 
 import {
   buildCodexExecPrompt,
@@ -26,14 +32,24 @@ import {
   runCodexResume,
 } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
 import { createMcpServer } from '../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs';
-import { evaluateCodexCompletion } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
-import { clearGateState, evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
+import {
+  detectCodexAuthoredOverlap,
+  evaluateCodexCompletion,
+} from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
+import {
+  clearGateState,
+  evaluateHookEvent,
+  evaluatePreflight,
+} from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { loadConvState } from '../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs';
 import {
   buildPlanDelegationOverwrite,
   isCodexWriteDelegationTool,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import { buildOpusHandoffBrief } from '../../studio/daemon/opus-gate-service.mjs';
+import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
+import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
+import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy/viewmodel.mjs';
 
 const realNative = fs.realpathSync.native || fs.realpathSync;
 
@@ -867,4 +883,437 @@ test('Wave 4A.5: Plan-Time single-field Lane reminder in buildPlanDelegationOver
   assert.ok(smallRes && typeof smallRes.plan === 'string', 'single-file test-loop plan still receives Execution license');
   assert.equal(/Dual\(--base\)/i.test(smallRes.plan), false, 'small <3-file plan must NOT emit Dual(--base) bloat');
   assert.equal(/\bLane:/i.test(smallRes.plan), false, 'small <3-file plan must NOT emit Lane: split reminder');
+});
+
+function sha256HexFile(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function makeFakeExecRunner({ writeFiles, threadId, pid = 79401 }) {
+  return {
+    execFileSyncFn: (cmd, args, opts) =>
+      cmd === 'codex'
+        ? 'codex-cli 0.174.0\n'
+        : execFileSync(cmd, args, { encoding: 'utf8', ...(opts || {}) }),
+    spawnFn: (_bin, args, spawnOpts) => {
+      const outPath = args[args.indexOf('-o') + 1];
+      const child = makeFakeChild(pid);
+      setImmediate(() => {
+        if (threadId) {
+          child.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: threadId })}\n`);
+        }
+        const writtenRel = [];
+        for (const [relPath, content] of Object.entries(writeFiles)) {
+          const absPath = path.join(spawnOpts.cwd, relPath);
+          fs.mkdirSync(path.dirname(absPath), { recursive: true });
+          fs.writeFileSync(absPath, content, 'utf8');
+          writtenRel.push(relPath);
+        }
+        fs.writeFileSync(
+          outPath,
+          JSON.stringify({
+            status: 'DONE',
+            summary: `Updated ${writtenRel.join(', ')}`,
+            files_modified: writtenRel,
+            commands_run: [],
+            verification: 'ok',
+            risks_or_notes: [],
+          }),
+          'utf8'
+        );
+        child.stdout.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    },
+  };
+}
+
+test('Wave 4B.1: runCodexExec persists git_common_dir & changed_file_hashes; detectCodexAuthoredOverlap tracks merged child worktrees after removal while isolating unmerged siblings', async (t) => {
+  const sb = makeTempEnv('codex-w4b1-');
+  t.after(sb.cleanup);
+
+  fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+  fs.writeFileSync(
+    sb.prefsFile,
+    JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true }),
+    'utf8'
+  );
+
+  const mainDirRaw = path.join(sb.root, 'main-repo');
+  const wtParentRaw = path.join(sb.root, 'wt-parent');
+  const wtChildRaw = path.join(sb.root, 'wt-child');
+  const wtUnrelatedRaw = path.join(sb.root, 'wt-unrelated');
+  const wtSquashRaw = path.join(sb.root, 'wt-squash');
+
+  fs.mkdirSync(path.join(mainDirRaw, 'core'), { recursive: true });
+  fs.mkdirSync(path.join(mainDirRaw, 'ui'), { recursive: true });
+  gitIn(mainDirRaw, ['init', '-b', 'main']);
+  fs.writeFileSync(path.join(mainDirRaw, 'core', 'auth.mjs'), 'export const auth = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(mainDirRaw, 'ui', 'panel.mjs'), 'export const panel = 1;\n', 'utf8');
+  gitIn(mainDirRaw, ['add', '.']);
+  gitIn(mainDirRaw, ['commit', '-m', 'init']);
+
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/dual-parent', wtParentRaw, 'main']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/dual-codex', wtChildRaw, 'feat/dual-parent']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/unrelated-sibling', wtUnrelatedRaw, 'main']);
+
+  const mainDir = realNative(mainDirRaw);
+  const wtParent = realNative(wtParentRaw);
+  const wtChild = realNative(wtChildRaw);
+  const wtUnrelated = realNative(wtUnrelatedRaw);
+  const expectedCommonDir = realNative(path.join(mainDir, '.git'));
+  const now = Date.parse('2026-12-14T05:00:00.000Z');
+
+  // 1. Run runCodexExec in wtChild modifying core/auth.mjs
+  const codexAuthBody = 'export const auth = 2;\nexport function verifySession(tok) { return tok.length > 0; }\n';
+  const childRun = await runCodexExec(
+    { cwd: wtChild, prompt: 'Update core/auth.mjs', owned_files: ['core/auth.mjs'], ephemeral: true },
+    {
+      homeDir: sb.homeDir,
+      codexHome: sb.codexHome,
+      stateDir: sb.stateDir,
+      tmpBaseDir: sb.tmpReal,
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+      now: () => now,
+      ...makeFakeExecRunner({ writeFiles: { 'core/auth.mjs': codexAuthBody }, pid: 79411 }),
+    }
+  );
+  assert.equal(childRun.ok, true);
+  assert.ok(childRun.changed_files.includes('core/auth.mjs'));
+
+  // Verify telemetry receipt persists canonical git_common_dir & exact SHA-256 changed_file_hashes
+  const telemetryLines = fs
+    .readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+  assert.equal(telemetryLines.length, 1);
+  const childReceipt = JSON.parse(telemetryLines[0]);
+  const expectedAuthHash = sha256HexFile(path.join(wtChild, 'core', 'auth.mjs'));
+  assert.equal(
+    childReceipt.git_common_dir,
+    expectedCommonDir,
+    'telemetry receipt must persist canonical git_common_dir matching mainDir/.git'
+  );
+  assert.ok(
+    childReceipt.changed_file_hashes && typeof childReceipt.changed_file_hashes === 'object',
+    'telemetry receipt must persist changed_file_hashes map'
+  );
+  assert.equal(
+    childReceipt.changed_file_hashes['core/auth.mjs'],
+    expectedAuthHash,
+    'changed_file_hashes["core/auth.mjs"] must match exact SHA-256 hex digest of wtChild/core/auth.mjs'
+  );
+
+  // 2. Commit core/auth.mjs in wtChild
+  gitIn(wtChild, ['add', 'core/auth.mjs']);
+  gitIn(wtChild, ['commit', '-m', 'feat: codex auth logic']);
+
+  // 3. Negative isolation BEFORE merge: unrelated sibling with different content & unmerged parent must NOT match
+  fs.writeFileSync(
+    path.join(wtUnrelated, 'core', 'auth.mjs'),
+    'export const auth = 999;\n// unrelated sibling edit\n',
+    'utf8'
+  );
+  const unrelatedOverlap = detectCodexAuthoredOverlap({
+    stateDir: sb.stateDir,
+    gitRoot: wtUnrelated,
+    changedRelPaths: ['core/auth.mjs'],
+    now: now + 1_000,
+  });
+  assert.equal(unrelatedOverlap.matched, false, 'unrelated unmerged sibling must NOT match child Codex telemetry');
+
+  const preMergeParentOverlap = detectCodexAuthoredOverlap({
+    stateDir: sb.stateDir,
+    gitRoot: wtParent,
+    changedRelPaths: ['core/auth.mjs'],
+    now: now + 1_000,
+  });
+  assert.equal(preMergeParentOverlap.matched, false, 'wtParent BEFORE merge must NOT match unmerged child telemetry');
+
+  // 4. No-ff merge into wtParent + remove wtChild -> detectCodexAuthoredOverlap MUST match
+  gitIn(wtParent, ['merge', '--no-ff', 'feat/dual-codex', '-m', "Merge branch 'feat/dual-codex'"]);
+  gitIn(mainDir, ['worktree', 'remove', '--force', wtChild]);
+  assert.equal(fs.existsSync(wtChild), false, 'wtChild directory must be removed');
+
+  const mergedOverlap = detectCodexAuthoredOverlap({
+    stateDir: sb.stateDir,
+    gitRoot: wtParent,
+    changedRelPaths: ['core/auth.mjs'],
+    now: now + 2_000,
+  });
+  assert.equal(mergedOverlap.matched, true, 'wtParent after no-ff merge & child removal must match Codex authorship');
+  assert.ok(mergedOverlap.matchedFiles.includes('core/auth.mjs'));
+  assert.ok(mergedOverlap.jobIds.includes(childRun.job_id));
+
+  // 5. Post-merge 1-line parent tweak (changes SHA-256!) -> STILL matches via verified merge-commit history
+  fs.appendFileSync(path.join(wtParent, 'core', 'auth.mjs'), '// parent post-merge tweak\n', 'utf8');
+  assert.notEqual(
+    sha256HexFile(path.join(wtParent, 'core', 'auth.mjs')),
+    expectedAuthHash,
+    'parent tweak must change file SHA-256'
+  );
+  const tweakedOverlap = detectCodexAuthoredOverlap({
+    stateDir: sb.stateDir,
+    gitRoot: wtParent,
+    changedRelPaths: ['core/auth.mjs'],
+    now: now + 3_000,
+  });
+  assert.equal(tweakedOverlap.matched, true, 'post-merge 1-line parent tweak must STILL match via merge-commit history');
+  assert.ok(tweakedOverlap.matchedFiles.includes('core/auth.mjs'));
+  assert.ok(tweakedOverlap.jobIds.includes(childRun.job_id));
+
+  // 6. Squash / cherry-pick transfer (no merge commit) -> matches via changed_file_hashes cryptographic match
+  gitIn(mainDir, ['worktree', 'add', '-b', 'feat/dual-squash', wtSquashRaw, 'feat/dual-parent']);
+  const wtSquash = realNative(wtSquashRaw);
+  const squashBody = 'export const squashToken = "codex-squash-exact-v1";\n';
+  const squashRun = await runCodexExec(
+    { cwd: wtSquash, prompt: 'Add core/squash.mjs', owned_files: ['core/squash.mjs'], ephemeral: true },
+    {
+      homeDir: sb.homeDir,
+      codexHome: sb.codexHome,
+      stateDir: sb.stateDir,
+      tmpBaseDir: sb.tmpReal,
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+      now: () => now + 3_500,
+      ...makeFakeExecRunner({ writeFiles: { 'core/squash.mjs': squashBody }, pid: 79412 }),
+    }
+  );
+  assert.equal(squashRun.ok, true);
+  assert.ok(squashRun.changed_files.includes('core/squash.mjs'));
+
+  // Commit in wtSquash so feat/dual-squash diverges (NOT an ancestor of wtParent HEAD), copy exact bytes, remove wtSquash
+  gitIn(wtSquash, ['add', 'core/squash.mjs']);
+  gitIn(wtSquash, ['commit', '-m', 'feat: codex squash candidate']);
+  fs.writeFileSync(
+    path.join(wtParent, 'core', 'squash.mjs'),
+    fs.readFileSync(path.join(wtSquash, 'core', 'squash.mjs'))
+  );
+  gitIn(mainDir, ['worktree', 'remove', '--force', wtSquash]);
+  assert.equal(fs.existsSync(wtSquash), false, 'wtSquash directory must be removed');
+
+  const squashOverlap = detectCodexAuthoredOverlap({
+    stateDir: sb.stateDir,
+    gitRoot: wtParent,
+    changedRelPaths: ['core/squash.mjs'],
+    now: now + 4_000,
+  });
+  assert.equal(
+    squashOverlap.matched,
+    true,
+    'squash/cherry-pick byte transfer without merge commit must match via changed_file_hashes'
+  );
+  assert.ok(squashOverlap.matchedFiles.includes('core/squash.mjs'));
+  assert.ok(squashOverlap.jobIds.includes(squashRun.job_id));
+});
+
+test('Wave 4B.2: Full zero-mock Dual-Lane producer->consumer seam chain (child codex_exec -> merge -> remove child -> preflight/quota/proposal -> collectStudioOverview -> Remote & Desktop UI)', async (t) => {
+  const sb = makeTempEnv('codex-w4b2-');
+  t.after(sb.cleanup);
+
+  const pluginsDir = path.join(sb.root, 'plugins');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+  fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+
+  const now = Date.parse('2026-12-14T05:30:00.000Z');
+  const cid = '22222222-4b02-4333-8444-555555555555';
+
+  fs.writeFileSync(
+    sb.prefsFile,
+    JSON.stringify({
+      schemaVersion: 3,
+      codexPluginEnabled: true,
+      codexExecEnabled: true,
+      opusGateMode: 'semi',
+      opusGateModel: 'split',
+      opusGateMinQuota5hPct: 20,
+      opusGateMinQuotaWeeklyPct: 15,
+      opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
+    }),
+    'utf8'
+  );
+  // Healthy Gemini pool (74%/69%) + low Claude pool (10%/10%) proves Carbon evaluates Gemini pool, not Claude
+  fs.writeFileSync(
+    sb.quotaStateFile,
+    JSON.stringify({
+      schema: 1,
+      updatedAt: now - 10_000,
+      claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 },
+      gemini: { fiveHourRemainingPct: 74, weeklyRemainingPct: 69 },
+      codex: { fiveHourRemainingPct: 92, weeklyRemainingPct: 91 },
+    }),
+    'utf8'
+  );
+
+  // Real temp repo: mainDir -> wtParent (feat/seam-parent) -> wtChild (feat/seam-codex)
+  const mainDirRaw = path.join(sb.root, 'main-seam');
+  const wtParentRaw = path.join(sb.root, 'wt-seam-parent');
+  const wtChildRaw = path.join(sb.root, 'wt-seam-codex');
+  fs.mkdirSync(path.join(mainDirRaw, 'core', 'daemon'), { recursive: true });
+  fs.mkdirSync(path.join(mainDirRaw, 'ui'), { recursive: true });
+  gitIn(mainDirRaw, ['init', '-b', 'main']);
+  fs.writeFileSync(path.join(mainDirRaw, 'core', 'daemon', 'seam.mjs'), 'export const seam = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(mainDirRaw, 'ui', 'seam.mjs'), 'export const uiSeam = 1;\n', 'utf8');
+  gitIn(mainDirRaw, ['add', '.']);
+  gitIn(mainDirRaw, ['commit', '-m', 'init']);
+
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/seam-parent', wtParentRaw, 'main']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/seam-codex', wtChildRaw, 'feat/seam-parent']);
+
+  const mainDir = realNative(mainDirRaw);
+  const wtParent = realNative(wtParentRaw);
+  const wtChild = realNative(wtChildRaw);
+
+  // 1. Producer: runCodexExec in wtChild modifying core/daemon/seam.mjs, commit, no-ff merge into wtParent, remove wtChild
+  const seamExec = await runCodexExec(
+    { cwd: wtChild, prompt: 'Implement core/daemon/seam.mjs', owned_files: ['core/daemon/seam.mjs'], ephemeral: true },
+    {
+      homeDir: sb.homeDir,
+      codexHome: sb.codexHome,
+      stateDir: sb.stateDir,
+      tmpBaseDir: sb.tmpReal,
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+      now: () => now,
+      ...makeFakeExecRunner({
+        writeFiles: { 'core/daemon/seam.mjs': 'export const seam = 2;\nexport const dualLane = true;\n' },
+        pid: 79421,
+      }),
+    }
+  );
+  assert.equal(seamExec.ok, true);
+  assert.ok(seamExec.changed_files.includes('core/daemon/seam.mjs'));
+
+  gitIn(wtChild, ['add', 'core/daemon/seam.mjs']);
+  gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']);
+  gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
+  gitIn(mainDir, ['worktree', 'remove', '--force', wtChild]);
+  assert.equal(fs.existsSync(wtChild), false);
+
+  // Parent also touches ui/seam.mjs in wtParent (realistic Dual-Lane mix)
+  fs.writeFileSync(path.join(wtParent, 'ui', 'seam.mjs'), 'export const uiSeam = 2;\n', 'utf8');
+
+  // 2. Hook preflight + quota + proposal write in semi + split mode
+  const envOpts = {
+    stateDir: sb.stateDir,
+    conversationsDir: sb.conversationsDir,
+    proposalsDir: sb.proposalsDir,
+    pluginDataDir: sb.pluginDataDir,
+    studioPrefsFile: sb.prefsFile,
+    quotaStateFile: sb.quotaStateFile,
+    now: now + 2_000,
+  };
+  const preRes = evaluatePreflight(
+    {
+      kind: 'risk',
+      files: 'core/daemon/seam.mjs,ui/seam.mjs',
+      cid,
+      cwd: wtParent,
+      model: 'gemini-4-neon-xhigh',
+    },
+    envOpts
+  );
+  assert.equal(preRes.action, 'propose');
+  assert.equal(preRes.reviewerModel, 'carbon');
+  assert.equal(preRes.authorOverride, 'codex_authored');
+  assert.equal(preRes.codexAuthored, true);
+  assert.ok(Array.isArray(preRes.codexAuthoredFiles) && preRes.codexAuthoredFiles.includes('core/daemon/seam.mjs'));
+  assert.equal(preRes.quotaPool, 'gemini');
+  assert.equal(fs.existsSync(path.join(sb.proposalsDir, `${cid}.json`)), true, 'preflight must write proposal file');
+
+  // 3. Daemon -> Remote Bridge collectStudioOverview consuming the written proposal file
+  const daemonOpts = {
+    stateDir: sb.stateDir,
+    conversationsDir: sb.conversationsDir,
+    proposalsDir: sb.proposalsDir,
+    quotaStateFile: sb.quotaStateFile,
+    studioPrefsFile: sb.prefsFile,
+    pluginsDir,
+    now: now + 3_000,
+  };
+  const overview = await collectStudioOverview(
+    { cascadeId: cid },
+    {
+      authorizedDirs: [],
+      nativeProjectsDir: path.join(sb.root, 'native-projects'),
+      convWtDir: path.join(sb.root, 'conv-wt'),
+      conversationsDir: sb.conversationsDir,
+      studioPrefsFile: sb.prefsFile,
+      collectUsageStatsAsync: async () => ({ days: [] }),
+      quotaOpts: { quotaStateFile: sb.quotaStateFile },
+      opusOpts: daemonOpts,
+      getAutoCompactStatus: () => ({ pluginInstalled: false, request: null }),
+      getAnchorsStatus: () => ({ pluginInstalled: false, compactionCount: 0, handoffRecommended: false, proposals: [] }),
+      parseConversationMetrics: () => ({ hasData: false }),
+      now: now + 3_000,
+    }
+  );
+  const bridgeProp = overview.activeCascade?.opusGate?.proposal;
+  assert.ok(bridgeProp, 'collectStudioOverview must expose written proposal');
+  assert.equal(bridgeProp.reviewerModel, 'carbon');
+  assert.equal(bridgeProp.effectiveModel, 'carbon');
+  assert.equal(bridgeProp.authorOverride, 'codex_authored');
+  assert.equal(bridgeProp.codexAuthored, true);
+  assert.ok(bridgeProp.codexAuthoredFiles.includes('core/daemon/seam.mjs'));
+  assert.equal(bridgeProp.quotaPool, 'gemini');
+  assert.equal(bridgeProp.gemini5hPct, 74);
+  assert.equal(bridgeProp.geminiWeeklyPct, 69);
+
+  // 4. Remote PWA JSDOM renderOpusGateBanner
+  const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', {
+    url: 'https://remote.example.test/',
+  });
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const host = dom.window.document.getElementById('opus');
+    const picked = [];
+    renderOpusGateBanner(host, {
+      opusGate: { enabled: true, proposal: bridgeProp },
+      canWrite: true,
+      online: true,
+      studioPrefs: overview.studioPrefs,
+      quota: overview.quota,
+      onReview: (_p, m) => picked.push(m),
+      onDismiss: () => {},
+    });
+    assert.equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High');
+    assert.equal(
+      host.querySelector('.rc-pill')?.getAttribute('data-tone'),
+      'info',
+      'Carbon must evaluate healthy Gemini pool (74%/69%), not low Claude pool (10%/10%)'
+    );
+    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/);
+    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
+    assert.doesNotMatch(host.querySelector('.rc-opus-alt-btn').textContent, /Codex/);
+    host.querySelector('.rc-opus-review-btn').click();
+    host.querySelector('.rc-opus-alt-btn').click();
+    assert.deepEqual(picked, ['carbon', 'opus']);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+
+  // 5. Desktop Autonomy Pill ViewModel
+  const desktopVm = resolveAutonomyPillViewModel({
+    cid,
+    isZh: true,
+    prefs: overview.studioPrefs,
+    review: {
+      configuredModel: 'split',
+      defaultModel: 'opus',
+      quotaState: overview.quota,
+      proposal: bridgeProp,
+    },
+  });
+  assert.equal(desktopVm.state, 'review');
+  assert.equal(desktopVm.tone, 'review', 'Desktop Carbon pill must use healthy Gemini pool, not low Claude');
+  assert.equal(desktopVm.reviewerModel, 'carbon');
+  assert.equal(desktopVm.reviewerLabel, 'Carbon');
+  assert.equal(desktopVm.alternateReviewerModel, 'opus');
+  assert.equal(desktopVm.quotaPool, 'gemini');
+  assert.equal(desktopVm.quotaBlocked, false);
+  assert.match(desktopVm.quotaText, /Gemini 5h 74%.*69%/);
 });

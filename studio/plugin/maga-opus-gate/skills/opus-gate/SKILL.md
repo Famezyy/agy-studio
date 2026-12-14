@@ -11,9 +11,9 @@ Choose `opus`, `codex`, or `split` with `opusGateModel`. Opus uses Claude Opus 5
 
 Apply the first matching rule.
 
-1. Send deadlocks to `review-opus` for arbitration, even on Codex-authored diffs. This includes two consecutive `REVISE` verdicts, `codexEscalationRequired`, or an explicit `overrideModel: "opus"`.
+1. Send deadlocks to `review-opus` for arbitration, even on Codex-authored or mixed dual-lane diffs. This includes `>= 2` consecutive non-Opus `REVISE` verdicts (tracked symmetrically for both `codex_review` and `review-carbon` via `clearGateState`), `codexEscalationRequired`, or an explicit `overrideModel: "opus"`.
 2. Send `plan`, `architect`, `brainstorm`, `ui-review`, and UI-only `risk` changes to `review-opus`.
-3. For Codex-authored code, use an independent read-only `review-carbon` worker via `swarm` with `gemini-4-carbon-high` (Gemini 4 Carbon High). This applies to `risk`, `debug`, `diff`, `release`, and `code_audit`, plus `review` or `stop` with audit subtype `diff`, `release`, `code_audit`, or `risk`.
+3. For Codex-authored code — including mixed dual-lane diffs containing merged Codex-authored code — use an independent read-only `review-carbon` worker via `swarm` with `gemini-4-carbon-high` (Gemini 4 Carbon High) as the **sole authoritative reviewer** (preventing parallel reviewer baseline races). This applies to `risk`, `debug`, `diff`, `release`, and `code_audit`, plus `review` or `stop` with audit subtype `diff`, `release`, `code_audit`, or `risk`.
 4. Send all other code diffs to `codex_review`. Generic `review` and `stop` checkpoints without a code audit subtype use Opus.
 
 Resolve the reviewer before checking the parent model. Gemini Neon and Carbon coordinators can dispatch `review-carbon`. An Opus parent skips Opus and Carbon checkpoints and remains eligible for Codex review.
@@ -43,7 +43,7 @@ Resolve the reviewer before checking the parent model. Gemini Neon and Carbon co
      - `"run_swarm"` → Proceed to **Steps 1–4** using the returned `recommendedModelId` and `workerName` (or `codex_review` directly when `dispatchTool === "codex_review"`).
 
 1. **Live Quota Check (Hook & Semantic Auto Paths Only)**:
-   - For `review-opus` and `review-carbon`, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for the selected model. Check the Claude pool for Opus and the Gemini pool for Carbon.
+   - For `review-opus` and `review-carbon`, always call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for the selected model (never skip based on a global timestamp). Check the Claude pool for Opus and the Gemini pool for Carbon.
    - **Strict No Auto-Substitution** applies to all three reviewers. Pause automatic review and show the manual dock pill if the selected Claude or Gemini pool is below either configured floor (defaults of 20% for five hours and 15% weekly). For Codex, pause at 0% in either window. Keep the selected reviewer even if another pool has quota.
 
 2. **Spawn or reuse one model-scoped worker**
@@ -81,7 +81,7 @@ Resolve the reviewer before checking the parent model. Gemini Neon and Carbon co
      - **NEVER `kill` `review-opus` or `review-carbon` on `HOLD` / `REVISE` or mid-task checkpoints!** Keep the `waiting` reviewer alive across P0/P1 fix-ups and multi-stage checkpoints within the same conversation, waking it with only the concise fix diff delta via `post_message` so prompt cache stays hot.
      - **`swarm{action: "kill"}` NEVER approves a gate**: killing a worker only clears active worker tracking and does **not** advance `lastAudited*` baselines.
    - **Explicit Verdict Clear (`--clear --verdict`)**:
-     - Record non-approving outcomes without advancing baselines (`REVISE` / `HOLD` / `CHALLENGE`):
+     - Record non-approving outcomes without advancing baselines (`REVISE` / `HOLD` / `CHALLENGE`; `clearGateState` tracks consecutive `REVISE` verdicts symmetrically for both `review-carbon` and `codex_review` to trigger `review-opus` deadlock arbitration at `>= 2`):
        ```bash
        node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --clear --cid "<Conversation ID>" --dir "<active worktree path>" --verdict <REVISE|HOLD|CHALLENGE>
        ```
