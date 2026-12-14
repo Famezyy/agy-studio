@@ -2,7 +2,7 @@
  * Direct-click & dismiss action dispatcher for on-demand `#agy-autonomy-pill`.
  */
 import { getActiveRouteCid } from '../../core/env.mjs';
-import { normalizeReviewerModel } from '../opus-gate-pill.mjs';
+import { normalizeConcreteReviewerModel, normalizeReviewerModel } from '../opus-gate-pill.mjs';
 
 export function createAutonomyActions({
   resumeController,
@@ -63,9 +63,13 @@ export function createAutonomyActions({
         return true;
       }
       case 'review': {
-        const cfgModel = snap?.prefs?.opusGateModel;
-        const modelOverride = cfgModel === 'split' ? null : normalizeReviewerModel(cfgModel, 'opus');
-        void Promise.resolve(reviewController?.runReview?.(snap?.review?.proposal?.kind || 'review', modelOverride)).then((ok) => {
+        const cfgModel = String(snap?.prefs?.opusGateModel || snap?.review?.configuredModel || '').trim().toLowerCase();
+        const prop = snap?.review?.proposal || null;
+        const concreteModel =
+          normalizeConcreteReviewerModel(vm.reviewerModel) ||
+          normalizeConcreteReviewerModel(prop?.reviewerModel || prop?.effectiveModel || prop?.model);
+        const modelOverride = !cfgModel || cfgModel === 'split' ? concreteModel || null : normalizeReviewerModel(cfgModel, 'opus');
+        void Promise.resolve(reviewController?.runReview?.(prop?.kind || 'review', modelOverride)).then((ok) => {
           if (ok === false) notifyFailure(tr('发起审查失败，请确认当前对话空闲且服务在线', 'Failed to start review'));
         });
         return true;

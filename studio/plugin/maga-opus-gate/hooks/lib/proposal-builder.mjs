@@ -207,7 +207,14 @@ export function buildProposalRecord({
     recommendedTier: 'high',
     quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
-    ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] } : {}),
+    ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
+    ...(quotaPolicy.codexAuthored === true || quotaPolicy.authorOverride === 'codex_authored'
+      ? { codexAuthored: true, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
+      : {}),
+    ...(conv?.codexEscalationRequired === true ? { codexEscalationRequired: true } : {}),
+    ...(Number(conv?.consecutiveCodexRevises || 0) >= 2
+      ? { consecutiveCodexRevises: Number(conv.consecutiveCodexRevises) }
+      : {}),
     downgradedTo: null,
     useFallback: false,
     fallbackModel: null,

@@ -1,6 +1,6 @@
 /**
  * Daemon-side Opus Gate Service:
- * - Persists sanitized dual-pool quota snapshots (`quota-state.json`) synced from UI
+ * - Persists sanitized reviewer quota snapshots (`quota-state.json`) synced from UI
  * - Reads/CAS-dismisses per-conversation Opus checkpoint proposals (`opus-gate-proposals/<cid>.json`)
  * - Builds compact, evidence-first Swarm briefs
  * - Idempotently syncs/removes the native `maga-opus-gate` Antigravity plugin
@@ -333,30 +333,11 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   const primaryLive = evaluateLivePoolQuota(prefs, quotaState, primaryConcrete);
   let proposal = rawProp;
   if (rawProp) {
-    const propConcrete = normalizeConcreteReviewerModel(rawProp.reviewerModel);
     const proposalReviewer =
       configuredModel === 'split'
-        ? propConcrete ||
-          resolveCheckpointReviewer('split', rawProp.kind || 'review', { auditSubtype: rawProp.auditSubtype })
+        ? resolveCheckpointReviewer('split', rawProp.kind || 'review', rawProp)
         : configuredModel;
-    const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer);
-    const isCodex = live.reviewerModel === 'codex';
-    const hasLivePool = live.fiveHourPct !== null || live.weeklyPct !== null;
-    const pool5hPct =
-      live.fiveHourPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
-      (!isCodex ? rawProp.claude5hPct : null) ??
-      null;
-    const poolWeeklyPct =
-      live.weeklyPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
-      (!isCodex ? rawProp.claudeWeeklyPct : null) ??
-      null;
-    const quotaBlocked = hasLivePool
-      ? live.quotaBlocked
-      : rawProp.quotaPool === live.quotaPool
-        ? Boolean(rawProp.quotaBlocked)
-        : false;
+    const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer, rawProp);
     proposal = {
       ...rawProp,
       escalationRung: Number(rawProp.escalationRung || 0),
@@ -369,16 +350,17 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       recommendedModelId: live.recommendedModelId,
       recommendedTier: 'high',
       workerName: live.workerName,
+      dispatchTool: live.dispatchTool,
       quotaPool: live.quotaPool,
-      pool5hPct,
-      poolWeeklyPct,
+      pool5hPct: live.fiveHourPct,
+      poolWeeklyPct: live.weeklyPct,
       claude5hPct: quotaState?.claude?.fiveHourRemainingPct ?? rawProp.claude5hPct ?? null,
       claudeWeeklyPct: quotaState?.claude?.weeklyRemainingPct ?? rawProp.claudeWeeklyPct ?? null,
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       codex5hPct: quotaState?.codex?.fiveHourRemainingPct ?? rawProp.codex5hPct ?? null,
       codexWeeklyPct: quotaState?.codex?.weeklyRemainingPct ?? rawProp.codexWeeklyPct ?? null,
-      quotaBlocked,
+      quotaBlocked: live.quotaBlocked,
       useFallback: false,
       fallbackAvailable: false,
       fallbackModel: null,
@@ -476,6 +458,15 @@ const REVIEWER_MODELS = Object.freeze({
     pool: 'claude',
     poolLabel: 'Claude',
   }),
+  carbon: Object.freeze({
+    key: 'carbon',
+    modelId: 'gemini-4-carbon-high',
+    workerName: 'review-carbon',
+    label: 'Gemini 4 Carbon (High)',
+    shortLabel: 'Carbon High',
+    pool: 'gemini',
+    poolLabel: 'Gemini',
+  }),
   codex: Object.freeze({
     key: 'codex',
     modelId: 'codex-cli',
@@ -490,6 +481,7 @@ const REVIEWER_MODELS = Object.freeze({
 const SPLIT_CODEX_KINDS = new Set(['risk', 'debug', 'diff', 'release', 'code_audit']);
 const SPLIT_OPUS_KINDS = new Set(['plan', 'brainstorm', 'architect', 'ui-review']);
 const SPLIT_CODEX_SUBTYPES = new Set(['diff', 'release', 'code_audit', 'risk']);
+const UI_ONLY_EXT_RE = /\.(?:css|scss|sass|less|styl|tsx|jsx|vue|svelte|html)$/i;
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -499,64 +491,67 @@ export function normalizeReviewerModel(raw, fallback = 'opus') {
   return fallback === 'codex' || fallback === 'split' ? fallback : 'opus';
 }
 
-function normalizeConcreteReviewerModel(raw) {
-  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'codex') return 'codex';
-  if (s === 'opus' || s === 'carbon') return 'opus';
-  return '';
+export function normalizeConcreteReviewerModel(raw) {
+  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return Object.hasOwn(REVIEWER_MODELS, key) ? key : '';
+}
+
+function isCodexDeadlock(state) {
+  return state?.codexEscalationRequired === true || state?.consecutiveCodexRevises >= 2;
 }
 
 export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts = {}) {
   const mode = normalizeReviewerModel(configuredModel, 'opus');
   if (mode !== 'split') return mode;
+  const override = normalizeConcreteReviewerModel(opts?.overrideModel);
+  if (override === 'opus' || isCodexDeadlock(opts)) return 'opus';
   const k = typeof kind === 'string' ? kind.trim().toLowerCase() : 'review';
-  if (SPLIT_CODEX_KINDS.has(k)) return opts?.codexAuthored === true ? 'opus' : 'codex';
   if (SPLIT_OPUS_KINDS.has(k)) return 'opus';
+  if (k === 'risk' && Array.isArray(opts?.changedRelPaths)) {
+    const paths = opts.changedRelPaths.map((p) => String(p || '').trim()).filter(Boolean);
+    if (paths.length && paths.every((p) => UI_ONLY_EXT_RE.test(p))) return 'opus';
+  }
+  if (override) return override;
+  // Older split proposals recorded Opus alongside the authorship marker.
+  if (opts?.authorOverride === 'codex_authored') return 'carbon';
+  const concrete =
+    normalizeConcreteReviewerModel(opts?.reviewerModel) || normalizeConcreteReviewerModel(opts?.effectiveModel);
+  if (concrete) return concrete;
   const rawSubtype = typeof opts === 'string' ? opts : opts?.auditSubtype;
   const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
-  if ((k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype)) {
-    return opts?.codexAuthored === true ? 'opus' : 'codex';
+  const codeAudit = (k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype);
+  if (SPLIT_CODEX_KINDS.has(k) || codeAudit) {
+    return opts?.codexAuthored === true ? 'carbon' : 'codex';
   }
   return 'opus';
 }
 
 export function resolveReviewerSpec(rawModel, kind = 'review', opts = {}) {
-  return REVIEWER_MODELS[resolveCheckpointReviewer(rawModel, kind, opts)] || REVIEWER_MODELS.opus;
+  const key = normalizeConcreteReviewerModel(rawModel) || resolveCheckpointReviewer(rawModel, kind, opts);
+  return REVIEWER_MODELS[key] || REVIEWER_MODELS.opus;
 }
 
-function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, kind = 'review', opts = {}) {
-  const spec = resolveReviewerSpec(reviewerKey, kind, opts);
-  if (spec.key === 'codex') {
-    const codexPool = quotaState?.codex || null;
-    const fiveHourPct = codexPool?.fiveHourRemainingPct ?? null;
-    const weeklyPct = codexPool?.weeklyRemainingPct ?? null;
-    const quotaBlocked =
-      (fiveHourPct !== null && fiveHourPct <= 0) ||
-      (weeklyPct !== null && weeklyPct <= 0);
-    return {
-      reviewerModel: spec.key,
-      recommendedModelId: spec.modelId,
-      recommendedTier: 'high',
-      workerName: spec.workerName,
-      quotaPool: spec.pool,
-      fiveHourPct,
-      weeklyPct,
-      quotaBlocked,
-    };
-  }
-  const poolObj = quotaState?.[spec.pool] || null;
-  const fiveHourPct = poolObj?.fiveHourRemainingPct ?? null;
-  const weeklyPct = poolObj?.weeklyRemainingPct ?? null;
+function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal = null) {
+  const spec = resolveReviewerSpec(reviewerKey);
+  const pool = quotaState?.[spec.pool];
+  const samePool = proposal?.quotaPool === spec.pool;
+  const fiveHourPct =
+    pool?.fiveHourRemainingPct ?? (samePool ? proposal.pool5hPct : null) ?? proposal?.[`${spec.pool}5hPct`] ?? null;
+  const weeklyPct =
+    pool?.weeklyRemainingPct ?? (samePool ? proposal.poolWeeklyPct : null) ?? proposal?.[`${spec.pool}WeeklyPct`] ?? null;
   const min5h = Number(prefs?.opusGateMinQuota5hPct ?? 20);
   const minWeekly = Number(prefs?.opusGateMinQuotaWeeklyPct ?? 15);
-  const quotaBlocked =
-    (fiveHourPct !== null && fiveHourPct < min5h) ||
-    (weeklyPct !== null && weeklyPct < minWeekly);
+  const quotaBlocked = fiveHourPct === null && weeklyPct === null
+    ? samePool && Boolean(proposal.quotaBlocked)
+    : spec.key === 'codex'
+      ? (fiveHourPct !== null && fiveHourPct <= 0) || (weeklyPct !== null && weeklyPct <= 0)
+      : (fiveHourPct !== null && fiveHourPct < min5h) || (weeklyPct !== null && weeklyPct < minWeekly);
   return {
     reviewerModel: spec.key,
     recommendedModelId: spec.modelId,
     recommendedTier: 'high',
     workerName: spec.workerName,
+    dispatchTool: spec.key === 'codex' ? 'codex_review' : 'swarm',
     quotaPool: spec.pool,
     fiveHourPct,
     weeklyPct,
@@ -600,24 +595,21 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const payloadModelNorm =
-    payload?.model !== undefined && payload?.model !== null && String(payload.model).trim()
-      ? normalizeReviewerModel(payload.model, configuredModel)
-      : '';
-  let selectedModel;
-  if (payloadModelNorm === 'opus' || payloadModelNorm === 'codex') {
-    selectedModel = payloadModelNorm;
-  } else if (payloadModelNorm === 'split' || configuredModel === 'split') {
-    const propConcrete =
-      !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase()
-        ? normalizeConcreteReviewerModel(prop?.reviewerModel)
-        : '';
-    selectedModel = propConcrete || resolveCheckpointReviewer('split', kind, { auditSubtype });
-  } else {
-    selectedModel = configuredModel;
-  }
+  const matchingProp = !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase() ? prop : null;
+  // Carbon is a concrete split reviewer. Legacy standalone Carbon requests still migrate to Opus.
+  const requested = normalizeConcreteReviewerModel(payload?.model);
+  const mode = configuredModel === 'split' ? 'split' : normalizeReviewerModel(payload?.model, configuredModel);
+  const selectedModel = resolveCheckpointReviewer(mode, kind, {
+    ...matchingProp,
+    auditSubtype,
+    codexEscalationRequired: isCodexDeadlock(matchingProp) || isCodexDeadlock(payload),
+    overrideModel: payload?.overrideModel || matchingProp?.overrideModel || requested,
+    authorOverride: matchingProp?.authorOverride || payload?.authorOverride,
+    codexAuthored: matchingProp?.codexAuthored === true || payload?.codexAuthored === true,
+    changedRelPaths: matchingProp?.changedRelPaths || payload?.changedRelPaths,
+  });
   const spec = resolveReviewerSpec(selectedModel);
-  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel);
+  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel, matchingProp);
   const recommendedTier = 'high';
   const recommendedModelId = spec.modelId;
 
@@ -803,6 +795,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     reviewerModel: spec.key,
     effectiveModel: spec.key,
     workerName: spec.workerName,
+    dispatchTool: liveSelected.dispatchTool,
     quotaPool: spec.pool,
     recommendedTier,
     recommendedModelId,

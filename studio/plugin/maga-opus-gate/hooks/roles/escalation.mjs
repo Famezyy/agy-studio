@@ -1,20 +1,28 @@
 import fs from 'node:fs';
 import { detectLandingAction, isHighRiskPath, normalizeRelPath, readJsonSafe, resolveEffectiveGitRoot } from '../lib/git-landing.mjs';
 import { consumePreInvocationEscalationHint, recordCommandFailure, recordCommandSuccess, syncEscalationFromTranscript } from '../lib/escalation.mjs';
-import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal } from '../lib/proposal-builder.mjs';
-import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
+import { detectCodexAuthoredOverlap, dismissProposalIfActive, getProposalPath, persistConvState, publishProposal } from '../lib/proposal-builder.mjs';
+import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 
 function handleRung2Proposal(ctx, escRes) {
-  const { payload, opusReviewEnabled, prefs, proposalsDir, cid, quota, conv, now, repoPolicy } = ctx;
+  const { payload, opusReviewEnabled, prefs, stateDir, proposalsDir, cid, quota, conv, now, repoPolicy } = ctx;
   if (!opusReviewEnabled || !prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
   const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
   if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { kind: 'debug', currentModelName: payload.modelName });
-  if (isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) return;
   const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-  const highRiskFiles = conv.touchedAbsFiles
-    .map((p) => normalizeRelPath(p, gitRoot) || p)
-    .filter((rel) => isHighRiskPath(rel, repoPolicy)).slice(0, 10);
+  const changedRelPaths = conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p);
+  const codexOverlap = prefs.opusGateModel === 'split'
+    ? detectCodexAuthoredOverlap({ stateDir, gitRoot, changedRelPaths, now })
+    : null;
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
+    kind: 'debug',
+    currentModelName: payload.modelName,
+    codexAuthored: codexOverlap?.matched,
+    codexAuthoredFiles: codexOverlap?.matchedFiles,
+    ...(prefs.opusGateModel === 'split' && isCodexDeadlock(conv) ? { overrideModel: 'opus' } : {}),
+  });
+  if (isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) return;
+  const highRiskFiles = changedRelPaths.filter((rel) => isHighRiskPath(rel, repoPolicy)).slice(0, 10);
   publishProposal(proposalsDir, cid, {
     kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
     reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,

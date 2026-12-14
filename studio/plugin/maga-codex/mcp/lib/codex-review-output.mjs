@@ -1,5 +1,5 @@
 /**
- * AGY Studio Codex Review Output Helpers — Failure Classification, Redacted Sidecar Reports & Pruning.
+ * Codex Output Helpers — Failure Classification, Redacted Sidecar Reports & Pruning.
  * Pure Node built-ins + sibling ./codex-policy.mjs only (I5 standalone plugin invariant).
  */
 import crypto from 'node:crypto';
@@ -130,9 +130,9 @@ function removeFileQuiet(filePath, fsMod) {
 }
 
 function writeReportAtomic0600(filePath, content, fsMod, pathMod, platform) {
-  fsMod.mkdirSync(pathMod.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   try {
+    fsMod.mkdirSync(pathMod.dirname(filePath), { recursive: true });
     fsMod.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     if (platform !== 'win32' && typeof fsMod.chmodSync === 'function') {
       try { fsMod.chmodSync(tmpPath, 0o600); } catch {}
@@ -183,7 +183,7 @@ function pruneReviewReportsDir(reportsDir, { maxFiles = REVIEW_REPORT_MAX_FILES,
   } catch {}
 }
 
-function trimFieldText(value, limit = FIELD_TRUNC_LIMIT) {
+export function trimFieldText(value, limit = FIELD_TRUNC_LIMIT) {
   if (typeof value !== 'string') return value;
   const clean = redactMaskedOutput(value);
   if (clean.length <= limit) return clean;
@@ -200,6 +200,29 @@ function resolveReviewReportsDir(opts = {}) {
   return { reportsDir: pathMod.join(pluginDataDir, REVIEW_REPORTS_SUBDIR), pathMod, platform };
 }
 
+/** Persist the complete report before shortening any inline fields. */
+export function writeRedactedReport(result, opts = {}, prefix = '') {
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
+  const nowMs = typeof opts.now === 'function' ? Number(opts.now()) : (Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now());
+  const { reportsDir, pathMod, platform } = resolveReviewReportsDir(opts);
+  const rawJobId = String(result.job_id || opts.jobId || `cdx-${crypto.randomBytes(4).toString('hex')}`).trim();
+  const safeJobId = (prefix + rawJobId).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '') || `cdx-${crypto.randomBytes(4).toString('hex')}`;
+  const fullReportPath = pathMod.join(reportsDir, `${safeJobId}.json`);
+
+  const redactedFullJson = redactMaskedOutput(JSON.stringify(result, null, 2));
+  const wroteReport = writeReportAtomic0600(fullReportPath, `${redactedFullJson}\n`, fsMod, pathMod, platform);
+  if (!wroteReport) return null;
+  pruneReviewReportsDir(reportsDir, {
+    maxFiles: Number.isFinite(opts.maxReportFiles) ? opts.maxReportFiles : REVIEW_REPORT_MAX_FILES,
+    maxAgeMs: Number.isFinite(opts.maxReportAgeMs) ? opts.maxReportAgeMs : REVIEW_REPORT_MAX_AGE_MS,
+    nowMs,
+    keepPath: fullReportPath,
+    fsMod,
+    pathMod,
+  });
+  return fullReportPath;
+}
+
 /**
  * When a successful review/analysis payload exceeds `maxInlineChars` (default 3500) or 5 findings,
  * persist the redacted full JSON report first (0o600 on POSIX, pruned to 64 files / 24h) and return
@@ -214,24 +237,8 @@ export function compactReviewResult(result, opts = {}) {
   const exceedsFindingsCap = Boolean(rawFindings && rawFindings.length > MAX_INLINE_FINDINGS);
   if (!exceedsFindingsCap && JSON.stringify(result).length <= maxInlineChars) return result;
 
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const nowMs = typeof opts.now === 'function' ? Number(opts.now()) : (Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now());
-  const { reportsDir, pathMod, platform } = resolveReviewReportsDir(opts);
-  const rawJobId = String(result.job_id || opts.jobId || `cdx-${crypto.randomBytes(4).toString('hex')}`).trim();
-  const safeJobId = rawJobId.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '') || `cdx-${crypto.randomBytes(4).toString('hex')}`;
-  const fullReportPath = pathMod.join(reportsDir, `${safeJobId}.json`);
-
-  const redactedFullJson = redactMaskedOutput(JSON.stringify(result, null, 2));
-  const wroteReport = writeReportAtomic0600(fullReportPath, `${redactedFullJson}\n`, fsMod, pathMod, platform);
-  if (!wroteReport) return result;
-  pruneReviewReportsDir(reportsDir, {
-    maxFiles: Number.isFinite(opts.maxReportFiles) ? opts.maxReportFiles : REVIEW_REPORT_MAX_FILES,
-    maxAgeMs: Number.isFinite(opts.maxReportAgeMs) ? opts.maxReportAgeMs : REVIEW_REPORT_MAX_AGE_MS,
-    nowMs,
-    keepPath: fullReportPath,
-    fsMod,
-    pathMod,
-  });
+  const fullReportPath = writeRedactedReport(result, opts);
+  if (!fullReportPath) return result;
 
   const trimmed = { ...result };
   let omittedCount = 0;
