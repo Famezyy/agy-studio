@@ -1,4 +1,5 @@
 import { createCodexAdapter } from '../../remote/gateway/codex-adapter.mjs';
+import { createCodexTurns } from '../../remote/gateway/codex-turns.mjs';
 import { createMockCdpServer, pollUntil, seedCodexHomeSqlite } from '../helpers/codex-gateway-fixtures.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -488,7 +489,23 @@ test('resolveDownloadPath whitelists media/project, blocks secrets, and /api/fil
     assert.deepEqual([dlRes.status, dlRes.headers.get('content-type')], [200, 'application/octet-stream']);
     assert.match(dlRes.headers.get('content-disposition'), /^attachment;/i);
     assert.deepEqual([dlRes.headers.get('x-content-type-options'), dlRes.headers.get('content-security-policy')], ['nosniff', "default-src 'none'; sandbox"]);
-  } });
+  }
+  const turns = createCodexTurns({
+    cdpClient: { rpc: async () => ({}) }, threadsById: new Map([['th-1', { id: 'th-1', cwd: projRoot }]]),
+    projectsById: new Map(), activeTurnByThread: new Map(), activeTurnObjByThread: new Map(), pendingTurnStartByThread: new Map(),
+    uploadSubdir: '.agy-codex-uploads', now: Date.now, makeId: () => 'id-1', fail: (code) => Object.assign(new Error(code), { code }),
+    emitDelta: () => {}, withThreadLoaded: async (_id, fn) => fn(), refreshThreadSnapshot: async () => {},
+  });
+  await assert.rejects(
+    () => turns.buildUserInput('th-1', { text: 'attach', uploadedFiles: [{ hostPath: outsideFile, fileName: 'outside.txt', mimeType: 'text/plain' }] }),
+    (e) => e.code === 'file_path_forbidden'
+  );
+  const demotedTicket = await steer('d6', 'file.downloadTicket', { provider: 'codex', cascadeId: 'th-1', filePath: outsideFile });
+  assert.equal(demotedTicket.ok, true);
+  configMod.writeDevices(configMod.readDevices({ remoteDir: gwDir }).map((d) => ({ ...d, role: 'observe' })), { remoteDir: gwDir });
+  const demotedRes = await fetch(`http://127.0.0.1:${gw.port}${demotedTicket.result.url}`);
+  assert.equal(demotedRes.status, 403);
+});
 
 test('codex.project.state rapid burst (30 simultaneous calls) is exempt from write rate limit and adapter serializes setProjectSidebarState', async (t) => {
   const tmpDir = makeTmpDir(t, 'codex-proj-burst-'), codexHome = path.join(tmpDir, 'codex-home'), gwDir = path.join(tmpDir, 'gw');
