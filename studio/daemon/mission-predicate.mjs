@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,10 +79,26 @@ export function computeFailureSignature(rawOutput = '', exitCode = 1) {
   return first ? 'sig_' + createHash('sha1').update(first).digest('hex').slice(0, 12) : 'exit_' + exitCode;
 }
 
-async function git(contract, args) {
-  const result = await execGitAsyncWithRaw(contract.worktreePath, ['-c', 'core.quotePath=false', ...args]);
-  if (!result.ok) throw new Error('git_inspection_failed');
-  return result.stdout;
+const MISSION_GIT_MAX_BUFFER = 32 * 1024 * 1024;
+
+function git(contract, args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', contract.worktreePath, '-c', 'core.quotePath=false', ...args],
+      {
+        timeout: 15_000,
+        maxBuffer: MISSION_GIT_MAX_BUFFER,
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      },
+      (err, stdout) => {
+        if (err) reject(new Error('git_inspection_failed'));
+        else resolve(String(stdout || ''));
+      }
+    );
+  });
 }
 
 async function changedFiles(contract) {
@@ -99,6 +115,7 @@ async function auditChanges(contract) {
   const diff = await git(contract, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', contract.baseSha, '--']);
   return auditTestDiffAntiCheat(diff, {
     readOnlyTestPaths: contract.readOnlyTestPaths,
+    ownedFiles: contract.ownedFiles,
     strictAssertionCount: true,
   });
 }
