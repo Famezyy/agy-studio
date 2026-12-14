@@ -126,8 +126,12 @@ function testCounts(output) {
 
 function runVerifySubprocess(contract) {
   return new Promise((resolve) => {
+    const childEnv = { ...process.env };
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.NODE_TEST_IPC;
     const child = spawn(contract.verifyCommand, {
       cwd: contract.worktreePath,
+      env: childEnv,
       shell: true,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -219,13 +223,14 @@ export async function evaluateMissionDonePredicate(contract, opts = {}) {
 
   run ??= { exitCode: 1 };
   const passCount = Number(run.passCount || 0);
+  const failCount = Number(run.failCount || 0);
   const outputPreview = String(run.outputPreview || '').slice(0, 400);
-  if (run.exitCode === 0 && !run.timedOut) {
+  if (run.exitCode === 0 && !run.timedOut && !(failCount > 0)) {
     return { status: 'landable', passed: true, exitCode: 0, timedOut: false, passCount, failCount: 0, outputPreview };
   }
   return {
-    status: 'incomplete', passed: false, exitCode: Number(run.exitCode ?? 1), timedOut: Boolean(run.timedOut),
-    passCount, failCount: Number(run.failCount || 0), outputPreview,
-    failureSignature: run.failureSignature || computeFailureSignature(run.outputPreview, run.exitCode),
+    status: 'incomplete', passed: false, exitCode: Number(run.exitCode || 1), timedOut: Boolean(run.timedOut),
+    passCount, failCount, outputPreview,
+    failureSignature: run.failureSignature || computeFailureSignature(run.outputPreview, run.exitCode || 1),
   };
 }

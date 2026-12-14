@@ -555,3 +555,82 @@ test('AC3: Zero-progress & quota-floor circuit breakers, LANDABLE transition, an
   );
   assert.equal(landable.mission.state, 'LANDABLE');
 });
+
+test('Zero-mock boundary integration: real verifyCommand subprocess, real git diff anti-cheat, and real sibling worktree collision scan', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-zeromock-');
+  t.after(sb.cleanup);
+
+  // Update test in mainRepo + wtDir to actually import calc() === 42
+  fs.writeFileSync(
+    path.join(sb.wtDir, 'test', 'feature.test.mjs'),
+    'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { calc } from "../src/feature.mjs";\ntest("calc returns 42", () => { assert.equal(calc(), 42); });\n',
+    'utf8'
+  );
+  gitIn(sb.wtDir, ['add', 'test/feature.test.mjs']);
+  gitIn(sb.wtDir, ['commit', '-m', 'lock real acceptance test']);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const cid = '55555555-eeee-4fff-8aaa-555555555555';
+  const opts = {
+    stateDir: sb.stateDir,
+    conversationsDir: sb.conversationsDir,
+    brainDir: sb.brainDir,
+    studioPrefsFile: sb.prefsFile,
+    authorizedDirs: [sb.mainRepo],
+    now: 200_000,
+  };
+
+  await missionMod.armMissionContract(
+    {
+      cid,
+      goal: 'Make real node --test pass with zero mocks',
+      verifyCommand: `"${process.execPath}" --test test/feature.test.mjs`,
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 3,
+    },
+    opts
+  );
+
+  // Sprint 1 launch
+  await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 201_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+
+  // Sprint 1 ends still failing (calc() returns 1 !== 42) -> real subprocess runs and advances to Sprint 2
+  const s2 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 205_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  assert.equal(s2.mission.state, 'RUNNING');
+  assert.equal(s2.mission.currentSprint, 2);
+
+  // Fix src/feature.mjs -> Sprint 2 ends with real subprocess exit 0, real anti-cheat pass, real collision scan 0 -> LANDABLE!
+  fs.writeFileSync(path.join(sb.wtDir, 'src', 'feature.mjs'), 'export const calc = () => 42;\n', 'utf8');
+  const done = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 210_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  assert.equal(done.mission.state, 'LANDABLE');
+});
+
