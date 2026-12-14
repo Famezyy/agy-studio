@@ -31,7 +31,10 @@ import {
   scanTextForSecrets,
   scanUnifiedDiffAddedLines,
 } from '../../studio/plugin/maga-git-workflow/lib/secret-scanner.mjs';
-import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
+import {
+  evaluateT0CommandGuards,
+  recordForceAskTelemetry,
+} from '../../studio/plugin/maga-git-workflow/lib/t0-guards.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 
 test('files-bridge blocks $HOME root dotfiles, UNC/device paths, and non-C: Windows system dirs', (t) => {
@@ -413,4 +416,96 @@ test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even wh
     restore('TEMP', prevTemp);
     restore('TMPDIR', prevTmpdir);
   }
+});
+
+test('t0-guards splits catastrophic kill targets from explicit numeric PGIDs across dedicated vs guarded hosts', (t) => {
+  const tmpState = makeTempDir('agy-t0-pgid-state-', t);
+  const tmpRepo = makeTempDir('agy-t0-pgid-repo-', t);
+  const guardedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'guarded' };
+  const dedicatedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'dedicated' };
+
+  // Dedicated host allows explicit numeric PGIDs >= 2 (e.g. -268219)
+  for (const cmd of [
+    'ssh gpu1 "kill -TERM -- -268219"',
+    'ssh gpu1 "kill -9 -268219"',
+    'ssh gpu1 "kill -- -2"',
+    'ssh gpu1 "kill -- -10"',
+  ]) {
+    assert.equal(evaluateT0CommandGuards(cmd, tmpRepo, {}, dedicatedOpts), null, `Expected dedicated allow for '${cmd}'`);
+    const guardedHit = evaluateT0CommandGuards(cmd, tmpRepo, {}, guardedOpts);
+    assert.equal(guardedHit?.decision, 'force_ask', `Expected guarded force_ask for '${cmd}'`);
+  }
+
+  // Broadcast / system / dynamic-PGID targets MUST STILL block on BOTH dedicated and guarded hosts
+  for (const cmd of [
+    'ssh gpu1 "kill -9 -1"',
+    'ssh gpu1 "kill -9 0"',
+    'ssh gpu1 "kill 0"',
+    'ssh gpu1 "kill 1"',
+    'ssh gpu1 "kill -TERM -- -0"',
+    'ssh gpu1 "kill -TERM -$PGID"',
+    'ssh gpu1 "kill -$PGID"',
+    'ssh gpu1 "kill -TERM -- -${PGID}"',
+    'ssh gpu1 "kill -TERM -- -268219 -1"',
+  ]) {
+    for (const [label, opts] of [['dedicated', dedicatedOpts], ['guarded', guardedOpts]]) {
+      const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
+      assert.equal(hit?.decision, 'force_ask', `Expected ${label} force_ask for '${cmd}'`);
+      assert.equal(hit?.ruleId, 't0_cluster_kill');
+    }
+  }
+});
+
+test('t0-guards enforces hard guards across bundled SSH flags, comment/cwd-aware substitutions, and hardened kubectl delete', (t) => {
+  const tmpState = makeTempDir('agy-t0-hard-state-', t);
+  const tmpRepo = makeTempDir('agy-t0-hard-repo-', t);
+  const opts = { stateDir: tmpState, cid: 'conv-t0-hard-1' };
+
+  for (const cmd of [
+    // Bundled SSH option flags with separate or attached values
+    'ssh -tto HostName=gpu2 gpu1 scancel 42',
+    'ssh -ttF /tmp/cfg gpu1 scancel 42',
+    'ssh -ttF/tmp/cfg gpu1 scancel 42',
+    'ssh -o HostName=gpu2 gpu1 scancel 42',
+    'ssh -oHostName=gpu2 gpu1 scancel 42',
+    'ssh -S /tmp/sock gpu1 scancel 42',
+    // Comment-aware & segment-cwd-aware executable substitutions
+    "# don't log this\necho $(scancel 42)",
+    'cd ~; echo $(rm -rf .ssh); cd /tmp',
+    'echo $(cd ~; rm -rf .ssh); cd /tmp',
+    'cd ~; echo `rm -rf .ssh`; cd /tmp',
+    'cd ~; cat <(rm -rf .ssh); cd /tmp',
+    'cd ~; echo $(( 1 + $(rm -rf .ssh) )); cd /tmp',
+    'echo $(ssh gpu1 "kill -9 -1")',
+    'echo `rm -rf ~/.ssh`',
+    // Hardened kubectl delete matrix (boolean --wait, all, multi-kind, -f/-k/-l/-A, attached -n)
+    'kubectl delete all --all -A',
+    'kubectl delete --wait pod p',
+    'kubectl delete --wait -f app.yaml',
+    'kubectl delete --wait -k ./overlay',
+    'kubectl delete pod p -nprod',
+    'kubectl delete pod,svc my-app',
+    'kubectl delete --wait service/web deployment/web',
+    'kubectl delete --wait deployment/web service/web',
+    'kubectl delete --wait configmap/train job/train',
+    'kubectl delete pods --all',
+    'kubectl delete pods -l app=train',
+    'kubectl delete pvc data-0',
+    'kubectl delete ns prod',
+    // Direct cluster job schedulers
+    'scancel 123456',
+    'scancel -u alice',
+    'qdel 98765.pbs',
+  ]) {
+    const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
+    assert.equal(hit?.decision, 'force_ask', `Expected force_ask for '${cmd}', got ${JSON.stringify(hit)}`);
+    assert.equal(hit?.consentScope, undefined, `Must not emit consentScope for '${cmd}'`);
+  }
+
+  // Single-quoted literal substitution text and commented-out commands remain inert and allowed
+  assert.equal(evaluateT0CommandGuards("echo '$(rm -rf ~/.ssh)'", tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('# $(scancel 42)\necho ok', tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('kubectl delete configmap my-cm', tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('kubectl delete --wait service/web', tmpRepo, {}, opts), null);
+  assert.equal(evaluateT0CommandGuards('kubectl delete configmap pod', tmpRepo, {}, opts), null);
 });

@@ -486,15 +486,11 @@ test('Opus gate P1/P2 regressions: isolated lineage error, bounded 30s meta TTL,
   }
 });
 
-test('Lineage Charter v4: 4-hop root-goal & v4 anchor preservation, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, model inheritance & ancestor bar', async () => {
+test('Lineage Charter v4: 4-hop root-goal & v4 anchor preservation, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, model inheritance & ancestor chain', async () => {
   clearPendingHandoffNonces();
   const { execFileSync } = await import('node:child_process');
-  const { JSDOM } = await import('jsdom');
   const { evaluateLocksPreToolUse } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
-  );
-  const { createHandoffLineageBarRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
   );
 
   const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-v2-');
@@ -766,58 +762,13 @@ test('Lineage Charter v4: 4-hop root-goal & v4 anchor preservation, pre-checkpoi
     );
     assert.equal(parentKillTaskAllowed.decision, 'allow');
 
-    // 6. Bidirectional `#agy-handoff-lineage-bar` shows Ancestor jump-back in new Hop-3 window!
-    const dom = new JSDOM('<!doctype html><html><body><div class="wrap"><div id="antigravity.agentSidePanelInputBox"></div></div></body></html>');
-    const prevDoc = globalThis.document;
-    const prevWin = globalThis.window;
-    globalThis.window = dom.window;
-    globalThis.document = dom.window.document;
-    try {
-      let openedAncestorCid = '';
-      const barRt = createHandoffLineageBarRuntime({
-        handoffController: {
-          getSignal: () => ({
-            enabled: true,
-            cid: 'hop-3',
-            handedOff: false,
-            handoffTarget: null,
-            hopIndex: 3,
-            ancestors: [
-              { cid: 'hop-0', title: 'LeVi Run', hopIndex: 0 },
-              { cid: 'hop-1', title: 'LeVi Run · 续', hopIndex: 1 },
-              { cid: 'hop-2', title: 'LeVi Run · 续2', hopIndex: 2 },
-            ],
-            ancestorStripDismissed: false,
-          }),
-          openHandoffTarget: (targetCid) => {
-            openedAncestorCid = targetCid;
-          },
-          dismissStrip: () => {},
-        },
-      });
-      barRt.write({
-        cid: 'hop-3',
-        isZh: true,
-        mainBox: dom.window.document.getElementById('antigravity.agentSidePanelInputBox'),
-        handoff: barRt.read({
-          cid: 'hop-3',
-          isZh: true,
-          mainBox: dom.window.document.getElementById('antigravity.agentSidePanelInputBox'),
-        }).handoff,
-      });
-      const barEl = dom.window.document.getElementById('agy-handoff-lineage-bar');
-      assert.ok(barEl && !barEl.hidden);
-      assert.equal(barEl.getAttribute('data-lineage-mode'), 'ancestor');
-      assert.match(barEl.textContent, /谱系 H3/);
-      assert.match(barEl.textContent, /LeVi Run · 续2/);
-      barEl.querySelector('.agy-hlb-jump').click();
-      assert.equal(openedAncestorCid, 'hop-2');
-      barRt.dispose();
-    } finally {
-      globalThis.document = prevDoc;
-      globalThis.window = prevWin;
-      dom.window.close();
-    }
+    // 6. Backend lineage status on Hop-3 preserves full 3-hop ancestor chain!
+    const stHop3 = getAnchorsStatus({ cascadeId: 'hop-3', repoRoot: repoDir }, opts);
+    assert.equal(stHop3.handoffLineage?.ancestors?.length, 3);
+    assert.deepEqual(
+      stHop3.handoffLineage.ancestors.map((a) => a.cid),
+      ['hop-0', 'hop-1', 'hop-2']
+    );
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });

@@ -14,16 +14,15 @@
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
   "bundleBytesMax": {
-    "studio-entry IIFE": 976000,
-    "studio/styles/*.css": 556000,
-    "user/custom.js": 1305000,
+    "studio-entry IIFE": 835000,
+    "studio/styles/*.css": 481000,
+    "user/custom.js": 1223000,
     "remote/pwa/dist/app.js": 690000,
     "remote/pwa/dist/styles.css": 192000
   },
   "authoredMjsLineExceptions": {
     "test/integration/anchors.test.mjs": 2152,
     "test/integration/auto-compact.test.mjs": 1904,
-    "test/unit/autonomy-profiles.test.mjs": 1588,
     "test/integration/opus-gate.test.mjs": 3563,
     "test/unit/remote-liquid-glass.test.mjs": 1606,
     "test/unit/remote-mobile-ux.test.mjs": 1628,

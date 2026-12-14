@@ -223,21 +223,35 @@ test('Contract 3: git status failure -> dirtyStatus unknown, dirtyCount null, ho
 
 test('Contract 4: Stop hook strict {} contract + PreInvocation user_markdown drain', () => {
   const env = makeTempEnv('agy-v4-c4-');
-  const cid = 'v4-stop-drain-1';
+  const cidQuiet = 'v4-stop-quiet-1';
+  const cidCron = 'v4-stop-drain-1';
   try {
-    createConvDb(env.conversationsDir, cid, { rootId: cid, checkpoints: [{ idx: 10, status: 3, text: 'cp1' }, { idx: 20, status: 3, text: 'cp2' }, { idx: 30, status: 3, text: 'cp3' }] });
-    const tfPath = writeTranscript(env.brainDir, cid, [
+    // Routine G=3 checkpoints no longer enqueue a user_markdown dock-pill notice
+    createConvDb(env.conversationsDir, cidQuiet, { rootId: cidQuiet, checkpoints: [{ idx: 10, status: 3, text: 'cp1' }, { idx: 20, status: 3, text: 'cp2' }, { idx: 30, status: 3, text: 'cp3' }] });
+    const tfQuiet = writeTranscript(env.brainDir, cidQuiet, [
       { step_index: 10, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp1' },
       { step_index: 20, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp2' },
       { step_index: 30, source: 'SYSTEM', type: 'CHECKPOINT', content: 'cp3' },
     ]);
-    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, transcriptPath: tfPath }, env.opts), {}, 'Stop hook must strictly return {}');
-    const pre1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root }, env.opts);
-    assert.ok(Array.isArray(pre1.injectSteps) && pre1.injectSteps.length >= 1);
-    const noticeStep = pre1.injectSteps.find((s) => s?.systemMessage?.systemMessage === '' && s?.systemMessage?.metadata?.user_markdown);
-    assert.ok(noticeStep, 'PreInvocation must drain pending user_markdown notice');
-    assert.match(noticeStep.systemMessage.metadata.user_markdown, /G=3/);
-    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tfPath, cwd: env.root }, env.opts), {}, 'drained user_markdown must not replay on subsequent PreInvocation');
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidQuiet, transcriptPath: tfQuiet }, env.opts), {}, 'Stop hook must strictly return {}');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidQuiet, transcriptPath: tfQuiet, cwd: env.root }, env.opts), {}, 'retired G=3 notice must not queue user_markdown');
+
+    // Real warning notice (retired standing cron zombie) queues on Stop -> drains once on PreInvocation
+    const tfCron = writeTranscript(env.brainDir, cidCron, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Watch' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"' } }] },
+      { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cidCron}/task-9` },
+      { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `[Message] sender=${cidCron}/task-9 content=tick` },
+    ]);
+    fs.writeFileSync(path.join(env.pluginDataDir, `${cidCron}.json`), JSON.stringify({ retiredParentSchedules: { toCid: 'v4-next-1', retiredAt: Date.parse('2026-12-06T01:02:00Z') } }), 'utf8');
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidCron, transcriptPath: tfCron }, env.opts), {}, 'Stop hook must strictly return {}');
+    const pre1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidCron, transcriptPath: tfCron, cwd: env.root }, env.opts);
+    const noticeStep = (pre1.injectSteps || []).find((s) => s?.systemMessage?.systemMessage === '' && s?.systemMessage?.metadata?.user_markdown);
+    assert.ok(noticeStep, 'PreInvocation must drain pending warning user_markdown notice');
+    assert.match(noticeStep.systemMessage.metadata.user_markdown, /task-9/);
+    const pre2 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidCron, transcriptPath: tfCron, cwd: env.root }, env.opts);
+    const replayNotice = (pre2.injectSteps || []).find((s) => s?.systemMessage?.metadata?.user_markdown);
+    assert.equal(replayNotice, undefined, 'drained user_markdown must not replay on subsequent PreInvocation');
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }
@@ -673,7 +687,7 @@ test('Contract 11: CHECKPOINT diff abstention, one-shot boundary, <=6 items / <=
     assert.equal(pre1.injectSteps?.length, 1);
     const msgObj = pre1.injectSteps[0].systemMessage;
     assert.match(msgObj.systemMessage, /Post-Compaction Re-Anchor \(Checkpoint #42\)/);
-    assert.match(msgObj.metadata?.user_markdown || '', /Lineage Escort/);
+    assert.equal(msgObj.metadata?.user_markdown, undefined, 'normal post-compaction re-anchor recovers silently without routine user_markdown');
 
     const pre2 = evaluatePreInvocationCharterSync(
       { hookEventName: 'PreInvocation', conversationId: cidDiff, cwd: env.root },
@@ -821,7 +835,7 @@ test('Contract 12: Stage 2 git-common-dir 72h Repo Pitfall Radar + Opus diff-sco
     );
     assert.equal(preEscort.injectSteps?.length, 1);
     assert.match(preEscort.injectSteps[0].systemMessage.systemMessage, /Opt-In Repo Dead-End Brief/);
-    assert.match(preEscort.injectSteps[0].systemMessage.metadata?.user_markdown || '', /Repo Pitfall Escort/);
+    assert.equal(preEscort.injectSteps[0].systemMessage.metadata?.user_markdown, undefined, 'opt-in repo escort recovers silently without routine user_markdown');
     assert.equal(readEscortReceipts(cidB, env.paths).latestReceipt?.type, 'escort_injected');
 
     // Also verify dismiss_repo_pitfall removes a fresh pitfall
@@ -1202,109 +1216,6 @@ test('Regression P1-C: sequential per-item escort_repo_pitfalls merges unconsume
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
     fs.rmSync(git.root, { recursive: true, force: true });
-  }
-});
-
-test('Regression P1-D: dismissing radar-only Hop-0 uses radar key without silencing future compaction receipt + repo_escort dismiss route', async () => {
-  const { JSDOM } = await import('jsdom');
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const [{ createAnchorsPillRuntime }, { createHandoffLineageBarRuntime }, { createLineageCharterCardView }] = await Promise.all([
-    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'anchors-pill.mjs')).href),
-    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href),
-    import(pathToFileURL(path.join(repoRoot, 'studio', 'modules', 'lineage-charter-card.mjs')).href),
-  ]);
-
-  const dom = new JSDOM(
-    '<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></div><div id="card-host"></div></body></html>',
-    { url: 'http://localhost/c/hop0-radar-chat' }
-  );
-  const [prevWin, prevDoc, prevLoc] = [globalThis.window, globalThis.document, globalThis.location];
-  const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  globalThis.location = dom.window.location;
-  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true });
-
-  try {
-    let latestReceipt = null;
-    const pitfalls = [{ id: 'pit:rad1', kind: 'verified_dead_end', tried: 'bad cmd', whyFailed: 'exit 1', ageHours: 1, sourceCid: 'other123', escorted: false }];
-    dom.window.__ag_last_metrics = { cascadeId: 'hop0-radar-chat', metrics: { compactionCount: 0 } };
-    dom.window.__agProjectCall = async (action) => {
-      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
-        return {
-          ok: true,
-          compactionCount: latestReceipt ? 1 : 0,
-          handoffRecommended: false,
-          handoffLineage: null,
-          charterSummary: { revision: 0, hasSignal: Boolean(latestReceipt), vetoCount: 0, deadEndCount: 0, quantAnchorCount: 0, latestReceipt },
-          repoPitfalls: pitfalls,
-          repoRoot: '/tmp/repo',
-        };
-      }
-      return { ok: true };
-    };
-    dom.window.__agClaudeUxBridge = {
-      resolveActiveConversationContext: (cid) => ({ cid, projectId: 'p1', projectName: 'MAGA', repoRoot: '/tmp/repo', title: 'Hop0' }),
-    };
-
-    const prefsStub = { get: () => ({ anchorsMode: 'semi' }) };
-    let barRt = null;
-    const anchorsRt = createAnchorsPillRuntime({ studioPrefs: prefsStub, onStateChange: () => barRt?.sync?.() });
-    barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
-    try {
-      anchorsRt.sync();
-      await new Promise((r) => setTimeout(r, 25));
-      barRt.sync();
-
-      const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
-      assert.equal(bar.hidden, false);
-      assert.equal(bar.querySelector('.agy-hlb-top')?.hidden, true, 'radar-only Hop-0 collapses into compact radar strip');
-
-      // Dismiss radar -> sets radarStripDismissed, leaves charterStripDismissed false
-      bar.querySelector('.agy-hlb-dismiss').click();
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(anchorsRt.getSignal().radarStripDismissed, true);
-      assert.equal(anchorsRt.getSignal().charterStripDismissed, false);
-      assert.equal(bar.hidden, true);
-
-      // Subsequent compaction reanchor_injected receipt arrives on the same chat -> bar re-appears!
-      latestReceipt = { id: 'rcpt:cp1:1', type: 'reanchor_injected', compactionNum: 1, itemCount: 1, items: [{ id: 'v4:v:1', kind: 'user_veto', statement: 'Keep pure DOM' }] };
-      anchorsRt.fetchStatus('hop0-radar-chat', true);
-      await new Promise((r) => setTimeout(r, 25));
-      barRt.sync();
-      assert.equal(bar.hidden, false, 'dismissing radar must NOT silence subsequent reanchor_injected receipt');
-      assert.match(bar.querySelector('.agy-hlb-receipt-chip')?.textContent || '', /压缩 #1 已续接 1 项/);
-
-      // Repo-escort receipt dismiss button routes to onDismissRepoPitfall (not onDismissV4Item)
-      const calls = [];
-      const card = createLineageCharterCardView({
-        onDismissRepoPitfall: (id) => { calls.push(['repo', id]); return Promise.resolve(true); },
-        onDismissV4Item: (id) => { calls.push(['v4', id]); return Promise.resolve(true); },
-      });
-      dom.window.document.getElementById('card-host').appendChild(card.el);
-      card.render({
-        cid: 'hop0-radar-chat',
-        expanded: true,
-        isZh: true,
-        view: {
-          latestReceipt: { type: 'escort_injected', escortRevision: 1, itemCount: 1, items: [{ id: 'pit:rad1', kind: 'verified_dead_end', statement: 'Avoid bad cmd', tried: 'bad cmd', whyFailed: 'exit 1' }] },
-          v4Items: [],
-        },
-        repoPitfalls: [],
-      });
-      card.el.querySelector('.agy-hlb-v4-act.is-dismiss').click();
-      await new Promise((r) => setTimeout(r, 10));
-      assert.deepEqual(calls, [['repo', 'pit:rad1']]);
-    } finally {
-      barRt.dispose();
-      anchorsRt.dispose();
-    }
-  } finally {
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
-    globalThis.location = prevLoc;
-    if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
-    else delete globalThis.localStorage;
   }
 });
 

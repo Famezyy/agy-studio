@@ -1,4 +1,4 @@
-// @generated from core/shared@73d6784102c20dfa73e91b0c7c758e1ab0ba3417 DO NOT EDIT
+// @generated from core/shared@4fb056490cfbc2fa4ebd081cd8b41d2c7fb2120b DO NOT EDIT
 // core/shared/anchor-paths.mjs
 import fs3 from "node:fs";
 import os3 from "node:os";
@@ -616,6 +616,14 @@ function isAnchorsEnabled(prefsFile) {
   const raw = readJsonSafe(prefsFile, null);
   return raw?.anchorsMode !== "off";
 }
+function isDeterministicLocksEnabled(prefsFile) {
+  const raw = readJsonSafe(prefsFile, null);
+  return raw?.deterministicLocksEnabled !== false;
+}
+function isConversationMemoryEnabled(prefsFile) {
+  const raw = readJsonSafe(prefsFile, null);
+  return raw?.conversationMemoryEnabled !== false;
+}
 function isSafeBoundedRegex(pattern) {
   if (typeof pattern !== "string" || !pattern || pattern.length > 384) return false;
   if (/\([^)]*[+*][^)]*\)[+*?]/.test(pattern)) return false;
@@ -849,6 +857,8 @@ export {
   getSafeCid,
   hasValidLockedFileConsent,
   isAnchorsEnabled,
+  isConversationMemoryEnabled,
+  isDeterministicLocksEnabled,
   isInsideDirPath,
   isReadOnlyShellInspection,
   isSafeBoundedRegex,

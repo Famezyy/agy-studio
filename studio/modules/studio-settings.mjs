@@ -8,7 +8,7 @@ import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
 import { domSignature, h } from '../shared/dom-kit.mjs';
 import { DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, STUDIO_BRAND_NAME, TRIGGER_ID, buildDefaultPreviewSelectionMap, computeSettingsDrawerTopInset, createGearIcon } from './settings/constants.mjs';
-import { bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
+import { bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, loadWorkingGuidelinesIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import { applyToastAria, buildBreadcrumbTrail, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus, restoreSettingsScroll, setDrawerAccessibility } from './settings/ui-primitives.mjs';
 import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
@@ -39,6 +39,8 @@ export function createStudioSettingsRuntime({
     gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null,
     remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
+    guidelinesScope: 'project', guidelinesData: null, guidelinesLoading: false,
+    guidelinesAdvancedOpen: false, guidelinesUndo: null, guidelinesBusy: false,
   };
 
   const isZh = () => isZhUi();
@@ -197,8 +199,21 @@ export function createStudioSettingsRuntime({
     if (hasOpen(d)) d.removeAttribute(S_OPEN);
   };
   const clrRaf = () => { if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; } };
-  function openDrawer() {
-    if (disposed || drawerOpen) return;
+  function openDrawer(initialView = null, opts = null) {
+    if (disposed) return;
+    const targetView = typeof initialView === 'string' && initialView && initialView !== 'l1' ? initialView : '';
+    const nextRepoOverride = typeof opts?.repoRoot === 'string' ? opts.repoRoot.trim() : '';
+    state.guidelinesRepoOverride = targetView === 'working-guidelines' ? nextRepoOverride : '';
+    if (state.guidelinesRepoOverride) state.guidelinesScope = 'project';
+    if (drawerOpen) {
+      if (targetView) {
+        hosts.drawer.stack = [{ view: 'l1' }, { view: targetView }];
+        hosts.drawer.navDir = 'forward';
+        if (targetView === 'working-guidelines') state._guidelinesLoadedKey = '';
+        if (drawerEl) renderInto(drawerEl, 'drawer', false);
+      }
+      return;
+    }
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
     const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
     const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || document.getElementById(DRAWER_ID));
@@ -213,9 +228,10 @@ export function createStudioSettingsRuntime({
     if (isAuxOpen()) { try { auxBtn?.click?.(); } catch {} }
     if (restoreOverviewOnClose) { try { ovBtn?.click?.(); } catch {} }
     drawerOpen = true;
-    hosts.drawer.stack = [{ view: 'l1' }];
+    hosts.drawer.stack = targetView ? [{ view: 'l1' }, { view: targetView }] : [{ view: 'l1' }];
     hosts.drawer.navDir = '';
     state.autonomyAdvancedOpen = state.resetArmed = state.updateArmed = false;
+    state._guidelinesLoadedKey = '';
     disposeStalePageRoot(null);
     clearTransientCredentials();
     unmountHostRoot(document.getElementById(PANEL_ID));
@@ -242,6 +258,7 @@ export function createStudioSettingsRuntime({
     restoreOverviewOnClose = false;
     restoreRouteCid = '';
     state.resetArmed = state.updateArmed = false;
+    state.guidelinesRepoOverride = '';
     clearTransientCredentials();
     restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, TRIGGER_ID);
     hosts.drawer.lastFocus = null;
@@ -321,6 +338,7 @@ export function createStudioSettingsRuntime({
     loadStudioVersionInfoIfNeeded(state, cur.view, onLoaded);
     loadCodexStatusIfNeeded(state, cur.view, onLoaded);
     loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
+    loadWorkingGuidelinesIfNeeded(state, cur.view, onLoaded);
     const baseMeta = getViewMeta(cur.view, L);
     const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, getViewMeta, L) };
     const doc = root.ownerDocument;

@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 export const REPO = fs.realpathSync.native(path.resolve(path.dirname(__filename), '..', '..'));
 
-export function gitLsFiles(patterns = []) {
+export function gitLsFiles(patterns = [], { includeDeleted = false } = {}) {
   const args = ['-C', REPO, 'ls-files', ...(Array.isArray(patterns) ? patterns : [patterns])];
   const out = execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   return out
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((rel) => Boolean(rel) && (includeDeleted || fs.existsSync(path.join(REPO, rel))));
 }
 
 export function readSrc(rel) {

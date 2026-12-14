@@ -508,6 +508,9 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     now = Date.now(),
   } = opts;
 
+  let scanFailed = false;
+  let scanError = '';
+
   const listRes = await limiter(() =>
     listWorktreesFn(repoEntry.dirPath, {
       // scanInboxGitLayerAsync already gates re-scans via fast stat signature + 20s TTL,
@@ -517,7 +520,10 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       convWtDir,
     })
   );
-  if (!listRes?.ok || !Array.isArray(listRes.worktrees) || listRes.worktrees.length === 0) {
+  if (!listRes?.ok || listRes.gitListFailed) {
+    return { collisions: [], landables: [], scanFailed: true, scanError: listRes?.error || 'worktree_list_failed' };
+  }
+  if (!Array.isArray(listRes.worktrees) || listRes.worktrees.length === 0) {
     return { collisions: [], landables: [] };
   }
 
@@ -549,13 +555,15 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     inspectTargets.map(async (target) => {
       if (!target.realPath) return null;
       const statusRes = await runReadOnlyGit(target.realPath, ['status', '--porcelain=v1', '-z'], { execGit, limiter });
-      const dirtyPaths = statusRes.ok ? parsePorcelainZPaths(statusRes.stdout) : [];
+      const statusFailed = !statusRes?.ok;
+      const dirtyPaths = statusRes?.ok ? parsePorcelainZPaths(statusRes.stdout) : [];
       const dirtySet = new Set(dirtyPaths);
       let headSha = SHA40_RE.test(String(target.wt.head || '').trim())
         ? String(target.wt.head).trim().toLowerCase()
         : '';
       let committedPaths = [];
       let ahead = 0;
+      let diffFailed = false;
 
       if (!target.isMain && baseBranch && !target.wt.detached && target.wt.branch) {
         const jobs = [
@@ -569,8 +577,9 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
           jobs.push(runReadOnlyGit(target.realPath, ['rev-parse', '--verify', 'HEAD'], { execGit, limiter }));
         }
         const [diffRes, aheadRes, headRes] = await Promise.all(jobs);
-        if (diffRes.ok) committedPaths = parseNullPaths(diffRes.stdout);
-        if (aheadRes.ok) {
+        diffFailed = Boolean(diffRes && !diffRes.ok);
+        if (diffRes?.ok) committedPaths = parseNullPaths(diffRes.stdout);
+        if (aheadRes?.ok) {
           const parsedAhead = Number.parseInt(aheadRes.stdout.trim(), 10);
           if (Number.isFinite(parsedAhead) && parsedAhead > 0) ahead = parsedAhead;
         }
@@ -601,6 +610,8 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         committedPaths,
         touchedSet,
         ahead,
+        statusFailed,
+        diffFailed,
         boundCids,
         boundCid: boundCids[0] || '',
         updatedAt: actMeta.updatedAt,
@@ -610,6 +621,12 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
   );
 
   const valid = inspected.filter(Boolean);
+  const anyStatusFailed = valid.some((item) => item.statusFailed);
+  const anyDiffFailed = valid.some((item) => item.diffFailed);
+  if (anyStatusFailed || anyDiffFailed) {
+    scanFailed = true;
+    scanError = scanError || (anyStatusFailed ? 'git_status_failed' : 'git_diff_failed');
+  }
 
   // Per-scan memoized Git topology helpers (bounded by MAX_GIT_CONCURRENCY)
   const mergeBaseMemo = new Map();
@@ -892,7 +909,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     });
   }
 
-  return { collisions, landables };
+  return { collisions, landables, ...(scanFailed ? { scanFailed: true, scanError } : {}) };
 }
 
 /**
@@ -912,7 +929,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
 
   const targetRepos = catalog.list.slice(0, MAX_SCAN_REPOS);
   if (targetRepos.length === 0) {
-    return { collisions: [], landables: [], scannedAt: now, fromCache: false };
+    return { collisions: [], landables: [], scannedAt: now, fromCache: false, scanFailed: false };
   }
 
   const repoKey = targetRepos.map((r) => r.norm).sort().join('\n');
@@ -945,6 +962,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
   const task = (async () => {
     const collisions = [];
     const landables = [];
+    const failedRepos = [];
     const settled = await Promise.allSettled(
       targetRepos.map((repoEntry) =>
         scanSingleRepoAsync(repoEntry, convWtMap, {
@@ -956,16 +974,43 @@ export async function scanInboxGitLayerAsync(opts = {}) {
         })
       )
     );
-    for (const r of settled) {
-      if (r.status !== 'fulfilled' || !r.value) continue;
+    for (let i = 0; i < settled.length; i += 1) {
+      const r = settled[i];
+      if (r.status === 'rejected') {
+        const error = String(r.reason?.message || r.reason || 'repo_scan_rejected').slice(0, 120);
+        failedRepos.push({
+          repoRoot: targetRepos[i]?.dirPath || '',
+          norm: targetRepos[i]?.norm || '',
+          error,
+        });
+        continue;
+      }
+      if (!r.value) continue;
+      if (r.value.scanFailed === true) {
+        const error = String(r.value.scanError || 'repo_scan_failed').slice(0, 120);
+        failedRepos.push({
+          repoRoot: targetRepos[i]?.dirPath || '',
+          norm: targetRepos[i]?.norm || '',
+          error,
+        });
+      }
       if (Array.isArray(r.value.collisions)) collisions.push(...r.value.collisions);
       if (Array.isArray(r.value.landables)) landables.push(...r.value.landables);
     }
-    const result = { collisions, landables, scannedAt: now, fromCache: false };
-    gitScanCache.set(cacheKey, { ts: now, signature, data: result });
-    if (gitScanCache.size > 16) {
-      const oldest = gitScanCache.keys().next().value;
-      if (oldest !== undefined) gitScanCache.delete(oldest);
+    const result = {
+      collisions,
+      landables,
+      scannedAt: now,
+      fromCache: false,
+      scanFailed: failedRepos.length > 0,
+      ...(failedRepos.length > 0 ? { failedRepos } : {}),
+    };
+    if (failedRepos.length === 0) {
+      gitScanCache.set(cacheKey, { ts: now, signature, data: result });
+      if (gitScanCache.size > 16) {
+        const oldest = gitScanCache.keys().next().value;
+        if (oldest !== undefined) gitScanCache.delete(oldest);
+      }
     }
     return result;
   })().finally(() => {

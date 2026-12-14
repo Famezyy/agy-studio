@@ -94,6 +94,10 @@ export function createDownSmIcon(doc) {
 }
 
 const CAT_ICON_SHAPES = {
+  'working-guidelines': [
+    ['rect', { x: '3', y: '2.2', width: '10', height: '11.6', rx: '1.8' }],
+    pathShape('M5.6 6h4.8M5.6 8.8h4.8M5.6 11.4h3'),
+  ],
   models: [pathShape('M8 2l5 2.8v6.4L8 14l-5-2.8V4.8L8 2z'), pathShape('M8 14V7.6M13 4.8L8 7.6 3 4.8')],
   stream: [pathShape('M3 4.5h10M3 8h7.5M3 11.5h5.5')],
   workspace: [['rect', { x: '2.5', y: '3', width: '11', height: '10', rx: '1.8' }], pathShape('M10 3v10')],

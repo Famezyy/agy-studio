@@ -748,7 +748,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       assert.ok(rpcLog.some((c) => c.action === 'compact.request.claim' || c.action === 'claimAutoCompactRequest'));
       assert.ok(rpcLog.some((c) => (c.action === 'compact.request.commit' || c.action === 'commitAutoCompactRequest') && c.payload.claimToken === 'lease_tok_1'));
       assert.equal(document.getElementById('agy-auto-compact-pill'), null);
-      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
+      assert.ok(!document.getElementById('agy-autonomy-pill') || document.getElementById('agy-autonomy-pill').hidden === true);
 
       // 2. Concurrent draft typed during claim -> submit returns false -> releases lease & surfaces compact state in unified pill once draft clears
       rpcLog.length = 0;
@@ -791,10 +791,10 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       // 3. Switching live prefs from auto -> off dismisses request immediately (even though req.mode === 'auto')
       studioPrefs.patch({ autoCompactMode: 'off' });
       await tick(25);
-      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
+      assert.equal(document.getElementById('agy-autonomy-pill')?.hidden, true);
       assert.ok(rpcLog.some((c) => c.action === 'compact.request.dismiss' || c.action === 'dismissAutoCompactRequest'));
 
-      // 4. Semi mode surfaces compact cue in unified pill, popover action commits, non-idle detectCompactStatus auto-dismisses
+      // 4. Semi mode surfaces compact cue in unified pill, direct click commits, non-idle detectCompactStatus auto-dismisses
       rpcLog.length = 0;
       studioPrefs.patch({ autoCompactMode: 'semi' });
       currentRequest = {
@@ -825,7 +825,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       assert.equal(semiPill.getAttribute('data-state'), 'compact');
       assert.match(semiPill.textContent, /55%/);
       semiPill.querySelector('.agy-auto-main').click();
-      document.querySelector('#agy-autonomy-menu [data-agy-auto-action="compact"]')?.click();
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
       await tick(30);
       assert.ok(rpcLog.some((c) => (c.action === 'compact.request.commit' || c.action === 'commitAutoCompactRequest') && c.payload.claimToken === 'lease_tok_3'));
       assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');

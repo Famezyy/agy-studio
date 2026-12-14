@@ -271,12 +271,10 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     assert.equal(scan1.nextByteOffset, fixtureSrc.length, 'cursor stops strictly at last \\n, leaving partial UTF-8 line for next read');
     assert.equal(scan1.checkpointCount, 3);
 
-    // Stop hook returns strictly valid StopHookResult `{}` and queues G>=3 zero-token user_markdown nudge for PreInvocation
-    assertStopQueuedUserNotice(
-      { conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') },
-      { stateDir, brainDir },
-      /G=3/
-    );
+    // Stop hook returns strictly valid StopHookResult `{}` and no longer queues retired G>=3 dock-pill notice
+    const stopPayload = { conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') };
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', ...stopPayload }, { stateDir, brainDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', ...stopPayload }, { stateDir, brainDir }), {});
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals', `${cid}.json`)), false);
     assert.equal(fs.existsSync(path.join(repo, '.agents', 'rules', 'anchors.local.md')), false);
 
@@ -441,17 +439,14 @@ test('Row 1 pill class invariant: unified #agy-autonomy-pill is sole OWN_ROW1_PI
       'native + button must remain :scope > button:first-of-type when #agy-autonomy-pill is visible'
     );
 
-    pill.getBoundingClientRect = () => ({ left: 40, top: 700, right: 160, bottom: 728, width: 120, height: 28 });
-    pill.querySelector('button.agy-auto-main').click();
-    const menu = dom.window.document.getElementById('agy-autonomy-menu');
-    assert.equal(menu?.getAttribute('data-open'), 'true');
-    assert.ok(menu?.querySelector('[data-agy-auto-action="handoff-launch"]'), 'G>=3 handoff button must render even before status RPC returns');
+    assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null, '#agy-autonomy-menu popover must not mount');
 
-    // Switching to G=0 returns pill to calm idle profile while keeping native + intact
+    // Switching to G=0 hides pill (idle) while keeping native + intact
     dom.window.history.replaceState({}, '', '/c/conv-g0-ui-test');
     dom.window.__ag_last_metrics = { cascadeId: 'conv-g0-ui-test', metrics: { compactionCount: 0 } };
     anchorsRt.sync();
     autonomyRt.sync();
+    assert.equal(pill.hidden, true, 'idle state hides #agy-autonomy-pill');
     assert.equal(pill.getAttribute('data-state'), 'idle');
     assert.equal(
       leftGroup.querySelector(':scope > button:first-of-type'),
@@ -677,7 +672,7 @@ test('Handoff scope guard & launcher: verifies project/ad-hoc scope, rolls back 
   }
 });
 
-test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, running disable, draft chip, focus preservation & fallbacks', async () => {
+test('Direct-click Autonomy Pill Handoff UI: 1-click launch, double-submit lock, running guard, copyOnly & fallbacks', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
@@ -716,22 +711,18 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     const rpcCalls = [];
     const launchCalls = [];
     const notices = [];
-    let pendingStatusResolve = null;
 
     dom.window.__ag_last_metrics = { cascadeId: 'conv-ui-handoff-1', metrics: { compactionCount: 4 } };
     dom.window.__agProjectCall = (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
-        return new Promise((resolve) => {
-          pendingStatusResolve = () =>
-            resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
-        });
+        return Promise.resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
       }
       if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
         return Promise.resolve({
           ok: true,
           mode: 'prompt_ready',
-          handoffPrompt: `# Handoff (${payload.nextStep || 'standby'})`,
+          handoffPrompt: '# Handoff (standby)',
           repoRoot: '/tmp/maga',
         });
       }
@@ -761,78 +752,62 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     try {
       rt.sync();
       autonomyRt.sync();
+      await new Promise((r) => setTimeout(r, 15));
 
       const pill = dom.window.document.getElementById('agy-autonomy-pill');
-      pill.getBoundingClientRect = () => ({ left: 40, top: 700, right: 160, bottom: 728, width: 120, height: 28 });
-      pill.querySelector('button.agy-auto-main').click();
+      assert.ok(pill && !pill.hidden);
+      assert.equal(pill.getAttribute('data-state'), 'handoff');
+      assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
 
-      const menu = dom.window.document.getElementById('agy-autonomy-menu');
-      const nextInput = menu.querySelector('.agy-am-input');
-      const draftChip = menu.querySelector('.agy-am-draft-chip');
-      assert.ok(nextInput && draftChip);
-
-      // 1. Clicking draft chip copies draft into nextInput WITHOUT clearing original composer
-      draftChip.click();
-      assert.equal(menu.querySelector('.agy-am-input').value, 'continue working on auth');
-      assert.equal(dom.window.document.querySelector('[data-lexical-editor="true"]').textContent, 'continue working on auth');
-
-      // 2. Typing in nextInput survives background fetchStatus resolution (focus guard)
-      const activeInp = menu.querySelector('.agy-am-input');
-      activeInp.focus();
-      activeInp.value = 'verify step 5';
-      activeInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      if (pendingStatusResolve) pendingStatusResolve();
-      await new Promise((r) => setTimeout(r, 15));
-      assert.equal(dom.window.document.querySelector('#agy-autonomy-menu .agy-am-input').value, 'verify step 5');
-
-      // 3. Copy Only invokes promptOnly: true and copies without launching
-      menu.querySelector('[data-agy-auto-action="handoff-copy"]').click();
-      await new Promise((r) => setTimeout(r, 20));
+      // 1. Copy Only invokes promptOnly: true and copies without launching
+      await rt.executeHandoff({ cid: 'conv-ui-handoff-1', copyOnly: true });
       assert.equal(launchCalls.length, 0);
       assert.equal(rpcCalls.at(-1).payload.promptOnly, true);
-      assert.equal(copied.at(-1), '# Handoff (verify step 5)');
+      assert.equal(copied.at(-1), '# Handoff (standby)');
 
-      // 4. Running composer disables primary handoff button
+      // 2. Running composer hides handoff pill and blocks executeHandoff with warning notice
       const footerEl = dom.window.document.querySelector('.agy-composer-footer');
       const cancelBtn = dom.window.document.createElement('button');
       cancelBtn.setAttribute('data-testid', 'input-cancel-button');
       Object.defineProperty(cancelBtn, 'offsetParent', { value: footerEl, configurable: true });
       footerEl.appendChild(cancelBtn);
-      pill.querySelector('button.agy-auto-main').click();
-      pill.querySelector('button.agy-auto-main').click();
-      assert.equal(menu.querySelector('[data-agy-auto-action="handoff-launch"]').disabled, true);
+      autonomyRt.sync();
+      assert.equal(pill.hidden, true, 'handoff pill hides while composer is running');
+      const blockedRes = await rt.executeHandoff({ cid: 'conv-ui-handoff-1', copyOnly: false });
+      assert.equal(blockedRes, false);
+      assert.match(notices.at(-1) || '', /仍在生成中|Wait for the active reply/i);
       cancelBtn.remove();
-      pill.querySelector('button.agy-auto-main').click();
-      pill.querySelector('button.agy-auto-main').click();
+      autonomyRt.sync();
+      assert.equal(pill.hidden, false);
 
-      // 5. Uncertain outcome copies prompt to clipboard & warns user
+      // 3. Uncertain outcome copies prompt to clipboard & warns user via floating notice
       nextLaunchOutcome = { ok: false, status: 'uncertain', error: 'postcondition_timeout' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(menu.getAttribute('data-open'), 'true');
-      assert.match(menu.querySelector('.agy-am-feedback')?.textContent || '', /侧边栏|sidebar/i);
-      assert.equal(copied.at(-1), '# Handoff (verify step 5)');
+      assert.match(notices.at(-1) || '', /侧边栏|sidebar/i);
+      assert.equal(copied.at(-1), '# Handoff (standby)');
 
-      // 6. Scope mismatch copies prompt to clipboard & shows scope mismatch warning
+      // 4. Scope mismatch copies prompt to clipboard & shows scope mismatch warning
       nextLaunchOutcome = { ok: false, status: 'failed', phase: 'scope_mismatch', error: 'sticky_project_selected' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
-      assert.match(menu.querySelector('.agy-am-feedback')?.textContent || '', /未绑定项目|scope mismatch/i);
+      assert.match(notices.at(-1) || '', /未绑定项目|workspace\/project mismatch/i);
 
-      // 7. Double-submit lock + successful launch switches & closes menu + shows floating notice
+      // 5. Double-submit lock + successful launch shows floating notice
       const rpcCountBefore = rpcCalls.length;
       const launchCountBefore = launchCalls.length;
+      const noticesBefore = notices.length;
       nextLaunchOutcome = { ok: true, status: 'created', newConversationId: 'new-cid-99' };
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
-      menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
+      pill.querySelector('button.agy-auto-main').click();
+      pill.querySelector('button.agy-auto-main').click();
       await new Promise((r) => setTimeout(r, 25));
       const createRpcCount = rpcCalls
         .slice(rpcCountBefore)
         .filter((c) => c.action === 'anchors.handoff.create' || c.action === 'createMilestoneHandoff').length;
       assert.equal(createRpcCount, 1, 'module-scope lock prevents duplicate launches');
       assert.equal(launchCalls.length - launchCountBefore, 1, 'module-scope lock allows only one launch call');
-      assert.notEqual(menu.getAttribute('data-open'), 'true');
-      assert.equal(notices.length, 1);
+      assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
+      assert.equal(notices.length, noticesBefore + 1);
     } finally {
       autonomyRt.dispose();
       rt.dispose();
@@ -846,7 +821,7 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
   }
 });
 
-test('Must 1: cumulative transcriptCheckpoints fallback triggers G>=3 nudge & status without node:sqlite', () => {
+test('Must 1: cumulative transcriptCheckpoints fallback tracks G>=3 status without node:sqlite or retired G3 notice', () => {
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-no-sql-')));
   const pluginsDir = path.join(stateDir, 'plugins');
@@ -867,26 +842,23 @@ test('Must 1: cumulative transcriptCheckpoints fallback triggers G>=3 nudge & st
     };
 
     appendCp(1);
-    const out1 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.deepEqual(out1, {});
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 1);
 
     appendCp(2);
-    const out2 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir });
-    assert.deepEqual(out2, {});
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 2);
 
     appendCp(3);
-    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=3\*\*/);
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     const st3 = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir });
     assert.equal(st3.compactionCount, 3);
     assert.equal(st3.handoffRecommended, true);
 
+    appendCp(4);
     assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
     assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid, cwd: repo }, { stateDir, brainDir }), {});
-
-    appendCp(4);
-    assertStopQueuedUserNotice({ conversationId: cid, cwd: repo }, { stateDir, brainDir }, /\*\*G=4\*\*/);
     assert.equal(getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir, pluginsDir }).compactionCount, 4);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -956,8 +928,8 @@ test('Must 2: FILE_EDIT_TOOLS resolve .agents/locks.json from target file direct
   }
 });
 
-test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, disables hooks & clears handoff cue reactively', async () => {
-  const { renderAutonomyProfileSection } = await import(
+test('Must 3: anchorsMode decouples from locks, memory & zombie cron while clearing handoff cue reactively', async () => {
+  const { renderAutonomyProfileSection, renderL2WorkingGuidelines } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
   );
   const { createAnchorsPillRuntime } = await import(
@@ -977,56 +949,85 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
     return box.innerHTML;
   };
 
-  const htmlOff = renderToHtml(
+  // Phase 2.3 consolidation: legacy anchorsMode radio removed from Autonomy Advanced;
+  // Working guidelines exposes the simplified conversationMemoryEnabled switch instead.
+  const htmlAutonomy = renderToHtml(
     renderAutonomyProfileSection(
       { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
       { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(htmlOff, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="off"[^>]*aria-checked="true"/);
+  assert.doesNotMatch(htmlAutonomy, /data-ms-seg-key="anchorsMode"/);
 
-  const htmlSemi = renderToHtml(
-    renderAutonomyProfileSection(
-      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
-      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+  const htmlMemOff = renderToHtml(
+    renderL2WorkingGuidelines(
+      { conversationMemoryEnabled: false, learnFromCorrectionsEnabled: true },
+      { state: { guidelinesScope: 'project' }, L: (_zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(htmlSemi, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="semi"[^>]*aria-checked="true"/);
+  assert.match(htmlMemOff, /data-ms-key="conversationMemoryEnabled"[^>]*aria-checked="false"/);
 
-  // Disabled hooks allow locked file edits and skip Stop G>=3 notice
+  const htmlMemOn = renderToHtml(
+    renderL2WorkingGuidelines(
+      { conversationMemoryEnabled: true, learnFromCorrectionsEnabled: true },
+      { state: { guidelinesScope: 'project' }, L: (_zh, en) => en, doc: viewDoc }
+    )
+  );
+  assert.match(htmlMemOn, /data-ms-key="conversationMemoryEnabled"[^>]*aria-checked="true"/);
+
+  // Decoupled switches: anchorsMode:'off' keeps locks, zombie cron & re-anchor active;
+  // conversationMemoryEnabled:false disables memory/re-anchor while keeping locks;
+  // deterministicLocksEnabled:false disables locks while keeping zombie cron.
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-off-')));
   const brainDir = path.join(stateDir, 'brain');
-  const cid = 'conv-anchors-off-01';
-  const logsDir = path.join(brainDir, cid, '.system_generated', 'logs');
-  fs.mkdirSync(logsDir, { recursive: true });
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  const reanchorDir = path.join(stateDir, 'lineage-v4', 'reanchor');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(reanchorDir, { recursive: true });
   fs.mkdirSync(path.join(repo, '.agents'), { recursive: true });
-  fs.writeFileSync(
-    path.join(repo, '.agents', 'locks.json'),
-    JSON.stringify({ schema: 1, lockedFiles: [{ id: 'f', path: 'README.md', quote: 'Locked' }] }),
-    'utf8'
-  );
-  fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'off' }), 'utf8');
-  fs.writeFileSync(
-    path.join(logsDir, 'transcript_full.jsonl'),
-    `${JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C1' })}\n` +
-      `${JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C2' })}\n` +
-      `${JSON.stringify({ step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C3' })}\n`,
-    'utf8'
-  );
+  fs.writeFileSync(path.join(repo, '.agents', 'locks.json'), JSON.stringify({ schema: 1, lockedFiles: [{ id: 'f', path: 'README.md', quote: 'Locked' }] }), 'utf8');
+  const seedReanchor = (cid) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${JSON.stringify({ step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: 'C3' })}\n`, 'utf8');
+    fs.writeFileSync(path.join(reanchorDir, `${cid}.json`), JSON.stringify({ schema: 4, cid, completedCheckpointIdx: 3, verifiedWorktree: repo, items: [{ id: 'v1', kind: 'user_veto', statement: 'Keep locks enforced', evidenceRef: 'turn#1' }] }), 'utf8');
+  };
+  const cidRe1 = 'conv-anchors-off-01', cidRe2 = 'conv-mem-off-02', cidCron = 'conv-zombie-decoupled';
+  seedReanchor(cidRe1);
+  seedReanchor(cidRe2);
+  const cronLogs = path.join(brainDir, cidCron, '.system_generated', 'logs');
+  fs.mkdirSync(cronLogs, { recursive: true });
+  const cronTx = path.join(cronLogs, 'transcript_full.jsonl');
+  fs.writeFileSync(cronTx, [
+    { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Watch' },
+    { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"' } }] },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cidCron}/task-7` },
+    { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `[Message] sender=${cidCron}/task-7 content=tick` },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+  fs.writeFileSync(path.join(pluginDataDir, `${cidCron}.json`), JSON.stringify({ retiredParentSchedules: { toCid: 'cid-next', retiredAt: Date.parse('2026-12-06T01:02:00Z') } }), 'utf8');
+  const hookOpts = { stateDir, brainDir, pluginDataDir };
+  const editLocked = () => evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'README.md') } } }, hookOpts);
+  const runZombie = () => evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: cidCron, cwd: repo, transcriptPath: cronTx, toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }, hookOpts);
 
   try {
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        { hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'README.md') } } },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
-    assert.deepEqual(
-      evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cid, cwd: repo }, { stateDir, brainDir }),
-      {}
-    );
+    // 1. anchorsMode:'off' keeps locks, zombie cron deny, AND post-compaction re-anchor active
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'off' }), 'utf8');
+    assert.equal(editLocked().decision, 'force_ask');
+    assert.equal(runZombie().decision, 'deny');
+    const preOff = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRe1, cwd: repo }, hookOpts);
+    assert.equal(preOff.injectSteps?.length, 1);
+    assert.match(preOff.injectSteps[0].systemMessage.systemMessage, /Post-Compaction Re-Anchor/);
+
+    // 2. conversationMemoryEnabled:false disables re-anchor while .agents/locks.json still enforces force_ask
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'semi', conversationMemoryEnabled: false }), 'utf8');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRe2, cwd: repo }, hookOpts), {});
+    assert.equal(editLocked().decision, 'force_ask');
+
+    // 3. deterministicLocksEnabled:false disables locks while zombie cron still denies
+    fs.writeFileSync(path.join(stateDir, 'studio-prefs.json'), JSON.stringify({ anchorsMode: 'semi', deterministicLocksEnabled: false }), 'utf8');
+    assert.deepEqual(editLocked(), { decision: 'allow' });
+    assert.equal(runZombie().decision, 'deny');
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1074,71 +1075,50 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   }
 });
 
-test('Must 4: local file writes stay zero-friction (sanitization moved to Git boundary) and localizes G>=3 notice', () => {
+test('Must 4: local file writes stay zero-friction, G=3 notice is retired, and zombie cron notices localize in EN/ZH', () => {
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-m4-')));
   const brainDir = path.join(stateDir, 'brain');
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
 
   try {
     fs.mkdirSync(path.join(repo, '.agents'), { recursive: true });
-    fs.writeFileSync(
-      path.join(repo, '.agents', 'locks.json'),
-      JSON.stringify({
-        schema: 1,
-        bannedPatterns: [
-          {
-            id: 'no-ip-default',
-            appliesTo: ['file'],
-            pattern: '10\\.249\\.',
-            quote: 'Do not leak internal IPs',
-          },
-        ],
-      }),
-      'utf8'
-    );
+    fs.writeFileSync(path.join(repo, '.agents', 'locks.json'), JSON.stringify({ schema: 1, bannedPatterns: [{ id: 'no-ip-default', appliesTo: ['file'], pattern: '198\\.51\\.100\\.', quote: 'Do not leak internal IPs' }] }), 'utf8');
     // Local file writes (ENV.md, docs, scratch) never pop force_ask in anchor-guard; Git commit/push guards tracked leaks.
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        {
-          hookEventName: 'PreToolUse',
-          cwd: repo,
-          toolCall: { name: 'write_file', args: { Path: path.join(repo, 'ENV.md'), Content: 'IP=10.249.1.2\n' } },
-        },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
-    assert.deepEqual(
-      evaluateLocksPreToolUse(
-        {
-          hookEventName: 'PreToolUse',
-          cwd: repo,
-          toolCall: { name: 'write_file', args: { Path: path.join(repo, 'docs', 'guide.md'), Content: 'IP=10.249.1.2\n' } },
-        },
-        { stateDir }
-      ),
-      { decision: 'allow' }
-    );
+    for (const rel of ['ENV.md', path.join('docs', 'guide.md')]) {
+      assert.deepEqual(evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'write_file', args: { Path: path.join(repo, rel), Content: 'IP=198.51.100.2\n' } } }, { stateDir }), { decision: 'allow' });
+    }
 
-    const makeCpTranscript = (cid) => {
+    // Routine G=3 Stop notice is retired
+    const cpDir = path.join(brainDir, 'conv-g3-quiet', '.system_generated', 'logs');
+    fs.mkdirSync(cpDir, { recursive: true });
+    fs.writeFileSync(path.join(cpDir, 'transcript_full.jsonl'), [1, 2, 3].map((i) => JSON.stringify({ step_index: i, source: 'SYSTEM', type: 'CHECKPOINT', content: `C${i}` })).join('\n') + '\n', 'utf8');
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv-g3-quiet', cwd: repo }, { stateDir, brainDir, pluginDataDir }), {});
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'conv-g3-quiet', cwd: repo }, { stateDir, brainDir, pluginDataDir }), {});
+
+    // Zombie standing cron Stop notices still queue and localize cleanly in EN & ZH
+    const makeZombieCron = (cid) => {
       const dir = path.join(brainDir, cid, '.system_generated', 'logs');
       fs.mkdirSync(dir, { recursive: true });
       const tf = path.join(dir, 'transcript_full.jsonl');
-      fs.writeFileSync(
-        tf,
-        [1, 2, 3].map((i) => JSON.stringify({ step_index: i, source: 'SYSTEM', type: 'CHECKPOINT', content: `C${i}` })).join('\n') + '\n',
-        'utf8'
-      );
+      fs.writeFileSync(tf, [
+        { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Monitor' },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-06T01:00:05Z', tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"' } }] },
+        { step_index: 3, source: 'MODEL', type: 'GENERIC', created_at: '2026-12-06T01:00:06Z', content: `Tool is running as a background task with task id: ${cid}/task-9` },
+        { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '2026-12-06T01:05:00Z', content: `[Message] sender=${cid}/task-9 content=tick` },
+      ].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      fs.writeFileSync(path.join(pluginDataDir, `${cid}.json`), JSON.stringify({ retiredParentSchedules: { toCid: 'cid-next', retiredAt: Date.parse('2026-12-06T01:02:00Z') } }), 'utf8');
       return tf;
     };
 
-    makeCpTranscript('conv-en-nudge');
-    assertStopQueuedUserNotice({ conversationId: 'conv-en-nudge', cwd: repo }, { stateDir, brainDir }, /This chat has reached \*\*G=3\*\* compactions/);
+    const enTx = makeZombieCron('conv-en-cron');
+    assertStopQueuedUserNotice({ conversationId: 'conv-en-cron', cwd: repo, transcriptPath: enTx }, { stateDir, brainDir, pluginDataDir }, /Handed-off conversation was woken by standing cron/, /manage_task/);
 
     fs.mkdirSync(path.join(stateDir, 'user'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'user', 'config.json'), JSON.stringify({ modules: { i18n: true } }), 'utf8');
-    makeCpTranscript('conv-zh-nudge');
-    assertStopQueuedUserNotice({ conversationId: 'conv-zh-nudge', cwd: repo }, { stateDir, brainDir }, /当前会话已完成 \*\*G=3\*\* 次上下文压缩/);
+    const zhTx = makeZombieCron('conv-zh-cron');
+    assertStopQueuedUserNotice({ conversationId: 'conv-zh-cron', cwd: repo, transcriptPath: zhTx }, { stateDir, brainDir, pluginDataDir }, /已交接会话仍被常驻定时任务/, /manage_task/);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1739,8 +1719,8 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     );
     const preMerged = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
     assert.equal(preMerged.injectSteps?.length, 2, 'charter step and zombie cron step both preserved');
-    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /Charter Goal Keep/);
-    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /manage_task/);
+    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /manage_task/);
+    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /Charter Goal Keep/);
 
     // PreToolUse blocks mutating, shell, and delegating tools while allowing manage_task
     for (const [tName, tArgs] of [

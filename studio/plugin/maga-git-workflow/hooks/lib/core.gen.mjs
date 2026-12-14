@@ -1,4 +1,4 @@
-// @generated from core/shared@2779da0c0418de409c02b992f044d3157d9d5294 DO NOT EDIT
+// @generated from core/shared@34dbf8cbd0caa9c67b65e68d9195b27be8849f94 DO NOT EDIT
 // core/shared/git-workflow-core.mjs
 import { execFileSync } from "node:child_process";
 import fs2 from "node:fs";
@@ -1092,63 +1092,75 @@ function getShellSegmentWriteInfo(cmdTokens, rawSegText, platform = process.plat
   }
   return { mutating: false, inlineScript: false };
 }
-var SSH_VALUE_FLAGS = /* @__PURE__ */ new Set([
-  "-B",
-  "-b",
-  "-c",
-  "-D",
-  "-E",
-  "-e",
-  "-F",
-  "-I",
-  "-i",
-  "-J",
-  "-L",
-  "-l",
-  "-m",
-  "-O",
-  "-o",
-  "-p",
-  "-Q",
-  "-R",
-  "-S",
-  "-W",
-  "-w"
+var SSH_VALUE_CHARS = /* @__PURE__ */ new Set([
+  "B",
+  "b",
+  "c",
+  "D",
+  "E",
+  "e",
+  "F",
+  "I",
+  "i",
+  "J",
+  "L",
+  "l",
+  "m",
+  "O",
+  "o",
+  "p",
+  "Q",
+  "R",
+  "S",
+  "W",
+  "w"
 ]);
-function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
-  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return "";
+var SSH_STANDALONE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)$/;
+var SSH_INLINE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)(?:&\d+|\S+)$/;
+function parseSshInvocation(cmdTokens, platform = process.platform) {
+  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return { host: "", remoteCommand: "" };
   let i = 1;
   while (i < cmdTokens.length) {
     const tok = String(cmdTokens[i] || "");
-    if (!tok) {
+    if (!tok || SSH_INLINE_REDIR_RE.test(tok)) {
       i += 1;
+      continue;
+    }
+    if (SSH_STANDALONE_REDIR_RE.test(tok)) {
+      i += 2;
       continue;
     }
     if (tok === "--") {
       i += 1;
       break;
     }
-    if (SSH_VALUE_FLAGS.has(tok)) {
-      i += 2;
+    if (tok.startsWith("-") && tok.length > 1 && !tok.startsWith("--")) {
+      let step = 1;
+      for (let ci = 1; ci < tok.length; ci += 1) {
+        if (SSH_VALUE_CHARS.has(tok[ci])) {
+          if (ci + 1 >= tok.length) step = 2;
+          break;
+        }
+      }
+      i += step;
       continue;
     }
-    if (tok.startsWith("-") && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
-      i += 1;
-      continue;
-    }
-    if (tok.startsWith("-")) {
+    if (tok.startsWith("--")) {
       i += 1;
       continue;
     }
     break;
   }
-  if (i >= cmdTokens.length) return "";
+  if (i >= cmdTokens.length) return { host: "", remoteCommand: "" };
+  const host = String(cmdTokens[i] || "");
   const remoteTokens = cmdTokens.slice(i + 1);
-  if (remoteTokens.length === 0) return "";
-  if (remoteTokens.length === 1) return String(remoteTokens[0] || "");
-  const unwrapped = extractInlineShellString(remoteTokens, platform);
-  if (unwrapped) return unwrapped;
-  return remoteTokens.join(" ");
+  let remoteCommand = "";
+  if (remoteTokens.length === 1) remoteCommand = String(remoteTokens[0] || "");
+  else if (remoteTokens.length > 1) remoteCommand = extractInlineShellString(remoteTokens, platform) || remoteTokens.join(" ");
+  return { host, remoteCommand };
+}
+function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
+  return parseSshInvocation(cmdTokens, platform).remoteCommand;
 }
 function extractCommandSubstitutions(bodyText, platform = process.platform) {
   const subs = [];
@@ -1813,6 +1825,7 @@ export {
   isGitBinary,
   isInsideDir,
   parseCommandWrapper,
+  parseSshInvocation,
   readWorkflowPolicy,
   resolveDirectoryChange,
   resolveEffectiveProjectPolicy,

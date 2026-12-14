@@ -15,11 +15,9 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 const normExecPath = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
 
 export const FEATURE_PRESETS = Object.freeze({
-  lineage: Object.freeze(['#agy-handoff-lineage-bar']),
-  hygiene: Object.freeze(['#agy-ov-digest-card']),
   overview: Object.freeze(['[data-testid="overview-panel"]']),
   subagents: Object.freeze(['#agy-main-subagent-pill, #agy-subagent-menu[data-open="1"], [data-agy-sub-pill]']),
-  autonomy: Object.freeze(['#agy-autonomy-pill, #agy-autonomy-menu[data-open="true"]']),
+  autonomy: Object.freeze(['#agy-autonomy-pill']),
   topbar: Object.freeze(['#agy-conv-project-bar, #agy-maga-settings-trigger']),
 });
 

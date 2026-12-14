@@ -31,6 +31,7 @@ import {
   resolveLocalHookCommonDirKey,
 } from '../../core/shared/git-workflow-core.mjs';
 import { reconcileCodexPlugin, isCodexPluginInstalled } from '../../studio/daemon/codex-service.mjs';
+import { buildPinnedHooksJsonForPlugin, formatPinnedHookCommand } from '../../studio/daemon/plugin-sync.mjs';
 import { buildInstallPlan, formatInstallPlanText } from '../../studio/install-manifest.mjs';
 import {
   evaluateActionLoopPostToolUse,
@@ -41,6 +42,7 @@ import { ADOPTION_FILE_NAME } from '../../studio/plugin/maga-anchors/hooks/lib/p
 import { dispatchJsonRpcMessage } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import {
   buildWtCommandHint,
+  evaluateHookPayloadDetailed,
   evaluateHookPayloadWithOptions,
   formatWtCliDisplayPath,
 } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
@@ -196,12 +198,25 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
   );
   assert.deepEqual(runGuard({ hookEventName: 'SessionStart', cwd: tmp }), {});
   assert.deepEqual(runGuard({ hookEventName: 'PostToolUse', cwd: tmp, toolCall: { name: 'run_command', args: {} } }), {});
+  assert.deepEqual(
+    runGuard({
+      hookEventName: 'PostToolUse',
+      conversationId: 'conv_lazy_post_1',
+      cwd: tmp,
+      toolCall: { name: 'run_command', args: { CommandLine: 'npm test', Cwd: tmp } },
+    }),
+    {}
+  );
 
-  // Restore t0-guards ONLY while keeping secret-scanner sabotaged -> non-commit/push run_command succeeds
+  // Restore t0-guards ONLY while keeping secret-scanner sabotaged -> non-commit/push run_command succeeds & T0 guard fires
   fs.copyFileSync(path.join(srcPluginDir, 'lib', 't0-guards.mjs'), path.join(libDir, 't0-guards.mjs'));
   assert.deepEqual(
     runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'git status', Cwd: tmp } } }),
     { decision: 'allow' }
+  );
+  assert.equal(
+    runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'kubectl delete pod trainer-0', Cwd: tmp } } }).decision,
+    'force_ask'
   );
 });
 
@@ -760,4 +775,110 @@ test('anchors-mcp-server records adoption directly into plugin_data/maga-anchors
   assert.equal(JSON.parse(childJson.result.content[0].text).ok, true);
   adoption = JSON.parse(fs.readFileSync(adoptionPath, 'utf8'));
   assert.equal(adoption.calls, 3, 'Live stdio MCP server process records adoption directly');
+});
+
+test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache and keeps hooks.json macOS/Windows parity', (t) => {
+  const tmp = makeTempDir(t, 'agy-t0-hard-e2e-');
+  const stateDir = path.join(tmp, 'state');
+  const repoDir = path.join(tmp, 'repo');
+  fs.mkdirSync(stateDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  const cid = 'conv_t0_hard_e2e_1';
+  const runCmd = (hookEventName, commandLine, extra = {}) =>
+    evaluateHookPayloadDetailed(
+      {
+        hookEventName,
+        conversationId: extra.cid ?? cid,
+        cwd: repoDir,
+        toolCall: { name: 'run_command', args: { CommandLine: commandLine, Cwd: repoDir } },
+      },
+      { stateDir, ...(extra.opts || {}) }
+    );
+
+  // 1. Live CLI PreToolUse enforces hard force_ask and records fatigue telemetry; PostToolUse is a strict no-op
+  const guardBin = path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'hooks', 'git-guard.mjs');
+  const cliEnv = { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir };
+  const execCli = (payload) =>
+    JSON.parse(execFileSync(process.execPath, [guardBin], { input: JSON.stringify(payload), env: cliEnv, encoding: 'utf8' }).trim());
+
+  const k8sCmd = 'kubectl delete pod trainer-0 -n train-ns';
+  assert.equal(
+    execCli({
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: repoDir,
+      toolCall: { name: 'run_command', args: { CommandLine: k8sCmd, Cwd: repoDir } },
+    }).decision,
+    'force_ask'
+  );
+  assert.deepEqual(
+    execCli({
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: repoDir,
+      toolCall: { name: 'run_command', args: { CommandLine: k8sCmd, Cwd: repoDir } },
+      toolResult: { output: 'Command exited with code 0' },
+    }),
+    {}
+  );
+  // Repeat call STILL triggers force_ask (no PostToolUse consent cache)
+  assert.equal(
+    execCli({
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: repoDir,
+      toolCall: { name: 'run_command', args: { CommandLine: k8sCmd, Cwd: repoDir } },
+    }).decision,
+    'force_ask'
+  );
+  assert.equal(fs.existsSync(path.join(stateDir, 't0-guard-consent')), false, 'must not create t0-guard-consent state');
+
+  // 2. Hard-guard regressions: bundled SSH flags, comments, cwd-aware substitutions, hardened kubectl, dedicated PGID
+  for (const cmd of [
+    'ssh -tto HostName=gpu2 gpu1 scancel 42',
+    'ssh -ttF /tmp/cfg gpu1 scancel 42',
+    'ssh -ttF/tmp/cfg gpu1 scancel 42',
+    "# don't log this\necho $(scancel 42)",
+    'cd ~; echo $(rm -rf .ssh); cd /tmp',
+    'echo $(cd ~; rm -rf .ssh); cd /tmp',
+    'kubectl delete all --all -A',
+    'kubectl delete --wait pod p',
+    'kubectl delete --wait -f app.yaml',
+    'kubectl delete pod p -nprod',
+  ]) {
+    const res = runCmd('PreToolUse', cmd);
+    assert.equal(res.result.decision, 'force_ask', `Expected force_ask for '${cmd}'`);
+    assert.ok(res.forceAskEvent && res.forceAskEvent.cid === cid);
+  }
+  assert.equal(runCmd('PreToolUse', "echo '$(rm -rf ~/.ssh)'").result.decision, 'allow');
+
+  // Dedicated host allows explicit numeric PGID kill while keeping broadcast/system/dynamic kills blocked
+  const dedOpts = { forcedPolicy: { mode: 'observe', gates: { remoteKill: 'dedicated' } } };
+  assert.equal(runCmd('PreToolUse', 'ssh gpu1 "kill -TERM -- -268219"', { opts: dedOpts }).result.decision, 'allow');
+  for (const catKill of ['ssh gpu1 "kill -9 -1"', 'ssh gpu1 "kill -9 0"', 'ssh gpu1 "kill -TERM -$PGID"']) {
+    assert.equal(runCmd('PreToolUse', catKill, { opts: dedOpts }).result.decision, 'force_ask', `Dedicated must block '${catKill}'`);
+  }
+
+  // 3. hooks.json has SessionStart + PreToolUse ONLY (NO PostToolUse) & preserves macOS/Windows pinning parity
+  const rawHooksText = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'hooks.json'), 'utf8');
+  const hooksJson = JSON.parse(rawHooksText);
+  const pluginHooks = hooksJson['maga-git-workflow'];
+  assert.ok(Array.isArray(pluginHooks?.SessionStart) && pluginHooks.SessionStart.length === 1);
+  assert.ok(Array.isArray(pluginHooks?.PreToolUse) && pluginHooks.PreToolUse.length === 1);
+  assert.equal(pluginHooks?.PostToolUse, undefined, 'maga-git-workflow hooks.json must NOT register PostToolUse');
+  const preCmd = pluginHooks.PreToolUse[0].hooks[0].command;
+  assert.equal(preCmd, 'node ./hooks/git-guard.mjs');
+
+  const posixPinned = JSON.parse(buildPinnedHooksJsonForPlugin('maga-git-workflow', rawHooksText, '/opt/homebrew/bin/node'));
+  assert.equal(posixPinned['maga-git-workflow'].PreToolUse[0].hooks[0].command, "'/opt/homebrew/bin/node' ./hooks/git-guard.mjs");
+  assert.equal(posixPinned['maga-git-workflow'].PostToolUse, undefined);
+
+  const winSimple = formatPinnedHookCommand(preCmd, 'C:\\nodejs\\node.exe', { platform: 'win32' });
+  assert.equal(winSimple, 'C:\\nodejs\\node.exe ./hooks/git-guard.mjs');
+  const winSpaced = formatPinnedHookCommand(preCmd, 'C:\\Program Files (x86)\\nodejs\\node.exe', {
+    platform: 'win32',
+    resolveShortPathFn: () => 'C:\\PROGRA~2\\nodejs\\node.exe',
+  });
+  assert.equal(winSpaced, 'C:\\PROGRA~2\\nodejs\\node.exe ./hooks/git-guard.mjs');
 });

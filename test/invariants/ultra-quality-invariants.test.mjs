@@ -30,7 +30,7 @@ function gitLsFiles(patternArgs = []) {
   return out
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((rel) => Boolean(rel) && fs.existsSync(path.join(REPO, rel)));
 }
 
 test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero untrusted daemon RPC auth reads', () => {

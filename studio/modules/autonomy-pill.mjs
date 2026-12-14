@@ -1,9 +1,8 @@
 /**
- * Unified Row-1 Autonomy Status Capsule (`#agy-autonomy-pill`) & Action Popover (`#agy-autonomy-menu`):
- * - Single-observer MagaKernel citizen (zero standalone MutationObserver).
- * - Consolidates Resume, Review Gate, Auto-Compact, and Compaction Handoff (`G >= 3`) into ONE calm
- *   Row-1 `<div>` capsule (`OWN_ROW1_PILL_IDS`) that never steals `:scope > button:first-of-type`.
- * - Priority hierarchy: `reviewing` > `resume` > `review` > `verify_land` > `compact` > `handoff` > `idle` (profile).
+ * On-Demand Row-1 Autonomy Status Capsule (`#agy-autonomy-pill`):
+ * - Single-observer MagaKernel citizen (zero standalone MutationObserver, zero idle footprint).
+ * - Consolidates Reviewing, Resume, Boost, Review, Compact, and Continue-in-New-Chat into ONE
+ *   direct-action Row-1 `<div>` capsule (`OWN_ROW1_PILL_IDS`) that hides completely when idle.
  */
 import { getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
@@ -12,9 +11,7 @@ import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { createAutonomyActions } from './autonomy/actions.mjs';
 import { createAutonomyFxController } from './autonomy/fx.mjs';
-import { createAutonomyMenuController } from './autonomy/menu.mjs';
 import {
-  AUTONOMY_MENU_ID,
   AUTONOMY_PILL_ID,
   LEGACY_ROW1_NODE_IDS,
   cleanupLegacyRow1Pills,
@@ -23,7 +20,6 @@ import {
 } from './autonomy/viewmodel.mjs';
 
 export {
-  AUTONOMY_MENU_ID,
   AUTONOMY_PILL_ID,
   LEGACY_ROW1_NODE_IDS,
   cleanupLegacyRow1Pills,
@@ -38,7 +34,6 @@ export function createAutonomyPillRuntime({
   reviewController,
   compactController,
   handoffController,
-  verifyLandController,
   onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
@@ -46,6 +41,24 @@ export function createAutonomyPillRuntime({
   let disposed = false;
   let prevCid = '';
   let lastViewModel = null;
+
+  const fxCtl = createAutonomyFxController({
+    studioPrefs,
+    motionThemes,
+    isDisposed: () => disposed,
+  });
+
+  const actions = createAutonomyActions({
+    resumeController,
+    reviewController,
+    compactController,
+    handoffController,
+    onPillVisualChange,
+    isDisposed: () => disposed,
+    collectSignals,
+    getLastViewModel: () => lastViewModel,
+    syncPill: () => sync(),
+  });
 
   function collectSignals(
     cid = getActiveRouteCid(),
@@ -58,8 +71,11 @@ export function createAutonomyPillRuntime({
     const resume = resumeController?.getSignal?.(cid) || null;
     const review = reviewController?.getSignal?.(cid) || null;
     const compact = compactController?.getSignal?.(cid) || null;
-    const handoff = handoffController?.getSignal?.(cid) || null;
-    const verifyLand = verifyLandController?.getSignal?.(cid) || null;
+    const rawHandoff = handoffController?.getSignal?.(cid) || null;
+    const handoff =
+      rawHandoff && actions.isHandoffDismissed(cid, rawHandoff.compactionCount)
+        ? { ...rawHandoff, dismissed: true, recommended: false }
+        : rawHandoff;
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
@@ -77,7 +93,6 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff,
-      verifyLand,
     });
     return {
       cid,
@@ -87,7 +102,6 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff,
-      verifyLand,
       isZh,
       isRunning,
       isBusy,
@@ -95,42 +109,6 @@ export function createAutonomyPillRuntime({
       vm,
     };
   }
-
-  const fxCtl = createAutonomyFxController({
-    studioPrefs,
-    motionThemes,
-    isDisposed: () => disposed,
-  });
-
-  let menuCtl = null;
-  const actions = createAutonomyActions({
-    studioPrefs,
-    resumeController,
-    reviewController,
-    compactController,
-    handoffController,
-    verifyLandController,
-    onPillVisualChange,
-    isDisposed: () => disposed,
-    isMenuOpen: () => Boolean(menuCtl?.isOpen()),
-    getMenuEl: () => menuCtl?.getMenuEl() || null,
-    closeMenu: () => menuCtl?.closeMenu(),
-    renderMenuContents: (opts) => menuCtl?.renderMenuContents(opts),
-    getLastMenuSnap: () => menuCtl?.getLastMenuSnap() || null,
-    collectSignals,
-    getLastViewModel: () => lastViewModel,
-    syncPill: () => sync(),
-  });
-
-  menuCtl = createAutonomyMenuController({
-    reviewController,
-    handoffController,
-    collectSignals,
-    getBoostUiState: actions.getBoostUiState,
-    onDelegatedClick: actions.handleMenuDelegatedClick,
-    getMainBox: getMainComposerBox,
-    isDisposed: () => disposed,
-  });
 
   function ensurePillEl() {
     let pill = document.getElementById(PILL_ID);
@@ -165,13 +143,7 @@ export function createAutonomyPillRuntime({
       mainBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (lastViewModel?.reviewing) {
-          menuCtl.closeMenu();
-          reviewController?.openActiveReview?.(getActiveRouteCid());
-          return;
-        }
-        if (menuCtl.isOpen()) menuCtl.closeMenu();
-        else menuCtl.openMenu({ anchorEl: pill });
+        actions.handleDirectPillClick();
       });
 
       dismissBtn.addEventListener('click', (e) => {
@@ -185,6 +157,18 @@ export function createAutonomyPillRuntime({
     return pill;
   }
 
+  function hideExistingPill() {
+    const existing = document.getElementById(PILL_ID);
+    if (!existing) return false;
+    const wasVisible = !existing.hidden;
+    if (wasVisible) existing.hidden = true;
+    if (existing.getAttribute('data-state') !== 'idle') {
+      setAttr(existing, 'data-state', 'idle');
+      setAttr(existing, 'data-sig', '');
+    }
+    return wasVisible;
+  }
+
   function render(plan = null) {
     if (disposed || typeof document === 'undefined') return false;
     cleanupLegacyRow1Pills(document);
@@ -196,19 +180,12 @@ export function createAutonomyPillRuntime({
 
     if (cid !== prevCid) {
       prevCid = cid;
-      menuCtl.closeMenu();
       fxCtl.stopFxLoop();
     }
 
     if (!footer || !leftGroup) {
       fxCtl.stopFxLoop();
-      menuCtl.closeMenu();
-      const existing = document.getElementById(PILL_ID);
-      if (existing && !existing.hidden) {
-        existing.hidden = true;
-        return true;
-      }
-      return false;
+      return hideExistingPill();
     }
 
     const snap = collectSignals(
@@ -219,6 +196,11 @@ export function createAutonomyPillRuntime({
     );
     const { vm } = snap;
     lastViewModel = vm;
+
+    if (vm.state === 'idle' || vm.visible === false) {
+      fxCtl.stopFxLoop();
+      return hideExistingPill();
+    }
 
     const pill = ensurePillEl();
     let pillVisualChanged = false;
@@ -295,28 +277,12 @@ export function createAutonomyPillRuntime({
     }
 
     if (vm.reviewing) {
-      menuCtl.closeMenu();
       fxCtl.startFxLoop(pill.querySelector('.agy-auto-fx'), vm.reviewerModel);
     } else {
       fxCtl.stopFxLoop();
     }
 
-    if (menuCtl.isOpen()) {
-      const cardsRebuilt = menuCtl.renderMenuContents({ force: false, snapArg: snap });
-      if (cardsRebuilt || pillVisualChanged) {
-        menuCtl.positionMenu(pill);
-      }
-    }
-
     return pillVisualChanged;
-  }
-
-  const onCloseFloatingMenus = () => {
-    if (disposed) return;
-    menuCtl.closeMenu();
-  };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:close-floating-menus', onCloseFloatingMenus);
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
@@ -357,11 +323,7 @@ export function createAutonomyPillRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:close-floating-menus', onCloseFloatingMenus);
-    }
     fxCtl.dispose();
-    menuCtl.dispose();
     actions.dispose();
     offStudioPrefs?.();
     if (typeof document !== 'undefined') {
@@ -377,8 +339,8 @@ export function createAutonomyPillRuntime({
     write,
     sync,
     dispose,
-    openMenu: menuCtl.openMenu,
-    closeMenu: menuCtl.closeMenu,
+    openMenu: () => actions.openSettingsDrawer(),
+    closeMenu: () => {},
     getViewModel: () => lastViewModel || collectSignals(getActiveRouteCid()).vm,
   };
 }

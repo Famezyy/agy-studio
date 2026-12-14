@@ -106,12 +106,10 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           'studio',
           [
             ['fleetDelegationEnabled', '自动委派子任务', 'Automatic task delegation', '默认开启；关闭后停用并移除子任务插件', 'Enabled by default; disabling removes the delegation plugin', p.fleetDelegationEnabled !== false],
-            ['fastIoRulesEnabled', '工作规范', 'Working guidelines', '默认开启；优先说明结果、明确验证范围，并在计划或输入变化时提前告知（独立托管插件）', 'Enabled by default; lead with results, state what was verified, and flag changes to plan or inputs (managed plugin)', p.fastIoRulesEnabled !== false],
+            ['resumeBannerEnabled', '中断任务恢复', 'Resume interrupted tasks', '对话意外中断时在底栏提示继续', 'Prompts in the dock to continue after unexpected stops', p.resumeBannerEnabled !== false],
           ],
           doc
-        ),
-        renderSegRowL(L, 'anchorsMode', '会话交接与任务保护', 'Session handoff and task protection', '压缩三次后可将任务转到新会话，并保护锁定规则', 'Continue in a new chat after three compactions and guard lock rules', MODE_OFF_SUGGEST, p.anchorsMode || 'semi', 'studio', false, doc),
-        renderSwitchRow('resumeBannerEnabled', 'studio', L('中断任务恢复', 'Resume interrupted tasks'), L('对话意外中断时在底栏提示继续', 'Prompts in the dock to continue after unexpected stops'), p.resumeBannerEnabled !== false, doc)
+        )
       )
     : null;
 

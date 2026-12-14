@@ -476,7 +476,6 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
           <div data-testid="step-plan"><li data-testid="step-plan-item">执行终审复核进行中</li></div>
         </div>
         <div id="input-wrap" data-testid="agent-input-box">
-          <div id="agy-handoff-lineage-bar"></div>
           <div id="antigravity.agentSidePanelInputBox"></div>
         </div>
       </div>
@@ -513,8 +512,7 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.ok(bar, 'step-plan-bar must mount');
     assert.equal(bar.hidden, false);
     assert.equal(bar.getAttribute('data-maga-own'), '1');
-    assert.equal(bar.nextElementSibling?.id, 'agy-handoff-lineage-bar', 'must mount above handoff-lineage-bar');
-    assert.equal(bar.getAttribute('data-agy-stacked'), '1', 'marks stacked when lineage bar is visible');
+    assert.equal(bar.nextElementSibling?.id, 'antigravity.agentSidePanelInputBox', 'must mount directly above main composer box');
     assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
     assert.equal(bar.getAttribute('data-expanded'), '0', 'active plan defaults to single-line collapsed');
     assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true);
@@ -523,11 +521,6 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.ok(bar.querySelector('.agy-spb-status svg'), 'status glyph uses SVG');
     assert.equal(bar.querySelector('.agy-spb-dismiss'), null);
     assert.deepEqual(reqCids, [cid1], 'initial [data-testid="step-plan"] DOM observation triggers metrics refresh even when not running');
-
-    // Hiding lineage bar transitions top-eave drawer to non-stacked integrated state
-    doc.getElementById('agy-handoff-lineage-bar').hidden = true;
-    rt.sync();
-    assert.equal(bar.getAttribute('data-agy-stacked'), '0');
 
     // Mutating [data-testid="step-plan"] DOM triggers throttled __agRequestMetrics without composer running
     doc.querySelector('[data-testid="step-plan"]').textContent = '执行终审复核完成 合并部署推送进行中';

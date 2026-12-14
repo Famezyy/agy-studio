@@ -14,6 +14,7 @@ export {
   extractGitInvocations,
   extractWriteRedirectTargets,
   getShellSegmentWriteInfo,
+  parseSshInvocation,
   extractSshRemoteCommand,
   extractCommandSubstitutions,
   stripAndExtractHeredocs,

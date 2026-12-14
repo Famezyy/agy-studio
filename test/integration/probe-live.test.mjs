@@ -76,8 +76,6 @@ function makeFakeWebSocket({ onSend, mode = 'reply', replyPayload = null } = {})
 test('parseProbeArgs and FEATURE_PRESETS expand real live DOM selectors cleanly', () => {
   assert.deepEqual(Object.keys(FEATURE_PRESETS).sort(), [
     'autonomy',
-    'hygiene',
-    'lineage',
     'overview',
     'subagents',
     'topbar',
@@ -86,9 +84,9 @@ test('parseProbeArgs and FEATURE_PRESETS expand real live DOM selectors cleanly'
     assert.ok(Array.isArray(sels) && sels.length >= 1, `preset ${name} should have selectors`);
     for (const s of sels) assert.ok(typeof s === 'string' && s.trim().length > 0);
   }
-  assert.deepEqual([...FEATURE_PRESETS.lineage], ['#agy-handoff-lineage-bar']);
-  assert.deepEqual([...FEATURE_PRESETS.hygiene], ['#agy-ov-digest-card']);
+  assert.deepEqual([...FEATURE_PRESETS.autonomy], ['#agy-autonomy-pill']);
   assert.deepEqual([...FEATURE_PRESETS.overview], ['[data-testid="overview-panel"]']);
+  assert.deepEqual([...FEATURE_PRESETS.topbar], ['#agy-conv-project-bar, #agy-maga-settings-trigger']);
 
   // Feature presets default failOnTruncation=true unless --allow-truncation is passed
   const presetDefault = parseProbeArgs(['--feature', 'overview']);
@@ -102,18 +100,18 @@ test('parseProbeArgs and FEATURE_PRESETS expand real live DOM selectors cleanly'
 
   const parsed = parseProbeArgs([
     '--feature',
-    'hygiene',
-    '--feature=LINEAGE',
+    'overview',
+    '--feature=AUTONOMY',
     '--selector',
     '.custom-card',
     '--selector',
-    '#agy-ov-digest-card',
+    '[data-testid="overview-panel"]',
     '--out',
     '/tmp/out.png',
     '--clip',
     '--expect-text',
-    '可归档过期对话',
-    '--expect-text=工作树',
+    'Overview',
+    '--expect-text=工作区',
     '--forbid-text',
     'undefined',
     '--fail-on-truncation',
@@ -124,12 +122,12 @@ test('parseProbeArgs and FEATURE_PRESETS expand real live DOM selectors cleanly'
     '9229',
   ]);
 
-  assert.deepEqual(parsed.features, ['hygiene', 'lineage']);
+  assert.deepEqual(parsed.features, ['overview', 'autonomy']);
   assert.deepEqual(parsed.unknownFeatures, []);
-  assert.deepEqual(parsed.selectors, ['.custom-card', '#agy-ov-digest-card', '#agy-handoff-lineage-bar']);
+  assert.deepEqual(parsed.selectors, ['.custom-card', '[data-testid="overview-panel"]', '#agy-autonomy-pill']);
   assert.equal(parsed.outPath, '/tmp/out.png');
   assert.equal(parsed.clip, true);
-  assert.deepEqual(parsed.expectTexts, ['可归档过期对话', '工作树']);
+  assert.deepEqual(parsed.expectTexts, ['Overview', '工作区']);
   assert.deepEqual(parsed.forbidTexts, ['undefined']);
   assert.equal(parsed.failOnTruncation, true);
   assert.equal(parsed.failOnDuplicate, true);
@@ -394,13 +392,13 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
   const tmpDir = makeTempDir();
   try {
     // 1. Happy path with --clip near viewport top-left & right edge -> clamped with 16px padding
-    const clipOut = path.join(tmpDir, 'nested', 'dir', 'hygiene-clip.png');
+    const clipOut = path.join(tmpDir, 'nested', 'dir', 'overview-clip.png');
     const capturedCalls = [];
     const reportHappy = await runLiveProbe({
-      features: ['hygiene'],
+      features: ['overview'],
       outPath: clipOut,
       clip: true,
-      expectTexts: ['可归档过期对话'],
+      expectTexts: ['今日用量'],
       failOnTruncation: true,
       evaluateCdpFn: async () => ({
         ok: true,
@@ -410,7 +408,7 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
           viewport: { innerWidth: 1000, innerHeight: 700, devicePixelRatio: 2 },
           selectors: [
             {
-              selector: '#agy-ov-digest-card',
+              selector: '[data-testid="overview-panel"]',
               matchCount: 1,
               matches: [
                 {
@@ -418,7 +416,7 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
                   visible: true,
                   zeroBox: false,
                   rect: { left: 6, top: 10, right: 995, bottom: 210, width: 989, height: 200 },
-                  textPreview: '可归档过期对话 2',
+                  textPreview: '今日用量 2',
                   truncatedChildren: [],
                   duplicateTextBlocks: [],
                 },
@@ -450,7 +448,7 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
     const missOut = path.join(tmpDir, 'missing-fallback.png');
     const missCalls = [];
     const reportMissing = await runLiveProbe({
-      features: ['lineage'],
+      features: ['autonomy'],
       outPath: missOut,
       clip: true,
       evaluateCdpFn: async () => ({
@@ -459,7 +457,7 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
         value: {
           url: 'http://127.0.0.1:5173/c/live',
           viewport: { innerWidth: 1000, innerHeight: 700, devicePixelRatio: 2 },
-          selectors: [{ selector: '#agy-handoff-lineage-bar', matchCount: 0, matches: [] }],
+          selectors: [{ selector: '#agy-autonomy-pill', matchCount: 0, matches: [] }],
         },
       }),
       captureScreenshotFn: async (opts) => {
@@ -470,7 +468,7 @@ test('runLiveProbe writes real PNG bytes with clamped --clip rect on happy path 
 
     assert.equal(reportMissing.ok, false);
     assert.equal(reportMissing.found, false);
-    assert.ok(reportMissing.failures.includes('selector_not_found(#agy-handoff-lineage-bar)'));
+    assert.ok(reportMissing.failures.includes('selector_not_found(#agy-autonomy-pill)'));
     assert.equal(missCalls.length, 1);
     assert.equal(missCalls[0].clip, null);
     assert.equal(reportMissing.screenshot?.ok, true);

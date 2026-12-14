@@ -437,21 +437,42 @@ async function resolveTargetRepoAndWorktreeAsync(
     includeStats: false,
     convWtDir: authOpts.convWtDir,
   });
-  if (!listRes.ok || !Array.isArray(listRes.worktrees) || listRes.worktrees.length === 0) {
-    return { ok: true, hasRepo: false };
+  const gitListFailed = Boolean(!listRes?.ok || listRes?.gitListFailed);
+  const listEntries = Array.isArray(listRes?.worktrees) ? listRes.worktrees : [];
+  if (listEntries.length === 0) {
+    if (!gitListFailed) {
+      return { ok: true, hasRepo: false };
+    }
+    const targetPathReal = getRealPathPreserveCase(candWt || gitCtx.topLevel || mainRootReal);
+    const isLinked = normalizeRealPath(mainRootReal) !== normalizeRealPath(targetPathReal);
+    const mainEntry = { path: mainRootReal, realPath: mainRootReal, branch: '', detached: false, isMain: true, isProtected: true };
+    const targetEntry = isLinked
+      ? { path: targetPathReal, realPath: targetPathReal, branch: '', detached: false, isMain: false, isProtected: false }
+      : mainEntry;
+    return {
+      ok: true,
+      hasRepo: true,
+      gitListFailed: true,
+      mainEntry,
+      targetEntry,
+      worktrees: [],
+      baseBranch: 'main',
+      commonDir: gitCtx.commonDir,
+    };
   }
 
-  const mainEntry = listRes.worktrees.find((w) => w.isMain) || listRes.worktrees[0];
+  const mainEntry = listEntries.find((w) => w.isMain) || listEntries[0];
   const targetNorm = normalizeRealPath(candWt || gitCtx.topLevel);
   const targetEntry =
-    listRes.worktrees.find((w) => !w.prunable && normalizeRealPath(w.realPath) === targetNorm) || mainEntry;
+    listEntries.find((w) => !w.prunable && normalizeRealPath(w.realPath) === targetNorm) || mainEntry;
 
   return {
     ok: true,
     hasRepo: true,
+    gitListFailed,
     mainEntry,
     targetEntry,
-    worktrees: listRes.worktrees,
+    worktrees: listEntries,
     baseBranch: listRes.baseBranch || mainEntry.branch || 'main',
     commonDir: gitCtx.commonDir,
   };
@@ -585,6 +606,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
           : 'none';
 
   const landReasons = [];
+  if (resolved.gitListFailed) landReasons.push('worktree_list_failed');
   if (!isLinkedWorktree) landReasons.push('not_linked_worktree');
   if (detached) landReasons.push('detached_head');
   if (resolved.targetEntry.isProtected) landReasons.push('protected_branch');
@@ -651,6 +673,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec, acceptanceConfig 
     dirtyFiles,
     dirtyCount,
     statusFailed,
+    worktreeListFailed: Boolean(resolved.gitListFailed),
     diffStat: {
       scope,
       filesChanged: allDiffFiles.length,
@@ -723,6 +746,7 @@ export async function buildEvidenceReceipt(
         dirtyFiles: [],
         dirtyCount: 0,
         statusFailed: false,
+        worktreeListFailed: false,
         diffStat: {
           scope: 'none',
           filesChanged: 0,
@@ -847,6 +871,9 @@ export async function buildEvidenceReceipt(
   if (obsStatus === 'stale_pre_deploy' && !warnings.includes('observation_stale_before_deploy')) {
     warnings.push('observation_stale_before_deploy');
   }
+  if (gitSnap.worktreeListFailed && !warnings.includes('worktree_list_failed')) {
+    warnings.push('worktree_list_failed');
+  }
 
   const compactionGen = Math.max(Number(costSnap.compactionCount || 0), Number(transcript.checkpointCount || 0));
   const cost = { available: costSnap.available, self: costSnap.self, withDescendants: costSnap.withDescendants };
@@ -902,6 +929,7 @@ export async function buildEvidenceReceipt(
     repoRoot: gitSnap.repoRoot,
     worktreePath: gitSnap.worktreePath,
     isLinkedWorktree: gitSnap.isLinkedWorktree,
+    worktreeListFailed: Boolean(gitSnap.worktreeListFailed),
     branch: gitSnap.branch,
     detached: gitSnap.detached,
     baseBranch: gitSnap.baseBranch,

@@ -1,12 +1,11 @@
 /**
- * Pure priority & view-model resolver for `#agy-autonomy-pill` and legacy Row-1 pill cleanup.
- * Acyclic leaf imported by `studio/modules/autonomy-pill.mjs` and `studio/modules/autonomy/menu.mjs`.
+ * Pure priority & view-model resolver for on-demand `#agy-autonomy-pill` and legacy DOM cleanup.
+ * Acyclic leaf imported by `studio/modules/autonomy-pill.mjs`.
  */
 import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
 import { normalizeReviewerModel, resolveProposalReviewerModel } from '../opus-gate-pill.mjs';
 
 export const AUTONOMY_PILL_ID = 'agy-autonomy-pill';
-export const AUTONOMY_MENU_ID = 'agy-autonomy-menu';
 
 export const LEGACY_ROW1_NODE_IDS = Object.freeze([
   'agy-resume-pill',
@@ -15,6 +14,9 @@ export const LEGACY_ROW1_NODE_IDS = Object.freeze([
   'agy-auto-compact-pill',
   'agy-anchors-pill',
   'agy-anchors-menu',
+  'agy-autonomy-menu',
+  'agy-handoff-lineage-bar',
+  'agy-ov-digest-card',
 ]);
 
 export function cleanupLegacyRow1Pills(doc = typeof document !== 'undefined' ? document : null) {
@@ -39,8 +41,8 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 }
 
 /**
- * Pure priority & presentation resolver for `#agy-autonomy-pill`.
- * Priority: reviewing > resume > review > verify_land > compact > handoff (G >= 2) > handed_off > idle.
+ * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
+ * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -58,257 +60,180 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const activeReview = input.review?.activeReview || null;
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
-  const verifyLandSig = !isBusy && cid && input.verifyLand?.active ? input.verifyLand : null;
   const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
+  const anchorsAllowed =
+    (input.prefs?.anchorsMode || 'semi') !== 'off' &&
+    Boolean(input.handoff && input.handoff.enabled !== false);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
   const handoffTargetCid = String(input.handoff?.handoffTarget?.cid || '');
   const handoffTargetTitle = String(input.handoff?.handoffTarget?.title || '');
-  const handedOff = Boolean(cid && input.handoff?.enabled && input.handoff?.handedOff && handoffTargetCid);
+  const handedOff = Boolean(cid && anchorsAllowed && input.handoff?.handedOff && handoffTargetCid);
   const handoffRec = Boolean(
     !isHandoffBlocked &&
       cid &&
-      input.handoff?.enabled &&
-      (input.handoff?.recommended !== undefined ? input.handoff.recommended : handoffGen >= 2) &&
+      anchorsAllowed &&
+      input.handoff?.recommended &&
+      !input.handoff?.dismissed &&
       !handedOff
   );
 
   const readyActionCount =
     (resumeAvail ? 1 : 0) +
     (reviewProp ? 1 : 0) +
-    (verifyLandSig ? 1 : 0) +
     (compactAvail ? 1 : 0) +
+    (handedOff ? 1 : 0) +
     (handoffRec ? 1 : 0);
 
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || 'opus';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
-  const profileLbl = getProfileDisplayLabel(profile, isZh);
-  const customSuffix = isCustom ? (isZh ? ' · 自定义覆盖' : ' · Custom overrides') : '';
 
-  if (activeReview) {
-    const revModel = normalizeReviewerModel(activeReview.model, 'opus');
-    const short = revModel === 'codex' ? 'Codex' : 'Opus';
-    const label = tr(`${short} 审查中`, `${short} Reviewing`);
-    return {
-      cid,
-      state: 'reviewing',
-      tone: 'reviewing',
-      profile,
-      isCustom,
-      icon: '✦',
-      iconKind: 'reviewing',
-      label,
-      tightLabel: short,
-      badgeText: '',
-      tip: activeReview.tip || label,
-      canDismiss: false,
-      dismissTarget: '',
-      reviewing: true,
-      reviewerModel: revModel,
-      quotaBlocked: false,
-      linkedOpen: Boolean(activeReview.linkedOpen),
-      readyActionCount,
-    };
-  }
-
-  if (resumeAvail) {
-    const extra = Math.max(0, readyActionCount - 1);
-    return {
-      cid,
-      state: 'resume',
-      tone: 'warn',
-      profile,
-      isCustom,
-      icon: '▶',
-      iconKind: 'resume',
-      label: tr('继续任务', 'Resume'),
-      tightLabel: tr('续跑', 'Resume'),
-      badgeText: extra > 0 ? `+${extra}` : '',
-      tip: input.resume.tip || tr('检测到未完成任务，点击展开操作', 'Unfinished task detected'),
-      canDismiss: true,
-      dismissTarget: 'resume',
-      dismissPayload: input.resume?.lastIdx ?? null,
-      reviewing: false,
-      reviewerModel: defaultReviewerModel,
-      quotaBlocked: false,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  if (reviewProp) {
-    const extra = Math.max(0, readyActionCount - 1);
-    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
-    if (reviewProp.recommendBoost && input.review?.boostAvailable) {
-      return {
-        cid,
-        state: 'boost',
-        tone: 'warn',
-        profile,
-        isCustom,
-        icon: '⚡',
-        iconKind: 'compact',
-        label: tr('建议 /boost', 'Try /boost'),
-        tightLabel: 'Boost',
-        badgeText: extra > 0 ? `+${extra}` : '',
-        tip: reviewProp.tip || tr('连续报错未解，点击预览并一键开启 /boost', 'Persistent failure — click to preview & launch /boost'),
-        canDismiss: true,
-        dismissTarget: 'review',
-        dismissPayload: reviewProp,
-        reviewing: false,
-        reviewerModel: revModel,
-        quotaBlocked: false,
-        linkedOpen: false,
-        readyActionCount,
-      };
-    }
-    const quotaBlocked = Boolean(reviewProp.quotaBlocked);
-    return {
-      cid,
-      state: 'review',
-      tone: quotaBlocked ? 'danger' : 'review',
-      profile,
-      isCustom,
-      icon: '✦',
-      iconKind: 'review',
-      label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
-      tightLabel: tr('审查', 'Review'),
-      badgeText: extra > 0 ? `+${extra}` : '',
-      tip: reviewProp.tip || tr('有待确认的审查建议', 'Review checkpoint ready'),
-      canDismiss: true,
-      dismissTarget: 'review',
-      dismissPayload: reviewProp,
-      reviewing: false,
-      reviewerModel: revModel,
-      quotaBlocked,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  if (verifyLandSig) {
-    const extra = Math.max(0, readyActionCount - 1);
-    const tone = verifyLandSig.statusKind === 'ready' ? 'ready' : verifyLandSig.hasConflict ? 'danger' : 'warn';
-    return {
-      cid,
-      state: 'verify_land',
-      tone,
-      profile,
-      isCustom,
-      icon: '⎇',
-      iconKind: 'verify_land',
-      label: verifyLandSig.pillLabel || tr('可合入', 'Ready to land'),
-      tightLabel: verifyLandSig.badgeText || tr('合入', 'Land'),
-      badgeText: extra > 0 ? `+${extra}` : '',
-      tip: verifyLandSig.headline || verifyLandSig.summary || tr('工作树验收状态就绪', 'Worktree verify status ready'),
-      canDismiss: true,
-      dismissTarget: 'verify_land',
-      dismissPayload: verifyLandSig,
-      reviewing: false,
-      reviewerModel: defaultReviewerModel,
-      quotaBlocked: false,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  if (compactAvail) {
-    const extra = Math.max(0, readyActionCount - 1);
-    const pct = Number(input.compact?.ctxPct || input.compact?.request?.ctxPct || 0);
-    return {
-      cid,
-      state: 'compact',
-      tone: 'compact',
-      profile,
-      isCustom,
-      icon: '⚡',
-      iconKind: 'compact',
-      label: pct > 0 ? tr(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : tr('建议压缩', 'Compact'),
-      tightLabel: pct > 0 ? `${pct}%` : tr('压缩', 'Compact'),
-      badgeText: extra > 0 ? `+${extra}` : '',
-      tip: input.compact.tip || tr('建议趁热执行 /compact', 'Suggested /compact while cache is warm'),
-      canDismiss: true,
-      dismissTarget: 'compact',
-      dismissPayload: input.compact?.request || null,
-      reviewing: false,
-      reviewerModel: defaultReviewerModel,
-      quotaBlocked: false,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  if (handoffRec) {
-    return {
-      cid,
-      state: 'handoff',
-      tone: 'warn',
-      profile,
-      isCustom,
-      icon: '⚓',
-      iconKind: 'handoff',
-      label: tr(`G${handoffGen} · 建议换窗`, `G${handoffGen} · Handoff`),
-      tightLabel: `G${handoffGen}`,
-      badgeText: '',
-      tip: tr(
-        `当前会话已历经 G=${handoffGen} 次压缩，点击打开无损里程碑交接`,
-        `Compaction G=${handoffGen}; click to open Milestone Handoff`
-      ),
-      canDismiss: false,
-      dismissTarget: '',
-      reviewing: false,
-      reviewerModel: defaultReviewerModel,
-      quotaBlocked: false,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  if (handedOff) {
-    const tgtName = handoffTargetTitle || handoffTargetCid.slice(0, 8);
-    return {
-      cid,
-      state: 'handed_off',
-      tone: 'lineage',
-      profile,
-      isCustom,
-      icon: '↪',
-      iconKind: 'handed_off',
-      label: tr('已交接', 'Handed off'),
-      tightLabel: tr('交接', 'Moved'),
-      badgeText: '',
-      tip: tr(
-        `本会话已在「${tgtName}」中继续，点击打开交接面板`,
-        `Continued in "${tgtName}" — click to open handoff panel`
-      ),
-      canDismiss: false,
-      dismissTarget: '',
-      reviewing: false,
-      reviewerModel: defaultReviewerModel,
-      quotaBlocked: false,
-      linkedOpen: false,
-      readyActionCount,
-    };
-  }
-
-  const idleIcon = profile === 'fleet' ? '◈' : profile === 'solo' ? '○' : '◉';
-  return {
+  const base = {
     cid,
-    state: 'idle',
-    tone: 'neutral',
+    visible: true,
     profile,
     isCustom,
-    icon: idleIcon,
-    iconKind: profile,
-    label: profileLbl,
-    tightLabel: profileLbl,
     badgeText: '',
-    tip: `${tr('自治档位', 'Autonomy Profile')}: ${profileLbl}${customSuffix}`,
     canDismiss: false,
     dismissTarget: '',
     reviewing: false,
     reviewerModel: defaultReviewerModel,
     quotaBlocked: false,
     linkedOpen: false,
+    readyActionCount,
+  };
+
+  if (activeReview) {
+    const revModel = normalizeReviewerModel(activeReview.model, 'opus');
+    const short = revModel === 'codex' ? 'Codex' : 'Opus';
+    const label = tr(`${short} 审查中`, `${short} Reviewing`);
+    return {
+      ...base,
+      state: 'reviewing',
+      tone: 'reviewing',
+      icon: '✦',
+      iconKind: 'reviewing',
+      label,
+      tightLabel: short,
+      tip: activeReview.tip || label,
+      reviewing: true,
+      reviewerModel: revModel,
+      linkedOpen: Boolean(activeReview.linkedOpen),
+    };
+  }
+
+  if (resumeAvail) {
+    return {
+      ...base,
+      state: 'resume',
+      tone: 'warn',
+      icon: '▶',
+      iconKind: 'resume',
+      label: tr('继续任务', 'Resume'),
+      tightLabel: tr('继续', 'Resume'),
+      tip: input.resume.tip || tr('检测到未完成任务，点击继续', 'Unfinished task detected — click to resume'),
+      canDismiss: true,
+      dismissTarget: 'resume',
+      dismissPayload: input.resume?.lastIdx ?? null,
+    };
+  }
+
+  if (reviewProp) {
+    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
+    if (reviewProp.recommendBoost && input.review?.boostAvailable) {
+      return {
+        ...base,
+        state: 'boost',
+        tone: 'warn',
+        icon: '⚡',
+        iconKind: 'compact',
+        label: tr('建议 /boost', 'Try /boost'),
+        tightLabel: 'Boost',
+        tip: reviewProp.tip || tr('连续报错未解，点击直接运行 /boost', 'Persistent failure — click to run /boost'),
+        canDismiss: true,
+        dismissTarget: 'review',
+        dismissPayload: reviewProp,
+        reviewerModel: revModel,
+      };
+    }
+    const quotaBlocked = Boolean(reviewProp.quotaBlocked);
+    return {
+      ...base,
+      state: 'review',
+      tone: quotaBlocked ? 'danger' : 'review',
+      icon: '✦',
+      iconKind: 'review',
+      label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
+      tightLabel: tr('审查', 'Review'),
+      tip: reviewProp.tip || tr('点击发起审查', 'Click to start review'),
+      canDismiss: true,
+      dismissTarget: 'review',
+      dismissPayload: reviewProp,
+      reviewerModel: revModel,
+      quotaBlocked,
+    };
+  }
+
+  if (compactAvail) {
+    const pct = Number(input.compact?.ctxPct || input.compact?.request?.ctxPct || 0);
+    return {
+      ...base,
+      state: 'compact',
+      tone: 'compact',
+      icon: '⚡',
+      iconKind: 'compact',
+      label: pct > 0 ? tr(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : tr('建议压缩', 'Compact'),
+      tightLabel: pct > 0 ? `${pct}%` : tr('压缩', 'Compact'),
+      tip: input.compact.tip || tr('点击执行 /compact 压缩上下文', 'Click to run /compact'),
+      canDismiss: true,
+      dismissTarget: 'compact',
+      dismissPayload: input.compact?.request || null,
+    };
+  }
+
+  if (handedOff) {
+    const tgtName = handoffTargetTitle || handoffTargetCid.slice(0, 8);
+    return {
+      ...base,
+      state: 'handed_off',
+      tone: 'lineage',
+      icon: '↪',
+      iconKind: 'handed_off',
+      label: tr('打开新对话', 'Open new chat'),
+      tightLabel: tr('新对话', 'New chat'),
+      tip: tr(`本对话已在「${tgtName}」中继续，点击打开`, `Continued in "${tgtName}" — click to open`),
+      targetCid: handoffTargetCid,
+    };
+  }
+
+  if (handoffRec) {
+    return {
+      ...base,
+      state: 'handoff',
+      tone: 'warn',
+      icon: '⚓',
+      iconKind: 'handoff',
+      label: tr('在新对话继续', 'Continue in new chat'),
+      tightLabel: handoffGen > 0 ? `G${handoffGen}` : tr('新对话', 'New chat'),
+      tip: tr(
+        `当前对话已压缩 ${handoffGen} 次，点击总结上下文并在新对话继续`,
+        `Compacted ${handoffGen} times — click to summarize and continue in a new chat`
+      ),
+      canDismiss: true,
+      dismissTarget: 'handoff',
+      dismissPayload: handoffGen,
+    };
+  }
+
+  return {
+    ...base,
+    visible: false,
+    state: 'idle',
+    tone: 'neutral',
+    icon: '',
+    iconKind: profile,
+    label: '',
+    tightLabel: '',
+    tip: '',
     readyActionCount: 0,
   };
 }

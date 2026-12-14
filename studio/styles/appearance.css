@@ -214,7 +214,7 @@ html[data-agy-wallpaper="on"] :is([data-ag-code-wrap="true"], [data-markdown-roo
 }
 
 /* Floating dialogs, menus, popovers, command palettes & tooltips remain crisp and high-opacity (~96%) */
-html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #agy-autonomy-menu, #ag-claude-quota-popover, #ag-live-metrics-tooltip) {
+html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #ag-claude-quota-popover, #ag-live-metrics-tooltip) {
   --background: var(--agy-wp-floating);
   --color-background: var(--agy-wp-floating);
   --card: var(--agy-wp-floating);
@@ -305,7 +305,7 @@ html[data-agy-accent]:not([data-agy-accent="default"]) body.dark [data-testid="o
 html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) #agy-maga-settings-drawer {
   border-radius: var(--agy-radius-2xl);
 }
-html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-card, #agy-ov-usage-card, #agy-ov-digest-card) {
+html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-card, #agy-ov-usage-card) {
   border-radius: var(--agy-radius-xl);
 }
 html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-btn, .agy-ms-seg, .agy-ms-opt) {

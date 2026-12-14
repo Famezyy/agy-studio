@@ -529,6 +529,7 @@ test('4. Re-anchor supports bilingual high-water nudge, explicit activeMilestone
     const reanchor = evaluatePostCompactionReanchor(cid, { cwd: repo }, env.paths, rState);
     assert.ok(reanchor.step?.systemMessage?.systemMessage);
     assert.match(reanchor.step.systemMessage.systemMessage, /\[当前阶段\].*正在推进任务谱系中文护栏与阶段里程碑/);
+    assert.equal(reanchor.step.systemMessage.metadata?.user_markdown, undefined, 're-anchor omits routine user_markdown narration');
 
     // Dismissing the anchor filters it out of view.latestReceipt (banner vanishes) while disk receipt stays immutable
     const anchorId = built.v4Items[0].id;
@@ -586,80 +587,11 @@ test('4. Re-anchor supports bilingual high-water nudge, explicit activeMilestone
       items: [{ id: 'p-zh', kind: 'verified_dead_end', statement: '不要开启 minifyIdentifiers' }],
     }), 'utf8');
     const escRes = evaluateOptInRepoEscort(cid, env.paths, { consumedEscortRevision: 0 }, { cwd: repo });
-    assert.match(escRes.step.systemMessage.metadata.user_markdown, /近 72h 同仓避坑/);
+    assert.match(escRes.step.systemMessage.systemMessage, /不要开启 minifyIdentifiers/);
+    assert.equal(escRes.step.systemMessage.metadata?.user_markdown, undefined, 'opt-in repo escort omits routine user_markdown narration');
+    assert.equal(readEscortReceipts(cid, env.paths).latestReceipt?.type, 'escort_injected');
     assert.equal(buildCharterViewModel(cid, env.paths, { gitRoots }).view.repoPitfalls.length, 0);
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
-  }
-});
-
-test('5. UI drawer hides empty milestone detail toggles, renders subSteps, folds legacy English pitfalls & triggers batch clear', async () => {
-  const { JSDOM } = await import('jsdom');
-  const dom = new JSDOM('<!doctype html><html><body></body></html>');
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  try {
-    const { createLineageCharterCardView } = await import(
-      pathToFileURL(path.join(REPO_ROOT, 'studio/modules/lineage-charter-card.mjs')).href
-    );
-    let batchPitfallsArgs = null;
-    const card = createLineageCharterCardView({
-      onDismissRepoPitfalls: (ids) => { batchPitfallsArgs = ids; return true; },
-    });
-    dom.window.document.body.appendChild(card.el);
-
-    card.render({
-      cid: 'ui-v43-chat',
-      expanded: true,
-      loading: false,
-      isZh: true,
-      view: {
-        milestones: [
-          { id: 'ms:plain', title: '完成基础结构对齐', status: 'done', stepIdx: 809 },
-          {
-            id: 'ms:plan1',
-            title: '完成任务谱系 v4.3 改造',
-            status: 'active',
-            source: 'update_steps_plan',
-            subSteps: [
-              { title: '新增中文写时护栏', status: 'done' },
-              { title: '实机截屏验证', status: 'active' },
-            ],
-          },
-          { id: 'ms:s3', title: '阶段三：压缩脉络校验', status: 'done', stepIdx: 811 },
-          { id: 'ms:s4', title: '阶段四：避坑库批量清理', status: 'done', stepIdx: 812 },
-          { id: 'ms:s5', title: '阶段五：冷启动预览过滤', status: 'done', stepIdx: 813 },
-          { id: 'ms:s6', title: '阶段六：回执脱敏核验', status: 'done', stepIdx: 814 },
-          { id: 'ms:s7', title: '阶段七：失败态红叉展示', status: 'failed', stepIdx: 815 },
-          { id: 'ms:s8', title: '阶段八：上线烟测归档', status: 'pending', stepIdx: 816 },
-        ],
-        v4Items: [],
-        repoPitfalls: [
-          { id: 'pit-zh', statement: '禁止在 build.mjs 开启标识符混淆', tried: 'minifyIdentifiers', whyFailed: 'tests fail' },
-          { id: 'pit-en', statement: 'Do not merge core.gen.mjs bundles', tried: 'merge', whyFailed: 'exceeds 2000L' },
-        ],
-      },
-    });
-
-    const msRows = [...card.el.querySelectorAll('.agy-hlb-ms-row')];
-    assert.equal(msRows.length, 8, 'drawer must render up to 8 explicit stages without clipping #7-#8');
-    assert.equal(msRows[0].querySelector('.agy-hlb-v4-act.is-toggle'), null, 'milestone with only stepIdx hides Details toggle');
-    assert.ok(msRows[1].querySelector('.agy-hlb-v4-act.is-toggle'), 'milestone with subSteps shows Details toggle');
-    assert.equal(msRows[1].querySelectorAll('.agy-hlb-ms-substep').length, 2);
-    assert.equal(msRows[6].classList.contains('is-failed'), true, 'failed milestone uses is-failed class');
-    assert.equal(msRows[6].querySelector('.agy-hlb-ms-glyph')?.textContent, '✕', 'failed milestone renders ✕ glyph');
-
-    // Mixed pitfalls: Chinese pitfall shown directly, legacy English pitfall folded behind sub-toggle with 1-click clear
-    const legacyBar = card.el.querySelector('.agy-hlb-pitfalls-legacy-bar');
-    assert.ok(legacyBar, 'legacy English pitfall bar rendered inside pitfalls section');
-    const clearBtn = [...legacyBar.querySelectorAll('button')].find((b) => b.textContent.includes('清理早期英文'));
-    assert.ok(clearBtn, '1-click legacy English pitfall clear button exists');
-    clearBtn.click();
-    assert.deepEqual(batchPitfallsArgs, ['pit-en']);
-  } finally {
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
   }
 });

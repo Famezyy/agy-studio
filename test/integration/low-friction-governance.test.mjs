@@ -979,6 +979,7 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
       `ssh host-a 'pkill -9 -f "[l]evi/training/run\\.py|[t]orch\\.distributed\\.run"'`,
       `ssh host-a 'pkill -9 -f python'`,
       `ssh host-a 'kill -TERM "$PID"'`,
+      `ssh host-a 'kill -TERM -12345'`,
       `ssh host-a 'pgrep -f swift | xargs kill -9'`,
       `ssh host-a 'fuser -k /dev/davinci0'`,
       `ssh host-a 'fuser -k 29500/tcp'`,
@@ -1000,7 +1001,7 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
       }
     }
 
-    // Layer 2 security floor: destructive deletes, scheduler kills, system daemons & broadcast/PGID kills STILL force_ask
+    // Layer 2 security floor: destructive deletes, scheduler kills, system daemons & broadcast/system/dynamic-PGID kills STILL force_ask
     const dedicatedHardFloorCorpus = [
       `ssh host-a 'rm -rf ${sharedProj}'`,
       `ssh host-a 'rm -rf ${sharedMount}/_tmp_verify/../VisionProj'`,
@@ -1014,7 +1015,8 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
       `ssh host-a 'pkill -f "sshd"'`,
       `ssh host-a 'pkill -f "bash"'`,
       `ssh host-a 'kill -9 -1'`,
-      `ssh host-a 'kill -TERM -12345'`,
+      `ssh host-a 'kill -9 0'`,
+      `ssh host-a 'kill -TERM -$PGID'`,
       `ssh host-a 'kill -9 1'`,
       `ssh host-a 'fuser -k /'`,
       `ssh host-a 'rsync -a --delete ./a/ ${sharedProj}'`,

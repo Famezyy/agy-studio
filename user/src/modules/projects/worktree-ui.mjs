@@ -1,5 +1,5 @@
 /**
- * Worktree UI Controller for Topbar Switcher (#agy-wt-menu), Cockpit Worktrees Strip,
+ * Worktree UI Controller for Single Topbar Switcher (#agy-wt-menu)
  * and Cached Per-Conversation Branch Badges (Zero per-row RPCs).
  */
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
@@ -52,6 +52,10 @@ export function createWorktreeUiController(ctx) {
   let pushOriginPref = false;
   let landBusy = false;
   let verifyEventBound = false;
+  let menuCreateOpen = false;
+  let menuCreateBusy = false;
+  let menuConfirmRemovePath = '';
+  let menuRemoveBusyPath = '';
 
   function buildVerifyCacheKey(projectDir, wtPath, cid) {
     return `${normPathKey(projectDir)}::${normPathKey(wtPath)}::${String(cid || '').trim()}`;
@@ -307,7 +311,8 @@ export function createWorktreeUiController(ctx) {
     const verifyEntry = isWorktree && projectDir ? getCachedVerifyEntry(projectDir, worktreePath, cid) : null;
     const verifyStatus = verifyEntry?.data?.ok ? verifyEntry.data : null;
     const verifyCollisions = Array.isArray(verifyStatus?.collisions) ? verifyStatus.collisions : [];
-    const verifyReady = Boolean(verifyStatus && verifyStatus.canLand && verifyCollisions.length === 0);
+    const verifyCollisionScanFailed = Boolean(verifyStatus?.collisionScanFailed || verifyStatus?.collisionScanStatus === 'failed');
+    const verifyReady = Boolean(verifyStatus && verifyStatus.canLand && verifyCollisions.length === 0 && !verifyCollisionScanFailed);
 
     return {
       branch,
@@ -322,6 +327,7 @@ export function createWorktreeUiController(ctx) {
       verifyStatus,
       verifyReady,
       verifyCollisions,
+      verifyCollisionScanFailed,
     };
   }
 
@@ -334,6 +340,10 @@ export function createWorktreeUiController(ctx) {
     menuOpen = false;
     activeMenuContext = null;
     lastMenuPos = null;
+    menuCreateOpen = false;
+    menuCreateBusy = false;
+    menuConfirmRemovePath = '';
+    menuRemoveBusyPath = '';
     const menu = document.getElementById(WT_MENU_ID);
     if (menu) menu.remove();
     if (menuDocBound) {
@@ -354,6 +364,11 @@ export function createWorktreeUiController(ctx) {
     if (ev && ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopPropagation();
+      if (menuCreateOpen && activeMenuContext) {
+        menuCreateOpen = false;
+        renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+        return;
+      }
       closeWorktreeMenu();
     }
   }
@@ -433,8 +448,53 @@ export function createWorktreeUiController(ctx) {
           renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
         }
       });
+      menu.addEventListener('submit', (ev) => {
+        const form = ev.target?.closest?.('[data-ag-wt-create-form]');
+        if (!form) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curCtx = activeMenuContext || opts;
+        const curProj = curCtx?.project || project;
+        const curConvId = curCtx?.curCid ?? curCid;
+        const curOnAfter = curCtx?.onAfterChange || onAfterChange;
+        if (!curProj?.dirPath || menuCreateBusy || !desktopRpc.isAvailable()) return;
+        const type = form.querySelector('[data-ag-wt-create-type]')?.value || 'feat';
+        const slug = String(form.querySelector('[data-ag-wt-create-slug]')?.value || '').trim().toLowerCase();
+        if (!slug) {
+          showProjectsFloatingNotice(L('请输入有效的分支名', 'Enter a branch slug'));
+          return;
+        }
+        menuCreateBusy = true;
+        renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
+        desktopRpc.git.worktree
+          .create({ dirPath: curProj.dirPath, type, slug })
+          .then((res) => {
+            menuCreateBusy = false;
+            if (rtState.disposed) return;
+            if (!res || !res.ok) {
+              showProjectsFloatingNotice(res?.detail || res?.error || L('创建工作树失败', 'Failed to create worktree'));
+              if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+              return;
+            }
+            menuCreateOpen = false;
+            showProjectsFloatingNotice(L(`已创建 ${res.branch}`, `Created ${res.branch}`));
+            warmRepoWorktrees(curProj.dirPath, { includeStats: true, force: true });
+            if (curConvId && res.worktreePath) {
+              bindConvToWorktree(curProj.dirPath, curConvId, res.worktreePath, curOnAfter);
+            } else {
+              curOnAfter?.();
+              if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+            }
+          })
+          .catch(() => {
+            menuCreateBusy = false;
+            if (!rtState.disposed && menuOpen && activeMenuContext) {
+              renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+            }
+          });
+      });
       menu.addEventListener('click', (ev) => {
-        if (ev.target?.closest?.('[data-ag-wt-push-toggle], .ag-wt-push-row')) {
+        if (ev.target?.closest?.('[data-ag-wt-push-toggle], .ag-wt-push-row, [data-ag-wt-create-type], [data-ag-wt-create-slug]')) {
           ev.stopPropagation();
           return;
         }
@@ -589,12 +649,78 @@ export function createWorktreeUiController(ctx) {
           }
           return;
         }
-        const cockpitBtn = ev.target?.closest?.('[data-ag-wt-cockpit]');
-        if (cockpitBtn) {
+        const removeBtn = ev.target?.closest?.('[data-ag-wt-remove]');
+        if (removeBtn) {
           ev.preventDefault();
           ev.stopPropagation();
-          closeWorktreeMenu();
-          pHooks.openProjectsView?.(curProj.id);
+          menuConfirmRemovePath = removeBtn.getAttribute('data-ag-wt-remove') || '';
+          renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
+          return;
+        }
+        const removeCancelBtn = ev.target?.closest?.('[data-ag-wt-remove-cancel]');
+        if (removeCancelBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          menuConfirmRemovePath = '';
+          renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
+          return;
+        }
+        const removeConfirmBtn = ev.target?.closest?.('[data-ag-wt-remove-confirm]');
+        if (removeConfirmBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const targetPath = removeConfirmBtn.getAttribute('data-ag-wt-remove-confirm') || '';
+          if (!targetPath || menuRemoveBusyPath || !desktopRpc.isAvailable()) return;
+          menuRemoveBusyPath = targetPath;
+          renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
+          desktopRpc.git.worktree
+            .remove(
+              { dirPath: curProj.dirPath, worktreePath: targetPath, deleteBranch: true },
+              { timeoutMs: 10000 }
+            )
+            .then((res) => {
+              menuRemoveBusyPath = '';
+              menuConfirmRemovePath = '';
+              if (rtState.disposed) return;
+              if (!res || !res.ok) {
+                showProjectsFloatingNotice(res?.detail || res?.error || L('移除工作树失败（可能存在未提交修改）', 'Failed to remove worktree'));
+                if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+                return;
+              }
+              clearVerifyCacheForRepo(curProj.dirPath, targetPath);
+              invalidateOverviewSnapshotCache();
+              warmConvWorktreeMap(true);
+              warmRepoWorktrees(curProj.dirPath, { includeStats: true, force: true });
+              notifyWorktreeChanged();
+              curOnAfter?.();
+              showProjectsFloatingNotice(L(`已移除 ${res.branch || '工作树'}`, `Removed ${res.branch || 'worktree'}`));
+              if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+            })
+            .catch(() => {
+              menuRemoveBusyPath = '';
+              menuConfirmRemovePath = '';
+              if (!rtState.disposed && menuOpen && activeMenuContext) {
+                renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+              }
+            });
+          return;
+        }
+        const createToggleBtn = ev.target?.closest?.('[data-ag-wt-create-toggle]');
+        if (createToggleBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          menuCreateOpen = true;
+          menuConfirmRemovePath = '';
+          renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
+          menu.querySelector('[data-ag-wt-create-slug]')?.focus?.();
+          return;
+        }
+        const createCancelBtn = ev.target?.closest?.('[data-ag-wt-create-cancel]');
+        if (createCancelBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          menuCreateOpen = false;
+          renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
         }
       });
       document.body.appendChild(menu);
@@ -606,6 +732,7 @@ export function createWorktreeUiController(ctx) {
         ? h('button', { doc, type: 'button', className: 'ag-wt-auto-btn', 'data-ag-wt-auto': 'true', title: L('恢复按工具调用自动追踪', 'Restore automatic hook tracking') }, L('自动追踪', 'Auto'))
         : null;
 
+    const nowMs = Date.now();
     const rowNodes = worktrees.length
       ? worktrees.map((wt) => {
           const wtPath = wt.realPath || wt.path;
@@ -613,12 +740,24 @@ export function createWorktreeUiController(ctx) {
           const branchLabel = wt.branch || (wt.detached ? 'HEAD' : 'detached');
           const dirtyCount = Number(wt.git?.changedFiles || 0);
           const boundCount = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
+          const hasRecentBound = Array.isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && nowMs - b.updatedAt <= 600000);
+          const canRemove = !wt.isMain && !wt.locked && !hasRecentBound;
+          const isConfirming = Boolean(menuConfirmRemovePath && normPathKey(menuConfirmRemovePath) === normPathKey(wtPath));
+          const isRemoving = Boolean(menuRemoveBusyPath && normPathKey(menuRemoveBusyPath) === normPathKey(wtPath));
           const metaParts = [formatShortHomePath(wtPath)];
           if (wt.isProtected) metaParts.push(L('受保护主干', 'protected'));
           if (dirtyCount > 0) metaParts.push(L(`${dirtyCount} 修改`, `${dirtyCount} dirty`));
           if (wt.ahead > 0) metaParts.push(`↑${wt.ahead}`);
           if (boundCount > 0) metaParts.push(L(`${boundCount} 对话`, `${boundCount} chat${boundCount > 1 ? 's' : ''}`));
           const revealLbl = L(`在${FILE_MANAGER_ZH}中打开`, `Reveal in ${FILE_MANAGER_EN}`);
+          const removeNodes = !canRemove
+            ? []
+            : isConfirming
+              ? [
+                  h('button', { doc, type: 'button', className: 'ag-wt-del-confirm', 'data-ag-wt-remove-confirm': wtPath, disabled: isRemoving, title: L('确认移除此工作树', 'Confirm remove worktree') }, isRemoving ? '…' : L('确认删', 'Confirm')),
+                  h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-remove-cancel': 'true', title: L('取消', 'Cancel'), 'aria-label': L('取消', 'Cancel') }, '×'),
+                ]
+              : [h('button', { doc, type: 'button', className: 'ag-wt-act ag-wt-del', 'data-ag-wt-remove': wtPath, title: L('移除工作树', 'Remove worktree'), 'aria-label': L('移除工作树', 'Remove worktree') }, '×')];
           return h(
             'div',
             { doc, className: 'ag-wt-row', 'data-current': isCur ? 'true' : 'false', 'data-protected': wt.isProtected ? 'true' : 'false' },
@@ -630,7 +769,8 @@ export function createWorktreeUiController(ctx) {
               isCur && h('span', { doc, className: 'ag-wt-check' }, iconWtCheck(doc))
             ),
             h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-finder': wtPath, title: revealLbl, 'aria-label': revealLbl }, iconWtFinder(doc)),
-            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-copy': wtPath, title: L('复制路径', 'Copy path'), 'aria-label': L('复制路径', 'Copy path') }, iconWtCopy(doc))
+            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-copy': wtPath, title: L('复制路径', 'Copy path'), 'aria-label': L('复制路径', 'Copy path') }, iconWtCopy(doc)),
+            ...removeNodes
           );
         })
       : [h('div', { doc, className: 'ag-wt-empty' }, L('正在读取 Git Worktrees…', 'Loading Git worktrees…'))];
@@ -674,6 +814,9 @@ export function createWorktreeUiController(ctx) {
         if (hasConflict) {
           badgeState = 'collision';
           badgeLabel = L('冲突拦截', 'Conflict');
+        } else if (display.verifyCollisionScanFailed) {
+          badgeState = 'blocked';
+          badgeLabel = L('检查失败', 'Scan failed');
         } else if (st.canLand && cols.length === 0) {
           badgeState = 'ready';
           badgeLabel = L('可合入', 'Ready');
@@ -726,7 +869,14 @@ export function createWorktreeUiController(ctx) {
                 return h('div', { doc, className: 'ag-wt-radar-item' }, `${c.otherBranch} (${tag})${filesPreview}`);
               })
             )
-          : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
+          : display.verifyCollisionScanFailed
+            ? h(
+                'div',
+                { doc, className: 'ag-wt-radar', 'data-conflict': 'true', 'data-scan-failed': 'true' },
+                h('div', { doc, className: 'ag-wt-radar-title' }, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
+                h('div', { doc, className: 'ag-wt-radar-item' }, L('碰撞检查失败：无法确认其他工作树是否存在冲突，请点击刷新重试', 'Collision check failed: could not verify sibling worktrees. Refresh to retry.'))
+              )
+            : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
 
         const landLabel = landBusy
           ? L('合入中…', 'Landing…')
@@ -771,6 +921,21 @@ export function createWorktreeUiController(ctx) {
       );
     }
 
+    const footerNode = menuCreateOpen
+      ? h(
+          'form',
+          { doc, className: 'ag-wt-create-form', 'data-ag-wt-create-form': 'true' },
+          h(
+            'select',
+            { doc, className: 'ag-wt-create-type', 'data-ag-wt-create-type': 'true', 'aria-label': L('分支前缀', 'Branch type'), disabled: menuCreateBusy },
+            ['feat', 'fix', 'perf', 'refactor', 'docs', 'chore'].map((t) => h('option', { doc, value: t }, `${t}/`))
+          ),
+          h('input', { doc, type: 'text', className: 'ag-wt-create-slug', 'data-ag-wt-create-slug': 'true', placeholder: L('分支名（如 auth-fix）', 'branch-slug'), maxlength: '48', disabled: menuCreateBusy }),
+          h('button', { doc, type: 'submit', className: 'ag-wt-create-submit', disabled: menuCreateBusy }, menuCreateBusy ? L('创建中…', 'Creating…') : L('创建', 'Create')),
+          h('button', { doc, type: 'button', className: 'ag-wt-create-cancel', 'data-ag-wt-create-cancel': 'true', disabled: menuCreateBusy }, L('取消', 'Cancel'))
+        )
+      : h('button', { doc, type: 'button', className: 'ag-cpb-menu-footer ag-wt-create-toggle', 'data-ag-wt-create-toggle': 'true' }, L('+ 新建工作树…', '+ New worktree…'));
+
     setChildren(
       menu,
       h('div', { doc, className: 'ag-wt-hdr' }, h('span', { doc }, L('切换工作树 (Worktree)', 'Worktrees')), autoBtnNode),
@@ -778,7 +943,7 @@ export function createWorktreeUiController(ctx) {
       verifyLandNodes,
       h('div', { doc, className: 'ag-wt-list' }, rowNodes),
       h('div', { doc, className: 'ag-cpb-menu-sep' }),
-      h('button', { doc, type: 'button', className: 'ag-cpb-menu-footer', 'data-ag-wt-cockpit': 'true' }, L('在项目驾驶舱管理 Worktrees…', 'Manage in Project Cockpit…'))
+      footerNode
     );
 
     const r = liveAnchor?.getBoundingClientRect?.() || null;
@@ -818,327 +983,6 @@ export function createWorktreeUiController(ctx) {
     }
   }
 
-  function buildCockpitPolicyBar({ project, wsStatus }) {
-    if (!project?.dirPath) return null;
-    const busy = Boolean(pState.pdWtBusyKey === project.dirPath);
-    const wfPolicy = pState.pdWorkflowPolicyByProj?.[project.dirPath] || wsStatus?.workflowPolicy || null;
-    const curMode = wfPolicy?.mode || 'observe';
-    const localGuard = Boolean(wfPolicy?.localGuardrailActive);
-    return h(
-      'div',
-      { className: 'ag-pd-wt-policy-row', 'data-ag-pd-wf-policy': 'true' },
-      h('span', { className: 'ag-pd-wt-policy-lbl' }, L('护栏策略', 'Guard')),
-      h(
-        'div',
-        { className: 'ag-pd-wt-policy-acts' },
-        localGuard
-          ? h('span', { className: 'ag-pd-wt-policy-lock', title: L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json') }, L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))
-          : h(
-              'div',
-              { className: 'ag-pd-wt-policy-seg', role: 'radiogroup', 'aria-label': L('Git 工作流保护级别', 'Git Workflow tier') },
-              [
-                ['observe', L('观察', 'Observe')],
-                ['protect-main', L('护主干', 'Protect Main')],
-                ['worktree-only', L('工作树', 'Worktree')],
-              ].map(([m, lbl]) =>
-                h('button', { type: 'button', className: 'ag-pd-wt-policy-btn', role: 'radio', 'data-ag-pd-wf-mode': m, 'aria-checked': curMode === m ? 'true' : 'false', disabled: busy }, lbl)
-              )
-            ),
-        h('button', { type: 'button', className: 'ag-pd-wt-policy-custom', 'data-ag-pd-gov-customize': 'true', title: L('通过对话定制本项目协作与保护规则', 'Customize project governance via chat') }, L('对话定制', 'Customize'))
-      )
-    );
-  }
-
-  function buildCockpitWorktreeStrip({ project, wsStatus }) {
-    if (!project?.dirPath) return null;
-    const repoCached = pState.repoWorktreesMap[project.dirPath]?.data;
-    const worktrees = (
-      Array.isArray(wsStatus?.worktrees) && wsStatus.worktrees.length
-        ? wsStatus.worktrees
-        : Array.isArray(repoCached?.worktrees)
-          ? repoCached.worktrees
-          : []
-    ).filter((w) => !w.prunable);
-    if (!worktrees.length) return null;
-
-    const activePath = pState.pdActiveWorktreeByProj[project.dirPath] || wsStatus?.activeWorktreePath || project.dirPath;
-    const activeNorm = normPathKey(activePath);
-    const createOpen = Boolean(pState.pdWtCreateOpenByProj[project.dirPath]);
-    const busy = Boolean(pState.pdWtBusyKey === project.dirPath);
-
-    const chipNodes = worktrees.map((wt) => {
-      const wtPath = wt.realPath || wt.path;
-      const isSel = normPathKey(wtPath) === activeNorm;
-      const label = wt.branch || (wt.detached ? 'HEAD' : 'detached');
-      const dirty = Number(wt.git?.changedFiles || 0);
-      const ahead = Number(wt.ahead || 0);
-      const boundCnt = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
-      const now = Date.now();
-      const hasRecentBound = Array.isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && now - b.updatedAt <= 600000);
-      const canRemove = !wt.isMain && !wt.locked && !hasRecentBound;
-      const isConfirming = pState.pdWtConfirmRemovePath && normPathKey(pState.pdWtConfirmRemovePath) === normPathKey(wtPath);
-
-      const removeNodes = !canRemove
-        ? []
-        : isConfirming
-          ? [
-              h('button', { type: 'button', className: 'ag-pd-wt-del-confirm', 'data-ag-pd-wt-del-confirm': wtPath, title: L('确认删除此干净 worktree', 'Confirm remove clean worktree'), disabled: busy }, L('确认删', 'Confirm')),
-              h('button', { type: 'button', className: 'ag-pd-wt-del-cancel', 'data-ag-pd-wt-del-cancel': 'true', title: L('取消', 'Cancel') }, '×'),
-            ]
-          : [h('button', { type: 'button', className: 'ag-pd-wt-del', 'data-ag-pd-wt-del': wtPath, title: L('清理此 worktree', 'Remove worktree'), 'aria-label': L('清理 worktree', 'Remove worktree') }, '×')];
-
-      return h(
-        'div',
-        { className: 'ag-pd-wt-chip-wrap', 'data-active': isSel ? 'true' : 'false' },
-        h(
-          'button',
-          { type: 'button', className: 'ag-pd-wt-chip', 'data-ag-pd-wt-select': wtPath, 'data-active': isSel ? 'true' : 'false', title: wtPath },
-          iconWtBranch(),
-          h('span', null, label),
-          dirty > 0 && h('span', { className: 'ag-pd-wt-dirty' }, String(dirty)),
-          ahead > 0 && h('span', { className: 'ag-pd-wt-ahead' }, `↑${ahead}`),
-          boundCnt > 0 && h('span', { className: 'ag-pd-wt-bound' }, `${boundCnt}c`)
-        ),
-        removeNodes
-      );
-    });
-
-    const createFormNode = createOpen
-      ? h(
-          'form',
-          { className: 'ag-pd-wt-create', 'data-ag-pd-wt-form': 'true' },
-          h(
-            'select',
-            { className: 'ag-pd-wt-type', 'data-ag-pd-wt-type': 'true', 'aria-label': 'Worktree branch type' },
-            ['feat', 'fix', 'perf', 'refactor', 'docs', 'chore'].map((t) => h('option', { value: t }, `${t}/`))
-          ),
-          h('input', { type: 'text', className: 'ag-pd-wt-slug', 'data-ag-pd-wt-slug': 'true', placeholder: L('输入分支 slug（如 auth-fix）', 'branch-slug'), maxlength: '48' }),
-          h('button', { type: 'submit', className: 'ag-pd-git-act-btn is-primary', disabled: busy }, busy ? L('创建中…', 'Creating…') : L('创建', 'Create')),
-          h('button', { type: 'button', className: 'ag-pd-git-act-btn', 'data-ag-pd-wt-create-cancel': 'true' }, L('取消', 'Cancel'))
-        )
-      : null;
-
-    const wfPolicy = pState.pdWorkflowPolicyByProj?.[project.dirPath] || wsStatus?.workflowPolicy || null;
-    const curMode = wfPolicy?.mode || 'observe';
-    const localGuard = Boolean(wfPolicy?.localGuardrailActive);
-    const hasPendingGovCard = Boolean(
-      (wfPolicy?.gitState === 'none' && wfPolicy?.recommendation && !pState.pdGovDismissedFpByProj?.[project.dirPath]) ||
-        (wfPolicy?.gitState === 'ready' && wfPolicy?.source === 'project' && wfPolicy?.evolution && !pState.pdGovDismissedFpByProj?.[project.dirPath])
-    );
-    const showNudge = !hasPendingGovCard && !localGuard && curMode === 'observe' && worktrees.length >= 2 && !pState.pdWtNudgeDismissedByProj?.[project.dirPath];
-    const nudgeNode = showNudge
-      ? h(
-          'div',
-          { className: 'ag-pd-wt-nudge', 'data-ag-pd-wf-nudge': 'true' },
-          h('span', { className: 'ag-pd-wt-nudge-txt' }, L('检测到多个并行 Worktree，建议开启护主干防误改', 'Multiple worktrees detected — protect main from accidental edits?')),
-          h(
-            'div',
-            { className: 'ag-pd-wt-nudge-acts' },
-            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn', 'data-ag-pd-wf-mode': 'protect-main' }, L('护主干', 'Protect Main')),
-            h('button', { type: 'button', className: 'ag-pd-wt-nudge-btn is-strong', 'data-ag-pd-wf-mode': 'worktree-only' }, L('工作树隔离', 'Worktree-Only')),
-            h('button', { type: 'button', className: 'ag-pd-wt-nudge-close', 'data-ag-pd-wf-nudge-dismiss': 'true', 'aria-label': L('忽略提示', 'Dismiss') }, '×')
-          )
-        )
-      : null;
-
-    return h(
-      'div',
-      { className: 'ag-pd-wt-wrap', 'data-ag-pd-wt-wrap': 'true' },
-      h(
-        'div',
-        { className: 'ag-pd-wt-bar' },
-        chipNodes,
-        h('button', { type: 'button', className: 'ag-pd-wt-add', 'data-ag-pd-wt-create-toggle': 'true', title: L('新建隔离 worktree', 'New isolated worktree') }, '+ Worktree')
-      ),
-      buildCockpitPolicyBar({ project, wsStatus }),
-      nudgeNode,
-      createFormNode
-    );
-  }
-
-  function bindCockpitWorktreeEvents({ el, project, onRefreshStatus }) {
-    if (!el || !project?.dirPath) return;
-
-    el.querySelectorAll('[data-ag-pd-wt-select]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wtPath = btn.getAttribute('data-ag-pd-wt-select') || '';
-        if (!wtPath) return;
-        pState.pdActiveWorktreeByProj[project.dirPath] = wtPath;
-        pState.pdDirtyExpanded = false;
-        pState.pdExpandedCommitHash = '';
-        pState.pdWtConfirmRemovePath = '';
-        pHooks.renderProjectsView?.();
-        onRefreshStatus?.(wtPath, true);
-      });
-    });
-
-    const toggleCreate = el.querySelector('[data-ag-pd-wt-create-toggle]');
-    if (toggleCreate) {
-      toggleCreate.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdWtCreateOpenByProj[project.dirPath] = !pState.pdWtCreateOpenByProj[project.dirPath];
-        pState.pdWtConfirmRemovePath = '';
-        pHooks.renderProjectsView?.();
-        if (pState.pdWtCreateOpenByProj[project.dirPath]) {
-          el.querySelector('[data-ag-pd-wt-slug]')?.focus?.();
-        }
-      });
-    }
-
-    const cancelCreate = el.querySelector('[data-ag-pd-wt-create-cancel]');
-    if (cancelCreate) {
-      cancelCreate.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdWtCreateOpenByProj[project.dirPath] = false;
-        pHooks.renderProjectsView?.();
-      });
-    }
-
-    const createForm = el.querySelector('[data-ag-pd-wt-form]');
-    if (createForm) {
-      createForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
-        const type = createForm.querySelector('[data-ag-pd-wt-type]')?.value || 'feat';
-        const slug = String(createForm.querySelector('[data-ag-pd-wt-slug]')?.value || '').trim().toLowerCase();
-        if (!slug) {
-          showProjectsFloatingNotice(L('请输入有效的分支 slug', 'Enter a branch slug'));
-          return;
-        }
-        pState.pdWtBusyKey = project.dirPath;
-        pHooks.renderProjectsView?.();
-        desktopRpc.git.worktree
-          .create({ dirPath: project.dirPath, type, slug })
-          .then((res) => {
-            pState.pdWtBusyKey = '';
-            if (rtState.disposed) return;
-            if (!res || !res.ok) {
-              showProjectsFloatingNotice(res?.detail || res?.error || L('创建 worktree 失败', 'Failed to create worktree'));
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            pState.pdWtCreateOpenByProj[project.dirPath] = false;
-            pState.pdActiveWorktreeByProj[project.dirPath] = res.worktreePath;
-            showProjectsFloatingNotice(L(`已创建 ${res.branch}`, `Created ${res.branch}`));
-            warmRepoWorktrees(project.dirPath, { includeStats: true, force: true });
-            onRefreshStatus?.(res.worktreePath, true);
-            pHooks.renderProjectsView?.();
-          });
-      });
-    }
-
-    el.querySelectorAll('[data-ag-pd-wt-del]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdWtConfirmRemovePath = btn.getAttribute('data-ag-pd-wt-del') || '';
-        pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-wt-del-cancel]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdWtConfirmRemovePath = '';
-        pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-wf-mode]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const mode = btn.getAttribute('data-ag-pd-wf-mode') || '';
-        if (!mode || pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
-        pState.pdWtBusyKey = project.dirPath;
-        pHooks.renderProjectsView?.();
-        desktopRpc.git.policy
-          .set({ dirPath: project.dirPath, mode }, { timeoutMs: 5000 })
-          .then((res) => {
-            pState.pdWtBusyKey = '';
-            if (rtState.disposed) return;
-            if (!res || !res.ok) {
-              const errMsg =
-                res?.error === 'policy_locked' || res?.retryable
-                  ? L('策略配置正忙（锁冲突），请重试', 'Policy busy (locked), please retry')
-                  : res?.error || L('切换工作流策略失败', 'Failed to update workflow mode');
-              showProjectsFloatingNotice(errMsg);
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            pState.pdWorkflowPolicyByProj[project.dirPath] = {
-              gitState: 'ready',
-              mode,
-              source: 'project',
-              localGuardrailActive: false,
-            };
-            const modeLbl =
-              mode === 'worktree-only'
-                ? L('工作树隔离', 'Worktree-Only')
-                : mode === 'protect-main'
-                  ? L('护主干', 'Protect Main')
-                  : L('观察', 'Observe');
-            showProjectsFloatingNotice(L(`Git 护栏：${modeLbl}`, `Git guard: ${modeLbl}`));
-            onRefreshStatus?.('', true);
-            pHooks.renderProjectsView?.();
-          });
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-wf-nudge-dismiss]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdWtNudgeDismissedByProj[project.dirPath] = true;
-        pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-wt-del-confirm]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wtPath = btn.getAttribute('data-ag-pd-wt-del-confirm') || '';
-        if (!wtPath || pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
-        pState.pdWtBusyKey = project.dirPath;
-        pHooks.renderProjectsView?.();
-        desktopRpc.git.worktree
-          .remove(
-            { dirPath: project.dirPath, worktreePath: wtPath, deleteBranch: true },
-            { timeoutMs: 10000 }
-          )
-          .then((res) => {
-            pState.pdWtBusyKey = '';
-            pState.pdWtConfirmRemovePath = '';
-            if (rtState.disposed) return;
-            if (!res || !res.ok) {
-              showProjectsFloatingNotice(res?.detail || res?.error || L('删除 worktree 失败（可能存在未提交改动）', 'Failed to remove worktree'));
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            if (normPathKey(pState.pdActiveWorktreeByProj[project.dirPath]) === normPathKey(wtPath)) {
-              delete pState.pdActiveWorktreeByProj[project.dirPath];
-            }
-            showProjectsFloatingNotice(L(`已移除 ${res.branch || 'worktree'}`, `Removed ${res.branch || 'worktree'}`));
-            warmRepoWorktrees(project.dirPath, { includeStats: true, force: true });
-            onRefreshStatus?.(project.dirPath, true);
-            pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdWtBusyKey = '';
-            pState.pdWtConfirmRemovePath = '';
-            pHooks.renderProjectsView?.();
-          });
-      });
-    });
-  }
-
   function teardown() {
     closeWorktreeMenu();
     if (verifyEventBound && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
@@ -1152,8 +996,6 @@ export function createWorktreeUiController(ctx) {
     landBusy = false;
     pState.repoWorktreesBusyKeys?.clear?.();
     pState.convWorktreeMapInFlight = false;
-    pState.pdWtBusyKey = '';
-    pState.pdWtConfirmRemovePath = '';
   }
 
   return {
@@ -1163,9 +1005,6 @@ export function createWorktreeUiController(ctx) {
     resolveConvWorktreeDisplay,
     openTopbarWorktreeMenu,
     closeWorktreeMenu,
-    buildCockpitPolicyBar,
-    buildCockpitWorktreeStrip,
-    bindCockpitWorktreeEvents,
     teardown,
   };
 }

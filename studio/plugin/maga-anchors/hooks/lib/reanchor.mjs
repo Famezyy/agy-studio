@@ -1109,12 +1109,7 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   closeCheckpoint();
   const packetCompactionNum = usedBoundaryPacket ? Number(packet.compactionNum || packet.compactionCount || 0) : 0;
   const compactionNum = Math.max(1, Math.trunc(packetCompactionNum || completedCount || 1));
-  const { summary: kindSummary, counts: kindCounts } = formatKindSummary(included, zh);
-  const pill = included.length > 0
-    ? (zh ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注 **${included.length}** 条原生摘要遗漏项（${kindSummary}）`
-          : `⚡ **Lineage Escort**: Re-anchored **${included.length}** omitted item(s) after compaction #${compactionNum} (${kindSummary})`)
-    : (zh ? `⚡ **谱系护航**：压缩 #${compactionNum} 已补注当前主阶段`
-          : `⚡ **Lineage Escort**: Re-anchored active stage after compaction #${compactionNum}`);
+  const { counts: kindCounts } = formatKindSummary(included, zh);
 
   appendReceiptEvent(paths, safeCid, {
     type: 'reanchor_injected', completedCheckpointIdx, compactionNum, itemCount: included.length, charCount: text.length,
@@ -1122,7 +1117,8 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
     items: snapshotReceiptItems(included),
   }, nowMs);
 
-  return { step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } }, dirty: true, completedCheckpointIdx, injectedCount: included.length || (stageLine ? 1 : 0) };
+  // Normal post-compaction re-anchor runs silently in background without routine chat narration.
+  return { step: { systemMessage: { systemMessage: text } }, dirty: true, completedCheckpointIdx, injectedCount: included.length || (stageLine ? 1 : 0) };
 }
 
 export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
@@ -1161,13 +1157,9 @@ export function evaluateOptInRepoEscort(cid, paths, state, opts = {}) {
   }
 
   state.consumedEscortRevision = escortRevision;
-  const pill = zh
-    ? `⚡ **同仓避坑护航**：已载入 **${included.length}** 条近 72h 同仓避坑`
-    : `⚡ **Repo Pitfall Escort**: Loaded **${included.length}** verified 72h repo dead-end(s)`;
-
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   appendReceiptEvent(paths, safeCid, { type: 'escort_injected', escortRevision, itemCount: included.length, charCount: text.length, items: snapshotReceiptItems(included) }, nowMs);
-  return { step: { systemMessage: { systemMessage: text, metadata: { user_markdown: pill } } }, dirty: true, escortRevision, injectedCount: included.length };
+  return { step: { systemMessage: { systemMessage: text } }, dirty: true, escortRevision, injectedCount: included.length };
 }
 
 function readContextLimitConfig(userConfigFile) {

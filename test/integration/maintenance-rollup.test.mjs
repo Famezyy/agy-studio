@@ -40,6 +40,7 @@ const {
   getMaintenanceDigest,
   getScopedMaintenanceDigestAsync,
   handleMaintenanceRpc,
+  invalidateMaintenanceSchedule,
   invalidateRuleHealthCache,
   recordMaintenanceArchiveReceipt,
   removeOrphanWorktree,
@@ -192,38 +193,103 @@ function writeSubagentDb(conversationsDir, cid, parentCid) {
   }
 }
 
-test('prefs-schema defaults and maintenanceDigestEnabled opt-out gate', async (t) => {
+test('prefs-schema defaults and decoupled maintenanceDigestEnabled / ruleHealth / learnFromCorrections gates', async (t) => {
   assert.equal(DEFAULT_STUDIO_PREFS.maintenanceDigestEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.ruleHealthChecksEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.learnFromCorrectionsEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.conversationMemoryEnabled, true);
   assert.equal(sanitizeStudioPrefs({ maintenanceDigestEnabled: false }).maintenanceDigestEnabled, false);
   assert.equal(sanitizeStudioPrefs({ maintenanceDigestEnabled: 'bad' }).maintenanceDigestEnabled, true);
+  assert.equal(sanitizeStudioPrefs({ ruleHealthChecksEnabled: false }).ruleHealthChecksEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ learnFromCorrectionsEnabled: false }).learnFromCorrectionsEnabled, false);
 
   const sb = createSandbox(t);
+  const now = 1_760_000_000_000;
+  const staleConv = { id: '22222222-2222-4222-8222-222222222201', title: 'Old chat', repoRoot: sb.repoRoot, lastModifiedTime: new Date(now - 20 * 86_400_000).toISOString() };
+
+  // 1. maintenanceDigestEnabled:false STILL runs ruleHealth checks while skipping overview-only staleChats/orphanWorktrees
   fs.writeFileSync(
     path.join(sb.stateDir, 'studio-prefs.json'),
-    JSON.stringify({ schema: 2, maintenanceDigestEnabled: false }),
+    JSON.stringify({ schemaVersion: 3, maintenanceDigestEnabled: false }),
     'utf8'
   );
+  const gitCalls = [];
+  let rotCalls = 0;
+  const decoupledRes = await runMaintenanceTick({
+    ...sb.baseOpts,
+    now,
+    execGitImpl: async (_cwd, args) => {
+      gitCalls.push(Array.isArray(args) ? args.join(' ') : String(args || ''));
+      return '';
+    },
+    learnHarvestImpl: {
+      scanRuleStructuralRot: async () => {
+        rotCalls += 1;
+        return [{ file: 'AGENTS.md', kind: 'stale_ref', detail: 'missing path' }];
+      },
+    },
+    conversations: [staleConv],
+  });
+  assert.equal(decoupledRes.ok, true);
+  assert.equal(decoupledRes.skipped, undefined);
+  assert.equal(decoupledRes.enabled, false);
+  assert.equal(rotCalls, 1, 'ruleHealth checks stay active when only maintenanceDigestEnabled is off');
+  assert.equal(decoupledRes.ruleHealth.length, 1);
+  assert.equal(decoupledRes.staleChats.length, 0, 'overview staleChat scan skipped when maintenanceDigestEnabled is off');
+  assert.equal(decoupledRes.orphanWorktrees.length, 0, 'overview orphanWorktree scan skipped when maintenanceDigestEnabled is off');
+  assert.equal(
+    gitCalls.some((cmd) => /worktree|branch|rev-list|describe/.test(cmd)),
+    false,
+    'overview worktree/branch/release git scans skipped when maintenanceDigestEnabled is off'
+  );
 
+  // Honors daily fast-gate cadence right after decoupled run
+  const cadenceRes = await runMaintenanceTick({ ...sb.baseOpts, now: now + 5_000, conversations: [staleConv] });
+  assert.equal(cadenceRes.skipped, 'cadence');
+  assert.equal(cadenceRes.enabled, true);
+
+  // 2. Disabling all three switches disables the background maintenance engine completely
+  fs.writeFileSync(
+    path.join(sb.stateDir, 'studio-prefs.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      maintenanceDigestEnabled: false,
+      ruleHealthChecksEnabled: false,
+      learnFromCorrectionsEnabled: false,
+    }),
+    'utf8'
+  );
+  invalidateMaintenanceSchedule(sb.stateDir);
   let gitCalled = 0;
+  rotCalls = 0;
   const disabledRes = await runMaintenanceTick({
     ...sb.baseOpts,
+    now: now + 10_000,
     execGitImpl: async () => {
       gitCalled += 1;
       return '';
     },
-    conversations: [],
+    learnHarvestImpl: {
+      scanRuleStructuralRot: async () => {
+        rotCalls += 1;
+        return [{ file: 'AGENTS.md', kind: 'stale_ref', detail: 'missing path' }];
+      },
+    },
+    conversations: [staleConv],
   });
   assert.equal(disabledRes.ok, true);
   assert.equal(disabledRes.skipped, 'disabled');
   assert.equal(disabledRes.enabled, false);
   assert.equal(gitCalled, 0);
+  assert.equal(rotCalls, 0);
 
-  const rpcDisabled = await handleMaintenanceRpc('refreshMaintenanceDigest', {}, { ...sb.baseOpts, conversations: [] });
+  const rpcDisabled = await handleMaintenanceRpc('refreshMaintenanceDigest', {}, { ...sb.baseOpts, now: now + 11_000, conversations: [] });
   assert.equal(rpcDisabled.skipped, 'disabled');
   assert.equal(rpcDisabled.enabled, false);
 
   const forcedRes = await runMaintenanceTick({
     ...sb.baseOpts,
+    now: now + 12_000,
     force: true,
     execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
     conversations: [],
@@ -922,145 +988,4 @@ test('Opus P1/P2 fixes: deterministic actionableCount, watermark-filtered learnR
   });
   assert.equal(quietAfterWm.learnRadar[0].correctionPairCount, 0);
   assert.equal(quietAfterWm.actionableCount, 0, 'card stays completely silent when zero deterministic items exist');
-});
-
-test('overview-digest renderer batch archive: active chat exclusion, all-fail copy & immediate local dedup', async () => {
-  const { JSDOM } = await import('jsdom');
-  const { CARD_ID, createOverviewDigestRuntime } = await import(
-    pathToFileURL(path.join(REPO, 'studio', 'modules', 'overview-digest.mjs')).href
-  );
-
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="en"><body>
-      <div data-testid="overview-panel">
-        <div id="ag-claude-ov-sections">
-          <section id="agy-ov-usage-card"></section>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/host-route-cid' }
-  );
-  const keys = ['window', 'document', 'location', 'localStorage', 'CustomEvent'];
-  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  for (const k of keys) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
-
-  const prefs = { get: () => ({ maintenanceDigestEnabled: true }), subscribe: () => () => {} };
-
-  try {
-    const doc = dom.window.document;
-
-    // 1. All renderer archive calls fail -> show clear failure copy instead of misleading "Archived 0 chats", & skip activeCid
-    let digestState = {
-      ok: true,
-      enabled: true,
-      snoozed: false,
-      actionableCount: 3,
-      staleChats: [
-        { cid: 'cid-active', title: 'Currently open', reason: 'merged' },
-        { cid: 'cid-fail-1', title: 'Fail one', reason: 'stale' },
-      ],
-      orphanWorktrees: [{ repoRoot: '/repo', worktreePath: '/wt', branch: 'feat/x' }],
-      releaseRadar: [],
-      guardFriction: { zombieCronDenies: 0, recentBursts: [] },
-      learnRadar: [],
-    };
-    const bridgeArchived = [];
-    const seenExcludeCids = [];
-    let archiveBridgeResult = false;
-    dom.window.__agClaudeUxBridge = {
-      getActiveConversationId: () => 'cid-active',
-      archiveConversation: async (cid) => {
-        bridgeArchived.push(cid);
-        return archiveBridgeResult;
-      },
-    };
-    dom.window.__agProjectCall = async (act, payload) => {
-      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
-      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
-        seenExcludeCids.push(payload.excludeCids);
-        // Intentionally leak cid-active in dryRun candidates to verify renderer-side guard too
-        return { ok: true, dryRun: true, candidates: ['cid-active', 'cid-fail-1'], archived: [], skipped: [] };
-      }
-      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
-      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') return { ok: false };
-      return { ok: false };
-    };
-
-    const rt = createOverviewDigestRuntime({ studioPrefs: prefs });
-    rt.sync();
-    await new Promise((r) => setTimeout(r, 20));
-    const card = doc.getElementById(CARD_ID);
-    assert.ok(card);
-
-    card.querySelector('[data-agy-digest-action="archive"]').click();
-    await new Promise((r) => setTimeout(r, 25));
-
-    assert.deepEqual(seenExcludeCids, [['cid-active']]);
-    assert.deepEqual(bridgeArchived, ['cid-fail-1'], 'active chat skipped on renderer side too');
-    const failStatus = card.querySelector('.agy-digest-status')?.textContent || '';
-    assert.equal(failStatus, 'Archive failed — retry in main window');
-    assert.doesNotMatch(failStatus, /Archived 0/);
-    assert.ok(card.querySelector('[data-agy-digest-action="archive"]'), 'failed chats preserved for retry');
-
-    // Verify Chinese all-fail copy
-    doc.documentElement.setAttribute('data-ag-ux-lang', 'zh-CN');
-    rt.sync();
-    card.querySelector('[data-agy-digest-action="archive"]').click();
-    await new Promise((r) => setTimeout(r, 25));
-    assert.equal(card.querySelector('.agy-digest-status')?.textContent, '归档未生效，请打开主窗口重试');
-
-    // 2. Partial success + stale getMaintenanceDigest fallback -> archived cid pruned locally immediately (no re-archive on second click)
-    rt.dispose();
-    doc.documentElement.setAttribute('data-ag-ux-lang', 'en');
-    bridgeArchived.length = 0;
-    digestState = {
-      ...digestState,
-      actionableCount: 3,
-      staleChats: [
-        { cid: 'cid-active', title: 'Currently open', reason: 'merged' },
-        { cid: 'cid-ok-1', title: 'Archived ok', reason: 'merged' },
-        { cid: 'cid-fail-2', title: 'Still pending', reason: 'stale' },
-      ],
-    };
-    dom.window.__agProjectCall = async (act, payload) => {
-      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
-      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
-        return { ok: true, dryRun: true, candidates: payload.cids, archived: [], skipped: [] };
-      }
-      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
-      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') return { ok: false };
-      return { ok: false };
-    };
-    dom.window.__agClaudeUxBridge.archiveConversation = async (cid) => {
-      bridgeArchived.push(cid);
-      return cid === 'cid-ok-1';
-    };
-
-    const rt2 = createOverviewDigestRuntime({ studioPrefs: prefs });
-    rt2.sync();
-    await new Promise((r) => setTimeout(r, 20));
-    const card2 = doc.getElementById(CARD_ID);
-    card2.querySelector('[data-agy-digest-action="archive"]').click();
-    await new Promise((r) => setTimeout(r, 30));
-
-    assert.deepEqual(bridgeArchived, ['cid-ok-1', 'cid-fail-2']);
-    assert.equal(card2.querySelector('.agy-digest-status')?.textContent, 'Archived 1 chats');
-    assert.equal(card2.querySelector('.agy-digest-count')?.textContent, '2');
-
-    // Second click must NOT re-attempt cid-ok-1 even though getMaintenanceDigest returned stale digestState
-    bridgeArchived.length = 0;
-    card2.querySelector('[data-agy-digest-action="archive"]').click();
-    await new Promise((r) => setTimeout(r, 30));
-    assert.deepEqual(bridgeArchived, ['cid-fail-2']);
-
-    rt.dispose();
-    rt2.dispose();
-  } finally {
-    for (const k of keys) {
-      const desc = prev.get(k);
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete globalThis[k];
-    }
-    dom.window.close();
-  }
 });

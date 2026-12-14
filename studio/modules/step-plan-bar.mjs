@@ -229,7 +229,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     const expanded = Boolean(expandedByCid.get(cid));
     const nextSig = `${cid}|${isZh ? 'zh' : 'en'}|${expanded ? 1 : 0}|${summary.signature}`;
     const bar = ensureBarEl();
-    mountComposerTopBar(bar, mainBox, { stackBeforeId: 'agy-handoff-lineage-bar' });
+    mountComposerTopBar(bar, mainBox);
     if (bar.hidden) bar.hidden = false;
     if (bar.getAttribute('data-sig') === nextSig) return false;
 

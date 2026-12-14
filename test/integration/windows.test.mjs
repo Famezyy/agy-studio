@@ -1273,7 +1273,7 @@ test('copyPathRecursiveSync copies nested non-ASCII/space dirs, honors force/fil
   const tracked = execFileSync('git', ['-C', REPO, 'ls-files'], { encoding: 'utf8' })
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .filter((rel) => rel && !rel.startsWith('test/') && /\.(?:mjs|js|cjs)$/.test(rel));
+    .filter((rel) => rel && !rel.startsWith('test/') && /\.(?:mjs|js|cjs)$/.test(rel) && fs.existsSync(path.join(REPO, rel)));
   for (const rel of tracked) {
     const body = fs.readFileSync(path.join(REPO, rel), 'utf8');
     assert.equal(/\b(?:cpSync|promises\.cp)\s*\(/.test(body), false, `Disallowed cpSync/promises.cp found in ${rel}`);

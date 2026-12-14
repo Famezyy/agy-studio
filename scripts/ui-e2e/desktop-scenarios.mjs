@@ -1,11 +1,11 @@
 /**
- * 40 Independent Real-Chrome UI E2E Scenarios for AGY Studio Desktop Injected UI
+ * Independent Real-Chrome UI E2E Scenarios for AGY Studio Desktop Injected UI
  * (`scripts/ui-e2e/desktop-scenarios.mjs`).
- * Covers Overview Usage & Digest, Settings Drawer L1/L2/L3 tabs/stacking/Win32 lite,
+ * Covers Overview Usage, Settings Drawer L1/L2/L3 tabs/stacking/Win32 lite,
  * Native Settings Host, Appearance Studio v2 True Glass (Light/Dark/Win32/Browser-Hole/Accents),
- * Autonomy Pill & Menu (Opus Gate, Auto-Compact, Resume, Verify & Land), Footer Capsules &
- * Shadow DOM Capsule Picker, Quota Popover, Subagent Split, Topbar Worktree Menu,
- * Handoff Lineage + Expanded Charter Card + Narrow Split, Projects Grid/Detail/Empty,
+ * On-Demand Autonomy Pill (Opus Gate, Auto-Compact, Resume, Handoff), Footer Capsules &
+ * Shadow DOM Capsule Picker, Quota Popover, Subagent Split, Topbar Worktree Menu + Verify-Land,
+ * Step Plan Bar + Narrow Split, Projects Grid/Single-Column Detail/Empty,
  * Inline Undo Edit, and Sidebar Stress.
  */
 import path from 'node:path';
@@ -203,37 +203,7 @@ export function getDesktopScenarios(baseUrl) {
       }
     ),
 
-    // 4. Overview Digest — Light Stress
-    makeScenario(
-      'desktop-overview-digest-light-stress',
-      'Overview Workspace Hygiene Digest (Light · Stress · 12 Items)',
-      { width: 1440, height: 900, colorScheme: 'light', tags: ['overview', 'digest', 'stress'] },
-      async ({ page, auditPage, screenshotDir }) => {
-        const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'stress' }, '#agy-ov-digest-card');
-        const info = await page.eval(`(() => {
-          const card = document.getElementById('agy-ov-digest-card');
-          const rows = card ? Array.from(card.querySelectorAll('.agy-digest-row, .agy-digest-item')) : [];
-          const titledRows = rows.filter((r) => r.getAttribute('title') || r.querySelector('[title]')).length;
-          return {
-            hasCard: Boolean(card),
-            sections: card ? card.querySelectorAll('.agy-digest-sec').length : 0,
-            rows: rows.length,
-            titledRows,
-            dismissBtns: card ? card.querySelectorAll('[data-agy-digest-dismiss], .agy-digest-dismiss').length : 0,
-          };
-        })()`);
-        await snap(page, screenshotDir, 'overview-digest-light-stress', screenshots);
-        const audit = await auditPage(page, { scopeSelector: '#agy-ov-digest-card' });
-        const assertions = [
-          mkAssert('digest card mounted', info.hasCard, { selector: '#agy-ov-digest-card', detail: info }),
-          mkAssert('digest sections rendered', info.sections >= 2, { selector: '#agy-ov-digest-card .agy-digest-sec', detail: info }),
-        ];
-        return finishScenario(audit, assertions, screenshots, [], info);
-      }
-    ),
-
-    // 5. Overview Empty Cold Start
+    // 4. Overview Empty Cold Start
     makeScenario(
       'desktop-overview-empty-cold',
       'Overview Cold-Start Empty State (1280x800 Light)',
@@ -243,14 +213,14 @@ export function getDesktopScenarios(baseUrl) {
         await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'empty' }, '#agy-ov-usage-card');
         const info = await page.eval(`(() => ({
           hasUsage: Boolean(document.getElementById('agy-ov-usage-card')),
-          hasDigest: Boolean(document.getElementById('agy-ov-digest-card')),
+          hasRetiredDigest: Boolean(document.getElementById('agy-ov-digest-card')),
           hasMainSubPill: Boolean(document.getElementById('agy-main-subagent-pill')),
         }))()`);
         await snap(page, screenshotDir, 'overview-empty-cold', screenshots);
         const audit = await auditPage(page);
         const assertions = [
           mkAssert('usage card mounted on cold start', info.hasUsage, { selector: '#agy-ov-usage-card' }),
-          mkAssert('digest card hidden/absent when empty', !info.hasDigest, { selector: '#agy-ov-digest-card' }),
+          mkAssert('retired digest card remains absent', !info.hasRetiredDigest, { selector: '#agy-ov-digest-card' }),
           mkAssert('subagent pill hidden when zero active subagents', !info.hasMainSubPill, { selector: '#agy-main-subagent-pill' }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
@@ -334,17 +304,17 @@ export function getDesktopScenarios(baseUrl) {
       }
     ),
 
-    // 8. Settings Drawer Z-Index Stacking vs Popovers
+    // 8. Settings Drawer Z-Index Stacking vs Quota Popover Overlay
     makeScenario(
       'desktop-settings-zindex-stacking',
-      'Settings Drawer Z-Index Stacking vs Autonomy Menu Overlay',
+      'Settings Drawer Z-Index Stacking vs Quota Popover Overlay',
       { width: 1440, height: 900, colorScheme: 'light', tags: ['settings', 'zindex', 'stacking'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal' }, '#agy-autonomy-pill');
-        await page.click('#agy-autonomy-pill .agy-auto-main');
-        const menuOpenedBefore = Boolean(
-          await page.waitForSelector('#agy-autonomy-menu[data-open="true"]', { timeoutMs: 4000 }).catch(() => false)
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal' }, '#ag-claude-ctx-ring');
+        await page.click('#ag-claude-ctx-ring');
+        const popoverOpenedBefore = Boolean(
+          await page.waitForSelector('#ag-claude-quota-popover[data-open="true"]', { timeoutMs: 4000 }).catch(() => false)
         );
         await sleep(120);
         await page.click('#agy-maga-settings-trigger');
@@ -352,9 +322,9 @@ export function getDesktopScenarios(baseUrl) {
         await sleep(180);
         const zInfo = await page.eval(`(() => {
           const drawer = document.getElementById('agy-maga-settings-drawer');
-          const menu = document.getElementById('agy-autonomy-menu');
+          const pop = document.getElementById('ag-claude-quota-popover');
           const dZ = drawer ? Number(getComputedStyle(drawer).zIndex || 0) : 0;
-          const mZ = menu ? Number(getComputedStyle(menu).zIndex || 0) : 0;
+          const pZ = pop ? Number(getComputedStyle(pop).zIndex || 0) : 0;
           const dRect = drawer ? drawer.getBoundingClientRect() : null;
           let topElAtDrawerCenter = '';
           let drawerIsTopmost = false;
@@ -364,12 +334,10 @@ export function getDesktopScenarios(baseUrl) {
             topElAtDrawerCenter = hit ? (hit.id || hit.className || hit.tagName) : '';
             drawerIsTopmost = Boolean(hit && drawer && (hit === drawer || drawer.contains(hit)));
           }
-          const menuDataOpen = menu ? menu.getAttribute('data-open') : null;
           return {
             dZ,
-            mZ,
-            menuDataOpen,
-            menuDismissed: menuDataOpen !== 'true' && menuDataOpen !== '1',
+            pZ,
+            hasRetiredAutonomyMenu: Boolean(document.getElementById('agy-autonomy-menu')),
             topElAtDrawerCenter,
             drawerIsTopmost,
           };
@@ -377,12 +345,12 @@ export function getDesktopScenarios(baseUrl) {
         await snap(page, screenshotDir, 'settings-zindex-stacking', screenshots);
         const audit = await auditPage(page);
         const assertions = [
-          mkAssert('autonomy menu opened before settings trigger', menuOpenedBefore, { selector: '#agy-autonomy-menu', detail: zInfo }),
-          mkAssert('settings drawer opened', zInfo.dZ > 0, { selector: '#agy-maga-settings-drawer', detail: zInfo }),
-          mkAssert('autonomy menu dismissed when settings drawer opens', zInfo.menuDismissed, { code: 'popover_not_dismissed', selector: '#agy-autonomy-menu', detail: zInfo }),
+          mkAssert('quota popover opened before settings trigger', popoverOpenedBefore, { selector: '#ag-claude-quota-popover', detail: zInfo }),
+          mkAssert('settings drawer opened above popover z-layer', zInfo.dZ > 0 && zInfo.dZ >= zInfo.pZ, { selector: '#agy-maga-settings-drawer', detail: zInfo }),
+          mkAssert('retired autonomy popover menu absent', !zInfo.hasRetiredAutonomyMenu, { selector: '#agy-autonomy-menu', detail: zInfo }),
           mkAssert('settings drawer is topmost and unoccluded', zInfo.drawerIsTopmost, { code: 'drawer_occluded', selector: '#agy-maga-settings-drawer', detail: zInfo }),
         ];
-        return finishScenario(audit, assertions, screenshots, [], { menuOpenedBefore, ...zInfo });
+        return finishScenario(audit, assertions, screenshots, [], { popoverOpenedBefore, ...zInfo });
       }
     ),
 
@@ -418,35 +386,32 @@ export function getDesktopScenarios(baseUrl) {
       }
     ),
 
-    // 10. Autonomy Pill & Menu — Light Normal
+    // 10. On-Demand Autonomy Pill — Light Normal (Direct Action + Dismiss)
     makeScenario(
-      'desktop-autonomy-pill-menu-light',
-      'Autonomy Pill & Action Popover Menu (Light · Normal)',
-      { width: 1440, height: 900, colorScheme: 'light', tags: ['autonomy', 'popover', 'light'] },
+      'desktop-autonomy-pill-on-demand-light',
+      'On-Demand Autonomy Pill Direct Action & Dismiss (Light · Normal)',
+      { width: 1440, height: 900, colorScheme: 'light', tags: ['autonomy', 'pill', 'light'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal' }, '#agy-autonomy-pill');
-        await page.click('#agy-autonomy-pill .agy-auto-main');
-        await page.waitForSelector('#agy-autonomy-menu[data-open="true"]', { timeoutMs: 4000 });
-        await sleep(160);
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', opusGate: 'pending' }, '#agy-autonomy-pill[data-state="review"]');
         const info = await page.eval(`(() => {
           const pill = document.getElementById('agy-autonomy-pill');
-          const menu = document.getElementById('agy-autonomy-menu');
-          const mRect = menu ? menu.getBoundingClientRect() : null;
+          const pr = pill && !pill.hidden ? pill.getBoundingClientRect() : null;
           const dismiss = pill?.querySelector('.agy-auto-dismiss');
           return {
-            hasPill: Boolean(pill),
-            menuOpen: menu?.getAttribute('data-open') === 'true',
-            inViewport: Boolean(mRect && mRect.left >= 0 && mRect.right <= window.innerWidth && mRect.top >= 0 && mRect.bottom <= window.innerHeight),
+            hasPill: Boolean(pill && !pill.hidden),
+            state: pill?.getAttribute('data-state') || '',
+            inViewport: Boolean(pr && pr.width > 0 && pr.left >= 0 && pr.right <= window.innerWidth && pr.top >= 0 && pr.bottom <= window.innerHeight),
             dismissVisible: Boolean(dismiss && !dismiss.hidden),
-            focusSections: menu ? menu.querySelectorAll('.agy-am-sec.is-focus').length : 0,
+            hasRetiredMenu: Boolean(document.getElementById('agy-autonomy-menu')),
           };
         })()`);
-        await snap(page, screenshotDir, 'autonomy-pill-menu-light', screenshots);
-        const audit = await auditPage(page, { scopeSelector: '#agy-autonomy-menu' });
+        await snap(page, screenshotDir, 'autonomy-pill-on-demand-light', screenshots);
+        const audit = await auditPage(page, { scopeSelector: '#agy-autonomy-pill' });
         const assertions = [
-          mkAssert('autonomy pill rendered', info.hasPill, { selector: '#agy-autonomy-pill' }),
-          mkAssert('autonomy menu opens inside viewport', info.menuOpen && info.inViewport, { selector: '#agy-autonomy-menu', detail: info }),
+          mkAssert('on-demand autonomy pill rendered for pending review', info.hasPill && info.state === 'review', { selector: '#agy-autonomy-pill', detail: info }),
+          mkAssert('autonomy pill fits inside viewport with dismiss trigger', info.inViewport && info.dismissVisible, { selector: '#agy-autonomy-pill', detail: info }),
+          mkAssert('retired #agy-autonomy-menu never mounts', !info.hasRetiredMenu, { selector: '#agy-autonomy-menu', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
       }
@@ -459,12 +424,11 @@ export function getDesktopScenarios(baseUrl) {
       { width: 960, height: 680, colorScheme: 'dark', tags: ['autonomy', 'tight', 'stress'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'dark', lang: 'en', profile: 'stress' }, '#agy-autonomy-pill');
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'dark', lang: 'en', profile: 'stress', opusGate: 'pending' }, '#agy-autonomy-pill[data-state="review"]');
         const info = await page.eval(`(() => {
           const pill = document.getElementById('agy-autonomy-pill');
           const main = pill?.querySelector('.agy-auto-main');
           const dismiss = pill?.querySelector('.agy-auto-dismiss');
-          const badge = pill?.querySelector('.agy-auto-badge');
           const pr = pill?.getBoundingClientRect();
           const dr = dismiss && !dismiss.hidden ? dismiss.getBoundingClientRect() : null;
           return {
@@ -474,12 +438,11 @@ export function getDesktopScenarios(baseUrl) {
             mainClientW: main ? main.clientWidth : 0,
             dismissW: dr ? Math.round(dr.width) : 0,
             dismissClipped: Boolean(pr && dr && dr.right > pr.right + 1),
-            badgeVisible: Boolean(badge && !badge.hidden),
           };
         })()`);
         await snap(page, screenshotDir, 'autonomy-pill-tight-stress', screenshots);
         const audit = await auditPage(page, { scopeSelector: '#agy-autonomy-pill' });
-        return finishScenario(audit, [mkAssert('autonomy pill rendered in stress mode', info.pillW > 0, { selector: '#agy-autonomy-pill', detail: info })], screenshots, [], info);
+        return finishScenario(audit, [mkAssert('autonomy pill rendered in stress mode', info.pillW > 0 && !info.dismissClipped, { selector: '#agy-autonomy-pill', detail: info })], screenshots, [], info);
       }
     ),
 
@@ -630,96 +593,59 @@ export function getDesktopScenarios(baseUrl) {
       }
     ),
 
-    // 17. Handoff Lineage & Step Plan Stacked
+    // 17. Step Plan Bar (Light) — Retired Lineage Bar Absent
     makeScenario(
-      'desktop-lineage-and-step-plan-stacked',
-      'Stacked Handoff Lineage Bar + Step Plan Bar Width Alignment (1280x800 Light)',
-      { width: 1280, height: 800, colorScheme: 'light', tags: ['lineage', 'step-plan', 'composer-top'] },
+      'desktop-step-plan-bar-light',
+      'Composer-Top Step Plan Bar Layout & Retired Lineage Bar Absence (1280x800 Light)',
+      { width: 1280, height: 800, colorScheme: 'light', tags: ['step-plan', 'composer-top'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'stress' }, '#agy-handoff-lineage-bar');
-        await page.waitForSelector('#agy-step-plan-bar', { timeoutMs: 4000 }).catch(() => {});
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'stress' }, '#agy-step-plan-bar');
         await sleep(160);
         const info = await page.eval(`(() => {
-          const lb = document.getElementById('agy-handoff-lineage-bar');
           const sp = document.getElementById('agy-step-plan-bar');
-          const chips = lb?.querySelector('.agy-hlb-chips');
-          const actions = lb?.querySelector('.agy-hlb-actions');
-          const lr = lb && !lb.hidden ? lb.getBoundingClientRect() : null;
           const sr = sp && !sp.hidden ? sp.getBoundingClientRect() : null;
-          const cr = chips && !chips.hidden ? chips.getBoundingClientRect() : null;
-          const ar = actions && !actions.hidden ? actions.getBoundingClientRect() : null;
-          const chipsVisible = Boolean(cr && cr.width > 0 && cr.height > 0);
-          const actionsVisible = Boolean(ar && ar.width > 0 && ar.height > 0);
-          const sameRow = Boolean(chipsVisible && actionsVisible && ar.top < cr.bottom - 1 && cr.top < ar.bottom - 1);
-          const actionsClearChips = !chipsVisible || !actionsVisible || !sameRow || ar.left >= cr.right - 1;
-          const widthDelta = lr && sr ? Math.abs(lr.width - sr.width) : -1;
           return {
-            lineageVisible: Boolean(lr && lr.height > 0),
-            stepPlanVisible: Boolean(sr && sr.height > 0),
-            lineageW: lr ? Math.round(lr.width * 10) / 10 : 0,
+            hasRetiredLineageBar: Boolean(document.getElementById('agy-handoff-lineage-bar')),
+            stepPlanVisible: Boolean(sr && sr.height > 0 && sr.width > 0),
+            stepPlanOverflowX: sp ? sp.scrollWidth > sp.clientWidth + 2 : false,
             stepPlanW: sr ? Math.round(sr.width * 10) / 10 : 0,
-            widthDelta: widthDelta >= 0 ? Math.round(widthDelta * 10) / 10 : -1,
-            chipsRight: cr ? Math.round(cr.right * 10) / 10 : 0,
-            actionsLeft: ar ? Math.round(ar.left * 10) / 10 : 0,
-            actionsClearChips,
           };
         })()`);
-        await snap(page, screenshotDir, 'lineage-and-step-plan-stacked', screenshots);
-        const audit = await auditPage(page);
+        await snap(page, screenshotDir, 'step-plan-bar-light', screenshots);
+        const audit = await auditPage(page, { scopeSelector: '#agy-step-plan-bar' });
         const assertions = [
-          mkAssert('handoff lineage bar visible', info.lineageVisible, { selector: '#agy-handoff-lineage-bar', detail: info }),
-          mkAssert('step plan bar visible simultaneously', info.stepPlanVisible, { selector: '#agy-step-plan-bar', detail: info }),
-          mkAssert('lineage actions do not overlap chips', info.actionsClearChips, { code: 'lineage_actions_overlap_chips', selector: '#agy-handoff-lineage-bar .agy-hlb-actions', detail: info }),
-          mkAssert('lineage bar and step plan bar widths aligned within 2px', info.widthDelta >= 0 && info.widthDelta <= 2, { code: 'lineage_step_plan_width_mismatch', selector: '#agy-handoff-lineage-bar', detail: info }),
+          mkAssert('step plan bar visible with zero horizontal overflow', info.stepPlanVisible && !info.stepPlanOverflowX, { selector: '#agy-step-plan-bar', detail: info }),
+          mkAssert('retired handoff lineage bar absent', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
       }
     ),
 
-    // 18. Handoff Lineage Bar — Narrow Dark
+    // 18. Step Plan Bar — Narrow Dark Split Pane
     makeScenario(
-      'desktop-lineage-narrow-dark',
-      'Handoff Lineage Bar Top Row Overflow in Narrow Split Pane (900x700 Dark)',
-      { width: 900, height: 700, colorScheme: 'dark', tags: ['lineage', 'narrow', 'dark', 'stress'] },
+      'desktop-step-plan-narrow-dark',
+      'Step Plan Bar in Narrow Split Pane (900x700 Dark)',
+      { width: 900, height: 700, colorScheme: 'dark', tags: ['step-plan', 'narrow', 'dark', 'stress'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
-        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'stress', subagents: '1' }, '#agy-handoff-lineage-bar');
-        await page.waitForSelector('#agy-step-plan-bar', { timeoutMs: 4000 }).catch(() => {});
+        await openHarness(page, baseUrl, { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'stress', subagents: '1' }, '#agy-step-plan-bar');
         await sleep(160);
         const info = await page.eval(`(() => {
-          const lb = document.getElementById('agy-handoff-lineage-bar');
           const sp = document.getElementById('agy-step-plan-bar');
-          const top = lb?.querySelector('.agy-hlb-top');
-          const chips = lb?.querySelector('.agy-hlb-chips');
-          const actions = lb?.querySelector('.agy-hlb-actions');
-          const lr = lb && !lb.hidden ? lb.getBoundingClientRect() : null;
           const sr = sp && !sp.hidden ? sp.getBoundingClientRect() : null;
-          const cr = chips && !chips.hidden ? chips.getBoundingClientRect() : null;
-          const ar = actions && !actions.hidden ? actions.getBoundingClientRect() : null;
-          const chipsVisible = Boolean(cr && cr.width > 0 && cr.height > 0);
-          const actionsVisible = Boolean(ar && ar.width > 0 && ar.height > 0);
-          const sameRow = Boolean(chipsVisible && actionsVisible && ar.top < cr.bottom - 1 && cr.top < ar.bottom - 1);
-          const actionsClearChips = !chipsVisible || !actionsVisible || !sameRow || ar.left >= cr.right - 1;
-          const widthDelta = lr && sr ? Math.abs(lr.width - sr.width) : -1;
           return {
-            hasTop: Boolean(top),
-            scrollW: top ? top.scrollWidth : 0,
-            clientW: top ? top.clientWidth : 0,
-            lineageW: lr ? Math.round(lr.width * 10) / 10 : 0,
+            hasRetiredLineageBar: Boolean(document.getElementById('agy-handoff-lineage-bar')),
+            stepPlanVisible: Boolean(sr && sr.height > 0 && sr.width > 0),
+            stepPlanOverflowX: sp ? sp.scrollWidth > sp.clientWidth + 2 : false,
             stepPlanW: sr ? Math.round(sr.width * 10) / 10 : 0,
-            widthDelta: widthDelta >= 0 ? Math.round(widthDelta * 10) / 10 : -1,
-            chipsRight: cr ? Math.round(cr.right * 10) / 10 : 0,
-            actionsLeft: ar ? Math.round(ar.left * 10) / 10 : 0,
-            actionsClearChips,
           };
         })()`);
-        await snap(page, screenshotDir, 'lineage-narrow-dark', screenshots);
-        const audit = await auditPage(page, { scopeSelector: '#agy-handoff-lineage-bar' });
+        await snap(page, screenshotDir, 'step-plan-narrow-dark', screenshots);
+        const audit = await auditPage(page, { scopeSelector: '#agy-step-plan-bar' });
         const assertions = [
-          mkAssert('lineage bar rendered in narrow split pane', info.hasTop, { selector: '#agy-handoff-lineage-bar', detail: info }),
-          mkAssert('lineage actions do not overlap chips in narrow split pane', info.actionsClearChips, { code: 'lineage_actions_overlap_chips', selector: '#agy-handoff-lineage-bar .agy-hlb-actions', detail: info }),
-          mkAssert('lineage bar and step plan bar widths aligned within 2px', info.widthDelta >= 0 && info.widthDelta <= 2, { code: 'lineage_step_plan_width_mismatch', selector: '#agy-handoff-lineage-bar', detail: info }),
+          mkAssert('step plan bar rendered cleanly in narrow split pane', info.stepPlanVisible && !info.stepPlanOverflowX, { selector: '#agy-step-plan-bar', detail: info }),
+          mkAssert('retired handoff lineage bar absent in narrow split pane', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
         ];
         return finishScenario(audit, assertions, screenshots, [], info);
       }
@@ -780,26 +706,29 @@ export function getDesktopScenarios(baseUrl) {
       }
     ),
 
-    // 21. Projects Detail Cockpit & Composer
+    // 21. Projects Single-Column Detail & On-Demand Modals
     makeScenario(
       'desktop-projects-detail-composer',
-      'Project Detail View: Usage Card, Chat Rows & Composer (Light · Normal)',
-      { width: 1440, height: 900, colorScheme: 'light', tags: ['projects', 'detail', 'usage'] },
+      'Project Detail Single-Column View: Header Actions, Composer & Chat Rows (Light · Normal)',
+      { width: 1440, height: 900, colorScheme: 'light', tags: ['projects', 'detail'] },
       async ({ page, auditPage, screenshotDir }) => {
         const screenshots = [];
         await openHarness(page, baseUrl, { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', view: 'projects' }, '#ag-claude-projects-view[data-open="true"] .ag-proj-card');
         await page.click('#ag-claude-projects-view .ag-proj-card');
-        await page.waitForSelector('#agy-pd-usage-card, #ag-pd-composer-input', { timeoutMs: 5000 }).catch(() => {});
+        await page.waitForSelector('#ag-claude-projects-view .ag-pd-single #ag-pd-composer-input', { timeoutMs: 5000 }).catch(() => {});
         await sleep(260);
         const info = await page.eval(`(() => ({
-          hasUsageCard: Boolean(document.getElementById('agy-pd-usage-card')),
+          hasSingleCol: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-single')),
           hasComposer: Boolean(document.getElementById('ag-pd-composer-input')),
+          hasFilesBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-files]')),
+          hasTasksBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-tasks]')),
+          hasGuidelinesBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-guidelines]')),
           chatRows: document.querySelectorAll('#ag-claude-projects-view .ag-pd-chat-row').length,
         }))()`);
         await snap(page, screenshotDir, 'projects-detail-composer', screenshots);
         const audit = await auditPage(page, { scopeSelector: '#ag-claude-projects-view' });
         const assertions = [
-          mkAssert('project detail usage card rendered', info.hasUsageCard, { selector: '#agy-pd-usage-card', detail: info }),
+          mkAssert('single-column project detail shell and header triggers rendered', info.hasSingleCol && info.hasFilesBtn && info.hasTasksBtn && info.hasGuidelinesBtn, { selector: '.ag-pd-single', detail: info }),
           mkAssert('project detail composer rendered', info.hasComposer, { selector: '#ag-pd-composer-input', detail: info }),
           mkAssert('project detail chat rows rendered', info.chatRows >= 1, { selector: '.ag-pd-chat-row', detail: info }),
         ];

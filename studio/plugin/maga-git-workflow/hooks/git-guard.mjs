@@ -863,20 +863,17 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   // T0 Irreversible Blast-Radius Guards (run once in global plugin only — skip in repo-local wrappers to prevent double prompt/telemetry)
   if (!opts.skipT0Guards && !opts.isLocalRepoHook) {
     const remoteKillMode = resolveProjectRemoteKillMode(initialCwd, policy, opts);
-    const t0Hit = loadLazyModSync('t0-guards').evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
+    const t0Mod = loadLazyModSync('t0-guards');
+    const t0Hit = t0Mod.evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
     if (t0Hit) {
+      const cid = resolveConversationId(payload);
       return {
         result: { decision: t0Hit.decision, reason: t0Hit.reason },
         resolvedCtx: null,
         recordCandidateDir: '',
         recordProtectedBranches: null,
         denyEvent: null,
-        forceAskEvent: {
-          cid: resolveConversationId(payload),
-          ruleId: t0Hit.ruleId,
-          tool: 'run_command',
-          repo: initialCwd,
-        },
+        forceAskEvent: { cid, ruleId: t0Hit.ruleId, tool: 'run_command', repo: initialCwd },
       };
     }
   }
@@ -1364,7 +1361,7 @@ function emitGuardCliResult(payload, evalOut, opts) {
 }
 
 function writeGuardCliErrorFallback(raw, err, opts, resolvedMode) {
-  const isPre = raw.includes('PreToolUse') || raw.includes('"toolCall"');
+  const isPre = !raw.includes('PostToolUse') && (raw.includes('PreToolUse') || raw.includes('"toolCall"'));
   if (opts?.forcedPolicy?.mode === 'worktree-only' || resolvedMode === 'protect-main' || resolvedMode === 'worktree-only') {
     const failOut = isPre
       ? { decision: 'deny', reason: `Blocked by AGY Studio Git Workflow: guardrail evaluation failed (${String(err?.message || 'error')}). Escape hatch: MAGA_ALLOW_MAIN_COMMIT=1.` }
@@ -1397,7 +1394,7 @@ export async function runGuardCliAsync(opts = {}) {
     const payload = raw ? JSON.parse(raw) : {};
     const eventName = String(payload?.hookEventName || '');
     const toolName = String(payload?.toolCall?.name || '').toLowerCase();
-    if (eventName !== 'SessionStart' && (eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
+    if ((eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
       const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
       const loads = [];
       if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook) loads.push(loadLazyModAsync('t0-guards'));

@@ -554,7 +554,7 @@ test('deploy-meta provenance, single-desktop deploy guard & standalone studio/wt
   }
 });
 
-test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled Overview + Sidebar Recents', { skip: skipDom }, async () => {
+test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Sidebar Recents', { skip: skipDom }, async () => {
   const { buildUserCustomJs } = await import(pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href);
   const { createProjectsModule } = await import(
     pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'index.mjs')).href
@@ -567,10 +567,6 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
   const recentBranchCssMatch = customCss.match(/#ag-claude-recent-section\s+\.ag-recent-branch\s*\{[^}]*\}/s);
   assert.ok(recentBranchCssMatch && /flex-shrink:\s*0/.test(recentBranchCssMatch[0]), '.ag-recent-branch sets flex-shrink: 0');
   assert.match(customCss, /:is\(#ag-claude-project-modal,\s*#ag-claude-projects-view\)\s+\.ag-pm-tag/, '.ag-pm-tag is scoped to #ag-claude-projects-view as well');
-  const repoPillsCssMatch = customCss.match(/#ag-claude-projects-view\s+\.ag-pd-repo-pills\s*\{[^}]*\}/s);
-  assert.ok(repoPillsCssMatch && /flex-wrap:\s*nowrap/.test(repoPillsCssMatch[0]), '.ag-pd-repo-pills enforces single-line nowrap');
-  const repoStatusCssMatch = customCss.match(/#ag-claude-projects-view\s+\.ag-pd-repo-status\s*\{[^}]*\}/s);
-  assert.ok(repoStatusCssMatch && /border-radius:\s*999px/.test(repoStatusCssMatch[0]), '.ag-pd-repo-status uses pill radius');
 
   // --- Part A: Direct createProjectsModule interactive flows ---
   const cid = 'conv-ui-11112222';
@@ -652,6 +648,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
       [cid]: { cid, worktreePath: wt1Path, branch: 'feat/wt-1', repoRoot: mainPath, source: 'hook', updatedAt: Date.now() },
     };
 
+    let simulateScanFailed = false;
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') return { ok: true, entries: convMap };
@@ -677,6 +674,15 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
       }
       if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
         const isWt1 = payload.worktreePath === wt1Path;
+        if (!isWt1 && simulateScanFailed) {
+          return {
+            ok: true, cid: payload.cid || '', isLinkedWorktree: true, repoRoot: mainPath, worktreePath: payload.worktreePath || wt2Path,
+            branch: 'feat/wt-2', baseBranch: 'main', headSha: 'deadbeef123456', headShortSha: 'deadbee', dirtyCount: 0, ahead: 2, behind: 0,
+            filesChanged: 1, added: 10, deleted: 2, verificationState: 'passed', editedAfterLastTest: false, antiCheatAvailable: true, antiCheatPassed: true,
+            antiCheatViolations: [], canLand: true, recommendedMode: 'merge', blockReasons: [], collisions: [],
+            collisionScanStatus: 'failed', collisionScanFailed: true, collisionScanError: 'git_status_failed',
+          };
+        }
         return {
           ok: true,
           cid: payload.cid || '',
@@ -818,7 +824,24 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     gitBtnAfterBind.getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
     gitBtnAfterBind.click();
     assert.equal(d.getElementById('agy-wt-menu'), null, 'Topbar pill closes open menu even after button node replacement');
+
+    // Fail-closed collision scan: worktree-ui renders 'Scan failed' badge & data-scan-failed="true" radar warning (never Ready / clear)
+    simulateScanFailed = true;
     gitBtnAfterBind.click();
+    await settle(30);
+    const wtMenuFail = d.getElementById('agy-wt-menu');
+    assert.ok(wtMenuFail?.querySelector('.ag-wt-verify[data-state="blocked"]'), 'scan failure sets blocked card state (never ready)');
+    assert.match(wtMenuFail.querySelector('.ag-wt-verify')?.textContent || '', /Scan failed/);
+    assert.doesNotMatch(wtMenuFail.querySelector('.ag-wt-verify')?.textContent || '', /\bReady\b|Collision Radar: clear/);
+    assert.ok(wtMenuFail.querySelector('.ag-wt-radar[data-scan-failed="true"]'), 'renders fail-closed collision radar warning');
+    assert.equal(wtMenuFail.querySelector('.ag-wt-radar-clear'), null, 'must never show clear radar on scan failure');
+    assert.notEqual(d.querySelector('#agy-conv-project-bar .ag-cpb-git')?.getAttribute('data-ready'), 'true');
+    simulateScanFailed = false;
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').click();
+    assert.equal(d.getElementById('agy-wt-menu'), null);
+
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
+    d.querySelector('#agy-conv-project-bar .ag-cpb-git').click();
     await settle(30);
     const wtMenu3 = d.getElementById('agy-wt-menu');
     assert.ok(wtMenu3);
@@ -837,79 +860,54 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     const landCall = rpcCalls.find((c) => c.action === 'git.receipt.land' || c.action === 'landWorktreeFromReceipt');
     assert.ok(landCall && landCall.payload?.pushOrigin === true, 'dispatches git.receipt.land with pushOrigin=true');
     assert.equal(d.getElementById('agy-wt-menu'), null);
-    // Re-bind convMap back to wt2 so subsequent Cockpit tests remain identical
+    // Re-bind convMap back to wt2 & exercise #agy-wt-menu create + 2-step remove + Project Detail chat branch badge
     convMap[cid] = { cid, worktreePath: wt2Path, branch: 'feat/wt-2', repoRoot: mainPath, source: 'manual', updatedAt: Date.now() };
     worktreeList = [
       worktreeList[0],
       worktreeList[1],
       { path: wt2Path, realPath: wt2Path, branch: 'feat/wt-2', isMain: false, isProtected: false, boundCids: [], collisionCids: [], git: { branch: 'feat/wt-2', changedFiles: 0, added: 0, deleted: 0 }, ahead: 0 },
     ];
-
-    // Open Projects Cockpit: check Active Worktrees strip, workflow policy selector, parallel nudge, switch chip, create & 2-step clean, chat branch badge
-    projMod.openProjectsView('proj-maga');
-    await settle(40);
-    const pdView = d.getElementById('ag-claude-projects-view');
-    assert.ok(pdView.querySelector('[data-ag-pd-wt-wrap]'), 'mounts Active Worktrees strip');
-    assert.ok(pdView.querySelector('[data-ag-pd-wf-policy]'), 'mounts Cockpit workflow tier switcher');
-    assert.ok(pdView.querySelector('[data-ag-pd-wf-nudge]'), 'mounts parallel worktrees nudge when mode is observe');
-    assert.equal(pdView.querySelector('.ag-pd-repo-pills .ag-pd-repo-branch'), null, 'does not duplicate branch text in header when worktree strip is rendered');
-    assert.ok(pdView.querySelector('.ag-pd-repo-pills .ag-pd-repo-clean'), 'renders structured clean pill when working tree is clean');
-    assert.equal(pdView.querySelector('.ag-pd-chat-branch')?.textContent.trim(), 'feat/wt-2', 'chat row renders branch micro-badge');
-
-    // Clicking Protect Main promotes project workflow policy via RPC and hides nudge
-    pdView.querySelector('[data-ag-pd-wf-policy] [data-ag-pd-wf-mode="protect-main"]').click();
+    projMod.syncConvProjectTopbar();
+    await settle(25);
+    const topGitBtn = d.querySelector('#agy-conv-project-bar .ag-cpb-git');
+    topGitBtn.getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
+    topGitBtn.click();
     await settle(30);
-    assert.ok(
-      rpcCalls.some((c) => (c.action === 'git.policy.set' || c.action === 'setGitWorkflowPolicy') && c.payload?.mode === 'protect-main'),
-      'clicking Cockpit workflow pill dispatches git.policy.set RPC'
-    );
-    assert.equal(pdView.querySelector('[data-ag-pd-wf-nudge]'), null, 'hides observe nudge after promoting to protect-main');
-
-    // Select dirty wt-1 chip -> renders structured dirty pill with diff stats and chevron, no duplicate branch
-    pdView.querySelector(`[data-ag-pd-wt-select="${wt1Path}"]`).click();
-    await settle(30);
-    const dirtyBtn = pdView.querySelector('.ag-pd-repo-dirty-btn');
-    assert.ok(dirtyBtn, 'renders structured dirty status pill button');
-    assert.equal(dirtyBtn.querySelector('.ag-pd-repo-dirty-cnt')?.textContent.trim(), '2 mod');
-    assert.equal(dirtyBtn.querySelector('.ag-pd-diff-add')?.textContent.trim(), '+5');
-    assert.equal(dirtyBtn.querySelector('.ag-pd-diff-del')?.textContent.trim(), '-1');
-    assert.ok(dirtyBtn.querySelector('.ag-pd-repo-chev'), 'renders SVG chevron inside dirty pill');
-    assert.equal(pdView.querySelector('.ag-pd-repo-pills .ag-pd-repo-branch'), null, 'header branch remains omitted when worktree strip is present');
-
-    // Select wt-2 chip -> sends worktreePath to project.workspace.read
-    pdView.querySelector(`[data-ag-pd-wt-select="${wt2Path}"]`).click();
-    await settle(30);
-    assert.ok(
-      rpcCalls.some((c) => (c.action === 'project.workspace.read' || c.action === 'readProjectWorkspaceStatus') && c.payload?.worktreePath === wt2Path),
-      'clicking worktree chip fetches status for selected worktree'
-    );
-
-    // Create new worktree via inline form
-    pdView.querySelector('[data-ag-pd-wt-create-toggle]').click();
-    const form = pdView.querySelector('[data-ag-pd-wt-form]');
-    assert.ok(form);
-    form.querySelector('[data-ag-pd-wt-type]').value = 'fix';
-    form.querySelector('[data-ag-pd-wt-slug]').value = 'race';
-    form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    const wtMenu4 = d.getElementById('agy-wt-menu');
+    assert.ok(wtMenu4, 're-opens #agy-wt-menu for worktree create/remove');
+    wtMenu4.querySelector('[data-ag-wt-create-toggle]').click();
+    const createForm = wtMenu4.querySelector('[data-ag-wt-create-form]');
+    assert.ok(createForm, 'opens inline + New worktree form in #agy-wt-menu');
+    createForm.querySelector('[data-ag-wt-create-type]').value = 'fix';
+    createForm.querySelector('[data-ag-wt-create-slug]').value = 'race';
+    createForm.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
     await settle(40);
     assert.ok(
       rpcCalls.some((c) => (c.action === 'git.worktree.create' || c.action === 'createRepoWorktree') && c.payload?.type === 'fix' && c.payload?.slug === 'race'),
-      'submitting + Worktree form dispatches git.worktree.create RPC'
+      'submitting + New worktree form in #agy-wt-menu dispatches git.worktree.create RPC'
     );
 
-    // Two-step clean remove on clean non-bound wt-2 (or wait: cid is now pinned to wt2, let's check wt1/wt2 or confirm)
-    // Unbind cid back to wt1 via convMap cleanup so wt-2 has no active conv, then test two-step remove
+    // Two-step remove clean non-bound wt-2 from #agy-wt-menu
     convMap[cid] = { cid, worktreePath: wt1Path, branch: 'feat/wt-1', source: 'hook', updatedAt: Date.now() };
     worktreeList = worktreeList.map((x) => (x.realPath === wt2Path ? { ...x, boundCids: [] } : x));
-    pdView.querySelector('[data-ag-pd-wt-del="' + wt2Path + '"]').click();
-    const confirmBtn = pdView.querySelector('[data-ag-pd-wt-del-confirm="' + wt2Path + '"]');
-    assert.ok(confirmBtn, 'two-step delete requires confirmation click');
-    confirmBtn.click();
+    const menuForDel = d.getElementById('agy-wt-menu');
+    menuForDel.querySelector(`[data-ag-wt-remove="${wt2Path}"]`).click();
+    const confirmDel = menuForDel.querySelector(`[data-ag-wt-remove-confirm="${wt2Path}"]`);
+    assert.ok(confirmDel, 'two-step delete requires confirmation click in #agy-wt-menu');
+    confirmDel.click();
     await settle(40);
     assert.ok(
       rpcCalls.some((c) => (c.action === 'git.worktree.remove' || c.action === 'removeRepoWorktree') && c.payload?.worktreePath === wt2Path),
       'confirming removal calls git.worktree.remove RPC'
     );
+
+    // Pruned Project Detail renders chat branch badge without deleted cockpit worktree/repo-pills strip
+    projMod.openProjectsView('proj-maga');
+    await settle(40);
+    const pdView = d.getElementById('ag-claude-projects-view');
+    assert.ok(pdView.querySelector('.ag-pd-single'), 'mounts pruned single-column Project Detail');
+    assert.equal(pdView.querySelector('[data-ag-pd-wt-wrap], .ag-pd-repo-pills'), null, 'omits retired Project Detail worktree cockpit strip');
+    assert.equal(pdView.querySelector('.ag-pd-chat-branch')?.textContent.trim(), 'feat/wt-1', 'chat row renders branch micro-badge');
     assert.ok(scheduledSidebars >= 1);
     projMod.dispose();
   } finally {

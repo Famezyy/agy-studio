@@ -1034,13 +1034,29 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, []);
       settingsRoot.remove();
 
+      let drawerOpened = 0;
+      dom.window.__agyStudioSettings = { openDrawer: () => { drawerOpened += 1; } };
       autonomy.openMenu();
-      const menu = document.getElementById('agy-autonomy-menu');
-      const codexBtn = menu.querySelector('button[data-agy-auto-model="codex"]');
-      assert.ok(codexBtn);
-      codexBtn.click();
+      assert.equal(drawerOpened, 1);
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
+
+      studioPrefs.patch({ opusGateModel: 'codex' });
       assert.equal(studioPrefs.get().opusGateModel, 'codex');
-      assert.equal(menu.getAttribute('data-reviewer-model'), 'codex');
+      dom.window.__agProjectCall = async (action) => {
+        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+          return {
+            ok: true,
+            pluginInstalled: true,
+            quotaState: { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } },
+            proposal: { kind: 'risk', reason: 'Check', diffHash: 'h_codex', ts: Date.now() },
+          };
+        }
+        return { ok: true };
+      };
+      pillRuntime.sync();
+      await tick();
+      await tick();
+      autonomy.sync();
       assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-reviewer-model'), 'codex');
     } finally {
       autonomy.dispose();
