@@ -373,11 +373,16 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             recommendedTier: String(rawProp.recommendedTier || ''),
             reviewerModel: normalizeConcreteReviewerModel(rawProp.reviewerModel),
             effectiveModel: normalizeConcreteReviewerModel(rawProp.effectiveModel),
-            ...(rawProp.authorOverride === 'codex_authored'
+            ...(rawProp.authorOverride === 'codex_authored' ? { authorOverride: 'codex_authored' } : {}),
+            ...(rawProp.codexAuthored === true || rawProp.authorOverride === 'codex_authored'
               ? {
-                  authorOverride: 'codex_authored',
+                  codexAuthored: true,
                   codexAuthoredFiles: sanitizeCodexAuthoredFiles(rawProp.codexAuthoredFiles),
                 }
+              : {}),
+            ...(rawProp.codexEscalationRequired === true ? { codexEscalationRequired: true } : {}),
+            ...(Number(rawProp.consecutiveCodexRevises) >= 2
+              ? { consecutiveCodexRevises: Number(rawProp.consecutiveCodexRevises) }
               : {}),
             ...(rawProp.auditSubtype ? { auditSubtype: String(rawProp.auditSubtype).slice(0, 32) } : {}),
             quotaBlocked: Boolean(rawProp.quotaBlocked),

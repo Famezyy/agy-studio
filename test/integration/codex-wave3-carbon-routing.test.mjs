@@ -25,6 +25,7 @@ import {
   resolveCheckpointReviewer as hookResolveCheckpointReviewer,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/lib/gate-preflight.mjs';
+import { buildProposalRecord } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
 import {
   buildOpusHandoffBrief,
   getOpusGateStatus,
@@ -595,18 +596,115 @@ test('Wave 3.5: Remote PWA handles concrete carbon, fail-closed Gemini quota, mo
     host.querySelector('.rc-opus-review-btn').click();
     assert.deepEqual(picked, ['carbon']);
 
-    // 3. Opus-selected proposal carrying authorOverride: 'codex_authored' must NOT render a Codex alternate button
-    renderOpusGateBanner(host, {
-      opusGate: { enabled: true, proposal: { ...carbonProp, codexEscalationRequired: true } },
-      canWrite: true,
-      online: true,
-      studioPrefs: prefs,
-      quota: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 } },
-      onReview: (_p, m) => picked.push(m),
-      onDismiss: () => {},
-    });
-    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
-    assert.equal(host.querySelector('.rc-opus-alt-btn'), null, 'must NOT offer Codex alternate button on codex_authored proposal');
+    // 3. Production-generated Opus-escalated proposal on a Codex-authored diff must keep codexAuthored
+    // through evaluateQuotaPolicy -> buildProposalRecord -> collectStudioOverview and suppress Codex alternate
+    // on both Remote PWA and Desktop Autonomy ViewModel (no synthetic authorOverride fixture).
+    const escEnv = makeTempEnv('codex-wave3-esc-');
+    try {
+      const escCid = '11111111-2222-4333-8444-555555555555';
+      const escQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 10, geminiWeeklyPct: 80 };
+      const escPolicy = evaluateQuotaPolicy(prefs, escQuota, {
+        kind: 'risk',
+        codexAuthored: true,
+        codexAuthoredFiles: ['core/daemon/auth.mjs'],
+        overrideModel: 'opus',
+      });
+      assert.equal(escPolicy.reviewerModel, 'opus');
+      assert.equal(escPolicy.authorOverride, undefined);
+      assert.equal(escPolicy.codexAuthored, true);
+      assert.deepEqual(escPolicy.codexAuthoredFiles, ['core/daemon/auth.mjs']);
+
+      const escProp = buildProposalRecord({
+        kind: 'risk',
+        reason: 'High-risk file changes (core/daemon/auth.mjs; Codex loop -> Opus)',
+        conv: { consecutiveErrors: 0, lastErrorSig: '', codexEscalationRequired: true },
+        quota: escQuota,
+        quotaPolicy: escPolicy,
+        now: Date.now(),
+      });
+      assert.equal(escProp.reviewerModel, 'opus');
+      assert.equal(escProp.authorOverride, undefined);
+      assert.equal(escProp.codexAuthored, true);
+      assert.equal(escProp.codexEscalationRequired, true);
+
+      fs.writeFileSync(path.join(escEnv.proposalsDir, `${escCid}.json`), JSON.stringify(escProp), 'utf8');
+      fs.writeFileSync(escEnv.prefsFile, JSON.stringify({ schemaVersion: 3, ...prefs }), 'utf8');
+      fs.writeFileSync(
+        escEnv.quotaStateFile,
+        JSON.stringify({
+          claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+          gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 },
+          codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 },
+        }),
+        'utf8'
+      );
+
+      const bridgeOpts = {
+        studioPrefs: prefs,
+        proposalsDir: escEnv.proposalsDir,
+        pluginsDir: escEnv.pluginsDir,
+        conversationsDir: escEnv.conversationsDir,
+        quotaStateFile: escEnv.quotaStateFile,
+      };
+      const escOverview = await collectStudioOverview(
+        { cascadeId: escCid },
+        {
+          authorizedDirs: [],
+          nativeProjectsDir: escEnv.root,
+          convWtDir: escEnv.root,
+          conversationsDir: escEnv.conversationsDir,
+          studioPrefsFile: escEnv.prefsFile,
+          quotaOpts: bridgeOpts,
+          opusOpts: bridgeOpts,
+          collectUsageStatsAsync: () => null,
+          getAutoCompactStatus: () => null,
+          getAnchorsStatus: () => null,
+          parseConversationMetrics: () => null,
+        }
+      );
+      const bridgedEscProp = escOverview.activeCascade.opusGate.proposal;
+      assert.equal(bridgedEscProp.reviewerModel, 'opus');
+      assert.equal(bridgedEscProp.authorOverride, undefined);
+      assert.equal(bridgedEscProp.codexAuthored, true);
+      assert.deepEqual(bridgedEscProp.codexAuthoredFiles, ['core/daemon/auth.mjs']);
+      assert.equal(bridgedEscProp.codexEscalationRequired, true);
+
+      renderOpusGateBanner(host, {
+        opusGate: escOverview.activeCascade.opusGate,
+        canWrite: true,
+        online: true,
+        studioPrefs: escOverview.studioPrefs,
+        quota: escOverview.quota,
+        onReview: (_p, m) => picked.push(m),
+        onDismiss: () => {},
+      });
+      assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
+      assert.equal(
+        host.querySelector('.rc-opus-alt-btn'),
+        null,
+        'must NOT offer Codex alternate button on Opus-escalated Codex-authored proposal'
+      );
+
+      // Desktop parity on the exact production-generated proposal
+      assert.equal(resolveProposalReviewerModel('split', bridgedEscProp, '', true), 'opus');
+      assert.equal(resolveAlternateReviewerModel('opus', bridgedEscProp), null);
+      const escVm = resolveAutonomyPillViewModel({
+        cid: escCid,
+        isZh: true,
+        prefs: { opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
+        review: { proposal: bridgedEscProp },
+        quotaState: {
+          claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+          gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 },
+          codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 },
+        },
+      });
+      assert.equal(escVm.state, 'review');
+      assert.equal(escVm.reviewerModel, 'opus');
+      assert.equal(escVm.alternateReviewerModel, null);
+    } finally {
+      escEnv.cleanup();
+    }
 
     // 4. Legacy config studioPrefs.opusGateModel: 'carbon' on normal proposal still migrates to Opus High
     renderOpusGateBanner(host, {

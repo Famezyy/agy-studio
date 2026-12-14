@@ -147,8 +147,9 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
     codexWeeklyPct: quota.codexWeeklyPct ?? null,
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
-    ...(quotaPolicy.authorOverride
-      ? { authorOverride: quotaPolicy.authorOverride, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
+    ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
+    ...(quotaPolicy.codexAuthored === true || quotaPolicy.authorOverride === 'codex_authored'
+      ? { codexAuthored: true, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
       : {}),
   });
 

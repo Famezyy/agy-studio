@@ -233,16 +233,17 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
   const targetModel = configuredModel === 'split'
     ? resolveCheckpointReviewer(configuredModel, effectiveKind, opts)
     : rawOverride || configuredModel;
+  const codexAuthored = opts?.codexAuthored === true;
   const baseSplitTarget =
     configuredModel === 'split' && targetModel === 'carbon'
       ? resolveCheckpointReviewer(configuredModel, effectiveKind, { auditSubtype: opts?.auditSubtype })
       : '';
   const authorOverride =
-    baseSplitTarget === 'codex' && targetModel === 'carbon' && opts?.codexAuthored === true
+    baseSplitTarget === 'codex' && targetModel === 'carbon' && codexAuthored
       ? 'codex_authored'
       : '';
   const codexAuthoredFiles =
-    authorOverride && Array.isArray(opts?.codexAuthoredFiles)
+    codexAuthored && Array.isArray(opts?.codexAuthoredFiles)
       ? opts.codexAuthoredFiles.slice(0, 10)
       : [];
   const spec = resolveReviewerSpec(targetModel);
@@ -264,6 +265,7 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
       ...(reason ? { reason } : {}),
       configuredModel,
       effectiveKind,
+      ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
       recommendedTier: 'high',
       reviewerModel: spec.key,
       effectiveModel: spec.key,
@@ -296,7 +298,8 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
     ...(quotaBlocked ? { reason: 'quota_blocked' } : {}),
     configuredModel,
     effectiveKind,
-    ...(authorOverride ? { authorOverride, codexAuthoredFiles } : {}),
+    ...(authorOverride ? { authorOverride } : {}),
+    ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
     recommendedTier: 'high',
     reviewerModel: spec.key,
     effectiveModel: spec.key,
