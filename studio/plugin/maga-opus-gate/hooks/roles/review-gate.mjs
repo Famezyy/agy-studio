@@ -205,7 +205,7 @@ export function evaluate(event, ctx) {
 
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
     const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
-    if (mcpName === 'codex_review' || mcpName.endsWith('_codex_review')) {
+    if (/(?:^|[_:/.-])codex_review$/i.test(mcpName)) {
       if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
         const receiptRoot = effectiveGitRoot || opts.gitSummary?.gitRoot || payload.cwd || '';
@@ -236,12 +236,7 @@ export function evaluate(event, ctx) {
       return null;
     }
 
-    if (
-      mcpName === 'codex_exec' ||
-      mcpName === 'codex_resume' ||
-      mcpName.endsWith('_codex_exec') ||
-      mcpName.endsWith('_codex_resume')
-    ) {
+    if (/(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(mcpName)) {
       const absFiles = extractCodexExecTouchedAbsFiles(payload);
       if (absFiles.length > 0) {
         fs.mkdirSync(pluginDataDir, { recursive: true });

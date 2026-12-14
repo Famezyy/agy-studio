@@ -351,7 +351,7 @@ export function auditChangedFiles(changedFiles = [], ownedFiles = [], { platform
   };
 }
 
-export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = false, sessionId = null } = {}) {
+export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = false, sessionId = null, scratchDir = null } = {}) {
   const cleanPrompt = String(userPrompt || '').trim();
   const scopeList = Array.isArray(ownedFiles) && ownedFiles.length > 0 ? ownedFiles.map((f) => `- ${f}`) : ['- (none specified — keep changes strictly minimal)'];
   return [
@@ -362,10 +362,17 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     'Mandatory Boundaries:',
     '- Edit/create ONLY files inside the Owned Files Scope below.',
     '- NEVER modify `.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, or `GEMINI.md` (root or nested).',
-    '- NEVER run `git push`, `git reset --hard`, or write outside the worktree.',
-    '- Run targeted local verification for your changes and return exact JSON matching the output schema.',
+    '- NEVER run `git push` or `git reset --hard`.',
+    scratchDir
+      ? `- Temporary files are allowed only in ${scratchDir} ($TMPDIR). No other writes outside the worktree.`
+      : '- Never write outside the worktree.',
+    '- Batch initial file reads into one shell command. Skip pre-edit test reruns when the parent already confirmed RED.',
+    ...(ownedFiles?.some((file) => /^core\/shared(?:\/|$)/.test(file))
+      ? ['- For core/shared/ changes, run npm run build:hooks before verification.']
+      : []),
+    '- After edits, run one targeted verification command once. Stop once green and return exact JSON matching the output schema.',
     '- If sandbox restrictions (e.g. loopback bind EPERM or blocked host services) prevent a required check, keep `status: "PARTIAL"`. Never report `"DONE"` for unrun required checks.',
-    '- Keep `summary` to 1-2 plain factual sentences. In `verification`, list only exact commands run and pass/fail counts.',
+    '- Keep `summary` to 1-2 plain factual sentences. In `verification`, list exact commands and pass/fail counts, and map each AC to its passing test.',
     `- Limit \`risks_or_notes\` to at most ${MAX_INLINE_NOTES} concrete blockers or pending host-run commands. Label each pending check "Pending host command" and include the exact command for the parent to run.`,
     '- Omit defensive disclaimers, hedging prose and hypothetical caveats.',
     '',
@@ -437,6 +444,11 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const nowFn = merged.now || Date.now;
   const env = merged.env || process.env;
   const platform = merged.platform || process.platform;
+  // An injected Windows child can run against a POSIX host filesystem.
+  // Keep policy, prefs and PID paths native to that filesystem.
+  if (platform === 'win32' && process.platform !== 'win32' && /^\/(?!\/)/.test(params.cwd)) {
+    merged.platform = process.platform;
+  }
   const registry = merged.jobRegistry || ACTIVE_JOBS;
   const execCwds = merged.activeExecCwds || ACTIVE_EXEC_CWDS;
   const activeSessions = merged.activeSessions || ACTIVE_EXEC_SESSIONS;
@@ -487,7 +499,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   }
   const model = modelCheck.model;
 
-  const ownedCheck = validateOwnedFiles(wt.worktreeRoot, params.owned_files, { fsImpl: fsMod, platform });
+  const ownedCheck = validateOwnedFiles(wt.worktreeRoot, params.owned_files, { fsImpl: fsMod, platform: merged.platform });
   if (!ownedCheck.ok) {
     return failGate('file_outside_cwd', `Owned file(s) invalid or outside worktree: ${ownedCheck.rejected.map((r) => r.path).join(', ')}`, { rejected: ownedCheck.rejected });
   }
@@ -533,35 +545,53 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const timeoutMs = resolveEffectiveTimeoutMs(params.timeout_sec, merged);
   const jobId = merged.jobId || `cdx-${isResume ? 'res' : 'exec'}-${crypto.randomBytes(5).toString('hex')}`;
   const startedAt = nowFn();
-  const tmpDir = fsMod.mkdtempSync(path.join(merged.tmpBaseDir || os.tmpdir(), `maga-codex-${jobId}-`));
-  const outPath = path.join(tmpDir, 'result.json');
-  const schemaPath = merged.schemaPath || DEFAULT_EXEC_SCHEMA_PATH;
-  const fullPrompt = buildCodexExecPrompt(params.prompt, ownedCheck.normalized, { isResume, sessionId });
-
-  const rawArgs = isResume
-    ? ['exec', '-C', wt.worktreeRoot, 'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"']
-    : ['exec', '--sandbox', 'workspace-write', '-c', 'approval_policy="never"'];
-  if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
-  if (isResume) {
-    rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
-  } else {
-    rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '-C', wt.worktreeRoot, '--json', '--output-schema', schemaPath, '-o', outPath);
-    if (params.ephemeral === true) rawArgs.push('--ephemeral');
-    rawArgs.push('--', '-');
-  }
-
-  const spawnSpec = !merged.spawnFn || merged.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, { ...merged, fsMod }) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
-  const childEnv = merged.codexHome ? { ...env, CODEX_HOME: merged.codexHome } : { ...env };
-
+  let tmpDir;
   if (isResume) activeSessions.add(sessionId);
   execCwds.add(cwdKey);
   const job = { jobId, pid: null, cwd: wt.worktreeRoot, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: merged.killGraceMs, onAfterKill: null };
   registry.set(jobId, job);
 
   const jsonlAcc = createJsonlAccumulator();
-  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childExited = false, cleanupUnresolved = false, activeChild = null;
+  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childClosed = false, cleanupUnresolved = false, activeChild = null;
 
   try {
+    tmpDir = fsMod.mkdtempSync(path.join(merged.tmpBaseDir || os.tmpdir(), `maga-codex-${jobId}-`));
+    const rawScratch = path.join(tmpDir, 'scratch');
+    fsMod.mkdirSync(rawScratch);
+    const scratchDir = fsMod.realpathSync.native ? fsMod.realpathSync.native(rawScratch) : fsMod.realpathSync(rawScratch);
+    const paths = merged.platform === 'win32' ? path.win32 : path;
+    const rel = paths.relative(wt.worktreeRoot, scratchDir);
+    if (!paths.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${paths.sep}`)) {
+      return failGate('invalid_scratch_dir', 'Scratch directory must be outside the worktree.');
+    }
+    const outPath = path.join(tmpDir, 'result.json');
+    const schemaPath = merged.schemaPath || DEFAULT_EXEC_SCHEMA_PATH;
+    const fullPrompt = buildCodexExecPrompt(params.prompt, ownedCheck.normalized, { isResume, sessionId, scratchDir });
+
+    const rawArgs = isResume
+      ? ['exec', '-C', wt.worktreeRoot, '--add-dir', scratchDir, 'resume',
+         '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(scratchDir)}]`,
+         '-c', 'approval_policy="never"']
+      : ['exec', '--sandbox', 'workspace-write', '--add-dir', scratchDir, '-c', 'approval_policy="never"'];
+    if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
+    if (isResume) {
+      rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
+    } else {
+      rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '-C', wt.worktreeRoot, '--json', '--output-schema', schemaPath, '-o', outPath);
+      if (params.ephemeral === true) rawArgs.push('--ephemeral');
+      rawArgs.push('--', '-');
+    }
+
+    const spawnSpec = !merged.spawnFn || merged.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, { ...merged, fsMod }) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
+    const childEnv = merged.codexHome ? { ...env, CODEX_HOME: merged.codexHome } : { ...env };
+    childEnv.TMPDIR = scratchDir;
+    childEnv.NODE_DISABLE_COMPILE_CACHE = '1';
+    if (platform === 'win32') childEnv.TEMP = childEnv.TMP = scratchDir;
+    const cltBin = '/Library/Developer/CommandLineTools/usr/bin';
+    if (platform === 'darwin' && fsMod.existsSync(`${cltBin}/git`) && childEnv.PATH?.split(':')[0] !== cltBin) {
+      childEnv.PATH = childEnv.PATH ? `${cltBin}:${childEnv.PATH}` : cltBin;
+    }
+
     const preSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
     const exitInfo = await new Promise((resolve) => {
       let settled = false, timeoutHandle = null, postKillTimer = null;
@@ -581,7 +611,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       job.pid = Number.isInteger(child?.pid) ? child.pid : null;
       if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: merged.serverPid ?? process.pid, startedAt, platform }, { ...merged, fsMod });
       job.onAfterKill = (killRes) => {
-        if (killRes?.killed === false && !childExited) cleanupUnresolved = true;
+        if (killRes?.killed === false && !childClosed) cleanupUnresolved = true;
         if (settled || postKillTimer) return;
         postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
       };
@@ -594,8 +624,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       });
       child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
       child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-      child.once?.('exit', () => { childExited = true; });
-      child.once?.('close', (code, signal) => { childExited = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
+      child.once?.('close', (code, signal) => { childClosed = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
       timeoutHandle = setTimeout(() => {
         timedOut = true;
         job.cancelReason = job.cancelReason || 'timeout';
@@ -633,7 +662,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const needsAudit = audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
-    const unresolvedNow = Boolean(cleanupUnresolved && !childExited);
+    const unresolvedNow = Boolean(cleanupUnresolved && !childClosed);
 
     const basePost = {
       kind: isResume ? 'resume' : 'exec',
@@ -728,27 +757,21 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
     return compactExecResult(result, { ...merged, fsMod });
   } finally {
-    if (cleanupUnresolved && !childExited && activeChild) {
-      job.status = 'cleanup_unresolved';
-      let lateCleaned = false;
-      const lateClean = () => {
-        if (lateCleaned) return;
-        lateCleaned = true;
-        if (isResume) activeSessions.delete(sessionId);
-        execCwds.delete(cwdKey);
-        registry.delete(jobId);
-        removeActivePid(jobId, { ...merged, fsMod });
-      };
-      activeChild.once?.('exit', lateClean);
-      activeChild.once?.('close', lateClean);
-      if (childExited) lateClean();
-    } else {
+    const lateClean = () => {
       if (isResume) activeSessions.delete(sessionId);
       execCwds.delete(cwdKey);
       registry.delete(jobId);
       removeActivePid(jobId, { ...merged, fsMod });
+      if (tmpDir) {
+        try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
+    };
+    if (cleanupUnresolved && !childClosed && activeChild) {
+      job.status = 'cleanup_unresolved';
+      activeChild.once('close', lateClean);
+    } else {
+      lateClean();
     }
-    try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }
 

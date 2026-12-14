@@ -561,8 +561,12 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.equal(resumeRes.scope_clean, true);
     assert.equal(resumeRes.needs_audit, false);
     assert.equal(resumeSpawnOpts.cwd, wtDir);
-    assert.deepEqual(resumeArgs.slice(0, 6), ['exec', '-C', wtDir, 'resume', '-c', 'sandbox_mode="workspace-write"']);
-    assert.ok(resumeArgs.indexOf('-C') >= 0 && resumeArgs.indexOf('-C') < resumeArgs.indexOf('resume'));
+    assert.deepEqual(resumeArgs.slice(0, 4), ['exec', '-C', wtDir, '--add-dir']);
+    const resumeScratchDir = resumeArgs[4];
+    assert.ok(typeof resumeScratchDir === 'string' && resumeScratchDir.length > 0 && resumeScratchDir !== wtDir);
+    assert.deepEqual(resumeArgs.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
+    assert.ok(resumeArgs.indexOf('-C') >= 0 && resumeArgs.indexOf('-C') < resumeArgs.indexOf('--add-dir') && resumeArgs.indexOf('--add-dir') < resumeArgs.indexOf('resume'));
+    assert.ok(resumeArgs.some((arg, i) => arg === '-c' && resumeArgs[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeScratchDir)}]`));
     assert.equal(resumeArgs.includes('-s'), false);
     assert.equal(resumeArgs.includes('--sandbox'), false);
     assert.deepEqual(resumeArgs.slice(-2), ['0194f1a2-3b4c-7d8e-9f01-23456789abcd', '-']);
@@ -1109,8 +1113,13 @@ test('codex_resume session binding security: argv order, fail-closed rejections 
       },
     });
     assert.equal(okResume.ok, true);
-    assert.deepEqual(resumeArgv.slice(0, 6), ['exec', '-C', wt1, 'resume', '-c', 'sandbox_mode="workspace-write"']);
-    assert.ok(resumeArgv.indexOf('-C') >= 0 && resumeArgv.indexOf('-C') < resumeArgv.indexOf('resume'));
+    assert.deepEqual(resumeArgv.slice(0, 4), ['exec', '-C', wt1, '--add-dir']);
+    const resumeArgvScratch = resumeArgv[4];
+    assert.ok(typeof resumeArgvScratch === 'string' && resumeArgvScratch.length > 0 && resumeArgvScratch !== wt1);
+    assert.deepEqual(resumeArgv.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
+    assert.ok(resumeArgv.indexOf('-C') >= 0 && resumeArgv.indexOf('-C') < resumeArgv.indexOf('--add-dir') && resumeArgv.indexOf('--add-dir') < resumeArgv.indexOf('resume'));
+    assert.ok(resumeArgv.some((arg, i) => arg === '-c' && resumeArgv[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeArgvScratch)}]`));
+    assert.equal(resumeArgv.includes('--sandbox'), false);
 
     // 2. Unknown / unbound session_id rejected without spawning
     const unboundRes = await runCodexResume({ cwd: wt1, session_id: 'thr_unknown_999999', prompt: 'Nope' }, baseOpts);

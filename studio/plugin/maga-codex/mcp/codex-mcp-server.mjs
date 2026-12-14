@@ -3,6 +3,7 @@
  * Pure Node built-ins + ./lib/* only (I5 standalone plugin invariant).
  * Never writes diagnostic logs to stdout; reaps all active jobs on stdin EOF/signals.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -28,6 +29,45 @@ import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
 import { probeOfficialCodexQuota, summarizeCodexTelemetry } from './lib/codex-quota.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
+
+const MCP_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+export function computeMcpModuleFingerprint(mcpDir = MCP_DIR, fsMod = fs) {
+  try {
+    const files = [];
+    function collect(dir) {
+      for (const entry of fsMod.readdirSync(path.join(mcpDir, dir), { withFileTypes: true })) {
+        const rel = dir ? `${dir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) collect(rel);
+        else if (entry.isFile() && /\.(?:mjs|json)$/.test(entry.name)) files.push(rel);
+      }
+    }
+    collect('');
+    if (!files.length) return '';
+    const hash = createHash('sha256');
+    for (const rel of files.sort()) {
+      const bytes = fsMod.readFileSync(path.join(mcpDir, rel));
+      hash.update(rel).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+    }
+    return hash.digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+function serverFreshness({ mcpDir, fsMod, serverStartedAt, startupFingerprint = '' }) {
+  const disk = computeMcpModuleFingerprint(mcpDir, fsMod);
+  const known = Boolean(startupFingerprint && disk);
+  const stale = known && startupFingerprint !== disk;
+  return {
+    server_started_at: serverStartedAt,
+    startup_fingerprint: startupFingerprint,
+    disk_fingerprint: disk,
+    stale_mcp_server: stale,
+    status: !known ? 'unknown' : stale ? 'stale' : 'fresh',
+    advice: stale ? 'Reconnect or restart the MCP server to load updated modules.' : '',
+  };
+}
 
 function pickFields(obj, keys) {
   const out = {};
@@ -250,6 +290,7 @@ export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
     const status = {
       ok: true,
       codex: binary,
+      server_freshness: serverFreshness(runtimeOpts),
       auth: {
         configured: Boolean(auth.configured),
         method: auth.method,
@@ -357,8 +398,12 @@ export function createMcpServer(opts = {}) {
   const activeQuotaProbes = new Set();
   const baseProbeQuota = opts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
   let shuttingDown = false;
+  const mcpDir = opts.mcpDir || MCP_DIR;
   const runtimeOpts = {
     ...opts,
+    mcpDir,
+    serverStartedAt: new Date().toISOString(),
+    startupFingerprint: computeMcpModuleFingerprint(mcpDir, opts.fsMod || fs),
     jobRegistry: opts.jobRegistry || defaultActiveJobs,
     probeOfficialCodexQuotaFn: (probeOpts = {}) => {
       const ac = new AbortController();

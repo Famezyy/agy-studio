@@ -336,6 +336,15 @@ function countBlockingFindings(obj) {
   return 0;
 }
 
+export function recordNonOpusRevise(conv, gitRoot) {
+  const rootKey = gitRoot ? normFsPathKey(realpathSafe(gitRoot)) : '';
+  const changedRoot = rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey;
+  conv.consecutiveCodexRevises = changedRoot ? 1 : (Number(conv.consecutiveCodexRevises) || 0) + 1;
+  conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
+  conv.codexEscalationRequired = conv.consecutiveCodexRevises >= 2;
+  return conv.codexEscalationRequired;
+}
+
 function markCodexReceiptConsumed(conv, jobId) {
   if (!conv || typeof conv !== 'object' || !jobId) return;
   if (!Array.isArray(conv.consumedCodexReceiptIds)) conv.consumedCodexReceiptIds = [];
@@ -406,6 +415,7 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     const approved = mode !== 'analysis' ? (verdict === 'APPROVE' && blockingCount === 0) : verdict === 'ALIGN';
     let outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
     const jobId = String(structured.job_id || structured.jobId || '').trim();
+    const duplicate = jobId && Array.isArray(conv?.consumedCodexReceiptIds) && conv.consumedCodexReceiptIds.includes(jobId);
     if (jobId) markCodexReceiptConsumed(conv, jobId);
     const isCodeReviewRevise =
       mode === 'code_review' &&
@@ -419,18 +429,8 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
         conv.consecutiveCodexRevises = 0;
         conv.lastCodexReviseRoot = '';
         conv.codexEscalationRequired = false;
-      } else if (isCodeReviewRevise) {
-        const rootKey = gitRoot ? normFsPathKey(realpathSafe(gitRoot)) : '';
-        if (rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey) {
-          conv.consecutiveCodexRevises = 1;
-        } else {
-          conv.consecutiveCodexRevises = (Number(conv.consecutiveCodexRevises) || 0) + 1;
-        }
-        conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
-        if (conv.consecutiveCodexRevises >= 2) {
-          outcome = 'escalate_opus';
-          conv.codexEscalationRequired = true;
-        }
+      } else if (isCodeReviewRevise && !duplicate && recordNonOpusRevise(conv, gitRoot)) {
+        outcome = 'escalate_opus';
       }
       conv.lastReviewOutcome = outcome;
     }
@@ -567,18 +567,8 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
       if (conv && typeof conv === 'object') {
         conv.lastVerdict = verdict;
         conv.lastReviewerModel = 'codex';
-        if (isCodeReviewRevise) {
-          const rootKey = gitRoot ? normFsPathKey(realpathSafe(gitRoot)) : '';
-          if (rootKey && conv.lastCodexReviseRoot && conv.lastCodexReviseRoot !== rootKey) {
-            conv.consecutiveCodexRevises = 1;
-          } else {
-            conv.consecutiveCodexRevises = (Number(conv.consecutiveCodexRevises) || 0) + 1;
-          }
-          conv.lastCodexReviseRoot = rootKey || conv.lastCodexReviseRoot || '';
-          if (conv.consecutiveCodexRevises >= 2) {
-            outcome = 'escalate_opus';
-            conv.codexEscalationRequired = true;
-          }
+        if (isCodeReviewRevise && recordNonOpusRevise(conv, gitRoot)) {
+          outcome = 'escalate_opus';
         }
         conv.lastReviewOutcome = outcome;
       }

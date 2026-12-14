@@ -1,6 +1,6 @@
 import { findGitRootSync, inspectGitSummary, pruneDirFiles, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
-import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
+import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, recordNonOpusRevise, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
 
 const VALID_KINDS = new Set([
@@ -217,6 +217,7 @@ export function clearGateState(params = {}, opts = {}) {
 
   const { proposalsDir, pluginDataDir } = resolvePaths(opts);
   const { convFile, touchLogFile, conv } = loadConvState(pluginDataDir, cid);
+  const activeWorker = String(params?.reviewer || conv.activeReviewWorker || conv.lastReviewerModel || '').trim().toLowerCase();
   conv.activeReviewWorker = '';
 
   const effectiveGitRoot = findGitRootSync(params?.dir || '') || resolveEffectiveGitRoot(conv.touchedAbsFiles, '');
@@ -224,7 +225,15 @@ export function clearGateState(params = {}, opts = {}) {
   const isApproving = !rawVerdict || rawVerdict === 'APPROVE' || rawVerdict === 'ALIGN';
 
   if (!isApproving) {
-    const outcome = rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
+    let outcome = rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
+    if (rawVerdict === 'REVISE' && ['review-carbon', 'carbon', 'codex', 'codex_review'].includes(activeWorker)) {
+      const roundId = String(params?.reviewRoundId || '').trim();
+      const consumed = Array.isArray(conv.consumedReviewRoundIds) ? conv.consumedReviewRoundIds : [];
+      if (!roundId || !consumed.includes(roundId)) {
+        if (roundId) conv.consumedReviewRoundIds = consumed.concat(roundId).slice(-32);
+        if (recordNonOpusRevise(conv, effectiveGitRoot)) outcome = 'escalate_opus';
+      }
+    }
     removeProposalFile(proposalsDir, cid);
     conv.lastVerdict = rawVerdict;
     conv.lastReviewOutcome = outcome;
@@ -239,6 +248,7 @@ export function clearGateState(params = {}, opts = {}) {
       worktreeRoot: effectiveGitRoot || '',
       verdict: rawVerdict,
       outcome,
+      ...(outcome === 'escalate_opus' ? { escalate: 'review-opus', consecutiveRevises: conv.consecutiveCodexRevises } : {}),
       baselineAdvanced: false,
     };
   }
