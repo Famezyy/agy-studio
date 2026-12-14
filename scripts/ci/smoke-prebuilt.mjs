@@ -35,7 +35,7 @@ const GATE_ROLES = [
 export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
   const bundles = Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) =>
     specs.map(({ output }) => `studio/plugin/${plugin}/${output}`));
-  if (bundles.length !== 7) throw new Error(`Expected seven generated plugin bundles, found ${bundles.length}`);
+  if (bundles.length !== 6) throw new Error(`Expected six generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
   for (const rel of [...bundles, ...roles]) {
     const installed = path.join(prebuiltRoot, rel);

@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STATE_DIR } from '../../core/daemon/env.mjs';
+import { STATE_DIR } from '../../core/shared/state-paths.mjs';
 import { writeFileAtomicAsync } from '../../core/shared/fs-atomic.mjs';
 
 const __filename = fileURLToPath(import.meta.url);

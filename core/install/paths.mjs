@@ -83,6 +83,15 @@ export const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1' || process.env.CLAU
 export const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS || process.env.CLAUDE_UX_CDP_TIMEOUT_MS) || 5000;
 export const STATE_SCHEMA = 2;
 
+export function getUserFontsDir() {
+  if (process.platform === 'darwin') return path.join(HOME, 'Library', 'Fonts');
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+    return path.join(localAppData, 'Microsoft', 'Windows', 'Fonts');
+  }
+  return path.join(HOME, '.local', 'share', 'fonts');
+}
+
 export function readTextSafe(p) {
   try {
     return fs.readFileSync(p, 'utf8');

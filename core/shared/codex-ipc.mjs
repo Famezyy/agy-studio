@@ -17,18 +17,13 @@ export function resolveCodexMcpIpcPaths({ stateDir, homeDir, env = process.env, 
   const resolvedDir = path.resolve(baseState);
   const tokenPath = path.join(resolvedDir, 'codex-mcp-ipc.token');
   const rawOverride = typeof env?.AGY_CODEX_MCP_SOCK === 'string' ? env.AGY_CODEX_MCP_SOCK.trim() : '';
-  if (rawOverride) {
-    if (isCodexWindowsNamedPipe(rawOverride)) return { stateDir: resolvedDir, sockPath: rawOverride, tokenPath };
-    if (platform === 'win32') {
-      const h = crypto.createHash('sha256').update(path.resolve(rawOverride)).digest('hex').slice(0, 16);
-      return { stateDir: resolvedDir, sockPath: `\\\\.\\pipe\\agy-cdx-mcp-${h}`, tokenPath };
-    }
-    return { stateDir: resolvedDir, sockPath: path.resolve(rawOverride), tokenPath };
-  }
+  if (isCodexWindowsNamedPipe(rawOverride)) return { stateDir: resolvedDir, sockPath: rawOverride, tokenPath };
+  const override = rawOverride && path.resolve(rawOverride);
   if (platform === 'win32') {
-    const hash16 = crypto.createHash('sha256').update(resolvedDir).digest('hex').slice(0, 16);
+    const hash16 = crypto.createHash('sha256').update(override || resolvedDir).digest('hex').slice(0, 16);
     return { stateDir: resolvedDir, sockPath: `\\\\.\\pipe\\agy-cdx-mcp-${hash16}`, tokenPath };
   }
+  if (override) return { stateDir: resolvedDir, sockPath: override, tokenPath };
   const candidate = path.join(resolvedDir, 'codex-mcp.sock');
   if (Buffer.byteLength(candidate, 'utf8') > 95) {
     const hash12 = crypto.createHash('sha256').update(resolvedDir).digest('hex').slice(0, 12);

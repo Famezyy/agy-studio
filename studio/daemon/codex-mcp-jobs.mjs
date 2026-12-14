@@ -1,13 +1,13 @@
 /**
  * AGY Studio Daemon — Local Authenticated IPC Broker & Control Plane for `maga-codex` MCP Jobs.
- * L2 Daemon module: imports only `node:*`, `core/daemon/env.mjs`, and `core/shared/*` (never `studio/plugin/**`).
+ * L2 Daemon module: imports only `node:*`, and `core/shared/*` (never `studio/plugin/**`).
  */
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { HOME, STATE_DIR } from '../../core/daemon/env.mjs';
+import { HOME, STATE_DIR } from '../../core/shared/state-paths.mjs';
 import { isPathWithin } from '../../core/shared/codex-core.mjs';
 import {
   MAX_CODEX_IPC_LINE_BYTES,

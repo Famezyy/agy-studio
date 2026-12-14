@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, STATE_DIR } from '../../core/daemon/env.mjs';
+import { HOME, STATE_DIR } from '../../core/shared/state-paths.mjs';
 import {
   createRepoWorktreeAsync, loadConversationWorktreeMap, setConversationWorktreeBindingAsync,
 } from '../../core/daemon/worktrees.mjs';

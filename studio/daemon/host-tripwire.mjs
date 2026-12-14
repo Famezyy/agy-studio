@@ -10,21 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
+import { getAntigravityAppFingerprint } from '../../core/install/app-fingerprint.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from '../host/contracts.mjs';
 
 const DEFAULT_CONFIRM_DELAY_MS = 20_000;
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
 const defaultFailureTracker = new Map();
 
-let cachedInstallMod = null;
 let cachedProbeMod = null;
-
-async function loadInstallMod() {
-  if (!cachedInstallMod) {
-    cachedInstallMod = await import(pathToFileURL(path.join(REPO_ROOT, 'install.mjs')).href);
-  }
-  return cachedInstallMod;
-}
 
 async function loadProbeMod() {
   if (!cachedProbeMod) {
@@ -113,10 +106,7 @@ export function setSafeModeState(safeMode, { optionsFile = DAEMON_OPTIONS_FILE, 
 
 async function defaultDetectFingerprint() {
   try {
-    const inst = await loadInstallMod();
-    return typeof inst?.getAntigravityAppFingerprint === 'function'
-      ? inst.getAntigravityAppFingerprint()
-      : { version: 'unknown', sig: 'unknown' };
+    return getAntigravityAppFingerprint();
   } catch {
     return { version: 'unknown', sig: 'unknown' };
   }

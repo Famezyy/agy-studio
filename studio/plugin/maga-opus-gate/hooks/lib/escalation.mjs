@@ -1,6 +1,5 @@
 /**
  * Single-Arbiter Hard-Problem Escalation Ladder for `maga-opus-gate`.
- * Standalone hook helper (Node built-ins + `./git-landing.mjs` only; zero external imports).
  *
  * State machine (within an active episode):
  * - Failures 1..2: silent (no interruption)
@@ -11,12 +10,16 @@
  * - Matching unwrapped command-family success (or unprefixed test-suite pass / clearGateState) resolves the episode
  */
 import fs from 'node:fs';
+import {
+  MAX_UNWRAP_DEPTH, extractBinBase, inlineShellCommand, remoteExecCommand,
+  splitPipelineStages, splitTopStatements, stripShellWrappers, tokenizeSimpleShell,
+} from './core.gen.mjs';
+export { extractRemoteSubcommands, splitTopStatements, tokenizeSimpleShell } from './core.gen.mjs';
 import { matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
 const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 const EPISODE_WINDOW_MS = 15 * 60 * 1000;
-const MAX_UNWRAP_DEPTH = 4;
 const IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'WAITING']);
 const ERROR_SIGNAL_RE = /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|assertionerror|typeerror|syntaxerror|referenceerror|exception|fatal|panic|traceback)\b/i;
 const NODE_WARNING_LINE_RE = /^\(node:\d+\)\s+(?:\[[A-Z0-9_]+\]\s+)?(?:ExperimentalWarning|DeprecationWarning|Warning):/i;
@@ -93,237 +96,8 @@ const TEST_RUNNER_FAMILIES = new Set([
 ]);
 
 const SETUP_ONLY_BINS = new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.', 'true', ':']);
-const SSH_VALUE_FLAGS = new Set([
-  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
-  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
-]);
-const DOCKER_EXEC_VALUE_FLAGS = new Set([
-  '-e', '--env', '--env-file', '-w', '--workdir', '-u', '--user', '--detach-keys',
-]);
-const PDSH_VALUE_FLAGS = new Set(['-w', '-x', '-R', '-f', '-l', '-t', '-u', '-g', '-X', '-o']);
 const PYTHON_VALUE_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs']);
 const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--env-file', '-C', '--conditions']);
-const XARGS_VALUE_FLAGS = new Set([
-  '-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-J', '-L',
-  '--max-lines', '-n', '--max-args', '-P', '--max-procs', '-R', '-S',
-  '-s', '--max-chars', '--process-slot-var',
-]);
-const TIMEOUT_VALUE_FLAGS = new Set(['-s', '--signal', '-k', '--kill-after']);
-const STDBUF_VALUE_FLAGS = new Set(['-i', '--input', '-o', '--output', '-e', '--error']);
-const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment']);
-const REMOTE_EXEC_BINS = new Set(['ssh', 'pdsh', 'clush']);
-
-export function splitTopStatements(cmd) {
-  const src = String(cmd || '');
-  const out = [];
-  let cur = '';
-  let quote = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (quote === "'") {
-      cur += ch;
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (quote === '"') {
-      cur += ch;
-      if (ch === '\\' && i + 1 < src.length) cur += src[++i];
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (ch === '\\' && i + 1 < src.length) {
-      cur += ch + src[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
-      if (cur.trim()) out.push(cur.trim());
-      cur = '';
-      i += 1;
-      continue;
-    }
-    if (ch === ';' || ch === '\n' || ch === '\r') {
-      if (cur.trim()) out.push(cur.trim());
-      cur = '';
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
-
-function splitPipelineStages(stmt) {
-  const src = String(stmt || '');
-  const out = [];
-  let cur = '';
-  let quote = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (quote === "'") {
-      cur += ch;
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (quote === '"') {
-      cur += ch;
-      if (ch === '\\' && i + 1 < src.length) cur += src[++i];
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (ch === '\\' && i + 1 < src.length) {
-      cur += ch + src[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === '|') {
-      if (cur.trim()) out.push(cur.trim());
-      cur = '';
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
-
-function takeFirstPipelineStage(stmt) {
-  return splitPipelineStages(stmt)[0] || '';
-}
-
-export function tokenizeSimpleShell(seg) {
-  const tokens = [];
-  const src = String(seg || '');
-  let cur = '';
-  let inTok = false;
-  let quote = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (quote === "'") {
-      inTok = true;
-      if (ch === "'") quote = '';
-      else cur += ch;
-      continue;
-    }
-    if (quote === '"') {
-      inTok = true;
-      if (ch === '\\' && i + 1 < src.length) {
-        const next = src[i + 1];
-        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
-          cur += next;
-          i += 1;
-          continue;
-        }
-      }
-      if (ch === '"') quote = '';
-      else cur += ch;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (inTok) {
-        tokens.push(cur);
-        cur = '';
-        inTok = false;
-      }
-      continue;
-    }
-    if (ch === '\\' && i + 1 < src.length) {
-      inTok = true;
-      cur += src[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      inTok = true;
-      quote = ch;
-      continue;
-    }
-    inTok = true;
-    cur += ch;
-  }
-  if (inTok) tokens.push(cur);
-  return tokens;
-}
-
-function stripLeadingEnvAndWrappers(tokens) {
-  let idx = 0;
-  while (idx < tokens.length) {
-    const tok = tokens[idx];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-      idx += 1;
-      continue;
-    }
-    const b = tok.replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().toLowerCase();
-    if (b === 'env' || b === 'command' || b === 'nohup' || b === 'time' || b === 'setsid') {
-      idx += 1;
-      while (idx < tokens.length && (tokens[idx].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]))) {
-        const f = tokens[idx];
-        idx += 1;
-        if (f === '--') break;
-        if (b === 'env' && (f === '-u' || f === '--unset' || f === '-C' || f === '--chdir') && idx < tokens.length) {
-          idx += 1;
-        }
-      }
-      continue;
-    }
-    if (b === 'timeout' || b === 'gtimeout') {
-      idx += 1;
-      while (idx < tokens.length && tokens[idx].startsWith('-')) {
-        const f = tokens[idx];
-        idx += 1;
-        if (f === '--') break;
-        if (!f.includes('=') && TIMEOUT_VALUE_FLAGS.has(f) && idx < tokens.length) idx += 1;
-      }
-      if (idx < tokens.length) idx += 1; // consume DURATION
-      continue;
-    }
-    if (b === 'stdbuf' || b === 'nice') {
-      const valueFlags = b === 'stdbuf' ? STDBUF_VALUE_FLAGS : NICE_VALUE_FLAGS;
-      idx += 1;
-      while (idx < tokens.length && tokens[idx].startsWith('-')) {
-        const f = tokens[idx];
-        idx += 1;
-        if (f === '--') break;
-        if (!f.includes('=') && valueFlags.has(f) && idx < tokens.length) idx += 1;
-      }
-      continue;
-    }
-    if (b === 'sudo') {
-      idx += 1;
-      const SUDO_VAL = new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-r', '-t', '-U', '-T']);
-      while (idx < tokens.length && tokens[idx].startsWith('-')) {
-        const f = tokens[idx];
-        idx += 1;
-        if (f === '--') break;
-        if (!f.includes('=') && SUDO_VAL.has(f) && idx < tokens.length) idx += 1;
-      }
-      continue;
-    }
-    break;
-  }
-  return tokens.slice(idx);
-}
-
-function extractInlineShellArg(tokens) {
-  if (!tokens.length) return '';
-  const bin = tokens[0].split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
-  if (!['sh', 'bash', 'zsh', 'dash'].includes(bin)) return '';
-  for (let i = 1; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (/^-[a-z]*c$/i.test(t) && typeof tokens[i + 1] === 'string') {
-      return tokens.slice(i + 1).join(' ');
-    }
-    if (!t.startsWith('-')) break;
-  }
-  return '';
-}
 
 function extractScriptBasename(tokens, valueFlags, scriptRe) {
   for (let i = 1; i < tokens.length; i += 1) {
@@ -346,8 +120,7 @@ function extractScriptBasename(tokens, valueFlags, scriptRe) {
 
 function normalizeBaseFamily(tokens) {
   if (!tokens.length) return '';
-  const binRaw = tokens[0].replace(/^['"]|['"]$/g, '');
-  let bin = binRaw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  let bin = extractBinBase(tokens[0]);
   if (!bin) return '';
   if (/^python3?(?:\.\d+)?$/.test(bin)) bin = 'python';
   const t1 = (tokens[1] || '').toLowerCase();
@@ -393,241 +166,13 @@ export function stripWrapperPrefixes(fam) {
   return String(fam || '').replace(/^(?:(?:ssh|docker|launcher):)+/, '');
 }
 
-function unwrapSshCommand(tokens) {
-  let i = 1;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok === '--') {
-      i += 1;
-      break;
-    }
-    if (SSH_VALUE_FLAGS.has(tok)) {
-      i += 2;
-      continue;
-    }
-    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
-      i += 1;
-      continue;
-    }
-    if (tok.startsWith('-')) {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  const remoteTokens = tokens.slice(i + 1);
-  const remoteInline = extractInlineShellArg(remoteTokens);
-  return remoteInline || remoteTokens.join(' ');
-}
-
-function unwrapDockerExecCommand(tokens) {
-  let i = 2;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok === '--') {
-      i += 1;
-      break;
-    }
-    if (!tok.startsWith('-')) break;
-    if (!tok.includes('=') && DOCKER_EXEC_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-      i += 2;
-      continue;
-    }
-    i += 1;
-  }
-  const innerTokens = tokens.slice(i + 1);
-  const innerInline = extractInlineShellArg(innerTokens);
-  return innerInline || innerTokens.join(' ');
-}
-
-function extractBinName(token) {
-  return String(token || '')
-    .replace(/^['"]|['"]$/g, '')
-    .split(/[\\/]/)
-    .pop()
-    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
-    .toLowerCase();
-}
-
-function collectRemoteTokens(rawTokens, rawStage, out, depth) {
-  if (depth > MAX_UNWRAP_DEPTH) return;
-  const tokens = stripLeadingEnvAndWrappers(rawTokens);
-  if (!tokens.length) return;
-  const bin = extractBinName(tokens[0]);
-  if (!bin) return;
-  if (bin === 'xargs') {
-    let i = 1;
-    while (i < tokens.length) {
-      const tok = tokens[i];
-      if (tok === '--') {
-        i += 1;
-        break;
-      }
-      if (!tok.startsWith('-')) break;
-      if (!tok.includes('=') && XARGS_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-        i += 2;
-        continue;
-      }
-      i += 1;
-    }
-    const innerTokens = tokens.slice(i);
-    if (innerTokens.length > 0 && depth < MAX_UNWRAP_DEPTH) {
-      collectRemoteTokens(innerTokens, rawStage, out, depth + 1);
-      return;
-    }
-  }
-  if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
-    const inner = unwrapDockerExecCommand(tokens);
-    if (inner) collectRemoteStatements(inner, out, depth + 1);
-    return;
-  }
-  const inlineShell = extractInlineShellArg(tokens);
-  if (inlineShell) {
-    collectRemoteStatements(inlineShell, out, depth + 1);
-    return;
-  }
-  out.push({ bin, tokens, raw: rawStage });
-}
-
-function collectRemoteStatements(cmdStr, out, depth) {
-  if (!cmdStr || !cmdStr.trim() || depth > MAX_UNWRAP_DEPTH) return;
-  for (const stmt of splitTopStatements(cmdStr)) {
-    for (const stage of splitPipelineStages(stmt)) {
-      collectRemoteTokens(tokenizeSimpleShell(stage), stage, out, depth);
-    }
-  }
-}
-
-function findUnquotedHeredocOrString(line, wantHereString = false) {
-  const src = String(line || '');
-  let quote = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < src.length) i += 1;
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (ch === '\\' && i + 1 < src.length) {
-      i += 1;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '<' && src[i + 1] === '<' && src[i - 1] !== '<') {
-      if (wantHereString && src[i + 2] === '<') return src.slice(i + 3).trim();
-      if (!wantHereString && src[i + 2] !== '<') {
-        const m = /^<<-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(src.slice(i));
-        if (m) return m[1] || m[2] || m[3] || '';
-      }
-      i += 1;
-    }
-  }
-  return '';
-}
-
-function splitRemoteHeredocBodies(src) {
-  const normalLines = [];
-  const remoteBodies = [];
-  let delim = '';
-  let isRemote = false;
-  let bodyLines = [];
-
-  for (const line of String(src || '').split(/\r?\n/)) {
-    if (delim) {
-      if (line.trim() === delim) {
-        if (isRemote && bodyLines.length) remoteBodies.push(bodyLines.join('\n'));
-        delim = '';
-        isRemote = false;
-        bodyLines = [];
-      } else {
-        bodyLines.push(line);
-      }
-      continue;
-    }
-    normalLines.push(line);
-    const openerDelim = findUnquotedHeredocOrString(line, false);
-    if (openerDelim) {
-      let lineIsRemote = false;
-      for (const stmt of splitTopStatements(line)) {
-        if (!findUnquotedHeredocOrString(stmt, false)) continue;
-        for (const stage of splitPipelineStages(stmt)) {
-          const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
-          if (tokens.length && REMOTE_EXEC_BINS.has(extractBinName(tokens[0]))) {
-            lineIsRemote = true;
-            break;
-          }
-        }
-        if (lineIsRemote) break;
-      }
-      delim = openerDelim;
-      isRemote = lineIsRemote;
-      bodyLines = [];
-    }
-  }
-  if (delim && isRemote && bodyLines.length) {
-    remoteBodies.push(bodyLines.join('\n'));
-  }
-  return { normalText: normalLines.join('\n'), remoteBodies };
-}
-
-export function extractRemoteSubcommands(cmdLine) {
-  const out = [];
-  const src = String(cmdLine || '').trim();
-  if (!src) return out;
-  const { normalText, remoteBodies } = splitRemoteHeredocBodies(src);
-  for (const stmt of splitTopStatements(normalText)) {
-    for (const stage of splitPipelineStages(stmt)) {
-      const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
-      if (!tokens.length) continue;
-      const bin = extractBinName(tokens[0]);
-      if (!REMOTE_EXEC_BINS.has(bin)) continue;
-      const hereStringRhs = findUnquotedHeredocOrString(stage, true);
-      if (hereStringRhs) {
-        const rhsTokens = tokenizeSimpleShell(hereStringRhs);
-        if (rhsTokens.length) collectRemoteStatements(rhsTokens.join(' '), out, 0);
-        continue;
-      }
-      if (bin === 'ssh') {
-        collectRemoteStatements(unwrapSshCommand(tokens), out, 0);
-      } else {
-        let i = 1;
-        while (i < tokens.length) {
-          const tok = tokens[i];
-          if (tok === '--') {
-            i += 1;
-            break;
-          }
-          if (!tok.startsWith('-')) break;
-          if (!tok.includes('=') && PDSH_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-            i += 2;
-            continue;
-          }
-          i += 1;
-        }
-        collectRemoteStatements(tokens.slice(i).join(' '), out, 0);
-      }
-    }
-  }
-  for (const body of remoteBodies) {
-    collectRemoteStatements(body, out, 0);
-  }
-  return out;
-}
-
 function resolveStatementFamily(tokens, depth, repoPolicy) {
   if (!tokens.length) return '';
-  const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  const bin = extractBinBase(tokens[0]);
   if (!bin || SETUP_ONLY_BINS.has(bin)) return '';
   if (depth < MAX_UNWRAP_DEPTH) {
     if (bin === 'ssh') {
-      const remoteCmd = unwrapSshCommand(tokens);
+      const remoteCmd = remoteExecCommand(tokens);
       if (remoteCmd.trim()) {
         const inner = extractCmdFamily(remoteCmd, depth + 1, repoPolicy);
         if (inner) return `ssh:${inner}`;
@@ -635,7 +180,7 @@ function resolveStatementFamily(tokens, depth, repoPolicy) {
       return 'ssh';
     }
     if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
-      const innerCmd = unwrapDockerExecCommand(tokens);
+      const innerCmd = remoteExecCommand(tokens, { docker: true });
       if (innerCmd.trim()) {
         const inner = extractCmdFamily(innerCmd, depth + 1, repoPolicy);
         if (inner) return `docker:${inner}`;
@@ -648,7 +193,7 @@ function resolveStatementFamily(tokens, depth, repoPolicy) {
       const inner = extractCmdFamily(command, depth + 1, repoPolicy);
       if (inner) return `launcher:${inner}`;
     }
-    const inlineShell = extractInlineShellArg(tokens);
+    const inlineShell = inlineShellCommand(tokens);
     if (inlineShell.trim()) {
       const inner = extractCmdFamily(inlineShell, depth + 1, repoPolicy);
       if (inner) return inner;
@@ -667,12 +212,12 @@ export function extractCmdFamily(cmdLine, depth = 0, repoPolicy) {
   let setupFallback = '';
 
   for (const stmt of statements) {
-    const firstStage = takeFirstPipelineStage(stmt);
+    const firstStage = splitPipelineStages(stmt)[0] || '';
     const rawTokens = tokenizeSimpleShell(firstStage);
-    const tokens = stripLeadingEnvAndWrappers(rawTokens);
+    const tokens = stripShellWrappers(rawTokens);
     if (!tokens.length) continue;
 
-    const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+    const bin = extractBinBase(tokens[0]);
     if (!bin) continue;
     if (SETUP_ONLY_BINS.has(bin)) {
       if (!setupFallback) setupFallback = bin;

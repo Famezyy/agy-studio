@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { NATIVE_PROJECTS_DIR, STATE_DIR } from '../../core/daemon/env.mjs';
+import { NATIVE_PROJECTS_DIR, STATE_DIR } from '../../core/shared/state-paths.mjs';
 import { hasIndexLock, hasInProgressGitOp, invalidateOverviewGitCache } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
 import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';

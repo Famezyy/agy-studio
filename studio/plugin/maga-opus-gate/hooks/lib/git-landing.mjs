@@ -8,7 +8,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findGitRootsNoSpawn, findMatchingProjectEntry, normalizePolicyKey, readJsonSafe, resolveProjectGates, sha1Short as hashShort } from './core.gen.mjs';
+import {
+  ENV_ASSIGNMENT_RE as ENV_ASSIGN_RE, findGitRootsNoSpawn, findMatchingProjectEntry, normalizePolicyKey,
+  parseGitArguments, readJsonSafe, resolveCdTarget, resolveDirectoryChange, resolveProjectGates, sha1Short as hashShort,
+  shellHereInputs, skipOptions, splitShellSegmentsWithOffsets, tokenizeSimpleShell,
+} from './core.gen.mjs';
 
 export { readJsonSafe };
 export function sha1Short(text) {
@@ -138,17 +142,6 @@ function parseNumstatLines(text) {
   return { byRel, total };
 }
 
-const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*$/;
-const GIT_GLOBAL_VALUE_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--exec-path',
-  '--config-env',
-]);
 const GIT_MERGE_VALUE_FLAGS = new Set([
   '-m',
   '--message',
@@ -179,179 +172,9 @@ function stripHeredocBodies(cmd) {
       continue;
     }
     out.push(line);
-    let quote = '';
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (quote === "'") {
-        if (ch === "'") quote = '';
-        continue;
-      }
-      if (quote === '"') {
-        if (ch === '\\' && i + 1 < line.length) i += 1;
-        else if (ch === '"') quote = '';
-        continue;
-      }
-      if (ch === '\\' && i + 1 < line.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        continue;
-      }
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
-        const m = line.slice(i).match(/^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_-]*))/);
-        if (m) {
-          const delim = m[2] || m[3] || m[4] || '';
-          if (delim) pendingDelims.push({ delim, stripTabs: m[1] === '-' });
-          i += m[0].length - 1;
-        }
-      }
-    }
+    for (const input of shellHereInputs(line, 'landing')) pendingDelims.push(input);
   }
   return out.join('\n');
-}
-
-function splitCommandSegments(cmd, platform = process.platform) {
-  const isWin = platform === 'win32';
-  const segs = [];
-  const src = stripHeredocBodies(cmd);
-  let cur = '';
-  let quote = '';
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quote === "'") {
-      cur += ch;
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (quote === '"') {
-      cur += ch;
-      if (!isWin && ch === '\\' && i + 1 < src.length) {
-        cur += src[++i];
-      } else if (isWin && ch === '`' && i + 1 < src.length) {
-        cur += src[++i];
-      } else if (ch === '"') {
-        quote = '';
-      }
-      continue;
-    }
-    if (!isWin && ch === '\\' && i + 1 < src.length) {
-      cur += ch + src[++i];
-      continue;
-    }
-    if (isWin && ch === '`' && i + 1 < src.length) {
-      cur += ch + src[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
-      segs.push(cur);
-      cur = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '&') {
-      const prev = i > 0 ? src[i - 1] : '';
-      const next = src[i + 1] || '';
-      if (prev !== '>' && prev !== '<' && next !== '>') {
-        segs.push(cur);
-        cur = '';
-        continue;
-      }
-    }
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
-      segs.push(cur);
-      cur = '';
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur) segs.push(cur);
-  return segs;
-}
-
-function tokenizeSegment(seg, platform = process.platform) {
-  const isWin = platform === 'win32';
-  const tokens = [];
-  const src = String(seg || '');
-  let cur = '';
-  let inTok = false;
-  let quote = '';
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quote === "'") {
-      inTok = true;
-      if (ch === "'") quote = '';
-      else cur += ch;
-      continue;
-    }
-    if (quote === '"') {
-      inTok = true;
-      if (!isWin && ch === '\\' && i + 1 < src.length) {
-        const next = src[i + 1];
-        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
-          cur += next;
-          i += 1;
-          continue;
-        }
-      }
-      if (isWin && ch === '`' && i + 1 < src.length) {
-        cur += src[++i];
-        continue;
-      }
-      if (ch === '"') quote = '';
-      else cur += ch;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (inTok) {
-        tokens.push(cur);
-        cur = '';
-        inTok = false;
-      }
-      continue;
-    }
-    if (!isWin && ch === '\\' && i + 1 < src.length) {
-      inTok = true;
-      cur += src[++i];
-      continue;
-    }
-    if (isWin && ch === '`' && i + 1 < src.length) {
-      inTok = true;
-      cur += src[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      inTok = true;
-      quote = ch;
-      continue;
-    }
-    inTok = true;
-    cur += ch;
-  }
-  if (inTok) tokens.push(cur);
-  return tokens;
-}
-
-function resolveCdTarget(baseDir, rawTarget, platform = process.platform) {
-  const s = String(rawTarget || '').trim();
-  if (!s || s === '-') return baseDir;
-  let expanded = s;
-  if (expanded === '~') expanded = os.homedir();
-  else if (expanded.startsWith('~/') || expanded.startsWith('~\\') || expanded.startsWith(`~${path.sep}`)) {
-    expanded = path.join(os.homedir(), expanded.slice(2));
-  }
-  if (platform === 'win32') {
-    if (/^[A-Za-z]:$/.test(expanded)) return `${expanded}\\`;
-    if (/^[A-Za-z]:[\\/]/.test(expanded)) return path.win32.normalize(expanded);
-    if (/^[A-Za-z]:[\\/]/.test(String(baseDir || ''))) return path.win32.resolve(baseDir, expanded);
-  }
-  return path.resolve(baseDir || process.cwd(), expanded);
 }
 
 /**
@@ -367,12 +190,12 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
       : fallbackCwd
         ? resolveAbsPath(fallbackCwd) || fallbackCwd
         : '';
-  const segs = splitCommandSegments(raw, platform);
+  const segs = splitShellSegmentsWithOffsets(stripHeredocBodies(raw), platform, 'landing');
   const startDir = curDir;
   const initialPolicy = repoPolicy || loadReviewGateConfig(startDir);
 
   for (const seg of segs) {
-    let tokens = tokenizeSegment(seg, platform);
+    let tokens = tokenizeSimpleShell(seg.text, platform);
     let idx = 0;
     while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
     while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
@@ -387,95 +210,26 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
 
     const rawBase = isWin ? path.win32.basename(tokens[0]) : path.basename(tokens[0]);
     const cmdBase = isWin ? rawBase.replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase() : rawBase;
-    const isDirCmd =
-      cmdBase === 'cd' ||
-      cmdBase === 'pushd' ||
-      (isWin && (cmdBase === 'chdir' || cmdBase === 'set-location' || cmdBase === 'sl' || cmdBase === 'push-location'));
-    if (isDirCmd) {
-      let arg = '';
-      for (let i = 1; i < tokens.length; i++) {
-        const tok = tokens[i];
-        const lowerTok = isWin ? tok.toLowerCase() : tok;
-        if (tok === '--' && i + 1 < tokens.length) {
-          arg = tokens[i + 1];
-          break;
-        }
-        if (isWin && (lowerTok.startsWith('-path:') || lowerTok.startsWith('-literalpath:'))) {
-          arg = tok.slice(tok.indexOf(':') + 1);
-          break;
-        }
-        if (isWin && (lowerTok === '/d' || lowerTok === '-path' || lowerTok === '-literalpath')) {
-          continue;
-        }
-        if (!tok.startsWith('-')) {
-          arg = tok;
-          break;
-        }
-      }
-      if (arg) curDir = resolveCdTarget(curDir, arg, platform);
+    const change = resolveDirectoryChange([cmdBase, ...tokens.slice(1)], curDir, curDir, { platform, landing: true });
+    if (change) {
+      curDir = change.nextDir;
       continue;
     }
 
     const policy = curDir === startDir ? initialPolicy : loadReviewGateConfig(curDir);
     const configured = policy.deployCommands.find((command) => {
-      const prefix = tokenizeSegment(command, platform);
+      const prefix = tokenizeSimpleShell(command, platform);
       return prefix.length > 0 && prefix.every((token, index) => token === tokens[index]);
     });
     if (configured) return { action: 'deploy', repoDir: curDir, sourceRef: '', label: configured };
 
     if (cmdBase === 'git') {
-      let repoDir = curDir;
-      let sub = '';
-      let subStart = -1;
-      for (let i = 1; i < tokens.length; i++) {
-        const tok = tokens[i];
-        if (tok === '-C' && i + 1 < tokens.length) {
-          repoDir = resolveCdTarget(curDir, tokens[++i], platform);
-          continue;
-        }
-        if (tok.startsWith('-C') && tok.length > 2) {
-          repoDir = resolveCdTarget(curDir, tok.slice(2), platform);
-          continue;
-        }
-        if (tok === '--work-tree' && i + 1 < tokens.length) {
-          repoDir = resolveCdTarget(curDir, tokens[++i], platform);
-          continue;
-        }
-        if (tok.startsWith('--work-tree=')) {
-          repoDir = resolveCdTarget(curDir, tok.slice('--work-tree='.length), platform);
-          continue;
-        }
-        if (GIT_GLOBAL_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-          i += 1;
-          continue;
-        }
-        if (tok.startsWith('-')) continue;
-        sub = tok;
-        subStart = i + 1;
-        break;
-      }
-      if (!sub) continue;
-      const subNorm = isWin ? sub.toLowerCase() : sub;
-      const subArgs = tokens.slice(subStart);
+      const { targetDir: repoDir, subcommand, subArgs } = parseGitArguments(tokens, curDir, platform, { landing: true });
+      const subNorm = isWin ? subcommand.toLowerCase() : subcommand;
       if (subNorm === 'merge') {
         if (subArgs.includes('--abort') || subArgs.includes('--quit')) continue;
-        let sourceRef = '';
-        for (let j = 0; j < subArgs.length; j++) {
-          const a = subArgs[j];
-          if (a === '--') {
-            if (j + 1 < subArgs.length && !subArgs[j + 1].startsWith('-')) {
-              sourceRef = subArgs[j + 1];
-            }
-            break;
-          }
-          if (GIT_MERGE_VALUE_FLAGS.has(a) && j + 1 < subArgs.length) {
-            j += 1;
-            continue;
-          }
-          if (a.startsWith('-')) continue;
-          sourceRef = a;
-          break;
-        }
+        const ref = subArgs[skipOptions(subArgs, 0, GIT_MERGE_VALUE_FLAGS)] || '';
+        const sourceRef = ref.startsWith('-') ? '' : ref;
         return { action: 'merge', repoDir, sourceRef, label: 'git merge' };
       }
       if (subNorm === 'push') {

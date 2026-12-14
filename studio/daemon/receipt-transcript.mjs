@@ -11,9 +11,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../core/daemon/env.mjs';
+import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../core/shared/state-paths.mjs';
 import { isPathInsideDir } from '../../core/daemon/projects.mjs';
 import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
+import { expandHome, extractCdTarget, splitShellSegmentsWithOffsets, unwrapCommandText } from '../../core/shared/shell-parser.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
 
 export const MAX_RECEIPT_COMMANDS = 30;
@@ -181,108 +182,6 @@ function parseIsoTimestampMs(raw) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function splitShellTokens(cmd) {
-  const segments = [];
-  const src = String(cmd || '');
-  let cur = '';
-  let quote = '';
-  let escaped = false;
-
-  const pushSeg = (op) => {
-    const trimmed = cur.trim();
-    if (trimmed || op) segments.push({ text: trimmed, op });
-    cur = '';
-  };
-
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\' && quote !== "'") {
-      cur += ch;
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = '';
-      cur += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === '\n') {
-      pushSeg(';');
-      continue;
-    }
-    const two = src.slice(i, i + 2);
-    if (two === '&&' || two === '||') {
-      pushSeg(two);
-      i += 1;
-      continue;
-    }
-    if (ch === ';' || ch === '|') {
-      pushSeg(ch);
-      continue;
-    }
-    if (ch === '&') {
-      const prev = i > 0 ? src[i - 1] : '';
-      const next = i + 1 < src.length ? src[i + 1] : '';
-      if (prev === '>' || next === '>') {
-        cur += ch;
-        continue;
-      }
-      pushSeg('&');
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) pushSeg('');
-  return segments;
-}
-
-function stripLeadingEnvAndWrappers(seg) {
-  let s = String(seg || '').trim();
-  while (s.startsWith('(')) s = s.slice(1).trim();
-  for (let guard = 0; guard < 12; guard += 1) {
-    const envAssign = s.match(/^(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+(.+)$/);
-    if (envAssign) {
-      s = envAssign[1].trim();
-      continue;
-    }
-    const wrapper = s.match(/^(?:command|time|env)\s+(.+)$/);
-    if (wrapper) {
-      s = wrapper[1].trim();
-      continue;
-    }
-    break;
-  }
-  return s;
-}
-
-function extractCdTarget(seg) {
-  const m = String(seg || '').trim().match(/^cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s]+))/);
-  if (!m) return '';
-  return (m[1] || m[2] || m[3] || '').trim();
-}
-
-function expandTilde(p, homeDir = HOME) {
-  if (!p) return '';
-  if (p === '~') return homeDir;
-  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(homeDir, p.slice(2));
-  return p;
-}
-
-function isSegmentTestRunner(seg) {
-  const clean = stripLeadingEnvAndWrappers(seg);
-  return Boolean(clean && TEST_RUNNER_PATTERNS.some((re) => re.test(clean)));
-}
-
 function normalizeExtraProbePatterns(extraProbePatterns) {
   if (!Array.isArray(extraProbePatterns) || extraProbePatterns.length === 0) return [];
   const out = [];
@@ -301,8 +200,7 @@ function normalizeExtraProbePatterns(extraProbePatterns) {
   return out;
 }
 
-function isSegmentObservationProbe(seg, extraPatterns = []) {
-  const clean = stripLeadingEnvAndWrappers(seg);
+function isSegmentObservationProbe(clean, extraPatterns = []) {
   if (!clean) return false;
   if (OBSERVATION_PROBE_PATTERNS.some((re) => re.test(clean))) return true;
   for (const re of extraPatterns) {
@@ -318,7 +216,9 @@ export function analyzeShellCommand(
   rawCommand,
   { worktreePath = '', repoRoot = '', commandCwd = '', homeDir = HOME, platform = process.platform, extraProbePatterns = [] } = {}
 ) {
-  const segments = splitShellTokens(rawCommand);
+  // Transcripts contain POSIX command text regardless of the workspace filesystem.
+  const segments = splitShellSegmentsWithOffsets(String(rawCommand || ''), 'linux', 'evidence');
+  const lastCommand = segments.findLastIndex(seg => seg.text);
   const compiledExtraProbes = normalizeExtraProbePatterns(extraProbePatterns);
   let pipefailOn = false;
   let curCwd = String(commandCwd || '').trim();
@@ -327,38 +227,27 @@ export function analyzeShellCommand(
   let testScopedToWorktree = false;
   let obsScopedToWorktreeOrRepo = false;
   let hasUnscopedTest = false;
-  let maskedExitCode = false;
   let maskedReason = '';
   let hasShellMutation = false;
 
   const targetRoot = worktreePath || repoRoot || '';
-  const checkInScope = (dir) => {
-    if (!targetRoot || !dir) return true;
-    const expanded = expandTilde(dir, homeDir);
+  const checkInScope = (dir, root = targetRoot) => {
+    if (!root || !dir) return true;
+    const expanded = expandHome(dir, homeDir);
     const isAbs = path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded);
-    if (!isAbs) return true;
-    return isPathInsideNormalized(targetRoot, expanded, platform);
-  };
-  const checkObservationInScope = (dir) => {
-    if (checkInScope(dir)) return true;
-    if (!repoRoot || !dir) return false;
-    const expanded = expandTilde(dir, homeDir);
-    const isAbs = path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded);
-    if (!isAbs) return true;
-    return isPathInsideNormalized(repoRoot, expanded, platform);
+    return !isAbs || isPathInsideNormalized(root, expanded, platform);
   };
 
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
     const text = seg.text;
-    if (!text) continue;
 
     if (/\bset\s+-[a-zA-Z]*o\s+pipefail\b|\bset\s+-o\s+pipefail\b/.test(text)) {
       pipefailOn = true;
     }
     const cdTarget = extractCdTarget(text);
     if (cdTarget) {
-      const expanded = expandTilde(cdTarget, homeDir);
+      const expanded = expandHome(cdTarget, homeDir);
       if (path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded)) {
         curCwd = expanded;
       } else if (curCwd) {
@@ -372,8 +261,9 @@ export function analyzeShellCommand(
       hasShellMutation = true;
     }
 
-    const segIsTest = isSegmentTestRunner(text);
-    const segIsObs = isSegmentObservationProbe(text, compiledExtraProbes);
+    const clean = unwrapCommandText(text);
+    const segIsTest = clean && TEST_RUNNER_PATTERNS.some(re => re.test(clean));
+    const segIsObs = isSegmentObservationProbe(clean, compiledExtraProbes);
 
     if (segIsTest) {
       isTestCommand = true;
@@ -382,37 +272,16 @@ export function analyzeShellCommand(
     }
     if (segIsObs) {
       isObservationCommand = true;
-      if (checkObservationInScope(curCwd)) obsScopedToWorktreeOrRepo = true;
+      if (checkInScope(curCwd) || (repoRoot && checkInScope(curCwd, repoRoot))) obsScopedToWorktreeOrRepo = true;
     }
 
-    if (segIsTest || segIsObs) {
-      if (seg.op === '||') {
-        maskedExitCode = true;
-        maskedReason = maskedReason || 'or_fallback';
-      } else if (seg.op === '|' && !pipefailOn) {
-        maskedExitCode = true;
-        maskedReason = maskedReason || 'unprotected_pipe';
-      } else if (seg.op === ';' && segments.slice(i + 1).some((n) => Boolean(n.text))) {
-        maskedExitCode = true;
-        maskedReason = maskedReason || 'semicolon_chain';
-      } else if (seg.op === '&') {
-        maskedExitCode = true;
-        maskedReason = maskedReason || 'background_ampersand';
-      }
-
-      for (let j = i + 1; j < segments.length; j += 1) {
-        const later = segments[j];
-        if (later.op === '||') {
-          maskedExitCode = true;
-          maskedReason = maskedReason || 'or_fallback';
-        } else if (later.op === ';' && segments.slice(j + 1).some((n) => Boolean(n.text))) {
-          maskedExitCode = true;
-          maskedReason = maskedReason || 'semicolon_chain';
-        } else if (later.op === '&') {
-          maskedExitCode = true;
-          maskedReason = maskedReason || 'background_ampersand';
-        }
-      }
+    // A later fallback or background job can hide an earlier failure.
+    // A pipe masks only the command feeding it. Keep the earliest reason.
+    if (!maskedReason && (isTestCommand || isObservationCommand)) {
+      if (seg.sepAfter === '||') maskedReason = 'or_fallback';
+      else if (seg.sepAfter === '|' && (segIsTest || segIsObs) && !pipefailOn) maskedReason = 'unprotected_pipe';
+      else if (seg.sepAfter === ';' && i < lastCommand) maskedReason = 'semicolon_chain';
+      else if (seg.sepAfter === '&') maskedReason = 'background_ampersand';
     }
   }
 
@@ -426,7 +295,7 @@ export function analyzeShellCommand(
         : checkInScope(curCwd),
     observationScoped: isObservationCommand ? obsScopedToWorktreeOrRepo : false,
     hasUnscopedTest,
-    maskedExitCode,
+    maskedExitCode: Boolean(maskedReason),
     maskedReason,
     hasShellMutation,
     redactedCommand: redactCommandText(rawCommand),

@@ -49,7 +49,7 @@ import {
   unregisterLiveControlJob,
   validateModelId,
 } from './codex-runner.mjs';
-import { acquireWorktreeLease } from './warm-core.gen.mjs';
+import { acquireWorktreeLease } from './core.gen.mjs';
 
 import {
   MAX_INLINE_REVIEW_CHARS,

@@ -27,7 +27,7 @@ import {
   reapStaleRecordedPids,
   runCodexReview,
 } from './lib/codex-runner.mjs';
-import { createCodexAppPool } from './lib/warm-core.gen.mjs';
+import { createCodexAppPool } from './lib/core.gen.mjs';
 import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
 import { probeOfficialCodexQuota, summarizeCodexTelemetry } from './lib/codex-quota.mjs';
 

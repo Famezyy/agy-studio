@@ -1,8 +1,13 @@
 /**
  * Foreground shell sleep/wait duration estimator for subagent bounded-wait & poll guards.
- * Standalone hook helper (imports `./escalation.mjs` only).
  */
-import { tokenizeSimpleShell } from './escalation.mjs';
+import {
+  REDIRECT_OPERATOR_RE as WAIT_REDIR_OP_ONLY_RE, REDIRECT_TOKEN_RE as WAIT_REDIR_TOKEN_RE,
+  SHELL_ASSIGN_RE as WAIT_ENV_ASSIGN_RE, extractBinBase, inlineShellCommand, remoteExecCommand,
+  scanBalancedDollarParen, shellHereInputs, splitShellSegmentsWithOffsets, stripShellWrappers, tokenizeSimpleShell,
+} from './core.gen.mjs';
+
+export { WAIT_ENV_ASSIGN_RE, extractBinBase, scanBalancedDollarParen };
 export const MAX_SUBAGENT_WAIT_SEC = 120;
 const EXEC_HEREDOC_BINS = new Set([
   'sh',
@@ -19,130 +24,18 @@ const EXEC_HEREDOC_BINS = new Set([
   'source',
 ]);
 const DATA_HEREDOC_BINS = new Set(['cat', 'tee']);
-const WAIT_SSH_VALUE_FLAGS = new Set([
-  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
-  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
-]);
-const WAIT_DOCKER_EXEC_VALUE_FLAGS = new Set([
-  '-e', '--env', '--env-file', '-w', '--workdir', '-u', '--user', '--detach-keys',
-]);
 const WAIT_SHELL_PREFIX_WORDS = new Set(['if', 'then', 'elif', 'else', 'fi', '!', 'time', 'coproc']);
-export const WAIT_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const WAIT_REDIR_OP_ONLY_RE = /^(?:\d*(?:>>?|<<?|<>|<<<)|&>>?)$/;
-const WAIT_REDIR_TOKEN_RE = /^(?:\d*(?:>>?&?-?|<<?-?|<>|<<<)|&>>?)/;
 const WAIT_SLEEP_ARG_RE = /^(\d+(?:\.\d+)?)([smhd]?)$/i;
 const UNBOUNDED_WHILE_COND_RE = /^(?:true|:|1|\[\s*1\s*\]|\[\[\s*1\s*\]\]|test\s+1)$/i;
 
-export function extractBinBase(raw) {
-  return String(raw || '')
-    .replace(/^['"]|['"]$/g, '')
-    .split(/[\\/]/)
-    .pop()
-    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
-    .toLowerCase();
-}
-
 function stripLeadingWrappersForWait(tokens) {
-  let idx = 0;
-  while (idx < tokens.length) {
-    const val = typeof tokens[idx] === 'string' ? tokens[idx] : tokens[idx].value;
-    const raw = typeof tokens[idx] === 'string' ? tokens[idx] : tokens[idx].raw;
-    if (WAIT_ENV_ASSIGN_RE.test(val)) {
-      idx += 1;
-      continue;
-    }
-    if (WAIT_REDIR_TOKEN_RE.test(raw)) {
-      const opOnly = WAIT_REDIR_OP_ONLY_RE.test(raw);
-      idx += 1;
-      if (opOnly && idx < tokens.length) idx += 1;
-      continue;
-    }
-    const b = extractBinBase(val);
-    if (b === 'env' || b === 'command' || b === 'nohup' || b === 'time' || b === 'setsid' || b === 'exec') {
-      idx += 1;
-      while (idx < tokens.length) {
-        const tv = typeof tokens[idx] === 'string' ? tokens[idx] : tokens[idx].value;
-        if (!tv.startsWith('-') && !WAIT_ENV_ASSIGN_RE.test(tv)) break;
-        idx += 1;
-        if (tv === '--') break;
-        if (b === 'env' && (tv === '-u' || tv === '--unset' || tv === '-C' || tv === '--chdir') && idx < tokens.length) {
-          idx += 1;
-        }
-      }
-      continue;
-    }
-    if (b === 'sudo' || b === 'nice' || b === 'stdbuf' || b === 'timeout' || b === 'gtimeout') {
-      const valFlags =
-        b === 'sudo'
-          ? new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-r', '-t', '-U', '-T'])
-          : b === 'nice'
-            ? new Set(['-n', '--adjustment'])
-            : b === 'stdbuf'
-              ? new Set(['-i', '--input', '-o', '--output', '-e', '--error'])
-              : new Set(['-s', '--signal', '-k', '--kill-after']);
-      idx += 1;
-      while (idx < tokens.length) {
-        const tv = typeof tokens[idx] === 'string' ? tokens[idx] : tokens[idx].value;
-        if (!tv.startsWith('-')) break;
-        idx += 1;
-        if (tv === '--') break;
-        if (!tv.includes('=') && valFlags.has(tv) && idx < tokens.length) idx += 1;
-      }
-      if ((b === 'timeout' || b === 'gtimeout') && idx < tokens.length) idx += 1;
-      continue;
-    }
-    break;
-  }
-  return tokens.slice(idx);
-}
-
-function splitUnquotedSpans(line, splitPipe = false) {
-  const spans = [];
-  let start = 0;
-  let quote = '';
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < line.length) i += 1;
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (ch === '\\' && i + 1 < line.length) {
-      i += 1;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (!splitPipe && ((ch === '&' && line[i + 1] === '&') || (ch === '|' && line[i + 1] === '|'))) {
-      spans.push({ start, end: i, text: line.slice(start, i) });
-      i += 1;
-      start = i + 1;
-      continue;
-    }
-    if (!splitPipe && ch === ';') {
-      spans.push({ start, end: i, text: line.slice(start, i) });
-      start = i + 1;
-      continue;
-    }
-    if (splitPipe && ch === '|' && line[i + 1] !== '|' && line[i - 1] !== '|') {
-      spans.push({ start, end: i, text: line.slice(start, i) });
-      start = i + 1;
-    }
-  }
-  spans.push({ start, end: line.length, text: line.slice(start) });
-  return spans;
+  return stripShellWrappers(tokens, { forWait: true });
 }
 
 function isDataOnlyHeredocHeader(line, heredocOffset) {
-  const stmts = splitUnquotedSpans(line, false);
+  const stmts = splitShellSegmentsWithOffsets(line, 'linux', 'statements');
   const stmt = stmts.find((s) => heredocOffset >= s.start && heredocOffset <= s.end) || { start: 0, text: line };
-  const stages = splitUnquotedSpans(stmt.text, true);
+  const stages = splitShellSegmentsWithOffsets(stmt.text, 'linux', 'pipeline');
   const relOff = heredocOffset - stmt.start;
   let stageIdx = stages.findIndex((s) => relOff >= s.start && relOff <= s.end);
   if (stageIdx < 0) stageIdx = 0;
@@ -186,54 +79,14 @@ function stripDataOnlyHeredocs(src, depth = 0) {
       continue;
     }
 
-    let cleaned = '';
-    let quote = '';
+    let cleaned = '', start = 0;
     const linePendingStart = pending.length;
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i];
-      if (quote === "'") {
-        cleaned += ch;
-        if (ch === "'") quote = '';
-        continue;
-      }
-      if (quote === '"') {
-        cleaned += ch;
-        if (ch === '\\' && i + 1 < line.length) cleaned += line[++i];
-        else if (ch === '"') quote = '';
-        continue;
-      }
-      if (ch === '\\' && i + 1 < line.length) {
-        cleaned += ch + line[++i];
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        cleaned += ch;
-        continue;
-      }
-      if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
-        cleaned += line.slice(i);
-        break;
-      }
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<' && line[i - 1] !== '<') {
-        const m = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(line.slice(i));
-        if (m) {
-          const delim = m[2] || m[3] || m[4] || '';
-          if (delim) {
-            pending.push({
-              delim,
-              stripTabs: m[1] === '-',
-              dropBody: isDataOnlyHeredocHeader(line, i),
-              bodyLines: [],
-            });
-            cleaned += ' ';
-            i += m[0].length - 1;
-            continue;
-          }
-        }
-      }
-      cleaned += ch;
+    for (const input of shellHereInputs(line, 'wait')) {
+      cleaned += line.slice(start, input.start) + ' ';
+      start = input.end;
+      pending.push({ ...input, dropBody: isDataOnlyHeredocHeader(line, input.start), bodyLines: [] });
     }
+    cleaned += line.slice(start);
     if (pending.length > linePendingStart) {
       const noComment = cleaned.replace(/(?:^|\s)#.*$/, '').trimEnd();
       const headerBg = /(?:^|[^&<>])&$/.test(noComment);
@@ -251,41 +104,6 @@ function stripDataOnlyHeredocs(src, depth = 0) {
     }
   }
   return out.join('\n');
-}
-
-export function scanBalancedDollarParen(src, startIdx) {
-  let i = startIdx + 2;
-  let depth = 1;
-  let quote = '';
-  while (i < src.length && depth > 0) {
-    const ch = src[i];
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      i += 1;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < src.length) i += 2;
-      else {
-        if (ch === '"') quote = '';
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '\\' && i + 1 < src.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    i += 1;
-  }
-  return i;
 }
 
 function lexShellForWait(src) {
@@ -314,13 +132,8 @@ function lexShellForWait(src) {
       i += 1;
       continue;
     }
-    if (ch === '&' && src[i + 1] === '&') {
-      tokens.push({ type: 'sep', value: '&&', raw: '&&' });
-      i += 2;
-      continue;
-    }
-    if (ch === '|' && src[i + 1] === '|') {
-      tokens.push({ type: 'sep', value: '||', raw: '||' });
+    if ((ch === '&' || ch === '|') && src[i + 1] === ch) {
+      tokens.push({ type: 'sep', value: ch + ch, raw: ch + ch });
       i += 2;
       continue;
     }
@@ -377,7 +190,7 @@ function lexShellForWait(src) {
     }
 
     let value = '';
-    let raw = '';
+    const wordStart = i;
     let quoted = false;
     while (i < len) {
       const c = src[i];
@@ -389,14 +202,13 @@ function lexShellForWait(src) {
       if (c === '&') {
         const prev = i > 0 ? src[i - 1] : '';
         const next = src[i + 1] || '';
-        const isRedirAmp = prev === '>' || prev === '<' || (raw === '' && next === '>');
+        const isRedirAmp = prev === '>' || prev === '<' || (i === wordStart && next === '>');
         if (!isRedirAmp) break;
       }
       if (c === '$' && src[i + 1] === '(') {
         const end = scanBalancedDollarParen(src, i);
         const sub = src.slice(i, end);
         value += sub;
-        raw += sub;
         i = end;
         continue;
       }
@@ -404,7 +216,6 @@ function lexShellForWait(src) {
         const end = scanBalancedDollarParen(src, i + 1);
         const sub = src.slice(i + 1, end);
         value += sub;
-        raw += src.slice(i, end);
         i = end;
         continue;
       }
@@ -418,57 +229,44 @@ function lexShellForWait(src) {
         if (i < len) i += 1;
         const sub = src.slice(start, i);
         value += sub;
-        raw += sub;
         continue;
       }
       if (c === "'") {
         quoted = true;
-        raw += c;
         i += 1;
         while (i < len && src[i] !== "'") {
           value += src[i];
-          raw += src[i];
           i += 1;
         }
-        if (i < len) {
-          raw += "'";
-          i += 1;
-        }
+        if (i < len) i += 1;
         continue;
       }
       if (c === '"') {
         quoted = true;
-        raw += c;
         i += 1;
         while (i < len && src[i] !== '"') {
           if (src[i] === '\\' && i + 1 < len) {
             const nxt = src[i + 1];
-            raw += src[i] + nxt;
             if (nxt === '"' || nxt === '\\' || nxt === '$' || nxt === '`' || nxt === '\n') value += nxt;
             else value += src[i] + nxt;
             i += 2;
             continue;
           }
           value += src[i];
-          raw += src[i];
           i += 1;
         }
-        if (i < len) {
-          raw += '"';
-          i += 1;
-        }
+        if (i < len) i += 1;
         continue;
       }
       if (c === '\\' && i + 1 < len) {
-        raw += c + src[i + 1];
         value += src[i + 1];
         i += 2;
         continue;
       }
       value += c;
-      raw += c;
       i += 1;
     }
+    const raw = src.slice(wordStart, i);
     if (raw) tokens.push({ type: 'word', value, raw, quoted });
   }
   return tokens;
@@ -605,40 +403,6 @@ function computeForLoopMultiplier(headerTokens) {
   return Math.max(1, totalItems);
 }
 
-function unwrapRemoteExecWait(words, valueFlags, startIdx, depth) {
-  let i = startIdx;
-  while (i < words.length) {
-    const v = words[i].value;
-    if (v === '--') {
-      i += 1;
-      break;
-    }
-    if (!v.startsWith('-')) break;
-    if (valueFlags.has(v)) {
-      i += 2;
-      continue;
-    }
-    if (v.length > 2 && valueFlags.has(v.slice(0, 2))) {
-      i += 1;
-      continue;
-    }
-    i += 1;
-  }
-  const remoteWords = words.slice(i + 1);
-  if (!remoteWords.length) return 0;
-  if (remoteWords.length === 1) return estimateShellWaitSeconds(remoteWords[0].value, depth + 1);
-  const firstBin = extractBinBase(remoteWords[0].value);
-  if (firstBin === 'sh' || firstBin === 'bash' || firstBin === 'zsh' || firstBin === 'dash') {
-    for (let k = 1; k < remoteWords.length; k += 1) {
-      if (/^-[a-z]*c$/i.test(remoteWords[k].value) && remoteWords[k + 1]) {
-        return estimateShellWaitSeconds(remoteWords[k + 1].value, depth + 1);
-      }
-      if (!remoteWords[k].value.startsWith('-')) break;
-    }
-  }
-  return estimateShellWaitSeconds(remoteWords.map((w) => w.raw).join(' '), depth + 1);
-}
-
 function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
   const cleaned = [];
   let substSec = 0;
@@ -773,22 +537,11 @@ function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
   }
 
   if (depth >= 4) return substSec;
-  if (bin === 'sh' || bin === 'bash' || bin === 'zsh' || bin === 'dash') {
-    for (let i = 1; i < words.length; i += 1) {
-      const arg = words[i].value;
-      if (/^-[a-z]*c$/i.test(arg) && words[i + 1]) {
-        return substSec + estimateShellWaitSeconds(words[i + 1].value, depth + 1);
-      }
-      if (!arg.startsWith('-')) break;
-    }
-    return substSec;
-  }
-  if (bin === 'ssh') {
-    return substSec + unwrapRemoteExecWait(words, WAIT_SSH_VALUE_FLAGS, 1, depth);
-  }
-  if (bin === 'docker' && (words[1]?.value || '').toLowerCase() === 'exec') {
-    return substSec + unwrapRemoteExecWait(words, WAIT_DOCKER_EXEC_VALUE_FLAGS, 2, depth);
-  }
+  const docker = bin === 'docker' && (words[1]?.value || '').toLowerCase() === 'exec';
+  const nested = bin === 'ssh' || docker
+    ? remoteExecCommand(words, { docker, forWait: true })
+    : inlineShellCommand(words, { forWait: true });
+  if (nested) return substSec + estimateShellWaitSeconds(nested, depth + 1);
   if (bin === 'eval' && words.length > 1) {
     return substSec + estimateShellWaitSeconds(words.slice(1).map((w) => w.value).join(' '), depth + 1);
   }

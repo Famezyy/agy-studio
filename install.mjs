@@ -22,9 +22,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { copyPathRecursiveSync, isDirectEntryExecution } from './core/daemon/env.mjs';
+import { copyPathRecursiveSync, getDevToolsPortFile, isDirectEntryExecution } from './core/daemon/env.mjs';
 import { syncStudioPrefsConfigSha } from './core/daemon/prefs-bundle.mjs';
-import { buildWinStartupVbs, getWinAntigravityFingerprint } from './core/daemon/win-service.mjs';
+import { getAntigravityAppFingerprint } from './core/install/app-fingerprint.mjs';
+import { buildWinStartupVbs } from './core/daemon/win-service.mjs';
 import {
   AGY_CLI_STATUSLINE_NAME,
   AGY_DIR,
@@ -74,6 +75,7 @@ import {
   appendSyncLog,
   clone,
   deepEqual,
+  getUserFontsDir,
   isMatchingDaemonPid,
   isPlainObject,
   readJsonSafe,
@@ -100,7 +102,7 @@ import {
   inspectCoreDaemon,
 } from './core/install/service.mjs';
 
-export { buildCliStatusLineCommand, buildWinStartupVbs, isMatchingDaemonPid, stableNodePath };
+export { getAntigravityAppFingerprint, buildCliStatusLineCommand, buildWinStartupVbs, isMatchingDaemonPid, stableNodePath };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -179,52 +181,6 @@ function finalize(report, { critical = [], warnings = [] } = {}) {
 }
 
 // Environment probes
-export function getAntigravityAppFingerprint() {
-  if (process.platform === 'darwin') {
-    const plist = '/Applications/Antigravity.app/Contents/Info.plist';
-    const asar = '/Applications/Antigravity.app/Contents/Resources/app.asar';
-    let version = 'unknown';
-    try {
-      version = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore']
-      }).trim();
-    } catch {}
-    let asarSig = 'missing';
-    let changedAtMs = 0;
-    try {
-      const st = fs.statSync(asar);
-      changedAtMs = Math.max(st.mtimeMs, st.ctimeMs);
-      asarSig = `${st.size}:${Math.floor(st.mtimeMs)}`;
-    } catch {}
-    return { version, asarSig, changedAtMs, sig: `${version}|${asarSig}` };
-  }
-  if (process.platform === 'win32') {
-    return getWinAntigravityFingerprint({ home: HOME });
-  }
-  return { version: 'unknown', asarSig: 'unknown', changedAtMs: 0, sig: process.platform };
-}
-
-function getDevToolsPortFile() {
-  if (process.platform === 'darwin') {
-    return path.join(HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
-  }
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
-    return path.join(appData, 'Antigravity', 'DevToolsActivePort');
-  }
-  return path.join(HOME, '.config', 'Antigravity', 'DevToolsActivePort');
-}
-
-function getUserFontsDir() {
-  if (process.platform === 'darwin') return path.join(HOME, 'Library', 'Fonts');
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-    return path.join(localAppData, 'Microsoft', 'Windows', 'Fonts');
-  }
-  return path.join(HOME, '.local', 'share', 'fonts');
-}
-
 function checkFontsInstalled() {
   const dir = getUserFontsDir();
   try {

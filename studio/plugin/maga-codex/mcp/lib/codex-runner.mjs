@@ -19,11 +19,11 @@ import {
   computeReviewRepoFingerprint, recordCodexSessionBinding, recordReviewSessionUsage, verifyCodexSessionBinding,
 } from './codex-sessions.mjs';
 import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, classifyCodexExecFailure, compactReviewResult, validateFocusFiles } from './codex-review-output.mjs';
-import { defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec } from './core.gen.mjs';
 import {
+  defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec,
   computeCodexConfigFingerprint, createCodexAppPool, createCodexMcpIpcClient,
   normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
-} from './warm-core.gen.mjs';
+} from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
 export { MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS, appendReviewReceipt, computeReviewRepoFingerprint, recordReviewSessionUsage };

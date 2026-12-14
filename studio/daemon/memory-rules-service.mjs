@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../core/daemon/env.mjs';
+import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../core/shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../core/shared/cid.mjs';
 import { readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../core/shared/fs-atomic.mjs';
 import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../core/shared/git-paths.mjs';

@@ -33,23 +33,22 @@ export function isProtectedPath(relPath) {
   return PROTECTED_PATH_PATTERNS.some((re) => re.test(norm));
 }
 
-function stripTomlComment(line) {
+// TOML punctuation in literal or escaped basic strings is data.
+function* unquotedTomlIndices(text) {
   let quote = '';
-  let escaped = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote === '"') {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '#') return line.slice(0, i);
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else if (quote === '"' && ch === '\\') i += 1;
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else yield i;
+  }
+}
+
+function stripTomlComment(line) {
+  for (const i of unquotedTomlIndices(line)) {
+    if (line[i] === '#') return line.slice(0, i);
   }
   return line;
 }
@@ -101,25 +100,18 @@ function parseTomlStringValue(raw) {
   return null;
 }
 
-function splitTopLevelCommas(inner) {
-  const items = [];
-  let cur = '', quote = '', escaped = false, depth = 0;
-  for (let i = 0; i < inner.length; i += 1) {
+function* splitTopLevelCommas(inner) {
+  let start = 0, depth = 0;
+  for (const i of unquotedTomlIndices(inner)) {
     const ch = inner[i];
-    if (quote === '"') {
-      cur += ch;
-      if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quote = '';
-      continue;
-    }
-    if (quote === "'") { cur += ch; if (ch === "'") quote = ''; continue; }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '{' || ch === '[') depth += 1;
+    if (ch === '{' || ch === '[') depth += 1;
     else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) { if (cur.trim()) items.push(cur.trim()); cur = ''; continue; }
-    cur += ch;
+    else if (ch === ',' && depth === 0) {
+      yield inner.slice(start, i).trim();
+      start = i + 1;
+    }
   }
-  if (cur.trim()) items.push(cur.trim());
-  return items;
+  yield inner.slice(start).trim();
 }
 
 function parseTomlInlineTable(rawVal) {
@@ -143,13 +135,10 @@ function parseTomlSectionHeader(trimmed) {
 }
 
 function countBracketDelta(str) {
-  let quote = '', escaped = false, delta = 0;
-  for (let i = 0; i < str.length; i += 1) {
+  let delta = 0;
+  for (const i of unquotedTomlIndices(str)) {
     const ch = str[i];
-    if (quote === '"') { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quote = ''; continue; }
-    if (quote === "'") { if (ch === "'") quote = ''; continue; }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '[' || ch === '{') delta += 1;
+    if (ch === '[' || ch === '{') delta += 1;
     else if (ch === ']' || ch === '}') delta -= 1;
   }
   return delta;
@@ -189,13 +178,17 @@ export function parseCodexConfigToml(tomlText) {
   for (const rawLine of lines) {
     const clean = stripTomlComment(rawLine).trim();
     if (!clean) continue;
-    if (pendingTableParts) {
-      pendingTableBuf += ` ${clean}`;
+    if (multilineDepth > 0) {
       multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean));
-      if (multilineDepth === 0) { assignParsedEntry(result, pendingTableParts, pendingTableBuf.trim()); pendingTableParts = null; pendingTableBuf = ''; }
+      if (!pendingTableParts) continue;
+      pendingTableBuf += ` ${clean}`;
+      if (multilineDepth === 0) {
+        assignParsedEntry(result, pendingTableParts, pendingTableBuf.trim());
+        pendingTableParts = null;
+        pendingTableBuf = '';
+      }
       continue;
     }
-    if (multilineDepth > 0) { multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean)); continue; }
     const header = parseTomlSectionHeader(clean);
     if (header) {
       inOtherSection = false;
@@ -214,8 +207,9 @@ export function parseCodexConfigToml(tomlText) {
     const keyParts = splitTomlDottedPath(clean.slice(0, eqIdx).trim());
     const fullParts = sectionPrefix.length > 0 ? [...sectionPrefix, ...keyParts] : keyParts;
     const rawVal = clean.slice(eqIdx + 1).trim();
-    if ((rawVal.startsWith('[') || rawVal.startsWith('{')) && countBracketDelta(rawVal) > 0) {
-      multilineDepth = countBracketDelta(rawVal);
+    const depth = rawVal.startsWith('[') || rawVal.startsWith('{') ? countBracketDelta(rawVal) : 0;
+    if (depth > 0) {
+      multilineDepth = depth;
       if (rawVal.startsWith('{')) { pendingTableParts = fullParts; pendingTableBuf = rawVal; }
       continue;
     }
@@ -223,9 +217,9 @@ export function parseCodexConfigToml(tomlText) {
   }
   if (result.profile && result.profiles[result.profile]) {
     const prof = result.profiles[result.profile];
-    if (prof.model) result.model = prof.model;
-    if (prof.model_provider) result.model_provider = prof.model_provider;
-    if (prof.model_reasoning_effort) result.model_reasoning_effort = prof.model_reasoning_effort;
+    for (const field of ALLOWED_PROFILE_FIELDS) {
+      if (prof[field]) result[field] = prof[field];
+    }
   }
   return result;
 }
@@ -644,26 +638,19 @@ export function probeCodexAuthStatus(opts = {}) {
   };
 
   try {
-    let rawOut = '';
+    const statusOptions = {
+      encoding: 'utf8',
+      timeout: 3000,
+      windowsHide: true,
+      env: { ...env, CODEX_HOME: codexHome },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    };
+    let rawOut;
     if (typeof opts.execFileSyncFn === 'function') {
-      rawOut = String(
-        opts.execFileSyncFn(codexBin, ['login', 'status'], {
-          encoding: 'utf8',
-          timeout: 3000,
-          windowsHide: true,
-          env: { ...env, CODEX_HOME: codexHome },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }) || ''
-      );
+      rawOut = String(opts.execFileSyncFn(codexBin, ['login', 'status'], statusOptions) || '');
     } else {
       const spawnFn = opts.spawnSyncFn || spawnSync;
-      const res = spawnFn(codexBin, ['login', 'status'], {
-        encoding: 'utf8',
-        timeout: 3000,
-        windowsHide: true,
-        env: { ...env, CODEX_HOME: codexHome },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const res = spawnFn(codexBin, ['login', 'status'], statusOptions);
       if (res?.error) throw res.error;
       // codex-cli >= 0.174 writes `codex login status` output to stderr with empty stdout.
       rawOut = [res?.stdout || '', res?.stderr || ''].filter(Boolean).join('\n');

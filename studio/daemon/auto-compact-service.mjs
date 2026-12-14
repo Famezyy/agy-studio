@@ -16,7 +16,7 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
-import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
+import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../core/shared/proto-wire.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
   classifyQuietBoundary,

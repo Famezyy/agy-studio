@@ -1,11 +1,4 @@
-/**
- * Canonical Read-Only Protobuf Wire & Safe-Read Primitives (`core/shared/proto-wire.mjs`).
- *
- * Shared across `core/daemon/*` and `studio/daemon/*` (re-exported via `studio/daemon/lib/proto-wire.mjs`)
- * while respecting acyclic ESM boundaries (`core/` never imports `studio/`).
- * Standalone plugin hooks (`maga-anchors`, `maga-opus-gate`) carry self-contained copies
- * verified byte-equivalent on golden buffers by `test/lts-consolidation.test.mjs`.
- */
+/** Read-only protobuf primitives shared by both daemons and bundled standalone hooks. */
 import fs from 'node:fs';
 import path from 'node:path';
 

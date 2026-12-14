@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { inspectConversationBgState } from './bg-task-status.mjs';
-import { parsePbMap } from './lib/proto-wire.mjs';
+import { parsePbMap } from '../../core/shared/proto-wire.mjs';
 
 const HOME = os.homedir();
 const ANTIGRAVITY_DIR = path.join(HOME, '.gemini', 'antigravity');
