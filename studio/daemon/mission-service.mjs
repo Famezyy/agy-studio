@@ -117,6 +117,35 @@ function requiredString(value) {
   return typeof value === 'string' && !value.includes('\0') ? value.trim() : '';
 }
 
+function mergeConsumedProposals(prev, extraCallId = '', extraStepIdx = -1) {
+  const seen = [];
+  for (const id of [
+    ...(Array.isArray(prev?.consumedProposalCallIds) ? prev.consumedProposalCallIds : []),
+    prev?.proposalCallId,
+    prev?.lastDismissedCallId,
+    extraCallId,
+  ]) {
+    const clean = sanitizeInline(id, 160);
+    if (clean && !seen.includes(clean)) seen.push(clean);
+  }
+  const prevStep = Number.isInteger(prev?.lastConsumedProposalStepIdx) ? prev.lastConsumedProposalStepIdx : -1;
+  const nextStep = Number.isInteger(extraStepIdx) ? extraStepIdx : -1;
+  return {
+    consumedProposalCallIds: seen.slice(-16),
+    lastConsumedProposalStepIdx: Math.max(prevStep, nextStep),
+  };
+}
+
+function sameBaselineInputs(prev, next) {
+  if (!prev) return false;
+  return (
+    prev.verifyCommand === next.verifyCommand &&
+    path.resolve(prev.worktreePath || '') === path.resolve(next.worktreePath || '') &&
+    JSON.stringify(prev.ownedFiles || []) === JSON.stringify(next.ownedFiles || []) &&
+    JSON.stringify(prev.readOnlyTestPaths || []) === JSON.stringify(next.readOnlyTestPaths || [])
+  );
+}
+
 function buildDraft(payload, cid, prev, opts) {
   const goal = requiredString(payload.goal);
   const verifyCommand = requiredString(payload.verifyCommand);
@@ -137,11 +166,13 @@ function buildDraft(payload, cid, prev, opts) {
 
   const now = nowMs(opts);
   const editing = prev?.state === 'PROPOSED' || prev?.state === 'DRAFTED';
+  const consumed = mergeConsumedProposals(prev, payload.proposalCallId, payload.proposalStepIdx);
   const mission = {
     schema: 1, cid, revision: (prev?.revision || 0) + 1,
     goal, verifyCommand, worktreePath: path.resolve(worktreePath), ownedFiles, readOnlyTestPaths,
     contextPacket: sanitizeContextPacket(payload.contextPacket ?? (editing ? prev.contextPacket : null), cid),
     lastDismissedCallId: prev?.lastDismissedCallId || '',
+    ...consumed,
     engine: payload.engine === 'codex' ? 'codex' : 'host',
     allowPersistent: payload.engine === 'codex' && payload.allowPersistent === true,
     maxSprintTokens: clampInt(payload.maxSprintTokens ?? 1_500_000, 10_000, 8_000_000, 1_500_000),
@@ -164,7 +195,10 @@ export function draftMissionContract(payload = {}, opts = {}) {
   if (!draft.ok) return draft;
   if (prev?.state === 'PROPOSED' || prev?.state === 'DRAFTED') {
     const { proposalSource, proposalCallId, baseline, engineRecommendation, autoProvisionWorktree } = prev;
-    Object.assign(draft.mission, { proposalSource, proposalCallId, baseline, engineRecommendation, autoProvisionWorktree });
+    const validBaseline = sameBaselineInputs(prev, draft.mission) ? baseline : null;
+    Object.assign(draft.mission, {
+      proposalSource, proposalCallId, baseline: validBaseline, engineRecommendation, autoProvisionWorktree,
+    });
   }
   return save(draft.mission, opts);
 }
@@ -208,6 +242,7 @@ export async function proposeMissionContract(payload = {}, opts = {}) {
     autoProvisionWorktree: repo.isProtectedBranch,
     proposalSource: payload.proposalSource === 'mcp' ? 'mcp' : 'desktop',
     proposalCallId: sanitizeInline(payload.proposalCallId, 160),
+    ...mergeConsumedProposals(current || prev, payload.proposalCallId, payload.proposalStepIdx),
   }, opts);
 }
 
@@ -222,6 +257,7 @@ export function dismissMissionProposal({ cid, expectedRevision } = {}, opts = {}
   return save({
     ...mission, state: 'DISMISSED', dismissedAt: nowMs(opts),
     lastDismissedCallId: mission.proposalCallId || mission.lastDismissedCallId || '',
+    ...mergeConsumedProposals(mission, mission.proposalCallId),
   }, opts);
 }
 
@@ -232,13 +268,38 @@ export async function ingestMissionProposalsForCid(rawCid, opts = {}) {
   const proposal = extractLatestMissionProposalFromTranscript(cid, opts);
   if (!proposal) return skipped;
   const existing = getMissionStatus({ cid }, opts).mission;
-  const { callId, args } = proposal;
-  if (ACTIVE_IMMUTABLE.has(existing?.state) || callId === existing?.proposalCallId ||
-      callId === existing?.lastDismissedCallId) return skipped;
+  const { callId, args, stepIdx, createdAt } = proposal;
+  const alreadyConsumed = Boolean(
+    existing && (
+      callId === existing.proposalCallId ||
+      callId === existing.lastDismissedCallId ||
+      (Array.isArray(existing.consumedProposalCallIds) && existing.consumedProposalCallIds.includes(callId)) ||
+      (Number.isInteger(stepIdx) && Number.isInteger(existing.lastConsumedProposalStepIdx) &&
+        stepIdx <= existing.lastConsumedProposalStepIdx)
+    )
+  );
+  if (alreadyConsumed) return skipped;
   const key = missionPath(opts, cid);
   if (ingesting.has(key) || arming.has(key)) return skipped;
+  const proposalTs = createdAt ? Date.parse(createdAt) || 0 : 0;
+  const staleAgainstExisting = Boolean(
+    existing && proposalTs > 0 && (
+      (existing.state === 'LANDABLE' && existing.completedAt > 0 && proposalTs <= existing.completedAt) ||
+      (existing.updatedAt > 0 && proposalTs <= existing.updatedAt &&
+        ['DRAFTED', 'PROPOSED', 'DISMISSED', 'LANDABLE'].includes(existing.state))
+    )
+  );
+  if (ACTIVE_IMMUTABLE.has(existing?.state) || staleAgainstExisting) {
+    // Advance the consumed watermark without mutating state, revision, or ledger so
+    // proposals emitted during an active/completed run never resurrect on later polls.
+    writeRecord(missionPath(opts, cid + '.json'), {
+      ...existing,
+      ...mergeConsumedProposals(existing, callId, stepIdx),
+    });
+    return skipped;
+  }
   const payload = {
-    cid, proposalSource: 'mcp', proposalCallId: callId, goal: args.goal, engine: args.engine,
+    cid, proposalSource: 'mcp', proposalCallId: callId, proposalStepIdx: stepIdx, goal: args.goal, engine: args.engine,
     verifyCommand: args.verifyCommand ?? args.verify_command,
     worktreePath: args.worktreePath ?? args.worktree_path,
     workspacePath: args.workspacePath ?? args.workspace_path ?? opts.workspacePath,
@@ -329,7 +390,7 @@ async function finishArming(mission, repo, migration, payload, opts) {
       if (!iso.allowed) return failure(iso.code || 'worktree_required');
     }
   }
-  if (migration || (mission.baseline && (mission.state === 'DRAFTED' ||
+  if (migration || (!mission.baseline && mission.proposalSource) || (mission.baseline && (mission.state === 'DRAFTED' ||
       mission.baseline.headSha !== headSha || mission.baseline.branch !== branch))) {
     const target = { worktreePath, branch, headSha, isProtectedBranch: !migration && repo.isProtectedBranch };
     mission.baseline = await probeMissionBaseline({ ...mission, worktreePath, branch, baseSha: headSha },

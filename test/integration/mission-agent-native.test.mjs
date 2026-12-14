@@ -537,3 +537,151 @@ test('AC-v2-3: Desktop Arm from main auto-provisions linked worktree, migrates o
   assert.match(execPrompt, /Return 42 from calc\(\) in isolated worktree/);
   assert.match(execPrompt, /Use constant return/);
 });
+
+test('Review-Carbon R1 P1 regressions + real SQLite trajectory_metadata_blob primary/subagent verification', async (t) => {
+  const sb = makeSandbox('apsis-mission-v2-p1-');
+  t.after(sb.cleanup);
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const convDir = path.join(sb.root, 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  // Build real protobuf blobs (field 5 = parentCid, field 6 = rootCid) inside real <cid>.db SQLite files
+  const encodeLenDelim = (fieldNo, str) => {
+    const b = Buffer.from(str, 'utf8');
+    return Buffer.concat([Buffer.from([(fieldNo << 3) | 2, b.length]), b]);
+  };
+  const writeMetaDb = (cid, parentCid, rootCid) => {
+    const db = new DatabaseSync(path.join(convDir, `${cid}.db`));
+    try {
+      db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB)');
+      const parts = [];
+      if (parentCid) parts.push(encodeLenDelim(5, parentCid));
+      if (rootCid) parts.push(encodeLenDelim(6, rootCid));
+      db.prepare('INSERT INTO trajectory_metadata_blob (data) VALUES (?)').run(Buffer.concat(parts));
+    } finally {
+      db.close();
+    }
+  };
+
+  const parentCid = '66666666-aaaa-4bbb-8ccc-666666666666';
+  const childCid = '77777777-aaaa-4bbb-8ccc-777777777777';
+  writeMetaDb(parentCid, '', parentCid);
+  writeMetaDb(childCid, parentCid, parentCid);
+
+  const verifyRedCmd = `"${process.execPath}" --test test/feature.test.mjs`;
+  const verifyZeroCmd = `"${process.execPath}" -e "console.log('ok')"`;
+  const opts = {
+    stateDir: sb.stateDir,
+    brainDir: sb.brainDir,
+    conversationsDir: convDir,
+    homeDir: sb.homeDir,
+    env: sb.env,
+    studioPrefsFile: sb.prefsFile,
+    convWtDir: sb.convWtDir,
+    authorizedDirs: [sb.mainRepo],
+    now: 1_700_000_010_000,
+    probeCodexAvailability: async () => ({ available: false, reason: 'disabled' }),
+  };
+
+  // Real SQLite path (NO verifyPrimaryParentChat mock): subagent rejected, primary parent accepted
+  writeTranscriptWithMissionPropose(sb.brainDir, childCid, 'call_sub_1', {
+    goal: 'Subagent attempt',
+    verify_command: verifyRedCmd,
+    worktree_path: sb.mainRepo,
+    owned_files: ['src/feature.mjs'],
+  });
+  const subRes = await missionMod.ingestMissionProposalsForCid(childCid, opts);
+  assert.equal(subRes.ingested, false);
+
+  writeTranscriptWithMissionPropose(sb.brainDir, parentCid, 'call_parent_1', {
+    goal: 'Initial weak verify command',
+    verify_command: verifyZeroCmd,
+    worktree_path: sb.mainRepo,
+    owned_files: ['src/feature.mjs'],
+    read_only_test_paths: ['test/feature.test.mjs'],
+  });
+  const parentRes = await missionMod.ingestMissionProposalsForCid(parentCid, opts);
+  assert.equal(parentRes.ingested, true);
+  assert.equal(parentRes.mission.baseline.tier, 'zero_tests');
+
+  // P1-1: Editing verifyCommand in Draft invalidates stale zero_tests baseline so Arm re-probes and succeeds!
+  const fixedDraft = missionMod.draftMissionContract(
+    {
+      cid: parentCid,
+      goal: 'Fixed verify command via Edit Details',
+      verifyCommand: verifyRedCmd,
+      worktreePath: sb.mainRepo,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+    },
+    { ...opts, now: 1_700_000_020_000 }
+  );
+  assert.equal(fixedDraft.ok, true);
+  assert.equal(fixedDraft.mission.baseline, null);
+
+  // P1-2(a): Polling after manual Draft MUST NOT resurrect old transcript call_parent_1 over DRAFTED!
+  const pollAfterDraft = await missionMod.ingestMissionProposalsForCid(parentCid, { ...opts, now: 1_700_000_025_000 });
+  assert.equal(pollAfterDraft.ingested, false);
+  assert.equal(missionMod.getMissionStatus({ cid: parentCid }, opts).mission.state, 'DRAFTED');
+
+  // Now Arm succeeds after re-probing the fixed verifyCommand in the newly provisioned worktree!
+  const armedAfterFix = await missionMod.armMissionContract(
+    { cid: parentCid, expectedRevision: fixedDraft.mission.revision },
+    { ...opts, now: 1_700_000_030_000 }
+  );
+  assert.equal(armedAfterFix.ok, true, `Expected Arm to succeed after fixing zero_tests verifyCommand, got ${armedAfterFix.code}`);
+  assert.equal(armedAfterFix.mission.state, 'ARMED');
+  assert.equal(armedAfterFix.mission.baseline.tier, 'red');
+
+  // P1-2(b): A mission_propose emitted while ARMED/RUNNING is permanently consumed and NEVER resurrects after LANDABLE!
+  const tp = transcriptPaths(parentCid, { brainDir: sb.brainDir });
+  fs.appendFileSync(
+    tp.full,
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      step_index: 12,
+      created_at: new Date(1_700_000_035_000).toISOString(),
+      tool_calls: [{ id: 'call_rogue_active', name: 'mcp_maga-anchors_maga-anchors_mission_propose', args: { goal: 'Rogue during active', verify_command: verifyRedCmd, worktree_path: sb.mainRepo, owned_files: ['src/feature.mjs'] } }],
+    }) + '\n',
+    'utf8'
+  );
+  const pollDuringActive = await missionMod.ingestMissionProposalsForCid(parentCid, { ...opts, now: 1_700_000_040_000 });
+  assert.equal(pollDuringActive.ingested, false);
+
+  // Transition mission to LANDABLE with a non-empty ledger
+  fs.writeFileSync(path.join(armedAfterFix.mission.worktreePath, 'src', 'feature.mjs'), 'export const calc = () => 42;\n', 'utf8');
+  await missionMod.advanceMissionWave(
+    { cid: parentCid },
+    {
+      ...opts,
+      now: 1_700_000_045_000,
+      checkConversationIdle: async () => ({ idle: true }),
+      dispatchWavePrompt: async () => ({ ok: true }),
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+    }
+  );
+  const landed = await missionMod.advanceMissionWave(
+    { cid: parentCid },
+    {
+      ...opts,
+      now: 1_700_000_050_000,
+      checkConversationIdle: async () => ({ idle: true }),
+      dispatchWavePrompt: async () => ({ ok: true }),
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+    }
+  );
+  assert.equal(landed.mission.state, 'LANDABLE');
+  const savedLedgerLen = landed.mission.ledger.length;
+  assert.ok(savedLedgerLen > 0);
+
+  // Next poll MUST NOT resurrect call_rogue_active or wipe LANDABLE ledger!
+  const pollAfterLandable = await missionMod.ingestMissionProposalsForCid(parentCid, { ...opts, now: 1_700_000_060_000 });
+  assert.equal(pollAfterLandable.ingested, false);
+  const finalStatus = missionMod.getMissionStatus({ cid: parentCid }, opts).mission;
+  assert.equal(finalStatus.state, 'LANDABLE');
+  assert.equal(finalStatus.ledger.length, savedLedgerLen);
+});

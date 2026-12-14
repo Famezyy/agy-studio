@@ -419,6 +419,21 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
               ? mkField('单波 Token 预算上限 / Sprint Token Cap', 'maxSprintTokens', 'input', { type: 'number', min: '10000', max: '8000000', step: '10000', style: { maxWidth: '180px' } }, { flex: '1 1 200px' })
               : null
           ),
+          baselineTier === 'already_green' && st !== 'PROPOSED'
+            ? h('label', {
+                style: {
+                  display: 'flex', alignItems: 'center', gap: 'var(--agy-space-2)', minHeight: '32px',
+                  cursor: busy ? 'default' : 'pointer', color: 'var(--ms-fg)', fontSize: '12.5px',
+                },
+              },
+                h('input', {
+                  type: 'checkbox', 'data-mission-confirm-green': '1', checked: Boolean(confirmAlreadyGreen), disabled: busy,
+                  style: { width: '16px', height: '16px', flexShrink: '0', accentColor: 'var(--ms-accent)' },
+                  onChange: (ev) => { confirmAlreadyGreen = Boolean(ev.target.checked); render(); },
+                }),
+                h('span', null, L('基线已全绿，确认以受限波次（≤ 2）继续点火', 'Confirm arming on an already-green baseline (≤ 2 sprints)'))
+              )
+            : null,
           h('div', { className: 'agy-ms-tools', style: { padding: 'var(--agy-space-1) 0 0', flexWrap: 'wrap' } },
             st === 'PROPOSED'
               ? h('button', {
@@ -428,14 +443,41 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
               : null,
             h('button', {
               type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'draft', disabled: lockArm, style: btnStyle,
-              onClick: () => void act(cid, () => desktopRpc.mission.contract.draft(draftPayload(cid, m)), L('草稿已保存', 'Draft saved')),
-            }, '保存草稿 (Draft)'),
+              onClick: () => void act(cid, async () => {
+                if (st === 'PROPOSED') {
+                  const p = await desktopRpc.mission.contract.propose(draftPayload(cid, m));
+                  if (p?.ok !== false) editDetailsMode = false;
+                  return p;
+                }
+                return desktopRpc.mission.contract.draft(draftPayload(cid, m));
+              }, st === 'PROPOSED' ? L('提案已更新并重检基线', 'Proposal re-probed') : L('草稿已保存', 'Draft saved')),
+            }, st === 'PROPOSED' ? '保存并重检 (Re-Probe)' : '保存草稿 (Draft)'),
             h('button', {
               type: 'button', className: 'agy-ms-btn is-primary', 'data-mission-action': 'arm', disabled: lockArm, style: btnStyle,
               onClick: () => void act(cid, async () => {
+                if (st === 'PROPOSED') {
+                  const p = await desktopRpc.mission.contract.propose(draftPayload(cid, m));
+                  if (!p || p.ok === false) return p;
+                  const nextTier = String(p.mission?.baseline?.tier || '').toLowerCase();
+                  if (nextTier === 'zero_tests' || (nextTier === 'already_green' && !confirmAlreadyGreen)) {
+                    editDetailsMode = false;
+                    return { ok: true, mission: p.mission, _needsReview: true };
+                  }
+                  return desktopRpc.mission.contract.arm({
+                    cid,
+                    ...(p.mission?.revision != null ? { expectedRevision: p.mission.revision } : {}),
+                    ...(nextTier === 'already_green' ? { confirmAlreadyGreen: true } : {}),
+                  });
+                }
                 const d = await desktopRpc.mission.contract.draft(draftPayload(cid, m));
-                return !d || d.ok === false ? d : desktopRpc.mission.contract.arm({ cid, ...(d.mission?.revision != null ? { expectedRevision: d.mission.revision } : {}) });
-              }, L('已在桌面点火启动', 'Mission armed')),
+                return !d || d.ok === false ? d : desktopRpc.mission.contract.arm({
+                  cid,
+                  ...(d.mission?.revision != null ? { expectedRevision: d.mission.revision } : {}),
+                  ...(baselineTier === 'already_green' && confirmAlreadyGreen ? { confirmAlreadyGreen: true } : {}),
+                });
+              }, (res) => (res?._needsReview
+                ? L('已重新校验基线，请在确认卡片核对后点火', 'Baseline re-probed — review banner before arming')
+                : L('已在桌面点火启动', 'Mission armed'))),
             }, '桌面点火启动 (Arm Mission)')
           )
         )
