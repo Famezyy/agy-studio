@@ -144,7 +144,10 @@ export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = fa
     format: 'iife',
     platform: 'browser',
     target: ['chrome126'],
-    minify: false,
+    charset: 'utf8',
+    minifyWhitespace: true,
+    minifySyntax: true,
+    minifyIdentifiers: false,
     keepNames: false,
     legalComments: 'none',
   });

@@ -283,6 +283,12 @@ export async function evaluateMissionDonePredicate(contract, opts = {}) {
   const failCount = Number(run.failCount || 0);
   const outputPreview = String(run.outputPreview || '').slice(0, 400);
   if (run.exitCode === 0 && !run.timedOut && !(failCount > 0)) {
+    if (files.length === 0 && (contract.baseline?.tier === 'already_green' || contract.requireEffectiveChanges === true)) {
+      return {
+        status: 'incomplete', passed: false, exitCode: 0, timedOut: false, passCount, failCount: 0,
+        outputPreview, failureSignature: 'no_effective_changes',
+      };
+    }
     const baselineTotal = Number(contract.baseline?.totalTests ??
       ((contract.baseline?.passCount || 0) + (contract.baseline?.failCount || 0))) || 0;
     const requireTestCounts = Boolean(contract.baseline && typeof contract.baseline === 'object') ||

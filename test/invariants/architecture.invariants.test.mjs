@@ -261,6 +261,24 @@ test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle event
   }
 });
 
+test('Wave 0 caps cross-daemon imports and legacy user source files and lines', () => {
+  const isCore = (file) => file === 'core/daemon.mjs' || file.startsWith('core/daemon/');
+  const isStudio = (file) => file.startsWith('studio/daemon/');
+  let edges = 0;
+  for (const file of appSources) {
+    if (!isCore(file) && !isStudio(file)) continue;
+    const crosses = isCore(file) ? isStudio : isCore;
+    for (const [, specifier] of normalizedCode(file).matchAll(/\b(?:from\s+|import\s*\(\s*)"(\.{1,2}\/[^"]+)"/g)) {
+      if (crosses(relativeTarget(file, specifier))) edges++;
+    }
+  }
+  const files = repoFiles(['user/src/'], /\.mjs$/);
+  const lines = files.reduce((total, file) => total + countLines(file), 0);
+  assert.ok(edges <= baseline.daemonCrossImportEdgeMax, edges + ' cross-daemon imports exceed budget');
+  assert.ok(files.length <= baseline.legacyUserSrcFilesMax, files.length + ' legacy user files exceed budget');
+  assert.ok(lines <= baseline.legacyUserSrcLinesMax, lines + ' legacy user lines exceed budget');
+});
+
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));

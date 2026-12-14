@@ -228,7 +228,9 @@ export async function proposeMissionContract(payload = {}, opts = {}) {
   const repo = await inspectMissionWorktree(mission.worktreePath);
   if (!repo) return failure('invalid_worktree');
   mission.worktreePath = repo.worktreePath;
-  const baseline = await probeMissionBaseline(mission, { ...opts, missionRepo: repo });
+  const baseline = opts.skipBaselineProbe === true
+    ? null
+    : await probeMissionBaseline(mission, { ...opts, missionRepo: repo });
   const engineRecommendation = await recommendMissionEngine({ ...mission, ...repo }, opts);
   if (!payload.engine || payload.engine === 'auto') mission.engine = engineRecommendation.recommended;
   const current = getMissionStatus({ cid }, opts).mission;
@@ -396,7 +398,13 @@ async function finishArming(mission, repo, migration, payload, opts) {
     mission.baseline = await probeMissionBaseline({ ...mission, worktreePath, branch, baseSha: headSha },
       { ...opts, missionRepo: target });
     const gate = baselineGate(mission, payload);
-    if (gate) return gate;
+    if (gate) {
+      const current = getMissionStatus({ cid }, opts).mission;
+      if (current && current.revision === mission.revision && current.state === mission.state && !current.baseline) {
+        save({ ...current, baseline: mission.baseline }, opts);
+      }
+      return gate;
+    }
   }
   let pinnedTestHashes;
   try {
@@ -523,8 +531,9 @@ function applyEvaluation(mission, pred, now) {
     return;
   }
 
-  const improved = mission.bestPassCount < 0 || pred.passCount > mission.bestPassCount ||
-    (mission.bestFailCount !== null && pred.failCount < mission.bestFailCount);
+  const improved = pred.failureSignature !== 'no_effective_changes' &&
+    (mission.bestPassCount < 0 || pred.passCount > mission.bestPassCount ||
+      (mission.bestFailCount !== null && pred.failCount < mission.bestFailCount));
   if (improved) {
     mission.bestPassCount = Math.max(mission.bestPassCount, pred.passCount);
     mission.bestFailCount = Math.min(mission.bestFailCount ?? Infinity, pred.failCount);
@@ -841,7 +850,9 @@ export async function handleMissionRpc(action, payload = {}, opts = {}) {
   switch (action) {
     case 'mission.status.get':
       try {
-        await ingestMissionProposalsForCid(payload.cid, { ...opts, workspacePath: payload.workspacePath ?? opts.workspacePath });
+        await ingestMissionProposalsForCid(payload.cid, {
+          ...opts, workspacePath: payload.workspacePath ?? opts.workspacePath, skipBaselineProbe: true,
+        });
       } catch (err) {
         opts.onError?.(err);
       }
