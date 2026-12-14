@@ -12,6 +12,7 @@ import {
   readAutoCompactRequest,
   verifyCommittedCompaction,
 } from './auto-compact-service.mjs';
+import { createMissionAppSupervisor } from './mission-app-supervisor.mjs';
 import {
   evaluateMissionDonePredicate,
   isMissionPathAllowed,
@@ -27,6 +28,7 @@ export const MISSION_IN_PROGRESS_STEP_GRACE_MS = 45_000;
 export const MISSION_POST_STOP_SETTLE_MS = 3800;
 
 const RUNNABLE = new Set(['ARMED', 'RUNNING', 'RESTING']);
+let defaultAppSupervisor;
 
 function nowMs(opts) {
   const now = typeof opts.now === 'function' ? opts.now() : opts.now;
@@ -108,6 +110,9 @@ export function draftMissionContract(payload = {}, opts = {}) {
   return save({
     schema: 1, cid, revision: (prev?.revision || 0) + 1,
     goal, verifyCommand, worktreePath: path.resolve(worktreePath), ownedFiles, readOnlyTestPaths,
+    engine: payload.engine === 'codex' ? 'codex' : 'host',
+    allowPersistent: payload.engine === 'codex' && payload.allowPersistent === true,
+    maxSprintTokens: clampInt(payload.maxSprintTokens ?? 1_500_000, 10_000, 8_000_000, 1_500_000),
     maxSprints: clampInt(payload.maxSprints ?? 4, 1, 6, 4),
     maxWallClockMinutes: clampInt(payload.maxWallClockMinutes ?? 180, 5, 1440, 180),
     minQuotaFloorPct: clampInt(payload.minQuotaFloorPct ?? 15, 5, 90, 15),
@@ -145,6 +150,9 @@ export async function armMissionContract(payload = {}, opts = {}) {
   } catch {
     return failure('test_snapshot_failed');
   }
+  if (Object.values(pinnedTestHashes).some((hash) => hash === 'MISSING' || hash === 'SYMLINK')) {
+    return failure('missing_read_only_test_path');
+  }
   const current = getMissionStatus({ cid }, opts).mission;
   if (current?.revision !== mission.revision || current.state !== mission.state) return failure('mission_changed');
   const now = nowMs(opts);
@@ -153,6 +161,7 @@ export async function armMissionContract(payload = {}, opts = {}) {
     branch, baseSha: head.stdout.trim(), pinnedTestHashes,
     state: 'ARMED', armedOn: 'desktop', armedAt: now, deadlineAt: now + mission.maxWallClockMinutes * 60_000,
     currentSprint: 0, zeroProgressStreak: 0, sameFailureStreak: 0, lastFailureSignature: '',
+    codexThreadId: '', degradedToBoundedExec: false, liveUsage: null, lastEvaluatedSprint: 0,
     bestPassCount: -1, bestFailCount: null, tripReason: '', pauseReason: '', reanchorRequiredEpoch: 0,
     lastHandledCompactReqId: '', lastWaveAt: 0, lastDispatchedFence: 0, lastStopObservedAt: 0,
     lastDispatchedStepIdx: null, acknowledgedCancelStepIdx: null,
@@ -171,9 +180,11 @@ function control(cid, opts, change) {
 }
 
 export function pauseMission({ cid, reason = 'user_paused' } = {}, opts = {}) {
-  return control(cid, opts, (mission) => RUNNABLE.has(mission.state) && {
+  const result = control(cid, opts, (mission) => RUNNABLE.has(mission.state) && {
     state: 'PAUSED', pauseReason: sanitizeInline(reason) || 'user_paused',
   });
+  if (result.ok) (opts.appSupervisor || defaultAppSupervisor)?.interruptActiveSprint?.(result.cid, 'user_paused');
+  return result;
 }
 
 export function resumePausedMission({ cid } = {}, opts = {}) {
@@ -183,18 +194,35 @@ export function resumePausedMission({ cid } = {}, opts = {}) {
 }
 
 export function killMission({ cid, reason = 'user_killed' } = {}, opts = {}) {
-  return control(cid, opts, (_, now) => ({
+  const result = control(cid, opts, (_, now) => ({
     state: 'KILLED', killedAt: now, killReason: sanitizeInline(reason) || 'user_killed', queuedSteers: [],
   }));
+  if (result.ok) (opts.appSupervisor || defaultAppSupervisor)?.killActiveSprint?.(result.cid, 'user_killed');
+  return result;
 }
 
-export function steerMission({ cid, text, source = 'desktop' } = {}, opts = {}) {
+export async function steerMission({ cid: rawCid, text, source = 'desktop' } = {}, opts = {}) {
   const clean = typeof text === 'string' ? sanitizeInline(text, 2000) : '';
   if (!clean) return failure('invalid_steer');
   const origin = (opts.source || source) === 'remote' ? 'remote' : 'desktop';
-  return control(cid, opts, (mission, ts) => ({
+  const supervisor = opts.appSupervisor || defaultAppSupervisor;
+  let deliveredLive = false;
+  const cid = getSafeCid(rawCid);
+  if (!cid) return failure('invalid_cid');
+  if (supervisor?.getActiveSession?.(cid)?.turnId) {
+    try {
+      const delivery = await supervisor.steerActiveSprint(cid, clean);
+      deliveredLive = delivery?.deliveredLive === true;
+    } catch {
+      // A turn can end before the steer is acknowledged. Queue it below.
+    }
+  }
+  const result = control(cid, opts, (mission, ts) => deliveredLive ? {
+    ledger: [...mission.ledger, { kind: 'steer_live', sprint: mission.currentSprint, source: origin, text: clean, ts }].slice(-24),
+  } : {
     queuedSteers: [...mission.queuedSteers, { text: clean, source: origin, ts }].slice(-8),
-  }));
+  });
+  return result.ok ? { ...result, deliveredLive, queued: !deliveredLive } : result;
 }
 
 function recordStop(mission, opts) {
@@ -279,10 +307,34 @@ function defer(mission, reason) {
   return { ok: true, deferred: true, reason, mission };
 }
 
+async function runCodexSprint(mission, text, opts, checkFence, persist) {
+  const supervisor = opts.appSupervisor || (defaultAppSupervisor ??= createMissionAppSupervisor());
+  const sprint = mission.currentSprint;
+  const result = await supervisor.runSupervisedSprint(mission, text, {
+    onUsageUpdate(liveUsage) {
+      if (!checkFence(true)) persist({ liveUsage });
+    },
+  });
+  const aborted = checkFence(true);
+  if (aborted) return aborted;
+  mission.codexThreadId = result.threadId || '';
+  mission.degradedToBoundedExec = result.degradedToBoundedExec === true;
+  mission.liveUsage = result.liveUsage ?? mission.liveUsage;
+  if (result.tripReason) return persist({ state: 'TRIPPED', tripReason: result.tripReason });
+
+  const pred = await evaluateMissionDonePredicate(mission, opts);
+  const superseded = checkFence(true);
+  if (superseded) return superseded;
+  applyEvaluation(mission, pred, nowMs(opts));
+  return persist({ lastEvaluatedSprint: sprint });
+}
+
 async function runWave(mission, fenceToken, opts) {
   const { cid } = mission;
-  const { stateDir, now } = opts;
-  const persist = (patch = {}) => save(Object.assign(mission, patch), opts, now);
+  const { stateDir } = opts;
+  const now = nowMs(opts);
+  const codex = mission.engine === 'codex';
+  const persist = (patch = {}) => save(Object.assign(mission, patch), opts);
   // Controls can arrive while the host probe or verification is in flight.
   // Only carry forward steers from the same live contract and sprint.
   function checkFence(sent = false) {
@@ -293,23 +345,25 @@ async function runWave(mission, fenceToken, opts) {
       return defer(current, 'mission_changed');
     }
     // A pause during a successful send must not replay that sprint on resume.
-    if (sent && current.state === 'PAUSED') {
-      mission.state = current.state;
-      mission.pauseReason = current.pauseReason;
-    } else if (!RUNNABLE.has(current.state)) {
+    if (!RUNNABLE.has(current.state) && !(sent && current.state === 'PAUSED')) {
       return defer(current, 'mission_changed');
     }
     mission.queuedSteers = current.queuedSteers;
+    if (sent) {
+      if (codex) mission.ledger = current.ledger;
+      mission.state = current.state;
+      mission.pauseReason = current.pauseReason;
+    }
     return null;
   }
 
   const conversation = opts.checkConversationIdle
     ? await opts.checkConversationIdle(cid)
-    : collectResumeState({ cascadeId: cid }, opts);
+    : codex ? { idle: true } : collectResumeState({ cascadeId: cid }, opts);
   const interrupted = checkFence();
   if (interrupted) return interrupted;
   if (!conversation || conversation.ok === false) return defer(mission, 'conversation_unavailable');
-  const observedStop = recordStop(mission, opts);
+  const observedStop = !codex && recordStop(mission, opts);
   const deferWithStop = (deferReason) => {
     if (observedStop) persist();
     return defer(mission, deferReason);
@@ -385,12 +439,13 @@ async function runWave(mission, fenceToken, opts) {
     compactionEpoch = Number(opts.observedCompactionEpoch);
   }
 
-  let pred;
-  if (mission.currentSprint > 0) {
+  let pred = mission.ledger.findLast((entry) => entry.kind === 'evaluation' && entry.sprint === mission.currentSprint);
+  if (mission.currentSprint > 0 && (mission.lastEvaluatedSprint || 0) < mission.currentSprint) {
     pred = await evaluateMissionDonePredicate(mission, opts);
     const aborted = checkFence();
     if (aborted) return aborted;
     applyEvaluation(mission, pred, now);
+    mission.lastEvaluatedSprint = mission.currentSprint;
     if (!RUNNABLE.has(mission.state)) return persist();
   }
 
@@ -404,8 +459,17 @@ async function runWave(mission, fenceToken, opts) {
     });
     persist({ reanchorRequiredEpoch: compactionEpoch });
   }
-  const sentSteers = mission.queuedSteers;
   const text = sprintPrompt(mission, sprint, pred);
+  if (codex) {
+    // The prompt includes the entire queue. Consume it synchronously so new
+    // steers arriving during startup or the turn belong to the next sprint.
+    persist({
+      currentSprint: sprint, state: 'RUNNING', queuedSteers: [], lastDispatchedFence: fenceToken,
+      lastWaveAt: now, liveUsage: null, codexThreadId: '', degradedToBoundedExec: false,
+    });
+    return runCodexSprint(mission, text, opts, checkFence, persist);
+  }
+  const sentSteers = mission.queuedSteers;
   const result = opts.dispatchWavePrompt
     ? await opts.dispatchWavePrompt({ cid, sprint, text, fenceToken })
     : await defaultDispatchToHost(cid, text, checkFence);
@@ -432,8 +496,11 @@ export async function advanceMissionWave(payload = {}, opts = {}) {
   const now = nowMs(opts);
   try {
     return await withCascadeWriteLock(cid, 'mission.wave', async ({ fenceToken }) => {
-      return runWave(mission, fenceToken, { ...opts, stateDir, now });
-    }, { stateDir, now, isPidAlive: opts.isPidAlive });
+      return runWave(mission, fenceToken, { ...opts, stateDir });
+    }, {
+      stateDir, now, isPidAlive: opts.isPidAlive,
+      staleMs: Math.max(60_000, (mission.verifyTimeoutMs || 120_000) + (mission.engine === 'codex' ? 1_830_000 : 30_000)),
+    });
   } catch (err) {
     if (err.code === 'cascade_write_busy') return defer(mission, 'cascade_write_busy');
     throw err;
@@ -444,6 +511,7 @@ export function createMissionRunner(opts = {}) {
   const daemonOptionsFile = opts.daemonOptionsFile || path.join(opts.stateDir || STATE_DIR, 'daemon-options.json');
   let timer = null;
   let sweeping = false;
+  let generation = 0;
   async function sweep() {
     if (sweeping) return { ok: true, skipped: true, reason: 'sweep_busy' };
     const config = readJsonOrFallback(daemonOptionsFile, {});
@@ -451,9 +519,11 @@ export function createMissionRunner(opts = {}) {
       return { ok: true, skipped: true, reason: config.safeMode?.active ? 'safe_mode' : 'paused' };
     }
     sweeping = true;
+    const started = generation;
     try {
       const results = [];
       for (const { cid, state } of listMissions(opts)) {
+        if (generation !== started) break;
         if (!RUNNABLE.has(state)) continue;
         try {
           results.push(await advanceMissionWave({ cid }, opts));
@@ -476,8 +546,12 @@ export function createMissionRunner(opts = {}) {
       timer.unref();
     },
     stop() {
+      generation += 1;
       clearInterval(timer);
       timer = null;
+      const supervisor = defaultAppSupervisor;
+      defaultAppSupervisor = undefined;
+      return supervisor?.shutdownAll();
     },
   };
 }
