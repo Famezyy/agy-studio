@@ -26,6 +26,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('opus-gate-proposals', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-proposals@1'),
   def('anchors-data', 'dir', 'studio/daemon/anchors-service.mjs', 'anchors-data@1'),
   def('auto-compact-requests', 'dir', 'studio/daemon/auto-compact-service.mjs', 'auto-compact-requests@1'),
+  def('cascade-leases', 'dir', 'core/daemon/cascade-lease.mjs', 'cascade-leases@1'),
   def('conv-worktrees', 'dir', 'core/daemon/worktrees.mjs', 'conv-worktrees@1'),
   def('daemon-options.json', 'file', 'core/daemon/env.mjs', 'daemon-options@1'),
   def('daemon.log', 'file', 'core/daemon/env.mjs', 'daemon-log@1'),
