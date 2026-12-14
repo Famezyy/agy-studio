@@ -39,12 +39,12 @@ import {
 } from '../core/dom-svg.mjs';
 
 export function createSidebarRecentsModule(rt) {
-  const { FEAT, L, CFG_UI_STATE, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText, hooks } = rt;
-  const activeReactFiber = (...args) => hooks.activeReactFiber?.(...args);
-  const getActiveCascadeId = (...args) => hooks.getActiveCascadeId?.(...args) || '';
-  const appendDroppedMentionsToPdComposer = (...args) => hooks.appendDroppedMentionsToPdComposer?.(...args);
-  const openProjectsView = (...args) => hooks.openProjectsView?.(...args);
-  const closeProjectsView = (...args) => hooks.closeProjectsView?.(...args);
+  const { FEAT, L, CFG_UI_STATE, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText } = rt;
+  const activeReactFiber = (...args) => rt.inlineUndo?.activeReactFiber?.(...args);
+  const getActiveCascadeId = (...args) => rt.metricsQuota?.getActiveCascadeId?.(...args) || '';
+  const appendDroppedMentionsToPdComposer = (...args) => rt.projects?.appendDroppedMentionsToPdComposer?.(...args);
+  const openProjectsView = (...args) => rt.projects?.openProjectsView?.(...args);
+  const closeProjectsView = (...args) => rt.projects?.closeProjectsView?.(...args);
 
   /* ==========================================================================
    * 8. Sidebar Enhancements: Collapsed Project Status Badges + Top Recents
@@ -120,7 +120,7 @@ export function createSidebarRecentsModule(rt) {
       if (rtState.disposed) return;
       rtState.recentLastSig = '';
       scheduleSidebarSync();
-      hooks.refreshProjectsViewIfOpen?.();
+      rt.projects?.refreshProjectsViewIfOpen?.();
     },
     callRpc: (action, payload, timeoutMs) =>
       desktopRpc.isAvailable()
@@ -1207,7 +1207,7 @@ export function createSidebarRecentsModule(rt) {
         const hasAgeSpan = !it.status || (it.status.kind === 'unread' && Boolean(age));
         ageById.set(it.id, age);
         ageParts.push(`${it.id}=${age}`);
-        return `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${hasAgeSpan ? 1 : 0}`;
+        return `${it.id}:${it.title}:${it.project}:${rt.projects?.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${hasAgeSpan ? 1 : 0}`;
       })
       .join(';')}`;
     const ageSig = ageParts.join('|');
@@ -1274,7 +1274,7 @@ export function createSidebarRecentsModule(rt) {
                 } else if (it.status && it.status.kind === 'unread') {
                   sideNodes = [kh('span', { className: 'ag-claude-unread-dot' }), age && kh('span', { 'data-ag-age': '1' }, age)];
                 }
-                const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
+                const wtBranch = rt.projects?.getConversationBranchBadge?.(it.id) || '';
                 const tipParts = [it.title];
                 if (it.status && it.status.kind === 'running') tipParts.push(formatRunningStatusTooltip(it.status, L));
                 if (it.project) tipParts.push(`${L('所属项目：', 'Project: ')}${it.project}`);
@@ -1390,9 +1390,9 @@ export function createSidebarRecentsModule(rt) {
     bgStatusClient.syncCandidates(bgCandidates);
     syncFolderStatusBadges(bindings, state, activeId, hasFocus);
     syncRecentSection(bindings, state, activeId, hasFocus);
-    hooks.syncSidebarProjects?.(bindings, state, activeId, hasFocus);
+    rt.sidebarProjects?.sync?.(bindings, state, activeId, hasFocus);
     syncSidebarHideNativeProjects();
-    hooks.syncConvProjectTopbar?.();
+    rt.projects?.syncConvProjectTopbar?.();
   }
 
   const onWindowSidebarEvent = () => scheduleSidebarSync();

@@ -3,12 +3,12 @@
  * Extracted verbatim from sidebar-recents.mjs to keep modules well under the 2,000-line ceiling.
  */
 export function createSidebarHideNativeProjects(rt, deps = {}) {
-  const { FEAT, L, state: rtState, frame, later, cancelLater, syncAttrTargetSet, hooks } = rt;
+  const { FEAT, L, state: rtState, frame, later, cancelLater, syncAttrTargetSet } = rt;
   const { findSidebarBindings, getSidebarListHost, getActiveCascadeId, syncRecentSection } = deps;
 
   let sidebarHideRaf = 0;
   let sidebarHideScrollEl = null;
-  let sidebarListLayoutMo = null;
+  let stopObservingList = null;
   let sidebarListLayoutTarget = null;
   let layoutMoScheduled = false;
   let tooltipMoScheduled = false;
@@ -22,7 +22,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
   };
 
   function isNativeProjectsHidden() {
-    return Boolean(FEAT.hideSidebarProjects || hooks.isSidebarProjectsCapActive?.());
+    return Boolean(FEAT.hideSidebarProjects || rt.sidebarProjects?.isCapActive?.());
   }
 
   function scheduleSidebarHideSync() {
@@ -152,11 +152,11 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       sidebarHideScrollEl.removeEventListener('scroll', onSidebarHideScroll);
       sidebarHideScrollEl = null;
     }
-    if (sidebarListLayoutMo) {
+    if (stopObservingList) {
       try {
-        sidebarListLayoutMo.disconnect();
+        stopObservingList();
       } catch {}
-      sidebarListLayoutMo = null;
+      stopObservingList = null;
       sidebarListLayoutTarget = null;
     }
     const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
@@ -197,7 +197,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
 
   function syncSidebarHideNativeProjects() {
     const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
-    const capActive = Boolean(hooks.isSidebarProjectsCapActive?.());
+    const capActive = Boolean(rt.sidebarProjects?.isCapActive?.());
     if (rtState.disposed || (!FEAT.hideSidebarProjects && !capActive)) {
       if (scrollBox && !rtState.disposed) syncPinnedSidebarRowTooltips(scrollBox);
       clearSidebarHideNativeProjects();
@@ -228,7 +228,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
             typeof document.hasFocus === 'function' ? document.hasFocus() : true
           );
         } else {
-          hooks.syncSidebarProjects?.(
+          rt.sidebarProjects?.sync?.(
             bindings,
             bindings.store.getState(),
             getActiveCascadeId(),
@@ -360,15 +360,15 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       sidebarHideScrollEl = scrollBox;
       scrollBox.addEventListener('scroll', onSidebarHideScroll, { passive: true });
     }
-    if (typeof MutationObserver !== 'undefined' && sidebarListLayoutTarget !== list) {
-      if (sidebarListLayoutMo) {
-        try {
-          sidebarListLayoutMo.disconnect();
-        } catch {}
-      }
+    if (rt.kernel && sidebarListLayoutTarget !== list) {
+      stopObservingList?.();
       sidebarListLayoutTarget = list;
-      sidebarListLayoutMo = new MutationObserver((muts) => {
-        if (rtState.disposed || (!FEAT.hideSidebarProjects && !hooks.isSidebarProjectsCapActive?.())) return;
+      stopObservingList = rt.kernel.observeTarget(list, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'data-subtext', 'data-index'],
+      }, (muts) => {
+        if (rtState.disposed || (!FEAT.hideSidebarProjects && !rt.sidebarProjects?.isCapActive?.())) return;
         let needTooltip = false;
         let needLayout = false;
         for (const m of muts) {
@@ -383,7 +383,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
           tooltipMoScheduled = true;
           enqueueMoMicrotask(() => {
             tooltipMoScheduled = false;
-            if (rtState.disposed || (!FEAT.hideSidebarProjects && !hooks.isSidebarProjectsCapActive?.())) return;
+            if (rtState.disposed || (!FEAT.hideSidebarProjects && !rt.sidebarProjects?.isCapActive?.())) return;
             const curSb = document.querySelector('[data-testid="conversation-list-sidebar"]');
             if (curSb) syncPinnedSidebarRowTooltips(curSb);
           });
@@ -399,11 +399,6 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
             });
           }
         }
-      });
-      sidebarListLayoutMo.observe(list, {
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['style', 'data-subtext', 'data-index']
       });
     }
     if (needsScrollTopReset) {

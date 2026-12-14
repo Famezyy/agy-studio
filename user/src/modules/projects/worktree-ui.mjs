@@ -33,14 +33,13 @@ export function createWorktreeUiController(ctx) {
     pState,
     pHooks,
     escapeHtml,
-    hooks,
+    scheduleSidebarSync = () => {},
   } = ctx;
 
   const formatShortHomePath = (...args) => pHooks.formatShortHomePath?.(...args) || String(args[0] || '');
   const resolveProjectsStoreAndBindings = (...args) => pHooks.resolveProjectsStoreAndBindings?.(...args) || {};
   const showProjectsFloatingNotice = (...args) => pHooks.showProjectsFloatingNotice?.(...args);
   const invalidateOverviewSnapshotCache = (...args) => ctx.invalidateOverviewSnapshotCache?.(...args);
-  const scheduleSidebarSync = (...args) => hooks?.scheduleSidebarSync?.(...args);
 
   let menuOpen = false;
   let menuDocBound = false;
@@ -56,6 +55,7 @@ export function createWorktreeUiController(ctx) {
   let menuCreateBusy = false;
   let menuConfirmRemovePath = '';
   let menuRemoveBusyPath = '';
+  let convWorktreeMapPromise = null;
 
   function buildVerifyCacheKey(projectDir, wtPath, cid) {
     return `${normPathKey(projectDir)}::${normPathKey(wtPath)}::${String(cid || '').trim()}`;
@@ -123,6 +123,7 @@ export function createWorktreeUiController(ctx) {
     if (detail.source === 'topbar') return;
     if (detail.status === null) {
       clearVerifyCacheForRepo(detail.repoRoot || detail.dirPath || '', detail.worktreePath || '');
+      pState.convWorktreeMapFetchedAt = 0;
       notifyWorktreeChanged();
       if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
       return;
@@ -193,17 +194,22 @@ export function createWorktreeUiController(ctx) {
     scheduleSidebarSync();
   }
 
-  function warmConvWorktreeMap(force = false) {
-    if (rtState.disposed || !desktopRpc.isAvailable()) return;
+  function loadConvWorktreeMap(force = false) {
+    if (rtState.disposed || !desktopRpc.isAvailable()) return Promise.resolve(null);
     const now = Date.now();
-    if (!force && pState.convWorktreeMapFetchedAt && now - pState.convWorktreeMapFetchedAt < CONV_MAP_TTL_MS) return;
-    if (pState.convWorktreeMapInFlight) return;
+    if (!force && pState.convWorktreeMapFetchedAt && now - pState.convWorktreeMapFetchedAt < CONV_MAP_TTL_MS) {
+      return Promise.resolve(pState.convWorktreeMap || {});
+    }
+    if (!force && convWorktreeMapPromise) return convWorktreeMapPromise;
     pState.convWorktreeMapInFlight = true;
-    desktopRpc.git.worktreeBindings
+    const req = desktopRpc.git.worktreeBindings
       .get()
       .then((res) => {
-        pState.convWorktreeMapInFlight = false;
-        if (rtState.disposed || !res || !res.ok) return;
+        if (convWorktreeMapPromise === req) {
+          convWorktreeMapPromise = null;
+          pState.convWorktreeMapInFlight = false;
+        }
+        if (rtState.disposed || !res || !res.ok) return null;
         const entries = res.entries && typeof res.entries === 'object' ? res.entries : {};
         pState.convWorktreeMapFetchedAt = Date.now();
         const sig = JSON.stringify(entries);
@@ -212,7 +218,21 @@ export function createWorktreeUiController(ctx) {
           pState.convWorktreeMap = entries;
           notifyWorktreeChanged();
         }
+        return pState.convWorktreeMap;
+      })
+      .catch(() => {
+        if (convWorktreeMapPromise === req) {
+          convWorktreeMapPromise = null;
+          pState.convWorktreeMapInFlight = false;
+        }
+        return null;
       });
+    convWorktreeMapPromise = req;
+    return req;
+  }
+
+  function warmConvWorktreeMap(force = false) {
+    void loadConvWorktreeMap(force);
   }
 
   function warmRepoWorktrees(dirPath, { includeStats = false, force = false } = {}) {
@@ -995,10 +1015,12 @@ export function createWorktreeUiController(ctx) {
     pushOriginPref = false;
     landBusy = false;
     pState.repoWorktreesBusyKeys?.clear?.();
+    convWorktreeMapPromise = null;
     pState.convWorktreeMapInFlight = false;
   }
 
   return {
+    loadConvWorktreeMap,
     warmConvWorktreeMap,
     warmRepoWorktrees,
     getConversationBranchBadge,

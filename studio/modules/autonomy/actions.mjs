@@ -20,7 +20,7 @@ export function createAutonomyActions({
   function notifyFailure(msg) {
     if (!msg) return;
     try {
-      window?.__agClaudeUxBridge?.showProjectsFloatingNotice?.(msg);
+      window?.__agyStudio?.showProjectsFloatingNotice?.(msg);
     } catch {}
   }
 
@@ -30,8 +30,8 @@ export function createAutonomyActions({
   }
 
   function openSettingsDrawer() {
-    if (typeof window?.__agyStudioSettings?.openDrawer === 'function') {
-      window.__agyStudioSettings.openDrawer();
+    if (typeof window?.__agyStudio?.settings?.openDrawer === 'function') {
+      window.__agyStudio?.settings.openDrawer();
       return true;
     }
     const trigger = typeof document !== 'undefined' ? document.getElementById('agy-maga-settings-trigger') : null;

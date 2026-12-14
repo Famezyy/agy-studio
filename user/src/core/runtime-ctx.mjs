@@ -4,9 +4,6 @@
  */
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
-/**
- * Frozen cross-module hook keys exposed on `rt.hooks` (ratcheted downward over time).
- */
 export function hasIndexKey(col, id) {
   if (!col || !id) return false;
   if (typeof col.has === 'function') return col.has(id);
@@ -14,146 +11,6 @@ export function hasIndexKey(col, id) {
   if (typeof col === 'object') return Object.prototype.hasOwnProperty.call(col, id);
   return false;
 }
-
-export const RUNTIME_HOOK_KEYS = Object.freeze([
-  'activeReactFiber',
-  'composerHasExistingDraft',
-  'setComposerText',
-  'closeInlineEdit',
-  'renderInlineEditMeta',
-  'discoverAgentInputProps',
-  'getActiveCascadeId',
-  'closeQuotaPopover',
-  'renderQuotaPopoverBody',
-  'updateComposerRingVisuals',
-  'applyUiI18nState',
-  'teardownCodeBlocks',
-  'syncSidebarEnhancements',
-  'syncSidebarHideNativeProjects',
-  'isSummaryPinned',
-  'isSidebarVisibleSummary',
-  'protoSeconds',
-  'findSidebarBindings',
-  'getSidebarListHost',
-  'navigateSidebarConversation',
-  'closeRecentRowMenu',
-  'scheduleSidebarSync',
-  'classifySidebarConversation',
-  'formatRunningStatusTooltip',
-  'formatRunningPillText',
-  'formatRunningBreakdownTooltip',
-  'pickDominantRunningSubkind',
-  'formatRelativeAge',
-  'openRecentRowMenu',
-  'mutateRecentConversationAnnotation',
-  'triggerNewConversationFromSidebar',
-  'isSidebarProjectsCapActive',
-  'syncSidebarProjects',
-  'startSidebarProjectInlineRename',
-  'hasDroppedContextPayload',
-  'extractDroppedContextMentions',
-  'attachConversationDragTransfer',
-  'attachFileDragTransfer',
-  'syncCustomizationsEnhancement',
-  'teardownCustomizationsEnhancement',
-  'appendDroppedMentionsToPdComposer',
-  'decodeFileUriToPath',
-  'formatShortHomePath',
-  'resolveProjectsStoreAndBindings',
-  'collectNativeProjects',
-  'startNewChatInProjectById',
-  'syncConvProjectTopbar',
-  'showProjectsFloatingNotice',
-  'openProjectInstructionsModal',
-  'openProjectsView',
-  'closeProjectsView',
-  'triggerNativeNewProject',
-  'syncProjectsWorkspace',
-  'teardownProjectsWorkspace',
-  'refreshProjectsLanguageUi',
-  'refreshProjectsViewIfOpen',
-  'ensureSharedModalEscBound',
-  'closeProjectsModal',
-  'getConversationBranchBadge',
-  'invalidateOverviewSnapshotCache',
-  'renderOverviewPanel',
-  'syncOverviewPanel',
-  'teardownOverviewPanel',
-  'syncSettingsStatsGroup',
-  'updateSettingsNavLabel',
-  'scheduleSync',
-]);
-
-/**
- * Frozen cross-module hook registry on `rt.hooks`.
- * @typedef {Object} RuntimeHooks
- * @property {Function=} activeReactFiber
- * @property {Function=} composerHasExistingDraft
- * @property {Function=} setComposerText
- * @property {Function=} closeInlineEdit
- * @property {Function=} renderInlineEditMeta
- * @property {Function=} discoverAgentInputProps
- * @property {Function=} getActiveCascadeId
- * @property {Function=} closeQuotaPopover
- * @property {Function=} renderQuotaPopoverBody
- * @property {Function=} updateComposerRingVisuals
- * @property {Function=} applyUiI18nState
- * @property {Function=} teardownCodeBlocks
- * @property {Function=} syncSidebarEnhancements
- * @property {Function=} syncSidebarHideNativeProjects
- * @property {Function=} isSummaryPinned
- * @property {Function=} isSidebarVisibleSummary
- * @property {Function=} protoSeconds
- * @property {Function=} findSidebarBindings
- * @property {Function=} getSidebarListHost
- * @property {Function=} navigateSidebarConversation
- * @property {Function=} closeRecentRowMenu
- * @property {Function=} scheduleSidebarSync
- * @property {Function=} classifySidebarConversation
- * @property {Function=} formatRunningStatusTooltip
- * @property {Function=} formatRunningPillText
- * @property {Function=} formatRunningBreakdownTooltip
- * @property {Function=} pickDominantRunningSubkind
- * @property {Function=} formatRelativeAge
- * @property {Function=} openRecentRowMenu
- * @property {Function=} mutateRecentConversationAnnotation
- * @property {Function=} triggerNewConversationFromSidebar
- * @property {Function=} isSidebarProjectsCapActive
- * @property {Function=} syncSidebarProjects
- * @property {Function=} startSidebarProjectInlineRename
- * @property {Function=} hasDroppedContextPayload
- * @property {Function=} extractDroppedContextMentions
- * @property {Function=} attachConversationDragTransfer
- * @property {Function=} attachFileDragTransfer
- * @property {Function=} syncCustomizationsEnhancement
- * @property {Function=} teardownCustomizationsEnhancement
- * @property {Function=} appendDroppedMentionsToPdComposer
- * @property {Function=} decodeFileUriToPath
- * @property {Function=} formatShortHomePath
- * @property {Function=} resolveProjectsStoreAndBindings
- * @property {Function=} collectNativeProjects
- * @property {Function=} startNewChatInProjectById
- * @property {Function=} syncConvProjectTopbar
- * @property {Function=} showProjectsFloatingNotice
- * @property {Function=} openProjectInstructionsModal
- * @property {Function=} openProjectsView
- * @property {Function=} closeProjectsView
- * @property {Function=} triggerNativeNewProject
- * @property {Function=} syncProjectsWorkspace
- * @property {Function=} teardownProjectsWorkspace
- * @property {Function=} refreshProjectsLanguageUi
- * @property {Function=} refreshProjectsViewIfOpen
- * @property {Function=} ensureSharedModalEscBound
- * @property {Function=} closeProjectsModal
- * @property {Function=} getConversationBranchBadge
- * @property {Function=} invalidateOverviewSnapshotCache
- * @property {Function=} renderOverviewPanel
- * @property {Function=} syncOverviewPanel
- * @property {Function=} teardownOverviewPanel
- * @property {Function=} syncSettingsStatsGroup
- * @property {Function=} updateSettingsNavLabel
- * @property {Function=} scheduleSync
- */
 
 export function createCustomRuntime(ctxArg) {
   const CFG_ROOT = (ctxArg && (ctxArg.config || ctxArg)) || {};
@@ -241,7 +98,6 @@ export function createCustomRuntime(ctxArg) {
   const state = {
     disposed: false,
     lastSyncTs: 0,
-    attachedKernel: null,
     // Shared cross-module runtime flags
     recentCollapsed: false,
     unifiedRecentCollapsed: false,
@@ -250,6 +106,7 @@ export function createCustomRuntime(ctxArg) {
     projectsViewOpen: false,
     projectsModalEl: null,
     projectsModalState: null,
+    quotaDisplayMode: ctxArg?.studioPrefs?.quotaDisplayMode || 'used',
     quotaPopoverOpen: false,
     quotaFetchInFlight: false,
     lastForceQuotaFetchTs: 0,
@@ -361,70 +218,53 @@ export function createCustomRuntime(ctxArg) {
     desktopRpc.studio.uiPrefs.save({ ...patch, updatedAt: Date.now() });
   }
 
-  /** @type {RuntimeHooks} */
-  const hooks = Object.create(null);
-  for (const key of RUNTIME_HOOK_KEYS) {
-    hooks[key] = undefined;
-  }
-  Object.seal(hooks);
-
   function scheduleSync(topics = ['all'], urgent = false) {
-    if (typeof hooks.scheduleSync === 'function') {
-      hooks.scheduleSync(topics, urgent);
-    }
+    if (!state.disposed) rt.kernel?.markDirty(topics, urgent);
   }
 
   function applyImmediateFeatureEffects(featKey, on) {
     if (featKey === 'i18n') {
-      hooks.applyUiI18nState?.(on);
-      hooks.updateSettingsNavLabel?.();
-      hooks.syncSettingsStatsGroup?.();
-      if (state.quotaPopoverOpen) hooks.renderQuotaPopoverBody?.();
-      hooks.updateComposerRingVisuals?.();
-      if (typeof window.__ag_render_metrics === 'function' && window.__ag_last_metrics) {
-        try {
-          window.__ag_render_metrics(window.__ag_last_metrics);
-        } catch {}
-      }
+      rt.i18n?.applyUiI18nState?.(on);
+      rt.settingsHost?.updateSettingsNavLabel?.();
+      rt.settingsHost?.syncSettingsStatsGroup?.();
+      if (state.quotaPopoverOpen) rt.metricsQuota?.renderQuotaPopoverBody?.();
+      rt.metricsQuota?.updateComposerRingVisuals?.();
+      rt.metrics?.refresh();
       state.recentLastSig = '';
-      if (state.activeInlineEdit) hooks.renderInlineEditMeta?.(state.activeInlineEdit);
-      hooks.refreshProjectsLanguageUi?.();
-      hooks.syncCustomizationsEnhancement?.();
-      hooks.renderOverviewPanel?.(true);
+      if (state.activeInlineEdit) rt.inlineUndo?.renderInlineEditMeta?.(state.activeInlineEdit);
+      rt.projects?.refreshProjectsLanguageUi?.();
+      rt.customizations?.syncCustomizationsEnhancement?.();
+      rt.overviewPanel?.renderOverviewPanel?.(true);
     } else if (featKey === 'projects') {
-      if (!on) hooks.teardownProjectsWorkspace?.();
-      else hooks.syncProjectsWorkspace?.();
+      if (!on) rt.projects?.teardownProjectsWorkspace?.();
+      else rt.projects?.syncProjectsWorkspace?.();
     } else if (featKey === 'hideSidebarProjects') {
-      hooks.syncSidebarHideNativeProjects?.();
+      rt.sidebarRecents?.syncSidebarHideNativeProjects?.();
     } else if (featKey === 'customizations') {
-      if (!on) hooks.teardownCustomizationsEnhancement?.();
-      else hooks.syncCustomizationsEnhancement?.();
+      if (!on) rt.customizations?.teardownCustomizationsEnhancement?.();
+      else rt.customizations?.syncCustomizationsEnhancement?.();
     } else if (featKey === 'contextRing') {
       if (!on) {
         const ring = document.getElementById('ag-claude-ctx-ring');
         if (ring) ring.remove();
-        hooks.closeQuotaPopover?.();
+        rt.metricsQuota?.closeQuotaPopover?.();
         const tt = document.getElementById('ag-live-metrics-tooltip');
         if (tt) tt.removeAttribute('data-ag-pinned');
       }
-      if (typeof window.__ag_render_metrics === 'function' && window.__ag_last_metrics) {
-        try {
-          window.__ag_render_metrics(window.__ag_last_metrics);
-        } catch {}
-      }
+      rt.metrics?.refresh();
     } else if (featKey === 'stepUnfold' && !on) {
       document.querySelectorAll('[data-ag-inline-stream]').forEach((el) => el.removeAttribute('data-ag-inline-stream'));
     } else if (featKey === 'runningTimer' && !on) {
       document.querySelectorAll('.ag-orbit-dots, .ag-elapsed-timer').forEach((n) => n.remove());
     } else if (featKey === 'inlineUndo' && !on) {
-      hooks.closeInlineEdit?.(false);
+      rt.inlineUndo?.closeInlineEdit?.(false);
     } else if (featKey === 'codeFold' && !on) {
-      hooks.teardownCodeBlocks?.();
+      rt.stepStream?.teardownCodeBlocks?.();
     } else if (featKey === 'overviewPanel') {
-      if (!on) hooks.teardownOverviewPanel?.();
-      else hooks.syncOverviewPanel?.(true);
+      if (!on) rt.overviewPanel?.teardownOverviewPanel?.();
+      else rt.overviewPanel?.syncOverviewPanel?.(true);
     }
-    hooks.syncSidebarEnhancements?.();
+    rt.sidebarRecents?.syncSidebarEnhancements?.();
     scheduleSync(['all'], true);
   }
 
@@ -444,7 +284,7 @@ export function createCustomRuntime(ctxArg) {
     applyImmediateFeatureEffects(featKey, FEAT[featKey]);
   }
 
-  return {
+  const rt = {
     ctx: ctxArg,
     CFG_ROOT,
     MODS,
@@ -478,7 +318,7 @@ export function createCustomRuntime(ctxArg) {
     persistUiPrefsToDaemon,
     setCjkScaleOverride,
     setModuleOverride,
-    hooks,
     scheduleSync,
   };
+  return rt;
 }

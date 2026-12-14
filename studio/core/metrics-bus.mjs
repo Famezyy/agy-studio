@@ -211,30 +211,388 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   return { parsed, validMetrics, showWorking };
 }
 
-export function installMetricsBus({ onMetrics } = {}) {
-  if (typeof window === 'undefined') return () => {};
-  const renderer = (payload, pill, textEl) => {
-    try {
-      renderSpeedSlots(pill, textEl, payload);
-    } catch {}
-    if (typeof onMetrics === 'function') {
-      onMetrics(payload);
+// Only accept text, layout tags and cache tiers from the daemon's tooltip format.
+function renderTooltip(target, source) {
+  if (target.__agLastTooltipHtml === source) return;
+  target.__agLastTooltipHtml = source;
+  const root = document.createDocumentFragment();
+  let parent = root;
+  for (const token of String(source || '').match(/<[^>]*>|[^<]+/g) || []) {
+    const tag = token.match(/^<(div|span)\b/i);
+    if (tag) {
+      const el = document.createElement(tag[1]);
+      el.className = token.match(/\bclass="([\w -]+)"/)?.[1] || '';
+      const tier = token.match(/data-cache-tier="([\w-]+)"/)?.[1];
+      if (tier) el.setAttribute('data-cache-tier', tier);
+      parent.appendChild(el);
+      parent = el;
+    } else if (/^<\/(div|span)>$/i.test(token)) {
+      parent = parent.parentNode || root;
+    } else if (!token.startsWith('<')) {
+      parent.append(token.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'));
     }
-  };
-  window.__agyStudioMetricsRenderer = renderer;
+  }
+  target.replaceChildren(root);
+  if (target.firstElementChild?.classList.contains('ag-ux-tt')) target.setAttribute('data-ag-ux-tt', '1');
+  else target.removeAttribute('data-ag-ux-tt');
+}
 
-  // Immediately hydrate existing metrics pill once on mount
-  if (typeof document !== 'undefined') {
-    const pill = document.getElementById('ag-live-metrics-pill');
-    const textEl = pill?.querySelector?.('#ag-live-metrics-text');
-    if (pill && textEl && window.__ag_last_metrics) {
-      renderSpeedSlots(pill, textEl, window.__ag_last_metrics);
+export function createDesktopMetrics(rt) {
+  const { state, kernel, metricsQuota, FEAT } = rt;
+  const SELECTORS = rt.ctx.selectors || { inputBoxId: 'antigravity.agentSidePanelInputBox' };
+  const enabled = rt.MODS.metrics !== false;
+  const MIDDLE_ENTER_BOTTOM_PX = 165;
+  const MIDDLE_EXIT_BOTTOM_PX = 180;
+  const cache = new Map();
+  let rawMetrics = null;
+  let lastRoute = '';
+  let layoutSignature = '';
+  let resizeFrame = 0;
+  let resizeObserver = null;
+  let resizeTarget = null;
+  let observed = null;
+
+  function extractCascadeId() {
+    try {
+      const route = getActiveRouteCid();
+      if (route) return route;
+      const q = new URLSearchParams(window.location.search).get('cascadeId');
+      if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
+      if (window.location.pathname === '/' || window.location.pathname === '') return '';
+      const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
+      if (selected) {
+        const cid = selected.getAttribute('data-cascade-id');
+        if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid;
+      }
+    } catch {}
+    return '';
+  }
+
+  function ensureMetricsTooltip() {
+    let tt = document.getElementById('ag-live-metrics-tooltip');
+    if (!tt && document.body) {
+      tt = document.createElement('div');
+      tt.id = 'ag-live-metrics-tooltip';
+      document.body.appendChild(tt);
+    } else if (tt && tt.parentElement !== document.body && document.body) {
+      document.body.appendChild(tt);
+    }
+    return tt;
+  }
+
+  function findFooterRow(box) {
+    if (!box) return null;
+    const directFooter = box.querySelector('.agy-composer-footer');
+    if (directFooter && directFooter.children.length >= 2) return directFooter;
+    const rows = box.querySelectorAll('div.flex.w-full.items-center.justify-between');
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      if (r.getAttribute('data-testid') === 'input-box-bottom-toolbar') continue;
+      if (r.querySelector('[data-testid="model-selector-trigger"], [data-testid="send-button"]')) return r;
+    }
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      if (r.getAttribute('data-testid') !== 'input-box-bottom-toolbar') return r;
+    }
+    return directFooter || null;
+  }
+
+  function measureNaturalLeftWidth(leftGroup) {
+    let w = 0;
+    for (let i = 0; i < leftGroup.children.length; i++) {
+      const ch = leftGroup.children[i];
+      if (ch.id === 'ag-live-metrics-pill') continue;
+      const cw = Math.max(ch.offsetWidth || 0, ch.scrollWidth || 0);
+      if (cw > 0) w += cw;
+    }
+    return w;
+  }
+
+  function syncMetricsResizeObserver(bottomRow, leftGroup, rightGroup) {
+    if (typeof ResizeObserver === 'undefined' || !bottomRow) return;
+    if (resizeTarget !== bottomRow) {
+      if (resizeObserver) {
+        try {
+          resizeObserver.disconnect();
+        } catch {}
+      }
+      resizeTarget = bottomRow;
+      observed = new WeakSet();
+      layoutSignature = '';
+      resizeObserver = new ResizeObserver(() => {
+        if (state.disposed || resizeFrame) return;
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = 0;
+          if (state.disposed) return;
+          ensureMetricsPill();
+        });
+      });
+    }
+    const ro = resizeObserver;
+    const seen = observed;
+    if (!ro || !seen) return;
+    const observeOnce = (el) => {
+      if (el && el.nodeType === 1 && !seen.has(el)) {
+        seen.add(el);
+        try {
+          ro.observe(el);
+        } catch {}
+      }
+    };
+    observeOnce(bottomRow);
+    if (rightGroup) observeOnce(rightGroup);
+    if (leftGroup) {
+      for (let i = 0; i < leftGroup.children.length; i++) {
+        const ch = leftGroup.children[i];
+        if (ch.id !== 'ag-live-metrics-pill') observeOnce(ch);
+      }
     }
   }
 
-  return () => {
-    if (window.__agyStudioMetricsRenderer === renderer) {
-      window.__agyStudioMetricsRenderer = null;
+  function isStudioManagedFooter(bottomRow) {
+    return (
+      rt.studioCssReady ||
+      bottomRow?.getAttribute?.('data-agy-has-row2') === 'true'
+    );
+  }
+
+  function disconnectMetricsResizeObserver() {
+    if (resizeFrame) {
+      try {
+        cancelAnimationFrame(resizeFrame);
+      } catch {}
+      resizeFrame = 0;
     }
-  };
+    if (resizeObserver) {
+      try {
+        resizeObserver.disconnect();
+      } catch {}
+    }
+    resizeObserver = null;
+    resizeTarget = null;
+    observed = null;
+  }
+
+  function ensureMetricsPill(forceLayout = false, resetHysteresis = false) {
+    if (state.disposed) return null;
+    if (!enabled) {
+      const existing = document.getElementById('ag-live-metrics-pill');
+      if (existing) existing.style.display = 'none';
+      return null;
+    }
+    const box = document.getElementById(SELECTORS.inputBoxId);
+    if (!box) return null;
+    const bottomRow = findFooterRow(box);
+    if (!bottomRow || !bottomRow.children[0]) return null;
+    const leftGroup = bottomRow.children[0];
+    const rightGroup = bottomRow.children[1] || null;
+
+    let pill = document.getElementById('ag-live-metrics-pill');
+    let isNewPill = false;
+    if (!pill) {
+      isNewPill = true;
+      pill = document.createElement('div');
+      pill.id = 'ag-live-metrics-pill';
+      const text = document.createElement('span');
+      text.id = 'ag-live-metrics-text';
+      pill.appendChild(text);
+      pill.addEventListener('mouseenter', () => {
+        const tt = ensureMetricsTooltip();
+        if (!tt || !tt.hasChildNodes()) return;
+        const r = pill.getBoundingClientRect();
+        const ttWidth = Math.min(440, Math.max(370, tt.offsetWidth || 400));
+        const left = Math.max(12, Math.min(r.left, window.innerWidth - ttWidth - 16));
+        const bottomPx = Math.min(window.innerHeight - r.top + 8, window.innerHeight - (tt.offsetHeight || 220) - 12);
+        tt.style.left = left + 'px';
+        tt.style.bottom = Math.max(8, bottomPx) + 'px';
+        tt.setAttribute('data-visible', '1');
+      });
+      pill.addEventListener('mouseleave', () => {
+        const tt = document.getElementById('ag-live-metrics-tooltip');
+        if (tt) tt.removeAttribute('data-visible');
+      });
+    }
+
+    if (isStudioManagedFooter(bottomRow)) {
+      disconnectMetricsResizeObserver();
+      if (bottomRow.getAttribute('data-ag-row-mode') !== 'middle') {
+        bottomRow.setAttribute('data-ag-row-mode', 'middle');
+      }
+      if (pill.getAttribute('data-ag-row-mode') !== 'middle') {
+        pill.setAttribute('data-ag-row-mode', 'middle');
+      }
+      if (pill.parentElement !== leftGroup) {
+        leftGroup.appendChild(pill);
+      }
+      return pill;
+    }
+
+    syncMetricsResizeObserver(bottomRow, leftGroup, rightGroup);
+
+    const rowW = bottomRow.clientWidth || 0;
+    if (rowW <= 0) {
+      if (!pill.parentElement) leftGroup.appendChild(pill);
+      return pill;
+    }
+    const leftW = measureNaturalLeftWidth(leftGroup);
+    const rightW = rightGroup ? rightGroup.offsetWidth || 0 : 0;
+    const curLayoutSig = rowW + ':' + leftW + ':' + rightW;
+    const isMountedHere =
+      pill.parentElement === leftGroup || (bottomRow.parentElement && pill.parentElement === bottomRow.parentElement);
+    if (!forceLayout && !isNewPill && isMountedHere && layoutSignature === curLayoutSig) {
+      return pill;
+    }
+
+    layoutSignature = curLayoutSig;
+    const availMiddleW = rowW - leftW - rightW - 8;
+    const prevMode = resetHysteresis ? 'middle' : pill.getAttribute('data-ag-row-mode') || 'middle';
+    const useBottomRow =
+      prevMode === 'bottom' ? availMiddleW < MIDDLE_EXIT_BOTTOM_PX : availMiddleW < MIDDLE_ENTER_BOTTOM_PX;
+    const rowMode = useBottomRow ? 'bottom' : 'middle';
+
+    if (bottomRow.getAttribute('data-ag-row-mode') !== rowMode) {
+      bottomRow.setAttribute('data-ag-row-mode', rowMode);
+    }
+    if (pill.getAttribute('data-ag-row-mode') !== rowMode) {
+      pill.setAttribute('data-ag-row-mode', rowMode);
+    }
+
+    if (useBottomRow) {
+      const cardParent = bottomRow.parentElement;
+      if (cardParent && (pill.parentElement !== cardParent || pill.previousElementSibling !== bottomRow)) {
+        bottomRow.after(pill);
+      }
+    } else if (pill.parentElement !== leftGroup) {
+      leftGroup.appendChild(pill);
+    }
+
+    return pill;
+  }
+
+  function render(payload) {
+    if (state.disposed || !enabled) return;
+    const cid = payload?.cascadeId;
+    if (cid && (payload.hasData || payload.latestStepPlan)) {
+      cache.delete(cid);
+      cache.set(cid, payload);
+      if (cache.size > 64) cache.delete(cache.keys().next().value);
+    }
+    const current = extractCascadeId();
+    if (cid && current && cid !== current) return;
+    rawMetrics = payload;
+    const data = FEAT.contextRing ? metricsQuota.parseAndSlimMetricsPayload(payload) : payload;
+    window.__ag_last_metrics = data;
+    const pill = ensureMetricsPill();
+    if (pill) {
+      const tooltip = ensureMetricsTooltip();
+      if (tooltip && data?.hasData) renderTooltip(tooltip, data.tooltipHtml || '');
+      else tooltip?.removeAttribute('data-visible');
+      renderSpeedSlots(pill, pill.querySelector('#ag-live-metrics-text'), data, { cid: current });
+    }
+    metricsQuota.onMetrics(data);
+    kernel.markDirty('metrics', true);
+  }
+
+  function refresh() {
+    if (!rawMetrics || state.disposed || !enabled) return false;
+    render(rawMetrics);
+    return true;
+  }
+
+  function checkRoute() {
+    try {
+      if (state.disposed) return;
+      if (document.hidden) return;
+      const pathname = window.location.pathname;
+      const isChatRoute = pathname.startsWith('/c/');
+      const cid = extractCascadeId();
+      const isHome = pathname === '/' || (!isChatRoute && !cid) || (!isChatRoute && Boolean(SELECTORS.homeGreeting && document.querySelector(SELECTORS.homeGreeting)));
+      const pageType = isHome ? 'home' : 'chat';
+      if (document.documentElement.getAttribute('data-ag-page-type') !== pageType) {
+        document.documentElement.setAttribute('data-ag-page-type', pageType);
+      }
+      const route = pageType + '|' + cid;
+      if (lastRoute !== route) {
+        lastRoute = route;
+        rt.inlineUndo.onInlineRouteChange();
+        kernel.markDirty(['route', 'composer', 'subagent', 'overview', 'settings'], true);
+      }
+
+      if (!enabled) {
+        const existing = document.getElementById('ag-live-metrics-pill');
+        if (existing) existing.style.display = 'none';
+        return;
+      }
+
+      if (!cid) {
+        rawMetrics = null;
+        window.__ag_watched_cascade_id = '';
+        const pill = document.getElementById('ag-live-metrics-pill');
+        if (pill && pill.style.display !== 'none') pill.style.display = 'none';
+        const ttEl = document.getElementById('ag-live-metrics-tooltip');
+        if (ttEl) ttEl.removeAttribute('data-visible');
+        return;
+      }
+
+      if (cid !== window.__ag_watched_cascade_id) {
+        window.__ag_watched_cascade_id = cid;
+        layoutSignature = '';
+        const ttEl = document.getElementById('ag-live-metrics-tooltip');
+        if (ttEl) {
+          ttEl.removeAttribute('data-visible');
+          ttEl.removeAttribute('data-ag-pinned');
+        }
+        const pill = ensureMetricsPill(true, true);
+        rawMetrics = cache.get(cid) || null;
+        if (rawMetrics) render(rawMetrics);
+        else if (pill) pill.style.display = 'none';
+        if (typeof window.__agRequestMetrics === 'function') {
+          try {
+            window.__agRequestMetrics(cid);
+          } catch {}
+        }
+      } else if (rawMetrics?.cascadeId === cid) {
+        const pill = ensureMetricsPill();
+        if (pill && rawMetrics.hasData && pill.style.display === 'none') refresh();
+      }
+    } catch {}
+  }
+
+  const restoreHistory = [];
+  function start() {
+    const trigger = () => {
+      queueMicrotask(checkRoute);
+      rt.frame(checkRoute);
+      rt.later(checkRoute, 120);
+    };
+    for (const type of ['pushState', 'replaceState']) {
+      const original = history[type];
+      const wrapped = function (...args) {
+        const result = original.apply(this, args);
+        if (!state.disposed) trigger();
+        return result;
+      };
+      history[type] = wrapped;
+      restoreHistory.push(() => {
+        if (history[type] === wrapped) history[type] = original;
+      });
+    }
+    window.addEventListener('popstate', checkRoute);
+    document.addEventListener('visibilitychange', checkRoute);
+    kernel.register({ id: 'metrics-route', topics: ['route'], sync: checkRoute });
+    const initial = window.__ag_last_metrics;
+    if (initial?.cascadeId === extractCascadeId()) render(initial);
+    checkRoute();
+  }
+
+  function dispose() {
+    for (const restore of restoreHistory) restore();
+    document.removeEventListener('visibilitychange', checkRoute);
+    window.removeEventListener('popstate', checkRoute);
+    disconnectMetricsResizeObserver();
+    window.__ag_watched_cascade_id = '';
+    cache.clear();
+  }
+
+  return { start, render, refresh, ensurePill: ensureMetricsPill, checkRoute, dispose };
 }

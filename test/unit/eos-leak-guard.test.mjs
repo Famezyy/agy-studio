@@ -628,7 +628,7 @@ test('Auto-compact controller formats distinct Chinese/English tooltips & labels
     }
     return { ok: true };
   };
-  dom.window.__agClaudeUxBridge = { detectCompactStatus: () => 'idle' };
+  dom.window.__agyStudio = { detectCompactStatus: () => 'idle' };
 
   const runtime = createAutoCompactRuntime({
     studioPrefs: { get: () => ({ autoCompactMode: 'semi' }), subscribe: () => () => {} },

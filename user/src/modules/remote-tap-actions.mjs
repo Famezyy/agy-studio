@@ -189,7 +189,7 @@ export function createTapWriteActions({
         queueManager?.markDispatched?.(cid);
       }
       if (built.matchedSlash === 'compact' && isConversationActiveInDom(cid)) {
-        safeCall(() => window.__agClaudeUxBridge?.syncCompactVisualState?.(true));
+        safeCall(() => rt?.metricsQuota?.syncCompactVisualState?.(true));
       }
       return {
         ok: true,
@@ -630,9 +630,9 @@ export function createTapWriteActions({
 
   function hasActiveComposerDraftForCid(cid) {
     if (!isConversationActiveInDom(cid) || typeof document === 'undefined') return false;
-    if (typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.hasLiveComposerDraft === 'function') {
+    if (typeof window !== 'undefined' && typeof (rt?.metricsQuota ?? window.__agyStudio)?.hasLiveComposerDraft === 'function') {
       try {
-        if (window.__agClaudeUxBridge.hasLiveComposerDraft()) return true;
+        if ((rt?.metricsQuota ?? window.__agyStudio).hasLiveComposerDraft()) return true;
       } catch {}
     }
     const boxes = [];
@@ -655,16 +655,16 @@ export function createTapWriteActions({
         const txt = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
         if (txt.length > 0) return true;
       }
-      if (typeof rt?.hooks?.composerHasExistingDraft === 'function') {
+      if (typeof rt?.inlineUndo?.composerHasExistingDraft === 'function') {
         const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
         let f = fk ? box[fk] : null;
         for (let i = 0; i < 45 && f; i++, f = f.return) {
           const pr = f.memoizedProps;
-          if (pr?.value?.inputBoxRef && rt.hooks.composerHasExistingDraft(pr.value)) return true;
+          if (pr?.value?.inputBoxRef && rt?.inlineUndo?.composerHasExistingDraft(pr.value)) return true;
           let dep = f.dependencies?.firstContext;
           while (dep) {
             const v = dep.memoizedValue;
-            if (v && typeof v === 'object' && v.inputBoxRef && rt.hooks.composerHasExistingDraft(v)) return true;
+            if (v && typeof v === 'object' && v.inputBoxRef && rt?.inlineUndo?.composerHasExistingDraft(v)) return true;
             dep = dep.next;
           }
         }
@@ -712,7 +712,7 @@ export function createTapWriteActions({
           items: buildSlashCommandItems(compactInfo),
         });
         if (isConversationActiveInDom(cid)) {
-          safeCall(() => window.__agClaudeUxBridge?.syncCompactVisualState?.(true));
+          safeCall(() => rt?.metricsQuota?.syncCompactVisualState?.(true));
         }
         return { ok: true, cascadeId: cid, mode: 'rpc' };
       } catch (err) {
@@ -721,7 +721,7 @@ export function createTapWriteActions({
     }
 
     const triggerFn =
-      typeof window !== 'undefined' ? window.__agClaudeUxBridge?.triggerConversationCompact : null;
+      rt?.metricsQuota?.triggerConversationCompact ?? globalThis.window?.__agyStudio?.triggerConversationCompact;
     if (typeof triggerFn !== 'function') {
       return { ok: false, error: 'compact_unavailable' };
     }
@@ -759,12 +759,7 @@ export function createTapWriteActions({
       return { ok: false, error: 'turbo_write_confirmation_required', globalPreset: globalPreset ?? null };
     }
 
-    const starter =
-      typeof rt?.hooks?.startNewChatInProjectById === 'function'
-        ? rt.hooks.startNewChatInProjectById
-        : typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.startNewChatInProjectById === 'function'
-          ? window.__agClaudeUxBridge.startNewChatInProjectById
-          : null;
+    const starter = rt?.projects?.startNewChatInProjectById ?? globalThis.window?.__agyStudio?.startNewChatInProjectById;
     if (!starter) {
       return { ok: false, error: 'create_not_supported' };
     }
@@ -842,9 +837,9 @@ export function createTapWriteActions({
     };
 
     try {
-      if (typeof rt?.hooks?.mutateRecentConversationAnnotation === 'function') {
-        const bindings = safeCall(() => rt.hooks.findSidebarBindings?.()) || null;
-        const ok = await rt.hooks.mutateRecentConversationAnnotation(cid, cleanPatch, bindings);
+      if (typeof rt?.sidebarRecents?.mutateRecentConversationAnnotation === 'function') {
+        const bindings = safeCall(() => rt?.sidebarRecents?.findSidebarBindings?.()) || null;
+        const ok = await rt?.sidebarRecents?.mutateRecentConversationAnnotation(cid, cleanPatch, bindings);
         if (ok) {
           flushSummaries(true);
           return { ok: true, cascadeId: cid, patch: safeResPatch };

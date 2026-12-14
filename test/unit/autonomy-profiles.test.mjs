@@ -761,6 +761,7 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
 
       // openMenu delegates cleanly to Studio Settings drawer, where Reset restores guarded preset & syncs opus-gate plugin
       const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+      window.__agyStudio = Object.freeze({ settings: settingsRt });
       try {
         autonomyPill.openMenu();
         const drawer = document.getElementById('agy-maga-settings-drawer');
@@ -775,6 +776,7 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
           'resetting autonomy profile via Studio Settings must sync activated managed plugins'
         );
       } finally {
+        delete window.__agyStudio;
         settingsRt.dispose();
       }
 

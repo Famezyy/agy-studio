@@ -92,7 +92,7 @@ test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed eval and
         } else if (
           method === 'Runtime.evaluate' &&
           (params.expression === 'window.__ag_watched_cascade_id || ""' ||
-            String(params.expression).startsWith('window.__ag_render_metrics'))
+            String(params.expression).startsWith('window.__agyStudio?.renderMetrics'))
         ) {
           replyRaw({ result: { result: { value: '' } } });
         } else if (method === 'Runtime.evaluate') {

@@ -18,7 +18,7 @@ function callGuidelinesRpc(method, payload = {}) {
     : Promise.resolve({ ok: false, error: 'rpc_unavailable' });
 }
 
-export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
+export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange } = {}) {
   let disposed = false, prevCid = '', prevBusy = null, barEl = null, chipBusy = false, handoffInFlight = false;
   let handoffFeedback = { cid: '', tone: '', text: '' };
   const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
@@ -26,7 +26,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const dismissedHandoffByCid = new Map(), dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
 
   const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
-  const getBridge = () => (typeof window !== 'undefined' ? window.__agClaudeUxBridge : null);
+  const getBridge = () => desktop ?? globalThis.window?.__agyStudio;
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
   const isMemoryEnabled = () => studioPrefs?.get?.()?.conversationMemoryEnabled !== false;
   const shouldSyncStatus = () => isEnabled() || isMemoryEnabled();
@@ -263,7 +263,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (!prevShouldSync && want && getActiveRouteCid()) fetchStatus(getActiveRouteCid(), true);
     prevShouldSync = want; syncChipBar(getActiveRouteCid(), getMainComposerBox(), isZhUi()); emitChange();
   });
-  const offContinueInNewChat = bindWindowEvent('agy:continue-in-new-chat', (ev) => { const c = String(ev?.detail?.cid || getActiveRouteCid() || '').trim(); if (!disposed && c) void executeHandoff({ cid: c }); });
   const offGuidelinesUpdated = bindWindowEvent('agy:guidelines-updated', () => { const c = getActiveRouteCid(); if (!disposed && c && shouldSyncStatus()) fetchStatus(c, true); });
 
   function read(snapshot) {
@@ -287,7 +286,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    offContinueInNewChat(); offGuidelinesUpdated(); offStudioPrefs?.();
+    offGuidelinesUpdated(); offStudioPrefs?.();
     handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedHandoffByCid.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
     handoffFeedback = { cid: '', tone: '', text: '' }; timers.clearAll(); removeBar();
   }

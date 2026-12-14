@@ -31,6 +31,15 @@ const skip = JSDOM ? false : 'jsdom not installed';
 
 const SRC = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
 
+const liveWindows = new Set();
+test.afterEach(() => {
+  for (const win of liveWindows) {
+    win.__agyStudio?.dispose();
+    win.close();
+  }
+  liveWindows.clear();
+});
+
 function mount(html, { modules = {}, dict = null } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${html}</body>`, {
     runScripts: 'outside-only',
@@ -38,6 +47,7 @@ function mount(html, { modules = {}, dict = null } = {}) {
     pretendToBeVisual: true
   });
   const { window } = dom;
+  liveWindows.add(window);
   const queue = new Map();
   let nextId = 1;
   window.requestAnimationFrame = (cb) => {
@@ -58,7 +68,7 @@ function mount(html, { modules = {}, dict = null } = {}) {
     }
   };
   const microtasks = () => new Promise((r) => setTimeout(r, 0));
-  return { window, doc: window.document, queue, cleanups, flushFrames, microtasks, close: () => window.close() };
+  return { window, doc: window.document, queue, cleanups, flushFrames, microtasks, close: () => { liveWindows.delete(window); window.close(); } };
 }
 
 const li = (text, status = 'pending') =>
@@ -367,7 +377,8 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
 
   const navBtn = h.doc.querySelector('button[data-testid="settings-nav-item-ClaudeUX"]');
   assert.ok(navBtn, 'UI Enhancements nav button injected into settings-sidebar');
-  assert.equal(navBtn.textContent.trim(), 'AGY Studio Settings', 'defaults to English');
+  assert.equal(navBtn.textContent.trim(), 'AGY Studio');
+  assert.equal(navBtn.getAttribute('aria-label'), 'AGY Studio Settings', 'defaults to English');
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'en');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), 'General');
   assert.equal(h.doc.getElementById('p-compound').textContent, 'Explored file, edited files');
@@ -380,12 +391,12 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.ok(panel && !panel.hidden, 'Anti-Claude settings host panel visible for MAGA mounting');
 
   /* Toggle Chinese UI localization ON via bridge -> translates native UI live & updates nav host */
-  const bridge = h.window.__agClaudeUxBridge;
-  assert.ok(bridge, '__agClaudeUxBridge exposed');
+  const bridge = h.window.__agyStudio;
+  assert.ok(bridge, '__agyStudio exposed');
   assert.equal(bridge.getState().modules.i18n, false, 'i18n off by default');
   assert.equal(bridge.setModule('i18n', true), true);
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
-  assert.equal(navBtn.textContent.trim(), 'AGY Studio 设置');
+  assert.equal(navBtn.getAttribute('aria-label'), 'AGY Studio 设置');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), '常规');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-Appearance"]').textContent.trim(), '外观');
   assert.equal(h.doc.getElementById('p-compound').textContent, '已探索文件、已编辑文件');
@@ -409,7 +420,7 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   /* Toggle Chinese UI localization back OFF -> restores native English UI & nav host live */
   bridge.setModule('i18n', false);
   assert.equal(h.doc.documentElement.getAttribute('data-ag-ux-lang'), 'en');
-  assert.equal(navBtn.textContent.trim(), 'AGY Studio Settings');
+  assert.equal(navBtn.getAttribute('aria-label'), 'AGY Studio Settings');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-General"]').textContent.trim(), 'General');
   assert.equal(h.doc.querySelector('button[data-testid="settings-nav-item-Appearance"]').textContent.trim(), 'Appearance');
   assert.equal(h.doc.getElementById('p-compound').textContent, 'Explored file, edited files');
@@ -591,9 +602,6 @@ test('context ring & quota popover: adds inline compact button and immediately c
     }
   };
 
-  h.window.__ag_render_metrics = function (payload) {
-    h.window.__ag_last_metrics = payload;
-  };
   h.window.__t.syncStepStream();
   await settle(h);
 
@@ -615,7 +623,7 @@ test('context ring & quota popover: adds inline compact button and immediately c
   });
 
   /* 1. High context before compact -> ring is red (crit), popover shows urgent ready compact button */
-  h.window.__ag_render_metrics(mkHighPayload('483k', 94, '1.9k'));
+  h.window.__agyStudio.renderMetrics(mkHighPayload('483k', 94, '1.9k'));
   const ring = h.doc.getElementById('ag-claude-ctx-ring');
   assert.ok(ring, 'context ring mounted');
   assert.equal(ring.getAttribute('data-level'), 'crit');
@@ -656,7 +664,7 @@ test('context ring & quota popover: adds inline compact button and immediately c
       }
     }
   };
-  h.window.__ag_render_metrics(mkHighPayload('481k', 94, '574'));
+  h.window.__agyStudio.renderMetrics(mkHighPayload('481k', 94, '574'));
   await settle(h);
 
   assert.equal(h.window.__t.detectCompactStatus('abcd-1234'), 'compacted');
@@ -677,7 +685,7 @@ test('context ring & quota popover: adds inline compact button and immediately c
       responseOutputTokens: '5178'
     }
   };
-  h.window.__ag_render_metrics(mkHighPayload('481k', 94, '574'));
+  h.window.__agyStudio.renderMetrics(mkHighPayload('481k', 94, '574'));
   await settle(h);
 
   assert.match(pop.textContent, /5\.2k \/ 512k/);
@@ -715,7 +723,7 @@ test('context ring & quota popover: adds inline compact button and immediately c
     { type: 14, status: 3, step: { case: 'userInput', value: { userResponse: '继续下一步' } } },
     { type: 15, status: 3, step: { case: 'plannerResponse', value: { response: '好的。' } } }
   );
-  h.window.__ag_render_metrics(mkHighPayload('35k', 7, '1k'));
+  h.window.__agyStudio.renderMetrics(mkHighPayload('35k', 7, '1k'));
   await settle(h);
 
   assert.equal(h.window.__t.detectCompactStatus('abcd-1234'), 'idle');
@@ -1217,6 +1225,8 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
   h.doc.querySelector('[data-ag-pm-close]').click();
 
   /* 4. Header Working guidelines trigger opens instructions fallback modal (or Studio Settings drawer when available) */
+  const settings = h.window.__agyStudio.settings, openDrawer = settings.openDrawer;
+  settings.openDrawer = undefined;
   view.querySelector('[data-ag-pd-open-guidelines]').click();
   await h.microtasks();
   const modal = h.doc.getElementById('ag-claude-project-modal');
@@ -1229,9 +1239,9 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
   assert.ok(savedPayload && savedPayload.instructions === 'Always output prices in CNY with tax breakdown.');
   assert.equal(h.doc.getElementById('ag-claude-project-modal'), null, 'modal closes cleanly after save');
   const openedTabs = [];
-  h.window.__agyStudioSettings = { openDrawer: (tab) => (openedTabs.push(tab), true) };
+  settings.openDrawer = (tab) => (openedTabs.push(tab), true);
   view.querySelector('[data-ag-pd-open-guidelines]').click();
-  assert.deepEqual(openedTabs, ['working-guidelines']); delete h.window.__agyStudioSettings;
+  assert.deepEqual(openedTabs, ['working-guidelines']); settings.openDrawer = openDrawer;
 
   /* 4b. Adding an extra local folder from the composer dropdown persists it in extraFolders & switches active folder */
   view.querySelector('[data-ag-pd-folder-toggle]').click();

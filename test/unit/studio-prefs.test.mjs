@@ -359,7 +359,7 @@ test('studio-prefs importConfig patches partial standalone JSON without resettin
 test('studio-prefs propagates host-write failures honestly across setHostPref, setStepStreamMode, resetAll and importConfig', async (t) => {
   const harness = setupDomHarness(t, async () => ({ ok: true }));
   let baseStepUnfold = false;
-  harness.dom.window.__agClaudeUxBridge = {
+  harness.dom.window.__agyStudio = {
     getState: () => ({ modules: { claudeUxStepUnfold: baseStepUnfold }, cjkFontScale: '95' }),
     setModule: (k, v) => {
       if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v);

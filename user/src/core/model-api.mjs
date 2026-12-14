@@ -4,7 +4,7 @@
  * (Legacy standalone #ag-claude-model-popover UI has been retired cleanly.)
  */
 export function createModelApi(rt) {
-  const { L, later, state, hooks } = rt;
+  const { L, later, state } = rt;
 
   const EFFORT_LABEL_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
   const EFFORT_NORM = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'XHigh', max: 'Max' };
@@ -204,7 +204,7 @@ export function createModelApi(rt) {
 
   function getReduxCascadeConfigData() {
     try {
-      const resolver = hooks.resolveProjectsStoreAndBindings;
+      const resolver = rt.projects?.resolveProjectsStoreAndBindings;
       const { store } = typeof resolver === 'function' ? resolver() : { store: null };
       if (!store || typeof store.getState !== 'function') return { store: null, st: null, cfgData: null };
       const st = store.getState();
@@ -721,7 +721,7 @@ export function createModelApi(rt) {
   function applyModelSelectionOption(api, targetOpt, orchestratorPlannerOpt) {
     if (!targetOpt) return;
     const isReduxFallback = Boolean(!api || api.isReduxFallback);
-    const resolveStore = hooks.resolveProjectsStoreAndBindings;
+    const resolveStore = rt.projects?.resolveProjectsStoreAndBindings;
     if (orchestratorPlannerOpt && orchestratorPlannerOpt.value !== undefined) {
       let calledNativeOrch = false;
       if (api && api.orchestratorPick && typeof api.orchestratorPick.select === 'function') {
@@ -917,7 +917,7 @@ export function createModelApi(rt) {
             }
             if (rolesChanged) {
               try { syncProjectDetailModelTrigger(); } catch {}
-              try { if (typeof hooks.scheduleSync === 'function') hooks.scheduleSync('composer'); } catch {}
+              try { if (typeof rt.scheduleSync === 'function') rt.scheduleSync('composer'); } catch {}
             }
           }
         })

@@ -438,7 +438,7 @@ test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar pro
     let baseStepUnfold = true;
     const events = [];
     dom.window.addEventListener('agy:sidebar-cap-prefs-changed', () => events.push('cap'));
-    dom.window.__agClaudeUxBridge = {
+    dom.window.__agyStudio = {
       getState: () => ({ modules: { claudeUxStepUnfold: baseStepUnfold } }),
       setModule: (k, v) => {
         if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v);
@@ -1030,7 +1030,7 @@ test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservat
     assert.match(ovView.querySelector('.ag-proj-summary')?.textContent || '', /11 个对话/);
     assert.match(ovView.querySelector('.ag-proj-summary')?.textContent || '', /1 运行中/);
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
   });
 });
@@ -1148,7 +1148,7 @@ test('sidebar 4/8 cap breaks 0->1 pinned display:none deadlock and transitions 0
     assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
     assert.ok(sbProjSec.querySelector('[data-ag-sbp-id="p-maga-c-1"]'), 'unpinned chat returns to sidebar projects list');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
   });
 });
@@ -1305,9 +1305,9 @@ test('sidebar hide-native-projects stays empty across multi-round virtual-list c
         },
         cancelLater: () => {},
         syncAttrTargetSet: () => {},
-        hooks: {
-          isSidebarProjectsCapActive: () => true,
-          syncSidebarProjects: () => {},
+        sidebarProjects: {
+          isCapActive: () => true,
+          sync: () => {},
         },
       },
       {

@@ -39,8 +39,8 @@ function normExecPath(p) {
 }
 
 export const SMOKE_CDP_EXPRESSION = `(() => {
-  const observerCount = window.__agyMagaKernel?.getStats?.()?.observerCount ?? null;
-  const isUsingKernel = window.__agClaudeUxKernelHooks?.isUsingKernel?.() ?? null;
+  const observerCount = window.__agyStudio?.kernel?.getStats?.()?.observerCount ?? null;
+  const isUsingKernel = window.__agyStudio?.isUsingKernel?.() ?? null;
   let ownHasCount = 0;
   const styleNodes = document.querySelectorAll(
     'style[data-maga-own], style[id*="maga"], style[id*="agy-"], style[id*="ag-claude"], style[id*="anti-claude"]'

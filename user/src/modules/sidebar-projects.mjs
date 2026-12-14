@@ -132,7 +132,7 @@ export function resolveSidebarProjectOrder(projects, snapshot = null, opts = {})
 }
 
 export function createSidebarProjectsModule(rt) {
-  const { FEAT, L, docRoot, state: rtState, frame, setLeafText, hooks } = rt;
+  const { FEAT, L, docRoot, state: rtState, frame, setLeafText } = rt;
 
   let lastSig = '';
   let lastAgeSig = '';
@@ -269,7 +269,7 @@ export function createSidebarProjectsModule(rt) {
     forceSortRefresh = true;
     lastSig = '';
     if (sortMenuOpen) renderSortMenu();
-    hooks.scheduleSidebarSync?.();
+    rt.sidebarRecents?.scheduleSidebarSync?.();
   }
 
   function isCapActive() {
@@ -389,7 +389,7 @@ export function createSidebarProjectsModule(rt) {
           usageFetchedAt = 0;
           lastSig = '';
           closeSortMenu();
-          hooks.scheduleSidebarSync?.();
+          rt.sidebarRecents?.scheduleSidebarSync?.();
         }
       });
       document.body.appendChild(menu);
@@ -488,7 +488,7 @@ export function createSidebarProjectsModule(rt) {
     if (!force && sig === usageFetchSig && now - usageFetchedAt < USAGE_CACHE_TTL_MS) return;
     if (usageInFlightSig === sig) return;
     usageInFlightSig = sig;
-    const activeId = hooks.getActiveCascadeId?.() || '';
+    const activeId = rt.metricsQuota?.getActiveCascadeId?.() || '';
     desktopRpc.studio.usage
       .get({ projectGroups, activeId, force })
       .then((res) => {
@@ -497,7 +497,7 @@ export function createSidebarProjectsModule(rt) {
         usageFetchSig = sig;
         usageFetchedAt = Date.now();
         lastSig = '';
-        hooks.scheduleSidebarSync?.();
+        rt.sidebarRecents?.scheduleSidebarSync?.();
       })
       .finally(() => {
         if (usageInFlightSig === sig) usageInFlightSig = '';
@@ -506,7 +506,7 @@ export function createSidebarProjectsModule(rt) {
 
   function remove() {
     closeSortMenu();
-    hooks.closeRecentRowMenu?.('sbp');
+    rt.sidebarRecents?.closeRecentRowMenu?.('sbp');
     renamingId = '';
     const el = typeof document !== 'undefined' ? document.getElementById('ag-claude-sidebar-projects') : null;
     if (el) el.remove();
@@ -519,10 +519,10 @@ export function createSidebarProjectsModule(rt) {
 
   function startInlineRename(id) {
     if (!id) return;
-    hooks.closeRecentRowMenu?.();
+    rt.sidebarRecents?.closeRecentRowMenu?.();
     renamingId = id;
     lastSig = '';
-    hooks.syncSidebarEnhancements?.();
+    rt.sidebarRecents?.syncSidebarEnhancements?.();
     frame?.(() => {
       const input =
         typeof document !== 'undefined'
@@ -546,10 +546,10 @@ export function createSidebarProjectsModule(rt) {
     renamingId = '';
     lastSig = '';
     if (commit && id && nextVal && nextVal !== orig) {
-      hooks.mutateRecentConversationAnnotation?.(id, { title: nextVal }, hooks.findSidebarBindings?.());
+      rt.sidebarRecents?.mutateRecentConversationAnnotation?.(id, { title: nextVal }, rt.sidebarRecents?.findSidebarBindings?.());
     }
-    hooks.syncSidebarEnhancements?.();
-    hooks.scheduleSidebarSync?.();
+    rt.sidebarRecents?.syncSidebarEnhancements?.();
+    rt.sidebarRecents?.scheduleSidebarSync?.();
   }
 
   function collectSectionsData(bindings, state, activeId, hasFocus) {
@@ -563,7 +563,7 @@ export function createSidebarProjectsModule(rt) {
     const projects = [];
     const folderToProjId = new Map();
     const decodePath = (u) => {
-      if (hooks.decodeFileUriToPath) return hooks.decodeFileUriToPath(u);
+      if (rt.projects?.decodeFileUriToPath) return rt.projects?.decodeFileUriToPath(u);
       const s = String(u || '').trim();
       if (!s) return '';
       if (!/^file:\/\//i.test(s)) return s;
@@ -617,13 +617,13 @@ export function createSidebarProjectsModule(rt) {
     }
 
     const standaloneChats = [];
-    const protoSec = (ts) => (hooks.protoSeconds ? hooks.protoSeconds(ts) : Number(ts?.seconds ?? ts ?? 0) || 0);
+    const protoSec = (ts) => (rt.sidebarRecents?.protoSeconds ? rt.sidebarRecents?.protoSeconds(ts) : Number(ts?.seconds ?? ts ?? 0) || 0);
 
     for (const [cid, summary] of Object.entries(summaries)) {
-      if (!summary || !hooks.isSidebarVisibleSummary?.(cid, summary, state)) continue;
-      if (hooks.isSummaryPinned?.(cid, summary, state)) continue;
+      if (!summary || !rt.sidebarRecents?.isSidebarVisibleSummary?.(cid, summary, state)) continue;
+      if (rt.sidebarRecents?.isSummaryPinned?.(cid, summary, state)) continue;
 
-      const status = hooks.classifySidebarConversation?.(cid, summary, state, activeId, hasFocus) || null;
+      const status = rt.sidebarRecents?.classifySidebarConversation?.(cid, summary, state, activeId, hasFocus) || null;
       const rawTitle = (summary.annotations && summary.annotations.title) || summary.summary;
       const isLiveOrActiveUntitled =
         !rawTitle &&
@@ -675,7 +675,7 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function renderSideNodes(item, nowSec, kh, doc) {
-    const age = hooks.formatRelativeAge ? hooks.formatRelativeAge(item.updatedAt, nowSec) : '';
+    const age = rt.sidebarRecents?.formatRelativeAge ? rt.sidebarRecents?.formatRelativeAge(item.updatedAt, nowSec) : '';
     if (item.status && item.status.kind === 'pending') {
       return [kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(item.status.subkind, doc))];
     }
@@ -689,7 +689,7 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function renderCollapsedProjBadgeNodes(p, kh, doc) {
-    const st = hooks.pickDominantRunningSubkind ? summarizeChatStatuses(p.chats, hooks.pickDominantRunningSubkind) : p.allStatus;
+    const st = rt.sidebarRecents?.pickDominantRunningSubkind ? summarizeChatStatuses(p.chats, rt.sidebarRecents?.pickDominantRunningSubkind) : p.allStatus;
     const parts = [];
     if (st.pending > 0) {
       parts.push(kh('span', { className: 'ag-claude-folder-badge', 'data-kind': 'pending' }, iconPendingGlyph(st.pendingSubkind, doc), kh('span', null, String(st.pending))));
@@ -713,7 +713,7 @@ export function createSidebarProjectsModule(rt) {
     const parts = [base];
     if (st.pending > 0) parts.push(L(`${st.pending} 个待确认`, `${st.pending} pending`));
     if (st.unread > 0) parts.push(L(`${st.unread} 条未读`, `${st.unread} unread`));
-    if (runningItems.length) parts.push((hooks.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L));
+    if (runningItems.length) parts.push((rt.sidebarRecents?.formatRunningBreakdownTooltip || formatRunningBreakdownTooltip)(runningItems, L));
     return parts.join('\n');
   }
 
@@ -730,11 +730,11 @@ export function createSidebarProjectsModule(rt) {
   function renderRowEl(it, activeId, nowSec, indented, kh, doc) {
     const isAct = it.id === activeId;
     const isRenaming = Boolean(renamingId && renamingId === it.id);
-    const wtBranch = hooks.getConversationBranchBadge?.(it.id) || '';
+    const wtBranch = rt.projects?.getConversationBranchBadge?.(it.id) || '';
     const sideNodes = renderSideNodes(it, nowSec, kh, doc);
     const tipParts = [it.title];
     if (it.status && it.status.kind === 'running') {
-      tipParts.push((hooks.formatRunningStatusTooltip || formatRunningStatusTooltip)(it.status, L));
+      tipParts.push((rt.sidebarRecents?.formatRunningStatusTooltip || formatRunningStatusTooltip)(it.status, L));
     } else if (it.status && it.status.kind === 'unread') {
       tipParts.push(L('未读对话', 'Unread conversation'));
     }
@@ -805,10 +805,10 @@ export function createSidebarProjectsModule(rt) {
     const statusDigest = (st) => (st ? `${st.pending}:${st.pendingSubkind || ''}:${st.running}:${st.runningSubkind || ''}:${st.unread}` : '0::0::0');
     const ageById = new Map(), ageParts = [];
     const makeRowSig = (c) => {
-      const age = c.status && c.status.kind !== 'unread' ? '' : (hooks.formatRelativeAge ? hooks.formatRelativeAge(c.updatedAt, nowSec) : '');
+      const age = c.status && c.status.kind !== 'unread' ? '' : (rt.sidebarRecents?.formatRelativeAge ? rt.sidebarRecents?.formatRelativeAge(c.updatedAt, nowSec) : '');
       if (age) ageById.set(c.id, age);
       ageParts.push(`${c.id}=${age}`);
-      return `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${age ? 1 : 0}:${renamingId === c.id ? 1 : 0}:${i18nBit}`;
+      return `${c.id}:${c.title}:${rt.projects?.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${age ? 1 : 0}:${renamingId === c.id ? 1 : 0}:${i18nBit}`;
     };
     const projSigMap = new Map(), projSigParts = [];
     for (const p of allocated.items) {
@@ -1065,7 +1065,7 @@ export function createSidebarProjectsModule(rt) {
       remove();
       return false;
     }
-    const { host: sbParent, container: sbGrand } = hooks.getSidebarListHost?.(bindings.sidebar) || {};
+    const { host: sbParent, container: sbGrand } = rt.sidebarRecents?.getSidebarListHost?.(bindings.sidebar) || {};
     if (!sbParent || !sbGrand) {
       remove();
       return false;
@@ -1146,7 +1146,7 @@ export function createSidebarProjectsModule(rt) {
           publishSidebarProjectState({ notify: false });
           try { window.__agRemoteTap?.notifyProjectOrderChanged?.(); } catch {}
           lastSig = '';
-          hooks.scheduleSidebarSync?.();
+          rt.sidebarRecents?.scheduleSidebarSync?.();
         };
         const patchOrResync = () => { if (!applyLocalTogglePatch(sec)) resync(); };
         const hit = (sel) => t.closest(sel);
@@ -1162,15 +1162,15 @@ export function createSidebarProjectsModule(rt) {
           return patchOrResync();
         }
         if (hit('[data-ag-sbp-sort-refresh]')) { stop(); closeSortMenu(); forceSortRefresh = true; usageFetchedAt = 0; return resync(); }
-        if ((el = hit('[data-ag-sbp-sort-toggle]'))) { stop(); hooks.closeRecentRowMenu?.(); return toggleSortMenu(el); }
-        if (hit('[data-ag-sbp-new-proj]')) { stop(); closeSortMenu(); hooks.closeRecentRowMenu?.(); return hooks.triggerNativeNewProject?.(); }
+        if ((el = hit('[data-ag-sbp-sort-toggle]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); return toggleSortMenu(el); }
+        if (hit('[data-ag-sbp-new-proj]')) { stop(); closeSortMenu(); rt.sidebarRecents?.closeRecentRowMenu?.(); return rt.projects?.triggerNativeNewProject?.(); }
         if (hit('[data-ag-sbp-new-chat]')) {
-          stop(); closeSortMenu(); hooks.closeRecentRowMenu?.();
-          if (rtState.projectsViewOpen) hooks.closeProjectsView?.();
-          return hooks.triggerNewConversationFromSidebar?.(hooks.findSidebarBindings?.() || bindings);
+          stop(); closeSortMenu(); rt.sidebarRecents?.closeRecentRowMenu?.();
+          if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
+          return rt.sidebarRecents?.triggerNewConversationFromSidebar?.(rt.sidebarRecents?.findSidebarBindings?.() || bindings);
         }
-        if ((el = hit('[data-ag-sbp-proj-new]'))) { stop(); hooks.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-new'); if (pid) hooks.startNewChatInProjectById?.(pid); return; }
-        if ((el = hit('[data-ag-sbp-proj-open]'))) { stop(); hooks.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-open'); if (pid && FEAT.projects) hooks.openProjectsView?.(pid); return; }
+        if ((el = hit('[data-ag-sbp-proj-new]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-new'); if (pid) rt.projects?.startNewChatInProjectById?.(pid); return; }
+        if ((el = hit('[data-ag-sbp-proj-open]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); const pid = el.getAttribute('data-ag-sbp-proj-open'); if (pid && FEAT.projects) rt.projects?.openProjectsView?.(pid); return; }
         if ((el = hit('[data-ag-sbp-proj-toggle]'))) {
           stop();
           const pid = el.getAttribute('data-ag-sbp-proj-toggle');
@@ -1185,11 +1185,11 @@ export function createSidebarProjectsModule(rt) {
         if ((el = hit('[data-ag-sbp-more-proj]'))) { stop(); const pid = el.getAttribute('data-ag-sbp-more-proj'); if (pid) { expandedProjectIds.add(pid); patchOrResync(); } return; }
         if ((el = hit('[data-ag-sbp-less-proj]'))) { stop(); const pid = el.getAttribute('data-ag-sbp-less-proj'); if (pid) { expandedProjectIds.delete(pid); patchOrResync(); } return; }
         if (hit('[data-ag-sbp-more-chats]')) { stop(); standaloneLimit += 20; return patchOrResync(); }
-        if ((el = hit('[data-ag-sbp-pin]'))) { stop(); hooks.closeRecentRowMenu?.(); return hooks.mutateRecentConversationAnnotation?.(el.getAttribute('data-ag-sbp-pin'), { pinned: true }, hooks.findSidebarBindings?.() || bindings); }
+        if ((el = hit('[data-ag-sbp-pin]'))) { stop(); rt.sidebarRecents?.closeRecentRowMenu?.(); return rt.sidebarRecents?.mutateRecentConversationAnnotation?.(el.getAttribute('data-ag-sbp-pin'), { pinned: true }, rt.sidebarRecents?.findSidebarBindings?.() || bindings); }
         if ((el = hit('[data-ag-sbp-menu]'))) {
           stop(); closeSortMenu();
           const item = itemsById.get(el.getAttribute('data-ag-sbp-menu')), r = el.getBoundingClientRect();
-          if (item) hooks.openRecentRowMenu?.(item, r.right + 4, r.bottom + 4, 'sbp');
+          if (item) rt.sidebarRecents?.openRecentRowMenu?.(item, r.right + 4, r.bottom + 4, 'sbp');
           return;
         }
         if (hit('[data-ag-sbp-rename-input]')) { ev.stopPropagation(); return; }
@@ -1197,10 +1197,10 @@ export function createSidebarProjectsModule(rt) {
           if (Date.now() - lastDragEndTs < 260) return;
           const cid = el.getAttribute('data-ag-sbp-id');
           if (renamingId && renamingId === cid) return;
-          hooks.closeRecentRowMenu?.();
-          if (rtState.projectsViewOpen) hooks.closeProjectsView?.();
-          hooks.navigateSidebarConversation?.(cid, hooks.findSidebarBindings?.() || bindings);
-          hooks.scheduleSidebarSync?.();
+          rt.sidebarRecents?.closeRecentRowMenu?.();
+          if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
+          rt.sidebarRecents?.navigateSidebarConversation?.(cid, rt.sidebarRecents?.findSidebarBindings?.() || bindings);
+          rt.sidebarRecents?.scheduleSidebarSync?.();
         }
       });
 
@@ -1212,7 +1212,7 @@ export function createSidebarProjectsModule(rt) {
         const item = itemsById.get(cid);
         if (!item) return;
         ev.preventDefault(); ev.stopPropagation(); closeSortMenu();
-        hooks.openRecentRowMenu?.(item, ev.clientX + 2, ev.clientY + 2, 'sbp');
+        rt.sidebarRecents?.openRecentRowMenu?.(item, ev.clientX + 2, ev.clientY + 2, 'sbp');
       });
 
       sec.addEventListener('dragstart', (ev) => {
@@ -1222,7 +1222,7 @@ export function createSidebarProjectsModule(rt) {
         const cid = row.getAttribute('data-ag-sbp-id');
         if (!cid || (renamingId && renamingId === cid)) { ev.preventDefault(); return; }
         const item = itemsById.get(cid);
-        hooks.attachConversationDragTransfer?.(ev.dataTransfer, cid, (item && item.title) || row.getAttribute('data-ag-sbp-title') || '');
+        rt.sidebarRecents?.attachConversationDragTransfer?.(ev.dataTransfer, cid, (item && item.title) || row.getAttribute('data-ag-sbp-title') || '');
         row.setAttribute('data-dragging', 'true');
       });
 
@@ -1241,9 +1241,9 @@ export function createSidebarProjectsModule(rt) {
         const row = ev.target?.closest?.('[data-ag-sbp-id]');
         if (row && (ev.key === 'Enter' || ev.key === ' ')) {
           ev.preventDefault();
-          if (rtState.projectsViewOpen) hooks.closeProjectsView?.();
-          hooks.navigateSidebarConversation?.(row.getAttribute('data-ag-sbp-id'), hooks.findSidebarBindings?.() || bindings);
-          hooks.scheduleSidebarSync?.();
+          if (rtState.projectsViewOpen) rt.projects?.closeProjectsView?.();
+          rt.sidebarRecents?.navigateSidebarConversation?.(row.getAttribute('data-ag-sbp-id'), rt.sidebarRecents?.findSidebarBindings?.() || bindings);
+          rt.sidebarRecents?.scheduleSidebarSync?.();
         }
       });
 
@@ -1282,8 +1282,8 @@ export function createSidebarProjectsModule(rt) {
     lastSig = '';
     publishSidebarProjectState({ cap: readCapPrefs() });
     if (sortMenuOpen) renderSortMenu();
-    hooks.scheduleSidebarSync?.();
-    hooks.syncSidebarHideNativeProjects?.();
+    rt.sidebarRecents?.scheduleSidebarSync?.();
+    rt.sidebarRecents?.syncSidebarHideNativeProjects?.();
   };
   const onProjectsUsageUpdated = (e) => {
     const next = e?.detail?.byProject;
@@ -1292,7 +1292,7 @@ export function createSidebarProjectsModule(rt) {
     usageFetchedAt = Date.now();
     if (readSortPrefs().sortMode === 'usage') {
       lastSig = '';
-      hooks.scheduleSidebarSync?.();
+      rt.sidebarRecents?.scheduleSidebarSync?.();
     }
   };
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -1368,7 +1368,7 @@ export function createSidebarProjectsModule(rt) {
       window.__agRemoteTap?.notifyProjectOrderChanged?.();
     } catch {}
     lastSig = '';
-    hooks.scheduleSidebarSync?.();
+    rt.sidebarRecents?.scheduleSidebarSync?.();
     return {
       ok: true,
       projectKey: pid,

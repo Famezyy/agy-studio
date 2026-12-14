@@ -20,7 +20,7 @@ import {
 } from '../../studio/shared/rpc-client.mjs';
 import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
 import { renderL2Models, renderL3ModelsTheme } from '../../studio/modules/settings/views.mjs';
-import { createCustomRuntime, RUNTIME_HOOK_KEYS } from '../../user/src/core/runtime-ctx.mjs';
+import { createCustomRuntime } from '../../user/src/core/runtime-ctx.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -197,30 +197,17 @@ test('rpc-client: fail-soft on missing bridge, sync throw & async rejection, plu
   });
 });
 
-test('rt.hooks freeze & key-count ratchet (cannot exceed 79 keys)', () => {
-  const ctxSrc = fs.readFileSync(path.join(REPO, 'user', 'src', 'core', 'runtime-ctx.mjs'), 'utf8');
-  const entrySrc = fs.readFileSync(path.join(REPO, 'user', 'src', 'entry.mjs'), 'utf8');
-  assert.match(ctxSrc, /@typedef\s+\{Object\}\s+RuntimeHooks/);
-  assert.match(entrySrc, /Object\.freeze\(hooks\)/);
-
+test('desktop preferences call module instances directly and schedule the kernel once', () => {
   const rt = createCustomRuntime({ modules: {} });
-  assert.equal(Object.isSealed(rt.hooks), true, 'rt.hooks must be sealed to prevent undeclared hook proliferation');
-
-  const hookKeys = Object.keys(rt.hooks);
-  assert.ok(hookKeys.length <= 79, `rt.hooks key count ratchet violated: ${hookKeys.length} > 79`);
-  assert.deepEqual(hookKeys, [...RUNTIME_HOOK_KEYS]);
-
-  assert.throws(
-    () => {
-      rt.hooks.undeclaredDynamicHook = () => {};
-    },
-    TypeError,
-    'adding an undeclared key onto rt.hooks must fail'
-  );
-
-  // Documented keys remain writable until entry.mjs calls Object.freeze(hooks)
-  rt.hooks.scheduleSync = () => 'ok';
-  assert.equal(rt.hooks.scheduleSync(), 'ok');
+  assert.equal('hooks' in rt, false);
+  const calls = [];
+  rt.kernel = { markDirty: (...args) => calls.push(args) };
+  rt.i18n = { applyUiI18nState: (value) => calls.push(value) };
+  rt.setModuleOverride('i18n', 'i18n', true);
+  assert.deepEqual(calls, [true, [['all'], true]]);
+  rt.state.disposed = true;
+  rt.scheduleSync();
+  assert.equal(calls.length, 2);
 });
 
 test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestrator3dStyle & motionLevel-derived Effort motion', async () => {

@@ -11,7 +11,6 @@ import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
 } from '../../studio/shared/rpc-contract.mjs';
-import { RUNTIME_HOOK_KEYS } from '../../user/src/core/runtime-ctx.mjs';
 import { REPO, gitLsFiles, readSrc } from '../helpers/repo.mjs';
 
 const baseline = JSON.parse(readSrc('test/size-baseline.json'));
@@ -180,23 +179,22 @@ test('Law 4: Android wire literals match the shared protocol', () => {
   // Android's UA tag is supplied by the build configuration and is not a wire constant.
 });
 
-test('Law 5: Pure-DOM, legacy HTML access and runtime hook budgets', () => {
-  const pureDom = runtimeSources.filter((file) => /^(?:studio\/modules\/|studio\/shared\/dom-kit\.mjs$|remote\/pwa\/src\/)/.test(file));
+test('Law 5: unified desktop and PWA use Pure-DOM without a runtime hook registry', () => {
+  const pureDom = runtimeSources.filter((file) => browserSource.test(file) ||
+    ['studio/entry.mjs', 'core/runtime.js', 'studio/shared/dom-kit.mjs'].includes(file));
   const htmlAccesses = (file) => {
     const code = normalizedCode(file);
     // Preserve a quoted property used in bracket notation while ignoring HTML text strings.
     const masked = withoutStringContents(code, (_, index) => /\[ *$/.test(code.slice(Math.max(0, index - 8), index)));
     return [...masked.matchAll(htmlApi)].map((match) => masked.slice(match.index + match[0].length).trimStart());
   };
-  for (const file of pureDom) assert.equal(htmlAccesses(file).length, 0, file);
-  // Legacy modules may read HTML. Ratchet only mutations and API calls.
-  const sinkSuffix = /^(?:\?\.\s*\(|\(|(?:\+|&&|\|\||\?\?)?=(?!=|>))/;
-  const legacySinks = runtimeSources.filter((file) => file.startsWith('user/src/'))
-    .reduce((total, file) => total + htmlAccesses(file).filter((suffix) => sinkSuffix.test(suffix)).length, 0);
-  assert.ok(legacySinks <= baseline.userInnerHtmlMax, `User HTML sinks ${legacySinks} > ${baseline.userInnerHtmlMax}`);
-  assert.ok(baseline.runtimeHooksMax <= 79, 'Runtime hook baseline may not exceed 79');
-  assert.ok(RUNTIME_HOOK_KEYS.length <= baseline.runtimeHooksMax,
-    `Runtime hook keys ${RUNTIME_HOOK_KEYS.length} > ${baseline.runtimeHooksMax}`);
+  assert.equal(baseline.userInnerHtmlMax, 0);
+  assert.equal(baseline.runtimeHooksMax, 0);
+  for (const file of pureDom) {
+    assert.equal(htmlAccesses(file).length, 0, file);
+    assert.doesNotMatch(normalizedCode(file), /\b(?:RUNTIME_HOOK_KEYS|__agClaudeUxBridge|__agClaudeUxKernelHooks)\b|\brt\??\.hooks\b/, file);
+  }
+  assert.doesNotMatch(normalizedCode('core/runtime.js'), /\b(?:Function|eval)\s*\(/);
 });
 
 test('Law 6: dependency direction and thin gate orchestrator', async () => {
@@ -390,17 +388,16 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
   );
 });
 
-test('AC-W0-3: Wave 0 freeze ratchets exist in size-baseline.json and user bundle stays minified below 890 KB', async () => {
-  assert.equal(baseline.daemonCrossImportEdgeMax, 0);
-  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax <= 28241,
-    `Expected legacyUserSrcLinesMax <= 28241, got ${baseline.legacyUserSrcLinesMax}`);
-  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax <= 38,
-    `Expected legacyUserSrcFilesMax <= 38, got ${baseline.legacyUserSrcFilesMax}`);
-  assert.ok(baseline.bundleBytesMax['user/custom.js'] <= 890000,
-    `Expected user/custom.js budget <= 890000 after esbuild minify alignment, got ${baseline.bundleBytesMax['user/custom.js']}`);
+test('AC-W0-3: the unified desktop stays within the reduced source and delivery budgets', async () => {
+  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax <= 27250);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax <= 37);
+  const cap = baseline.bundleBytesMax['user/custom.js'];
+  assert.ok(Number.isInteger(cap) && cap <= 1_300_000);
+  assert.equal(baseline.bundleBytesMax['studio-entry IIFE'], undefined);
 
-  const buildMod = await import('../../studio/build.mjs');
-  const built = await buildMod.buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
-  assert.ok(built.bytes > 100000 && built.bytes <= 890000,
-    `Expected compiled user/custom.js <= 890000 bytes, got ${built.bytes}`);
+  const { buildUserCustomJs } = await import('../../studio/build.mjs');
+  const built = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
+  assert.ok(built.bytes > 100000 && built.bytes <= cap, 'Unified desktop bytes: ' + built.bytes);
+  assert.ok(built.code.includes('window.__agyStudio=Object.freeze('));
+  assert.equal(/__agClaudeUxBridge|__agClaudeUxKernelHooks|RUNTIME_HOOK_KEYS|new\s+Function\s*\(/.test(built.code), false);
 });

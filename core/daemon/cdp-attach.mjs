@@ -294,7 +294,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (payload.transientError) {
       if (force && payload.cachedPayload) {
         await evalInHostContext(
-          `window.__ag_render_metrics && window.__ag_render_metrics(${JSON.stringify(payload.cachedPayload)})`,
+          `window.__agyStudio?.renderMetrics(${JSON.stringify(payload.cachedPayload)})`,
           false
         ).catch(() => {});
       }
@@ -303,7 +303,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (!force && payload.sig && payload.sig === entry.lastMetricsSig) return;
     entry.lastMetricsSig = payload.sig || '';
     await evalInHostContext(
-      `window.__ag_render_metrics && window.__ag_render_metrics(${JSON.stringify(payload)})`,
+      `window.__agyStudio?.renderMetrics(${JSON.stringify(payload)})`,
       false
     ).catch(() => {});
   };
@@ -448,7 +448,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         ? ` && window.__ag_rpc_session_id === ${JSON.stringify(entry.rpcSessionId)}`
         : '';
     const probe = await evalInHostContext(
-      `Boolean(document.getElementById("ag-custom-fonts"))${sessionCheck} && (!${needCustomCss} || Boolean(document.getElementById("antigravity-user-custom-style"))) && (!${needStudioCssReady} || window.__ag_studio_css_ready === true) && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted))`,
+      `Boolean(document.getElementById("ag-custom-fonts"))${sessionCheck} && (!${needCustomCss} || Boolean(document.getElementById("antigravity-user-custom-style"))) && (!${needStudioCssReady} || window.__ag_studio_css_ready === true) && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted && window.__agyStudio?.isUsingKernel()))`,
       true
     ).catch(() => null);
     if (probe?.result?.result?.value === false) {

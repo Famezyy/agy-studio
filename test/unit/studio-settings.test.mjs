@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
-import { createStudioSettingsRuntime } from '../../studio/modules/studio-settings.mjs';
+import { createSettingsHostModule, createStudioSettingsRuntime } from '../../studio/modules/studio-settings.mjs';
 import {
   handleRemoteSettingsClick,
   handleRemoteSettingsInput,
@@ -20,7 +20,6 @@ import { renderL3AutoCompact, renderL3OpusGate } from '../../studio/modules/sett
 import { renderL2WorkingGuidelines } from '../../studio/modules/settings/views-guidelines.mjs';
 import { renderL2Workspace } from '../../studio/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
-import { createSettingsHostModule } from '../../user/src/modules/settings-host.mjs';
 import { createProjectDetailView } from '../../user/src/modules/projects/detail-view.mjs';
 
 const GLOBALS = ['window', 'document', 'location', 'localStorage', 'navigator', 'CustomEvent', 'MouseEvent', 'KeyboardEvent', 'Element', 'HTMLElement'];
@@ -893,7 +892,7 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
   );
   const { doc, dom } = env;
   // Active workspace in the desktop window is /proj/A
-  dom.window.__agClaudeUxBridge = {
+  dom.window.__agyStudio = {
     resolveActiveConversationContext: () => ({ repoRoot: '/proj/A' }),
   };
 
@@ -1001,7 +1000,7 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
 
   try {
     // 1. Clicking Working guidelines in detail-view for /proj/B calls openDrawer('working-guidelines', { repoRoot: '/proj/B' })
-    dom.window.__agyStudioSettings = {
+    dom.window.__agyStudio.settings = {
       openDrawer(view, opts) {
         detailOpenCalls.push({ view, opts });
         return rt.openDrawer(view, opts);

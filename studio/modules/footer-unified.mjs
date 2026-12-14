@@ -13,9 +13,9 @@
 import { OWN_FOOTER_PILL_IDS, OWN_ROW1_PILL_IDS, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi } from '../core/env.mjs';
 import { createSplitSettleScheduler, getActiveSplitTransitionEl } from '../core/kernel.mjs';
-import { installMetricsBus, renderSpeedSlots } from '../core/metrics-bus.mjs';
+import { renderSpeedSlots } from '../core/metrics-bus.mjs';
 
-export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
+export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   let disposed = false;
   let footerResizeObs = null;
   let resizeRafId = 0;
@@ -23,40 +23,12 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   const observedWidths = new WeakMap();
   const layoutSigCache = new WeakMap();
   let gapPxCache = new WeakMap();
-  let wrappedEnsureMetricsPill = null;
-  let metricsBusCleanup = null;
-
   const speedActivity = {
     running: false,
     coolUntil: 0,
     lastMetricsText: '',
     lastCid: '',
   };
-
-  function wrapEnsureMetricsPillOnce() {
-    if (typeof window === 'undefined') return;
-    const cur = window.__ag_ensure_metrics_pill_fn;
-    if (typeof cur !== 'function' || cur === wrappedEnsureMetricsPill) return;
-    const orig = cur.__agyOrigEnsure || cur;
-    const wrapped = function (...args) {
-      const pill = orig.apply(this, args);
-      if (!disposed && pill) {
-        markOwn(pill);
-        const footer = document.querySelector('#antigravity\\.agentSidePanelInputBox .agy-composer-footer')
-          || document.querySelector('.agy-composer-footer');
-        const leftGroup = footer?.children?.[0];
-        if (leftGroup && pill.parentElement !== leftGroup) {
-          leftGroup.appendChild(pill);
-        }
-        setAttr(pill, 'data-ag-row-mode', 'middle');
-        if (footer) setAttr(footer, 'data-ag-row-mode', 'middle');
-      }
-      return pill;
-    };
-    wrapped.__agyOrigEnsure = orig;
-    wrappedEnsureMetricsPill = wrapped;
-    window.__ag_ensure_metrics_pill_fn = wrapped;
-  }
 
   const splitSettle = createSplitSettleScheduler(() => { sync(); repositionOpenQuotaPopover(); }, () => disposed);
 
@@ -115,18 +87,8 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   function simplifyPopoverReset(pop, ratioText) {
     if (!pop || !ratioText) return;
     const firstReset = pop.querySelector(':scope > .ag-qp-item .ag-qp-reset');
-    if (firstReset) setLeafText(firstReset, ratioText);
-  }
-
-  let lastRatioText = '';
-  let lastCtxCid = '';
-  const onQuotaPopRendered = () => {
-    if (disposed || !lastRatioText) return;
-    const pop = document.getElementById('ag-claude-quota-popover');
-    if (pop) simplifyPopoverReset(pop, lastRatioText);
-  };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:quota-popover-rendered', onQuotaPopRendered);
+    // The popover also reports output tokens. Only repair a stale ratio.
+    if (firstReset && !firstReset.textContent.startsWith(ratioText)) setLeafText(firstReset, ratioText);
   }
 
   const ga = (el, a) => el?.getAttribute?.(a) || '';
@@ -350,7 +312,6 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       ring,
       pop,
       ovCtxCard,
-      activeCid,
       ratioText,
       isCompacting,
       compactingAttr: isCompacting ? '1' : '0',
@@ -365,14 +326,8 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
   function writeContextData(ctx) {
     if (!ctx || !ctx.ring) return;
-    const { ring, pop, ovCtxCard, activeCid, ratioText, isCompacting, compactingAttr, fullText, tightText, hasRatio, hasTight, tier, compactionCount } = ctx;
+    const { ring, pop, ovCtxCard, ratioText, isCompacting, compactingAttr, fullText, tightText, hasRatio, hasTight, tier, compactionCount } = ctx;
     markOwn(ring);
-    if (activeCid !== lastCtxCid) {
-      lastCtxCid = activeCid;
-      lastRatioText = '';
-    }
-    lastRatioText = ratioText;
-
     const ratioSpan = ensureSpan(ring, 'agy-ctx-ratio');
     const fullSpan = ensureSpan(ratioSpan, 'agy-ctx-full');
     const tightSpan = ensureSpan(ratioSpan, 'agy-ctx-tight');
@@ -575,27 +530,11 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
   function write(snapshot = null, planArg = undefined) {
     if (disposed) return;
-    wrapEnsureMetricsPillOnce();
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     writeSpeedCapsule(plan.speedData);
     writeContextData(plan.contextData);
     writeFootersLayout(plan.layoutData);
-  }
-
-  function mount() {
-    if (disposed || metricsBusCleanup) return;
-    if (typeof window !== 'undefined' && window.__ag_metrics_ro) {
-      try { window.__ag_metrics_ro.disconnect(); } catch {}
-      window.__ag_metrics_ro = null;
-      window.__ag_metrics_ro_target = null;
-      window.__ag_metrics_ro_observed = null;
-    }
-    metricsBusCleanup = installMetricsBus({
-      onMetrics: () => {
-        if (!disposed) kernel?.markDirty('metrics', true);
-      },
-    });
   }
 
   function sync() {
@@ -606,15 +545,6 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    metricsBusCleanup?.();
-    metricsBusCleanup = null;
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:quota-popover-rendered', onQuotaPopRendered);
-    }
-    if (wrappedEnsureMetricsPill && window.__ag_ensure_metrics_pill_fn === wrappedEnsureMetricsPill) {
-      window.__ag_ensure_metrics_pill_fn = wrappedEnsureMetricsPill.__agyOrigEnsure;
-    }
-    wrappedEnsureMetricsPill = null;
     if (resizeRafId) {
       cancelAnimationFrame(resizeRafId);
       resizeRafId = 0;
@@ -652,7 +582,6 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
   return {
     topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'],
-    mount,
     read,
     write,
     sync,

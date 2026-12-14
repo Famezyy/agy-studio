@@ -713,7 +713,7 @@ test('AGY Desktop convo.project.state: sidebar-projects control, remote-tap invo
       state: { disposed: false },
       escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
       frame: (fn) => setTimeout(fn, 0),
-      hooks: {
+      sidebarRecents: {
         getSidebarListHost: (sb) => ({ host: sb?.parentElement, container: sb?.parentElement?.parentElement }),
         isSidebarVisibleSummary: () => true,
         isSummaryPinned: () => false,

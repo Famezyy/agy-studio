@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { fixtureProfile, listenLocal, respond, themeLocale, usageHistory } from './harness-common.mjs';
 import http from 'node:http';
 import path from 'node:path';
-import { buildStudioBundle, buildUserCustomJs, CSS_BEGIN, CSS_END, REPO_ROOT, stripBlock } from '../../studio/build.mjs';
+import { buildStudioBundle, CSS_BEGIN, CSS_END, REPO_ROOT, stripBlock } from '../../studio/build.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
 
@@ -480,8 +480,6 @@ try{history.replaceState(null,'','/c/'+encodeURIComponent(F.cid)+(F.subagents?'?
 try{localStorage.clear();if(F.quotaGroups.length)localStorage.setItem('ag_claude_ux_quota_cache_v1',JSON.stringify({tierName:'Ultra',accountKey:'e2e-tester',groups:F.quotaGroups}));}catch{}
 const rpcLog=[];window.__e2eRpcLog=rpcLog;window.__e2eCleanups=[];
 window.__ag_last_metrics=F.metrics;
-window.__ag_ensure_metrics_pill_fn=()=>document.getElementById('ag-live-metrics-pill');
-window.__ag_render_metrics=function(payload){window.__ag_last_metrics=payload;const pill=document.getElementById('ag-live-metrics-pill'),txt=document.getElementById('ag-live-metrics-text');if(!pill)return;if(typeof window.__agyStudioMetricsRenderer==='function'){window.__agyStudioMetricsRenderer(payload,pill,txt,Boolean(payload&&payload.hasData));return;}if(payload&&payload.hasData){pill.style.display='';if(txt&&F.speedText)txt.textContent=F.speedText;}else{pill.style.display='none';}};
 window.__agRequestMetrics=()=>{};
 let prefs=structuredClone(F.studioPrefs);
 let customWallpaperDataUrl='';
@@ -861,9 +859,9 @@ function renderHarnessHtml(options) {
   ${settingsDialogHtml}
 </div>
 <script>${buildBootstrapScript(f, view)}</script>
-<script src="/bundle/user.js"></script>
-<script src="/bundle/studio.js"></script>
-<script>(function(){if(window.__e2eHarnessView==='projects'){const go=(n=0)=>{if(window.__agClaudeUxBridge?.openProjectById){window.__agClaudeUxBridge.openProjectById(null);return;}if(n<30)setTimeout(()=>go(n+1),30);};setTimeout(()=>go(0),60);}})();</script>
+<script src="/bundle/desktop.js"></script>
+<script>window.__agyStudioDispose = window.__agyStudio?.dispose;</script>
+<script>(function(){if(window.__e2eHarnessView==='projects'){const go=(n=0)=>{if(window.__agyStudio?.openProject){window.__agyStudio.openProject(null);return;}if(n<30)setTimeout(()=>go(n+1),30);};setTimeout(()=>go(0),60);}})();</script>
 </body>
 </html>`;
 }
@@ -873,16 +871,13 @@ function renderHarnessHtml(options) {
  * @returns {Promise<{ baseUrl: string, close: () => Promise<void> }>}
  */
 export async function startDesktopHarnessServer() {
-  const [{ code: userJs }, { jsBlock: studioJs, cssBlock: studioCss }] = await Promise.all([
-    buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false }), buildStudioBundle({ allowPrebuilt: false }),
-  ]);
+  const { jsBlock: desktopJs, cssBlock: studioCss } = await buildStudioBundle({ allowPrebuilt: false });
   const baseUserCss = stripBlock(fs.readFileSync(path.join(REPO_ROOT, 'user', 'custom.css'), 'utf8'), CSS_BEGIN, CSS_END);
   const combinedCss = `${baseUserCss}\n\n${studioCss}`;
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1'), p = reqUrl.pathname;
     const js = 'application/javascript; charset=utf-8';
-    if (p === '/bundle/user.js') return respond(res, 200, userJs, js);
-    if (p === '/bundle/studio.js') return respond(res, 200, studioJs, js);
+    if (p === '/bundle/desktop.js') return respond(res, 200, desktopJs, js);
     if (p === '/bundle/studio.css') return respond(res, 200, combinedCss, 'text/css; charset=utf-8');
     if (p === '/harness' || p === '/') {
       const sp = reqUrl.searchParams, accentParam = sp.get('accent') || 'default';
