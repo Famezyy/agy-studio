@@ -30,6 +30,11 @@ export function computeRemoteInboxItemFingerprint(item) {
       : '';
     return `${files}|${String(item.meta?.collisionMode || '')}`;
   }
+  if (item.kind === 'mission') {
+    const mState = item.missionState || item.meta?.missionState || item.state || '';
+    const currentSprint = item.currentSprint ?? item.meta?.currentSprint ?? 0;
+    return `${String(mState)}|${Number(currentSprint)}|${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
+  }
   return `${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
 }
 
@@ -128,6 +133,7 @@ const KIND_META = {
   question: { tone: 'info', icon: '❓', label: '待回复' },
   swarm_alert: { tone: 'alert', icon: '⚡', label: '协作告警' },
   review: { tone: 'review', icon: '✦', label: '待审查' },
+  mission: { tone: 'review', icon: '∞', label: '持续任务' },
   landable: { tone: 'ok', icon: '⎇', label: '可合入' },
 };
 
@@ -181,24 +187,42 @@ function mapFallbackPendingToItems(fallbackPending = []) {
 
 function filterInboxItems(items, activeFilter) {
   if (activeFilter === 'blocking') return items.filter((it) => BLOCKING_KINDS.has(it.kind));
-  if (activeFilter === 'alerts') return items.filter((it) => it.kind === 'swarm_alert' || it.kind === 'review');
+  if (activeFilter === 'alerts') return items.filter((it) => it.kind === 'swarm_alert' || it.kind === 'review' || it.kind === 'mission');
   if (activeFilter === 'landable') return items.filter((it) => it.kind === 'landable');
   return items;
 }
 
-function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed = false }) {
+function resolveMissionActionIds(item) {
+  const raw = Array.isArray(item?.actions) ? item.actions : [];
+  const ids = new Set();
+  for (const entry of raw) {
+    const id = typeof entry === 'string' ? entry : typeof entry?.id === 'string' ? entry.id : '';
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+function renderInboxCard(item, { ws = null, onRefresh = null, onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, onMissionPause = null, onMissionKill = null, onMissionSteer = null, isDismissed = false }) {
   const km = KIND_META[item.kind] || KIND_META.approval;
+  const itemCid = String(item.cid || item.cascadeId || '').trim();
   const headerChildren = [span('rc-inbox-kind-pill', `${km.icon} ${km.label}`, { 'data-tone': km.tone })];
   if (item.meta?.isSubagent) headerChildren.push(span('rc-inbox-tag', '子代理冒泡', { 'data-tone': 'review' }));
   if (item.kind === 'swarm_alert' && item.meta?.alertType === 'collision' && item.meta?.collisionMode) {
     const mode = item.meta.collisionMode;
     headerChildren.push(span('rc-inbox-tag', mode === 'merge_conflict' ? '合并冲突' : mode === 'mixed' ? '并发编辑+冲突' : '并发编辑', { 'data-tone': mode === 'merge_conflict' || mode === 'mixed' ? 'danger' : 'warn' }));
   }
+  if (item.kind === 'mission') {
+    const mState = String(item.missionState || item.meta?.missionState || item.state || '').toUpperCase();
+    if (mState) {
+      const mTone = mState === 'TRIPPED' || mState === 'STALLED' ? 'danger' : mState === 'PAUSED' ? 'warn' : 'info';
+      headerChildren.push(span('rc-inbox-tag is-mono', mState, { 'data-tone': mTone }));
+    }
+  }
   if (item.project) headerChildren.push(span('rc-inbox-tag', item.project));
   if (item.branch) headerChildren.push(span('rc-inbox-tag is-mono', `⎇ ${item.branch}`, { 'data-tone': 'info' }));
   if (item.updatedAt) headerChildren.push(span('rc-inbox-time', formatRelativeTime(new Date(item.updatedAt).toISOString())));
 
-  const cardChildren = [div('rc-inbox-card-top', ...headerChildren), div('rc-inbox-card-title', item.title || item.cid || '未命名条目')];
+  const cardChildren = [div('rc-inbox-card-top', ...headerChildren), div('rc-inbox-card-title', item.title || itemCid || '未命名条目')];
   if (item.meta?.parentTitle) cardChildren.push(div('rc-inbox-card-parent', `父会话：${item.meta.parentTitle}`));
   if (item.summary) cardChildren.push(div('rc-inbox-card-summary', item.summary));
   if (item.kind === 'swarm_alert' && Array.isArray(item.meta?.collisionFiles) && item.meta.collisionFiles.length > 0) {
@@ -212,8 +236,68 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissI
   }
 
   const actions = [];
-  if (item.cid) actions.push(btnSm('is-primary', BLOCKING_KINDS.has(item.kind) ? '跳转审批 / 回复' : '打开会话', () => onJumpToConversation?.(item.cid, item.parentCid || ''), { 'data-rc-inbox-action': 'jump' }));
-  if (item.cid && (item.kind === 'landable' || item.kind === 'review' || item.kind === 'swarm_alert')) actions.push(btnSm('', '查看回执', () => onOpenReceipt?.(item.cid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }));
+  if (itemCid) actions.push(btnSm('is-primary', BLOCKING_KINDS.has(item.kind) ? '跳转审批 / 回复' : '打开会话', () => onJumpToConversation?.(itemCid, item.parentCid || ''), { 'data-rc-inbox-action': 'jump' }));
+  if (itemCid && (item.kind === 'landable' || item.kind === 'review' || item.kind === 'swarm_alert')) actions.push(btnSm('', '查看回执', () => onOpenReceipt?.(itemCid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }));
+  if (itemCid && item.kind === 'mission' && !isDismissed) {
+    const actIds = resolveMissionActionIds(item);
+    const mState = String(item.missionState || item.meta?.missionState || item.state || '').toUpperCase();
+    const hasMissionAct = (id) =>
+      actIds.size > 0 ? actIds.has(id) : id !== 'mission_pause' || (mState !== 'PAUSED' && mState !== 'TRIPPED' && mState !== 'STALLED' && mState !== 'LANDABLE');
+    if (hasMissionAct('mission_pause')) {
+      actions.push(
+        btnSm(
+          'inbox-act-btn',
+          '暂停任务',
+          () => {
+            const op = typeof onMissionPause === 'function'
+              ? onMissionPause(itemCid, item)
+              : ws?.missionPause?.(itemCid);
+            Promise.resolve(op).catch(() => {}).finally(() => { onRefresh?.(); });
+          },
+          { 'data-rc-inbox-action': 'mission_pause' }
+        )
+      );
+    }
+    if (hasMissionAct('mission_steer')) {
+      actions.push(
+        btnSm(
+          'inbox-act-btn',
+          '注入转向',
+          () => {
+            const promptFn =
+              typeof window !== 'undefined' && typeof window.prompt === 'function'
+                ? window.prompt.bind(window)
+                : typeof globalThis.prompt === 'function'
+                  ? globalThis.prompt.bind(globalThis)
+                  : null;
+            const raw = promptFn ? promptFn('输入下一波冲刺转向提示 (Queue Steer)：', '') : '';
+            const text = typeof raw === 'string' ? raw.trim() : '';
+            if (!text) return;
+            const op = typeof onMissionSteer === 'function'
+              ? onMissionSteer(itemCid, text, item)
+              : ws?.missionSteer?.(itemCid, text);
+            Promise.resolve(op).catch(() => {}).finally(() => { onRefresh?.(); });
+          },
+          { 'data-rc-inbox-action': 'mission_steer' }
+        )
+      );
+    }
+    if (hasMissionAct('mission_kill')) {
+      actions.push(
+        btnSm(
+          'is-danger inbox-act-btn',
+          '终止任务',
+          () => {
+            const op = typeof onMissionKill === 'function'
+              ? onMissionKill(itemCid, item)
+              : ws?.missionKill?.(itemCid);
+            Promise.resolve(op).catch(() => {}).finally(() => { onRefresh?.(); });
+          },
+          { 'data-rc-inbox-action': 'mission_kill' }
+        )
+      );
+    }
+  }
   if (isDismissed && typeof onRestoreDismissed === 'function') actions.push(btnSm('rc-inbox-restore-btn', '恢复显示', () => onRestoreDismissed(item), { 'data-rc-inbox-action': 'restore', title: '恢复显示到收件箱' }));
   else if (!isDismissed && isInboxItemDismissible(item) && typeof onDismissItem === 'function') actions.push(btnSm('rc-inbox-dismiss-btn', '移除', () => onDismissItem(item), { 'data-rc-inbox-action': 'dismiss', title: '从收件箱移除（仅隐藏展示，不删除本机分支或文件；有新变化会自动重现）' }));
   if (item.kind === 'landable') actions.push(span('rc-inbox-readonly-hint', '仅 Antigravity 桌面客户端 (Ctrl+J / ⌘J) 可执行合入'));
@@ -222,10 +306,11 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissI
   return el('article', { className: 'rc-inbox-card', 'data-inbox-kind': item.kind, 'data-inbox-id': item.id, 'data-inbox-dismissed': isDismissed ? 'true' : null }, ...cardChildren);
 }
 
-export function renderDecisionInboxView({ containerEl, inboxData = null, history = null, fallbackPending = [], loading = false, error = '', activeFilter = 'all', isOverlay = false, dismissedMap = null, onSelectFilter = null, onRefresh = null, onJumpToConversation = null, onOpenReceipt = null, onDismissItem = null, onRestoreDismissed = null, onClose = null } = {}) {
+export function renderDecisionInboxView({ containerEl, inboxData = null, history = null, wsClient = null, fallbackPending = [], loading = false, error = '', activeFilter = 'all', isOverlay = false, dismissedMap = null, onSelectFilter = null, onRefresh = null, onJumpToConversation = null, onOpenReceipt = null, onDismissItem = null, onRestoreDismissed = null, onMissionPause = null, onMissionKill = null, onMissionSteer = null, onClose = null } = {}) {
   if (!containerEl) return;
   clearNode(containerEl);
 
+  const ws = wsClient || history?.ws || null;
   const rawItems = inboxData?.ok && Array.isArray(inboxData.items) ? inboxData.items : mapFallbackPendingToItems(fallbackPending);
   const { visibleItems: items, dismissedItems, dismissedCount } = applyRemoteInboxDismissals(rawItems, dismissedMap);
   const counts = {
@@ -233,6 +318,7 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
     blocking: items.filter((i) => BLOCKING_KINDS.has(i.kind)).length,
     swarm_alert: items.filter((i) => i.kind === 'swarm_alert').length,
     review: items.filter((i) => i.kind === 'review').length,
+    mission: items.filter((i) => i.kind === 'mission').length,
     landable: items.filter((i) => i.kind === 'landable').length,
     dismissed: dismissedCount,
   };
@@ -251,7 +337,7 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
     { className: 'rc-inbox-filters', role: 'tablist' },
     ...FILTERS.map((f) => {
       const cnt = { all: items.length + past, pending: items.length, handled: past, blocking: counts.blocking,
-        alerts: counts.swarm_alert + counts.review, dismissed: counts.dismissed, landable: counts.landable }[f.id];
+        alerts: counts.swarm_alert + counts.review + counts.mission, dismissed: counts.dismissed, landable: counts.landable }[f.id];
       const active = activeFilter === f.id;
       return btn('rc-chip is-compact', `${f.label} (${cnt})`, () => onSelectFilter?.(f.id), { role: 'tab', 'aria-pressed': active ? 'true' : 'false', 'aria-selected': active ? 'true' : 'false', 'data-rc-inbox-filter': f.id });
     })
@@ -263,7 +349,7 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
   else if (filtered.length === 0 && !(history && (activeFilter === 'handled' || (activeFilter === 'all' && (past || history.loading))))) {
     listWrap.appendChild(div('rc-empty rc-inbox-empty', div('rc-inbox-empty-text', isDismissedTab ? '暂无已隐藏条目。' : activeFilter === 'all' ? '当前没有待处理决策或可合入回执。' : '当前分类下暂无条目。')));
   } else {
-    for (const item of filtered) listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed: isDismissedTab }));
+    for (const item of filtered) listWrap.appendChild(renderInboxCard(item, { ws, onRefresh, onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, onMissionPause, onMissionKill, onMissionSteer, isDismissed: isDismissedTab }));
     if (isDismissedTab && dismissedCount > 1 && typeof onRestoreDismissed === 'function') {
       listWrap.appendChild(div('rc-inbox-dismissed-bar', span('rc-inbox-dismissed-text', `共隐藏 ${dismissedCount} 条`), btn('rc-inbox-restore-btn', '全部恢复', () => onRestoreDismissed(), { 'data-rc-inbox-action': 'restore-all' })));
     }

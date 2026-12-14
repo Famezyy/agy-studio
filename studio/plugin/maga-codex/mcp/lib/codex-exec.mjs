@@ -634,7 +634,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       mode: 'exec',
       provider_id: accessRoot.transport?.providerId || '',
       base_url: accessRoot.transport?.baseUrl || '',
-    }, { ...merged, fsMod });
+    }, { ...merged, fsMod, candidateOwnedFiles: ownedCheck.normalized, enforceExecBudget: true });
     if (!bindingCheck.ok) {
       return failGate(bindingCheck.code, bindingCheck.message, { session_id: sessionId });
     }
@@ -952,7 +952,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     }
     job.scopeClean = !job.liveViolationReason && audit.scopeClean && job.touchedFiles.every((f) => f.inScope && !f.protectedViolation);
     job.usage = parsedEvents.usage;
-
+    const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const resolvedSessionId = parsedEvents.thread_id || sessionId || null;
     if (resolvedSessionId) job.threadId = resolvedSessionId;
     let sessionBindingWarning = null;
@@ -964,6 +964,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           mode: 'exec',
           provider_id: accessRoot.transport.providerId || '',
           base_url: accessRoot.transport.baseUrl || '',
+          owned_files: ownedCheck.normalized,
+          cumulative_input_tokens: parsedEvents.usage?.input_tokens || 0,
+          cumulative_output_tokens: parsedEvents.usage?.output_tokens || 0,
+          cumulative_cost_usd: estimatedCostUsd,
         }, { ...merged, fsMod, now: nowFn });
         if (bindRes && bindRes.ok === false) {
           sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_resume will fail closed for this session_id.`;
@@ -973,11 +977,16 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       }
     } else if (isResume && !spawnError) {
       try {
-        touchCodexSessionBinding(sessionId, { ...merged, fsMod, now: nowFn });
+        touchCodexSessionBinding(sessionId, {
+          ...merged, fsMod, now: nowFn,
+          incrementResume: true,
+          addInputTokens: parsedEvents.usage?.input_tokens || 0,
+          addOutputTokens: parsedEvents.usage?.output_tokens || 0,
+          addCostUsd: estimatedCostUsd,
+        });
       } catch {}
     }
     const wallMs = Math.max(0, nowFn() - startedAt);
-    const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const hasLiveViolation = Boolean(job.liveViolationReason);
     const needsAudit = hasLiveViolation || audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
     const scopeClean = !hasLiveViolation && audit.scopeClean;
