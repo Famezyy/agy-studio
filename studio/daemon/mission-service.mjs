@@ -3,9 +3,12 @@ import path from 'node:path';
 import { validateCascadeFence, withCascadeWriteLock } from '../../core/daemon/cascade-lease.mjs';
 import { STATE_DIR, STUDIO_PREFS_FILE, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import { inspectCascadeHostPresence, invokeTapOnHost } from '../../core/daemon/host-tap.mjs';
+import {
+  loadConversationWorktreeMap, resolveConversationWorktreeAsync, setConversationWorktreeBindingAsync,
+} from '../../core/daemon/worktrees.mjs';
 import { getSafeCid } from '../../core/shared/cid.mjs';
 import { evaluateRepoAccess, evaluateWorktreeIsolation } from '../../core/shared/codex-core.mjs';
-import { execGitAsyncWithRaw, resolveCommonGitDir } from '../../core/shared/git-paths.mjs';
+import { resolveCommonGitDir } from '../../core/shared/git-paths.mjs';
 import { clampInt, resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import {
   AUTO_COMPACT_REQUEST_TTL_MS,
@@ -16,11 +19,20 @@ import {
 import { createMissionAppSupervisor } from './mission-app-supervisor.mjs';
 import {
   evaluateMissionDonePredicate,
+  inspectMissionWorktree,
   isMissionPathAllowed,
   normalizeMissionPath,
+  probeMissionBaseline,
   snapshotContractFileHashes,
 } from './mission-predicate.mjs';
-import { loadQuotaState } from './opus-gate-service.mjs';
+import {
+  extractLatestMissionProposalFromTranscript,
+  missionPolicyOptions,
+  provisionMissionWorktreeFromProtected,
+  quotaBelowFloor,
+  recommendMissionEngine,
+  sanitizeContextPacket,
+} from './mission-proposal.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 import { collectResumeState } from './resume-detector.mjs';
 
@@ -29,6 +41,9 @@ export const MISSION_IN_PROGRESS_STEP_GRACE_MS = 45_000;
 export const MISSION_POST_STOP_SETTLE_MS = 3800;
 
 const RUNNABLE = new Set(['ARMED', 'RUNNING', 'RESTING']);
+const ACTIVE_IMMUTABLE = new Set(['ARMED', 'RUNNING', 'RESTING', 'PAUSED']);
+const arming = new Set();
+const ingesting = new Set();
 let defaultAppSupervisor;
 
 function nowMs(opts) {
@@ -102,9 +117,7 @@ function requiredString(value) {
   return typeof value === 'string' && !value.includes('\0') ? value.trim() : '';
 }
 
-export function draftMissionContract(payload = {}, opts = {}) {
-  const cid = getSafeCid(payload.cid);
-  if (!cid) return failure('invalid_cid');
+function buildDraft(payload, cid, prev, opts) {
   const goal = requiredString(payload.goal);
   const verifyCommand = requiredString(payload.verifyCommand);
   const worktreePath = requiredString(payload.worktreePath);
@@ -122,11 +135,13 @@ export function draftMissionContract(payload = {}, opts = {}) {
   if (!ownedFiles?.length) return failure('invalid_owned_files');
   if (!readOnlyTestPaths) return failure('invalid_read_only_test_paths');
 
-  const prev = getMissionStatus({ cid }, opts).mission;
   const now = nowMs(opts);
-  return save({
+  const editing = prev?.state === 'PROPOSED' || prev?.state === 'DRAFTED';
+  const mission = {
     schema: 1, cid, revision: (prev?.revision || 0) + 1,
     goal, verifyCommand, worktreePath: path.resolve(worktreePath), ownedFiles, readOnlyTestPaths,
+    contextPacket: sanitizeContextPacket(payload.contextPacket ?? (editing ? prev.contextPacket : null), cid),
+    lastDismissedCallId: prev?.lastDismissedCallId || '',
     engine: payload.engine === 'codex' ? 'codex' : 'host',
     allowPersistent: payload.engine === 'codex' && payload.allowPersistent === true,
     maxSprintTokens: clampInt(payload.maxSprintTokens ?? 1_500_000, 10_000, 8_000_000, 1_500_000),
@@ -135,7 +150,116 @@ export function draftMissionContract(payload = {}, opts = {}) {
     minQuotaFloorPct: clampInt(payload.minQuotaFloorPct ?? 15, 5, 90, 15),
     verifyTimeoutMs: clampInt(payload.verifyTimeoutMs ?? 120_000, 1, 2_147_483_647, 120_000),
     state: 'DRAFTED', draftedAt: now, currentSprint: 0, queuedSteers: [], ledger: [],
-  }, opts, now);
+  };
+  return { ok: true, cid, mission };
+}
+
+export function draftMissionContract(payload = {}, opts = {}) {
+  const status = getMissionStatus(payload, opts);
+  if (!status.ok) return status;
+  const { cid, mission: prev } = status;
+  if (ACTIVE_IMMUTABLE.has(prev?.state)) return failure('mission_already_active');
+  if (arming.has(missionPath(opts, cid))) return failure('mission_changed');
+  const draft = buildDraft(payload, cid, prev, opts);
+  if (!draft.ok) return draft;
+  if (prev?.state === 'PROPOSED' || prev?.state === 'DRAFTED') {
+    const { proposalSource, proposalCallId, baseline, engineRecommendation, autoProvisionWorktree } = prev;
+    Object.assign(draft.mission, { proposalSource, proposalCallId, baseline, engineRecommendation, autoProvisionWorktree });
+  }
+  return save(draft.mission, opts);
+}
+
+async function proposalWorktree(payload, cid, opts) {
+  const explicit = requiredString(payload.worktreePath);
+  if (explicit) return explicit;
+  const workspace = requiredString(payload.workspacePath);
+  const map = loadConversationWorktreeMap(opts);
+  const binding = map.pinsByCid[cid] || map.hooksByCid[cid];
+  const project = workspace || binding?.repoRoot || binding?.worktreePath;
+  if (!project) return '';
+  const resolved = await resolveConversationWorktreeAsync(project, cid, opts);
+  return resolved.ok && resolved.source !== 'default' ? resolved.worktreePath : workspace;
+}
+
+export async function proposeMissionContract(payload = {}, opts = {}) {
+  const status = getMissionStatus(payload, opts);
+  if (!status.ok) return status;
+  const { cid, mission: prev } = status;
+  if (ACTIVE_IMMUTABLE.has(prev?.state)) return failure('mission_already_active');
+  if (arming.has(missionPath(opts, cid))) return failure('mission_changed');
+  const worktreePath = await proposalWorktree(payload, cid, opts);
+  const draft = buildDraft({ ...payload, worktreePath }, cid, prev, opts);
+  if (!draft.ok) return draft;
+  const { mission } = draft;
+  const repo = await inspectMissionWorktree(mission.worktreePath);
+  if (!repo) return failure('invalid_worktree');
+  mission.worktreePath = repo.worktreePath;
+  const baseline = await probeMissionBaseline(mission, { ...opts, missionRepo: repo });
+  const engineRecommendation = await recommendMissionEngine({ ...mission, ...repo }, opts);
+  if (!payload.engine || payload.engine === 'auto') mission.engine = engineRecommendation.recommended;
+  const current = getMissionStatus({ cid }, opts).mission;
+  if (ACTIVE_IMMUTABLE.has(current?.state)) return failure('mission_already_active');
+  if (current?.revision !== prev?.revision || current?.state !== prev?.state ||
+      arming.has(missionPath(opts, cid))) return failure('mission_changed');
+  return save({
+    ...mission, state: 'PROPOSED', proposedAt: nowMs(opts),
+    allowPersistent: mission.engine === 'codex' && payload.allowPersistent === true,
+    branch: repo.branch, baseSha: repo.headSha, baseline, engineRecommendation,
+    autoProvisionWorktree: repo.isProtectedBranch,
+    proposalSource: payload.proposalSource === 'mcp' ? 'mcp' : 'desktop',
+    proposalCallId: sanitizeInline(payload.proposalCallId, 160),
+  }, opts);
+}
+
+export function dismissMissionProposal({ cid, expectedRevision } = {}, opts = {}) {
+  const status = getMissionStatus({ cid }, opts);
+  if (!status.ok) return status;
+  const { mission } = status;
+  if (!mission) return failure('mission_not_found');
+  if (expectedRevision !== undefined && expectedRevision !== mission.revision) return failure('revision_mismatch');
+  if (!['PROPOSED', 'DRAFTED'].includes(mission.state)) return failure('invalid_mission_state');
+  if (arming.has(missionPath(opts, mission.cid))) return failure('mission_changed');
+  return save({
+    ...mission, state: 'DISMISSED', dismissedAt: nowMs(opts),
+    lastDismissedCallId: mission.proposalCallId || mission.lastDismissedCallId || '',
+  }, opts);
+}
+
+export async function ingestMissionProposalsForCid(rawCid, opts = {}) {
+  const cid = getSafeCid(rawCid);
+  if (!cid) return failure('invalid_cid');
+  const skipped = { ok: true, ingested: false, cid };
+  const proposal = extractLatestMissionProposalFromTranscript(cid, opts);
+  if (!proposal) return skipped;
+  const existing = getMissionStatus({ cid }, opts).mission;
+  const { callId, args } = proposal;
+  if (ACTIVE_IMMUTABLE.has(existing?.state) || callId === existing?.proposalCallId ||
+      callId === existing?.lastDismissedCallId) return skipped;
+  const key = missionPath(opts, cid);
+  if (ingesting.has(key) || arming.has(key)) return skipped;
+  const payload = {
+    cid, proposalSource: 'mcp', proposalCallId: callId, goal: args.goal, engine: args.engine,
+    verifyCommand: args.verifyCommand ?? args.verify_command,
+    worktreePath: args.worktreePath ?? args.worktree_path,
+    workspacePath: args.workspacePath ?? args.workspace_path ?? opts.workspacePath,
+    ownedFiles: args.ownedFiles ?? args.owned_files,
+    readOnlyTestPaths: args.readOnlyTestPaths ?? args.read_only_test_paths,
+    contextPacket: args.contextPacket ?? args.context_packet ?? args,
+    allowPersistent: args.allowPersistent ?? args.allow_persistent,
+    maxSprintTokens: args.maxSprintTokens ?? args.max_sprint_tokens,
+    maxSprints: args.maxSprints ?? args.max_sprints,
+    maxWallClockMinutes: args.maxWallClockMinutes ?? args.max_wall_clock_minutes,
+    minQuotaFloorPct: args.minQuotaFloorPct ?? args.min_quota_floor_pct,
+    verifyTimeoutMs: args.verifyTimeoutMs ?? args.verify_timeout_ms,
+  };
+  // Polls can overlap while a baseline command or capability probe is running.
+  ingesting.add(key);
+  try {
+    const result = await proposeMissionContract(payload, opts);
+    return { ...result, ingested: result.ok };
+  } finally {
+    ingesting.delete(key);
+  }
 }
 
 export async function armMissionContract(payload = {}, opts = {}) {
@@ -145,34 +269,73 @@ export async function armMissionContract(payload = {}, opts = {}) {
   const prefs = opts.prefs || readJsonOrFallback(prefsFile, {});
   if (resolveAutonomyProfileState(prefs).baseProfile === 'solo') return failure('mission_disabled_on_solo');
 
-  const draft = payload.goal !== undefined ? draftMissionContract(payload, opts) : getMissionStatus(payload, opts);
+  const status = getMissionStatus(payload, opts);
+  if (!status.ok) return status;
+  const { cid, mission: existing } = status;
+  if ((payload.expectedRevision !== undefined || (existing?.state === 'PROPOSED' && payload.goal === undefined)) &&
+      payload.expectedRevision !== existing?.revision) return failure('revision_mismatch');
+  const draft = payload.goal !== undefined ? draftMissionContract(payload, opts) : status;
   if (!draft.ok) return draft;
-  const { cid, mission } = draft;
+  const { mission } = draft;
   if (!mission) return failure('mission_not_found');
-  const [root, head, ref] = await Promise.all([
-    execGitAsyncWithRaw(mission.worktreePath, ['rev-parse', '--show-toplevel']),
-    execGitAsyncWithRaw(mission.worktreePath, ['rev-parse', 'HEAD']),
-    execGitAsyncWithRaw(mission.worktreePath, ['symbolic-ref', '--short', '-q', 'HEAD']),
-  ]);
-  if (!root.ok || !head.ok || (!ref.ok && ref.errorCode !== 1)) return failure('invalid_worktree');
-  const worktreePath = path.resolve(root.stdout.trim());
-  const branch = ref.stdout.trim();
-  if (opts.allowProtectedBranchForTest !== true) {
-    if (!branch) return failure('detached_head');
-    if (/^(?:main|master|release\/.+)$/i.test(branch)) return failure('protected_branch');
+  if (mission.state === 'DISMISSED') return failure('invalid_mission_state');
+  if (ACTIVE_IMMUTABLE.has(mission.state)) return failure('mission_already_active');
+  const gate = baselineGate(mission, payload);
+  if (gate) return gate;
+
+  const key = missionPath(opts, cid);
+  if (arming.has(key)) return failure('mission_changed');
+  arming.add(key);
+  let migration;
+  let armed = false;
+  try {
+    const repo = await inspectMissionWorktree(mission.worktreePath);
+    if (!repo) return failure('invalid_worktree');
+    if (opts.allowProtectedBranchForTest !== true) {
+      if (!repo.branch) return failure('detached_head');
+      if (repo.isProtectedBranch) {
+        if (payload.autoProvisionWorktree === false) return failure('protected_branch');
+        migration = await provisionMissionWorktreeFromProtected(repo.worktreePath, repo.branch, mission, opts);
+        if (!migration.ok) return failure(migration.code);
+      }
+    }
+    const result = await finishArming(mission, repo, migration, payload, opts);
+    armed = result.ok;
+    return result;
+  } finally {
+    arming.delete(key);
+    if (!armed && migration?.ok) await migration.restoreBinding();
   }
+}
+
+function baselineGate(mission, payload) {
+  if (mission.baseline?.tier === 'zero_tests') return failure('baseline_zero_tests');
+  if (mission.baseline?.tier === 'already_green') {
+    if (payload.confirmAlreadyGreen !== true) return failure('baseline_already_green');
+    mission.maxSprints = Math.min(mission.maxSprints, 2);
+  }
+  return null;
+}
+
+async function finishArming(mission, repo, migration, payload, opts) {
+  const { cid } = mission;
+  const { worktreePath, branch, headSha } = migration || repo;
   if (mission.engine === 'codex') {
-    const policyOpts = {
-      stateDir: opts.stateDir || STATE_DIR,
-      ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
-      ...(opts.env ? { env: opts.env } : {}),
-    };
+    const policyOpts = missionPolicyOptions(opts);
     const access = evaluateRepoAccess(worktreePath, policyOpts);
     if (!access.allowed) return failure(access.code || 'relay_repo_not_allowlisted');
     if (opts.allowProtectedBranchForTest !== true) {
       const iso = evaluateWorktreeIsolation({ cwd: worktreePath, ...policyOpts });
       if (!iso.allowed) return failure(iso.code || 'worktree_required');
     }
+  }
+  if (migration || (mission.baseline && (mission.state === 'DRAFTED' ||
+      mission.baseline.headSha !== headSha || mission.baseline.branch !== branch))) {
+    const target = { worktreePath, branch, headSha, isProtectedBranch: !migration && repo.isProtectedBranch };
+    mission.baseline = await probeMissionBaseline({ ...mission, worktreePath, branch, baseSha: headSha },
+      { ...opts, missionRepo: target });
+    const gate = baselineGate(mission, payload);
+    if (gate) return gate;
   }
   let pinnedTestHashes;
   try {
@@ -183,12 +346,27 @@ export async function armMissionContract(payload = {}, opts = {}) {
   if (Object.values(pinnedTestHashes).some((hash) => hash === 'MISSING' || hash === 'SYMLINK')) {
     return failure('missing_read_only_test_path');
   }
+  if (migration) {
+    const binding = await resolveConversationWorktreeAsync(repo.worktreePath, cid, opts);
+    if (!binding.ok || binding.worktreePath !== worktreePath) {
+      const pin = await setConversationWorktreeBindingAsync(repo.worktreePath, cid, worktreePath, opts);
+      if (!pin.ok) return failure(pin.error || 'worktree_binding_failed');
+    }
+    const latest = getMissionStatus({ cid }, opts).mission;
+    if (latest?.revision !== mission.revision || latest.state !== mission.state) return failure('mission_changed');
+    try {
+      await migration.cleanupSource();
+    } catch {
+      return failure('source_cleanup_failed');
+    }
+  }
   const current = getMissionStatus({ cid }, opts).mission;
   if (current?.revision !== mission.revision || current.state !== mission.state) return failure('mission_changed');
   const now = nowMs(opts);
   return save({
     ...current, worktreePath, repoRoot: resolveCommonGitDir(worktreePath)?.mainRoot || worktreePath,
-    branch, baseSha: head.stdout.trim(), pinnedTestHashes,
+    branch, baseSha: headSha, pinnedTestHashes, maxSprints: mission.maxSprints, baseline: mission.baseline,
+    ...(migration && { provisionedFromBranch: repo.branch, migratedFiles: migration.migratedFiles }),
     state: 'ARMED', armedOn: 'desktop', armedAt: now, deadlineAt: now + mission.maxWallClockMinutes * 60_000,
     currentSprint: 0, zeroProgressStreak: 0, sameFailureStreak: 0, lastFailureSignature: '',
     codexThreadId: '', degradedToBoundedExec: false, liveUsage: null, lastEvaluatedSprint: 0,
@@ -270,16 +448,6 @@ function recordStop(mission, opts) {
   return true;
 }
 
-function quotaBelowFloor(floor, opts) {
-  const snapshot = opts.quotaSnapshot || loadQuotaState({
-    ...opts, quotaStateFile: opts.quotaStateFile || path.join(opts.stateDir, 'quota-state.json'),
-  });
-  return ['gemini', 'claude', 'codex'].some((pool) => [
-    snapshot?.[pool + '5hPct'] ?? snapshot?.[pool]?.fiveHourRemainingPct,
-    snapshot?.[pool + 'WeeklyPct'] ?? snapshot?.[pool]?.weeklyRemainingPct,
-  ].some((pct) => Number.isFinite(pct) && pct < floor));
-}
-
 function applyEvaluation(mission, pred, now) {
   mission.ledger.push({ kind: 'evaluation', sprint: mission.currentSprint, ts: now, ...pred });
   mission.ledger = mission.ledger.slice(-24);
@@ -312,12 +480,21 @@ function applyEvaluation(mission, pred, now) {
 }
 
 function sprintPrompt(mission, sprint, pred) {
+  const context = mission.contextPacket;
   return [
     '[Apsis ∞ Mission · Sprint ' + sprint + '/' + mission.maxSprints + ']',
     'Goal: ' + mission.goal,
+    'Worktree: ' + mission.worktreePath + ' (' + mission.branch + ')',
     'Owned files: ' + mission.ownedFiles.join(', '),
     'Read-only tests: ' + (mission.readOnlyTestPaths.join(', ') || 'none'),
     'Verify command: ' + mission.verifyCommand,
+    ...(context?.planSummary ? ['Plan: ' + context.planSummary] : []),
+    ...(context?.decisions || []).map((text) => 'Decision: ' + text),
+    ...(context?.rejectedOptions || []).map((text) => 'Rejected option: ' + text),
+    ...(context?.constraints || []).map((text) => 'Constraint: ' + text),
+    ...(context?.acceptanceCriteria || []).map((text) => 'Acceptance criterion: ' + text),
+    ...(context?.sourceCid ? ['Source conversation: ' + context.sourceCid] : []),
+    ...(context?.lineageRefs || []).map((text) => 'Lineage reference: ' + text),
     'Last verification: ' + (pred?.outputPreview || pred?.failureSignature || 'pending'),
     ...mission.queuedSteers.map((steer) => 'Steer (' + steer.source + '): ' + steer.text),
   ].join('\n');
@@ -338,11 +515,7 @@ function defer(mission, reason) {
 }
 
 async function runCodexSprint(mission, text, opts, checkFence, persist) {
-  const access = evaluateRepoAccess(mission.worktreePath, {
-    stateDir: opts.stateDir || STATE_DIR,
-    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
-    ...(opts.env ? { env: opts.env } : {}),
-  });
+  const access = evaluateRepoAccess(mission.worktreePath, missionPolicyOptions(opts));
   if (!access.allowed) {
     return persist({ state: 'TRIPPED', tripReason: access.code || 'relay_repo_not_allowlisted' });
   }
@@ -501,6 +674,7 @@ async function runWave(mission, fenceToken, opts) {
   if (compactionEpoch > 0) {
     writeRecord(missionPath(opts, 'reanchor-packets', cid + '.json'), {
       schema: 1, cid, epoch: compactionEpoch, goal: mission.goal, verifyCommand: mission.verifyCommand,
+      worktreePath: mission.worktreePath, branch: mission.branch, contextPacket: mission.contextPacket,
       ownedFiles: mission.ownedFiles, currentSprint: sprint, maxSprints: mission.maxSprints, updatedAt: now,
     });
     persist({ reanchorRequiredEpoch: compactionEpoch });
@@ -604,7 +778,15 @@ export function createMissionRunner(opts = {}) {
 
 export async function handleMissionRpc(action, payload = {}, opts = {}) {
   switch (action) {
-    case 'mission.status.get': return getMissionStatus(payload, opts);
+    case 'mission.status.get':
+      try {
+        await ingestMissionProposalsForCid(payload.cid, { ...opts, workspacePath: payload.workspacePath ?? opts.workspacePath });
+      } catch (err) {
+        opts.onError?.(err);
+      }
+      return getMissionStatus(payload, opts);
+    case 'mission.contract.propose': return proposeMissionContract(payload, opts);
+    case 'mission.proposal.dismiss': return dismissMissionProposal(payload, opts);
     case 'mission.contract.draft': return draftMissionContract(payload, opts);
     case 'mission.contract.arm': return armMissionContract(payload, opts);
     case 'mission.control.pause':

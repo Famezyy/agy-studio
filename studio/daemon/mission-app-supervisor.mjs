@@ -106,6 +106,12 @@ function startCodex(args, opts, onEvent, onExit) {
   const exec = args[0] === 'exec';
   const viaStdin = exec && (spec.usedCmdShim || /^-|persistent/i.test(args.at(-1)));
   if (viaStdin) spec = resolveCodexSpawnSpec(codexBin, [...args.slice(0, -1), '-'], { env });
+  // Explicit Node launchers can mix ESM imports and CommonJS dependencies.
+  if (path.isAbsolute(spec.command) && spec.command.endsWith('.mjs')) {
+    const preload = "import {createRequire} from 'node:module';globalThis.require=createRequire(process.argv[1])";
+    spec.args = ['--import', 'data:text/javascript,' + encodeURIComponent(preload), spec.command, ...spec.args];
+    spec.command = process.execPath;
+  }
   const child = spawnFn(spec.command, spec.args, {
     cwd, env: opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : env,
     stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true,
@@ -189,8 +195,9 @@ async function initialize(server, timeoutMs) {
     clientInfo: { name: 'apsis-mission-supervisor', version: '1.0.0' },
     capabilities: { experimentalApi: true },
   }, timeoutMs);
-  if (typeof result?.userAgent !== 'string') throw new Error('incompatible_server');
-  return result.userAgent;
+  const identity = result?.userAgent ?? result?.serverInfo?.name;
+  if (typeof identity !== 'string' || !identity.trim()) throw new Error('incompatible_server');
+  return identity;
 }
 
 export async function probeCodexAppServerCapabilities(opts = {}) {
@@ -322,6 +329,7 @@ async function runAttempt(session, mission, text, opts, bounded) {
     await initialize(server, remaining());
     if (finished) return;
     server.send({ method: 'initialized', params: {} });
+    // S2 P2-2: Each sprint starts a fresh thread to isolate its token budget and fence scope deterministically.
     const start = await server.request('thread/start', {
       cwd, sandbox: 'workspace-write', approvalPolicy: 'never',
     }, remaining());
