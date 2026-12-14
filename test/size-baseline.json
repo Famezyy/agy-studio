@@ -23,12 +23,9 @@
     "remote/pwa/dist/styles.css": 190000
   },
   "authoredMjsLineExceptions": {
-    "test/integration/auto-compact.test.mjs": 1904,
-    "test/integration/opus-gate.test.mjs": 3563,
     "test/unit/remote-liquid-glass.test.mjs": 1606,
     "test/unit/remote-mobile-ux.test.mjs": 1628,
     "test/integration/remote.test.mjs": 2521,
-    "test/integration/studio.test.mjs": 6553,
     "test/unit/ui.test.mjs": 1816,
     "test/integration/windows.test.mjs": 1726,
     "vendor/agy-capsule/effort_bar.mjs": 1724,
