@@ -1,129 +1,35 @@
-/**
- * Hermetic regression suite for AGY Studio v2.0 Pillar 1B:
- * - 3-tier Autonomy Profiles (`solo` / `guarded` / `fleet`) & v3 preference persistence
- * - 4-in-1 Unified Row-1 Capsule (`#agy-autonomy-pill` + `#agy-autonomy-menu`), priority order,
- *   Row-1 non-button container invariant, responsive dock tiers & Wave 2 `inboxCount` extension slot
- * - Settings subtraction refactor (L1 top 3-card selector + collapsed Advanced Overrides drawer)
- * - Pillar 2 heuristic anchor-proposal retirement with Pillar 1 (`G` + Handoff) & Pillar 3 (`locks.json` + loop) intact
- */
+import { makeTempDir } from '../helpers/tmp.mjs';
+import { withDomGlobals } from '../helpers/dom.mjs';
+import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(TEST_DIR, '..', '..');
-
-let JSDOM = null;
-try {
-  ({ JSDOM } = await import('jsdom'));
-} catch {}
-const skipDom = !JSDOM;
-
 const {
-  AUTONOMY_PROFILE_KEYS,
-  AUTONOMY_PROFILE_PRESETS,
-  DEFAULT_STUDIO_PREFS,
-  buildAutonomyProfilePatch,
-  diffAutonomyProfileOverrides,
-  resolveAutonomyProfileState,
-  sanitizeStudioPrefs,
-} = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'shared', 'prefs-schema.mjs')).href);
+  AUTONOMY_PROFILE_KEYS, AUTONOMY_PROFILE_PRESETS, DEFAULT_STUDIO_PREFS, buildAutonomyProfilePatch, diffAutonomyProfileOverrides, resolveAutonomyProfileState,
+  sanitizeStudioPrefs
+} = await import('../../studio/shared/prefs-schema.mjs');
+const { loadStudioPrefs, saveStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
+const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
+const { AUTONOMY_PILL_ID, LEGACY_ROW1_NODE_IDS, cleanupLegacyRow1Pills, createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../studio/modules/autonomy-pill.mjs');
+const { createFooterUnifiedRuntime } = await import('../../studio/modules/footer-unified.mjs');
+const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import('../../studio/core/dom.mjs');
+const { createStudioSettingsRuntime } = await import('../../studio/modules/studio-settings.mjs');
+const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
+const { createMagaKernel } = await import('../../studio/core/kernel.mjs');
+const { createResumeBannerRuntime } = await import('../../studio/modules/resume-banner.mjs');
+const { createOpusGatePillRuntime } = await import('../../studio/modules/opus-gate-pill.mjs');
+const { createAutoCompactRuntime } = await import('../../studio/modules/auto-compact.mjs');
+const { createAnchorsPillRuntime } = await import('../../studio/modules/anchors-pill.mjs');
+const { createVerifyLandSignalRuntime } = await import('../../studio/modules/verify-land-signal.mjs');
+const { isConversationBusy, isHandoffBusy } = await import('../../studio/core/env.mjs');
 
-const { loadStudioPrefs, saveStudioPrefs } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'core', 'daemon', 'prefs-bundle.mjs')).href
-);
-
-const { createStudioPrefsRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'studio-prefs.mjs')).href
-);
-
-const {
-  AUTONOMY_PILL_ID,
-  LEGACY_ROW1_NODE_IDS,
-  cleanupLegacyRow1Pills,
-  createAutonomyPillRuntime,
-  resolveAutonomyPillViewModel,
-} = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href);
-
-const { createFooterUnifiedRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'footer-unified.mjs')).href
-);
-
-const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'dom.mjs')).href
-);
-
-const { createStudioSettingsRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'studio-settings.mjs')).href
-);
-
-const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
-);
-
-const { createMagaKernel } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'kernel.mjs')).href
-);
-
-const { createResumeBannerRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'resume-banner.mjs')).href
-);
-
-const { createOpusGatePillRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'opus-gate-pill.mjs')).href
-);
-
-const { createAutoCompactRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'auto-compact.mjs')).href
-);
-
-const { createAnchorsPillRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
-);
-
-const { createVerifyLandSignalRuntime } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'verify-land-signal.mjs')).href
-);
-
-const { isConversationBusy, isHandoffBusy } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'env.mjs')).href
-);
-
-async function withMockDom(dom, fn) {
-  const keys = [
-    'window',
-    'document',
-    'location',
-    'localStorage',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'Event',
-    'CustomEvent',
-    'KeyboardEvent',
-    'MutationObserver',
-    'requestAnimationFrame',
-    'cancelAnimationFrame',
-    'getComputedStyle',
-  ];
-  const saved = new Map();
-  for (const k of keys) {
-    saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
-    Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
-  }
-  try {
-    return await fn();
-  } finally {
-    for (const [k, desc] of saved) {
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete globalThis[k];
-    }
-    dom.window.close();
-  }
+function setupDom(t, { window }) {
+  const { KeyboardEvent, MutationObserver, requestAnimationFrame, cancelAnimationFrame, getComputedStyle } = window;
+  withDomGlobals(t, { window, KeyboardEvent, MutationObserver, requestAnimationFrame, cancelAnimationFrame, getComputedStyle });
+  t.after(() => window.close());
 }
+
+function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
 test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user opusGateModel, and seed fleet highWaterPct only from 0', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.autonomyProfile, 'guarded');
@@ -133,1100 +39,482 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal(sanitizeStudioPrefs({ fastIoRulesEnabled: 'no' }).fastIoRulesEnabled, true);
   assert.equal('anchorsProposalsEnabled' in DEFAULT_STUDIO_PREFS, false, 'retired anchorsProposalsEnabled removed from schema');
   assert.deepEqual(Object.keys(AUTONOMY_PROFILE_PRESETS).sort(), ['fleet', 'guarded', 'solo']);
-  assert.deepEqual([...AUTONOMY_PROFILE_KEYS], [
-    'opusGateMode',
-    'autoCompactMode',
-    'autoCompactTriggers',
-    'fleetVerifyMode',
-  ]);
-
-  // Guarded matches existing defaults 100% with zero custom overrides
-  const defSanitized = sanitizeStudioPrefs({});
-  assert.equal(defSanitized.autonomyProfile, 'guarded');
-  assert.deepEqual(resolveAutonomyProfileState(defSanitized), {
-    baseProfile: 'guarded',
-    effectiveProfile: 'guarded',
-    isCustom: false,
-    overriddenKeys: [],
-  });
-
-  // Turning off resumeBannerEnabled, anchorsMode, or fastIoRulesEnabled (independent of profiles) does not trigger false Custom badge
+  assert.deepEqual([...AUTONOMY_PROFILE_KEYS], ['opusGateMode', 'autoCompactMode', 'autoCompactTriggers', 'fleetVerifyMode']);
+  const defSanitized = sanitizeStudioPrefs({}); assert.equal(defSanitized.autonomyProfile, 'guarded');
+  assert.deepEqual(resolveAutonomyProfileState(defSanitized), { baseProfile: 'guarded', effectiveProfile: 'guarded', isCustom: false, overriddenKeys: [] });
   const quietSafety = sanitizeStudioPrefs({ resumeBannerEnabled: false, anchorsMode: 'off', fastIoRulesEnabled: false });
   assert.equal(quietSafety.fastIoRulesEnabled, false);
   assert.equal(resolveAutonomyProfileState(quietSafety).isCustom, false);
-
-  // Solo/Guarded/Fleet patches never clobber fastIoRulesEnabled
   for (const profileId of ['solo', 'guarded', 'fleet']) {
     assert.equal('fastIoRulesEnabled' in buildAutonomyProfilePatch(profileId, quietSafety), false, `${profileId} patch preserves fastIoRulesEnabled`);
   }
-
-  // Solo patch: Review Gate off, Auto-Compact semi (longTimer only), without clobbering Resume/Anchors kill-switches
   const soloPatch = buildAutonomyProfilePatch('solo', quietSafety);
-  assert.equal(soloPatch.autonomyProfile, 'solo');
-  assert.equal(soloPatch.opusGateMode, 'off');
-  assert.equal(soloPatch.autoCompactMode, 'semi');
-  assert.equal(soloPatch.fleetVerifyMode, 'off');
+  checkFields(soloPatch, { autonomyProfile: 'solo', opusGateMode: 'off', autoCompactMode: 'semi', fleetVerifyMode: 'off' });
   assert.deepEqual(soloPatch.autoCompactTriggers, { longTimer: true, modelRequest: false, highWater: false });
   assert.equal('anchorsMode' in soloPatch, false, 'switching profile preserves explicit anchorsMode kill-switch');
   assert.equal('resumeBannerEnabled' in soloPatch, false, 'switching profile preserves explicit resume toggle');
   assert.equal('opusGateModel' in soloPatch, false, 'switching profile never clobbers chosen reviewer model');
   assert.equal('autoCompactHighWaterPct' in soloPatch, false);
-
-  // Fleet patch: non-blocking semi review + auto compact + auto verify signal + highWater true, seeds highWaterPct=80 & highWaterTokens=300000 only from 0
   const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0 });
-  assert.equal(fleetFromZero.autonomyProfile, 'fleet');
-  assert.equal(fleetFromZero.opusGateMode, 'semi');
-  assert.equal(fleetFromZero.autoCompactMode, 'auto');
-  assert.equal(fleetFromZero.fleetVerifyMode, 'auto');
+  checkFields(fleetFromZero, { autonomyProfile: 'fleet', opusGateMode: 'semi', autoCompactMode: 'auto', fleetVerifyMode: 'auto' });
   assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: true, highWater: true });
-  assert.equal(fleetFromZero.autoCompactHighWaterPct, 80);
-  assert.equal(fleetFromZero.autoCompactHighWaterTokens, 300000);
-
+  assert.equal(fleetFromZero.autoCompactHighWaterPct, 80); assert.equal(fleetFromZero.autoCompactHighWaterTokens, 300000);
   const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75, autoCompactHighWaterTokens: 250000 });
   assert.equal('autoCompactHighWaterPct' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterPct');
   assert.equal('autoCompactHighWaterTokens' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterTokens');
 });
 
-test('v3 autonomy profiles and explicit overrides round-trip through studio-prefs.json', (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-autonomy-prefs-'));
+test('v3 autonomy profiles and explicit overrides round-trip through studio-prefs.json', t => {
+  const stateDir = makeTempDir('agy-autonomy-prefs-');
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
   for (const profile of ['solo', 'guarded', 'fleet']) {
     const prefs = buildAutonomyProfilePatch(profile, DEFAULT_STUDIO_PREFS);
     assert.equal(saveStudioPrefs({ replace: true, prefs }, { stateDir }).ok, true);
-    const loaded = loadStudioPrefs({ stateDir });
-    assert.equal(loaded.schemaVersion, 3);
-    assert.equal(loaded.autonomyProfile, profile);
-    assert.deepEqual(diffAutonomyProfileOverrides(loaded), []);
+    const loaded = loadStudioPrefs({ stateDir }); assert.equal(loaded.schemaVersion, 3);
+    assert.equal(loaded.autonomyProfile, profile); assert.deepEqual(diffAutonomyProfileOverrides(loaded), []);
   }
   saveStudioPrefs({ opusGateMode: 'auto', opusGateModel: 'split' }, { stateDir });
-  saveStudioPrefs({ motionLevel: 'reduced' }, { stateDir });
-  const current = loadStudioPrefs({ stateDir });
-  assert.equal(current.autonomyProfile, 'fleet');
-  assert.equal(current.opusGateModel, 'split');
-  assert.equal(current.opusGateMode, 'auto');
+  saveStudioPrefs({ motionLevel: 'reduced' }, { stateDir }); const current = loadStudioPrefs({ stateDir });
+  checkFields(current, { autonomyProfile: 'fleet', opusGateModel: 'split', opusGateMode: 'auto' });
   assert.deepEqual(resolveAutonomyProfileState(current).overriddenKeys, ['opusGateMode']);
 });
 
 test('resolveAutonomyPillViewModel enforces strict priority order, custom dot metadata & busy suppression', () => {
   const basePrefs = sanitizeStudioPrefs({ autonomyProfile: 'guarded' });
-
-  // 1. Reviewing beats everything (resume + review + compact + handoff)
   const vmRev = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    resume: { available: true, reasonText: 'aborted' },
-    review: {
-      activeReview: { id: 'sub-1', model: 'opus', calls: 2, outTok: 400, linkedOpen: false, tip: 'reviewing' },
-      proposal: { kind: 'risk', reason: 'x' },
-    },
-    compact: { available: true, request: { id: 'ac1', ctxPct: 62 }, ctxPct: 62 },
-    handoff: { enabled: true, compactionCount: 4, recommended: true },
+    cid: 'c1', prefs: basePrefs, isZh: true, resume: { available: true, reasonText: 'aborted' },
+    review: { activeReview: { id: 'sub-1', model: 'opus', calls: 2, outTok: 400, linkedOpen: false, tip: 'reviewing' }, proposal: { kind: 'risk', reason: 'x' } },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 62 }, ctxPct: 62 }, handoff: { enabled: true, compactionCount: 4, recommended: true }
   });
-  assert.equal(vmRev.state, 'reviewing');
-  assert.equal(vmRev.visible, true);
-  assert.equal(vmRev.reviewing, true);
-  assert.equal(vmRev.canDismiss, false);
-  assert.equal(vmRev.badgeText, '');
-
-  // 2. Resume beats review / compact / handoff
+  checkFields(vmRev, { state: 'reviewing', visible: true, reviewing: true, canDismiss: false, badgeText: '' });
   const vmRes = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: false,
-    resume: { available: true, reasonText: 'Previous run stopped' },
-    review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' },
-    compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
-    handoff: { enabled: true, compactionCount: 3, recommended: true },
+    cid: 'c1', prefs: basePrefs, isZh: false, resume: { available: true, reasonText: 'Previous run stopped' },
+    review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' }, compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  assert.equal(vmRes.state, 'resume');
-  assert.equal(vmRes.visible, true);
-  assert.equal(vmRes.tone, 'warn');
-  assert.equal(vmRes.canDismiss, true);
-  assert.equal(vmRes.dismissTarget, 'resume');
-  assert.equal(vmRes.readyActionCount, 4);
-
-  // 3. Review beats compact & handoff (and verifyLand is NOT duplicated in dock pill)
+  checkFields(vmRes, { state: 'resume', visible: true, tone: 'warn', canDismiss: true, dismissTarget: 'resume', readyActionCount: 4 });
   const vmProp = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: false,
-    review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
-    compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 },
-    handoff: { enabled: true, compactionCount: 3, recommended: true },
+    cid: 'c1', prefs: basePrefs, isZh: false, review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 }, handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  assert.equal(vmProp.state, 'review');
-  assert.equal(vmProp.reviewerModel, 'opus');
-  assert.equal(vmProp.dismissTarget, 'review');
-
-  // 4. Compact beats handoff and stays available when isBusy=true, isHandoffBusy=false (timer wait)
+  checkFields(vmProp, { state: 'review', reviewerModel: 'opus', dismissTarget: 'review' });
   const vmAc = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    isBusy: true,
-    isHandoffBusy: false,
-    compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
-    handoff: { enabled: true, compactionCount: 3, recommended: true },
+    cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, isHandoffBusy: false, compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  assert.equal(vmAc.state, 'compact');
-  assert.equal(vmAc.label, '建议压缩 (64%)');
-  assert.equal(vmAc.tightLabel, '64%');
-
+  checkFields(vmAc, { state: 'compact', label: '建议压缩 (64%)', tightLabel: '64%' });
   const vmAcBlocked = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    isBusy: true,
-    isHandoffBusy: true,
-    compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
-    handoff: { enabled: false, compactionCount: 0 },
+    cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, isHandoffBusy: true, compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
+    handoff: { enabled: false, compactionCount: 0 }
   });
-  assert.equal(vmAcBlocked.state, 'idle');
-  assert.equal(vmAcBlocked.visible, false);
-
-  // 5. Handed-off beats handoff; handoff (G >= 2, recommended) beats idle
-  const vmHo = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: false,
-    handoff: { enabled: true, compactionCount: 3, handedOff: true, handoffTarget: { cid: 'c2', title: 'Next' } },
-  });
-  assert.equal(vmHo.state, 'handed_off');
-  assert.equal(vmHo.targetCid, 'c2');
-  assert.equal(vmHo.label, 'Open new chat');
-
-  const vmH = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: false,
-    handoff: { enabled: true, compactionCount: 3, recommended: true },
-  });
-  assert.equal(vmH.state, 'handoff');
-  assert.equal(vmH.label, 'Continue in new chat');
-  assert.equal(vmH.tightLabel, 'G3');
-
-  // 6. Idle hides pill completely (visible === false) while preserving profile/custom metadata
-  const vmIdle0 = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')),
-    isZh: false,
-  });
-  assert.equal(vmIdle0.state, 'idle');
-  assert.equal(vmIdle0.visible, false);
-  assert.equal(vmIdle0.profile, 'fleet');
-  assert.equal(vmIdle0.badgeText, '');
-
-  const vmIdleCustom = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: sanitizeStudioPrefs({ ...basePrefs, opusGateMode: 'off' }),
-    isZh: true,
-  });
-  assert.equal(vmIdleCustom.state, 'idle');
-  assert.equal(vmIdleCustom.visible, false);
-  assert.equal(vmIdleCustom.isCustom, true);
-  assert.equal(vmIdleCustom.badgeText, '');
-
-  // 7. While conversation is busy/running, unsolicited prompts hide to idle (keeping only active reviewing)
+  assert.equal(vmAcBlocked.state, 'idle'); assert.equal(vmAcBlocked.visible, false);
+  const vmHo = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, handedOff: true, handoffTarget: { cid: 'c2', title: 'Next' } } });
+  checkFields(vmHo, { state: 'handed_off', targetCid: 'c2', label: 'Open new chat' });
+  const vmH = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, recommended: true } });
+  checkFields(vmH, { state: 'handoff', label: 'Continue in new chat', tightLabel: 'G3' });
+  const vmIdle0 = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')), isZh: false });
+  checkFields(vmIdle0, { state: 'idle', visible: false, profile: 'fleet', badgeText: '' });
+  const vmIdleCustom = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs({ ...basePrefs, opusGateMode: 'off' }), isZh: true });
+  checkFields(vmIdleCustom, { state: 'idle', visible: false, isCustom: true, badgeText: '' });
   const vmBusySuppressed = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    isBusy: true,
-    resume: { available: true, reasonText: 'aborted' },
-    review: { proposal: { kind: 'risk', reason: 'x' }, defaultModel: 'opus' },
-    compact: { available: true, request: { id: 'ac1', ctxPct: 72 }, ctxPct: 72 },
-    handoff: { enabled: true, compactionCount: 3, recommended: true },
+    cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, resume: { available: true, reasonText: 'aborted' },
+    review: { proposal: { kind: 'risk', reason: 'x' }, defaultModel: 'opus' }, compact: { available: true, request: { id: 'ac1', ctxPct: 72 }, ctxPct: 72 },
+    handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  assert.equal(vmBusySuppressed.state, 'idle');
-  assert.equal(vmBusySuppressed.visible, false);
-
+  assert.equal(vmBusySuppressed.state, 'idle'); assert.equal(vmBusySuppressed.visible, false);
   const vmBusyActiveReview = resolveAutonomyPillViewModel({
-    cid: 'c1',
-    prefs: basePrefs,
-    isZh: true,
-    isBusy: true,
-    review: {
-      activeReview: { id: 'sub-1', model: 'carbon', calls: 1, outTok: 200, linkedOpen: false, tip: 'reviewing' },
-      proposal: { kind: 'risk', reason: 'x' },
-    },
+    cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true,
+    review: { activeReview: { id: 'sub-1', model: 'carbon', calls: 1, outTok: 200, linkedOpen: false, tip: 'reviewing' }, proposal: { kind: 'risk', reason: 'x' } }
   });
-  assert.equal(vmBusyActiveReview.state, 'reviewing');
-  assert.equal(vmBusyActiveReview.visible, true);
+  assert.equal(vmBusyActiveReview.state, 'reviewing'); assert.equal(vmBusyActiveReview.visible, true);
 });
 
-test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss forwarding & Row-1 overflow tier downgrade', { skip: skipDom }, async () => {
+test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss forwarding & Row-1 overflow tier downgrade', async t => {
   assert.deepEqual(Array.from(OWN_ROW1_PILL_IDS), [AUTONOMY_PILL_ID]);
-  assert.equal(OWN_FOOTER_PILL_IDS.has(AUTONOMY_PILL_ID), true);
-  assert.equal(OWN_HOST_IDS.has(AUTONOMY_PILL_ID), true);
-
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group">
-            <div id="agy-resume-pill">stale-res</div>
-            <div id="agy-opus-gate-pill">stale-og</div>
-            <div id="agy-auto-compact-pill">stale-ac</div>
-            <div id="agy-anchors-pill">stale-anc</div>
-            <div id="agy-autonomy-menu">stale-menu</div>
-            <button id="native-add-ctx" type="button">+</button>
-          </div>
-          <div class="right-group"><button type="button">Turbo</button><button type="button">Send</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-auto-ui-1' }
-  );
-
-  await withMockDom(dom, async () => {
-    const actionLog = [];
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
-    const mockResume = {
-      available: true,
-      getSignal: (cid) => (mockResume.available && cid === 'conv-auto-ui-1' ? { available: true, cid, lastIdx: 7, reason: 'error', reasonText: '执行遇到错误', tip: '继续' } : { available: false }),
-      triggerResume: (cid, idx) => {
-        actionLog.push(['resume', cid, idx]);
-        mockResume.available = false;
-        return true;
-      },
-      dismissResume: (cid) => {
-        actionLog.push(['dismiss-resume', cid]);
-        mockResume.available = false;
-      },
+  assert.equal(OWN_FOOTER_PILL_IDS.has(AUTONOMY_PILL_ID), true); assert.equal(OWN_HOST_IDS.has(AUTONOMY_PILL_ID), true);
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="antigravity.agentSidePanelInputBox"> <div data-lexical-editor="true"></div> <div class="agy-composer-footer">
+    <div class="left-group"> <div id="agy-resume-pill">stale-res</div> <div id="agy-opus-gate-pill">stale-og</div> <div id="agy-auto-compact-pill">stale-ac</div>
+    <div id="agy-anchors-pill">stale-anc</div> <div id="agy-autonomy-menu">stale-menu</div> <button id="native-add-ctx" type="button">+</button> </div>
+    <div class="right-group"><button type="button">Turbo</button><button type="button">Send</button></div> </div> </div> </body></html>`, { url: 'http://127.0.0.1/c/conv-auto-ui-1' });
+  setupDom(t, dom); const actionLog = [];
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+  const mockResume = {
+    available: true,
+    getSignal: cid => (mockResume.available && cid === 'conv-auto-ui-1' ? { available: true, cid, lastIdx: 7, reason: 'error', reasonText: '执行遇到错误', tip: '继续' } : { available: false }),
+    triggerResume: (cid, idx) => { actionLog.push(['resume', cid, idx]); mockResume.available = false; return true; },
+    dismissResume: cid => { actionLog.push(['dismiss-resume', cid]); mockResume.available = false; }
+  };
+  let reviewActive = true;
+  const mockReview = {
+    getSignal: () => ({
+      enabled: true, mode: studioPrefs.get().opusGateMode, defaultModel: studioPrefs.get().opusGateModel, activeReview: null,
+      proposal: reviewActive ? { kind: 'risk', diffHash: 'sha-exact-42', kindLabel: '高风险变更', formattedReason: '涉及核心文件', quotaBlocked: false, model: studioPrefs.get().opusGateModel } : null,
+      computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false })
+    }),
+    runReview: (kind, model) => actionLog.push(['review', kind, model]),
+    dismissProposal: (cid, prop) => { actionLog.push(['dismiss-review', cid, prop?.diffHash || '']); reviewActive = false; }
+  };
+  let compactActive = true;
+  const mockCompact = {
+    getSignal: () => compactActive ? { available: true, request: { id: 'ac-9', ctxPct: 61 }, ctxPct: 61, label: '建议压缩 (61%)', tip: '趁热执行 /compact', inFlight: false } : { available: false },
+    triggerCompact: (cid, req) => actionLog.push(['compact', cid, req.id]),
+    dismissCompact: (cid, req) => { actionLog.push(['dismiss-compact', cid, req?.id || '']); compactActive = false; }
+  };
+  const mockHandoff = {
+    getSignal: () => ({ enabled: true, compactionCount: 3, recommended: true, repoRoot: '/tmp/repo', projectName: 'AGY', inFlight: false, feedback: null }),
+    executeHandoff: ({ copyOnly }) => actionLog.push(['handoff', copyOnly ? 'copy' : 'launch']), dismissHandoff: cid => actionLog.push(['dismiss-handoff', cid])
+  };
+  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, reviewController: mockReview, compactController: mockCompact, handoffController: mockHandoff });
+  const footerRt = createFooterUnifiedRuntime();
+  try {
+    rt.mount(); rt.sync();
+    for (const legacyId of LEGACY_ROW1_NODE_IDS) { assert.equal(document.getElementById(legacyId), null, `legacy node #${legacyId} removed`); }
+    const leftGroup = document.querySelector('.left-group'); const nativeAdd = document.getElementById('native-add-ctx');
+    const pill = document.getElementById(AUTONOMY_PILL_ID); assert.ok(pill && !pill.hidden);
+    assert.equal(pill.tagName, 'DIV'); assert.equal(pill.getAttribute('data-maga-own'), '1');
+    assert.equal(leftGroup.querySelector(':scope > button:first-of-type'), nativeAdd);
+    assert.equal(pill.getAttribute('data-state'), 'resume'); pill.querySelector('.agy-auto-main').click();
+    assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
+    assert.equal(document.getElementById('agy-autonomy-menu'), null); rt.sync();
+    assert.equal(pill.getAttribute('data-state'), 'review'); pill.querySelector('.agy-auto-dismiss').click();
+    assert.deepEqual(actionLog[1], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
+    assert.equal(pill.getAttribute('data-state'), 'compact'); pill.querySelector('.agy-auto-dismiss').click();
+    assert.deepEqual(actionLog[2], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
+    assert.equal(pill.getAttribute('data-state'), 'handoff'); const footer = document.querySelector('.agy-composer-footer');
+    const rightGroup = footer.querySelector('.right-group');
+    footer.getBoundingClientRect = () => ({ width: 380, height: 60, top: 0, left: 0, right: 380, bottom: 60 });
+    nativeAdd.getBoundingClientRect = () => ({ width: 28, height: 28, top: 0, left: 0, right: 28, bottom: 28 });
+    rightGroup.getBoundingClientRect = () => ({ width: 220, height: 28, top: 0, left: 160, right: 380, bottom: 28 });
+    pill.getBoundingClientRect = () => {
+      const t = footer.getAttribute('data-agy-dock-tier'); const w = t === 'icon' ? 32 : t === 'tight' ? 80 : 155;
+      return { width: w, height: 28, top: 0, left: 34, right: 34 + w, bottom: 28 };
     };
-    let reviewActive = true;
-    const mockReview = {
-      getSignal: () => ({
-        enabled: true,
-        mode: studioPrefs.get().opusGateMode,
-        defaultModel: studioPrefs.get().opusGateModel,
-        activeReview: null,
-        proposal: reviewActive
-          ? {
-              kind: 'risk',
-              diffHash: 'sha-exact-42',
-              kindLabel: '高风险变更',
-              formattedReason: '涉及核心文件',
-              quotaBlocked: false,
-              model: studioPrefs.get().opusGateModel,
-            }
-          : null,
-        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
-      }),
-      runReview: (kind, model) => actionLog.push(['review', kind, model]),
-      dismissProposal: (cid, prop) => {
-        actionLog.push(['dismiss-review', cid, prop?.diffHash || '']);
-        reviewActive = false;
-      },
-    };
-    let compactActive = true;
-    const mockCompact = {
-      getSignal: () =>
-        compactActive
-          ? {
-              available: true,
-              request: { id: 'ac-9', ctxPct: 61 },
-              ctxPct: 61,
-              label: '建议压缩 (61%)',
-              tip: '趁热执行 /compact',
-              inFlight: false,
-            }
-          : { available: false },
-      triggerCompact: (cid, req) => actionLog.push(['compact', cid, req.id]),
-      dismissCompact: (cid, req) => {
-        actionLog.push(['dismiss-compact', cid, req?.id || '']);
-        compactActive = false;
-      },
-    };
-    const mockHandoff = {
-      getSignal: () => ({
-        enabled: true,
-        compactionCount: 3,
-        recommended: true,
-        repoRoot: '/tmp/repo',
-        projectName: 'AGY',
-        inFlight: false,
-        feedback: null,
-      }),
-      executeHandoff: ({ copyOnly }) => actionLog.push(['handoff', copyOnly ? 'copy' : 'launch']),
-      dismissHandoff: (cid) => actionLog.push(['dismiss-handoff', cid]),
-    };
-
-    const rt = createAutonomyPillRuntime({
-      studioPrefs,
-      resumeController: mockResume,
-      reviewController: mockReview,
-      compactController: mockCompact,
-      handoffController: mockHandoff,
-    });
-    const footerRt = createFooterUnifiedRuntime();
-
-    try {
-      // Mount cleans all stale legacy Row-1 pills & deleted #agy-autonomy-menu
-      rt.mount();
-      rt.sync();
-      for (const legacyId of LEGACY_ROW1_NODE_IDS) {
-        assert.equal(document.getElementById(legacyId), null, `legacy node #${legacyId} removed`);
-      }
-
-      const leftGroup = document.querySelector('.left-group');
-      const nativeAdd = document.getElementById('native-add-ctx');
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(pill && !pill.hidden);
-      assert.equal(pill.tagName, 'DIV');
-      assert.equal(pill.getAttribute('data-maga-own'), '1');
-      assert.equal(leftGroup.querySelector(':scope > button:first-of-type'), nativeAdd);
-      assert.equal(pill.getAttribute('data-state'), 'resume');
-
-      // Direct click executes Resume immediately (no #agy-autonomy-menu)
-      pill.querySelector('.agy-auto-main').click();
-      assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
-      assert.equal(document.getElementById('agy-autonomy-menu'), null);
-
-      // Pill × dismiss forwards exact rendered proposal / compactRequest payload
-      rt.sync();
-      assert.equal(pill.getAttribute('data-state'), 'review');
-      pill.querySelector('.agy-auto-dismiss').click();
-      assert.deepEqual(actionLog[1], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
-
-      assert.equal(pill.getAttribute('data-state'), 'compact');
-      pill.querySelector('.agy-auto-dismiss').click();
-      assert.deepEqual(actionLog[2], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
-
-      // Next ready action is handoff (G3) -> Row-1 overflow check in footer-unified downgrades dock tier cleanly
-      assert.equal(pill.getAttribute('data-state'), 'handoff');
-      const footer = document.querySelector('.agy-composer-footer');
-      const rightGroup = footer.querySelector('.right-group');
-      footer.getBoundingClientRect = () => ({ width: 380, height: 60, top: 0, left: 0, right: 380, bottom: 60 });
-      nativeAdd.getBoundingClientRect = () => ({ width: 28, height: 28, top: 0, left: 0, right: 28, bottom: 28 });
-      rightGroup.getBoundingClientRect = () => ({ width: 220, height: 28, top: 0, left: 160, right: 380, bottom: 28 });
-      pill.getBoundingClientRect = () => {
-        const t = footer.getAttribute('data-agy-dock-tier');
-        const w = t === 'icon' ? 32 : t === 'tight' ? 80 : 155;
-        return { width: w, height: 28, top: 0, left: 34, right: 34 + w, bottom: 28 };
-      };
-      footerRt.sync();
-      assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
-
-      // Direct click on handoff launches handoff; dismiss hides pill completely
-      pill.querySelector('.agy-auto-main').click();
-      assert.deepEqual(actionLog[3], ['handoff', 'launch']);
-      pill.querySelector('.agy-auto-dismiss').click();
-      assert.deepEqual(actionLog[4], ['dismiss-handoff', 'conv-auto-ui-1']);
-      assert.equal(pill.hidden, true, 'idle state hides pill completely');
-      assert.equal(pill.getAttribute('data-state'), 'idle');
-    } finally {
-      footerRt.dispose();
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
+    footerRt.sync();
+    assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
+    pill.querySelector('.agy-auto-main').click(); assert.deepEqual(actionLog[3], ['handoff', 'launch']);
+    pill.querySelector('.agy-auto-dismiss').click(); assert.deepEqual(actionLog[4], ['dismiss-handoff', 'conv-auto-ui-1']);
+    assert.equal(pill.hidden, true, 'idle state hides pill completely');
+    assert.equal(pill.getAttribute('data-state'), 'idle');
+  } finally { footerRt.dispose(); rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, collapsed Advanced Overrides, Custom badge/reset & denoised L2 pages', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="en"><body>
-      <div id="ag-claude-ux-settings-panel"></div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-settings-test' }
-  );
-
-  await withMockDom(dom, async () => {
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
-    const settingsRt = createStudioSettingsRuntime({ studioPrefs });
-    try {
-      settingsRt.sync();
-      const root = document.getElementById('agy-maga-settings-root');
-      assert.ok(root);
-
-      // 1. Top of L1 renders 3 profile cards (Solo / Guarded / Fleet) with Guarded active and Advanced Overrides collapsed
-      const cards = root.querySelectorAll('[data-ms-profile]');
-      assert.equal(cards.length, 3);
-      assert.equal(root.querySelector('[data-ms-profile="guarded"]').getAttribute('aria-checked'), 'true');
-      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'false');
-      assert.equal(root.querySelector('[data-ms-adv-body="1"]'), null, 'Advanced Overrides is collapsed by default');
-      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'no custom badge on clean preset');
-
-      // 2. Clicking Solo card applies solo preset atomically
-      root.querySelector('[data-ms-profile="solo"]').click();
-      assert.equal(studioPrefs.get().autonomyProfile, 'solo');
-      assert.equal(studioPrefs.get().opusGateMode, 'off');
-      assert.equal(root.querySelector('[data-ms-profile="solo"]').getAttribute('aria-checked'), 'true');
-
-      // 3. Expanding Advanced Overrides exposes fine-grained toggles (and zero retired anchorsProposalsEnabled)
-      const tick = () => new Promise((r) => setTimeout(r, 0));
-      const fleetSyncCalls = [];
-      const fastIoSyncCalls = [];
-      const prevProjectCall = window.__agProjectCall;
-      window.__agProjectCall = async (action, payload) => {
-        if (action === 'fleet.plugin.sync') fleetSyncCalls.push(payload);
-        if (action === 'studio.fastIo.sync') {
-          fastIoSyncCalls.push(payload);
-          return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
-        }
-        return { ok: true };
-      };
-      try {
-        root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
-        await tick();
-        assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
-        const advBody = root.querySelector('[data-ms-adv-body="1"]');
-        assert.ok(advBody);
-        assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
-
-        // 3b. Auto Subagent Delegation (Fleet) toggle defaults ON, syncs remove=true/false, and does not trigger Custom profile badge
-        const fleetSw = advBody.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]');
-        assert.ok(fleetSw, 'fleetDelegationEnabled switch must render in Advanced Overrides');
-        assert.equal(fleetSw.getAttribute('aria-checked'), 'true', 'fleetDelegationEnabled defaults ON');
-        fleetSw.click();
-        await tick();
-        assert.equal(studioPrefs.get().fleetDelegationEnabled, false);
-        assert.deepEqual(fleetSyncCalls.at(-1), { remove: true });
-        assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fleet toggle must not trigger Custom badge');
-        root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]').click();
-        await tick();
-        assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
-        assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
-
-        // 3c. fastIoRulesEnabled & anchorsMode moved out of Autonomy Advanced into unified working-guidelines view;
-        // General agent conduct (fastIoRulesEnabled) defaults ON, syncs studio.fastIo.sync with explicit booleans, survives profile switches & standalone importConfig
-        assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines');
-        assert.equal(advBody.querySelector('[data-ms-seg-key="anchorsMode"]'), null, 'legacy anchorsMode moved out of Autonomy Advanced');
-        root.querySelector('[data-ms-nav="working-guidelines"]').click();
-        await tick();
-        const fastIoSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
-        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines');
-        assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON');
-        fastIoSw.click();
-        await tick();
-        assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
-        assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
-        root.querySelector('[data-ms-action="back"]').click();
-        await tick();
-        assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fastIo toggle must not trigger Custom badge');
-        root.querySelector('[data-ms-profile="fleet"]').click();
-        await tick();
-        assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching autonomyProfile must not clobber fastIoRulesEnabled');
-        root.querySelector('[data-ms-profile="solo"]').click();
-        await tick();
-        assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
-        root.querySelector('[data-ms-nav="working-guidelines"]').click();
-        await tick();
-        root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
-        await tick();
-        assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
-        assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });
-        root.querySelector('[data-ms-action="back"]').click();
-        await tick();
-
-        const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
-        assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');
-        assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
-        studioPrefs.applyAutonomyProfile('solo');
-        studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true });
-        await tick();
-
-        // 4. Advanced Settings splits preset-linked drills vs independent prefs; tweaking opusGateMode via drill surfaces Custom badge & Reset button
-        const liveAdv = root.querySelector('[data-ms-adv-body="1"]');
-        assert.match(liveAdv.textContent, /Controlled by preset/); assert.match(liveAdv.textContent, /Independent agent preferences/);
-        assert.equal(liveAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
-        liveAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
-        root.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click(); await tick();
-        root.querySelector('[data-ms-action="back"]').click(); await tick();
-        assert.equal(studioPrefs.get().autonomyProfile, 'solo'); assert.equal(studioPrefs.get().opusGateMode, 'semi');
-        assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
-      } finally {
-        window.__agProjectCall = prevProjectCall;
-      }
-
-      // 5. Clicking Reset restores Solo preset cleanly
-      root.querySelector('[data-ms-action="reset-autonomy-profile"]').click(); await tick();
-      assert.equal(studioPrefs.get().opusGateMode, 'off'); assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
-
-      // 6. Bilingual ZH rendering check
-      document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
-      const zhHost = document.createElement('div');
-      zhHost.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: (zh) => zh }));
-      assert.match(zhHost.textContent, /自治档位/); assert.match(zhHost.textContent, /高级设置/);
-      assert.match(zhHost.textContent, /审查: 关闭 · 压缩: 提示/); assert.match(zhHost.textContent, /模型与协同/);
-
-      // 7. L2 Models & L2 Stream IA layout: drills + 2-way REVIEW_MODELS; FX preview moved to models-theme; zero Carbon/retired toggles
-      const l2ModelsHost = document.createElement('div');
-      l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, { studioPrefs, state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en }));
-      for (const nav of ['models-opus-gate', 'models-codex', 'models-tiers', 'models-hidden', 'models-theme']) {
-        assert.ok(l2ModelsHost.querySelector(`[data-ms-nav="${nav}"]`));
-      }
-      assert.equal(l2ModelsHost.querySelector('.agy-ms-preview-stage'), null);
-      assert.equal(l2ModelsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="carbon"]'), null);
-      const l3ThemeHost = Object.assign(document.createElement('div'), {});
-      l3ThemeHost.appendChild(renderL3ModelsTheme(studioPrefs.get(), { state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en, renderCapsulePreview: (_p, d) => Object.assign((d || document).createElement('div'), { className: 'agy-ms-preview-stage' }) }));
-      assert.ok(l3ThemeHost.querySelector('.agy-ms-preview-stage'));
-      const l3GateHost = document.createElement('div');
-      l3GateHost.appendChild(renderL3OpusGate(studioPrefs.get(), { L: (_zh, en) => en }));
-      assert.equal(l3GateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
-      const l2StreamHost = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs, L: (_zh, en) => en });
-      assert.ok(l2StreamHost.querySelector('[data-ms-nav="stream-auto-compact"]'));
-      assert.equal(l2StreamHost.querySelector('[data-ms-key="anchorsProposalsEnabled"], [data-ms-seg-key="anchorsMode"], [data-ms-key="resumeBannerEnabled"]'), null);
-    } finally {
-      settingsRt.dispose();
-      studioPrefs.dispose();
-    }
-  });
-});
-
-test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => {
-  assert.equal(cleanupLegacyRow1Pills(null), 0);
-});
-
-test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM footprint, openMenu settings delegation & CSS containment', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group"><button type="button">Send</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/' }
-  );
-
-  await withMockDom(dom, async () => {
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    const rpcCalls = [];
+test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, collapsed Advanced Overrides, Custom badge/reset & denoised L2 pages', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="en"><body> <div id="ag-claude-ux-settings-panel"></div> </body></html>`, { url: 'http://127.0.0.1/c/conv-settings-test' });
+  setupDom(t, dom);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+  const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+  try {
+    settingsRt.sync(); const root = document.getElementById('agy-maga-settings-root'); assert.ok(root);
+    const cards = root.querySelectorAll('[data-ms-profile]'); assert.equal(cards.length, 3);
+    assert.equal(root.querySelector('[data-ms-profile="guarded"]').getAttribute('aria-checked'), 'true');
+    assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'false');
+    assert.equal(root.querySelector('[data-ms-adv-body="1"]'), null, 'Advanced Overrides is collapsed by default');
+    assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'no custom badge on clean preset');
+    root.querySelector('[data-ms-profile="solo"]').click(); assert.equal(studioPrefs.get().autonomyProfile, 'solo');
+    assert.equal(studioPrefs.get().opusGateMode, 'off');
+    assert.equal(root.querySelector('[data-ms-profile="solo"]').getAttribute('aria-checked'), 'true');
+    const tick = () => new Promise(r => setTimeout(r, 0)); const fleetSyncCalls = []; const fastIoSyncCalls = [];
+    const prevProjectCall = window.__agProjectCall;
     window.__agProjectCall = async (action, payload) => {
-      rpcCalls.push({ action, payload });
-      if (action === 'opus.status.get') {
-        return {
-          ok: true,
-          quotaState: {
-            claude: { fiveHourRemainingPct: 84, weeklyRemainingPct: 62 },
-            gemini: { fiveHourRemainingPct: 91, weeklyRemainingPct: 77 },
-          },
-          proposal: null,
-        };
-      }
-      if (action === 'compact.status.get') return { ok: true, request: null };
-      if (action === 'anchors.status.get') return { ok: true, compactionCount: 0 };
-      if (action === 'conversation.resumeState.get') return { ok: true, interrupted: false };
+      if (action === 'fleet.plugin.sync') fleetSyncCalls.push(payload);
+      if (action === 'studio.fastIo.sync') { fastIoSyncCalls.push(payload); return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true }; }
       return { ok: true };
     };
-
-    const studioPrefs = createStudioPrefsRuntime({
-      initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'off', opusGateModel: 'opus' },
-    });
-    const kernel = createMagaKernel({ minStreamSyncGapMs: 10, fallbackPollMs: 60000 });
-    let autonomyPill = null;
-    const onSignalChange = () => {
-      if (autonomyPill?.sync?.()) kernel.markDirty('composer', false);
-    };
-    const resume = createResumeBannerRuntime({ studioPrefs, onStateChange: onSignalChange });
-    const review = createOpusGatePillRuntime({ studioPrefs, onStateChange: onSignalChange });
-    const compact = createAutoCompactRuntime({ studioPrefs, onStateChange: onSignalChange });
-    const handoff = createAnchorsPillRuntime({ studioPrefs, onStateChange: onSignalChange });
-    autonomyPill = createAutonomyPillRuntime({
-      studioPrefs,
-      resumeController: resume,
-      reviewController: review,
-      compactController: compact,
-      handoffController: handoff,
-      onPillVisualChange: () => kernel.markDirty('composer', false),
-    });
-
-    kernel.register({ id: 'resume-banner', ...resume });
-    kernel.register({ id: 'opus-gate-pill', ...review });
-    kernel.register({ id: 'auto-compact', ...compact });
-    kernel.register({ id: 'anchors-pill', ...handoff });
-    kernel.register({ id: 'autonomy-pill', ...autonomyPill });
-
     try {
-      kernel.start();
-      await new Promise((r) => setTimeout(r, 40));
-      const flushesAfterBoot = kernel.getStats().flushCount;
-      // Wait multiple throttle intervals while idle — must NOT spin an infinite composer flush storm
-      await new Promise((r) => setTimeout(r, 120));
-      assert.equal(
-        kernel.getStats().flushCount,
-        flushesAfterBoot,
-        'idle autonomy controllers must never re-trigger infinite MagaKernel composer flushes'
-      );
-
-      // Zero idle DOM footprint on Home '/' (cid === '') and no #agy-autonomy-menu
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(!pill || pill.hidden === true, 'idle state leaves zero visible pill');
-      assert.equal(document.getElementById('agy-autonomy-menu'), null);
-
-      // openMenu delegates cleanly to Studio Settings drawer, where Reset restores guarded preset & syncs opus-gate plugin
-      const settingsRt = createStudioSettingsRuntime({ studioPrefs });
-      window.__agyStudio = Object.freeze({ settings: settingsRt });
-      try {
-        autonomyPill.openMenu();
-        const drawer = document.getElementById('agy-maga-settings-drawer');
-        assert.equal(drawer?.getAttribute('data-open'), '1', 'openMenu delegates to Studio Settings drawer');
-        const resetBtn = drawer.querySelector('[data-ms-action="reset-autonomy-profile"]');
-        assert.ok(resetBtn, 'Settings L1 exposes Reset button when guarded preset is customized');
-        resetBtn.click();
-        await new Promise((r) => setTimeout(r, 20));
-        assert.equal(studioPrefs.get().opusGateMode, 'semi');
-        assert.ok(
-          rpcCalls.some((c) => c.action === 'opus.plugin.sync'),
-          'resetting autonomy profile via Studio Settings must sync activated managed plugins'
-        );
-      } finally {
-        delete window.__agyStudio;
-        settingsRt.dispose();
-      }
-
-      // CSS anti-flicker containment check on #agy-autonomy-pill
-      const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
-      assert.match(css, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?contain:\s*layout style\s*!important/);
-    } finally {
-      kernel.dispose();
-      studioPrefs.dispose();
-    }
-  });
+      root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click(); await tick();
+      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
+      const advBody = root.querySelector('[data-ms-adv-body="1"]'); assert.ok(advBody);
+      assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
+      const fleetSw = advBody.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]');
+      assert.ok(fleetSw, 'fleetDelegationEnabled switch must render in Advanced Overrides');
+      assert.equal(fleetSw.getAttribute('aria-checked'), 'true', 'fleetDelegationEnabled defaults ON'); fleetSw.click();
+      await tick(); assert.equal(studioPrefs.get().fleetDelegationEnabled, false);
+      assert.deepEqual(fleetSyncCalls.at(-1), { remove: true });
+      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fleet toggle must not trigger Custom badge');
+      root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]').click(); await tick();
+      assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
+      assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
+      assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines');
+      assert.equal(advBody.querySelector('[data-ms-seg-key="anchorsMode"]'), null, 'legacy anchorsMode moved out of Autonomy Advanced');
+      root.querySelector('[data-ms-nav="working-guidelines"]').click(); await tick();
+      const fastIoSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
+      assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines');
+      assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON'); fastIoSw.click();
+      await tick(); assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
+      assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
+      root.querySelector('[data-ms-action="back"]').click(); await tick();
+      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fastIo toggle must not trigger Custom badge');
+      root.querySelector('[data-ms-profile="fleet"]').click(); await tick();
+      assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching autonomyProfile must not clobber fastIoRulesEnabled');
+      root.querySelector('[data-ms-profile="solo"]').click(); await tick();
+      assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
+      root.querySelector('[data-ms-nav="working-guidelines"]').click(); await tick();
+      root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click(); await tick();
+      assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
+      assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });
+      root.querySelector('[data-ms-action="back"]').click(); await tick();
+      const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
+      assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');
+      assert.equal(studioPrefs.get().fastIoRulesEnabled, false); studioPrefs.applyAutonomyProfile('solo');
+      studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true }); await tick();
+      const liveAdv = root.querySelector('[data-ms-adv-body="1"]'); assert.match(liveAdv.textContent, /Controlled by preset/);
+      assert.match(liveAdv.textContent, /Independent agent preferences/);
+      assert.equal(liveAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
+      liveAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
+      root.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click(); await tick();
+      root.querySelector('[data-ms-action="back"]').click(); await tick();
+      assert.equal(studioPrefs.get().autonomyProfile, 'solo'); assert.equal(studioPrefs.get().opusGateMode, 'semi');
+      assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
+    } finally { window.__agProjectCall = prevProjectCall; }
+    root.querySelector('[data-ms-action="reset-autonomy-profile"]').click(); await tick();
+    assert.equal(studioPrefs.get().opusGateMode, 'off');
+    assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
+    document.documentElement.setAttribute('data-ag-ux-lang', 'zh'); const zhHost = document.createElement('div');
+    zhHost.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: zh => zh }));
+    assert.match(zhHost.textContent, /自治档位/); assert.match(zhHost.textContent, /高级设置/);
+    assert.match(zhHost.textContent, /审查: 关闭 · 压缩: 提示/); assert.match(zhHost.textContent, /模型与协同/);
+    const l2ModelsHost = document.createElement('div');
+    l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, { studioPrefs, state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en }));
+    for (const nav of ['models-opus-gate', 'models-codex', 'models-tiers', 'models-hidden', 'models-theme']) { assert.ok(l2ModelsHost.querySelector(`[data-ms-nav="${nav}"]`)); }
+    assert.equal(l2ModelsHost.querySelector('.agy-ms-preview-stage'), null);
+    assert.equal(l2ModelsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="carbon"]'), null);
+    const l3ThemeHost = Object.assign(document.createElement('div'), {});
+    l3ThemeHost.appendChild(renderL3ModelsTheme(studioPrefs.get(), {
+      state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en,
+      renderCapsulePreview: (_p, d) => Object.assign((d || document).createElement('div'), { className: 'agy-ms-preview-stage' })
+    }));
+    assert.ok(l3ThemeHost.querySelector('.agy-ms-preview-stage')); const l3GateHost = document.createElement('div');
+    l3GateHost.appendChild(renderL3OpusGate(studioPrefs.get(), { L: (_zh, en) => en }));
+    assert.equal(l3GateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
+    const l2StreamHost = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs, L: (_zh, en) => en });
+    assert.ok(l2StreamHost.querySelector('[data-ms-nav="stream-auto-compact"]'));
+    assert.equal(l2StreamHost.querySelector('[data-ms-key="anchorsProposalsEnabled"], [data-ms-seg-key="anchorsMode"], [data-ms-key="resumeBannerEnabled"]'), null);
+  } finally { settingsRt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Autonomy pill & Settings L1 render distinct Pure-DOM SVG icons with high-contrast dark/light accents', { skip: skipDom }, async () => {
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
-  assert.match(css, /\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#2563EB/i);
-  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#60A5FA/i);
-  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="fleet"\][\s\S]*?--agy-auto-accent:\s*#A78BFA/i);
-  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="solo"\][\s\S]*?--agy-auto-accent:\s*#C7C4BC/i);
-  assert.match(css, /#agy-autonomy-pill \.agy-auto-badge\[hidden\]/);
-  assert.match(
-    css,
-    /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-tone="warn"\]:hover[\s\S]*?\[data-tone="compact"\]\[data-menu-open="1"\]/
-  );
+test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => { assert.equal(cleanupLegacyRow1Pills(null), 0); });
 
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN" data-ag-theme-mode="dark"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group"><button type="button">Send</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-profile-icons' }
-  );
-
-  await withMockDom(dom, async () => {
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
-    let resumeOn = false;
-    let handoffOn = false;
-    const rt = createAutonomyPillRuntime({
-      studioPrefs,
-      resumeController: { getSignal: () => ({ available: resumeOn, cid: 'conv-profile-icons' }) },
-      handoffController: { getSignal: () => ({ enabled: true, compactionCount: handoffOn ? 3 : 0, recommended: handoffOn }) },
-    });
-    try {
-      // Idle hides pill
-      rt.sync();
-      assert.equal(document.getElementById(AUTONOMY_PILL_ID), null);
-
-      // Active resume state renders resume SVG icon
-      resumeOn = true;
-      rt.sync();
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(pill && !pill.hidden);
-      assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'resume');
-
-      // Active handoff state renders handoff SVG icon
-      resumeOn = false;
-      handoffOn = true;
-      rt.sync();
-      assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'handoff');
-
-      // Settings L1 profile cards carry matching profile SVG icons (solo / guarded / fleet)
-      const l1Host = document.createElement('div');
-      l1Host.appendChild(
-        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-          studioPrefs,
-          state: { autonomyAdvancedOpen: false },
-          L: (zh) => zh,
-        })
-      );
-      assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
-      assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
-      assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
-    } finally {
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
-});
-
-test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyMode, broadcasts & opens/dismisses cleanly', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-vl-1' }
-  );
-
-  await withMockDom(dom, async () => {
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('guarded') });
-    let statusPayload = {
-      ok: true,
-      isLinkedWorktree: true,
-      repoRoot: '/tmp/repo',
-      worktreePath: '/tmp/repo-wt/feat-vl',
-      branch: 'feat/vl',
-      baseBranch: 'main',
-      headSha: '1111111',
-      headShortSha: '1111111',
-      dirtyCount: 0,
-      ahead: 2,
-      behind: 0,
-      filesChanged: 2,
-      added: 12,
-      deleted: 3,
-      verificationState: 'passed',
-      antiCheatAvailable: true,
-      antiCheatPassed: true,
-      canLand: true,
-      collisions: [],
-    };
-    const broadcastEvents = [];
-    const openEvents = [];
-    window.addEventListener('agy:verify-land-status', (ev) => broadcastEvents.push(ev.detail));
-    window.addEventListener('agy:open-verify-land-menu', (ev) => openEvents.push(ev.detail));
-
-    let stateChanges = 0;
-    const vl = createVerifyLandSignalRuntime({
-      studioPrefs,
-      onStateChange: () => {
-        stateChanges += 1;
-      },
-      callProject: async (action) => {
-        if (action === 'git.worktreeBindings.get') {
-          return {
-            ok: true,
-            entries: {
-              'conv-vl-1': { cid: 'conv-vl-1', worktreePath: '/tmp/repo-wt/feat-vl', repoRoot: '/tmp/repo', branch: 'feat/vl' },
-            },
-          };
-        }
-        if (action === 'git.landingStatus.get') {
-          return statusPayload;
-        }
-        return { ok: false };
-      },
-    });
-
-    try {
-      // Simulate busy -> idle turn settle -> debounce 800ms -> fetch + broadcast
-      vl.write(null, { cid: 'conv-vl-1', running: true, busy: true });
-      assert.equal(vl.getSignal('conv-vl-1').active, false);
-      vl.write(null, { cid: 'conv-vl-1', running: false, busy: false });
-      await new Promise((r) => setTimeout(r, 900));
-
-      const sigReady = vl.getSignal('conv-vl-1');
-      assert.equal(sigReady.active, true);
-      assert.equal(sigReady.statusKind, 'ready');
-      assert.ok(stateChanges >= 1);
-      assert.ok(broadcastEvents.some((d) => d.source === 'signal' && d.cid === 'conv-vl-1'));
-
-      // Semi mode (Guarded) suppresses non-colliding failed commits; Auto mode (Fleet) surfaces them
-      statusPayload = {
-        ...statusPayload,
-        headShortSha: '2222222',
-        canLand: false,
-        verificationState: 'failed',
+test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM footprint, openMenu settings delegation', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="antigravity.agentSidePanelInputBox"> <div data-lexical-editor="true"></div> <div class="agy-composer-footer">
+    <div class="left-group"><button id="native-add-ctx" type="button">+</button></div> <div class="right-group"><button type="button">Send</button></div> </div> </div>
+    </body></html>`, { url: 'http://127.0.0.1/' });
+  setupDom(t, dom); Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  const rpcCalls = [];
+  window.__agProjectCall = async (action, payload) => {
+    rpcCalls.push({ action, payload });
+    if (action === 'opus.status.get') {
+      return {
+        ok: true, quotaState: { claude: { fiveHourRemainingPct: 84, weeklyRemainingPct: 62 }, gemini: { fiveHourRemainingPct: 91, weeklyRemainingPct: 77 } }, proposal: null
       };
-      await vl.refreshForCid('conv-vl-1', { force: true });
-      assert.equal(vl.getSignal('conv-vl-1').active, false, 'guarded semi stays quiet on non-colliding failed branch');
-
-      studioPrefs.applyAutonomyProfile('fleet');
-      const sigFleet = vl.getSignal('conv-vl-1');
-      assert.equal(sigFleet.active, true, 'fleet auto flags unverified committed branch');
-      assert.equal(sigFleet.statusKind, 'blocked');
-
-      // Solo (off) suppresses completely
-      studioPrefs.applyAutonomyProfile('solo');
-      assert.equal(vl.getSignal('conv-vl-1').active, false);
-
-      // Restore fleet -> test openLandMenu & dismiss + new SHA reset
-      studioPrefs.applyAutonomyProfile('fleet');
-      assert.equal(vl.openLandMenu('conv-vl-1'), true);
-      assert.equal(openEvents.length, 1);
-      assert.equal(openEvents[0].branch || openEvents[0].worktreePath, '/tmp/repo-wt/feat-vl');
-
-      vl.dismiss('conv-vl-1');
-      assert.equal(vl.getSignal('conv-vl-1').active, false);
-      statusPayload = { ...statusPayload, headShortSha: '3333333', canLand: true, verificationState: 'passed' };
-      await vl.refreshForCid('conv-vl-1', { force: true });
-      assert.equal(vl.getSignal('conv-vl-1').active, true, 'new head SHA clears prior dismiss');
-      // Fail-closed: collisionScanFailed emits statusKind 'scan_failed' (never 'ready')
-      statusPayload = { ...statusPayload, headShortSha: '4444444', canLand: true, collisions: [], collisionScanStatus: 'failed', collisionScanFailed: true };
-      await vl.refreshForCid('conv-vl-1', { force: true });
-      assert.equal(vl.getSignal('conv-vl-1').statusKind, 'scan_failed');
-      assert.equal(vl.getSignal('conv-vl-1').collisionScanFailed, true);
-    } finally {
-      vl.dispose();
-      studioPrefs.dispose();
     }
+    if (action === 'compact.status.get') return { ok: true, request: null };
+    if (action === 'anchors.status.get') return { ok: true, compactionCount: 0 };
+    if (action === 'conversation.resumeState.get') return { ok: true, interrupted: false };
+    return { ok: true };
+  };
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'off', opusGateModel: 'opus' } });
+  const kernel = createMagaKernel({ minStreamSyncGapMs: 10, fallbackPollMs: 60000 }); let autonomyPill = null;
+  const onSignalChange = () => { if (autonomyPill?.sync?.()) kernel.markDirty('composer', false); };
+  const resume = createResumeBannerRuntime({ studioPrefs, onStateChange: onSignalChange });
+  const review = createOpusGatePillRuntime({ studioPrefs, onStateChange: onSignalChange });
+  const compact = createAutoCompactRuntime({ studioPrefs, onStateChange: onSignalChange });
+  const handoff = createAnchorsPillRuntime({ studioPrefs, onStateChange: onSignalChange });
+  autonomyPill = createAutonomyPillRuntime({
+    studioPrefs, resumeController: resume, reviewController: review, compactController: compact, handoffController: handoff,
+    onPillVisualChange: () => kernel.markDirty('composer', false)
   });
+  kernel.register({ id: 'resume-banner', ...resume }); kernel.register({ id: 'opus-gate-pill', ...review });
+  kernel.register({ id: 'auto-compact', ...compact }); kernel.register({ id: 'anchors-pill', ...handoff });
+  kernel.register({ id: 'autonomy-pill', ...autonomyPill });
+  try {
+    kernel.start(); await new Promise(r => setTimeout(r, 40)); const flushesAfterBoot = kernel.getStats().flushCount;
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(kernel.getStats().flushCount, flushesAfterBoot, 'idle autonomy controllers must never re-trigger infinite MagaKernel composer flushes');
+    const pill = document.getElementById(AUTONOMY_PILL_ID);
+    assert.ok(!pill || pill.hidden === true, 'idle state leaves zero visible pill');
+    assert.equal(document.getElementById('agy-autonomy-menu'), null);
+    const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+    window.__agyStudio = Object.freeze({ settings: settingsRt });
+    try {
+      autonomyPill.openMenu(); const drawer = document.getElementById('agy-maga-settings-drawer');
+      assert.equal(drawer?.getAttribute('data-open'), '1', 'openMenu delegates to Studio Settings drawer');
+      const resetBtn = drawer.querySelector('[data-ms-action="reset-autonomy-profile"]');
+      assert.ok(resetBtn, 'Settings L1 exposes Reset button when guarded preset is customized'); resetBtn.click();
+      await new Promise(r => setTimeout(r, 20)); assert.equal(studioPrefs.get().opusGateMode, 'semi');
+      assert.ok(rpcCalls.some(c => c.action === 'opus.plugin.sync'), 'resetting autonomy profile via Studio Settings must sync activated managed plugins');
+    } finally { delete window.__agyStudio; settingsRt.dispose(); }
+  } finally { kernel.dispose(); studioPrefs.dispose(); }
 });
 
-test('createVerifyLandSignalRuntime discards stale in-flight refresh after invalidation and re-runs queued force refresh', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-vl-race' }
-  );
+test('Autonomy pill & Settings L1 render distinct Pure-DOM SVG icons', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN" data-ag-theme-mode="dark"><body> <div id="antigravity.agentSidePanelInputBox"> <div class="agy-composer-footer">
+    <div class="left-group"><button id="native-add-ctx" type="button">+</button></div> <div class="right-group"><button type="button">Send</button></div> </div> </div>
+    </body></html>`, { url: 'http://127.0.0.1/c/conv-profile-icons' });
+  setupDom(t, dom);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+  let resumeOn = false; let handoffOn = false;
+  const rt = createAutonomyPillRuntime({
+    studioPrefs, resumeController: { getSignal: () => ({ available: resumeOn, cid: 'conv-profile-icons' }) },
+    handoffController: { getSignal: () => ({ enabled: true, compactionCount: handoffOn ? 3 : 0, recommended: handoffOn }) }
+  });
+  try {
+    rt.sync(); assert.equal(document.getElementById(AUTONOMY_PILL_ID), null); resumeOn = true; rt.sync();
+    const pill = document.getElementById(AUTONOMY_PILL_ID); assert.ok(pill && !pill.hidden);
+    assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'resume'); resumeOn = false;
+    handoffOn = true; rt.sync();
+    assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'handoff');
+    const l1Host = document.createElement('div');
+    l1Host.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: zh => zh }));
+    assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
+    assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
+    assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});
 
-  await withMockDom(dom, async () => {
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
-    let releaseFirstStatus = null;
-    let firstStatusDone = false;
-    let statusCalls = 0;
-    let worktreeLinked = true;
-    const emittedSignals = [];
-    window.addEventListener('agy:verify-land-status', (ev) => {
-      if (ev.detail?.source === 'signal') emittedSignals.push(ev.detail.status);
-    });
+test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyMode, broadcasts & opens/dismisses cleanly', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="antigravity.agentSidePanelInputBox">
+    <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div> </div> </body></html>`, { url: 'http://127.0.0.1/c/conv-vl-1' });
+  setupDom(t, dom);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('guarded') });
+  let statusPayload = {
+    ok: true, isLinkedWorktree: true, repoRoot: '/tmp/repo', worktreePath: '/tmp/repo-wt/feat-vl', branch: 'feat/vl', baseBranch: 'main', headSha: '1111111',
+    headShortSha: '1111111', dirtyCount: 0, ahead: 2, behind: 0, filesChanged: 2, added: 12, deleted: 3, verificationState: 'passed', antiCheatAvailable: true,
+    antiCheatPassed: true, canLand: true, collisions: []
+  };
+  const broadcastEvents = []; const openEvents = [];
+  window.addEventListener('agy:verify-land-status', ev => broadcastEvents.push(ev.detail));
+  window.addEventListener('agy:open-verify-land-menu', ev => openEvents.push(ev.detail)); let stateChanges = 0;
+  const vl = createVerifyLandSignalRuntime({
+    studioPrefs, onStateChange: () => { stateChanges += 1; },
+    callProject: async action => {
+      if (action === 'git.worktreeBindings.get') {
+        return { ok: true, entries: { 'conv-vl-1': { cid: 'conv-vl-1', worktreePath: '/tmp/repo-wt/feat-vl', repoRoot: '/tmp/repo', branch: 'feat/vl' } } };
+      }
+      if (action === 'git.landingStatus.get') { return statusPayload; }
+      return { ok: false };
+    }
+  });
+  try {
+    vl.write(null, { cid: 'conv-vl-1', running: true, busy: true }); assert.equal(vl.getSignal('conv-vl-1').active, false);
+    vl.write(null, { cid: 'conv-vl-1', running: false, busy: false }); await new Promise(r => setTimeout(r, 900));
+    const sigReady = vl.getSignal('conv-vl-1'); assert.equal(sigReady.active, true);
+    assert.equal(sigReady.statusKind, 'ready'); assert.ok(stateChanges >= 1);
+    assert.ok(broadcastEvents.some(d => d.source === 'signal' && d.cid === 'conv-vl-1'));
+    statusPayload = { ...statusPayload, headShortSha: '2222222', canLand: false, verificationState: 'failed' };
+    await vl.refreshForCid('conv-vl-1', { force: true });
+    assert.equal(vl.getSignal('conv-vl-1').active, false, 'guarded semi stays quiet on non-colliding failed branch');
+    studioPrefs.applyAutonomyProfile('fleet'); const sigFleet = vl.getSignal('conv-vl-1');
+    assert.equal(sigFleet.active, true, 'fleet auto flags unverified committed branch');
+    assert.equal(sigFleet.statusKind, 'blocked'); studioPrefs.applyAutonomyProfile('solo');
+    assert.equal(vl.getSignal('conv-vl-1').active, false); studioPrefs.applyAutonomyProfile('fleet');
+    assert.equal(vl.openLandMenu('conv-vl-1'), true); assert.equal(openEvents.length, 1);
+    assert.equal(openEvents[0].branch || openEvents[0].worktreePath, '/tmp/repo-wt/feat-vl'); vl.dismiss('conv-vl-1');
+    assert.equal(vl.getSignal('conv-vl-1').active, false);
+    statusPayload = { ...statusPayload, headShortSha: '3333333', canLand: true, verificationState: 'passed' };
+    await vl.refreshForCid('conv-vl-1', { force: true });
+    assert.equal(vl.getSignal('conv-vl-1').active, true, 'new head SHA clears prior dismiss');
+    statusPayload = { ...statusPayload, headShortSha: '4444444', canLand: true, collisions: [], collisionScanStatus: 'failed', collisionScanFailed: true };
+    await vl.refreshForCid('conv-vl-1', { force: true }); assert.equal(vl.getSignal('conv-vl-1').statusKind, 'scan_failed');
+    assert.equal(vl.getSignal('conv-vl-1').collisionScanFailed, true);
+  } finally { vl.dispose(); studioPrefs.dispose(); }
+});
 
-    const vl = createVerifyLandSignalRuntime({
-      studioPrefs,
-      callProject: async (action) => {
-        if (action === 'git.worktreeBindings.get') {
+test('createVerifyLandSignalRuntime discards stale in-flight refresh after invalidation and re-runs queued force refresh', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="antigravity.agentSidePanelInputBox">
+    <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div> </div> </body></html>`, { url: 'http://127.0.0.1/c/conv-vl-race' });
+  setupDom(t, dom);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
+  let releaseFirstStatus = null; let firstStatusDone = false; let statusCalls = 0; let worktreeLinked = true;
+  const emittedSignals = [];
+  window.addEventListener('agy:verify-land-status', ev => { if (ev.detail?.source === 'signal') emittedSignals.push(ev.detail.status); });
+  const vl = createVerifyLandSignalRuntime({
+    studioPrefs,
+    callProject: async action => {
+      if (action === 'git.worktreeBindings.get') {
+        return {
+          ok: true, entries: worktreeLinked ? { 'conv-vl-race': { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', repoRoot: '/tmp/repo', branch: 'feat/race' } } : {}
+        };
+      }
+      if (action === 'git.landingStatus.get') {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          await new Promise(resolve => { releaseFirstStatus = resolve; }); firstStatusDone = true;
           return {
-            ok: true,
-            entries: worktreeLinked
-              ? { 'conv-vl-race': { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', repoRoot: '/tmp/repo', branch: 'feat/race' } }
-              : {},
+            ok: true, isLinkedWorktree: true, repoRoot: '/tmp/repo', worktreePath: '/tmp/repo-wt/feat-race', branch: 'feat/race', baseBranch: 'main', headShortSha: 'aaaa111',
+            dirtyCount: 0, ahead: 1, canLand: true, verificationState: 'passed', collisions: []
           };
         }
-        if (action === 'git.landingStatus.get') {
-          statusCalls += 1;
-          if (statusCalls === 1) {
-            await new Promise((resolve) => {
-              releaseFirstStatus = resolve;
-            });
-            firstStatusDone = true;
-            return {
-              ok: true,
-              isLinkedWorktree: true,
-              repoRoot: '/tmp/repo',
-              worktreePath: '/tmp/repo-wt/feat-race',
-              branch: 'feat/race',
-              baseBranch: 'main',
-              headShortSha: 'aaaa111',
-              dirtyCount: 0,
-              ahead: 1,
-              canLand: true,
-              verificationState: 'passed',
-              collisions: [],
-            };
-          }
-          return {
-            ok: true,
-            isLinkedWorktree: true,
-            repoRoot: '/tmp/repo',
-            worktreePath: '/tmp/repo-wt/feat-race',
-            branch: 'feat/race',
-            baseBranch: 'main',
-            headShortSha: 'bbbb222',
-            dirtyCount: 0,
-            ahead: 2,
-            canLand: true,
-            verificationState: 'passed',
-            collisions: [],
-          };
-        }
-        return { ok: false };
-      },
-    });
-
-    try {
-      // Case 1: In-flight refresh resolves AFTER external null invalidation -> must discard stale pre-land result
-      const pendingFirst = vl.refreshForCid('conv-vl-race', { force: true });
-      while (!releaseFirstStatus) {
-        await new Promise((r) => setTimeout(r, 5));
+        return {
+          ok: true, isLinkedWorktree: true, repoRoot: '/tmp/repo', worktreePath: '/tmp/repo-wt/feat-race', branch: 'feat/race', baseBranch: 'main', headShortSha: 'bbbb222',
+          dirtyCount: 0, ahead: 2, canLand: true, verificationState: 'passed', collisions: []
+        };
       }
-      worktreeLinked = false;
-      window.dispatchEvent(
-        new window.CustomEvent('agy:verify-land-status', {
-          detail: { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', status: null, source: 'topbar' },
-        })
-      );
-      releaseFirstStatus();
-      const firstResult = await pendingFirst;
-      assert.equal(firstStatusDone, true);
-      assert.equal(firstResult, null, 'stale in-flight result after null invalidation must be discarded');
-      assert.equal(vl.getSignal('conv-vl-race').active, false, 'post-land signal must remain inactive');
-      assert.equal(emittedSignals.length, 0, 'stale signal event must not be emitted');
-
-      // Case 2: force refresh while another call is in flight queues and executes cleanly in finally
-      statusCalls = 0;
-      releaseFirstStatus = null;
-      worktreeLinked = true;
-      const inFlightCall = vl.refreshForCid('conv-vl-race', { force: true });
-      while (!releaseFirstStatus) {
-        await new Promise((r) => setTimeout(r, 5));
-      }
-      const queuedResult = await vl.refreshForCid('conv-vl-race', { force: true });
-      assert.equal(queuedResult, null);
-      releaseFirstStatus();
-      await inFlightCall;
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(statusCalls, 2, 'queued force refresh must re-run in finally');
-      assert.equal(emittedSignals.length, 2, 'uninvalidated first and queued follow-up refreshes emit signals');
-      assert.equal(emittedSignals.at(-1)?.headShortSha, 'bbbb222', 'latest emitted signal reflects queued follow-up');
-      assert.equal(vl.getSignal('conv-vl-race').active, true);
-    } finally {
-      vl.dispose();
-      studioPrefs.dispose();
+      return { ok: false };
     }
   });
+  try {
+    const pendingFirst = vl.refreshForCid('conv-vl-race', { force: true });
+    while (!releaseFirstStatus) { await new Promise(r => setTimeout(r, 5)); }
+    worktreeLinked = false;
+    window.dispatchEvent(new window.CustomEvent('agy:verify-land-status', { detail: { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', status: null, source: 'topbar' } }));
+    releaseFirstStatus(); const firstResult = await pendingFirst; assert.equal(firstStatusDone, true);
+    assert.equal(firstResult, null, 'stale in-flight result after null invalidation must be discarded');
+    assert.equal(vl.getSignal('conv-vl-race').active, false, 'post-land signal must remain inactive');
+    assert.equal(emittedSignals.length, 0, 'stale signal event must not be emitted'); statusCalls = 0;
+    releaseFirstStatus = null; worktreeLinked = true;
+    const inFlightCall = vl.refreshForCid('conv-vl-race', { force: true });
+    while (!releaseFirstStatus) { await new Promise(r => setTimeout(r, 5)); }
+    const queuedResult = await vl.refreshForCid('conv-vl-race', { force: true }); assert.equal(queuedResult, null);
+    releaseFirstStatus(); await inFlightCall; await new Promise(r => setTimeout(r, 20));
+    assert.equal(statusCalls, 2, 'queued force refresh must re-run in finally');
+    assert.equal(emittedSignals.length, 2, 'uninvalidated first and queued follow-up refreshes emit signals');
+    assert.equal(emittedSignals.at(-1)?.headShortSha, 'bbbb222', 'latest emitted signal reflects queued follow-up');
+    assert.equal(vl.getSignal('conv-vl-race').active, true);
+  } finally { vl.dispose(); studioPrefs.dispose(); }
 });
 
-test('verify-land signal stays headless in topbar/wt-menu and is NOT duplicated in #agy-autonomy-pill', { skip: skipDom }, async () => {
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group"><button type="button">Send</button></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: 'http://127.0.0.1/c/conv-vl-menu' }
-  );
-
-  await withMockDom(dom, async () => {
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
-    const rt = createAutonomyPillRuntime({ studioPrefs });
-    try {
-      rt.sync();
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(!pill || pill.hidden === true, 'verify-land is surfaced in conv-topbar/#agy-wt-menu, never duplicated in dock pill');
-      assert.equal(document.getElementById('agy-autonomy-menu'), null);
-    } finally {
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
+test('verify-land signal stays headless in topbar/wt-menu and is NOT duplicated in #agy-autonomy-pill', async t => {
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="antigravity.agentSidePanelInputBox"> <div class="agy-composer-footer">
+    <div class="left-group"><button id="native-add-ctx" type="button">+</button></div> <div class="right-group"><button type="button">Send</button></div> </div> </div>
+    </body></html>`, { url: 'http://127.0.0.1/c/conv-vl-menu' });
+  setupDom(t, dom);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
+  const rt = createAutonomyPillRuntime({ studioPrefs });
+  try {
+    rt.sync(); const pill = document.getElementById(AUTONOMY_PILL_ID);
+    assert.ok(!pill || pill.hidden === true, 'verify-land is surfaced in conv-topbar/#agy-wt-menu, never duplicated in dock pill');
+    assert.equal(document.getElementById('agy-autonomy-menu'), null);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & direct launch enabled', { skip: skipDom }, async () => {
+test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & direct launch enabled', async t => {
   const cid = 'conv-timer-handoff-1';
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="root"><div id="sb-host"></div></div>
-      <div data-testid="conversation-view">
-        <div data-testid="idle-status-text">Waiting for timer</div>
-      </div>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div class="agy-composer-footer">
-          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
-          <div class="right-group">
-            <button type="button" data-testid="input-cancel-button">Stop</button>
-            <button type="button">Send</button>
-          </div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: `http://127.0.0.1/c/${cid}` }
-  );
-
-  await withMockDom(dom, async () => {
-    const idleNode = document.querySelector('[data-testid="idle-status-text"]');
-    const cancelBtn = document.querySelector('button[data-testid="input-cancel-button"]');
-    let idleVisible = false;
-    let cancelVisible = false;
-    Object.defineProperty(idleNode, 'offsetParent', {
-      get: () => (idleVisible ? document.body : null),
-      configurable: true,
-    });
-    Object.defineProperty(cancelBtn, 'offsetParent', {
-      get: () => (cancelVisible ? document.body : null),
-      configurable: true,
-    });
-
-    const summaryMap = {
-      [cid]: {
-        status: 1,
-        notFullyIdle: false,
-        killed: false,
-        hasRunningSubagents: false,
-        hasActiveChildren: false,
-        backgroundTaskCount: 1,
-        waitingSteps: [],
-        stepCount: 42,
-      },
-    };
-    const mockStore = {
-      getState: () => ({ trajectorySummaries: { summaries: summaryMap } }),
-    };
-    document.getElementById('sb-host').__reactFiber$mock = {
-      memoizedProps: { store: mockStore },
-      return: null,
-    };
-
-    // 1. Standing cron (`status: 1, notFullyIdle: false, backgroundTaskCount: 1`): neither busy nor handoff-blocked
-    assert.equal(isConversationBusy(cid), false);
-    assert.equal(isHandoffBusy(cid), false);
-
-    // 2. One-shot timer wait (`notFullyIdle: true, backgroundTaskCount: 1` + visible idle-status-text):
-    //    `isConversationBusy` suppresses resume/review, while `isHandoffBusy` stays false (allowing handoff & compact)!
-    summaryMap[cid].notFullyIdle = true;
-    idleVisible = true;
-    assert.equal(isConversationBusy(cid), true);
-    assert.equal(isHandoffBusy(cid), false);
-
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
-    let launchCalls = 0;
-    const mockHandoff = {
-      getSignal: () => ({
-        enabled: true,
-        cid,
-        compactionCount: 4,
-        recommended: true,
-        handedOff: false,
-        inFlight: false,
-      }),
-      executeHandoff: () => {
-        launchCalls += 1;
-      },
-    };
-    const mockResume = { getSignal: () => ({ available: true, cid, lastIdx: 3, reason: 'canceled', reasonText: 'stop' }) };
-    const rt = createAutonomyPillRuntime({
-      studioPrefs,
-      resumeController: mockResume,
-      handoffController: mockHandoff,
-    });
-
-    try {
-      rt.sync();
-      const pill = document.getElementById(AUTONOMY_PILL_ID);
-      assert.ok(pill && !pill.hidden);
-      assert.equal(pill.getAttribute('data-state'), 'handoff', 'handoff pill remains visible during timer wait');
-      assert.equal(pill.querySelector('.agy-auto-tight')?.textContent, 'G4');
-
-      pill.querySelector('.agy-auto-main').click();
-      assert.equal(launchCalls, 1, 'direct click launches handoff during timer wait');
-
-      // 3. Active generation (`status: 2` / visible cancel button) hides handoff pill cleanly
-      summaryMap[cid].status = 2;
-      cancelVisible = true;
-      assert.equal(isHandoffBusy(cid), true);
-      rt.sync();
-      assert.equal(pill.hidden, true, 'handoff pill hides while actively generating');
-      assert.equal(pill.getAttribute('data-state'), 'idle');
-    } finally {
-      rt.dispose();
-      studioPrefs.dispose();
-    }
-  });
+  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="root"><div id="sb-host"></div></div> <div data-testid="conversation-view">
+    <div data-testid="idle-status-text">Waiting for timer</div> </div> <div id="antigravity.agentSidePanelInputBox"> <div class="agy-composer-footer">
+    <div class="left-group"><button id="native-add-ctx" type="button">+</button></div> <div class="right-group">
+    <button type="button" data-testid="input-cancel-button">Stop</button> <button type="button">Send</button> </div> </div> </div> </body></html>`, { url: `http://127.0.0.1/c/${cid}` });
+  setupDom(t, dom); const idleNode = document.querySelector('[data-testid="idle-status-text"]');
+  const cancelBtn = document.querySelector('button[data-testid="input-cancel-button"]'); let idleVisible = false;
+  let cancelVisible = false;
+  Object.defineProperty(idleNode, 'offsetParent', { get: () => (idleVisible ? document.body : null), configurable: true });
+  Object.defineProperty(cancelBtn, 'offsetParent', { get: () => (cancelVisible ? document.body : null), configurable: true });
+  const summaryMap = { [cid]: { status: 1, notFullyIdle: false, killed: false, hasRunningSubagents: false, hasActiveChildren: false, backgroundTaskCount: 1, waitingSteps: [], stepCount: 42 } };
+  const mockStore = { getState: () => ({ trajectorySummaries: { summaries: summaryMap } }) };
+  document.getElementById('sb-host').__reactFiber$mock = { memoizedProps: { store: mockStore }, return: null };
+  assert.equal(isConversationBusy(cid), false); assert.equal(isHandoffBusy(cid), false);
+  summaryMap[cid].notFullyIdle = true; idleVisible = true; assert.equal(isConversationBusy(cid), true);
+  assert.equal(isHandoffBusy(cid), false);
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') }); let launchCalls = 0;
+  const mockHandoff = { getSignal: () => ({ enabled: true, cid, compactionCount: 4, recommended: true, handedOff: false, inFlight: false }), executeHandoff: () => { launchCalls += 1; } };
+  const mockResume = { getSignal: () => ({ available: true, cid, lastIdx: 3, reason: 'canceled', reasonText: 'stop' }) };
+  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, handoffController: mockHandoff });
+  try {
+    rt.sync(); const pill = document.getElementById(AUTONOMY_PILL_ID); assert.ok(pill && !pill.hidden);
+    assert.equal(pill.getAttribute('data-state'), 'handoff', 'handoff pill remains visible during timer wait');
+    assert.equal(pill.querySelector('.agy-auto-tight')?.textContent, 'G4'); pill.querySelector('.agy-auto-main').click();
+    assert.equal(launchCalls, 1, 'direct click launches handoff during timer wait'); summaryMap[cid].status = 2;
+    cancelVisible = true; assert.equal(isHandoffBusy(cid), true); rt.sync();
+    assert.equal(pill.hidden, true, 'handoff pill hides while actively generating');
+    assert.equal(pill.getAttribute('data-state'), 'idle');
+  } finally { rt.dispose(); studioPrefs.dispose(); }
 });
