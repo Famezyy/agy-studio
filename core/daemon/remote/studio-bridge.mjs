@@ -23,6 +23,7 @@ import {
   dismissOpusGateProposal,
   getOpusGateStatus,
   loadQuotaState,
+  normalizeConcreteReviewerModel,
 } from '../../../studio/daemon/opus-gate-service.mjs';
 import { getAutoCompactStatus } from '../../../studio/daemon/auto-compact-service.mjs';
 import { getAnchorsStatus } from '../../../studio/daemon/anchors-service.mjs';
@@ -157,6 +158,13 @@ export function getRemoteResumeState(
     active: Boolean(res?.active),
     ...(res?.error ? { error: String(res.error) } : {}),
   };
+}
+
+function sanitizeCodexAuthoredFiles(files) {
+  if (!Array.isArray(files)) return [];
+  return files.slice(0, 10)
+    .filter((file) => typeof file === 'string' && file && !path.win32.isAbsolute(file) && !path.posix.isAbsolute(file))
+    .map((file) => file.slice(0, 220));
 }
 
 function sanitizeQuotaSnapshot(raw) {
@@ -363,10 +371,14 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             summary: String(rawProp.summary || rawProp.reason || '').slice(0, 280),
             trigger: String(rawProp.trigger || rawProp.kind || ''),
             recommendedTier: String(rawProp.recommendedTier || ''),
-            reviewerModel:
-              rawProp.reviewerModel === 'codex' ? 'codex' : rawProp.reviewerModel === 'opus' ? 'opus' : '',
-            effectiveModel:
-              rawProp.effectiveModel === 'codex' ? 'codex' : rawProp.effectiveModel === 'opus' ? 'opus' : '',
+            reviewerModel: normalizeConcreteReviewerModel(rawProp.reviewerModel),
+            effectiveModel: normalizeConcreteReviewerModel(rawProp.effectiveModel),
+            ...(rawProp.authorOverride === 'codex_authored'
+              ? {
+                  authorOverride: 'codex_authored',
+                  codexAuthoredFiles: sanitizeCodexAuthoredFiles(rawProp.codexAuthoredFiles),
+                }
+              : {}),
             ...(rawProp.auditSubtype ? { auditSubtype: String(rawProp.auditSubtype).slice(0, 32) } : {}),
             quotaBlocked: Boolean(rawProp.quotaBlocked),
             quotaPool: String(rawProp.quotaPool || ''),
@@ -374,6 +386,8 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             poolWeeklyPct: rawProp.poolWeeklyPct ?? null,
             claude5hPct: rawProp.claude5hPct ?? null,
             claudeWeeklyPct: rawProp.claudeWeeklyPct ?? null,
+            gemini5hPct: rawProp.gemini5hPct ?? null,
+            geminiWeeklyPct: rawProp.geminiWeeklyPct ?? null,
             codex5hPct: rawProp.codex5hPct ?? null,
             codexWeeklyPct: rawProp.codexWeeklyPct ?? null,
             createdAt: Number(rawProp.createdAt || rawProp.ts || 0),

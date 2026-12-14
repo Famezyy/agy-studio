@@ -1,5 +1,5 @@
 import { findGitRootSync, inspectGitSummary, pruneDirFiles, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
-import { evaluateQuotaPolicy, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
+import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
 import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
 
@@ -14,6 +14,7 @@ const VALID_KINDS = new Set([
   'ui-review',
   'diff',
   'release',
+  'code_audit',
 ]);
 const PLAN_LIKE_KINDS = new Set(['plan', 'brainstorm', 'architect']);
 
@@ -22,7 +23,7 @@ function isCheckpointKindEnabled(prefs, kind) {
   if (kind === 'brainstorm' || kind === 'architect' || kind === 'ui-review') {
     return prefs.opusGateCheckpoints.plan !== false;
   }
-  if (kind === 'diff' || kind === 'release') {
+  if (kind === 'diff' || kind === 'release' || kind === 'code_audit') {
     return prefs.opusGateCheckpoints.risk !== false;
   }
   return prefs.opusGateCheckpoints[kind] !== false;
@@ -57,6 +58,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     .map((s) => sanitizePathDisplay(s))
     .filter(Boolean);
   const cid = getSafeCid(params?.cid);
+  const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const preGitRoot = effectiveCwd ? (findGitRootSync(effectiveCwd) || effectiveCwd) : '';
   const codexOverlap =
@@ -68,7 +70,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     kind,
     changedRelPaths: fullFileList,
     auditSubtype: params?.auditSubtype,
-    overrideModel: params?.overrideModel,
+    overrideModel: prefs.opusGateModel === 'split' && isCodexDeadlock(conv) ? 'opus' : params?.overrideModel,
     currentModelName: params?.model,
     codexAuthored: codexOverlap.matched,
     codexAuthoredFiles: codexOverlap.matchedFiles,
@@ -86,11 +88,12 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   if (cid && isChildConversation(cid, params, { conversationsDir })) {
     return { action: 'skip', reason: 'subagent_conversation', kind, mode: prefs.opusGateMode };
   }
-  const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
 
   const fileList = fullFileList.slice(0, 10);
   const reasonText = sanitizePromptText(params?.reason || '', 220) || `Semantic ${effectiveKind} checkpoint`;
-  const semanticHash = sha1Short(`${effectiveKind}|${reasonText}|${fileList.join(',')}`);
+  // A deadlock can change the reviewer without changing the files or the reason.
+  const reviewerScope = prefs.opusGateModel === 'split' ? `${quotaPolicy.reviewerModel}|` : '';
+  const semanticHash = sha1Short(`${reviewerScope}${effectiveKind}|${reasonText}|${fileList.join(',')}`);
   const recommendedModelId = quotaPolicy.recommendedModelId;
   const proposalPublished = Boolean(cid);
   const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);

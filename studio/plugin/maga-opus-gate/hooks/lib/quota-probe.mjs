@@ -1,5 +1,5 @@
 /**
- * Preferences, Dual-Pool Quota Policy, Path Resolution, Atomic JSON Writes
+ * Preferences, Reviewer Quota Policy, Path Resolution, Atomic JSON Writes
  * and Immutable-Aware Read-Only SQLite Helpers for `maga-opus-gate`.
  * Standalone hook helper (Node built-ins + `./git-landing.mjs` only; zero external imports).
  */
@@ -39,6 +39,13 @@ const REVIEWER_MODELS = Object.freeze({
     label: 'Claude Opus 5.5 (High)',
     pool: 'claude',
   }),
+  carbon: Object.freeze({
+    key: 'carbon',
+    modelId: 'gemini-4-carbon-high',
+    workerName: 'review-carbon',
+    label: 'Gemini 4 Carbon (High)',
+    pool: 'gemini',
+  }),
   codex: Object.freeze({
     key: 'codex',
     modelId: 'codex-cli',
@@ -60,6 +67,15 @@ export function normalizeReviewerModel(raw) {
   return 'opus';
 }
 
+export function normalizeConcreteReviewerModel(raw) {
+  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return Object.hasOwn(REVIEWER_MODELS, key) ? key : '';
+}
+
+export function isCodexDeadlock(state) {
+  return state?.codexEscalationRequired === true || state?.consecutiveCodexRevises >= 2;
+}
+
 export function isUiOnlyRelPaths(relPaths = []) {
   if (!Array.isArray(relPaths) || relPaths.length === 0) return false;
   const cleaned = relPaths.map((p) => String(p || '').trim()).filter(Boolean);
@@ -78,27 +94,28 @@ export function resolveEffectiveCheckpointKind(configuredModel, kind = 'review',
 
 export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts = {}) {
   const normModel = normalizeReviewerModel(configuredModel);
-  if (normModel === 'opus') return 'opus';
-  if (normModel === 'codex') return 'codex';
+  if (normModel !== 'split') return normModel;
+  const override = normalizeConcreteReviewerModel(opts?.overrideModel);
+  if (isCodexDeadlock(opts) || override === 'opus') return 'opus';
   const effectiveKind = resolveEffectiveCheckpointKind(normModel, kind, opts);
   if (OPUS_SPLIT_KINDS.has(effectiveKind)) return 'opus';
-  if (CODEX_SPLIT_KINDS.has(effectiveKind)) {
-    return opts?.codexAuthored === true ? 'opus' : 'codex';
-  }
+  if (override) return override;
   const subtype = String(opts?.auditSubtype || '').trim().toLowerCase();
-  if ((effectiveKind === 'review' || effectiveKind === 'stop') && CODEX_AUDIT_SUBTYPES.has(subtype)) {
-    return opts?.codexAuthored === true ? 'opus' : 'codex';
+  const codeAudit = (effectiveKind === 'review' || effectiveKind === 'stop') && CODEX_AUDIT_SUBTYPES.has(subtype);
+  if (CODEX_SPLIT_KINDS.has(effectiveKind) || codeAudit) {
+    return opts?.codexAuthored === true ? 'carbon' : 'codex';
   }
   return 'opus';
 }
 
 export function resolveReviewerSpec(rawModel) {
-  const norm = normalizeReviewerModel(rawModel);
+  const norm = normalizeConcreteReviewerModel(rawModel);
   return REVIEWER_MODELS[norm] || REVIEWER_MODELS.opus;
 }
 
 export function isSelfOrHigherModel(reviewerKey, currentModelName) {
-  const norm = normalizeReviewerModel(reviewerKey);
+  // Gemini coordinators may dispatch an independent read-only Carbon worker.
+  const norm = normalizeConcreteReviewerModel(reviewerKey) || normalizeReviewerModel(reviewerKey);
   if (norm === 'codex' || norm === 'split') return false;
   const m = String(currentModelName || '').trim();
   if (!m) return false;
@@ -212,27 +229,23 @@ export function isCodexProHintEligible(
 export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel);
   const effectiveKind = resolveEffectiveCheckpointKind(configuredModel, opts?.kind, opts);
-  const rawOverride =
-    typeof opts?.overrideModel === 'string' && opts.overrideModel.trim()
-      ? normalizeReviewerModel(opts.overrideModel)
-      : '';
+  const rawOverride = normalizeConcreteReviewerModel(opts?.overrideModel);
+  const targetModel = configuredModel === 'split'
+    ? resolveCheckpointReviewer(configuredModel, effectiveKind, opts)
+    : rawOverride || configuredModel;
   const baseSplitTarget =
-    !rawOverride && configuredModel === 'split'
-      ? resolveCheckpointReviewer(configuredModel, opts?.kind, { ...opts, codexAuthored: false })
+    configuredModel === 'split' && targetModel === 'carbon'
+      ? resolveCheckpointReviewer(configuredModel, effectiveKind, { auditSubtype: opts?.auditSubtype })
       : '';
-  const targetModel =
-    rawOverride === 'opus' || rawOverride === 'codex'
-      ? rawOverride
-      : resolveCheckpointReviewer(configuredModel, opts?.kind, opts);
   const authorOverride =
-    baseSplitTarget === 'codex' && targetModel === 'opus' && opts?.codexAuthored === true
+    baseSplitTarget === 'codex' && targetModel === 'carbon' && opts?.codexAuthored === true
       ? 'codex_authored'
       : '';
   const codexAuthoredFiles =
     authorOverride && Array.isArray(opts?.codexAuthoredFiles)
       ? opts.codexAuthoredFiles.slice(0, 10)
       : [];
-  const spec = REVIEWER_MODELS[targetModel] || REVIEWER_MODELS.opus;
+  const spec = resolveReviewerSpec(targetModel);
   const dispatchTool = spec.key === 'codex' ? 'codex_review' : 'swarm';
 
   if (spec.key === 'codex') {
@@ -263,8 +276,8 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
       poolWeeklyPct,
     };
   }
-  const pool5hPct = quota?.claude5hPct ?? null;
-  const poolWeeklyPct = quota?.claudeWeeklyPct ?? null;
+  const pool5hPct = (spec.pool === 'gemini' ? quota?.gemini5hPct : quota?.claude5hPct) ?? null;
+  const poolWeeklyPct = (spec.pool === 'gemini' ? quota?.geminiWeeklyPct : quota?.claudeWeeklyPct) ?? null;
   const min5h = Number.isFinite(Number(prefs?.opusGateMinQuota5hPct))
     ? Number(prefs.opusGateMinQuota5hPct)
     : DEFAULT_PREFS.opusGateMinQuota5hPct;

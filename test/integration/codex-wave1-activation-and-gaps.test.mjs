@@ -553,6 +553,7 @@ test('Wave 1.5a: Rung-2 escalation proposal in roles/escalation.mjs enforces Aut
       schema: 1,
       updatedAt: nowMs - 30_000,
       claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+      gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
       codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 },
     }),
     'utf8'
@@ -620,7 +621,8 @@ test('Wave 1.5a: Rung-2 escalation proposal in roles/escalation.mjs enforces Aut
   const prop = JSON.parse(fs.readFileSync(proposalPath, 'utf8'));
   assert.equal(prop.kind, 'debug');
   assert.equal(prop.escalationRung, 2);
-  assert.equal(prop.reviewerModel, 'opus', 'Rung-2 debug proposal overlapping Codex-authored file must route to opus, not codex');
+  assert.equal(prop.reviewerModel, 'carbon', 'Rung-2 debug proposal overlapping Codex-authored file must route to carbon, not codex');
+  assert.equal(prop.workerName, 'review-carbon');
   assert.equal(prop.authorOverride, 'codex_authored');
   assert.ok(
     Array.isArray(prop.codexAuthoredFiles) && prop.codexAuthoredFiles.includes('core/daemon/auth.mjs'),
@@ -652,6 +654,7 @@ test('Wave 1.5b: gate-preflight.mjs detects Codex-authored overlap beyond the 10
       schema: 1,
       updatedAt: nowMs - 30_000,
       claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+      gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
       codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 },
     }),
     'utf8'
@@ -692,7 +695,8 @@ test('Wave 1.5b: gate-preflight.mjs detects Codex-authored overlap beyond the 10
     () => false
   );
 
-  assert.equal(preRes.reviewerModel, 'opus', 'overlap on 12th file must route to opus, not codex');
+  assert.equal(preRes.reviewerModel, 'carbon', 'overlap on 12th file must route to carbon, not codex');
+  assert.equal(preRes.workerName, 'review-carbon');
   assert.equal(preRes.dispatchTool, 'swarm');
   assert.equal(preRes.authorOverride, 'codex_authored');
   assert.deepEqual(preRes.codexAuthoredFiles, ['core/daemon/auth.mjs']);
@@ -701,7 +705,7 @@ test('Wave 1.5b: gate-preflight.mjs detects Codex-authored overlap beyond the 10
   assert.equal(fs.existsSync(proposalPath), true, 'semi-mode preflight must persist proposal');
   const prop = JSON.parse(fs.readFileSync(proposalPath, 'utf8'));
   assert.ok(prop.highRiskFiles.length <= 10, `proposal display file list must stay bounded <=10 (got ${prop.highRiskFiles.length})`);
-  assert.equal(prop.reviewerModel, 'opus');
+  assert.equal(prop.reviewerModel, 'carbon');
   assert.equal(prop.authorOverride, 'codex_authored');
 });
 

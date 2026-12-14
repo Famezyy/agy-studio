@@ -1,7 +1,7 @@
 /**
  * Headless MAGA Review Gate Controller:
  * - Single-observer MagaKernel citizen supplying active review status, pending proposals,
- *   and live per-pool quota state to `#agy-autonomy-pill` (Opus High & Codex CLI).
+ *   and live per-pool quota state to `#agy-autonomy-pill` (Opus High, Carbon & Codex CLI).
  */
 import {
   createDismissedStore,
@@ -20,37 +20,131 @@ import { desktopRpc } from '../shared/rpc-client.mjs';
 import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
 export const REVIEWER_META = Object.freeze({
-  opus: Object.freeze({ key: 'opus', modelId: 'claude-opus-5-5-high', shortLabel: 'Opus High', pool: 'claude', poolLabel: 'Claude' }),
-  codex: Object.freeze({ key: 'codex', modelId: 'codex-cli', shortLabel: 'Codex', pool: 'codex', poolLabel: 'Codex' }),
+  opus: Object.freeze({
+    key: 'opus',
+    modelId: 'claude-opus-5-5-high',
+    workerName: 'review-opus',
+    label: 'Claude Opus 5.5 (High)',
+    shortLabel: 'Opus High',
+    pool: 'claude',
+    poolLabel: 'Claude',
+  }),
+  carbon: Object.freeze({
+    key: 'carbon',
+    modelId: 'gemini-4-carbon-high',
+    workerName: 'review-carbon',
+    label: 'Gemini 4 Carbon (High)',
+    shortLabel: 'Carbon',
+    pool: 'gemini',
+    poolLabel: 'Gemini',
+  }),
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    workerName: 'codex_review',
+    label: 'Codex CLI (Read-Only)',
+    shortLabel: 'Codex',
+    pool: 'codex',
+    poolLabel: 'Codex',
+  }),
 });
 
 const SPLIT_CODEX_RE = /^(?:risk|debug|diff|release|code_audit)$/;
+const SPLIT_OPUS_RE = /^(?:plan|brainstorm|architect|ui-review)$/;
 const SPLIT_SUB_RE = /^(?:risk|diff|release|code_audit)$/;
+const UI_ONLY_EXT_RE = /\.(?:css|scss|sass|less|styl|tsx|jsx|vue|svelte|html)$/i;
+
+const isCodexAuthoredProp = (prop) => Boolean(prop && (prop.authorOverride === 'codex_authored' || prop.codexAuthored === true));
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   return s === 'codex' ? 'codex' : s === 'opus' || s === 'carbon' ? 'opus' : fallback === 'codex' ? 'codex' : 'opus';
 }
 
-const normConcrete = (raw) => {
+export function normalizeConcreteReviewerModel(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return s === 'codex' ? 'codex' : s === 'opus' || s === 'carbon' ? 'opus' : '';
-};
+  return Object.hasOwn(REVIEWER_META, s) ? s : '';
+}
+
+const normConcrete = normalizeConcreteReviewerModel;
+
+export function resolveAlternateReviewerModel(modelKey, prop = null) {
+  const cur = normConcrete(modelKey) || 'opus';
+  if (cur === 'carbon' || cur === 'codex') return 'opus';
+  return isCodexAuthoredProp(prop) ? null : 'codex';
+}
 
 export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride = '', preferProp = false) {
   const cfg = typeof cfgRaw === 'string' ? cfgRaw.trim().toLowerCase() : '';
   const ko = typeof kindOverride === 'string' ? kindOverride.trim().toLowerCase() : '';
   const pk = String(prop?.kind || '').trim().toLowerCase();
-  const propModel = (!ko || ko === pk) && prop
+  const sameKind = (!ko || ko === pk) && Boolean(prop);
+  const kind = ko || pk || 'review';
+  const deadlock = Boolean(sameKind && (prop.codexEscalationRequired === true || Number(prop.consecutiveCodexRevises || 0) >= 2));
+  const uiOnlyRisk = Boolean(
+    sameKind &&
+    kind === 'risk' &&
+    Array.isArray(prop.changedRelPaths) &&
+    prop.changedRelPaths.length > 0 &&
+    prop.changedRelPaths.every((p) => UI_ONLY_EXT_RE.test(String(p || '').trim()))
+  );
+  const propModel = sameKind
     ? normConcrete(prop.reviewerModel) || normConcrete(prop.effectiveModel) || normConcrete(prop.model)
     : '';
-  if (preferProp && propModel) return propModel;
+  if (preferProp && propModel) {
+    if (cfg === 'split') {
+      if (deadlock || SPLIT_OPUS_RE.test(kind) || uiOnlyRisk) return 'opus';
+      if (prop.authorOverride === 'codex_authored') return 'carbon';
+      return propModel;
+    }
+    if (propModel === 'carbon') {
+      return !cfg && !SPLIT_OPUS_RE.test(kind) && !deadlock && !uiOnlyRisk ? 'carbon' : 'opus';
+    }
+    return propModel;
+  }
   if (cfg !== 'split') return cfg === 'codex' ? 'codex' : 'opus';
+  if (deadlock || SPLIT_OPUS_RE.test(kind) || uiOnlyRisk) return 'opus';
+  if (sameKind && prop.authorOverride === 'codex_authored') return 'carbon';
   if (propModel) return propModel;
-  const kind = ko || pk || 'review';
-  if (SPLIT_CODEX_RE.test(kind)) return 'codex';
+  const codexAuthored = Boolean(sameKind && isCodexAuthoredProp(prop));
+  if (SPLIT_CODEX_RE.test(kind)) return codexAuthored ? 'carbon' : 'codex';
   const sub = String(prop?.auditSubtype || '').trim().toLowerCase();
-  return (!kind || kind === 'review' || kind === 'stop') && SPLIT_SUB_RE.test(sub) ? 'codex' : 'opus';
+  if ((!kind || kind === 'review' || kind === 'stop') && SPLIT_SUB_RE.test(sub)) {
+    return codexAuthored ? 'carbon' : 'codex';
+  }
+  return 'opus';
+}
+
+export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, prefs = null, zh = isZhUi()) {
+  const rawKey = String(modelKey || '').trim().toLowerCase();
+  const key = rawKey === 'split'
+    ? resolveProposalReviewerModel('split', prop)
+    : normConcrete(rawKey) || normalizeReviewerModel(rawKey, 'opus');
+  const spec = REVIEWER_META[key] || REVIEWER_META.opus;
+  const isCodex = key === 'codex';
+  const pool = quotaState?.[spec.pool] || null;
+  const inferredPropPool =
+    prop?.quotaPool || REVIEWER_META[normConcrete(prop?.reviewerModel || prop?.effectiveModel || prop?.model)]?.pool || 'claude';
+  const samePool = Boolean(prop) && inferredPropPool === spec.pool;
+  const h5 = (pool?.fiveHourRemainingPct ?? null) ?? (samePool ? prop?.pool5hPct : null) ?? prop?.[`${spec.pool}5hPct`] ?? null;
+  const wk = (pool?.weeklyRemainingPct ?? null) ?? (samePool ? prop?.poolWeeklyPct : null) ?? prop?.[`${spec.pool}WeeklyPct`] ?? null;
+  const p = isCodex ? null : (prefs || {});
+  const quotaBlocked =
+    h5 !== null || wk !== null
+      ? isCodex
+        ? (h5 !== null && Number(h5) <= 0) || (wk !== null && Number(wk) <= 0)
+        : (h5 !== null && Number(h5) < Number(p.opusGateMinQuota5hPct ?? 20)) || (wk !== null && Number(wk) < Number(p.opusGateMinQuotaWeeklyPct ?? 15))
+      : samePool && Boolean(prop?.quotaBlocked);
+  const parts = [];
+  if (h5 != null) parts.push(`5h ${Math.round(h5)}%`);
+  if (wk != null) parts.push(`${zh ? '周' : 'Wk'} ${Math.round(wk)}%`);
+  return {
+    spec,
+    fiveHourPct: h5,
+    weeklyPct: wk,
+    quotaBlocked,
+    quotaText: parts.length ? `${spec.poolLabel} ${parts.join(' · ')}` : isCodex ? 'Codex CLI' : spec.shortLabel,
+  };
 }
 
 const KIND_COPY = {
@@ -112,9 +206,11 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     const prop = sig.proposal;
     const qs = sig.quotaState;
     const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
-    const propSig = prop ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
+    const propSig = prop
+      ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}|${prop.authorOverride || ''}|${prop.gemini5hPct ?? ''}/${prop.geminiWeeklyPct ?? ''}`
+      : '';
     const qSig = qs
-      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.codex?.fiveHourRemainingPct ?? ''}/${qs.codex?.weeklyRemainingPct ?? ''}`
+      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}|${qs.codex?.fiveHourRemainingPct ?? ''}/${qs.codex?.weeklyRemainingPct ?? ''}`
       : '';
     return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.configuredModel || sig.defaultModel}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
   }
@@ -153,18 +249,21 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
       const ch = raw[i];
       if (!ch?.id || ch.running !== true || ch.killed) continue;
       const rawName = String(ch.agentName || ch.role || ch.title || '').trim();
-      if (!/(?:^|[\s@_-])(?:opus|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
-      const hint = `${rawName} ${ch.modelName || ''} ${ch.model || ''}`;
-      const model = /codex/i.test(hint) ? 'codex' : /opus|claude/i.test(hint) ? 'opus' : getDefaultReviewerModel();
+      if (!/(?:^|[\s@_-])(?:opus|carbon|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
+      const detectModel = (s) =>
+        /carbon/i.test(s) ? 'carbon' : /codex/i.test(s) ? 'codex' : /opus|claude/i.test(s) ? 'opus' : '';
+      const idHint = `${ch.agentName || ''} ${ch.role || ''} ${ch.modelName || ''} ${ch.model || ''}`.trim() || rawName;
+      const model = detectModel(idHint) || detectModel(rawName) || getDefaultReviewerModel();
+      const shortLabel = model === 'codex' ? 'Codex' : model === 'carbon' ? 'Carbon' : 'Opus';
       const calls = Number(ch.calls || 0);
       const outTok = Number(ch.outTok || 0);
       const linkedOpen = Boolean(typeof isSubagentOpen === 'function' && isSubagentOpen(ch.id));
-      const tipParts = [rawName || (model === 'codex' ? 'codex_review' : 'review-opus')];
+      const tipParts = [rawName || REVIEWER_META[model]?.workerName || 'review-opus'];
       if (calls > 0) tipParts.push(L(`${calls} 次调用`, `${calls} calls`));
       const tokText = outTok > 0 ? fmtCompactTok(outTok) : '';
       if (tokText) tipParts.push(`${tokText} tok`);
       tipParts.push(linkedOpen ? L('点击收起审查侧栏', 'Click to close reviewer panel') : L('点击查看审查子代理进度', 'Click to view active reviewer'));
-      return { id: ch.id, label: rawName, model, calls, outTok, linkedOpen, tip: tipParts.join(' · ') };
+      return { id: ch.id, label: rawName, shortLabel, model, calls, outTok, linkedOpen, tip: tipParts.join(' · ') };
     }
     return null;
   }
@@ -183,26 +282,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   }
 
   function computeLivePoolState(modelKey, quotaState = getCachedEntry(getActiveRouteCid())?.data?.quotaState || lastQuotaState || null, prop = null) {
-    const key = String(modelKey || '').trim().toLowerCase() === 'split'
-      ? resolveProposalReviewerModel('split', prop)
-      : normalizeReviewerModel(modelKey, 'opus');
-    const spec = REVIEWER_META[key];
-    const isCodex = key === 'codex';
-    const pool = quotaState?.[spec.pool] || null;
-    const samePool = prop?.quotaPool ? prop.quotaPool === spec.pool : !isCodex;
-    const h5 = (pool?.fiveHourRemainingPct ?? null) ?? (samePool ? prop?.pool5hPct : null) ?? (isCodex ? prop?.codex5hPct : prop?.claude5hPct) ?? null;
-    const wk = (pool?.weeklyRemainingPct ?? null) ?? (samePool ? prop?.poolWeeklyPct : null) ?? (isCodex ? prop?.codexWeeklyPct : prop?.claudeWeeklyPct) ?? null;
-    const p = isCodex ? null : (studioPrefs?.get?.() || {});
-    const quotaBlocked =
-      h5 !== null || wk !== null
-        ? isCodex
-          ? (h5 !== null && Number(h5) <= 0) || (wk !== null && Number(wk) <= 0)
-          : (h5 !== null && h5 < Number(p.opusGateMinQuota5hPct ?? 20)) || (wk !== null && wk < Number(p.opusGateMinQuotaWeeklyPct ?? 15))
-        : samePool && Boolean(prop?.quotaBlocked);
-    const parts = [];
-    if (h5 != null) parts.push(`5h ${Math.round(h5)}%`);
-    if (wk != null) parts.push(`${L('周', 'Wk')} ${Math.round(wk)}%`);
-    return { spec, fiveHourPct: h5, weeklyPct: wk, quotaBlocked, quotaText: parts.length ? `${spec.poolLabel} ${parts.join(' · ')}` : isCodex ? 'Codex CLI' : spec.shortLabel };
+    return computeReviewerPoolState(modelKey, quotaState, prop, studioPrefs?.get?.() || {}, isZhUi());
   }
 
   const dispatchDecisionStateChanged = (action, cid = '') =>
@@ -249,16 +329,21 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     if (!box || !desktopRpc.isAvailable()) return false;
     const configuredModel = getCfgModel();
     const concreteOverride = normConcrete(modelOverride);
-    const resolvedModel =
+    const sameKindProp = curProp && (!kind || kind === 'review' || kind === curProp.kind) ? curProp : null;
+    let resolvedModel =
       concreteOverride ||
       (configuredModel === 'split'
         ? resolveProposalReviewerModel('split', curProp, kind && kind !== 'review' ? kind : '')
         : getDefaultReviewerModel());
+    if (configuredModel === 'split' && resolvedModel === 'codex' && isCodexAuthoredProp(sameKindProp)) {
+      resolvedModel = 'carbon';
+    }
     const res = await desktopRpc.opus.handoff.build({
       cascadeId: cid,
       dirPath: resolveActiveDirPath(),
       kind: kind || curProp?.kind || 'review',
       model: resolvedModel,
+      ...(sameKindProp?.authorOverride === 'codex_authored' ? { authorOverride: 'codex_authored' } : {}),
     });
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
     const ok = submitPromptIntoBox(box, res.swarmPrompt);
@@ -378,10 +463,12 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
           key,
           kindLabel: kLbl,
           formattedReason: formatReason(rawProp.reason),
+          quotaPool: live.spec.pool,
           quotaBlocked: live.quotaBlocked,
           quotaText: live.quotaText,
           reviewerModel: propModel,
           model: propModel,
+          alternateReviewerModel: resolveAlternateReviewerModel(propModel, rawProp),
           tip: `${kLbl}: ${rawProp.reason || ''} · ${live.spec.shortLabel} · ${live.quotaText}`,
         };
       }
