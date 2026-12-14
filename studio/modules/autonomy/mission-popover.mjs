@@ -16,12 +16,12 @@ const ACTIVE_STATES = new Set(['ARMED', 'RUNNING', 'RESTING', 'PAUSED']);
 const HIDDEN_PILL_STATES = new Set(['KILLED', 'DISMISSED']);
 const POLL_INTERVAL_MS = 3500;
 const splitCsv = (raw) => String(raw || '').split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
-const clampSprints = (raw) => Math.max(1, Math.min(6, Math.round(Number(raw)) || 4));
+const clampSprints = (raw) => Math.max(1, Math.min(24, Math.round(Number(raw)) || 4));
 const DEFAULT_SPRINT_TOKENS = 1_500_000;
 const clampSprintTokens = (raw) => {
   if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_SPRINT_TOKENS;
   const n = Math.round(Number(raw));
-  return Number.isFinite(n) ? Math.max(10_000, Math.min(8_000_000, n)) : DEFAULT_SPRINT_TOKENS;
+  return Number.isFinite(n) ? Math.max(10_000, Math.min(100_000_000, n)) : DEFAULT_SPRINT_TOKENS;
 };
 const statusTone = (st) =>
   st === 'TRIPPED' || st === 'STALLED' || st === 'KILLED'
@@ -175,7 +175,11 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
       const res = await fn();
       if (disposed) return false;
       if (!res || res.ok === false) {
-        msg = { tone: 'err', text: String(res?.message || res?.error || res?.code || L('操作失败', 'Action failed')) };
+        const errCode = String(res?.code || res?.error || '');
+        const friendly = errCode === 'arming_in_progress'
+          ? L('正在校验基线并点火中，请稍候（无需重复点击）', 'Arming and baseline probe in progress — please wait')
+          : String(res?.message || res?.error || res?.code || L('操作失败', 'Action failed'));
+        msg = { tone: errCode === 'arming_in_progress' ? 'warn' : 'err', text: friendly };
         return false;
       }
       if (res.mission) setCached(cid, res.mission);
@@ -242,8 +246,10 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
     const lu = m?.liveUsage && typeof m.liveUsage === 'object' ? m.liveUsage : null;
     const showBudget = Boolean(lu || m?.degradedToBoundedExec);
     const totalTokens = Math.max(0, Math.round(Number(lu?.totalTokens) || 0));
+    const effectiveTokens = Math.max(0, Math.round(Number(lu?.effectiveTokens ?? lu?.totalTokens) || 0));
+    const cachedTokens = Math.max(0, Math.round(Number(lu?.cachedInputTokens) || 0));
     const cap = Math.max(1, Math.round(Number(lu?.maxSprintTokens || m?.maxSprintTokens) || clampSprintTokens(form?.maxSprintTokens)));
-    const pct = Number.isFinite(Number(lu?.pct)) ? Math.max(0, Math.round(Number(lu.pct))) : Math.round((totalTokens / cap) * 100);
+    const pct = Number.isFinite(Number(lu?.pct)) ? Math.max(0, Math.round(Number(lu.pct))) : Math.round((effectiveTokens / cap) * 100);
     const barTone = lu?.softInterrupted || lu?.hardKilled ? 'danger' : pct >= 80 ? 'warn' : 'ok';
     const fillColor = barTone === 'danger' ? 'var(--ms-danger)' : barTone === 'warn' ? 'var(--ms-warn)' : 'var(--ms-accent)';
     const btnStyle = { minHeight: '32px' };
@@ -340,6 +346,10 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
             ),
             mkDigestRow(L('授权文件白名单 (Owned Files)', 'Owned Files'), Array.isArray(m?.ownedFiles) && m.ownedFiles.length ? m.ownedFiles.join(', ') : '-'),
             mkDigestRow(L('🔒 只读测试锁 (Read-Only Tests)', '🔒 Read-Only Tests'), Array.isArray(m?.readOnlyTestPaths) && m.readOnlyTestPaths.length ? m.readOnlyTestPaths.join(', ') : L('无', 'None')),
+            mkDigestRow(
+              L('预算与波次上限 (Budget & Sprints)', 'Budget & Sprints'),
+              `${clampSprints(m?.maxSprints)} ${L('波', 'sprints')}${m?.engine === 'codex' ? ` · ${clampSprintTokens(m?.maxSprintTokens).toLocaleString()} ${L('有效 tok/波', 'effective tok/sprint')}` : ''}`
+            ),
             mkDigestRow(L('验收命令 (Verify Command)', 'Verify Command'), h('span', { style: { fontFamily: 'var(--agy-font-mono)', fontSize: '12px' } }, String(m?.verifyCommand || '')))
           ),
           hasContextPacket
@@ -414,9 +424,9 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
           mkField('只读测试锁 (Read-Only Test Paths, optional)', 'readOnlyTestPaths', 'input', { type: 'text', placeholder: 'test/feature.test.mjs' }),
           mkField('交接上下文摘要 (Plan Summary, optional)', 'planSummary', 'textarea', { rows: '2', style: { resize: 'vertical', minHeight: '44px', padding: '6px 10px' }, placeholder: L('跨波次 / 压缩后持续携带的方案摘要', 'Distilled plan summary carried across sprints') }),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 'var(--agy-space-3)' } },
-            mkField('最大冲刺波次 (Max Sprints 1–6)', 'maxSprints', 'input', { type: 'number', min: '1', max: '6', style: { maxWidth: '112px' } }, { flex: '0 1 auto' }),
+            mkField('最大冲刺波次 (Max Sprints 1–24)', 'maxSprints', 'input', { type: 'number', min: '1', max: '24', style: { maxWidth: '112px' } }, { flex: '0 1 auto' }),
             isCodexForm
-              ? mkField('单波 Token 预算上限 / Sprint Token Cap', 'maxSprintTokens', 'input', { type: 'number', min: '10000', max: '8000000', step: '10000', style: { maxWidth: '180px' } }, { flex: '1 1 200px' })
+              ? mkField('单波有效 Token 上限 / Sprint Effective Cap', 'maxSprintTokens', 'input', { type: 'number', min: '10000', max: '100000000', step: '100000', style: { maxWidth: '180px' } }, { flex: '1 1 200px' })
               : null
           ),
           baselineTier === 'already_green' && st !== 'PROPOSED'
@@ -522,7 +532,9 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
               h('span', {
                 className: 'agy-ms-row-desc', 'data-mission-budget-text': '1',
                 style: { margin: '0', fontFamily: 'var(--agy-font-mono)', color: barTone === 'danger' ? 'var(--ms-danger)' : barTone === 'warn' ? 'var(--ms-warn)' : 'var(--ms-fg)' },
-              }, `${totalTokens.toLocaleString()} / ${cap.toLocaleString()} tok (${pct}%)`)
+              }, cachedTokens > 0
+                ? `${effectiveTokens.toLocaleString()} / ${cap.toLocaleString()} tok (${pct}% · +${cachedTokens.toLocaleString()} cached)`
+                : `${totalTokens.toLocaleString()} / ${cap.toLocaleString()} tok (${pct}%)`)
             ),
             h('div', { className: 'agy-ms-upd-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.min(100, pct)), 'aria-label': 'Sprint token budget' },
               h('div', { className: 'agy-ms-upd-bar-fill', 'data-mission-budget-fill': '1', 'data-tone': barTone, style: { width: `${Math.max(0, Math.min(100, pct))}%`, background: fillColor } })

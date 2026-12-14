@@ -309,3 +309,143 @@ test('AC-W0-4: harvests real Antigravity 2.40 transcript_full.jsonl tool_calls w
   assert.equal(res.mission?.engine, 'codex');
   assert.equal(res.mission?.baseline, null);
 });
+
+test('AC-W0-5: meters Codex sprint budget on effective (uncached + output) tokens, allows 100M/24 sprints, widens arm RPC timeout, and reports arming_in_progress', async (t) => {
+  const sb = makeWave0Sandbox('apsis-w0-ac5-');
+  t.after(sb.cleanup);
+
+  const [missionMod, mcpMod, rpcMod, supMod] = await Promise.all([
+    import('../../studio/daemon/mission-service.mjs'),
+    import('../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs'),
+    import('../../studio/shared/rpc-contract.mjs'),
+    import('../../studio/daemon/mission-app-supervisor.mjs'),
+  ]);
+
+  // 1) RPC timeout widened to cover verifyTimeoutMs (120s) + margin
+  assert.ok(rpcMod.RPC_CONTRACT['mission.contract.arm'].timeoutMs >= 130_000);
+  assert.ok(rpcMod.RPC_CONTRACT['mission.contract.propose'].timeoutMs >= 130_000);
+
+  // 2) MCP & daemon accept up to 100,000,000 effective tokens and 24 sprints
+  const mcpOk = mcpMod.handleMissionProposeCall({
+    goal: 'Large overnight refactor',
+    verify_command: 'npm test',
+    owned_files: ['src/feature.mjs'],
+    engine: 'codex',
+    max_sprints: 24,
+    max_sprint_tokens: 100_000_000,
+    allow_persistent: true,
+  });
+  assert.equal(mcpOk.ok, true);
+  assert.equal(mcpMod.handleMissionProposeCall({
+    goal: 'Too many tokens',
+    verify_command: 'npm test',
+    owned_files: ['src/feature.mjs'],
+    max_sprint_tokens: 100_000_001,
+  }).error, 'invalid_max_sprint_tokens');
+
+  const cid = 'a0000005-aaaa-4bbb-8ccc-111111111111';
+  const verifyCmd = `"${process.execPath}" --test test/feature.test.mjs`;
+  const opts = {
+    stateDir: sb.stateDir,
+    brainDir: sb.brainDir,
+    homeDir: sb.homeDir,
+    env: sb.env,
+    studioPrefsFile: sb.prefsFile,
+    convWtDir: sb.convWtDir,
+    authorizedDirs: [sb.mainRepo],
+    now: 80_000,
+    probeCodexAvailability: async () => ({ available: true, reason: 'ok' }),
+    quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 94 },
+  };
+  const draft = missionMod.draftMissionContract({
+    cid,
+    goal: 'Overnight 100M budget run',
+    verifyCommand: verifyCmd,
+    worktreePath: sb.mainRepo,
+    ownedFiles: ['src/feature.mjs'],
+    engine: 'codex',
+    allowPersistent: true,
+    maxSprints: 24,
+    maxSprintTokens: 100_000_000,
+  }, opts);
+  assert.equal(draft.ok, true);
+  assert.equal(draft.mission.maxSprints, 24);
+  assert.equal(draft.mission.maxSprintTokens, 100_000_000);
+  assert.equal(draft.mission.maxWallClockMinutes, 480);
+
+  // 3) Concurrent arm returns arming_in_progress instead of misleading mission_changed
+  const wtDir = path.join(sb.root, 'wt-ac5');
+  execFileSync('git', ['worktree', 'add', '-b', 'feat/ac5-probe', wtDir, 'HEAD'], { cwd: sb.mainRepo, stdio: 'pipe' });
+  const slowProp = await missionMod.proposeMissionContract({
+    cid,
+    goal: 'Slow baseline probe',
+    verifyCommand: verifyCmd,
+    worktreePath: wtDir,
+    ownedFiles: ['src/feature.mjs'],
+    engine: 'host',
+    proposalSource: 'mcp',
+  }, { ...opts, skipBaselineProbe: true });
+  assert.equal(slowProp.ok, true);
+  let releaseVerify;
+  const verifyStarted = new Promise((resolve) => {
+    opts.execVerifyCommand = async () => {
+      resolve();
+      await new Promise((r) => { releaseVerify = r; });
+      return { exitCode: 1, passCount: 0, failCount: 1, outputPreview: 'fail 1\n' };
+    };
+  });
+  const firstArm = missionMod.armMissionContract({ cid, expectedRevision: slowProp.mission.revision }, opts);
+  await verifyStarted;
+  const secondArm = await missionMod.armMissionContract({ cid, expectedRevision: slowProp.mission.revision }, opts);
+  assert.equal(secondArm.ok, false);
+  assert.equal(secondArm.code, 'arming_in_progress');
+  releaseVerify();
+  const firstRes = await firstArm;
+  assert.equal(firstRes.ok, true);
+
+  // 4) Codex supervisor excludes cachedInputTokens from budget cutoff (10M gross with 9.5M cached = 510k effective < 1M cap)
+  const fakeCodex = path.join(sb.root, 'fake-codex-cached.mjs');
+  fs.writeFileSync(fakeCodex, `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let turnId = 'turn-cache-1';
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-cli/0.177.0' } });
+  if (msg.method === 'thread/start') return send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-cache-1' } } });
+  if (msg.method === 'turn/start') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId } } });
+    // High cached input (9.5M cached out of 10M input + 10k output => 510k effective, 51% of 1M cap -> must NOT interrupt!)
+    send({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: 'th-cache-1',
+        turnId,
+        tokenUsage: { total: { inputTokens: 10_000_000, cachedInputTokens: 9_500_000, outputTokens: 10_000 } },
+      },
+    });
+    setTimeout(() => {
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-cache-1', turn: { id: turnId } } });
+      process.exit(0);
+    }, 40);
+  }
+});
+`, { mode: 0o755 });
+  const sup = supMod.createMissionAppSupervisor({ codexBin: fakeCodex });
+  const updates = [];
+  const runRes = await sup.runSupervisedSprint(
+    { cid, worktreePath: wtDir, maxSprintTokens: 1_000_000, minQuotaFloorPct: 15, ownedFiles: ['src/feature.mjs'], readOnlyTestPaths: [] },
+    'test prompt',
+    { onUsageUpdate: (u) => updates.push(u) }
+  );
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.liveUsage.cachedInputTokens, 9_500_000);
+  assert.equal(runRes.liveUsage.uncachedInputTokens, 500_000);
+  assert.equal(runRes.liveUsage.effectiveTokens, 510_000);
+  assert.equal(runRes.liveUsage.totalTokens, 10_010_000);
+  assert.equal(runRes.liveUsage.pct, 51);
+  assert.equal(runRes.liveUsage.softInterrupted, false);
+  assert.equal(runRes.liveUsage.hardKilled, false);
+});

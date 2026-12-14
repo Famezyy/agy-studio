@@ -175,9 +175,9 @@ function buildDraft(payload, cid, prev, opts) {
     ...consumed,
     engine: payload.engine === 'codex' ? 'codex' : 'host',
     allowPersistent: payload.engine === 'codex' && payload.allowPersistent === true,
-    maxSprintTokens: clampInt(payload.maxSprintTokens ?? 1_500_000, 10_000, 8_000_000, 1_500_000),
-    maxSprints: clampInt(payload.maxSprints ?? 4, 1, 6, 4),
-    maxWallClockMinutes: clampInt(payload.maxWallClockMinutes ?? 180, 5, 1440, 180),
+    maxSprintTokens: clampInt(payload.maxSprintTokens ?? 1_500_000, 10_000, 100_000_000, 1_500_000),
+    maxSprints: clampInt(payload.maxSprints ?? 4, 1, 24, 4),
+    maxWallClockMinutes: clampInt(payload.maxWallClockMinutes ?? 480, 5, 1440, 480),
     minQuotaFloorPct: clampInt(payload.minQuotaFloorPct ?? 15, 5, 90, 15),
     verifyTimeoutMs: clampInt(payload.verifyTimeoutMs ?? 120_000, 1, 2_147_483_647, 120_000),
     state: 'DRAFTED', draftedAt: now, currentSprint: 0, queuedSteers: [], ledger: [],
@@ -347,7 +347,7 @@ export async function armMissionContract(payload = {}, opts = {}) {
   if (gate) return gate;
 
   const key = missionPath(opts, cid);
-  if (arming.has(key)) return failure('mission_changed');
+  if (arming.has(key)) return failure('arming_in_progress');
   arming.add(key);
   let migration;
   let armed = false;
@@ -789,7 +789,7 @@ export async function advanceMissionWave(payload = {}, opts = {}) {
       return runWave(mission, fenceToken, { ...opts, stateDir });
     }, {
       stateDir, now, isPidAlive: opts.isPidAlive,
-      staleMs: Math.max(60_000, (mission.verifyTimeoutMs || 120_000) + (mission.engine === 'codex' ? 1_830_000 : 30_000)),
+      staleMs: Math.max(60_000, (mission.verifyTimeoutMs || 120_000) + (mission.engine === 'codex' ? 5_430_000 : 30_000)),
     });
   } catch (err) {
     if (err.code === 'cascade_write_busy') return defer(mission, 'cascade_write_busy');
