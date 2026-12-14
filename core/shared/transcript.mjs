@@ -49,7 +49,7 @@ function tailEntries({ buffer, clipped }, bytesRead, maxLines, { completeLinesOn
   if (clipped && !start) return [];
   // A writer may still be appending the last evidence row.
   const lastLf = completeLinesOnly ? buffer.subarray(start, bytesRead).lastIndexOf(10) : -1;
-  const end = lastLf >= 0 ? start + lastLf + 1 : bytesRead;
+  const end = completeLinesOnly ? (lastLf >= 0 ? start + lastLf + 1 : start) : bytesRead;
   const entries = [];
   let index = 0;
   for (const line of buffer.toString('utf8', start, end).split(/\r?\n/)) {
