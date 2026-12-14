@@ -18,6 +18,10 @@
         "rule_propose": {
           "eager": true,
           "background": "off"
+        },
+        "mission_propose": {
+          "eager": true,
+          "background": "off"
         }
       }
     }

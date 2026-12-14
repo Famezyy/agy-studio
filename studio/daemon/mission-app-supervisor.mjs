@@ -189,8 +189,9 @@ async function initialize(server, timeoutMs) {
     clientInfo: { name: 'apsis-mission-supervisor', version: '1.0.0' },
     capabilities: { experimentalApi: true },
   }, timeoutMs);
-  if (typeof result?.userAgent !== 'string') throw new Error('incompatible_server');
-  return result.userAgent;
+  const identity = result?.userAgent ?? result?.serverInfo?.name;
+  if (typeof identity !== 'string' || !identity.trim()) throw new Error('incompatible_server');
+  return identity;
 }
 
 export async function probeCodexAppServerCapabilities(opts = {}) {
@@ -322,6 +323,7 @@ async function runAttempt(session, mission, text, opts, bounded) {
     await initialize(server, remaining());
     if (finished) return;
     server.send({ method: 'initialized', params: {} });
+    // S2 P2-2: Each sprint starts a fresh thread to isolate its token budget and fence scope deterministically.
     const start = await server.request('thread/start', {
       cwd, sandbox: 'workspace-write', approvalPolicy: 'never',
     }, remaining());

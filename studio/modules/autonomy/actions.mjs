@@ -88,6 +88,7 @@ export function createAutonomyActions({
         if (snap?.handoff?.inFlight) return false;
         void handoffController?.executeHandoff?.({ cid, copyOnly: false });
         return true;
+      case 'mission_proposal':
       case 'mission':
         return Boolean(missionController?.openPopover?.(cid));
       default:
@@ -107,6 +108,8 @@ export function createAutonomyActions({
       reviewController?.dismissProposal?.(cid, vm.dismissPayload || null);
     } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
+    } else if (vm.dismissTarget === 'mission_proposal') {
+      void missionController?.dismissProposal?.(cid, vm.dismissPayload ?? null);
     } else if (vm.dismissTarget === 'handoff') {
       dismissedHandoffByCid.set(cid, Number(vm.dismissPayload || 0));
       handoffController?.dismissHandoff?.(cid);
