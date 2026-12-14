@@ -563,7 +563,7 @@ test('RPC contract declares unique aliases and valid Desktop timeouts', () => {
   assert.deepEqual(RPC_CONTRACT['codex.status'].legacy, ['getCodexStatus']);
   assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { legacy: [], timeoutMs: 5000 });
   for (const [name, { timeoutMs }] of Object.entries(RPC_CONTRACT)) {
-    assert.match(name, /^(?:[a-z]+\.[a-z]\w*\.[a-z]+|codex\.status)$/);
+    assert.match(name, /^(?:[a-z]+\.[a-z]\w*\.[a-z][a-zA-Z0-9]*|codex\.status)$/);
     assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
   }
 });

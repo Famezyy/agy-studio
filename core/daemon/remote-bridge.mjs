@@ -41,6 +41,11 @@ import {
   stopGatewayChildSync
 } from './remote/gateway-supervisor.mjs';
 import { REMOTE_WRITE_ACTIONS } from '../../remote/shared/protocol.mjs';
+import {
+  handleCodexMcpJobsInterrupt,
+  handleCodexMcpJobsList,
+  handleCodexMcpJobsSteer,
+} from '../../studio/daemon/codex-mcp-jobs.mjs';
 import { createConversationHandlers } from './remote/conversation-handlers.mjs';
 import {
   getRemoteConversationReceipt,
@@ -1057,7 +1062,12 @@ const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'project.create': handleProjectCreate,
   'file.resolveDownload': (params) => resolveDownloadableFile(params, bridgeState?.studioOpts || {}),
   'file.prepareUpload': (params) => prepareUploadTarget(params, bridgeState?.studioOpts || {}),
+  'codex.mcpJobs.list': (params) => handleCodexMcpJobsList(params, bridgeState?.studioOpts || {}),
+  'codex.mcpJobs.steer': (params) => handleCodexMcpJobsSteer(params, bridgeState?.studioOpts || {}),
+  'codex.mcpJobs.interrupt': (params) => handleCodexMcpJobsInterrupt(params, bridgeState?.studioOpts || {}),
 });
+
+const CODEX_MCP_BRIDGE_WRITES = new Set(['codex.mcpJobs.steer', 'codex.mcpJobs.interrupt']);
 
 async function dispatchUdsRpc(client, req) {
   const id = req?.id;
@@ -1074,7 +1084,7 @@ async function dispatchUdsRpc(client, req) {
     reply(false, null, 'invalid_request');
     return;
   }
-  const isWriteMethod = REMOTE_WRITE_ACTIONS.has(method);
+  const isWriteMethod = REMOTE_WRITE_ACTIONS.has(method) || CODEX_MCP_BRIDGE_WRITES.has(method);
   if (isWriteMethod && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
     reply(false, null, 'uds_unauthorized');
     return;

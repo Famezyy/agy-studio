@@ -22,6 +22,7 @@ import { createAppearanceRuntime } from './modules/appearance.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
 import { createStudioSettingsRuntime } from './modules/studio-settings.mjs';
 import { createSubagentFooterRuntime } from './modules/subagent-footer.mjs';
+import { createCodexLiveCapsuleRuntime } from './modules/codex-live-capsule.mjs';
 import { effortEffects, mountEffortBar, mountOrchestratorSwitch } from '../vendor/agy-capsule/effort_bar.mjs';
 import { syncModelPicker } from '../vendor/agy-capsule/model_picker.mjs';
 import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
@@ -114,6 +115,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     studioPrefs,
     onLayoutChange: () => kernel.markDirty('composer', false),
   });
+  const codexLive = createCodexLiveCapsuleRuntime({ onLayoutChange: () => kernel.markDirty('composer', false) });
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs,
     openSubagent: subagentFooter.openSubagent,
@@ -181,6 +183,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     dispose: picker.dispose,
   });
   kernel.register({ id: 'subagent-footer', ...subagentFooter });
+  kernel.register({ id: 'codex-live-capsule', ...codexLive });
   kernel.register({ id: 'resume-banner', ...resumeBanner });
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
   kernel.register({ id: 'auto-compact', ...autoCompact });

@@ -22,7 +22,9 @@ async function handleCodex(action, payload) {
   return handleCodexRpc(action, payload);
 }
 
-defineServiceRpc('codex.plugin.sync', handleCodex);
-defineServiceRpc('codex.status', handleCodex);
-defineServiceRpc('codex.config.save', handleCodex);
-defineServiceRpc('codex.login.start', handleCodex);
+for (const name of [
+  'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
+  'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt', 'codex.mcpJobs.openTui',
+]) {
+  defineServiceRpc(name, handleCodex);
+}
