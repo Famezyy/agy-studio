@@ -94,6 +94,22 @@ test('MCP server exposes strictly the 3 clean-slate tools (anchor, memory_note, 
   assert.equal(badProp.isError, true);
 });
 
+test('rule_propose advertises a lookaround-free pattern with the same path limits as the handler', () => {
+  const { pattern, maxLength } = MCP_TOOLS.find(t => t.name === 'rule_propose').inputSchema.properties.target;
+  assert.doesNotMatch(pattern, /\(\?<?[!=]/);
+  const re = new RegExp(pattern);
+  for (const [target, valid] of [
+    ['AGENTS.md', true], ['GEMINI.md', true], ['.agents/rules/a.b-c_d.md', true],
+    ['.agents/rules/' + 'a'.repeat(64) + '.md', true],
+    ['.agents/rules/' + 'a'.repeat(65) + '.md', false],
+    ['.agents/rules/a..b.md', false], ['.agents/rules/a..md', false],
+    ['.agents/rules/../x.md', false], ['.agents/rules/.x.md', false],
+  ]) {
+    assert.equal(target.length <= maxLength && re.test(target), valid, target);
+    assert.equal(handleToolCall('rule_propose', { target, diff: '+ rule', why: 'test' }).isError, !valid, target);
+  }
+});
+
 test('AC1: cid-keyed session anchors survive compaction across nested sub-repos and sibling directories (zero worktree_mismatch)', async () => {
   const env = makeTempEnv();
   const cid = '8d8ad66e-0f56-4398-8d88-c4d74f3006ac';

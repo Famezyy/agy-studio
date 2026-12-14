@@ -4,7 +4,9 @@ import { redactSensitiveText, sha1Short } from './../hooks/lib/anchor-paths.mjs'
 
 const kinds = ['veto', 'dead_end', 'quant'];
 const topicPattern = /^[a-z0-9][a-z0-9_-]{1,39}$/;
-const targetPattern = /^(?:AGENTS\.md|GEMINI\.md|\.agents\/rules\/[a-z0-9][a-z0-9._-]{0,63}\.md)$/;
+// Antigravity compiles tool patterns with RE2. Each dot must precede a non-dot.
+const targetPattern = /^(AGENTS\.md|GEMINI\.md|\.agents\/rules\/[a-z0-9](\.?[a-z0-9_-])*\.md)$/;
+const targetMaxLength = '.agents/rules/'.length + 64 + '.md'.length;
 const string = maxLength => ({ type: 'string', minLength: 1, maxLength, pattern: '\\S' });
 
 function tool(name, description, properties) {
@@ -21,7 +23,7 @@ export const MCP_TOOLS = [
     topic: { type: 'string', pattern: topicPattern.source }, text: string(500),
   }),
   tool('rule_propose', 'Queue a rule change for review without editing the target.', {
-    target: { type: 'string', pattern: '^(?!.*\\.\\.)' + targetPattern.source.slice(1) },
+    target: { type: 'string', pattern: targetPattern.source, maxLength: targetMaxLength },
     diff: string(1200), why: string(240),
   }),
 ];
@@ -50,7 +52,7 @@ export function validateCall(name, args) {
         relPath: `.agents/memory/${topic}.md`, text: cleanText };
     }
     case 'rule_propose': {
-      if (typeof target !== 'string' || target.includes('..') || !targetPattern.test(target)) {
+      if (typeof target !== 'string' || target.length > targetMaxLength || !targetPattern.test(target)) {
         throw new Error('Invalid rule target');
       }
       const cleanDiff = clean(diff, 1200, 'diff');
