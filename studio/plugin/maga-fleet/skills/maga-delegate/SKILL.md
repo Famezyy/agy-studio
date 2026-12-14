@@ -71,8 +71,9 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
    - `Next Concrete Step`: exact command, edit, or check to execute next.
 3. **Reuse Cap & Fresh Relay Child**: NEVER `send_message` a new work phase to a child with `>= 2` wakeups AND (`>= 220k` context or `HANDOFF_NEEDED`). Instead, spawn a fresh `0k`-context Relay child seeded with the 5-field handoff (max `<= 2` automatic relays before checking in with the user), or take over `>5m` waits in the parent via a native `schedule` timer.
 4. **Fatal Child Cleanup Hygiene**: On confirmed fatal child failure, reconcile modified files, remote jobs, and file ownership before spawning a replacement, and `kill` the failed child so no zombie persists.
-5. **Pre-Compact Receipt Index**: When compacting after subagent work, include a compact **Subagent Receipt Index** (child ID, worktree/base rev, conclusion, key `file:line`, verified check, unresolved issue) in the pre-compact summary; after compaction, re-read source files only when stale, the worktree differs, or an AC requires independent verification.
-6. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
+5. **Pre-Compact Receipt Index**: Only in a pre-compact handoff turn (never in normal or final user delivery reports), include a compact **Subagent Receipt Index** (child ID, worktree/base rev, conclusion, key `file:line`, verified check, unresolved issue) so post-compact turns re-read source files only when stale, the worktree differs, or an AC requires independent verification.
+6. **Final-Report Translation**: Translate child receipts into plain user-visible outcomes before reporting to the user; child IDs, wave/slice labels, and `file:line` diffs go only in a brief closing provenance block.
+7. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
 
 ## 6. Escalation Handoff
 

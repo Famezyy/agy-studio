@@ -514,6 +514,9 @@ test('maga-fast-io rules/AGENTS.md & plugin.json enforce <=1800B UTF-8, LF-only,
   assert.doesNotMatch(text, /`wc`|`stat`|`du`|`jq`/);
   assert.doesNotMatch(text, /`rg`\/`find`\/`sed`\/`awk`/);
   assert.match(text, /PowerShell on Windows/);
+  assert.match(text, /Open user-facing reports in plain product\/user terms/);
+  assert.match(text, /subagent\/review receipts follow their brief/);
+  assert.match(text, /free of file paths, code symbols, hashes, line numbers, and layer\/wave IDs/);
 
   // Domain neutrality on rule body (excluding plugin wrapper markers): zero MAGA/research/project-specific hardcoding
   const body = text.replace(/^<!-- (?:BEGIN|END) maga-fast-io-rule -->\n?/gm, '');
