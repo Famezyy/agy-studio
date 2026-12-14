@@ -685,3 +685,226 @@ test('Zero-mock boundary integration: real verifyCommand subprocess, real git di
   assert.equal(done.mission.state, 'LANDABLE');
 });
 
+test('Live-host SQLite WAL lag, post-stop settle grace, and user_canceled pause/resume/re-cancel guards', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-wal-guards-');
+  t.after(sb.cleanup);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const { evaluateHookEvent } = await import('../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs');
+
+  assert.equal(missionMod.MISSION_TURN_START_GRACE_MS, 30_000);
+  assert.equal(missionMod.MISSION_IN_PROGRESS_STEP_GRACE_MS, 45_000);
+  assert.equal(missionMod.MISSION_POST_STOP_SETTLE_MS, 3800);
+
+  const cid = '66666666-ffff-4aaa-8bbb-666666666666';
+  const opts = {
+    stateDir: sb.stateDir,
+    conversationsDir: sb.conversationsDir,
+    brainDir: sb.brainDir,
+    studioPrefsFile: sb.prefsFile,
+    now: 10_000,
+  };
+
+  const armed = await missionMod.armMissionContract(
+    {
+      cid,
+      goal: 'Harden against WAL lag, auto-compact settle starvation, and user cancel',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 4,
+    },
+    opts
+  );
+  assert.equal(armed.ok, true);
+  assert.equal(armed.mission.lastDispatchedStepIdx, null);
+  assert.equal(armed.mission.acknowledgedCancelStepIdx, null);
+
+  let verifyCount = 0;
+  let sendCount = 0;
+  const baseWaveOpts = {
+    ...opts,
+    quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
+    runAntiCheat: () => ({ available: true, passed: true, violations: [] }),
+    scanCollisions: async () => ({ ok: true, collisions: [] }),
+    execVerifyCommand: async () => {
+      verifyCount += 1;
+      return { exitCode: 1, timedOut: false, passCount: 1, failCount: 1, failureSignature: `sig_${verifyCount}`, outputPreview: '1 fail' };
+    },
+    dispatchWavePrompt: async () => {
+      sendCount += 1;
+      return { ok: true };
+    },
+  };
+
+  // Launch Sprint 1 when history had a prior canceled turn at lastIdx: 5
+  const s1 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 11_000,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 5 }),
+    }
+  );
+  assert.equal(s1.ok, true);
+  assert.equal(s1.mission.currentSprint, 1);
+  assert.equal(s1.mission.state, 'RUNNING');
+  assert.equal(s1.mission.lastDispatchedStepIdx, 5);
+  assert.equal(sendCount, 1);
+
+  // 1. Pre-WAL Flush Turn-Start Guard: lastIdx has not advanced past 5 and no post-dispatch stop observed
+  const preWalFromPriorCancel = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 13_000,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 5 }),
+    }
+  );
+  assert.equal(preWalFromPriorCancel.deferred, true);
+  assert.equal(preWalFromPriorCancel.reason, 'awaiting_turn_start');
+  assert.equal(preWalFromPriorCancel.mission.state, 'RUNNING');
+
+  const preWalDone = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 25_000,
+      checkConversationIdle: () => ({ ok: true, interrupted: false, reason: 'done', lastIdx: 5 }),
+    }
+  );
+  assert.equal(preWalDone.deferred, true);
+  assert.equal(preWalDone.reason, 'awaiting_turn_start');
+  assert.equal(verifyCount, 0);
+  assert.equal(sendCount, 1);
+
+  // 2. Mid-Turn WAL Lag Guard: step index advances during Sprint 1, showing unanswered / mid_tool / aborted without a stop event
+  for (const [offsetMs, reason, lastIdx] of [
+    [20_000, 'unanswered', 6],
+    [32_000, 'mid_tool', 7],
+    [44_000, 'aborted', 8],
+  ]) {
+    const inProg = await missionMod.advanceMissionWave(
+      { cid },
+      {
+        ...baseWaveOpts,
+        now: 11_000 + offsetMs,
+        checkConversationIdle: () => ({ ok: true, interrupted: true, reason, lastIdx }),
+      }
+    );
+    assert.equal(inProg.deferred, true);
+    assert.equal(inProg.reason, 'conversation_in_progress');
+    assert.equal(verifyCount, 0);
+    assert.equal(sendCount, 1);
+  }
+
+  // 3. Post-Stop Settle Grace (>= 3800ms): Stop hook emits stop telemetry, wave defers while preserving stop ledger on disk
+  const hookOpts = {
+    stateDir: sb.stateDir,
+    pluginDataDir: sb.pluginDataDir,
+    prefsFile: sb.prefsFile,
+    conversationsDir: sb.conversationsDir,
+    brainDir: sb.brainDir,
+    now: 56_000,
+  };
+  evaluateHookEvent(
+    {
+      hookEventName: 'Stop',
+      conversationId: cid,
+      terminationReason: 'MAX_INVOCATIONS',
+      continuationActive: false,
+      executionNum: 1,
+    },
+    hookOpts
+  );
+
+  const settling = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 58_000,
+      postStopSettleMs: 3800,
+      checkConversationIdle: () => ({ ok: true, interrupted: false, reason: 'done', lastIdx: 9 }),
+    }
+  );
+  assert.equal(settling.deferred, true);
+  assert.equal(settling.reason, 'settling_after_stop');
+  assert.equal(verifyCount, 0);
+  assert.equal(sendCount, 1);
+
+  const persistedDuringSettle = missionMod.getMissionStatus({ cid }, opts).mission;
+  assert.equal(persistedDuringSettle.lastStopObservedAt, 56_000);
+  assert.equal(persistedDuringSettle.ledger.filter((entry) => entry.kind === 'stop').length, 1);
+
+  // 4. User Cancel Guard: pause on user_canceled -> resumePausedMission -> Sprint 2 dispatch -> re-cancel at higher lastIdx
+  const pausedCancel1 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 60_000,
+      postStopSettleMs: 3800,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 10 }),
+    }
+  );
+  assert.equal(pausedCancel1.deferred, undefined);
+  assert.equal(pausedCancel1.mission.state, 'PAUSED');
+  assert.equal(pausedCancel1.mission.pauseReason, 'user_canceled');
+  assert.equal(pausedCancel1.mission.acknowledgedCancelStepIdx, 10);
+  assert.equal(verifyCount, 0);
+  assert.equal(sendCount, 1);
+
+  const resumed = missionMod.resumePausedMission({ cid }, { ...opts, now: 61_000 });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.mission.state, 'RUNNING');
+  assert.equal(resumed.mission.pauseReason, '');
+
+  // Same canceled lastIdx (10) is already acknowledged -> evaluates Sprint 1 and dispatches Sprint 2
+  const s2 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 62_000,
+      postStopSettleMs: 3800,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 10 }),
+    }
+  );
+  assert.equal(s2.ok, true);
+  assert.equal(s2.deferred, undefined);
+  assert.equal(s2.mission.state, 'RUNNING');
+  assert.equal(s2.mission.currentSprint, 2);
+  assert.equal(s2.mission.lastDispatchedStepIdx, 10);
+  assert.equal(s2.mission.ledger.filter((entry) => entry.kind === 'stop').length, 1);
+  assert.equal(verifyCount, 1);
+  assert.equal(sendCount, 2);
+
+  // Before Sprint 2 turn flushes to WAL (still lastIdx: 10), awaiting_turn_start defers cleanly
+  const s2PreWal = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 64_000,
+      postStopSettleMs: 3800,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 10 }),
+    }
+  );
+  assert.equal(s2PreWal.deferred, true);
+  assert.equal(s2PreWal.reason, 'awaiting_turn_start');
+
+  // Re-cancel at higher lastIdx (14) pauses mission again!
+  const pausedCancel2 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 70_000,
+      postStopSettleMs: 3800,
+      checkConversationIdle: () => ({ ok: true, interrupted: true, reason: 'interrupted', lastIdx: 14 }),
+    }
+  );
+  assert.equal(pausedCancel2.mission.state, 'PAUSED');
+  assert.equal(pausedCancel2.mission.pauseReason, 'user_canceled');
+  assert.equal(pausedCancel2.mission.acknowledgedCancelStepIdx, 14);
+  assert.equal(verifyCount, 1);
+  assert.equal(sendCount, 2);
+});
+

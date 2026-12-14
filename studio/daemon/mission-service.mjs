@@ -21,6 +21,10 @@ import { loadQuotaState } from './opus-gate-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 import { collectResumeState } from './resume-detector.mjs';
 
+export const MISSION_TURN_START_GRACE_MS = 30_000;
+export const MISSION_IN_PROGRESS_STEP_GRACE_MS = 45_000;
+export const MISSION_POST_STOP_SETTLE_MS = 3800;
+
 const RUNNABLE = new Set(['ARMED', 'RUNNING', 'RESTING']);
 
 function nowMs(opts) {
@@ -150,6 +154,7 @@ export async function armMissionContract(payload = {}, opts = {}) {
     currentSprint: 0, zeroProgressStreak: 0, sameFailureStreak: 0, lastFailureSignature: '',
     bestPassCount: -1, bestFailCount: null, tripReason: '', pauseReason: '', reanchorRequiredEpoch: 0,
     lastHandledCompactReqId: '', lastWaveAt: 0, lastDispatchedFence: 0, lastStopObservedAt: 0,
+    lastDispatchedStepIdx: null, acknowledgedCancelStepIdx: null,
     completedAt: 0, killedAt: 0, killReason: '', ledger: [],
   }, opts, now);
 }
@@ -303,17 +308,53 @@ async function runWave(mission, fenceToken, opts) {
   const interrupted = checkFence();
   if (interrupted) return interrupted;
   if (!conversation || conversation.ok === false) return defer(mission, 'conversation_unavailable');
+  const observedStop = recordStop(mission, opts);
+  const deferWithStop = (deferReason) => {
+    if (observedStop) persist();
+    return defer(mission, deferReason);
+  };
+  const hasDbIdx = Number.isFinite(conversation.lastIdx);
+  const stepAdvanced = !hasDbIdx || !Number.isFinite(mission.lastDispatchedStepIdx) ||
+    conversation.lastIdx > mission.lastDispatchedStepIdx;
+  const hasStopSinceDispatch = mission.lastStopObservedAt > 0 &&
+    mission.lastStopObservedAt >= mission.lastWaveAt;
   const reason = conversation.reason || conversation.state || conversation.status;
   if (conversation.active || conversation.running || reason === 'running' || reason === 'active') {
-    return defer(mission, 'conversation_active');
+    return deferWithStop('conversation_active');
   }
   if (reason === 'waiting_user') return persist({ state: 'PAUSED', pauseReason: 'waiting_user' });
   if (conversation.waiting || ['waiting_timer', 'waiting_background', 'waiting_swarm'].includes(reason)) {
     return persist({ state: 'RESTING' });
   }
-  if (conversation.idle === false) return defer(mission, 'conversation_active');
+  if (conversation.idle === false) return deferWithStop('conversation_active');
 
-  const observedStop = recordStop(mission, opts);
+  if (mission.currentSprint > 0) {
+    if ((reason === 'canceled' || reason === 'interrupted') &&
+        (stepAdvanced || hasStopSinceDispatch) &&
+        (!hasDbIdx || conversation.lastIdx !== mission.acknowledgedCancelStepIdx)) {
+      return persist({
+        state: 'PAUSED',
+        pauseReason: 'user_canceled',
+        acknowledgedCancelStepIdx: hasDbIdx ? conversation.lastIdx : -1,
+      });
+    }
+    if (!stepAdvanced && !hasStopSinceDispatch && mission.lastWaveAt > 0 &&
+        now - mission.lastWaveAt < (opts.turnStartGraceMs ?? MISSION_TURN_START_GRACE_MS)) {
+      return deferWithStop('awaiting_turn_start');
+    }
+    if (['unanswered', 'mid_tool', 'aborted'].includes(reason) && !hasStopSinceDispatch &&
+        mission.lastWaveAt > 0 &&
+        now - mission.lastWaveAt < (opts.inProgressGraceMs ?? MISSION_IN_PROGRESS_STEP_GRACE_MS)) {
+      return deferWithStop('conversation_in_progress');
+    }
+    const postStopSettleMs = opts.postStopSettleMs ??
+      (opts.checkConversationIdle || opts.dispatchWavePrompt ? 0 : MISSION_POST_STOP_SETTLE_MS);
+    if (postStopSettleMs > 0 && mission.lastStopObservedAt > 0 &&
+        now - mission.lastStopObservedAt < postStopSettleMs) {
+      return deferWithStop('settling_after_stop');
+    }
+  }
+
   if (now > mission.deadlineAt) return persist({ state: 'TRIPPED', tripReason: 'wall_clock_exceeded' });
   if (quotaBelowFloor(mission.minQuotaFloorPct, opts)) {
     return persist({ state: 'TRIPPED', tripReason: 'quota_floor_reached' });
@@ -322,8 +363,7 @@ async function runWave(mission, fenceToken, opts) {
   const req = readAutoCompactRequest(cid, opts);
   if (req && !req.consumed && !req.dismissed &&
       (!req.ts || now - req.ts < AUTO_COMPACT_REQUEST_TTL_MS || req.claimExpiresAt > now)) {
-    if (observedStop) persist();
-    return defer(mission, 'waiting_compaction');
+    return deferWithStop('waiting_compaction');
   }
   let compactionEpoch = 0;
   if (req?.consumed && req.id !== mission.lastHandledCompactReqId) {
@@ -371,6 +411,7 @@ async function runWave(mission, fenceToken, opts) {
   return persist({
     currentSprint: sprint, state: mission.state === 'PAUSED' ? 'PAUSED' : 'RUNNING',
     queuedSteers, lastDispatchedFence: fenceToken, lastWaveAt: now,
+    lastDispatchedStepIdx: hasDbIdx ? conversation.lastIdx : null,
   });
 }
 
