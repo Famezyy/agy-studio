@@ -1,6 +1,6 @@
 /* On-Demand Row-1 Autonomy Status Capsule (#agy-autonomy-pill) */
 #agy-autonomy-pill#agy-autonomy-pill {
-  --agy-auto-accent: #2563EB; contain: layout style !important;
+  --agy-auto-accent: #2563EB; contain: layout style;
   order: 0; position: relative; display: inline-flex; align-items: center;
   width: auto; min-width: 0; max-width: 178px; height: 28px;
   margin: 0; padding: 0; border: none; border-radius: 8px;

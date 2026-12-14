@@ -364,7 +364,7 @@ html[data-agy-motion="off"] .ag-pend-svg-bell .ag-pend-bell-body,
 html[data-agy-motion="off"] .ag-pend-svg-lock .ag-pend-lock-shackle,
 html[data-agy-motion="off"] .ag-pend-svg-term .ag-pend-term-prompt,
 html[data-agy-motion="off"] .ag-pend-svg-term .ag-pend-term-cursor {
-  animation: none !important;
+  animation: none;
 }
 html[data-agy-motion="off"] .ag-run-bg-dot::after { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
@@ -386,7 +386,7 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after { opacity: 0; }
   .ag-pend-svg-lock .ag-pend-lock-shackle,
   .ag-pend-svg-term .ag-pend-term-prompt,
   .ag-pend-svg-term .ag-pend-term-cursor {
-    animation: none !important;
+    animation: none;
   }
   .ag-run-bg-dot::after { opacity: 0; }
 }
@@ -394,7 +394,7 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after { opacity: 0; }
 /* Windows / Lite Perf Mode: suppress outer halo ripple on background-wait dot while keeping
  * visible sidebar status icons (.ag-folder-orbit, .ag-run-ico-*, .ag-pend-svg-*, running spinner) smooth. */
 html[data-agy-perf="lite"] .ag-run-bg-dot::after {
-  animation: none !important; opacity: 0 !important; will-change: auto !important;
+  animation: none; opacity: 0; will-change: auto;
 }
 .ag-claude-folder-badge[data-kind="running"][data-subkind="subagent"] { color: #6D4AE6; }
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-folder-badge[data-kind="running"][data-subkind="subagent"] {

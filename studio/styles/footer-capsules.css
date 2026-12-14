@@ -5,22 +5,6 @@
  *   Row 2: [ Model ] [ Context ] [ Token Speed ] [ Subagent ]   (left-aligned)
  * Shared tokens inherit cleanly into Shadow DOM ([data-agy-picker-host="1"]). */
 
-/* Symmetrical 420px Minimum Width Floor & Smooth Panel Transitions
- * Outer width floor only applies at rest (never during data-split-transition)
- * so [data-testid="aux-pane-split"] slides 0px <-> 50% smoothly via native
- * 500ms var(--ease-expo-out), while inner wrapper preserves full target width. */
-[data-testid="aux-pane-split"]:not([data-split-transition="maximizing"]) > div:first-child {
-  min-width: min(420px, 50%) !important;
-}
-[data-testid="aux-pane-split"]:not([data-split-transition]) > div:last-child:not([style*="width: 0px"]) {
-  min-width: min(420px, calc(var(--split-root-size, 100%) * 0.5)) !important;
-  max-width: max(min(420px, calc(var(--split-root-size, 100%) * 0.5)), calc(var(--split-root-size, 100%) - 420px - 1px)) !important;
-}
-[data-testid="aux-pane-split"] > div:last-child:not([style*="width: 0px"]) > div:first-child,
-[data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child {
-  min-width: min(420px, calc(var(--split-root-size, 100%) * 0.5)) !important;
-  max-width: max(min(420px, calc(var(--split-root-size, 100%) * 0.5)), calc(var(--split-root-size, 100%) - 420px - 1px)) !important;
-}
 @keyframes agyAuxReveal {
   from { opacity: 0; transform: translate3d(14px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -33,106 +17,58 @@
   animation: agyAuxReveal 280ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 [data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child {
-  opacity: 0.45 !important; transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1) !important;
+  transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1);
 }
 [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"] {
   animation: agySubSwapIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Phase 1 (0..120ms): swiftly tuck Overview away while holding chat reserve so chat doesn't bounce right */
+/* Overview handoff and scroll bounds use host overrides for inline geometry. */
 [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel {
-  opacity: 0 !important; transform: translate3d(16px, 0, 0) scale(0.97) !important;
-  transition: opacity 110ms cubic-bezier(0.4, 0, 1, 1), transform 110ms cubic-bezier(0.4, 0, 1, 1) !important;
-  pointer-events: none !important;
-}
-[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] {
-  --overview-panel-reserve: var(--agy-hold-ov-reserve, 0px) !important;
-  --overview-panel-gutter-reserve: var(--agy-hold-ov-gutter, 0px) !important;
-}
-[data-testid="overview-panel-host"][data-agy-panel-handoff="aux-to-ov-closing"] {
-  --overview-panel-reserve: var(--agy-hold-ov-reserve, 0px) !important;
-  --overview-panel-gutter-reserve: var(--agy-hold-ov-gutter, 0px) !important;
+  transition: opacity 110ms cubic-bezier(0.4, 0, 1, 1), transform 110ms cubic-bezier(0.4, 0, 1, 1);
+  pointer-events: none;
 }
 
-/* Phase 2 (120..640ms): keep unmounting Overview invisible while reserve releases in lockstep with Aux opening */
-[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-opening"] .animate-overview-panel {
-  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important;
-  transition: none !important;
-}
-[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] [data-testid="overview-panel-overlay-backdrop"],
-[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-opening"] [data-testid="overview-panel-overlay-backdrop"] {
-  display: none !important; pointer-events: none !important;
-}
-
-/* Conversation Overlay Scrollbar Positioning, Track Bounds & Bottom Limit
- * - Keeps vertical scrollbar integrated with the conversation pane (left of
- *   Overview in sibling/gutter mode) instead of floating to the right of Overview
- * - Enforces strict top/bottom track bounds with clipping and top alignment
- * - Removes excessive 75cqh bottom blank spacer on the latest turn */
 [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  right: calc(var(--overview-panel-reserve, 0px) + var(--overview-panel-gutter-reserve, 0px) + 4px) !important;
-  transition: opacity 150ms ease-out !important;
+  transition: opacity 150ms ease-out;
 }
-[data-testid="conversation-view"][data-overview-gutter-reserve="true"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  right: 4px !important;
-}
+
 [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  top: 6px !important; bottom: 8px !important; overflow: hidden !important;
-  align-items: flex-start !important; box-sizing: border-box !important; border-radius: 999px !important;
+  overflow: hidden;
+  align-items: flex-start; box-sizing: border-box; border-radius: 999px;
 }
-[data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] > [data-testid="overlay-scrollbar-thumb"] {
-  max-height: 100% !important; flex-shrink: 0 !important;
-}
-[data-testid="autoscroll-viewport"] [style*="75cqh"] { min-height: 0 !important; }
+
 @media (prefers-reduced-motion: reduce) {
   [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
   [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"] {
-    animation: none !important;
+    animation: none;
   }
   [data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child,
   [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel {
-    transition: none !important;
-  }
-  [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-    transition: opacity 150ms ease-out !important;
+    transition: none;
   }
 }
 html[data-agy-motion="reduced"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child {
-  animation-duration: 120ms !important;
+  animation-duration: 120ms;
 }
+/* Group the footer with its most specific speed slot so motion preferences win over capsule transitions. */
 html[data-agy-motion="reduced"] [data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child,
 html[data-agy-motion="reduced"] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel,
-html[data-agy-motion="reduced"] .agy-composer-footer * {
-  transition-duration: 80ms !important;
+html[data-agy-motion="reduced"] :is(.agy-composer-footer *, .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-num]) {
+  transition-duration: 80ms;
 }
 html[data-agy-motion="off"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
 html[data-agy-motion="off"] [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"],
-html[data-agy-motion="off"] #agy-ov-usage-card *,
-html[data-agy-motion="off"] .agy-composer-footer *,
+html[data-agy-motion="off"] :is(#agy-ov-usage-card *, .agy-composer-footer *, .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-num]),
 html[data-agy-motion="off"] [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
-  animation: none !important; transition: none !important;
+  animation: none; transition: none;
 }
 
-/* Remove redundant inner subagent list sidebar + divider + header toggle inside aux split pane
-   to maximize conversation width (uses O(1) data-maga-sub-* markers set by dom-flags.mjs without global relational selectors). */
-[data-testid="aux-pane-split"] > div:last-child [data-testid="subagent-tab-sidebar"],
-[data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-sidebar-wrap="1"],
-[data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-conv-outer="1"] + div:not([data-testid]) {
-  display: none !important; width: 0 !important; min-width: 0 !important; max-width: 0 !important;
-}
-[data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-conv-wrap="1"],
-[data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-conv-outer="1"],
-[data-testid="aux-pane-split"] > div:last-child [data-testid="subagent-tab-conversation"] {
-  flex: 1 1 0% !important; min-width: 0 !important; width: 100% !important; max-width: 100% !important;
-}
-button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-toggle"] { display: none !important; }
+button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-toggle"] { display: none; }
 
 /* Scope composer proportions to primary/subagent composers (never compact voice-dock or side-question) */
 [data-testid="agent-input-box"]:not([data-testid="voice-dock-composer"] *):not([data-testid="side-question-tab-content"] *) div[data-maga-footer-shell="1"] {
-  border-radius: 16px !important; padding: 10px 10px 8px 12px !important;
-}
-[data-testid="agent-input-box"]:not([data-testid="voice-dock-composer"] *):not([data-testid="side-question-tab-content"] *) [data-lexical-editor="true"] {
-  min-height: 44px !important;
+  border-radius: 16px; padding: 10px 10px 8px 12px;
 }
 
 /* Permanent Unified 2-Row Composer Footer
@@ -250,7 +186,7 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 :where(#antigravity\.agentSidePanelInputBox, .agy-composer-footer) #ag-claude-ctx-ring#ag-claude-ctx-ring:not([data-agy-has-gen="true"]):not([data-agy-has-ratio="true"]) {
-  gap: 0 !important;
+  gap: 0;
 }
 :where(#antigravity\.agentSidePanelInputBox, .agy-composer-footer) #ag-claude-ctx-ring#ag-claude-ctx-ring:is(:hover, [data-open="true"]),
 :where(#antigravity\.agentSidePanelInputBox, .agy-composer-footer) #ag-live-metrics-pill#ag-live-metrics-pill:hover {
@@ -360,7 +296,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   transform: scale(0.97);
 }
 :where(#antigravity\.agentSidePanelInputBox, .agy-composer-footer) #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-working-placeholder="true"] {
-  display: inline-flex !important; pointer-events: none; cursor: default;
+  pointer-events: none; cursor: default;
 }
 
 /* Speed tier color tokens */
@@ -432,14 +368,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 /* 4-Tier Progressive Compression for Speed Capsule (#ag-live-metrics-pill) */
-:where(#antigravity\.agentSidePanelInputBox) #ag-live-metrics-pill#ag-live-metrics-pill[hidden],
-.agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill[hidden],
-.agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text > span[hidden] {
-  display: none !important;
-}
+.agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text > span[hidden] { display: none; }
 #ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-short="1"],
 .agy-composer-footer #ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-short="1"] {
-  display: none !important;
+  display: none;
 }
 
 /* Compact: drop " · TTFT 9.4s", keep "108 tok/s" (only when numeric speed exists; keep TTFT-only labels visible) */
@@ -453,7 +385,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   display: none;
 }
 .agy-composer-footer[data-agy-dock-tier="tight"] #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-short="1"]:not([hidden]) {
-  display: inline !important;
+  display: inline;
 }
 .agy-composer-footer[data-agy-dock-tier="tight"] #ag-live-metrics-pill#ag-live-metrics-pill {
   padding: 0 7px 0 6.5px; gap: 4.5px;
@@ -463,7 +395,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   justify-content: center; gap: 0;
 }
 .agy-composer-footer[data-agy-dock-tier="tight"] #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-has-speed-num="0"]:not([data-agy-working-placeholder="true"]) #ag-live-metrics-text {
-  display: none !important;
+  display: none;
 }
 
 /* Icon: pure status/speed color dot (26x26 square) */
@@ -478,8 +410,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 /* Right side permissions ('Turbo') capsule & action buttons (Row 1) */
 .agy-composer-footer button[data-testid="permissions-selector-trigger"],
 #antigravity\.agentSidePanelInputBox button[data-testid="permissions-selector-trigger"] {
-  height: 28px !important; border-radius: 8px; padding: 0 8px; font-size: 12px;
-  font-weight: 450; line-height: 16px; gap: 4px; background-color: var(--agy-pill-bg) !important;
+  height: 28px; border-radius: 8px; padding: 0 8px; font-size: 12px;
+  font-weight: 450; line-height: 16px; gap: 4px; background-color: var(--agy-pill-bg);
   box-shadow: inset 0 0 0 1px var(--agy-pill-border);
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -489,24 +421,24 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 .agy-composer-footer button[data-testid="permissions-selector-trigger"]:hover,
 #antigravity\.agentSidePanelInputBox button[data-testid="permissions-selector-trigger"]:hover {
-  background-color: var(--agy-pill-bg-hover) !important;
+  background-color: var(--agy-pill-bg-hover);
   box-shadow: inset 0 0 0 1px var(--agy-pill-border-hover);
 }
 .agy-composer-footer button[data-testid="voice-start-button"],
 .agy-composer-footer button[data-testid="input-cancel-button"],
 .agy-composer-footer button[data-testid="input-send-button"] {
-  height: 28px !important; width: 28px !important;
+  height: 28px; width: 28px;
 }
 @media (prefers-reduced-motion: reduce) {
   #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot,
-  [data-agy-sub-pill="speed"][data-agy-motion="active"] .agy-sub-sdot {
-    animation: none !important;
+  html .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot {
+    animation: none;
   }
   #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
   .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after,
   #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
   .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after {
-    animation: none !important; opacity: 0;
+    animation: none; opacity: 0;
   }
   .agy-composer-footer > div:first-child > button:first-of-type,
   .agy-composer-footer button[data-testid="permissions-selector-trigger"],
@@ -515,7 +447,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring,
   #antigravity\.agentSidePanelInputBox #ag-live-metrics-pill#ag-live-metrics-pill,
   .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill {
-    transition: none !important;
+    transition: none;
   }
 }
 
@@ -530,7 +462,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 .agy-sub-pill[hidden],
 .agy-composer-footer > div:first-child > .agy-sub-pill[hidden],
 #ag-claude-ctx-ring#ag-claude-ctx-ring[hidden] {
-  display: none !important;
+  display: none;
 }
 .agy-sub-pill.agy-sub-model {
   --agy-model-accent: #7c5ce6; min-width: 0;
@@ -750,24 +682,24 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   justify-content: center;
 }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] {
-  display: inline-flex !important; max-width: 14em; overflow: hidden; text-overflow: ellipsis;
+  display: inline-flex; max-width: 14em; overflow: hidden; text-overflow: ellipsis;
   background-color: color-mix(in srgb, var(--agy-sub-color) 7.5%, var(--agy-pill-bg));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-sub-color) 22%, var(--agy-pill-border));
 }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"]:active { transform: scale(0.97); }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] > div:first-child {
-  display: inline-flex !important; align-items: center; justify-content: center; gap: 5px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   padding: 0; margin: 0; min-width: 0; height: 100%;
   background: transparent; color: inherit;
 }
-.agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] > div:empty { display: none !important; }
+.agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] > div:empty { display: none; }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] > div:first-child > span {
   font-size: 11.5px; line-height: 16px; font-weight: 450; color: inherit;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] svg {
   width: 13px; height: 13px; color: var(--agy-sub-color); flex-shrink: 0;
-  display: block !important;
+  display: block;
 }
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"]:hover {
   background-color: color-mix(in srgb, var(--agy-sub-color) 14%, var(--agy-pill-bg-hover));
@@ -791,16 +723,16 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 .agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > [data-agy-native-sub-chip="1"] span,
 .agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > [data-agy-native-sub-chip="1"] span {
-  display: none !important;
+  display: none;
 }
 
 /* Parent-Side Subagent Node Background / Silence Highlights (supports both Overview <div> and inline <button> nodes) */
 [data-testid="subagent-node"][data-agy-sub-node-state="bg-running"] {
-  border-color: rgba(217, 119, 6, 0.55); background-color: rgba(217, 119, 6, 0.08) !important;
+  border-color: rgba(217, 119, 6, 0.55); background-color: rgba(217, 119, 6, 0.08);
   box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.28);
 }
 [data-testid="subagent-node"][data-agy-sub-node-state="stale"] {
-  border-color: rgba(220, 38, 38, 0.62); background-color: rgba(220, 38, 38, 0.09) !important;
+  border-color: rgba(220, 38, 38, 0.62); background-color: rgba(220, 38, 38, 0.09);
   box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.34);
 }
 
@@ -970,13 +902,13 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 
 /* Style B: Subtle Centered Timeline Divider replacing synthetic Resume user bubbles */
 [data-testid="user-input-step"][data-agy-resumed-step="1"] {
-  display: flex !important; flex-direction: row; align-items: center; justify-content: center;
-  width: 100% !important; padding: 14px 0 6px; margin: 0; gap: 0;
+  display: flex; flex-direction: row; align-items: center; justify-content: center;
+  width: 100%; padding: 14px 0 6px; margin: 0; gap: 0;
   user-select: none;
   background-image: linear-gradient( 90deg, transparent 0%, color-mix(in srgb, var(--foreground, #8E8D88) 12%, transparent) 16%, color-mix(in srgb, var(--foreground, #8E8D88) 12%, transparent) 84%, transparent 100% );
   background-size: 100% 1px; background-position: center calc(50% + 4px); background-repeat: no-repeat;
 }
-[data-testid="user-input-step"][data-agy-resumed-step="1"] > * { display: none !important; }
+[data-testid="user-input-step"][data-agy-resumed-step="1"] > * { display: none; }
 [data-testid="user-input-step"][data-agy-resumed-step="1"]::after {
   content: "▸ " attr(data-agy-resumed-label); display: inline-flex; align-items: center; padding: 1px 10px;
   border-radius: var(--agy-radius-pill); background-color: var(--background, #181817);
@@ -990,5 +922,5 @@ html[data-agy-perf="lite"] .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ct
 html[data-agy-perf="lite"] #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
 html[data-agy-perf="lite"] .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after,
 html[data-agy-perf="lite"] #agy-main-subagent-pill .agy-sub-live-dot::after {
-  animation: none !important; opacity: 0; will-change: auto;
+  animation: none; opacity: 0; will-change: auto;
 }

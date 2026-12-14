@@ -322,20 +322,16 @@
 #ag-claude-project-modal .ag-pm-primary-btn:disabled { opacity: 0.38; cursor: not-allowed; }
 
 /* Clean Sidebar: hide native Projects section cleanly without breaking TanStack Virtual scroll or New Project button */
-[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] {
-  visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
-}
+
 [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"],
 [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] * {
-  animation: none !important;
+  animation: none;
 }
-[data-testid="conversation-list-sidebar"] [data-ag-sb-shift-up="1"]:not([style*="position: sticky"]) {
-  margin-top: var(--ag-sb-proj-shift, 0px) !important;
-}
+
 #ag-claude-projects-view .ag-pd-virtual-note {
   display: inline-flex; align-items: center; gap: 7px; padding: 4px 8px;
   font-size: 12.5px; font-weight: 400; color: #7D7C77;
 }
 [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"] {
-  animation: none !important; will-change: auto;
+  animation: none; will-change: auto;
 }

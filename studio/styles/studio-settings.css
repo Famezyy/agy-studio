@@ -1,5 +1,5 @@
 /* Embedded Studio settings in the native settings page. */
-[data-ag-claude-settings-open="true"] > *:not(#ag-claude-ux-settings-panel) { display: none !important; }
+
 #ag-claude-ux-settings-panel, [data-agy-maga-host="1"], [data-ms-host="page"]:not([data-ms-root="1"]):not(#agy-maga-settings-root) {
   width: 100%; height: 100%; min-height: 0; min-width: 0;
   overflow-y: auto; overflow-x: hidden; box-sizing: border-box; font-family: var(--font-sans);
@@ -512,14 +512,15 @@ html[data-agy-accent]:not([data-agy-accent="default"]) [data-ms-root="1"] {
 
 /* Reduced / Disabled Motion Compliance */
 @media (prefers-reduced-motion: reduce) {
-  #agy-maga-settings-drawer, .agy-ms-body, .agy-ms-toast, .agy-ms-disclosure > summary::after, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger svg {
-    animation: none !important; transition: none !important;
+  html #agy-maga-settings-drawer, html .agy-ms-body, html .agy-ms-body[data-nav-dir], .agy-ms-toast, html .agy-ms-disclosure > summary::after, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger svg {
+    animation: none; transition: none;
   }
 }
-html[data-agy-motion="reduced"] #agy-maga-settings-drawer { transition-duration: 90ms !important; }
-html[data-agy-motion="reduced"] .agy-ms-body[data-nav-dir] { animation-duration: 80ms !important; }
-html[data-agy-motion="off"] :is(#agy-maga-settings-drawer, .agy-ms-body, .agy-ms-toast, .agy-ms-disclosure > summary::after, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger, #agy-maga-settings-trigger svg) {
-  animation: none !important; transition: none !important;
+html[data-agy-motion="reduced"] #agy-maga-settings-drawer { transition-duration: 90ms; }
+html[data-agy-motion="reduced"] .agy-ms-body[data-nav-dir] { animation-duration: 80ms; }
+html[data-agy-motion="off"] .agy-ms-disclosure > summary::after,
+html[data-agy-motion="off"] :is(#agy-maga-settings-drawer, .agy-ms-body, .agy-ms-toast, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger, #agy-maga-settings-trigger svg) {
+  animation: none; transition: none;
 }
 
 /* L2 Remote Control Settings */

@@ -1,8 +1,8 @@
 /**
  * Anti-Claude — core/base.css
- * Self-contained base stylesheet injected as #ag-custom-fonts before user/custom.css:
+ * Base stylesheet injected as #ag-custom-fonts before user/custom.css:
  * 1. Local @font-face bindings for Anthropic Sans, Anthropic Serif, and Anthropic Mono.
- * 2. Browser-hole-safe surface & sidebar background bindings (preserves WebContentsView cutouts).
+ * 2. Surface and composer overrides live in studio/styles/host-overrides.css.
  * 3. Base layout for the composer live metrics pill (#ag-live-metrics-pill) and hover card (#ag-live-metrics-tooltip).
  */
 @font-face {
@@ -32,29 +32,11 @@
 }
 :root { --ag-chat-font-size: 16px; }
 
-/* Browser-hole-safe surface bindings (never paint opaque backgrounds when a native browser WebContentsView hole is open) */
-body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) {
-  background-color: var(--background) !important; color: var(--foreground) !important;
-}
-.bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) {
-  background-color: var(--sidebar) !important;
-}
-.surface-glass { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
-
-/* Keep voice live pill hidden when inactive (.opacity-0) */
-[data-testid="voice-live-pill"].opacity-0 { opacity: 0 !important; pointer-events: none !important; }
-[data-testid="voice-live-pill"].opacity-100 { opacity: 1 !important; }
-
 /* Composer footer flex guards & live metrics pill (#ag-live-metrics-pill) */
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:first-child {
-  overflow: hidden !important; min-width: 0 !important;
-}
 #antigravity\.agentSidePanelInputBox div[data-ag-row-mode="middle"] > div:first-child > *:not(#ag-live-metrics-pill) {
   flex-shrink: 0;
 }
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:last-child {
-  flex-shrink: 0 !important; margin-left: auto !important;
-}
+
 #ag-live-metrics-pill {
   position: relative; display: none; align-items: center; flex: 1 1 0%;
   max-width: max-content; min-width: 0; height: 22px; margin-left: 2px;

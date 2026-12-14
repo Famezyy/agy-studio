@@ -8,7 +8,7 @@
 /* Deduplication: hide inline native active step-plan card while top-eave drawer is active */
 html[data-agy-step-plan-docked="1"] [data-testid="autoscroll-viewport"] [data-testid="step-plan"],
 html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-testid="step-plan"] {
-  display: none !important;
+  display: none;
 }
 #agy-step-plan-bar#agy-step-plan-bar {
   contain: layout style; position: relative; z-index: 1; width: calc(100% - 24px);
