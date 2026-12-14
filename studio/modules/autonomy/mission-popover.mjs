@@ -15,6 +15,12 @@ const EDITABLE_STATES = new Set(['DRAFTED', 'STALLED', 'TRIPPED', 'KILLED']);
 const ACTIVE_STATES = new Set(['ARMED', 'RUNNING', 'RESTING', 'PAUSED']);
 const splitCsv = (raw) => String(raw || '').split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
 const clampSprints = (raw) => Math.max(1, Math.min(6, Math.round(Number(raw)) || 4));
+const DEFAULT_SPRINT_TOKENS = 1_500_000;
+const clampSprintTokens = (raw) => {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_SPRINT_TOKENS;
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) ? Math.max(10_000, Math.min(8_000_000, n)) : DEFAULT_SPRINT_TOKENS;
+};
 const statusTone = (st) =>
   st === 'TRIPPED' || st === 'STALLED' || st === 'KILLED' ? 'err' : st === 'PAUSED' ? 'warn' : st && st !== 'DRAFTED' ? 'ok' : 'muted';
 
@@ -33,6 +39,9 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
       ownedFiles: Array.isArray(m?.ownedFiles) ? m.ownedFiles.join(', ') : '',
       readOnlyTestPaths: Array.isArray(m?.readOnlyTestPaths) ? m.readOnlyTestPaths.join(', ') : '',
       maxSprints: String(clampSprints(m?.maxSprints)),
+      engine: m?.engine === 'codex' ? 'codex' : 'host',
+      allowPersistent: Boolean(m?.allowPersistent),
+      maxSprintTokens: String(clampSprintTokens(m?.maxSprintTokens)),
       steer: String(form?.steer || ''),
     };
   }
@@ -93,6 +102,7 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
 
   function draftPayload(cid, m) {
     const wt = String(m?.worktreePath || resolveActiveWorkspacePath(cid) || '').trim();
+    const engine = form?.engine === 'codex' ? 'codex' : 'host';
     return {
       cid,
       goal: String(form?.goal || '').trim(),
@@ -101,6 +111,9 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
       ownedFiles: splitCsv(form?.ownedFiles),
       readOnlyTestPaths: splitCsv(form?.readOnlyTestPaths),
       maxSprints: clampSprints(form?.maxSprints),
+      engine,
+      allowPersistent: engine === 'codex' && Boolean(form?.allowPersistent),
+      maxSprintTokens: clampSprintTokens(form?.maxSprintTokens),
     };
   }
 
@@ -117,7 +130,8 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
         return false;
       }
       if (res.mission) setCached(cid, res.mission);
-      msg = okText ? { tone: 'ok', text: okText } : null;
+      const okStr = typeof okText === 'function' ? okText(res) : okText;
+      msg = okStr ? { tone: 'ok', text: okStr } : null;
       await refreshStatus(cid, { force: true });
       return true;
     } catch (err) {
@@ -161,8 +175,8 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
     const lockArm = Boolean(!cid || !editable || isSolo || busy);
     const ledger = (Array.isArray(m?.ledger) ? m.ledger : Array.isArray(m?.sprintLedger) ? m.sprintLedger : Array.isArray(m?.sprints) ? m.sprints : []).slice(-3);
 
-    const mkField = (label, key, tag, props) =>
-      h('div', { className: 'agy-ms-field' },
+    const mkField = (label, key, tag, props, wrapStyle) =>
+      h('div', { className: 'agy-ms-field', style: { padding: '0', gap: 'var(--agy-space-1)', borderTop: 'none', ...wrapStyle } },
         h('div', { className: 'agy-ms-row-title' }, label),
         h(tag, {
           className: 'agy-ms-input', 'data-mission-field': key, disabled: !editable || busy,
@@ -170,7 +184,28 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
         })
       );
 
-    const statusLine = (tone, attr, text) => text ? h('div', { className: 'agy-ms-status-line', 'data-tone': tone, [attr]: '1' }, text) : null;
+    const toneColor = (t) => (t === 'ok' ? 'var(--ms-ok)' : t === 'warn' ? 'var(--ms-warn)' : t === 'err' ? 'var(--ms-danger)' : 'var(--ms-muted)');
+    const statusLine = (tone, attr, text) =>
+      text ? h('div', { className: 'agy-ms-status-line', 'data-tone': tone, [attr]: '1', style: { color: toneColor(tone) } }, text) : null;
+
+    const isCodexForm = form.engine === 'codex';
+    const liveSteer = m?.engine === 'codex' && Boolean(m?.liveUsage?.activeTurnId);
+    const lu = m?.liveUsage && typeof m.liveUsage === 'object' ? m.liveUsage : null;
+    const showBudget = Boolean(lu || m?.degradedToBoundedExec);
+    const totalTokens = Math.max(0, Math.round(Number(lu?.totalTokens) || 0));
+    const cap = Math.max(1, Math.round(Number(lu?.maxSprintTokens || m?.maxSprintTokens) || clampSprintTokens(form?.maxSprintTokens)));
+    const pct = Number.isFinite(Number(lu?.pct)) ? Math.max(0, Math.round(Number(lu.pct))) : Math.round((totalTokens / cap) * 100);
+    const barTone = lu?.softInterrupted || lu?.hardKilled ? 'danger' : pct >= 80 ? 'warn' : 'ok';
+    const fillColor = barTone === 'danger' ? 'var(--ms-danger)' : barTone === 'warn' ? 'var(--ms-warn)' : 'var(--ms-accent)';
+    const btnStyle = { minHeight: '32px' };
+
+    const mkEngineBtn = (val, label) =>
+      h('button', {
+        type: 'button', role: 'radio', className: 'agy-ms-seg-btn', 'data-mission-engine': val,
+        'aria-checked': String((val === 'codex') === isCodexForm), disabled: !editable || busy,
+        style: { minHeight: '32px' },
+        onClick: () => { if (!editable || busy) return; form.engine = val; render(); },
+      }, label);
 
     const card = h(
       'div',
@@ -178,52 +213,59 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
         className: 'agy-ms-card', 'data-ms-root': '1', role: 'dialog', 'aria-modal': 'true',
         'aria-label': '∞ 持续任务契约 / Continuous Mission',
         style: {
-          width: 'min(500px, calc(100vw - 32px))', maxHeight: 'min(84vh, 700px)', overflowY: 'auto',
+          width: 'min(520px, calc(100vw - 32px))', maxHeight: 'min(90vh, 800px)', overflowY: 'auto',
           padding: 'var(--agy-space-4)', borderRadius: 'var(--agy-radius-2xl)', boxShadow: 'var(--agy-shadow-lg)',
-          display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-3)',
+          display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-2)',
         },
       },
       h('div', { className: 'agy-ms-header' },
         h('div', { className: 'agy-ms-header-left', style: { flexWrap: 'wrap' } },
-          h('strong', { className: 'agy-ms-title' }, '∞ 持续任务契约 / Continuous Mission'),
+          h('strong', { className: 'agy-ms-title', style: { whiteSpace: 'normal' } }, '∞ 持续任务契约 / Continuous Mission'),
           h('span', { className: 'agy-ms-remote-pill', 'data-tone': statusTone(st), 'data-mission-status': badge }, h('span', { className: 'agy-ms-remote-dot' }), badge),
           h('span', { className: 'agy-ms-row-desc', 'data-mission-sprint-counter': '1', style: { fontFamily: 'var(--agy-font-mono)' } }, `Sprint ${Number(m?.currentSprint || 0)}/${clampSprints(m?.maxSprints ?? form.maxSprints)}`)
         ),
-        h('button', { type: 'button', className: 'agy-ms-close', 'data-mission-action': 'close', 'aria-label': L('关闭', 'Close'), onClick: closePopover }, '×')
+        h('button', {
+          type: 'button', className: 'agy-ms-close', 'data-mission-action': 'close', 'aria-label': L('关闭', 'Close'),
+          style: { minWidth: '32px', minHeight: '32px', width: '32px', height: '32px', fontSize: '18px' }, onClick: closePopover,
+        }, '×')
       ),
       statusLine('warn', 'data-mission-no-cid', !cid ? L('请先打开具体对话后再配置或点火持续任务。', 'Open a conversation first to draft or arm a mission.') : ''),
       statusLine(paused ? 'warn' : 'err', 'data-mission-reason', m?.tripReason || m?.pauseReason ? `${st}: ${m.tripReason || m.pauseReason}` : ''),
       statusLine('warn', 'data-mission-solo-warn', isSolo ? L('当前为「专注 (Solo)」档位，持续任务点火已禁用；请切换至「护航」或「并行」。', 'Disabled in Solo profile — switch to Guarded or Fleet to draft & arm.') : ''),
-      h('div', null,
-        mkField('目标 (Goal)', 'goal', 'textarea', { rows: '2', style: { resize: 'vertical', minHeight: '50px' } }),
-        mkField('验收命令 (Verify Command, e.g. npm test)', 'verifyCommand', 'input', { type: 'text', placeholder: 'npm test' }),
-        mkField('授权文件白名单 (Owned Files, comma-separated)', 'ownedFiles', 'input', { type: 'text', placeholder: 'src/feature.mjs' }),
-        mkField('只读测试锁 (Read-Only Test Paths, optional)', 'readOnlyTestPaths', 'input', { type: 'text', placeholder: 'test/feature.test.mjs' }),
-        mkField('最大冲刺波次 (Max Sprints 1–6)', 'maxSprints', 'input', { type: 'number', min: '1', max: '6', style: { maxWidth: '96px' } })
-      ),
-      h('div', { className: 'agy-ms-tools' },
-        h('button', {
-          type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'draft', disabled: lockArm,
-          onClick: () => void act(cid, () => desktopRpc.mission.contract.draft(draftPayload(cid, m)), L('草稿已保存', 'Draft saved')),
-        }, '保存草稿 (Draft)'),
-        h('button', {
-          type: 'button', className: 'agy-ms-btn is-primary', 'data-mission-action': 'arm', disabled: lockArm,
-          onClick: () => void act(cid, async () => {
-            const d = await desktopRpc.mission.contract.draft(draftPayload(cid, m));
-            return !d || d.ok === false ? d : desktopRpc.mission.contract.arm({ cid });
-          }, L('已在桌面点火启动', 'Mission armed')),
-        }, '桌面点火启动 (Arm Mission)')
-      ),
+      showBudget
+        ? h('div', {
+            'data-mission-budget-bar': '1', 'data-tone': barTone,
+            style: {
+              display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-1)',
+              padding: 'var(--agy-space-2) var(--agy-space-3)', borderRadius: 'var(--agy-radius-lg)',
+              background: 'var(--ms-subtle)', border: '1px solid var(--ms-border)',
+            },
+          },
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 'var(--agy-space-2)' } },
+              h('span', { className: 'agy-ms-row-desc', style: { margin: '0', fontWeight: '600', color: 'var(--ms-fg)' } }, L('单波 Token 实时预算', 'Live Sprint Token Budget')),
+              h('span', {
+                className: 'agy-ms-row-desc', 'data-mission-budget-text': '1',
+                style: { margin: '0', fontFamily: 'var(--agy-font-mono)', color: barTone === 'danger' ? 'var(--ms-danger)' : barTone === 'warn' ? 'var(--ms-warn)' : 'var(--ms-fg)' },
+              }, `${totalTokens.toLocaleString()} / ${cap.toLocaleString()} tok (${pct}%)`)
+            ),
+            h('div', { className: 'agy-ms-upd-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.min(100, pct)), 'aria-label': 'Sprint token budget' },
+              h('div', { className: 'agy-ms-upd-bar-fill', 'data-mission-budget-fill': '1', 'data-tone': barTone, style: { width: `${Math.max(0, Math.min(100, pct))}%`, background: fillColor } })
+            ),
+            m?.degradedToBoundedExec === true
+              ? h('div', { className: 'agy-ms-remote-pill', 'data-tone': 'warn', 'data-mission-degraded': '1', style: { alignSelf: 'flex-start' } }, '已自动降级为有界 exec (禁用 persistent)')
+              : null
+          )
+        : null,
       active
-        ? h('div', { 'data-mission-runtime-controls': '1', style: { display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-2)', paddingTop: 'var(--agy-space-2)', borderTop: '1px solid var(--ms-border)' } },
+        ? h('div', { 'data-mission-runtime-controls': '1', style: { display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-2)', padding: 'var(--agy-space-2) 0', borderTop: '1px solid var(--ms-border)', borderBottom: '1px solid var(--ms-border)' } },
             h('div', { className: 'agy-ms-input-row' },
               h('input', {
                 type: 'text', className: 'agy-ms-input', 'data-mission-field': 'steer', disabled: busy,
-                placeholder: L('输入下一波转向提示…', 'Next-sprint steering…'), value: form.steer,
-                style: { flex: '1 1 auto' }, onInput: (ev) => { form.steer = ev.target.value; },
+                placeholder: liveSteer ? L('输入实时转向指令…', 'Live active-turn steering…') : L('输入下一波转向提示…', 'Next-sprint steering…'),
+                value: form.steer, style: { flex: '1 1 auto' }, onInput: (ev) => { form.steer = ev.target.value; },
               }),
               h('button', {
-                type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'steer', disabled: busy,
+                type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'steer', disabled: busy, style: btnStyle,
                 onClick: () => {
                   const text = String(form.steer || '').trim();
                   if (!text) { msg = { tone: 'warn', text: L('请输入转向指令', 'Enter steering text') }; render(); return; }
@@ -231,24 +273,73 @@ export function createMissionController({ studioPrefs, onChange } = {}) {
                     const r = await desktopRpc.mission.control.steer({ cid, text });
                     if (r?.ok !== false) form.steer = '';
                     return r;
-                  }, L('转向已入队', 'Steer queued'));
+                  }, (res) => (res?.deliveredLive === true || (res?.deliveredLive !== false && liveSteer)
+                    ? '已实时送达当前回合 (Delivered live to active turn)'
+                    : L('转向已入队', 'Steer queued')));
                 },
-              }, '注入下一波转向 (Queue Steer)')
+              }, liveSteer ? '实时转向 (Live Steer)' : '注入下一波转向 (Queue Steer)')
             ),
-            h('div', { className: 'agy-ms-tools' },
+            h('div', { className: 'agy-ms-tools', style: { padding: '0' } },
               h('button', {
-                type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'pause', disabled: busy,
+                type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'pause', disabled: busy, style: btnStyle,
                 onClick: () => void act(cid, () => desktopRpc.mission.control.pause({ cid, resume: paused }), paused ? L('已恢复', 'Resumed') : L('已暂停', 'Paused')),
               }, paused ? '恢复 (Resume)' : '暂停 (Pause)'),
               h('button', {
-                type: 'button', className: 'agy-ms-btn is-danger', 'data-mission-action': 'kill', disabled: busy,
+                type: 'button', className: 'agy-ms-btn is-danger', 'data-mission-action': 'kill', disabled: busy, style: btnStyle,
                 onClick: () => void act(cid, () => desktopRpc.mission.control.kill({ cid }), L('已终止', 'Terminated')),
               }, '终止 (Kill)')
             )
           )
         : null,
       statusLine(msg?.tone || 'muted', 'data-mission-feedback', msg?.text || ''),
-      h('div', { 'data-mission-ledger': '1', style: { display: 'flex', flexDirection: 'column', gap: '4px', paddingTop: 'var(--agy-space-2)', borderTop: '1px solid var(--ms-border)' } },
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-2)' } },
+        h('div', { className: 'agy-ms-field', style: { padding: '0', gap: 'var(--agy-space-1)', borderTop: 'none' } },
+          h('div', { className: 'agy-ms-row-title' }, L('执行引擎 (Execution Engine)', 'Execution Engine')),
+          h('div', { className: 'agy-ms-seg is-wrap', role: 'radiogroup', 'aria-label': 'Execution Engine' },
+            mkEngineBtn('host', '宿主对话 (Host Chat)'),
+            mkEngineBtn('codex', 'Astra 实时监管 (Codex App-Server)')
+          )
+        ),
+        isCodexForm
+          ? h('label', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 'var(--agy-space-2)', minHeight: '32px',
+                cursor: !editable || busy ? 'default' : 'pointer', color: 'var(--ms-fg)', fontSize: '12.5px', lineHeight: '1.35',
+              },
+            },
+              h('input', {
+                type: 'checkbox', 'data-mission-field': 'allowPersistent', checked: Boolean(form.allowPersistent), disabled: !editable || busy,
+                style: { width: '16px', height: '16px', flexShrink: '0', accentColor: 'var(--ms-accent)' },
+                onChange: (ev) => { form.allowPersistent = Boolean(ev.target.checked); },
+              }),
+              h('span', null, '受控 Persistent 长推理 (仅限签名预算信封内 / Controlled Persistent)')
+            )
+          : null,
+        mkField('目标 (Goal)', 'goal', 'textarea', { rows: '2', style: { resize: 'vertical', minHeight: '46px', padding: '6px 10px' } }),
+        mkField('验收命令 (Verify Command, e.g. npm test)', 'verifyCommand', 'input', { type: 'text', placeholder: 'npm test' }),
+        mkField('授权文件白名单 (Owned Files, comma-separated)', 'ownedFiles', 'input', { type: 'text', placeholder: 'src/feature.mjs' }),
+        mkField('只读测试锁 (Read-Only Test Paths, optional)', 'readOnlyTestPaths', 'input', { type: 'text', placeholder: 'test/feature.test.mjs' }),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 'var(--agy-space-3)' } },
+          mkField('最大冲刺波次 (Max Sprints 1–6)', 'maxSprints', 'input', { type: 'number', min: '1', max: '6', style: { maxWidth: '112px' } }, { flex: '0 1 auto' }),
+          isCodexForm
+            ? mkField('单波 Token 预算上限 / Sprint Token Cap', 'maxSprintTokens', 'input', { type: 'number', min: '10000', max: '8000000', step: '10000', style: { maxWidth: '180px' } }, { flex: '1 1 200px' })
+            : null
+        )
+      ),
+      h('div', { className: 'agy-ms-tools', style: { padding: 'var(--agy-space-1) 0 0' } },
+        h('button', {
+          type: 'button', className: 'agy-ms-btn', 'data-mission-action': 'draft', disabled: lockArm, style: btnStyle,
+          onClick: () => void act(cid, () => desktopRpc.mission.contract.draft(draftPayload(cid, m)), L('草稿已保存', 'Draft saved')),
+        }, '保存草稿 (Draft)'),
+        h('button', {
+          type: 'button', className: 'agy-ms-btn is-primary', 'data-mission-action': 'arm', disabled: lockArm, style: btnStyle,
+          onClick: () => void act(cid, async () => {
+            const d = await desktopRpc.mission.contract.draft(draftPayload(cid, m));
+            return !d || d.ok === false ? d : desktopRpc.mission.contract.arm({ cid });
+          }, L('已在桌面点火启动', 'Mission armed')),
+        }, '桌面点火启动 (Arm Mission)')
+      ),
+      h('div', { 'data-mission-ledger': '1', style: { display: 'flex', flexDirection: 'column', gap: 'var(--agy-space-1)', paddingTop: 'var(--agy-space-2)', borderTop: '1px solid var(--ms-border)' } },
         h('div', { className: 'agy-ms-row-desc', style: { fontWeight: '600' } }, L('最近冲刺台账 (Recent Sprint Ledger)', 'Recent Sprint Ledger')),
         ledger.length
           ? ledger.map((e, i) => {

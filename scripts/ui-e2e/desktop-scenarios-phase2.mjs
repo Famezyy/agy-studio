@@ -931,5 +931,141 @@ export function getDesktopPhase2Scenarios(
         return finishScenario(audit, assertions, screenshots, [], info);
       }
     ),
+
+    // 41. Continuous Mission Capsule & Supervised Contract Drawer (Light, Dark & Solo Lock)
+    makeScenario(
+      'desktop-continuous-mission-popover',
+      '∞ Continuous Mission Capsule & Supervised Contract Drawer (Light, Dark & Solo Lock)',
+      { width: 1440, height: 900, colorScheme: 'light', tags: ['mission', 'autonomy', 'codex', 'popover', 'light', 'dark'] },
+      async ({ page, auditPage, screenshotDir }) => {
+        const screenshots = [];
+        const allFindings = [];
+
+        // Phase 1 (Light): RUNNING Codex mission -> Autonomy pill shows 2/4, opens supervised popover, budget bar (72%), runtime controls & Live Steer
+        await openHarness(
+          page,
+          baseUrl,
+          { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', mission: 'codex' },
+          '#agy-autonomy-pill[data-state="mission"]'
+        );
+        await page.waitForSelector('#agy-autonomy-pill[data-state="mission"]', { timeoutMs: 6000 });
+        await sleep(160);
+
+        const pillInfo = await page.eval(`(() => {
+          const pill = document.getElementById('agy-autonomy-pill');
+          return {
+            state: pill?.getAttribute('data-state') || '',
+            label: pill?.querySelector('.agy-auto-label')?.textContent?.trim() || '',
+            badge: pill?.querySelector('.agy-auto-badge')?.textContent?.trim() || '',
+          };
+        })()`);
+
+        await page.click('#agy-autonomy-pill .agy-auto-main');
+        await page.waitForSelector('#agy-mission-popover .agy-ms-card', { timeoutMs: 5000 });
+        await sleep(160);
+
+        const lightBeforeSteer = await auditPage(page, {
+          scopeSelector: '#agy-mission-popover .agy-ms-card',
+          checkTapTargets: true,
+          strictTruncation: true,
+          colorScheme: 'light',
+        });
+        allFindings.push(...(lightBeforeSteer?.findings || []));
+
+        await page.eval(`(() => {
+          const inp = document.querySelector('#agy-mission-popover [data-mission-field="steer"]');
+          if (!inp) return;
+          inp.value = 'Prioritize 90%/100% live token cutoff test first';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await page.click('#agy-mission-popover [data-mission-action="steer"]');
+        await page.waitForSelector('#agy-mission-popover [data-mission-feedback="1"]', { timeoutMs: 5000 });
+        await sleep(140);
+
+        const lightInfo = await page.eval(`(() => {
+          const inVp = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight;
+          };
+          const pop = document.getElementById('agy-mission-popover');
+          const budget = pop?.querySelector('[data-mission-budget-bar="1"]');
+          const rt = pop?.querySelector('[data-mission-runtime-controls="1"]');
+          const steerBtn = pop?.querySelector('[data-mission-action="steer"]');
+          const feedback = pop?.querySelector('[data-mission-feedback="1"]');
+          const codexSeg = pop?.querySelector('[data-mission-engine="codex"]');
+          const persistentChk = pop?.querySelector('[data-mission-field="allowPersistent"]');
+          return {
+            budgetText: budget?.textContent?.trim() || '',
+            budgetInViewport: inVp(budget),
+            runtimeInViewport: inVp(rt),
+            steerBtnLabel: steerBtn?.textContent?.trim() || '',
+            feedbackText: feedback?.textContent?.trim() || '',
+            codexChecked: codexSeg?.getAttribute('aria-checked') === 'true',
+            persistentChecked: Boolean(persistentChk?.checked),
+            steerRpcCalls: (window.__e2eRpcLog || []).filter((e) => e.action === 'mission.control.steer').length,
+          };
+        })()`);
+        await snap(page, screenshotDir, 'continuous-mission-popover-light', screenshots);
+        const lightAfterSteer = await auditPage(page, {
+          scopeSelector: '#agy-mission-popover .agy-ms-card',
+          checkTapTargets: true,
+          strictTruncation: true,
+          colorScheme: 'light',
+        });
+        allFindings.push(...(lightAfterSteer?.findings || []));
+
+        // Phase 2 (Dark + Solo Lock): switch to Dark mode on editable DRAFTED mission, set autonomyProfile: 'solo', verify warning & disabled Arm
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await openHarness(
+          page,
+          baseUrl,
+          { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'normal', mission: 'drafted' },
+          '#agy-autonomy-pill[data-state="mission"]'
+        );
+        await page.waitForSelector('#agy-autonomy-pill[data-state="mission"]', { timeoutMs: 6000 });
+        await page.click('#agy-autonomy-pill .agy-auto-main');
+        await page.waitForSelector('#agy-mission-popover .agy-ms-card', { timeoutMs: 5000 });
+        await page.eval(`(() => {
+          window.__agyStudioPrefs?.applyAutonomyProfile?.('solo');
+        })()`);
+        await page.waitForSelector('#agy-mission-popover [data-mission-solo-warn="1"]', { timeoutMs: 5000 });
+        await sleep(160);
+
+        const darkSoloInfo = await page.eval(`(() => {
+          const pop = document.getElementById('agy-mission-popover');
+          const warn = pop?.querySelector('[data-mission-solo-warn="1"]');
+          const armBtn = pop?.querySelector('[data-mission-action="arm"]');
+          const draftBtn = pop?.querySelector('[data-mission-action="draft"]');
+          const wr = warn ? warn.getBoundingClientRect() : null;
+          return {
+            statusBadge: pop?.querySelector('[data-mission-status]')?.getAttribute('data-mission-status') || '',
+            soloWarnVisible: Boolean(wr && wr.width > 0 && wr.height > 0),
+            soloWarnText: warn?.textContent?.trim() || '',
+            armDisabled: Boolean(armBtn && armBtn.disabled === true),
+            draftDisabled: Boolean(draftBtn && draftBtn.disabled === true),
+            hasPersistentField: Boolean(pop?.querySelector('[data-mission-field="allowPersistent"]')),
+            hasSprintCapField: Boolean(pop?.querySelector('[data-mission-field="maxSprintTokens"]')),
+          };
+        })()`);
+        await snap(page, screenshotDir, 'continuous-mission-popover-dark-solo', screenshots);
+        const darkAudit = await auditPage(page, {
+          scopeSelector: '#agy-mission-popover .agy-ms-card',
+          checkTapTargets: true,
+          strictTruncation: true,
+          colorScheme: 'dark',
+        });
+        allFindings.push(...(darkAudit?.findings || []));
+
+        const meta = { pillInfo, lightInfo, darkSoloInfo };
+        const assertions = [
+          mkAssert('autonomy pill enters mission state and displays 2/4 sprint badge', pillInfo.state === 'mission' && pillInfo.badge === '2/4', { selector: '#agy-autonomy-pill', detail: meta }),
+          mkAssert('codex budget meter (72%) and runtime controls render inside viewport', lightInfo.budgetInViewport && lightInfo.runtimeInViewport && lightInfo.budgetText.includes('72%') && lightInfo.codexChecked && lightInfo.persistentChecked, { selector: '#agy-mission-popover [data-mission-budget-bar="1"]', detail: meta }),
+          mkAssert('live steer button delivers in-flight steering feedback', lightInfo.steerBtnLabel.includes('Live Steer') && lightInfo.feedbackText.includes('已实时送达当前回合') && lightInfo.steerRpcCalls === 1, { selector: '#agy-mission-popover [data-mission-action="steer"]', detail: meta }),
+          mkAssert('dark mode Solo profile locks Arm button and displays Solo warning on editable DRAFTED contract', darkSoloInfo.statusBadge === 'DRAFTED' && darkSoloInfo.soloWarnVisible && darkSoloInfo.armDisabled && darkSoloInfo.draftDisabled && darkSoloInfo.hasPersistentField && darkSoloInfo.hasSprintCapField, { selector: '#agy-mission-popover [data-mission-solo-warn="1"]', detail: meta }),
+        ];
+        return finishScenario({ findings: allFindings }, assertions, screenshots, [], meta);
+      }
+    ),
   ];
 }

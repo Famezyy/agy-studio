@@ -1047,6 +1047,9 @@ function collectMissionItems(convoById, convWtMap, catalog, opts = {}) {
       const rev = Math.max(1, Math.floor(Number(m.revision) || 1));
       const currentSprint = Math.max(0, Math.floor(Number(m.currentSprint) || 0));
       const maxSprints = Math.max(0, Math.floor(Number(m.maxSprints) || 0));
+      const missionEngine = m.engine === 'codex' ? 'codex' : 'host';
+      const budgetPct = Number.isFinite(m?.liveUsage?.pct) ? Number(m.liveUsage.pct) : null;
+      const degradedToBoundedExec = Boolean(m?.degradedToBoundedExec);
       const reason = String(m.tripReason || m.pauseReason || '').trim();
       const summary = sanitizeSafeSummary(
         `Sprint ${currentSprint}/${maxSprints} · ${state}${reason ? ` (${reason})` : ''}`,
@@ -1080,6 +1083,9 @@ function collectMissionItems(convoById, convWtMap, catalog, opts = {}) {
         summary,
         receiptSummary: null,
         missionState: state,
+        missionEngine,
+        budgetPct,
+        degradedToBoundedExec,
         currentSprint,
         maxSprints,
         updatedAt:
@@ -1267,6 +1273,9 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
         }
       }
       const mState = VALID_MISSION_INBOX_STATES.has(raw.missionState) ? raw.missionState : 'RUNNING';
+      const missionEngine = raw.missionEngine === 'codex' ? 'codex' : 'host';
+      const budgetPct = Number.isFinite(raw.budgetPct) ? Number(raw.budgetPct) : null;
+      const degradedToBoundedExec = Boolean(raw.degradedToBoundedExec);
       items.push({
         schema: INBOX_SCHEMA_VERSION,
         id: sanitizeInline(raw.id || '', 160),
@@ -1281,6 +1290,9 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
         branch: sanitizeInline(raw.branch || '', 96),
         summary: sanitizeRemoteSafeText(raw.summary || '', homeDir, 180),
         missionState: mState,
+        missionEngine,
+        budgetPct,
+        degradedToBoundedExec,
         currentSprint: Math.max(0, Math.floor(Number(raw.currentSprint) || 0)),
         maxSprints: Math.max(0, Math.floor(Number(raw.maxSprints) || 0)),
         updatedAt: Number(raw.updatedAt || 0),
