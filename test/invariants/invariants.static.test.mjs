@@ -108,7 +108,7 @@ test('L0 Static: repo-wide <2000-line ceiling, shrink-only size-baseline ratchet
 
   const countLines = (rel) => readSrc(rel).replace(/\r\n/g, '\n').split('\n').length;
   assert.ok(countLines('core/daemon.mjs') < 350, `core/daemon.mjs must stay < 350 lines (got ${countLines('core/daemon.mjs')})`);
-  assert.ok(countLines('studio/modules/studio-settings.mjs') <= 920, `studio-settings.mjs must stay <= 920 lines (got ${countLines('studio/modules/studio-settings.mjs')})`);
+  assert.ok(countLines('studio/modules/studio-settings.mjs') <= 900, `studio-settings.mjs must stay <= 900 lines (got ${countLines('studio/modules/studio-settings.mjs')})`);
   assert.ok(countLines('studio/modules/subagent-footer.mjs') < 600, `subagent-footer.mjs must stay < 600 lines (got ${countLines('studio/modules/subagent-footer.mjs')})`);
 });
 
