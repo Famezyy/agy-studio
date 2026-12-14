@@ -233,8 +233,8 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-macos`);
     await assertArchiveRuntimeTree(extractedRoot);
     const pluginAssets = gitLsFiles(['studio/plugin']).filter((file) =>
-      file.endsWith('/core.gen.mjs') || file.startsWith('studio/plugin/maga-opus-gate/hooks/roles/'));
-    assert.equal(pluginAssets.filter((file) => file.endsWith('/core.gen.mjs')).length, 6);
+      file.endsWith('.gen.mjs') || file.startsWith('studio/plugin/maga-opus-gate/hooks/roles/'));
+    assert.equal(pluginAssets.filter((file) => file.endsWith('.gen.mjs')).length, 7);
     assert.equal(pluginAssets.filter((file) => file.includes('/roles/')).length, 7);
     for (const file of pluginAssets) {
       const asset = path.join(extractedRoot, file);
