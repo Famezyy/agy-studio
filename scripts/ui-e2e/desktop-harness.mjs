@@ -567,49 +567,23 @@ function buildProfileFixture({
     reason: 'mid_tool',
   };
 
+  const baseMission = {
+    cid, maxSprints: 4, worktreePath: primaryWt, goal: 'Implement real-time mission supervisor',
+    verifyCommand: 'npm test', ownedFiles: ['studio/daemon/mission-service.mjs'],
+    readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'], queuedSteers: [],
+  };
   const missionFixture =
     mission === 'codex'
       ? {
-          cid,
-          revision: 2,
-          state: 'RUNNING',
-          engine: 'codex',
-          allowPersistent: true,
-          currentSprint: 2,
-          maxSprints: 4,
-          maxSprintTokens: 200000,
-          worktreePath: primaryWt,
-          goal: 'Implement real-time mission supervisor',
-          verifyCommand: 'npm test',
-          ownedFiles: ['studio/daemon/mission-service.mjs'],
-          readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
-          queuedSteers: [],
-          liveUsage: {
-            totalTokens: 144000,
-            maxSprintTokens: 200000,
-            pct: 72,
-            softInterrupted: false,
-            hardKilled: false,
-            activeTurnId: 'turn-live-2',
-          },
+          ...baseMission, revision: 2, state: 'RUNNING', engine: 'codex', allowPersistent: true,
+          currentSprint: 2, maxSprintTokens: 200000,
+          liveUsage: { totalTokens: 144000, maxSprintTokens: 200000, pct: 72, softInterrupted: false, hardKilled: false, activeTurnId: 'turn-live-2' },
           ledger: [{ sprint: 1, status: 'incomplete', passCount: 8, failCount: 1 }],
         }
       : mission === 'running'
         ? {
-            cid,
-            revision: 1,
-            state: 'RUNNING',
-            engine: 'host',
-            allowPersistent: false,
-            currentSprint: 2,
-            maxSprints: 4,
-            maxSprintTokens: 1500000,
-            worktreePath: primaryWt,
-            goal: 'Burn down integration test regressions',
-            verifyCommand: 'npm test',
-            ownedFiles: ['studio/daemon/mission-service.mjs'],
-            readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
-            queuedSteers: [],
+            ...baseMission, revision: 1, state: 'RUNNING', engine: 'host', allowPersistent: false,
+            currentSprint: 2, maxSprintTokens: 1500000, goal: 'Burn down integration test regressions',
             ledger: [{ sprint: 1, status: 'incomplete', passCount: 6, failCount: 2 }],
           }
         : mission === 'tripped'
