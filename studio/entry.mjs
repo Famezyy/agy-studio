@@ -10,7 +10,6 @@ import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
 import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
-import { createMemorySyncRuntime } from './modules/memory-sync.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
@@ -122,8 +121,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     onManualTrigger: ({ section = 'review' } = {}) => autonomyPill?.openMenu?.({ section }),
   });
   const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  const memorySync = createMemorySyncRuntime({ studioPrefs });
-  const anchorsPill = createAnchorsPillRuntime({ studioPrefs, memorySync, onStateChange: onAutonomySignalChange });
+  const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs });
   const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
@@ -184,7 +182,6 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'resume-banner', ...resumeBanner });
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
   kernel.register({ id: 'auto-compact', ...autoCompact });
-  kernel.register({ id: 'memory-sync', ...memorySync });
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
   kernel.register({ id: 'verify-land-signal', ...verifyLandSignal });
   kernel.register({ id: 'step-plan-bar', ...stepPlanBar });

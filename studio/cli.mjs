@@ -11,8 +11,6 @@
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
- *   node studio/cli.mjs learn           Distill cross-session pivots & mid-chat corrections into a Learn Pack
- *   node studio/cli.mjs maintain        Inspect daily/weekly maintenance digest or safely archive stale/merged chats
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
@@ -72,11 +70,10 @@ import {
   verifyGitWorkflowHookNodeRuntime,
 } from './daemon/git-workflow-service.mjs';
 import {
-  inspectLegacyLocalAnchorsFile,
   isAnchorsPluginInstalled,
   syncAnchorsPlugin,
   verifyAnchorsHookNodeRuntime,
-} from './daemon/anchors-service.mjs';
+} from './daemon/memory-rules-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
 import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from './daemon/codex-service.mjs';
 import { inspectEffectiveConfig, loadStudioPrefs, saveStudioPrefsAsync } from '../core/daemon/prefs-bundle.mjs';
@@ -582,13 +579,6 @@ export async function runDoctor(opts = {}) {
           }
         : { available: false, reason: codexStatus.codexAvailable ? 'unavailable' : 'codex_unavailable' },
     },
-    ...(inspectLegacyLocalAnchorsFile(REPO_ROOT)
-      ? {
-          legacyLocalAnchorsFile: inspectLegacyLocalAnchorsFile(REPO_ROOT),
-          legacyLocalAnchorsHint:
-            'Retired Pillar 2 rule file detected (.agents/rules/anchors.local.md). Review and remove it if no longer needed so Antigravity stops re-reading stale rules.',
-        }
-      : {}),
     gitWorkflowStaleProjects: findStalePolicyProjects(loadGitWorkflowPolicy()),
     hubDiagnostics,
     proxyDiagnostics: collectProxyDiagnostics(),
@@ -822,182 +812,11 @@ if (isMainModule) {
         console.error(`Unknown safe-mode subcommand: ${sub}\nUse: status | off | on`);
         process.exit(1);
       }
-    } else if (cmd === 'learn') {
-      const { buildLearnPackAsync } = await import('./daemon/learn-pack-service.mjs');
-      const targetDir = getArgValue(cliArgs, '--dir') || process.cwd();
-      const daysRaw = getArgValue(cliArgs, '--days');
-      const days = daysRaw ? Number(daysRaw) : 14;
-      const ignoreWatermark = cliArgs.includes('--all');
-      const dryRun = cliArgs.includes('--dry-run');
-      const langFlag = getArgValue(cliArgs, '--lang');
-      const lang = langFlag || (/^zh/i.test(process.env.LANG || '') ? 'zh' : 'en');
-      const res = await buildLearnPackAsync({
-        dirPath: targetDir,
-        days,
-        ignoreWatermark,
-        commitState: !dryRun,
-        lang,
-      });
-      if (cliArgs.includes('--json')) {
-        console.log(JSON.stringify(res, null, 2));
-      } else if (!res.ok) {
-        console.error('[AGY Studio] Learn Pack failed:', res.error || 'unknown');
-        process.exit(1);
-      } else if (res.empty) {
-        console.log(
-          res.hasOlderInWindow
-            ? `[AGY Studio] No new signals after watermark (scanned ${res.scannedChats} chats). Re-run with --all to scan full ${days}d window.`
-            : `[AGY Studio] No command pivots or mid-chat corrections found in ${res.scannedChats} recent chats.`
-        );
-      } else {
-        console.log(
-          `[AGY Studio] Learn Pack ready (${res.packMode}) | scanned=${res.scannedChats} recurring=${res.recurringCount} singleton=${res.singletonCount} interventions=${res.interventionChatCount}`
-        );
-        console.log(`[AGY Studio] Archive: ${res.archivePath}\n`);
-        console.log(res.prompt);
-      }
-    } else if (cmd === 'maintain') {
-      const {
-        archiveStaleConversations,
-        computeActionableCount,
-        getMaintenanceDigest,
-        getScopedMaintenanceDigestAsync,
-        runMaintenanceTick,
-        unarchiveConversations,
-      } = await import('./daemon/maintenance-service.mjs');
-      const dirFlag = getArgValue(cliArgs, '--dir');
-      const refresh = cliArgs.includes('--refresh');
-      const includePrs = cliArgs.includes('--include-prs');
-      const archiveMerged = cliArgs.includes('--archive-merged');
-      const undo = cliArgs.includes('--undo');
-      const apply = cliArgs.includes('--apply');
-      const dryRunFlag = cliArgs.includes('--dry-run');
-      const asJson = cliArgs.includes('--json');
-      const scoped = Boolean(dirFlag);
-      const resolvedDir = scoped ? path.resolve(dirFlag) : '';
-      const maintOpts = {
-        ...(scoped ? { authorizedDirs: [resolvedDir], scopeStaleToRepos: true, persist: false } : {}),
-        ...(includePrs ? { includeRemotePrs: true } : {}),
-      };
-      if (undo) {
-        const effectiveDryRun = dryRunFlag || !apply;
-        const scopedDigest = await getScopedMaintenanceDigestAsync(
-          scoped ? { repoRoot: resolvedDir } : {},
-          maintOpts
-        );
-        const receipt = scopedDigest?.undoReceipt || null;
-        const undoResult =
-          receipt && Array.isArray(receipt.archivedIds) && receipt.archivedIds.length > 0
-            ? await unarchiveConversations(
-                {
-                  cids: receipt.archivedIds,
-                  ...(scoped ? { repoRoot: resolvedDir } : {}),
-                  dryRun: effectiveDryRun,
-                },
-                maintOpts
-              )
-            : {
-                ok: true,
-                dryRun: effectiveDryRun,
-                candidates: [],
-                restored: [],
-                unarchived: [],
-                skipped: [],
-                reason: 'no_undo_receipt',
-              };
-        const out = {
-          ...scopedDigest,
-          dryRun: effectiveDryRun,
-          undo: undoResult,
-          undoReceipt: receipt,
-        };
-        if (asJson) {
-          console.log(JSON.stringify(out, null, 2));
-        } else if (!receipt || !receipt.archivedIds?.length) {
-          console.log('[AGY Studio] No archive receipt within 24h to undo.');
-        } else {
-          console.log(
-            `[AGY Studio] Maintenance Undo (${undoResult.dryRun ? 'dry-run' : 'apply'}): candidates=${undoResult.candidates?.length || 0} restored=${undoResult.restored?.length || 0} skipped=${undoResult.skipped?.length || 0}${undoResult.reason ? ` (${undoResult.reason})` : ''}`
-          );
-        }
-        if (!undoResult.dryRun && undoResult.ok === false) {
-          process.exit(1);
-        }
-      } else {
-        let tickResult = null;
-        let digest = null;
-        if (scoped) {
-          // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
-          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
-          digest = tickResult;
-        } else {
-          if (refresh || includePrs) {
-            tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
-          }
-          digest = getMaintenanceDigest(maintOpts);
-          if (archiveMerged && !refresh && !includePrs && !digest.generatedAtMs) {
-            tickResult = await runMaintenanceTick(maintOpts);
-            digest = getMaintenanceDigest(maintOpts);
-          }
-        }
-        let archiveResult = null;
-        const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
-        if (archiveMerged) {
-          const mergedCids = (digest.staleChats || [])
-            .filter((c) => c.reason === 'merged')
-            .map((c) => c.cid);
-          archiveResult = await archiveStaleConversations(
-            {
-              cids: mergedCids,
-              ...(scoped ? { repoRoot: resolvedDir } : {}),
-              dryRun: effectiveDryRun,
-            },
-            { ...maintOpts, cli: true }
-          );
-          if (archiveResult?.archived?.length > 0) {
-            if (scoped) {
-              const archivedSet = new Set(archiveResult.archived);
-              const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
-              digest = {
-                ...digest,
-                staleChats: remainingStale,
-                actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
-              };
-            } else {
-              digest = getMaintenanceDigest(maintOpts);
-            }
-          }
-        }
-        const out = {
-          ...digest,
-          dryRun: effectiveDryRun,
-          ...(tickResult?.skipped ? { skipped: tickResult.skipped } : {}),
-          ...(archiveResult ? { archive: archiveResult } : {}),
-        };
-        if (asJson) {
-          console.log(JSON.stringify(out, null, 2));
-        } else {
-          console.log(
-            `[AGY Studio] Maintenance Digest | enabled=${digest.enabled} snoozed=${digest.snoozed} actionable=${digest.actionableCount}`
-          );
-          console.log(
-            `  ruleHealth=${digest.ruleHealth?.length || 0} staleChats=${digest.staleChats.length} orphanWorktrees=${digest.orphanWorktrees.length} releaseRadar=${digest.releaseRadar.length} bursts=${digest.guardFriction.recentBursts.length} learnRadar=${digest.learnRadar.length}`
-          );
-          if (archiveResult) {
-            console.log(
-              `  archive (${archiveResult.dryRun ? 'dry-run' : 'apply'}): candidates=${archiveResult.candidates?.length || 0} archived=${archiveResult.archived?.length || 0} skipped=${archiveResult.skipped?.length || 0}${archiveResult.reason ? ` (${archiveResult.reason})` : ''}`
-            );
-          }
-        }
-        if (archiveResult && !archiveResult.dryRun && archiveResult.ok === false) {
-          process.exit(1);
-        }
-      }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | learn | maintain | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | remote`);
       process.exit(1);
     }
   } catch (err) {

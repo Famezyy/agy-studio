@@ -137,7 +137,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${wpSummary}`;
   const guidelinesSummary = formatWorkingGuidelinesSummary(p, L);
   const cats = [
-    ['working-guidelines', L('工作规范', 'Working guidelines'), L('项目规则、对话记忆、纠偏学习与 Git 保护', 'Project rules, conversation memory, learning & Git protection'), guidelinesSummary],
+    ['working-guidelines', L('工作规范', 'Working guidelines'), L('三层规则树、项目备忘、行为准则与 Git 保护', '3-layer rule tree, project memory, conduct & Git protection'), guidelinesSummary],
     ['models', L(...PARENT_MODELS), L('审查、Codex 集成、默认档位与选择器', 'Review, Codex integration, tiers & picker'), modelsSummary],
     ['stream', L(...PARENT_STREAM), L('思考内容、工具详情、任务计划与压缩', 'Thinking, tool details, task plan & compaction'), streamSummary],
     ['workspace', L(...PARENT_WORKSPACE), L('用量、侧栏、项目工作区与 Git 工作流', 'Usage, sidebar, projects & Git workflow'), wsSummary],

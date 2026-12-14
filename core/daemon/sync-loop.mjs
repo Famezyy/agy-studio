@@ -25,7 +25,6 @@ import {
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
 import { createHostDriftMonitor } from '../../studio/daemon/host-tripwire.mjs';
-import { invalidateMaintenanceSchedule, runMaintenanceTick } from '../../studio/daemon/maintenance-service.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;
@@ -55,8 +54,6 @@ export async function sync(opts = {}) {
   const isAntigravityFallbackPortFn = deps.isAntigravityFallbackPort || isAntigravityFallbackPort;
   const attachTargetFn = deps.attachTarget || attachTarget;
   const hostDriftMonitorInst = deps.hostDriftMonitor || hostDriftMonitor;
-  const invalidateMaintenanceScheduleFn = deps.invalidateMaintenanceSchedule || invalidateMaintenanceSchedule;
-  const runMaintenanceTickFn = deps.runMaintenanceTick || runMaintenanceTick;
 
   const pidNowMs = nowFn();
   if (
@@ -214,10 +211,6 @@ export async function sync(opts = {}) {
     if (!readOnly && !runOnceFlag && !runtimeState.shuttingDown) {
       Promise.resolve()
         .then(() => hostDriftMonitorInst.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }))
-        .catch(() => {});
-      if (bundleChanged) invalidateMaintenanceScheduleFn();
-      Promise.resolve()
-        .then(() => runMaintenanceTickFn())
         .catch(() => {});
     }
   } catch (err) {

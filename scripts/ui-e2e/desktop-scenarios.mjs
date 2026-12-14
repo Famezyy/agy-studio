@@ -244,7 +244,7 @@ export function getDesktopScenarios(baseUrl) {
         const l1Audit = await auditPage(page, { scopeSelector: '#agy-maga-settings-drawer' });
         tabFindings.push(...(l1Audit?.findings || []));
 
-        const tabs = ['models', 'stream', 'workspace', 'remote', 'appearance'];
+        const tabs = ['working-guidelines', 'models', 'stream', 'workspace', 'remote', 'appearance'];
         const visited = [];
         for (const tabId of tabs) {
           const btnSel = `#agy-maga-settings-drawer [data-ms-nav="${tabId}"]`;
@@ -265,7 +265,7 @@ export function getDesktopScenarios(baseUrl) {
         await sleep(240);
         const closed = await page.eval('!document.querySelector("#agy-maga-settings-drawer[data-open=\\"1\\"]")');
         const assertions = [
-          mkAssert('visited all 5 settings L2 categories', visited.length === 5, { selector: '#agy-maga-settings-drawer', detail: { visited } }),
+          mkAssert('visited all 6 settings L2 categories', visited.length === 6, { selector: '#agy-maga-settings-drawer', detail: { visited } }),
           mkAssert('Escape closes settings drawer cleanly', closed, { selector: '#agy-maga-settings-drawer' }),
         ];
         return finishScenario({ findings: tabFindings }, assertions, screenshots, [], { visited, closed });
