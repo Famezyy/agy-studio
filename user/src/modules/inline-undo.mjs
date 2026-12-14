@@ -265,7 +265,7 @@ export function createInlineUndoModule(rt) {
               h('span')
             ),
             h('span', null, L('同步撤回文件', 'Revert files')),
-            h('span', { style: { opacity: '0.45' } }, '·'),
+            h('span', { 'aria-hidden': 'true' }, '·'),
           ]
         : []),
       h('span', null, fileSummary),
