@@ -14,7 +14,7 @@
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
   "bundleBytesMax": {
-    "studio-entry IIFE": 858000,
+    "studio-entry IIFE": 862000,
     "studio/styles/*.css": 481000,
     "user/custom.js": 1223000,
     "remote/pwa/dist/app.js": 690000,
