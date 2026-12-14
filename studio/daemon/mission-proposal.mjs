@@ -88,12 +88,14 @@ function rejected(result) {
   if (!result) return false;
   if (typeof result === 'string') {
     const obj = argsObject(result);
-    return obj ? rejected(obj) : /"(?:ok|received)"\s*:\s*false|"(?:isError|is_error)"\s*:\s*true/i.test(result);
+    return obj
+      ? rejected(obj)
+      : /"(?:ok|received)"\s*:\s*false|"(?:isError|is_error)"\s*:\s*true|^Error invalid tool call\b/im.test(result);
   }
   if (Array.isArray(result)) return result.some(rejected);
   if (typeof result !== 'object') return false;
   return result.ok === false || result.received === false || result.isError === true ||
-    result.is_error === true || Boolean(result.error) || /^(ERROR|FAILED|REJECTED)$/i.test(result.status) ||
+    result.is_error === true || Boolean(result.error) || /^(ERROR|FAILED|REJECTED|INVALID)$/i.test(result.status) ||
     [result.content, result.output, result.result, result.text].some(rejected);
 }
 
@@ -106,13 +108,15 @@ function latestProposal(steps) {
   }
   for (const [idx, step] of steps.entries()) {
     if (step.type === 'PLANNER_RESPONSE' && Array.isArray(step.tool_calls)) {
-      pending = step.tool_calls.map((call) => {
-        const callId = String(call?.id || call?.call_id || call?.callId || '').trim();
+      const stepNo = step.step_index ?? idx;
+      pending = step.tool_calls.map((call, callIdx) => {
+        const rawId = String(call?.id || call?.call_id || call?.callId || '').trim();
+        const callId = rawId || `step:${stepNo}:${callIdx}`;
         const args = proposalArgs(call);
         const owned = args?.ownedFiles ?? args?.owned_files;
         if (callId && callId.length <= 160 && args?.goal && (args.verifyCommand || args.verify_command) &&
             Array.isArray(owned) && owned.length) {
-          candidates.set(callId, { callId, args, stepIdx: step.step_index ?? idx, createdAt: step.created_at || '' });
+          candidates.set(callId, { callId, args, stepIdx: stepNo, createdAt: step.created_at || '' });
         }
         return callId;
       });

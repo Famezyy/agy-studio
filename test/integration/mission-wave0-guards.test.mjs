@@ -230,3 +230,82 @@ test('AC-W0-3: Wave 0 freeze ratchets exist in size-baseline.json and user bundl
   assert.ok(built.bytes > 100000 && built.bytes <= 890000,
     `Expected compiled user/custom.js <= 890000 bytes, got ${built.bytes}`);
 });
+
+test('AC-W0-4: harvests real Antigravity 2.40 transcript_full.jsonl tool_calls without call.id and skips INVALID rejected calls', async (t) => {
+  const sb = makeWave0Sandbox('apsis-w0-ac4-');
+  t.after(sb.cleanup);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const cid = 'a0000004-aaaa-4bbb-8ccc-111111111111';
+  const tp = transcriptPaths(cid, { brainDir: sb.brainDir });
+  fs.mkdirSync(path.dirname(tp.full), { recursive: true });
+  const verifyCmd = `"${process.execPath}" --test test/feature.test.mjs`;
+
+  // Exact Antigravity 2.40.0 transcript_full.jsonl shape: tool_calls have ONLY { name, args } (no id)
+  // Step 10 calls update_focus + rejected mission_propose (GENERIC status=INVALID)
+  // Step 13 calls valid mission_propose (GENERIC status=DONE with Created At prefix)
+  const lines = [
+    JSON.stringify({
+      step_index: 10,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date(1_700_000_000_000).toISOString(),
+      tool_calls: [
+        { name: 'update_focus', args: { focus: 'test' } },
+        {
+          name: 'mcp_maga-anchors_maga-anchors_mission_propose',
+          args: { goal: 'Invalid oversized proposal', verify_command: verifyCmd, worktree_path: sb.mainRepo, owned_files: ['src/feature.mjs'] },
+        },
+      ],
+    }),
+    JSON.stringify({ step_index: 11, type: 'GENERIC', status: 'DONE', content: 'OK' }),
+    JSON.stringify({
+      step_index: 12,
+      type: 'GENERIC',
+      status: 'INVALID',
+      error: 'invalid arguments: maxLength',
+      content: 'Created At: 2026-12-15T02:36:08+08:00\nError invalid tool call: invalid arguments',
+    }),
+    JSON.stringify({
+      step_index: 13,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date(1_700_000_005_000).toISOString(),
+      tool_calls: [
+        {
+          name: 'mcp_maga-anchors_maga-anchors_mission_propose',
+          args: { goal: 'Valid live Antigravity proposal', verify_command: verifyCmd, worktree_path: sb.mainRepo, owned_files: ['src/feature.mjs'], engine: 'codex' },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 14,
+      type: 'GENERIC',
+      status: 'DONE',
+      content: 'Created At: 2026-12-15T02:36:20+08:00\n{"ok":true,"received":true,"proposalId":"mp:test1234"}',
+    }),
+  ];
+  fs.writeFileSync(tp.full, lines.join('\n') + '\n', 'utf8');
+
+  const opts = {
+    stateDir: sb.stateDir,
+    brainDir: sb.brainDir,
+    homeDir: sb.homeDir,
+    env: sb.env,
+    studioPrefsFile: sb.prefsFile,
+    convWtDir: sb.convWtDir,
+    authorizedDirs: [sb.mainRepo],
+    now: 70_000,
+    verifyPrimaryParentChat: () => true,
+    probeCodexAvailability: async () => ({ available: true, reason: 'ok' }),
+    quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 94 },
+  };
+
+  const res = await missionMod.handleMissionRpc('mission.status.get', { cid }, opts);
+  assert.equal(res.ok, true);
+  assert.equal(res.mission?.state, 'PROPOSED');
+  assert.equal(res.mission?.goal, 'Valid live Antigravity proposal');
+  assert.equal(res.mission?.proposalCallId, 'step:13:0');
+  assert.equal(res.mission?.engine, 'codex');
+  assert.equal(res.mission?.baseline, null);
+});

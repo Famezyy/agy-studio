@@ -183,7 +183,9 @@ export function resolveAutonomyPillViewModel(input = {}) {
         ? tr('基线未检测到有效测试（已禁止点火）', 'Baseline has 0 tests (Arm blocked)')
         : tier === 'already_green'
           ? tr('基线已全绿（需二次确认）', 'Baseline already green (confirmation required)')
-          : tr('红态基线已验证，点击一键桌面点火', 'Red baseline verified — click to review & arm');
+          : tier === 'red'
+            ? tr('红态基线已验证，点击一键桌面点火', 'Red baseline verified — click to review & arm')
+            : tr('待点火校验基线，点击核对并启动', 'Pending baseline check — click to review & arm');
     return {
       ...base,
       state: 'mission_proposal',
