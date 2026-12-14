@@ -76,7 +76,7 @@ function plannerToolName(toolName, args) {
 }
 
 export function isCodexWriteDelegationTool(toolName, args) {
-  return /(?:^|_)codex_(?:exec|resume)$/i.test(plannerToolName(toolName, args));
+  return /(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(plannerToolName(toolName, args));
 }
 
 function isDelegationCall(tc) {
@@ -200,7 +200,7 @@ function codexDelegationHint(prefs, quota, now) {
 }
 
 /**
- * Append a concise <=320B `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
+ * Append a concise `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
  * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
  */
 export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now } = {}) {
@@ -213,14 +213,20 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
   const hasTestLoopSignal = TEST_LOOP_SIGNAL_RE.test(trimmed) && (trimmed.length >= 220 || isMultiStep);
   const hasOffloadSignal = hasRemoteSignal || hasTestLoopSignal;
 
-  if (!isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
+  const hint = codexDelegationHint(prefs, quota, now);
+  const paths = hint ? trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) : [];
+  const showLane = new Set(paths).size >= 3;
+  if (!showLane && !isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
 
   let suffix =
     '\n\n---\nExecution license: `invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
   if (hasOffloadSignal) {
     suffix += '\nOffload hint: prefer `runner`/`scout`.';
   }
-  suffix += codexDelegationHint(prefs, quota, now);
+  suffix += hint;
+  if (showLane) {
+    suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
+  }
   return { plan: `${text.trimEnd()}${suffix}` };
 }
 

@@ -191,6 +191,13 @@ export function evaluate(event, ctx) {
 
       if (isReviewAdd) {
         conv.activeReviewWorker = name;
+        const workerFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(name) || /carbon/i.test(String(args.model || ''))
+          ? 'carbon'
+          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(name) || /opus/i.test(String(args.model || ''))
+            ? 'opus'
+            : '';
+        if (workerFamily) conv.lastReviewerModel = workerFamily;
+        conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
         conv.planGateDeniedEpoch = conv.execEpoch;
         removeProposalFile(proposalsDir, cid);
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -203,9 +210,33 @@ export function evaluate(event, ctx) {
       return null;
     }
 
+    if (toolName === 'post_message') {
+      const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
+      if (!errText && opusReviewEnabled) {
+        const directTarget = String(args.to || args.recipient || '').trim();
+        const msgBody = String(args.text || args.message || '');
+        const mentionMatch = msgBody.match(/@((?:review[-_])?(?:carbon|opus)(?:[-_][a-z0-9_-]+)?)\b/i);
+        const candidateName = directTarget || (mentionMatch ? mentionMatch[1] : '');
+        const targetFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
+          ? 'carbon'
+          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
+            ? 'opus'
+            : '';
+        if (targetFamily) {
+          conv.activeReviewWorker = candidateName;
+          conv.lastReviewerModel = targetFamily;
+          conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
+          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          return null;
+        }
+      }
+      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return null;
+    }
+
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
     const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
-    if (mcpName === 'codex_review' || mcpName.endsWith('_codex_review')) {
+    if (/(?:^|[_:/.-])codex_review$/i.test(mcpName)) {
       if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
         const receiptRoot = effectiveGitRoot || opts.gitSummary?.gitRoot || payload.cwd || '';
@@ -236,12 +267,7 @@ export function evaluate(event, ctx) {
       return null;
     }
 
-    if (
-      mcpName === 'codex_exec' ||
-      mcpName === 'codex_resume' ||
-      mcpName.endsWith('_codex_exec') ||
-      mcpName.endsWith('_codex_resume')
-    ) {
+    if (/(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(mcpName)) {
       const absFiles = extractCodexExecTouchedAbsFiles(payload);
       if (absFiles.length > 0) {
         fs.mkdirSync(pluginDataDir, { recursive: true });

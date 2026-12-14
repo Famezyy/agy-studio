@@ -599,8 +599,14 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   // Carbon is a concrete split reviewer. Legacy standalone Carbon requests still migrate to Opus.
   const requested = normalizeConcreteReviewerModel(payload?.model);
   const mode = configuredModel === 'split' ? 'split' : normalizeReviewerModel(payload?.model, configuredModel);
+  const proposalOpts = { ...matchingProp };
+  if (!payload?.overrideModel && (payload?.codexAuthored === true ||
+      (typeof payload?.auditSubtype === 'string' && payload.auditSubtype.trim()))) {
+    delete proposalOpts.reviewerModel;
+    delete proposalOpts.effectiveModel;
+  }
   const selectedModel = resolveCheckpointReviewer(mode, kind, {
-    ...matchingProp,
+    ...proposalOpts,
     auditSubtype,
     codexEscalationRequired: isCodexDeadlock(matchingProp) || isCodexDeadlock(payload),
     overrideModel: payload?.overrideModel || matchingProp?.overrideModel || requested,

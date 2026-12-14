@@ -42,6 +42,8 @@ function defaultConvState() {
     lastCodexReviseRoot: '',
     codexEscalationRequired: false,
     consumedCodexReceiptIds: [],
+    activeSwarmReviewSeq: 0,
+    consumedReviewRoundIds: [],
     autoCalls: 0,
     execEpoch: 0,
     planGateDeniedEpoch: -1,
@@ -90,6 +92,15 @@ export function loadConvState(pluginDataDir, cid) {
   }
   if (typeof conv.lastCodexReviseRoot !== 'string') conv.lastCodexReviseRoot = '';
   conv.codexEscalationRequired = conv.codexEscalationRequired === true;
+  if (typeof conv.activeSwarmReviewSeq !== 'number' || !Number.isFinite(conv.activeSwarmReviewSeq) || conv.activeSwarmReviewSeq < 0) {
+    conv.activeSwarmReviewSeq = 0;
+  } else {
+    conv.activeSwarmReviewSeq = Math.floor(conv.activeSwarmReviewSeq);
+  }
+  if (!Array.isArray(conv.consumedReviewRoundIds)) conv.consumedReviewRoundIds = [];
+  if (conv.consumedReviewRoundIds.length > 32) {
+    conv.consumedReviewRoundIds = conv.consumedReviewRoundIds.slice(-32);
+  }
   ensureEscalationState(conv);
   ensureFleetNudgeState(conv);
   const hadLog = foldTouchLog(conv, touchLogFile);

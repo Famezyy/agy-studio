@@ -19,8 +19,10 @@ Use the two-call flow `codex_quota → codex_exec` for policy-authorized dispatc
 
 1. **Check quota.** `codex_quota` is mandatory for policy-authorized dispatch and optional for an explicit user request. For policy dispatch, stop unless `official_quota.available === true`, `planType` confirms Pro and remaining quota meets the policy floor. Relays skip the official probe.
 2. **Dispatch.** Call `codex_exec` with the exact worktree root as `cwd`, non-empty `owned_files` and a focused `prompt`. Include relevant `file:line` references, reusable helpers, acceptance criteria and exact test commands. Use worktree-relative files or narrow trailing-`/` directory prefixes. New paths must stay inside the worktree without symlink escape.
+3. **Trigger-based effort routing.** Pass `reasoning_effort: "medium"` for deterministic Spec-First TDD runs (failing tests already exist) and bounded refactors; keep `"high"` for concurrency, security, state machines, and ambiguous or hard debugging.
+4. **Sandbox scratch & speed discipline.** `codex_exec` and `codex_resume` automatically provision a canonical scratch directory outside the worktree (`--add-dir`, `TMPDIR`/`TEMP`/`TMP`, `NODE_DISABLE_COMPILE_CACHE=1`, and macOS CLT Git `PATH`). Instruct one batched initial read, skip pre-edit baseline red-test re-runs when the parent already confirmed red, run one targeted test command after edits (plus `npm run build:hooks` if touching `core/shared/`), require an AC-to-test map in `verification`, and stop once green.
 
-`codex_status` is diagnostic-only. Use it with `{ cwd }` to investigate a failed gate, CLI availability, `exec_enabled`, `worktree_isolation` or `repo_access`. Dispatch enforces the gates directly.
+`codex_status` is diagnostic-only. Use it with `{ cwd }` to investigate a failed gate, CLI availability, `exec_enabled`, `worktree_isolation`, `repo_access`, or `server_freshness.stale_mcp_server` (check after deploys and reconnect MCP when stale). Dispatch enforces the gates directly.
 
 ## Selective Spec-First Cross-Family TDD
 
@@ -32,10 +34,11 @@ Choose spec-first TDD when another model family can express the intended behavio
 
 ## Audit and Follow-Up
 
-- Inspect `changed_files`, `commits_added`, `out_of_scope_files` and `protected_path_violations` after every run. **`needs_audit: true` blocks landing** even with `ok: true, status: "DONE"`. Review the diff, staged changes and untracked specs against the baseline. Resolve unauthorized changes without disturbing pre-existing work. Protected paths include `.git/`, `.githooks/`, `.agents/`, `AGENTS.md` and `GEMINI.md`.
+- Inspect `changed_files`, `commits_added`, `out_of_scope_files` and `protected_path_violations` after every run. **`needs_audit: true` blocks landing** even with `ok: true, status: "DONE"`. Review the diff, staged changes and untracked specs against the baseline. Resolve unauthorized changes without disturbing pre-existing work. Protected paths include `.git/`, `.githooks/`, `.agents/`, and `AGENTS.md` / `GEMINI.md` (including nested plugin rules) — those protected files always stay on the parent.
 - When `truncated: true`, inspect the full redacted JSON at `report_path` before acting. Check `omitted_notes_count` and recover every pending command. Distinguish observed commands from `commands_reported_unobserved`. Independently run targeted tests and obtain independent verification before landing.
 - A sandbox restriction such as loopback bind `EPERM` or a blocked host service leaves required checks `PARTIAL`. The parent runs the exact pending commands on the host in the same worktree. Keep the result partial until the required checks run.
 - Use at most 2 `codex_resume` rounds for focused implementation fixes, counting any spec-fix round. Reuse the bound `session_id`, provider and worktree. Pass non-empty `owned_files` each time or the call fails with `codex_owned_files_required`. Never resume just to retry sandbox-blocked checks. If blockers remain, return them to the parent.
+- **Cross-wave `codex_resume` & `server_freshness`.** Closely related sequential waves in the same worktree, branch, and provider may reuse `codex_resume` (within the 2-resume cap) by restating the latest `HEAD`, `git diff/log <prev-head>..HEAD`, fresh `owned_files`, and acceptance tests. Check `codex_status.server_freshness.stale_mcp_server` after deploys and reconnect MCP when stale.
 - On `codex_quota_exhausted`, inspect the audit and optional `retry_hint` before retrying. For a stalled or drifting job, call `codex_cancel` with its `job_id`.
 
 ## Parent Plain-Language Filter
