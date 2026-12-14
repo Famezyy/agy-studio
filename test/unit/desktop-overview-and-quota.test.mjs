@@ -42,7 +42,7 @@ test('[Audit #6 & #15 & R2-#4] early pre-body injection mounts full UI once body
       themeVars: {},
       darkThemeVars: {},
       cssText: '/* base */',
-      customCss: '/* user */',
+      customCss: '/* === BEGIN AGY-STUDIO-CSS === */\n:root { --ag-studio-css-ready: 1; }\n/* === END AGY-STUDIO-CSS === */',
       customJs: customJsSrc,
       dict: {},
       ...bootOverrides

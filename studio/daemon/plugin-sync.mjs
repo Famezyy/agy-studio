@@ -71,7 +71,7 @@ export function formatPinnedHookCommand(rawCmd, nodeBin, opts = {}) {
   return `${quoted} ${m[1]}`;
 }
 
-export function buildPinnedHooksJsonForPlugin(pluginName, rawText, nodeBin = process.execPath) {
+export function buildPinnedHooksJsonForPlugin(pluginName, rawText, nodeBin = process.execPath, opts = {}) {
   const parsed = JSON.parse(rawText);
   const root = parsed?.[pluginName];
   if (root && typeof root === 'object') {
@@ -79,12 +79,12 @@ export function buildPinnedHooksJsonForPlugin(pluginName, rawText, nodeBin = pro
       if (!Array.isArray(handlers)) continue;
       for (const h of handlers) {
         if (h && typeof h === 'object' && typeof h.command === 'string') {
-          h.command = formatPinnedHookCommand(h.command, nodeBin);
+          h.command = formatPinnedHookCommand(h.command, nodeBin, opts);
         }
         if (Array.isArray(h?.hooks)) {
           for (const sub of h.hooks) {
             if (sub && typeof sub === 'object' && typeof sub.command === 'string') {
-              sub.command = formatPinnedHookCommand(sub.command, nodeBin);
+              sub.command = formatPinnedHookCommand(sub.command, nodeBin, opts);
             }
           }
         }

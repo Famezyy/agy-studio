@@ -37,6 +37,14 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
       window.__agyCapsulePickerDispose();
     } catch {}
   }
+  if (
+    typeof ctx !== 'undefined' &&
+    ctx &&
+    ((typeof ctx.isStudioCssReady === 'function' && !ctx.isStudioCssReady()) || ctx.studioCssReady === false)
+  ) {
+    console.warn('[AGY Studio] Studio CSS not ready; skipping Studio UI mount.');
+    return;
+  }
 
   const STUDIO_DEFAULT_PREFS = __STUDIO_DEFAULT_PREFS__;
   const STUDIO_PREFS = __STUDIO_PREFS__;

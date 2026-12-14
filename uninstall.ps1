@@ -28,7 +28,7 @@ Usage: uninstall.ps1 [options]
 
 Options:
   -DryRun      Print actions without modifying files or scheduled tasks
-  -Purge       Also remove ~\.gemini\antigravity\anti-claude\studio-prefs.json
+  -Purge       Also remove ~\.gemini\antigravity\anti-claude\studio-prefs.json, daemon-options.json, and live localStorage
   -Dir <path>  Optional AGY Studio installation directory
   -Help        Show this help message
 "@
@@ -139,10 +139,16 @@ Options:
     $PrefsFile = Join-Path $UserHome '.gemini\antigravity\anti-claude\studio-prefs.json'
     $DaemonOptsFile = Join-Path $UserHome '.gemini\antigravity\anti-claude\daemon-options.json'
 
+    $UninstallArgs = New-Object System.Collections.Generic.List[string]
+    $UninstallArgs.Add('install.mjs')
+    $UninstallArgs.Add('uninstall')
+    if ($PurgeArg) { $UninstallArgs.Add('--purge') }
+    $UninstallCmdStr = if ($PurgeArg) { 'install.mjs uninstall --purge' } else { 'install.mjs uninstall' }
+
     if ($DryRunArg) {
       Write-Output "[dry-run] node=$NodeBin"
       Write-Output "[dry-run] targetDir=$TargetDir"
-      Write-Output "[dry-run] exec: `"$NodeBin`" studio/cli.mjs rollback && `"$NodeBin`" install.mjs uninstall"
+      Write-Output "[dry-run] exec: `"$NodeBin`" $UninstallCmdStr && `"$NodeBin`" studio/cli.mjs rollback"
       if ($PurgeArg) {
         Write-Output "[dry-run] exec: Remove-Item -Force `"$PrefsFile`", `"$DaemonOptsFile`""
       } else {
@@ -153,8 +159,8 @@ Options:
 
     Push-Location -LiteralPath $TargetDir
     try {
+      Invoke-NativeStep $UninstallCmdStr $NodeBin ($UninstallArgs.ToArray())
       Invoke-NativeStep 'studio/cli.mjs rollback' $NodeBin @('studio/cli.mjs', 'rollback')
-      Invoke-NativeStep 'install.mjs uninstall' $NodeBin @('install.mjs', 'uninstall')
     } finally {
       Pop-Location
     }

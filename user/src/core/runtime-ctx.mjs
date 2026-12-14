@@ -183,9 +183,17 @@ export function createCustomRuntime(ctxArg) {
 
   const rawLocalModOverrides = loadLocalModuleOverrides();
   const localOverrideTs = Number(rawLocalModOverrides._ts) > 0 ? Number(rawLocalModOverrides._ts) : 0;
-  const trustLocalOverrides = cfgUiPrefsTs === 0 || localOverrideTs >= cfgUiPrefsTs;
+  const currentEpoch = String(CFG_ROOT.installEpoch || ctxArg?.studioPrefs?.installEpoch || '').trim();
+  const localEpoch = String(rawLocalModOverrides._epoch || '').trim();
+  const epochMatches = !currentEpoch || Boolean(localEpoch && localEpoch === currentEpoch);
+  const hasDaemonAuthority = Boolean(ctxArg && (ctxArg.studioPrefs || currentEpoch || cfgUiPrefsTs > 0));
+  const trustLocalOverrides =
+    epochMatches &&
+    (hasDaemonAuthority
+      ? localOverrideTs > cfgUiPrefsTs && (cfgUiPrefsTs > 0 || !ctxArg?.studioPrefs?.freshDiskDefault)
+      : cfgUiPrefsTs === 0 || localOverrideTs >= cfgUiPrefsTs);
   const localModOverrides = trustLocalOverrides ? rawLocalModOverrides : {};
-  if (!trustLocalOverrides) {
+  if (!trustLocalOverrides && Object.keys(rawLocalModOverrides).length > 0) {
     try {
       if (typeof localStorage === 'object' && localStorage) {
         localStorage.removeItem(MODULE_STORAGE_KEY);
@@ -197,13 +205,41 @@ export function createCustomRuntime(ctxArg) {
 
   const needsInitialPrefsSync =
     trustLocalOverrides &&
-    ((cfgUiPrefsTs === 0 && Object.keys(localModOverrides).some((k) => k !== '_ts')) ||
+    ((cfgUiPrefsTs === 0 && Object.keys(localModOverrides).some((k) => k !== '_ts' && k !== '_epoch')) ||
       (cfgUiPrefsTs > 0 && localOverrideTs > cfgUiPrefsTs));
 
   let currentCjkScale =
     normalizeCjkScale(localModOverrides.cjkFontScale) ||
     normalizeCjkScale(CFG_ROOT.cjkFontScale) ||
     '95';
+
+  function resolveStudioCssReady() {
+    if (Object.prototype.hasOwnProperty.call(MODS, 'customCss') && MODS.customCss === false) {
+      return false;
+    }
+    if (ctxArg && typeof ctxArg.isStudioCssReady === 'function') {
+      try {
+        return Boolean(ctxArg.isStudioCssReady());
+      } catch {
+        return false;
+      }
+    }
+    if (ctxArg && typeof ctxArg.studioCssReady === 'boolean') {
+      return ctxArg.studioCssReady;
+    }
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const baseStyle = document.getElementById('ag-custom-fonts');
+      const customStyle = document.getElementById('antigravity-user-custom-style');
+      if (baseStyle || customStyle) {
+        if (!customStyle || !customStyle.isConnected) return false;
+        const text = String(customStyle.textContent || '');
+        return text.includes('--ag-studio-css-ready') || text.includes('/* === BEGIN AGY-STUDIO-CSS === */');
+      }
+    }
+    return true;
+  }
+
+  const studioCssReady = resolveStudioCssReady();
 
   function effectiveModBool(key, defaultVal = true) {
     if (Object.prototype.hasOwnProperty.call(localModOverrides, key)) {
@@ -217,18 +253,18 @@ export function createCustomRuntime(ctxArg) {
 
   const FEAT = {
     i18n: effectiveModBool('i18n', false),
-    stepUnfold: effectiveModBool('claudeUxStepUnfold', true),
-    collapseAnim: effectiveModBool('claudeUxCollapseAnimation', true),
-    runningTimer: effectiveModBool('claudeUxRunningTimer', true),
-    contextRing: effectiveModBool('claudeUxContextRing', true),
-    inlineUndo: effectiveModBool('claudeUxInlineUndo', true),
-    folderStatus: effectiveModBool('claudeUxFolderStatus', true),
-    recentSection: effectiveModBool('claudeUxRecentSection', false),
-    projects: effectiveModBool('claudeUxProjects', true),
-    hideSidebarProjects: effectiveModBool('claudeUxHideSidebarProjects', false),
-    customizations: effectiveModBool('claudeUxCustomizations', true),
-    codeFold: effectiveModBool('claudeUxCodeFold', true),
-    overviewPanel: effectiveModBool('claudeUxOverviewPanel', true),
+    stepUnfold: studioCssReady && effectiveModBool('claudeUxStepUnfold', true),
+    collapseAnim: studioCssReady && effectiveModBool('claudeUxCollapseAnimation', true),
+    runningTimer: studioCssReady && effectiveModBool('claudeUxRunningTimer', true),
+    contextRing: studioCssReady && effectiveModBool('claudeUxContextRing', true),
+    inlineUndo: studioCssReady && effectiveModBool('claudeUxInlineUndo', true),
+    folderStatus: studioCssReady && effectiveModBool('claudeUxFolderStatus', true),
+    recentSection: studioCssReady && effectiveModBool('claudeUxRecentSection', false),
+    projects: studioCssReady && effectiveModBool('claudeUxProjects', true),
+    hideSidebarProjects: studioCssReady && effectiveModBool('claudeUxHideSidebarProjects', false),
+    customizations: studioCssReady && effectiveModBool('claudeUxCustomizations', true),
+    codeFold: studioCssReady && effectiveModBool('claudeUxCodeFold', true),
+    overviewPanel: studioCssReady && effectiveModBool('claudeUxOverviewPanel', true),
   };
 
   const L = (zh, en) => (FEAT.i18n ? zh : en);
@@ -369,6 +405,9 @@ export function createCustomRuntime(ctxArg) {
   function persistUiPrefsToDaemon(explicitTs = 0) {
     const updatedAt = explicitTs > 0 ? explicitTs : Date.now();
     localModOverrides._ts = updatedAt;
+    if (currentEpoch) {
+      localModOverrides._epoch = currentEpoch;
+    }
     try {
       if (typeof localStorage === 'object' && localStorage) {
         localStorage.setItem(MODULE_STORAGE_KEY, JSON.stringify(localModOverrides));
@@ -500,6 +539,7 @@ export function createCustomRuntime(ctxArg) {
     localOverrideTs,
     trustLocalOverrides,
     needsInitialPrefsSync,
+    studioCssReady,
     getCjkScale: () => currentCjkScale,
     FEAT,
     L,

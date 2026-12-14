@@ -24,6 +24,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
 
   const DEFAULTS = Object.assign({}, DEFAULT_STUDIO_PREFS, defaultPrefs || {});
   const sanitizeLocal = (raw) => sanitizeStudioPrefs(raw, DEFAULTS);
+  const INIT_EPOCH = String(initialPrefs?.installEpoch || '').trim();
+  const IS_FRESH_DISK_DEFAULT = Boolean(initialPrefs?.freshDiskDefault);
   const EFFORT_KEYS = [
     'effortTheme',
     'geminiTheme',
@@ -78,7 +80,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       const raw = localStorage.getItem(PREFS_CACHE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? sanitizeLocal(parsed) : null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const epoch = String(parsed._epoch || parsed.installEpoch || '').trim();
+      return { sanitized: sanitizeLocal(parsed), raw: parsed, epoch };
     } catch {
       return null;
     }
@@ -87,7 +91,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   function writeLocalCache(cur) {
     try {
       if (typeof localStorage !== 'object' || !localStorage) return;
-      localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify(cur));
+      const epoch = String(cur?.installEpoch || INIT_EPOCH || '').trim();
+      localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify({ ...cur, _epoch: epoch }));
     } catch {}
   }
 
@@ -175,20 +180,28 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     }
   }
 
-  // Hydrate initial state preferring whichever has newer updatedAt between daemon snapshot and local cache
+  // Hydrate initial state preferring whichever has newer updatedAt between daemon snapshot and local cache,
+  // unless disk is a fresh/post-purge default or the install epoch mismatches.
   const initSanitized = sanitizeLocal(initialPrefs || DEFAULTS);
-  const cachedSanitized = readLocalCache();
+  const cachedEntry = readLocalCache();
+  const cachedEpoch = cachedEntry ? cachedEntry.epoch : '';
+  const cachedSanitized = cachedEntry ? cachedEntry.sanitized : null;
+  const trustLocalCache =
+    !IS_FRESH_DISK_DEFAULT &&
+    Boolean(cachedSanitized) &&
+    !(INIT_EPOCH && cachedEpoch && cachedEpoch !== INIT_EPOCH) &&
+    !(INIT_EPOCH && !cachedEpoch && initSanitized.updatedAt === 0);
   let state =
-    cachedSanitized && cachedSanitized.updatedAt > initSanitized.updatedAt
+    trustLocalCache && cachedSanitized.updatedAt > initSanitized.updatedAt
       ? cachedSanitized
       : initSanitized;
   writeLocalCache(state);
   applyDomEffects(state);
 
-  // Sync effort sidecar on startup if no effort localStorage yet or daemon snapshot already carries saved state
+  // Sync effort sidecar on startup if no effort localStorage yet, daemon snapshot carries saved state, or fresh disk default
   try {
     const hasEffortLocal = typeof localStorage === 'object' && localStorage && localStorage.getItem(EFFORT_STORAGE_KEY);
-    if (!hasEffortLocal || state.updatedAt > 0) {
+    if (!hasEffortLocal || state.updatedAt > 0 || IS_FRESH_DISK_DEFAULT) {
       pushSidecarPrefs(state);
     }
   } catch {}
@@ -256,6 +269,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     delete out.cjkFontScale;
     delete out.uiState;
     delete out.uiPrefsUpdatedAt;
+    delete out.syncedConfigSha;
+    delete out.syncedConfigModules;
     return out;
   }
 
@@ -537,15 +552,22 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       .then((res) => {
         if (disposed || !res || !res.ok || !res.prefs) return;
         if (pendingPatch || localSeq !== startLocalSeq || saveSeq !== startSaveSeq) return;
-        const remote = sanitizeLocal(res.prefs);
-        if (remote.updatedAt > state.updatedAt) {
+        const remotePrefs = res.prefs;
+        const remote = sanitizeLocal(remotePrefs);
+        const remoteFresh = Boolean(remotePrefs.freshDiskDefault);
+        const remoteEpoch = String(remotePrefs.installEpoch || '').trim();
+        const localEpoch = String(state.installEpoch || INIT_EPOCH || '').trim();
+        const epochMismatched =
+          Boolean(remoteEpoch && localEpoch && remoteEpoch !== localEpoch) ||
+          Boolean(remoteEpoch && !localEpoch && remote.updatedAt === 0);
+        if (remote.updatedAt > state.updatedAt || (remoteFresh && state.updatedAt > 0) || epochMismatched) {
           localSeq += 1;
           state = remote;
           writeLocalCache(state);
           applyDomEffects(state);
           pushSidecarPrefs(state);
           notify('daemon-hydrate');
-        } else if (state.updatedAt > remote.updatedAt) {
+        } else if (!remoteFresh && !epochMismatched && state.updatedAt > remote.updatedAt) {
           sendSaveRpc({ replace: true, prefs: stripUiPrefsFields(state), updatedAt: state.updatedAt });
         }
       });
@@ -686,6 +708,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         const parsed = raw ? JSON.parse(raw) : {};
         parsed[modKey] = val;
         parsed._ts = Date.now();
+        const modEpoch = String(state?.installEpoch || INIT_EPOCH || '').trim();
+        if (modEpoch) parsed._epoch = modEpoch;
         localStorage.setItem(MODS_STORAGE_KEY, JSON.stringify(parsed));
       }
       if (state.uiModules && typeof state.uiModules === 'object') {
@@ -1003,6 +1027,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     'updatedAt',
     'schema',
     'schemaVersion',
+    'installEpoch',
+    'syncedConfigSha',
+    'syncedConfigModules',
   ]);
 
   function extractStandaloneStudioPatch(raw) {

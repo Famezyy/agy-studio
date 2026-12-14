@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createPresentation } from '../vendor/agy-capsule/ui.mjs';
+import { writeAtomicUtf8 } from '../core/daemon/env.mjs';
+import { syncStudioPrefsConfigSha } from '../core/daemon/prefs-bundle.mjs';
 import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from './shared/prefs-schema.mjs';
@@ -53,6 +55,7 @@ export const JS_BEGIN = '/* === BEGIN AGY-STUDIO === */';
 export const JS_END = '/* === END AGY-STUDIO === */';
 export const CSS_BEGIN = '/* === BEGIN AGY-STUDIO-CSS === */';
 export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
+export const STUDIO_CSS_SENTINEL = '--ag-studio-css-ready';
 
 export const STYLE_FILES = [
   '00-tokens.css',
@@ -242,20 +245,59 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
   // Fail fast if generated JS has any syntax issue before touching live files
   new Function('ctx', jsBlock);
 
-  const combinedCss = STYLE_FILES.map((file) => {
-    const raw = readFileSync(path.join(STYLES_DIR, file), 'utf8');
-    const body = stripCssComments(raw);
-    return `/* --- studio/styles/${file} --- */\n${body}`;
-  }).join('\n\n');
+  const combinedCss =
+    STYLE_FILES.map((file) => {
+      const raw = readFileSync(path.join(STYLES_DIR, file), 'utf8');
+      const body = stripCssComments(raw);
+      return `/* --- studio/styles/${file} --- */\n${body}`;
+    }).join('\n\n') + `\n\n/* --- studio/styles/sentinel --- */\n:root { ${STUDIO_CSS_SENTINEL}: 1; }`;
 
   const cssBlock = `${CSS_BEGIN}\n${combinedCss}\n${CSS_END}\n`;
 
   return { jsBlock, cssBlock, prefs };
 }
 
+export function applyStudioBlocksToContent({ baseJs = '', baseCss = '', jsBlock = '', cssBlock = '' } = {}) {
+  let cleanJs = String(baseJs || '');
+  for (let prev = ''; prev !== cleanJs; ) {
+    prev = cleanJs;
+    cleanJs = stripBlock(cleanJs, JS_BEGIN, JS_END);
+  }
+  let cleanCss = String(baseCss || '');
+  for (let prev = ''; prev !== cleanCss; ) {
+    prev = cleanCss;
+    cleanCss = stripBlock(cleanCss, CSS_BEGIN, CSS_END);
+  }
+  return {
+    jsText: `${cleanJs.replace(/\s+$/, '')}\n\n${jsBlock}`,
+    cssText: `${cleanCss.replace(/\s+$/, '')}\n\n${cssBlock}`,
+  };
+}
+
+export async function composeStudioUserFiles({ repoRoot = REPO_ROOT, allowPrebuilt = true, prebuiltBundle = null } = {}) {
+  const resolvedRoot = path.resolve(repoRoot);
+  const userJsPath = path.join(resolvedRoot, 'user', 'custom.js');
+  const userCssPath = path.join(resolvedRoot, 'user', 'custom.css');
+  let baseJs = '';
+  if (resolvedRoot === path.resolve(REPO_ROOT) && existsSync(USER_ENTRY_FILE)) {
+    const builtUser = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt });
+    baseJs = builtUser.code;
+  } else if (existsSync(userJsPath)) {
+    baseJs = readFileSync(userJsPath, 'utf8');
+  } else {
+    const builtUser = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt });
+    baseJs = builtUser.code;
+  }
+  const baseCss = existsSync(userCssPath) ? readFileSync(userCssPath, 'utf8') : '';
+  const studioBundle = prebuiltBundle || (await buildStudioBundle({ allowPrebuilt }));
+  const { jsBlock, cssBlock, prefs } = studioBundle;
+  const { jsText, cssText } = applyStudioBlocksToContent({ baseJs, baseCss, jsBlock, cssBlock });
+  return { jsText, cssText, jsBlock, cssBlock, prefs };
+}
+
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 
-export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON } = {}) {
+export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, stateDir } = {}) {
   if (!existsSync(configPath)) return;
   const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
   cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
@@ -268,21 +310,41 @@ export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON } = {}
     cfg.cjkFontScale = '95';
     dirty = true;
   }
-  if (dirty) writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+  if (dirty) {
+    writeAtomicUtf8(configPath, JSON.stringify(cfg, null, 2) + '\n');
+    try {
+      const resolvedStateDir =
+        stateDir ||
+        (path.basename(path.dirname(configPath)) === 'user' ? path.dirname(path.dirname(configPath)) : undefined);
+      syncStudioPrefsConfigSha({
+        ...(resolvedStateDir ? { stateDir: resolvedStateDir } : {}),
+        userConfigFile: configPath,
+      });
+    } catch {}
+  }
+}
+
+function stripAllBlocks(content, beginMarker, endMarker) {
+  let out = String(content ?? '');
+  for (let prev = ''; prev !== out; ) {
+    prev = out;
+    out = stripBlock(out, beginMarker, endMarker);
+  }
+  return out;
 }
 
 export function stripStudioBlocksOnly() {
   if (existsSync(TARGET_CUSTOM_JS)) {
-    const raw = stripBlock(readFileSync(TARGET_CUSTOM_JS, 'utf8'), JS_BEGIN, JS_END);
-    writeFileSync(TARGET_CUSTOM_JS, raw, 'utf8');
+    const raw = stripAllBlocks(readFileSync(TARGET_CUSTOM_JS, 'utf8'), JS_BEGIN, JS_END);
+    writeAtomicUtf8(TARGET_CUSTOM_JS, raw);
   }
   if (existsSync(TARGET_CUSTOM_CSS)) {
-    const raw = stripBlock(readFileSync(TARGET_CUSTOM_CSS, 'utf8'), CSS_BEGIN, CSS_END);
-    writeFileSync(TARGET_CUSTOM_CSS, raw, 'utf8');
+    const raw = stripAllBlocks(readFileSync(TARGET_CUSTOM_CSS, 'utf8'), CSS_BEGIN, CSS_END);
+    writeAtomicUtf8(TARGET_CUSTOM_CSS, raw);
   }
 }
 
-export async function deployStudio({ allowNonMain = false, mode = 'deploy', metaPath } = {}) {
+export async function deployStudio({ allowNonMain = false, mode = 'deploy', metaPath, prebuiltBundle = null } = {}) {
   if (!existsSync(TARGET_CUSTOM_JS) || !existsSync(TARGET_CUSTOM_CSS)) {
     throw new Error(
       `Anti-Claude user directory not initialized at ${TARGET_USER_DIR}. Run "node studio/cli.mjs install" first.`
@@ -294,17 +356,53 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     throw new Error(guard.reason);
   }
 
-  await buildUserCustomJs({ writeToRepo: true, allowPrebuilt: true });
+  const builtUser = await buildUserCustomJs({ writeToRepo: true, allowPrebuilt: true });
   const remotePwa = await buildRemotePwa({ allowPrebuilt: true });
-  const { jsBlock, cssBlock, prefs } = await buildStudioBundle();
+  const studioBundle = prebuiltBundle || (await buildStudioBundle());
+  const { jsBlock, cssBlock, prefs } = studioBundle;
+  if (prebuiltBundle) {
+    new Function('ctx', jsBlock);
+  }
 
-  let baseJs = existsSync(REPO_USER_JS) ? readFileSync(REPO_USER_JS, 'utf8') : readFileSync(TARGET_CUSTOM_JS, 'utf8');
-  baseJs = stripBlock(baseJs, JS_BEGIN, JS_END);
-  writeFileSync(TARGET_CUSTOM_JS, `${baseJs.replace(/\s+$/, '')}\n\n${jsBlock}`, 'utf8');
+  const baseJs = existsSync(REPO_USER_JS)
+    ? readFileSync(REPO_USER_JS, 'utf8')
+    : builtUser?.code || readFileSync(TARGET_CUSTOM_JS, 'utf8');
+  const baseCss = existsSync(REPO_USER_CSS)
+    ? readFileSync(REPO_USER_CSS, 'utf8')
+    : readFileSync(TARGET_CUSTOM_CSS, 'utf8');
+  const { jsText, cssText } = applyStudioBlocksToContent({ baseJs, baseCss, jsBlock, cssBlock });
 
-  let baseCss = existsSync(REPO_USER_CSS) ? readFileSync(REPO_USER_CSS, 'utf8') : readFileSync(TARGET_CUSTOM_CSS, 'utf8');
-  baseCss = stripBlock(baseCss, CSS_BEGIN, CSS_END);
-  writeFileSync(TARGET_CUSTOM_CSS, `${baseCss.replace(/\s+$/, '')}\n\n${cssBlock}`, 'utf8');
+  writeAtomicUtf8(TARGET_CUSTOM_JS, jsText);
+  writeAtomicUtf8(TARGET_CUSTOM_CSS, cssText);
+
+  const baseDir = path.join(STATE_DIR, 'base');
+  const installStatePath = path.join(STATE_DIR, 'install-state.json');
+  if (existsSync(baseDir) && existsSync(installStatePath)) {
+    try {
+      const installState = JSON.parse(readFileSync(installStatePath, 'utf8'));
+      if (
+        installState &&
+        typeof installState === 'object' &&
+        installState.files &&
+        typeof installState.files === 'object'
+      ) {
+        let stateDirty = false;
+        for (const [fname, content] of [
+          ['custom.js', jsText],
+          ['custom.css', cssText],
+        ]) {
+          if (installState.files[fname] && typeof installState.files[fname] === 'object') {
+            writeAtomicUtf8(path.join(baseDir, fname), content);
+            installState.files[fname].deployedSha = createHash('sha256').update(content).digest('hex');
+            stateDirty = true;
+          }
+        }
+        if (stateDirty) {
+          writeAtomicUtf8(installStatePath, `${JSON.stringify(installState, null, 2)}\n`);
+        }
+      }
+    } catch {}
+  }
 
   syncLiveConfigForStudio();
   const deployedFrom = writeDeployMeta(REPO_ROOT, metaPath, { preview: Boolean(guard.preview) });
@@ -326,6 +424,36 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
 
 export function rollbackStudio() {
   stripStudioBlocksOnly();
+  const baseDir = path.join(STATE_DIR, 'base');
+  const installStatePath = path.join(STATE_DIR, 'install-state.json');
+  if (existsSync(baseDir) && existsSync(installStatePath)) {
+    try {
+      const installState = JSON.parse(readFileSync(installStatePath, 'utf8'));
+      if (
+        installState &&
+        typeof installState === 'object' &&
+        installState.files &&
+        typeof installState.files === 'object'
+      ) {
+        let stateDirty = false;
+        for (const [fname, beginMarker, endMarker] of [
+          ['custom.js', JS_BEGIN, JS_END],
+          ['custom.css', CSS_BEGIN, CSS_END],
+        ]) {
+          const basePath = path.join(baseDir, fname);
+          if (installState.files[fname] && typeof installState.files[fname] === 'object' && existsSync(basePath)) {
+            const stripped = stripAllBlocks(readFileSync(basePath, 'utf8'), beginMarker, endMarker);
+            writeAtomicUtf8(basePath, stripped);
+            installState.files[fname].deployedSha = createHash('sha256').update(stripped).digest('hex');
+            stateDirty = true;
+          }
+        }
+        if (stateDirty) {
+          writeAtomicUtf8(installStatePath, `${JSON.stringify(installState, null, 2)}\n`);
+        }
+      }
+    } catch {}
+  }
   return { ok: true, action: 'rolled_back' };
 }
 

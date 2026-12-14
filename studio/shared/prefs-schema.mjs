@@ -43,13 +43,13 @@ const DEFAULT_UI_MODULES = Object.freeze({
   claudeUxCustomizations: true,
 });
 
-const UI_MODULE_KEYS = [
+export const UI_MODULE_KEYS = Object.freeze([
   ...Object.keys(DEFAULT_UI_MODULES),
   'metrics', 'composerWaxSeal', 'deadlockHealer', 'coldBootHealer', 'zoomShortcuts',
   'customCss', 'customJs', 'claudeUxCollapseAnimation', 'claudeUxRunningTimer',
   'claudeUxInlineUndo', 'claudeUxFolderStatus', 'claudeUxRecentSection', 'claudeUxOverviewPanel',
-];
-const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
+]);
+export const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 const LEGACY_ORCHESTRATOR_STYLES = new Set(['c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']);
 
 export const APPEARANCE_WALLPAPER_IDS = Object.freeze([
@@ -158,6 +158,9 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   uiModules: DEFAULT_UI_MODULES,
   cjkFontScale: null,
   uiState: Object.freeze({}),
+  installEpoch: '',
+  syncedConfigSha: '',
+  syncedConfigModules: null,
 });
 
 export const STUDIO_PREFS_ENUMS = {
@@ -401,6 +404,26 @@ function prefsTimestamp(value) {
   return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp) : 0;
 }
 
+function sanitizeMetaString(raw, fallback = '') {
+  const pick = typeof raw === 'string' ? raw : typeof fallback === 'string' ? fallback : '';
+  const cleaned = pick.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  return cleaned.length > 64 ? cleaned.slice(0, 64) : cleaned;
+}
+
+function isPlainObject(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizeSyncedConfigModules(raw, fallback = null) {
+  const candidate = raw !== undefined ? raw : fallback;
+  if (isPlainObject(candidate)) {
+    return pickBooleans(candidate, UI_MODULE_KEYS);
+  }
+  return null;
+}
+
 export function migratePrefsToV3({ studioPrefs, uiPrefs } = {}) {
   if (studioPrefs?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION) {
     return { prefs: studioPrefs, report: [] };
@@ -579,6 +602,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     uiModules: { ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules },
     cjkFontScale: ui.cjkFontScale ?? null,
     uiState: ui.uiState,
+    installEpoch: sanitizeMetaString(src.installEpoch, def.installEpoch ?? ''),
+    syncedConfigSha: sanitizeMetaString(src.syncedConfigSha, def.syncedConfigSha ?? ''),
+    syncedConfigModules: sanitizeSyncedConfigModules(src.syncedConfigModules, def.syncedConfigModules ?? null),
     ...(uiPrefsUpdatedAt > 0 ? { uiPrefsUpdatedAt } : {}),
   };
 }
