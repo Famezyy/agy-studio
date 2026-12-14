@@ -159,9 +159,6 @@ export function validateAndBuildWriteSpec(method, params) {
     method === 'convo.compact' ||
     method === 'convo.annotate' ||
     method === 'opus.dismiss' ||
-    method === 'mission.pause' ||
-    method === 'mission.kill' ||
-    method === 'mission.steer' ||
     method === 'models.select' ||
     method === 'project.create'
   ) {
@@ -560,31 +557,6 @@ export function validateAndBuildWriteSpec(method, params) {
       payloadHash: sha256Hex(JSON.stringify(['opus.dismiss', cascadeId, proposalId, ts ?? 0])),
       rpcParams: { cascadeId, proposalId, ...(ts ? { ts } : {}) },
       auditMeta: { cascadeId, proposalId },
-    };
-  }
-
-  if (method === 'mission.pause' || method === 'mission.kill') {
-    const reason = typeof params.reason === 'string' ? params.reason.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 200) : '';
-    return {
-      ok: true,
-      cascadeId,
-      idempotencyKey: rawKey,
-      payloadHash: sha256Hex(JSON.stringify([method, cascadeId, reason])),
-      rpcParams: { cascadeId, ...(reason ? { reason } : {}) },
-      auditMeta: { cascadeId, ...(reason ? { reason } : {}) },
-    };
-  }
-
-  if (method === 'mission.steer') {
-    const text = typeof params.text === 'string' ? params.text.replace(/\0/g, '').trim() : '';
-    if (!text || text.length > 2000) return { ok: false, error: 'invalid_steer' };
-    return {
-      ok: true,
-      cascadeId,
-      idempotencyKey: rawKey,
-      payloadHash: sha256Hex(JSON.stringify(['mission.steer', cascadeId, text])),
-      rpcParams: { cascadeId, text },
-      auditMeta: { cascadeId, textLength: text.length },
     };
   }
 

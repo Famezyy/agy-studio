@@ -215,6 +215,21 @@ export function syncManagedPlugin(
   if (!fs.existsSync(srcDir)) {
     return { ok: false, error: 'missing_plugin_source', srcDir };
   }
+  const mustExist = new Set([
+    ...(Array.isArray(requiredFiles) ? requiredFiles : []),
+    ...(Array.isArray(pluginFiles) ? pluginFiles.filter((rel) => String(rel).endsWith('.gen.mjs')) : []),
+  ]);
+  const missing = [...mustExist].filter((rel) => !fs.existsSync(path.join(srcDir, rel)));
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: 'missing_required_plugin_files',
+      pluginName,
+      srcDir,
+      missing,
+      installed: isPluginInstalled(pluginName, requiredFiles, opts),
+    };
+  }
   const resolveNodePath = opts.nodePathResolver || stableNodePath;
   const nodeBin = resolveNodePath(opts.nodeExecPath || process.execPath);
   const copied = [];

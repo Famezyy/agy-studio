@@ -11,7 +11,6 @@ import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { createAutonomyActions } from './autonomy/actions.mjs';
 import { createAutonomyFxController } from './autonomy/fx.mjs';
-import { MISSION_POPOVER_ID, createMissionController } from './autonomy/mission-popover.mjs';
 import {
   AUTONOMY_PILL_ID,
   LEGACY_ROW1_NODE_IDS,
@@ -23,9 +22,7 @@ import {
 export {
   AUTONOMY_PILL_ID,
   LEGACY_ROW1_NODE_IDS,
-  MISSION_POPOVER_ID,
   cleanupLegacyRow1Pills,
-  createMissionController,
   getProfileDisplayLabel,
   resolveAutonomyPillViewModel,
 };
@@ -37,7 +34,6 @@ export function createAutonomyPillRuntime({
   reviewController,
   compactController,
   handoffController,
-  missionController: externalMissionController,
   onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
@@ -45,18 +41,6 @@ export function createAutonomyPillRuntime({
   let disposed = false;
   let prevCid = '';
   let lastViewModel = null;
-
-  const ownsMissionController = !externalMissionController;
-  const missionController =
-    externalMissionController ||
-    createMissionController({
-      studioPrefs,
-      onChange: () => {
-        if (disposed) return;
-        const pillChanged = sync();
-        if (pillChanged) onPillVisualChange?.();
-      },
-    });
 
   const fxCtl = createAutonomyFxController({
     studioPrefs,
@@ -69,7 +53,6 @@ export function createAutonomyPillRuntime({
     reviewController,
     compactController,
     handoffController,
-    missionController,
     onPillVisualChange,
     isDisposed: () => disposed,
     collectSignals,
@@ -93,7 +76,6 @@ export function createAutonomyPillRuntime({
       rawHandoff && actions.isHandoffDismissed(cid, rawHandoff.compactionCount)
         ? { ...rawHandoff, dismissed: true, recommended: false }
         : rawHandoff;
-    const mission = missionController?.getSignal?.(cid) || null;
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
@@ -111,7 +93,6 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff,
-      mission,
     });
     return {
       cid,
@@ -121,7 +102,6 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff,
-      mission,
       isZh,
       isRunning,
       isBusy,
@@ -345,7 +325,6 @@ export function createAutonomyPillRuntime({
     disposed = true;
     fxCtl.dispose();
     actions.dispose();
-    if (ownsMissionController) missionController?.dispose?.();
     offStudioPrefs?.();
     if (typeof document !== 'undefined') {
       document.getElementById(PILL_ID)?.remove();

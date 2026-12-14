@@ -6,11 +6,8 @@ export const HOOK_CORE_MANIFEST = Object.freeze({
       output: 'lib/core.gen.mjs',
       entry: `export * from './git-paths.mjs';
 export { WORKTREE_CID_RE as SAFE_CID_RE } from './git-paths.mjs';
-export * from './repo-profile.mjs';`,
-    },
-    {
-      output: 'hooks/lib/core.gen.mjs',
-      entry: `export * from './git-workflow-core.mjs';
+export * from './repo-profile.mjs';
+export * from './git-workflow-core.mjs';
 export {
   ENV_ASSIGNMENT_RE,
   expandHome,
@@ -72,3 +69,8 @@ export { acquireWorktreeLease } from './codex-lease.mjs';
 export { createCodexMcpIpcClient, resolveCodexMcpIpcPaths } from './codex-ipc.mjs';`,
   }],
 });
+
+export const HOOK_CORE_OUTPUTS = Object.freeze(
+  Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) =>
+    specs.map(({ output }) => `studio/plugin/${plugin}/${output}`))
+);

@@ -3,10 +3,9 @@
  * Covers:
  *   1. Prefs & quota snapshot (`codexExecEnabled`, `codexPlanType`, `updatedAt`, `isCodexProHintEligible`)
  *   2. Unified write-delegation classifier (`isCodexWriteDelegationTool`)
- *   3. All 6 Fleet Nudges delegation recognition checks (prefixed MCP + wrapped `call_mcp_tool`)
- *   4. Advisory symmetric Fleet hint wording gated on `isCodexProHintEligible` (zero new hooks)
- *   5. Two mechanical Author != Reviewer gap fixes (Rung-2 escalation proposal & >10-file preflight overlap)
- *   6. `codex_exec` non-empty `owned_files` schema/runtime guard & `maga-codex` rule byte budget
+ *   3. Plan license Codex hint gated on `isCodexProHintEligible` (zero new hooks)
+ *   4. Two mechanical Author != Reviewer gap fixes (Rung-2 escalation proposal & >10-file preflight overlap)
+ *   5. `codex_exec` non-empty `owned_files` schema/runtime guard & `maga-codex` rule byte budget
  *
  * Hermetic (Law 8 / I8): `mkdtemp` + explicit DI paths only; zero live host state.
  */
@@ -19,7 +18,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import * as quotaProbe from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
-import * as fleetNudges from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
+import { buildPlanDelegationOverwrite } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
+import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/hooks/roles/review-gate.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/lib/gate-preflight.mjs';
 import { MCP_TOOLS } from '../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs';
@@ -83,10 +83,6 @@ function createLinkedWorktreeRepo(baseDir) {
 
 function writeJsonl(filePath, rows) {
   fs.writeFileSync(filePath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
-}
-
-function appendJsonl(filePath, rows) {
-  fs.appendFileSync(filePath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
 }
 
 test('Wave 1.1: Prefs & Quota Snapshot (codexExecEnabled, codexPlanType, updatedAt, isCodexProHintEligible)', (t) => {
@@ -190,12 +186,6 @@ test('Wave 1.1: Prefs & Quota Snapshot (codexExecEnabled, codexPlanType, updated
 });
 
 test('Wave 1.2: Unified Delegation Classifier (isCodexWriteDelegationTool)', () => {
-  assert.equal(
-    typeof fleetNudges.isCodexWriteDelegationTool,
-    'function',
-    'fleet-nudges.mjs must export isCodexWriteDelegationTool'
-  );
-
   const positiveCases = [
     ['codex_exec', undefined],
     ['codex_resume', undefined],
@@ -206,7 +196,7 @@ test('Wave 1.2: Unified Delegation Classifier (isCodexWriteDelegationTool)', () 
   ];
   for (const [name, args] of positiveCases) {
     assert.equal(
-      fleetNudges.isCodexWriteDelegationTool(name, args),
+      isCodexWriteDelegationTool(name, args),
       true,
       `expected true for (${name}, ${JSON.stringify(args)})`
     );
@@ -224,200 +214,35 @@ test('Wave 1.2: Unified Delegation Classifier (isCodexWriteDelegationTool)', () 
   ];
   for (const [name, args] of negativeCases) {
     assert.equal(
-      fleetNudges.isCodexWriteDelegationTool(name, args),
+      isCodexWriteDelegationTool(name, args),
       false,
       `expected false for (${name}, ${JSON.stringify(args)})`
     );
   }
 });
 
-test('Wave 1.3: All 6 Fleet Nudges integration checks recognize prefixed codex_exec & wrapped call_mcp_tool codex_resume', (t) => {
-  const env = makeTempEnv('codex-w1-nudges-');
-  t.after(env.cleanup);
-
-  const variants = [
-    {
-      id: 'prefixed',
-      toolCall: { name: 'mcp_maga-codex_maga-codex_codex_exec', args: { cwd: '/repo', owned_files: ['src/a.mjs'] } },
-    },
-    {
-      id: 'wrapped',
-      toolCall: {
-        name: 'call_mcp_tool',
-        args: { ServerName: 'maga-codex', ToolName: 'codex_resume', Arguments: { cwd: '/repo', session_id: 'thr-1', owned_files: ['src/a.mjs'] } },
-      },
-    },
-  ];
-
-  for (const v of variants) {
-    // (a) & (b): Plan/explore boundary prevents streak trigger AND resets exploreMuted / exploreDelegationEpoch
-    const tpExplore = path.join(env.root, `explore-${v.id}.jsonl`);
-    let step = 0;
-    writeJsonl(tpExplore, [
-      { step_index: step++, type: 'USER_INPUT', status: 'DONE', content: 'Inspect parser module' },
-      ...Array.from({ length: 4 }, (_, i) => ({
-        step_index: step++,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        tool_calls: [{ name: 'read_file', args: { Path: `/repo/mod/pre${i}.mjs` } }],
-      })),
-      { step_index: step++, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [v.toolCall] },
-      ...Array.from({ length: 3 }, (_, i) => ({
-        step_index: step++,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        tool_calls: [{ name: 'read_file', args: { Path: `/repo/mod/post${i}.mjs` } }],
-      })),
-    ]);
-    const convExplore = { fleetNudges: { exploreIgnoredCount: 2, exploreMuted: true } };
-    const beforeThreshold = fleetNudges.evaluateFleetPreInvocationNudge(convExplore, tpExplore, { cid: `cid_exp_${v.id}` });
-    assert.equal(beforeThreshold, null, `[${v.id}] delegation boundary must break exploration streak (only 3 reads after)`);
-    assert.equal(convExplore.fleetNudges.exploreMuted, false, `[${v.id}] must reset exploreMuted`);
-    assert.equal(convExplore.fleetNudges.exploreIgnoredCount, 0, `[${v.id}] must reset exploreIgnoredCount`);
-    assert.ok(
-      typeof convExplore.fleetNudges.exploreDelegationEpoch === 'string' &&
-        convExplore.fleetNudges.exploreDelegationEpoch.length > 0,
-      `[${v.id}] must record exploreDelegationEpoch`
-    );
-
-    // 3 more reads -> 6 consecutive reads since delegation (NOT 10), confirming allowed exploration boundary
-    appendJsonl(
-      tpExplore,
-      Array.from({ length: 3 }, (_, i) => ({
-        step_index: step++,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        tool_calls: [{ name: 'read_file', args: { Path: `/repo/mod/post_more${i}.mjs` } }],
-      }))
-    );
-    const afterThreshold = fleetNudges.evaluateFleetPreInvocationNudge(convExplore, tpExplore, { cid: `cid_exp_${v.id}` });
-    assert.match(
-      afterThreshold?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      /\[MAGA Fleet · Exploration\] 6 consecutive/,
-      `[${v.id}] post-delegation exploration streak should count 6 from delegation boundary`
-    );
-
-    // (c): Counts as recent delegation suppressing Context-pressure nudge
-    const tpCtx = path.join(env.root, `ctx-${v.id}.jsonl`);
-    writeJsonl(tpCtx, [
-      { step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Heavy refactor' },
-      ...Array.from({ length: 6 }, (_, i) => ({
-        step_index: i + 1,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 10_000,
-        cache_read_tokens: 200_000,
-        tool_calls: [{ name: i % 2 === 0 ? 'read_file' : 'edit_file', args: { Path: `/repo/mod/c${i}.mjs` } }],
-      })),
-      {
-        step_index: 7,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 10_000,
-        cache_read_tokens: 205_000,
-        tool_calls: [v.toolCall],
-      },
-      {
-        step_index: 8,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 10_000,
-        cache_read_tokens: 210_000,
-        tool_calls: [{ name: 'read_file', args: { Path: '/repo/mod/c8.mjs' } }],
-      },
-    ]);
-    const convCtx = {};
-    const ctxRes = fleetNudges.evaluateFleetPreInvocationNudge(convCtx, tpCtx, { cid: `cid_ctx_${v.id}` });
-    assert.equal(ctxRes, null, `[${v.id}] recent Codex write delegation must suppress Context-pressure nudge`);
-
-    // (d): Resets inline edit fan-out streak (3 edits in dirA -> delegation -> 3 edits in dirB must NOT fire Parallel Workers)
-    const tpFanout = path.join(env.root, `fanout-${v.id}.jsonl`);
-    writeJsonl(tpFanout, [
-      { step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Edit two modules' },
-      ...Array.from({ length: 3 }, (_, i) => ({
-        step_index: i + 1,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        tool_calls: [{ name: 'edit_file', args: { Path: `/repo/areaA/a${i}.mjs` } }],
-      })),
-      { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [v.toolCall] },
-      ...Array.from({ length: 3 }, (_, i) => ({
-        step_index: i + 5,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        tool_calls: [{ name: 'edit_file', args: { Path: `/repo/areaB/b${i}.mjs` } }],
-      })),
-    ]);
-    const convFanout = {};
-    const fanoutRes = fleetNudges.evaluateFleetPreInvocationNudge(convFanout, tpFanout, { cid: `cid_fan_${v.id}` });
-    assert.equal(fanoutRes, null, `[${v.id}] Codex write delegation must reset inline edit fan-out streak`);
-  }
-
-  // (e): buildPlanDelegationOverwrite recognizes codex_exec via PLAN_MENTIONS_DELEGATION_RE
+test('Wave 1.3: execution license skips plans that already delegate to Codex', () => {
   const basePlan = '1. Refactor core/parser.mjs and core/validator.mjs\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
-  const controlOverwrite = fleetNudges.buildPlanDelegationOverwrite(basePlan);
+  const controlOverwrite = buildPlanDelegationOverwrite(basePlan);
   assert.match(controlOverwrite?.plan || '', /Execution license:/, 'control plan without delegation must get overwrite');
 
   const codexPlan = '1. Delegate core/parser.mjs refactor to `codex_exec` in isolated worktree\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
   assert.equal(
-    fleetNudges.buildPlanDelegationOverwrite(codexPlan),
+    buildPlanDelegationOverwrite(codexPlan),
     null,
     'plan mentioning codex_exec must be recognized as already specifying delegation'
   );
 });
 
-test('Wave 1.4: Advisory symmetric Fleet hint wording gated on isCodexProHintEligible (zero new hooks)', (t) => {
+test('Wave 1.4: Plan license Codex hint gated on isCodexProHintEligible (zero new hooks)', (t) => {
   const env = makeTempEnv('codex-w1-hints-');
   t.after(env.cleanup);
 
   const now = Date.parse('2026-12-14T03:00:00.000Z');
 
-  // Shared reusable transcript fixtures for the 3 PreInvocation hints
-  const tpContext = path.join(env.root, 'hint-context.jsonl');
-  writeJsonl(tpContext, [
-    { step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Refactor backend' },
-    ...Array.from({ length: 6 }, (_, i) => ({
-      step_index: i + 1,
-      type: 'PLANNER_RESPONSE',
-      status: 'DONE',
-      input_tokens: 10_000,
-      cache_read_tokens: 200_000,
-      tool_calls: [{ name: i % 2 === 0 ? 'read_file' : 'edit_file', args: { Path: `/repo/mod/f${i}.mjs` } }],
-    })),
-  ]);
-
-  const tpExplore = path.join(env.root, 'hint-explore.jsonl');
-  writeJsonl(tpExplore, [
-    { step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate module' },
-    ...Array.from({ length: 6 }, (_, i) => ({
-      step_index: i + 1,
-      type: 'PLANNER_RESPONSE',
-      status: 'DONE',
-      tool_calls: [{ name: 'read_file', args: { Path: `/repo/mod/r${i}.mjs` } }],
-    })),
-  ]);
-
-  const tpParallel = path.join(env.root, 'hint-parallel.jsonl');
-  writeJsonl(tpParallel, [
-    { step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Edit across areas' },
-    ...[
-      '/repo/areaA/a1.mjs',
-      '/repo/areaA/a2.mjs',
-      '/repo/areaA/a3.mjs',
-      '/repo/areaB/b1.mjs',
-      '/repo/areaB/b2.mjs',
-      '/repo/areaB/b3.mjs',
-    ].map((filePath, i) => ({
-      step_index: i + 1,
-      type: 'PLANNER_RESPONSE',
-      status: 'DONE',
-      tool_calls: [{ name: 'edit_file', args: { Path: filePath } }],
-    })),
-  ]);
-
   const rawPlan = '1. Refactor core/parser.mjs and core/validator.mjs\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
 
-  function collectFourHints({ prefs, quota, tag }) {
+  function getPlanHint({ prefs, quota, tag }) {
     fs.writeFileSync(
       env.prefsFile,
       JSON.stringify({ opusGateMode: 'off', fleetDelegationEnabled: true, ...prefs }),
@@ -435,18 +260,6 @@ test('Wave 1.4: Advisory symmetric Fleet hint wording gated on isCodexProHintEli
       now,
     };
 
-    const ctxRes = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: `cid_ctx_${tag}`, modelName: 'gemini-4-neon-xhigh', transcriptPath: tpContext },
-      hookOpts
-    );
-    const expRes = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: `cid_exp_${tag}`, modelName: 'gemini-4-neon-xhigh', transcriptPath: tpExplore },
-      hookOpts
-    );
-    const parRes = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: `cid_par_${tag}`, modelName: 'gemini-4-neon-xhigh', transcriptPath: tpParallel },
-      hookOpts
-    );
     const planRes = evaluateHookEvent(
       {
         hookEventName: 'PreToolUse',
@@ -457,21 +270,12 @@ test('Wave 1.4: Advisory symmetric Fleet hint wording gated on isCodexProHintEli
       hookOpts
     );
 
-    const hints = {
-      context: ctxRes?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      exploration: expRes?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      parallelWorkers: parRes?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      planExit: planRes?.overwrite?.plan || '',
-    };
-    assert.match(hints.context, /\[MAGA Fleet · Context 210k\]/, `[${tag}] baseline Context hint must fire`);
-    assert.match(hints.exploration, /\[MAGA Fleet · Exploration\]/, `[${tag}] baseline Exploration hint must fire`);
-    assert.match(hints.parallelWorkers, /\[MAGA Fleet · Parallel Workers\]/, `[${tag}] baseline Parallel Workers hint must fire`);
-    assert.match(hints.planExit, /Execution license:/, `[${tag}] baseline Plan-Exit overwrite must fire`);
-    return hints;
+    const plan = planRes?.overwrite?.plan || '';
+    assert.match(plan, /Execution license:/, `[${tag}] baseline Plan-Exit overwrite must fire`);
+    return plan;
   }
 
-  // 1. Eligible Codex Pro: all 4 hints include codex_exec + single-writer warning
-  const eligibleHints = collectFourHints({
+  const eligiblePlan = getPlanHint({
     tag: 'eligible',
     prefs: { codexPluginEnabled: true, codexExecEnabled: true },
     quota: {
@@ -481,10 +285,8 @@ test('Wave 1.4: Advisory symmetric Fleet hint wording gated on isCodexProHintEli
       codex: { fiveHourRemainingPct: null, weeklyRemainingPct: 97 },
     },
   });
-  for (const [kind, text] of Object.entries(eligibleHints)) {
-    assert.match(text, /\bcodex_exec\b/, `[eligible:${kind}] hint must mention codex_exec`);
-    assert.match(text, /single[- ]writer|never parallel/i, `[eligible:${kind}] hint must include single-writer warning`);
-  }
+  assert.match(eligiblePlan, /\bcodex_exec\b/, `[eligible] hint must mention codex_exec`);
+  assert.match(eligiblePlan, /single[- ]writer|never parallel/i, `[eligible] hint must include single-writer warning`);
 
   // 2. Stale cache (>30m), non-Pro plan ('plus'), or codexExecEnabled=false: NONE mention codex_exec
   const ineligibleRuns = [
@@ -520,10 +322,7 @@ test('Wave 1.4: Advisory symmetric Fleet hint wording gated on isCodexProHintEli
     },
   ];
   for (const run of ineligibleRuns) {
-    const hints = collectFourHints(run);
-    for (const [kind, text] of Object.entries(hints)) {
-      assert.doesNotMatch(text, /\bcodex_exec\b/i, `[${run.tag}:${kind}] ineligible hint must NOT mention codex_exec`);
-    }
+    assert.doesNotMatch(getPlanHint(run), /\bcodex_exec\b/i, `[${run.tag}] ineligible hint must NOT mention codex_exec`);
   }
 });
 

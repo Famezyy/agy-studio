@@ -26,9 +26,7 @@ import {
   buildPlanDelegationOverwrite,
   checkSubagentClusterGuard,
   checkSubagentRunCommandWaitGuard,
-  ensureFleetNudgeState,
-  evaluateFleetPreInvocationNudge,
-} from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
+} from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
 import { pruneDirFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy-pill.mjs';
@@ -226,7 +224,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.match(rulesText, /verifier.*inherit/i);
   assert.match(rulesText, /workspace:"share"/);
 
-  for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs', 'child-budget.mjs']) {
+  for (const helperRel of ['escalation.mjs', 'fleet-p0.mjs', 'child-budget.mjs']) {
     const src = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', helperRel), 'utf8');
     const relImports = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of relImports) {
@@ -1015,141 +1013,15 @@ test('Unwrapped SSH/Docker command families preserve remote read-only patrols an
   }
 });
 
-test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), mode-aware 6/8 read spin, stable tail epoch, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
-  const dirs = makeTempDirs('fleet-nudges-');
+test('Rung-1 escalation, child context budget, PostToolUse step dedup and timeout accounting', () => {
+  const dirs = makeTempDirs('fleet-escalation-');
   const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
-  const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
   const opts = makeHookOpts(dirs, { transcriptPath });
 
   try {
     fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }));
 
-    // 1. User boundary requires >=6 explore steps (quiet at 4-5), fires Exploration copy once at 6; enter_plan_mode triggers Plan Exploration at 5
-    const cidPlan = 'conv_nudge_plan_1';
-    appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate main branch config' });
-    for (let s = 1; s <= 5; s += 1) {
-      appendJsonl({ step_index: s * 2 - 1, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${s}.py` } }] });
-      appendJsonl({ step_index: s * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
-      if (s === 4 || s === 5) {
-        assert.deepEqual(
-          evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts),
-          {},
-          `USER_INPUT boundary must not nag prematurely at ${s} explore steps`
-        );
-      }
-    }
-    appendJsonl({ step_index: 11, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/f6.py' } }] });
-    appendJsonl({ step_index: 12, type: 'GENERIC', status: 'DONE', content: 'ok' });
-    const userNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
-    const userNudgeMsg = userNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(userNudgeMsg, /\[MAGA Fleet · Exploration\] 6 consecutive inline read\/search\/command steps without delegation\./);
-    assert.match(userNudgeMsg, /`scout`.*`runner`/);
-    assert.doesNotMatch(userNudgeMsg, /exit_plan_mode/);
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
-
-    // enter_plan_mode boundary consolidates into unified Exploration nudge at 5 steps once per epoch
-    const tpEnterPlan = path.join(dirs.root, 'enter-plan-transcript.jsonl');
-    const appendEnterPlan = (obj) => fs.appendFileSync(tpEnterPlan, `${JSON.stringify(obj)}\n`, 'utf8');
-    appendEnterPlan({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Plan feature' });
-    appendEnterPlan({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'enter_plan_mode', args: {} }] });
-    for (let s = 1; s <= 5; s += 1) {
-      appendEnterPlan({ step_index: s * 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/p${s}.mjs` } }] });
-      appendEnterPlan({ step_index: s * 2 + 1, type: 'GENERIC', status: 'DONE', content: 'ok' });
-    }
-    const enterPlanNudge = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_5', transcriptPath: tpEnterPlan },
-      makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
-    );
-    const enterPlanMsg = enterPlanNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(enterPlanMsg, /\[MAGA Fleet · Exploration\] 5 consecutive inline read\/search\/command steps/);
-    assert.match(enterPlanMsg, /`scout`.*`worker`.*`runner`/);
-    assert.doesNotMatch(enterPlanMsg, /Plan Exploration/);
-    assert.deepEqual(
-      evaluateHookEvent(
-        { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_5', transcriptPath: tpEnterPlan },
-        makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
-      ),
-      {},
-      'enter_plan_mode epoch fires only once'
-    );
-
-    // Bug A regression: missing step_index across a growing >512KB sliding transcript tail must NOT re-trigger
-    const tpTail = path.join(dirs.root, 'sliding-tail-transcript.jsonl');
-    const padBlob = 'x'.repeat(2048);
-    const tailChunks = [];
-    for (let i = 0; i < 270; i += 1) {
-      tailChunks.push(JSON.stringify({ type: 'GENERIC', status: 'DONE', content: `old-${i}-${padBlob}` }));
-    }
-    tailChunks.push(JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:00:00Z', content: 'Investigate sliding tail' }));
-    for (let s = 1; s <= 6; s += 1) {
-      tailChunks.push(JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:00:0${s}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }));
-      tailChunks.push(JSON.stringify({ type: 'GENERIC', content: `ok-${s}` }));
-    }
-    fs.writeFileSync(tpTail, `${tailChunks.join('\n')}\n`, 'utf8');
-    const cidTail = 'conv_sliding_tail_no_step_idx';
-    const optsTail = makeHookOpts(dirs, { transcriptPath: tpTail });
-    const tailFirst = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail);
-    assert.match(tailFirst.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
-    const savedTailConv = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidTail}.json`), 'utf8'));
-    assert.equal(typeof savedTailConv.fleetNudges?.plannerScoutEpoch, 'string');
-    assert.equal(ensureFleetNudgeState({ fleetNudges: { plannerScoutEpoch: savedTailConv.fleetNudges.plannerScoutEpoch } }).plannerScoutEpoch, savedTailConv.fleetNudges.plannerScoutEpoch);
-
-    // Grow file so tail-512KB slice shifts array index `i` of the SAME USER_INPUT row
-    for (let s = 7; s <= 12; s += 1) {
-      fs.appendFileSync(
-        tpTail,
-        [
-          JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:01:0${s - 7}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }),
-          JSON.stringify({ type: 'GENERIC', content: `extra-${s}-${padBlob}` }),
-        ].join('\n') + '\n',
-        'utf8'
-      );
-    }
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail),
-      {},
-      'sliding 512KB tail without step_index must keep deterministic epoch key and not re-trigger'
-    );
-
-    // New USER_INPUT without step_index starts a fresh epoch, and boundaryKind='start' requires >=6 steps
-    fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:05:00Z', content: 'Investigate sliding tail' })}\n`, 'utf8');
-    for (let s = 1; s <= 6; s += 1) {
-      fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/n${s}.mjs` } }] })}\n`, 'utf8');
-    }
-    assert.match(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail).injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      /\[MAGA Fleet · Exploration\] 6 consecutive/
-    );
-
-    const tpStart = path.join(dirs.root, 'start-only-transcript.jsonl');
-    for (let s = 1; s <= 5; s += 1) {
-      fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/s${s}.mjs` } }] })}\n`, 'utf8');
-    }
-    assert.equal(evaluateFleetPreInvocationNudge({}, tpStart), null, 'start boundary stays quiet at 5 explore steps');
-    fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/s6.mjs' } }] })}\n`, 'utf8');
-    const convStart = {};
-    assert.match(evaluateFleetPreInvocationNudge(convStart, tpStart)?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 6 consecutive/);
-    assert.equal(evaluateFleetPreInvocationNudge(convStart, tpStart), null);
-
-    // 2. Context 200k / 300k bands + Rung-1 mutual exclusion
-    const tpCtx = path.join(dirs.root, 'ctx-transcript.jsonl');
-    const appendCtx = (obj) => fs.appendFileSync(tpCtx, `${JSON.stringify(obj)}\n`, 'utf8');
-    const cidCtx = 'conv_nudge_ctx_2';
-    appendCtx({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Continue' });
-    appendCtx({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.py' } }] });
-    appendCtx({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'Edited' });
-    for (let i = 0; i < 6; i += 1) {
-      appendCtx({
-        step_index: 3 + i * 2,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 8000,
-        cache_read_tokens: 210000,
-        tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('node check.mjs') } }],
-      });
-      appendCtx({ step_index: 4 + i * 2, type: 'GENERIC', status: 'DONE', content: i < 3 ? 'Command exited with code 1.\n\nCommand output:\nERR_SAME: boom' : 'Command exited with code 0.\n\nCommand output:\nok' });
-    }
-    // Note step 4..8 had 3x failure on check.mjs BEFORE later exit 0 cleared? Let's test explicit Rung-1 + 218k mutex separately:
+    const cidCtx = 'conv_escalation_ctx_2';
     const tpMutex = path.join(dirs.root, 'mutex-transcript.jsonl');
     const appendMutex = (obj) => fs.appendFileSync(tpMutex, `${JSON.stringify(obj)}\n`, 'utf8');
     appendMutex({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Fix' });
@@ -1174,22 +1046,8 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     const r1First = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
     assert.equal(r1First.injectSteps?.length, 1, 'must inject single channel only');
     assert.match(r1First.injectSteps[0].systemMessage.systemMessage, /\[MAGA Escalation · Rung 1\]/);
-    const ctxAfterRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
-    assert.match(ctxAfterRung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 218k\]/);
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex }), {}, '200k band fires only once');
-
-    // Exceeding 300k triggers 300k band once
     appendMutex({ step_index: 20, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 12000, cache_read_tokens: 320000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/big.log' } }] });
     appendMutex({ step_index: 21, type: 'GENERIC', status: 'DONE', content: 'ok' });
-    const ctx300 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
-    assert.match(ctx300.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 332k\]/);
-
-    // Subagent skips parent 200k/300k/read-spin nudges; receives dedicated one-shot >=320k wrap-up nudge only
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge_quiet', isSubagent: true, transcriptPath: tpStart }, opts),
-      {},
-      'subagent must skip parent read-spin nudges'
-    );
     const child320 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts);
     assert.match(child320.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Context 332k\]/);
     assert.deepEqual(
@@ -1197,9 +1055,8 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
       {},
       'child 320k soft wrap-up nudge must fire only once'
     );
-    assert.equal(evaluateFleetPreInvocationNudge({}, ''), null);
 
-    // 3. PostToolUse(run_command) with non-empty errText skips double-counting if transcript already synced same stepIdx
+    // PostToolUse(run_command) with non-empty errText skips double-counting if transcript already synced same stepIdx
     const tpDedup = path.join(dirs.root, 'dedup-transcript.jsonl');
     fs.writeFileSync(
       tpDedup,
@@ -1224,7 +1081,7 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     const savedDedup = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidDedup}.json`), 'utf8'));
     assert.equal(savedDedup.consecutiveErrors, 1, 'must not double-count step 4 already synced from transcript');
 
-    // 4. P2-2 / Round-2 P2: Background command timeout SYSTEM_MESSAGE uses episodeOnly for <=300s (no Rung 2/errorCounts) and ignores >300s long jobs
+    // Background command timeout SYSTEM_MESSAGE uses episodeOnly for <=300s (no Rung 2/errorCounts) and ignores >300s long jobs
     const tpTimeout = path.join(dirs.root, 'timeout-transcript.jsonl');
     const timeoutLines = [];
     for (let i = 1; i <= 3; i += 1) {

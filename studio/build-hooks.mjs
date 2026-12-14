@@ -29,7 +29,7 @@ export async function buildHookCore({ check = false } = {}) {
       const destination = path.join(rootDir, relativePath);
       const result = await build({
         absWorkingDir: rootDir,
-        stdin: { contents: entry, resolveDir: path.join(rootDir, 'core/shared'), sourcefile: 'hook-core.mjs' },
+        stdin: { contents: lf(entry), resolveDir: path.join(rootDir, 'core/shared'), sourcefile: 'hook-core.mjs' },
         bundle: true,
         format: 'esm',
         platform: 'node',
@@ -38,8 +38,8 @@ export async function buildHookCore({ check = false } = {}) {
         write: false,
         metafile: true,
       });
-      const hash = createHash('sha1').update(entry);
-      const inputs = Object.keys(result.metafile.inputs).filter((input) => input !== 'core/shared/hook-core.mjs').sort();
+      const hash = createHash('sha1').update(lf(entry));
+      const inputs = Object.keys(result.metafile.inputs).map((input) => input.split(path.sep).join('/')).filter((input) => input !== 'core/shared/hook-core.mjs').sort();
       for (const input of inputs) {
         hash.update(`\0${input}\0`).update(lf(await readFile(path.join(rootDir, input), 'utf8')));
       }

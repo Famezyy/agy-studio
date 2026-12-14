@@ -225,7 +225,7 @@ function withJsdom(html, url, fn) {
     });
 }
 
-test('fleetDelegationEnabled defaults ON and suppresses runtime Fleet/Rung-1 delegation nudges immediately when toggled OFF', (t) => {
+test('fleetDelegationEnabled defaults ON and controls the plan license and Rung-1 delegation independently of Rung-2 review', (t) => {
   assert.equal(DEFAULT_STUDIO_PREFS.fleetDelegationEnabled, true);
   assert.equal(sanitizeStudioPrefs({}).fleetDelegationEnabled, true);
   assert.equal(sanitizeStudioPrefs({ fleetDelegationEnabled: false }).fleetDelegationEnabled, false);
@@ -237,23 +237,6 @@ test('fleetDelegationEnabled defaults ON and suppresses runtime Fleet/Rung-1 del
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi' }), 'utf8');
   assert.equal(loadPrefs(dirs.prefsFile).fleetDelegationEnabled, true);
 
-  const tpExplore = path.join(dirs.root, 'toggle-explore.jsonl');
-  const lines = [JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate' })];
-  for (let i = 0; i < 8; i += 1) {
-    lines.push(
-      JSON.stringify({
-        step_index: 1 + i * 2,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 12000,
-        cache_read_tokens: 210000,
-        tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${i}.mjs` } }],
-      })
-    );
-    lines.push(JSON.stringify({ step_index: 2 + i * 2, type: 'GENERIC', status: 'DONE', content: 'ok' }));
-  }
-  fs.writeFileSync(tpExplore, `${lines.join('\n')}\n`, 'utf8');
-
   // Toggle OFF in studio-prefs.json while maga-fleet/plugin.json still exists on disk
   fs.writeFileSync(
     dirs.prefsFile,
@@ -262,28 +245,15 @@ test('fleetDelegationEnabled defaults ON and suppresses runtime Fleet/Rung-1 del
   );
   assert.equal(loadPrefs(dirs.prefsFile).fleetDelegationEnabled, false);
 
-  // 1. PreInvocation exploration & context nudges are suppressed immediately
   const cidOff = 'conv_fleet_toggle_off_1';
-  assert.deepEqual(
-    evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidOff, transcriptPath: tpExplore }, opts),
-    {}
-  );
+  const exitPlan = (conversationId) => evaluateHookEvent({
+    hookEventName: 'PreToolUse',
+    conversationId,
+    toolCall: { name: 'exit_plan_mode', args: { plan: 'Run a remote smoke test.' } },
+  }, opts);
+  assert.deepEqual(exitPlan(cidOff), { decision: 'allow' });
 
-  // 2. PreToolUse(exit_plan_mode) omits Plan Delegation overwrite when OFF
-  const planOff = evaluateHookEvent(
-    {
-      hookEventName: 'PreToolUse',
-      conversationId: cidOff,
-      toolCall: {
-        name: 'exit_plan_mode',
-        args: { Plan: '## Plan\n1. Read codebase\n2. Edit module\n3. Run tests' },
-      },
-    },
-    opts
-  );
-  assert.deepEqual(planOff, { decision: 'allow' });
-
-  // 3. Repeated command failures suppress Rung-1 invoke_subagent hint when OFF, while Rung-2 Opus debug proposal at 5x still works
+  // Repeated command failures suppress Rung-1 invoke_subagent hint when OFF, while Rung-2 Opus debug proposal at 5x still works
   for (let i = 1; i <= 3; i += 1) {
     evaluateHookEvent(
       {
@@ -317,27 +287,13 @@ test('fleetDelegationEnabled defaults ON and suppresses runtime Fleet/Rung-1 del
     'Rung-2 debug proposal still fires when opusGateMode is semi'
   );
 
-  // 4. Flipping back to ON restores runtime Fleet nudges immediately
+  // Re-enabling Fleet restores the execution license immediately.
   fs.writeFileSync(
     dirs.prefsFile,
     JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: true }),
     'utf8'
   );
-  const cidOn = 'conv_fleet_toggle_on_1';
-  const onNudge = evaluateHookEvent(
-    { hookEventName: 'PreInvocation', conversationId: cidOn, transcriptPath: tpExplore },
-    opts
-  );
-  assert.match(
-    onNudge?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-    /\[MAGA Fleet · Context 222k\]/
-  );
-  // Context pressure consumes the exploration nudge for this user turn.
-  const repeat = evaluateHookEvent(
-    { hookEventName: 'PreInvocation', conversationId: cidOn, transcriptPath: tpExplore },
-    opts
-  );
-  assert.equal(repeat?.injectSteps?.length || 0, 0);
+  assert.match(exitPlan('conv_fleet_toggle_on_1').overwrite?.plan || '', /Execution license:/);
 });
 
 test('Hook source exclusion: opus-gate & anchor-guard skip subagents for reviews/handoffs while keeping locks.json protection', { skip: !DatabaseSync }, (t) => {

@@ -21,6 +21,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,6 +34,8 @@ const HERMETIC_SCRUB_ENV_KEYS = Object.freeze([
   'ANTIGRAVITY_CSRF_TOKEN',
   'ANTIGRAVITY_CONVERSATION_ID',
   'ANTIGRAVITY_PROJECT_ID',
+  'PLUGIN_DATA',
+  'PLUGIN_ROOT',
 ]);
 
 export const FOUNDATION_PATTERNS = Object.freeze([
@@ -45,6 +48,7 @@ export const FOUNDATION_PATTERNS = Object.freeze([
   /^scripts\/ci\/smoke-prebuilt\.mjs$/,
   /^studio\/build\.mjs$/,
   /^studio\/build-hooks\.mjs$/,
+  /^studio\/hook-core\//,
   /^studio\/install-manifest\.mjs$/,
   /^core\/shared\//,
   /^studio\/shared\//,
@@ -334,6 +338,10 @@ export function selectBuildTargets(changedFiles = [], { repoRoot = '' } = {}) {
     }
   }
   if (repoRoot) {
+    if (fs.existsSync(path.join(repoRoot, 'studio', 'build-hooks.mjs')) &&
+        HOOK_CORE_OUTPUTS.some((rel) => !fs.existsSync(path.join(repoRoot, rel)))) {
+      targets.add('build:hooks');
+    }
     if (
       fs.existsSync(path.join(repoRoot, 'user', 'src', 'entry.mjs')) &&
       !fs.existsSync(path.join(repoRoot, 'user', 'custom.js'))
@@ -370,7 +378,7 @@ export function planAffectedTests({ repoRoot = REPO_ROOT, changedFiles = [] } = 
       mode: 'invariants_only',
       escalateReason: null,
       winRequired: false,
-      buildTargets: [],
+      buildTargets: buildTargets.filter((target) => target === 'build:hooks'),
       changedFiles: [],
       invariantFiles,
       matchedFiles: [],
@@ -400,7 +408,7 @@ export function planAffectedTests({ repoRoot = REPO_ROOT, changedFiles = [] } = 
       mode: 'invariants_only',
       escalateReason: null,
       winRequired: false,
-      buildTargets: [],
+      buildTargets: buildTargets.filter((target) => target === 'build:hooks'),
       changedFiles: normalized,
       invariantFiles,
       matchedFiles: [],
@@ -615,7 +623,7 @@ function main() {
     plan = planAffectedTests({ repoRoot: REPO_ROOT, changedFiles });
   } else {
     const testFiles = discoverTestFiles(REPO_ROOT, opts.tier);
-    const buildTargets = opts.tier === 'integration' || opts.tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : [];
+    const buildTargets = opts.tier === 'integration' || opts.tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : ['build:hooks'];
     plan = {
       mode: `tier:${opts.tier}`,
       escalateReason: null,

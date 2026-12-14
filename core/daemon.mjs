@@ -23,7 +23,7 @@ import {
   runtimeState,
   skippedNonHostTargets
 } from './daemon/env.mjs';
-import { checkPidOwnership, claimPidFile, isOwnDaemonProcess, registerShutdownHook } from './daemon/pid.mjs';
+import { checkPidOwnership, claimPidFile, isOwnDaemonProcess } from './daemon/pid.mjs';
 import { startCdpBootstrap, startMacCdpBootstrap, waitForMacRelaunchReady } from './daemon/cdp-bootstrap.mjs';
 import {
   DEFAULT_STUDIO_PREFS,
@@ -140,27 +140,12 @@ if (isMainModule) {
     rebuildBundleIfNeeded();
     if (!RUN_ONCE && !VERIFY_ONCE) {
       const autoCompactRunner = createAutoCompactRunner();
-      let missionRunner = null;
-      try {
-        const { createMissionRunner } = await import('../studio/daemon/mission-service.mjs');
-        if (typeof createMissionRunner === 'function') {
-          missionRunner = createMissionRunner();
-          registerShutdownHook(() => missionRunner?.stop?.());
-        }
-      } catch (err) {
-        if (err?.code !== 'ERR_MODULE_NOT_FOUND') {
-          console.warn(`[Anti-Claude Daemon] Mission runner init failed: ${err?.message || err}`);
-        }
-      }
       process.on('exit', () => {
         try {
           autoCompactRunner.stop();
         } catch {}
         try {
           shutdownDefaultCodexMcpJobsBroker();
-        } catch {}
-        try {
-          missionRunner?.stop?.();
         } catch {}
         try {
           shutdownRemoteBridgeSync();
@@ -173,7 +158,6 @@ if (isMainModule) {
         console.warn(`[Anti-Claude Daemon] Remote bridge init failed: ${err?.message || err}`);
       });
       autoCompactRunner.start();
-      missionRunner?.start?.();
     }
     setImmediate(() => {
       try {

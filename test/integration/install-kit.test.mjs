@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { waitFor } from '../helpers/wait.mjs';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { gitLsFiles } from '../helpers/repo.mjs';
 import { assertPrebuiltPluginAssets } from '../../scripts/ci/smoke-prebuilt.mjs';
 import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/install-manifest.mjs';
@@ -176,7 +177,9 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
 });
 
 async function assertArchiveRuntimeTree(extractedRoot) {
-  const files = gitLsFiles(['install.mjs', 'core', 'studio', 'user', 'remote', 'cli', 'vendor', 'assets']);
+  const files = gitLsFiles(['install.mjs', 'core', 'studio', 'user', 'remote', 'cli', 'vendor', 'assets'])
+    .filter((file) => !file.endsWith('.gen.mjs'));
+  files.push(...HOOK_CORE_OUTPUTS);
   const pluginFiles = files.filter((file) => file.startsWith('studio/plugin/'));
   const plugins = new Set(pluginFiles.map((file) => file.split('/')[2]));
   assert.deepEqual(plugins, new Set([...MANAGED_PLUGINS_DEFAULT, ...MANAGED_PLUGINS_OPTIONAL]));
@@ -199,6 +202,10 @@ async function assertArchiveRuntimeTree(extractedRoot) {
   const required = new Set([...files, ...Object.keys(metafile.inputs)]);
   const missing = [...required].filter((file) => !existsSync(path.join(extractedRoot, file)));
   assert.deepEqual(missing, [], 'Release archive is missing runtime files');
+  const bundled = readdirSync(path.join(extractedRoot, 'studio', 'plugin'), { recursive: true })
+    .filter((rel) => rel.endsWith('.gen.mjs'))
+    .map((rel) => 'studio/plugin/' + rel.split(path.sep).join('/'));
+  assert.deepEqual(bundled.sort(), [...HOOK_CORE_OUTPUTS].sort());
   assertPrebuiltPluginAssets(extractedRoot, REPO);
 }
 
@@ -232,11 +239,10 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
     extractTarGzArchive(res.archive, unpackDir);
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-macos`);
     await assertArchiveRuntimeTree(extractedRoot);
-    const pluginAssets = gitLsFiles(['studio/plugin']).filter((file) =>
-      file.endsWith('.gen.mjs') || file.startsWith('studio/plugin/maga-opus-gate/hooks/roles/'));
-    assert.equal(pluginAssets.filter((file) => file.endsWith('.gen.mjs')).length, 6);
-    assert.equal(pluginAssets.filter((file) => file.includes('/roles/')).length, 7);
-    for (const file of pluginAssets) {
+    const roles = gitLsFiles(['studio/plugin/maga-opus-gate/hooks/roles/*.mjs']);
+    assert.equal(roles.length, 6);
+    assert.equal(HOOK_CORE_OUTPUTS.length, 5);
+    for (const file of [...HOOK_CORE_OUTPUTS, ...roles]) {
       const asset = path.join(extractedRoot, file);
       const backup = `${asset}.test-backup`;
       renameSync(asset, backup);

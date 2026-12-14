@@ -105,6 +105,10 @@ test('planAffectedTests traces transitive ESM imports, escalates foundation edit
     assert.equal(docsPlan.mode, 'invariants_only');
     assert.deepEqual(docsPlan.buildTargets, []);
     assert.deepEqual(docsPlan.testFiles, ['test/invariants/inv.test.mjs']);
+
+    fs.writeFileSync(path.join(root, 'studio', 'build-hooks.mjs'), '', 'utf8');
+    const cold = planAffectedTests({ repoRoot: root, changedFiles: ['docs/guide.md'] });
+    assert.deepEqual(cold.buildTargets, ['build:hooks']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -42,10 +42,8 @@ import {
   evaluatePreflight,
 } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { loadConvState } from '../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs';
-import {
-  buildPlanDelegationOverwrite,
-  isCodexWriteDelegationTool,
-} from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
+import { buildPlanDelegationOverwrite } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
+import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/hooks/roles/review-gate.mjs';
 import { buildOpusHandoffBrief } from '../../studio/daemon/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';

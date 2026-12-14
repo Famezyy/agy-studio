@@ -59,11 +59,8 @@ export { invalidateInboxGitCache, resetInboxGitCache };
 
 export const INBOX_SCHEMA_VERSION = 1;
 export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
-export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable', 'mission']);
+export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable']);
 
-const VALID_MISSION_INBOX_STATES = new Set(['TRIPPED', 'STALLED', 'LANDABLE', 'RUNNING', 'PAUSED', 'RESTING']);
-const REMOTE_MISSION_ACTIONS = new Set(['mission_pause', 'mission_kill', 'mission_steer', 'jump', 'receipt']);
-const MAX_MISSION_FILES = 64;
 
 const MAX_LIVE_CONVERSATIONS = 200;
 const MAX_RAW_LIVE_SCAN = 2000;
@@ -1018,94 +1015,6 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
   return items;
 }
 
-/* ---- Continuous Mission Projection ---- */
-
-function collectMissionItems(convoById, convWtMap, catalog, opts = {}) {
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const stateDir = opts.stateDir || STATE_DIR;
-  const missionsDir = opts.missionsDir || path.join(stateDir, 'missions');
-  const items = [];
-
-  try {
-    if (!missionsDir || !fs.existsSync(missionsDir)) return items;
-    const ents = fs.readdirSync(missionsDir, { withFileTypes: true }).slice(0, MAX_MISSION_FILES * 2);
-    for (const ent of ents) {
-      if (items.length >= MAX_MISSION_FILES) break;
-      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-      const fileCid = ent.name.slice(0, -'.json'.length);
-      if (!SAFE_CID_RE.test(fileCid)) continue;
-      const m = readJsonOrFallback(path.join(missionsDir, ent.name), null);
-      if (!m || typeof m !== 'object' || m.dismissed === true) continue;
-      const cid = typeof m.cid === 'string' && SAFE_CID_RE.test(m.cid.trim()) ? m.cid.trim() : fileCid;
-      const state = typeof m.state === 'string' ? m.state.trim().toUpperCase() : '';
-      if (!VALID_MISSION_INBOX_STATES.has(state)) continue;
-
-      const convo = convoById.get(cid) || null;
-      const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
-      const isAlert = state === 'TRIPPED' || state === 'STALLED';
-      const priority = isAlert ? 82 : state === 'LANDABLE' ? 68 : 45;
-      const rev = Math.max(1, Math.floor(Number(m.revision) || 1));
-      const currentSprint = Math.max(0, Math.floor(Number(m.currentSprint) || 0));
-      const maxSprints = Math.max(0, Math.floor(Number(m.maxSprints) || 0));
-      const missionEngine = m.engine === 'codex' ? 'codex' : 'host';
-      const budgetPct = Number.isFinite(m?.liveUsage?.pct) ? Number(m.liveUsage.pct) : null;
-      const degradedToBoundedExec = Boolean(m?.degradedToBoundedExec);
-      const reason = String(m.tripReason || m.pauseReason || '').trim();
-      const summary = sanitizeSafeSummary(
-        `Sprint ${currentSprint}/${maxSprints} · ${state}${reason ? ` (${reason})` : ''}`,
-        180
-      );
-      const title = sanitizeSafeSummary(convo?.title || m.title || m.goal || `Mission ${cid.slice(0, 8)}`, 120);
-      const actions =
-        state === 'RUNNING' || state === 'RESTING'
-          ? ['mission_pause', 'mission_steer', 'mission_kill', 'jump']
-          : state === 'PAUSED'
-            ? ['mission_steer', 'mission_kill', 'jump']
-            : isAlert
-              ? ['mission_kill', 'jump', 'dismiss']
-              : ['land', 'receipt', 'jump', 'dismiss'];
-
-      items.push({
-        schema: INBOX_SCHEMA_VERSION,
-        id: `mission:${cid}:${rev}`,
-        fingerprint: `${state}:${currentSprint}:${rev}:${reason}`,
-        kind: 'mission',
-        priority,
-        blocking: isAlert,
-        cid,
-        cascadeId: cid,
-        parentCid: convo?.parentConversationId || '',
-        title,
-        project: binding.project,
-        repoRoot: binding.repoRoot,
-        worktreePath: binding.worktreePath,
-        branch: binding.branch || sanitizeInline(m.branch || '', 96),
-        summary,
-        receiptSummary: null,
-        missionState: state,
-        missionEngine,
-        budgetPct,
-        degradedToBoundedExec,
-        currentSprint,
-        maxSprints,
-        updatedAt:
-          parseTimestampMs(m.updatedAt) ||
-          parseTimestampMs(m.armedAt) ||
-          parseTimestampMs(m.createdAt) ||
-          Number(convo?.lastModifiedTime || 0) ||
-          now,
-        actions,
-        meta: {
-          ...(reason ? { reason: sanitizeInline(reason, 96) } : {}),
-          ...(binding.projectId ? { projectId: binding.projectId } : {}),
-        },
-      });
-    }
-  } catch {}
-
-  return items;
-}
-
 /* ---- Main Aggregator ---- */
 
 export async function buildDecisionInbox(params = {}, opts = {}) {
@@ -1161,10 +1070,6 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
     childrenByParent,
     now,
   });
-  const missionItems = collectMissionItems(convoById, convWtMap, catalog, {
-    ...opts,
-    now,
-  });
 
   // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
   let gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
@@ -1189,7 +1094,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
 
   const dismissals = loadInboxDismissals({ ...opts, now });
 
-  let merged = [...blockingItems, ...missionItems, ...reviewItems, ...stallItems, ...gitItems].filter(
+  let merged = [...blockingItems, ...reviewItems, ...stallItems, ...gitItems].filter(
     (item) => !isItemDismissed(dismissals, item)
   );
 
@@ -1211,7 +1116,6 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
     swarm_alert: 0,
     review: 0,
     landable: 0,
-    mission: 0,
     blocking: 0,
   };
   for (const item of merged) {
@@ -1257,50 +1161,6 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
 
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object' || !VALID_INBOX_KINDS.has(raw.kind)) continue;
-
-    if (raw.kind === 'mission') {
-      const mCid =
-        typeof raw.cascadeId === 'string' && SAFE_CID_RE.test(raw.cascadeId)
-          ? raw.cascadeId
-          : typeof raw.cid === 'string' && SAFE_CID_RE.test(raw.cid)
-            ? raw.cid
-            : '';
-      const safeMissionActions = [];
-      for (const act of Array.isArray(raw.actions) ? raw.actions : []) {
-        const aid = typeof act === 'string' ? act : String(act?.id || '');
-        if (REMOTE_MISSION_ACTIONS.has(aid) && !safeMissionActions.includes(aid)) {
-          safeMissionActions.push(aid);
-        }
-      }
-      const mState = VALID_MISSION_INBOX_STATES.has(raw.missionState) ? raw.missionState : 'RUNNING';
-      const missionEngine = raw.missionEngine === 'codex' ? 'codex' : 'host';
-      const budgetPct = Number.isFinite(raw.budgetPct) ? Number(raw.budgetPct) : null;
-      const degradedToBoundedExec = Boolean(raw.degradedToBoundedExec);
-      items.push({
-        schema: INBOX_SCHEMA_VERSION,
-        id: sanitizeInline(raw.id || '', 160),
-        kind: 'mission',
-        priority: Number(raw.priority || 45),
-        blocking: Boolean(raw.blocking),
-        cid: mCid,
-        cascadeId: mCid,
-        parentCid: typeof raw.parentCid === 'string' && SAFE_CID_RE.test(raw.parentCid) ? raw.parentCid : '',
-        title: sanitizeRemoteSafeText(raw.title || '', homeDir, 120),
-        project: sanitizeInline(raw.project || '', 80),
-        branch: sanitizeInline(raw.branch || '', 96),
-        summary: sanitizeRemoteSafeText(raw.summary || '', homeDir, 180),
-        missionState: mState,
-        missionEngine,
-        budgetPct,
-        degradedToBoundedExec,
-        currentSprint: Math.max(0, Math.floor(Number(raw.currentSprint) || 0)),
-        maxSprints: Math.max(0, Math.floor(Number(raw.maxSprints) || 0)),
-        updatedAt: Number(raw.updatedAt || 0),
-        actions: safeMissionActions,
-        meta: raw.meta?.projectId ? { projectId: sanitizeInline(raw.meta.projectId, 128) } : {},
-      });
-      continue;
-    }
 
     const safeActions = [];
     for (const act of Array.isArray(raw.actions) ? raw.actions : []) {
@@ -1450,7 +1310,6 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
       swarm_alert: Number(rawCounts.swarm_alert || 0),
       review: Number(rawCounts.review || 0),
       landable: Number(rawCounts.landable || 0),
-      mission: Number(rawCounts.mission || 0),
       blocking: Number(rawCounts.blocking || 0),
     },
     items,

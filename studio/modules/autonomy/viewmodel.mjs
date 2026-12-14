@@ -49,7 +49,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > mission_proposal > review > compact > handed_off > handoff > mission > idle (hidden).
+ * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -83,14 +83,9 @@ export function resolveAutonomyPillViewModel(input = {}) {
       !input.handoff?.dismissed &&
       !handedOff
   );
-  const rawMission = input.mission?.active && input.mission?.mission ? input.mission.mission : null;
-  const rawMissionState = rawMission ? String(rawMission.state || 'DRAFTED').toUpperCase() : '';
-  const missionProposal =
-    cid && rawMission && rawMissionState === 'PROPOSED' ? rawMission : null;
 
   const readyActionCount =
     (resumeAvail ? 1 : 0) +
-    (missionProposal ? 1 : 0) +
     (reviewProp ? 1 : 0) +
     (compactAvail ? 1 : 0) +
     (handedOff ? 1 : 0) +
@@ -169,36 +164,6 @@ export function resolveAutonomyPillViewModel(input = {}) {
       reviewerModel: revModel,
       reviewerLabel: spec.shortLabel,
       alternateReviewerModel: altModel,
-    };
-  }
-
-  if (missionProposal) {
-    const tier = String(missionProposal.baseline?.tier || '').toLowerCase();
-    const tone = tier === 'zero_tests' ? 'danger' : tier === 'already_green' ? 'warn' : 'review';
-    const badgeText =
-      tier === 'zero_tests' ? '0 TEST' : tier === 'already_green' ? 'GREEN' : tier === 'red' ? 'RED' : 'NEW';
-    const goalPart = missionProposal.goal ? ` · ${String(missionProposal.goal).slice(0, 48)}` : '';
-    const tierTip =
-      tier === 'zero_tests'
-        ? tr('基线未检测到有效测试（已禁止点火）', 'Baseline has 0 tests (Arm blocked)')
-        : tier === 'already_green'
-          ? tr('基线已全绿（需二次确认）', 'Baseline already green (confirmation required)')
-          : tier === 'red'
-            ? tr('红态基线已验证，点击一键桌面点火', 'Red baseline verified — click to review & arm')
-            : tr('待点火校验基线，点击核对并启动', 'Pending baseline check — click to review & arm');
-    return {
-      ...base,
-      state: 'mission_proposal',
-      tone,
-      icon: '∞',
-      iconKind: profile,
-      badgeText,
-      label: tr('∞ 待点火契约', '∞ Mission Ready'),
-      tightLabel: '∞',
-      tip: `${tierTip}${goalPart}`,
-      canDismiss: true,
-      dismissTarget: 'mission_proposal',
-      dismissPayload: missionProposal.revision ?? null,
     };
   }
 
@@ -284,45 +249,6 @@ export function resolveAutonomyPillViewModel(input = {}) {
       canDismiss: true,
       dismissTarget: 'handoff',
       dismissPayload: handoffGen,
-    };
-  }
-
-  if (rawMission && rawMissionState !== 'KILLED' && rawMissionState !== 'DISMISSED') {
-    const m = rawMission;
-    const mState = rawMissionState;
-    const badgeText = `${m.currentSprint || 0}/${m.maxSprints || 4}`;
-    const tone =
-      mState === 'TRIPPED' || mState === 'STALLED'
-        ? 'danger'
-        : mState === 'LANDABLE'
-          ? 'review'
-          : 'compact';
-    const stateLabels = {
-      DRAFTED: tr('∞ 任务草稿', '∞ Drafted'),
-      ARMED: tr('∞ 已点火', '∞ Armed'),
-      RUNNING: tr('∞ 持续冲刺', '∞ Mission'),
-      RESTING: tr('∞ 波次休整', '∞ Resting'),
-      PAUSED: tr('∞ 已暂停', '∞ Paused'),
-      STALLED: tr('∞ 停滞熔断', '∞ Stalled'),
-      TRIPPED: tr('∞ 护栏熔断', '∞ Tripped'),
-      LANDABLE: tr('∞ 验收就绪', '∞ Landable'),
-    };
-    const label = stateLabels[mState] || tr('∞ 持续任务', '∞ Mission');
-    const reasonPart = m.tripReason || m.pauseReason ? ` · ${m.tripReason || m.pauseReason}` : '';
-    const goalPart = m.goal ? ` · ${String(m.goal).slice(0, 48)}` : '';
-    return {
-      ...base,
-      state: 'mission',
-      tone,
-      icon: '∞',
-      iconKind: profile,
-      badgeText,
-      label,
-      tightLabel: '∞',
-      tip: tr(
-        `持续任务 [${mState}] 波次 ${badgeText}${reasonPart}${goalPart}（点击打开任务面板）`,
-        `Continuous Mission [${mState}] Sprint ${badgeText}${reasonPart}${goalPart} — click to open`
-      ),
     };
   }
 

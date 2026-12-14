@@ -75,7 +75,7 @@ import {
   resolveGitContext,
   resolveGitContextDetailed,
   resolveLocalHookCommonDirKey,
-} from './lib/core.gen.mjs';
+} from '../lib/core.gen.mjs';
 
 export {
   DEFAULT_PROTECTED_BRANCHES as PROTECTED_BRANCHES,

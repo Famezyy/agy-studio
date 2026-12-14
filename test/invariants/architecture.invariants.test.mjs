@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { build, transformSync } from 'esbuild';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { buildHookCore } from '../../studio/build-hooks.mjs';
 import * as protocol from '../../remote/shared/protocol.mjs';
 import { STATE_REGISTRY } from '../../studio/daemon/state-gc.mjs';
@@ -23,7 +24,12 @@ const tracked = gitLsFiles();
 const runtimeSources = gitLsFiles(['--cached', '--others', '--exclude-standard', 'core', 'studio', 'user/src', 'remote'])
   .filter((file) => /\.[cm]?js$/.test(file) && existsSync(path.join(REPO, file)))
   .sort();
-const pluginFiles = tracked.filter((file) => file.startsWith(pluginRoot));
+// Direct node --test invocations can start with a clean source checkout.
+if (HOOK_CORE_OUTPUTS.some((rel) => !existsSync(path.join(REPO, rel)))) await buildHookCore();
+const pluginFiles = [...new Set([
+  ...gitLsFiles(['--cached', '--others', '--exclude-standard', pluginRoot]),
+  ...HOOK_CORE_OUTPUTS,
+])];
 const pluginModules = pluginFiles.filter((file) => file.endsWith('.mjs'));
 const appSources = runtimeSources.filter((file) => !file.startsWith(pluginRoot));
 const daemonSource = /^(?:core|studio)\/daemon\//;
@@ -102,14 +108,19 @@ test('Law 1: application code cannot import installed plugin code', async () => 
     !target?.startsWith(pluginRoot) && !/(?:^|\/)studio\/plugin\/|\.\.\/plugin\//.test(specifier));
 });
 
-test('Law 2: plugins stay self-contained and every tracked generated bundle is fresh and LF-normalized', async () => {
+test('Law 2: plugins stay self-contained and every manifest bundle is fresh and LF-normalized', async () => {
   assertImportRules((await imports()).filter(({ file }) => file.startsWith(pluginRoot)), ({ file, specifier, target }) => {
     const plugin = file.split('/')[2];
     return specifier.startsWith('node:') || target?.startsWith(`${pluginRoot}${plugin}/`);
   });
   const built = await buildHookCore({ check: true });
-  const generated = pluginFiles.filter((file) => file.endsWith('.gen.mjs'));
-  assert.deepEqual(built.sort(), generated.sort());
+  const generated = readdirSync(path.join(REPO, pluginRoot), { recursive: true })
+    .filter((file) => file.endsWith('.gen.mjs'))
+    .map((file) => pluginRoot + file.split(path.sep).join('/'));
+  assert.equal(built.length, 5);
+  assert.deepEqual(built, HOOK_CORE_OUTPUTS);
+  assert.deepEqual(generated.sort(), [...HOOK_CORE_OUTPUTS].sort());
+  assert.deepEqual(tracked.filter((file) => file.endsWith('.gen.mjs')), [], 'Hook bundles must remain untracked');
   for (const file of generated) assert.doesNotMatch(readSrc(file), /\r/, file);
 });
 
@@ -390,4 +401,20 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
     [],
     `test/unit/ files must stay pure in-memory (move child_process/http/net/packRelease tests to test/integration/): ${impureUnits.join(', ')}`
   );
+});
+
+test('AC-W0-3: Wave 0 freeze ratchets exist in size-baseline.json and user bundle stays minified below 890 KB', async () => {
+  assert.ok(Number.isInteger(baseline.daemonCrossImportEdgeMax) && baseline.daemonCrossImportEdgeMax <= 87,
+    `Expected daemonCrossImportEdgeMax <= 87, got ${baseline.daemonCrossImportEdgeMax}`);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax <= 28241,
+    `Expected legacyUserSrcLinesMax <= 28241, got ${baseline.legacyUserSrcLinesMax}`);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax <= 38,
+    `Expected legacyUserSrcFilesMax <= 38, got ${baseline.legacyUserSrcFilesMax}`);
+  assert.ok(baseline.bundleBytesMax['user/custom.js'] <= 890000,
+    `Expected user/custom.js budget <= 890000 after esbuild minify alignment, got ${baseline.bundleBytesMax['user/custom.js']}`);
+
+  const buildMod = await import('../../studio/build.mjs');
+  const built = await buildMod.buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
+  assert.ok(built.bytes > 100000 && built.bytes <= 890000,
+    `Expected compiled user/custom.js <= 890000 bytes, got ${built.bytes}`);
 });

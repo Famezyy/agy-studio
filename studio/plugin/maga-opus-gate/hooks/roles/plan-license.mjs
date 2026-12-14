@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPlanDelegationOverwrite } from '../lib/fleet-nudges.mjs';
+import { buildPlanDelegationOverwrite } from '../lib/fleet-p0.mjs';
 import { isComplexPlanText, readJsonSafe, resolveEffectiveGitRoot, sanitizePathDisplay, sha1Short } from '../lib/git-landing.mjs';
 import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';

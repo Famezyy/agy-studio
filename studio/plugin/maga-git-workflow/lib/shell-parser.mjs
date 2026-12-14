@@ -18,4 +18,4 @@ export {
   extractSshRemoteCommand,
   extractCommandSubstitutions,
   stripAndExtractHeredocs,
-} from '../hooks/lib/core.gen.mjs';
+} from './core.gen.mjs';
