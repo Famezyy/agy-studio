@@ -25,7 +25,6 @@
   "authoredMjsLineExceptions": {
     "test/unit/remote-liquid-glass.test.mjs": 1606,
     "test/unit/remote-mobile-ux.test.mjs": 1628,
-    "test/integration/remote.test.mjs": 2521,
     "test/unit/ui.test.mjs": 1816,
     "test/integration/windows.test.mjs": 1726,
     "vendor/agy-capsule/effort_bar.mjs": 1724,
