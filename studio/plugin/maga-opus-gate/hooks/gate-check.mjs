@@ -227,7 +227,13 @@ if (isDirectCli()) {
     try {
       if (isClear) {
         const a = parseCliArgs(process.argv.slice(2));
-        result = (await loadModAsync('gate-preflight')).clearGateState({ cid: a.cid, dir: a.dir, verdict: a.verdict });
+        result = (await loadModAsync('gate-preflight')).clearGateState({
+          cid: a.cid,
+          dir: a.dir,
+          verdict: a.verdict,
+          reviewer: a.reviewer,
+          reviewRoundId: a['round-id'] || a.roundId,
+        });
       } else if (isPreflight) {
         const a = parseCliArgs(process.argv.slice(2));
         result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);

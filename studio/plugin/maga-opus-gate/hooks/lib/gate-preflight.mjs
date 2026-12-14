@@ -96,7 +96,8 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   const semanticHash = sha1Short(`${reviewerScope}${effectiveKind}|${reasonText}|${fileList.join(',')}`);
   const recommendedModelId = quotaPolicy.recommendedModelId;
   const proposalPublished = Boolean(cid);
-  const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);
+  const explicitGitRoot = params?.cwd ? findGitRootSync(effectiveCwd) : '';
+  const effectiveGitRoot = explicitGitRoot || resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);
 
   const writeSemanticProposal = () => {
     if (!cid) return;
@@ -211,13 +212,28 @@ export function evaluatePreflight(params, opts, isChildConversation) {
  * Only omitted, `APPROVE`, or `ALIGN` verdicts advance `lastAudited*` baselines;
  * `REVISE` / `HOLD` / `CHALLENGE` clear the active worker/pill while preserving unapproved status.
  */
+export function classifyReviewWorkerFamily(rawName = '', rawModel = '') {
+  const name = String(rawName || '').trim().toLowerCase();
+  if (/^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(name)) return 'carbon';
+  if (/^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(name)) return 'opus';
+  if (/^(?:codex|codex[-_]review)$/i.test(name)) return 'codex';
+  const model = String(rawModel || '').trim().toLowerCase();
+  if (model.includes('carbon')) return 'carbon';
+  if (model.includes('opus')) return 'opus';
+  return '';
+}
+
 export function clearGateState(params = {}, opts = {}) {
   const cid = getSafeCid(params?.cid);
   if (!cid) return { ok: false, error: 'invalid_cid' };
 
   const { proposalsDir, pluginDataDir } = resolvePaths(opts);
   const { convFile, touchLogFile, conv } = loadConvState(pluginDataDir, cid);
-  const activeWorker = String(params?.reviewer || conv.activeReviewWorker || conv.lastReviewerModel || '').trim().toLowerCase();
+  const explicitFamily = classifyReviewWorkerFamily(params?.reviewer);
+  const activeFamily = classifyReviewWorkerFamily(conv.activeReviewWorker);
+  const fallbackFamily = !explicitFamily && !activeFamily && conv.lastReviewerModel === 'carbon' ? 'carbon' : '';
+  const reviewerFamily = explicitFamily || activeFamily || fallbackFamily;
+  if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
   conv.activeReviewWorker = '';
 
   const effectiveGitRoot = findGitRootSync(params?.dir || '') || resolveEffectiveGitRoot(conv.touchedAbsFiles, '');
@@ -226,12 +242,24 @@ export function clearGateState(params = {}, opts = {}) {
 
   if (!isApproving) {
     let outcome = rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
-    if (rawVerdict === 'REVISE' && ['review-carbon', 'carbon', 'codex', 'codex_review'].includes(activeWorker)) {
-      const roundId = String(params?.reviewRoundId || '').trim();
+    const shouldCountRevise =
+      rawVerdict === 'REVISE' &&
+      (reviewerFamily === 'carbon' || (reviewerFamily === 'codex' && explicitFamily === 'codex'));
+    if (shouldCountRevise) {
+      const explicitRoundId = String(params?.reviewRoundId || '').trim();
+      const autoRoundId = !explicitRoundId && conv.activeSwarmReviewSeq > 0 ? `swarm-seq:${conv.activeSwarmReviewSeq}` : '';
+      const roundId = explicitRoundId || autoRoundId;
       const consumed = Array.isArray(conv.consumedReviewRoundIds) ? conv.consumedReviewRoundIds : [];
-      if (!roundId || !consumed.includes(roundId)) {
+      const consumedCodex = Array.isArray(conv.consumedCodexReceiptIds) ? conv.consumedCodexReceiptIds : [];
+      const duplicateById = Boolean(
+        roundId && (consumed.includes(roundId) || (reviewerFamily === 'codex' && consumedCodex.includes(roundId)))
+      );
+      const duplicateBareFallback = Boolean(!roundId && !explicitFamily && !activeFamily && conv.lastReviewOutcome === 'needs_revision');
+      if (!duplicateById && !duplicateBareFallback) {
         if (roundId) conv.consumedReviewRoundIds = consumed.concat(roundId).slice(-32);
         if (recordNonOpusRevise(conv, effectiveGitRoot)) outcome = 'escalate_opus';
+      } else if (conv.codexEscalationRequired) {
+        outcome = 'escalate_opus';
       }
     }
     removeProposalFile(proposalsDir, cid);

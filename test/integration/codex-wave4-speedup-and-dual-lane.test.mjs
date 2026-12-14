@@ -634,31 +634,49 @@ test('Wave 4A.4: D2 Carbon deadlock parity, duplicate structured REVISE guard, n
   assert.equal(convDup.codexEscalationRequired, true);
   assert.equal(secondEval.outcome, 'escalate_opus');
 
-  // (b) Carbon deadlock parity in clearGateState
+  // (b) Carbon deadlock parity through real hook & CLI contract (swarm add -> clear -> post_message -> clear)
+  // including suffixed worker names (`review-carbon-2`), idempotent replay, codex PostToolUse + clear safety, and opus immunity.
+  fs.writeFileSync(
+    env.prefsFile,
+    JSON.stringify({ schemaVersion: 3, opusGateMode: 'semi', opusGateModel: 'split', fleetDelegationEnabled: true }),
+    'utf8'
+  );
   const cidCarbon = 'cid_w4a4_carbon_deadlock';
   const convPath = path.join(env.pluginDataDir, `${cidCarbon}.json`);
-  const patchConv = (patch) => {
-    const cur = fs.existsSync(convPath) ? JSON.parse(fs.readFileSync(convPath, 'utf8')) : {};
-    fs.writeFileSync(convPath, JSON.stringify({ ...cur, ...patch }, null, 2), 'utf8');
-  };
   const readConv = () => JSON.parse(fs.readFileSync(convPath, 'utf8'));
+  const postEvt = (cidArg, name, args, output) =>
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidArg,
+        cwd: wtDir,
+        modelName: 'Gemini 4 Neon (XHigh)',
+        toolCall: { name, args },
+        toolResult: output === undefined ? {} : { output },
+      },
+      hookOpts
+    );
 
-  patchConv({ activeReviewWorker: 'review-carbon', consecutiveCodexRevises: 0, codexEscalationRequired: false });
-  const c1 = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE', reviewRoundId: 'carbon-r1' }, hookOpts);
+  // 1. Suffixed `review-carbon-2` warm reuse without manual state patching or manual reviewRoundId
+  postEvt(cidCarbon, 'swarm', { action: 'add', name: 'review-carbon-2', model: 'gemini-4-carbon-high' });
+  assert.equal(readConv().activeReviewWorker, 'review-carbon-2');
+  assert.equal(readConv().lastReviewerModel, 'carbon');
+
+  const c1 = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE' }, hookOpts);
   assert.equal(c1.ok, true);
   assert.equal(c1.outcome, 'needs_revision');
   assert.equal(readConv().activeReviewWorker, '');
   assert.equal(readConv().consecutiveCodexRevises, 1);
 
-  // Replay same reviewRoundId with activeReviewWorker re-set -> must NOT increment beyond 1
-  patchConv({ activeReviewWorker: 'review-carbon' });
-  const c1Replay = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE', reviewRoundId: 'carbon-r1' }, hookOpts);
-  assert.equal(readConv().consecutiveCodexRevises, 1, 'replaying same reviewRoundId must not increment');
+  // Replaying clear without a new post_message wake must be idempotent (stays at 1)
+  const c1Replay = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE' }, hookOpts);
+  assert.equal(readConv().consecutiveCodexRevises, 1, 'replaying clear without a new wake must not increment');
   assert.notEqual(c1Replay.outcome, 'escalate_opus');
 
-  // Second distinct Carbon REVISE round -> escalates to Opus
-  patchConv({ activeReviewWorker: 'review-carbon' });
-  const c2 = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE', reviewRoundId: 'carbon-r2' }, hookOpts);
+  // Wake warm `review-carbon-2` via PostToolUse(post_message), then clear REVISE -> escalates to Opus
+  postEvt(cidCarbon, 'post_message', { to: 'review-carbon-2', text: '@review-carbon-2 please verify fix delta' });
+  assert.equal(readConv().activeReviewWorker, 'review-carbon-2');
+  const c2 = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE' }, hookOpts);
   assert.equal(c2.outcome, 'escalate_opus');
   assert.equal(readConv().activeReviewWorker, '');
   assert.equal(readConv().consecutiveCodexRevises, 2);
@@ -671,14 +689,30 @@ test('Wave 4A.4: D2 Carbon deadlock parity, duplicate structured REVISE guard, n
   assert.equal(readConv().consecutiveCodexRevises, 0);
   assert.equal(readConv().codexEscalationRequired, false);
 
-  // review-opus REVISE must NOT increment consecutiveCodexRevises
-  patchConv({ activeReviewWorker: 'review-opus' });
-  const cOpus = clearGateState({ cid: cidCarbon, dir: wtDir, verdict: 'REVISE', reviewRoundId: 'opus-r1' }, hookOpts);
-  assert.equal(cOpus.ok, true);
-  assert.equal(cOpus.outcome, 'needs_revision');
-  assert.equal(readConv().activeReviewWorker, '');
-  assert.equal(readConv().consecutiveCodexRevises, 0);
-  assert.equal(readConv().codexEscalationRequired, false);
+  // 2. PostToolUse(codex_review REVISE) followed by documented bare clear REVISE must NOT double-increment to 2
+  const cidCodexClear = 'cid_w4a4_codex_clear_idempotent';
+  postEvt(
+    cidCodexClear,
+    'codex_review',
+    { cwd: wtDir, mode: 'code_review' },
+    { ok: true, mode: 'code_review', verdict: 'REVISE', job_id: 'cdx-single-revise-1', findings: [{ severity: 'P1', title: 'bug' }] }
+  );
+  const convCodexPath = path.join(env.pluginDataDir, `${cidCodexClear}.json`);
+  assert.equal(JSON.parse(fs.readFileSync(convCodexPath, 'utf8')).consecutiveCodexRevises, 1);
+  const cCodexBare = clearGateState({ cid: cidCodexClear, dir: wtDir, verdict: 'REVISE' }, hookOpts);
+  assert.equal(cCodexBare.outcome, 'needs_revision', 'bare clear after auto-consumed codex_review REVISE must not escalate');
+  assert.equal(JSON.parse(fs.readFileSync(convCodexPath, 'utf8')).consecutiveCodexRevises, 1);
+
+  // 3. Stale `lastReviewerModel: 'codex'` must NOT bleed into a later warm `review-opus-2` REVISE
+  postEvt(cidCodexClear, 'swarm', { action: 'add', name: 'review-opus-2', model: 'claude-opus-5-5-high' });
+  const cOpus1 = clearGateState({ cid: cidCodexClear, dir: wtDir, verdict: 'REVISE' }, hookOpts);
+  assert.equal(cOpus1.outcome, 'needs_revision');
+  assert.equal(JSON.parse(fs.readFileSync(convCodexPath, 'utf8')).consecutiveCodexRevises, 1);
+  postEvt(cidCodexClear, 'post_message', { text: '@review-opus-2 check R2 delta' });
+  const cOpus2 = clearGateState({ cid: cidCodexClear, dir: wtDir, verdict: 'REVISE' }, hookOpts);
+  assert.equal(cOpus2.outcome, 'needs_revision');
+  assert.equal(JSON.parse(fs.readFileSync(convCodexPath, 'utf8')).consecutiveCodexRevises, 1);
+  assert.equal(JSON.parse(fs.readFileSync(convCodexPath, 'utf8')).codexEscalationRequired, false);
 
   // (c) Namespace separator parity in isCodexWriteDelegationTool & review-gate.mjs PostToolUse
   assert.equal(isCodexWriteDelegationTool('maga-codex:codex_exec'), true);
@@ -1184,16 +1218,8 @@ test('Wave 4B.2: Full zero-mock Dual-Lane producer->consumer seam chain (child c
   assert.equal(seamExec.ok, true);
   assert.ok(seamExec.changed_files.includes('core/daemon/seam.mjs'));
 
-  gitIn(wtChild, ['add', 'core/daemon/seam.mjs']);
-  gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']);
-  gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
-  gitIn(mainDir, ['worktree', 'remove', '--force', wtChild]);
-  assert.equal(fs.existsSync(wtChild), false);
-
-  // Parent also touches ui/seam.mjs in wtParent (realistic Dual-Lane mix)
+  // Parent edits ui/seam.mjs FIRST, then Codex finishes LAST (realistic async Dual-Lane race)
   fs.writeFileSync(path.join(wtParent, 'ui', 'seam.mjs'), 'export const uiSeam = 2;\n', 'utf8');
-
-  // 2. Hook preflight + quota + proposal write in semi + split mode
   const envOpts = {
     stateDir: sb.stateDir,
     conversationsDir: sb.conversationsDir,
@@ -1203,6 +1229,38 @@ test('Wave 4B.2: Full zero-mock Dual-Lane producer->consumer seam chain (child c
     quotaStateFile: sb.quotaStateFile,
     now: now + 2_000,
   };
+  evaluateHookEvent(
+    {
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: wtParent,
+      modelName: 'Gemini 4 Neon (XHigh)',
+      toolCall: { name: 'edit_file', args: { Path: path.join(wtParent, 'ui', 'seam.mjs') } },
+    },
+    envOpts
+  );
+  // Feed Codex child PostToolUse AFTER parent edit, while keeping wtChild ALIVE per Phase 2 protocol!
+  evaluateHookEvent(
+    {
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: wtParent,
+      modelName: 'Gemini 4 Neon (XHigh)',
+      toolCall: { name: 'codex_exec', args: { cwd: wtChild } },
+      toolResult: { output: { ok: true, worktree_root: wtChild, changed_files: ['core/daemon/seam.mjs'] } },
+    },
+    envOpts
+  );
+
+  // Commit both lanes and merge child into wtParent WITHOUT removing wtChild yet
+  gitIn(wtParent, ['add', 'ui/seam.mjs']);
+  gitIn(wtParent, ['commit', '-m', 'feat: gemini ui seam']);
+  gitIn(wtChild, ['add', 'core/daemon/seam.mjs']);
+  gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']);
+  gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
+  assert.equal(fs.existsSync(wtChild), true, 'Phase 2 keeps child worktree alive through review');
+
+  // 2. Hook preflight + quota + proposal write in semi + split mode
   const preRes = evaluatePreflight(
     {
       kind: 'risk',
@@ -1219,7 +1277,33 @@ test('Wave 4B.2: Full zero-mock Dual-Lane producer->consumer seam chain (child c
   assert.equal(preRes.codexAuthored, true);
   assert.ok(Array.isArray(preRes.codexAuthoredFiles) && preRes.codexAuthoredFiles.includes('core/daemon/seam.mjs'));
   assert.equal(preRes.quotaPool, 'gemini');
-  assert.equal(fs.existsSync(path.join(sb.proposalsDir, `${cid}.json`)), true, 'preflight must write proposal file');
+  const propFilePath = path.join(sb.proposalsDir, `${cid}.json`);
+  assert.equal(fs.existsSync(propFilePath), true, 'preflight must write proposal file');
+  const writtenProp = JSON.parse(fs.readFileSync(propFilePath, 'utf8'));
+  assert.equal(
+    realNative(writtenProp.worktreeRoot),
+    wtParent,
+    'proposal.worktreeRoot must target integrated wtParent (not live wtChild even when codex_exec finished last)'
+  );
+
+  // Verify buildOpusHandoffBrief also targets integrated wtParent (includes merged UI + daemon diff)
+  const briefRes = await buildOpusHandoffBrief(
+    { cascadeId: cid, kind: 'risk', dirPath: wtParent },
+    {
+      stateDir: sb.stateDir,
+      conversationsDir: sb.conversationsDir,
+      proposalsDir: sb.proposalsDir,
+      quotaStateFile: sb.quotaStateFile,
+      studioPrefsFile: sb.prefsFile,
+      pluginsDir,
+      allowAnyDir: true,
+      now: now + 2_500,
+    }
+  );
+  assert.equal(briefRes.ok, true);
+  assert.equal(briefRes.reviewerModel, 'carbon');
+  assert.ok(briefRes.swarmPrompt.includes(wtParent), 'handoff brief must reference integrated wtParent');
+  assert.equal(briefRes.swarmPrompt.includes(wtChild), false, 'handoff brief must not mis-target wtChild');
 
   // 3. Daemon -> Remote Bridge collectStudioOverview consuming the written proposal file
   const daemonOpts = {

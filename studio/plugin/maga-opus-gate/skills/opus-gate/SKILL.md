@@ -81,7 +81,7 @@ Resolve the reviewer before checking the parent model. Gemini Neon and Carbon co
      - **NEVER `kill` `review-opus` or `review-carbon` on `HOLD` / `REVISE` or mid-task checkpoints!** Keep the `waiting` reviewer alive across P0/P1 fix-ups and multi-stage checkpoints within the same conversation, waking it with only the concise fix diff delta via `post_message` so prompt cache stays hot.
      - **`swarm{action: "kill"}` NEVER approves a gate**: killing a worker only clears active worker tracking and does **not** advance `lastAudited*` baselines.
    - **Explicit Verdict Clear (`--clear --verdict`)**:
-     - Record non-approving outcomes without advancing baselines (`REVISE` / `HOLD` / `CHALLENGE`; `clearGateState` tracks consecutive `REVISE` verdicts symmetrically for both `review-carbon` and `codex_review` to trigger `review-opus` deadlock arbitration at `>= 2`):
+     - For swarm reviewers (`review-opus*`, `review-carbon*`), record non-approving outcomes without advancing baselines (`REVISE` / `HOLD` / `CHALLENGE`; `clearGateState` tracks consecutive `review-carbon*` `REVISE` verdicts across warm `post_message` reuse to trigger `review-opus` deadlock arbitration at `>= 2`). Automatically consumed `codex_review` verdicts are already tracked by `PostToolUse` and must **not** be cleared again with `--clear --verdict REVISE`:
        ```bash
        node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --clear --cid "<Conversation ID>" --dir "<active worktree path>" --verdict <REVISE|HOLD|CHALLENGE>
        ```

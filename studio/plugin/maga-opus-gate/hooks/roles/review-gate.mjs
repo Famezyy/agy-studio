@@ -191,6 +191,13 @@ export function evaluate(event, ctx) {
 
       if (isReviewAdd) {
         conv.activeReviewWorker = name;
+        const workerFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(name) || /carbon/i.test(String(args.model || ''))
+          ? 'carbon'
+          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(name) || /opus/i.test(String(args.model || ''))
+            ? 'opus'
+            : '';
+        if (workerFamily) conv.lastReviewerModel = workerFamily;
+        conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
         conv.planGateDeniedEpoch = conv.execEpoch;
         removeProposalFile(proposalsDir, cid);
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -200,6 +207,30 @@ export function evaluate(event, ctx) {
       // Killing a review worker ONLY clears active tracking; it NEVER advances audit baselines.
       conv.activeReviewWorker = '';
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return null;
+    }
+
+    if (toolName === 'post_message') {
+      const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
+      if (!errText && opusReviewEnabled) {
+        const directTarget = String(args.to || args.recipient || '').trim();
+        const msgBody = String(args.text || args.message || '');
+        const mentionMatch = msgBody.match(/@((?:review[-_])?(?:carbon|opus)(?:[-_][a-z0-9_-]+)?)\b/i);
+        const candidateName = directTarget || (mentionMatch ? mentionMatch[1] : '');
+        const targetFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
+          ? 'carbon'
+          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
+            ? 'opus'
+            : '';
+        if (targetFamily) {
+          conv.activeReviewWorker = candidateName;
+          conv.lastReviewerModel = targetFamily;
+          conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
+          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          return null;
+        }
+      }
+      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return null;
     }
 
