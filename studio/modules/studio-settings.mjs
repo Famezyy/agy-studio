@@ -5,23 +5,43 @@
  */
 
 import { setChildren, iconChevronDown16 } from '../../user/src/core/dom-svg.mjs';
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
-import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
+import { markOwn, setAttr, setLeafText, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement, pageElement, readAttr, stopEvent, unbindEvent, writeAttr, classSpan, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AG_I18N_IGNORE, ATTR_ARIA_CURRENT, ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID, ATTR_TONE, ATTR_VISIBLE, EVENT_GUIDELINES_UPDATED, SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR } from '../core/dom.mjs';
+import {
+  getActiveRouteCid, isZhUi, asText, hasWindow, isCallable, isFiniteNumber, isString, readText,
+} from '../core/env.mjs';
 import { domSignature, h } from '../shared/dom-kit.mjs';
-import { DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, STUDIO_BRAND_NAME, TRIGGER_ID, buildDefaultPreviewSelectionMap, computeSettingsDrawerTopInset, createGearIcon } from './settings/constants.mjs';
-import { bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, loadWorkingGuidelinesIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
+import {
+  DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, STUDIO_BRAND_NAME, TRIGGER_ID, buildDefaultPreviewSelectionMap,
+  computeSettingsDrawerTopInset, createGearIcon,
+} from './settings/constants.mjs';
+import {
+  bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded,
+  loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
+  loadWorkingGuidelinesIfNeeded, stopUpdateStatusPolling,
+} from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
-import { applyToastAria, buildBreadcrumbTrail, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus, restoreSettingsScroll, setDrawerAccessibility } from './settings/ui-primitives.mjs';
+import {
+  applyToastAria, buildBreadcrumbTrail, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus,
+  restoreSettingsScroll, setDrawerAccessibility,
+} from './settings/ui-primitives.mjs';
 import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
 
+const ATTR_AG_CLAUDE_NAV_OPEN = 'data-ag-claude-nav-open';
+const ATTR_AG_CLAUDE_SETTINGS_OPEN = 'data-ag-claude-settings-open';
+const ATTR_AG_STATS_HIDDEN = 'data-ag-stats-hidden';
+const ATTR_AG_STATS_LIST = 'data-ag-stats-list';
+const ATTR_AG_STATS_PASSTHROUGH = 'data-ag-stats-passthrough';
+const ATTR_AG_STATS_READY = 'data-ag-stats-ready';
+const ATTR_AGY_MAGA_HOST = 'data-agy-maga-host';
+const KEY_BG_SIDEBAR_SECONDARY = 'bg-sidebar-secondary';
+const SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER = 'button[data-testid="overview-panel-customize-trigger"]';
+const SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE = 'button[data-testid="settings-nav-item-Appearance"]';
+const SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS = 'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])';
+const SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT = '[data-split-root="true"], [data-split-root]';
+
+
 export function createStudioSettingsRuntime({
-  runtime,
-  studioPrefs,
-  appearance = null,
-  mountEffortBar,
-  mountOrchestratorSwitch,
-  motionThemes,
-  shadowCss = '',
+  runtime, studioPrefs, appearance = null, mountEffortBar, mountOrchestratorSwitch, motionThemes, shadowCss = '',
   labelsByLang = null,
 } = {}) {
   const nativeHost = runtime ? createSettingsHostModule(runtime) : null;
@@ -29,7 +49,7 @@ export function createStudioSettingsRuntime({
   let disposed = false, drawerEl = null, drawerOpen = false;
   let restoreOverviewOnClose = false, restoreRouteCid = '';
   let restoreTimer = 0, openRaf = 0, lastDrawerTopPx = -1;
-  let lastRoutePath = typeof location === 'object' ? String(location.pathname || '') : '';
+  let lastRoutePath = typeof location === 'object' ? asText(location.pathname) : '';
   const mkHost = () => ({ stack: [{ view: 'l1' }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
   const hosts = { drawer: mkHost(), page: mkHost() };
 
@@ -49,32 +69,26 @@ export function createStudioSettingsRuntime({
   const isZh = () => isZhUi();
   const L = (zh, en) => (isZh() ? zh : en);
   const getActiveCid = () => getActiveRouteCid();
-  const getOvToggleBtn = () => document.querySelector('button[data-testid="toggle-overview-panel"]');
-  const getAuxToggleBtn = () => document.querySelector('button[data-testid="toggle-aux-sidebar"]');
-  const isOverviewOpen = () => getOvToggleBtn()?.getAttribute('aria-pressed') === 'true';
-  const isAuxOpen = () => getAuxToggleBtn()?.getAttribute('aria-expanded') === 'true';
+  const getOvToggleBtn = () => pageElement(SEL_BUTTON_TOGGLE_OVERVIEW_PANEL);
+  const getAuxToggleBtn = () => pageElement(SEL_BUTTON_TOGGLE_AUX_SIDEBAR);
+  const isOverviewOpen = () => readAttr(getOvToggleBtn(), 'aria-pressed') === 'true';
+  const isAuxOpen = () => readAttr(getAuxToggleBtn(), ATTR_ARIA_EXPANDED) === 'true';
 
   function dotColorSafe(name) {
     try {
-      const c = typeof motionThemes === 'function' ? motionThemes().dotColorFor(name) : '';
+      const c = isCallable(motionThemes) ? motionThemes().dotColorFor(name) : '';
       return c || '#7c5ce6';
-    } catch {
-      return '#7c5ce6';
-    }
+    } catch { return '#7c5ce6'; }
   }
 
   function prefersReducedMotion() {
-    const ml = studioPrefs?.get?.()?.motionLevel || document.documentElement?.getAttribute?.('data-agy-motion');
+    const ml = studioPrefs?.get?.()?.motionLevel || readAttr(document.documentElement, ATTR_AGY_MOTION);
     if (ml === 'reduced' || ml === 'off') return true;
-    try {
-      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    } catch {
-      return false;
-    }
+    try { return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches); } catch { return false; }
   }
 
   function getActiveEmbeddedPanel() {
-    const panel = document.getElementById(PANEL_ID);
+    const panel = elementById(PANEL_ID);
     return panel && !panel.hidden ? panel : null;
   }
 
@@ -108,8 +122,7 @@ export function createStudioSettingsRuntime({
   const dialogLabel = () => L('AGY Studio 设置', 'AGY Studio Settings');
 
   const fxController = createFxPreviewController({
-    shadowCss, labelsByLang, mountEffortBar, mountOrchestratorSwitch,
-    state, L, isZh, dotColorSafe, getActiveContainer,
+    shadowCss, labelsByLang, mountEffortBar, mountOrchestratorSwitch, state, L, isZh, dotColorSafe, getActiveContainer,
   });
 
   function currentView(mode = getActiveMode() || 'drawer') {
@@ -141,18 +154,18 @@ export function createStudioSettingsRuntime({
     host.toastText = L(msgZh, msgEn);
     host.toastTone = tone;
     host.toastVisible = true;
-    const toastEl = getHostEl(mode)?.querySelector('.agy-ms-toast');
+    const toastEl = findOne(getHostEl(mode), '.agy-ms-toast');
     if (toastEl) {
       applyToastAria(toastEl);
       toastEl.textContent = host.toastText;
-      toastEl.setAttribute('data-tone', tone);
-      toastEl.setAttribute('data-visible', '1');
+      writeAttr(toastEl, ATTR_TONE, tone);
+      writeAttr(toastEl, ATTR_VISIBLE, '1');
     }
     if (host.toastTimer) clearTimeout(host.toastTimer);
     host.toastTimer = setTimeout(() => {
       host.toastTimer = 0;
       host.toastVisible = false;
-      getHostEl(mode)?.querySelector('.agy-ms-toast')?.setAttribute('data-visible', '0');
+      writeAttr(findOne(getHostEl(mode), '.agy-ms-toast'), ATTR_VISIBLE, '0');
     }, 1500);
   }
 
@@ -160,18 +173,18 @@ export function createStudioSettingsRuntime({
 
   function ensureDrawerEl() {
     if (drawerEl && drawerEl.isConnected) return drawerEl;
-    drawerEl = document.getElementById(DRAWER_ID);
+    drawerEl = elementById(DRAWER_ID);
     if (!drawerEl) {
-      drawerEl = document.createElement('aside');
+      drawerEl = newElement('aside');
       drawerEl.id = DRAWER_ID;
       markOwn(drawerEl);
-      drawerEl.setAttribute('role', 'dialog');
-      drawerEl.setAttribute('aria-modal', 'false');
-      drawerEl.setAttribute('data-ag-i18n-ignore', '1');
-      drawerEl.setAttribute('data-no-drag', '');
+      writeAttr(drawerEl, 'role', 'dialog');
+      writeAttr(drawerEl, 'aria-modal', 'false');
+      writeAttr(drawerEl, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(drawerEl, ATTR_NO_DRAG, '');
       setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel());
       lastDrawerTopPx = -1;
-      document.body.appendChild(drawerEl);
+      appendNode(document.body, drawerEl);
     } else {
       markOwn(drawerEl);
       setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel());
@@ -180,32 +193,32 @@ export function createStudioSettingsRuntime({
   }
 
   function updateTriggerState() {
-    const btn = document.getElementById(TRIGGER_ID);
+    const btn = elementById(TRIGGER_ID);
     if (!btn) return;
-    setAttr(btn, 'aria-expanded', drawerOpen ? 'true' : 'false');
+    setAttr(btn, ATTR_ARIA_EXPANDED, drawerOpen ? 'true' : 'false');
     const lbl = dialogLabel();
-    setAttr(btn, 'aria-label', lbl);
+    setAttr(btn, ATTR_ARIA_LABEL, lbl);
     if (btn.title !== lbl) btn.title = lbl;
   }
 
   function applyDrawerTopInset(el, topPx) {
-    if (!el || !Number.isFinite(topPx) || topPx === lastDrawerTopPx) return;
+    if (!el || !isFiniteNumber(topPx) || topPx === lastDrawerTopPx) return;
     lastDrawerTopPx = topPx;
     el.style?.setProperty?.('--agy-drawer-top', `${topPx}px`);
   }
 
-  const S_OPEN = 'data-agy-maga-settings-open';
-  const hasOpen = (e) => Boolean(e?.hasAttribute?.(S_OPEN));
+  const S_OPEN = ATTR_AGY_MAGA_SETTINGS_OPEN;
+  const hasOpen = (e) => Boolean(hasAttr(e, S_OPEN));
   const syncOpen = (on) => {
     const b = document.body, d = document.documentElement;
-    on ? b?.setAttribute?.(S_OPEN, '1') : b?.removeAttribute?.(S_OPEN);
-    if (hasOpen(d)) d.removeAttribute(S_OPEN);
+    on ? writeAttr(b, S_OPEN, '1') : dropAttr(b, S_OPEN);
+    if (hasOpen(d)) dropAttr(d, S_OPEN);
   };
   const clrRaf = () => { if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; } };
   function openDrawer(initialView = null, opts = null) {
     if (disposed) return;
-    const targetView = typeof initialView === 'string' && initialView && initialView !== 'l1' ? initialView : '';
-    const nextRepoOverride = typeof opts?.repoRoot === 'string' ? opts.repoRoot.trim() : '';
+    const targetView = isString(initialView) && initialView && initialView !== 'l1' ? initialView : '';
+    const nextRepoOverride = readText(opts?.repoRoot);
     state.guidelinesRepoOverride = targetView === 'working-guidelines' ? nextRepoOverride : '';
     if (drawerOpen) {
       if (targetView) {
@@ -218,9 +231,9 @@ export function createStudioSettingsRuntime({
     }
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
     const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
-    const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || document.getElementById(DRAWER_ID));
+    const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || elementById(DRAWER_ID));
     const prevActive = document.activeElement;
-    hosts.drawer.lastFocus = prevActive && typeof prevActive.focus === 'function' && !drawerEl?.contains?.(prevActive) ? prevActive : null;
+    hosts.drawer.lastFocus = isCallable(prevActive?.focus) && !drawerEl?.contains?.(prevActive) ? prevActive : null;
     dismissSettingsPopovers(DRAWER_ID);
     if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = 0; }
     clrRaf();
@@ -236,7 +249,7 @@ export function createStudioSettingsRuntime({
     state._guidelinesLoadedKey = '';
     disposeStalePageRoot(null);
     clearTransientCredentials();
-    unmountHostRoot(document.getElementById(PANEL_ID));
+    unmountHostRoot(elementById(PANEL_ID));
     const el = ensureDrawerEl();
     setDrawerAccessibility(el, false, dialogLabel());
     applyDrawerTopInset(el, topInset);
@@ -244,11 +257,9 @@ export function createStudioSettingsRuntime({
     if (!wasExisting && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
       openRaf = requestAnimationFrame(() => {
         openRaf = 0;
-        if (!disposed && drawerOpen && drawerEl === el) el.setAttribute('data-open', '1');
+        if (!disposed && drawerOpen && drawerEl === el) writeAttr(el, ATTR_OPEN, '1');
       });
-    } else {
-      el.setAttribute('data-open', '1');
-    }
+    } else { writeAttr(el, ATTR_OPEN, '1'); }
     updateTriggerState();
   }
 
@@ -267,10 +278,7 @@ export function createStudioSettingsRuntime({
     updateTriggerState();
     fxController.disposeFxPreview();
     clrRaf();
-    if (drawerEl) {
-      drawerEl.removeAttribute('data-open');
-      setDrawerAccessibility(drawerEl, true, dialogLabel());
-    }
+    if (drawerEl) { dropAttr(drawerEl, ATTR_OPEN); setDrawerAccessibility(drawerEl, true, dialogLabel()); }
 
     const finish = () => {
       restoreTimer = 0;
@@ -286,8 +294,7 @@ export function createStudioSettingsRuntime({
     };
 
     if (restoreTimer) clearTimeout(restoreTimer);
-    if (!restore || prefersReducedMotion()) finish();
-    else restoreTimer = setTimeout(finish, 180);
+    if (!restore || prefersReducedMotion()) finish(); else restoreTimer = setTimeout(finish, 180);
   }
 
   function renderHost(mode, preserveScroll = true) {
@@ -303,28 +310,28 @@ export function createStudioSettingsRuntime({
 
   function renderInto(hostEl, mode, preserveScroll = true) {
     if (!hostEl || disposed) return;
-    const otherHost = mode === 'drawer' ? document.getElementById(PANEL_ID) : drawerEl || document.getElementById(DRAWER_ID);
+    const otherHost = mode === 'drawer' ? elementById(PANEL_ID) : drawerEl || elementById(DRAWER_ID);
     if (otherHost && otherHost !== hostEl) unmountHostRoot(otherHost);
     if (mode === 'page') disposeStalePageRoot(hostEl);
-    let root = hostEl.querySelector(`#${ROOT_ID}`);
+    let root = findOne(hostEl, `#${ROOT_ID}`);
     if (!root) {
-      root = document.createElement('div');
+      root = newElement('div');
       root.id = ROOT_ID;
       markOwn(root);
-      root.setAttribute('data-ms-root', '1');
-      root.setAttribute('data-ms-host', mode);
-      root.setAttribute('data-ag-i18n-ignore', '1');
+      writeAttr(root, 'data-ms-root', '1');
+      writeAttr(root, ATTR_MS_HOST, mode);
+      writeAttr(root, ATTR_AG_I18N_IGNORE, '1');
       if (mode === 'drawer') hostEl.replaceChildren(root);
-      else { setAttr(hostEl, 'data-agy-maga-host', '1'); hostEl.appendChild(root); }
+      else { setAttr(hostEl, ATTR_AGY_MAGA_HOST, '1'); appendNode(hostEl, root); }
       bindRootEvents(root, mode);
     } else {
       markOwn(root);
       setAttr(root, 'data-ms-root', '1');
-      setAttr(root, 'data-ms-host', mode);
-      if (mode === 'page') setAttr(hostEl, 'data-agy-maga-host', '1');
+      setAttr(root, ATTR_MS_HOST, mode);
+      if (mode === 'page') setAttr(hostEl, ATTR_AGY_MAGA_HOST, '1');
     }
     if (mode === 'page') mountedPageRoot = root;
-    if (mode === 'drawer') setAttr(hostEl, 'aria-label', dialogLabel());
+    if (mode === 'drawer') setAttr(hostEl, ATTR_ARIA_LABEL, dialogLabel());
     const prevScrollEl = preserveScroll ? resolveSettingsScrollEl(hostEl, root, mode) : null;
     const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
     const nextRootClass = mode === 'drawer' ? 'is-drawer' : 'is-page';
@@ -352,14 +359,14 @@ export function createStudioSettingsRuntime({
       canBack: host.stack.length > 1, mode,
       toastText: host.toastText, toastTone: host.toastTone, toastVisible: host.toastVisible, L, doc,
     });
-    applyToastAria(headerEl.querySelector?.('.agy-ms-toast'));
+    applyToastAria(findOne(headerEl, '.agy-ms-toast'));
 
     const dir = host.navDir;
     host.navDir = '';
     const bodyEl = h('div', { doc, className: 'agy-ms-body', 'data-nav-dir': dir || null }, bodyContent);
 
     const nextSig = `${domSignature(headerEl)}|${domSignature(bodyEl)}`;
-    if (!dir && root.__agyLastSig === nextSig && root.querySelector('.agy-ms-body') && (!wantsFx || root.querySelector('.agy-ms-prev-fx-host [data-agy-fx-preview]'))) {
+    if (!dir && root.__agyLastSig === nextSig && findOne(root, '.agy-ms-body') && (!wantsFx || findOne(root, '.agy-ms-prev-fx-host [data-agy-fx-preview]'))) {
       return;
     }
 
@@ -385,29 +392,25 @@ export function createStudioSettingsRuntime({
   /* ---- Host Mounting & Native Event Integration ---- */
 
   function syncOverviewTrigger() {
-    const ov = document.querySelector('[data-testid="overview-panel"]');
-    const customizeBtn = ov?.querySelector('button[data-testid="overview-panel-customize-trigger"]');
+    const ov = pageElement(SEL_OVERVIEW_PANEL);
+    const customizeBtn = findOne(ov, SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER);
     const rightGroup = customizeBtn?.parentElement;
     if (!rightGroup) return;
 
-    let btn = document.getElementById(TRIGGER_ID);
+    let btn = elementById(TRIGGER_ID);
     if (!btn) {
-      btn = document.createElement('button');
+      btn = newElement('button');
       btn.id = TRIGGER_ID;
       btn.type = 'button';
       markOwn(btn);
-      btn.setAttribute('data-ag-i18n-ignore', '1');
-      btn.setAttribute('data-no-drag', '');
+      writeAttr(btn, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(btn, ATTR_NO_DRAG, '');
       btn.replaceChildren(createGearIcon(document));
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (drawerOpen) closeDrawer({ restore: true });
-        else openDrawer();
+      bindEvent(btn, 'click', (e) => {
+        stopEvent(e);
+        if (drawerOpen) closeDrawer({ restore: true }); else openDrawer();
       });
-    } else {
-      markOwn(btn);
-    }
+    } else { markOwn(btn); }
     if (btn.parentElement !== rightGroup || btn.nextElementSibling !== customizeBtn) {
       rightGroup.insertBefore(btn, customizeBtn);
     }
@@ -415,15 +418,15 @@ export function createStudioSettingsRuntime({
   }
 
   function syncNativeSettingsHost() {
-    const navWrap = document.getElementById(NAV_WRAP_ID);
-    const navBtn = navWrap?.querySelector('button');
+    const navWrap = elementById(NAV_WRAP_ID);
+    const navBtn = findOne(navWrap, 'button');
     if (navBtn) {
-      const span = navBtn.querySelector('span');
+      const span = findOne(navBtn, 'span');
       if (span) setLeafText(span, STUDIO_BRAND_NAME);
-      setAttr(navBtn, 'aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
+      setAttr(navBtn, ATTR_ARIA_LABEL, L('AGY Studio 设置', 'AGY Studio Settings'));
       if (!navBtn.__agyMagaBound) {
         navBtn.__agyMagaBound = true;
-        navBtn.addEventListener('click', () => {
+        bindEvent(navBtn, 'click', () => {
           if (drawerOpen) closeDrawer({ restore: false });
           requestAnimationFrame(() => syncNativeSettingsHost());
         });
@@ -433,10 +436,8 @@ export function createStudioSettingsRuntime({
     if (drawerOpen) return;
     const panel = getActiveEmbeddedPanel();
     disposeStalePageRoot(panel);
-    if (panel) {
-      renderInto(panel, 'page', true);
-    } else {
-      const rawPanel = document.getElementById(PANEL_ID);
+    if (panel) { renderInto(panel, 'page', true); } else {
+      const rawPanel = elementById(PANEL_ID);
       if (rawPanel?.querySelector?.(`#${ROOT_ID}`)) {
         clearTransientCredentials();
         unmountHostRoot(rawPanel);
@@ -447,8 +448,7 @@ export function createStudioSettingsRuntime({
   const onDocKeyDown = (e) => {
     if (e.key !== 'Escape') return;
     if (drawerOpen) {
-      e.preventDefault();
-      e.stopPropagation();
+      stopEvent(e);
       if (!popView('drawer')) closeDrawer({ restore: true });
       return;
     }
@@ -456,11 +456,7 @@ export function createStudioSettingsRuntime({
     if (panel && hosts.page.stack.length > 1) {
       const activeEl = document.activeElement;
       const inPage = panel.contains(e.target) || (activeEl && panel.contains(activeEl)) || !activeEl || activeEl === document.body;
-      if (inPage) {
-        e.preventDefault();
-        e.stopPropagation();
-        popView('page');
-      }
+      if (inPage) { stopEvent(e); popView('page'); }
     }
   };
 
@@ -468,10 +464,8 @@ export function createStudioSettingsRuntime({
     if (!drawerOpen) return;
     if (drawerEl?.contains(e.target)) return;
     if (e.target?.closest?.(`#${TRIGGER_ID}`)) return;
-    const toggleHit = e.target?.closest?.('button[data-testid="toggle-overview-panel"], button[data-testid="toggle-aux-sidebar"]');
-    if (toggleHit) {
-      closeDrawer({ restore: false });
-    }
+    const toggleHit = nearest(e.target, 'button[data-testid="toggle-overview-panel"], button[data-testid="toggle-aux-sidebar"]');
+    if (toggleHit) { closeDrawer({ restore: false }); }
   };
 
   const onGuidelinesUpdated = () => {
@@ -482,11 +476,11 @@ export function createStudioSettingsRuntime({
       loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', () => renderActiveHost(true), { force: true });
     }
   };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:guidelines-updated', onGuidelinesUpdated);
+  if (hasWindow() && isCallable(window.addEventListener)) {
+    bindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
   }
-  document.addEventListener('keydown', onDocKeyDown, true);
-  document.addEventListener('click', onDocClickCapture, true);
+  bindEvent(document, 'keydown', onDocKeyDown, true);
+  bindEvent(document, 'click', onDocClickCapture, true);
 
   const offPrefsSub = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
@@ -496,12 +490,12 @@ export function createStudioSettingsRuntime({
 
   function read(snapshot = null) {
     if (disposed) return null;
-    const curPath = snapshot ? snapshot.pathname : String(location.pathname || '');
-    const ov = snapshot ? snapshot.ovPanel : document.querySelector('[data-testid="overview-panel"]');
-    const customizeBtn = ov?.querySelector?.('button[data-testid="overview-panel-customize-trigger"]') || null;
-    const navWrap = document.getElementById(NAV_WRAP_ID);
+    const curPath = snapshot ? snapshot.pathname : asText(location.pathname);
+    const ov = snapshot ? snapshot.ovPanel : pageElement(SEL_OVERVIEW_PANEL);
+    const customizeBtn = findOne(ov, SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER) || null;
+    const navWrap = elementById(NAV_WRAP_ID);
     const activePanel = getActiveEmbeddedPanel();
-    const stalePanelRoot = Boolean(mountedPageRoot && (!activePanel || !activePanel.contains(mountedPageRoot) || !mountedPageRoot.isConnected)) || (!activePanel && Boolean(document.getElementById(PANEL_ID)?.querySelector?.(`#${ROOT_ID}`)));
+    const stalePanelRoot = Boolean(mountedPageRoot && (!activePanel || !activePanel.contains(mountedPageRoot) || !mountedPageRoot.isConnected)) || (!activePanel && Boolean(elementById(PANEL_ID)?.querySelector?.(`#${ROOT_ID}`)));
     const drawerTopPx = drawerOpen && drawerEl ? computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()) : -1;
     return { curPath, customizeBtn, navWrap, activePanel, stalePanelRoot, drawerTopPx };
   }
@@ -520,10 +514,7 @@ export function createStudioSettingsRuntime({
     if (nativeHost?.getSidebarRef() || plan.navWrap || plan.activePanel || plan.stalePanelRoot) syncNativeSettingsHost();
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (disposed) return; write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
@@ -537,20 +528,20 @@ export function createStudioSettingsRuntime({
     if (hosts.page.toastTimer) clearTimeout(hosts.page.toastTimer);
     clearTransientCredentials();
     stopUpdateStatusPolling(state);
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:guidelines-updated', onGuidelinesUpdated);
+    if (hasWindow() && isCallable(window.removeEventListener)) {
+      unbindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
     }
-    document.removeEventListener('keydown', onDocKeyDown, true);
-    document.removeEventListener('click', onDocClickCapture, true);
+    unbindEvent(document, 'keydown', onDocKeyDown, true);
+    unbindEvent(document, 'click', onDocClickCapture, true);
     syncOpen(false);
-    document.getElementById(TRIGGER_ID)?.remove();
-    const drawer = drawerEl || document.getElementById(DRAWER_ID);
+    elementById(TRIGGER_ID)?.remove();
+    const drawer = drawerEl || elementById(DRAWER_ID);
     drawer?.querySelector?.(`#${ROOT_ID}`)?.__agyMsDispose?.();
     drawer?.__agyMsDispose?.();
     drawer?.remove();
-    const panel = document.getElementById(PANEL_ID);
+    const panel = elementById(PANEL_ID);
     disposeRootEl(mountedPageRoot);
-    if (panel) { panel.removeAttribute('data-agy-maga-host'); unmountHostRoot(panel); panel.__agyMsDispose?.(); }
+    if (panel) { dropAttr(panel, ATTR_AGY_MAGA_HOST); unmountHostRoot(panel); panel.__agyMsDispose?.(); }
     nativeHost?.detachSettingsPanel();
   }
 
@@ -580,33 +571,32 @@ export function createSettingsHostModule(rt) {
     settingsStatsBtnWrap = null;
     const root = sb || null;
     if (!root) return;
-    root.removeAttribute('data-ag-stats-ready');
-    root.querySelectorAll('.ag-settings-subhdr-chev').forEach((el) => el.remove());
-    root
-      .querySelectorAll(
+    dropAttr(root, ATTR_AG_STATS_READY);
+    findAll(root, '.ag-settings-subhdr-chev').forEach((el) => el.remove());
+    findAll(root,
         '[data-ag-stats-hidden], [data-ag-stats-subhdr], [data-ag-stats-list], [data-ag-stats-open], [data-ag-stats-active], [data-ag-stats-passthrough]'
       )
       .forEach((el) => {
         if (el.__agStatsHandlers) {
-          el.removeEventListener('click', el.__agStatsHandlers.onClick);
-          el.removeEventListener('keydown', el.__agStatsHandlers.onKeyDown);
+          unbindEvent(el, 'click', el.__agStatsHandlers.onClick);
+          unbindEvent(el, 'keydown', el.__agStatsHandlers.onKeyDown);
           delete el.__agStatsHandlers;
         }
         delete el.__agStatsBound;
-        el.removeAttribute('data-ag-stats-hidden');
-        el.removeAttribute('data-ag-stats-subhdr');
-        el.removeAttribute('data-ag-stats-list');
-        el.removeAttribute('data-ag-stats-open');
-        el.removeAttribute('data-ag-stats-active');
-        el.removeAttribute('data-ag-stats-passthrough');
-        el.removeAttribute('role');
-        el.removeAttribute('tabindex');
-        el.removeAttribute('aria-expanded');
+        dropAttr(el, ATTR_AG_STATS_HIDDEN);
+        dropAttr(el, 'data-ag-stats-subhdr');
+        dropAttr(el, ATTR_AG_STATS_LIST);
+        dropAttr(el, 'data-ag-stats-open');
+        dropAttr(el, 'data-ag-stats-active');
+        dropAttr(el, ATTR_AG_STATS_PASSTHROUGH);
+        dropAttr(el, 'role');
+        dropAttr(el, 'tabindex');
+        dropAttr(el, ATTR_ARIA_EXPANDED);
       });
   }
 
   function syncSettingsStatsGroup(sb) {
-    const sidebar = sb || settingsSidebarRef || document.querySelector('[data-testid="settings-sidebar"]');
+    const sidebar = sb || settingsSidebarRef || pageElement(SEL_SETTINGS_SIDEBAR);
     if (!sidebar || rtState.disposed) return;
 
     let projHdr = null;
@@ -614,56 +604,45 @@ export function createSettingsHostModule(rt) {
     let unlinkedHdr = null;
     let unlinkedList = null;
 
-    for (const h2 of sidebar.querySelectorAll('h2')) {
+    for (const h2 of findAll(sidebar, 'h2')) {
       const txt = (h2.textContent || '').trim();
       const wrap = h2.parentElement;
       if (!wrap || wrap === sidebar) continue;
       if (!projHdr && /^(Projects|项目)$/i.test(txt)) {
-        wrap.removeAttribute('data-ag-stats-passthrough');
+        dropAttr(wrap, ATTR_AG_STATS_PASSTHROUGH);
         projHdr = wrap;
         const next = wrap.nextElementSibling;
-        if (next && !next.querySelector('h2')) {
-          next.removeAttribute('data-ag-stats-passthrough');
-          projList = next;
-        }
+        if (next && !findOne(next, 'h2')) { dropAttr(next, ATTR_AG_STATS_PASSTHROUGH); projList = next; }
       } else if (!unlinkedHdr && /^(Not in Project|Outside of Project|未关联项目)$/i.test(txt)) {
-        wrap.removeAttribute('data-ag-stats-passthrough');
+        dropAttr(wrap, ATTR_AG_STATS_PASSTHROUGH);
         unlinkedHdr = wrap;
         const next = wrap.nextElementSibling;
-        if (next && !next.querySelector('h2')) {
-          next.removeAttribute('data-ag-stats-passthrough');
-          unlinkedList = next;
-        }
+        if (next && !findOne(next, 'h2')) { dropAttr(next, ATTR_AG_STATS_PASSTHROUGH); unlinkedList = next; }
       } else {
-        wrap.setAttribute('data-ag-stats-passthrough', '1');
+        writeAttr(wrap, ATTR_AG_STATS_PASSTHROUGH, '1');
         const next = wrap.nextElementSibling;
-        if (next && !next.querySelector('h2')) next.setAttribute('data-ag-stats-passthrough', '1');
+        if (next && !findOne(next, 'h2')) writeAttr(next, ATTR_AG_STATS_PASSTHROUGH, '1');
       }
     }
 
     const firstAnchor = projHdr || unlinkedHdr;
-    if (!firstAnchor || !firstAnchor.parentElement) {
-      cleanupSettingsStatsGroup(sidebar);
-      return;
-    }
-    if (sidebar.getAttribute('data-ag-stats-ready') !== '1') {
-      sidebar.setAttribute('data-ag-stats-ready', '1');
-    }
+    if (!firstAnchor || !firstAnchor.parentElement) { cleanupSettingsStatsGroup(sidebar); return; }
+    if (readAttr(sidebar, ATTR_AG_STATS_READY) !== '1') { writeAttr(sidebar, ATTR_AG_STATS_READY, '1'); }
 
     const nativeNavBtn =
-      sidebar.querySelector('button[data-testid="settings-nav-item-Browser"]') ||
-      sidebar.querySelector('button[data-testid="settings-nav-item-Appearance"]') ||
-      sidebar.querySelector('button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])');
-    const navWrapCls = (nativeNavBtn && nativeNavBtn.parentElement && nativeNavBtn.parentElement.className) || 'relative group/nav-item mx-2';
+      findOne(sidebar, 'button[data-testid="settings-nav-item-Browser"]') ||
+      findOne(sidebar, SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE) ||
+      findOne(sidebar, SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS);
+    const navWrapCls = (nativeNavBtn?.parentElement?.className) || 'relative group/nav-item mx-2';
     const navBtnCls = nativeNavBtn
       ? (nativeNavBtn.className || '').replace(/\bbg-sidebar-secondary\b/g, 'hover:bg-sidebar-muted')
       : '';
 
     if (!settingsStatsBtnWrap || !settingsStatsBtnWrap.isConnected || settingsStatsBtnWrap.parentElement !== firstAnchor.parentElement) {
       if (settingsStatsBtnWrap && settingsStatsBtnWrap.parentNode) settingsStatsBtnWrap.remove();
-      const wrap = document.createElement('div');
+      const wrap = newElement('div');
       wrap.id = 'ag-settings-stats-wrap';
-      wrap.setAttribute('data-ag-i18n-ignore', '1');
+      writeAttr(wrap, ATTR_AG_I18N_IGNORE, '1');
       wrap.className = navWrapCls;
       const toggleBtn = h(
         'button',
@@ -674,12 +653,11 @@ export function createSettingsHostModule(rt) {
           className: `${navBtnCls} ag-settings-stats-toggle`,
           'aria-expanded': settingsStatsOpen ? 'true' : 'false',
         },
-        h('span', { className: 'transition-colors select-none truncate flex-1 ag-settings-stats-lbl' }, L('统计', 'Stats')),
+        classSpan(h, 'transition-colors select-none truncate flex-1 ag-settings-stats-lbl', null, L('统计', 'Stats')),
         h('span', { className: 'ag-settings-stats-chev', 'aria-hidden': 'true' }, iconChevronDown16(13, '1.5'))
       );
-      toggleBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
+      bindEvent(toggleBtn, 'click', (e) => {
+        stopEvent(e);
         settingsStatsOpen = !settingsStatsOpen;
         syncSettingsStatsGroup(sidebar);
       });
@@ -688,60 +666,55 @@ export function createSettingsHostModule(rt) {
       settingsStatsBtnWrap = wrap;
     }
 
-    const claudePaneOpen = sidebar.hasAttribute('data-ag-claude-nav-open');
-    const projHasActive = !claudePaneOpen && Boolean(projList && projList.querySelector('.bg-sidebar-secondary'));
-    const unlinkedHasActive = !claudePaneOpen && Boolean(unlinkedList && unlinkedList.querySelector('.bg-sidebar-secondary'));
+    const claudePaneOpen = hasAttr(sidebar, ATTR_AG_CLAUDE_NAV_OPEN);
+    const projHasActive = !claudePaneOpen && Boolean(projList && findOne(projList, '.bg-sidebar-secondary'));
+    const unlinkedHasActive = !claudePaneOpen && Boolean(unlinkedList && findOne(unlinkedList, '.bg-sidebar-secondary'));
 
-    const statsToggle = settingsStatsBtnWrap.querySelector('#ag-settings-stats-toggle');
+    const statsToggle = findOne(settingsStatsBtnWrap, '#ag-settings-stats-toggle');
     if (statsToggle) {
-      statsToggle.setAttribute('aria-expanded', settingsStatsOpen ? 'true' : 'false');
-      statsToggle.setAttribute('data-open', settingsStatsOpen ? 'true' : 'false');
-      statsToggle.classList.toggle('bg-sidebar-secondary', !settingsStatsOpen && (projHasActive || unlinkedHasActive));
-      const lbl = statsToggle.querySelector('.ag-settings-stats-lbl');
+      writeAttr(statsToggle, ATTR_ARIA_EXPANDED, settingsStatsOpen ? 'true' : 'false');
+      writeAttr(statsToggle, ATTR_OPEN, settingsStatsOpen ? 'true' : 'false');
+      statsToggle.classList.toggle(KEY_BG_SIDEBAR_SECONDARY, !settingsStatsOpen && (projHasActive || unlinkedHasActive));
+      const lbl = findOne(statsToggle, '.ag-settings-stats-lbl');
       if (lbl) setLeafText(lbl, L('统计', 'Stats'));
     }
 
     const bindSubHdr = (hdrEl, isOpen, hasActiveChild, onToggle) => {
       if (!hdrEl) return;
-      hdrEl.setAttribute('data-ag-stats-subhdr', '1');
-      hdrEl.setAttribute('data-ag-stats-open', isOpen ? 'true' : 'false');
-      hdrEl.setAttribute('data-ag-stats-active', !isOpen && hasActiveChild ? 'true' : 'false');
-      hdrEl.setAttribute('role', 'button');
-      hdrEl.setAttribute('tabindex', '0');
-      hdrEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-      if (!hdrEl.querySelector('.ag-settings-subhdr-chev')) {
+      writeAttr(hdrEl, 'data-ag-stats-subhdr', '1');
+      writeAttr(hdrEl, 'data-ag-stats-open', isOpen ? 'true' : 'false');
+      writeAttr(hdrEl, 'data-ag-stats-active', !isOpen && hasActiveChild ? 'true' : 'false');
+      writeAttr(hdrEl, 'role', 'button');
+      writeAttr(hdrEl, 'tabindex', '0');
+      writeAttr(hdrEl, ATTR_ARIA_EXPANDED, isOpen ? 'true' : 'false');
+      if (!findOne(hdrEl, '.ag-settings-subhdr-chev')) {
         const chev = h(
           'span',
           { className: 'ag-settings-subhdr-chev', 'data-ag-i18n-ignore': '1', 'aria-hidden': 'true' },
           iconChevronDown16(13, '1.5')
         );
-        hdrEl.appendChild(chev);
+        appendNode(hdrEl, chev);
       }
-      if (settingsStatsOpen) hdrEl.removeAttribute('data-ag-stats-hidden');
-      else hdrEl.setAttribute('data-ag-stats-hidden', '1');
+      if (settingsStatsOpen) dropAttr(hdrEl, ATTR_AG_STATS_HIDDEN);
+      else writeAttr(hdrEl, ATTR_AG_STATS_HIDDEN, '1');
       if (!hdrEl.__agStatsBound) {
         hdrEl.__agStatsBound = true;
         const onClick = (e) => {
-          if (e.target && e.target !== hdrEl && e.target.closest && e.target.closest('button, a, input, select')) {
+          if (e.target && e.target !== hdrEl && e.target.closest && nearest(e.target, 'button, a, input, select')) {
             return;
           }
-          e.preventDefault();
-          e.stopPropagation();
+          stopEvent(e);
           onToggle();
         };
         const onKeyDown = (e) => {
-          if (e.target && e.target !== hdrEl && e.target.closest && e.target.closest('button, a, input, select')) {
+          if (e.target && e.target !== hdrEl && e.target.closest && nearest(e.target, 'button, a, input, select')) {
             return;
           }
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            e.stopPropagation();
-            onToggle();
-          }
+          if (e.key === 'Enter' || e.key === ' ') { stopEvent(e); onToggle(); }
         };
         hdrEl.__agStatsHandlers = { onClick, onKeyDown };
-        hdrEl.addEventListener('click', onClick);
-        hdrEl.addEventListener('keydown', onKeyDown);
+        bindEvent(hdrEl, 'click', onClick);
+        bindEvent(hdrEl, 'keydown', onKeyDown);
       }
     };
 
@@ -750,9 +723,9 @@ export function createSettingsHostModule(rt) {
       syncSettingsStatsGroup(sidebar);
     });
     if (projList) {
-      projList.setAttribute('data-ag-stats-list', '1');
-      if (settingsStatsOpen && settingsStatsProjOpen) projList.removeAttribute('data-ag-stats-hidden');
-      else projList.setAttribute('data-ag-stats-hidden', '1');
+      writeAttr(projList, ATTR_AG_STATS_LIST, '1');
+      if (settingsStatsOpen && settingsStatsProjOpen) dropAttr(projList, ATTR_AG_STATS_HIDDEN);
+      else writeAttr(projList, ATTR_AG_STATS_HIDDEN, '1');
     }
 
     bindSubHdr(unlinkedHdr, settingsStatsUnlinkedOpen, unlinkedHasActive, () => {
@@ -760,28 +733,27 @@ export function createSettingsHostModule(rt) {
       syncSettingsStatsGroup(sidebar);
     });
     if (unlinkedList) {
-      unlinkedList.setAttribute('data-ag-stats-list', '1');
-      if (settingsStatsOpen && settingsStatsUnlinkedOpen) unlinkedList.removeAttribute('data-ag-stats-hidden');
-      else unlinkedList.setAttribute('data-ag-stats-hidden', '1');
+      writeAttr(unlinkedList, ATTR_AG_STATS_LIST, '1');
+      if (settingsStatsOpen && settingsStatsUnlinkedOpen) dropAttr(unlinkedList, ATTR_AG_STATS_HIDDEN);
+      else writeAttr(unlinkedList, ATTR_AG_STATS_HIDDEN, '1');
     }
   }
 
   function closeClaudeUxSettingsPane() {
-    if (settingsRightRef) settingsRightRef.removeAttribute('data-ag-claude-settings-open');
-    if (settingsSidebarRef) settingsSidebarRef.removeAttribute('data-ag-claude-nav-open');
+    if (settingsRightRef) dropAttr(settingsRightRef, ATTR_AG_CLAUDE_SETTINGS_OPEN);
+    if (settingsSidebarRef) dropAttr(settingsSidebarRef, ATTR_AG_CLAUDE_NAV_OPEN);
     if (settingsNavBtn) {
-      settingsNavBtn.classList.remove('bg-sidebar-secondary');
-      settingsNavBtn.removeAttribute('aria-current');
+      settingsNavBtn.classList.remove(KEY_BG_SIDEBAR_SECONDARY);
+      dropAttr(settingsNavBtn, ATTR_ARIA_CURRENT);
     }
     if (settingsPanelEl) settingsPanelEl.hidden = true;
   }
 
   function onNativeSettingsNavClick(e) {
     if (
-      e.target &&
-      e.target.closest &&
-      !e.target.closest('#ag-claude-ux-settings-nav, #ag-settings-stats-wrap, [data-ag-stats-subhdr="1"]') &&
-      e.target.closest('button')
+      e.target && e.target.closest &&
+      !nearest(e.target, '#ag-claude-ux-settings-nav, #ag-settings-stats-wrap, [data-ag-stats-subhdr="1"]') &&
+      nearest(e.target, 'button')
     ) {
       closeClaudeUxSettingsPane();
       requestAnimationFrame(() => syncSettingsStatsGroup());
@@ -790,42 +762,36 @@ export function createSettingsHostModule(rt) {
 
   function openClaudeUxSettingsPane() {
     if (!settingsSidebarRef || !settingsRightRef || !settingsNavBtn) return;
-    settingsSidebarRef.setAttribute('data-ag-claude-nav-open', 'true');
-    settingsRightRef.setAttribute('data-ag-claude-settings-open', 'true');
-    settingsNavBtn.classList.add('bg-sidebar-secondary');
-    settingsNavBtn.setAttribute('aria-current', 'page');
+    writeAttr(settingsSidebarRef, ATTR_AG_CLAUDE_NAV_OPEN, 'true');
+    writeAttr(settingsRightRef, ATTR_AG_CLAUDE_SETTINGS_OPEN, 'true');
+    settingsNavBtn.classList.add(KEY_BG_SIDEBAR_SECONDARY);
+    writeAttr(settingsNavBtn, ATTR_ARIA_CURRENT, 'page');
     syncSettingsStatsGroup(settingsSidebarRef);
 
     if (!settingsPanelEl || settingsPanelEl.parentElement !== settingsRightRef) {
       if (settingsPanelEl) settingsPanelEl.remove();
-      const panel = document.createElement('div');
+      const panel = newElement('div');
       panel.id = 'ag-claude-ux-settings-panel';
-      panel.setAttribute('data-ag-i18n-ignore', '1');
-      panel.setAttribute('role', 'region');
-      settingsRightRef.appendChild(panel);
+      writeAttr(panel, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(panel, 'role', 'region');
+      appendNode(settingsRightRef, panel);
       settingsPanelEl = panel;
     }
-    settingsPanelEl.setAttribute('aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
+    writeAttr(settingsPanelEl, ATTR_ARIA_LABEL, L('AGY Studio 设置', 'AGY Studio Settings'));
     settingsPanelEl.hidden = false;
     settingsRightRef.scrollTop = 0;
     rt.scheduleSync(['settings'], true);
   }
 
   function updateSettingsNavLabel() {
-    if (settingsNavBtn) {
-      setAttr(settingsNavBtn, 'aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
-    }
-    if (settingsPanelEl) {
-      settingsPanelEl.setAttribute('aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
-    }
+    if (settingsNavBtn) { setAttr(settingsNavBtn, ATTR_ARIA_LABEL, L('AGY Studio 设置', 'AGY Studio Settings')); }
+    if (settingsPanelEl) { writeAttr(settingsPanelEl, ATTR_ARIA_LABEL, L('AGY Studio 设置', 'AGY Studio Settings')); }
   }
 
   function detachSettingsPanel() {
     closeClaudeUxSettingsPane();
-    cleanupSettingsStatsGroup(settingsSidebarRef || document.querySelector('[data-testid="settings-sidebar"]'));
-    if (settingsSidebarRef) {
-      settingsSidebarRef.removeEventListener('click', onNativeSettingsNavClick, true);
-    }
+    cleanupSettingsStatsGroup(settingsSidebarRef || pageElement(SEL_SETTINGS_SIDEBAR));
+    if (settingsSidebarRef) { unbindEvent(settingsSidebarRef, 'click', onNativeSettingsNavClick, true); }
     if (settingsNavWrap && settingsNavWrap.parentNode) settingsNavWrap.remove();
     if (settingsPanelEl && settingsPanelEl.parentNode) settingsPanelEl.remove();
     settingsSidebarRef = null;
@@ -837,7 +803,7 @@ export function createSettingsHostModule(rt) {
 
   function reconcileSettingsPanel() {
     if (rtState.disposed) return;
-    const sb = document.querySelector('[data-testid="settings-sidebar"]');
+    const sb = pageElement(SEL_SETTINGS_SIDEBAR);
     if (!sb) {
       if (settingsSidebarRef || settingsStatsBtnWrap) {
         settingsStatsOpen = false;
@@ -850,30 +816,26 @@ export function createSettingsHostModule(rt) {
     if (settingsNavWrap && settingsNavWrap.isConnected && settingsSidebarRef === sb) {
       if (!settingsRightRef || !settingsRightRef.isConnected) {
         const splitRootLive =
-          sb.closest('[data-split-root="true"], [data-split-root]') ||
+          nearest(sb, SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT) ||
           (sb.parentElement && sb.parentElement.parentElement && sb.parentElement.parentElement.parentElement);
         const rightOuterLive =
-          splitRootLive && splitRootLive.children && splitRootLive.children.length >= 2
-            ? splitRootLive.children[splitRootLive.children.length - 1]
-            : null;
+          splitRootLive?.children?.length >= 2 ? splitRootLive.children[splitRootLive.children.length - 1] : null;
         const rightContentLive = (rightOuterLive && rightOuterLive.firstElementChild) || rightOuterLive;
         if (rightContentLive) settingsRightRef = rightContentLive;
       }
       syncSettingsStatsGroup(sb);
       return;
     }
-    if (settingsSidebarRef && settingsSidebarRef !== sb) {
-      detachSettingsPanel();
-    }
+    if (settingsSidebarRef && settingsSidebarRef !== sb) { detachSettingsPanel(); }
 
     const anchorBtn =
-      sb.querySelector('button[data-testid="settings-nav-item-Appearance"]') ||
-      sb.querySelector('button[data-testid="settings-nav-item-General"]') ||
-      sb.querySelector('button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])');
+      findOne(sb, SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE) ||
+      findOne(sb, 'button[data-testid="settings-nav-item-General"]') ||
+      findOne(sb, SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS);
     const splitRoot =
-      sb.closest('[data-split-root="true"], [data-split-root]') ||
+      nearest(sb, SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT) ||
       (sb.parentElement && sb.parentElement.parentElement && sb.parentElement.parentElement.parentElement);
-    const rightOuter = splitRoot && splitRoot.children && splitRoot.children.length >= 2 ? splitRoot.children[splitRoot.children.length - 1] : null;
+    const rightOuter = splitRoot?.children?.length >= 2 ? splitRoot.children[splitRoot.children.length - 1] : null;
     const rightContent = (rightOuter && rightOuter.firstElementChild) || rightOuter;
     if (!anchorBtn || !anchorBtn.parentElement || !anchorBtn.parentElement.parentElement || !rightContent) {
       syncSettingsStatsGroup(sb);
@@ -882,22 +844,22 @@ export function createSettingsHostModule(rt) {
 
     settingsSidebarRef = sb;
     settingsRightRef = rightContent;
-    const navWrap = document.createElement('div');
+    const navWrap = newElement('div');
     navWrap.id = 'ag-claude-ux-settings-nav';
-    navWrap.setAttribute('data-ag-i18n-ignore', '1');
+    writeAttr(navWrap, ATTR_AG_I18N_IGNORE, '1');
     navWrap.className = anchorBtn.parentElement.className || 'relative group/nav-item mx-2';
 
-    const btn = document.createElement('button');
+    const btn = newElement('button');
     btn.type = 'button';
-    btn.setAttribute('data-testid', 'settings-nav-item-ClaudeUX');
+    writeAttr(btn, ATTR_TESTID, 'settings-nav-item-ClaudeUX');
     btn.className = (anchorBtn.className || '').replace(/\bbg-sidebar-secondary\b/g, 'hover:bg-sidebar-muted');
-    setChildren(btn, h('span', { className: 'truncate' }, STUDIO_BRAND_NAME));
-    setAttr(btn, 'aria-label', L('AGY Studio 设置', 'AGY Studio Settings'));
-    btn.addEventListener('click', () => openClaudeUxSettingsPane());
-    navWrap.appendChild(btn);
+    setChildren(btn, classSpan(h, 'truncate', null, STUDIO_BRAND_NAME));
+    setAttr(btn, ATTR_ARIA_LABEL, L('AGY Studio 设置', 'AGY Studio Settings'));
+    bindEvent(btn, 'click', () => openClaudeUxSettingsPane());
+    appendNode(navWrap, btn);
 
     anchorBtn.parentElement.insertAdjacentElement('afterend', navWrap);
-    sb.addEventListener('click', onNativeSettingsNavClick, true);
+    bindEvent(sb, 'click', onNativeSettingsNavClick, true);
     settingsNavWrap = navWrap;
     settingsNavBtn = btn;
     syncSettingsStatsGroup(sb);

@@ -1,9 +1,19 @@
 /**
  * Long Code Block Folding & Sticky Headers for conversation step streams.
- * Pure-DOM (zero innerHTML/outerHTML) with descendant/text-length metric caching
+ * Pure-DOM with descendant/text-length metric caching
  * so streaming wrapper-div code blocks never freeze below the 40-line fold threshold.
  */
+import { isCallable } from '../../../studio/core/env.mjs';
+import { appendNode, bindEvent, dropAttr, findAll, findOne, hasAttr, nearest, newElement, pageElements, readAttr, rectOf, stopEvent, writeAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_LABEL, SEL_AGENT_RESPONSE } from '../../../studio/core/dom.mjs';
 import { svgEl } from '../../../studio/shared/dom-kit.mjs';
+
+const ATTR_AG_CODE_COLLAPSED = 'data-ag-code-collapsed';
+const ATTR_AG_CODE_LONG = 'data-ag-code-long';
+const ATTR_AG_CODE_WRAP = 'data-ag-code-wrap';
+const SEL_AG_CODE_WRAP = '[data-ag-code-wrap]';
+const SEL_SCOPE_DIV_P_3_DIV_CODE_BLOCK = ':scope > div.p-3 > div.code-block';
+const UI_AG_CODE_FOLD_BAR = 'ag-code-fold-bar';
+
 
 const CODE_FOLD_MIN_LINES = 40;
 const CODE_FOLD_KEYS_MAX = 300;
@@ -13,10 +23,7 @@ function createCodeFoldChevronSvg() {
     'svg',
     { width: '14', height: '14', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
     svgEl('path', {
-      d: 'M4 6L8 10L12 6',
-      stroke: 'currentColor',
-      'stroke-width': '1.6',
-      'stroke-linecap': 'round',
+      d: 'M4 6L8 10L12 6', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
     })
   );
@@ -33,7 +40,7 @@ function hashTextFnv1a(str) {
 
 function findNativeCodeBlocks() {
   const blocks = [];
-  const codeEls = document.querySelectorAll('div.code-block');
+  const codeEls = pageElements('div.code-block');
   for (const codeEl of codeEls) {
     if (codeEl.classList.contains('overflow-y-auto')) continue;
     const body = codeEl.parentElement;
@@ -60,7 +67,7 @@ function findCodeBlockScrollContainer(el) {
 }
 
 export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
-  const hasDomInvalidatorFn = typeof hasDomInvalidator === 'function' ? hasDomInvalidator : () => false;
+  const hasDomInvalidatorFn = isCallable(hasDomInvalidator) ? hasDomInvalidator : () => false;
   const codeFoldUserState = new Map();
   let codeBlockMetricCache = new WeakMap();
 
@@ -74,31 +81,20 @@ export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
     const cached = codeBlockMetricCache.get(codeEl);
     const trustInvalidator = Boolean(hasDomInvalidatorFn() && !isActive);
     const baseMatch = Boolean(
-      cached &&
-        cached.lang === lang &&
-        cached.childCount === childCount &&
-        cached.firstNode === firstNode &&
+      cached && cached.lang === lang && cached.childCount === childCount && cached.firstNode === firstNode &&
         cached.lastNode === lastNode
     );
     if (
-      trustInvalidator &&
-      baseMatch &&
+      trustInvalidator && baseMatch &&
       (cached.descCount > 0 || (firstNode && firstNode.nodeType === 3 && firstNode.nodeValue === cached.singleText) || (childCount === 0 && cached.textLen === 0))
-    ) {
-      return cached;
-    }
+    ) { return cached; }
     const descCount = codeEl.getElementsByTagName ? codeEl.getElementsByTagName('*').length : 0;
     const textLen = (codeEl.textContent || '').length;
     if (
-      !trustInvalidator &&
-      baseMatch &&
-      cached.descCount === descCount &&
-      cached.textLen === textLen &&
+      !trustInvalidator && baseMatch && cached.descCount === descCount && cached.textLen === textLen &&
       (descCount > 0 || (firstNode && firstNode.nodeType === 3 && firstNode.nodeValue === cached.singleText))
-    ) {
-      return cached;
-    }
-    const lineNodes = codeEl.querySelectorAll('.code-line');
+    ) { return cached; }
+    const lineNodes = findAll(codeEl, '.code-line');
     const txt = codeEl.textContent || '';
     const lines = lineNodes.length > 0 ? lineNodes.length : txt ? txt.split('\n').length : 0;
     const key = `${lang}|${txt.length}|${hashTextFnv1a(txt)}`;
@@ -126,38 +122,33 @@ export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
   }
 
   function onCodeFoldClick(e) {
-    e.preventDefault();
-    e.stopPropagation();
+    stopEvent(e);
     const trigger = e.currentTarget;
-    const wrap = trigger && trigger.closest ? trigger.closest('[data-ag-code-wrap]') : null;
+    const wrap = trigger && trigger.closest ? nearest(trigger, SEL_AG_CODE_WRAP) : null;
     if (wrap) toggleCodeFold(wrap);
   }
 
   function syncSingleCodeBlock(wrap, header, codeEl, opts = undefined) {
     if (!wrap || !header || !codeEl) return;
-    if (wrap.getAttribute('data-ag-code-wrap') !== 'true') {
-      wrap.setAttribute('data-ag-code-wrap', 'true');
-    }
+    if (readAttr(wrap, ATTR_AG_CODE_WRAP) !== 'true') { writeAttr(wrap, ATTR_AG_CODE_WRAP, 'true'); }
     const { lines, key } = getCodeBlockMetrics(header, codeEl, opts);
     if (lines >= CODE_FOLD_MIN_LINES) {
-      if (wrap.getAttribute('data-ag-code-long') !== 'true') {
-        wrap.setAttribute('data-ag-code-long', 'true');
-      }
+      if (readAttr(wrap, ATTR_AG_CODE_LONG) !== 'true') { writeAttr(wrap, ATTR_AG_CODE_LONG, 'true'); }
       const collapsed = codeFoldUserState.get(key) !== 'expanded';
       const nextAttr = collapsed ? 'true' : 'false';
-      if (wrap.getAttribute('data-ag-code-collapsed') !== nextAttr) {
-        wrap.setAttribute('data-ag-code-collapsed', nextAttr);
+      if (readAttr(wrap, ATTR_AG_CODE_COLLAPSED) !== nextAttr) {
+        writeAttr(wrap, ATTR_AG_CODE_COLLAPSED, nextAttr);
       }
 
-      let toggleBtn = header.querySelector('.ag-code-fold-toggle');
+      let toggleBtn = findOne(header, '.ag-code-fold-toggle');
       if (!toggleBtn) {
-        toggleBtn = document.createElement('button');
+        toggleBtn = newElement('button');
         toggleBtn.type = 'button';
         toggleBtn.className =
           'ag-code-fold-toggle appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground transition-colors';
-        toggleBtn.setAttribute('data-ag-i18n-ignore', '1');
-        toggleBtn.appendChild(createCodeFoldChevronSvg());
-        toggleBtn.addEventListener('click', onCodeFoldClick);
+        writeAttr(toggleBtn, ATTR_AG_I18N_IGNORE, '1');
+        appendNode(toggleBtn, createCodeFoldChevronSvg());
+        bindEvent(toggleBtn, 'click', onCodeFoldClick);
         const btnGroup =
           header.lastElementChild && header.lastElementChild !== header.firstElementChild
             ? header.lastElementChild
@@ -165,59 +156,48 @@ export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
         btnGroup.insertBefore(toggleBtn, btnGroup.firstChild);
       }
       const toggleLabel = collapsed ? L('展开代码', 'Expand code') : L('收起代码', 'Collapse code');
-      if (toggleBtn.getAttribute('aria-label') !== toggleLabel) {
-        toggleBtn.setAttribute('aria-label', toggleLabel);
-      }
-      if (toggleBtn.getAttribute('title') !== toggleLabel) {
-        toggleBtn.setAttribute('title', toggleLabel);
-      }
+      if (readAttr(toggleBtn, ATTR_ARIA_LABEL) !== toggleLabel) { writeAttr(toggleBtn, ATTR_ARIA_LABEL, toggleLabel); }
+      if (readAttr(toggleBtn, 'title') !== toggleLabel) { writeAttr(toggleBtn, 'title', toggleLabel); }
 
       let bar = null;
       for (const ch of wrap.children) {
-        if (ch.classList && ch.classList.contains('ag-code-fold-bar')) {
-          bar = ch;
-          break;
-        }
+        if (ch.classList && ch.classList.contains(UI_AG_CODE_FOLD_BAR)) { bar = ch; break; }
       }
       if (!bar) {
-        bar = document.createElement('button');
+        bar = newElement('button');
         bar.type = 'button';
-        bar.className = 'ag-code-fold-bar';
-        bar.setAttribute('data-ag-i18n-ignore', '1');
-        bar.addEventListener('click', onCodeFoldClick);
-        wrap.appendChild(bar);
+        bar.className = UI_AG_CODE_FOLD_BAR;
+        writeAttr(bar, ATTR_AG_I18N_IGNORE, '1');
+        bindEvent(bar, 'click', onCodeFoldClick);
+        appendNode(wrap, bar);
       }
       const barText = collapsed
         ? L(`展开全部 · 共 ${lines} 行`, `Show all ${lines} lines`)
         : L('收起代码', 'Collapse code');
-      if (bar.textContent !== barText) {
-        bar.textContent = barText;
-      }
+      if (bar.textContent !== barText) { bar.textContent = barText; }
     } else {
-      if (wrap.hasAttribute('data-ag-code-long')) wrap.removeAttribute('data-ag-code-long');
-      if (wrap.hasAttribute('data-ag-code-collapsed')) wrap.removeAttribute('data-ag-code-collapsed');
-      header.querySelectorAll('.ag-code-fold-toggle').forEach((n) => n.remove());
+      if (hasAttr(wrap, ATTR_AG_CODE_LONG)) dropAttr(wrap, ATTR_AG_CODE_LONG);
+      if (hasAttr(wrap, ATTR_AG_CODE_COLLAPSED)) dropAttr(wrap, ATTR_AG_CODE_COLLAPSED);
+      findAll(header, '.ag-code-fold-toggle').forEach((n) => n.remove());
       for (const ch of Array.from(wrap.children)) {
-        if (ch.classList && ch.classList.contains('ag-code-fold-bar')) ch.remove();
+        if (ch.classList && ch.classList.contains(UI_AG_CODE_FOLD_BAR)) ch.remove();
       }
     }
   }
 
   function toggleCodeFold(wrap) {
     const header = wrap.firstElementChild;
-    const codeEl = wrap.querySelector(':scope > div.p-3 > div.code-block');
+    const codeEl = findOne(wrap, SEL_SCOPE_DIV_P_3_DIV_CODE_BLOCK);
     if (!header || !codeEl) return;
     const { key } = getCodeBlockMetrics(header, codeEl);
-    const nextCollapsed = wrap.getAttribute('data-ag-code-collapsed') !== 'true';
+    const nextCollapsed = readAttr(wrap, ATTR_AG_CODE_COLLAPSED) !== 'true';
     rememberCodeFoldState(key, nextCollapsed ? 'collapsed' : 'expanded');
     syncSingleCodeBlock(wrap, header, codeEl);
     if (nextCollapsed) {
       try {
         const scroller = findCodeBlockScrollContainer(wrap);
-        const minTop = scroller ? scroller.getBoundingClientRect().top : 0;
-        if (wrap.getBoundingClientRect().top < minTop) {
-          wrap.scrollIntoView({ block: 'start', behavior: 'auto' });
-        }
+        const minTop = scroller ? rectOf(scroller).top : 0;
+        if (rectOf(wrap).top < minTop) { wrap.scrollIntoView({ block: 'start', behavior: 'auto' }); }
       } catch {}
     }
   }
@@ -226,7 +206,7 @@ export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
     if (!FEAT.codeFold) return;
     const hasActiveTurns = Boolean(activeLastTurns && activeLastTurns.size);
     for (const { wrap, header, codeEl } of findNativeCodeBlocks()) {
-      const isActive = Boolean(hasActiveTurns && activeLastTurns.has(wrap.closest?.('[data-testid="agent-response"]')));
+      const isActive = Boolean(hasActiveTurns && activeLastTurns.has(nearest(wrap, SEL_AGENT_RESPONSE)));
       syncSingleCodeBlock(wrap, header, codeEl, { isActive });
     }
   }
@@ -234,32 +214,24 @@ export function createCodeFoldController({ FEAT, L, hasDomInvalidator }) {
   function invalidateCodeBlock(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
     if (!el || !el.closest) return;
-    const codeEl = el.closest('div.code-block');
-    if (codeEl) {
-      codeBlockMetricCache.delete(codeEl);
-      return;
-    }
-    const wrap = el.closest('[data-ag-code-wrap]');
+    const codeEl = nearest(el, 'div.code-block');
+    if (codeEl) { codeBlockMetricCache.delete(codeEl); return; }
+    const wrap = nearest(el, SEL_AG_CODE_WRAP);
     if (wrap) {
-      const inner = wrap.querySelector?.(':scope > div.p-3 > div.code-block');
+      const inner = findOne(wrap, SEL_SCOPE_DIV_P_3_DIV_CODE_BLOCK);
       if (inner) codeBlockMetricCache.delete(inner);
     }
   }
 
   function teardownCodeBlocks() {
     codeBlockMetricCache = new WeakMap();
-    document.querySelectorAll('[data-ag-code-wrap]').forEach((wrap) => {
-      wrap.removeAttribute('data-ag-code-wrap');
-      wrap.removeAttribute('data-ag-code-long');
-      wrap.removeAttribute('data-ag-code-collapsed');
+    pageElements(SEL_AG_CODE_WRAP).forEach((wrap) => {
+      dropAttr(wrap, ATTR_AG_CODE_WRAP);
+      dropAttr(wrap, ATTR_AG_CODE_LONG);
+      dropAttr(wrap, ATTR_AG_CODE_COLLAPSED);
     });
-    document.querySelectorAll('.ag-code-fold-toggle, .ag-code-fold-bar').forEach((el) => el.remove());
+    pageElements('.ag-code-fold-toggle, .ag-code-fold-bar').forEach((el) => el.remove());
   }
 
-  return {
-    getCodeBlockMetrics,
-    syncCodeBlocks,
-    invalidateCodeBlock,
-    teardownCodeBlocks,
-  };
+  return { getCodeBlockMetrics, syncCodeBlocks, invalidateCodeBlock, teardownCodeBlocks };
 }

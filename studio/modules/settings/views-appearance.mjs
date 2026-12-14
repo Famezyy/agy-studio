@@ -1,12 +1,9 @@
 /**
  * Pure-DOM Desktop Appearance Studio Settings Sub-view (`views-appearance.mjs`).
  */
+import { actionButton, classDiv, UI_AGY_MS_ROW_DESC, UI_AGY_MS_ROW_TITLE } from '../../core/dom.mjs';
 import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
-import {
-  APPEARANCE_ACCENT_PRESETS,
-  APPEARANCE_RADIUS_OPTIONS,
-  APPEARANCE_WALLPAPER_PRESETS,
-} from './constants.mjs';
+import { APPEARANCE_ACCENT_PRESETS, APPEARANCE_RADIUS_OPTIONS, APPEARANCE_WALLPAPER_PRESETS } from './constants.mjs';
 import { renderActionBtn, renderNote, renderSectionL, renderSegRowL, renderTools } from './ui-primitives.mjs';
 
 const SLIDER_SPECS = [
@@ -42,7 +39,7 @@ export function getAppearanceEntrySummary(p, L) {
 
 export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
   const el = (tag, attrs, ...children) => h(tag, attrs ? { doc, ...attrs } : { doc }, ...children);
-  const div = (className, ...children) => el('div', { className }, ...children);
+  const div = (className, ...children) => classDiv(el, className, null, ...children);
   const span = (className, ...children) => el('span', className ? { className } : null, ...children);
   const actionBtn = (action, label, cls = '', extra = {}) => renderActionBtn(action, label, cls, extra, doc);
   const section = (zh, en, children) => renderSectionL(L, zh, en, children, '', doc);
@@ -57,14 +54,10 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
   const activeThumb = wp !== 'none' ? thumbs[wp] || appearance?.getCachedDataUrl?.(wp) || '' : '';
 
   const renderTile = (id, label, img) =>
-    el(
-      'button',
-      { type: 'button', className: 'agy-ap-tile', role: 'radio', tabIndex: wp === id ? 0 : -1, 'data-ms-wp': id, 'aria-checked': wp === id },
+    actionButton(el, { className: 'agy-ap-tile', role: 'radio', tabIndex: wp === id ? 0 : -1, 'data-ms-wp': id, 'aria-checked': wp === id },
       id === 'none'
         ? el('span', { className: 'agy-ap-tile-solid', 'aria-hidden': true })
-        : img
-          ? el('img', { className: 'agy-ap-tile-img', src: img, alt: '', 'aria-hidden': true })
-          : null,
+        : img ? el('img', { className: 'agy-ap-tile-img', src: img, alt: '', 'aria-hidden': true }) : null,
       span('agy-ap-tile-label', label)
     );
 
@@ -102,9 +95,9 @@ export function renderL3AppearanceStudio(p, { state, appearance, L, doc }) {
     const val = p?.[key] ?? defVal, title = L(zhT, enT);
     return div(
       'agy-ap-slider-row',
-      div('agy-ap-slider-head', span('agy-ms-row-title', title), el('span', { className: 'agy-ap-slider-val', 'data-ms-ap-val': key }, `${val}${unit}`)),
+      div('agy-ap-slider-head', span(UI_AGY_MS_ROW_TITLE, title), el('span', { className: 'agy-ap-slider-val', 'data-ms-ap-val': key }, `${val}${unit}`)),
       el('input', { type: 'range', className: 'agy-ap-range', min, max, step: 1, value: val, 'data-ms-ap-range': key, 'data-ms-ap-unit': unit, 'aria-label': title }),
-      div('agy-ms-row-desc', L(zhD, enD))
+      div(UI_AGY_MS_ROW_DESC, L(zhD, enD))
     );
   });
 

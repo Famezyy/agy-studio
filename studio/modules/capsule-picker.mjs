@@ -4,8 +4,12 @@
  * matching the Context and Speed pills in both Light and Dark modes.
  */
 
-import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
-import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
+import { markOwn, setAttr, setLeafText, setStyle, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, nearest, newElement, pageElement, pageElements, readAttr, rectOf, writeAttr, ATTR_AGY_DOCK_TIER, ATTR_AGY_HAS_ROW2, ATTR_AGY_MODEL_WRAP, ATTR_AGY_PICKER_HOST, ATTR_AG_I18N_IGNORE, ATTR_AG_UX_LANG, ATTR_ARIA_DISABLED, ATTR_ARIA_HIDDEN, ATTR_ARIA_LABEL, ATTR_DECK_MODEL_BUBBLE, ATTR_DOCK_TIER, ATTR_NO_DRAG, SEL_AGENT_INPUT_BOX, SEL_AGY_COMPOSER_FOOTER, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, SEL_CONVERSATION_VIEW, SEL_SIDE_PANEL_COMPOSER_SUBAGENT_TAB_COMPOSER, SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER, UI_AGY_CAPSULE_PICKER_HOST } from '../core/dom.mjs';
+import { getActiveRouteCid, isZhUi, asText, isCallable, isString, trimText } from '../core/env.mjs';
+
+const SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE = 'button[data-ag-pd-model-trigger="true"]';
+const SEL_BUTTON_DECK_MODEL_BUBBLE = 'button[data-deck-model-bubble]';
+
 
 export function buildPickerShadowCss({ effortBarCss, agentEntryCss }) {
   return `
@@ -518,7 +522,7 @@ ${agentEntryCss}
 }
 
 export function shortenModelName(name, isZh = false) {
-  const raw = String(name || '').trim();
+  const raw = trimText(name);
   if (!raw) return 'Model';
   if (/^orchestrator$/i.test(raw)) return isZh ? '路由' : 'Orch';
   const stripped = raw
@@ -531,7 +535,7 @@ export function shortenModelName(name, isZh = false) {
 }
 
 export function shortenEffortBadge(effortText) {
-  const raw = String(effortText || '').trim();
+  const raw = trimText(effortText);
   if (!raw) return '';
   return raw
     .replace(/^(?:Google\s+)?Gemini\s+(?:v?\d+(?:\.\d+)?\s+)?/i, '')
@@ -549,20 +553,12 @@ export function shortenEffortBadge(effortText) {
  * Relies on vendored agy-capsule helpers already in scope inside the bundle.
  */
 export function createCapsulePickerRuntime({
-  kernel,
-  prefs,
-  studioPrefs,
-  labelsByLang,
-  shadowCss,
-  syncModelPicker,
-  effortEffects,
-  motionThemes,
-  shortenModelName,
+  kernel, prefs, studioPrefs, labelsByLang, shadowCss, syncModelPicker, effortEffects, motionThemes, shortenModelName,
   shortenEffortBadge,
 }) {
-  const HOST_ID = 'agy-capsule-picker-host';
-  const HOST_ATTR = 'data-agy-picker-host';
-  const MODEL_WRAP_ATTR = 'data-agy-model-wrap';
+  const HOST_ID = UI_AGY_CAPSULE_PICKER_HOST;
+  const HOST_ATTR = ATTR_AGY_PICKER_HOST;
+  const MODEL_WRAP_ATTR = ATTR_AGY_MODEL_WRAP;
   const NATIVE_STYLE_ID = 'agy-capsule-picker-native-layout';
   const EFFORT_STORAGE_KEY = 'agy-capsule.effort-bar.v1';
   const NATIVE_STYLE_CSS = [
@@ -585,7 +581,7 @@ export function createCapsulePickerRuntime({
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
     for (const inst of instances.values()) inst.dirty = true;
-    if (typeof lastScheduleParent === 'function') lastScheduleParent();
+    if (isCallable(lastScheduleParent)) lastScheduleParent();
   });
 
   function isQuickVis(n) {
@@ -596,7 +592,7 @@ export function createCapsulePickerRuntime({
     if (!el || !el.isConnected || el.hidden || el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
     const p = el.parentElement;
     if (p && (p.hidden || p.style?.display === 'none' || p.style?.visibility === 'hidden')) return false;
-    const row2 = p?.getAttribute?.('data-agy-has-row2') === 'true';
+    const row2 = readAttr(p, ATTR_AGY_HAS_ROW2) === 'true';
     const inst = instances.get(el);
     if (inst?.hostEl?.isConnected && inst.visibleVerified && (!curRoute || inst.lastRoute === curRoute)) {
       if ((row2 ? p : el).offsetParent !== null || (!row2 && p?.offsetParent !== null)) return true;
@@ -608,88 +604,68 @@ export function createCapsulePickerRuntime({
         ? p
         : el;
     if (!isQuickVis(box)) return false;
-    const r = box.getBoundingClientRect();
+    const r = rectOf(box);
     const ok = !(Math.min(r.bottom, innerHeight) <= Math.max(r.top, 0) || Math.min(r.right, innerWidth) <= Math.max(r.left, 0));
     if (ok && inst) inst.visibleVerified = true;
     return ok;
   }
 
   function findEligibleFooterLefts(curRoute = '') {
-    const excluded = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
+    const excluded = SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER;
     const results = [];
-    for (const el of document.querySelectorAll('.agy-composer-footer > div:first-child')) {
-      if (el.closest(excluded)) continue;
-      if (!el.querySelector('button[data-testid="model-selector-trigger"]')) continue;
+    for (const el of pageElements('.agy-composer-footer > div:first-child')) {
+      if (nearest(el, excluded)) continue;
+      if (!findOne(el, SEL_BUTTON_MODEL_SELECTOR_TRIGGER)) continue;
       if (!isFooterLeftVisible(el, curRoute)) continue;
-      const isSide = Boolean(el.closest('[data-side-panel-composer], [data-testid="subagent-tab-composer"]'));
-      const view = el.closest('[data-testid="conversation-view"]');
-      if (!isSide && !view && !el.closest('[data-testid="agent-input-box"]')?.closest('[data-media-drop-scope]')) continue;
+      const isSide = Boolean(nearest(el, SEL_SIDE_PANEL_COMPOSER_SUBAGENT_TAB_COMPOSER));
+      const view = nearest(el, SEL_CONVERSATION_VIEW);
+      if (!isSide && !view && !nearest(nearest(el, SEL_AGENT_INPUT_BOX), '[data-media-drop-scope]')) continue;
       results.push({ el, isSide, isProjectDetail: false });
     }
-    const pdRight = document.querySelector('#ag-claude-projects-view[data-open="true"] .ag-pd-composer-right');
-    if (pdRight && pdRight.querySelector('button[data-ag-pd-model-trigger="true"]') && isQuickVis(pdRight)) {
+    const pdRight = pageElement('#ag-claude-projects-view[data-open="true"] .ag-pd-composer-right');
+    if (pdRight && findOne(pdRight, SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE) && isQuickVis(pdRight)) {
       results.push({ el: pdRight, isSide: false, isProjectDetail: true });
     }
     return results;
   }
 
   function ensureNativeStyle() {
-    let style = document.getElementById(NATIVE_STYLE_ID);
+    let style = elementById(NATIVE_STYLE_ID);
     if (!style) {
-      style = document.createElement('style');
+      style = newElement('style');
       style.id = NATIVE_STYLE_ID;
-      document.head.appendChild(style);
+      appendNode(document.head, style);
     }
-    if (style.textContent !== NATIVE_STYLE_CSS) {
-      style.textContent = NATIVE_STYLE_CSS;
-    }
+    if (style.textContent !== NATIVE_STYLE_CSS) { style.textContent = NATIVE_STYLE_CSS; }
   }
 
   function teardownInstance(footerLeft) {
     const inst = instances.get(footerLeft);
     if (!inst) return;
     instances.delete(footerLeft);
-    if (inst.stopObservingTrigger) {
-      try { inst.stopObservingTrigger(); } catch {}
-    }
-    if (inst.rootEl && inst.rootEl._modelPicker) {
-      try { inst.rootEl._modelPicker.dispose(); } catch {}
-    }
-    if (inst.hostEl) {
-      try { inst.hostEl.remove(); } catch {}
-    }
+    if (inst.stopObservingTrigger) { try { inst.stopObservingTrigger(); } catch {} }
+    if (inst.rootEl && inst.rootEl._modelPicker) { try { inst.rootEl._modelPicker.dispose(); } catch {} }
+    if (inst.hostEl) { try { inst.hostEl.remove(); } catch {} }
     if (inst.modelWrap && inst.modelWrap.removeAttribute) {
-      try { inst.modelWrap.removeAttribute(MODEL_WRAP_ATTR); } catch {}
+      try { dropAttr(inst.modelWrap, MODEL_WRAP_ATTR); } catch {}
     }
     if (footerLeft && footerLeft.isConnected) {
-      footerLeft.querySelectorAll('button[data-deck-model-bubble]').forEach((b) => {
-        b.removeAttribute('data-deck-model-bubble');
-      });
-      footerLeft.querySelectorAll(`[${MODEL_WRAP_ATTR}]`).forEach((w) => {
-        w.removeAttribute(MODEL_WRAP_ATTR);
-      });
+      findAll(footerLeft, SEL_BUTTON_DECK_MODEL_BUBBLE).forEach((b) => { dropAttr(b, ATTR_DECK_MODEL_BUBBLE); });
+      findAll(footerLeft, `[${MODEL_WRAP_ATTR}]`).forEach((w) => { dropAttr(w, MODEL_WRAP_ATTR); });
     }
   }
 
   function teardownAll() {
-    for (const footerLeft of Array.from(instances.keys())) {
-      teardownInstance(footerLeft);
-    }
-    document.querySelectorAll(`[${HOST_ATTR}="1"], #${HOST_ID}`).forEach((n) => {
-      try { n.remove(); } catch {}
-    });
-    document.querySelectorAll('button[data-deck-model-bubble]').forEach((b) => {
-      b.removeAttribute('data-deck-model-bubble');
-    });
-    document.querySelectorAll(`[${MODEL_WRAP_ATTR}]`).forEach((w) => {
-      w.removeAttribute(MODEL_WRAP_ATTR);
-    });
+    for (const footerLeft of Array.from(instances.keys())) { teardownInstance(footerLeft); }
+    pageElements(`[${HOST_ATTR}="1"], #${HOST_ID}`).forEach((n) => { try { n.remove(); } catch {} });
+    pageElements(SEL_BUTTON_DECK_MODEL_BUBBLE).forEach((b) => { dropAttr(b, ATTR_DECK_MODEL_BUBBLE); });
+    pageElements(`[${MODEL_WRAP_ATTR}]`).forEach((w) => { dropAttr(w, MODEL_WRAP_ATTR); });
   }
 
   function ensureHostFor(footerLeft, isSide, isProjectDetail = false) {
     const trigger =
-      footerLeft.querySelector('button[data-testid="model-selector-trigger"]') ||
-      footerLeft.querySelector('button[data-ag-pd-model-trigger="true"]');
+      findOne(footerLeft, SEL_BUTTON_MODEL_SELECTOR_TRIGGER) ||
+      findOne(footerLeft, SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE);
     if (!trigger) return null;
 
     let modelWrap = trigger;
@@ -700,33 +676,28 @@ export function createCapsulePickerRuntime({
 
     let inst = instances.get(footerLeft);
     if (!inst || !inst.hostEl || !inst.hostEl.isConnected) {
-      const existing = footerLeft.querySelector(`:scope > [${HOST_ATTR}="1"]`);
+      const existing = findOne(footerLeft, `:scope > [${HOST_ATTR}="1"]`);
       let hostEl = existing;
       let rootEl = existing?.shadowRoot?.getElementById('deck-metrics-strip') || null;
       if (!hostEl) {
-        hostEl = document.createElement('span');
-        if (!isSide && !isProjectDetail && !document.getElementById(HOST_ID)) hostEl.id = HOST_ID;
+        hostEl = newElement('span');
+        if (!isSide && !isProjectDetail && !elementById(HOST_ID)) hostEl.id = HOST_ID;
         markOwn(hostEl);
         setAttr(hostEl, HOST_ATTR, '1');
         if (isProjectDetail) setAttr(hostEl, 'data-agy-pd-picker-host', '1');
-        setAttr(hostEl, 'data-ag-i18n-ignore', '1');
-        setAttr(hostEl, 'data-no-drag', '');
+        setAttr(hostEl, ATTR_AG_I18N_IGNORE, '1');
+        setAttr(hostEl, ATTR_NO_DRAG, '');
         hostEl.style.display = 'contents';
-        const markDirty = () => {
-          const cur = instances.get(hostEl.parentElement);
-          if (cur) cur.dirty = true;
-        };
-        hostEl.addEventListener('pointerdown', markDirty, true);
-        hostEl.addEventListener('focusin', markDirty, true);
+        const markDirty = () => { const cur = instances.get(hostEl.parentElement); if (cur) cur.dirty = true; };
+        bindEvent(hostEl, 'pointerdown', markDirty, true);
+        bindEvent(hostEl, 'focusin', markDirty, true);
         const shadow = hostEl.attachShadow({ mode: 'open' });
-        const style = document.createElement('style');
+        const style = newElement('style');
         style.textContent = shadowCss;
-        rootEl = document.createElement('div');
+        rootEl = newElement('div');
         rootEl.id = 'deck-metrics-strip';
         shadow.append(style, rootEl);
-      } else {
-        markOwn(hostEl);
-      }
+      } else { markOwn(hostEl); }
       inst = {
         hostEl,
         rootEl,
@@ -745,96 +716,81 @@ export function createCapsulePickerRuntime({
     }
 
     if (modelWrap) {
-      if (modelWrap.getAttribute(MODEL_WRAP_ATTR) !== '1') {
-        modelWrap.setAttribute(MODEL_WRAP_ATTR, '1');
-      }
+      if (readAttr(modelWrap, MODEL_WRAP_ATTR) !== '1') { writeAttr(modelWrap, MODEL_WRAP_ATTR, '1'); }
       inst.modelWrap = modelWrap;
       if (inst.hostEl.parentElement !== footerLeft || inst.hostEl.nextElementSibling !== modelWrap) {
         modelWrap.insertAdjacentElement('beforebegin', inst.hostEl);
       }
-    } else if (inst.hostEl.parentElement !== footerLeft) {
-      footerLeft.appendChild(inst.hostEl);
-    }
+    } else if (inst.hostEl.parentElement !== footerLeft) { appendNode(footerLeft, inst.hostEl); }
     return inst;
   }
 
   function decorateModelCapsule(root, footerLeft) {
-    const btn = root?.querySelector('button.dk-pill[data-el="modelPicker"]');
+    const btn = findOne(root, 'button.dk-pill[data-el="modelPicker"]');
     if (!btn) return;
 
-    const footer = footerLeft?.closest?.('.agy-composer-footer');
-    const dockTier = footer?.getAttribute('data-agy-dock-tier') || 'full';
-    setAttr(root, 'data-dock-tier', dockTier);
+    const footer = nearest(footerLeft, SEL_AGY_COMPOSER_FOOTER);
+    const dockTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || 'full';
+    setAttr(root, ATTR_DOCK_TIER, dockTier);
 
-    let dot = btn.querySelector('.agy-mp-dot');
+    let dot = findOne(btn, '.agy-mp-dot');
     if (!dot) {
-      dot = document.createElement('span');
+      dot = newElement('span');
       dot.className = 'agy-mp-dot';
-      dot.setAttribute('aria-hidden', 'true');
+      writeAttr(dot, ATTR_ARIA_HIDDEN, 'true');
       btn.insertBefore(dot, btn.firstChild);
     }
 
-    const textWrap = btn.querySelector('.dk-mp-text');
-    let nameEl = btn.querySelector('.dk-mp-name');
-    const effortEl = btn.querySelector('.dk-mp-effort');
+    const textWrap = findOne(btn, '.dk-mp-text');
+    let nameEl = findOne(btn, '.dk-mp-name');
+    const effortEl = findOne(btn, '.dk-mp-effort');
     if (textWrap && !nameEl && !effortEl) {
       const rawLabel = (textWrap.textContent || '').trim();
-      nameEl = document.createElement('span');
+      nameEl = newElement('span');
       nameEl.className = 'dk-mp-name';
       nameEl.textContent = rawLabel;
       textWrap.replaceChildren(nameEl);
     }
     let effortText = '';
-    if (effortEl) {
-      effortText = (effortEl.textContent || '').trim();
-      setLeafText(effortEl, effortText);
-    }
+    if (effortEl) { effortText = (effortEl.textContent || '').trim(); setLeafText(effortEl, effortText); }
 
     const isZh = isZhUi();
     const modelName = (nameEl?.textContent || '').trim();
     const isOrch = /^orchestrator$/i.test(modelName);
     const shortName = shortenModelName(modelName, isZh);
     if (textWrap && nameEl) {
-      let shortEl = textWrap.querySelector('.agy-mp-short');
+      let shortEl = findOne(textWrap, '.agy-mp-short');
       if (!shortEl) {
-        shortEl = document.createElement('span');
+        shortEl = newElement('span');
         shortEl.className = 'agy-mp-short';
-        shortEl.setAttribute('aria-hidden', 'true');
+        writeAttr(shortEl, ATTR_ARIA_HIDDEN, 'true');
         nameEl.insertAdjacentElement('afterend', shortEl);
-      } else {
-        setAttr(shortEl, 'aria-hidden', 'true');
-      }
+      } else { setAttr(shortEl, ATTR_ARIA_HIDDEN, 'true'); }
       setLeafText(shortEl, shortName);
     }
 
     const effortShort = shortenEffortBadge(effortText);
-    let effortShortEl = textWrap?.querySelector('.agy-mp-effort-short');
+    let effortShortEl = findOne(textWrap, '.agy-mp-effort-short');
     if (textWrap && effortEl) {
       if (!effortShortEl) {
-        effortShortEl = document.createElement('span');
+        effortShortEl = newElement('span');
         effortShortEl.className = 'agy-mp-effort-short';
-        effortShortEl.setAttribute('aria-hidden', 'true');
+        writeAttr(effortShortEl, ATTR_ARIA_HIDDEN, 'true');
         effortEl.insertAdjacentElement('afterend', effortShortEl);
-      } else {
-        setAttr(effortShortEl, 'aria-hidden', 'true');
-      }
+      } else { setAttr(effortShortEl, ATTR_ARIA_HIDDEN, 'true'); }
       setLeafText(effortShortEl, effortShort);
-    } else if (effortShortEl) {
-      setLeafText(effortShortEl, '');
-    }
+    } else if (effortShortEl) { setLeafText(effortShortEl, ''); }
 
     setAttr(btn, 'data-is-orch', isOrch ? '1' : '0');
     setAttr(btn, 'data-has-effort', effortShort.length > 0 ? '1' : '0');
 
     const fullTitle = `${modelName}${effortText ? ` · ${effortText}` : ''}`.trim();
-    if (fullTitle && btn.title !== fullTitle) {
-      btn.title = fullTitle;
-    }
+    if (fullTitle && btn.title !== fullTitle) { btn.title = fullTitle; }
     const { labels } = getActiveLabels();
-    const caption = (typeof labels === 'string' ? labels : labels?.modelEffortPicker) || 'Enhanced model capsule';
+    const caption = (isString(labels) ? labels : labels?.modelEffortPicker) || 'Enhanced model capsule';
     const cleanText = `${modelName}${effortText ? ` ${effortText}` : ''}`.trim();
     const nextAria = cleanText ? `${caption}: ${cleanText}` : caption;
-    setAttr(btn, 'aria-label', nextAria);
+    setAttr(btn, ATTR_ARIA_LABEL, nextAria);
 
     let accent = '#7c5ce6';
     try {
@@ -868,35 +824,24 @@ export function createCapsulePickerRuntime({
     if (curPrefs && curPrefs.modelEffortPicker === false) {
       return {
         disabled: true,
-        shouldTeardownAll: instances.size > 0 || Boolean(document.querySelector('button[data-deck-model-bubble]')),
+        shouldTeardownAll: instances.size > 0 || Boolean(pageElement(SEL_BUTTON_DECK_MODEL_BUBBLE)),
       };
     }
-    const curPath = snapshot ? snapshot.pathname : (typeof location !== 'undefined' ? String(location.pathname || '') : '');
+    const curPath = snapshot ? snapshot.pathname : (typeof location !== 'undefined' ? asText(location.pathname) : '');
     const curCid = snapshot ? snapshot.cid : getActiveRouteCid();
     const curRoute = `${curPath}|${curCid}`;
     const eligible = findEligibleFooterLefts(curRoute);
-    const curLang = snapshot ? snapshot.langTag : (document.documentElement.getAttribute('data-ag-ux-lang') || '');
+    const curLang = snapshot ? snapshot.langTag : (readAttr(document.documentElement, ATTR_AG_UX_LANG) || '');
     const now = snapshot ? snapshot.now : Date.now();
-    return {
-      disabled: false,
-      eligible,
-      curRoute,
-      curLang,
-      now,
-      curPrefs,
-      labelsPack: getActiveLabels(),
-    };
+    return { disabled: false, eligible, curRoute, curLang, now, curPrefs, labelsPack: getActiveLabels() };
   }
 
   function write(snapshot = null, planArg = undefined, scheduleParent = lastScheduleParent) {
     if (disposed) return;
-    if (typeof scheduleParent === 'function') lastScheduleParent = scheduleParent;
+    if (isCallable(scheduleParent)) lastScheduleParent = scheduleParent;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    if (plan.disabled) {
-      if (plan.shouldTeardownAll) teardownAll();
-      return;
-    }
+    if (plan.disabled) { if (plan.shouldTeardownAll) teardownAll(); return; }
 
     ensureNativeStyle();
     seedEffortPrefsOnce();
@@ -913,22 +858,17 @@ export function createCapsulePickerRuntime({
       if (!inst || !inst.rootEl) continue;
 
       const trigger =
-        footerLeft.querySelector('button[data-testid="model-selector-trigger"]') ||
-        footerLeft.querySelector('button[data-ag-pd-model-trigger="true"]');
+        findOne(footerLeft, SEL_BUTTON_MODEL_SELECTOR_TRIGGER) ||
+        findOne(footerLeft, SEL_BUTTON_AG_PD_MODEL_TRIGGER_TRUE);
       const triggerText = trigger ? (trigger.textContent || '').trim() : '';
       const triggerAttrSig = trigger
-        ? `${trigger.disabled ? '1' : '0'}|${trigger.getAttribute?.('aria-disabled') || ''}|${trigger.getAttribute?.('aria-label') || ''}|${trigger.getAttribute?.('title') || ''}`
+        ? `${trigger.disabled ? '1' : '0'}|${readAttr(trigger, ATTR_ARIA_DISABLED) || ''}|${readAttr(trigger, ATTR_ARIA_LABEL) || ''}|${readAttr(trigger, 'title') || ''}`
         : '';
       let panelOpen = false;
-      try {
-        panelOpen = Boolean(inst.rootEl.querySelector?.('.dk-model-options')?.matches?.(':popover-open'));
-      } catch {}
+      try { panelOpen = Boolean(inst.rootEl.querySelector?.('.dk-model-options')?.matches?.(':popover-open')); } catch {}
 
       const needsPickerSync =
-        !inst.rootEl._modelPicker ||
-        inst.dirty ||
-        inst.lastTrigger !== trigger ||
-        inst.lastTriggerText !== triggerText ||
+        !inst.rootEl._modelPicker || inst.dirty || inst.lastTrigger !== trigger || inst.lastTriggerText !== triggerText ||
         inst.lastTriggerAttrSig !== triggerAttrSig ||
         inst.lastRoute !== curRoute ||
         inst.lastLang !== curLang ||
@@ -940,9 +880,7 @@ export function createCapsulePickerRuntime({
           syncModelPicker(inst.rootEl, footerLeft, curPrefs, labels, scopedFind, settingsLabels);
           if (inst.rootEl._modelPicker) inst.rootEl._modelPicker.setBubble(true);
           decorateModelCapsule(inst.rootEl, footerLeft);
-        } catch (err) {
-          console.warn('[agy-studio/picker] sync failed:', err);
-        }
+        } catch (err) { console.warn('[agy-studio/picker] sync failed:', err); }
         inst.dirty = false;
         inst.visibleVerified = true;
         inst.lastTrigger = trigger;
@@ -952,34 +890,29 @@ export function createCapsulePickerRuntime({
         inst.lastLang = curLang;
         inst.lastPickerSyncTs = now;
       } else {
-        const footer = footerLeft?.closest?.('.agy-composer-footer');
-        const dockTier = footer?.getAttribute?.('data-agy-dock-tier') || 'full';
-        setAttr(inst.rootEl, 'data-dock-tier', dockTier);
+        const footer = nearest(footerLeft, SEL_AGY_COMPOSER_FOOTER);
+        const dockTier = readAttr(footer, ATTR_AGY_DOCK_TIER) || 'full';
+        setAttr(inst.rootEl, ATTR_DOCK_TIER, dockTier);
       }
 
       // Scoped strictly to native trigger button text/child/attribute mutations (never whole footer subtree)
       if (trigger && inst.observedTrigger !== trigger && kernel) {
-        if (inst.stopObservingTrigger) {
-          try { inst.stopObservingTrigger(); } catch {}
-        }
+        if (inst.stopObservingTrigger) { try { inst.stopObservingTrigger(); } catch {} }
         inst.observedTrigger = trigger;
         inst.stopObservingTrigger = kernel.observeTarget(trigger, {
           subtree: true,
           characterData: true,
           childList: true,
           attributes: true,
-          attributeFilter: ['disabled', 'aria-disabled', 'aria-label', 'title'],
-        }, () => {
-          inst.dirty = true;
-          lastScheduleParent?.();
-        });
+          attributeFilter: ['disabled', ATTR_ARIA_DISABLED, ATTR_ARIA_LABEL, 'title'],
+        }, () => { inst.dirty = true; lastScheduleParent?.(); });
       }
     }
   }
 
   function sync(scheduleParent) {
     if (disposed) return;
-    if (typeof scheduleParent === 'function') lastScheduleParent = scheduleParent;
+    if (isCallable(scheduleParent)) lastScheduleParent = scheduleParent;
     write(null, read(null), scheduleParent);
   }
 
@@ -988,14 +921,8 @@ export function createCapsulePickerRuntime({
     disposed = true;
     offStudioPrefs?.();
     teardownAll();
-    document.getElementById(NATIVE_STYLE_ID)?.remove();
+    elementById(NATIVE_STYLE_ID)?.remove();
   }
 
-  return {
-    topics: ['composer', 'route', 'prefs', 'subagent'],
-    read,
-    write,
-    sync,
-    dispose,
-  };
+  return { topics: ['composer', 'route', 'prefs', 'subagent'], read, write, sync, dispose };
 }

@@ -1,32 +1,32 @@
 /**
  * Pure-DOM Views for AGY Studio Settings -> Remote Control L2 View & L1 Summary.
  */
+import { actionButton, ATTR_MS_REMOTE_PAIR_ROLE, ATTR_MS_REMOTE_PAIR_TTL, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_TRANSPORT, UI_AGY_MS_INPUT, UI_AGY_MS_ROW_DESC, UI_AGY_MS_ROW_TEXT, UI_AGY_MS_ROW_TITLE } from '../../core/dom.mjs';
+import { asText, isArray, isFiniteNumber, isRecord, lowerText, trimText } from '../../core/env.mjs';
+import { settingsElement } from './ui-primitives.mjs';
 import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
 import { renderQrSvgEl } from './qr-svg.mjs';
 import {
-  renderDescRow,
-  renderField,
-  renderNote,
-  renderRowText,
-  renderSection,
-  renderSegBtn,
-  renderSegGroup,
-  renderSwitchRow,
+  renderDescRow, renderField, renderNote, renderRowText, renderSection, renderSegBtn, renderSegGroup, renderSwitchRow,
   renderTools,
 } from './ui-primitives.mjs';
 
-const isLoopbackHost = (host) => /^(?:127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(String(host || '').trim());
+const ATTR_MS_REMOTE_TUNNEL_TARGET = 'data-ms-remote-tunnel-target';
+const UI_AGY_MS_DISCLOSURE = 'agy-ms-disclosure';
+
+
+const isLoopbackHost = (host) => /^(?:127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(trimText(host));
 
 export function extractEditablePublicUrl(cfg) {
-  if (!cfg || typeof cfg !== 'object') return '';
+  if (!isRecord(cfg)) return '';
   for (const orig of cfg.allowedOrigins || []) {
     try {
-      const u = new URL(String(orig || '').trim());
+      const u = new URL(trimText(orig));
       if (u.protocol === 'https:' && !isLoopbackHost(u.hostname)) return u.origin;
     } catch {}
   }
   for (const host of cfg.allowedHosts || []) {
-    const clean = String(host || '').trim().toLowerCase();
+    const clean = lowerText(host);
     if (clean && !isLoopbackHost(clean) && !clean.startsWith('127.0.0.1:') && !clean.startsWith('localhost:')) {
       return `https://${clean}`;
     }
@@ -47,21 +47,19 @@ export function getRemoteL1Summary(state, L) {
 
 function formatTsShort(ts) {
   const n = Number(ts || 0);
-  if (!Number.isFinite(n) || n <= 0) return '';
+  if (!isFiniteNumber(n) || n <= 0) return '';
   try {
     return new Date(n).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 export function renderL2Remote(state, { L, doc } = {}) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
-  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span', true);
   const btn = (action, label, extra = {}) =>
     h('button', { ...extra, doc, type: 'button', className: 'agy-ms-btn', 'data-ms-remote-action': action }, label);
   const input = (key, attrs) =>
-    h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-remote-input': key, spellcheck: 'false', ...attrs });
+    h('input', { doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-remote-input': key, spellcheck: 'false', ...attrs });
   const field = (title, desc, children) => renderField(title, desc, children, doc);
   const tools = (children, attrs = {}) => renderTools(children, attrs, doc);
   const section = (title, children) => renderSection(title, children, '', doc);
@@ -87,15 +85,8 @@ export function renderL2Remote(state, { L, doc } = {}) {
 
   const st = state?.remoteStatus;
   const cfg = st?.config || {
-    enabled: false,
-    port: 18791,
-    transport: 'loopback',
-    allowedHosts: ['127.0.0.1', 'localhost'],
-    allowedOrigins: [],
-    cfAccessTeamDomain: '',
-    cfAccessAud: '',
-    tailscaleAllowedUsers: [],
-    allowLocalPairingWithoutEdge: true,
+    enabled: false, port: 18791, transport: 'loopback', allowedHosts: ['127.0.0.1', 'localhost'], allowedOrigins: [],
+    cfAccessTeamDomain: '', cfAccessAud: '', tailscaleAllowedUsers: [], allowLocalPairingWithoutEdge: true,
   };
   const draft = state?.remoteDraft || {};
   const transport = draft.transport || cfg.transport || 'loopback';
@@ -105,14 +96,12 @@ export function renderL2Remote(state, { L, doc } = {}) {
   const publicUrl =
     draft.publicUrl !== undefined
       ? draft.publicUrl
-      : transport === 'trusted-proxy'
-        ? cfg.proxyOrigin || ''
-        : extractEditablePublicUrl(cfg);
+      : transport === 'trusted-proxy' ? cfg.proxyOrigin || '' : extractEditablePublicUrl(cfg);
   const pubUrlStr = String(publicUrl);
   const cfTeam = draft.cfAccessTeamDomain ?? cfg.cfAccessTeamDomain ?? '';
-  const cfAud = draft.cfAccessAud !== undefined ? draft.cfAccessAud : String(cfg.cfAccessAud || '');
+  const cfAud = draft.cfAccessAud !== undefined ? draft.cfAccessAud : asText(cfg.cfAccessAud);
   const tsUsers =
-    draft.tailscaleUsers ?? (Array.isArray(cfg.tailscaleAllowedUsers) ? cfg.tailscaleAllowedUsers.join(', ') : '');
+    draft.tailscaleUsers ?? (isArray(cfg.tailscaleAllowedUsers) ? cfg.tailscaleAllowedUsers.join(', ') : '');
   const localPairOn = draft.allowLocalPairingWithoutEdge !== undefined ? Boolean(draft.allowLocalPairingWithoutEdge) : cfg.allowLocalPairingWithoutEdge !== false;
   const androidOn = draft.androidIncludeUaTag !== undefined ? Boolean(draft.androidIncludeUaTag) : Boolean(cfg.androidIncludeUaTag);
   const androidUaTag = String(draft.androidUaTag ?? cfg.androidUaTag ?? '');
@@ -139,9 +128,9 @@ export function renderL2Remote(state, { L, doc } = {}) {
 
   const fpShort = st?.gatewayFingerprint ? st.gatewayFingerprint.slice(0, 12) : L('未生成', 'None');
   const diag = state?.remoteDiagnostics || st?.diagnostics || null;
-  const allDiag = Array.isArray(diag?.items) ? diag.items.filter(Boolean) : [];
+  const allDiag = isArray(diag?.items) ? diag.items.filter(Boolean) : [];
   const diagIssues = allDiag.filter((x) => x.level !== 'info');
-  const diagFailed = Boolean(diag && (diag.failed || (diag.ok === false && (!Array.isArray(diag.items) || !diagIssues.length))));
+  const diagFailed = Boolean(diag && (diag.failed || (diag.ok === false && (!isArray(diag.items) || !diagIssues.length))));
   const errCnt = diagIssues.filter((x) => x.level === 'error').length;
   const warnCnt = diagIssues.length - errCnt;
   const diagItem = (lvl, txt) => div(lvl ? { className: 'agy-ms-remote-diag-item', 'data-level': lvl } : 'agy-ms-remote-diag-item', txt);
@@ -159,14 +148,14 @@ export function renderL2Remote(state, { L, doc } = {}) {
         : L(`诊断：${warnCnt} 项警告`, `Diagnostics: ${warnCnt} warning(s)`);
     diagEl = h(
       'details',
-      { className: 'agy-ms-disclosure', open: Boolean(state?.remoteDiagnostics || errCnt), doc },
+      { className: UI_AGY_MS_DISCLOSURE, open: Boolean(state?.remoteDiagnostics || errCnt), doc },
       h('summary', { doc }, sum),
       diagList(diagIssues.map((it) => diagRow(it, 'warn')))
     );
-  } else if (state?.remoteDiagnostics && diag?.ok === true && Array.isArray(diag.items)) {
+  } else if (state?.remoteDiagnostics && diag?.ok === true && isArray(diag.items)) {
     diagEl = h(
       'details',
-      { className: 'agy-ms-disclosure', doc },
+      { className: UI_AGY_MS_DISCLOSURE, doc },
       h('summary', { doc }, L('✓ 诊断通过（查看详情）', '✓ Diagnostics passed (details)')),
       diagList(
         allDiag.length
@@ -197,7 +186,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
         ? ` · ${L('最近重启', 'Last restart')}: ${formatTsShort(tun.lastRestartAt) || String(tun.lastRestartAt)}${tun.lastRestartReason ? ` (${tun.lastRestartReason})` : ''}`
         : '';
       tunnelStatusEl = div(
-        { className: 'agy-ms-row-desc', 'data-ms-remote-tunnel-status': '' },
+        { className: UI_AGY_MS_ROW_DESC, 'data-ms-remote-tunnel-status': '' },
         `${connLbl}${proto ? ` · ${L('协议', 'Protocol')}: ${proto}` : ''}${restartPart}`
       );
     }
@@ -205,10 +194,10 @@ export function renderL2Remote(state, { L, doc } = {}) {
       field(publicUrlLbl, L('绑定到 Cloudflare Tunnel 的域名，用于配对链接与来源校验', 'Your Cloudflare Tunnel domain for pairing links and origin checks'), input('publicUrl', { type: 'url', value: pubUrlStr, placeholder: 'https://agy.yourdomain.com' })),
       field('Cloudflare Access Team Domain', '', input('cfAccessTeamDomain', { value: String(cfTeam), placeholder: 'myteam.cloudflareaccess.com' })),
       field('Application AUD Tag', '', input('cfAccessAud', { value: String(cfAud), placeholder: '64-char Zero Trust AUD tag' })),
-      copyHint(L('cloudflared 本地源站', 'cloudflared origin'), 'data-ms-remote-tunnel-target', tunnelTarget, 'copy-tunnel-target', {}, tunnelStatusEl),
+      copyHint(L('cloudflared 本地源站', 'cloudflared origin'), ATTR_MS_REMOTE_TUNNEL_TARGET, tunnelTarget, 'copy-tunnel-target', {}, tunnelStatusEl),
     ];
   } else if (transport === 'trusted-proxy') {
-    const primaryLanIp = (Array.isArray(st?.detectedLanIps) ? st.detectedLanIps[0] : '') || '';
+    const primaryLanIp = (isArray(st?.detectedLanIps) ? st.detectedLanIps[0] : '') || '';
     const savedListen = String(cfg.proxyListenIp || '127.0.0.1').trim();
     const savedPeer = String(cfg.proxyPeerIp || '127.0.0.1').trim();
     const proxyLoc = draft.proxyLocation === 'lan' || draft.proxyLocation === 'local'
@@ -224,7 +213,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
       segRow(
         L('反向代理部署位置', 'Reverse proxy location'),
         L('本机运行 Nginx / Caddy / Lucky 选「就在本机」；NAS 或软路由选右侧', 'Pick "This computer" for local Nginx/Caddy/Lucky, or "LAN device" for NAS/router'),
-        'data-ms-remote-proxy-loc',
+        ATTR_MS_REMOTE_PROXY_LOC,
         [['local', L('就在本机（免填 IP）', 'This computer (no IPs)')], ['lan', L('局域网设备（NAS / 软路由）', 'LAN device (NAS / Router)')]],
         proxyLoc
       ),
@@ -268,7 +257,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
         localPairOn,
         doc
       ),
-      copyHint(L('本机访问地址', 'Local URL'), 'data-ms-remote-tunnel-target', tunnelTarget, 'copy-tunnel-target'),
+      copyHint(L('本机访问地址', 'Local URL'), ATTR_MS_REMOTE_TUNNEL_TARGET, tunnelTarget, 'copy-tunnel-target'),
     ];
   }
 
@@ -287,9 +276,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
       );
     } else {
       let qrSvgEl = null;
-      try {
-        qrSvgEl = renderQrSvgEl(pairing.pairingUrl, { sizePx: 180, quietZone: 4, doc });
-      } catch {}
+      try { qrSvgEl = renderQrSvgEl(pairing.pairingUrl, { sizePx: 180, quietZone: 4, doc }); } catch {}
       const expStr = formatTsShort(pairing.expiresAt);
       const roleLbl = pairing.role === 'steer' ? collabLbl : viewOnlyLbl;
       qrStageEl = div(
@@ -297,13 +284,13 @@ export function renderL2Remote(state, { L, doc } = {}) {
         qrSvgEl ? div('agy-ms-remote-qr-box', qrSvgEl) : null,
         div('agy-ms-remote-qr-code', pairing.code),
         div('agy-ms-remote-qr-url', pairing.pairingUrl),
-        div({ className: 'agy-ms-row-desc', style: { margin: '0' } }, L(`权限：${roleLbl} · 过期：${expStr}`, `Role: ${roleLbl} · Expires: ${expStr}`)),
+        div({ className: UI_AGY_MS_ROW_DESC, style: { margin: '0' } }, L(`权限：${roleLbl} · 过期：${expStr}`, `Role: ${roleLbl} · Expires: ${expStr}`)),
         tools([btn('copy-pair-url', L('复制链接', 'Copy URL')), btn('copy-pair-code', L('复制配对码', 'Copy code')), btn('clear-pair', hideLbl)], qrToolsStyle)
       );
     }
   }
 
-  const activeDevices = Array.isArray(st?.devices) ? st.devices.filter((d) => !d?.revokedAt) : [];
+  const activeDevices = isArray(st?.devices) ? st.devices.filter((d) => !d?.revokedAt) : [];
   const revokedCount = Number(st?.revokedDeviceCount || 0);
   const deviceNodes = activeDevices.length
     ? activeDevices.map((d) => {
@@ -312,18 +299,16 @@ export function renderL2Remote(state, { L, doc } = {}) {
         return div(
           'agy-ms-remote-dev-row',
           div(
-            'agy-ms-row-text',
-            div('agy-ms-row-title', d.name),
+            UI_AGY_MS_ROW_TEXT,
+            div(UI_AGY_MS_ROW_TITLE, d.name),
             div('agy-ms-remote-dev-meta', span('agy-ms-remote-role-badge', isSteer ? collabLbl : viewOnlyLbl), span('', L(`最近活跃 ${lastSeenStr}`, `Last seen ${lastSeenStr}`)))
           ),
           div(
             'agy-ms-remote-dev-actions',
-            h(
-              'button',
-              { doc, type: 'button', className: 'agy-ms-btn', 'data-ms-remote-device-id': d.deviceId, 'data-ms-remote-device-role': isSteer ? 'observe' : 'steer' },
+            actionButton(h, { doc, className: 'agy-ms-btn', 'data-ms-remote-device-id': d.deviceId, 'data-ms-remote-device-role': isSteer ? 'observe' : 'steer' },
               isSteer ? L('改为只读', 'Set to View only') : L('改为协作', 'Set to Collaborate')
             ),
-            h('button', { doc, type: 'button', className: 'agy-ms-btn is-danger', 'data-ms-remote-revoke': d.deviceId }, L('吊销', 'Revoke'))
+            actionButton(h, { doc, className: 'agy-ms-btn is-danger', 'data-ms-remote-revoke': d.deviceId }, L('吊销', 'Revoke'))
           )
         );
       })
@@ -336,7 +321,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
     div(
       'agy-ms-remote-hdr',
       renderRowText(gwEnableLbl, L('配对设备使用签名验证，连接方式由下方通道决定', 'Paired devices authenticate with keys over the selected method'), doc),
-      h('button', { doc, type: 'button', className: 'agy-ms-switch', role: 'switch', 'data-ms-remote-toggle': 'enabled', 'aria-label': gwEnableLbl, 'aria-checked': cfg.enabled ? 'true' : 'false' }, span(''))
+      actionButton(h, { doc, className: 'agy-ms-switch', role: 'switch', 'data-ms-remote-toggle': 'enabled', 'aria-label': gwEnableLbl, 'aria-checked': cfg.enabled ? 'true' : 'false' }, span(''))
     ),
     div(
       'agy-ms-remote-meta',
@@ -352,7 +337,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
     segRow(
       L('访问通道', 'Connection method'),
       L('推荐自有域名与 Cloudflare Tunnel，手机浏览器直接访问', 'Recommended: your domain with Cloudflare Tunnel for mobile browser access'),
-      'data-ms-remote-transport',
+      ATTR_MS_REMOTE_TRANSPORT,
       [
         ['cloudflare-access', L('Cloudflare 域名', 'Cloudflare Access')],
         ['trusted-proxy', L('反向代理', 'Reverse proxy')],
@@ -376,11 +361,11 @@ export function renderL2Remote(state, { L, doc } = {}) {
     segRow(
       L('设备权限', 'Device permission'),
       L('只读仅查看进度与用量；协作可审批、发消息与压缩', 'View only shows progress and usage; Collaborate can approve, send, and compact'),
-      'data-ms-remote-pair-role',
+      ATTR_MS_REMOTE_PAIR_ROLE,
       [['observe', viewOnlyLbl], ['steer', collabLbl]],
       pairRole
     ),
-    segRow(L('配对码有效期', 'Code validity'), '', 'data-ms-remote-pair-ttl', [[60, '60s'], [120, '2m'], [300, '5m']], pairTtl, false),
+    segRow(L('配对码有效期', 'Code validity'), '', ATTR_MS_REMOTE_PAIR_TTL, [[60, '60s'], [120, '2m'], [300, '5m']], pairTtl, false),
     tools(btn('pair', L('生成配对二维码', 'Generate pairing QR code')), borderTop),
     qrStageEl,
   ]);
@@ -392,7 +377,7 @@ export function renderL2Remote(state, { L, doc } = {}) {
 
   const androidSec = h(
     'details',
-    { className: 'agy-ms-disclosure', open: androidOn, doc },
+    { className: UI_AGY_MS_DISCLOSURE, open: androidOn, doc },
     h('summary', { doc }, L('Android APK 打包选项', 'Android APK build options')),
     div(
       'agy-ms-card',

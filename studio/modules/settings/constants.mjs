@@ -1,6 +1,8 @@
 /**
  * Static UI Constants, Pure-DOM SVG Icons & Preview Sample Definitions for AGY Studio Settings.
  */
+import { findAll, findOne, rectOf, SEL_BG_SIDEBAR, SEL_OVERVIEW_PANEL_HOST } from '../../core/dom.mjs';
+import { asText, hasDocument, hasWindow, isString, isRecord } from '../../core/env.mjs';
 import { svgEl } from '../../shared/dom-kit.mjs';
 
 export const TRIGGER_ID = 'agy-maga-settings-trigger';
@@ -40,13 +42,8 @@ function buildStrokeSvg(attrs, shapes, doc) {
   return svgEl(
     'svg',
     {
-      doc,
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-      ...attrs,
+      doc, fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      'aria-hidden': 'true', ...attrs,
     },
     shapes.map(([tag, shapeAttrs]) => svgEl(tag, { doc, ...shapeAttrs }))
   );
@@ -81,12 +78,7 @@ export function createDownSmIcon(doc) {
   return svgEl(
     'svg',
     {
-      doc,
-      width: '12',
-      height: '12',
-      viewBox: '0 -960 960 960',
-      fill: 'currentColor',
-      'aria-hidden': 'true',
+      doc, width: '12', height: '12', viewBox: '0 -960 960 960', fill: 'currentColor', 'aria-hidden': 'true',
       style: { opacity: '0.75' },
     },
     svgEl('path', { doc, d: 'M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z' })
@@ -128,12 +120,8 @@ const ORCH_MINI_ICON_SPECS = {
   semicircle: [
     '1.2',
     [
-      circleShape('8', '12.2', '1.8', true),
-      circleShape('2.2', '8.7', '1.12'),
-      circleShape('4.5', '5.8', '1.12'),
-      circleShape('8', '4.7', '1.12'),
-      circleShape('11.5', '5.8', '1.12'),
-      circleShape('13.8', '8.7', '1.12'),
+      circleShape('8', '12.2', '1.8', true), circleShape('2.2', '8.7', '1.12'), circleShape('4.5', '5.8', '1.12'),
+      circleShape('8', '4.7', '1.12'), circleShape('11.5', '5.8', '1.12'), circleShape('13.8', '8.7', '1.12'),
     ],
   ],
 };
@@ -144,15 +132,9 @@ export function createOrchMiniIcon(kind, doc) {
 }
 
 export const APPEARANCE_WALLPAPER_PRESETS = Object.freeze([
-  ['wp-01', '星夜霓虹', 'Starlight Neon'],
-  ['wp-02', '樱雨黄昏', 'Sakura Dusk'],
-  ['wp-03', '静谧书屋', 'Quiet Study'],
-  ['wp-04', '澄澈海风', 'Azure Breeze'],
-  ['wp-05', '紫藤月影', 'Wisteria Moon'],
-  ['wp-06', '极光雪境', 'Aurora Snow'],
-  ['wp-07', '晨光花房', 'Morning Conservatory'],
-  ['wp-08', '绯红竹林', 'Crimson Bamboo'],
-  ['wp-09', '银河列车', 'Galaxy Express'],
+  ['wp-01', '星夜霓虹', 'Starlight Neon'], ['wp-02', '樱雨黄昏', 'Sakura Dusk'], ['wp-03', '静谧书屋', 'Quiet Study'],
+  ['wp-04', '澄澈海风', 'Azure Breeze'], ['wp-05', '紫藤月影', 'Wisteria Moon'], ['wp-06', '极光雪境', 'Aurora Snow'],
+  ['wp-07', '晨光花房', 'Morning Conservatory'], ['wp-08', '绯红竹林', 'Crimson Bamboo'], ['wp-09', '银河列车', 'Galaxy Express'],
   ['wp-10', '琥珀咖啡馆', 'Amber Cafe'],
 ]);
 
@@ -173,32 +155,18 @@ export const APPEARANCE_RADIUS_OPTIONS = Object.freeze([
 ]);
 
 export const APPEARANCE_RESET_PATCH = Object.freeze({
-  appearanceWallpaper: 'none',
-  appearanceWallpaperOpacity: 35,
-  appearanceWallpaperBlur: 8,
-  appearanceWallpaperDim: 35,
-  appearanceRadiusScale: 'default',
-  appearanceAccent: 'default',
+  appearanceWallpaper: 'none', appearanceWallpaperOpacity: 35, appearanceWallpaperBlur: 8, appearanceWallpaperDim: 35,
+  appearanceRadiusScale: 'default', appearanceAccent: 'default',
 });
 
 export const TIER_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max'];
 export const TIER_NAMES = {
-  off: 'Off',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'XHigh',
-  extra: 'Extra',
-  max: 'Max',
+  off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max',
 };
 
 export const PREVIEW_MODEL_LIST = [
-  ['Gemini 4 Neon', 'Neon', 'high'],
-  ['Gemini 4 Carbon', 'Carbon', 'medium'],
-  ['Gemini 4 Argon', 'Argon', 'medium'],
-  ['Gemini 4 Hydrogen', 'Hydrogen', 'medium'],
-  ['Claude Opus 5.5', 'Opus', 'medium'],
+  ['Gemini 4 Neon', 'Neon', 'high'], ['Gemini 4 Carbon', 'Carbon', 'medium'], ['Gemini 4 Argon', 'Argon', 'medium'],
+  ['Gemini 4 Hydrogen', 'Hydrogen', 'medium'], ['Claude Opus 5.5', 'Opus', 'medium'],
 ];
 
 const TIERS_3 = ['Low', 'Medium', 'High'];
@@ -223,16 +191,16 @@ export function esc(str) {
 }
 
 export function extractPreviewTierName(label, fallback = 'High') {
-  const m = /\((off|low|medium|high|extra|xhigh|max|minimal)(?:\s+thinking)?\)$/i.exec(String(label || ''));
+  const m = /\((off|low|medium|high|extra|xhigh|max|minimal)(?:\s+thinking)?\)$/i.exec(asText(label));
   return m ? (TIER_NAMES[m[1].toLowerCase()] || m[1]) : fallback;
 }
 
 export function buildDefaultPreviewSelectionMap(tierOverrides) {
   const out = {};
-  const map = tierOverrides && typeof tierOverrides === 'object' ? tierOverrides : {};
+  const map = isRecord(tierOverrides) ? tierOverrides : {};
   for (const [name, , fallbackTier] of PREVIEW_MODEL_LIST) {
     const items = PREVIEW_SAMPLE_GROUPS[name].items;
-    const prefTier = typeof map[name] === 'string' ? map[name].toLowerCase() : fallbackTier;
+    const prefTier = isString(map[name]) ? map[name].toLowerCase() : fallbackTier;
     out[name] = (
       items.find((it) => it.tier.toLowerCase() === prefTier) ||
       items.find((it) => it.tier.toLowerCase() === fallbackTier) ||
@@ -243,14 +211,14 @@ export function buildDefaultPreviewSelectionMap(tierOverrides) {
 }
 
 export function computeSettingsDrawerTopInset(ovBtn = null, auxBtn = null) {
-  if (typeof document === 'undefined') return 48;
-  const getRect = (el) => el?.getBoundingClientRect?.();
-  const hr = getRect(document.querySelector?.('[data-testid="overview-panel-host"]'));
+  if (!hasDocument()) return 48;
+  const getRect = (el) => rectOf(el);
+  const hr = getRect(findOne(document, SEL_OVERVIEW_PANEL_HOST));
   if (hr && hr.top >= 32 && hr.top <= 140) return Math.max(48, Math.round(hr.top + 8));
   const br = getRect(ovBtn || auxBtn);
   if (br && br.bottom >= 32 && br.bottom <= 130) return Math.max(48, Math.round(br.bottom + 14));
-  const winW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 0;
-  const bar = Array.from(document.querySelectorAll?.('.bg-sidebar') || []).find((node) => {
+  const winW = hasWindow() && window.innerWidth ? window.innerWidth : 0;
+  const bar = Array.from(findAll(document, SEL_BG_SIDEBAR) || []).find((node) => {
     const r = getRect(node);
     return r && r.top >= -1 && r.top <= 4 && r.height >= 16 && r.height <= 56 && winW > 200 && r.width >= winW - 160;
   });

@@ -2,14 +2,16 @@
  * Shared token usage aggregation, Day/Week/Month stacked chart renderer,
  * and floating hover tooltip reused by Overview Usage and Project Detail Usage cards.
  */
-import { markOwn } from '../core/dom.mjs';
-import { isZhUi, L } from '../core/env.mjs';
+import { markOwn, appendNode, bindEvent, dropAttr, elementById, nearest, newElement, readAttr, rectOf, writeAttr, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_VISIBLE, UI_AG_OV_CARD_BODY, UI_AG_OV_CARD_HDR, UI_AG_OV_HDR_TOGGLE, UI_AG_OV_MUTED_AG_OV_TABULAR } from '../core/dom.mjs';
+import { isZhUi, L, isFiniteNumber, isNumeric, trimText } from '../core/env.mjs';
 import {
-  bindWindowEvent,
-  buildOverviewChevronSvg as buildChevronSvg,
+  bindWindowEvent, createUsageUiStateStore, buildOverviewChevronSvg as buildChevronSvg,
   buildOverviewRefreshSvg as buildRefreshIconSvg,
 } from '../core/ui-helpers.mjs';
 import { createDomKit } from '../shared/dom-kit.mjs';
+
+const UI_AGY_USAGE_EMPTY = 'agy-usage-empty';
+
 
 export { buildChevronSvg, buildRefreshIconSvg };
 
@@ -38,7 +40,7 @@ export function esc(str) {
 
 export function fmtTokens(n) {
   const v = Number(n || 0);
-  if (!Number.isFinite(v) || v <= 0) return '0';
+  if (!isFiniteNumber(v) || v <= 0) return '0';
   if (v >= 1e9) return `${(v / 1e9).toFixed(v >= 10e9 ? 1 : 2)}B`;
   if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 100e6 ? 0 : v >= 10e6 ? 1 : 2)}M`;
   if (v >= 1e3) return `${(v / 1e3).toFixed(v >= 100e3 ? 0 : 1)}k`;
@@ -59,7 +61,7 @@ export const tokensOf = (b = {}) => (b.uncached || 0) + (b.cacheRead || 0) + (b.
 export const reqFmt = (n) => (isZhUi() ? `${exact(n)} 次请求` : `${exact(n)} req`);
 
 export function splitModelName(raw) {
-  const trimmed = String(raw || '').trim().replace(/^models\//i, '').trim();
+  const trimmed = trimText(raw).replace(/^models\//i, '').trim();
   if (!trimmed) return { key: '', family: '', tier: '', isDisplay: false };
   let family = trimmed;
   let tier = '';
@@ -69,17 +71,9 @@ export function splitModelName(raw) {
     tier = TIER_LABEL[match[2].toLowerCase()] || match[2];
   } else if (!/\s/.test(trimmed)) {
     match = SLUG_TIER_RE.exec(trimmed) || SLUG_THINK_RE.exec(trimmed);
-    if (match && match[1].length >= 2) {
-      family = match[1];
-      tier = TIER_LABEL[match[2].toLowerCase()] || match[2];
-    }
+    if (match && match[1].length >= 2) { family = match[1]; tier = TIER_LABEL[match[2].toLowerCase()] || match[2]; }
   }
-  return {
-    key: family.toLowerCase().replace(/[\s._-]+/g, '-'),
-    family,
-    tier,
-    isDisplay: /\s|[A-Z]/.test(family),
-  };
+  return { key: family.toLowerCase().replace(/[\s._-]+/g, '-'), family, tier, isDisplay: /\s|[A-Z]/.test(family), };
 }
 
 export function createModelColorResolver(motionThemes) {
@@ -107,12 +101,8 @@ export function computeTotals(data, today) {
     if (day.date.slice(0, 7) === month) addParts(parts.month, day);
   }
   return {
-    today: tokensOf(parts.today),
-    week: tokensOf(parts.week),
-    month: tokensOf(parts.month),
-    all: tokensOf(parts.all),
-    since,
-    parts,
+    today: tokensOf(parts.today), week: tokensOf(parts.week), month: tokensOf(parts.month), all: tokensOf(parts.all),
+    since, parts,
   };
 }
 
@@ -196,9 +186,7 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
   let activeIndex;
   if (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < bars.length) {
     activeIndex = selectedIndex;
-  } else if (safeShift === 0) {
-    activeIndex = Math.max(0, bars.length - 1);
-  } else {
+  } else if (safeShift === 0) { activeIndex = Math.max(0, bars.length - 1); } else {
     let rightmost = -1;
     for (let i = bars.length - 1; i >= 0; i -= 1) {
       if (bars[i].tokens > 0) { rightmost = i; break; }
@@ -273,70 +261,49 @@ export function computeModelView(data, today, period, shift, colorForModel, sele
 
 export function resolveUsageInteraction(targetEl, cardEl) {
   if (!targetEl || (cardEl && !cardEl.contains(targetEl))) return null;
-  const btn = targetEl.closest?.('button');
+  const btn = nearest(targetEl, 'button');
   if (btn && (!cardEl || cardEl.contains(btn))) {
-    const action = btn.getAttribute('data-agy-usage-action');
+    const action = readAttr(btn, 'data-agy-usage-action');
     if (action === 'toggle' || action === 'refresh') return { type: action };
     if (action === 'reset-current') return { type: 'reset' };
-    const period = btn.getAttribute('data-agy-usage-period');
+    const period = readAttr(btn, 'data-agy-usage-period');
     if (period && SPANS[period]) return { type: 'period', period };
-    const kpiKey = btn.getAttribute('data-agy-usage-kpi');
+    const kpiKey = readAttr(btn, 'data-agy-usage-kpi');
     if (kpiKey && KPI_TO_PERIOD[kpiKey]) return { type: 'kpi', period: KPI_TO_PERIOD[kpiKey] };
-    const shiftRaw = btn.getAttribute('data-agy-usage-shift');
+    const shiftRaw = readAttr(btn, 'data-agy-usage-shift');
     if (shiftRaw !== null) {
       const delta = Number(shiftRaw);
-      if (Number.isFinite(delta) && delta !== 0) return { type: 'shift', delta };
+      if (isFiniteNumber(delta) && delta !== 0) return { type: 'shift', delta };
     }
     return null;
   }
-  const barEl = targetEl.closest?.('[data-agy-usage-bar]');
+  const barEl = nearest(targetEl, '[data-agy-usage-bar]');
   if (barEl && (!cardEl || cardEl.contains(barEl))) {
-    const index = Number(barEl.getAttribute('data-agy-usage-bar'));
+    const index = Number(readAttr(barEl, 'data-agy-usage-bar'));
     if (Number.isInteger(index) && index >= 0) return { type: 'bar', index };
   }
   return null;
 }
 
 export function formatShareLabel(pct) {
-  if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0) return '';
+  if (!isNumeric(pct) || !isFiniteNumber(pct) || pct <= 0) return '';
   return pct < 1 ? '<1%' : `${Math.min(100, Math.round(pct))}%`;
 }
 
 export function buildUsageCardHeader({
-  doc,
-  open,
-  title,
-  badgeText,
-  extraRightEl = null,
-  refreshLabel,
-  spinning = false,
-  showRefresh = true,
+  doc, open, title, badgeText, extraRightEl = null, refreshLabel, spinning = false, showRefresh = true,
 }) {
   const { h } = createDomKit(doc);
-  return h(
-    'div',
-    { className: 'ag-ov-card-hdr' },
-    h(
-      'button',
-      { type: 'button', className: 'ag-ov-hdr-toggle', 'data-agy-usage-action': 'toggle' },
+  return classDiv(h, UI_AG_OV_CARD_HDR, null,
+    actionButton(h, { className: UI_AG_OV_HDR_TOGGLE, 'data-agy-usage-action': 'toggle' },
       buildChevronSvg(open, doc),
       h('span', null, title)
     ),
-    h(
-      'div',
-      { className: 'agy-usage-hdr-right' },
+    classDiv(h, 'agy-usage-hdr-right', null,
       extraRightEl,
-      h('span', { className: 'ag-ov-muted ag-ov-tabular' }, badgeText),
+      classSpan(h, UI_AG_OV_MUTED_AG_OV_TABULAR, null, badgeText),
       showRefresh
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'ag-ov-icon-btn',
-              'data-agy-usage-action': 'refresh',
-              title: refreshLabel,
-              'aria-label': refreshLabel,
-            },
+        ? actionButton(h, { className: 'ag-ov-icon-btn', 'data-agy-usage-action': 'refresh', title: refreshLabel, 'aria-label': refreshLabel },
             buildRefreshIconSvg(spinning, doc)
           )
         : null
@@ -345,18 +312,13 @@ export function buildUsageCardHeader({
 }
 
 export function bindUsageCardShell(cardEl, { onInteract, tooltip, getRenderCtx }) {
-  cardEl.addEventListener('click', (e) => {
-    onInteract(resolveUsageInteraction(e.target, cardEl));
-  });
-  cardEl.addEventListener('keydown', (e) => {
+  bindEvent(cardEl, 'click', (e) => { onInteract(resolveUsageInteraction(e.target, cardEl)); });
+  bindEvent(cardEl, 'keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    const barEl = e.target?.closest?.('[data-agy-usage-bar]');
-    if (!barEl || !cardEl.contains(barEl) || e.target?.closest?.('button')) return;
+    const barEl = nearest(e.target, '[data-agy-usage-bar]');
+    if (!barEl || !cardEl.contains(barEl) || nearest(e.target, 'button')) return;
     const act = resolveUsageInteraction(barEl, cardEl);
-    if (act?.type === 'bar') {
-      e.preventDefault();
-      onInteract(act);
-    }
+    if (act?.type === 'bar') { e.preventDefault(); onInteract(act); }
   });
   tooltip.bindCardInteractions(cardEl, getRenderCtx);
 }
@@ -367,9 +329,7 @@ export function applyUsageCardAction(act, uiState, saveUiState, { onRender, onTo
     uiState.open = !uiState.open;
     saveUiState();
     onToggleOpen?.();
-  } else if (act.type === 'refresh') {
-    onRefresh?.();
-  } else if (act.type === 'period' || act.type === 'kpi') {
+  } else if (act.type === 'refresh') { onRefresh?.(); } else if (act.type === 'period' || act.type === 'kpi') {
     uiState.period = act.period;
     uiState.shift = 0;
     uiState.selectedBarIdx = null;
@@ -396,16 +356,7 @@ const PERIOD_COPY = {
 };
 
 export function buildUsageBody({
-  data,
-  today,
-  period,
-  shift,
-  selectedBarIdx = null,
-  colorForModel,
-  emptyText,
-  loadingText,
-  shareOfGlobalPct = null,
-  doc,
+  data, today, period, shift, selectedBarIdx = null, colorForModel, emptyText, loadingText, shareOfGlobalPct = null, doc,
 }) {
   const { h } = createDomKit(doc);
   const totals = computeTotals(data, today);
@@ -413,14 +364,14 @@ export function buildUsageBody({
     return {
       totals,
       renderCtx: null,
-      bodyEl: h('div', { className: 'ag-ov-card-body' }, h('div', { className: 'agy-usage-empty' }, loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))),
+      bodyEl: classDiv(h, UI_AG_OV_CARD_BODY, null, classDiv(h, UI_AGY_USAGE_EMPTY, null, loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))),
     };
   }
   if (!(data.days || []).length && !totals.all) {
     return {
       totals,
       renderCtx: null,
-      bodyEl: h('div', { className: 'ag-ov-card-body' }, h('div', { className: 'agy-usage-empty' }, emptyText || L('暂无用量记录', 'No usage recorded yet'))),
+      bodyEl: classDiv(h, UI_AG_OV_CARD_BODY, null, classDiv(h, UI_AGY_USAGE_EMPTY, null, emptyText || L('暂无用量记录', 'No usage recorded yet'))),
     };
   }
 
@@ -440,8 +391,8 @@ export function buildUsageBody({
         'data-agy-tip-kpi': key,
         'aria-pressed': view.isCurrentBucket && KPI_TO_PERIOD[key] === period ? 'true' : 'false',
       },
-      h('span', { className: 'agy-usage-kpi-lbl' }, label),
-      h('span', { className: 'agy-usage-kpi-val' }, fmtTokens(val))
+      classSpan(h, 'agy-usage-kpi-lbl', null, label),
+      classSpan(h, 'agy-usage-kpi-val', null, fmtTokens(val))
     );
 
   const stride = period === 'week' ? 3 : 2;
@@ -455,7 +406,7 @@ export function buildUsageBody({
             tok ? h('i', { style: { flex: `${Math.max(1, Math.round((tok / item.tokens) * 1000))} 0 0`, background: view.series[sIdx].color } }) : null
           )
         )
-      : h('span', { className: 'agy-usage-bar-zero' });
+      : classSpan(h, 'agy-usage-bar-zero', null);
     const showX = (view.bars.length - 1 - idx) % stride === 0;
     const isActive = idx === view.activeIndex;
     return h(
@@ -470,8 +421,8 @@ export function buildUsageBody({
         'aria-pressed': isActive ? 'true' : 'false',
         'data-agy-active': isActive ? '1' : null,
       },
-      h('div', { className: 'agy-usage-bar-track' }, colEl),
-      h('span', { className: 'agy-usage-bar-x' }, showX ? (period === 'month' && zh ? `${item.label}月` : item.label) : '')
+      classDiv(h, 'agy-usage-bar-track', null, colEl),
+      classSpan(h, 'agy-usage-bar-x', null, showX ? (period === 'month' && zh ? `${item.label}月` : item.label) : '')
     );
   });
 
@@ -481,11 +432,11 @@ export function buildUsageBody({
   if (view.isCurrentBucket) {
     breakdownTitle = L(...pCopy.cur);
     const meta = activeBar ? (period === 'day' ? activeBar.from.slice(5) : activeBar.name) : '';
-    if (meta) breakdownRightEl = h('span', { className: 'agy-usage-breakdown-meta' }, meta);
+    if (meta) breakdownRightEl = classSpan(h, 'agy-usage-breakdown-meta', null, meta);
   } else {
     const slotTag = activeBar ? (period === 'day' ? (zh ? activeBar.from.slice(5) : activeBar.from) : activeBar.name) : '';
     breakdownTitle = slotTag ? (zh ? `${slotTag} 明细` : slotTag) : L('区间明细', 'Selection');
-    breakdownRightEl = h('button', { type: 'button', className: 'agy-usage-reset-btn', 'data-agy-usage-action': 'reset-current' }, L(...pCopy.reset));
+    breakdownRightEl = actionButton(h, { className: 'agy-usage-reset-btn', 'data-agy-usage-action': 'reset-current' }, L(...pCopy.reset));
   }
 
   const modelsEl = view.models.length
@@ -497,56 +448,46 @@ export function buildUsageBody({
           return h(
             'div',
             { className: 'agy-usage-model-row', 'data-agy-tip-model': idx },
-            h(
-              'div',
-              { className: 'agy-usage-model-top' },
-              h('span', { className: 'agy-usage-model-left' }, h('span', { className: 'agy-usage-dot', style: { background: entry.color } }), h('span', { className: 'agy-usage-model-name' }, nameOf(entry))),
-              h('span', { className: 'agy-usage-model-right' }, h('span', { className: 'agy-usage-model-share' }, `${share}%`), h('span', { className: 'agy-usage-model-tok' }, fmtTokens(entry.tokens)))
+            classDiv(h, 'agy-usage-model-top', null,
+              classSpan(h, 'agy-usage-model-left', null, h('span', { className: 'agy-usage-dot', style: { background: entry.color } }), classSpan(h, 'agy-usage-model-name', null, nameOf(entry))),
+              classSpan(h, 'agy-usage-model-right', null, classSpan(h, 'agy-usage-model-share', null, `${share}%`), classSpan(h, 'agy-usage-model-tok', null, fmtTokens(entry.tokens)))
             ),
-            h('div', { className: 'agy-usage-model-track' }, h('div', { className: 'agy-usage-model-fill', style: { width: `${share}%`, background: entry.color } }))
+            classDiv(h, 'agy-usage-model-track', null, h('div', { className: 'agy-usage-model-fill', style: { width: `${share}%`, background: entry.color } }))
           );
         })
       )
-    : h('div', { className: 'agy-usage-empty' }, view.isCurrentBucket ? L(...pCopy.empty) : L('该时段暂无用量', 'No usage in this slot'));
+    : classDiv(h, UI_AGY_USAGE_EMPTY, null, view.isCurrentBucket ? L(...pCopy.empty) : L('该时段暂无用量', 'No usage in this slot'));
 
   const segBtns = [['day', L('按日', 'D')], ['week', L('按周', 'W')], ['month', L('按月', 'M')]].map(([val, lbl]) =>
-    h('button', { type: 'button', 'data-agy-usage-period': val, 'aria-pressed': period === val ? 'true' : 'false' }, lbl)
+    actionButton(h, { 'data-agy-usage-period': val, 'aria-pressed': period === val ? 'true' : 'false' }, lbl)
   );
   const shareLbl = totals.all > 0 ? formatShareLabel(shareOfGlobalPct) : '';
-  const shareEl = shareLbl ? h('span', { className: 'agy-usage-share-tag' }, ` · ${zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`}`) : null;
+  const shareEl = shareLbl ? classSpan(h, 'agy-usage-share-tag', null, ` · ${zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`}`) : null;
   const footScope = view.isCurrentBucket ? L(...pCopy.foot) : L('已选', 'Selected');
 
   const bodyEl = h(
     'div',
-    { className: 'ag-ov-card-body' },
-    h('div', { className: 'agy-usage-kpi-grid' }, kpi('today', L('今日', 'Today'), totals.today), kpi('week', L('本周', 'Week'), totals.week), kpi('month', L('本月', 'Month'), totals.month)),
-    h(
-      'div',
-      { className: 'agy-usage-toolbar' },
+    { className: UI_AG_OV_CARD_BODY },
+    classDiv(h, 'agy-usage-kpi-grid', null, kpi('today', L('今日', 'Today'), totals.today), kpi('week', L('本周', 'Week'), totals.week), kpi('month', L('本月', 'Month'), totals.month)),
+    classDiv(h, 'agy-usage-toolbar', null,
       h('span', { className: 'agy-usage-seg', 'data-lang': zh ? 'zh' : 'en', role: 'group' }, segBtns),
-      h(
-        'span',
-        { className: 'agy-usage-nav' },
-        h('button', { type: 'button', 'data-agy-usage-shift': '-1', 'aria-label': L('更早', 'Older'), disabled: !view.older }, '‹'),
-        h('span', { className: 'agy-usage-range' }, view.range),
-        h('button', { type: 'button', 'data-agy-usage-shift': '1', 'aria-label': L('更晚', 'Newer'), disabled: !view.newer }, '›')
+      classSpan(h, 'agy-usage-nav', null,
+        actionButton(h, { 'data-agy-usage-shift': '-1', 'aria-label': L('更早', 'Older'), disabled: !view.older }, '‹'),
+        classSpan(h, 'agy-usage-range', null, view.range),
+        actionButton(h, { 'data-agy-usage-shift': '1', 'aria-label': L('更晚', 'Newer'), disabled: !view.newer }, '›')
       )
     ),
     h(
       'div',
       { className: 'agy-usage-chart', 'data-period': period },
-      h('div', { className: 'agy-usage-chart-meta' }, h('span', { className: 'agy-usage-ymax' }, view.max > 0 ? fmtTokens(view.max) : '')),
-      h(
-        'div',
-        { className: 'agy-usage-plot' },
-        h('div', { className: 'agy-usage-grid', 'aria-hidden': 'true' }, h('span', { className: 'agy-usage-grid-line' }), h('span', { className: 'agy-usage-grid-line' }), h('span', { className: 'agy-usage-grid-line is-base' })),
-        h('div', { className: 'agy-usage-bars' }, barEls)
+      classDiv(h, 'agy-usage-chart-meta', null, classSpan(h, 'agy-usage-ymax', null, view.max > 0 ? fmtTokens(view.max) : '')),
+      classDiv(h, 'agy-usage-plot', null,
+        h('div', { className: 'agy-usage-grid', 'aria-hidden': 'true' }, classSpan(h, 'agy-usage-grid-line', null), classSpan(h, 'agy-usage-grid-line', null), classSpan(h, 'agy-usage-grid-line is-base', null)),
+        classDiv(h, 'agy-usage-bars', null, barEls)
       )
     ),
-    h('div', { className: 'agy-usage-breakdown' }, h('div', { className: 'agy-usage-breakdown-hdr' }, h('span', { className: 'agy-usage-breakdown-title' }, breakdownTitle), breakdownRightEl), modelsEl),
-    h(
-      'div',
-      { className: 'agy-usage-foot' },
+    classDiv(h, 'agy-usage-breakdown', null, classDiv(h, 'agy-usage-breakdown-hdr', null, classSpan(h, 'agy-usage-breakdown-title', null, breakdownTitle), breakdownRightEl), modelsEl),
+    classDiv(h, 'agy-usage-foot', null,
       h('span', null, `${footScope} ${fmtTokens(view.tokens)} · ${reqFmt(view.requests)}`),
       h('span', { 'data-agy-tip-kpi': 'all' }, `${L('累计', 'All')} ${fmtTokens(totals.all)}`, shareEl)
     )
@@ -560,31 +501,29 @@ function buildTooltipFragment(targetEl, renderCtx, doc) {
   const { h, fragment } = createDomKit(doc);
   const { totals, view, nameOf } = renderCtx;
 
-  const kv = (k, v) => h('div', { className: 'agy-utt-kv' }, h('span', { className: 'agy-utt-k' }, k), h('span', { className: 'agy-utt-v' }, fmtTokens(v)));
+  const kv = (k, v) => classDiv(h, 'agy-utt-kv', null, classSpan(h, 'agy-utt-k', null, k), classSpan(h, 'agy-utt-v', null, fmtTokens(v)));
   const tipRow = (dotStyle, name, tok, total) =>
-    h(
-      'div',
-      { className: 'agy-utt-row' },
-      h('span', { className: 'agy-utt-row-l' }, h('span', { className: 'agy-utt-dot', style: dotStyle }), h('span', { className: 'agy-utt-name' }, name)),
-      h('span', { className: 'agy-utt-val' }, h('strong', null, fmtTokens(tok)), ` · ${Math.max(1, Math.round((tok / total) * 100))}%`)
+    classDiv(h, 'agy-utt-row', null,
+      classSpan(h, 'agy-utt-row-l', null, h('span', { className: 'agy-utt-dot', style: dotStyle }), classSpan(h, 'agy-utt-name', null, name)),
+      classSpan(h, 'agy-utt-val', null, h('strong', null, fmtTokens(tok)), ` · ${Math.max(1, Math.round((tok / total) * 100))}%`)
     );
   const tipCard = (title, requests, tokens, rows, bucket) =>
     fragment(
-      h('div', { className: 'agy-utt-hdr' }, h('span', { className: 'agy-utt-title' }, title), h('span', { className: 'agy-utt-sub' }, reqFmt(requests))),
-      h('div', { className: 'agy-utt-total' }, h('b', null, fmtTokens(tokens)), h('span', { className: 'agy-utt-sub' }, `${exact(tokens)} tokens`)),
-      rows?.length ? h('div', { className: 'agy-utt-list' }, rows) : null,
-      h('div', { className: 'agy-utt-grid' }, kv(L('非缓存', 'Uncached'), bucket.uncached), kv(L('缓存读', 'Cache rd'), bucket.cacheRead), kv(L('缓存写', 'Cache wr'), bucket.cacheWrite), kv(L('输出', 'Output'), bucket.output))
+      classDiv(h, 'agy-utt-hdr', null, classSpan(h, 'agy-utt-title', null, title), classSpan(h, 'agy-utt-sub', null, reqFmt(requests))),
+      classDiv(h, 'agy-utt-total', null, h('b', null, fmtTokens(tokens)), classSpan(h, 'agy-utt-sub', null, `${exact(tokens)} tokens`)),
+      rows?.length ? classDiv(h, 'agy-utt-list', null, rows) : null,
+      classDiv(h, 'agy-utt-grid', null, kv(L('非缓存', 'Uncached'), bucket.uncached), kv(L('缓存读', 'Cache rd'), bucket.cacheRead), kv(L('缓存写', 'Cache wr'), bucket.cacheWrite), kv(L('输出', 'Output'), bucket.output))
     );
 
-  const barIdx = targetEl.getAttribute('data-agy-tip-bar');
+  const barIdx = readAttr(targetEl, 'data-agy-tip-bar');
   if (barIdx !== null) {
     const item = view.bars[Number(barIdx)];
     if (!item) return null;
     const heading = item.fullName || item.name;
     if (!item.tokens) {
       return fragment(
-        h('div', { className: 'agy-utt-hdr' }, h('span', { className: 'agy-utt-title' }, heading)),
-        h('div', { className: 'agy-utt-empty' }, L('该时段无用量记录', 'No token usage recorded'))
+        classDiv(h, 'agy-utt-hdr', null, classSpan(h, 'agy-utt-title', null, heading)),
+        classDiv(h, 'agy-utt-empty', null, L('该时段无用量记录', 'No token usage recorded'))
       );
     }
     const rows = item.parts
@@ -595,13 +534,13 @@ function buildTooltipFragment(targetEl, renderCtx, doc) {
     return tipCard(heading, item.requests, item.tokens, rows, item);
   }
 
-  const kpiKey = targetEl.getAttribute('data-agy-tip-kpi');
+  const kpiKey = readAttr(targetEl, 'data-agy-tip-kpi');
   if (kpiKey && totals.parts[kpiKey]) {
     const titles = { today: L('今日用量', 'Today'), week: L('本周用量', 'This Week'), month: L('本月用量', 'This Month'), all: L('累计用量', 'All Time') };
     return tipCard(titles[kpiKey] || kpiKey, totals.parts[kpiKey].requests, totals[kpiKey] || 0, null, totals.parts[kpiKey]);
   }
 
-  const modelIdx = targetEl.getAttribute('data-agy-tip-model');
+  const modelIdx = readAttr(targetEl, 'data-agy-tip-model');
   if (modelIdx !== null) {
     const entry = view.models[Number(modelIdx)];
     if (!entry) return null;
@@ -618,21 +557,18 @@ export function createSharedUsageTooltip() {
 
   function ensureTooltipEl() {
     if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
-    tooltipEl = document.getElementById(TOOLTIP_ID);
+    tooltipEl = elementById(TOOLTIP_ID);
     if (!tooltipEl && document.body) {
-      tooltipEl = document.createElement('div');
+      tooltipEl = newElement('div');
       tooltipEl.id = TOOLTIP_ID;
-      tooltipEl.setAttribute('data-ag-i18n-ignore', '1');
-      document.body.appendChild(tooltipEl);
+      writeAttr(tooltipEl, ATTR_AG_I18N_IGNORE, '1');
+      appendNode(document.body, tooltipEl);
     }
     if (tooltipEl) markOwn(tooltipEl);
     return tooltipEl;
   }
 
-  function hide() {
-    const el = tooltipEl || document.getElementById(TOOLTIP_ID);
-    if (el) el.removeAttribute('data-visible');
-  }
+  function hide() { const el = tooltipEl || elementById(TOOLTIP_ID); if (el) dropAttr(el, ATTR_VISIBLE); }
 
   const offScroll = bindWindowEvent('scroll', hide, { capture: true, passive: true });
   const offResize = bindWindowEvent('resize', hide);
@@ -644,7 +580,7 @@ export function createSharedUsageTooltip() {
     if (!frag) { hide(); return; }
     tt.replaceChildren(frag);
 
-    const r = targetEl.getBoundingClientRect();
+    const r = rectOf(targetEl);
     const ttW = tt.offsetWidth || 248;
     const ttH = tt.offsetHeight || 136;
     const margin = 12;
@@ -654,34 +590,51 @@ export function createSharedUsageTooltip() {
 
     tt.style.setProperty('--agy-tt-x', `${left}px`);
     tt.style.setProperty('--agy-tt-y', `${top}px`);
-    tt.setAttribute('data-visible', '1');
+    writeAttr(tt, ATTR_VISIBLE, '1');
   }
 
   function bindCardInteractions(cardEl, getRenderCtx) {
     let activeTipTarget = null;
-    cardEl.addEventListener('pointerover', (e) => {
-      const target = e.target?.closest?.('[data-agy-tip-bar], [data-agy-tip-kpi], [data-agy-tip-model]');
-      if (!target || !cardEl.contains(target)) {
-        if (activeTipTarget) { activeTipTarget = null; hide(); }
-        return;
-      }
-      if (target !== activeTipTarget) {
-        activeTipTarget = target;
-        showFor(target, getRenderCtx());
-      }
+    bindEvent(cardEl, 'pointerover', (e) => {
+      const target = nearest(e.target, '[data-agy-tip-bar], [data-agy-tip-kpi], [data-agy-tip-model]');
+      if (!target || !cardEl.contains(target)) { if (activeTipTarget) { activeTipTarget = null; hide(); } return; }
+      if (target !== activeTipTarget) { activeTipTarget = target; showFor(target, getRenderCtx()); }
     });
-    cardEl.addEventListener('pointerleave', () => { activeTipTarget = null; hide(); });
+    bindEvent(cardEl, 'pointerleave', () => { activeTipTarget = null; hide(); });
   }
 
   function dispose() {
     offScroll();
     offResize();
     hide();
-    if (tooltipEl) {
-      try { tooltipEl.remove(); } catch {}
-      tooltipEl = null;
-    }
+    if (tooltipEl) { try { tooltipEl.remove(); } catch {} tooltipEl = null; }
   }
 
   return { hide, showFor, bindCardInteractions, dispose };
+}
+
+export function usagePreferences(storageKey, studioPrefs) {
+  const { state, save, getDefaultPeriod } = createUsageUiStateStore({ storageKey, studioPrefs, validPeriods: SPANS });
+  let lastDefault = getDefaultPeriod();
+  function updatePeriod(prefs) {
+    const next = SPANS[prefs.overviewUsageDefaultPeriod] ? prefs.overviewUsageDefaultPeriod : 'day';
+    if (next === lastDefault) return false;
+    lastDefault = state.period = next;
+    state.shift = 0;
+    state.selectedBarIdx = null;
+    save();
+    return true;
+  }
+  return { state, save, updatePeriod };
+}
+
+export function createUsageSection(id, className, shell, overview = false) {
+  const card = document.createElement('section');
+  card.id = id;
+  card.className = className + ' agy-usage-card';
+  markOwn(card);
+  if (overview) card.setAttribute('data-ov-card', 'usage');
+  card.setAttribute(ATTR_AG_I18N_IGNORE, '1');
+  bindUsageCardShell(card, shell);
+  return card;
 }

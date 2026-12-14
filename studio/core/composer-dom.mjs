@@ -3,8 +3,9 @@
  * bounded LRU/generation-guarded RPC caches, persisted dismiss stores, and timer bags
  * for Desktop Autonomy Dock & composer modules.
  */
+import { hasDocument, hasWindow, isArray, isCallable, isRecord, isString, trimText } from './env.mjs';
 import { h } from '../shared/dom-kit.mjs';
-import { markOwn } from './dom.mjs';
+import { markOwn, findAll, findOne, reactFiberKey, readAttr, ATTR_ARIA_LABEL, ATTR_TESTID, SEL_CONVERSATION_VIEW_AGENT_INPUT_BOX, SEL_LEXICAL_EDITOR_TRUE } from './dom.mjs';
 
 const SEND_BUTTON_SELECTOR =
   '.agy-composer-footer button[data-testid="input-send-button"]:not(:disabled), ' +
@@ -14,28 +15,28 @@ const SEND_BUTTON_SELECTOR =
   '.agy-composer-footer button[aria-label*="发送"]:not(:disabled), ' +
   '.agy-composer-footer button[data-tooltip-id*="send"]:not([data-tooltip-id*="record"]):not([data-tooltip-id*="cancel"]):not(:disabled)';
 
-export function getMainComposerBox(doc = typeof document !== 'undefined' ? document : null) {
+export function getMainComposerBox(doc = hasDocument() ? document : null) {
   if (!doc) return null;
   return (
     doc.getElementById?.('antigravity.agentSidePanelInputBox') ||
-    doc.querySelector?.('[data-testid="conversation-view"] [data-testid="agent-input-box"]') ||
+    findOne(doc, SEL_CONVERSATION_VIEW_AGENT_INPUT_BOX) ||
     null
   );
 }
 
 export function isComposerEditorEmpty(box = getMainComposerBox()) {
-  const editor = box?.querySelector?.('[data-lexical-editor="true"]');
+  const editor = findOne(box, SEL_LEXICAL_EDITOR_TRUE);
   if (!editor) return true;
   return (editor.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length === 0;
 }
 
 export function findAgentHandleSubmit(box, maxDepth = 12) {
   if (!box) return null;
-  const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
+  const fk = reactFiberKey(box);
   let fiber = fk ? box[fk] : null;
   for (let i = 0; i < maxDepth && fiber; i += 1) {
     const fn = fiber.memoizedProps?.handleSubmit;
-    if (typeof fn === 'function') return fn;
+    if (isCallable(fn)) return fn;
     fiber = fiber.return;
   }
   return null;
@@ -43,13 +44,13 @@ export function findAgentHandleSubmit(box, maxDepth = 12) {
 
 export function findComposerSendButton(box, { allowFallback = false } = {}) {
   if (!box) return null;
-  const direct = box.querySelector?.(SEND_BUTTON_SELECTOR) || null;
+  const direct = findOne(box, SEND_BUTTON_SELECTOR) || null;
   if (direct || !allowFallback) return direct;
-  const rightBtns = Array.from(box.querySelectorAll?.('.agy-composer-footer > div:last-child button') || []);
+  const rightBtns = Array.from(findAll(box, '.agy-composer-footer > div:last-child button') || []);
   const last = rightBtns[rightBtns.length - 1];
   if (!last || last.disabled) return null;
-  const tid = last.getAttribute('data-testid') || '';
-  const aria = (last.getAttribute('aria-label') || '').toLowerCase();
+  const tid = readAttr(last, ATTR_TESTID) || '';
+  const aria = (readAttr(last, ATTR_ARIA_LABEL) || '').toLowerCase();
   if (tid === 'input-cancel-button' || tid === 'voice-start-button' || tid === 'permissions-selector-trigger') {
     return null;
   }
@@ -58,54 +59,47 @@ export function findComposerSendButton(box, { allowFallback = false } = {}) {
 }
 
 export function insertComposerText(box, text) {
-  const editor = box?.querySelector?.('[data-lexical-editor="true"]');
+  const editor = findOne(box, SEL_LEXICAL_EDITOR_TRUE);
   if (!box || !editor) return null;
   try {
     editor.focus();
-    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
-    if (sel && typeof document !== 'undefined') {
+    const sel = hasWindow() ? window.getSelection?.() : null;
+    if (sel && hasDocument()) {
       const range = document.createRange();
       range.selectNodeContents(editor);
       range.collapse(false);
       sel.removeAllRanges();
       sel.addRange(range);
     }
-    if (typeof document !== 'undefined') {
-      document.execCommand('insertText', false, text);
-    }
+    if (hasDocument()) { document.execCommand('insertText', false, text); }
   } catch {}
   return editor;
 }
 
 export function decodeFileUri(uri) {
-  const s = String(uri || '').trim();
+  const s = trimText(uri);
   if (!s) return '';
   if (!/^file:\/\//i.test(s)) return s;
   try {
     let p = decodeURIComponent(new URL(s).pathname);
     if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
     return p;
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 export function extractWorkspaceRootFromSummary(summary) {
-  if (!summary || typeof summary !== 'object') return '';
+  if (!isRecord(summary)) return '';
   const wsList = (summary.workspaces || []).concat(summary.trajectoryMetadata?.workspaces || []);
   for (const ws of wsList) {
     const rawUri = ws?.workspaceFolderAbsoluteUri || ws?.uri || ws;
-    if (typeof rawUri === 'string' && rawUri.trim()) {
-      const decoded = decodeFileUri(rawUri);
-      if (decoded) return decoded;
-    }
+    if (isString(rawUri) && rawUri.trim()) { const decoded = decodeFileUri(rawUri); if (decoded) return decoded; }
   }
   return '';
 }
 
 export function detectComposerWorkspaceRoot(cid, box = getMainComposerBox()) {
   if (!cid || !box) return '';
-  const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
+  const fk = reactFiberKey(box);
   let cur = fk ? box[fk] : null;
   for (let d = 0; d < 32 && cur; d += 1, cur = cur.return) {
     for (let dep = cur.dependencies?.firstContext; dep; dep = dep.next) {
@@ -126,16 +120,11 @@ export function createBoundedMapCache(maxSize = 48) {
       if (!key) return;
       if (map.has(key)) map.delete(key);
       map.set(key, val);
-      if (map.size > maxSize) {
-        const oldest = map.keys().next().value;
-        if (oldest !== undefined) map.delete(oldest);
-      }
+      if (map.size > maxSize) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
     },
     delete: (key) => (key ? map.delete(key) : false),
     clear: () => map.clear(),
-    get size() {
-      return map.size;
-    },
+    get size() { return map.size; },
   };
 }
 
@@ -148,7 +137,7 @@ export function createGenerationRpcGuard({ maxSize = 48 } = {}) {
     patch(key, updater) {
       const cur = key ? cache.get(key) : null;
       if (!cur) return null;
-      const next = typeof updater === 'function' ? updater(cur) : { ...cur, ...updater };
+      const next = isCallable(updater) ? updater(cur) : { ...cur, ...updater };
       if (next) cache.set(key, next);
       return next;
     },
@@ -156,9 +145,7 @@ export function createGenerationRpcGuard({ maxSize = 48 } = {}) {
     begin(key, { force = false, ttlMs = 0, extra = null } = {}) {
       if (!key) return null;
       const prev = cache.get(key) || null;
-      if (!force && prev && (prev.inFlight || (ttlMs > 0 && Date.now() - prev.ts < ttlMs))) {
-        return null;
-      }
+      if (!force && prev && (prev.inFlight || (ttlMs > 0 && Date.now() - prev.ts < ttlMs))) { return null; }
       const gen = ++seq;
       cache.set(key, {
         ts: prev?.ts || 0,
@@ -204,9 +191,9 @@ export function createDismissedStore(storageKey, maxItems = 120) {
     const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(storageKey) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
+      if (isArray(parsed)) {
         for (const k of parsed) {
-          if (typeof k === 'string' && k) set.add(k);
+          if (isString(k) && k) set.add(k);
         }
       }
     }
@@ -240,44 +227,26 @@ export function createDismissedStore(storageKey, maxItems = 120) {
 export function createTimerBag(isDisposed = () => false) {
   const named = new Map();
   const bag = new Set();
-  const clear = (name) => {
-    const id = named.get(name);
-    if (id) {
-      clearTimeout(id);
-      named.delete(name);
-    }
-  };
+  const clear = (name) => { const id = named.get(name); if (id) { clearTimeout(id); named.delete(name); } };
   return {
     has: (name) => named.has(name),
     clear,
     schedule(name, fn, ms) {
       clear(name);
       if (isDisposed()) return 0;
-      const id = setTimeout(() => {
-        if (named.get(name) === id) named.delete(name);
-        if (!isDisposed()) fn();
-      }, ms);
+      const id = setTimeout(() => { if (named.get(name) === id) named.delete(name); if (!isDisposed()) fn(); }, ms);
       named.set(name, id);
       return id;
     },
     after(fn, ms) {
       if (isDisposed()) return 0;
-      const id = setTimeout(() => {
-        bag.delete(id);
-        if (!isDisposed()) fn();
-      }, ms);
+      const id = setTimeout(() => { bag.delete(id); if (!isDisposed()) fn(); }, ms);
       bag.add(id);
       return id;
     },
     wait(ms) {
       if (ms <= 0 || isDisposed()) return Promise.resolve();
-      return new Promise((resolve) => {
-        const id = setTimeout(() => {
-          bag.delete(id);
-          resolve();
-        }, ms);
-        bag.add(id);
-      });
+      return new Promise((resolve) => { const id = setTimeout(() => { bag.delete(id); resolve(); }, ms); bag.add(id); });
     },
     clearAll() {
       for (const id of named.values()) clearTimeout(id);

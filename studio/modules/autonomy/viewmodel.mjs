@@ -1,33 +1,24 @@
+import { UI_AGY_AUTONOMY_PILL } from '../../core/dom.mjs';
 /**
  * Pure priority & view-model resolver for on-demand `#agy-autonomy-pill` and legacy DOM cleanup.
  * Acyclic leaf imported by `studio/modules/autonomy-pill.mjs`.
  */
+import { asText, hasDocument, isCallable } from '../../core/env.mjs';
 import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
 import {
-  REVIEWER_META,
-  computeReviewerPoolState,
-  normalizeConcreteReviewerModel,
-  normalizeReviewerModel,
-  resolveAlternateReviewerModel,
-  resolveProposalReviewerModel,
+  REVIEWER_META, computeReviewerPoolState, normalizeConcreteReviewerModel, normalizeReviewerModel,
+  resolveAlternateReviewerModel, resolveProposalReviewerModel,
 } from '../opus-gate-pill.mjs';
 
-export const AUTONOMY_PILL_ID = 'agy-autonomy-pill';
+export const AUTONOMY_PILL_ID = UI_AGY_AUTONOMY_PILL;
 
 export const LEGACY_ROW1_NODE_IDS = Object.freeze([
-  'agy-resume-pill',
-  'agy-opus-gate-pill',
-  'agy-opus-gate-menu',
-  'agy-auto-compact-pill',
-  'agy-anchors-pill',
-  'agy-anchors-menu',
-  'agy-autonomy-menu',
-  'agy-handoff-lineage-bar',
-  'agy-ov-digest-card',
+  'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',
+  'agy-anchors-menu', 'agy-autonomy-menu', 'agy-handoff-lineage-bar', 'agy-ov-digest-card',
 ]);
 
-export function cleanupLegacyRow1Pills(doc = typeof document !== 'undefined' ? document : null) {
-  if (!doc || typeof doc.getElementById !== 'function') return 0;
+export function cleanupLegacyRow1Pills(doc = hasDocument() ? document : null) {
+  if (!doc || !isCallable(doc.getElementById)) return 0;
   let removed = 0;
   for (const id of LEGACY_ROW1_NODE_IDS) {
     const el = doc.getElementById(id);
@@ -54,59 +45,38 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
   const tr = (zh, en) => (isZh ? zh : en);
-  const cid = String(input.cid || '');
+  const cid = asText(input.cid);
   const profileState =
-    input.profileState ||
-    resolveAutonomyProfileState(input.prefs || { autonomyProfile: input.profile || 'guarded' });
+    input.profileState || resolveAutonomyProfileState(input.prefs || { autonomyProfile: input.profile || 'guarded' });
   const profile = profileState.baseProfile || 'guarded';
   const isCustom = Boolean(profileState.isCustom);
 
   const isBusy = Boolean(input.isBusy || input.isRunning);
-  const isHandoffBlocked =
-    input.isHandoffBusy !== undefined ? Boolean(input.isHandoffBusy || input.isRunning) : isBusy;
+  const isHandoffBlocked = input.isHandoffBusy !== undefined ? Boolean(input.isHandoffBusy || input.isRunning) : isBusy;
   const activeReview = input.review?.activeReview || null;
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
   const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
   const anchorsAllowed =
-    (input.prefs?.anchorsMode || 'semi') !== 'off' &&
-    Boolean(input.handoff && input.handoff.enabled !== false);
+    (input.prefs?.anchorsMode || 'semi') !== 'off' && Boolean(input.handoff && input.handoff.enabled !== false);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
-  const handoffTargetCid = String(input.handoff?.handoffTarget?.cid || '');
-  const handoffTargetTitle = String(input.handoff?.handoffTarget?.title || '');
+  const handoffTargetCid = asText(input.handoff?.handoffTarget?.cid);
+  const handoffTargetTitle = asText(input.handoff?.handoffTarget?.title);
   const handedOff = Boolean(cid && anchorsAllowed && input.handoff?.handedOff && handoffTargetCid);
   const handoffRec = Boolean(
-    !isHandoffBlocked &&
-      cid &&
-      anchorsAllowed &&
-      input.handoff?.recommended &&
-      !input.handoff?.dismissed &&
+    !isHandoffBlocked && cid && anchorsAllowed && input.handoff?.recommended && !input.handoff?.dismissed &&
       !handedOff
   );
 
   const readyActionCount =
-    (resumeAvail ? 1 : 0) +
-    (reviewProp ? 1 : 0) +
-    (compactAvail ? 1 : 0) +
-    (handedOff ? 1 : 0) +
-    (handoffRec ? 1 : 0);
+    (resumeAvail ? 1 : 0) + (reviewProp ? 1 : 0) + (compactAvail ? 1 : 0) + (handedOff ? 1 : 0) + (handoffRec ? 1 : 0);
 
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
 
   const base = {
-    cid,
-    visible: true,
-    profile,
-    isCustom,
-    badgeText: '',
-    canDismiss: false,
-    dismissTarget: '',
-    reviewing: false,
-    reviewerModel: defaultReviewerModel,
-    quotaBlocked: false,
-    linkedOpen: false,
-    readyActionCount,
+    cid, visible: true, profile, isCustom, badgeText: '', canDismiss: false, dismissTarget: '', reviewing: false,
+    reviewerModel: defaultReviewerModel, quotaBlocked: false, linkedOpen: false, readyActionCount,
   };
 
   if (activeReview) {
@@ -253,15 +223,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   return {
-    ...base,
-    visible: false,
-    state: 'idle',
-    tone: 'neutral',
-    icon: '',
-    iconKind: profile,
-    label: '',
-    tightLabel: '',
-    tip: '',
-    readyActionCount: 0,
+    ...base, visible: false, state: 'idle', tone: 'neutral', icon: '', iconKind: profile, label: '', tightLabel: '',
+    tip: '', readyActionCount: 0,
   };
 }

@@ -2,13 +2,32 @@
  * Structured Metrics Bus & Zero-innerHTML Speed Capsule Slot Renderer.
  * Eliminates the 3-way HTML overwrite chain across daemon -> custom.js -> runtime.js -> footer-unified.mjs.
  */
-import { markOwn, setLeafText } from './dom.mjs';
-import { fmtDurationSec, getActiveRouteCid, hasValidMetricsForCurrentChat, isComposerRunning, isZhUi } from './env.mjs';
+import { markOwn, setLeafText, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, newElement, pageElement, readAttr, rectOf, unbindEvent, writeAttr, ATTR_AGY_HAS_ROW2, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_WORKING_PLACEHOLDER, ATTR_AG_PINNED, ATTR_AG_ROW_MODE, ATTR_AG_UX_TT, ATTR_ARIA_HIDDEN, ATTR_CASCADE_ID, ATTR_TESTID, ATTR_VISIBLE, SEL_AGY_COMPOSER_FOOTER, SEL_AG_LIVE_METRICS_TEXT, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP, UI_AG_SEP } from './dom.mjs';
+import {
+  fmtDurationSec, getActiveRouteCid, hasValidMetricsForCurrentChat, isComposerRunning, isZhUi, asText, hasDocument,
+  hasWindow, isCallable, isFiniteNumber, isString,
+} from './env.mjs';
+
+export const RING_CIRC = 2 * Math.PI * 7;
+
+export function applyQuotaPosition(pop, pos) {
+  if (!pop || !pos) return;
+  for (const key of ['left', 'bottom']) {
+    const next = pos[key] + 'px';
+    if (pop.style[key] !== next) pop.style[key] = next;
+  }
+}
+
+export function hideMetricsTooltip(tt) {
+  if (!tt) return;
+  dropAttr(tt, ATTR_VISIBLE);
+  dropAttr(tt, ATTR_AG_PINNED);
+}
 
 const SLOT_INIT_ATTR = 'data-agy-speed-slots';
 
 function stripHtmlInlineSegments(rawHtml) {
-  if (!rawHtml || typeof rawHtml !== 'string') return [];
+  if (!rawHtml || !isString(rawHtml)) return [];
   return rawHtml
     .replace(/<\/(?:span|div|b|strong|i)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
@@ -34,10 +53,7 @@ export function parseSpeedFromPayload(payload, cid = getActiveRouteCid()) {
     const segs = stripHtmlInlineSegments(payload.inlineHtml || '');
     for (const seg of segs) {
       const tm = seg.match(/^([\d.]+)\s*tok\/s$/i);
-      if (tm) {
-        displayTps = parseFloat(tm[1]);
-        continue;
-      }
+      if (tm) { displayTps = parseFloat(tm[1]); continue; }
       const dm = seg.match(/^(TTFT|Hold)\s+([\d.]+)\s*s$/i);
       if (dm) {
         useStream = dm[1].toUpperCase() === 'TTFT';
@@ -45,31 +61,17 @@ export function parseSpeedFromPayload(payload, cid = getActiveRouteCid()) {
         continue;
       }
       const hm = seg.match(/^(TTFT|Hold)\s+(\d+)m\s*(\d+)s$/i);
-      if (hm) {
-        useStream = hm[1].toUpperCase() === 'TTFT';
-        ttft = Number(hm[2]) * 60 + Number(hm[3]);
-      }
+      if (hm) { useStream = hm[1].toUpperCase() === 'TTFT'; ttft = Number(hm[2]) * 60 + Number(hm[3]); }
     }
   }
 
-  let speedNumText = '';
-  let speedShortText = '';
-  let tps = NaN;
-  if (Number.isFinite(displayTps) && displayTps > 0) {
-    if (Math.round(displayTps) > 0) {
-      tps = displayTps;
-      speedNumText = `${Math.round(displayTps)} tok/s`;
-      speedShortText = String(Math.round(displayTps));
-    } else if (displayTps < 1) {
-      tps = displayTps;
-      speedNumText = `${displayTps.toFixed(1)} tok/s`;
-      speedShortText = displayTps.toFixed(1);
-    }
-  }
+  const tps = isFiniteNumber(displayTps) && displayTps > 0 ? displayTps : NaN;
+  const speedShortText = tps ? String(Math.round(tps) || tps.toFixed(1)) : '';
+  const speedNumText = speedShortText ? speedShortText + ' tok/s' : '';
 
   let extraText = '';
-  if (Number.isFinite(ttft) && ttft >= 0) {
-    const durStr = ttft >= 60 ? fmtDurationSec(ttft) : `${ttft.toFixed(1)}s`;
+  if (isFiniteNumber(ttft) && ttft >= 0) {
+    const durStr = fmtDurationSec(ttft);
     extraText = `${useStream ? 'TTFT' : 'Hold'} ${durStr}`;
   }
 
@@ -77,62 +79,38 @@ export function parseSpeedFromPayload(payload, cid = getActiveRouteCid()) {
   const fullText = [speedNumText, sepText, extraText].filter(Boolean).join(' ');
   const hasRealContent = Boolean(speedNumText || extraText);
 
-  return {
-    tps,
-    speedNumText,
-    speedShortText,
-    sepText,
-    extraText,
-    fullText,
-    hasRealContent,
-  };
+  return { tps, speedNumText, speedShortText, sepText, extraText, fullText, hasRealContent };
 }
 
 export function ensureSpeedSlots(textEl) {
   if (!textEl) return null;
-  if (textEl.getAttribute?.(SLOT_INIT_ATTR) === '1' && textEl._agySlots) {
-    return textEl._agySlots;
-  }
+  if (readAttr(textEl, SLOT_INIT_ATTR) === '1' && textEl._agySlots) { return textEl._agySlots; }
 
-  const doc = textEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const doc = textEl.ownerDocument || (hasDocument() ? document : null);
   if (!doc) return null;
 
   const mkSlot = (slotName, attrs = {}, cls = '') => {
     const span = doc.createElement('span');
-    span.setAttribute('data-agy-speed-slot', slotName);
-    for (const [k, v] of Object.entries(attrs)) span.setAttribute(k, v);
+    writeAttr(span, 'data-agy-speed-slot', slotName);
+    for (const [k, v] of Object.entries(attrs)) writeAttr(span, k, v);
     if (cls) span.className = cls;
-    if (typeof doc.createTextNode === 'function' && span.appendChild) {
-      span.appendChild(doc.createTextNode(''));
-    }
+    if (isCallable(doc.createTextNode) && span.appendChild) { appendNode(span, doc.createTextNode('')); }
     return span;
   };
 
-  let slots = null;
-  if (textEl.getAttribute?.(SLOT_INIT_ATTR) === '1') {
-    const bySlot = (name) => textEl.querySelector?.(`[data-agy-speed-slot="${name}"]`) || null;
-    const short = bySlot('short');
-    const num = bySlot('num');
-    const sep = bySlot('sep');
-    const extra = bySlot('extra');
-    const working = bySlot('working');
-    if (short && num && sep && extra && working) {
-      slots = { short, num, sep, extra, working };
+  const names = ['short', 'num', 'sep', 'extra', 'working'];
+  const slots = {};
+  if (readAttr(textEl, SLOT_INIT_ATTR) === '1') {
+    for (const name of names) slots[name] = textEl.querySelector?.(`[data-agy-speed-slot="${name}"]`);
+  }
+  if (!names.every(name => slots[name])) {
+    for (const name of names) {
+      const attr = name === 'working' ? 'working-label' : 'speed-' + (name === 'sep' ? 'extra' : name);
+      slots[name] = mkSlot(name, { ['data-agy-' + attr]: '1' }, name === 'sep' ? UI_AG_SEP : '');
     }
+    textEl.replaceChildren?.(...names.map(name => slots[name]));
+    writeAttr(textEl, SLOT_INIT_ATTR, '1');
   }
-
-  if (!slots) {
-    slots = {
-      short: mkSlot('short', { 'data-agy-speed-short': '1' }),
-      num: mkSlot('num', { 'data-agy-speed-num': '1' }),
-      sep: mkSlot('sep', { 'data-agy-speed-extra': '1' }, 'ag-sep'),
-      extra: mkSlot('extra', { 'data-agy-speed-extra': '1' }),
-      working: mkSlot('working', { 'data-agy-working-label': '1' }),
-    };
-    textEl.replaceChildren?.(slots.short, slots.num, slots.sep, slots.extra, slots.working);
-    textEl.setAttribute?.(SLOT_INIT_ATTR, '1');
-  }
-
   textEl._agySlots = slots;
   return slots;
 }
@@ -141,13 +119,13 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   if (!pill || !textEl) return { parsed: null, validMetrics: false };
   markOwn(pill);
 
-  let dot = pill.querySelector?.(':scope > .agy-speed-dot');
+  let dot = findOne(pill, ':scope > .agy-speed-dot');
   if (!dot) {
-    const doc = pill.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const doc = pill.ownerDocument || (hasDocument() ? document : null);
     if (doc) {
       dot = doc.createElement('span');
       dot.className = 'agy-speed-dot';
-      dot.setAttribute('aria-hidden', 'true');
+      writeAttr(dot, ATTR_ARIA_HIDDEN, 'true');
       pill.insertBefore(dot, pill.firstChild);
     }
   }
@@ -155,7 +133,7 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   const validMetrics = Boolean(
     payload ? payload.hasData && (!cid || !payload.cascadeId || payload.cascadeId === cid) : hasValidMetricsForCurrentChat(cid)
   );
-  const effectivePayload = validMetrics ? payload || (typeof window !== 'undefined' ? window.__ag_last_metrics : null) : null;
+  const effectivePayload = validMetrics ? payload || (hasWindow() ? window.__ag_last_metrics : null) : null;
   const parsed = effectivePayload ? parseSpeedFromPayload(effectivePayload, cid) : null;
   const hasRealContent = Boolean(parsed && parsed.hasRealContent);
   const showWorking = Boolean(running && !hasRealContent);
@@ -185,28 +163,20 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   }
 
   const nextHasNum = hasSpeedNum ? '1' : '0';
-  if (pill.getAttribute('data-agy-has-speed-num') !== nextHasNum) {
-    pill.setAttribute('data-agy-has-speed-num', nextHasNum);
+  if (readAttr(pill, ATTR_AGY_HAS_SPEED_NUM) !== nextHasNum) {
+    writeAttr(pill, ATTR_AGY_HAS_SPEED_NUM, nextHasNum);
   }
 
   const nextWp = showWorking ? 'true' : null;
   if (nextWp) {
-    if (pill.getAttribute('data-agy-working-placeholder') !== 'true') {
-      pill.setAttribute('data-agy-working-placeholder', 'true');
+    if (readAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER) !== 'true') {
+      writeAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER, 'true');
     }
-  } else if (pill.hasAttribute('data-agy-working-placeholder')) {
-    pill.removeAttribute('data-agy-working-placeholder');
-  }
+  } else if (hasAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER)) { dropAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER); }
 
   if (validMetrics && hasRealContent) {
-    if (pill.style.display !== 'inline-flex') {
-      pill.style.display = 'inline-flex';
-    }
-  } else if (!showWorking) {
-    if (pill.style.display !== 'none') {
-      pill.style.display = 'none';
-    }
-  }
+    if (pill.style.display !== 'inline-flex') { pill.style.display = 'inline-flex'; }
+  } else if (!showWorking) { if (pill.style.display !== 'none') { pill.style.display = 'none'; } }
 
   return { parsed, validMetrics, showWorking };
 }
@@ -217,24 +187,22 @@ function renderTooltip(target, source) {
   target.__agLastTooltipHtml = source;
   const root = document.createDocumentFragment();
   let parent = root;
-  for (const token of String(source || '').match(/<[^>]*>|[^<]+/g) || []) {
+  for (const token of asText(source).match(/<[^>]*>|[^<]+/g) || []) {
     const tag = token.match(/^<(div|span)\b/i);
     if (tag) {
-      const el = document.createElement(tag[1]);
+      const el = newElement(tag[1]);
       el.className = token.match(/\bclass="([\w -]+)"/)?.[1] || '';
       const tier = token.match(/data-cache-tier="([\w-]+)"/)?.[1];
-      if (tier) el.setAttribute('data-cache-tier', tier);
-      parent.appendChild(el);
+      if (tier) writeAttr(el, 'data-cache-tier', tier);
+      appendNode(parent, el);
       parent = el;
-    } else if (/^<\/(div|span)>$/i.test(token)) {
-      parent = parent.parentNode || root;
-    } else if (!token.startsWith('<')) {
+    } else if (/^<\/(div|span)>$/i.test(token)) { parent = parent.parentNode || root; } else if (!token.startsWith('<')) {
       parent.append(token.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'));
     }
   }
   target.replaceChildren(root);
-  if (target.firstElementChild?.classList.contains('ag-ux-tt')) target.setAttribute('data-ag-ux-tt', '1');
-  else target.removeAttribute('data-ag-ux-tt');
+  if (target.firstElementChild?.classList.contains('ag-ux-tt')) writeAttr(target, ATTR_AG_UX_TT, '1');
+  else dropAttr(target, ATTR_AG_UX_TT);
 }
 
 export function createDesktopMetrics(rt) {
@@ -259,9 +227,9 @@ export function createDesktopMetrics(rt) {
       const q = new URLSearchParams(window.location.search).get('cascadeId');
       if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
       if (window.location.pathname === '/' || window.location.pathname === '') return '';
-      const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
+      const selected = pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE);
       if (selected) {
-        const cid = selected.getAttribute('data-cascade-id');
+        const cid = readAttr(selected, ATTR_CASCADE_ID);
         if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid;
       }
     } catch {}
@@ -269,30 +237,28 @@ export function createDesktopMetrics(rt) {
   }
 
   function ensureMetricsTooltip() {
-    let tt = document.getElementById('ag-live-metrics-tooltip');
+    let tt = elementById(UI_AG_LIVE_METRICS_TOOLTIP);
     if (!tt && document.body) {
-      tt = document.createElement('div');
-      tt.id = 'ag-live-metrics-tooltip';
-      document.body.appendChild(tt);
-    } else if (tt && tt.parentElement !== document.body && document.body) {
-      document.body.appendChild(tt);
-    }
+      tt = newElement('div');
+      tt.id = UI_AG_LIVE_METRICS_TOOLTIP;
+      appendNode(document.body, tt);
+    } else if (tt && tt.parentElement !== document.body && document.body) { appendNode(document.body, tt); }
     return tt;
   }
 
   function findFooterRow(box) {
     if (!box) return null;
-    const directFooter = box.querySelector('.agy-composer-footer');
+    const directFooter = findOne(box, SEL_AGY_COMPOSER_FOOTER);
     if (directFooter && directFooter.children.length >= 2) return directFooter;
-    const rows = box.querySelectorAll('div.flex.w-full.items-center.justify-between');
+    const rows = findAll(box, 'div.flex.w-full.items-center.justify-between');
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i];
-      if (r.getAttribute('data-testid') === 'input-box-bottom-toolbar') continue;
-      if (r.querySelector('[data-testid="model-selector-trigger"], [data-testid="send-button"]')) return r;
+      if (readAttr(r, ATTR_TESTID) === 'input-box-bottom-toolbar') continue;
+      if (findOne(r, '[data-testid="model-selector-trigger"], [data-testid="send-button"]')) return r;
     }
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i];
-      if (r.getAttribute('data-testid') !== 'input-box-bottom-toolbar') return r;
+      if (readAttr(r, ATTR_TESTID) !== 'input-box-bottom-toolbar') return r;
     }
     return directFooter || null;
   }
@@ -301,7 +267,7 @@ export function createDesktopMetrics(rt) {
     let w = 0;
     for (let i = 0; i < leftGroup.children.length; i++) {
       const ch = leftGroup.children[i];
-      if (ch.id === 'ag-live-metrics-pill') continue;
+      if (ch.id === UI_AG_LIVE_METRICS_PILL) continue;
       const cw = Math.max(ch.offsetWidth || 0, ch.scrollWidth || 0);
       if (cw > 0) w += cw;
     }
@@ -311,63 +277,38 @@ export function createDesktopMetrics(rt) {
   function syncMetricsResizeObserver(bottomRow, leftGroup, rightGroup) {
     if (typeof ResizeObserver === 'undefined' || !bottomRow) return;
     if (resizeTarget !== bottomRow) {
-      if (resizeObserver) {
-        try {
-          resizeObserver.disconnect();
-        } catch {}
-      }
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch {} }
       resizeTarget = bottomRow;
       observed = new WeakSet();
       layoutSignature = '';
       resizeObserver = new ResizeObserver(() => {
         if (state.disposed || resizeFrame) return;
-        resizeFrame = requestAnimationFrame(() => {
-          resizeFrame = 0;
-          if (state.disposed) return;
-          ensureMetricsPill();
-        });
+        resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (state.disposed) return; ensureMetricsPill(); });
       });
     }
     const ro = resizeObserver;
     const seen = observed;
     if (!ro || !seen) return;
     const observeOnce = (el) => {
-      if (el && el.nodeType === 1 && !seen.has(el)) {
-        seen.add(el);
-        try {
-          ro.observe(el);
-        } catch {}
-      }
+      if (el && el.nodeType === 1 && !seen.has(el)) { seen.add(el); try { ro.observe(el); } catch {} }
     };
     observeOnce(bottomRow);
     if (rightGroup) observeOnce(rightGroup);
     if (leftGroup) {
       for (let i = 0; i < leftGroup.children.length; i++) {
         const ch = leftGroup.children[i];
-        if (ch.id !== 'ag-live-metrics-pill') observeOnce(ch);
+        if (ch.id !== UI_AG_LIVE_METRICS_PILL) observeOnce(ch);
       }
     }
   }
 
   function isStudioManagedFooter(bottomRow) {
-    return (
-      rt.studioCssReady ||
-      bottomRow?.getAttribute?.('data-agy-has-row2') === 'true'
-    );
+    return ( rt.studioCssReady || readAttr(bottomRow, ATTR_AGY_HAS_ROW2) === 'true' );
   }
 
   function disconnectMetricsResizeObserver() {
-    if (resizeFrame) {
-      try {
-        cancelAnimationFrame(resizeFrame);
-      } catch {}
-      resizeFrame = 0;
-    }
-    if (resizeObserver) {
-      try {
-        resizeObserver.disconnect();
-      } catch {}
-    }
+    if (resizeFrame) { try { cancelAnimationFrame(resizeFrame); } catch {} resizeFrame = 0; }
+    if (resizeObserver) { try { resizeObserver.disconnect(); } catch {} }
     resizeObserver = null;
     resizeTarget = null;
     observed = null;
@@ -376,104 +317,86 @@ export function createDesktopMetrics(rt) {
   function ensureMetricsPill(forceLayout = false, resetHysteresis = false) {
     if (state.disposed) return null;
     if (!enabled) {
-      const existing = document.getElementById('ag-live-metrics-pill');
+      const existing = elementById(UI_AG_LIVE_METRICS_PILL);
       if (existing) existing.style.display = 'none';
       return null;
     }
-    const box = document.getElementById(SELECTORS.inputBoxId);
+    const box = elementById(SELECTORS.inputBoxId);
     if (!box) return null;
     const bottomRow = findFooterRow(box);
     if (!bottomRow || !bottomRow.children[0]) return null;
     const leftGroup = bottomRow.children[0];
     const rightGroup = bottomRow.children[1] || null;
 
-    let pill = document.getElementById('ag-live-metrics-pill');
+    let pill = elementById(UI_AG_LIVE_METRICS_PILL);
     let isNewPill = false;
     if (!pill) {
       isNewPill = true;
-      pill = document.createElement('div');
-      pill.id = 'ag-live-metrics-pill';
-      const text = document.createElement('span');
+      pill = newElement('div');
+      pill.id = UI_AG_LIVE_METRICS_PILL;
+      const text = newElement('span');
       text.id = 'ag-live-metrics-text';
-      pill.appendChild(text);
-      pill.addEventListener('mouseenter', () => {
+      appendNode(pill, text);
+      bindEvent(pill, 'mouseenter', () => {
         const tt = ensureMetricsTooltip();
         if (!tt || !tt.hasChildNodes()) return;
-        const r = pill.getBoundingClientRect();
+        const r = rectOf(pill);
         const ttWidth = Math.min(440, Math.max(370, tt.offsetWidth || 400));
         const left = Math.max(12, Math.min(r.left, window.innerWidth - ttWidth - 16));
         const bottomPx = Math.min(window.innerHeight - r.top + 8, window.innerHeight - (tt.offsetHeight || 220) - 12);
         tt.style.left = left + 'px';
         tt.style.bottom = Math.max(8, bottomPx) + 'px';
-        tt.setAttribute('data-visible', '1');
+        writeAttr(tt, ATTR_VISIBLE, '1');
       });
-      pill.addEventListener('mouseleave', () => {
-        const tt = document.getElementById('ag-live-metrics-tooltip');
-        if (tt) tt.removeAttribute('data-visible');
+      bindEvent(pill, 'mouseleave', () => {
+        const tt = elementById(UI_AG_LIVE_METRICS_TOOLTIP);
+        if (tt) dropAttr(tt, ATTR_VISIBLE);
       });
     }
 
     if (isStudioManagedFooter(bottomRow)) {
       disconnectMetricsResizeObserver();
-      if (bottomRow.getAttribute('data-ag-row-mode') !== 'middle') {
-        bottomRow.setAttribute('data-ag-row-mode', 'middle');
-      }
-      if (pill.getAttribute('data-ag-row-mode') !== 'middle') {
-        pill.setAttribute('data-ag-row-mode', 'middle');
-      }
-      if (pill.parentElement !== leftGroup) {
-        leftGroup.appendChild(pill);
-      }
+      if (readAttr(bottomRow, ATTR_AG_ROW_MODE) !== 'middle') { writeAttr(bottomRow, ATTR_AG_ROW_MODE, 'middle'); }
+      if (readAttr(pill, ATTR_AG_ROW_MODE) !== 'middle') { writeAttr(pill, ATTR_AG_ROW_MODE, 'middle'); }
+      if (pill.parentElement !== leftGroup) { appendNode(leftGroup, pill); }
       return pill;
     }
 
     syncMetricsResizeObserver(bottomRow, leftGroup, rightGroup);
 
     const rowW = bottomRow.clientWidth || 0;
-    if (rowW <= 0) {
-      if (!pill.parentElement) leftGroup.appendChild(pill);
-      return pill;
-    }
+    if (rowW <= 0) { if (!pill.parentElement) appendNode(leftGroup, pill); return pill; }
     const leftW = measureNaturalLeftWidth(leftGroup);
     const rightW = rightGroup ? rightGroup.offsetWidth || 0 : 0;
     const curLayoutSig = rowW + ':' + leftW + ':' + rightW;
     const isMountedHere =
       pill.parentElement === leftGroup || (bottomRow.parentElement && pill.parentElement === bottomRow.parentElement);
-    if (!forceLayout && !isNewPill && isMountedHere && layoutSignature === curLayoutSig) {
-      return pill;
-    }
+    if (!forceLayout && !isNewPill && isMountedHere && layoutSignature === curLayoutSig) { return pill; }
 
     layoutSignature = curLayoutSig;
     const availMiddleW = rowW - leftW - rightW - 8;
-    const prevMode = resetHysteresis ? 'middle' : pill.getAttribute('data-ag-row-mode') || 'middle';
+    const prevMode = resetHysteresis ? 'middle' : readAttr(pill, ATTR_AG_ROW_MODE) || 'middle';
     const useBottomRow =
       prevMode === 'bottom' ? availMiddleW < MIDDLE_EXIT_BOTTOM_PX : availMiddleW < MIDDLE_ENTER_BOTTOM_PX;
     const rowMode = useBottomRow ? 'bottom' : 'middle';
 
-    if (bottomRow.getAttribute('data-ag-row-mode') !== rowMode) {
-      bottomRow.setAttribute('data-ag-row-mode', rowMode);
-    }
-    if (pill.getAttribute('data-ag-row-mode') !== rowMode) {
-      pill.setAttribute('data-ag-row-mode', rowMode);
-    }
+    if (readAttr(bottomRow, ATTR_AG_ROW_MODE) !== rowMode) { writeAttr(bottomRow, ATTR_AG_ROW_MODE, rowMode); }
+    if (readAttr(pill, ATTR_AG_ROW_MODE) !== rowMode) { writeAttr(pill, ATTR_AG_ROW_MODE, rowMode); }
 
     if (useBottomRow) {
       const cardParent = bottomRow.parentElement;
       if (cardParent && (pill.parentElement !== cardParent || pill.previousElementSibling !== bottomRow)) {
         bottomRow.after(pill);
       }
-    } else if (pill.parentElement !== leftGroup) {
-      leftGroup.appendChild(pill);
-    }
+    } else if (pill.parentElement !== leftGroup) { appendNode(leftGroup, pill); }
 
     return pill;
   }
 
   function clearTooltip(tt) {
     if (!tt) return;
-    tt.removeAttribute('data-visible');
-    tt.removeAttribute('data-ag-pinned');
-    tt.removeAttribute('data-ag-ux-tt');
+    hideMetricsTooltip(tt);
+    dropAttr(tt, ATTR_AG_UX_TT);
     tt.replaceChildren();
     tt.__agLastTooltipHtml = '';
   }
@@ -494,9 +417,8 @@ export function createDesktopMetrics(rt) {
     const pill = ensureMetricsPill();
     if (pill) {
       const tooltip = ensureMetricsTooltip();
-      if (tooltip && data?.hasData) renderTooltip(tooltip, data.tooltipHtml || '');
-      else clearTooltip(tooltip);
-      renderSpeedSlots(pill, pill.querySelector('#ag-live-metrics-text'), data, { cid: current });
+      if (tooltip && data?.hasData) renderTooltip(tooltip, data.tooltipHtml || ''); else clearTooltip(tooltip);
+      renderSpeedSlots(pill, findOne(pill, SEL_AG_LIVE_METRICS_TEXT), data, { cid: current });
     }
     metricsQuota.onMetrics(data);
     kernel.markDirty('metrics', true);
@@ -515,10 +437,10 @@ export function createDesktopMetrics(rt) {
       const pathname = window.location.pathname;
       const isChatRoute = pathname.startsWith('/c/');
       const cid = extractCascadeId();
-      const isHome = pathname === '/' || (!isChatRoute && !cid) || (!isChatRoute && Boolean(SELECTORS.homeGreeting && document.querySelector(SELECTORS.homeGreeting)));
+      const isHome = pathname === '/' || (!isChatRoute && !cid) || (!isChatRoute && Boolean(SELECTORS.homeGreeting && pageElement(SELECTORS.homeGreeting)));
       const pageType = isHome ? 'home' : 'chat';
-      if (document.documentElement.getAttribute('data-ag-page-type') !== pageType) {
-        document.documentElement.setAttribute('data-ag-page-type', pageType);
+      if (readAttr(document.documentElement, 'data-ag-page-type') !== pageType) {
+        writeAttr(document.documentElement, 'data-ag-page-type', pageType);
       }
       const route = pageType + '|' + cid;
       if (lastRoute !== route) {
@@ -528,7 +450,7 @@ export function createDesktopMetrics(rt) {
       }
 
       if (!enabled) {
-        const existing = document.getElementById('ag-live-metrics-pill');
+        const existing = elementById(UI_AG_LIVE_METRICS_PILL);
         if (existing) existing.style.display = 'none';
         return;
       }
@@ -536,33 +458,26 @@ export function createDesktopMetrics(rt) {
       if (!cid) {
         rawMetrics = null;
         window.__ag_watched_cascade_id = '';
-        const pill = document.getElementById('ag-live-metrics-pill');
+        const pill = elementById(UI_AG_LIVE_METRICS_PILL);
         if (pill && pill.style.display !== 'none') pill.style.display = 'none';
-        clearTooltip(document.getElementById('ag-live-metrics-tooltip'));
+        clearTooltip(elementById(UI_AG_LIVE_METRICS_TOOLTIP));
         return;
       }
 
       if (cid !== window.__ag_watched_cascade_id) {
         window.__ag_watched_cascade_id = cid;
         layoutSignature = '';
-        const ttEl = document.getElementById('ag-live-metrics-tooltip');
+        const ttEl = elementById(UI_AG_LIVE_METRICS_TOOLTIP);
         const pill = ensureMetricsPill(true, true);
         rawMetrics = cache.get(cid) || null;
         if (rawMetrics) {
-          if (ttEl) {
-            ttEl.removeAttribute('data-visible');
-            ttEl.removeAttribute('data-ag-pinned');
-          }
+          if (ttEl) { dropAttr(ttEl, ATTR_VISIBLE); dropAttr(ttEl, ATTR_AG_PINNED); }
           render(rawMetrics);
         } else {
           clearTooltip(ttEl);
           if (pill) pill.style.display = 'none';
         }
-        if (typeof window.__agRequestMetrics === 'function') {
-          try {
-            window.__agRequestMetrics(cid);
-          } catch {}
-        }
+        if (isCallable(window.__agRequestMetrics)) { try { window.__agRequestMetrics(cid); } catch {} }
       } else if (rawMetrics?.cascadeId === cid) {
         const pill = ensureMetricsPill();
         if (pill && rawMetrics.hasData && pill.style.display === 'none') refresh();
@@ -572,11 +487,7 @@ export function createDesktopMetrics(rt) {
 
   const restoreHistory = [];
   function start() {
-    const trigger = () => {
-      queueMicrotask(checkRoute);
-      rt.frame(checkRoute);
-      rt.later(checkRoute, 120);
-    };
+    const trigger = () => { queueMicrotask(checkRoute); rt.frame(checkRoute); rt.later(checkRoute, 120); };
     for (const type of ['pushState', 'replaceState']) {
       const original = history[type];
       const wrapped = function (...args) {
@@ -585,12 +496,10 @@ export function createDesktopMetrics(rt) {
         return result;
       };
       history[type] = wrapped;
-      restoreHistory.push(() => {
-        if (history[type] === wrapped) history[type] = original;
-      });
+      restoreHistory.push(() => { if (history[type] === wrapped) history[type] = original; });
     }
-    window.addEventListener('popstate', checkRoute);
-    document.addEventListener('visibilitychange', checkRoute);
+    bindEvent(window, 'popstate', checkRoute);
+    bindEvent(document, 'visibilitychange', checkRoute);
     kernel.register({ id: 'metrics-route', topics: ['route'], sync: checkRoute });
     const initial = window.__ag_last_metrics;
     if (initial?.cascadeId === extractCascadeId()) render(initial);
@@ -599,8 +508,8 @@ export function createDesktopMetrics(rt) {
 
   function dispose() {
     for (const restore of restoreHistory) restore();
-    document.removeEventListener('visibilitychange', checkRoute);
-    window.removeEventListener('popstate', checkRoute);
+    unbindEvent(document, 'visibilitychange', checkRoute);
+    unbindEvent(window, 'popstate', checkRoute);
     disconnectMetricsResizeObserver();
     window.__ag_watched_cascade_id = '';
     cache.clear();

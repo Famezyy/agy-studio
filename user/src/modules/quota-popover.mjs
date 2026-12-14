@@ -3,40 +3,72 @@
  * and quota display/reset formatting helpers.
  * Imported by `user/src/modules/metrics-quota.mjs`.
  */
+import { asList, asText, isArray, isNumeric, lowerText, trimText } from '../../../studio/core/env.mjs';
 import { h, setChildren, strokeSvg, renderIcon } from '../core/dom-svg.mjs';
+
+import { setAttr, setStyle, appendNode, bindEvent, dropAttr, elementById, findOne, nearest, newElement, pageElement, pageElements, readAttr, rectOf, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_OPEN, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL } from '../../../studio/core/dom.mjs';
+import { RING_CIRC, applyQuotaPosition } from '../../../studio/core/metrics-bus.mjs';
+
+const ATTR_LOADING_HOLD = 'data-loading-hold';
+
+
+function readBucketRemaining(b) {
+  if (b?.remaining?.case === 'remainingFraction' && isNumeric(b.remaining.value)) { return b.remaining.value; }
+  return isNumeric(b?.remainingFraction) ? b.remainingFraction : 1;
+}
+
+function formatQuotaUsedPctStr(val) {
+  const clamped = Math.max(0, Math.min(100, val));
+  if (clamped <= 0) return '0';
+  if (clamped >= 99.95) return '100';
+  return clamped.toFixed(1).replace(/\.0$/, '');
+}
+
+export function sortBuckets(list) {
+  const rank = b => {
+    const windowName = asText(b.window).toLowerCase();
+    return windowName === '5h' ? 0 : windowName === 'daily' ? 1 : 2;
+  };
+  return (list || []).slice().sort((a, b) => rank(a) - rank(b));
+}
+
+function bucketPercentages(bucket, remaining) {
+  const usedRaw = Math.max(0, Math.min(100, (1 - readBucketRemaining(bucket)) * 100));
+  const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
+  const barRaw = remaining ? remRaw : usedRaw;
+  return { usedRaw, remRaw, barRaw, displayPctStr: formatQuotaUsedPctStr(barRaw) };
+}
+
+export function quotaLabels(bucket, remaining, L, showUsed = false) {
+  const values = bucketPercentages(bucket, remaining);
+  const used = formatQuotaUsedPctStr(values.usedRaw), left = formatQuotaUsedPctStr(values.remRaw);
+  const tipBase = remaining
+    ? L(`可用 ${left}% · 已用 ${used}%`, `${left}% left · ${used}% used`)
+    : L(`已用 ${used}% · 剩余 ${left}%`, `${used}% used · ${left}% left`);
+  const unit = remaining ? L('可用', 'left') : showUsed ? L('已用', 'used') : '';
+  return { ...values, tipBase, pctLabel: values.displayPctStr + '%' + (unit ? ' ' + unit : '') };
+}
 
 export function createQuotaPopoverController(rt, deps) {
   const { FEAT, L, state: rtState, frame, later, cancelLater } = rt;
   const {
-    SVG_COMPACT_ICON,
-    SVG_COMPACT_DONE,
-    getActiveCascadeId,
-    getActiveInputBox,
-    isPaneCurrentlyRunning,
-    detectCompactStatus,
-    extractCompactLabels,
-    triggerConversationCompact,
-    discoverQuotaService,
-    fetchQuotaSummary,
+    SVG_COMPACT_ICON, SVG_COMPACT_DONE, getActiveCascadeId, getActiveInputBox, isPaneCurrentlyRunning,
+    detectCompactStatus, extractCompactLabels, triggerConversationCompact, discoverQuotaService, fetchQuotaSummary,
   } = deps;
 
-  const RING_CIRC = 2 * Math.PI * 7;
+
   let quotaHoldTimer = 0;
   let quotaWarmupDone = false;
   let selectedQuotaGroupIdx = -1;
   let lastQuotaBodySig = '';
 
   function formatResetLabel(bucket, usedPct) {
-    const win = String(bucket.window || '').trim().toLowerCase();
+    const win = lowerText(bucket.window);
     const secStr = bucket.resetTime && bucket.resetTime.seconds !== undefined ? String(bucket.resetTime.seconds) : '';
     const resetMs = secStr ? Number(secStr) * 1000 : 0;
 
-    if (win === '5h' && usedPct === 0 && !bucket.description) {
-      return L('从发送第一条消息时起算', 'Starts on first message');
-    }
-    if (!resetMs || Number.isNaN(resetMs)) {
-      return usedPct === 0 ? L('从发送第一条消息时起算', 'Starts on first message') : '';
-    }
+    if (win === '5h' && usedPct === 0 && !bucket.description) { return L('从发送第一条消息时起算', 'Starts on first message'); }
+    if (!resetMs || Number.isNaN(resetMs)) { return usedPct === 0 ? L('从发送第一条消息时起算', 'Starts on first message') : ''; }
     const diffMs = resetMs - Date.now();
     if (diffMs <= 60000) return L('即将重置', 'Resets soon');
 
@@ -61,7 +93,7 @@ export function createQuotaPopoverController(rt, deps) {
   }
 
   function localizeGroupShortName(name) {
-    const s = String(name || '').trim();
+    const s = trimText(name);
     if (!s) return L('全部模型', 'All models');
     if (/^gemini(?:\s+models?)?$/i.test(s)) return L('Gemini 模型', 'Gemini');
     if (/claude/i.test(s) && /gpt/i.test(s)) return L('Claude 模型', 'Claude');
@@ -74,8 +106,8 @@ export function createQuotaPopoverController(rt, deps) {
 
   function detectDefaultGroupIndex(groups) {
     if (!groups || groups.length <= 1) return 0;
-    const inputBox = document.getElementById('antigravity.agentSidePanelInputBox');
-    const trigger = inputBox && inputBox.querySelector('button[data-testid="model-selector-trigger"]');
+    const inputBox = elementById('antigravity.agentSidePanelInputBox');
+    const trigger = inputBox && findOne(inputBox, SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     const txt = ((trigger ? trigger.textContent : inputBox ? inputBox.textContent : '') || '').trim().toLowerCase();
     if (/\bcodex\b|\bgpt\b/i.test(txt)) {
       const codexIdx = groups.findIndex((g) => g?.source === 'codex');
@@ -83,11 +115,9 @@ export function createQuotaPopoverController(rt, deps) {
     }
     const specificIdx = groups.findIndex((g) => {
       if (g?.source === 'codex') return false;
-      const dn = String(g?.displayName || '').trim().toLowerCase();
+      const dn = lowerText(g?.displayName);
       return (
-        dn &&
-        !/^gemini(?:\s+models?)?$/.test(dn) &&
-        !/^claude(?:\s+models?)?$/.test(dn) &&
+        dn && !/^gemini(?:\s+models?)?$/.test(dn) && !/^claude(?:\s+models?)?$/.test(dn) &&
         !(/claude/.test(dn) && /gpt/.test(dn)) &&
         txt.includes(dn)
       );
@@ -96,7 +126,7 @@ export function createQuotaPopoverController(rt, deps) {
     const wantClaude = /claude|sonnet|opus/i.test(txt);
     const exactFamilyIdx = groups.findIndex((g) => {
       if (g?.source === 'codex') return false;
-      const dn = String(g?.displayName || '').trim();
+      const dn = trimText(g?.displayName);
       return wantClaude
         ? /^claude(?:\s+models?)?$/i.test(dn) || (/claude/i.test(dn) && /gpt/i.test(dn))
         : /^gemini(?:\s+models?)?$/i.test(dn);
@@ -104,17 +134,10 @@ export function createQuotaPopoverController(rt, deps) {
     if (exactFamilyIdx >= 0) return exactFamilyIdx;
     const broadIdx = groups.findIndex((g) => {
       if (g?.source === 'codex') return false;
-      const dn = String(g?.displayName || '');
+      const dn = asText(g?.displayName);
       return wantClaude ? /claude|opus|sonnet/i.test(dn) : /gemini/i.test(dn);
     });
     return broadIdx >= 0 ? broadIdx : 0;
-  }
-
-  function readBucketRemaining(b) {
-    if (b?.remaining?.case === 'remainingFraction' && typeof b.remaining.value === 'number') {
-      return b.remaining.value;
-    }
-    return typeof b?.remainingFraction === 'number' ? b.remainingFraction : 1;
   }
 
   function barColorForPct(pct, warnAt = 70, critAt = 85) {
@@ -126,103 +149,82 @@ export function createQuotaPopoverController(rt, deps) {
   function barColorForPoolPct(pct, displayName = '', warnAt = 75, critAt = 90) {
     if (pct >= critAt) return '#DC2626';
     if (pct >= warnAt) return '#D97706';
-    const dn = String(displayName || '').trim();
+    const dn = trimText(displayName);
     if (/^gpt\b|\bcodex\b/i.test(dn)) return '#10A37F';
     if (/claude|opus|sonnet/i.test(dn)) return '#D97757';
     return 'var(--primary, #2F75C3)';
   }
 
   function ensureQuotaPopover() {
-    let pop = document.getElementById('ag-claude-quota-popover');
+    let pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
     if (pop) return pop;
-    pop = document.createElement('div');
-    pop.id = 'ag-claude-quota-popover';
-    pop.setAttribute('data-ag-i18n-ignore', '1');
-    pop.setAttribute('data-open', 'false');
-    pop.addEventListener('click', (e) => {
-      const compactBtn = e.target.closest('[data-ag-qp-compact]');
+    pop = newElement('div');
+    pop.id = UI_AG_CLAUDE_QUOTA_POPOVER;
+    writeAttr(pop, ATTR_AG_I18N_IGNORE, '1');
+    writeAttr(pop, ATTR_OPEN, 'false');
+    bindEvent(pop, 'click', (e) => {
+      const compactBtn = nearest(e.target, '[data-ag-qp-compact]');
       if (compactBtn) {
-        e.preventDefault();
-        e.stopPropagation();
+        stopEvent(e);
         if (!compactBtn.disabled) triggerConversationCompact();
         return;
       }
-      const handoffBtn = e.target.closest('[data-ag-qp-handoff]');
+      const handoffBtn = nearest(e.target, '[data-ag-qp-handoff]');
       if (handoffBtn) {
-        e.preventDefault();
-        e.stopPropagation();
+        stopEvent(e);
         if (!handoffBtn.disabled) {
-          const cid = handoffBtn.getAttribute('data-ag-qp-cid') || getActiveCascadeId() || '';
+          const cid = readAttr(handoffBtn, 'data-ag-qp-cid') || getActiveCascadeId() || '';
           closeQuotaPopover();
           if (cid) void rt.anchors?.executeHandoff({ cid });
         }
         return;
       }
-      const tabBtn = e.target.closest('[data-ag-quota-tab]');
+      const tabBtn = nearest(e.target, '[data-ag-quota-tab]');
       if (tabBtn) {
         e.stopPropagation();
-        selectedQuotaGroupIdx = Number(tabBtn.getAttribute('data-ag-quota-tab')) || 0;
+        selectedQuotaGroupIdx = Number(readAttr(tabBtn, 'data-ag-quota-tab')) || 0;
         renderQuotaPopoverBody();
         return;
       }
-      const viewAll = e.target.closest('[data-ag-quota-view-all]');
+      const viewAll = nearest(e.target, '[data-ag-quota-view-all]');
       if (viewAll) {
         e.stopPropagation();
         closeQuotaPopover();
-        const settingsBtn = document.querySelector('button[data-testid="settings-button"]');
+        const settingsBtn = pageElement('button[data-testid="settings-button"]');
         if (settingsBtn) {
           settingsBtn.click();
           let tries = 0;
           const jumpModels = () => {
-            const modelsBtn = document.querySelector('button[data-testid="settings-nav-item-Models"]');
-            if (modelsBtn) {
-              modelsBtn.click();
-            } else if (++tries < 12) {
-              frame(jumpModels);
-            }
+            const modelsBtn = pageElement('button[data-testid="settings-nav-item-Models"]');
+            if (modelsBtn) { modelsBtn.click(); } else if (++tries < 12) { frame(jumpModels); }
           };
           frame(jumpModels);
         }
       }
     });
-    document.body.appendChild(pop);
+    appendNode(document.body, pop);
     return pop;
   }
 
   function readQuotaPopoverPos() {
-    const ring = document.getElementById('ag-claude-ctx-ring');
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if (!ring) return null;
-    const r = ring.getBoundingClientRect();
+    const r = rectOf(ring);
     const popW = 344;
     const left = Math.max(12, Math.min(Math.round(r.left - 84), window.innerWidth - popW - 14));
     const bottom = Math.max(12, Math.round(window.innerHeight - r.top + 10));
     return { left, bottom };
   }
 
-  function applyQuotaPopoverPos(pop, pos) {
-    if (!pop || !pos) return;
-    const leftStr = `${pos.left}px`;
-    const bottomStr = `${pos.bottom}px`;
-    if (pop.style.left !== leftStr) pop.style.left = leftStr;
-    if (pop.style.bottom !== bottomStr) pop.style.bottom = bottomStr;
-  }
-
   function positionQuotaPopover(preReadPos = null) {
-    const pop = document.getElementById('ag-claude-quota-popover');
+    const pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
     if (!pop) return;
-    applyQuotaPopoverPos(pop, preReadPos || readQuotaPopoverPos());
+    applyQuotaPosition(pop, preReadPos || readQuotaPopoverPos());
   }
 
-  function getQuotaDisplayMode() {
-    return rtState.quotaDisplayMode || 'used';
-  }
+  function getQuotaDisplayMode() { return rtState.quotaDisplayMode || 'used'; }
 
-  function formatQuotaUsedPctStr(val) {
-    const clamped = Math.max(0, Math.min(100, val));
-    if (clamped <= 0) return '0';
-    if (clamped >= 99.95) return '100';
-    return clamped.toFixed(1).replace(/\.0$/, '');
-  }
+
 
   function renderQuotaPopoverBody(opts = null) {
     const skipPosition = Boolean(opts && opts.skipPosition);
@@ -263,13 +265,7 @@ export function createQuotaPopoverController(rt, deps) {
       }
       ctxColor = 'var(--primary, #2F75C3)';
       compactState = 'compacted';
-    } else if (!hasCtx) {
-      compactState = 'empty';
-    } else if (paneRunning) {
-      compactState = 'busy';
-    } else {
-      compactUrgent = ctxPct >= 85 ? 'crit' : ctxPct >= 70 ? 'warn' : '';
-    }
+    } else if (!hasCtx) { compactState = 'empty'; } else if (paneRunning) { compactState = 'busy'; } else { compactUrgent = ctxPct >= 85 ? 'crit' : ctxPct >= 70 ? 'warn' : ''; }
 
     discoverQuotaService();
     const tierShort = rtState.cachedUserTierName
@@ -284,32 +280,14 @@ export function createQuotaPopoverController(rt, deps) {
 
     let quotaStateTag = 'ok';
     let quotaRowData = [];
-    if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
-      quotaStateTag = 'loading';
-    } else if (groups.length === 0) {
-      quotaStateTag = 'empty';
-    } else {
+    if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) { quotaStateTag = 'loading'; } else if (groups.length === 0) { quotaStateTag = 'empty'; } else {
       const grp = groups[selectedQuotaGroupIdx] || groups[0];
       const grpShort = localizeGroupShortName(grp.displayName);
-      const sortBuckets = (list) =>
-        (list || []).slice().sort((a, b) => {
-          const rank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
-          return rank(String(a.window || '').toLowerCase()) - rank(String(b.window || '').toLowerCase());
-        });
       const sortedBuckets = sortBuckets(grp.buckets);
 
       quotaRowData = sortedBuckets.map((b) => {
-        const rem = readBucketRemaining(b);
-        const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
-        const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
-        const usedPctStr = formatQuotaUsedPctStr(usedRaw);
-        const remPctStr = formatQuotaUsedPctStr(remRaw);
-        const barRaw = isRemainingMode ? remRaw : usedRaw;
-        const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
-        const itemTip = isRemainingMode
-          ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
-          : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
-        const win = String(b.window || '').trim().toLowerCase();
+        const { usedRaw, barRaw, pctLabel, tipBase: itemTip } = quotaLabels(b, isRemainingMode, L);
+        const win = lowerText(b.window);
         const title =
           win === '5h'
             ? L('5 小时限额', '5-hour limit')
@@ -350,7 +328,7 @@ export function createQuotaPopoverController(rt, deps) {
 
     const pop = ensureQuotaPopover();
     if (pop.childElementCount > 0 && bodySig === lastQuotaBodySig) {
-      if (!skipPosition) applyQuotaPopoverPos(pop, prePos);
+      if (!skipPosition) applyQuotaPosition(pop, prePos);
       return;
     }
     lastQuotaBodySig = bodySig;
@@ -433,9 +411,7 @@ export function createQuotaPopoverController(rt, deps) {
 
     const tabsNode =
       groups.length > 1
-        ? h(
-            'div',
-            { className: 'ag-qp-tabs' },
+        ? classDiv(h, 'ag-qp-tabs', null,
             groups.map((g, idx) =>
               h(
                 'button',
@@ -453,32 +429,23 @@ export function createQuotaPopoverController(rt, deps) {
 
     let quotaRowNodes = [];
     if (quotaStateTag === 'loading') {
-      quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('正在读取实时套餐限额…', 'Loading plan usage…'))];
+      quotaRowNodes = [classDiv(h, 'ag-qp-empty', null, L('正在读取实时套餐限额…', 'Loading plan usage…'))];
     } else if (quotaStateTag === 'empty') {
-      quotaRowNodes = [h('div', { className: 'ag-qp-empty' }, L('暂无可用套餐限额数据', 'No plan usage data available'))];
+      quotaRowNodes = [classDiv(h, 'ag-qp-empty', null, L('暂无可用套餐限额数据', 'No plan usage data available'))];
     } else {
       quotaRowNodes = quotaRowData.map((r) =>
         h(
           'div',
           { className: 'ag-qp-item', title: r.itemTip },
-          h(
-            'div',
-            { className: 'ag-qp-row' },
-            h('span', { className: 'ag-qp-title' }, r.title),
-            h(
-              'span',
-              { className: 'ag-qp-meta' },
-              h('span', { className: 'ag-qp-reset' }, r.resetTxt),
-              h('span', { className: 'ag-qp-pct' }, r.pctLabel)
+          classDiv(h, 'ag-qp-row', null,
+            classSpan(h, 'ag-qp-title', null, r.title),
+            classSpan(h, 'ag-qp-meta', null,
+              classSpan(h, 'ag-qp-reset', null, r.resetTxt),
+              classSpan(h, 'ag-qp-pct', null, r.pctLabel)
             )
           ),
-          h(
-            'div',
-            { className: 'ag-qp-track' },
-            h('div', {
-              className: 'ag-qp-fill',
-              style: { width: r.barW, background: r.fillCol },
-            })
+          classDiv(h, 'ag-qp-track', null,
+            h('div', { className: 'ag-qp-fill', style: { width: r.barW, background: r.fillCol } })
           )
         )
       );
@@ -486,17 +453,11 @@ export function createQuotaPopoverController(rt, deps) {
 
     setChildren(
       pop,
-      h(
-        'div',
-        { className: 'ag-qp-hdr' },
-        h(
-          'span',
-          { className: 'ag-qp-tier' },
+      classDiv(h, 'ag-qp-hdr', null,
+        classSpan(h, 'ag-qp-tier', null,
           `${isRemainingMode ? L('套餐可用额度', 'Plan quota left') : L('套餐使用限额', 'Plan usage')}${tierSuffix}`
         ),
-        h(
-          'button',
-          { type: 'button', className: 'ag-qp-all', 'data-ag-quota-view-all': 'true' },
+        actionButton(h, { className: 'ag-qp-all', 'data-ag-quota-view-all': 'true' },
           h('span', null, L('查看全部', 'View all')),
           strokeSvg(12, ['M3.5 8h9m0 0L8.8 4.3M12.5 8l-3.7 3.7'], { 'stroke-width': '1.5' }, '0 0 16 16')
         )
@@ -504,26 +465,18 @@ export function createQuotaPopoverController(rt, deps) {
       h(
         'div',
         { className: 'ag-qp-item' },
-        h(
-          'div',
-          { className: 'ag-qp-row' },
-          h(
-            'span',
-            { className: 'ag-qp-title-group' },
-            h('span', { className: 'ag-qp-title' }, L('当前上下文', 'Context window')),
+        classDiv(h, 'ag-qp-row', null,
+          classSpan(h, 'ag-qp-title-group', null,
+            classSpan(h, 'ag-qp-title', null, L('当前上下文', 'Context window')),
             compactBtnNode,
             handoffBtnNode
           ),
-          h(
-            'span',
-            { className: 'ag-qp-meta' },
-            h('span', { className: 'ag-qp-reset' }, ctxSub),
-            h('span', { className: 'ag-qp-pct' }, ctxPctLabel)
+          classSpan(h, 'ag-qp-meta', null,
+            classSpan(h, 'ag-qp-reset', null, ctxSub),
+            classSpan(h, 'ag-qp-pct', null, ctxPctLabel)
           )
         ),
-        h(
-          'div',
-          { className: 'ag-qp-track' },
+        classDiv(h, 'ag-qp-track', null,
           h('div', {
             className: 'ag-qp-fill',
             ...(fillCompacting ? { 'data-compacting': 'true' } : {}),
@@ -531,11 +484,11 @@ export function createQuotaPopoverController(rt, deps) {
           })
         )
       ),
-      h('div', { className: 'ag-qp-divider' }),
+      classDiv(h, 'ag-qp-divider', null),
       tabsNode,
-      h('div', { className: 'ag-qp-group-list' }, quotaRowNodes)
+      classDiv(h, 'ag-qp-group-list', null, quotaRowNodes)
     );
-    if (!skipPosition) applyQuotaPopoverPos(pop, prePos);
+    if (!skipPosition) applyQuotaPosition(pop, prePos);
     rt.scheduleSync?.('composer', true);
   }
 
@@ -546,54 +499,40 @@ export function createQuotaPopoverController(rt, deps) {
     discoverQuotaService(true);
     const needForce = !rtState.cachedQuotaGroups || Date.now() - rtState.lastForceQuotaFetchTs > 5000;
     fetchQuotaSummary(needForce);
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (ring && ring.getAttribute('data-open') !== 'true') ring.setAttribute('data-open', 'true');
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
+    if (ring && readAttr(ring, ATTR_OPEN) !== 'true') writeAttr(ring, ATTR_OPEN, 'true');
     const pop = ensureQuotaPopover();
-    applyQuotaPopoverPos(pop, prePos);
+    applyQuotaPosition(pop, prePos);
     if (!rtState.cachedQuotaGroups && rtState.quotaFetchInFlight) {
-      pop.setAttribute('data-loading-hold', 'true');
+      writeAttr(pop, ATTR_LOADING_HOLD, 'true');
       cancelLater(quotaHoldTimer);
-      quotaHoldTimer = later(() => {
-        quotaHoldTimer = 0;
-        pop.removeAttribute('data-loading-hold');
-      }, 90);
-    } else {
-      pop.removeAttribute('data-loading-hold');
-    }
+      quotaHoldTimer = later(() => { quotaHoldTimer = 0; dropAttr(pop, ATTR_LOADING_HOLD); }, 90);
+    } else { dropAttr(pop, ATTR_LOADING_HOLD); }
     renderQuotaPopoverBody({ skipPosition: true });
-    if (pop.getAttribute('data-open') !== 'true') pop.setAttribute('data-open', 'true');
+    setAttr(pop, ATTR_OPEN, 'true');
   }
 
   function closeQuotaPopover() {
     rtState.quotaPopoverOpen = false;
     cancelLater(quotaHoldTimer);
     quotaHoldTimer = 0;
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (ring) ring.setAttribute('data-open', 'false');
-    const pop = document.getElementById('ag-claude-quota-popover');
-    if (pop) {
-      pop.removeAttribute('data-loading-hold');
-      pop.setAttribute('data-open', 'false');
-    }
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
+    if (ring) writeAttr(ring, ATTR_OPEN, 'false');
+    const pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
+    if (pop) { dropAttr(pop, ATTR_LOADING_HOLD); writeAttr(pop, ATTR_OPEN, 'false'); }
   }
 
   function formatRingQuotaSummary(groups) {
-    if (!Array.isArray(groups) || groups.length === 0) return '';
+    if (!isArray(groups) || groups.length === 0) return '';
     const isRemainingMode = getQuotaDisplayMode() === 'remaining';
-    const sortRank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
     const parts = [];
     for (const g of groups) {
-      const buckets = Array.isArray(g?.buckets) ? g.buckets : [];
+      const buckets = asList(g?.buckets);
       if (!buckets.length) continue;
       const gShort = localizeGroupShortName(g.displayName);
-      const winParts = buckets
-        .slice()
-        .sort((a, b) => sortRank(String(a.window || '').toLowerCase()) - sortRank(String(b.window || '').toLowerCase()))
-        .map((b) => {
-          const usedRaw = Math.max(0, Math.min(100, (1 - readBucketRemaining(b)) * 100));
-          const displayRaw = isRemainingMode ? Math.max(0, Math.min(100, 100 - usedRaw)) : usedRaw;
-          const pctStr = formatQuotaUsedPctStr(displayRaw);
-          const win = String(b.window || '').trim().toLowerCase();
+      const winParts = sortBuckets(buckets).map((b) => {
+          const { displayPctStr: pctStr } = bucketPercentages(b, isRemainingMode);
+          const win = lowerText(b.window);
           const winLbl = win === '5h' ? '5h' : win === 'weekly' ? L('周', 'Wk') : win === 'daily' ? L('日', 'Day') : '';
           const suffix = isRemainingMode ? L('可用', ' left') : '';
           return `${winLbl ? `${winLbl} ` : ''}${pctStr}%${suffix}`;
@@ -604,25 +543,29 @@ export function createQuotaPopoverController(rt, deps) {
   }
 
   function updateComposerRingVisuals() {
-    const ring = document.getElementById('ag-claude-ctx-ring');
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if (!ring) return;
     const curCid = getActiveCascadeId();
     const hasCtx = Boolean(curCid && rtState.latestCtxState.cascadeId === curCid && rtState.latestCtxState.hasData);
     const compactStatus = detectCompactStatus(curCid);
     const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(rtState.latestCtxState, curCid);
-    const arc = ring.querySelector('.ag-ctx-ring-arc');
+    const arc = findOne(ring, '.ag-ctx-ring-arc');
     const quotaSummary = formatRingQuotaSummary(rtState.cachedQuotaGroups);
     const quotaSuffix = quotaSummary ? ` · ${quotaSummary}` : '';
 
-    if (compactStatus === 'compacting') {
-      const pct = 18;
-      if (arc) {
-        const nextOff = (RING_CIRC * (1 - pct / 100)).toFixed(2);
-        if (arc.style.strokeDashoffset !== nextOff) arc.style.strokeDashoffset = nextOff;
-        if (arc.style.strokeOpacity !== '1') arc.style.strokeOpacity = '1';
-      }
-      if (ring.getAttribute('data-level') !== 'normal') ring.setAttribute('data-level', 'normal');
-      if (ring.getAttribute('data-compact-state') !== 'compacting') ring.setAttribute('data-compact-state', 'compacting');
+    const busy = compactStatus === 'compacting', done = compactStatus === 'compacted';
+    const compactPct = summaryPct > 0 ? Math.max(2, summaryPct) : hasCtx ? 2 : 0;
+    const pct = busy ? 18 : done ? compactPct : hasCtx ? rtState.latestCtxState.pct : 0;
+    if (arc) {
+      setStyle(arc, 'strokeDashoffset', (RING_CIRC * (1 - pct / 100)).toFixed(2));
+      setStyle(arc, 'strokeOpacity', pct <= 0 ? '0' : '1');
+    }
+    if (busy || done || arc) {
+      const level = busy || done ? 'normal' : pct >= 85 ? 'crit' : pct >= 70 ? 'warn' : 'normal';
+      setAttr(ring, 'data-level', level);
+    }
+    setAttr(ring, 'data-compact-state', busy || done ? compactStatus : null);
+    if (busy) {
       const nextTitle = preUsed
         ? L(`正在压缩上下文 (原 ${preUsed})… · 点击查看状态`, `Compacting context (was ${preUsed})… · Click for status`)
         : L('正在压缩上下文… · 点击查看状态', 'Compacting context… · Click for status');
@@ -630,16 +573,7 @@ export function createQuotaPopoverController(rt, deps) {
       return;
     }
 
-    if (compactStatus === 'compacted') {
-      const pct = summaryPct > 0 ? Math.max(2, summaryPct) : hasCtx ? 2 : 0;
-      if (arc) {
-        const nextOff = (RING_CIRC * (1 - pct / 100)).toFixed(2);
-        const nextOp = pct <= 0 ? '0' : '1';
-        if (arc.style.strokeDashoffset !== nextOff) arc.style.strokeDashoffset = nextOff;
-        if (arc.style.strokeOpacity !== nextOp) arc.style.strokeOpacity = nextOp;
-      }
-      if (ring.getAttribute('data-level') !== 'normal') ring.setAttribute('data-level', 'normal');
-      if (ring.getAttribute('data-compact-state') !== 'compacted') ring.setAttribute('data-compact-state', 'compacted');
+    if (done) {
       const nextTitle =
         (summaryLabel && limitLabel
           ? L(
@@ -651,18 +585,6 @@ export function createQuotaPopoverController(rt, deps) {
       return;
     }
 
-    if (ring.hasAttribute('data-compact-state')) ring.removeAttribute('data-compact-state');
-    const pct = hasCtx ? rtState.latestCtxState.pct : 0;
-    if (arc) {
-      const offset = (RING_CIRC * (1 - pct / 100)).toFixed(2);
-      const nextOp = pct <= 0 ? '0' : '1';
-      if (arc.style.strokeDashoffset !== offset) arc.style.strokeDashoffset = offset;
-      if (arc.style.strokeOpacity !== nextOp) arc.style.strokeOpacity = nextOp;
-      let level = 'normal';
-      if (pct >= 85) level = 'crit';
-      else if (pct >= 70) level = 'warn';
-      if (ring.getAttribute('data-level') !== level) ring.setAttribute('data-level', level);
-    }
     const nextTitle =
       (hasCtx
         ? L(
@@ -676,30 +598,30 @@ export function createQuotaPopoverController(rt, deps) {
   function createContextRingSvg() {
     const svgNs = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNs, 'svg');
-    svg.setAttribute('width', '15');
-    svg.setAttribute('height', '15');
-    svg.setAttribute('viewBox', '0 0 20 20');
-    svg.setAttribute('aria-hidden', 'true');
+    writeAttr(svg, 'width', '15');
+    writeAttr(svg, 'height', '15');
+    writeAttr(svg, 'viewBox', '0 0 20 20');
+    writeAttr(svg, ATTR_ARIA_HIDDEN, 'true');
 
     const track = document.createElementNS(svgNs, 'circle');
-    track.setAttribute('class', 'ag-ctx-ring-track');
-    track.setAttribute('cx', '10');
-    track.setAttribute('cy', '10');
-    track.setAttribute('r', '7');
-    track.setAttribute('fill', 'none');
-    track.setAttribute('stroke-width', '2.15');
+    writeAttr(track, 'class', 'ag-ctx-ring-track');
+    writeAttr(track, 'cx', '10');
+    writeAttr(track, 'cy', '10');
+    writeAttr(track, 'r', '7');
+    writeAttr(track, 'fill', 'none');
+    writeAttr(track, 'stroke-width', '2.15');
 
     const arc = document.createElementNS(svgNs, 'circle');
-    arc.setAttribute('class', 'ag-ctx-ring-arc');
-    arc.setAttribute('cx', '10');
-    arc.setAttribute('cy', '10');
-    arc.setAttribute('r', '7');
-    arc.setAttribute('fill', 'none');
-    arc.setAttribute('stroke-width', '2.15');
-    arc.setAttribute('stroke-linecap', 'round');
+    writeAttr(arc, 'class', 'ag-ctx-ring-arc');
+    writeAttr(arc, 'cx', '10');
+    writeAttr(arc, 'cy', '10');
+    writeAttr(arc, 'r', '7');
+    writeAttr(arc, 'fill', 'none');
+    writeAttr(arc, 'stroke-width', '2.15');
+    writeAttr(arc, 'stroke-linecap', 'round');
     const circStr = RING_CIRC.toFixed(2);
-    arc.setAttribute('stroke-dasharray', circStr);
-    arc.setAttribute('stroke-dashoffset', circStr);
+    writeAttr(arc, 'stroke-dasharray', circStr);
+    writeAttr(arc, 'stroke-dashoffset', circStr);
 
     svg.append(track, arc);
     return svg;
@@ -712,10 +634,10 @@ export function createQuotaPopoverController(rt, deps) {
     /* On the Home `/` screen, the composer has a top project/location row that ALSO matches
        `div.flex.min-w-0.flex-1.items-center`; anchor off `model-selector-trigger` first so the
        ring always mounts beside the model picker in the bottom toolbar instead of top-right. */
-    const modelBtn = inputBox.querySelector('button[data-testid="model-selector-trigger"]');
+    const modelBtn = findOne(inputBox, SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     let modelWrap = null;
     if (modelBtn) {
-      const bar = modelBtn.closest('div.flex.min-w-0.flex-1.items-center') || modelBtn.parentElement;
+      const bar = nearest(modelBtn, 'div.flex.min-w-0.flex-1.items-center') || modelBtn.parentElement;
       if (bar) {
         let cur = modelBtn;
         while (cur && cur.parentElement && cur.parentElement !== bar) cur = cur.parentElement;
@@ -723,39 +645,35 @@ export function createQuotaPopoverController(rt, deps) {
       }
     }
     if (!modelWrap) {
-      const leftGroup = inputBox.querySelector('div.flex.min-w-0.flex-1.items-center');
+      const leftGroup = findOne(inputBox, 'div.flex.min-w-0.flex-1.items-center');
       if (leftGroup) {
         modelWrap = Array.from(leftGroup.children).find(
-          (ch) => ch.tagName === 'DIV' && ch.id !== 'ag-live-metrics-pill' && ch.querySelector('button')
+          (ch) => ch.tagName === 'DIV' && ch.id !== UI_AG_LIVE_METRICS_PILL && findOne(ch, 'button')
         );
       }
     }
     if (!modelWrap) return;
 
-    let ring = document.getElementById('ag-claude-ctx-ring');
+    let ring = elementById(UI_AG_CLAUDE_CTX_RING);
     let newlyInserted = false;
     if (!ring) {
       newlyInserted = true;
-      ring = document.createElement('button');
-      ring.id = 'ag-claude-ctx-ring';
+      ring = newElement('button');
+      ring.id = UI_AG_CLAUDE_CTX_RING;
       ring.type = 'button';
-      ring.setAttribute('data-no-drag', '');
-      ring.setAttribute('data-ag-i18n-ignore', '1');
-      ring.setAttribute('data-open', rtState.quotaPopoverOpen ? 'true' : 'false');
-      ring.setAttribute('aria-label', L('上下文与套餐使用限额', 'Context window & plan usage'));
-      ring.appendChild(createContextRingSvg());
-      ring.addEventListener('pointerenter', () => {
+      writeAttr(ring, ATTR_NO_DRAG, '');
+      writeAttr(ring, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(ring, ATTR_OPEN, rtState.quotaPopoverOpen ? 'true' : 'false');
+      writeAttr(ring, ATTR_ARIA_LABEL, L('上下文与套餐使用限额', 'Context window & plan usage'));
+      appendNode(ring, createContextRingSvg());
+      bindEvent(ring, 'pointerenter', () => {
         if (!rtState.quotaPopoverOpen && (!rtState.cachedQuotaGroups || Date.now() - rtState.lastForceQuotaFetchTs > 10000)) {
           fetchQuotaSummary(true);
         }
       });
-      ring.addEventListener('click', (e) => {
+      bindEvent(ring, 'click', (e) => {
         e.stopPropagation();
-        if (rtState.quotaPopoverOpen) {
-          closeQuotaPopover();
-        } else {
-          openQuotaPopover();
-        }
+        if (rtState.quotaPopoverOpen) { closeQuotaPopover(); } else { openQuotaPopover(); }
       });
     }
 
@@ -779,67 +697,44 @@ export function createQuotaPopoverController(rt, deps) {
   }
 
   function clearLoadingHold() {
-    if (quotaHoldTimer) {
-      cancelLater(quotaHoldTimer);
-      quotaHoldTimer = 0;
-    }
-    const popEl = document.getElementById('ag-claude-quota-popover');
-    if (popEl) popEl.removeAttribute('data-loading-hold');
+    if (quotaHoldTimer) { cancelLater(quotaHoldTimer); quotaHoldTimer = 0; }
+    const popEl = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
+    if (popEl) dropAttr(popEl, ATTR_LOADING_HOLD);
   }
 
-  function resetSelectedGroup() {
-    selectedQuotaGroupIdx = -1;
-  }
+  function resetSelectedGroup() { selectedQuotaGroupIdx = -1; }
 
   const onOutsidePopoverPointerDown = (e) => {
     if (!rtState.quotaPopoverOpen) return;
-    const pop = document.getElementById('ag-claude-quota-popover');
-    const ring = document.getElementById('ag-claude-ctx-ring');
+    const pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
+    const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if ((pop && pop.contains(e.target)) || (ring && ring.contains(e.target))) return;
     closeQuotaPopover();
   };
-  const onPopoverKeyDown = (e) => {
-    if (rtState.quotaPopoverOpen && e.key === 'Escape') {
-      closeQuotaPopover();
-    }
-  };
-  const onWindowResizePopover = () => {
-    if (rtState.quotaPopoverOpen) positionQuotaPopover();
-  };
+  const onPopoverKeyDown = (e) => { if (rtState.quotaPopoverOpen && e.key === 'Escape') { closeQuotaPopover(); } };
+  const onWindowResizePopover = () => { if (rtState.quotaPopoverOpen) positionQuotaPopover(); };
   const onQuotaDisplayModeChanged = () => {
     if (rtState.disposed) return;
     updateComposerRingVisuals();
     if (rtState.quotaPopoverOpen) renderQuotaPopoverBody();
   };
-  document.addEventListener('pointerdown', onOutsidePopoverPointerDown, true);
-  document.addEventListener('keydown', onPopoverKeyDown, true);
-  window.addEventListener('resize', onWindowResizePopover);
+  bindEvent(document, 'pointerdown', onOutsidePopoverPointerDown, true);
+  bindEvent(document, 'keydown', onPopoverKeyDown, true);
+  bindEvent(window, 'resize', onWindowResizePopover);
 
   function dispose() {
     cancelLater(quotaHoldTimer);
     quotaHoldTimer = 0;
     lastQuotaBodySig = '';
-    document.removeEventListener('pointerdown', onOutsidePopoverPointerDown, true);
-    document.removeEventListener('keydown', onPopoverKeyDown, true);
-    window.removeEventListener('resize', onWindowResizePopover);
-    document.querySelectorAll('#ag-claude-ctx-ring, #ag-claude-quota-popover').forEach((el) => el.remove());
+    unbindEvent(document, 'pointerdown', onOutsidePopoverPointerDown, true);
+    unbindEvent(document, 'keydown', onPopoverKeyDown, true);
+    unbindEvent(window, 'resize', onWindowResizePopover);
+    pageElements('#ag-claude-ctx-ring, #ag-claude-quota-popover').forEach((el) => el.remove());
   }
 
   return {
-    onQuotaDisplayModeChanged,
-    formatResetLabel,
-    localizeGroupShortName,
-    detectDefaultGroupIndex,
-    getQuotaDisplayMode,
-    formatQuotaUsedPctStr,
-    renderQuotaPopoverBody,
-    openQuotaPopover,
-    closeQuotaPopover,
-    formatRingQuotaSummary,
-    updateComposerRingVisuals,
-    ensureComposerContextRing,
-    clearLoadingHold,
-    resetSelectedGroup,
-    dispose,
+    onQuotaDisplayModeChanged, formatResetLabel, localizeGroupShortName, detectDefaultGroupIndex, getQuotaDisplayMode,
+    formatQuotaUsedPctStr, renderQuotaPopoverBody, openQuotaPopover, closeQuotaPopover, formatRingQuotaSummary,
+    updateComposerRingVisuals, ensureComposerContextRing, clearLoadingHold, resetSelectedGroup, dispose,
   };
 }

@@ -2,72 +2,50 @@
  * Sidebar Conversation Row Context Menu & Inline Rename (`#ag-recent-row-menu`).
  * Extracted verbatim from sidebar-recents.mjs to keep modules well under the 2,000-line ceiling.
  */
+import { asText, hasDocument, isCallable, trimText } from '../../../../studio/core/env.mjs';
+import { appendNode, bindEvent, elementById, nearest, newElement, pageElement, readAttr, stopEvent, unbindEvent, writeAttr, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, ATTR_ORIG_TITLE, UI_AG_RECENT_ROW_MENU } from '../../../../studio/core/dom.mjs';
 import {
-  h,
-  setChildren,
-  renderIcon,
-  iconRecentPin,
-  iconRecentFolder,
-  iconRecentRename,
-  iconRecentArchive,
-  iconRecentTrash,
+  h, setChildren, renderIcon, iconRecentPin, iconRecentFolder, iconRecentRename, iconRecentArchive, iconRecentTrash,
   iconRecentCopy,
 } from '../../core/dom-svg.mjs';
 
 export function createSidebarRecentRowMenu(rt, deps = {}) {
   const { FEAT, L, state: rtState, frame } = rt;
   const {
-    icons = {},
-    findSidebarBindings,
-    getSidebarActionsCtx,
-    openProjectsView,
-    mutateRecentConversationAnnotation,
-    deleteRecentConversation,
-    syncSidebarEnhancements,
+    icons = {}, findSidebarBindings, getSidebarActionsCtx, openProjectsView, mutateRecentConversationAnnotation,
+    deleteRecentConversation, syncSidebarEnhancements,
   } = deps;
   const {
-    RECENT_PIN_SVG = iconRecentPin,
-    RECENT_FOLDER_SVG = iconRecentFolder,
-    RECENT_RENAME_SVG = iconRecentRename,
-    RECENT_ARCHIVE_SVG = iconRecentArchive,
-    RECENT_TRASH_SVG = iconRecentTrash,
-    RECENT_COPY_SVG = iconRecentCopy,
+    RECENT_PIN_SVG = iconRecentPin, RECENT_FOLDER_SVG = iconRecentFolder, RECENT_RENAME_SVG = iconRecentRename,
+    RECENT_ARCHIVE_SVG = iconRecentArchive, RECENT_TRASH_SVG = iconRecentTrash, RECENT_COPY_SVG = iconRecentCopy,
   } = icons;
 
   let recentRenamingId = '';
   let recentMenuState = null;
   let recentMenuDocBound = false;
 
-  function onRecentMenuResize() {
-    closeRecentRowMenu();
-  }
+  function onRecentMenuResize() { closeRecentRowMenu(); }
 
   function closeRecentRowMenu(onlySource = '') {
     if (onlySource && recentMenuState && recentMenuState.source !== onlySource) return;
     recentMenuState = null;
-    const menu = document.getElementById('ag-recent-row-menu');
+    const menu = elementById(UI_AG_RECENT_ROW_MENU);
     if (menu) menu.remove();
     if (recentMenuDocBound) {
-      document.removeEventListener('mousedown', onRecentMenuDocDown, true);
-      document.removeEventListener('keydown', onRecentMenuDocKey, true);
-      window.removeEventListener('resize', onRecentMenuResize);
+      unbindEvent(document, 'mousedown', onRecentMenuDocDown, true);
+      unbindEvent(document, 'keydown', onRecentMenuDocKey, true);
+      unbindEvent(window, 'resize', onRecentMenuResize);
       recentMenuDocBound = false;
     }
   }
 
   function onRecentMenuDocDown(ev) {
     const t = ev && ev.target;
-    if (t && t.closest && t.closest('#ag-recent-row-menu, [data-ag-recent-menu], [data-ag-sbp-menu]')) return;
+    if (nearest(t, '#ag-recent-row-menu, [data-ag-recent-menu], [data-ag-sbp-menu]')) return;
     closeRecentRowMenu();
   }
 
-  function onRecentMenuDocKey(ev) {
-    if (ev && ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeRecentRowMenu();
-    }
-  }
+  function onRecentMenuDocKey(ev) { if (ev && ev.key === 'Escape') { stopEvent(ev); closeRecentRowMenu(); } }
 
   function startRecentInlineRename(id) {
     if (!id) return;
@@ -76,21 +54,16 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
     rtState.recentLastSig = '';
     syncSidebarEnhancements();
     frame(() => {
-      const input = document.querySelector('#ag-claude-recent-section [data-ag-recent-rename-input]');
-      if (input) {
-        input.focus();
-        try {
-          input.select();
-        } catch {}
-      }
+      const input = pageElement('#ag-claude-recent-section [data-ag-recent-rename-input]');
+      if (input) { input.focus(); try { input.select(); } catch {} }
     });
   }
 
   function commitRecentInlineRename(input, commit) {
     if (!input) return;
-    const id = input.getAttribute('data-ag-recent-rename-input') || recentRenamingId;
-    const orig = input.getAttribute('data-orig-title') || '';
-    const nextVal = String(input.value || '').trim();
+    const id = readAttr(input, 'data-ag-recent-rename-input') || recentRenamingId;
+    const orig = readAttr(input, ATTR_ORIG_TITLE) || '';
+    const nextVal = trimText(input.value);
     recentRenamingId = '';
     rtState.recentLastSig = '';
     if (commit && id && nextVal && nextVal !== orig) {
@@ -100,7 +73,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
   }
 
   async function copyRecentText(text) {
-    const str = String(text || '');
+    const str = asText(text);
     if (!str) return false;
     try {
       if (typeof navigator === 'object' && navigator?.clipboard?.writeText) {
@@ -109,19 +82,17 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
       }
     } catch {}
     try {
-      if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
-        const ta = document.createElement('textarea');
+      if (hasDocument() && document.body && isCallable(document.execCommand)) {
+        const ta = newElement('textarea');
         ta.value = str;
-        ta.setAttribute('readonly', '');
-        ta.setAttribute('data-maga-own', '1');
+        writeAttr(ta, 'readonly', '');
+        writeAttr(ta, ATTR_MAGA_OWN, '1');
         ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
-        document.body.appendChild(ta);
+        appendNode(document.body, ta);
         try {
           ta.select();
           return Boolean(document.execCommand('copy'));
-        } finally {
-          ta.remove();
-        }
+        } finally { ta.remove(); }
       }
     } catch {}
     return false;
@@ -129,23 +100,19 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
 
   function renderRecentRowMenu() {
     const st = recentMenuState;
-    if (!st) {
-      closeRecentRowMenu();
-      return;
-    }
-    let menu = document.getElementById('ag-recent-row-menu');
+    if (!st) { closeRecentRowMenu(); return; }
+    let menu = elementById(UI_AG_RECENT_ROW_MENU);
     if (!menu) {
-      menu = document.createElement('div');
-      menu.id = 'ag-recent-row-menu';
-      menu.setAttribute('role', 'menu');
-      menu.setAttribute('data-maga-own', '1');
-      menu.setAttribute('data-ag-i18n-ignore', '1');
-      menu.addEventListener('click', (ev) => {
-        const btn = ev.target && ev.target.closest && ev.target.closest('[data-ag-rm-act]');
+      menu = newElement('div');
+      menu.id = UI_AG_RECENT_ROW_MENU;
+      writeAttr(menu, 'role', 'menu');
+      writeAttr(menu, ATTR_MAGA_OWN, '1');
+      writeAttr(menu, ATTR_AG_I18N_IGNORE, '1');
+      bindEvent(menu, 'click', (ev) => {
+        const btn = nearest(ev.target, '[data-ag-rm-act]');
         if (!btn || !recentMenuState) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        const act = btn.getAttribute('data-ag-rm-act');
+        stopEvent(ev);
+        const act = readAttr(btn, 'data-ag-rm-act');
         const cur = recentMenuState;
         const bindings = findSidebarBindings();
         if (act === 'open-project' && cur.projectId) {
@@ -159,12 +126,10 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           return;
         }
         if (act === 'rename') {
-          if (cur.source === 'sbp' && typeof rt.sidebarProjects?.startInlineRename === 'function') {
+          if (cur.source === 'sbp' && isCallable(rt.sidebarProjects?.startInlineRename)) {
             closeRecentRowMenu();
             rt.sidebarProjects?.startInlineRename(cur.id);
-          } else {
-            startRecentInlineRename(cur.id);
-          }
+          } else { startRecentInlineRename(cur.id); }
           return;
         }
         if (act === 'copy-id') {
@@ -190,7 +155,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           deleteRecentConversation(cur.id, bindings);
         }
       });
-      document.body.appendChild(menu);
+      appendNode(document.body, menu);
     }
 
     const canMutate = Boolean(getSidebarActionsCtx(findSidebarBindings()));
@@ -200,7 +165,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
         'button',
         { doc, type: 'button', className: 'ag-rm-item', 'data-ag-rm-act': act, ...extra },
         renderIcon(icon, doc),
-        h('span', { doc, className: 'ag-rm-label' }, label)
+        classSpan(h, 'ag-rm-label', doc, label)
       );
     const projNodes =
       st.projectName && st.projectId && FEAT.projects
@@ -209,17 +174,15 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
               className: 'ag-rm-item ag-rm-project',
               title: L('打开所属项目', 'Open project'),
             }),
-            h('div', { doc, className: 'ag-rm-sep' }),
+            classDiv(h, 'ag-rm-sep', doc),
           ]
         : st.projectName
           ? [
-              h(
-                'div',
-                { doc, className: 'ag-rm-meta' },
+              classDiv(h, 'ag-rm-meta', doc,
                 renderIcon(RECENT_FOLDER_SVG, doc),
-                h('span', { doc, className: 'ag-rm-label' }, st.projectName)
+                classSpan(h, 'ag-rm-label', doc, st.projectName)
               ),
-              h('div', { doc, className: 'ag-rm-sep' }),
+              classDiv(h, 'ag-rm-sep', doc),
             ]
           : [];
     const delLabel = st.confirmDelete ? L('确认删除？', 'Confirm delete?') : L('删除', 'Delete');
@@ -230,7 +193,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
       mkItem('rename', RECENT_RENAME_SVG, L('重命名', 'Rename'), { disabled: !canMutate }),
       mkItem('copy-id', RECENT_COPY_SVG, L('复制对话 ID', 'Copy Conversation ID'), { title: st.id }),
       mkItem('archive', RECENT_ARCHIVE_SVG, L('归档', 'Archive'), { disabled: !canMutate }),
-      h('div', { doc, className: 'ag-rm-sep' }),
+      classDiv(h, 'ag-rm-sep', doc),
       mkItem('delete', RECENT_TRASH_SVG, delLabel, {
         className: 'ag-rm-item ag-rm-danger',
         'data-confirm': st.confirmDelete ? '1' : '0',
@@ -248,37 +211,26 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
     menu.style.top = `${Math.round(top)}px`;
 
     if (!recentMenuDocBound) {
-      document.addEventListener('mousedown', onRecentMenuDocDown, true);
-      document.addEventListener('keydown', onRecentMenuDocKey, true);
-      window.addEventListener('resize', onRecentMenuResize);
+      bindEvent(document, 'mousedown', onRecentMenuDocDown, true);
+      bindEvent(document, 'keydown', onRecentMenuDocKey, true);
+      bindEvent(window, 'resize', onRecentMenuResize);
       recentMenuDocBound = true;
     }
   }
 
   function openRecentRowMenu(item, x, y, source = 'recent') {
     if (!item || !item.id) return;
-    if (recentMenuState && recentMenuState.id === item.id) {
-      closeRecentRowMenu();
-      return;
-    }
+    if (recentMenuState && recentMenuState.id === item.id) { closeRecentRowMenu(); return; }
     recentMenuState = {
-      id: item.id,
-      title: item.title,
-      projectId: item.projectId || '',
-      projectName: item.project || '',
-      x,
-      y,
-      confirmDelete: false,
-      source: source || 'recent',
+      id: item.id, title: item.title, projectId: item.projectId || '', projectName: item.project || '', x, y,
+      confirmDelete: false, source: source || 'recent',
     };
     renderRecentRowMenu();
   }
 
   return {
     getRecentRenamingId: () => recentRenamingId,
-    clearRecentRenamingId: () => {
-      recentRenamingId = '';
-    },
+    clearRecentRenamingId: () => { recentRenamingId = ''; },
     closeRecentRowMenu,
     openRecentRowMenu,
     startRecentInlineRename,

@@ -1,32 +1,18 @@
 /**
  * Pure-DOM Views for AGY Studio Settings -> Autonomy Profile, Review, Codex & Compaction Pages.
  */
-import { resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { actionButton, classDiv, classSpan, ATTR_MS_CODEX_EFFORT, ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL, UI_AGY_MS_INPUT, UI_AGY_MS_INPUT_ROW, UI_AGY_MS_LINK_BTN, UI_AGY_MS_ROW_DESC, UI_AGY_MS_STATUS_LINE } from '../../core/dom.mjs';
+import { settingsElement } from './ui-primitives.mjs';
+import { resolveActiveWorkspacePath, asList, isFiniteNumber, isString, trimText } from '../../core/env.mjs';
 import { createAutonomyIconSvg } from '../../shared/autonomy-icons.mjs';
 import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
 import {
-  isSameRepoAllowlistPath,
-  normalizeRepoAllowlistPath,
-  resolveAutonomyProfileState,
+  isSameRepoAllowlistPath, normalizeRepoAllowlistPath, resolveAutonomyProfileState,
 } from '../../shared/prefs-schema.mjs';
 import {
-  percentOptions,
-  pickReviewModel,
-  renderActionBtn,
-  renderCard,
-  renderDescRow,
-  renderDrillRow,
-  renderRow,
-  renderRowText,
-  renderSectionL,
-  renderSegBtn,
-  renderSegGroup,
-  renderSegRowL,
-  renderStackRow,
-  renderSwitchList,
-  renderSwitchRow,
-  renderTools,
-  valueOptions,
+  percentOptions, pickReviewModel, renderActionBtn, renderCard, renderDescRow, renderDrillRow, renderRow, renderRowText,
+  renderSectionL, renderSegBtn, renderSegGroup, renderSegRowL, renderStackRow, renderSwitchList, renderSwitchRow,
+  renderTools, valueOptions,
 } from './ui-primitives.mjs';
 
 const MODE_OFF_SUGGEST = [['off', '关闭', 'Off'], ['semi', '提示', 'Suggest']];
@@ -71,11 +57,11 @@ function withCustomOption(options, curVal, formatVal = (v) => v) {
 
 const formatWaitSec = (v) => {
   const s = Number(v);
-  return Number.isFinite(s) && s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${v}s`;
+  return isFiniteNumber(s) && s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${v}s`;
 };
 const formatTokenCap = (v) => {
   const n = Number(v);
-  return Number.isFinite(n) && n >= 1000 ? `${Math.round(n / 1000)}k` : String(v);
+  return isFiniteNumber(n) && n >= 1000 ? `${Math.round(n / 1000)}k` : String(v);
 };
 
 export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
@@ -113,7 +99,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
       )
     : null;
 
-  const span = (c, ...ch) => h('span', !c ? { doc } : typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const span = settingsElement(doc, 'span', true);
 
   const profileCards = profiles.map(([id, name, tag, desc]) => {
     const active = activeProfile === id;
@@ -140,20 +126,19 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
     ? span(
         'agy-ms-prof-custom-wrap',
         span({ className: 'agy-ms-prof-custom-badge', 'data-ms-profile-custom': '1' }, L('已自定义', 'Custom')),
-        h('button', { type: 'button', className: 'agy-ms-link-btn', 'data-ms-action': 'reset-autonomy-profile', doc }, L('还原预设', 'Reset'))
+        actionButton(h, { className: UI_AGY_MS_LINK_BTN, 'data-ms-action': 'reset-autonomy-profile', doc }, L('还原预设', 'Reset'))
       )
     : null;
 
   return fragmentWithDoc(
     doc,
-    h('div', { className: 'agy-ms-sec-hdr agy-ms-sec-hdr-row', doc }, span('', L('自治档位', 'Autonomy Profile')), customHdr),
+    classDiv(h, 'agy-ms-sec-hdr agy-ms-sec-hdr-row', doc, span('', L('自治档位', 'Autonomy Profile')), customHdr),
     renderCard(
       [
         h('div', { className: 'agy-ms-profile-grid', role: 'radiogroup', 'aria-label': L('自治档位预设', 'Autonomy Profile Presets'), doc }, profileCards),
         h(
           'div', { className: 'agy-ms-adv-wrap', 'data-open': advOpen ? '1' : '0', doc },
-          h(
-            'button', { doc, type: 'button', className: 'agy-ms-adv-toggle', 'data-ms-action': 'toggle-autonomy-advanced', 'aria-expanded': advOpen ? 'true' : 'false' },
+          actionButton(h, { doc, className: 'agy-ms-adv-toggle', 'data-ms-action': 'toggle-autonomy-advanced', 'aria-expanded': advOpen ? 'true' : 'false' },
             span(
               'agy-ms-adv-left',
               span({ className: 'agy-ms-adv-chev', 'aria-hidden': 'true' }, advOpen ? '▾' : '▸'),
@@ -188,7 +173,7 @@ export function renderCodexStatusRow(state, L, doc) {
     const oq = cs.officialQuota;
     const tel = cs.telemetry || {};
     if (oq?.available) {
-      const pct = (b) => (b && Number.isFinite(b.remainingPct) ? `${Math.round(b.remainingPct)}%` : '—');
+      const pct = (b) => (b && isFiniteNumber(b.remainingPct) ? `${Math.round(b.remainingPct)}%` : '—');
       const plan = oq.planType ? ` (${oq.planType})` : '';
       summaryLine = `${cliPart} · ${L(`官方${plan}：5h 剩 ${pct(oq.primary)} · 过去 7 天剩 ${pct(oq.secondary)}`, `Official${plan}: 5h ${pct(oq.primary)} · Last 7 days ${pct(oq.secondary)} left`)}`;
     } else {
@@ -200,10 +185,9 @@ export function renderCodexStatusRow(state, L, doc) {
   return renderRow(
     [
       renderRowText(L('Codex CLI 状态与配额', 'Codex CLI status & quota'), summaryLine, doc),
-      h(
-        'span', { className: 'agy-ms-remote-dev-actions', doc },
-        h('span', { className: 'agy-ms-remote-pill', 'data-tone': badgeTone, doc }, h('span', { className: 'agy-ms-remote-dot', doc }), badgeText),
-        h('button', { doc, type: 'button', className: 'agy-ms-btn', 'data-ms-codex-refresh': '1', disabled: loading }, loading ? L('正在检查', 'Checking') : L('刷新', 'Refresh'))
+      classSpan(h, 'agy-ms-remote-dev-actions', doc,
+        h('span', { className: 'agy-ms-remote-pill', 'data-tone': badgeTone, doc }, classSpan(h, 'agy-ms-remote-dot', doc), badgeText),
+        actionButton(h, { doc, className: 'agy-ms-btn', 'data-ms-codex-refresh': '1', disabled: loading }, loading ? L('正在检查', 'Checking') : L('刷新', 'Refresh'))
       ),
     ],
     '',
@@ -223,22 +207,22 @@ function resolveCodexFormState(state) {
     baseUrl: form?.baseUrl !== undefined ? form.baseUrl : (ch ? (ch.baseUrl || '') : (cs?.transport?.baseUrl || '')),
     apiKey: form?.apiKey !== undefined ? form.apiKey : '',
     providerId: form?.providerId || (ch?.providerId && ch.providerId !== 'openai' ? ch.providerId : ch?.savedRelayProviderId || 'custom_relay'),
-    savedRelayBaseUrl: String(ch?.savedRelayBaseUrl || '').trim(),
+    savedRelayBaseUrl: trimText(ch?.savedRelayBaseUrl),
     hasOauthCredential: Boolean(ch?.hasOauthCredential),
     hasApiKeyCredential: Boolean(ch?.hasApiKeyCredential),
   };
 }
 
 function renderCodexChannelConfigRows(state, L, doc) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
   const btn = (a, lbl, attrs = {}) => renderActionBtn(a, lbl, '', attrs, doc);
   const hintBar = (prefix, code, action, btnLbl) =>
     div('agy-ms-remote-tunnel-hint', h('span', { doc }, prefix, h('code', { doc }, code)), btn(action, btnLbl));
   const cfg = resolveCodexFormState(state);
   const msg = state?.codexConfigMsg || null;
-  const msgText = typeof msg === 'string' ? msg : msg?.text || '';
+  const msgText = isString(msg) ? msg : msg?.text || '';
   const msgEl = msgText
-    ? div({ className: 'agy-ms-status-line', 'data-tone': (typeof msg === 'object' && msg?.tone) || 'muted', 'data-ms-codex-msg': '1' }, msgText)
+    ? div({ className: UI_AGY_MS_STATUS_LINE, 'data-tone': (typeof msg === 'object' && msg?.tone) || 'muted', 'data-ms-codex-msg': '1' }, msgText)
     : null;
 
   const mkSegRow = (title, desc, attr, opts, cur, stack = false, rowAttrs = {}) =>
@@ -251,12 +235,12 @@ function renderCodexChannelConfigRows(state, L, doc) {
   const authModeRow = mkSegRow(
     L('登录方式', 'Sign-in method'),
     L('切换方式时，各自已保存的凭据独立保留', 'Switching preserves each saved credential separately'),
-    'data-ms-codex-mode',
+    ATTR_MS_CODEX_MODE,
     [['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')], ['api_key', L('API Key / 中转', 'API Key / Relay')]],
     cfg.authMode, true, { 'data-ms-codex-channel': '1' }
   );
-  const modelRow = mkSegRow(L('默认模型', 'Default model'), '', 'data-ms-codex-model', [['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra']], cfg.model);
-  const effortRow = mkSegRow(L('推理强度', 'Reasoning effort'), '', 'data-ms-codex-effort', [['low', 'Low'], ['medium', 'Med'], ['high', 'High'], ['xhigh', 'XHigh']], cfg.reasoningEffort);
+  const modelRow = mkSegRow(L('默认模型', 'Default model'), '', ATTR_MS_CODEX_MODEL, [['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra']], cfg.model);
+  const effortRow = mkSegRow(L('推理强度', 'Reasoning effort'), '', ATTR_MS_CODEX_EFFORT, [['low', 'Low'], ['medium', 'Med'], ['high', 'High'], ['xhigh', 'XHigh']], cfg.reasoningEffort);
   const saveBtn = btn('codex-save-config', L('保存配置', 'Save'), { disabled: Boolean(state?.codexConfigSaving) });
   const colStyle = { style: { display: 'flex', flexDirection: 'column', gap: '8px' } };
   const toolsPad = { style: { padding: '2px 0 0' } };
@@ -270,7 +254,7 @@ function renderCodexChannelConfigRows(state, L, doc) {
       L('使用 ChatGPT Plus / Pro 账号授权', 'Authorize with your ChatGPT Plus or Pro account'),
       div(
         colStyle,
-        div({ className: 'agy-ms-status-line', 'data-tone': oauthReady ? 'ok' : 'muted', 'data-ms-codex-oauth-status': oauthReady ? 'ready' : 'pending' }, oauthReady ? L('登录状态：已就绪', 'Status: Ready') : L('登录状态：需点击登录', 'Status: Sign in required')),
+        div({ className: UI_AGY_MS_STATUS_LINE, 'data-tone': oauthReady ? 'ok' : 'muted', 'data-ms-codex-oauth-status': oauthReady ? 'ready' : 'pending' }, oauthReady ? L('登录状态：已就绪', 'Status: Ready') : L('登录状态：需点击登录', 'Status: Sign in required')),
         loginUrl ? hintBar([L('授权链接', 'URL'), ': '], loginUrl, 'codex-open-login-url', L('打开', 'Open')) : null,
         renderTools([btn('codex-oauth-login', L('官方 OAuth 登录', 'Sign in with OAuth'), { disabled: Boolean(state?.codexLoginBusy) }), saveBtn], toolsPad, doc),
         msgEl
@@ -279,7 +263,7 @@ function renderCodexChannelConfigRows(state, L, doc) {
     );
   } else {
     const apiKeyInput = h('input', {
-      doc, type: 'password', className: 'agy-ms-input', 'data-ms-codex-input': 'apiKey', 'data-ms-sensitive': '1', autocomplete: 'off', spellcheck: 'false',
+      doc, type: 'password', className: UI_AGY_MS_INPUT, 'data-ms-codex-input': 'apiKey', 'data-ms-sensitive': '1', autocomplete: 'off', spellcheck: 'false',
       placeholder: cfg.hasApiKeyCredential ? L('已保存密钥（留空保留现有密钥）', 'Key saved (leave blank to keep)') : L('输入 sk-... 密钥', 'Enter sk-... key'),
     });
     if (cfg.apiKey) apiKeyInput.value = cfg.apiKey;
@@ -288,14 +272,14 @@ function renderCodexChannelConfigRows(state, L, doc) {
       L('凭据保存在本机，不会随设置导出', 'Stored on this computer; excluded from exports'),
       div(
         colStyle,
-        div('agy-ms-input-row', h('input', {
-          doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-input': 'baseUrl', value: cfg.baseUrl, autocomplete: 'off', spellcheck: 'false',
+        div(UI_AGY_MS_INPUT_ROW, h('input', {
+          doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-codex-input': 'baseUrl', value: cfg.baseUrl, autocomplete: 'off', spellcheck: 'false',
           placeholder: L('留空走官方 API，或填中转地址 https://.../v1', 'Leave blank for official API, or enter https://.../v1'),
         })),
-        !String(cfg.baseUrl || '').trim() && cfg.savedRelayBaseUrl
+        !trimText(cfg.baseUrl) && cfg.savedRelayBaseUrl
           ? hintBar(L('已存地址：', 'Saved URL: '), cfg.savedRelayBaseUrl, 'codex-fill-saved-relay', L('填入', 'Use'))
           : null,
-        div('agy-ms-input-row', apiKeyInput),
+        div(UI_AGY_MS_INPUT_ROW, apiKeyInput),
         renderTools([saveBtn], toolsPad, doc),
         msgEl
       ),
@@ -307,8 +291,8 @@ function renderCodexChannelConfigRows(state, L, doc) {
 }
 
 export function renderL3Codex(p, { state, L, activeRepoPath, doc } = {}) {
-  const relayRepos = Array.isArray(p?.codexRelayAllowedRepos) ? p.codexRelayAllowedRepos : [];
-  const currentRepo = normalizeRepoAllowlistPath(typeof activeRepoPath === 'string' ? activeRepoPath : resolveActiveWorkspacePath());
+  const relayRepos = asList(p?.codexRelayAllowedRepos);
+  const currentRepo = normalizeRepoAllowlistPath(isString(activeRepoPath) ? activeRepoPath : resolveActiveWorkspacePath());
   const isCurrentAllowed = Boolean(currentRepo && relayRepos.some((repo) => isSameRepoAllowlistPath(repo, currentRepo)));
 
   const relaySummary = relayRepos.length
@@ -316,19 +300,18 @@ export function renderL3Codex(p, { state, L, activeRepoPath, doc } = {}) {
         idx > 0 ? ' · ' : null,
         h('code', { doc }, repo),
         ' ',
-        h('button', { doc, type: 'button', className: 'agy-ms-link-btn', 'data-ms-codex-remove-repo': repo, 'aria-label': L(`移除 ${repo}`, `Remove ${repo}`) }, '×'),
+        actionButton(h, { doc, className: UI_AGY_MS_LINK_BTN, 'data-ms-codex-remove-repo': repo, 'aria-label': L(`移除 ${repo}`, `Remove ${repo}`) }, '×'),
       ])
     : L('未添加（官方接口无需配置）', 'None added (not needed for official API)');
 
-  const relayControlEl = h(
-    'div', { className: 'agy-ms-input-row', doc },
+  const relayControlEl = classDiv(h, UI_AGY_MS_INPUT_ROW, doc,
     currentRepo
       ? [
           renderActionBtn('codex-toggle-current-repo', isCurrentAllowed ? L('移除当前仓库', 'Remove current repo') : L('允许当前仓库', 'Allow current repo'), isCurrentAllowed ? 'is-danger' : '', { 'data-ms-repo': currentRepo }, doc),
-          h('span', { className: 'agy-ms-row-desc', doc }, currentRepo),
+          classSpan(h, UI_AGY_MS_ROW_DESC, doc, currentRepo),
         ]
       : [
-          h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-repo-input': '1', spellcheck: 'false', placeholder: L('输入仓库路径，如 ~/repo 或 C:\\repo', 'Repo path, e.g. ~/repo or C:\\repo') }),
+          h('input', { doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-codex-repo-input': '1', spellcheck: 'false', placeholder: L('输入仓库路径，如 ~/repo 或 C:\\repo', 'Repo path, e.g. ~/repo or C:\\repo') }),
           renderActionBtn('codex-add-repo', L('添加', 'Add'), '', {}, doc),
         ]
   );
@@ -414,7 +397,7 @@ export function renderL3AutoCompact(p, { L, doc }) {
       ...(highWaterOn
         ? [
             hwPctNum <= 0 && hwTokNum <= 0
-              ? renderRow(h('div', { className: 'agy-ms-status-line', 'data-tone': 'err', 'data-ms-ac-hw-warn': '1', doc }, L('请至少设置一项上限才会触发', 'Set at least one limit to activate')), '', {}, doc)
+              ? renderRow(h('div', { className: UI_AGY_MS_STATUS_LINE, 'data-tone': 'err', 'data-ms-ac-hw-warn': '1', doc }, L('请至少设置一项上限才会触发', 'Set at least one limit to activate')), '', {}, doc)
               : null,
             segRow('autoCompactHighWaterPct', '上下文占比上限', 'Percentage limit', '', '', customPercentOptions(['65', '70', '75', '80', '85'], hwPct, [OPT_ZERO_OFF]), hwPct, 'studio-num', true),
             segRow('autoCompactHighWaterTokens', 'Token 数量上限', 'Token limit', '', '', withCustomOption([OPT_ZERO_OFF, ...tokenCapOpts], hwTok, formatTokenCap), hwTok, 'studio-num', true),

@@ -1,23 +1,13 @@
 /**
  * Pure-DOM Views for AGY Studio Settings -> Workspace, AI Suggestions & Git Workflow Pages.
  */
+import { classDiv, ATTR_MS_WF_PROJ_MODE, ATTR_MS_WF_PROJ_REMOTE_KILL, UI_AGY_MS_INPUT, UI_AGY_MS_INPUT_ROW, UI_AGY_MS_ROW_DESC, UI_AGY_MS_STATUS_LINE } from '../../core/dom.mjs';
+import { asList, isArray, isString } from '../../core/env.mjs';
+import { settingsElement } from './ui-primitives.mjs';
 import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
 import {
-  renderActionBtn,
-  renderCard,
-  renderDescRow,
-  renderDrillRow,
-  renderField,
-  renderNote,
-  renderRowText,
-  renderSection,
-  renderSectionL,
-  renderSegBtn,
-  renderSegGroup,
-  renderSegRowL,
-  renderSwitchList,
-  renderSwitchRow,
-  renderTools,
+  renderActionBtn, renderCard, renderDescRow, renderDrillRow, renderField, renderNote, renderRowText, renderSection,
+  renderSectionL, renderSegBtn, renderSegGroup, renderSegRowL, renderSwitchList, renderSwitchRow, renderTools,
   valueOptions,
 } from './ui-primitives.mjs';
 
@@ -37,7 +27,7 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
     renderSegRowL(L, k, zh, en, dz, de, opts, val, kind, wrap, doc);
   const switchRow = (k, kind, zh, en, dz, de, on) => renderSwitchRow(k, kind, L(zh, en), L(dz, de), on, doc);
   const wfSt = state?.gitWorkflowStatus;
-  const wfProtectedCnt = Array.isArray(wfSt?.projectsSummary) ? wfSt.projectsSummary.filter((it) => it && it.mode !== 'observe').length : 0;
+  const wfProtectedCnt = isArray(wfSt?.projectsSummary) ? wfSt.projectsSummary.filter((it) => it && it.mode !== 'observe').length : 0;
   const wfModePair = WF_MODE_LABELS[wfSt?.policy?.defaultMode] || WF_MODE_LABELS.observe;
   const wfModeLbl = L(...wfModePair);
   const wfSum = !wfSt ? L('默认观察', 'Observe') : !wfSt.guardActive ? L('插件未生效', 'Inactive') : wfProtectedCnt > 0 ? `${wfModeLbl} · ${L(`${wfProtectedCnt} 受保护`, `${wfProtectedCnt} protected`)}` : wfModeLbl;
@@ -81,9 +71,9 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
 }
 
 export function renderL3AiSuggestions(state, { L, doc }) {
-  const inputRow = (child) => h('div', { className: 'agy-ms-input-row', doc }, child);
+  const inputRow = (child) => classDiv(h, UI_AGY_MS_INPUT_ROW, doc, child);
   const aiInput = (key, attrs) =>
-    h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-ai-input': key, spellcheck: 'false', ...attrs });
+    h('input', { doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-ai-input': key, spellcheck: 'false', ...attrs });
   const field = (zh, en, dz, de, ch) => renderField(L(zh, en), dz ? L(dz, de) : '', ch, doc);
   const btn = (a, zh, en, cls = '', attrs = {}) => renderActionBtn(a, L(zh, en), cls, attrs, doc);
   const cfg = state?.aiSuggestionsCfg || {
@@ -93,7 +83,7 @@ export function renderL3AiSuggestions(state, { L, doc }) {
   const draft = state?.aiSuggestionsDraft || null;
   const activeModel = draft?.model !== undefined ? draft.model : (cfg.model || DEFAULT_AI_MODEL);
   const activeBase = draft?.baseUrl !== undefined ? draft.baseUrl : (cfg.baseUrl || DEFAULT_AI_BASE);
-  const draftApiKey = typeof draft?.apiKey === 'string' ? draft.apiKey : '';
+  const draftApiKey = isString(draft?.apiKey) ? draft.apiKey : '';
   const testSt = state?.aiSuggestionsTestStatus || null;
   const testBusy = Boolean(testSt?.busy);
   const presets = [[DEFAULT_AI_MODEL, '3.8 Flash'], ['gemini-2.5-flash', '2.5 Flash'], ['gemini-2.5-flash-lite', '2.5 Flash-Lite']];
@@ -124,7 +114,7 @@ export function renderL3AiSuggestions(state, { L, doc }) {
       [
         field('Gemini API Key', 'Gemini API key', '填写 Google AI Studio API Key，或使用环境变量 GEMINI_API_KEY', 'Use a Google AI Studio key or GEMINI_API_KEY env var', [
           inputRow(apiKeyInput),
-          h('div', { className: 'agy-ms-status-line', 'data-tone': statusTone, doc }, keyStatusText),
+          h('div', { className: UI_AGY_MS_STATUS_LINE, 'data-tone': statusTone, doc }, keyStatusText),
         ]),
         field('模型 ID', 'Model ID', '', '', [
           renderSegGroup(L('常用模型', 'Model presets'), presets.map(([v, lbl]) => renderSegBtn({ 'data-ms-ai-model-preset': v }, lbl, activeModel === v, doc)), true, 'group', doc),
@@ -147,16 +137,16 @@ export function renderL3AiSuggestions(state, { L, doc }) {
 }
 
 export function renderL3GitWorkflow(state, { L, doc }) {
-  const div = (c, ...ch) => h('div', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
-  const span = (c, ...ch) => h('span', typeof c === 'string' ? { className: c, doc } : { ...c, doc }, ...ch);
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span');
   const section = (zh, en, ch) => renderSectionL(L, zh, en, ch, '', doc);
   const projSeg = (label, dir, attr, opts, isActive) =>
     renderSegGroup(label, opts.map(([v, lbl]) => renderSegBtn({ role: 'radio', 'data-ms-wf-proj-dir': dir, [attr]: v }, lbl, isActive(v), doc)), false, 'radiogroup', doc);
   const st = state?.gitWorkflowStatus || null;
   const policy = st?.policy || { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false, projects: {} };
-  const projects = Array.isArray(st?.projectsSummary) ? st.projectsSummary : [];
-  const stale = Array.isArray(st?.staleProjects) ? st.staleProjects : [];
-  const events = Array.isArray(st?.recentEvents) ? st.recentEvents.slice(0, 5) : [];
+  const projects = asList(st?.projectsSummary);
+  const stale = asList(st?.staleProjects);
+  const events = isArray(st?.recentEvents) ? st.recentEvents.slice(0, 5) : [];
 
   const healthWarnEl =
     st && (!st.guardActive || st.hookNode?.pinned === false)
@@ -184,15 +174,15 @@ export function renderL3GitWorkflow(state, { L, doc }) {
         const dir = proj.dirPath;
         const ctrlEl = proj.localGuardrailActive
           ? span('agy-ms-wf-lock', L('仅工作树 · 仓库规则', 'Worktree only · Repo rule'))
-          : projSeg(proj.name, dir, 'data-ms-wf-proj-mode', modeOpts, (v) => (v === 'default' ? !proj.overrideMode : proj.overrideMode === v));
+          : projSeg(proj.name, dir, ATTR_MS_WF_PROJ_MODE, modeOpts, (v) => (v === 'default' ? !proj.overrideMode : proj.overrideMode === v));
         const rkVal = proj.remoteKill === 'dedicated' ? 'dedicated' : 'guarded';
-        const rkEl = div('agy-ms-wf-proj-sub', span('agy-ms-wf-sub-lbl', rkLabel), projSeg(`${proj.name} ${rkLabel}`, dir, 'data-ms-wf-proj-remote-kill', rkOpts, (v) => rkVal === v));
+        const rkEl = div('agy-ms-wf-proj-sub', span('agy-ms-wf-sub-lbl', rkLabel), projSeg(`${proj.name} ${rkLabel}`, dir, ATTR_MS_WF_PROJ_REMOTE_KILL, rkOpts, (v) => rkVal === v));
         return div('agy-ms-wf-proj-row', renderRowText(proj.name, proj.dirPath, doc), ctrlEl, rkEl);
       })
     : [renderDescRow(state?.gitWorkflowLoading ? L('正在扫描 Git 项目…', 'Scanning Git projects…') : L('暂未检测到本地 Git 项目。', 'No local Git projects detected yet.'), doc)];
 
   const staleEl = stale.length
-    ? renderTools([span({ className: 'agy-ms-row-desc', style: { marginRight: 'auto' } }, L(`${stale.length} 条失效项目记录`, `${stale.length} stale entries`)), renderActionBtn('prune-git-workflow-stale', L('清理残留', 'Prune'), '', {}, doc)], { style: { borderTop: '1px solid var(--ms-border)' } }, doc)
+    ? renderTools([span({ className: UI_AGY_MS_ROW_DESC, style: { marginRight: 'auto' } }, L(`${stale.length} 条失效项目记录`, `${stale.length} stale entries`)), renderActionBtn('prune-git-workflow-stale', L('清理残留', 'Prune'), '', {}, doc)], { style: { borderTop: '1px solid var(--ms-border)' } }, doc)
     : null;
 
   const eventNodes = events.length

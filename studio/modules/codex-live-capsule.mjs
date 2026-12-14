@@ -1,14 +1,17 @@
-import { detectComposerWorkspaceRoot as det, getMainComposerBox as box, makeOwnEl as E } from '../core/composer-dom.mjs';
-import { getActiveRouteCid as cid, isComposerRunning as run, isZhUi } from '../core/env.mjs';
+import { appendNode, bindEvent, unbindEvent, writeAttr, ATTR_ARIA_LABEL, SEL_AGY_COMPOSER_FOOTER, UI_AGY_CODEX_LIVE_PILL } from '../core/dom.mjs';
+import {
+  detectComposerWorkspaceRoot as det, getMainComposerBox as box, makeOwnEl as E,
+} from '../core/composer-dom.mjs';
+import { getActiveRouteCid as cid, isComposerRunning as run, isZhUi, asText, isArray } from '../core/env.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
-const PILL_ID = 'agy-codex-live-pill';
+const PILL_ID = UI_AGY_CODEX_LIVE_PILL;
 const act = (j) => !!(j && !j.finishedAt && !/done|succ|comp|fail|err|cancel|inter|abort|time/i.test(j.status || ''));
-const nrm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const nrm = (p) => asText(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const ts = (j) => +(j?.updatedAt || j?.startedAt || 0);
 
 export function selectRelevantCodexJob(jobs, { activeCwd = '' } = {}) {
-  if (!Array.isArray(jobs)) return null;
+  if (!isArray(jobs)) return null;
   const a = nrm(activeCwd);
   const rank = (j, c = nrm(j.cwd)) => (a && c ? (c === a) + (c === a || c.startsWith(a + '/') || a.startsWith(c + '/')) : 0);
   return jobs
@@ -53,9 +56,7 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
     if (bsy || !cur || cur.canInterrupt === false) return;
     bsy = 1;
     syn();
-    try {
-      await M.interrupt({ instanceId: cur.instanceId, jobId: cur.jobId, reason: 'user_interrupt' });
-    } catch { /* re-poll reconciles state */ }
+    try { await M.interrupt({ instanceId: cur.instanceId, jobId: cur.jobId, reason: 'user_interrupt' }); } catch { /* re-poll reconciles state */ }
     finally {
       bsy = 0;
       if (!dead) void poll(1);
@@ -73,11 +74,11 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
       return;
     }
     const v = formatCodexJobViewModel(cur, { isZh: isZhUi(), now: now(), stopping: !!bsy });
-    const slot = (bx || box(d))?.querySelector?.('.agy-composer-footer')?.children?.[0];
+    const slot = (bx || box(d))?.querySelector?.(SEL_AGY_COMPOSER_FOOTER)?.children?.[0];
     if (!p?.isConnected) {
       lb = E('span', 'cxl-lb');
       st = E('button', 'cxl-stop', null, { type: 'button' });
-      st.appendChild(E('span', 'cxl-sq'));
+      appendNode(st, E('span', 'cxl-sq'));
       st.onclick = (e) => { e.stopPropagation(); void stop(); };
       p = E('div', '', null, { id: PILL_ID, role: 'status' });
       p.append(lb, st);
@@ -88,12 +89,9 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
     lb.textContent = v.pillText;
     st.disabled = !v.canInterrupt || !!bsy;
     st.title = v.stopLabel;
-    st.setAttribute('aria-label', v.stopLabel);
+    writeAttr(st, ATTR_ARIA_LABEL, v.stopLabel);
     const host = slot || d.body;
-    if (p.parentElement !== host) {
-      host.appendChild(p);
-      if (slot) onLayoutChange?.();
-    }
+    if (p.parentElement !== host) { appendNode(host, p); if (slot) onLayoutChange?.(); }
   }
 
   async function poll(force) {
@@ -114,13 +112,13 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
   }
 
   const onVis = () => (D()?.hidden ? clearTimeout(tid) : void poll());
-  D()?.addEventListener?.('visibilitychange', onVis, true);
+  bindEvent(D(), 'visibilitychange', onVis, true);
   const write = (s) => { if (!dead) { if (cur) syn(s?.mainBox); if (!tid && !inf) void poll(); else sch(); } };
   const dispose = () => {
     if (dead) return;
     dead = 1;
     clearTimeout(tid);
-    D()?.removeEventListener?.('visibilitychange', onVis, true);
+    unbindEvent(D(), 'visibilitychange', onVis, true);
     jobs = [];
     cur = null;
     p?.remove();

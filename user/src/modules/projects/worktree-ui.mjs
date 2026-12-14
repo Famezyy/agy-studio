@@ -2,10 +2,15 @@
  * Worktree UI Controller for Single Topbar Switcher (#agy-wt-menu)
  * and Cached Per-Conversation Branch Badges (Zero per-row RPCs).
  */
+import { rpcReady } from '../../../../studio/core/ui-helpers.mjs';
+import {
+  asList, asText, hasWindow, isArray, isCallable, isRecord, isString, lowerText, trimText, summariesOf,
+} from '../../../../studio/core/env.mjs';
+import { appendNode, bindEvent, elementById, findOne, nearest, newElement, pageElement, readAttr, rectOf, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_VERIFY_LAND_STATUS, UI_AGY_WT_MENU, UI_AG_CPB_MENU_SEP } from '../../../../studio/core/dom.mjs';
 import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
 import { h, setChildren, strokeSvg } from '../../core/dom-svg.mjs';
 
-const WT_MENU_ID = 'agy-wt-menu';
+const WT_MENU_ID = UI_AGY_WT_MENU;
 const CONV_MAP_TTL_MS = 8000;
 const REPO_WT_TTL_MS = 10000;
 const VERIFY_LAND_UI_TTL_MS = 15000;
@@ -20,9 +25,7 @@ const iconWtFinder = (doc) =>
 const iconWtRefresh = (doc) =>
   strokeSvg(11, ['M13.2 7.2a5.2 5.2 0 1 0-1.1 4.1', 'M13.5 3.8v3.6H9.9'], { 'stroke-width': '1.5' }, '0 0 16 16', doc);
 
-function normPathKey(p) {
-  return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
-}
+function normPathKey(p) { return asText(p).replace(/[\\/]+$/, '').toLowerCase(); }
 
 export function createWorktreeUiController(ctx) {
   const {
@@ -36,7 +39,7 @@ export function createWorktreeUiController(ctx) {
     scheduleSidebarSync = () => {},
   } = ctx;
 
-  const formatShortHomePath = (...args) => pHooks.formatShortHomePath?.(...args) || String(args[0] || '');
+  const formatShortHomePath = (...args) => pHooks.formatShortHomePath?.(...args) || asText(args[0]);
   const resolveProjectsStoreAndBindings = (...args) => pHooks.resolveProjectsStoreAndBindings?.(...args) || {};
   const showProjectsFloatingNotice = (...args) => pHooks.showProjectsFloatingNotice?.(...args);
   const invalidateOverviewSnapshotCache = (...args) => ctx.invalidateOverviewSnapshotCache?.(...args);
@@ -58,7 +61,7 @@ export function createWorktreeUiController(ctx) {
   let convWorktreeMapPromise = null;
 
   function buildVerifyCacheKey(projectDir, wtPath, cid) {
-    return `${normPathKey(projectDir)}::${normPathKey(wtPath)}::${String(cid || '').trim()}`;
+    return `${normPathKey(projectDir)}::${normPathKey(wtPath)}::${trimText(cid)}`;
   }
 
   function getCachedVerifyEntry(projectDir, wtPath, cid) {
@@ -68,7 +71,7 @@ export function createWorktreeUiController(ctx) {
     const exact = verifyLandCache.get(exactKey);
     if (exact) return exact;
     const repoKey = normPathKey(projectDir);
-    const cleanCid = String(cid || '').trim();
+    const cleanCid = trimText(cid);
     for (const entry of verifyLandCache.values()) {
       const d = entry?.data;
       if (!d) continue;
@@ -100,7 +103,7 @@ export function createWorktreeUiController(ctx) {
   function storeVerifyLandStatus(projectDir, wtPath, cid, data) {
     const targetRepo = data?.repoRoot || projectDir || '';
     const targetWt = data?.worktreePath || wtPath || '';
-    const targetCid = String(data?.cid || cid || '').trim();
+    const targetCid = trimText(data?.cid || cid);
     const key = buildVerifyCacheKey(targetRepo, targetWt, targetCid);
     const sig = JSON.stringify(data || null);
     const changed = verifyLandSigs.get(key) !== sig;
@@ -108,10 +111,7 @@ export function createWorktreeUiController(ctx) {
     verifyLandCache.set(key, { ts: Date.now(), data });
     if (verifyLandCache.size > 32) {
       const oldest = verifyLandCache.keys().next().value;
-      if (oldest !== undefined) {
-        verifyLandCache.delete(oldest);
-        verifyLandSigs.delete(oldest);
-      }
+      if (oldest !== undefined) { verifyLandCache.delete(oldest); verifyLandSigs.delete(oldest); }
     }
     return changed;
   }
@@ -119,7 +119,7 @@ export function createWorktreeUiController(ctx) {
   function onExternalVerifyLandStatus(ev) {
     if (rtState.disposed) return;
     const detail = ev?.detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!isRecord(detail)) return;
     if (detail.source === 'topbar') return;
     if (detail.status === null) {
       clearVerifyCacheForRepo(detail.repoRoot || detail.dirPath || '', detail.worktreePath || '');
@@ -145,27 +145,21 @@ export function createWorktreeUiController(ctx) {
     }
   }
 
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:verify-land-status', onExternalVerifyLandStatus);
+  if (hasWindow() && isCallable(window.addEventListener)) {
+    bindEvent(window, EVENT_VERIFY_LAND_STATUS, onExternalVerifyLandStatus);
     verifyEventBound = true;
   }
 
   function dispatchVerifyEvent(detail) {
-    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    if (!hasWindow() || !isCallable(window.dispatchEvent)) return;
     const EventCtor =
-      typeof window.CustomEvent === 'function'
-        ? window.CustomEvent
-        : typeof CustomEvent === 'function'
-          ? CustomEvent
-          : null;
+      isCallable(window.CustomEvent) ? window.CustomEvent : typeof CustomEvent === 'function' ? CustomEvent : null;
     if (!EventCtor) return;
-    try {
-      window.dispatchEvent(new EventCtor('agy:verify-land-status', { detail }));
-    } catch {}
+    try { window.dispatchEvent(new EventCtor(EVENT_VERIFY_LAND_STATUS, { detail })); } catch {}
   }
 
   function warmVerifyLandStatus(dirPath, wtPath, cid, { force = false } = {}) {
-    if (rtState.disposed || !dirPath || !wtPath || !desktopRpc.isAvailable()) return;
+    if (rtState.disposed || !dirPath || !wtPath || !rpcReady()) return;
     const key = buildVerifyCacheKey(dirPath, wtPath, cid);
     const cached = getCachedVerifyEntry(dirPath, wtPath, cid);
     if (!force && cached && Date.now() - cached.ts < VERIFY_LAND_UI_TTL_MS) return;
@@ -189,13 +183,10 @@ export function createWorktreeUiController(ctx) {
       });
   }
 
-  function notifyWorktreeChanged() {
-    pHooks.onWorktreeMapChanged?.();
-    scheduleSidebarSync();
-  }
+  function notifyWorktreeChanged() { pHooks.onWorktreeMapChanged?.(); scheduleSidebarSync(); }
 
   function loadConvWorktreeMap(force = false) {
-    if (rtState.disposed || !desktopRpc.isAvailable()) return Promise.resolve(null);
+    if (rtState.disposed || !rpcReady()) return Promise.resolve(null);
     const now = Date.now();
     if (!force && pState.convWorktreeMapFetchedAt && now - pState.convWorktreeMapFetchedAt < CONV_MAP_TTL_MS) {
       return Promise.resolve(pState.convWorktreeMap || {});
@@ -205,10 +196,7 @@ export function createWorktreeUiController(ctx) {
     const req = desktopRpc.git.worktreeBindings
       .get()
       .then((res) => {
-        if (convWorktreeMapPromise === req) {
-          convWorktreeMapPromise = null;
-          pState.convWorktreeMapInFlight = false;
-        }
+        if (convWorktreeMapPromise === req) { convWorktreeMapPromise = null; pState.convWorktreeMapInFlight = false; }
         if (rtState.disposed || !res || !res.ok) return null;
         const entries = res.entries && typeof res.entries === 'object' ? res.entries : {};
         pState.convWorktreeMapFetchedAt = Date.now();
@@ -221,27 +209,20 @@ export function createWorktreeUiController(ctx) {
         return pState.convWorktreeMap;
       })
       .catch(() => {
-        if (convWorktreeMapPromise === req) {
-          convWorktreeMapPromise = null;
-          pState.convWorktreeMapInFlight = false;
-        }
+        if (convWorktreeMapPromise === req) { convWorktreeMapPromise = null; pState.convWorktreeMapInFlight = false; }
         return null;
       });
     convWorktreeMapPromise = req;
     return req;
   }
 
-  function warmConvWorktreeMap(force = false) {
-    void loadConvWorktreeMap(force);
-  }
+  function warmConvWorktreeMap(force = false) { void loadConvWorktreeMap(force); }
 
   function warmRepoWorktrees(dirPath, { includeStats = false, force = false } = {}) {
-    if (rtState.disposed || !dirPath || !desktopRpc.isAvailable()) return;
+    if (rtState.disposed || !dirPath || !rpcReady()) return;
     const cached = pState.repoWorktreesMap[dirPath];
     const now = Date.now();
-    if (!force && cached && (!includeStats || cached.hasStats) && now - cached.ts < REPO_WT_TTL_MS) {
-      return;
-    }
+    if (!force && cached && (!includeStats || cached.hasStats) && now - cached.ts < REPO_WT_TTL_MS) { return; }
     const busyKey = `${dirPath}|${includeStats ? 1 : 0}`;
     if (pState.repoWorktreesBusyKeys.has(busyKey)) return;
     pState.repoWorktreesBusyKeys.add(busyKey);
@@ -271,16 +252,16 @@ export function createWorktreeUiController(ctx) {
     if (!cid) return '';
     warmConvWorktreeMap(false);
     const rec = pState.convWorktreeMap && pState.convWorktreeMap[cid];
-    const branch = rec && typeof rec.branch === 'string' ? rec.branch.trim() : '';
+    const branch = rec && isString(rec.branch) ? rec.branch.trim() : '';
     if (!branch || branch === 'main' || branch === 'master') return '';
     return branch;
   }
 
   function filterAdvisoryCollisions(rawCids, curCid) {
-    if (!Array.isArray(rawCids) || rawCids.length < 2) return [];
+    if (!isArray(rawCids) || rawCids.length < 2) return [];
     const { store } = resolveProjectsStoreAndBindings();
-    const state = store && typeof store.getState === 'function' ? store.getState() : null;
-    const summaries = (state && state.trajectorySummaries && state.trajectorySummaries.summaries) || {};
+    const state = isCallable(store?.getState) ? store.getState() : null;
+    const summaries = (summariesOf(state)) || {};
     const curSum = curCid ? summaries[curCid] : null;
     const curParent =
       (curSum && (curSum.parentConversationId || curSum.trajectoryMetadata?.parentConversationId)) || '';
@@ -301,7 +282,7 @@ export function createWorktreeUiController(ctx) {
     if (projectDir) warmRepoWorktrees(projectDir, { includeStats: false });
 
     const repoData = projectDir ? pState.repoWorktreesMap[projectDir]?.data || null : null;
-    const worktrees = Array.isArray(repoData?.worktrees) ? repoData.worktrees.filter((w) => !w.prunable) : [];
+    const worktrees = isArray(repoData?.worktrees) ? repoData.worktrees.filter((w) => !w.prunable) : [];
     const mainWt = worktrees.find((w) => w.isMain) || worktrees[0] || null;
     const convRec = cid && pState.convWorktreeMap ? pState.convWorktreeMap[cid] || null : null;
 
@@ -323,14 +304,14 @@ export function createWorktreeUiController(ctx) {
     }
 
     const activeWt = matchedWt || mainWt;
-    const branch = String((activeWt && activeWt.branch) || (convRec && convRec.branch) || '').trim();
-    const worktreePath = String((activeWt && (activeWt.realPath || activeWt.path)) || projectDir || '').trim();
+    const branch = trimText((activeWt && activeWt.branch) || (convRec && convRec.branch));
+    const worktreePath = trimText((activeWt && (activeWt.realPath || activeWt.path)) || projectDir);
     const isWorktree = Boolean(activeWt && !activeWt.isMain && worktreePath && normPathKey(worktreePath) !== normPathKey(projectDir));
     const isProtected = branch === 'main' || branch === 'master';
     const collisionCids = activeWt && !activeWt.isMain ? filterAdvisoryCollisions(activeWt.collisionCids, cid) : [];
     const verifyEntry = isWorktree && projectDir ? getCachedVerifyEntry(projectDir, worktreePath, cid) : null;
     const verifyStatus = verifyEntry?.data?.ok ? verifyEntry.data : null;
-    const verifyCollisions = Array.isArray(verifyStatus?.collisions) ? verifyStatus.collisions : [];
+    const verifyCollisions = asList(verifyStatus?.collisions);
     const verifyCollisionScanFailed = Boolean(verifyStatus?.collisionScanFailed || verifyStatus?.collisionScanStatus === 'failed');
     const verifyReady = Boolean(verifyStatus && verifyStatus.canLand && verifyCollisions.length === 0 && !verifyCollisionScanFailed);
 
@@ -353,7 +334,7 @@ export function createWorktreeUiController(ctx) {
 
   function resolveLiveAnchorEl(anchorEl) {
     if (anchorEl && anchorEl.isConnected) return anchorEl;
-    return document.querySelector('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]') || null;
+    return pageElement('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]') || null;
   }
 
   function closeWorktreeMenu() {
@@ -364,26 +345,25 @@ export function createWorktreeUiController(ctx) {
     menuCreateBusy = false;
     menuConfirmRemovePath = '';
     menuRemoveBusyPath = '';
-    const menu = document.getElementById(WT_MENU_ID);
+    const menu = elementById(WT_MENU_ID);
     if (menu) menu.remove();
     if (menuDocBound) {
-      document.removeEventListener('mousedown', onDocMouseDown, true);
-      document.removeEventListener('keydown', onDocKeyDown, true);
-      window.removeEventListener('resize', closeWorktreeMenu);
+      unbindEvent(document, 'mousedown', onDocMouseDown, true);
+      unbindEvent(document, 'keydown', onDocKeyDown, true);
+      unbindEvent(window, 'resize', closeWorktreeMenu);
       menuDocBound = false;
     }
   }
 
   function onDocMouseDown(ev) {
     const t = ev && ev.target;
-    if (t && t.closest && t.closest(`#${WT_MENU_ID}, #agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]`)) return;
+    if (nearest(t, `#${WT_MENU_ID}, #agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]`)) return;
     closeWorktreeMenu();
   }
 
   function onDocKeyDown(ev) {
     if (ev && ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
+      stopEvent(ev);
       if (menuCreateOpen && activeMenuContext) {
         menuCreateOpen = false;
         renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
@@ -394,15 +374,13 @@ export function createWorktreeUiController(ctx) {
   }
 
   function bindConvToWorktree(projectDir, cid, worktreePath, onAfterChange) {
-    if (!projectDir || !cid || !desktopRpc.isAvailable()) return;
+    if (!projectDir || !cid || !rpcReady()) return;
     desktopRpc.git.worktreeBinding
       .set({ dirPath: projectDir, cid, worktreePath })
       .then((res) => {
         if (rtState.disposed || !res || !res.ok) return;
         const nextMap = { ...pState.convWorktreeMap };
-        if (!worktreePath) {
-          delete nextMap[cid];
-        } else {
+        if (!worktreePath) { delete nextMap[cid]; } else {
           nextMap[cid] = {
             cid,
             worktreePath: res.worktreePath || worktreePath,
@@ -421,9 +399,7 @@ export function createWorktreeUiController(ctx) {
         warmRepoWorktrees(projectDir, { includeStats: true, force: true });
         onAfterChange?.();
         if (
-          menuOpen &&
-          activeMenuContext &&
-          normPathKey(activeMenuContext.project?.dirPath) === normPathKey(projectDir)
+          menuOpen && activeMenuContext && normPathKey(activeMenuContext.project?.dirPath) === normPathKey(projectDir)
         ) {
           renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
           const nextDisplay = resolveConvWorktreeDisplay(projectDir, cid);
@@ -437,53 +413,41 @@ export function createWorktreeUiController(ctx) {
 
   function renderTopbarWorktreeMenu(anchorEl, opts) {
     const { project, curCid, onAfterChange } = opts;
-    if (!project?.dirPath || !document.body) {
-      closeWorktreeMenu();
-      return;
-    }
+    if (!project?.dirPath || !document.body) { closeWorktreeMenu(); return; }
     const liveAnchor = resolveLiveAnchorEl(anchorEl);
-    if (liveAnchor && activeMenuContext) {
-      activeMenuContext.anchorEl = liveAnchor;
-    }
-    if (!liveAnchor && !lastMenuPos) {
-      closeWorktreeMenu();
-      return;
-    }
+    if (liveAnchor && activeMenuContext) { activeMenuContext.anchorEl = liveAnchor; }
+    if (!liveAnchor && !lastMenuPos) { closeWorktreeMenu(); return; }
 
     const display = resolveConvWorktreeDisplay(project.dirPath, curCid);
     const worktrees = display.worktrees || [];
     const activeNorm = normPathKey(display.worktreePath);
 
-    let menu = document.getElementById(WT_MENU_ID);
+    let menu = elementById(WT_MENU_ID);
     if (!menu) {
-      menu = document.createElement('div');
+      menu = newElement('div');
       menu.id = WT_MENU_ID;
-      menu.setAttribute('data-maga-own', '1');
-      menu.setAttribute('data-ag-i18n-ignore', '1');
-      menu.setAttribute('role', 'menu');
-      menu.addEventListener('change', (ev) => {
-        const pushToggle = ev.target?.closest?.('[data-ag-wt-push-toggle]');
+      writeAttr(menu, ATTR_MAGA_OWN, '1');
+      writeAttr(menu, ATTR_AG_I18N_IGNORE, '1');
+      writeAttr(menu, 'role', 'menu');
+      bindEvent(menu, 'change', (ev) => {
+        const pushToggle = nearest(ev.target, '[data-ag-wt-push-toggle]');
         if (pushToggle && activeMenuContext) {
           pushOriginPref = Boolean(pushToggle.checked);
           renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
         }
       });
       menu.addEventListener('submit', (ev) => {
-        const form = ev.target?.closest?.('[data-ag-wt-create-form]');
+        const form = nearest(ev.target, '[data-ag-wt-create-form]');
         if (!form) return;
-        ev.preventDefault();
-        ev.stopPropagation();
+        stopEvent(ev);
         const curCtx = activeMenuContext || opts;
         const curProj = curCtx?.project || project;
         const curConvId = curCtx?.curCid ?? curCid;
         const curOnAfter = curCtx?.onAfterChange || onAfterChange;
-        if (!curProj?.dirPath || menuCreateBusy || !desktopRpc.isAvailable()) return;
-        const type = form.querySelector('[data-ag-wt-create-type]')?.value || 'feat';
-        const slug = String(form.querySelector('[data-ag-wt-create-slug]')?.value || '').trim().toLowerCase();
-        if (!slug) {
-          showProjectsFloatingNotice(L('请输入有效的分支名', 'Enter a branch slug'));
-          return;
-        }
+        if (!curProj?.dirPath || menuCreateBusy || !rpcReady()) return;
+        const type = findOne(form, '[data-ag-wt-create-type]')?.value || 'feat';
+        const slug = lowerText(findOne(form, '[data-ag-wt-create-slug]')?.value);
+        if (!slug) { showProjectsFloatingNotice(L('请输入有效的分支名', 'Enter a branch slug')); return; }
         menuCreateBusy = true;
         renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
         desktopRpc.git.worktree
@@ -513,8 +477,8 @@ export function createWorktreeUiController(ctx) {
             }
           });
       });
-      menu.addEventListener('click', (ev) => {
-        if (ev.target?.closest?.('[data-ag-wt-push-toggle], .ag-wt-push-row, [data-ag-wt-create-type], [data-ag-wt-create-slug]')) {
+      bindEvent(menu, 'click', (ev) => {
+        if (nearest(ev.target, '[data-ag-wt-push-toggle], .ag-wt-push-row, [data-ag-wt-create-type], [data-ag-wt-create-slug]')) {
           ev.stopPropagation();
           return;
         }
@@ -524,20 +488,18 @@ export function createWorktreeUiController(ctx) {
         const curOnAfter = curCtx?.onAfterChange || onAfterChange;
         const curDisplay = resolveConvWorktreeDisplay(curProj.dirPath, curConvId);
 
-        const refreshVerifyBtn = ev.target?.closest?.('[data-ag-wt-verify-refresh]');
+        const refreshVerifyBtn = nearest(ev.target, '[data-ag-wt-verify-refresh]');
         if (refreshVerifyBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           if (curDisplay.isWorktree) {
             warmVerifyLandStatus(curProj.dirPath, curDisplay.worktreePath, curConvId, { force: true });
           }
           return;
         }
-        const prSummaryBtn = ev.target?.closest?.('[data-ag-wt-pr-summary]');
+        const prSummaryBtn = nearest(ev.target, '[data-ag-wt-pr-summary]');
         if (prSummaryBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (!desktopRpc.isAvailable()) return;
+          stopEvent(ev);
+          if (!rpcReady()) return;
           desktopRpc.git.receipt
             .export(
               {
@@ -562,12 +524,11 @@ export function createWorktreeUiController(ctx) {
             });
           return;
         }
-        const landBtn = ev.target?.closest?.('[data-ag-wt-land]');
+        const landBtn = nearest(ev.target, '[data-ag-wt-land]');
         if (landBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           const st = curDisplay.verifyStatus;
-          if (landBusy || !st?.ok || !st.canLand || !desktopRpc.isAvailable()) return;
+          if (landBusy || !st?.ok || !st.canLand || !rpcReady()) return;
           landBusy = true;
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
           const wantedPush = Boolean(pushOriginPref);
@@ -593,12 +554,8 @@ export function createWorktreeUiController(ctx) {
               if (res?.ok) {
                 clearVerifyCacheForRepo(st.repoRoot || curProj.dirPath, curDisplay.worktreePath);
                 dispatchVerifyEvent({
-                  dirPath: curProj.dirPath,
-                  repoRoot: st.repoRoot || curProj.dirPath,
-                  worktreePath: curDisplay.worktreePath,
-                  cid: curConvId || '',
-                  status: null,
-                  landed: res,
+                  dirPath: curProj.dirPath, repoRoot: st.repoRoot || curProj.dirPath,
+                  worktreePath: curDisplay.worktreePath, cid: curConvId || '', status: null, landed: res,
                 });
                 closeWorktreeMenu();
                 invalidateOverviewSnapshotCache();
@@ -624,32 +581,26 @@ export function createWorktreeUiController(ctx) {
             });
           return;
         }
-        const autoBtn = ev.target?.closest?.('[data-ag-wt-auto]');
+        const autoBtn = nearest(ev.target, '[data-ag-wt-auto]');
         if (autoBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           bindConvToWorktree(curProj.dirPath, curConvId, '', curOnAfter);
           return;
         }
-        const finderBtn = ev.target?.closest?.('[data-ag-wt-finder]');
+        const finderBtn = nearest(ev.target, '[data-ag-wt-finder]');
         if (finderBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const targetPath = finderBtn.getAttribute('data-ag-wt-finder') || '';
+          stopEvent(ev);
+          const targetPath = readAttr(finderBtn, 'data-ag-wt-finder') || '';
           closeWorktreeMenu();
-          if (targetPath && desktopRpc.isAvailable()) {
-            desktopRpc.host.file.reveal(
-              { dirPath: curProj.dirPath, targetPath, openFolder: true },
-              { timeoutMs: 5000 }
-            );
+          if (targetPath && rpcReady()) {
+            desktopRpc.host.file.reveal({ dirPath: curProj.dirPath, targetPath, openFolder: true }, { timeoutMs: 5000 });
           }
           return;
         }
-        const copyBtn = ev.target?.closest?.('[data-ag-wt-copy]');
+        const copyBtn = nearest(ev.target, '[data-ag-wt-copy]');
         if (copyBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const targetPath = copyBtn.getAttribute('data-ag-wt-copy') || '';
+          stopEvent(ev);
+          const targetPath = readAttr(copyBtn, 'data-ag-wt-copy') || '';
           closeWorktreeMenu();
           if (targetPath && navigator.clipboard?.writeText) {
             navigator.clipboard.writeText(targetPath).then(
@@ -659,38 +610,32 @@ export function createWorktreeUiController(ctx) {
           }
           return;
         }
-        const pickBtn = ev.target?.closest?.('[data-ag-wt-bind]');
+        const pickBtn = nearest(ev.target, '[data-ag-wt-bind]');
         if (pickBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const targetPath = pickBtn.getAttribute('data-ag-wt-bind') || '';
-          if (targetPath && curConvId) {
-            bindConvToWorktree(curProj.dirPath, curConvId, targetPath, curOnAfter);
-          }
+          stopEvent(ev);
+          const targetPath = readAttr(pickBtn, 'data-ag-wt-bind') || '';
+          if (targetPath && curConvId) { bindConvToWorktree(curProj.dirPath, curConvId, targetPath, curOnAfter); }
           return;
         }
-        const removeBtn = ev.target?.closest?.('[data-ag-wt-remove]');
+        const removeBtn = nearest(ev.target, '[data-ag-wt-remove]');
         if (removeBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          menuConfirmRemovePath = removeBtn.getAttribute('data-ag-wt-remove') || '';
+          stopEvent(ev);
+          menuConfirmRemovePath = readAttr(removeBtn, 'data-ag-wt-remove') || '';
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
           return;
         }
-        const removeCancelBtn = ev.target?.closest?.('[data-ag-wt-remove-cancel]');
+        const removeCancelBtn = nearest(ev.target, '[data-ag-wt-remove-cancel]');
         if (removeCancelBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           menuConfirmRemovePath = '';
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
           return;
         }
-        const removeConfirmBtn = ev.target?.closest?.('[data-ag-wt-remove-confirm]');
+        const removeConfirmBtn = nearest(ev.target, '[data-ag-wt-remove-confirm]');
         if (removeConfirmBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const targetPath = removeConfirmBtn.getAttribute('data-ag-wt-remove-confirm') || '';
-          if (!targetPath || menuRemoveBusyPath || !desktopRpc.isAvailable()) return;
+          stopEvent(ev);
+          const targetPath = readAttr(removeConfirmBtn, 'data-ag-wt-remove-confirm') || '';
+          if (!targetPath || menuRemoveBusyPath || !rpcReady()) return;
           menuRemoveBusyPath = targetPath;
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
           desktopRpc.git.worktree
@@ -725,31 +670,29 @@ export function createWorktreeUiController(ctx) {
             });
           return;
         }
-        const createToggleBtn = ev.target?.closest?.('[data-ag-wt-create-toggle]');
+        const createToggleBtn = nearest(ev.target, '[data-ag-wt-create-toggle]');
         if (createToggleBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           menuCreateOpen = true;
           menuConfirmRemovePath = '';
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
-          menu.querySelector('[data-ag-wt-create-slug]')?.focus?.();
+          findOne(menu, '[data-ag-wt-create-slug]')?.focus?.();
           return;
         }
-        const createCancelBtn = ev.target?.closest?.('[data-ag-wt-create-cancel]');
+        const createCancelBtn = nearest(ev.target, '[data-ag-wt-create-cancel]');
         if (createCancelBtn) {
-          ev.preventDefault();
-          ev.stopPropagation();
+          stopEvent(ev);
           menuCreateOpen = false;
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
         }
       });
-      document.body.appendChild(menu);
+      appendNode(document.body, menu);
     }
 
     const doc = menu.ownerDocument || document;
     const autoBtnNode =
       curCid && display.source === 'manual'
-        ? h('button', { doc, type: 'button', className: 'ag-wt-auto-btn', 'data-ag-wt-auto': 'true', title: L('恢复按工具调用自动追踪', 'Restore automatic hook tracking') }, L('自动追踪', 'Auto'))
+        ? actionButton(h, { doc, className: 'ag-wt-auto-btn', 'data-ag-wt-auto': 'true', title: L('恢复按工具调用自动追踪', 'Restore automatic hook tracking') }, L('自动追踪', 'Auto'))
         : null;
 
     const nowMs = Date.now();
@@ -759,8 +702,8 @@ export function createWorktreeUiController(ctx) {
           const isCur = normPathKey(wtPath) === activeNorm;
           const branchLabel = wt.branch || (wt.detached ? 'HEAD' : 'detached');
           const dirtyCount = Number(wt.git?.changedFiles || 0);
-          const boundCount = Array.isArray(wt.boundCids) ? wt.boundCids.length : 0;
-          const hasRecentBound = Array.isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && nowMs - b.updatedAt <= 600000);
+          const boundCount = isArray(wt.boundCids) ? wt.boundCids.length : 0;
+          const hasRecentBound = isArray(wt.boundCids) && wt.boundCids.some((b) => b.updatedAt > 0 && nowMs - b.updatedAt <= 600000);
           const canRemove = !wt.isMain && !wt.locked && !hasRecentBound;
           const isConfirming = Boolean(menuConfirmRemovePath && normPathKey(menuConfirmRemovePath) === normPathKey(wtPath));
           const isRemoving = Boolean(menuRemoveBusyPath && normPathKey(menuRemoveBusyPath) === normPathKey(wtPath));
@@ -774,29 +717,27 @@ export function createWorktreeUiController(ctx) {
             ? []
             : isConfirming
               ? [
-                  h('button', { doc, type: 'button', className: 'ag-wt-del-confirm', 'data-ag-wt-remove-confirm': wtPath, disabled: isRemoving, title: L('确认移除此工作树', 'Confirm remove worktree') }, isRemoving ? '…' : L('确认删', 'Confirm')),
-                  h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-remove-cancel': 'true', title: L('取消', 'Cancel'), 'aria-label': L('取消', 'Cancel') }, '×'),
+                  actionButton(h, { doc, className: 'ag-wt-del-confirm', 'data-ag-wt-remove-confirm': wtPath, disabled: isRemoving, title: L('确认移除此工作树', 'Confirm remove worktree') }, isRemoving ? '…' : L('确认删', 'Confirm')),
+                  actionButton(h, { doc, className: 'ag-wt-act', 'data-ag-wt-remove-cancel': 'true', title: L('取消', 'Cancel'), 'aria-label': L('取消', 'Cancel') }, '×'),
                 ]
-              : [h('button', { doc, type: 'button', className: 'ag-wt-act ag-wt-del', 'data-ag-wt-remove': wtPath, title: L('移除工作树', 'Remove worktree'), 'aria-label': L('移除工作树', 'Remove worktree') }, '×')];
+              : [actionButton(h, { doc, className: 'ag-wt-act ag-wt-del', 'data-ag-wt-remove': wtPath, title: L('移除工作树', 'Remove worktree'), 'aria-label': L('移除工作树', 'Remove worktree') }, '×')];
           return h(
             'div',
             { doc, className: 'ag-wt-row', 'data-current': isCur ? 'true' : 'false', 'data-protected': wt.isProtected ? 'true' : 'false' },
-            h(
-              'button',
-              { doc, type: 'button', className: 'ag-wt-main', 'data-ag-wt-bind': wtPath, role: 'menuitem', disabled: !curCid },
-              h('span', { doc, className: 'ag-wt-ico' }, iconWtBranch(doc)),
-              h('span', { doc, className: 'ag-wt-info' }, h('span', { doc, className: 'ag-wt-branch' }, branchLabel), h('span', { doc, className: 'ag-wt-meta' }, metaParts.join(' · '))),
-              isCur && h('span', { doc, className: 'ag-wt-check' }, iconWtCheck(doc))
+            actionButton(h, { doc, className: 'ag-wt-main', 'data-ag-wt-bind': wtPath, role: 'menuitem', disabled: !curCid },
+              classSpan(h, 'ag-wt-ico', doc, iconWtBranch(doc)),
+              classSpan(h, 'ag-wt-info', doc, classSpan(h, 'ag-wt-branch', doc, branchLabel), classSpan(h, 'ag-wt-meta', doc, metaParts.join(' · '))),
+              isCur && classSpan(h, 'ag-wt-check', doc, iconWtCheck(doc))
             ),
-            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-finder': wtPath, title: revealLbl, 'aria-label': revealLbl }, iconWtFinder(doc)),
-            h('button', { doc, type: 'button', className: 'ag-wt-act', 'data-ag-wt-copy': wtPath, title: L('复制路径', 'Copy path'), 'aria-label': L('复制路径', 'Copy path') }, iconWtCopy(doc)),
+            actionButton(h, { doc, className: 'ag-wt-act', 'data-ag-wt-finder': wtPath, title: revealLbl, 'aria-label': revealLbl }, iconWtFinder(doc)),
+            actionButton(h, { doc, className: 'ag-wt-act', 'data-ag-wt-copy': wtPath, title: L('复制路径', 'Copy path'), 'aria-label': L('复制路径', 'Copy path') }, iconWtCopy(doc)),
             ...removeNodes
           );
         })
-      : [h('div', { doc, className: 'ag-wt-empty' }, L('正在读取 Git Worktrees…', 'Loading Git worktrees…'))];
+      : [classDiv(h, 'ag-wt-empty', doc, L('正在读取 Git Worktrees…', 'Loading Git worktrees…'))];
 
     const collisionBannerNode = display.collisionCids.length
-      ? h('div', { doc, className: 'ag-wt-warn' }, L('提示：另一场近期对话也在操作同一 worktree', 'Advisory: another active conversation shares this worktree'))
+      ? classDiv(h, 'ag-wt-warn', doc, L('提示：另一场近期对话也在操作同一 worktree', 'Advisory: another active conversation shares this worktree'))
       : null;
 
     const formatVerifyReason = (code) => {
@@ -851,7 +792,7 @@ export function createWorktreeUiController(ctx) {
 
       const bodyNodes = [];
       if (!st?.ok) {
-        bodyNodes.push(h('div', { doc, className: 'ag-wt-v-loading' }, L('正在读取验证回执与碰撞雷达…', 'Loading verification receipt & collision radar…')));
+        bodyNodes.push(classDiv(h, 'ag-wt-v-loading', doc, L('正在读取验证回执与碰撞雷达…', 'Loading verification receipt & collision radar…')));
       } else {
         const diffMeta = `+${st.added}/-${st.deleted} (${st.filesChanged}${L(' 文件', 'f')})`;
         const dirtyMeta = st.dirtyCount > 0 ? L(`${st.dirtyCount} 未提交`, `${st.dirtyCount} dirty`) : L('工作区干净', 'Clean');
@@ -882,21 +823,21 @@ export function createWorktreeUiController(ctx) {
           ? h(
               'div',
               { doc, className: 'ag-wt-radar', 'data-conflict': hasConflict ? 'true' : 'false' },
-              h('div', { doc, className: 'ag-wt-radar-title' }, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
+              classDiv(h, 'ag-wt-radar-title', doc, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
               cols.slice(0, 3).map((c) => {
                 const tag = c.hasMergeConflict ? L('合并冲突', 'conflict') : L(`${c.files?.length || 0} 重叠`, `${c.files?.length || 0} shared`);
-                const filesPreview = Array.isArray(c.files) && c.files.length ? `: ${c.files.slice(0, 3).join(', ')}${c.files.length > 3 ? '…' : ''}` : '';
-                return h('div', { doc, className: 'ag-wt-radar-item' }, `${c.otherBranch} (${tag})${filesPreview}`);
+                const filesPreview = isArray(c.files) && c.files.length ? `: ${c.files.slice(0, 3).join(', ')}${c.files.length > 3 ? '…' : ''}` : '';
+                return classDiv(h, 'ag-wt-radar-item', doc, `${c.otherBranch} (${tag})${filesPreview}`);
               })
             )
           : display.verifyCollisionScanFailed
             ? h(
                 'div',
                 { doc, className: 'ag-wt-radar', 'data-conflict': 'true', 'data-scan-failed': 'true' },
-                h('div', { doc, className: 'ag-wt-radar-title' }, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
-                h('div', { doc, className: 'ag-wt-radar-item' }, L('碰撞检查失败：无法确认其他工作树是否存在冲突，请点击刷新重试', 'Collision check failed: could not verify sibling worktrees. Refresh to retry.'))
+                classDiv(h, 'ag-wt-radar-title', doc, L('跨 Worktree 碰撞雷达', 'Cross-Worktree Collision Radar')),
+                classDiv(h, 'ag-wt-radar-item', doc, L('碰撞检查失败：无法确认其他工作树是否存在冲突，请点击刷新重试', 'Collision check failed: could not verify sibling worktrees. Refresh to retry.'))
               )
-            : h('div', { doc, className: 'ag-wt-radar-clear' }, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
+            : classDiv(h, 'ag-wt-radar-clear', doc, L('碰撞雷达：无其他 worktree 重叠改动', 'Collision Radar: clear'));
 
         const landLabel = landBusy
           ? L('合入中…', 'Landing…')
@@ -905,16 +846,14 @@ export function createWorktreeUiController(ctx) {
             : L(`合入 ${baseName} 并清理`, `Land → ${baseName}`);
 
         bodyNodes.push(
-          h('div', { doc, className: 'ag-wt-v-meta' }, [diffMeta, aheadMeta, behindMeta].filter(Boolean).join(' · ')),
-          h('div', { doc, className: 'ag-wt-v-checks' }, checkChips),
+          classDiv(h, 'ag-wt-v-meta', doc, [diffMeta, aheadMeta, behindMeta].filter(Boolean).join(' · ')),
+          classDiv(h, 'ag-wt-v-checks', doc, checkChips),
           radarNode,
-          !st.canLand && Array.isArray(st.blockReasons) && st.blockReasons.length && h('div', { doc, className: 'ag-wt-v-reasons' }, st.blockReasons.map(formatVerifyReason).join(' · ')),
+          !st.canLand && isArray(st.blockReasons) && st.blockReasons.length && classDiv(h, 'ag-wt-v-reasons', doc, st.blockReasons.map(formatVerifyReason).join(' · ')),
           h('label', { doc, className: 'ag-wt-push-row' }, h('input', { doc, type: 'checkbox', 'data-ag-wt-push-toggle': 'true', checked: pushOriginPref }), h('span', { doc }, L('合入后同步 push origin', 'Also push origin after landing'))),
-          h(
-            'div',
-            { doc, className: 'ag-wt-land-actions' },
-            h('button', { doc, type: 'button', className: 'ag-wt-land-btn', 'data-ag-wt-land': 'true', disabled: !st.canLand || landBusy }, landLabel),
-            h('button', { doc, type: 'button', className: 'ag-wt-pr-btn', 'data-ag-wt-pr-summary': 'true', title: L('复制 Markdown PR 摘要', 'Copy Markdown PR summary') }, L('复制 PR 摘要', 'Copy PR Summary'))
+          classDiv(h, 'ag-wt-land-actions', doc,
+            actionButton(h, { doc, className: 'ag-wt-land-btn', 'data-ag-wt-land': 'true', disabled: !st.canLand || landBusy }, landLabel),
+            actionButton(h, { doc, className: 'ag-wt-pr-btn', 'data-ag-wt-pr-summary': 'true', title: L('复制 Markdown PR 摘要', 'Copy Markdown PR summary') }, L('复制 PR 摘要', 'Copy PR Summary'))
           )
         );
       }
@@ -924,20 +863,16 @@ export function createWorktreeUiController(ctx) {
         h(
           'div',
           { doc, className: 'ag-wt-verify', 'data-state': badgeState },
-          h(
-            'div',
-            { doc, className: 'ag-wt-v-hdr' },
-            h('span', { doc, className: 'ag-wt-v-title' }, L(`验收与合入 · ${display.branch || 'wt'} → ${baseName}`, `Verify & Land · ${display.branch || 'wt'} → ${baseName}`)),
-            h(
-              'span',
-              { doc, className: 'ag-wt-v-hdr-right' },
+          classDiv(h, 'ag-wt-v-hdr', doc,
+            classSpan(h, 'ag-wt-v-title', doc, L(`验收与合入 · ${display.branch || 'wt'} → ${baseName}`, `Verify & Land · ${display.branch || 'wt'} → ${baseName}`)),
+            classSpan(h, 'ag-wt-v-hdr-right', doc,
               h('span', { doc, className: 'ag-wt-v-badge', 'data-state': badgeState }, badgeLabel),
-              h('button', { doc, type: 'button', className: 'ag-wt-v-ref', 'data-ag-wt-verify-refresh': 'true', title: refLbl, 'aria-label': refLbl }, iconWtRefresh(doc))
+              actionButton(h, { doc, className: 'ag-wt-v-ref', 'data-ag-wt-verify-refresh': 'true', title: refLbl, 'aria-label': refLbl }, iconWtRefresh(doc))
             )
           ),
           bodyNodes
         ),
-        h('div', { doc, className: 'ag-cpb-menu-sep' })
+        classDiv(h, UI_AG_CPB_MENU_SEP, doc)
       );
     }
 
@@ -952,21 +887,21 @@ export function createWorktreeUiController(ctx) {
           ),
           h('input', { doc, type: 'text', className: 'ag-wt-create-slug', 'data-ag-wt-create-slug': 'true', placeholder: L('分支名（如 auth-fix）', 'branch-slug'), maxlength: '48', disabled: menuCreateBusy }),
           h('button', { doc, type: 'submit', className: 'ag-wt-create-submit', disabled: menuCreateBusy }, menuCreateBusy ? L('创建中…', 'Creating…') : L('创建', 'Create')),
-          h('button', { doc, type: 'button', className: 'ag-wt-create-cancel', 'data-ag-wt-create-cancel': 'true', disabled: menuCreateBusy }, L('取消', 'Cancel'))
+          actionButton(h, { doc, className: 'ag-wt-create-cancel', 'data-ag-wt-create-cancel': 'true', disabled: menuCreateBusy }, L('取消', 'Cancel'))
         )
-      : h('button', { doc, type: 'button', className: 'ag-cpb-menu-footer ag-wt-create-toggle', 'data-ag-wt-create-toggle': 'true' }, L('+ 新建工作树…', '+ New worktree…'));
+      : actionButton(h, { doc, className: 'ag-cpb-menu-footer ag-wt-create-toggle', 'data-ag-wt-create-toggle': 'true' }, L('+ 新建工作树…', '+ New worktree…'));
 
     setChildren(
       menu,
-      h('div', { doc, className: 'ag-wt-hdr' }, h('span', { doc }, L('切换工作树 (Worktree)', 'Worktrees')), autoBtnNode),
+      classDiv(h, 'ag-wt-hdr', doc, h('span', { doc }, L('切换工作树 (Worktree)', 'Worktrees')), autoBtnNode),
       collisionBannerNode,
       verifyLandNodes,
-      h('div', { doc, className: 'ag-wt-list' }, rowNodes),
-      h('div', { doc, className: 'ag-cpb-menu-sep' }),
+      classDiv(h, 'ag-wt-list', doc, rowNodes),
+      classDiv(h, UI_AG_CPB_MENU_SEP, doc),
       footerNode
     );
 
-    const r = liveAnchor?.getBoundingClientRect?.() || null;
+    const r = rectOf(liveAnchor) || null;
     const hasValidRect = Boolean(r && (r.width > 0 || r.height > 0 || r.left > 0 || r.top > 0));
     if (hasValidRect) {
       const vw = window.innerWidth || 1200;
@@ -980,19 +915,16 @@ export function createWorktreeUiController(ctx) {
     menu.style.top = `${pos.top}px`;
 
     if (!menuDocBound) {
-      document.addEventListener('mousedown', onDocMouseDown, true);
-      document.addEventListener('keydown', onDocKeyDown, true);
-      window.addEventListener('resize', closeWorktreeMenu);
+      bindEvent(document, 'mousedown', onDocMouseDown, true);
+      bindEvent(document, 'keydown', onDocKeyDown, true);
+      bindEvent(window, 'resize', closeWorktreeMenu);
       menuDocBound = true;
     }
   }
 
   function openTopbarWorktreeMenu(anchorEl, opts) {
     if (!anchorEl || !opts?.project?.dirPath) return;
-    if (menuOpen && !opts?.keepOpen) {
-      closeWorktreeMenu();
-      return;
-    }
+    if (menuOpen && !opts?.keepOpen) { closeWorktreeMenu(); return; }
     menuOpen = true;
     activeMenuContext = { anchorEl, ...opts };
     renderTopbarWorktreeMenu(anchorEl, opts);
@@ -1005,8 +937,8 @@ export function createWorktreeUiController(ctx) {
 
   function teardown() {
     closeWorktreeMenu();
-    if (verifyEventBound && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:verify-land-status', onExternalVerifyLandStatus);
+    if (verifyEventBound && hasWindow() && isCallable(window.removeEventListener)) {
+      unbindEvent(window, EVENT_VERIFY_LAND_STATUS, onExternalVerifyLandStatus);
       verifyEventBound = false;
     }
     verifyLandCache.clear();
@@ -1020,13 +952,7 @@ export function createWorktreeUiController(ctx) {
   }
 
   return {
-    loadConvWorktreeMap,
-    warmConvWorktreeMap,
-    warmRepoWorktrees,
-    getConversationBranchBadge,
-    resolveConvWorktreeDisplay,
-    openTopbarWorktreeMenu,
-    closeWorktreeMenu,
-    teardown,
+    loadConvWorktreeMap, warmConvWorktreeMap, warmRepoWorktrees, getConversationBranchBadge, resolveConvWorktreeDisplay,
+    openTopbarWorktreeMenu, closeWorktreeMenu, teardown,
   };
 }

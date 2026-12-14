@@ -6,17 +6,10 @@ import { svgEl } from '../../shared/dom-kit.mjs';
 
 // [version, totalCodewords, ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw, alignCoords]
 const VERSION_SPECS = [
-  null,
-  [1, 26, 7, 1, 19, 0, 0, []],
-  [2, 44, 10, 1, 34, 0, 0, [6, 18]],
-  [3, 70, 15, 1, 55, 0, 0, [6, 22]],
-  [4, 100, 20, 1, 80, 0, 0, [6, 26]],
-  [5, 134, 26, 1, 108, 0, 0, [6, 30]],
-  [6, 172, 18, 2, 68, 0, 0, [6, 34]],
-  [7, 196, 20, 2, 78, 0, 0, [6, 22, 38]],
-  [8, 242, 24, 2, 97, 0, 0, [6, 24, 42]],
-  [9, 292, 30, 2, 116, 0, 0, [6, 26, 46]],
-  [10, 346, 18, 2, 68, 2, 69, [6, 28, 50]],
+  null, [1, 26, 7, 1, 19, 0, 0, []], [2, 44, 10, 1, 34, 0, 0, [6, 18]], [3, 70, 15, 1, 55, 0, 0, [6, 22]],
+  [4, 100, 20, 1, 80, 0, 0, [6, 26]], [5, 134, 26, 1, 108, 0, 0, [6, 30]], [6, 172, 18, 2, 68, 0, 0, [6, 34]],
+  [7, 196, 20, 2, 78, 0, 0, [6, 22, 38]], [8, 242, 24, 2, 97, 0, 0, [6, 24, 42]],
+  [9, 292, 30, 2, 116, 0, 0, [6, 26, 46]], [10, 346, 18, 2, 68, 2, 69, [6, 28, 50]],
 ];
 
 const GF_EXP = new Uint8Array(512);
@@ -32,10 +25,7 @@ const GF_LOG = new Uint8Array(256);
   for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
 })();
 
-function gfMul(a, b) {
-  if (a === 0 || b === 0) return 0;
-  return GF_EXP[GF_LOG[a] + GF_LOG[b]];
-}
+function gfMul(a, b) { if (a === 0 || b === 0) return 0; return GF_EXP[GF_LOG[a] + GF_LOG[b]]; }
 
 function buildRsDivisor(ecCount) {
   const gen = new Uint8Array(ecCount);
@@ -57,9 +47,7 @@ function computeRsRemainder(dataBytes, gen) {
     const factor = dataBytes[i] ^ res[0];
     res.copyWithin(0, 1);
     res[res.length - 1] = 0;
-    for (let j = 0; j < gen.length; j++) {
-      res[j] ^= gfMul(gen[j], factor);
-    }
+    for (let j = 0; j < gen.length; j++) { res[j] ^= gfMul(gen[j], factor); }
   }
   return res;
 }
@@ -70,9 +58,7 @@ function encodeByteDataCodewords(bytes, spec) {
   const charCountBits = version >= 10 ? 16 : 8;
   const bitCap = totalDataCw * 8;
   const bits = [];
-  const pushBits = (val, len) => {
-    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
-  };
+  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
 
   pushBits(0b0100, 4);
   pushBits(bytes.length, charCountBits);
@@ -201,9 +187,7 @@ function countLinePenalty(line) {
   let runColor = line[0];
   let runLen = 1;
   for (let i = 1; i < line.length; i++) {
-    if (line[i] === runColor) {
-      runLen += 1;
-    } else {
+    if (line[i] === runColor) { runLen += 1; } else {
       if (runLen >= 5) score += 3 + (runLen - 5);
       runColor = line[i];
       runLen = 1;
@@ -212,11 +196,9 @@ function countLinePenalty(line) {
   if (runLen >= 5) score += 3 + (runLen - 5);
   for (let i = 0; i <= line.length - 11; i++) {
     const matchFwd =
-      line[i] && !line[i + 1] && line[i + 2] && line[i + 3] && line[i + 4] && !line[i + 5] &&
-      line[i + 6] && !line[i + 7] && !line[i + 8] && !line[i + 9] && !line[i + 10];
+      line[i] && !line[i + 1] && line[i + 2] && line[i + 3] && line[i + 4] && !line[i + 5] && line[i + 6] && !line[i + 7] && !line[i + 8] && !line[i + 9] && !line[i + 10];
     const matchRev =
-      !line[i] && !line[i + 1] && !line[i + 2] && !line[i + 3] && line[i + 4] && !line[i + 5] &&
-      line[i + 6] && line[i + 7] && line[i + 8] && !line[i + 9] && line[i + 10];
+      !line[i] && !line[i + 1] && !line[i + 2] && !line[i + 3] && line[i + 4] && !line[i + 5] && line[i + 6] && line[i + 7] && line[i + 8] && !line[i + 9] && line[i + 10];
     if (matchFwd || matchRev) score += 40;
   }
   return score;
@@ -233,9 +215,7 @@ function computePenalty(modules) {
       if (modules[r][c]) darkCount += 1;
       if (r + 1 < size && c + 1 < size) {
         const v = modules[r][c];
-        if (modules[r][c + 1] === v && modules[r + 1][c] === v && modules[r + 1][c + 1] === v) {
-          score += 3;
-        }
+        if (modules[r][c + 1] === v && modules[r + 1][c] === v && modules[r + 1][c + 1] === v) { score += 3; }
       }
     }
   }
@@ -260,10 +240,7 @@ export function encodeQrMatrix(text) {
     const s = VERSION_SPECS[v];
     const totalDataBits = (s[3] * s[4] + s[5] * s[6]) * 8;
     const hdrBits = 4 + (v >= 10 ? 16 : 8);
-    if (hdrBits + bytes.length * 8 <= totalDataBits) {
-      spec = s;
-      break;
-    }
+    if (hdrBits + bytes.length * 8 <= totalDataBits) { spec = s; break; }
   }
   if (!spec) throw new Error('qr_no_matching_version');
 
@@ -272,10 +249,7 @@ export function encodeQrMatrix(text) {
   const alignCoords = spec[7];
   const isFn = Array.from({ length: size }, () => new Uint8Array(size));
   const modules = Array.from({ length: size }, () => new Array(size).fill(false));
-  const setFn = (r, c, dark) => {
-    modules[r][c] = Boolean(dark);
-    isFn[r][c] = 1;
-  };
+  const setFn = (r, c, dark) => { modules[r][c] = Boolean(dark); isFn[r][c] = 1; };
 
   for (let i = 0; i < size; i++) {
     setFn(6, i, i % 2 === 0);
@@ -325,10 +299,7 @@ export function encodeQrMatrix(text) {
     }
     drawFormatBits(setFn, size, mask);
     const sc = computePenalty(modules);
-    if (sc < bestScore) {
-      bestScore = sc;
-      bestMask = mask;
-    }
+    if (sc < bestScore) { bestScore = sc; bestMask = mask; }
     for (let r = 0; r < size; r++) {
       for (let c = 0; c < size; c++) {
         if (!isFn[r][c] && maskBit(mask, r, c)) modules[r][c] = !modules[r][c];

@@ -1,18 +1,10 @@
 /**
  * Shared state, SVG icons, and runtime/sidebar dependency adapters for Projects submodules.
  */
+import { appendNode, bindEvent, findAll, newElement, writeAttr, actionButton, ATTR_AG_I18N_IGNORE } from '../../../../studio/core/dom.mjs';
 import {
-  mkSvg,
-  strokeSvg,
-  iconFolder16,
-  iconPlus16,
-  iconChevronDown16,
-  iconRecentPin,
-  iconRecentMore,
-  iconRecentFolder,
-  iconRecentRename,
-  iconRecentArchive,
-  iconRecentTrash,
+  h, mkSvg, strokeSvg, iconFolder16, iconPlus16, iconChevronDown16, iconRecentPin, iconRecentMore, iconRecentFolder,
+  iconRecentRename, iconRecentArchive, iconRecentTrash,
 } from '../../core/dom-svg.mjs';
 
 export function createProjectSharedContext(rt, modelApi) {
@@ -150,23 +142,10 @@ export function createProjectSharedContext(rt, modelApi) {
     pdMediaSeq: 0,
     cascadeRpcSvcRef: null,
     pdMentionState: {
-      open: false,
-      projectId: '',
-      startIdx: -1,
-      endIdx: -1,
-      rawQuery: '',
-      category: '',
-      subQuery: '',
-      items: [],
-      activeIndex: 0,
-      loading: false,
-      reqSeq: 0,
+      open: false, projectId: '', startIdx: -1, endIdx: -1, rawQuery: '', category: '', subQuery: '', items: [],
+      activeIndex: 0, loading: false, reqSeq: 0,
     },
-    pdMentionCache: {
-      rulesByKey: new Map(),
-      pluginsByKey: new Map(),
-      hasDriveProvider: null,
-    },
+    pdMentionCache: { rulesByKey: new Map(), pluginsByKey: new Map(), hasDriveProvider: null },
     projectsSidebarRo: null,
     projectsSidebarRoTarget: null,
     projectsSidebarRoTrack: null,
@@ -240,21 +219,24 @@ export function createProjectSharedContext(rt, modelApi) {
     syncCustomizationsEnhancement: (...args) => rt.customizations?.syncCustomizationsEnhancement?.(...args),
     teardownCustomizationsEnhancement: (...args) => rt.customizations?.teardownCustomizationsEnhancement?.(...args),
     invalidateOverviewSnapshotCache: (...args) => rt.overviewPanel?.invalidateOverviewSnapshotCache?.(...args),
-    isSidebarVisibleSummary: rt.sidebarRecents?.isSidebarVisibleSummary,
-    isSummaryPinned: rt.sidebarRecents?.isSummaryPinned,
-    classifySidebarConversation: rt.sidebarRecents?.classifySidebarConversation,
-    formatRunningStatusTooltip: rt.sidebarRecents?.formatRunningStatusTooltip,
-    formatRunningPillText: rt.sidebarRecents?.formatRunningPillText,
-    formatRunningBreakdownTooltip: rt.sidebarRecents?.formatRunningBreakdownTooltip,
-    pickDominantRunningSubkind: rt.sidebarRecents?.pickDominantRunningSubkind,
-    protoSeconds: rt.sidebarRecents?.protoSeconds,
-    findSidebarBindings: rt.sidebarRecents?.findSidebarBindings,
-    scheduleSidebarSync: rt.sidebarRecents?.scheduleSidebarSync,
-    closeRecentRowMenu: rt.sidebarRecents?.closeRecentRowMenu,
-    navigateSidebarConversation: rt.sidebarRecents?.navigateSidebarConversation,
-    hasDroppedContextPayload: rt.sidebarRecents?.hasDroppedContextPayload,
-    extractDroppedContextMentions: rt.sidebarRecents?.extractDroppedContextMentions,
-    attachConversationDragTransfer: rt.sidebarRecents?.attachConversationDragTransfer,
-    attachFileDragTransfer: rt.sidebarRecents?.attachFileDragTransfer,
+    ...rt.sidebarRecents,
   };
+}
+
+export function ensureModalHost(state, close) {
+  if (state.projectsModalEl?.isConnected) return state.projectsModalEl;
+  const host = state.projectsModalEl = newElement('div');
+  host.id = 'ag-claude-project-modal';
+  writeAttr(host, ATTR_AG_I18N_IGNORE, '1');
+  bindEvent(host, 'click', event => { if (event.target === state.projectsModalEl) close(); });
+  appendNode(document.body, host);
+  return host;
+}
+
+export function modalCloseButton(L, doc) {
+  return actionButton(h, { doc, className: 'ag-pm-close', 'data-ag-pm-close': 'true', 'aria-label': L('关闭', 'Close') }, '×');
+}
+
+export function bindModalClose(host, close) {
+  findAll(host, '[data-ag-pm-close]').forEach(button => bindEvent(button, 'click', () => close()));
 }

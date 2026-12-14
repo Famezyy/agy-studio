@@ -1,26 +1,16 @@
 /**
  * Interactive Shadow DOM Live Preview Controller for AGY Studio Settings (Effort Bar + Orchestrator + Capsule Pill).
  */
+import { findOne, newElement, writeAttr, classDiv } from '../../core/dom.mjs';
+import { isCallable } from '../../core/env.mjs';
 import { h } from '../../shared/dom-kit.mjs';
 import {
-  PREVIEW_MODEL_LIST,
-  PREVIEW_SAMPLE_GROUPS,
-  createCheckSmIcon,
-  createChevRightIcon,
-  createDownSmIcon,
+  PREVIEW_MODEL_LIST, PREVIEW_SAMPLE_GROUPS, createCheckSmIcon, createChevRightIcon, createDownSmIcon,
   extractPreviewTierName,
 } from './constants.mjs';
 
 export function createFxPreviewController({
-  shadowCss,
-  labelsByLang,
-  mountEffortBar,
-  mountOrchestratorSwitch,
-  state,
-  L,
-  isZh,
-  dotColorSafe,
-  getActiveContainer,
+  shadowCss, labelsByLang, mountEffortBar, mountOrchestratorSwitch, state, L, isZh, dotColorSafe, getActiveContainer,
 }) {
   let fx = null;
   const curModel = () => (PREVIEW_SAMPLE_GROUPS[state.fxPreviewModel] ? state.fxPreviewModel : 'Gemini 4 Neon');
@@ -43,22 +33,18 @@ export function createFxPreviewController({
     fx.bar?.refresh?.(grp, sel, null, dict.effortLevel || L('思考强度', 'Effort level'), dict.effortBarOptions || null);
     fx.bar?.setOpen?.(true);
     fx.orch?.setState?.({
-      visible: true,
-      disabled: false,
-      ariaDisabled: false,
-      checked: state.fxPreviewOrchOn,
-      modelName: grp.name,
+      visible: true, disabled: false, ariaDisabled: false, checked: state.fxPreviewOrchOn, modelName: grp.name,
     });
     fx.orch?.setOpen?.(true);
   }
 
   function ensureFxPreview() {
     if (fx?.hostEl) return fx;
-    if (typeof mountEffortBar !== 'function' || typeof mountOrchestratorSwitch !== 'function') return null;
+    if (!isCallable(mountEffortBar) || !isCallable(mountOrchestratorSwitch)) return null;
 
-    const ce = (t) => document.createElement(t);
+    const ce = (t) => newElement(t);
     const hostEl = ce('div');
-    hostEl.setAttribute('data-agy-fx-preview', '1');
+    writeAttr(hostEl, 'data-agy-fx-preview', '1');
     const shadow = hostEl.attachShadow({ mode: 'open' });
 
     const st = ce('style');
@@ -76,10 +62,7 @@ export function createFxPreviewController({
     const stage = ce('div');
     stage.className = 'agy-fx-stage';
 
-    const orch = mountOrchestratorSwitch(() => {
-      state.fxPreviewOrchOn = !state.fxPreviewOrchOn;
-      syncFxPreviewState();
-    }, null);
+    const orch = mountOrchestratorSwitch(() => { state.fxPreviewOrchOn = !state.fxPreviewOrchOn; syncFxPreviewState(); }, null);
     const bar = mountEffortBar(
       (label) => {
         state.fxPreviewSelectedByModel[state.fxPreviewActiveModel] = label;
@@ -87,7 +70,7 @@ export function createFxPreviewController({
         const pretty = extractPreviewTierName(label, '');
         if (pretty) {
           const c = getActiveContainer();
-          const set = (sel, txt) => { const el = c?.querySelector(sel); if (el) el.textContent = txt; };
+          const set = (sel, txt) => { const el = findOne(c, sel); if (el) el.textContent = txt; };
           set('.agy-ms-prev-pill .agy-ms-prev-effort', pretty);
           set('.agy-ms-prev-row.is-active .agy-ms-prev-tier', pretty);
           set('.agy-ms-preview-sub', `${state.fxPreviewActiveModel} · ${pretty}`);
@@ -102,7 +85,7 @@ export function createFxPreviewController({
   }
 
   function mountFxPreviewInto(root, sel = '.agy-ms-prev-fx-host') {
-    const slot = root?.querySelector(sel);
+    const slot = findOne(root, sel);
     if (!slot) { disposeFxPreview(); return; }
     const inst = ensureFxPreview();
     if (!inst) return;
@@ -111,13 +94,12 @@ export function createFxPreviewController({
   }
 
   function detachBeforeRebuild(wantsFx) {
-    if (wantsFx) fx?.hostEl?.parentElement?.removeChild(fx.hostEl);
-    else disposeFxPreview();
+    if (wantsFx) fx?.hostEl?.parentElement?.removeChild(fx.hostEl); else disposeFxPreview();
   }
 
   function renderCapsulePreview(p, doc) {
     const el = (tag, attrs, ...children) => h(tag, attrs ? { ...attrs, doc } : { doc }, ...children);
-    const div = (className, ...children) => el('div', { className }, ...children);
+    const div = (className, ...children) => classDiv(el, className, null, ...children);
     const span = (className, ...children) => el('span', className ? { className } : null, ...children);
     const activeModel = curModel();
     const secondaryModel = activeModel === 'Claude Opus 5.5' ? 'Gemini 4 Neon' : 'Claude Opus 5.5';
@@ -185,11 +167,5 @@ export function createFxPreviewController({
     );
   }
 
-  return {
-    syncFxPreviewState,
-    mountFxPreviewInto,
-    detachBeforeRebuild,
-    disposeFxPreview,
-    renderCapsulePreview,
-  };
+  return { syncFxPreviewState, mountFxPreviewInto, detachBeforeRebuild, disposeFxPreview, renderCapsulePreview };
 }

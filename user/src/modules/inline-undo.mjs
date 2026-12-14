@@ -1,7 +1,14 @@
 /**
  * Inline Undo & Edit (Claude-style in-bubble message re-edit with revert previews).
  */
+import { messageChunk } from '../core/runtime-ctx.mjs';
+import { asList, asText, hasWindow, isArray, isCallable, isString } from '../../../studio/core/env.mjs';
+import { appendNode, bindEvent, findAll, findOne, nearest, newElement, reactFiberKey, readAttr, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_ARIA_DISABLED, ATTR_ARIA_LABEL, EVENT_ROUTE_CHANGE, SEL_AGENT_INPUT_BOX, SEL_USER_MESSAGE_CONTENT } from '../../../studio/core/dom.mjs';
 import { h, clear, setChildren } from '../core/dom-svg.mjs';
+
+const SEL_USER_INPUT_STEP = '[data-testid="user-input-step"]';
+const UI_AG_CLAUDE_INLINE_BTN = 'ag-claude-inline-btn';
+
 
 export function createInlineUndoModule(rt) {
   const { FEAT, L, state: rtState, frame, later, platform } = rt;
@@ -17,23 +24,21 @@ export function createInlineUndoModule(rt) {
   let inlineUndoBusy = false;
 
   function resolveLiveCid() {
-    if (typeof rt.metricsQuota?.getActiveCascadeId === 'function') {
+    if (isCallable(rt.metricsQuota?.getActiveCascadeId)) {
       const id = rt.metricsQuota?.getActiveCascadeId();
       if (id) return id;
     }
-    const m = typeof window !== 'undefined' ? (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i) : null;
+    const m = hasWindow() ? (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i) : null;
     return m ? m[1] : '';
   }
 
   function activeReactFiber(el) {
     if (!el) return null;
-    const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    const fk = reactFiberKey(el);
     let fiber = fk ? el[fk] : null;
     let top = fiber;
     while (top && top.return) top = top.return;
-    if (top && top.stateNode && top.stateNode.current && top.stateNode.current !== top) {
-      fiber = (fiber && fiber.alternate) || fiber;
-    }
+    if (top?.stateNode?.current && top.stateNode.current !== top) { fiber = (fiber && fiber.alternate) || fiber; }
     return fiber;
   }
 
@@ -47,64 +52,55 @@ export function createInlineUndoModule(rt) {
     for (let f = activeReactFiber(button), depth = 0; f && depth < 65; f = f.return, depth++) {
       const props = f.memoizedProps;
       if (!state && props && props.revertState) state = props.revertState;
-      if (session === undefined && props && typeof props.cascadeId === 'string') session = props.cascadeId;
+      if (session === undefined && props && isString(props.cascadeId)) session = props.cascadeId;
       if (index === undefined && props && Number.isInteger(props.userStepIndex)) index = props.userStepIndex;
-      if (text === undefined && props && Array.isArray(props.items)) {
+      if (text === undefined && isArray(props?.items)) {
         rawItems = props.items.slice();
-        text = props.items
-          .filter((it) => it && it.chunk && it.chunk.case === 'text')
-          .map((it) => it.chunk.value || '')
-          .join('');
+        text = props.items .filter((it) => it?.chunk?.case === 'text') .map((it) => it.chunk.value || '') .join('');
       }
       for (let d = f.dependencies && f.dependencies.firstContext; d; d = d.next) {
         const val = d.memoizedValue;
-        if (!context && val && val.stepHandler && val.stepHandler.getRevertPreviews && val.inputBoxRef) {
-          context = val;
-        }
+        if (!context && val?.stepHandler?.getRevertPreviews && val.inputBoxRef) { context = val; }
       }
       if (state && context && session && index !== undefined && text !== undefined) break;
     }
     if (!state || !state.canRevert || !state.revertPreviewState || !state.revertPreviewState.revert || !context || !session || index === undefined) {
       return null;
     }
-    const stepEl = button.closest && button.closest('[data-testid="user-input-step"]');
+    const stepEl = button.closest && nearest(button, SEL_USER_INPUT_STEP);
     if (text === undefined) {
       const q =
         stepEl &&
-        stepEl.querySelector('[data-testid="user-message-content"] [data-quotable="true"], [data-testid="user-message-content"]');
+        findOne(stepEl, '[data-testid="user-message-content"] [data-quotable="true"], [data-testid="user-message-content"]');
       text = (q && q.textContent) || '';
     }
-    const nonTextItems = Array.isArray(rawItems)
-      ? rawItems.filter((it) => it && it.chunk && it.chunk.case === 'item')
-      : [];
+    const nonTextItems = isArray(rawItems) ? rawItems.filter((it) => it?.chunk?.case === 'item') : [];
     const hasDomRichItems = Boolean(
       stepEl &&
-        stepEl.querySelector('[data-uri], bdi.context-scope-mention, [data-testid="skill-scope-item-pill"], [data-testid="context-scope-item-cider"]')
+        findOne(stepEl, '[data-uri], bdi.context-scope-mention, [data-testid="skill-scope-item-pill"], [data-testid="context-scope-item-cider"]')
     );
     const hasRichItems = nonTextItems.length > 0 || hasDomRichItems;
     return { state: state.revertPreviewState, context, session, index, text, rawItems, nonTextItems, hasRichItems, stepEl };
   }
 
   function getComposerLexicalRoot(context) {
-    const ref = context && context.inputBoxRef && context.inputBoxRef.current;
-    return ref && ref.lexicalRef && ref.lexicalRef.current && ref.lexicalRef.current.getRootElement
-      ? ref.lexicalRef.current.getRootElement()
-      : null;
+    const ref = context?.inputBoxRef?.current;
+    return ref?.lexicalRef?.current?.getRootElement ? ref.lexicalRef.current.getRootElement() : null;
   }
 
   function composerHasExistingDraft(context) {
     const rootEl = getComposerLexicalRoot(context);
     if (rootEl && (rootEl.textContent || '').trim()) return true;
-    const ref = context && context.inputBoxRef && context.inputBoxRef.current;
-    const media = ref && typeof ref.getMediaAttachments === 'function' ? ref.getMediaAttachments() : null;
+    const ref = context?.inputBoxRef?.current;
+    const media = isCallable(ref?.getMediaAttachments) ? ref.getMediaAttachments() : null;
     return Boolean(media && media.length);
   }
 
   function setComposerText(context, text) {
     const value = String(text ?? '');
-    const ref = context && context.inputBoxRef && context.inputBoxRef.current;
-    const ed = ref && ref.lexicalRef && ref.lexicalRef.current;
-    if (ed && ed._nodes && typeof ed.update === 'function') {
+    const ref = context?.inputBoxRef?.current;
+    const ed = ref?.lexicalRef?.current;
+    if (ed && ed._nodes && isCallable(ed.update)) {
       const ParaNode = ed._nodes.get('paragraph') && ed._nodes.get('paragraph').klass;
       const TextNode = ed._nodes.get('text') && ed._nodes.get('text').klass;
       const LineBreakNode = ed._nodes.get('linebreak') && ed._nodes.get('linebreak').klass;
@@ -120,7 +116,7 @@ export function createInlineUndoModule(rt) {
               if (line) p.append(new TextNode(line));
             });
             rootNode.append(p);
-            if (typeof p.selectEnd === 'function') p.selectEnd();
+            if (isCallable(p.selectEnd)) p.selectEnd();
           },
           { discrete: true }
         );
@@ -132,17 +128,12 @@ export function createInlineUndoModule(rt) {
   }
 
   function buildRebuiltRichItems(rawItems, nextText) {
-    if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
-    const preserved = rawItems.filter((it) => it && it.chunk && it.chunk.case !== 'text');
+    if (!isArray(rawItems) || rawItems.length === 0) return null;
+    const preserved = rawItems.filter((it) => it?.chunk?.case !== 'text');
     if (preserved.length === 0) return null;
     const out = preserved.slice();
     const val = String(nextText ?? '');
-    if (val) {
-      out.push({
-        $typeName: 'exa.codeium_common_pb.TextOrScopeItem',
-        chunk: { case: 'text', value: val }
-      });
-    }
+    if (val) { out.push(messageChunk('text', val)); }
     return out;
   }
 
@@ -151,9 +142,7 @@ export function createInlineUndoModule(rt) {
     const orig = handler.revertToIndex;
     let pending = null;
     let resolveCalled = null;
-    const calledPromise = new Promise((r) => {
-      resolveCalled = r;
-    });
+    const calledPromise = new Promise((r) => { resolveCalled = r; });
     const wrapped = function (...args) {
       const res = orig.apply(this, args);
       if (args[0] === target.session && args[1] === target.index - 1) {
@@ -165,43 +154,33 @@ export function createInlineUndoModule(rt) {
     handler.revertToIndex = wrapped;
     try {
       const ret = target.state.revert();
-      if (ret && typeof ret.then === 'function') {
-        await ret;
-      }
+      if (isCallable(ret?.then)) { await ret; }
       if (!pending) {
         /* Support async native revert implementations that call revertToIndex on a later microtask/tick */
         await Promise.race([calledPromise, new Promise((r) => setTimeout(r, 250))]);
       }
     } finally {
-      if (handler.revertToIndex === wrapped) {
-        handler.revertToIndex = orig;
-      }
+      if (handler.revertToIndex === wrapped) { handler.revertToIndex = orig; }
     }
     if (pending) {
       await pending;
       await new Promise((r) => setTimeout(r, 0));
       return;
     }
-    if (target.stepEl && !target.stepEl.isConnected) {
-      await new Promise((r) => setTimeout(r, 0));
-      return;
-    }
+    if (target.stepEl && !target.stepEl.isConnected) { await new Promise((r) => setTimeout(r, 0)); return; }
     throw new Error('revert_not_dispatched');
   }
 
   async function submitComposerAfterRevert(context, composerEl) {
     await new Promise((r) => setTimeout(r, 360));
     if (rtState.disposed) return;
-    const ref = context && context.inputBoxRef && context.inputBoxRef.current;
-    if (ref && typeof ref.submit === 'function') {
-      ref.submit();
-      return;
-    }
+    const ref = context?.inputBoxRef?.current;
+    if (isCallable(ref?.submit)) { ref.submit(); return; }
     const scope =
-      (getComposerLexicalRoot(context) && getComposerLexicalRoot(context).closest('[data-testid="agent-input-box"]')) ||
+      (getComposerLexicalRoot(context) && nearest(getComposerLexicalRoot(context), SEL_AGENT_INPUT_BOX)) ||
       composerEl ||
       document;
-    const sendBtn = scope.querySelector(
+    const sendBtn = findOne(scope,
       'button[data-testid="input-send-button"]:not(:disabled), button[aria-label="Send message"]:not(:disabled), button[aria-label*="发送"]:not(:disabled)'
     );
     if (sendBtn) sendBtn.click();
@@ -215,11 +194,8 @@ export function createInlineUndoModule(rt) {
     if (editorBox && editorBox.parentNode) editorBox.remove();
     if (bubble) bubble.classList.remove('ag-claude-editing-bubble');
     if (hosts) hosts.forEach((h) => h.classList.remove('ag-claude-editing-host'));
-    if (contentEl) {
-      contentEl.hidden = false;
-      contentEl.classList.remove('ag-claude-inline-hidden');
-    }
-    if (restoreFocus && button && button.isConnected && typeof button.focus === 'function') {
+    if (contentEl) { contentEl.hidden = false; contentEl.classList.remove('ag-claude-inline-hidden'); }
+    if (restoreFocus && button && button.isConnected && isCallable(button.focus)) {
       button.focus({ preventScroll: true });
     }
   }
@@ -227,8 +203,8 @@ export function createInlineUndoModule(rt) {
   function renderInlineEditMeta(stObj) {
     if (!stObj || rtState.activeInlineEdit !== stObj) return;
     const { editorBox, button } = stObj;
-    const metaEl = editorBox.querySelector('[data-ag-inline-meta]');
-    const filesEl = editorBox.querySelector('[data-ag-inline-files]');
+    const metaEl = findOne(editorBox, '[data-ag-inline-meta]');
+    const filesEl = findOne(editorBox, '[data-ag-inline-files]');
     if (!metaEl) return;
     const cur = resolveNativeRevertTarget(button) || stObj.target;
     const rState = cur.state;
@@ -244,7 +220,7 @@ export function createInlineUndoModule(rt) {
             ? L(`还原 ${stObj.preview.length} 个文件`, `Revert ${stObj.preview.length} ${stObj.preview.length === 1 ? 'file' : 'files'}`)
             : L('无关联文件变更', 'No modified files');
     const hasMedia = Boolean(
-      stObj.bubble && stObj.bubble.querySelector('.agy-user-bubble-header, img, [data-testid*="attachment"], [data-testid*="media"]')
+      stObj.bubble && findOne(stObj.bubble, '.agy-user-bubble-header, img, [data-testid*="attachment"], [data-testid*="media"]')
     );
     const hasRichRefs = Boolean(cur && cur.hasRichItems);
     const isMac = !platform || platform === 'darwin';
@@ -300,11 +276,11 @@ export function createInlineUndoModule(rt) {
         const chips = stObj.preview.slice(0, 8).map((p) => {
           const raw = String(p.fileUri || p.uri || 'file');
           const base = decodeURIComponent(raw.split('/').pop() || raw);
-          return h('span', { className: 'ag-claude-inline-file-chip' }, base);
+          return classSpan(h, 'ag-claude-inline-file-chip', null, base);
         });
         const extra =
           stObj.preview.length > 8
-            ? h('span', { className: 'ag-claude-inline-file-chip' }, `+${stObj.preview.length - 8}`)
+            ? classSpan(h, 'ag-claude-inline-file-chip', null, `+${stObj.preview.length - 8}`)
             : null;
         setChildren(
           filesEl,
@@ -316,22 +292,18 @@ export function createInlineUndoModule(rt) {
               `Reverting will restore these ${stObj.preview.length} ${stObj.preview.length === 1 ? 'file' : 'files'}:`
             )
           ),
-          h('div', { className: 'ag-claude-inline-file-chips' }, chips, extra)
+          classDiv(h, 'ag-claude-inline-file-chips', null, chips, extra)
         );
-      } else {
-        clear(filesEl);
-      }
+      } else { clear(filesEl); }
     }
 
-    const sw = metaEl.querySelector('[data-ag-revert-files-switch]');
+    const sw = findOne(metaEl, '[data-ag-revert-files-switch]');
     if (sw) {
-      sw.addEventListener('click', () => {
+      bindEvent(sw, 'click', () => {
         const latest = resolveNativeRevertTarget(button) || stObj.target;
         const nextConvOnly = !(stObj.conversationOnly ?? Boolean(latest.state.conversationOnly));
         stObj.conversationOnly = nextConvOnly;
-        if (typeof latest.state.setConversationOnly === 'function') {
-          latest.state.setConversationOnly(nextConvOnly);
-        }
+        if (isCallable(latest.state.setConversationOnly)) { latest.state.setConversationOnly(nextConvOnly); }
         if (!nextConvOnly && !stObj.previewLoaded && !stObj.previewError) {
           stObj.preview = null;
           renderInlineEditMeta(stObj);
@@ -349,14 +321,12 @@ export function createInlineUndoModule(rt) {
     try {
       const preview = await stObj.target.context.stepHandler.getRevertPreviews(stObj.target.session, stObj.target.index - 1);
       if (rtState.activeInlineEdit !== stObj) return;
-      stObj.preview = Array.isArray(preview) ? preview : [];
+      stObj.preview = asList(preview);
       stObj.previewLoaded = true;
     } catch (err) {
       if (rtState.activeInlineEdit !== stObj) return;
       stObj.previewError = String((err && err.message) || err);
-    } finally {
-      stObj.previewLoading = false;
-    }
+    } finally { stObj.previewLoading = false; }
     renderInlineEditMeta(stObj);
   }
 
@@ -367,24 +337,17 @@ export function createInlineUndoModule(rt) {
     if (!current) return;
     inlineUndoBusy = true;
     const { editorBox } = stObj;
-    const ta = editorBox.querySelector('.ag-claude-inline-textarea');
-    if (ta) {
-      stObj.draftText = ta.value;
-      ta.disabled = true;
-    }
-    editorBox.querySelectorAll('button').forEach((b) => {
-      b.disabled = true;
-    });
-    const warnEl = editorBox.querySelector('[data-ag-inline-warn]');
+    const ta = findOne(editorBox, '.ag-claude-inline-textarea');
+    if (ta) { stObj.draftText = ta.value; ta.disabled = true; }
+    findAll(editorBox, 'button').forEach((b) => { b.disabled = true; });
+    const warnEl = findOne(editorBox, '[data-ag-inline-warn]');
     if (warnEl) warnEl.textContent = shouldSubmit ? L('正在撤回并重发…', 'Reverting and resending…') : L('正在移至底栏…', 'Moving to composer…');
 
     const rootEl = getComposerLexicalRoot(current.context);
-    const composerEl = (rootEl && rootEl.closest('[data-testid="agent-input-box"]')) || null;
+    const composerEl = (rootEl && nearest(rootEl, SEL_AGENT_INPUT_BOX)) || null;
     try {
       if (
-        current.state &&
-        current.state.conversationOnlyRevertEnabled &&
-        stObj.conversationOnly !== undefined &&
+        current.state && current.state.conversationOnlyRevertEnabled && stObj.conversationOnly !== undefined &&
         current.state.conversationOnly !== stObj.conversationOnly
       ) {
         current.state.setConversationOnly(stObj.conversationOnly);
@@ -401,14 +364,14 @@ export function createInlineUndoModule(rt) {
       const rebuiltRichItems =
         shouldSubmit && current.hasRichItems ? buildRebuiltRichItems(current.rawItems, stObj.draftText) : null;
       const agentPropsForRich = rebuiltRichItems ? discoverAgentInputProps(composerEl || rootEl) : null;
-      if (rebuiltRichItems && agentPropsForRich && typeof agentPropsForRich.handleSubmit === 'function') {
+      if (rebuiltRichItems && isCallable(agentPropsForRich?.handleSubmit)) {
         const ref = current.context && current.context.inputBoxRef && current.context.inputBoxRef.current;
-        const media = ref && typeof ref.getMediaAttachments === 'function' ? ref.getMediaAttachments() : [];
+        const media = isCallable(ref?.getMediaAttachments) ? ref.getMediaAttachments() : [];
         closeInlineEdit(false);
         await new Promise((r) => setTimeout(r, 360));
         if (rtState.disposed) return;
         if (stObj.originCid && resolveLiveCid() && resolveLiveCid() !== stObj.originCid) return;
-        await agentPropsForRich.handleSubmit(rebuiltRichItems, Array.isArray(media) ? media : [], () => {});
+        await agentPropsForRich.handleSubmit(rebuiltRichItems, asList(media), () => {});
         return;
       }
       if (stObj.originCid && resolveLiveCid() && resolveLiveCid() !== stObj.originCid) {
@@ -416,9 +379,7 @@ export function createInlineUndoModule(rt) {
         return;
       }
       /* Preserve rich Lexical mention/slash/skill nodes restored by native revert when text was not modified */
-      if (!(current.hasRichItems && textUnchanged)) {
-        setComposerText(current.context, stObj.draftText);
-      }
+      if (!(current.hasRichItems && textUnchanged)) { setComposerText(current.context, stObj.draftText); }
       closeInlineEdit(false);
       if (shouldSubmit) {
         if (!stObj.originCid || !resolveLiveCid() || resolveLiveCid() === stObj.originCid) {
@@ -426,48 +387,41 @@ export function createInlineUndoModule(rt) {
         }
       } else {
         const nextRoot = getComposerLexicalRoot(current.context);
-        if (nextRoot && typeof nextRoot.focus === 'function') nextRoot.focus();
+        if (isCallable(nextRoot?.focus)) nextRoot.focus();
       }
     } catch (err) {
       inlineUndoBusy = false;
       if (rtState.activeInlineEdit !== stObj) return;
       if (ta) ta.disabled = false;
-      editorBox.querySelectorAll('button').forEach((b) => {
-        b.disabled = false;
-      });
+      findAll(editorBox, 'button').forEach((b) => { b.disabled = false; });
       if (warnEl) warnEl.textContent = L('撤回失败，请重试', 'Revert failed, please try again');
     }
   }
 
   function openInlineEdit(button, target) {
-    const stepEl = button.closest && button.closest('[data-testid="user-input-step"]');
-    const bubble = (stepEl && stepEl.querySelector('[data-testid="user-message-bubble"]')) || button.parentElement;
+    const stepEl = button.closest && nearest(button, SEL_USER_INPUT_STEP);
+    const bubble = (stepEl && findOne(stepEl, '[data-testid="user-message-bubble"]')) || button.parentElement;
     if (!bubble) return;
-    const contentEl = bubble.querySelector('[data-testid="user-message-content"]');
+    const contentEl = findOne(bubble, SEL_USER_MESSAGE_CONTENT);
     const hosts = [];
     for (let el = bubble.parentElement; el && el !== stepEl; el = el.parentElement) {
-      const cls = String(el.className || '');
-      if (el.classList.contains('agy-user-bubble-frame') || cls.includes('max-w-')) {
-        hosts.push(el);
-      }
+      const cls = asText(el.className);
+      if (el.classList.contains('agy-user-bubble-frame') || cls.includes('max-w-')) { hosts.push(el); }
     }
     bubble.classList.add('ag-claude-editing-bubble');
     hosts.forEach((h) => h.classList.add('ag-claude-editing-host'));
-    if (contentEl) {
-      contentEl.hidden = true;
-      contentEl.classList.add('ag-claude-inline-hidden');
-    }
+    if (contentEl) { contentEl.hidden = true; contentEl.classList.add('ag-claude-inline-hidden'); }
 
-    const editorBox = document.createElement('div');
+    const editorBox = newElement('div');
     editorBox.className = 'ag-claude-inline-editor';
-    editorBox.setAttribute('data-ag-i18n-ignore', '1');
-    editorBox.setAttribute('role', 'region');
-    editorBox.setAttribute('aria-label', L('原地编辑消息', 'Edit message inline'));
-    editorBox.addEventListener('click', (ev) => ev.stopPropagation());
+    writeAttr(editorBox, ATTR_AG_I18N_IGNORE, '1');
+    writeAttr(editorBox, 'role', 'region');
+    writeAttr(editorBox, ATTR_ARIA_LABEL, L('原地编辑消息', 'Edit message inline'));
+    bindEvent(editorBox, 'click', (ev) => ev.stopPropagation());
 
     const convOnly = Boolean(target.state && target.state.conversationOnly);
     const stObj = {
-      originCid: resolveLiveCid() || String(target.session || ''),
+      originCid: resolveLiveCid() || asText(target.session),
       button,
       target,
       bubble,
@@ -485,33 +439,23 @@ export function createInlineUndoModule(rt) {
 
     setChildren(
       editorBox,
-      h('textarea', {
-        className: 'ag-claude-inline-textarea',
-        'aria-label': L('编辑消息内容', 'Edit message'),
-        rows: '1',
-      }),
+      h('textarea', { className: 'ag-claude-inline-textarea', 'aria-label': L('编辑消息内容', 'Edit message'), rows: '1' }),
       h('div', { className: 'ag-claude-inline-files', 'data-ag-inline-files': '' }),
-      h(
-        'div',
-        { className: 'ag-claude-inline-footer' },
-        h(
-          'div',
-          { className: 'ag-claude-inline-meta' },
+      classDiv(h, 'ag-claude-inline-footer', null,
+        classDiv(h, 'ag-claude-inline-meta', null,
           h('span', {
             'data-ag-inline-meta': '',
             style: { display: 'inline-flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' },
           }),
           h('span', { className: 'ag-claude-inline-warn', 'data-ag-inline-warn': '', role: 'status' })
         ),
-        h(
-          'div',
-          { className: 'ag-claude-inline-actions' },
-          h('button', { type: 'button', className: 'ag-claude-inline-btn', 'data-ag-inline-cancel': '' }, L('取消', 'Cancel')),
+        classDiv(h, 'ag-claude-inline-actions', null,
+          actionButton(h, { className: UI_AG_CLAUDE_INLINE_BTN, 'data-ag-inline-cancel': '' }, L('取消', 'Cancel')),
           h(
             'button',
             {
               type: 'button',
-              className: 'ag-claude-inline-btn',
+              className: UI_AG_CLAUDE_INLINE_BTN,
               'data-ag-inline-bottom': '',
               title: L(
                 '撤回并移回底部输入框（可增删图片附件或切换模型）',
@@ -520,22 +464,15 @@ export function createInlineUndoModule(rt) {
             },
             L('移至底栏', 'Move to input')
           ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'ag-claude-inline-btn',
-              'data-primary': 'true',
-              'data-ag-inline-send': '',
-            },
+          actionButton(h, { className: UI_AG_CLAUDE_INLINE_BTN, 'data-primary': 'true', 'data-ag-inline-send': '' },
             L('重发', 'Resend')
           )
         )
       )
     );
-    bubble.appendChild(editorBox);
+    appendNode(bubble, editorBox);
 
-    const ta = editorBox.querySelector('.ag-claude-inline-textarea');
+    const ta = findOne(editorBox, '.ag-claude-inline-textarea');
     ta.value = stObj.draftText;
     const autoResize = () => {
       ta.style.height = 'auto';
@@ -543,53 +480,41 @@ export function createInlineUndoModule(rt) {
       ta.style.height = `${Math.min(240, Math.max(26, h))}px`;
     };
     autoResize();
-    ta.addEventListener('input', () => {
-      stObj.draftText = ta.value;
-      autoResize();
-    });
-    ta.addEventListener('keydown', (ev) => {
+    bindEvent(ta, 'input', () => { stObj.draftText = ta.value; autoResize(); });
+    bindEvent(ta, 'keydown', (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter' && !ev.shiftKey) {
-        ev.preventDefault();
-        ev.stopPropagation();
+        stopEvent(ev);
         applyInlineUndo(true);
-      } else if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        closeInlineEdit(true);
-      }
+      } else if (ev.key === 'Escape') { stopEvent(ev); closeInlineEdit(true); }
     });
-    editorBox.querySelector('[data-ag-inline-cancel]').addEventListener('click', () => closeInlineEdit(true));
-    editorBox.querySelector('[data-ag-inline-bottom]').addEventListener('click', () => applyInlineUndo(false));
-    editorBox.querySelector('[data-ag-inline-send]').addEventListener('click', () => applyInlineUndo(true));
+    bindEvent(findOne(editorBox, '[data-ag-inline-cancel]'), 'click', () => closeInlineEdit(true));
+    bindEvent(findOne(editorBox, '[data-ag-inline-bottom]'), 'click', () => applyInlineUndo(false));
+    bindEvent(findOne(editorBox, '[data-ag-inline-send]'), 'click', () => applyInlineUndo(true));
 
     renderInlineEditMeta(stObj);
     if (composerHasExistingDraft(target.context)) {
-      const warnEl = editorBox.querySelector('[data-ag-inline-warn]');
+      const warnEl = findOne(editorBox, '[data-ag-inline-warn]');
       if (warnEl) warnEl.textContent = L('将覆盖底栏现有草稿', 'Will replace current composer draft');
     }
-    if (typeof ta.focus === 'function') {
+    if (isCallable(ta.focus)) {
       ta.focus({ preventScroll: true });
       const len = ta.value.length;
-      if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(len, len);
+      if (isCallable(ta.setSelectionRange)) ta.setSelectionRange(len, len);
     }
     if (!convOnly) loadInlineRevertPreview(stObj);
   }
 
   const onRevertButtonClick = (e) => {
     if (rtState.disposed || !FEAT.inlineUndo || e.altKey) return;
-    const btn = e.target && e.target.closest && e.target.closest('button[data-testid="revert-button"]');
-    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+    const btn = nearest(e.target, 'button[data-testid="revert-button"]');
+    if (!btn || btn.disabled || readAttr(btn, ATTR_ARIA_DISABLED) === 'true') return;
     const target = resolveNativeRevertTarget(btn);
     if (!target) return;
-    e.preventDefault();
-    e.stopPropagation();
+    stopEvent(e);
     e.stopImmediatePropagation();
     if (inlineUndoBusy) return;
-    if (rtState.activeInlineEdit && rtState.activeInlineEdit.button === btn) {
-      closeInlineEdit(true);
-      return;
-    }
+    if (rtState.activeInlineEdit && rtState.activeInlineEdit.button === btn) { closeInlineEdit(true); return; }
     closeInlineEdit(false);
     openInlineEdit(btn, target);
   };
@@ -602,8 +527,7 @@ export function createInlineUndoModule(rt) {
     }
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
+      stopEvent(e);
       e.stopImmediatePropagation();
       closeInlineEdit(true);
     }
@@ -617,29 +541,24 @@ export function createInlineUndoModule(rt) {
     }
   };
 
-  document.addEventListener('click', onRevertButtonClick, true);
-  document.addEventListener('keydown', onInlineEditDocKeyDown, true);
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('agy:route-change', onInlineRouteChange);
+  bindEvent(document, 'click', onRevertButtonClick, true);
+  bindEvent(document, 'keydown', onInlineEditDocKeyDown, true);
+  if (hasWindow() && isCallable(window.addEventListener)) {
+    bindEvent(window, EVENT_ROUTE_CHANGE, onInlineRouteChange);
   }
 
 
   function dispose() {
-    document.removeEventListener('click', onRevertButtonClick, true);
-    document.removeEventListener('keydown', onInlineEditDocKeyDown, true);
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('agy:route-change', onInlineRouteChange);
+    unbindEvent(document, 'click', onRevertButtonClick, true);
+    unbindEvent(document, 'keydown', onInlineEditDocKeyDown, true);
+    if (hasWindow() && isCallable(window.removeEventListener)) {
+      unbindEvent(window, EVENT_ROUTE_CHANGE, onInlineRouteChange);
     }
     closeInlineEdit(false);
   }
 
   return {
-    onInlineRouteChange,
-    activeReactFiber,
-    composerHasExistingDraft,
-    setComposerText,
-    closeInlineEdit,
-    renderInlineEditMeta,
-    dispose,
+    onInlineRouteChange, activeReactFiber, composerHasExistingDraft, setComposerText, closeInlineEdit,
+    renderInlineEditMeta, dispose,
   };
 }

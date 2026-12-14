@@ -1,50 +1,43 @@
 /**
  * Shared Pure-DOM & lifecycle primitives for Studio signal controllers, composer bars,
  * and Overview/Project cards (`studio/core/ui-helpers.mjs`).
- * Leaf core helper: imports only `./dom.mjs` and `../shared/dom-kit.mjs`.
  */
-import { isRowFlexParent, setAttr } from './dom.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
+import { hasDocument, hasWindow, isCallable } from './env.mjs';
+import { isRowFlexParent, setAttr, appendNode, bindEvent, elementById, pageElement, readAttr, unbindEvent, ATTR_ARIA_HIDDEN, SEL_OVERVIEW_PANEL, UI_AG_OV_SPINNING } from './dom.mjs';
 import { svgEl } from '../shared/dom-kit.mjs';
 
 export function dispatchWindowCustomEvent(name, detail) {
-  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return false;
+  if (!hasWindow() || !isCallable(window.dispatchEvent)) return false;
   const EventCtor =
-    typeof window.CustomEvent === 'function'
-      ? window.CustomEvent
-      : typeof CustomEvent === 'function'
-        ? CustomEvent
-        : null;
+    isCallable(window.CustomEvent) ? window.CustomEvent : typeof CustomEvent === 'function' ? CustomEvent : null;
   if (!EventCtor) return false;
   try {
     window.dispatchEvent(new EventCtor(name, { detail }));
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function bindWindowEvent(name, handler, opts) {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
-  window.addEventListener(name, handler, opts);
+  if (!hasWindow() || !isCallable(window.addEventListener)) return () => {};
+  bindEvent(window, name, handler, opts);
   let active = true;
   return () => {
     if (!active) return;
     active = false;
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener(name, handler, opts);
-    }
+    if (hasWindow() && isCallable(window.removeEventListener)) { unbindEvent(window, name, handler, opts); }
   };
 }
 
 export function bindVisibilityChange(handler) {
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {};
-  document.addEventListener('visibilitychange', handler);
+  if (!hasDocument() || !isCallable(document.addEventListener)) return () => {};
+  bindEvent(document, 'visibilitychange', handler);
   let active = true;
   return () => {
     if (!active) return;
     active = false;
-    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      document.removeEventListener('visibilitychange', handler);
+    if (hasDocument() && isCallable(document.removeEventListener)) {
+      unbindEvent(document, 'visibilitychange', handler);
     }
   };
 }
@@ -56,14 +49,9 @@ export function createSignalEmitter({ isDisposed, computeSig, onStateChange }) {
     const sig = precomputedSig !== null ? precomputedSig : computeSig();
     if (!force && sig === lastSig) return;
     lastSig = sig;
-    try {
-      onStateChange?.();
-    } catch {}
+    try { onStateChange?.(); } catch {}
   };
-  const syncSig = (sig, deferToFlush) => {
-    if (deferToFlush) lastSig = sig;
-    else emit(false, sig);
-  };
+  const syncSig = (sig, deferToFlush) => { if (deferToFlush) lastSig = sig; else emit(false, sig); };
   return { emit, syncSig };
 }
 
@@ -71,10 +59,7 @@ export function setBoundedMapEntry(map, key, val, maxEntries = 120) {
   if (!key) return;
   if (map.has(key)) map.delete(key);
   map.set(key, val);
-  if (map.size > maxEntries) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
+  if (map.size > maxEntries) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
 }
 
 export function mountComposerTopBar(bar, mainBox, { stackBeforeId = '' } = {}) {
@@ -84,14 +69,12 @@ export function mountComposerTopBar(bar, mainBox, { stackBeforeId = '' } = {}) {
   if (useParent) {
     let anchor = mainBox;
     if (stackBeforeId) {
-      const sibling = typeof document !== 'undefined' ? document.getElementById(stackBeforeId) : null;
+      const sibling = hasDocument() ? elementById(stackBeforeId) : null;
       const sameParent = Boolean(sibling && sibling.parentElement === parent);
       setAttr(bar, 'data-agy-stacked', sameParent && !sibling.hidden ? '1' : '0');
       if (sameParent) anchor = sibling;
     }
-    if (bar.parentElement !== parent || bar.nextElementSibling !== anchor) {
-      parent.insertBefore(bar, anchor);
-    }
+    if (bar.parentElement !== parent || bar.nextElementSibling !== anchor) { parent.insertBefore(bar, anchor); }
   } else {
     if (stackBeforeId) setAttr(bar, 'data-agy-stacked', '0');
     if (bar.parentElement !== mainBox || bar !== mainBox.firstElementChild) {
@@ -102,8 +85,8 @@ export function mountComposerTopBar(bar, mainBox, { stackBeforeId = '' } = {}) {
 
 export function isOverviewPanelOpen(snapshot = null) {
   if (snapshot) return Boolean(snapshot.overviewOpen);
-  const panel = typeof document !== 'undefined' ? document.querySelector('[data-testid="overview-panel"]') : null;
-  return Boolean(panel && !panel.hidden && panel.getAttribute('aria-hidden') !== 'true');
+  const panel = hasDocument() ? pageElement(SEL_OVERVIEW_PANEL) : null;
+  return Boolean(panel && !panel.hidden && readAttr(panel, ATTR_ARIA_HIDDEN) !== 'true');
 }
 
 export function anchorOverviewCard(sections, cardEl, afterNode = null) {
@@ -112,9 +95,7 @@ export function anchorOverviewCard(sections, cardEl, afterNode = null) {
     if (cardEl.parentElement !== sections || afterNode.nextElementSibling !== cardEl) {
       sections.insertBefore(cardEl, afterNode.nextSibling);
     }
-  } else if (cardEl.parentElement !== sections) {
-    sections.appendChild(cardEl);
-  }
+  } else if (cardEl.parentElement !== sections) { appendNode(sections, cardEl); }
 }
 
 export function createUsageUiStateStore({ storageKey, studioPrefs, validPeriods }) {
@@ -131,13 +112,9 @@ export function createUsageUiStateStore({ storageKey, studioPrefs, validPeriods 
       shift: 0,
       selectedBarIdx: null,
     };
-  } catch {
-    state = { open: true, period: getDefaultPeriod(), shift: 0, selectedBarIdx: null };
-  }
+  } catch { state = { open: true, period: getDefaultPeriod(), shift: 0, selectedBarIdx: null }; }
   const save = () => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify({ open: state.open, period: state.period }));
-    } catch {}
+    try { localStorage.setItem(storageKey, JSON.stringify({ open: state.open, period: state.period })); } catch {}
   };
   return { state, save, getDefaultPeriod };
 }
@@ -168,7 +145,7 @@ export function buildOverviewRefreshSvg(spinning, doc) {
     'svg',
     {
       doc,
-      className: spinning ? 'ag-ov-spinning' : undefined,
+      className: spinning ? UI_AG_OV_SPINNING : undefined,
       width: '12',
       height: '12',
       viewBox: '0 0 16 16',
@@ -188,7 +165,7 @@ export async function copyTextToClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
+
+export const rpcReady = () => desktopRpc.isAvailable();

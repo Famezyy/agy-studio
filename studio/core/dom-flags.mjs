@@ -2,30 +2,22 @@
  * Centralized O(1) DOM state attribute marker (eliminates global CSS `:has()` selectors).
  * Runs inside MagaKernel Read -> Write phases so Blink style invalidation remains O(1) per node.
  */
-import { setAttr } from './dom.mjs';
+import { hasDocument, isCallable, trimText } from './env.mjs';
+import { setAttr, dropAttr, elementById, findAll, findOne, nearest, readAttr, ATTR_AG_HAS_DETAIL, ATTR_AG_UX_TT, ATTR_ARIA_EXPANDED, ATTR_COLLAPSED, ATTR_MAGA_EDITOR_WRAP, ATTR_MAGA_FOOTER_SHELL, ATTR_MAGA_HAS_BROWSER_HOLE, ATTR_MAGA_HAS_TOOLS, ATTR_MAGA_NATIVE_ELAPSED, ATTR_MAGA_PIN_GLYPH, ATTR_MAGA_Q_ICON, ATTR_TESTID, SEL_AGENT_INPUT_BOX, SEL_AGY_COMPOSER_FOOTER, SEL_AUX_PANE_SPLIT, SEL_BUTTON_OVERVIEW_PANEL_ROW_REVIEW, SEL_MAIN_CONTENT_BODY_SIDE_PANEL_BODY, SEL_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR, SEL_STEP_ROWS_TRUE, SEL_SUBAGENT_TAB_CONVERSATION, SEL_TOOL_GROUP_ELAPSED, UI_AG_CLAUDE_RECENT_SECTION, UI_AG_LIVE_METRICS_TOOLTIP } from './dom.mjs';
 
 const MANAGED_MAGA_ATTRS = [
-  'data-maga-footer-shell',
-  'data-maga-editor-wrap',
-  'data-maga-has-tools',
-  'data-maga-q-icon',
-  'data-maga-native-elapsed',
-  'data-maga-has-browser-hole',
-  'data-maga-sub-sidebar-wrap',
-  'data-maga-sub-conv-wrap',
-  'data-maga-sub-conv-outer',
-  'data-maga-settings-host',
-  'data-maga-settings-wrap',
-  'data-maga-card-split',
-  'data-maga-pin-glyph',
+  ATTR_MAGA_FOOTER_SHELL, ATTR_MAGA_EDITOR_WRAP, ATTR_MAGA_HAS_TOOLS, ATTR_MAGA_Q_ICON,
+  ATTR_MAGA_NATIVE_ELAPSED, ATTR_MAGA_HAS_BROWSER_HOLE, 'data-maga-sub-sidebar-wrap', 'data-maga-sub-conv-wrap',
+  'data-maga-sub-conv-outer', 'data-maga-settings-host', 'data-maga-settings-wrap', 'data-maga-card-split',
+  ATTR_MAGA_PIN_GLYPH,
 ];
 
 function syncAttrSet(attr, desiredSet) {
-  if (typeof document === 'undefined' || !desiredSet) return;
+  if (!hasDocument() || !desiredSet) return;
   const existing = document.querySelectorAll?.(`[${attr}]`) || [];
   for (let i = 0; i < existing.length; i += 1) {
     const el = existing[i];
-    if (!desiredSet.has(el)) el.removeAttribute?.(attr);
+    if (!desiredSet.has(el)) dropAttr(el, attr);
   }
   for (const el of desiredSet) {
     if (el) setAttr(el, attr, '1');
@@ -33,11 +25,7 @@ function syncAttrSet(attr, desiredSet) {
 }
 
 function safeQsa(root, selector) {
-  try {
-    return root && typeof root.querySelectorAll === 'function' ? root.querySelectorAll(selector) : [];
-  } catch {
-    return [];
-  }
+  try { return isCallable(root?.querySelectorAll) ? findAll(root, selector) : []; } catch { return []; }
 }
 
 export function createDomFlagsFeature() {
@@ -45,11 +33,11 @@ export function createDomFlagsFeature() {
 
   function readComposerAndMetrics(snapshot) {
     const footerShells = new Set();
-    const footers = snapshot?.footers || Array.from(safeQsa(document, '.agy-composer-footer'));
+    const footers = snapshot?.footers || Array.from(safeQsa(document, SEL_AGY_COMPOSER_FOOTER));
     for (let i = 0; i < footers.length; i += 1) {
       const f = footers[i];
-      if (!f || f.closest?.('[data-testid="voice-dock-composer"], [data-testid="side-question-tab-content"]')) continue;
-      if (f.closest?.('[data-testid="agent-input-box"]') && f.parentElement?.tagName === 'DIV') {
+      if (!f || nearest(f, '[data-testid="voice-dock-composer"], [data-testid="side-question-tab-content"]')) continue;
+      if (nearest(f, SEL_AGENT_INPUT_BOX) && f.parentElement?.tagName === 'DIV') {
         footerShells.add(f.parentElement);
       }
     }
@@ -61,26 +49,22 @@ export function createDomFlagsFeature() {
       if (p && p.tagName === 'DIV') editorWraps.add(p);
     }
 
-    const ttEl = typeof document !== 'undefined' ? document.getElementById('ag-live-metrics-tooltip') : null;
-    const hasUxTt = Boolean(
-      ttEl && Array.from(ttEl.children || []).some((ch) => ch.classList?.contains?.('ag-ux-tt'))
-    );
+    const ttEl = hasDocument() ? elementById(UI_AG_LIVE_METRICS_TOOLTIP) : null;
+    const hasUxTt = Boolean(ttEl && Array.from(ttEl.children || []).some((ch) => ch.classList?.contains?.('ag-ux-tt')));
 
     return { footerShells, editorWraps, ttEl, hasUxTt };
   }
 
   function readStreamFlags() {
     const hasToolsRows = new Set();
-    const stepRows = safeQsa(document, '[data-step-rows="true"]');
+    const stepRows = safeQsa(document, SEL_STEP_ROWS_TRUE);
     for (let i = 0; i < stepRows.length; i += 1) {
       const row = stepRows[i];
       if (
-        row?.querySelector?.(
+        findOne(row,
           '[data-testid="tool-group-collapsible"], :scope > [data-step-index] > div > div > div[role="button"][aria-expanded], [data-maga-step-trigger="1"]'
         )
-      ) {
-        hasToolsRows.add(row);
-      }
+      ) { hasToolsRows.add(row); }
     }
 
     const qIcons = new Set();
@@ -94,15 +78,13 @@ export function createDomFlagsFeature() {
     const toolRows = safeQsa(document, '[data-testid="tool-group-collapsible"]');
     for (let i = 0; i < toolRows.length; i += 1) {
       const row = toolRows[i];
-      if (row?.querySelector?.('[data-testid="tool-group-elapsed"]')) {
-        nativeElapsed.add(row);
-      }
+      if (findOne(row, SEL_TOOL_GROUP_ELAPSED)) { nativeElapsed.add(row); }
     }
 
     const browserHoles = new Set();
     const holeEls = safeQsa(document, '[data-browser-hole="true"]');
     for (let i = 0; i < holeEls.length; i += 1) {
-      const container = holeEls[i]?.closest?.('[data-main-content-body], [data-side-panel-body]');
+      const container = nearest(holeEls[i], SEL_MAIN_CONTENT_BODY_SIDE_PANEL_BODY);
       if (container) browserHoles.add(container);
     }
 
@@ -114,7 +96,7 @@ export function createDomFlagsFeature() {
     const subConvWraps = new Set();
     const subConvOuters = new Set();
 
-    const split = snapshot?.auxSplit || document.querySelector?.('[data-testid="aux-pane-split"]');
+    const split = snapshot?.auxSplit || findOne(document, SEL_AUX_PANE_SPLIT);
     const splitChildren = split?.children ? Array.from(split.children) : [];
     const pane = splitChildren.length > 0 ? splitChildren[splitChildren.length - 1] : null;
     if (pane) {
@@ -122,21 +104,19 @@ export function createDomFlagsFeature() {
       for (let i = 0; i < sidebars.length; i += 1) {
         let el = sidebars[i]?.parentElement;
         while (el && el !== pane) {
-          if (el.tagName === 'DIV' && !el.querySelector?.('[data-testid="subagent-tab-conversation"]')) {
+          if (el.tagName === 'DIV' && !findOne(el, SEL_SUBAGENT_TAB_CONVERSATION)) {
             subSidebarWraps.add(el);
           }
           el = el.parentElement;
         }
       }
-      const convs = safeQsa(pane, '[data-testid="subagent-tab-conversation"]');
+      const convs = safeQsa(pane, SEL_SUBAGENT_TAB_CONVERSATION);
       for (let i = 0; i < convs.length; i += 1) {
         const p1 = convs[i]?.parentElement;
         if (p1 && p1 !== pane && p1.tagName === 'DIV') {
           subConvWraps.add(p1);
           const p2 = p1.parentElement;
-          if (p2 && p2 !== pane && p2.tagName === 'DIV') {
-            subConvOuters.add(p2);
-          }
+          if (p2 && p2 !== pane && p2.tagName === 'DIV') { subConvOuters.add(p2); }
         }
       }
     }
@@ -147,11 +127,11 @@ export function createDomFlagsFeature() {
   function readSettingsFlags(snapshot) {
     const settingsHosts = new Set();
     const settingsWraps = new Set();
-    const sb = snapshot?.settingsSidebar || document.querySelector?.('[data-testid="settings-sidebar"]');
+    const sb = snapshot?.settingsSidebar || findOne(document, SEL_SETTINGS_SIDEBAR);
     if (sb) {
-      const dialog = sb.closest?.('[role="dialog"]');
+      const dialog = nearest(sb, '[role="dialog"]');
       if (dialog) settingsHosts.add(dialog);
-      const splitRoot = sb.closest?.('[data-split-root]');
+      const splitRoot = nearest(sb, '[data-split-root]');
       if (splitRoot) settingsHosts.add(splitRoot);
       const p1 = sb.parentElement;
       if (p1 && p1.tagName === 'DIV') {
@@ -179,14 +159,14 @@ export function createDomFlagsFeature() {
       if (span) pinGlyphs.add(span);
     }
 
-    const recentSec = typeof document !== 'undefined' ? document.getElementById('ag-claude-recent-section') : null;
+    const recentSec = hasDocument() ? elementById(UI_AG_CLAUDE_RECENT_SECTION) : null;
     const recentCollapsed = Boolean(
       recentSec &&
         Array.from(recentSec.children || []).some((ch) => {
-          if (ch.classList?.contains?.('ag-recent-hdr') && ch.getAttribute?.('aria-expanded') === 'false') return true;
+          if (ch.classList?.contains?.('ag-recent-hdr') && readAttr(ch, ATTR_ARIA_EXPANDED) === 'false') return true;
           if (ch.classList?.contains?.('ag-recent-hdr-bar')) {
             return Array.from(ch.children || []).some(
-              (sub) => sub.classList?.contains?.('ag-recent-hdr') && sub.getAttribute?.('aria-expanded') === 'false'
+              (sub) => sub.classList?.contains?.('ag-recent-hdr') && readAttr(sub, ATTR_ARIA_EXPANDED) === 'false'
             );
           }
           return false;
@@ -198,16 +178,14 @@ export function createDomFlagsFeature() {
 
   function readOverviewFlags(snapshot) {
     const reviewDetailBtns = new Set();
-    const ovPanel = snapshot?.ovPanel || document.querySelector?.('[data-testid="overview-panel"]');
+    const ovPanel = snapshot?.ovPanel || findOne(document, SEL_OVERVIEW_PANEL);
     if (ovPanel) {
-      const btns = safeQsa(ovPanel, 'button[data-testid="overview-panel-row-review"]');
+      const btns = safeQsa(ovPanel, SEL_BUTTON_OVERVIEW_PANEL_ROW_REVIEW);
       for (let i = 0; i < btns.length; i += 1) {
         const btn = btns[i];
         const children = Array.from(btn?.children || []);
-        const detail = children.find((c) => c.getAttribute?.('data-testid') === 'overview-panel-row-review-detail');
-        if (detail && String(detail.textContent || '').trim()) {
-          reviewDetailBtns.add(btn);
-        }
+        const detail = children.find((c) => readAttr(c, ATTR_TESTID) === 'overview-panel-row-review-detail');
+        if (detail && trimText(detail.textContent)) { reviewDetailBtns.add(btn); }
       }
     }
 
@@ -215,49 +193,35 @@ export function createDomFlagsFeature() {
   }
 
   function read(snapshot = null) {
-    if (disposed || typeof document === 'undefined') return null;
+    if (disposed || !hasDocument()) return null;
     const topics = snapshot?.topics;
     const runAll = !topics || topics.has('all') || topics.has('route');
 
     const plan = {};
-    if (runAll || topics.has('composer') || topics.has('metrics')) {
-      plan.composer = readComposerAndMetrics(snapshot);
-    }
-    if (runAll || topics.has('stream')) {
-      plan.stream = readStreamFlags();
-    }
-    if (runAll || topics.has('subagent') || topics.has('composer')) {
-      plan.subagent = readSubagentFlags(snapshot);
-    }
-    if (runAll || topics.has('settings') || topics.has('overview')) {
-      plan.settings = readSettingsFlags(snapshot);
-    }
-    if (runAll || topics.has('sidebar')) {
-      plan.sidebar = readSidebarFlags();
-    }
-    if (runAll || topics.has('overview')) {
-      plan.overview = readOverviewFlags(snapshot);
-    }
+    if (runAll || topics.has('composer') || topics.has('metrics')) { plan.composer = readComposerAndMetrics(snapshot); }
+    if (runAll || topics.has('stream')) { plan.stream = readStreamFlags(); }
+    if (runAll || topics.has('subagent') || topics.has('composer')) { plan.subagent = readSubagentFlags(snapshot); }
+    if (runAll || topics.has('settings') || topics.has('overview')) { plan.settings = readSettingsFlags(snapshot); }
+    if (runAll || topics.has('sidebar')) { plan.sidebar = readSidebarFlags(); }
+    if (runAll || topics.has('overview')) { plan.overview = readOverviewFlags(snapshot); }
     return plan;
   }
 
   function write(snapshot = null, planArg = undefined) {
-    if (disposed || typeof document === 'undefined') return;
+    if (disposed || !hasDocument()) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
 
     if (plan.composer) {
-      syncAttrSet('data-maga-footer-shell', plan.composer.footerShells);
-      syncAttrSet('data-maga-editor-wrap', plan.composer.editorWraps);
-      if (plan.composer.ttEl) {
-        setAttr(plan.composer.ttEl, 'data-ag-ux-tt', plan.composer.hasUxTt ? '1' : null);
-      }
+      syncAttrSet(ATTR_MAGA_FOOTER_SHELL, plan.composer.footerShells);
+      syncAttrSet(ATTR_MAGA_EDITOR_WRAP, plan.composer.editorWraps);
+      if (plan.composer.ttEl) { setAttr(plan.composer.ttEl, ATTR_AG_UX_TT, plan.composer.hasUxTt ? '1' : null); }
     }
     if (plan.stream) {
-      syncAttrSet('data-maga-has-tools', plan.stream.hasToolsRows);
-      syncAttrSet('data-maga-q-icon', plan.stream.qIcons);
-      syncAttrSet('data-maga-native-elapsed', plan.stream.nativeElapsed);
-      syncAttrSet('data-maga-has-browser-hole', plan.stream.browserHoles);
+      syncAttrSet(ATTR_MAGA_HAS_TOOLS, plan.stream.hasToolsRows);
+      syncAttrSet(ATTR_MAGA_Q_ICON, plan.stream.qIcons);
+      syncAttrSet(ATTR_MAGA_NATIVE_ELAPSED, plan.stream.nativeElapsed);
+      syncAttrSet(ATTR_MAGA_HAS_BROWSER_HOLE, plan.stream.browserHoles);
     }
     if (plan.subagent) {
       syncAttrSet('data-maga-sub-sidebar-wrap', plan.subagent.subSidebarWraps);
@@ -270,31 +234,24 @@ export function createDomFlagsFeature() {
       syncAttrSet('data-maga-card-split', plan.settings.cardSplits);
     }
     if (plan.sidebar) {
-      syncAttrSet('data-maga-pin-glyph', plan.sidebar.pinGlyphs);
+      syncAttrSet(ATTR_MAGA_PIN_GLYPH, plan.sidebar.pinGlyphs);
       if (plan.sidebar.recentSec) {
-        setAttr(plan.sidebar.recentSec, 'data-collapsed', plan.sidebar.recentCollapsed ? '1' : null);
+        setAttr(plan.sidebar.recentSec, ATTR_COLLAPSED, plan.sidebar.recentCollapsed ? '1' : null);
       }
     }
-    if (plan.overview) {
-      syncAttrSet('data-ag-has-detail', plan.overview.reviewDetailBtns);
-    }
+    if (plan.overview) { syncAttrSet(ATTR_AG_HAS_DETAIL, plan.overview.reviewDetailBtns); }
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read(null));
-  }
+  function sync() { if (disposed) return; write(null, read(null)); }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (typeof document === 'undefined') return;
+    if (!hasDocument()) return;
     for (let i = 0; i < MANAGED_MAGA_ATTRS.length; i += 1) {
       const attr = MANAGED_MAGA_ATTRS[i];
       const els = safeQsa(document, `[${attr}]`);
-      for (let j = 0; j < els.length; j += 1) {
-        els[j]?.removeAttribute?.(attr);
-      }
+      for (let j = 0; j < els.length; j += 1) { dropAttr(els[j], attr); }
     }
   }
 
