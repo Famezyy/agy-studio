@@ -211,10 +211,20 @@ export function resolveActiveWorkspacePath(cid = getActiveRouteCid()) {
 
 // Host providers are discovered in breadth-first order. Keep bounds per caller
 // and stop before inspecting another fiber once the requested handles are found.
-export function visitHostFibers(limit, visit, root = elementById('root') || document.body?.firstElementChild) {
-  const key = root && Object.keys(root).find(k => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'));
-  if (!key || !root[key]) return;
-  const queue = [root[key]], seen = new Set();
+export function visitHostFibers(limit, visit, root) {
+  if (!root && !hasDocument()) return;
+  const rootEl = root || elementById('root');
+  const candidates = root
+    ? [root, root.firstElementChild]
+    : [rootEl, rootEl?.firstElementChild, document.body?.firstElementChild, document.body];
+  let start = null;
+  for (const el of candidates) {
+    if (!el) continue;
+    const key = Object.keys(el).find(k => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'));
+    if (key && el[key]) { start = el[key]; break; }
+  }
+  if (!start) return;
+  const queue = [start], seen = new Set();
   for (let i = 0; i < queue.length && seen.size < limit; i++) {
     const fiber = queue[i];
     if (!fiber || seen.has(fiber)) continue;
