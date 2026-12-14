@@ -1,0 +1,199 @@
+// Shared plan license, child reuse limits and subagent command guards.
+import path from 'node:path';
+import { isCodexProHintEligible } from './quota-probe.mjs';
+import { extractRemoteSubcommands } from './escalation.mjs';
+import { MAX_SUBAGENT_WAIT_SEC, estimateWaitCommandSeconds } from './wait-estimator.mjs';
+import { isComplexPlanText, matchesLongRunning } from './git-landing.mjs';
+
+const PLAN_MENTIONS_DELEGATION_RE =
+  /(?:Execution license:|\binvoke_subagent\b|(?:\b|_)codex_(?:exec|resume)\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
+const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|smoke|benchmark|container|cluster)\b/i;
+const TEST_LOOP_SIGNAL_RE = /\b(?:pytest|npm\s+test|cargo\s+test|go\s+test|vitest|jest)\b/i;
+
+const HAZARD_PROC_BINS = new Set(['pkill', 'killall', 'reboot', 'shutdown']);
+const DOCKER_DESTRUCTIVE_VERBS = new Set(['rm', 'stop', 'kill', 'restart']);
+const SAFE_REMOTE_TMP_TARGET_RE = /^\/tmp\/(?!\*(?:\/|$))(?!\.\.?(?:\/|$))[^/\s]+(?:\/[^\s]*)?$/;
+
+const SAFE_CID_KEY_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const MAX_CHILD_WAKEUPS = 32;
+
+export function normalizeChildWakeups(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const key = path.basename(String(k || '').trim());
+    if (!SAFE_CID_KEY_RE.test(key)) continue;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const count = Number(v.count);
+    const updatedAt = Number(v.updatedAt);
+    entries.push([
+      key,
+      {
+        count: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0,
+        lastStepIdx: Number.isInteger(v.lastStepIdx) && v.lastStepIdx >= 0 ? v.lastStepIdx : -1,
+        updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : 0,
+      },
+    ]);
+  }
+  if (entries.length > MAX_CHILD_WAKEUPS) {
+    entries.sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  }
+  return Object.fromEntries(entries.slice(-MAX_CHILD_WAKEUPS));
+}
+
+export function setChildWakeupEntry(state, cid, entry) {
+  if (!state || typeof state !== 'object' || !cid) return;
+  if (!state.childWakeups || typeof state.childWakeups !== 'object' || Array.isArray(state.childWakeups)) {
+    state.childWakeups = {};
+  }
+  state.childWakeups[cid] = entry;
+  const keys = Object.keys(state.childWakeups);
+  if (keys.length > MAX_CHILD_WAKEUPS) {
+    state.childWakeups = normalizeChildWakeups(state.childWakeups);
+  }
+}
+
+function codexDelegationHint(prefs, quota, now) {
+  return isCodexProHintEligible(prefs, quota, { now })
+    ? ' For one bounded logic/backend/math module with tests, use `codex_exec` (single writer per worktree, never parallel with `worker`).'
+    : '';
+}
+
+/**
+ * Append a concise `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
+ * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
+ */
+export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now } = {}) {
+  const text = typeof rawPlan === 'string' ? rawPlan : '';
+  const trimmed = text.trim();
+  if (!trimmed || PLAN_MENTIONS_DELEGATION_RE.test(trimmed)) return null;
+
+  const isMultiStep = (trimmed.match(/(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\S/g) || []).length >= 2;
+  const hasRemoteSignal = REMOTE_OR_LOOP_SIGNAL_RE.test(trimmed) || matchesLongRunning(trimmed, repoPolicy);
+  const hasTestLoopSignal = TEST_LOOP_SIGNAL_RE.test(trimmed) && (trimmed.length >= 220 || isMultiStep);
+  const hasOffloadSignal = hasRemoteSignal || hasTestLoopSignal;
+
+  const hint = codexDelegationHint(prefs, quota, now);
+  const paths = hint ? trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) : [];
+  const showLane = new Set(paths).size >= 3;
+  if (!showLane && !isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
+
+  let suffix =
+    '\n\n---\nExecution license: `invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
+  if (hasOffloadSignal) {
+    suffix += '\nOffload hint: prefer `runner`/`scout`.';
+  }
+  suffix += hint;
+  if (showLane) {
+    suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
+  }
+  return { plan: `${text.trimEnd()}${suffix}` };
+}
+
+function isKillSignalZeroProbe(tokens) {
+  let hasZero = false;
+  let hasNonZeroSig = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = String(tokens[i] || '');
+    if (t === '--') break;
+    if (t === '-0' || /^-(?:SIGNULL|NULL)$/i.test(t)) {
+      hasZero = true;
+      continue;
+    }
+    if ((t === '-s' || t === '--signal') && i + 1 < tokens.length) {
+      const sig = String(tokens[i + 1] || '');
+      if (/^(?:0|SIGNULL|NULL)$/i.test(sig)) hasZero = true;
+      else hasNonZeroSig = true;
+      i += 1;
+      continue;
+    }
+    if (t.startsWith('-')) hasNonZeroSig = true;
+  }
+  return hasZero && !hasNonZeroSig;
+}
+
+function isDestructiveRemoteRm(tokens) {
+  let recursive = false;
+  let force = false;
+  let afterDoubleDash = false;
+  const targets = [];
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = String(tokens[i] || '');
+    if (!afterDoubleDash && t === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && t.startsWith('-')) {
+      if (t === '--recursive') recursive = true;
+      else if (t === '--force') force = true;
+      else if (!t.startsWith('--')) {
+        if (/r/i.test(t)) recursive = true;
+        if (/f/.test(t)) force = true;
+      }
+      continue;
+    }
+    targets.push(t);
+  }
+  if (!recursive) return false;
+  if (!targets.length) return true;
+  return !targets.every((p) => SAFE_REMOTE_TMP_TARGET_RE.test(p) && !p.includes('..') && !/(?:^|\/)\.\.?$/.test(p));
+}
+
+function isRemoteSubcommandHazardous({ bin, tokens }, repoPolicy) {
+  if (!bin) return false;
+  if (HAZARD_PROC_BINS.has(bin) || repoPolicy?.hazardBins.has(bin)) return true;
+  if (bin === 'kill') return !isKillSignalZeroProbe(tokens);
+  if (bin === 'rm') return isDestructiveRemoteRm(tokens);
+  if (bin === 'find') return tokens.slice(1).includes('-delete');
+  if (bin === 'docker-compose') return (tokens[1] || '').toLowerCase() === 'down';
+  if (bin === 'docker') {
+    const t1 = (tokens[1] || '').toLowerCase();
+    const t2 = (tokens[2] || '').toLowerCase();
+    if (DOCKER_DESTRUCTIVE_VERBS.has(t1)) return true;
+    if (t1 === 'container' && DOCKER_DESTRUCTIVE_VERBS.has(t2)) return true;
+    if (t1 === 'compose' && t2 === 'down') return true;
+    return false;
+  }
+  if (bin === 'kubectl') return tokens.slice(1).some((t) => String(t).toLowerCase() === 'delete');
+  return false;
+}
+
+/**
+ * Guard subagent conversations against destructive or cluster job-control SSH commands.
+ */
+export function checkSubagentClusterGuard(toolName, args, repoPolicy) {
+  if (toolName !== 'run_command') return null;
+  const cmdLine = String(args?.CommandLine || args?.command || '').trim();
+  if (!cmdLine) return null;
+  const subcmds = extractRemoteSubcommands(cmdLine);
+  if (subcmds.some((sub) => isRemoteSubcommandHazardous(sub, repoPolicy))) {
+    return {
+      decision: 'ask',
+      reason:
+        '[MAGA Fleet · Cluster Guard] Subagent attempted destructive or job-control remote command over SSH; user confirmation required on shared cluster.',
+    };
+  }
+  return null;
+}
+
+/**
+ * Guard subagent `run_command` calls against long sleep/polling loops (>120s).
+ * Leaves bare NotificationTimeoutSeconds unblocked so build/test commands are never rejected.
+ */
+export function checkSubagentRunCommandWaitGuard(toolName, args) {
+  if (toolName !== 'run_command') return null;
+  if (args?.IsDaemon === true || String(args?.IsDaemon || '').toLowerCase() === 'true') {
+    return null;
+  }
+  const cmdLine = String(args?.CommandLine || args?.command || '').trim();
+  if (!cmdLine) return null;
+  if (estimateWaitCommandSeconds(cmdLine) > MAX_SUBAGENT_WAIT_SEC) {
+    return {
+      decision: 'deny',
+      reason:
+        '[MAGA Fleet · Bounded Wait Guard] Subagent run_command contains a long sleep/polling loop (>120s). ' +
+        'Use <=90s bounded checks, inspect tail logs first to confirm format, print 1 progress line per poll, and return >5m waits to the parent.',
+    };
+  }
+  return null;
+}

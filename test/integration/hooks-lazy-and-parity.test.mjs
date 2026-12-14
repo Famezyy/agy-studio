@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { evaluateHookEventAsync } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
+import { evaluateCompactHookEvent } from '../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
+import { checkSubagentRunCommandWaitGuard } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
+import { estimateWaitCommandSeconds } from '../../studio/plugin/maga-opus-gate/hooks/lib/wait-estimator.mjs';
+import { detectLandingAction } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -83,7 +89,6 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'core.gen.mjs'), path.join(libDir, 'core.gen.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'reanchor.mjs'), path.join(libDir, 'reanchor.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'rule-guard.mjs'), path.join(libDir, 'rule-guard.mjs'));
-  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'mission-guard.mjs'), path.join(libDir, 'mission-guard.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'mcp', 'anchors-mcp-server.mjs'), path.join(mcpDir, 'anchors-mcp-server.mjs'));
 
   const env = {
@@ -161,16 +166,14 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
   const tmp = makeTempDir(t, 'agy-git-lazy-');
   const pluginDir = path.join(tmp, 'maga-git-workflow');
   const hooksDir = path.join(pluginDir, 'hooks');
-  const hooksLibDir = path.join(hooksDir, 'lib');
   const libDir = path.join(pluginDir, 'lib');
   const stateDir = path.join(tmp, 'state');
-  fs.mkdirSync(hooksLibDir, { recursive: true });
+  fs.mkdirSync(hooksDir, { recursive: true });
   fs.mkdirSync(libDir, { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
 
   const srcPluginDir = path.join(REPO, 'studio', 'plugin', 'maga-git-workflow');
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'git-guard.mjs'), path.join(hooksDir, 'git-guard.mjs'));
-  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'core.gen.mjs'), path.join(hooksLibDir, 'core.gen.mjs'));
   for (const rel of ['core.gen.mjs', 'worktree-core.mjs', 'shell-parser.mjs', 'repo-profile.mjs']) {
     fs.copyFileSync(path.join(srcPluginDir, 'lib', rel), path.join(libDir, rel));
   }
@@ -820,4 +823,383 @@ test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache an
     resolveShortPathFn: () => 'C:\\PROGRA~2\\nodejs\\node.exe',
   });
   assert.equal(winSpaced, 'C:\\PROGRA~2\\nodejs\\node.exe ./hooks/git-guard.mjs');
+});
+
+const GATE_CHECK_PATH = path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs');
+
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
+} catch {}
+
+function makeTempEnv(prefix = 'fleet-reform-') {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const stateDir = path.join(root, 'state');
+  const conversationsDir = path.join(root, 'conversations');
+  const brainDir = path.join(root, 'brain');
+  const proposalsDir = path.join(stateDir, 'opus-gate-proposals');
+  const pluginDataDir = path.join(stateDir, 'opus-gate-data');
+  const prefsFile = path.join(stateDir, 'studio-prefs.json');
+  const quotaStateFile = path.join(stateDir, 'quota-state.json');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  fs.mkdirSync(brainDir, { recursive: true });
+  return {
+    root,
+    stateDir,
+    conversationsDir,
+    brainDir,
+    proposalsDir,
+    pluginDataDir,
+    prefsFile,
+    quotaStateFile,
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+function encodeProtoStringField(fieldNo, value) {
+  const bytes = Buffer.from(String(value), 'utf8');
+  const tag = (fieldNo << 3) | 2;
+  const parts = [tag];
+  let len = bytes.length;
+  while (len >= 0x80) {
+    parts.push((len & 0x7f) | 0x80);
+    len >>= 7;
+  }
+  parts.push(len);
+  return Buffer.concat([Buffer.from(parts), bytes]);
+}
+
+function createAnchorFixtureDb(conversationsDir, cid, { parentId = '', rootId = '', checkpointCount = 3 } = {}) {
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB);');
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);');
+    const chunks = [];
+    if (parentId) chunks.push(encodeProtoStringField(5, parentId));
+    if (rootId) chunks.push(encodeProtoStringField(6, rootId));
+    if (chunks.length) {
+      db.prepare('INSERT INTO trajectory_metadata_blob (data) VALUES (?)').run(Buffer.concat(chunks));
+    }
+    const ins = db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)');
+    for (let i = 0; i < checkpointCount; i += 1) {
+      ins.run(i * 10 + 1, 23, 3);
+    }
+  } finally {
+    db.close();
+  }
+  return dbPath;
+}
+
+test('gate-check.mjs lazy role dispatch loads ONLY active event roles', async (t) => {
+  const env = makeTempEnv('fleet-lazy-gate-');
+  t.after(env.cleanup);
+
+  const gateSrc = fs.readFileSync(GATE_CHECK_PATH, 'utf8');
+  assert.equal(
+    /^\s*import\s+[\s\S]*?from\s+['"]\.\/roles\//m.test(gateSrc),
+    false,
+    'gate-check.mjs must NOT eagerly static-import ./roles/*'
+  );
+
+  fs.writeFileSync(env.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');
+  const hookSrc = [
+    'let port;',
+    'export function initialize(data) { port = data.port; }',
+    'export async function resolve(specifier, context, nextResolve) {',
+    '  const res = await nextResolve(specifier, context);',
+    '  const idx = res.url.indexOf("/hooks/roles/");',
+    '  if (idx !== -1) {',
+    '    const tail = res.url.slice(idx + "/hooks/roles/".length).split(/[?#]/, 1)[0];',
+    '    if (tail) port.postMessage(tail);',
+    '  }',
+    '  return res;',
+    '}',
+  ].join('\n');
+  const traceRolesLoaded = (payload, extraOpts = {}) => {
+    const driver = [
+      "import module from 'node:module';",
+      'const loaded = [];',
+      'const { port1, port2 } = new MessageChannel();',
+      'port1.on("message", (name) => loaded.push(name));',
+      'port1.unref();',
+      `module.register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hookSrc)}), { data: { port: port2 }, transferList: [port2] });`,
+      `const { evaluateHookEventAsync } = await import(${JSON.stringify(pathToFileURL(GATE_CHECK_PATH).href)});`,
+      `const out = await evaluateHookEventAsync(${JSON.stringify(payload)}, ${JSON.stringify({
+        stateDir: env.stateDir,
+        proposalsDir: env.proposalsDir,
+        pluginDataDir: env.pluginDataDir,
+        studioPrefsFile: env.prefsFile,
+        quotaStateFile: env.quotaStateFile,
+        fleetEnabled: true,
+        ...extraOpts,
+      })});`,
+      'await new Promise((r) => setTimeout(r, 15));',
+      'process.stdout.write(JSON.stringify({ out, loaded: [...new Set(loaded)].sort() }) + "\\n");',
+    ].join('\n');
+    const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', driver], { encoding: 'utf8' });
+    return JSON.parse(stdout.trim().split('\n').pop());
+  };
+
+  // 1. Fast-skip paths load ZERO roles
+  assert.deepEqual(traceRolesLoaded({ hookEventName: 'UnknownEvent', conversationId: 'conv_skip_1' }).loaded, []);
+  assert.deepEqual(traceRolesLoaded({ hookEventName: 'PreInvocation', conversationId: 'bad' }).loaded, []);
+  assert.deepEqual(
+    traceRolesLoaded({ hookEventName: 'PreToolUse', conversationId: 'conv_skip_2', toolCall: { name: 'manage_task', args: {} } }).loaded,
+    []
+  );
+
+  // 2. PreToolUse(swarm) loads ONLY swarm-model-guard.mjs
+  const swarmRes = traceRolesLoaded({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv_lazy_swarm',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus' } },
+  });
+  assert.deepEqual(swarmRes.loaded, ['swarm-model-guard.mjs']);
+  assert.equal(swarmRes.out.decision, 'deny');
+
+  // 3. PreInvocation loads ONLY escalation.mjs
+  const preInvRes = traceRolesLoaded({ hookEventName: 'PreInvocation', conversationId: 'conv_lazy_preinv' });
+  assert.deepEqual(preInvRes.loaded, ['escalation.mjs']);
+
+  // 4. Stop (opusReviewEnabled) loads ONLY review-gate.mjs (note: review-gate imports roles/escalation.mjs)
+  const stopRes = traceRolesLoaded({ hookEventName: 'Stop', conversationId: 'conv_lazy_stop', terminationReason: 'NO_TOOL_CALL' });
+  assert.equal(stopRes.loaded.includes('review-gate.mjs'), true);
+  assert.equal(stopRes.loaded.includes('fleet-guards.mjs'), false);
+  assert.equal(stopRes.loaded.includes('plan-license.mjs'), false);
+  assert.equal(stopRes.loaded.includes('swarm-model-guard.mjs'), false);
+
+  // 5. Async API + CLI stdin execution produce identical results
+  const asyncRes = await evaluateHookEventAsync(
+    { hookEventName: 'PreToolUse', conversationId: 'conv_cli_check', toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus' } } },
+    { stateDir: env.stateDir, studioPrefsFile: env.prefsFile, fleetEnabled: true }
+  );
+  assert.equal(asyncRes.decision, 'deny');
+
+  const cliOut = JSON.parse(
+    execFileSync(process.execPath, [GATE_CHECK_PATH], {
+      input: JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus' } } }),
+      encoding: 'utf8',
+    }).trim()
+  );
+  assert.equal(cliOut.decision, 'deny');
+});
+
+test('anchor-guard.mjs Stop hot path opens <cid>.db zero times', { skip: !DatabaseSync }, (t) => {
+  const env = makeTempEnv('anchor-single-db-');
+  t.after(env.cleanup);
+
+  let opens = 0;
+  let closes = 0;
+  class CountingDatabaseSync extends DatabaseSync {
+    constructor(...args) {
+      opens += 1;
+      super(...args);
+    }
+    close() {
+      closes += 1;
+      return super.close();
+    }
+  }
+
+  // 1. Clean-slate anchor-guard Stop hot path performs ZERO SQLite opens and skips redundant state writes when no transcript delta exists
+  const parentCid = 'conv_anchor_parent_1';
+  createAnchorFixtureDb(env.conversationsDir, parentCid, { rootId: parentCid, checkpointCount: 3 });
+  const baseOpts = {
+    stateDir: env.stateDir,
+    conversationsDir: env.conversationsDir,
+    brainDir: env.brainDir,
+    pluginDataDir: env.pluginDataDir,
+    DatabaseSyncImpl: CountingDatabaseSync,
+  };
+  const stopRes = evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: parentCid }, baseOpts);
+  assert.deepEqual(stopRes, {});
+  assert.equal(opens, 0, 'SQLite-free anchor-guard Stop path opens 0 SQLite handles');
+  assert.equal(closes, 0);
+  assert.equal(fs.existsSync(path.join(env.pluginDataDir, `${parentCid}.json`)), false);
+
+  // 2. Child conversations also perform 0 DB opens and write no state
+  const childCid = 'conv_anchor_child_2';
+  createAnchorFixtureDb(env.conversationsDir, childCid, { parentId: parentCid, rootId: parentCid, checkpointCount: 4 });
+  assert.deepEqual(evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: childCid }, baseOpts), {});
+  assert.equal(opens, 0);
+  assert.equal(closes, 0);
+  assert.equal(fs.existsSync(path.join(env.pluginDataDir, `${childCid}.json`)), false);
+
+  assert.deepEqual(
+    evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: childCid, isSubagent: true }, baseOpts),
+    {}
+  );
+  assert.equal(opens, 0);
+  assert.equal(closes, 0);
+});
+
+test('compact-check.mjs fast-exits before prefs/SQLite on non-NO_TOOL_CALL, invalid cid, subagent, or off mode', (t) => {
+  const env = makeTempEnv('compact-fast-exit-');
+  t.after(env.cleanup);
+
+  const requestsDir = path.join(env.stateDir, 'auto-compact-requests');
+  const opts = {
+    stateDir: env.stateDir,
+    conversationsDir: env.conversationsDir,
+    requestsDir,
+    pluginDataDir: env.pluginDataDir,
+    studioPrefsFile: env.prefsFile,
+  };
+
+  // Write invalid prefs JSON to verify fast-exit paths never even fail or touch DB/requests
+  fs.writeFileSync(env.prefsFile, JSON.stringify({ autoCompactMode: 'off' }), 'utf8');
+  assert.deepEqual(
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_fast_1', terminationReason: 'TOOL_CALL' }, opts),
+    {}
+  );
+  assert.deepEqual(
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: '../bad', terminationReason: 'NO_TOOL_CALL' }, opts),
+    {}
+  );
+  assert.deepEqual(
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_fast_sub', isSubagent: true, terminationReason: 'NO_TOOL_CALL' }, opts),
+    {}
+  );
+  assert.deepEqual(
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_fast_off', terminationReason: 'NO_TOOL_CALL' }, opts),
+    {}
+  );
+  assert.equal(fs.existsSync(requestsDir), false, 'fast-exit paths must not create auto-compact requests dir');
+});
+
+test('estimateWaitCommandSeconds: replays 10+ historical negative FP shapes (<=120) and blocks positive sleep/loop controls', () => {
+  const negativeFps = [
+    ["cat > \"$SCRIPT\" <<'EOF'\nimport time\nwhile True:\n    time.sleep(5)\nEOF", 0],
+    ["cat > /tmp/monitor.sh <<'EOF'\nwhile true; do sleep 5; done\nEOF", 0],
+    ["cat <<'EOF' > /tmp/poller.sh\nfor i in $(seq 1 30); do sleep 10; done\nEOF", 0],
+    ["tee /tmp/run.sh >/dev/null <<'EOF'\nwhile true; do sleep 5; done\nEOF", 0],
+    ["cat >> /tmp/run.sh <<-'EOF'\n\twhile true; do sleep 10; done\n\tEOF\nsleep 30", 30],
+    ['sleep 60; for i in {0..7}; do grep x log; done', 60],
+    ['sleep 85\nssh 192.0.2.10 "for ip in a b; do grep ok /tmp/log; done"', 85],
+    ['(while true; do echo tick; sleep 5; done) &', 0],
+    ['{ while true; do date; sleep 5; done; } >/tmp/mon.log 2>&1 &', 0],
+    ['for i in {0..7}; do echo $i; done && sleep 90', 90],
+    ['while true; do grep -q done log && break; done; sleep 45', 45],
+    ["ssh 192.0.2.10 'bash -s' <<'OUTER'\ncat > /tmp/bg.sh <<'INNER'\nwhile true; do sleep 5; done\nINNER\nsleep 15\nOUTER", 15],
+    ['while true; sleep 5', 0],
+  ];
+  for (const [cmd, expected] of negativeFps) {
+    const est = estimateWaitCommandSeconds(cmd);
+    assert.equal(est, expected, `unexpected wait estimate for negative FP:\n${cmd}`);
+    assert.ok(est <= 120, `negative FP must be <=120s: ${cmd}`);
+    assert.equal(checkSubagentRunCommandWaitGuard('run_command', { CommandLine: cmd }), null, `must allow negative FP: ${cmd}`);
+  }
+
+  const positiveControls = [
+    ['for i in $(seq 1 18); do tail -n 5 app.log; sleep 10; done', 180],
+    ["ssh 192.0.2.10 'bash -s' <<'EOF'\nsleep 180\nEOF", 180],
+    ["bash <<'EOF'\nsleep 180\nEOF", 180],
+    ["sh <<'EOF'\nfor i in {1..15}; do sleep 10; done\nEOF", 150],
+    ["python - <<'EOF'\nsleep 180\nEOF", 180],
+    ['while true; do sleep 5; done', Infinity],
+    ['while :; do grep -q ok log && break; sleep 5; done', Infinity],
+    ['while [ 1 ]; do sleep 5; done', Infinity],
+    ['until false; do sleep 5; done', Infinity],
+    ['(while true; do sleep 5; done) & wait', Infinity],
+    ['for i in 1 2; do for j in 1 2 3 4; do sleep 20; done; done', 160],
+  ];
+  for (const [cmd, expected] of positiveControls) {
+    const est = estimateWaitCommandSeconds(cmd);
+    assert.equal(est, expected, `unexpected wait estimate for positive control:\n${cmd}`);
+    const guard = checkSubagentRunCommandWaitGuard('run_command', { CommandLine: cmd });
+    assert.equal(guard?.decision, 'deny', `must block positive control: ${cmd}`);
+  }
+});
+
+test('wait estimator handles nested loops, subshells and background job lifetimes', () => {
+  assert.equal(estimateWaitCommandSeconds('until grep -q done run.log; do sleep 10; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('until (test -f ready); do sleep 5; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('while true; do echo done; sleep 5; done'), Infinity);
+  assert.equal(estimateWaitCommandSeconds('for x in done a; do sleep 70; done'), 140);
+  assert.equal(estimateWaitCommandSeconds('result=$(sleep 180; tail -n 1 run.log)'), 180);
+  assert.equal(estimateWaitCommandSeconds("echo '$(sleep 180)'"), 0);
+  assert.equal(estimateWaitCommandSeconds("cat <<'EOF'\n$(sleep 180)\nEOF"), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('ssh host bash -s <<EOF >monitor.log 2>&1 &\nwhile true; do sleep 5; done\nEOF'),
+    0
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('bash -s <<EOF &\nsleep 180\nEOF\nwait'),
+    180
+  );
+  assert.equal(estimateWaitCommandSeconds('sleep 90 & sleep 90 & wait'), 90);
+  assert.equal(
+    estimateWaitCommandSeconds('(while true; do sleep 5; done) & job=$!; sleep 2 & wait $!; kill $job'),
+    2
+  );
+  assert.equal(
+    estimateWaitCommandSeconds(
+      '( while true; do echo tick; sleep 5; done ) &\nMON_PID=$!\nbash launch.sh\nkill $MON_PID 2>/dev/null || true\nwait $MON_PID 2>/dev/null || true'
+    ),
+    0
+  );
+  // Codex R2 P1 regression: foreground loop/brace background jobs propagate to outer wait, while subshell ( ... ) stays isolated
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do (until grep -q READY "$log"; do sleep 5; done) & done; wait'),
+    Infinity
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do until grep -q done "$log"; do sleep 10; done & done; wait'),
+    Infinity
+  );
+  assert.equal(estimateWaitCommandSeconds('{ sleep 180 & }; wait'), 180);
+  assert.equal(estimateWaitCommandSeconds('( sleep 180 & ); wait'), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('(while true; do sleep 5; done) & MON_PID=$!; kill -0 $MON_PID; wait $MON_PID'),
+    Infinity
+  );
+  // Codex R3 P1 regressions: outer-job/inner-wait in foreground brace group, PID rebinding after kill, and multi-iter loop PID overwrite
+  assert.equal(
+    estimateWaitCommandSeconds('for log in a.log b.log; do (until grep -q READY "$log"; do sleep 5; done) & done; { wait; echo complete; }'),
+    Infinity
+  );
+  assert.equal(estimateWaitCommandSeconds('sleep 180 & pid=$!; { wait "$pid"; }'), 180);
+  assert.equal(estimateWaitCommandSeconds('sleep 180 & pid=$!; { kill "$pid"; }; wait'), 0);
+  assert.equal(
+    estimateWaitCommandSeconds('{ sleep 1 & pid=$!; kill "$pid"; wait "$pid" || true; }; sleep 180 & pid=$!; wait "$pid"'),
+    180
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('for x in a b; do sleep 180 & pid=$!; done; kill "$pid"; wait'),
+    180
+  );
+  // Codex R4 P1/P2 regressions: loop PID carryover, non-assignment echo args, until condition scope & isolated bg brace wait
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 1 & pid=$!; for x in a b; do wait "$pid"; sleep 180 & pid=$!; done; kill "$pid"; wait'),
+    181
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; sleep 1 & echo "pid=$!"; wait "$pid"'),
+    180
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; until wait "$pid"; do echo retry; done'),
+    Infinity
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; { sleep 1 & wait; } & wait $!; kill "$pid"; wait'),
+    1
+  );
+  // Background for-loop bounded simulation & background while-loop isolated unbounded check
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; for x in a b; do wait; sleep 150 & done & wait $!; kill "$pid"; wait'),
+    150
+  );
+  assert.equal(
+    estimateWaitCommandSeconds('sleep 180 & pid=$!; while wait "$pid"; do sleep 1; done & wait $!; kill "$pid"; wait'),
+    1
+  );
+});
+
+test('landing scan distinguishes here-strings from backslash-quoted heredocs', () => {
+  assert.equal(detectLandingAction('cat <<< "$OUT"\ngit push origin main', REPO)?.action, 'push');
+  assert.equal(detectLandingAction('cat <<\\EOF\ngit push origin main\nEOF', REPO), null);
+  assert.equal(detectLandingAction('cat <<-\\EOF\n\tgit push origin main\n\tEOF\ngit merge topic', REPO)?.action, 'merge');
 });

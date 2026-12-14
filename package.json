@@ -9,8 +9,8 @@
   "scripts": {
     "build": "npm run build:hooks && npm run build:user && npm run build:remote",
     "test": "npm run build && node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build",
-    "test:invariants": "node scripts/ci/test-runner.mjs --tier invariants --skip-build",
-    "test:unit": "node scripts/ci/test-runner.mjs --tier unit --skip-build",
+    "test:invariants": "node scripts/ci/test-runner.mjs --tier invariants",
+    "test:unit": "node scripts/ci/test-runner.mjs --tier unit",
     "test:integration": "node scripts/ci/test-runner.mjs --tier integration",
     "test:changed": "node scripts/ci/test-runner.mjs --changed",
     "test:smoke": "node scripts/ci/smoke-prebuilt.mjs",

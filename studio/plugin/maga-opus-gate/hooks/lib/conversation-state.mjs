@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureEscalationState, recordFileEditForEscalation } from './escalation.mjs';
-import { ensureFleetNudgeState } from './fleet-nudges.mjs';
+import { normalizeChildWakeups } from './fleet-p0.mjs';
 import { readJsonSafe, sha1Short } from './git-landing.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -61,7 +61,7 @@ function defaultConvState() {
       lastClearedAt: 0,
       lastTranscriptStepIdx: -1,
     },
-    fleetNudges: { ctx200kSent: false, ctx300kSent: false, plannerScoutEpoch: -1 },
+    childWakeups: {},
   };
 }
 
@@ -102,7 +102,7 @@ export function loadConvState(pluginDataDir, cid) {
     conv.consumedReviewRoundIds = conv.consumedReviewRoundIds.slice(-32);
   }
   ensureEscalationState(conv);
-  ensureFleetNudgeState(conv);
+  conv.childWakeups = normalizeChildWakeups(conv.childWakeups);
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }

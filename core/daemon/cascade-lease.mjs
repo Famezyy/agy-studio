@@ -1,8 +1,8 @@
 /**
  * Persisted Per-Cascade Single-Writer Lease, Monotonic Fence Token & Post-Write Cooldown Registry.
  *
- * Serializes desktop/remote conversation writes, background Auto-Compact runner dispatches,
- * and mission waves across daemon restarts while recovering dead-PID leases fail-closed.
+ * Serializes desktop/remote conversation writes and background Auto-Compact runner
+ * dispatches across daemon restarts while recovering dead-PID leases fail-closed.
  */
 import fs from 'node:fs';
 import os from 'node:os';

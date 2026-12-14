@@ -1,5 +1,5 @@
 import { evaluateChildBudget } from '../lib/child-budget.mjs';
-import { checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../lib/fleet-nudges.mjs';
+import { checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../lib/fleet-p0.mjs';
 import { checkCreateConversationGuard } from './fleet-guards.mjs';
 
 export const MAX_CHILD_SEND_MESSAGE_CHARS = 6144;

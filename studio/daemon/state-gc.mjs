@@ -33,7 +33,6 @@ export const STATE_REGISTRY = Object.freeze([
   def('git-workflow-policy.json', 'file', 'studio/daemon/git-workflow-service.mjs', 'git-workflow-policy@1'),
   def('governance-snapshots.json', 'file', 'studio/daemon/git-workflow-service.mjs', 'governance-snapshots@1'),
   def('install-state.json', 'file', 'core/install/state.mjs', 'install-state@1'),
-  def('missions', 'dir', 'studio/daemon/mission-service.mjs', 'missions@1'),
   def('codex-leases', 'dir', 'core/shared/codex-lease.mjs', 'codex-leases@1'),
   def('project-suggestions-cache', 'dir', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-cache@1'),
   def('project-suggestions-config.json', 'file', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-config@1'),

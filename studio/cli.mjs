@@ -23,6 +23,7 @@ import {
   CSS_END,
   JS_BEGIN,
   JS_END,
+  PREBUILT_STUDIO_ENTRY,
   REPO_ROOT,
   STUDIO_CSS_SENTINEL,
   TARGET_CONFIG_JSON,
@@ -43,6 +44,7 @@ import {
   isDirectEntryExecution,
   writeAtomicUtf8,
 } from '../core/daemon/env.mjs';
+import { HOOK_CORE_OUTPUTS } from './hook-core/manifest.mjs';
 import { collectUsageStatsAsync } from './daemon/usage-service.mjs';
 import {
   hasLegacyFastIoAgentsMdRule,
@@ -158,12 +160,28 @@ function persistAutoRelaunchPreference(autoRelaunch) {
   return { ok: true, autoRelaunch: next.autoRelaunch, path: DAEMON_OPTIONS_FILE };
 }
 
+async function prepareHookBundles() {
+  // Release installs have no npm dependencies. Source checkouts rebuild before sync.
+  if (existsSync(PREBUILT_STUDIO_ENTRY)) {
+    for (const rel of HOOK_CORE_OUTPUTS) {
+      const source = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      if (!/^\/\/ @generated from core\/shared@[a-f0-9]{40} DO NOT EDIT\n/.test(source) || source.includes('\r')) {
+        throw new Error(`Invalid prebuilt hook bundle: ${rel}`);
+      }
+    }
+    return;
+  }
+  const { buildHookCore } = await import('./build-hooks.mjs');
+  await buildHookCore();
+}
+
 async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = null } = {}) {
   const installStatePath = path.join(STATE_DIR, 'install-state.json');
   const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
   const isFreshInstall = !existsSync(installStatePath) && !existsSync(studioPrefsPath);
 
   // Pre-build & validate all assets BEFORE touching live files so build failures abort cleanly.
+  await prepareHookBundles();
   await buildUserCustomJs({ writeToRepo: true, allowPrebuilt: true });
   await buildRemotePwa({ allowPrebuilt: true });
   const prebuiltBundle = await buildStudioBundle({ allowPrebuilt: true });
@@ -704,6 +722,7 @@ if (isMainModule) {
       const codexPluginRes = reconcileCodexPlugin(studioPrefs);
       console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
+      await prepareHookBundles();
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
       const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
 import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/install-manifest.mjs';
-import { HOOK_CORE_MANIFEST } from '../../studio/hook-core/manifest.mjs';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { packRelease } from '../../studio/pack-release.mjs';
 import { extractTarGzArchive } from '../../studio/tar-gz.mjs';
 
@@ -29,13 +29,12 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
 });
 
 const GATE_ROLES = [
-  'escalation', 'fleet-guards', 'fleet-nudges', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
+  'escalation', 'fleet-guards', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
 ];
 
 export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
-  const bundles = Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) =>
-    specs.map(({ output }) => `studio/plugin/${plugin}/${output}`));
-  if (bundles.length !== 6) throw new Error(`Expected six generated plugin bundles, found ${bundles.length}`);
+  const bundles = HOOK_CORE_OUTPUTS;
+  if (bundles.length !== 5) throw new Error(`Expected five generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
   for (const rel of [...bundles, ...roles]) {
     const installed = path.join(prebuiltRoot, rel);

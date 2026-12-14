@@ -110,7 +110,7 @@ function createZipArchive(stageParent, rootName, archivePath) {
   }
 }
 
-function stagePackageTree(stageRoot) {
+function stagePackageTree(stageRoot, hookBundles) {
   mkdirSync(stageRoot, { recursive: true });
   const normCmp = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const skipBuiltPaths = new Set([
@@ -131,7 +131,7 @@ function stagePackageTree(stageRoot) {
     if (existsSync(src)) {
       copyPathRecursiveSync(src, path.join(stageRoot, dir), {
         filter: (srcPath) => {
-          if (skipBuiltPaths.has(normCmp(srcPath))) {
+          if (skipBuiltPaths.has(normCmp(srcPath)) || srcPath.endsWith('.gen.mjs')) {
             return false;
           }
           const base = path.basename(srcPath);
@@ -173,6 +173,13 @@ function stagePackageTree(stageRoot) {
     }
   }
 
+  // Only ship declared outputs, even if a prior build left other bundles behind.
+  for (const rel of hookBundles) {
+    const destination = path.join(stageRoot, rel);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyPathRecursiveSync(path.join(REPO_ROOT, rel), destination);
+  }
+
   const installAgentDoc = path.join(REPO_ROOT, 'docs', 'INSTALL_AGENT.md');
   if (existsSync(installAgentDoc)) {
     mkdirSync(path.join(stageRoot, 'docs'), { recursive: true });
@@ -210,11 +217,10 @@ export async function packRelease({
     }
   }
 
-  // Hook bundles are tracked so both source and prebuilt installs can sync them without a build.
-  await buildHookCore({ check: true });
+  const hookBundles = await buildHookCore();
 
   // Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
-  //    and concurrent tests / pack runs never mutate tracked or gitignored repo outputs.
+  //    and concurrent tests / pack runs never overwrite browser build outputs.
   const userBundle = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
   const studioIife = await compileStudioCoreIife();
   mkdirSync(stageDir, { recursive: true });
@@ -236,7 +242,7 @@ export async function packRelease({
       const stageRoot = path.join(stageParent, rootName);
 
       try {
-        stagePackageTree(stageRoot);
+        stagePackageTree(stageRoot, hookBundles);
         mkdirSync(path.join(stageRoot, 'user'), { recursive: true });
         writeFileSync(path.join(stageRoot, 'user', 'custom.js'), userBundle.code, 'utf8');
         copyPathRecursiveSync(remoteDistTemp, path.join(stageRoot, 'remote', 'pwa', 'dist'));

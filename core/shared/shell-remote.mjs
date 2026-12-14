@@ -159,15 +159,15 @@ export function* shellHereInputs(line, mode) {
       continue;
     }
     if (mode === 'wait' && ch === '#' && (!i || /\s/.test(line[i - 1]))) break;
-    if (ch !== '<' || line[i + 1] !== '<' || (mode !== 'landing' && line[i - 1] === '<')) continue;
+    if (ch !== '<' || line[i + 1] !== '<' || line[i - 1] === '<') continue;
     if (line[i + 2] === '<') {
       if (mode === 'remote') yield { rhs: line.slice(i + 3).trim() };
       continue;
     }
-    const match = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|(\\?)([A-Za-z_][A-Za-z0-9_-]*))/.exec(line.slice(i));
-    if (!match || (mode === 'landing' && match[4])) continue;
+    const match = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(line.slice(i));
+    if (!match) continue;
     const end = i + match[0].length;
-    yield { start: i, end, delim: match[2] || match[3] || match[5], stripTabs: match[1] === '-' };
+    yield { start: i, end, delim: match[2] || match[3] || match[4], stripTabs: match[1] === '-' };
     if (mode !== 'remote') i = end - 1;
   }
 }

@@ -16,7 +16,6 @@ import {
   parseRunCommandOutcome,
   selectPrimaryErrorLine,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
-import { evaluateFleetPreInvocationNudge } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import { pruneDirFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 
 function makeTempDirs(prefix = 'subagent-budget-') {
@@ -288,130 +287,6 @@ test('Child Poll Budget & Context Guard: soft nudge at 10, hard deny at 15/25m a
       ),
       {}
     );
-  } finally {
-    dirs.cleanup();
-  }
-});
-
-test('fleet-nudges 47f78c68 checkpoint replay resets context bands cleanly, survives tail scroll-out, and handles neutral tools in exploreStreak', () => {
-  const dirs = makeTempDirs('fleet-cp-replay-');
-  const tp = path.join(dirs.root, 'replay.jsonl');
-  const appendRow = (obj) => fs.appendFileSync(tp, `${JSON.stringify(obj)}\n`, 'utf8');
-  const cid = 'conv_47f78c68_replay';
-  const opts = makeHookOpts(dirs, { transcriptPath: tp });
-
-  try {
-    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }), 'utf8');
-
-    // (a) Pre-checkpoint 330k noisy steps fire 300k nudge once
-    appendRow({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Run checks' });
-    for (let i = 1; i <= 6; i += 1) {
-      appendRow({
-        step_index: i * 2 - 1,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 10_000,
-        cache_read_tokens: 320_000,
-        tool_calls: [{ name: i === 1 ? 'edit_file' : 'read_file', args: { Path: `/repo/pre${i}.mjs` } }],
-      });
-      appendRow({ step_index: i * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
-    }
-    const preCpNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts);
-    assert.match(preCpNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 330k\]/);
-
-    // Running/incomplete CHECKPOINT must NOT reset epoch
-    appendRow({ step_index: 14, type: 'CHECKPOINT', status: 'RUNNING', content: 'in flight' });
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts),
-      {},
-      'in-flight RUNNING CHECKPOINT must not reset context bands'
-    );
-
-    // Compaction CHECKPOINT appended with 0 post-checkpoint PLANNER_RESPONSE rows yet:
-    // MUST persist lastCheckpointEpoch & reset ctx200kSent/ctx300kSent even though no nudge is emitted,
-    // and MUST NOT re-fire on stale pre-checkpoint 330k rows still in tail.
-    appendRow({ step_index: 15, type: 'CHECKPOINT', status: 'DONE', content: '# Resuming from a compaction\nSummary' });
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts),
-      {}
-    );
-    const savedAtCp = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
-    assert.equal(savedAtCp.fleetNudges.lastCheckpointEpoch, '15');
-    assert.equal(savedAtCp.fleetNudges.ctx200kSent, false);
-    assert.equal(savedAtCp.fleetNudges.ctx300kSent, false);
-
-    // Even with 1 post-checkpoint low-token row while pre-checkpoint 330k rows remain in tail, stays quiet
-    appendRow({ step_index: 16, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20_000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/post0.mjs' } }] });
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts),
-      {}
-    );
-
-    // Push CHECKPOINT out of the 512KB tail and verify lastCheckpointEpoch stays persisted & post-checkpoint growth to 215k fires 200k nudge again
-    const pad = 'p'.repeat(4096);
-    for (let i = 0; i < 140; i += 1) {
-      appendRow({ step_index: 20 + i, type: 'GENERIC', status: 'DONE', content: `pad-${i}-${pad}` });
-    }
-    assert.deepEqual(
-      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts),
-      {}
-    );
-    const savedScrolled = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
-    assert.equal(savedScrolled.fleetNudges.lastCheckpointEpoch, '15', 'lastCheckpointEpoch must stay persisted after checkpoint scrolls out of tail');
-
-    // (b) Growth to 215k after checkpoint fires 200k nudge again
-    for (let i = 0; i < 6; i += 1) {
-      appendRow({
-        step_index: 200 + i * 2,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        input_tokens: 15_000,
-        cache_read_tokens: 200_000,
-        tool_calls: [{ name: 'run_command', args: { CommandLine: 'node --test test/x.test.mjs' } }],
-      });
-      appendRow({ step_index: 201 + i * 2, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n\nCommand output:\nok' });
-    }
-    const postCp200k = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath: tp }, opts);
-    assert.match(postCp200k.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 215k\]/);
-
-    // (c) Neutral tools (update_focus, update_steps, manage_task(status|list), *codex_status, *codex_quota)
-    // neither inflate nor reset exploreStreak
-    const tpExplore = path.join(dirs.root, 'explore-neutral.jsonl');
-    const appendExp = (obj) => fs.appendFileSync(tpExplore, `${JSON.stringify(obj)}\n`, 'utf8');
-    appendExp({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Inspect module' });
-    for (let i = 1; i <= 5; i += 1) {
-      appendExp({ step_index: i, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/a${i}.mjs` } }] });
-    }
-    // 5 pure-neutral rows (must NOT push streak to 10 and must NOT reset streak of 5)
-    appendExp({ step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'update_focus', args: { Focus: 'x' } }] });
-    appendExp({ step_index: 7, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'update_steps', args: { Steps: [] } }] });
-    appendExp({ step_index: 8, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: 'status', TaskId: 't1' } }] });
-    appendExp({ step_index: 9, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: 'list' } }] });
-    appendExp({ step_index: 10, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'mcp_maga-codex_codex_status', args: {} }, { name: 'codex_quota', args: {} }] });
-    const convExp = {};
-    assert.equal(evaluateFleetPreInvocationNudge(convExp, tpExplore), null, '5 explore + 5 neutral must stay below 6');
-
-    // Mixed [update_focus + read_file] counts +1 (6) -> fires Exploration nudge at 6
-    appendExp({
-      step_index: 11,
-      type: 'PLANNER_RESPONSE',
-      tool_calls: [{ name: 'update_focus', args: {} }, { name: 'read_file', args: { Path: '/repo/a6.mjs' } }],
-    });
-    assert.match(
-      evaluateFleetPreInvocationNudge(convExp, tpExplore)?.injectSteps?.[0]?.systemMessage?.systemMessage || '',
-      /\[MAGA Fleet · Exploration\] 6 consecutive/
-    );
-
-    // Edit boundary alongside neutral tool resets streak cleanly
-    appendExp({
-      step_index: 12,
-      type: 'PLANNER_RESPONSE',
-      tool_calls: [{ name: 'update_focus', args: {} }, { name: 'edit_file', args: { Path: '/repo/a.mjs' } }],
-    });
-    for (let i = 13; i <= 17; i += 1) {
-      appendExp({ step_index: i, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/b${i}.mjs` } }] });
-    }
-    assert.equal(evaluateFleetPreInvocationNudge(convExp, tpExplore), null, 'edit boundary preserved with neutral tool (5 < 6)');
   } finally {
     dirs.cleanup();
   }
@@ -726,7 +601,7 @@ test('Escalation selectPrimaryErrorLine strips Node warning preamble across dire
   }
 });
 
-test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subagent ask, multi-file edit fan-out, anti-polling & send_message reuse cap', (t) => {
+test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subagent ask & send_message reuse cap', (t) => {
   const dirs = makeTempDirs('fleet-parent-guards-');
   t.after(dirs.cleanup);
   const opts = makeHookOpts(dirs);
@@ -777,53 +652,17 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
   assert.deepEqual(pre('conv_opus_sub_1', 'invoke_subagent', { TypeName: 'scout' }, { modelName: 'claude-opus-5-5-high' }), { decision: 'allow' });
   assert.deepEqual(pre('conv_neon_sub_1', 'invoke_subagent', { TypeName: 'worker' }, { modelName: 'gemini-4-neon-xhigh' }), { decision: 'allow' });
 
-  // 3. Multi-file inline edit fan-out nudge
-  const repoRoot = path.join(dirs.root, 'fanout-repo');
-  ['areaA/sub1', 'areaA/sub2', 'areaB'].forEach((d) => fs.mkdirSync(path.join(repoRoot, d), { recursive: true }));
-  const writeEditTp = (name, files) => {
-    const p = path.join(dirs.root, name);
-    const lines = [JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Edit' })];
-    files.forEach((f, idx) => lines.push(JSON.stringify({ step_index: idx + 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: path.join(repoRoot, f) } }] })));
-    fs.writeFileSync(p, `${lines.join('\n')}\n`, 'utf8');
-    return p;
-  };
-  const tp4 = writeEditTp('fanout-4.jsonl', ['areaA/a1.mjs', 'areaA/a2.mjs', 'areaB/b1.mjs', 'areaB/b2.mjs']);
-  const tp1Dir = writeEditTp('fanout-1dir.jsonl', ['areaA/sub1/f1.mjs', 'areaA/sub1/f2.mjs', 'areaA/sub1/f3.mjs', 'areaA/sub2/f4.mjs', 'areaA/sub2/f5.mjs', 'areaA/sub2/f6.mjs']);
-  const tp2Dir = writeEditTp('fanout-2dirs.jsonl', ['areaA/a1.mjs', 'areaA/a2.mjs', 'areaA/a3.mjs', 'areaB/b1.mjs', 'areaB/b2.mjs', 'areaB/b3.mjs']);
-  assert.deepEqual(preInv('conv_fanout_4', { cwd: repoRoot, transcriptPath: tp4 }), {});
-  assert.deepEqual(preInv('conv_fanout_1dir', { cwd: repoRoot, transcriptPath: tp1Dir }), {});
-  assert.match(preInv('conv_fanout_2dirs', { cwd: repoRoot, transcriptPath: tp2Dir }).injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Parallel Workers\] Edited 6 distinct files across 2 areas/);
-  assert.deepEqual(preInv('conv_fanout_2dirs', { cwd: repoRoot, transcriptPath: tp2Dir }), {});
-  fs.appendFileSync(tp2Dir, [
-    JSON.stringify({ step_index: 10, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'worker' } }] }),
-    ...['areaA/c1.mjs', 'areaA/c2.mjs', 'areaB/d1.mjs', 'areaB/d2.mjs'].map((f, idx) => JSON.stringify({ step_index: 11 + idx, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: path.join(repoRoot, f) } }] })),
-  ].join('\n') + '\n', 'utf8');
-  assert.deepEqual(preInv('conv_fanout_2dirs', { cwd: repoRoot, transcriptPath: tp2Dir }), {});
-
-  // 4. Parent anti-polling soft nudge & reset
-  const cidPoll = 'conv_parent_antipoll';
-  for (const [tool, a] of [['manage_subagents', { Action: 'list' }], ['schedule', { DurationSeconds: 120 }], ['schedule', { DurationSeconds: 600 }], ['schedule', { DurationSeconds: 60, CronExpression: '0 * * * *' }]]) {
-    assert.deepEqual(pre(cidPoll, tool, a), { decision: 'allow' });
-  }
-  assert.deepEqual(preInv(cidPoll), {});
-  assert.deepEqual(pre(cidPoll, 'manage_subagents', { Action: 'list' }), { decision: 'allow' });
-  assert.match(preInv(cidPoll).injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Passive Wakeup\]/);
-  assert.deepEqual(preInv(cidPoll), {});
-  pre(cidPoll, 'edit_file', { Path: '/repo/x.mjs' });
-  const savedReset = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidPoll}.json`), 'utf8'));
-  assert.equal(savedReset.fleetNudges.parentPollStreak, 0);
-  assert.equal(savedReset.fleetNudges.parentPollNudgeSent, false);
-
-  // 5. Parent send_message reuse cap
+  // 3. Parent send_message reuse cap
   const sendToChild = (target, stepIdx) => pre('conv_reuse_parent_1', 'send_message', { Recipient: target, Message: 'continue' }, { stepIdx });
   for (const s of [1, 1, 2]) assert.deepEqual(sendToChild('conv_healthy_child_1', s), { decision: 'allow' });
   assert.deepEqual(preInv('conv_reuse_parent_1'), {});
   assert.deepEqual(sendToChild('conv_healthy_child_1', 3), { decision: 'allow' });
-  assert.match(preInv('conv_reuse_parent_1').injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Relay Handoff\].*3 times/);
+  assert.deepEqual(preInv('conv_reuse_parent_1'), {});
   const exhaustedChild = 'conv_exhausted_child_2';
   fs.mkdirSync(path.join(dirs.pluginDataDir, 'child-budgets'), { recursive: true });
   fs.writeFileSync(path.join(dirs.pluginDataDir, 'child-budgets', `${exhaustedChild}.json`), JSON.stringify({ maxCtxTokens: 235_000, handoffForced: false, handoffGraceRemaining: -1 }), 'utf8');
   assert.deepEqual(sendToChild(exhaustedChild, 10), { decision: 'allow' });
+  assert.deepEqual(sendToChild(exhaustedChild, 10), { decision: 'allow' }, 'same step must not count twice');
   const denyReuse = sendToChild(exhaustedChild, 11);
   assert.equal(denyReuse.decision, 'deny');
   assert.match(denyReuse.reason, /\[MAGA Fleet · Relay Handoff\].*>=2 wakeups/);

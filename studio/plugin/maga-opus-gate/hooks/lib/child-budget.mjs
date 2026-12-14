@@ -1,6 +1,5 @@
 /**
  * Stateful Per-Child Polling Budget & Context-Pressure Guard for subagent sessions.
- * Standalone hook helper (Node built-ins + `./{git-landing,quota-probe,escalation,fleet-nudges}.mjs` only).
  *
  * - Stores compact numeric/boolean state in `pluginDataDir/child-budgets/<cid>.json`
  *   (outside parent's 32-file prune pool; pruned independently at 128 files / 24h)
@@ -9,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readTranscriptTailUtf8 } from './escalation.mjs';
-import { EDIT_TOOLS, estimateWaitCommandSeconds, getPromptContextTokens } from './fleet-nudges.mjs';
+import { estimateWaitCommandSeconds } from './wait-estimator.mjs';
 import { pruneDirFiles, readJsonSafe, sha1Short } from './git-landing.mjs';
 import { writeAtomicJson } from './quota-probe.mjs';
 
@@ -26,6 +25,23 @@ export const CHILD_GRACE_CALLS = 3;
 export const CHILD_TURNS_SOFT_READONLY = 25;
 export const CHILD_TURNS_SOFT_WRITER = 50;
 export const CHILD_CTX_320K_TOKENS = 320_000;
+
+const EDIT_TOOLS = new Set([
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+]);
+
+function getPromptContextTokens(row) {
+  if (!row || typeof row !== 'object') return 0;
+  const rawInput = Number(row.input_tokens ?? row.inputTokens);
+  const rawCache = Number(row.cache_read_tokens ?? row.cacheReadTokens);
+  const inTok = Number.isFinite(rawInput) ? rawInput : 0;
+  const cacheTok = Number.isFinite(rawCache) ? rawCache : 0;
+  return inTok + cacheTok;
+}
 
 const MAX_RECENT_DEDUP_KEYS = 24;
 const LOCK_RETRY_MS = 15;

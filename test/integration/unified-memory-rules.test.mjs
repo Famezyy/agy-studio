@@ -75,14 +75,14 @@ function writeCheckpointTranscript(brainDir, cid, checkpoints = 1) {
   fs.writeFileSync(path.join(logDir, 'transcript_full.jsonl'), `${lines.join('\n')}\n`, 'utf8');
 }
 
-test('MCP server exposes strictly the 4 clean-slate tools (anchor, memory_note, rule_propose, mission_propose) without legacy milestone_record', async () => {
+test('MCP server exposes strictly the 3 clean-slate tools (anchor, memory_note, rule_propose) without legacy milestone_record', async () => {
   const names = MCP_TOOLS.map((t) => t.name);
-  assert.deepEqual(names, ['anchor', 'memory_note', 'rule_propose', 'mission_propose']);
+  assert.deepEqual(names, ['anchor', 'memory_note', 'rule_propose']);
 
   const listRes = await dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   assert.deepEqual(
     listRes.result.tools.map((t) => t.name),
-    ['anchor', 'memory_note', 'rule_propose', 'mission_propose']
+    ['anchor', 'memory_note', 'rule_propose']
   );
 
   // Reject path traversal in rule_propose

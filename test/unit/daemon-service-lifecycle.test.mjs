@@ -24,6 +24,7 @@ import {
   isOwnDaemonProcess,
   parsePidFileText,
   readProcessCommandLine,
+  registerShutdownHook,
   removeOwnPidFile,
   requestCooperativeStop,
   startStopSignalWatcher,
@@ -1320,4 +1321,33 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
     disableMacAutoUpdateAgent({ platform: 'darwin', noLaunchd: true, autosyncPlist, legacyAutosyncPlist: legacyPlist }),
     { removed: false }
   );
+});
+
+test('pid.mjs registerShutdownHook awaits async cleanup before exitFn and bounds hung hooks', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apsis-pid-hook-'));
+  t.after(() => {
+    runtimeState.shuttingDown = false;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const pidFile = path.join(tmp, 'daemon.pid');
+  let cleaned = false;
+  let exitCode = null;
+  const unregister = registerShutdownHook(async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    cleaned = true;
+  });
+  t.after(unregister);
+  runtimeState.shuttingDown = false;
+
+  await new Promise((resolve) => {
+    triggerGracefulShutdown(pidFile, {
+      shutdownHookTimeoutMs: 500,
+      exitFn(code) {
+        exitCode = code;
+        resolve();
+      },
+    });
+  });
+  assert.equal(cleaned, true);
+  assert.equal(exitCode, 0);
 });

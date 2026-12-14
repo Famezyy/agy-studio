@@ -343,7 +343,7 @@ export function ensureEscalationState(conv) {
         count: Math.max(0, Math.floor(Number(rawMeta.count) || 0)),
         label: sanitizePromptText(rawMeta.label || '', 160),
         cmdFamily: String(rawMeta.cmdFamily || '').slice(0, 64),
-        file: sanitizePromptText(rawMeta.file || '', 160),
+        file: sanitizePromptText(String(rawMeta.file || '').slice(-160), 160),
       }
     : { count: 0, label: '', cmdFamily: '', file: '' };
 
@@ -564,7 +564,7 @@ export function consumePreInvocationEscalationHint(conv) {
   if (kind === 'edit_loop' && meta?.file) {
     if (esc.editRunFail.rung1Injected) return null;
     esc.editRunFail.rung1Injected = true;
-    const safeFile = sanitizePromptText(meta.file, 120);
+    const safeFile = sanitizePromptText(meta.file.slice(-120), 120);
     const safeErr = sanitizePromptText(meta.label || 'command failure', 110);
     return {
       injectSteps: [

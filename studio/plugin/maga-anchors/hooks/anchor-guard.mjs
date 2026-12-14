@@ -8,11 +8,6 @@ import {
   resolveProjectShellLocksMode, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
 import {
-  evaluateMissionPreInvocationReanchor,
-  evaluateMissionPreToolUseWriteFence,
-  recordMissionStopObservation,
-} from './lib/mission-guard.mjs';
-import {
   appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, singleLine, transcriptStats,
 } from './lib/reanchor.mjs';
 import { CANONICAL_FILE_EDIT_TOOLS, collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
@@ -27,12 +22,6 @@ const allow = { decision: 'allow' };
 const delegated = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'schedule']);
 const cwdOf = (payload, args) => args.Cwd || args.cwd || payload.cwd || process.cwd();
 const pathsFor = opts => resolveAnchorPaths({ ...opts, studioPrefsFile: opts.studioPrefsFile || opts.prefsFile });
-const isChildPayload = (cid, payload) => {
-  const parent = String(payload?.parentConversationId || payload?.parent_conversation_id || '').trim();
-  return payload?.isSubagent === true || Boolean(parent && parent !== cid);
-};
-const hasMissionFile = (paths, cid, payload) =>
-  Boolean(cid && !isChildPayload(cid, payload) && fs.existsSync(path.join(paths.stateDir, 'missions', `${cid}.json`)));
 
 function discussionGate(payload, paths, cid, state, stateFile, now) {
   const gate = state.pendingDiscussionGate;
@@ -137,10 +126,6 @@ function evaluateDeterministicLocks(payload, paths, cid, opts) {
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = pathsFor(opts);
   const cid = getSafeCid(payload?.conversationId);
-  if (hasMissionFile(paths, cid, payload)) {
-    const mFence = evaluateMissionPreToolUseWriteFence(cid, payload, paths);
-    if (mFence) return mFence;
-  }
   return evaluateDeterministicLocks(payload, paths, cid, opts);
 }
 
@@ -231,12 +216,7 @@ export function evaluateHookEvent(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId);
   const now = opts.now ?? Date.now();
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
-  const missionActive = hasMissionFile(paths, cid, payload);
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
-    if (missionActive) {
-      const mFence = evaluateMissionPreToolUseWriteFence(cid, payload, paths);
-      if (mFence) return mFence;
-    }
     const denied = discussionGate(payload, paths, cid, state, stateFile, now);
     if (denied) return denied;
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
@@ -249,15 +229,13 @@ export function evaluateHookEvent(payload, opts = {}) {
   if (event === 'PostToolUse') {
     if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
   } else if (event === 'PreInvocation') {
-    const mReanchor = missionActive ? evaluateMissionPreInvocationReanchor(cid, paths, state, opts) : {};
     const { step, nudge } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
-    const injectSteps = [mReanchor.step, step, nudge].filter(Boolean);
+    const injectSteps = [step, nudge].filter(Boolean);
     for (const text of state.pendingPathRuleInjections || []) injectSteps.push(messageStep(text));
     delete state.pendingPathRuleInjections;
     writeAtomicJson(stateFile, state);
     if (injectSteps.length) return { injectSteps };
   } else if (event === 'Stop') {
-    if (missionActive) recordMissionStopObservation(cid, payload, paths, opts);
     const { checkpoints } = transcriptStats(cid, payload, paths);
     if (checkpoints > state.transcriptCheckpoints) {
       state.transcriptCheckpoints = checkpoints;

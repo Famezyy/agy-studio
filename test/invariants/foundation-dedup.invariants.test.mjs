@@ -13,6 +13,11 @@ test('Milestone 1 (W1): maga-codex consolidates warm-core.gen.mjs into a single 
   const warmGenAbs = path.join(REPO, 'studio', 'plugin', 'maga-codex', 'mcp', 'lib', 'warm-core.gen.mjs');
   assert.equal(fs.existsSync(warmGenAbs), false, 'studio/plugin/maga-codex/mcp/lib/warm-core.gen.mjs must be deleted');
 
+  const workflow = HOOK_CORE_MANIFEST['maga-git-workflow'];
+  assert.deepEqual(workflow.map(({ output }) => output), ['lib/core.gen.mjs']);
+  assert.match(readSrc('studio/plugin/maga-git-workflow/lib/core.gen.mjs'), /resolveGitContextDetailed/);
+  assert.match(readSrc('studio/plugin/maga-codex/mcp/lib/core.gen.mjs'), /createCodexAppPool/);
+
   const codexSpecs = HOOK_CORE_MANIFEST['maga-codex'] || [];
   assert.equal(codexSpecs.length, 1, `Expected 1 HOOK_CORE_MANIFEST bundle for maga-codex, got ${codexSpecs.length}`);
   assert.equal(codexSpecs[0]?.output, 'mcp/lib/core.gen.mjs');

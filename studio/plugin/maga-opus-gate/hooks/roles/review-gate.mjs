@@ -7,6 +7,17 @@ import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash,
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
 
+function resolveMcpName(toolName, args) {
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  if (name !== 'call_mcp_tool') return name;
+  const wrapped = args?.ToolName || args?.tool_name || args?.name;
+  return typeof wrapped === 'string' ? wrapped.trim() : '';
+}
+
+export function isCodexWriteDelegationTool(toolName, args) {
+  return /(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(resolveMcpName(toolName, args));
+}
+
 const PLAN_PATH_RE =
   /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
 const FILE_EDIT_TOOLS = new Set([
@@ -235,7 +246,7 @@ export function evaluate(event, ctx) {
     }
 
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-    const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
+    const mcpName = resolveMcpName(toolName, mcpArgs);
     if (/(?:^|[_:/.-])codex_review$/i.test(mcpName)) {
       if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
@@ -267,7 +278,7 @@ export function evaluate(event, ctx) {
       return null;
     }
 
-    if (/(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(mcpName)) {
+    if (isCodexWriteDelegationTool(mcpName)) {
       const absFiles = extractCodexExecTouchedAbsFiles(payload);
       if (absFiles.length > 0) {
         fs.mkdirSync(pluginDataDir, { recursive: true });

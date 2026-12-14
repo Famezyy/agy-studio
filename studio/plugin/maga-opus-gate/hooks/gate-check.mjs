@@ -19,7 +19,6 @@ const req = createRequire(import.meta.url);
 const modCache = new Map();
 const MODULES = {
   'review-gate': ['./roles/review-gate.mjs', () => import('./roles/review-gate.mjs')],
-  'fleet-nudges': ['./roles/fleet-nudges.mjs', () => import('./roles/fleet-nudges.mjs')],
   'fleet-guards': ['./roles/fleet-guards.mjs', () => import('./roles/fleet-guards.mjs')],
   escalation: ['./roles/escalation.mjs', () => import('./roles/escalation.mjs')],
   'subagent-wait': ['./roles/subagent-wait.mjs', () => import('./roles/subagent-wait.mjs')],
@@ -104,12 +103,12 @@ function decisionRank(result) {
   return 1;
 }
 function selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive) {
-  if (event === 'PreInvocation') return fleetActive ? ['escalation', 'fleet-nudges'] : ['escalation'];
+  if (event === 'PreInvocation') return ['escalation'];
   if (event === 'Stop') return opusReviewEnabled ? ['review-gate'] : ['escalation'];
   if (event === 'PreToolUse') {
     if (lowerTool === 'exit_plan_mode') return ['plan-license'];
     const roles = [];
-    if (fleetActive || lowerTool === 'run_command') roles.push('fleet-guards');
+    if (lowerTool === 'run_command' || (fleetActive && ['invoke_subagent', 'send_message'].includes(lowerTool))) roles.push('fleet-guards');
     if (opusReviewEnabled) roles.push('review-gate');
     return roles;
   }
@@ -155,7 +154,6 @@ function prepareDispatch(payload, opts) {
 }
 function attachConvContext(plan, convState) {
   const { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } = plan.loadState;
-  if (convState?.conv && typeof convState.conv === 'object') Object.defineProperty(convState.conv, '__cid', { value: cid, configurable: true });
   Object.assign(plan.ctx, paths, convState, {
     cid, basePrefs, opusReviewEnabled, active: true,
     prefs: effectiveGate.mode === basePrefs.opusGateMode ? basePrefs : { ...basePrefs, opusGateMode: effectiveGate.mode },
