@@ -806,8 +806,6 @@ test('sync-loop: sync handles shuttingDown guard, re-entrancy, fallback backoff,
     const firstGate = new Promise((r) => { releaseFirst = r; });
     let fetchCalls = 0;
     let driftCalls = 0;
-    let maintCalls = 0;
-    let maintInvalidated = 0;
     const attachedIds = [];
 
     const makeDeps = (overrides = {}) => ({
@@ -835,8 +833,6 @@ test('sync-loop: sync handles shuttingDown guard, re-entrancy, fallback backoff,
         });
       },
       hostDriftMonitor: { tick: async () => { driftCalls += 1; } },
-      invalidateMaintenanceSchedule: () => { maintInvalidated += 1; },
-      runMaintenanceTick: async () => { maintCalls += 1; },
       ...overrides,
     });
 
@@ -873,7 +869,6 @@ test('sync-loop: sync handles shuttingDown guard, re-entrancy, fallback backoff,
     assert.equal(skippedNonHostTargets.has('gone-nh'), false);
     assert.equal(runtimeState.lastReachablePort, 9333);
     assert.equal(driftCalls, 1);
-    assert.equal(maintCalls, 1);
 
     // Error isolation inside syncBatch: throwing pg-1 must NOT starve pg-2 or reject sync()
     let pg2Updated = 0;
@@ -899,7 +894,6 @@ test('sync-loop: sync handles shuttingDown guard, re-entrancy, fallback backoff,
     assert.equal(pidChecks, 2);
     assert.equal(pg2DocUpdated, 1);
     assert.equal(pg2Updated, 1);
-    assert.equal(maintInvalidated, 1);
     assert.equal(attachedTargets.has('skip-nh'), true);
 
     // 3-failure hysteresis + fallback backoff + disabled theme clear

@@ -75,8 +75,6 @@ const LEGACY_ACTIONS = {
   getProjectSuggestionsConfig: 'project.suggestionsConfig.get',
   saveProjectSuggestionsConfig: 'project.suggestionsConfig.save',
   testProjectSuggestionsConfig: 'project.suggestionsConfig.test',
-  buildLearnPack: 'project.learnPack.build',
-  recordLearnPackSession: 'project.learnSession.record',
   openExternalUrl: 'host.url.open',
   pickFiles: 'host.files.pick',
   pickFolder: 'host.folder.pick',
@@ -121,31 +119,25 @@ const LEGACY_ACTIONS = {
   dismissAutoCompactRequest: 'compact.request.dismiss',
   syncAutoCompactPlugin: 'compact.plugin.sync',
   getAnchorsStatus: 'anchors.status.get',
-  getLineageCharter: 'anchors.charter.get',
-  updateLineageCharter: 'anchors.charter.update',
   createMilestoneHandoff: 'anchors.handoff.create',
-  recordHandoffLineage: 'anchors.lineage.record',
-  generateHandoffTitle: 'anchors.handoffTitle.generate',
   syncAnchorsPlugin: 'anchors.plugin.sync',
-  cleanupRetiredLocalAnchors: 'anchors.retiredFiles.cleanup',
   getRemoteControlStatus: 'remote.status.get',
   saveRemoteControlConfig: 'remote.config.save',
   createRemotePairing: 'remote.pairing.create',
   revokeRemoteDevice: 'remote.device.revoke',
   updateRemoteDeviceRole: 'remote.deviceRole.update',
   runRemoteDiagnostics: 'remote.diagnostics.run',
-  getMaintenanceDigest: 'maintenance.digest.get',
-  refreshMaintenanceDigest: 'maintenance.digest.refresh',
-  snoozeMaintenanceDigest: 'maintenance.digest.snooze',
-  archiveStaleConversations: 'maintenance.conversations.archive',
-  unarchiveConversations: 'maintenance.conversations.unarchive',
-  removeOrphanWorktree: 'maintenance.worktree.remove',
-  dismissMaintenanceItem: 'maintenance.item.dismiss',
-  recordMaintenanceArchiveReceipt: 'maintenance.receipt.record',
 };
 
 const RETIRED_ACTIONS = [
-  'codex.quota', 'getLearnPackStatus',
+  'codex.quota', 'getLearnPackStatus', 'buildLearnPack', 'recordLearnPackSession',
+  'project.learnPack.build', 'project.learnSession.record',
+  'getLineageCharter', 'updateLineageCharter', 'recordHandoffLineage', 'generateHandoffTitle', 'cleanupRetiredLocalAnchors',
+  'anchors.charter.get', 'anchors.charter.update', 'anchors.lineage.record', 'anchors.handoffTitle.generate', 'anchors.retiredFiles.cleanup',
+  'getMaintenanceDigest', 'refreshMaintenanceDigest', 'snoozeMaintenanceDigest', 'archiveStaleConversations',
+  'unarchiveConversations', 'removeOrphanWorktree', 'dismissMaintenanceItem', 'recordMaintenanceArchiveReceipt',
+  'maintenance.digest.get', 'maintenance.digest.refresh', 'maintenance.digest.snooze', 'maintenance.conversations.archive',
+  'maintenance.conversations.unarchive', 'maintenance.worktree.remove', 'maintenance.item.dismiss', 'maintenance.receipt.record',
   'prepareForkAndRace', 'bindRaceContenderCid', 'listRaces', 'getRaceStatus', 'landRaceWinner', 'pruneRace',
   'getQuotaAwareRaceDefaults', 'runRaceCrossTest', 'probeProjectGovernance', 'replayProjectGovernance',
   'rollbackProjectGovernance', 'dismissGovernanceEvolution',
@@ -245,7 +237,7 @@ test('rpc-client: fail-soft on missing bridge, sync throw & async rejection, plu
       throw new Error('async boom');
     },
   });
-  assert.deepEqual(await asyncRejectClient.anchors.charter.get({ cascadeId: 'c1' }), {
+  assert.deepEqual(await asyncRejectClient.anchors.status.get({ cascadeId: 'c1' }), {
     ok: false,
     error: 'rpc_call_failed',
     message: 'async boom',
@@ -582,8 +574,8 @@ test('defineServiceRpc forwards canonical action names directly without legacy b
   assert.deepEqual(badOpus, { reqId: 'o1', result: { ok: false, error: 'invalid_cascade_id' } });
   const badCompact = await dispatchRpc({ reqId: 'a1', action: 'compact.request.dismiss', payload: { cascadeId: '../bad' } });
   assert.equal(badCompact.result.ok, false);
-  const badAnchorCleanup = await dispatchRpc({ reqId: 'n1', action: 'anchors.retiredFiles.cleanup', payload: {} });
-  assert.deepEqual(badAnchorCleanup, { reqId: 'n1', result: { ok: false, error: 'missing_repo_root', removed: [] } });
+  const badGuidelineDismiss = await dispatchRpc({ reqId: 'n1', action: 'studio.guidelines.dismiss', payload: {} });
+  assert.deepEqual(badGuidelineDismiss, { reqId: 'n1', result: { ok: false, error: 'missing_proposal_id' } });
 });
 
 test('dispatch preserves handler envelopes and normalizes coded and uncoded errors', async () => {

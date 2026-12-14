@@ -53,12 +53,3 @@ async function handleSuggestions(action, payload) {
 for (const name of ['project.suggestions.get', 'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test']) {
   defineServiceRpc(name, handleSuggestions);
 }
-
-async function handleLearnPack(action, payload, callerEntry) {
-  const { handleLearnPackRpc } = await import('../../../../studio/daemon/learn-pack-service.mjs');
-  const conversationsDir = callerEntry?.endpoint?.conversationsDir;
-  return handleLearnPackRpc(action, payload, conversationsDir ? { conversationsDir } : {});
-}
-
-defineServiceRpc('project.learnPack.build', handleLearnPack);
-defineServiceRpc('project.learnSession.record', handleLearnPack);

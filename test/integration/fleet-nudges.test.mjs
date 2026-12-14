@@ -19,7 +19,7 @@ import {
   evaluateHookEvent,
   evaluateHookEventAsync,
 } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
-import { evaluateStopBoundary } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
+import { evaluateHookEvent as evaluateAnchorHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { evaluateCompactHookEvent } from '../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -444,7 +444,7 @@ test('anchor-guard.mjs Stop hot path opens <cid>.db at most ONCE', { skip: !Data
     }
   }
 
-  // 1. Parent conversation with 3 completed checkpoints: single DB open & G=3 notice queued
+  // 1. Clean-slate anchor-guard Stop hot path performs ZERO SQLite opens and skips redundant state writes when no transcript delta exists
   const parentCid = 'conv_anchor_parent_1';
   createAnchorFixtureDb(env.conversationsDir, parentCid, { rootId: parentCid, checkpointCount: 3 });
   const baseOpts = {
@@ -454,29 +454,22 @@ test('anchor-guard.mjs Stop hot path opens <cid>.db at most ONCE', { skip: !Data
     pluginDataDir: env.pluginDataDir,
     DatabaseSyncImpl: CountingDatabaseSync,
   };
-  const stopRes = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: parentCid }, baseOpts);
+  const stopRes = evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: parentCid }, baseOpts);
   assert.deepEqual(stopRes, {});
-  assert.equal(opens, 1, 'Stop hot path must coalesce child-lineage + compactionGen into 1 SQLite open');
-  assert.equal(closes, 1, 'opened SQLite handle must be closed cleanly');
-
-  // Routine G=3 notice is retired and clean stops without transcript delta or zombie cron skip redundant state writes
+  assert.equal(opens, 0, 'SQLite-free anchor-guard Stop path opens 0 SQLite handles');
+  assert.equal(closes, 0);
   assert.equal(fs.existsSync(path.join(env.pluginDataDir, `${parentCid}.json`)), false);
 
-  // 2. Child detected via trajectory_metadata_blob: 1 DB open, skips compaction query & writes no state
-  opens = 0;
-  closes = 0;
+  // 2. Child conversations also perform 0 DB opens and write no state
   const childCid = 'conv_anchor_child_2';
   createAnchorFixtureDb(env.conversationsDir, childCid, { parentId: parentCid, rootId: parentCid, checkpointCount: 4 });
-  assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: childCid }, baseOpts), {});
-  assert.equal(opens, 1);
-  assert.equal(closes, 1);
+  assert.deepEqual(evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: childCid }, baseOpts), {});
+  assert.equal(opens, 0);
+  assert.equal(closes, 0);
   assert.equal(fs.existsSync(path.join(env.pluginDataDir, `${childCid}.json`)), false);
 
-  // 3. Child flagged in payload skips SQLite completely (0 DB opens)
-  opens = 0;
-  closes = 0;
   assert.deepEqual(
-    evaluateStopBoundary({ hookEventName: 'Stop', conversationId: childCid, isSubagent: true }, baseOpts),
+    evaluateAnchorHookEvent({ hookEventName: 'Stop', conversationId: childCid, isSubagent: true }, baseOpts),
     {}
   );
   assert.equal(opens, 0);

@@ -48,7 +48,7 @@ defineServiceRpc('studio.fastIo.sync', async (action, payload) => {
 });
 
 async function handleGuidelines(action, payload) {
-  const { handleWorkingGuidelinesRpc } = await import('../../../../studio/daemon/working-guidelines-service.mjs');
+  const { handleWorkingGuidelinesRpc } = await import('../../../../studio/daemon/memory-rules-service.mjs');
   return handleWorkingGuidelinesRpc(action, payload);
 }
 

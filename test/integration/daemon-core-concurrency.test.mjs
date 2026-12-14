@@ -219,25 +219,26 @@ test('Fix 1: CDP injectNow refuses to lock injectedBundleHash on failed eval and
   }
 });
 
-test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanTailHandoffSignals parses Windows cd paths', async () => {
-  const { createMilestoneHandoff } = await importRepo('studio/daemon/anchors-service.mjs');
-  const {
-    resolveCharterStorageContext,
-    runSerializedCharterOp,
-    scanTailHandoffSignals,
-    syncAndBuildLineageCharterSerialized,
-  } = await importRepo('studio/daemon/lineage-charter.mjs');
+test('Fix 2: createMilestoneHandoff honors hermetic preferRendererLaunch & explicit empty lsAddress/csrfToken overrides', async () => {
+  const { createMilestoneHandoff } = await importRepo('studio/daemon/memory-rules-service.mjs');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hardening-f2-'));
   try {
     const stateDir = path.join(tmpDir, 'state');
     const brainDir = path.join(tmpDir, 'brain');
     const conversationsDir = path.join(tmpDir, 'conversations');
+    const pluginDataDir = path.join(tmpDir, 'plugin_data', 'maga-anchors');
     fs.mkdirSync(stateDir, { recursive: true });
     fs.mkdirSync(brainDir, { recursive: true });
     fs.mkdirSync(conversationsDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginDataDir, 'sessions'), { recursive: true });
 
     const cid = '22222222-3333-4444-5555-666666666666';
+    fs.writeFileSync(
+      path.join(pluginDataDir, 'sessions', `${cid}.md`),
+      '<!-- repo: none -->\n- [veto] Never leak live LS credentials during unit tests\n',
+      'utf8'
+    );
     const logsDir = path.join(brainDir, cid, '.system_generated', 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
     const txPath = path.join(logsDir, 'transcript_full.jsonl');
@@ -246,56 +247,27 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
         step_index: 1,
         source: 'USER_EXPLICIT',
         type: 'USER_INPUT',
-        content: 'Harden Windows path parsing and charter serialization.',
+        content: 'Harden hermetic handoff isolation.',
       }),
       JSON.stringify({
         step_index: 2,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        content: 'Checked worktrees on Windows and POSIX.',
-        tool_calls: [
-          { name: 'run_command', args: { CommandLine: 'cd C:\\Users\\dev\\MAGA-wt\\win-fix && npm test' } },
-          { name: 'run_command', args: { CommandLine: 'cd /d "D:\\My Workspace\\repo-wt"; npm run test:smoke' } },
-          { name: 'run_command', args: { CommandLine: "echo ok && cd 'E:/work/sub dir' && dir" } },
-          { name: 'run_command', args: { CommandLine: 'cd /tmp/posix-wt && git status' } },
-          { name: 'edit_file', args: { Path: 'C:\\Users\\dev\\MAGA-wt\\win-fix\\src\\index.mjs' } },
-        ],
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        step_type: 23,
+        status: 'DONE',
+        content: '# Checkpoint 1\nVerified isolation invariants.',
       }),
     ];
     fs.writeFileSync(txPath, `${lines.join('\n')}\n`, 'utf8');
 
-    // 2a. scanTailHandoffSignals recognizes Windows drive paths (unquoted, double-quoted, /d, single-quoted, forward-slash) + POSIX
-    const tail = scanTailHandoffSignals(txPath);
-    assert.ok(tail.observedPaths.includes('C:\\Users\\dev\\MAGA-wt\\win-fix'));
-    assert.ok(tail.observedPaths.includes('D:\\My Workspace\\repo-wt'));
-    assert.ok(tail.observedPaths.includes('E:/work/sub dir'));
-    assert.ok(tail.observedPaths.includes('/tmp/posix-wt'));
-    assert.ok(tail.observedPaths.includes('C:\\Users\\dev\\MAGA-wt\\win-fix\\src\\index.mjs'));
-
-    // 2b. createMilestoneHandoff serializes persisting charter writes behind runSerializedCharterOp
-    const paths = { stateDir, brainDir, conversationsDir };
-    const storage = resolveCharterStorageContext(cid, paths, {});
-    const events = [];
-    let releaseGate;
-    const gateDone = new Promise((resolve) => {
-      releaseGate = resolve;
-    });
-
-    const holder = runSerializedCharterOp(storage.charterFile, async () => {
-      events.push('holder:start');
-      await gateDone;
-      events.push('holder:end');
-    });
-
     let liveFetchAttempted = false;
-    const handoffPromise = createMilestoneHandoff(
+    const handoffRes = await createMilestoneHandoff(
       { userInitiated: true, cascadeId: cid, preferRendererLaunch: true, nextStep: 'Verify serialization' },
       {
         stateDir,
         brainDir,
         conversationsDir,
-        gitSnapshotOverride: null,
-        activeParentSchedulesOverride: [],
+        pluginDataDir,
         lsAddress: '',
         csrfToken: '',
         fetchImpl: async () => {
@@ -303,25 +275,14 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
           throw new Error('hermetic test must never hit live Antigravity ConversationService');
         },
       }
-    ).then((res) => {
-      events.push('handoff:done');
-      return res;
-    });
-
-    // Wait a tick while holder still holds the charter queue
-    await new Promise((r) => setTimeout(r, 40));
-    assert.deepEqual(events, ['holder:start'], 'createMilestoneHandoff must wait behind active serialized charter op');
-    assert.equal(fs.existsSync(storage.charterFile), false, 'charter must not be written before serialized turn');
-
-    releaseGate();
-    const [, handoffRes] = await Promise.all([holder, handoffPromise]);
+    );
     assert.equal(handoffRes.ok, true);
     assert.equal(handoffRes.mode, 'prompt_ready');
+    assert.equal(handoffRes.compactionCount, 1);
+    assert.match(handoffRes.handoffPrompt, /Never leak live LS credentials/);
     assert.equal(liveFetchAttempted, false, 'hermetic createMilestoneHandoff test must never call CreateConversation');
-    assert.deepEqual(events, ['holder:start', 'holder:end', 'handoff:done']);
-    assert.equal(fs.existsSync(storage.charterFile), true, 'persisting handoff writes charter after lock release');
 
-    // 2b-bis. Explicit lsAddress: '' / csrfToken: '' must block fallback to process.env.ANTIGRAVITY_LS_ADDRESS
+    // Explicit lsAddress: '' / csrfToken: '' must block fallback to process.env.ANTIGRAVITY_LS_ADDRESS
     const prevEnvLs = process.env.ANTIGRAVITY_LS_ADDRESS;
     const prevEnvCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
     try {
@@ -333,8 +294,7 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
           stateDir,
           brainDir,
           conversationsDir,
-          gitSnapshotOverride: null,
-          activeParentSchedulesOverride: [],
+          pluginDataDir,
           lsAddress: '',
           csrfToken: '',
           fetchImpl: async () => {
@@ -350,13 +310,6 @@ test('Fix 2: createMilestoneHandoff serializes persisting charter sync and scanT
       if (prevEnvCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
       else process.env.ANTIGRAVITY_CSRF_TOKEN = prevEnvCsrf;
     }
-
-    // 2c. syncAndBuildLineageCharterSerialized with persist: false runs without writing
-    const cidRo = '77777777-3333-4444-5555-666666666666';
-    const roStorage = resolveCharterStorageContext(cidRo, paths, {});
-    const roCharter = await syncAndBuildLineageCharterSerialized(cidRo, paths, { persist: false });
-    assert.ok(roCharter);
-    assert.equal(fs.existsSync(roStorage.charterFile), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -458,13 +411,9 @@ test('Fix 3: locked RMW on pins.json and projects-registry.json prevents concurr
   }
 });
 
-test('Fix 4: removeOrphanWorktree prunes stale pins.json & conv-worktrees/<cid>.json and catalog/canon caches invalidate on mtime change', async () => {
-  const {
-    getScopedMaintenanceDigestAsync,
-    invalidateMaintenanceCatalogCache,
-    removeOrphanWorktree,
-    resolveCanonicalRepoRoot,
-  } = await importRepo('studio/daemon/maintenance-service.mjs');
+test('Fix 4: removeRepoWorktreeAsync prunes stale pins.json & conv-worktrees/<cid>.json while keeping active bindings intact', async () => {
+  const { removeRepoWorktreeAsync } = await importRepo('core/daemon/worktrees.mjs');
+  const { findGitRootsNoSpawn } = await importRepo('core/shared/git-paths.mjs');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hardening-f4-'));
   try {
@@ -510,11 +459,13 @@ test('Fix 4: removeOrphanWorktree prunes stale pins.json & conv-worktrees/<cid>.
       'utf8'
     );
 
-    const rmRes = await removeOrphanWorktree(
-      { repoRoot: repo, worktreePath: wtOrphanReal, branch: 'feat/merged-orphan' },
-      { stateDir, nativeProjectsDir, convWtDir, conversations: [] }
-    );
-    assert.equal(rmRes.ok, true, `expected removeOrphanWorktree ok, got: ${JSON.stringify(rmRes)}`);
+    const rmRes = await removeRepoWorktreeAsync(repo, {
+      worktreePath: wtOrphanReal,
+      deleteBranch: false,
+      nativeProjectsDir,
+      convWtDir,
+    });
+    assert.equal(rmRes.ok, true, `expected removeRepoWorktreeAsync ok, got: ${JSON.stringify(rmRes)}`);
     assert.equal(fs.existsSync(wtOrphanReal), false);
 
     // Verify stale pin and stale hook binding were pruned while kept ones remain untouched
@@ -524,47 +475,9 @@ test('Fix 4: removeOrphanWorktree prunes stale pins.json & conv-worktrees/<cid>.
     assert.equal(fs.existsSync(path.join(convWtDir, 'cid-orphan-hook.json')), false, 'stale conv-worktrees/<cid>.json must be deleted');
     assert.equal(fs.existsSync(path.join(convWtDir, 'cid-keep-hook.json')), true, 'unrelated hook binding must remain');
 
-    // 4b. Verify resolveCanonicalRepoRoot & catalog mtime cache hit + automatic invalidation on disk changes
-    invalidateMaintenanceCatalogCache();
-    const canon1 = resolveCanonicalRepoRoot(wtKeepReal);
-    const canon2 = resolveCanonicalRepoRoot(wtKeepReal);
-    assert.equal(canon1.canonicalRoot, repo);
-    assert.equal(canon2.canonicalRoot, repo);
-    assert.equal(canon1.isLinkedWorktree, true);
-
-    // Non-git folder becomes a git repo -> cache invalidates via .git stat stamp
-    const lateRepoDir = path.join(tmpDir, 'late-git');
-    fs.mkdirSync(lateRepoDir, { recursive: true });
-    const beforeGit = resolveCanonicalRepoRoot(lateRepoDir);
-    assert.equal(beforeGit.isLinkedWorktree, false);
-    git(lateRepoDir, ['init', '-b', 'main']);
-    const afterGit = resolveCanonicalRepoRoot(lateRepoDir);
-    assert.equal(afterGit.canonicalRoot, fs.realpathSync.native(lateRepoDir));
-
-    // Digest catalog cache reflects updated native project metadata immediately when file changes
-    const digest1 = await getScopedMaintenanceDigestAsync(
-      { repoRoot: repo },
-      { stateDir, nativeProjectsDir, convWtDir, conversations: [] }
-    );
-    assert.equal(digest1.ok, true);
-    assert.equal(digest1.activeProjectName, 'Alpha Repo');
-
-    // Modify native project JSON with bumped mtime/size -> cache must invalidate
-    const projFile = path.join(nativeProjectsDir, 'proj-1.json');
-    fs.writeFileSync(
-      projFile,
-      JSON.stringify({ id: 'proj-1', name: 'Renamed Alpha Repo V2', folderUris: [pathToFileURL(repo).href] }),
-      'utf8'
-    );
-    const future = new Date(Date.now() + 2000);
-    fs.utimesSync(projFile, future, future);
-
-    const digest2 = await getScopedMaintenanceDigestAsync(
-      { repoRoot: repo },
-      { stateDir, nativeProjectsDir, convWtDir, conversations: [] }
-    );
-    assert.equal(digest2.ok, true);
-    assert.equal(digest2.activeProjectName, 'Renamed Alpha Repo V2');
+    const roots = findGitRootsNoSpawn(wtKeepReal);
+    assert.equal(roots?.mainRoot, repo);
+    assert.equal(roots?.isLinkedWorktree, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

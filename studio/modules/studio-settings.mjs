@@ -39,8 +39,7 @@ export function createStudioSettingsRuntime({
     gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null,
     remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
-    guidelinesScope: 'project', guidelinesData: null, guidelinesLoading: false,
-    guidelinesAdvancedOpen: false, guidelinesUndo: null, guidelinesBusy: false,
+    guidelinesData: null, guidelinesLoading: false, guidelinesBusy: false,
   };
 
   const isZh = () => isZhUi();
@@ -204,7 +203,6 @@ export function createStudioSettingsRuntime({
     const targetView = typeof initialView === 'string' && initialView && initialView !== 'l1' ? initialView : '';
     const nextRepoOverride = typeof opts?.repoRoot === 'string' ? opts.repoRoot.trim() : '';
     state.guidelinesRepoOverride = targetView === 'working-guidelines' ? nextRepoOverride : '';
-    if (state.guidelinesRepoOverride) state.guidelinesScope = 'project';
     if (drawerOpen) {
       if (targetView) {
         hosts.drawer.stack = [{ view: 'l1' }, { view: targetView }];
@@ -472,6 +470,17 @@ export function createStudioSettingsRuntime({
     }
   };
 
+  const onGuidelinesUpdated = () => {
+    if (disposed) return;
+    const mode = getActiveMode();
+    if (mode && currentView(mode)?.view === 'working-guidelines') {
+      state._guidelinesLoadedKey = '';
+      loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', () => renderActiveHost(true), { force: true });
+    }
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:guidelines-updated', onGuidelinesUpdated);
+  }
   document.addEventListener('keydown', onDocKeyDown, true);
   document.addEventListener('click', onDocClickCapture, true);
 
@@ -523,6 +532,9 @@ export function createStudioSettingsRuntime({
     if (hosts.page.toastTimer) clearTimeout(hosts.page.toastTimer);
     clearTransientCredentials();
     stopUpdateStatusPolling(state);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:guidelines-updated', onGuidelinesUpdated);
+    }
     document.removeEventListener('keydown', onDocKeyDown, true);
     document.removeEventListener('click', onDocClickCapture, true);
     syncOpen(false);

@@ -3445,20 +3445,12 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
       {}
     );
 
-    // Restore 2-hop lineage and check buildBoostHandoffBrief reading pure-v4 userGoalOverride + v4Items(user_veto)
+    // Check buildBoostHandoffBrief reading session veto guardrails from sessions/<cid>.md
+    const anchorsDataDir = path.join(dirs.root, 'anchors-plugin-data');
+    fs.mkdirSync(path.join(anchorsDataDir, 'sessions'), { recursive: true });
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'handoff-lineage.json'),
-      JSON.stringify({
-        schema: 1,
-        byFrom: {
-          [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000 }],
-          [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000 }],
-        },
-        byTo: {
-          [hop1]: { fromCid: hop0, fromTitle: 'Root', ts: 1000 },
-          [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000 },
-        },
-      }),
+      path.join(anchorsDataDir, 'sessions', `${hop2}.md`),
+      '<!-- repo: none -->\n- [veto] Never skip hermetic worktree tests\n- [veto] Preserve zero-CoT privacy\n',
       'utf8'
     );
     fs.writeFileSync(
@@ -3476,23 +3468,16 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
     );
     const briefRes = await buildBoostHandoffBrief(
       { cascadeId: hop2 },
-      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, pluginDataDir: anchorsDataDir, allowAnyDir: true }
     );
     assert.equal(briefRes.ok, true);
-    assert.match(briefRes.brief, /Keep multi-hop lineage charter aligned across handoffs/);
+    assert.match(briefRes.brief, /ERR_LINEAGE_SCHEMA/);
     assert.match(briefRes.brief, /Never skip hermetic worktree tests/);
     assert.match(briefRes.brief, /Preserve zero-CoT privacy/);
 
-    // Also verify rootUserGoal fallback + v4Items(user_veto) on hop0 itself
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-v4', `${hop0}.json`),
-      JSON.stringify({
-        schema: 4,
-        cid: hop0,
-        rootCid: hop0,
-        rootUserGoal: 'User pinned v4 goal override',
-        v4Items: [{ id: 'v4:user_veto:3', kind: 'user_veto', statement: 'Stay inside sibling worktree' }],
-      }),
+      path.join(anchorsDataDir, 'sessions', `${hop0}.md`),
+      '<!-- repo: none -->\n- [veto] Stay inside sibling worktree\n',
       'utf8'
     );
     fs.writeFileSync(
@@ -3502,9 +3487,9 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
     );
     const rootBrief = await buildBoostHandoffBrief(
       { cascadeId: hop0 },
-      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, pluginDataDir: anchorsDataDir, allowAnyDir: true }
     );
-    assert.match(rootBrief.brief, /User pinned v4 goal override/);
+    assert.match(rootBrief.brief, /ERR_ROOT_FALLBACK/);
     assert.match(rootBrief.brief, /Stay inside sibling worktree/);
 
     // 2. CLI subprocess malformed JSON fail-open: PreToolUse emits {"decision":"allow"}, non-PreToolUse emits {}

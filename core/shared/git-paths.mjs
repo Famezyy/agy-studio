@@ -666,6 +666,8 @@ function collectSafeGovernanceDirFiles(baseDir, relPrefix, outFiles) {
   }
 }
 
+const SHARED_DOT_AGENTS_LINK_DIRS = Object.freeze(['.agents/rules', '.agents/memory']);
+
 export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDir, commonDir = '') {
   if (!mainReal || !targetWorktreeDir) return { materialized: [] };
   const gitDirRes = await execGitAsyncWithRaw(targetWorktreeDir, ['rev-parse', '--git-dir'], 1000);
@@ -674,10 +676,52 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
   const resolvedCommon =
     commonDir || (await resolveCommonGitDirAsync(mainReal))?.commonDir || path.join(mainReal, '.git');
 
+  const linkedDirs = [];
+  const mainDotAgents = path.join(mainReal, '.agents');
+  const mainDotAgentsStat = fs.lstatSync(mainDotAgents, { throwIfNoEntry: false });
+  if (!mainDotAgentsStat || (mainDotAgentsStat.isDirectory() && !mainDotAgentsStat.isSymbolicLink())) {
+    const linkableRelDirs = [];
+    for (const relDir of SHARED_DOT_AGENTS_LINK_DIRS) {
+      if (
+        !(await isPathTrackedInGitAsync(mainReal, relDir)) &&
+        !(await isPathTrackedInGitAsync(targetWorktreeDir, relDir))
+      ) {
+        linkableRelDirs.push(relDir);
+      }
+    }
+    if (linkableRelDirs.length > 0) {
+      const anyDotAgentsTracked =
+        (await isPathTrackedInGitAsync(mainReal, '.agents')) ||
+        (await isPathTrackedInGitAsync(targetWorktreeDir, '.agents'));
+      const excludeToEnsure = anyDotAgentsTracked ? linkableRelDirs : ['.agents/'];
+      if (ensureExcludeEntries(resolvedCommon, excludeToEnsure)) {
+        try {
+          fs.mkdirSync(mainDotAgents, { recursive: true });
+          const wtDotAgents = path.join(targetWorktreeDir, '.agents');
+          const wtDotAgentsStat = fs.lstatSync(wtDotAgents, { throwIfNoEntry: false });
+          if (!wtDotAgentsStat || (wtDotAgentsStat.isDirectory() && !wtDotAgentsStat.isSymbolicLink())) {
+            fs.mkdirSync(wtDotAgents, { recursive: true });
+            for (const relDir of linkableRelDirs) {
+              const srcDir = path.join(mainReal, ...relDir.split('/'));
+              const dstDir = path.join(targetWorktreeDir, ...relDir.split('/'));
+              const srcStat = fs.lstatSync(srcDir, { throwIfNoEntry: false });
+              if (srcStat && (srcStat.isSymbolicLink() || !srcStat.isDirectory())) continue;
+              if (!srcStat) fs.mkdirSync(srcDir, { recursive: true });
+              if (fs.lstatSync(dstDir, { throwIfNoEntry: false })) continue;
+              fs.symlinkSync(srcDir, dstDir, process.platform === 'win32' ? 'junction' : 'dir');
+              linkedDirs.push(relDir);
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
   const filesToCopy = [];
   const excludeCandidates = [];
 
   for (const item of LOCAL_GOVERNANCE_ALLOWLIST) {
+    if (SHARED_DOT_AGENTS_LINK_DIRS.includes(item)) continue;
     const srcAbs = path.join(mainReal, item);
     const lstat = fs.lstatSync(srcAbs, { throwIfNoEntry: false });
     if (!lstat) continue;
@@ -716,11 +760,13 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     }
   }
 
-  if (filesToCopy.length === 0) return { materialized: [] };
+  if (filesToCopy.length === 0) {
+    return { materialized: [], ...(linkedDirs.length > 0 ? { linkedDirs } : {}) };
+  }
 
   // Fail closed: never materialize untracked governance files if `.git/info/exclude` cannot be updated
   if (!ensureExcludeEntries(resolvedCommon, excludeCandidates)) {
-    return { materialized: [] };
+    return { materialized: [], ...(linkedDirs.length > 0 ? { linkedDirs } : {}) };
   }
 
   const recordedFiles = [];
@@ -745,11 +791,15 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     } catch {}
   }
 
-  return { materialized: recordedFiles.map((r) => r.rel) };
+  return {
+    materialized: recordedFiles.map((r) => r.rel),
+    ...(linkedDirs.length > 0 ? { linkedDirs } : {}),
+  };
 }
 
 async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainReal = '') {
   const removedBackups = [];
+  const removedSymlinks = [];
   const skippedModified = [];
   const gitDirRes = await execGitAsyncWithRaw(worktreeRealPath, ['rev-parse', '--git-dir'], 1000);
   if (!gitDirRes.ok || !gitDirRes.stdout.trim()) {
@@ -768,6 +818,30 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
     : null;
 
   const canonicalMain = mainReal || manifest?.mainDirPath || '';
+
+  // Unlink cross-worktree `.agents/{rules,memory}` directory symlinks/junctions without touching `mainReal` files
+  for (const linkRel of SHARED_DOT_AGENTS_LINK_DIRS) {
+    const linkAbs = path.join(worktreeRealPath, ...linkRel.split('/'));
+    const lst = fs.lstatSync(linkAbs, { throwIfNoEntry: false });
+    if (!lst || !lst.isSymbolicLink()) continue;
+    let linkTarget = '';
+    try {
+      const rawTarget = fs.readlinkSync(linkAbs);
+      if (rawTarget) linkTarget = path.resolve(path.dirname(linkAbs), rawTarget);
+    } catch {}
+    if (!linkTarget && canonicalMain) {
+      linkTarget = path.join(canonicalMain, ...linkRel.split('/'));
+    }
+    try {
+      try {
+        fs.unlinkSync(linkAbs);
+      } catch {
+        fs.rmdirSync(linkAbs);
+      }
+      if (linkTarget) removedSymlinks.push({ linkAbs, linkTarget });
+    } catch {}
+  }
+
   const files = Array.isArray(manifest?.files) ? manifest.files : [];
   const recordedRelSet = new Set();
   for (const item of files) {
@@ -798,10 +872,13 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   }
 
   // Detect any newly authored unmanifested files inside excluded `.agents/skills` or `.agents/rules`:
-  // if `canonicalMain` already holds a byte-identical copy (e.g. `anchors.local.md` synced to both mainRoot & wt), clean safely; otherwise refuse!
+  // if `canonicalMain` already holds a byte-identical copy, clean safely; otherwise refuse!
   for (const govDir of ['.agents/skills', '.agents/rules']) {
+    const govDirAbs = path.join(worktreeRealPath, ...govDir.split('/'));
+    const govDirStat = fs.lstatSync(govDirAbs, { throwIfNoEntry: false });
+    if (!govDirStat || govDirStat.isSymbolicLink() || !govDirStat.isDirectory()) continue;
     const leftover = [];
-    collectSafeGovernanceDirFiles(path.join(worktreeRealPath, ...govDir.split('/')), govDir, leftover);
+    collectSafeGovernanceDirFiles(govDirAbs, govDir, leftover);
     for (const f of leftover) {
       if (recordedRelSet.has(f.rel)) continue;
       let syncedInMain = false;
@@ -827,6 +904,8 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   // Prune empty governance directories bottom-up so `git worktree remove` succeeds cleanly
   const pruneEmptyUpTo = (relDir) => {
     const absDir = path.join(worktreeRealPath, ...relDir.split('/'));
+    const lst = fs.lstatSync(absDir, { throwIfNoEntry: false });
+    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return;
     const walkEmpty = (dir) => {
       let ents = [];
       try {
@@ -841,18 +920,28 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
         if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
       } catch {}
     };
-    if (fs.lstatSync(absDir, { throwIfNoEntry: false })?.isDirectory()) walkEmpty(absDir);
+    walkEmpty(absDir);
   };
   pruneEmptyUpTo('.agents/skills');
   pruneEmptyUpTo('.agents/rules');
+  pruneEmptyUpTo('.agents/memory');
   try {
     const dotAgents = path.join(worktreeRealPath, '.agents');
-    if (fs.lstatSync(dotAgents, { throwIfNoEntry: false })?.isDirectory() && fs.readdirSync(dotAgents).length === 0) {
+    const daStat = fs.lstatSync(dotAgents, { throwIfNoEntry: false });
+    if (daStat && !daStat.isSymbolicLink() && daStat.isDirectory() && fs.readdirSync(dotAgents).length === 0) {
       fs.rmdirSync(dotAgents);
     }
   } catch {}
 
   const restore = () => {
+    for (const sym of removedSymlinks) {
+      try {
+        if (fs.existsSync(sym.linkTarget) && !fs.lstatSync(sym.linkAbs, { throwIfNoEntry: false })) {
+          fs.mkdirSync(path.dirname(sym.linkAbs), { recursive: true });
+          fs.symlinkSync(sym.linkTarget, sym.linkAbs, process.platform === 'win32' ? 'junction' : 'dir');
+        }
+      } catch {}
+    }
     for (const bak of removedBackups) {
       try {
         if (!fs.lstatSync(bak.targetAbs, { throwIfNoEntry: false })) {

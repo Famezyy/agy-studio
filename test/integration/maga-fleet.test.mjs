@@ -418,29 +418,16 @@ test('Escalation Ladder: Rung 1 PreInvocation -> Rung 2 Boost proposal, benign r
   }
 });
 
-test('buildBoostHandoffBrief distills Lineage Charter goal, guardrails & sanitized failure signature under budget', async () => {
+test('buildBoostHandoffBrief distills session veto guardrails & sanitized failure signature under budget', async () => {
   const dirs = makeTempDirs('fleet-brief-');
   const cid = 'conv_boost_brief_1';
-  const rootCid = 'conv_boost_root_0';
+  const anchorsDataDir = path.join(dirs.root, 'anchors-plugin-data');
   try {
     fs.mkdirSync(dirs.proposalsDir, { recursive: true });
-    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-v4'), { recursive: true });
+    fs.mkdirSync(path.join(anchorsDataDir, 'sessions'), { recursive: true });
     fs.writeFileSync(
-      path.join(dirs.stateDir, 'handoff-lineage.json'),
-      JSON.stringify({ edges: [{ rootCid, fromCid: rootCid, toCid: cid, ts: 1000 }] }),
-      'utf8'
-    );
-    fs.writeFileSync(
-      path.join(dirs.stateDir, 'lineage-v4', `${rootCid}.json`),
-      JSON.stringify({
-        schema: 4,
-        rootCid,
-        rootUserGoal: 'Eliminate async race in worker pool shutdown',
-        v4Items: [
-          { id: 'v1', kind: 'user_veto', statement: 'Never mutate main checkout' },
-          { id: 'v2', kind: 'user_veto', statement: 'Keep tests hermetic under mkdtemp' },
-        ],
-      }),
+      path.join(anchorsDataDir, 'sessions', `${cid}.md`),
+      '<!-- repo: none -->\n- [veto] Never mutate main checkout\n- [veto] Keep tests hermetic under mkdtemp\n',
       'utf8'
     );
     fs.writeFileSync(
@@ -460,14 +447,14 @@ test('buildBoostHandoffBrief distills Lineage Charter goal, guardrails & sanitiz
 
     const res = await buildBoostHandoffBrief(
       { cascadeId: cid, note: 'Focus on cleanup order' },
-      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, pluginDataDir: anchorsDataDir, allowAnyDir: true }
     );
     assert.equal(res.ok, true);
     assert.ok(res.brief.length > 40 && res.brief.length <= 1600);
     assert.equal(res.brief.includes('`'), false);
-    assert.match(res.brief, /Eliminate async race in worker pool shutdown/);
     assert.match(res.brief, /5x/);
     assert.match(res.brief, /Never mutate main checkout/);
+    assert.match(res.brief, /Keep tests hermetic under mkdtemp/);
     assert.match(res.brief, /Focus on cleanup order/);
   } finally {
     dirs.cleanup();

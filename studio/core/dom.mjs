@@ -32,6 +32,7 @@ export const OWN_HOST_IDS = new Set([
   'agy-auto-compact-pill',
   'agy-anchors-pill',
   'agy-anchors-menu',
+  'agy-rule-proposal-bar',
   'agy-step-plan-bar',
   'agy-ov-usage-card',
   'agy-pd-usage-slot',

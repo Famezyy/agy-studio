@@ -1,7 +1,7 @@
 /**
  * Delegated DOM Click & Change Event Wiring for AGY Studio Unified Settings Root.
  */
-import { resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { getActiveRouteCid, resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
 import { desktopRpc } from '../../shared/rpc-client.mjs';
 import { setAppearanceRangeVar } from '../appearance.mjs';
@@ -44,7 +44,6 @@ const SINGLE_FOCUS_ATTRS = [
   'data-ms-remote-proxy-loc',
   'data-ms-remote-pair-role',
   'data-ms-remote-pair-ttl',
-  'data-ms-gl-scope',
 ];
 const CODEX_ERR = {
   api_key_required: ['请先输入 API Key（尚未保存密钥）', 'Enter an API Key first (no saved key found)'],
@@ -194,29 +193,24 @@ function resolveGuidelinesRepoRoot(state) {
 
 export function loadWorkingGuidelinesIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
   if (!state || viewName !== 'working-guidelines') return;
-  const scope = state.guidelinesScope === 'global' ? 'global' : 'project';
   const repoRoot = resolveGuidelinesRepoRoot(state);
-  const loadKey = `${scope}|${repoRoot}`;
+  const cascadeId = getActiveRouteCid() || '';
+  const loadKey = `${repoRoot}|${cascadeId}`;
   if (!force && (state._guidelinesLoadedKey === loadKey || (state.guidelinesLoading && state._guidelinesLoadingKey === loadKey))) return;
-  if (scope === 'project' && repoRoot && state.guidelinesData?.repoRoot && state.guidelinesData.repoRoot !== repoRoot) {
+  if (repoRoot && state.guidelinesData?.repoRoot && state.guidelinesData.repoRoot !== repoRoot) {
     state.guidelinesData = null;
-    state.guidelinesUndo = null;
   }
   if (!desktopRpc.isAvailable?.()) return;
   state.guidelinesLoading = true;
   state._guidelinesLoadingKey = loadKey;
   const seq = (state._guidelinesSeq = (state._guidelinesSeq || 0) + 1);
-  callGuidelinesRpc('get', { scope, repoRoot }, { timeoutMs: 8000 }).then(
+  callGuidelinesRpc('get', { repoRoot, cascadeId }, { timeoutMs: 8000 }).then(
     (res) => {
       if (seq !== state._guidelinesSeq) return;
       state.guidelinesLoading = false;
       state._guidelinesLoadingKey = '';
       state._guidelinesLoadedKey = loadKey;
-      if (res?.ok) {
-        state.guidelinesData = res;
-        if (scope === 'project' && !repoRoot && res.scope === 'global') state.guidelinesScope = 'global';
-        if (res.lastUndoable?.id) state.guidelinesUndo = res.lastUndoable;
-      }
+      if (res?.ok) state.guidelinesData = res;
       onLoaded?.();
     },
     () => {
@@ -227,31 +221,6 @@ export function loadWorkingGuidelinesIfNeeded(state, viewName, onLoaded, { force
       onLoaded?.();
     }
   );
-}
-
-async function copyTextSafe(text, doc) {
-  if (!text) return false;
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {}
-  try {
-    if (doc?.createElement && doc.body) {
-      const ta = doc.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      doc.body.appendChild(ta);
-      ta.select();
-      const ok = Boolean(doc.execCommand?.('copy'));
-      ta.remove();
-      return ok;
-    }
-  } catch {}
-  return false;
 }
 
 function buildCodexFormDraft(ch) {
@@ -586,18 +555,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       const navBtn = target.closest('[data-ms-nav]');
       if (navBtn) { pushView(attr(navBtn, 'data-ms-nav')); return; }
 
-      const glScopeBtn = target.closest('[data-ms-gl-scope]');
-      if (glScopeBtn) {
-        const nextScope = attr(glScopeBtn, 'data-ms-gl-scope') === 'global' ? 'global' : 'project';
-        if (state.guidelinesScope !== nextScope) {
-          state.guidelinesScope = nextScope;
-          state._guidelinesLoadedKey = '';
-          rerender();
-          loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-        }
-        return;
-      }
-
       const glRevealBtn = target.closest('[data-ms-gl-reveal]');
       if (glRevealBtn) {
         if (!hasRpc()) { flashPartial(); return; }
@@ -606,73 +563,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         if (!targetPath) return;
         const res = await desktopRpc.host?.file?.reveal?.({ targetPath, ...(dirPath ? { dirPath } : {}) }, { timeoutMs: 8000 });
         if (!res?.ok) flashToast('无法打开文件位置', 'Could not reveal file', 'error');
-        return;
-      }
-
-      const glRemoveBtn = target.closest('[data-ms-gl-remove]');
-      if (glRemoveBtn) {
-        if (!hasRpc()) { flashPartial(); return; }
-        if (state.guidelinesBusy) return;
-        const id = attr(glRemoveBtn, 'data-ms-gl-remove') || '';
-        if (!id) return;
-        state.guidelinesBusy = true;
-        rerender();
-        let res = null;
-        try {
-          res = await callGuidelinesRpc('undo', { id }, { timeoutMs: 6000 });
-        } finally {
-          state.guidelinesBusy = false;
-        }
-        if (res?.ok) {
-          if (state.guidelinesUndo?.id === id) state.guidelinesUndo = null;
-          if (state.guidelinesData && Array.isArray(state.guidelinesData.alwaysFollow)) {
-            state.guidelinesData = {
-              ...state.guidelinesData,
-              alwaysFollow: state.guidelinesData.alwaysFollow.filter((it) => it?.id !== id),
-              ...(state.guidelinesData.lastUndoable?.id === id ? { lastUndoable: null } : {}),
-            };
-          }
-          state._guidelinesLoadedKey = '';
-          rerender();
-          loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-          flashToast('✓ 已移除规则', '✓ Rule removed');
-        } else {
-          rerender();
-          flashToast('移除规则失败', 'Failed to remove rule', 'error');
-        }
-        return;
-      }
-
-      const glDismissRotBtn = target.closest('[data-ms-gl-dismiss-rot]');
-      if (glDismissRotBtn) {
-        if (!hasRpc()) { flashPartial(); return; }
-        if (state.guidelinesBusy) return;
-        const fingerprint = attr(glDismissRotBtn, 'data-ms-gl-dismiss-rot') || '';
-        const repoRoot = attr(glDismissRotBtn, 'data-ms-gl-rot-repo') || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
-        if (!fingerprint) return;
-        state.guidelinesBusy = true;
-        rerender();
-        let res = null;
-        try {
-          res = await desktopRpc.maintenance?.item?.dismiss?.({ fingerprint, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 6000 });
-        } finally {
-          state.guidelinesBusy = false;
-        }
-        if (res?.ok) {
-          if (state.guidelinesData && Array.isArray(state.guidelinesData.ruleHealth)) {
-            state.guidelinesData = {
-              ...state.guidelinesData,
-              ruleHealth: state.guidelinesData.ruleHealth.filter((it) => it?.fingerprint !== fingerprint),
-            };
-          }
-          state._guidelinesLoadedKey = '';
-          rerender();
-          loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-          flashToast('✓ 已忽略该提醒', '✓ Finding dismissed');
-        } else {
-          rerender();
-          flashToast('操作失败，请重试', 'Action failed. Try again.', 'error');
-        }
         return;
       }
 
@@ -721,113 +611,67 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         } else if (act === 'toggle-autonomy-advanced') {
           state.autonomyAdvancedOpen = !state.autonomyAdvancedOpen;
           rerender();
-        } else if (act === 'toggle-guidelines-advanced') {
-          state.guidelinesAdvancedOpen = !state.guidelinesAdvancedOpen;
-          rerender();
-        } else if (act === 'gl-save-suggestion') {
+        } else if (act === 'gl-apply-proposal' || act === 'gl-dismiss-proposal') {
           if (!hasRpc()) { flashPartial(); return; }
           if (state.guidelinesBusy) return;
-          const sugg = state.guidelinesData?.pendingSuggestion;
-          if (!sugg) return;
-          const targetScope = sugg.scope || state.guidelinesScope || 'project';
-          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
+          const proposalId = attr(actionBtn, 'data-ms-gl-proposal-id') || '';
+          if (!proposalId) return;
+          const cascadeId = attr(actionBtn, 'data-ms-gl-proposal-cid') || getActiveRouteCid() || '';
+          const repoRoot = state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
+          const isApply = act === 'gl-apply-proposal';
           state.guidelinesBusy = true;
           rerender();
           let res = null;
           try {
-            res = await callGuidelinesRpc(
-              'save',
-              { id: sugg.id, sig: sugg.sig, text: sugg.proposedText, scope: targetScope, repoRoot: targetRepo, targetKind: sugg.targetKind },
-              { timeoutMs: 8000 }
-            );
+            res = await callGuidelinesRpc(isApply ? 'save' : 'dismiss', { proposalId, cascadeId, repoRoot }, { timeoutMs: 8000 });
           } finally {
             state.guidelinesBusy = false;
           }
           if (res?.ok) {
-            state.guidelinesUndo = {
-              id: res.undoId || res.savedItem?.id || '',
-              text: res.savedItem?.text || res.previewText || sugg.proposedText || '',
-              scope: targetScope,
-              repoRoot: targetRepo,
-              createdAt: Date.now(),
-            };
-            if (state.guidelinesData) {
-              const nextAlways = Array.isArray(state.guidelinesData.alwaysFollow) ? [...state.guidelinesData.alwaysFollow] : [];
-              if (res.savedItem?.text && !nextAlways.some((it) => it?.id && it.id === res.savedItem.id)) {
-                nextAlways.unshift(res.savedItem);
-              }
-              state.guidelinesData = { ...state.guidelinesData, pendingSuggestion: null, alwaysFollow: nextAlways, lastUndoable: state.guidelinesUndo };
-            }
-            state._guidelinesLoadedKey = '';
-            rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-            flashToast('✓ 已保存到工作规范', '✓ Saved to working guidelines');
-          } else {
-            rerender();
-            const manualOnly = res?.error === 'repo_approval_required' || res?.error === 'locks_require_manual_edit';
-            flashToast(
-              manualOnly ? '共享仓库规则或锁文件不会自动改写，请复制后手动确认' : '保存失败，请重试',
-              manualOnly ? 'Shared repo rules and locks require manual confirmation' : 'Save failed. Try again.',
-              'error'
-            );
-          }
-        } else if (act === 'gl-copy-suggestion') {
-          const text = String(state.guidelinesData?.pendingSuggestion?.proposedText || '').trim();
-          const copied = await copyTextSafe(text, doc);
-          if (copied) flashToast('✓ 已复制规则内容', '✓ Copied guideline text');
-          else flashToast('复制失败', 'Copy failed', 'error');
-        } else if (act === 'gl-dismiss-suggestion') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state.guidelinesBusy) return;
-          const sugg = state.guidelinesData?.pendingSuggestion;
-          if (!sugg) return;
-          const targetRepo = sugg.repoRoot || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
-          state.guidelinesBusy = true;
-          rerender();
-          let res = null;
-          try {
-            res = await callGuidelinesRpc('dismiss', { sig: sugg.sig, repoRoot: targetRepo }, { timeoutMs: 6000 });
-          } finally {
-            state.guidelinesBusy = false;
-          }
-          if (res?.ok) {
-            if (state.guidelinesData) state.guidelinesData = { ...state.guidelinesData, pendingSuggestion: null };
-            state._guidelinesLoadedKey = '';
-            rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-            flashToast('已忽略建议', 'Suggestion ignored');
-          } else {
-            rerender();
-            flashToast('忽略失败，请重试', 'Ignore failed. Try again.', 'error');
-          }
-        } else if (act === 'gl-undo') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state.guidelinesBusy) return;
-          const undoId = attr(actionBtn, 'data-ms-gl-undo-id') || state.guidelinesUndo?.id || state.guidelinesData?.lastUndoable?.id || '';
-          if (!undoId) return;
-          state.guidelinesBusy = true;
-          rerender();
-          let res = null;
-          try {
-            res = await callGuidelinesRpc('undo', { id: undoId }, { timeoutMs: 6000 });
-          } finally {
-            state.guidelinesBusy = false;
-          }
-          if (res?.ok) {
-            state.guidelinesUndo = null;
-            if (state.guidelinesData) {
+            if (state.guidelinesData && Array.isArray(state.guidelinesData.pendingProposals)) {
               state.guidelinesData = {
                 ...state.guidelinesData,
-                lastUndoable: null,
-                alwaysFollow: Array.isArray(state.guidelinesData.alwaysFollow)
-                  ? state.guidelinesData.alwaysFollow.filter((it) => it?.id !== undoId)
-                  : [],
+                pendingProposals: state.guidelinesData.pendingProposals.filter((it) => (it?.proposalId || it?.id) !== proposalId),
               };
             }
             state._guidelinesLoadedKey = '';
+            emitWindowEvent('agy:guidelines-updated');
             rerender();
             loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
-            flashToast('✓ 已撤销保存', '✓ Save undone');
+            flashToast(isApply ? '✓ 已采纳规则更新' : '已忽略规则建议', isApply ? '✓ Rule update applied' : 'Proposal dismissed');
+          } else {
+            rerender();
+            flashToast(isApply ? '采纳规则失败，请重试' : '忽略失败，请重试', isApply ? 'Failed to apply rule update' : 'Dismiss failed. Try again.', 'error');
+          }
+        } else if (act === 'gl-undo-note') {
+          if (!hasRpc()) { flashPartial(); return; }
+          if (state.guidelinesBusy) return;
+          const noteId = attr(actionBtn, 'data-ms-gl-note-id') || '';
+          if (!noteId) return;
+          const cascadeId = attr(actionBtn, 'data-ms-gl-note-cid') || getActiveRouteCid() || '';
+          const repoRoot = state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
+          state.guidelinesBusy = true;
+          rerender();
+          let res = null;
+          try {
+            res = await callGuidelinesRpc('undo', { noteId, cascadeId, repoRoot }, { timeoutMs: 6000 });
+          } finally {
+            state.guidelinesBusy = false;
+          }
+          if (res?.ok) {
+            if (state.guidelinesData) {
+              const dropNote = (arr) => (Array.isArray(arr) ? arr.filter((n) => (n?.noteId || n?.id) !== noteId) : arr);
+              state.guidelinesData = {
+                ...state.guidelinesData,
+                recentNotes: dropNote(state.guidelinesData.recentNotes),
+                ...(state.guidelinesData.memory ? { memory: { ...state.guidelinesData.memory, recentNotes: dropNote(state.guidelinesData.memory.recentNotes) } } : {}),
+              };
+            }
+            state._guidelinesLoadedKey = '';
+            emitWindowEvent('agy:guidelines-updated');
+            rerender();
+            loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
+            flashToast('✓ 已撤销项目备忘', '✓ Memory note undone');
           } else {
             rerender();
             flashToast('撤销失败，请重试', 'Undo failed. Try again.', 'error');

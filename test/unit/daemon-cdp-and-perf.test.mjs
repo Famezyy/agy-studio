@@ -1,7 +1,7 @@
 /**
  * CDP client robustness & Daemon performance unit suite:
  * - In-process install.mjs CDP deadline, close/error, exceptionDetails & missing store
- * - metrics-db lineage scanning, maintenance-service cadence fast-gate, and async file locking / atomic writes
+ * - metrics-db lineage scanning and async file locking / atomic writes
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,12 +46,6 @@ const {
   parseConversationMetrics,
   scheduleLineageDirScan,
 } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'metrics-db.mjs')).href);
-
-const {
-  DAILY_CADENCE_MS,
-  invalidateMaintenanceSchedule,
-  runMaintenanceTick,
-} = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'maintenance-service.mjs')).href);
 
 const {
   renameWithWinRetryAsync,
@@ -389,160 +383,6 @@ test('metrics-db: transient open failure recovers after bounded TTL and churn ne
     'failed open recovered cleanly after retry TTL without permanent negative caching'
   );
   assert.equal(m2.metrics.childOut, 100 + 150 + 175);
-});
-
-test('maintenance-service: nextDueAt fast-gate does zero disk work until invalidated or time advances', async (t) => {
-  const root = makeTempDir('agy-maint-perf-', t);
-  const antigravityDir = path.join(root, 'antigravity');
-  const stateDir = path.join(antigravityDir, 'anti-claude');
-  fs.mkdirSync(stateDir, { recursive: true });
-
-  const baseOpts = {
-    stateDir,
-    antigravityDir,
-    authorizedDirs: [],
-    conversations: [],
-    execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
-  };
-
-  let diskOps = 0;
-  const countingFs = {
-    existsSync: (...args) => {
-      diskOps += 1;
-      return fs.existsSync(...args);
-    },
-    readFileSync: (...args) => {
-      diskOps += 1;
-      return fs.readFileSync(...args);
-    },
-    statSync: (...args) => {
-      diskOps += 1;
-      return fs.statSync(...args);
-    },
-    readdirSync: (...args) => {
-      diskOps += 1;
-      return fs.readdirSync(...args);
-    },
-  };
-  const countingStatsFn = (p) => {
-    diskOps += 1;
-    return fs.statSync(p, { throwIfNoEntry: false });
-  };
-
-  const t0 = 1_770_000_000_000;
-  const first = await runMaintenanceTick({ ...baseOpts, now: t0, fsImpl: countingFs, fsStatsFn: countingStatsFn });
-  assert.equal(first.ok, true);
-  assert.equal(first.generatedAtMs, t0);
-
-  // Warm ticks before nextDueAt perform ZERO disk stats / reads
-  diskOps = 0;
-  for (let i = 1; i <= 5; i += 1) {
-    const warm = await runMaintenanceTick({
-      ...baseOpts,
-      now: t0 + i * 2500,
-      fsImpl: countingFs,
-      fsStatsFn: countingStatsFn,
-    });
-    assert.equal(warm.ok, true);
-    assert.equal(warm.skipped, 'cadence');
-    assert.equal(warm.enabled, true);
-  }
-  assert.equal(diskOps, 0, 'warm ticks before nextDueAt must perform zero disk I/O');
-
-  // Explicit invalidation forces disk re-check and re-arms nextDueAt
-  invalidateMaintenanceSchedule(stateDir);
-  diskOps = 0;
-  const afterInv = await runMaintenanceTick({
-    ...baseOpts,
-    now: t0 + 20_000,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(afterInv.skipped, 'cadence');
-  assert.ok(diskOps > 0, 'invalidation forces disk re-verification');
-
-  diskOps = 0;
-  const rearmed = await runMaintenanceTick({
-    ...baseOpts,
-    now: t0 + 22_500,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(rearmed.skipped, 'cadence');
-  assert.equal(diskOps, 0, 're-armed schedule returns to zero disk I/O');
-
-  // Time advance past DAILY_CADENCE_MS executes a fresh maintenance run
-  const tNext = t0 + DAILY_CADENCE_MS + 1000;
-  diskOps = 0;
-  const due = await runMaintenanceTick({
-    ...baseOpts,
-    now: tNext,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(due.ok, true);
-  assert.equal(due.skipped, undefined);
-  assert.equal(due.generatedAtMs, tNext);
-  assert.ok(diskOps > 0);
-
-  // maintenanceDigestEnabled:false alone keeps ruleHealth/learn active and honors daily fast-gate cadence
-  fs.writeFileSync(
-    path.join(stateDir, 'studio-prefs.json'),
-    JSON.stringify({ schemaVersion: 3, maintenanceDigestEnabled: false }),
-    'utf8'
-  );
-  invalidateMaintenanceSchedule(stateDir);
-  const partial1 = await runMaintenanceTick({
-    ...baseOpts,
-    now: tNext + 2500,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(partial1.skipped, 'cadence');
-  assert.equal(partial1.enabled, false);
-
-  diskOps = 0;
-  const partial2 = await runMaintenanceTick({
-    ...baseOpts,
-    now: tNext + 5000,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(partial2.skipped, 'cadence');
-  assert.equal(partial2.enabled, true);
-  assert.equal(diskOps, 0, 'decoupled ruleHealth cadence fast-gate must perform zero disk I/O');
-
-  // Disabling all three switches enters disabled fast-gate with zero disk I/O within recheck window
-  fs.writeFileSync(
-    path.join(stateDir, 'studio-prefs.json'),
-    JSON.stringify({
-      schemaVersion: 3,
-      maintenanceDigestEnabled: false,
-      ruleHealthChecksEnabled: false,
-      learnFromCorrectionsEnabled: false,
-    }),
-    'utf8'
-  );
-  invalidateMaintenanceSchedule(stateDir);
-  const dis1 = await runMaintenanceTick({
-    ...baseOpts,
-    now: tNext + 7500,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(dis1.skipped, 'disabled');
-  assert.equal(dis1.enabled, false);
-
-  diskOps = 0;
-  const dis2 = await runMaintenanceTick({
-    ...baseOpts,
-    now: tNext + 10_000,
-    fsImpl: countingFs,
-    fsStatsFn: countingStatsFn,
-  });
-  assert.equal(dis2.skipped, 'disabled');
-  assert.equal(dis2.enabled, false);
-  assert.equal(diskOps, 0, 'disabled fast-gate must perform zero disk I/O within recheck window');
 });
 
 test('withFileLockAsync & writeFileAtomicAsync: serialize writers without Atomics.wait, protect successor lock, and honor symlink/mode/retryBudget', async (t) => {

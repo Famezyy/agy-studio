@@ -25,11 +25,6 @@ import { checkOpusBudget } from './opus-budget.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
-import {
-  formatV4WorkingMemoryLines,
-  loadStoredV4ItemsForBrief,
-  selectDiffScopedV4Claims,
-} from './lineage-anchors-v4.mjs';
 
 const subagentDbCache = new Map(); // dbPath -> { stamp, value }
 const MAX_SUBAGENT_DB_CACHE = 256;
@@ -743,25 +738,15 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const scopeBlock = scopeLines.join('\n');
 
   let relatedClaimsBlock = '';
-  if (cid && SAFE_CID_RE.test(cid) && (safeHighRisk.length > 0 || diffStat)) {
-    try {
-      const stateDir = opts.stateDir || STATE_DIR;
-      const storedClaims = loadStoredV4ItemsForBrief(cid, { stateDir, worktreePath: absDir });
-      const matchedClaims = selectDiffScopedV4Claims(storedClaims, {
-        highRiskFiles: safeHighRisk,
-        diffStat,
-        maxItems: 3,
-      });
-      const claimLines = formatV4WorkingMemoryLines(matchedClaims, { maxItems: 3, maxChars: 900 });
-      if (claimLines.length > 0) {
-        relatedClaimsBlock = [
-          '',
-          '## Related Prior Session Claims (Verify Independently Against Diff)',
-          'Prior-session claims below are NOT authoritative conclusions; verify each independently against the raw diff above.',
-          ...claimLines,
-        ].join('\n');
-      }
-    } catch {}
+  if (cid && SAFE_CID_RE.test(cid)) {
+    const vetoLines = readSessionVetoGuardrails(cid, opts, 3);
+    if (vetoLines.length > 0) {
+      relatedClaimsBlock = [
+        '',
+        '## Active Session Veto Anchors (Verify Against Diff)',
+        ...vetoLines.map((v) => `- ${v}`),
+      ].join('\n');
+    }
   }
 
   const falsificationBullet =
@@ -816,108 +801,50 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   };
 }
 
-function resolveLineageRootFromStore(lineage, cid) {
-  const safeCid = typeof cid === 'string' && SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
-  if (!safeCid || !lineage || typeof lineage !== 'object') return safeCid;
-  const byTo = lineage.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
-  const byFrom = lineage.byFrom && typeof lineage.byFrom === 'object' ? lineage.byFrom : null;
-  let rootCid = safeCid;
-  let matched = false;
-  if (byTo || byFrom) {
-    const visited = new Set([safeCid]);
-    let cur = safeCid;
-    for (let hop = 0; hop < 32; hop += 1) {
-      const parentEdge = byTo?.[cur];
-      const parentCid =
-        typeof parentEdge?.fromCid === 'string' && SAFE_CID_RE.test(parentEdge.fromCid.trim())
-          ? path.basename(parentEdge.fromCid.trim())
-          : '';
-      if (!parentCid || visited.has(parentCid)) break;
-      matched = true;
-      visited.add(parentCid);
-      cur = parentCid;
-    }
-    rootCid = cur;
-    if (!matched && Array.isArray(byFrom?.[safeCid]) && byFrom[safeCid].length > 0) {
-      matched = true;
-    }
-  }
-  if (!matched && Array.isArray(lineage.edges)) {
-    const match = lineage.edges.find((e) => e && (e.toCid === safeCid || e.fromCid === safeCid));
-    if (match) {
-      const cand = typeof match.rootCid === 'string' ? match.rootCid.trim() : typeof match.fromCid === 'string' ? match.fromCid.trim() : '';
-      if (cand && SAFE_CID_RE.test(cand)) rootCid = path.basename(cand);
-    }
-  }
-  return rootCid;
-}
-
-function readLatestLineageV4Docs(stateDir, candidateCids) {
-  if (!stateDir || !Array.isArray(candidateCids) || candidateCids.length === 0) return [];
-  const targets = [];
-  for (const raw of candidateCids) {
-    const safe = typeof raw === 'string' && SAFE_CID_RE.test(raw.trim()) ? path.basename(raw.trim()) : '';
-    if (safe && !targets.includes(safe)) targets.push(safe);
-  }
-  if (targets.length === 0) return [];
-  const v4Dir = path.join(stateDir, 'lineage-v4');
-  let entries;
+function readSessionVetoGuardrails(cid, opts = {}, maxItems = 3) {
+  const safeCid = typeof cid === 'string' && SAFE_CID_RE.test(cid.trim()) ? path.basename(cid.trim()) : '';
+  if (!safeCid) return [];
+  const stateDir = opts.stateDir || STATE_DIR;
+  const defaultAg = path.join(HOME, '.gemini', 'antigravity');
+  const antigravityDir = path.resolve(
+    opts.antigravityDir ||
+      process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR ||
+      (opts.stateDir ? path.dirname(path.resolve(stateDir)) : defaultAg)
+  );
+  const candidates = [
+    ...(opts.pluginDataDir
+      ? [
+          path.join(opts.pluginDataDir, 'sessions', `${safeCid}.md`),
+          path.join(opts.pluginDataDir, 'maga-anchors', 'sessions', `${safeCid}.md`),
+        ]
+      : []),
+    path.join(antigravityDir, 'plugin_data', 'maga-anchors', 'sessions', `${safeCid}.md`),
+  ];
+  const sessionFile = candidates.find((fp) => fs.existsSync(fp));
+  if (!sessionFile) return [];
   try {
-    entries = fs.readdirSync(v4Dir, { withFileTypes: true });
+    const out = [];
+    for (const line of fs.readFileSync(sessionFile, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*[-*]\s*\*{0,2}\[(?:veto|user_veto)\]\*{0,2}\s*:?\s*(.+)$/i);
+      if (!m) continue;
+      const clean = sanitizeInlineText(m[1], 120);
+      if (clean) out.push(clean);
+      if (out.length >= maxItems) break;
+    }
+    return out;
   } catch {
     return [];
   }
-  const docs = [];
-  for (const targetId of targets) {
-    const exact = `${targetId}.json`;
-    const prefix = `${targetId}--`;
-    const names = entries
-      .filter((ent) => ent.isFile() && (ent.name === exact || (ent.name.startsWith(prefix) && ent.name.endsWith('.json'))))
-      .map((ent) => ent.name)
-      .slice(0, 32);
-    if (names.length === 0) continue;
-    const files =
-      names.length === 1
-        ? [{ fp: path.join(v4Dir, names[0]), mtimeMs: 0 }]
-        : names
-            .map((name) => {
-              const fp = path.join(v4Dir, name);
-              return { fp, mtimeMs: fs.statSync(fp, { throwIfNoEntry: false })?.mtimeMs || 0 };
-            })
-            .sort((a, b) => b.mtimeMs - a.mtimeMs || b.fp.localeCompare(a.fp));
-    let best = null;
-    for (const { fp, mtimeMs } of files) {
-      if (best && mtimeMs < best.mtimeMs) break;
-      const doc = readJsonOrFallback(fp, null);
-      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
-      if (doc.schema !== undefined && doc.schema !== 4) continue;
-      const docCid = typeof doc.cid === 'string' && SAFE_CID_RE.test(doc.cid.trim()) ? path.basename(doc.cid.trim()) : '';
-      if (docCid && docCid !== targetId) continue;
-      const stamp = Number(doc.updatedAtMs) || 0;
-      const rev = Number(doc.revision) || 0;
-      const ver = Number(doc.version) || 0;
-      if (
-        !best ||
-        mtimeMs > best.mtimeMs ||
-        (mtimeMs === best.mtimeMs && (stamp > best.stamp || (stamp === best.stamp && (rev > best.rev || ver > best.ver))))
-      ) {
-        best = { doc, mtimeMs, stamp, rev, ver };
-      }
-    }
-    if (best) docs.push(best.doc);
-  }
-  return docs;
 }
 
 /**
  * Distills a clean, zero-CoT `/boost` handoff brief from active failure signature,
- * Lineage Charter goals/guardrails, and bounded workspace diff stat.
+ * session veto guardrails, and bounded workspace diff stat.
  */
 export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
-  const stateDir = opts.stateDir || STATE_DIR;
 
   const absDir =
     resolveVerifiedWorkspaceDir(prop?.worktreeRoot, opts.allowAnyDir) ||
@@ -933,26 +860,8 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   );
   const note = sanitizeInlineText(payload?.note || '', 320);
 
-  let rootGoal = '';
-  let guardrails = [];
-  if (cid && stateDir) {
-    const lineage = readJsonOrFallback(path.join(stateDir, 'handoff-lineage.json'), null);
-    const rootCid = resolveLineageRootFromStore(lineage, cid);
-    for (const v4Doc of readLatestLineageV4Docs(stateDir, [cid, rootCid])) {
-      if (!rootGoal) {
-        rootGoal = sanitizeInlineText(v4Doc.userGoalOverride || v4Doc.rootUserGoal || '', 220);
-      }
-      if (guardrails.length === 0 && Array.isArray(v4Doc.v4Items)) {
-        const dismissed = new Set(Array.isArray(v4Doc.dismissedIds) ? v4Doc.dismissedIds : []);
-        guardrails = v4Doc.v4Items
-          .filter((it) => it?.kind === 'user_veto' && (!it.id || !dismissed.has(it.id)))
-          .map((it) => sanitizeInlineText(it.statement || '', 120))
-          .filter(Boolean)
-          .slice(0, 3);
-      }
-      if (rootGoal && guardrails.length > 0) break;
-    }
-  }
+  const rootGoal = '';
+  const guardrails = cid && SAFE_CID_RE.test(cid) ? readSessionVetoGuardrails(cid, opts, 3) : [];
 
   let diffStat = '';
   if (absDir) {

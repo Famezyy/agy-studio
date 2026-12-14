@@ -669,14 +669,12 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
 
         // 3c. fastIoRulesEnabled & anchorsMode moved out of Autonomy Advanced into unified working-guidelines view;
         // General agent conduct (fastIoRulesEnabled) defaults ON, syncs studio.fastIo.sync with explicit booleans, survives profile switches & standalone importConfig
-        assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines Advanced');
+        assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines');
         assert.equal(advBody.querySelector('[data-ms-seg-key="anchorsMode"]'), null, 'legacy anchorsMode moved out of Autonomy Advanced');
         root.querySelector('[data-ms-nav="working-guidelines"]').click();
         await tick();
-        root.querySelector('[data-ms-action="toggle-guidelines-advanced"]').click();
-        await tick();
-        const fastIoSw = root.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
-        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines Advanced');
+        const fastIoSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
+        assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines');
         assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON');
         fastIoSw.click();
         await tick();
@@ -693,7 +691,7 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
         assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
         root.querySelector('[data-ms-nav="working-guidelines"]').click();
         await tick();
-        root.querySelector('[data-ms-gl-adv-body="1"] [data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
+        root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click();
         await tick();
         assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
         assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });

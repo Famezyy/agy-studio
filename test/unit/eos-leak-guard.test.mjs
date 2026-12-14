@@ -24,8 +24,6 @@ import {
   evaluateCompactHookEvent,
   readConversationContextSnapshot,
 } from '../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
-import { evaluateHighWaterCaptureNudge } from '../../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
-import { scanTailHandoffSignals } from '../../studio/daemon/lineage-charter.mjs';
 import { createEosLeakQuarantine } from '../../user/src/modules/eos-leak-quarantine.mjs';
 import { extractStepRecord } from '../../user/src/modules/remote-tap-helpers.mjs';
 import { renderL3AutoCompact } from '../../studio/modules/settings/views-autonomy.mjs';
@@ -319,122 +317,6 @@ test('compact-check triggers high_water on absolute token cap and sticky eos_lea
     );
     assert.equal(fs.existsSync(path.join(reqDir, `${cid}.json`)), false);
     db.close();
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('reanchor high-water capture nudge fires at 85% of autoCompactHighWaterTokens only when highWater trigger is active', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-reanchor-tokcap-'));
-  try {
-    const cid = '22222222-3333-4444-5555-666666666666';
-    const stateDir = path.join(tmp, 'state');
-    const prefsFile = path.join(stateDir, 'studio-prefs.json');
-    fs.mkdirSync(stateDir, { recursive: true });
-    const paths = {
-      stateDir,
-      conversationsDir: path.join(tmp, 'conversations'),
-      brainDir: path.join(tmp, 'brain'),
-      pluginDataDir: path.join(tmp, 'plugin-data'),
-    };
-    const state = {};
-
-    // Finding #3: fleet -> guarded switch leaves autoCompactHighWaterTokens=300000 while setting highWater=false:
-    // MUST suppress token-cap nudge AND MUST NOT consume the one-shot per-epoch slot.
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        autoCompactMode: 'semi',
-        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-        autoCompactHighWaterTokens: 300000,
-      })
-    );
-    const guardedRes = evaluateHighWaterCaptureNudge(
-      cid,
-      {},
-      paths,
-      state,
-      { completedCheckpointIdx: 0, ctxPctOverride: 51, ctxTokensOverride: 260000, now: 500 }
-    );
-    assert.equal(guardedRes.step, null);
-
-    // autoCompactMode === 'off' also suppresses token-cap nudge without burning the slot
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        autoCompactMode: 'off',
-        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
-        autoCompactHighWaterTokens: 300000,
-      })
-    );
-    const offRes = evaluateHighWaterCaptureNudge(
-      cid,
-      {},
-      paths,
-      state,
-      { completedCheckpointIdx: 0, ctxPctOverride: 51, ctxTokensOverride: 260000, now: 750 }
-    );
-    assert.equal(offRes.step, null);
-
-    // Enabling autoCompactMode !== 'off' + highWater: true activates token-cap nudge on the same state object
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        autoCompactMode: 'auto',
-        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
-        autoCompactHighWaterTokens: 300000,
-      })
-    );
-    // 240k < 255k (85% of 300k) and 47% < 65%: should NOT nudge
-    const lowRes = evaluateHighWaterCaptureNudge(
-      cid,
-      {},
-      paths,
-      state,
-      { completedCheckpointIdx: 0, ctxPctOverride: 47, ctxTokensOverride: 240000, now: 1000 }
-    );
-    assert.equal(lowRes.step, null);
-
-    // 260k >= 255k (85% of 300k) even though 51% < 65%: MUST nudge once (slot was not burned above)
-    const hitRes = evaluateHighWaterCaptureNudge(
-      cid,
-      {},
-      paths,
-      state,
-      { completedCheckpointIdx: 0, ctxPctOverride: 51, ctxTokensOverride: 260000, now: 2000 }
-    );
-    assert.match(hitRes.step?.systemMessage?.systemMessage || '', /260k tok.*300k cap/i);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('scanTailHandoffSignals strips hallucinated <SYSTEM_MESSAGE> tails from PLANNER_RESPONSE before storing assistant anchor', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-charter-eos-'));
-  try {
-    const transcriptPath = path.join(tmp, 'transcript.jsonl');
-    const lines = [
-      JSON.stringify({
-        step_index: 10,
-        source: 'MODEL',
-        type: 'PLANNER_RESPONSE',
-        content: REAL_LEAK_SAMPLE,
-      }),
-      JSON.stringify({
-        step_index: 11,
-        source: 'USER_EXPLICIT',
-        type: 'USER_INPUT',
-        content: '<USER_REQUEST>\n确认\n</USER_REQUEST>',
-      }),
-    ];
-    fs.writeFileSync(transcriptPath, `${lines.join('\n')}\n`, 'utf8');
-    const res = scanTailHandoffSignals(transcriptPath);
-    assert.ok(res.lastSubstantiveAssistant);
-    assert.equal(res.lastSubstantiveAssistant.text.includes('<SYSTEM_MESSAGE>'), false);
-    assert.equal(res.lastSubstantiveAssistant.text.includes('17357'), false);
-    assert.match(res.lastSubstantiveAssistant.text, /主干合并、推送、部署与守护进程重启已成功/);
-    assert.equal(res.lastSubstantiveUser?.text, '确认');
-    assert.equal('decisions' in res, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -136,7 +136,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactHighWaterTokens: 0,
   autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-  // Compaction Handoff, Conversation Memory & Deterministic Locks
+  // Compaction Handoff, Unified Memory/Rules Tree & Deterministic Locks (legacy boolean keys retained for v3 compatibility)
   anchorsMode: 'semi',
   conversationMemoryEnabled: true,
   learnFromCorrectionsEnabled: true,
@@ -145,7 +145,6 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   fleetDelegationEnabled: true,
   fastIoRulesEnabled: true,
   fleetVerifyMode: 'semi',
-  // Minimal Maintenance & Evolution
   maintenanceDigestEnabled: true,
   // Appearance & Motion
   motionLevel: 'full',
