@@ -3,35 +3,20 @@
  * (`docs-site/.vitepress/dist`), mounted under `/agy-studio/` with `cleanUrls: true`.
  */
 import fs from 'node:fs';
+import { listenLocal, respond, serveFile } from './harness-common.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const DEFAULT_DIST_DIR = path.resolve(REPO_ROOT, 'docs-site', '.vitepress', 'dist');
+const DEFAULT_DIST_DIR = fileURLToPath(new URL('../../docs-site/.vitepress/dist', import.meta.url));
 const BASE_PATH = '/agy-studio';
 
 const MIME_TYPES = Object.freeze({
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ttf': 'font/ttf',
-  '.json': 'application/json; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.wasm': 'application/wasm',
+  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
+  '.json': 'application/json; charset=utf-8', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8', '.wasm': 'application/wasm',
 });
 
 function getContentType(filePath) {
@@ -40,11 +25,7 @@ function getContentType(filePath) {
 }
 
 function statSafe(targetPath) {
-  try {
-    return fs.statSync(targetPath);
-  } catch {
-    return null;
-  }
+  try { return fs.statSync(targetPath); } catch { return null; }
 }
 
 function isWithinDir(targetPath, rootDir) {
@@ -60,69 +41,27 @@ function isWithinDir(targetPath, rootDir) {
 export function resolveDocsRequestPath(pathname, distDir, distReal = '') {
   const raw = String(pathname || '');
   let decoded;
-  try {
-    decoded = decodeURIComponent(raw);
-  } catch {
-    return { ok: false, status: 400, error: 'bad_request' };
-  }
-  if (decoded.includes('\0') || decoded.includes('\\')) {
-    return { ok: false, status: 400, error: 'invalid_path' };
-  }
-  if (decoded === BASE_PATH) {
-    return { ok: false, status: 302, redirect: `${BASE_PATH}/` };
-  }
-  if (!decoded.startsWith(`${BASE_PATH}/`)) {
-    return { ok: false, status: 404, error: 'not_found' };
-  }
-
-  const rawRel = decoded.slice(BASE_PATH.length + 1);
-  const rawSegments = rawRel.split('/');
-  if (rawSegments.some((seg) => seg === '..')) {
-    return { ok: false, status: 403, error: 'forbidden' };
-  }
-
+  try { decoded = decodeURIComponent(raw); } catch { return { ok: false, status: 400, error: 'bad_request' }; }
+  if (decoded.includes('\0') || decoded.includes('\\')) return { ok: false, status: 400, error: 'invalid_path' };
+  if (decoded === BASE_PATH) return { ok: false, status: 302, redirect: `${BASE_PATH}/` };
+  if (!decoded.startsWith(`${BASE_PATH}/`)) return { ok: false, status: 404, error: 'not_found' };
+  const rawRel = decoded.slice(BASE_PATH.length + 1), rawSegments = rawRel.split('/');
+  if (rawSegments.some((seg) => seg === '..')) return { ok: false, status: 403, error: 'forbidden' };
   const endsWithSlash = rawRel === '' || rawRel.endsWith('/');
   const cleanSegments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
-  const distResolved = path.resolve(distDir);
-  const effectiveReal = distReal || fs.realpathSync(distResolved);
-
-  let candidates;
-  if (cleanSegments.length === 0) {
-    candidates = ['index.html'];
-  } else if (endsWithSlash) {
-    const joined = path.join(...cleanSegments);
-    candidates = [path.join(joined, 'index.html'), `${joined}.html`];
-  } else {
-    const joined = path.join(...cleanSegments);
-    candidates = [joined, `${joined}.html`, path.join(joined, 'index.html')];
-  }
-
+  const distResolved = path.resolve(distDir), effectiveReal = distReal || fs.realpathSync(distResolved);
+  const joined = path.join(...cleanSegments), index = path.join(joined, 'index.html'), html = `${joined}.html`;
+  const candidates = !cleanSegments.length ? [index] : endsWithSlash ? [index, html] : [joined, html, index];
   for (const relCandidate of candidates) {
     const absPath = path.resolve(distResolved, relCandidate);
-    if (!isWithinDir(absPath, distResolved)) {
-      return { ok: false, status: 403, error: 'forbidden' };
-    }
+    if (!isWithinDir(absPath, distResolved)) return { ok: false, status: 403, error: 'forbidden' };
     const st = statSafe(absPath);
     if (!st || !st.isFile()) continue;
-
     let realFile;
-    try {
-      realFile = fs.realpathSync(absPath);
-    } catch {
-      continue;
-    }
-    if (!isWithinDir(realFile, effectiveReal)) {
-      return { ok: false, status: 403, error: 'forbidden' };
-    }
-    return {
-      ok: true,
-      status: 200,
-      filePath: realFile,
-      size: st.size,
-      contentType: getContentType(realFile),
-    };
+    try { realFile = fs.realpathSync(absPath); } catch { continue; }
+    if (!isWithinDir(realFile, effectiveReal)) return { ok: false, status: 403, error: 'forbidden' };
+    return { ok: true, status: 200, filePath: realFile, size: st.size, contentType: getContentType(realFile) };
   }
-
   return { ok: false, status: 404, error: 'not_found' };
 }
 
@@ -135,110 +74,26 @@ export function resolveDocsRequestPath(pathname, distDir, distReal = '') {
 export async function startDocsHarnessServer(opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
   const distDir = path.resolve(options.distDir || DEFAULT_DIST_DIR);
-  const distStat = statSafe(distDir);
-  const indexStat = statSafe(path.join(distDir, 'index.html'));
-  const hasDist = Boolean(distStat && distStat.isDirectory() && indexStat && indexStat.isFile());
-
-  if (!hasDist) {
-    if (options.required) {
-      throw new Error(
-        `Docs site dist not found at ${distDir}. Run: npm --prefix docs-site ci && npm --prefix docs-site run build`
-      );
-    }
-    return {
-      baseUrl: '',
-      distDir,
-      skipped: true,
-      skipReason: 'docs-site/.vitepress/dist not built',
-      close: async () => {},
-    };
+  if (!statSafe(path.join(distDir, 'index.html'))?.isFile()) {
+    if (options.required) throw new Error(`Docs site dist not found at ${distDir}. Run: npm --prefix docs-site ci && npm --prefix docs-site run build`);
+    return { baseUrl: '', distDir, skipped: true, skipReason: 'docs-site/.vitepress/dist not built', close: async () => {} };
   }
-
   const distReal = fs.realpathSync(distDir);
-
   const server = http.createServer((req, res) => {
     const method = String(req.method || 'GET').toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, {
-        Allow: 'GET, HEAD',
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end('Method Not Allowed');
-      return;
-    }
-
+    if (!['GET', 'HEAD'].includes(method)) return respond(res, 405, 'Method Not Allowed', undefined, { Allow: 'GET, HEAD' });
     let url;
-    try {
-      url = new URL(req.url || '/', 'http://127.0.0.1');
-    } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end('Bad Request');
-      return;
+    try { url = new URL(req.url || '/', 'http://127.0.0.1'); }
+    catch { return respond(res, 400, 'Bad Request'); }
+    const file = resolveDocsRequestPath(url.pathname, distDir, distReal);
+    if (file.ok) return serveFile(req, res, file);
+    if (file.redirect) {
+      res.writeHead(302, { Location: file.redirect + url.search, 'Cache-Control': 'no-store' });
+      return res.end();
     }
-
-    const resolved = resolveDocsRequestPath(url.pathname, distDir, distReal);
-    if (!resolved.ok) {
-      if (resolved.status === 302 && resolved.redirect) {
-        res.writeHead(302, {
-          Location: `${resolved.redirect}${url.search || ''}`,
-          'Cache-Control': 'no-store',
-        });
-        res.end();
-        return;
-      }
-      const status = resolved.status || 404;
-      const body = status === 403 ? 'Forbidden' : status === 400 ? 'Bad Request' : 'Not Found';
-      res.writeHead(status, {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      if (method === 'HEAD') res.end();
-      else res.end(body);
-      return;
-    }
-
-    res.writeHead(200, {
-      'Content-Type': resolved.contentType,
-      'Content-Length': resolved.size,
-      'Cache-Control': 'no-store',
-    });
-    if (method === 'HEAD') {
-      res.end();
-      return;
-    }
-    const stream = fs.createReadStream(resolved.filePath);
-    stream.on('error', () => {
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-      }
-      res.end();
-    });
-    stream.pipe(res);
+    const body = file.status === 403 ? 'Forbidden' : file.status === 400 ? 'Bad Request' : 'Not Found';
+    respond(res, file.status || 404, method === 'HEAD' ? undefined : body);
   });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-
-  const addr = server.address();
-  const port = typeof addr === 'object' && addr ? addr.port : 0;
-
-  return {
-    baseUrl: `http://127.0.0.1:${port}${BASE_PATH}`,
-    distDir,
-    skipped: false,
-    async close() {
-      if (typeof server.closeAllConnections === 'function') {
-        try {
-          server.closeAllConnections();
-        } catch {}
-      }
-      await new Promise((resolve) => server.close(() => resolve()));
-    },
-  };
+  const { baseUrl, close } = await listenLocal(server, BASE_PATH);
+  return { baseUrl, close, distDir, skipped: false };
 }
