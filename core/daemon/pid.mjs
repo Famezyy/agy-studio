@@ -229,12 +229,21 @@ export function startStopSignalWatcher({
     checkStopSignal({ stopFile, pidFile, onStop });
   };
 
+  const closeWatcher = () => {
+    try {
+      watcher?.close();
+    } catch {}
+    watcher = null;
+  };
+
   try {
     watcher = fs.watch(stateDir, (_eventType, filename) => {
       if (!filename || String(filename).toLowerCase() === targetName) {
         check();
       }
     });
+    // A watch can fail after setup. Keep polling for stop requests in that case.
+    watcher.on('error', closeWatcher);
     watcher.unref?.();
   } catch {}
 
@@ -245,12 +254,7 @@ export function startStopSignalWatcher({
     stop() {
       stopped = true;
       clearInterval(interval);
-      if (watcher) {
-        try {
-          watcher.close();
-        } catch {}
-        watcher = null;
-      }
+      closeWatcher();
     }
   };
 }

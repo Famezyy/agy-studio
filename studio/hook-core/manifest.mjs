@@ -11,7 +11,27 @@ export * from './repo-profile.mjs';`,
     {
       output: 'hooks/lib/core.gen.mjs',
       entry: `export * from './git-workflow-core.mjs';
-export * from './shell-parser.mjs';`,
+export {
+  ENV_ASSIGNMENT_RE,
+  expandHome,
+  splitShellSegmentsWithOffsets,
+  splitShellSegmentsWithOps,
+  splitShellSegments,
+  stripUnquotedGroupDelimiters,
+  tokenizeSegment,
+  isGitBinary,
+  parseCommandWrapper,
+  extractInlineShellString,
+  resolveDirectoryChange,
+  extractGitInvocationsDetailed,
+  extractGitInvocations,
+  extractWriteRedirectTargets,
+  getShellSegmentWriteInfo,
+  parseSshInvocation,
+  extractSshRemoteCommand,
+  extractCommandSubstitutions,
+  stripAndExtractHeredocs,
+} from './shell-parser.mjs';`,
     },
   ],
   'maga-anchors': [{
@@ -33,19 +53,22 @@ export { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
 export { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 export { sha1Short } from './cid.mjs';
 export { readJsonSafe } from './fs-atomic.mjs';
-export { parseProtoFieldsLast } from './proto-wire.mjs';`,
+export { parseProtoFieldsLast } from './proto-wire.mjs';
+export {
+  ENV_ASSIGNMENT_RE, parseGitArguments, resolveCdTarget, resolveDirectoryChange, scanBalancedDollarParen,
+  splitTopStatements, splitPipelineStages, splitShellSegmentsWithOffsets, tokenizeSimpleShell,
+} from './shell-parser.mjs';
+export {
+  MAX_UNWRAP_DEPTH, REDIRECT_OPERATOR_RE, REDIRECT_TOKEN_RE, SHELL_ASSIGN_RE, extractRemoteSubcommands,
+  extractBinBase, stripShellWrappers, inlineShellCommand, remoteExecCommand, shellHereInputs, skipOptions,
+} from './shell-remote.mjs';`,
   }],
-  'maga-codex': [
-    {
-      output: 'mcp/lib/core.gen.mjs',
-      entry: `export * from './codex-core.mjs';
-export * from './codex-process.mjs';`,
-    },
-    {
-      output: 'mcp/lib/warm-core.gen.mjs',
-      entry: `export { computeCodexConfigFingerprint, createCodexAppPool, normalizeAppServerTokenUsage } from './codex-app-client.mjs';
+  'maga-codex': [{
+    output: 'mcp/lib/core.gen.mjs',
+    entry: `export * from './codex-core.mjs';
+export * from './codex-process.mjs';
+export { computeCodexConfigFingerprint, createCodexAppPool, normalizeAppServerTokenUsage } from './codex-app-client.mjs';
 export { acquireWorktreeLease } from './codex-lease.mjs';
 export { createCodexMcpIpcClient, resolveCodexMcpIpcPaths } from './codex-ipc.mjs';`,
-    },
-  ],
+  }],
 });

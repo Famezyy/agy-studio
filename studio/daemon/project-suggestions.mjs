@@ -304,7 +304,7 @@ export async function collectProjectBriefAsync(
     if (typeof opts.readWorkspaceStatus === 'function') {
       wsStatus = await opts.readWorkspaceStatus(absDir, { force: false, convWtDir }).catch(() => null);
     } else {
-      const { readProjectWorkspaceStatusAsync } = await import('../../core/daemon/overview-skills.mjs');
+      const { readProjectWorkspaceStatusAsync } = await import('../../core/daemon/project-workspace.mjs');
       wsStatus = await readProjectWorkspaceStatusAsync(absDir, { force: false, convWtDir }).catch(() => null);
     }
   }

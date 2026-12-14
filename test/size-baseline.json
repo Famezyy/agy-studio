@@ -13,7 +13,7 @@
   "cssImportantMax": 2500,
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
-  "daemonCrossImportEdgeMax": 87,
+  "daemonCrossImportEdgeMax": 80,
   "legacyUserSrcLinesMax": 28241,
   "legacyUserSrcFilesMax": 38,
   "bundleBytesMax": {

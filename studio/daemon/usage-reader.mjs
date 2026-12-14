@@ -3,7 +3,7 @@
  * Opens idle databases with immutable=1 so SQLite never leaves stray -wal/-shm sidecar files.
  */
 import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { parsePbMap, readVarintAt as readVarint } from './lib/proto-wire.mjs';
+import { parsePbMap, readVarintAt as readVarint } from '../../core/shared/proto-wire.mjs';
 
 const MIN_USAGE_EPOCH_S = 1577836800; // 2020-01-01T00:00:00Z
 const isValidEpochSec = (v) => Number.isSafeInteger(v) && v >= MIN_USAGE_EPOCH_S && v < 4e9;

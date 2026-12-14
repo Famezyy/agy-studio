@@ -8,12 +8,14 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { HOME, STATE_DIR, STUDIO_PREFS_FILE, ANTIGRAVITY_BRAIN_DIR, NATIVE_PROJECTS_DIR } from '../shared/state-paths.mjs';
+export { HOME, STATE_DIR, STUDIO_PREFS_FILE, ANTIGRAVITY_BRAIN_DIR, NATIVE_PROJECTS_DIR };
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const CORE_DIR = path.resolve(__dirname, '..');
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
-export const HOME = os.homedir();
 
 /* Optional built-in node:sqlite (Node >= 22.5 / unflagged in >= 22.13) */
 let loadedDatabaseSync = null;
@@ -35,9 +37,6 @@ export function resolveArgValue(flag) {
   return null;
 }
 
-export const STATE_DIR = path.resolve(
-  process.env.ANTI_CLAUDE_STATE_DIR || path.join(HOME, '.gemini', 'antigravity', 'anti-claude')
-);
 export const USER_DIR = path.resolve(
   resolveArgValue('--user-dir') || process.env.ANTI_CLAUDE_USER_DIR || path.join(STATE_DIR, 'user')
 );
@@ -47,7 +46,6 @@ export const DAEMON_LOG_FILE = path.join(STATE_DIR, 'daemon.log');
 export const WIN_DAEMON_META_FILE = path.join(STATE_DIR, 'win-daemon-meta.json');
 export const RELAUNCH_INTENT_FILE = path.join(STATE_DIR, 'relaunch-intent.json');
 export const UI_PREFS_FILE = path.join(STATE_DIR, 'ui-prefs.json');
-export const STUDIO_PREFS_FILE = path.join(STATE_DIR, 'studio-prefs.json');
 export const DAEMON_OPTIONS_FILE = path.join(STATE_DIR, 'daemon-options.json');
 export const PENDING_HOST_SEED_FILE = path.join(STATE_DIR, 'pending-host-seed.json');
 export const QUOTA_STATE_FILE = path.join(STATE_DIR, 'quota-state.json');
@@ -57,9 +55,6 @@ export const GIT_WORKFLOW_POLICY_FILE = path.join(STATE_DIR, 'git-workflow-polic
 export const GIT_WORKFLOW_EVENTS_FILE = path.join(STATE_DIR, 'git-workflow-events.json');
 export const PROJECT_SUGGESTIONS_CONFIG_FILE = path.join(STATE_DIR, 'project-suggestions-config.json');
 export const PROJECT_SUGGESTIONS_CACHE_DIR = path.join(STATE_DIR, 'project-suggestions-cache');
-export const ANTIGRAVITY_BRAIN_DIR = path.resolve(
-  process.env.ANTI_CLAUDE_BRAIN_DIR || path.join(HOME, '.gemini', 'antigravity', 'brain')
-);
 export const BASE_CONFIG_FILE = path.join(STATE_DIR, 'base', 'config.json');
 export const PROJECTS_REGISTRY_FILE = path.join(STATE_DIR, 'projects-registry.json');
 export const CORE_BASE_CSS_FILE = path.join(CORE_DIR, 'base.css');
@@ -78,9 +73,6 @@ export const PROJECT_META_REL = path.join('.anti-claude', 'project-context.json'
 export const PROJECT_FILES_REL = path.join('.anti-claude', 'files');
 export const SIDECARS_DIR = path.resolve(
   process.env.ANTI_CLAUDE_SIDECARS_DIR || path.join(HOME, '.gemini', 'config', 'sidecars')
-);
-export const NATIVE_PROJECTS_DIR = path.resolve(
-  process.env.ANTI_CLAUDE_NATIVE_PROJECTS_DIR || path.join(HOME, '.gemini', 'config', 'projects')
 );
 export const GLOBAL_SKILLS_DIR = path.resolve(
   process.env.ANTI_CLAUDE_SKILLS_DIR || path.join(HOME, '.gemini', 'config', 'skills')
@@ -433,52 +425,42 @@ export function isUncPath(p) {
   return s.startsWith('\\\\') || s.startsWith('//') || s.startsWith('/mnt/');
 }
 
+export function getDevToolsPortFile() {
+  if (process.platform === 'darwin') {
+    return path.join(HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
+    return path.join(appData, 'Antigravity', 'DevToolsActivePort');
+  }
+  return path.join(HOME, '.config', 'Antigravity', 'DevToolsActivePort');
+}
+
 export function discoverEndpoints() {
   const endpoints = [];
   const defaultConvDir = path.join(HOME, '.gemini', 'antigravity', 'conversations');
 
-  if (process.platform === 'darwin') {
-    endpoints.push({
-      channel: 'darwin',
-      portFile: path.join(HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'),
-      fallbackPort: 9222,
-      conversationsDir: defaultConvDir
-    });
-  } else if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
-    endpoints.push({
-      channel: 'win32',
-      portFile: path.join(appData, 'Antigravity', 'DevToolsActivePort'),
-      fallbackPort: 9222,
-      conversationsDir: defaultConvDir
-    });
-  } else {
-    endpoints.push({
-      channel: 'linux',
-      portFile: path.join(HOME, '.config', 'Antigravity', 'DevToolsActivePort'),
-      fallbackPort: 9222,
-      conversationsDir: defaultConvDir
-    });
-    if (isWsl()) {
-      try {
-        const usersDir = '/mnt/c/Users';
-        if (fs.existsSync(usersDir)) {
-          for (const u of fs.readdirSync(usersDir)) {
-            if (/^(Public|Default|Default User|All Users)$/i.test(u)) continue;
-            const winPort = path.join(usersDir, u, 'AppData', 'Roaming', 'Antigravity', 'DevToolsActivePort');
-            if (fs.existsSync(path.dirname(winPort))) {
-              const winConv = path.join(usersDir, u, '.gemini', 'antigravity', 'conversations');
-              endpoints.push({
-                channel: `wsl:${u}`,
-                portFile: winPort,
-                fallbackPort: 9222,
-                conversationsDir: fs.existsSync(winConv) ? winConv : defaultConvDir
-              });
-            }
+  const channel = ['darwin', 'win32'].includes(process.platform) ? process.platform : 'linux';
+  endpoints.push({ channel, portFile: getDevToolsPortFile(), fallbackPort: 9222, conversationsDir: defaultConvDir });
+  if (channel === 'linux' && isWsl()) {
+    try {
+      const usersDir = '/mnt/c/Users';
+      if (fs.existsSync(usersDir)) {
+        for (const u of fs.readdirSync(usersDir)) {
+          if (/^(Public|Default|Default User|All Users)$/i.test(u)) continue;
+          const winPort = path.join(usersDir, u, 'AppData', 'Roaming', 'Antigravity', 'DevToolsActivePort');
+          if (fs.existsSync(path.dirname(winPort))) {
+            const winConv = path.join(usersDir, u, '.gemini', 'antigravity', 'conversations');
+            endpoints.push({
+              channel: `wsl:${u}`,
+              portFile: winPort,
+              fallbackPort: 9222,
+              conversationsDir: fs.existsSync(winConv) ? winConv : defaultConvDir
+            });
           }
         }
-      } catch {}
-    }
+      }
+    } catch {}
   }
   return endpoints;
 }

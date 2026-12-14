@@ -24,7 +24,7 @@ const {
   evaluateHostContractReport,
 } = contractsMod;
 const tripwireMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'host-tripwire.mjs')).href);
-const protoMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'lib', 'proto-wire.mjs')).href);
+const protoMod = await import(pathToFileURL(path.join(REPO, 'core', 'shared', 'proto-wire.mjs')).href);
 const acRunnerMod = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'auto-compact-runner.mjs')).href);
 
 const {

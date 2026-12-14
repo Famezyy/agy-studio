@@ -3,6 +3,7 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { isSafeNonTurboPreset, isTurboPreset } from '../../shared/protocol.mjs';
+import { normalizeStepStatus as normalizeSharedStepStatus } from '../../shared/step-normalize.mjs';
 export { isSafeNonTurboPreset, isTurboPreset };
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -638,25 +639,18 @@ export function normalizeRunStatus(status) {
   return { label: s || '未知', tone: 'neutral' };
 }
 
-const UI_NUM_STEP_STATUS = {
-  1: ['QUEUED', 'neutral'],
-  2: ['RUNNING', 'info'],
-  3: ['DONE', 'ok'],
-  4: ['ERROR', 'danger'],
-  5: ['CLEARED', 'neutral'],
-  6: ['CANCELED', 'warn'],
-  7: ['ERROR', 'danger'],
-  8: ['WAITING', 'warn'],
-};
-const UI_STR_STEP_TONE = { DONE: 'ok', RUNNING: 'info', ERROR: 'danger' };
+const STEP_TONES = { DONE: 'ok', RUNNING: 'info', ERROR: 'danger' };
 
 export function normalizeStepStatus(status) {
-  if (typeof status === 'number' && Object.hasOwn(UI_NUM_STEP_STATUS, status)) {
-    const [label, tone] = UI_NUM_STEP_STATUS[status];
-    return { label, tone };
-  }
-  const s = String(status || '').toUpperCase();
-  return { label: s || 'STEP', tone: Object.hasOwn(UI_STR_STEP_TONE, s) ? UI_STR_STEP_TONE[s] : 'neutral' };
+  const numeric = typeof status === 'number';
+  const label = numeric
+    ? normalizeSharedStepStatus(status, String(status || 'STEP').toUpperCase())
+    : normalizeSharedStepStatus(String(status || 'STEP')) || 'STEP';
+  // The timeline distinguishes queued and waiting steps from the shared pending/running states.
+  if (status === 8) return { label: 'WAITING', tone: 'warn' };
+  if (numeric && label === 'PENDING') return { label: 'QUEUED', tone: 'neutral' };
+  if (numeric && label === 'CANCELED') return { label, tone: 'warn' };
+  return { label, tone: Object.hasOwn(STEP_TONES, label) ? STEP_TONES[label] : 'neutral' };
 }
 
 export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activeStepIndices = null } = {}) {

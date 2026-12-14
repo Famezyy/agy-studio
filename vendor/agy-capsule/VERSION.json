@@ -10,7 +10,6 @@
     "model_picker.mjs",
     "motion_themes.mjs",
     "sqlite_cache.mjs",
-    "ui.mjs",
     "usage_history.mjs"
   ]
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { GLOBAL_AGENTS_DIR, GLOBAL_SKILLS_DIR, HOME, copyPathRecursiveSync } from '../../env.mjs';
-import { createLocalAgent, createLocalSkill, sanitizeSkillFolderName } from '../../overview-skills.mjs';
+import { createLocalAgent, createLocalSkill, sanitizeSkillFolderName } from '../../overview-catalog.mjs';
 import {
   isPathInsideDir, normalizePathForCompare, openExternalUrl, pickLocalFilesNative, pickLocalFolderNative,
   resolveLocalProjectDir, revealLocalPath,

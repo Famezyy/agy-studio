@@ -1,5 +1,5 @@
 import { attachedTargets } from '../env.mjs';
-import { invalidateProjectWorkspaceCache } from '../overview-skills.mjs';
+import { invalidateProjectWorkspaceCache } from '../project-workspace.mjs';
 import { getBundleHash, rebuildBundleIfNeeded } from '../prefs-bundle.mjs';
 import { invalidateWorktreeListCache } from '../worktrees.mjs';
 

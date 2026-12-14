@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { NATIVE_PROJECTS_DIR } from '../../env.mjs';
-import { readProjectWorkspaceStatusAsync } from '../../overview-skills.mjs';
+import { readProjectWorkspaceStatusAsync } from '../../project-workspace.mjs';
 import {
   deleteProjectScheduledTask,
   isPathInsideDir,

@@ -9,11 +9,11 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { createPresentation } from '../vendor/agy-capsule/ui.mjs';
 import { writeAtomicUtf8 } from '../core/daemon/env.mjs';
 import { syncStudioPrefsConfigSha } from '../core/daemon/prefs-bundle.mjs';
 import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
+import { CAPSULE_LABELS } from './shared/capsule-labels.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from './shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -196,21 +196,6 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
   ]);
 
   const prefs = loadUserCapsulePrefs();
-  const presentation = createPresentation();
-  const pickDict = (lang) => {
-    const d = presentation.dictionaries[lang] || presentation.dictionaries.en;
-    return {
-      modelEffortPicker: d.modelEffortPicker,
-      effortLevel: d.effortLevel,
-      modelPickerUnconfirmed: d.modelPickerUnconfirmed,
-      effortBarOptions: d.effortBarOptions,
-    };
-  };
-  const labelsByLang = {
-    en: pickDict('en'),
-    'zh-CN': pickDict('zh-CN'),
-  };
-
   const shadowCss = buildPickerShadowCss({
     effortBarCss: EFFORT_BAR_CSS,
     agentEntryCss: AGENT_ENTRY_CSS,
@@ -239,7 +224,7 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
     '(function() {',
     `const __STUDIO_DEFAULT_PREFS__ = ${JSON.stringify(DEFAULT_PREFS)};`,
     `const __STUDIO_PREFS__ = ${JSON.stringify(prefs)};`,
-    `const __STUDIO_LABELS__ = ${JSON.stringify(labelsByLang)};`,
+    `const __STUDIO_LABELS__ = ${JSON.stringify(CAPSULE_LABELS)};`,
     `const __PICKER_SHADOW_CSS__ = ${JSON.stringify(shadowCss)};`,
     coreIife,
     '})();',

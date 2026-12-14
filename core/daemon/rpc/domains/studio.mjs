@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { PENDING_HOST_SEED_FILE } from '../../env.mjs';
-import { collectOverviewSnapshotAsync } from '../../overview-skills.mjs';
+import { collectOverviewSnapshotAsync } from '../../overview-catalog.mjs';
 import { loadStudioPrefs, saveStudioPrefsAsync, saveUiPrefsAsync } from '../../prefs-bundle.mjs';
 import { defineRpc, defineServiceRpc } from '../registry.mjs';
 

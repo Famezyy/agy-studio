@@ -1,4 +1,4 @@
-import { readGitCommitDetailAsync } from '../../overview-skills.mjs';
+import { readGitCommitDetailAsync } from '../../project-workspace.mjs';
 import { handleWorktreeRpc } from '../../worktrees.mjs';
 import { handleGitWorkflowRpc } from '../../../../studio/daemon/git-workflow-service.mjs';
 import { defineRpc, defineServiceRpc } from '../registry.mjs';

@@ -1,4 +1,4 @@
-// @generated from core/shared@86789f3f0143872d346f987e17334c067c1c14fe DO NOT EDIT
+// @generated from core/shared@fe9418335cb2dc1bcf34c9ceb14e1c267f90f068 DO NOT EDIT
 // core/shared/git-workflow-core.mjs
 import { execFileSync } from "node:child_process";
 import fs2 from "node:fs";
@@ -173,25 +173,6 @@ var GIT_GLOBAL_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--super-prefix",
   "--config-env"
 ]);
-var GIT_GLOBAL_BOOL_FLAGS = /* @__PURE__ */ new Set([
-  "--no-pager",
-  "-p",
-  "--paginate",
-  "--bare",
-  "--literal-pathspecs",
-  "-P",
-  "--glob-pathspecs",
-  "--noglob-pathspecs",
-  "--icase-pathspecs",
-  "--no-replace-objects",
-  "--no-lazy-fetch",
-  "--no-optional-locks",
-  "--no-advice",
-  "-h",
-  "--help",
-  "-v",
-  "--version"
-]);
 var SHELL_MUTATING_BINS = /* @__PURE__ */ new Set([
   "tee",
   "rm",
@@ -244,145 +225,71 @@ function stripWinExeSuffix(name, platform = process.platform) {
 }
 var INLINE_SCRIPT_RUNNERS = /* @__PURE__ */ new Set(["node", "bun", "deno", "python", "python3", "ruby", "perl", "osascript"]);
 var INLINE_WRITE_HINT_RE = /\b(?:open\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wa+x]|write|writeFile|writeFileSync|write_text|write_bytes|appendFile|appendFileSync|createWriteStream|dump|unlink|unlinkSync|rm|rmSync|rmdir|rmtree|rename|renameSync|replace|copyFile|copyFileSync|copy2|move|chmod|chmodSync|truncate|truncateSync|mkdir|mkdirSync)\b/i;
-function expandHome(inputPath) {
+function expandHome(inputPath, homeDir) {
   if (!inputPath || typeof inputPath !== "string") return inputPath;
-  if (inputPath === "~") return os.homedir();
+  if (inputPath === "~") return homeDir ?? os.homedir();
   if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
-    return path2.join(os.homedir(), inputPath.slice(2));
+    return path2.join(homeDir ?? os.homedir(), inputPath.slice(2));
   }
   return inputPath;
 }
-function splitShellSegmentsWithOffsets(commandLine, platform = process.platform) {
+function splitShellSegmentsWithOffsets(commandLine, platform = process.platform, mode = "workflow") {
   if (!commandLine || typeof commandLine !== "string") return [];
-  const isWin = platform === "win32";
+  const escape = platform === "win32" ? "`" : "\\";
+  const workflow = mode === "workflow";
+  const evidence = mode === "evidence";
+  const spans = mode === "statements" || mode === "pipeline";
   const segments = [];
-  let buf = "";
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let prevWasUnescapedGt = false;
-  let sepBefore = "";
-  let segStart = 0;
-  const flush = (sepAfter = "", rawEnd = commandLine.length) => {
-    const trimmed = buf.trim();
-    if (trimmed) {
-      segments.push({ text: trimmed, sepBefore, sepAfter, start: segStart, end: rawEnd });
-    }
-    buf = "";
+  let start = 0, sepBefore = "", quote = "", commentAt = -1;
+  function flush(end, sepAfter, width = sepAfter.length) {
+    const raw = commandLine.slice(start, commentAt < 0 ? end : commentAt);
+    const text = spans ? raw : raw.trim();
+    if (text || spans || evidence && sepAfter) segments.push({ text, sepBefore, sepAfter, start, end });
+    start = end + width;
     sepBefore = sepAfter;
-    segStart = rawEnd;
-  };
-  for (let i = 0; i < commandLine.length; i += 1) {
-    const ch = commandLine[i];
-    const next = commandLine[i + 1];
-    const wasUnescapedGt = prevWasUnescapedGt;
-    prevWasUnescapedGt = false;
-    if (escaped) {
-      buf += ch;
-      escaped = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      buf += ch;
-      continue;
-    }
-    if (inDouble) {
-      if (!isWin && ch === "\\") {
-        if (next === "\r" && commandLine[i + 2] === "\n") {
-          buf += "\\\r\n";
-          i += 2;
-          continue;
-        }
-        escaped = true;
-        buf += ch;
-        continue;
-      }
-      if (isWin && ch === "`") {
-        escaped = true;
-        buf += ch;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
-      buf += ch;
-      continue;
-    }
-    if (!isWin && ch === "\\") {
-      if (next === "\r" && commandLine[i + 2] === "\n") {
-        buf += "\\\r\n";
-        i += 2;
-        continue;
-      }
-      escaped = true;
-      buf += ch;
-      continue;
-    }
-    if (isWin && ch === "`") {
-      escaped = true;
-      buf += ch;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      buf += ch;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      buf += ch;
-      continue;
-    }
-    if (ch === "#") {
-      const prev = i > 0 ? commandLine[i - 1] : "";
-      if (i === 0 || /[\s;|&()\n\r]/.test(prev)) {
-        while (i + 1 < commandLine.length && commandLine[i + 1] !== "\n" && commandLine[i + 1] !== "\r") {
-          i += 1;
-        }
-        continue;
-      }
-    }
-    if (ch === ";" || ch === "\n" || ch === "\r") {
-      flush(";", i);
-      segStart = i + 1;
-      continue;
-    }
-    if (ch === "&") {
-      if (next === "&") {
-        flush("&&", i);
-        i += 1;
-        segStart = i + 1;
-        continue;
-      }
-      const prev = i > 0 ? commandLine[i - 1] : "";
-      if (prev !== ">" && prev !== "<" && next !== ">") {
-        flush("&", i);
-        segStart = i + 1;
-        continue;
-      }
-    }
-    if (ch === "|") {
-      if (wasUnescapedGt) {
-        buf += ch;
-        continue;
-      }
-      if (next === "|") {
-        flush("||", i);
-        i += 1;
-        segStart = i + 1;
-      } else if (next === "&") {
-        flush("|", i);
-        i += 1;
-        segStart = i + 1;
-      } else {
-        flush("|", i);
-        segStart = i + 1;
-      }
-      continue;
-    }
-    if (ch === ">") prevWasUnescapedGt = true;
-    buf += ch;
+    commentAt = -1;
   }
-  flush("", commandLine.length);
+  for (let i = 0; i < commandLine.length; i += 1) {
+    const ch = commandLine[i], next = commandLine[i + 1], prev = commandLine[i - 1];
+    if (ch === escape && quote !== "'") {
+      i += workflow && escape === "\\" && next === "\r" && commandLine[i + 2] === "\n" ? 2 : 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (workflow && ch === "#" && (!i || /[\s;|&()]/.test(prev))) {
+      commentAt = i;
+      while (i + 1 < commandLine.length && !/[\r\n]/.test(commandLine[i + 1])) i += 1;
+      continue;
+    }
+    if (mode === "pipeline") {
+      if (ch === "|") flush(i, "|");
+      continue;
+    }
+    if (mode === "landing" && "(){}".includes(ch)) {
+      flush(i, ch);
+    } else if (ch === ";" || ch === "\n" || !evidence && ch === "\r") {
+      flush(i, ";");
+    } else if ((ch === "&" || ch === "|") && next === ch) {
+      flush(i, ch + ch);
+      i += 1;
+    } else if (mode !== "statements") {
+      if (workflow && ch === ">" && next === "|") i += 1;
+      else if (ch === "&" && prev !== ">" && (evidence || prev !== "<") && next !== ">") flush(i, "&");
+      else if (ch === "|") {
+        const combined = workflow && next === "&";
+        flush(i, "|", combined ? 2 : 1);
+        if (combined) i += 1;
+      }
+    }
+  }
+  flush(commandLine.length, "");
   return segments;
 }
 function splitShellSegmentsWithOps(commandLine, platform = process.platform) {
@@ -478,7 +385,7 @@ function tryExpandDollar(segment, idx, shellVars) {
   if (!shellVars.has(name)) return null;
   return { value: shellVars.get(name), nextIndex: end - 1 };
 }
-function tokenizeSegment(segment, shellVars = null, platform = process.platform) {
+function tokenizeSegment(segment, shellVars = null, platform = process.platform, literal = false) {
   if (!segment || typeof segment !== "string") return [];
   const isWin = platform === "win32";
   const tokens = [];
@@ -514,11 +421,11 @@ function tokenizeSegment(segment, shellVars = null, platform = process.platform)
     if (inDouble) {
       if (!isWin && ch === "\\") {
         const next = segment[i + 1];
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+        if (next === '"' || next === "\\" || next === "$" || next === "`" || literal && next === "\n") {
           escaped = true;
         } else if (next === "\n") {
           i += 1;
-        } else if (next === "\r" && segment[i + 2] === "\n") {
+        } else if (!literal && next === "\r" && segment[i + 2] === "\n") {
           i += 2;
         } else {
           current += ch;
@@ -528,7 +435,7 @@ function tokenizeSegment(segment, shellVars = null, platform = process.platform)
       }
       if (isWin && ch === "`") {
         const next = segment[i + 1];
-        if (next === '"' || next === "`" || next === "$") {
+        if (literal && next || next === '"' || next === "`" || next === "$") {
           escaped = true;
         } else {
           current += ch;
@@ -554,11 +461,11 @@ function tokenizeSegment(segment, shellVars = null, platform = process.platform)
       continue;
     }
     if (!isWin && ch === "\\") {
-      if (segment[i + 1] === "\n") {
+      if (!literal && segment[i + 1] === "\n") {
         i += 1;
         continue;
       }
-      if (segment[i + 1] === "\r" && segment[i + 2] === "\n") {
+      if (!literal && segment[i + 1] === "\r" && segment[i + 2] === "\n") {
         i += 2;
         continue;
       }
@@ -741,12 +648,32 @@ function extractInlineShellString(cmdTokens, platform = process.platform) {
   }
   return "";
 }
-function resolveDirectoryChange(cmdTokens, currentDir, prevDir, { platform = process.platform, expandTarget = expandHome } = {}) {
+function resolveDirectoryChange(cmdTokens, currentDir, prevDir, { platform = process.platform, expandTarget = expandHome, landing = false } = {}) {
   if (!Array.isArray(cmdTokens) || cmdTokens.length === 0) return null;
   const isWin = platform === "win32";
   const cmdHeadLower = isWin ? String(cmdTokens[0] || "").toLowerCase() : String(cmdTokens[0] || "");
-  const isDirCmd = cmdHeadLower === "cd" || isWin && (cmdHeadLower === "set-location" || cmdHeadLower === "sl" || cmdHeadLower === "chdir" || cmdHeadLower === "push-location" || cmdHeadLower === "pushd");
+  const isDirCmd = cmdHeadLower === "cd" || landing && cmdHeadLower === "pushd" || isWin && (cmdHeadLower === "set-location" || cmdHeadLower === "sl" || cmdHeadLower === "chdir" || cmdHeadLower === "push-location" || cmdHeadLower === "pushd");
   if (!isDirCmd) return null;
+  if (landing) {
+    let target = "";
+    for (let i = 1; i < cmdTokens.length; i += 1) {
+      const arg = cmdTokens[i];
+      if (arg === "--" && i + 1 < cmdTokens.length) {
+        target = cmdTokens[i + 1];
+        break;
+      }
+      if (isWin && /^-(?:literal)?path:/i.test(arg)) {
+        target = arg.slice(arg.indexOf(":") + 1);
+        break;
+      }
+      if (isWin && /^\/d$/i.test(arg)) continue;
+      if (!arg.startsWith("-")) {
+        target = arg;
+        break;
+      }
+    }
+    return { nextDir: resolveCdTarget(currentDir, target, platform), prevDir: currentDir };
+  }
   let argIdx = 1;
   if (cmdTokens[argIdx] === "--") argIdx += 1;
   if (isWin) {
@@ -767,25 +694,45 @@ function resolveDirectoryChange(cmdTokens, currentDir, prevDir, { platform = pro
   } else if (rawTarget === "-") {
     nextDir = prevDir;
   } else {
-    const expandedTarget = expandTarget(rawTarget);
-    if (isWin && /^[A-Za-z]:$/.test(expandedTarget)) {
-      nextDir = `${expandedTarget}\\`;
-    } else if (isWin && /^[A-Za-z]:[\\/]/.test(expandedTarget)) {
-      nextDir = path2.win32.normalize(expandedTarget);
-    } else {
-      nextDir = isWin && /^[A-Za-z]:[\\/]/.test(String(currentDir || "")) ? path2.win32.resolve(currentDir, expandedTarget) : path2.resolve(currentDir, expandedTarget);
-    }
+    nextDir = resolveDirForPlatform(currentDir, rawTarget, isWin, expandTarget);
   }
   return { nextDir, prevDir: currentDir };
 }
-function resolveDirForPlatform(baseDir, rawTarget, isWin) {
-  const expanded = expandHome(rawTarget);
+function resolveDirForPlatform(baseDir, rawTarget, isWin, expandTarget = expandHome) {
+  const expanded = expandTarget(rawTarget);
   if (isWin && /^[A-Za-z]:$/.test(expanded)) return `${expanded}\\`;
   if (isWin && /^[A-Za-z]:[\\/]/.test(expanded)) return path2.win32.normalize(expanded);
   if (isWin && /^[A-Za-z]:[\\/]/.test(String(baseDir || ""))) {
     return path2.win32.resolve(baseDir, expanded);
   }
   return path2.resolve(baseDir, expanded);
+}
+function parseGitArguments(tokens, cwd, platform, { landing = false } = {}) {
+  let targetDir = cwd;
+  let i = 1;
+  for (; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!landing && tok === "--") {
+      i += 1;
+      break;
+    }
+    if (!tok.startsWith("-") || !landing && tok === "-") break;
+    let dir;
+    if ((tok === "-C" || tok === "--work-tree") && i + 1 < tokens.length) dir = tokens[++i];
+    else if (tok.startsWith("-C") && tok.length > 2) dir = tok.slice(2);
+    else if (tok.startsWith("--work-tree=")) dir = tok.slice("--work-tree=".length) || void 0;
+    else if ((GIT_GLOBAL_VALUE_FLAGS.has(tok) || landing && tok === "--exec-path") && i + 1 < tokens.length) i += 1;
+    if (dir !== void 0) {
+      targetDir = landing ? resolveCdTarget(cwd, dir, platform) : resolveDirForPlatform(targetDir, dir, platform === "win32");
+    }
+  }
+  const subcommand = tokens[i] || "";
+  return { targetDir, subcommand, subArgs: subcommand ? tokens.slice(i + 1) : [] };
+}
+function resolveCdTarget(baseDir, rawTarget, platform = process.platform) {
+  const target = String(rawTarget || "").trim();
+  if (!target || target === "-") return baseDir;
+  return resolveDirForPlatform(baseDir || process.cwd(), target, platform === "win32");
 }
 function extractGitInvocationsDetailed(commandLine, initialCwd = process.cwd(), depth = 0, platform = process.platform) {
   const isWin = platform === "win32";
@@ -840,63 +787,7 @@ function extractGitInvocationsDetailed(commandLine, initialCwd = process.cwd(), 
       }
     }
     if (!isGitBinary(cmdTokens[0], platform)) continue;
-    let targetDir = currentDir;
-    let i = 1;
-    while (i < cmdTokens.length) {
-      const tok = cmdTokens[i];
-      if (tok === "--") {
-        i += 1;
-        break;
-      }
-      if (!tok.startsWith("-") || tok === "-") {
-        break;
-      }
-      if (tok === "-C" && i + 1 < cmdTokens.length) {
-        targetDir = resolveDirForPlatform(targetDir, cmdTokens[i + 1], isWin);
-        i += 2;
-        continue;
-      }
-      if (tok.startsWith("-C") && tok.length > 2) {
-        targetDir = resolveDirForPlatform(targetDir, tok.slice(2), isWin);
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith("--work-tree=")) {
-        const wt = tok.slice("--work-tree=".length);
-        if (wt) targetDir = resolveDirForPlatform(targetDir, wt, isWin);
-        i += 1;
-        continue;
-      }
-      if (tok === "--work-tree" && i + 1 < cmdTokens.length) {
-        targetDir = resolveDirForPlatform(targetDir, cmdTokens[i + 1], isWin);
-        i += 2;
-        continue;
-      }
-      const eqIdx = tok.indexOf("=");
-      if (eqIdx > 0 && GIT_GLOBAL_VALUE_FLAGS.has(tok.slice(0, eqIdx))) {
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith("--exec-path=")) {
-        i += 1;
-        continue;
-      }
-      if (GIT_GLOBAL_VALUE_FLAGS.has(tok) && i + 1 < cmdTokens.length) {
-        i += 2;
-        continue;
-      }
-      if (tok.startsWith("-c") && tok.length > 2) {
-        i += 1;
-        continue;
-      }
-      if (GIT_GLOBAL_BOOL_FLAGS.has(tok)) {
-        i += 1;
-        continue;
-      }
-      i += 1;
-    }
-    const subcommand = cmdTokens[i] || "";
-    const subArgs = subcommand ? cmdTokens.slice(i + 1) : [];
+    const { targetDir, subcommand, subArgs } = parseGitArguments(cmdTokens, currentDir, platform);
     if (subcommand) {
       invocations.push({
         targetDir,
@@ -1093,7 +984,7 @@ function getShellSegmentWriteInfo(cmdTokens, rawSegText, platform = process.plat
   }
   return { mutating: false, inlineScript: false };
 }
-var SSH_VALUE_CHARS = /* @__PURE__ */ new Set([
+var SSH_VALUE_FLAGS = new Set([
   "B",
   "b",
   "c",
@@ -1115,7 +1006,7 @@ var SSH_VALUE_CHARS = /* @__PURE__ */ new Set([
   "S",
   "W",
   "w"
-]);
+].map((ch) => "-" + ch));
 var SSH_STANDALONE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)$/;
 var SSH_INLINE_REDIR_RE = /^(?:\d*(?:>>?|>\||<<-?|<>)|&>>?)(?:&\d+|\S+)$/;
 function parseSshInvocation(cmdTokens, platform = process.platform) {
@@ -1138,7 +1029,7 @@ function parseSshInvocation(cmdTokens, platform = process.platform) {
     if (tok.startsWith("-") && tok.length > 1 && !tok.startsWith("--")) {
       let step = 1;
       for (let ci = 1; ci < tok.length; ci += 1) {
-        if (SSH_VALUE_CHARS.has(tok[ci])) {
+        if (SSH_VALUE_FLAGS.has("-" + tok[ci])) {
           if (ci + 1 >= tok.length) step = 2;
           break;
         }
@@ -1163,6 +1054,19 @@ function parseSshInvocation(cmdTokens, platform = process.platform) {
 function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
   return parseSshInvocation(cmdTokens, platform).remoteCommand;
 }
+function dollarParenClose(src, start, isWin) {
+  let depth = 1, quote = "";
+  for (let i = start + 2; i < src.length; i += 1) {
+    const ch = src[i];
+    if (!isWin && ch === "\\" && quote !== "'") i += 1;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")" && --depth === 0) return i;
+  }
+  return src.length;
+}
 function extractCommandSubstitutions(bodyText, platform = process.platform) {
   const subs = [];
   if (!bodyText || typeof bodyText !== "string") return subs;
@@ -1175,44 +1079,10 @@ function extractCommandSubstitutions(bodyText, platform = process.platform) {
       continue;
     }
     if (ch === "$" && bodyText[i + 1] === "(") {
-      let depth = 1;
-      let j = i + 2;
-      let inS = false;
-      let inD = false;
-      let esc = false;
-      while (j < bodyText.length && depth > 0) {
-        const c = bodyText[j];
-        if (esc) {
-          esc = false;
-          j += 1;
-          continue;
-        }
-        if (inS) {
-          if (c === "'") inS = false;
-          j += 1;
-          continue;
-        }
-        if (inD) {
-          if (!isWin && c === "\\") esc = true;
-          else if (c === '"') inD = false;
-          j += 1;
-          continue;
-        }
-        if (!isWin && c === "\\") {
-          esc = true;
-          j += 1;
-          continue;
-        }
-        if (c === "'") inS = true;
-        else if (c === '"') inD = true;
-        else if (c === "(") depth += 1;
-        else if (c === ")") depth -= 1;
-        j += 1;
-      }
-      const end = depth === 0 ? j - 1 : bodyText.length;
+      const end = dollarParenClose(bodyText, i, isWin);
       const inner = bodyText.slice(i + 2, end).trim();
       if (inner) subs.push(inner);
-      i = depth === 0 ? end : bodyText.length - 1;
+      i = end;
       continue;
     }
     if (ch === "`") {

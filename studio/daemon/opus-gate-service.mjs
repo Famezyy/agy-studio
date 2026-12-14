@@ -24,7 +24,7 @@ import {
 import { checkOpusBudget } from './opus-budget.mjs';
 import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
-import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
+import { parseProtoFieldsLast as parseProtoFields } from '../../core/shared/proto-wire.mjs';
 
 const subagentDbCache = new Map(); // dbPath -> { stamp, value }
 const MAX_SUBAGENT_DB_CACHE = 256;

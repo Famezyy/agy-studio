@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../core/daemon/env.mjs';
+import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../core/shared/state-paths.mjs';
 import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, readCodexConfig, redactMaskedOutput, summarizeCodexTelemetry } from '../../core/shared/codex-core.mjs';
 import { killProcessTree, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
 import { readJsonSafe, renameWithWinRetry } from '../../core/shared/fs-atomic.mjs';
@@ -38,7 +38,6 @@ export const CODEX_PLUGIN_FILES = Object.freeze([
   'mcp/lib/codex-exec.mjs',
   'mcp/lib/codex-quota.mjs',
   'mcp/lib/core.gen.mjs',
-  'mcp/lib/warm-core.gen.mjs',
   'mcp/lib/review-schema.json',
   'mcp/lib/analysis-schema.json',
   'mcp/lib/exec-schema.json',

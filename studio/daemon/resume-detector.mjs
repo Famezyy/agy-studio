@@ -8,7 +8,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { inspectSqliteFiles, withReadOnlyDb } from '../../core/shared/sqlite.mjs';
-import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
+import { parseProtoFields, readUtf8 } from '../../core/shared/proto-wire.mjs';
 
 const CONV_DIR = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;

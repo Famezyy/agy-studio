@@ -10,7 +10,7 @@ import {
   inspectSqliteFiles,
   withReadOnlyDb,
 } from '../../core/shared/sqlite.mjs';
-import { parseProtoFields } from './lib/proto-wire.mjs';
+import { parseProtoFields } from '../../core/shared/proto-wire.mjs';
 import { extractToolCallFromStep } from '../../core/shared/auto-compact-core.mjs';
 
 export { extractToolCallFromStep };
