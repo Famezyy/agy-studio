@@ -123,13 +123,36 @@ export function evaluateMissionPreInvocationReanchor(cid, paths, state, opts = {
       ? mission.ownedFiles
       : [];
   const verifyCommand = String(packet.verifyCommand ?? mission.verifyCommand ?? '').trim();
-  const msg = [
+  const worktreePath = String(packet.worktreePath ?? mission.worktreePath ?? '').trim();
+  const branch = String(packet.branch ?? mission.branch ?? '').trim();
+  const cp = packet.contextPacket && typeof packet.contextPacket === 'object'
+    ? packet.contextPacket
+    : mission.contextPacket && typeof mission.contextPacket === 'object'
+      ? mission.contextPacket
+      : null;
+  const lines = [
     `[Continuous Mission · Re-Anchor Contract]`,
     `Sprint ${currentSprint}/${maxSprints}`,
     `Goal: ${goal}`,
-    `Owned files: ${ownedList.join(', ')}`,
-    `Verify command: ${verifyCommand}`,
-  ].join('\n');
+  ];
+  if (worktreePath) lines.push(`Worktree: ${worktreePath}${branch ? ` (${branch})` : ''}`);
+  lines.push(`Owned files: ${ownedList.join(', ')}`);
+  lines.push(`Verify command: ${verifyCommand}`);
+  if (cp) {
+    const cleanLine = (v, cap = 320) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, cap);
+    const fmtList = (arr, cap = 6) => (Array.isArray(arr) ? arr.map((s) => cleanLine(s, 180)).filter(Boolean).slice(0, cap) : []);
+    const plan = cleanLine(cp.planSummary, 600);
+    const decisions = fmtList(cp.decisions, 6);
+    const rejected = fmtList(cp.rejectedOptions, 4);
+    const constraints = fmtList(cp.constraints, 6);
+    const criteria = fmtList(cp.acceptanceCriteria, 4);
+    if (plan) lines.push(`Plan: ${plan}`);
+    if (decisions.length) lines.push(`Decisions: ${decisions.join(' | ')}`);
+    if (rejected.length) lines.push(`Rejected: ${rejected.join(' | ')}`);
+    if (constraints.length) lines.push(`Constraints: ${constraints.join(' | ')}`);
+    if (criteria.length) lines.push(`Acceptance Criteria: ${criteria.join(' | ')}`);
+  }
+  const msg = lines.join('\n');
 
   const ts = Number(opts?.now) > 0 ? Number(opts.now) : Date.now();
   try {

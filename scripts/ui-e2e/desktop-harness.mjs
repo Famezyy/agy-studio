@@ -616,7 +616,22 @@ function buildProfileFixture({
                 queuedSteers: [],
                 ledger: [],
               }
-            : null;
+            : mission === 'proposed' || mission === 'proposed_zero_tests' || mission === 'proposed_already_green'
+              ? {
+                  cid, revision: 1, state: 'PROPOSED', engine: 'codex', allowPersistent: true, autoProvisionWorktree: true,
+                  currentSprint: 0, maxSprints: 4, maxSprintTokens: 200000, worktreePath: primaryDir,
+                  goal: 'Fix calc() to return 42 in isolated worktree', verifyCommand: 'node --test test/feature.test.mjs',
+                  ownedFiles: ['src/feature.mjs'], readOnlyTestPaths: ['test/feature.test.mjs'],
+                  baseline: mission === 'proposed_zero_tests'
+                    ? { tier: 'zero_tests', exitCode: 0, passCount: 0, failCount: 0, totalTests: 0 }
+                    : mission === 'proposed_already_green'
+                      ? { tier: 'already_green', exitCode: 0, passCount: 3, failCount: 0, totalTests: 3 }
+                      : { tier: 'red', exitCode: 1, passCount: 1, failCount: 2, totalTests: 3, failureSignature: 'sig_calc42' },
+                  engineRecommendation: { recommended: 'codex', reasonCode: 'codex_bounded_isolated', reasonText: 'Bounded non-UI scope; Codex runs in auto-provisioned worktree', codexAvailable: true, autoProvisionWorktree: true },
+                  contextPacket: { planSummary: 'Update calc() constant in src/feature.mjs without touching test file.', decisions: ['Keep calc synchronous'], rejectedOptions: ['Async promise API'], constraints: ['Zero new dependencies'], acceptanceCriteria: ['calc() === 42 passes node --test'] },
+                  queuedSteers: [], ledger: [],
+                }
+              : null;
 
   const hasVerifyLand = verifyLand === '1' || verifyLand === 'ready' || verifyLand === 'collision';
   const landingStatus = {
@@ -1132,6 +1147,19 @@ window.__agProjectCall=async function(rawAction,payload={}){
       const rec=missionStore[mCid]||null;
       return{ok:true,cid:mCid,mission:rec?JSON.parse(JSON.stringify(rec)):null};
     }
+    case 'mission.contract.propose':{
+      const mCid=String(payload?.cid||F.cid).trim(),prev=missionStore[mCid]||null;
+      if(prev&&['ARMED','RUNNING','RESTING','PAUSED'].includes(prev.state))return{ok:false,code:'mission_already_active',error:'mission_already_active'};
+      const next={...(prev||{}),cid:mCid,revision:(prev?.revision||0)+1,state:'PROPOSED',goal:String(payload?.goal??''),verifyCommand:String(payload?.verifyCommand??''),worktreePath:String(payload?.worktreePath||F.primaryDir||''),ownedFiles:Array.isArray(payload?.ownedFiles)?payload.ownedFiles:[],readOnlyTestPaths:Array.isArray(payload?.readOnlyTestPaths)?payload.readOnlyTestPaths:[],engine:payload?.engine==='host'?'host':'codex',maxSprints:Math.max(1,Math.min(6,Math.round(Number(payload?.maxSprints))||4)),maxSprintTokens:Math.max(10000,Math.min(8000000,Math.round(Number(payload?.maxSprintTokens))||1500000)),baseline:payload?.baseline||{tier:'red',exitCode:1,passCount:0,failCount:1,totalTests:1},contextPacket:payload?.contextPacket||null,currentSprint:0,queuedSteers:[],ledger:[]};
+      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
+    case 'mission.proposal.dismiss':{
+      const mCid=String(payload?.cid||F.cid).trim(),cur=missionStore[mCid];
+      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
+      if(payload?.expectedRevision!==undefined&&Number(payload.expectedRevision)!==Number(cur.revision))return{ok:false,code:'revision_mismatch',error:'revision_mismatch'};
+      const next={...cur,revision:(cur.revision||0)+1,state:'DISMISSED'};
+      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
     case 'mission.contract.draft':{
       const mCid=String(payload?.cid||F.cid).trim();
       const prev=missionStore[mCid]||null;
@@ -1160,13 +1188,15 @@ window.__agProjectCall=async function(rawAction,payload={}){
       return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
     }
     case 'mission.contract.arm':{
-      const mCid=String(payload?.cid||F.cid).trim();
+      const mCid=String(payload?.cid||F.cid).trim(),cur=missionStore[mCid];
       if(prefs?.autonomyProfile==='solo')return{ok:false,code:'solo_profile_blocked',error:'solo_profile_blocked'};
-      const cur=missionStore[mCid];
       if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      const next={...cur,revision:(cur.revision||0)+1,state:'ARMED',tripReason:'',pauseReason:''};
-      missionStore[mCid]=next;
-      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+      if(payload?.expectedRevision!==undefined&&Number(payload.expectedRevision)!==Number(cur.revision))return{ok:false,code:'revision_mismatch',error:'revision_mismatch'};
+      if(cur.baseline?.tier==='zero_tests')return{ok:false,code:'baseline_zero_tests',error:'baseline_zero_tests'};
+      if(cur.baseline?.tier==='already_green'&&payload?.confirmAlreadyGreen!==true)return{ok:false,code:'baseline_already_green',error:'baseline_already_green'};
+      const maxSprints=cur.baseline?.tier==='already_green'?Math.min(Number(cur.maxSprints)||4,2):cur.maxSprints;
+      const next={...cur,maxSprints,revision:(cur.revision||0)+1,state:'ARMED',worktreePath:cur.autoProvisionWorktree?F.primaryWt:cur.worktreePath,tripReason:'',pauseReason:''};
+      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
     }
     case 'mission.control.pause':{
       const mCid=String(payload?.cid||F.cid).trim();

@@ -49,7 +49,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > mission > idle (hidden).
+ * Priority: reviewing > resume > boost > mission_proposal > review > compact > handed_off > handoff > mission > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -83,9 +83,14 @@ export function resolveAutonomyPillViewModel(input = {}) {
       !input.handoff?.dismissed &&
       !handedOff
   );
+  const rawMission = input.mission?.active && input.mission?.mission ? input.mission.mission : null;
+  const rawMissionState = rawMission ? String(rawMission.state || 'DRAFTED').toUpperCase() : '';
+  const missionProposal =
+    cid && rawMission && rawMissionState === 'PROPOSED' ? rawMission : null;
 
   const readyActionCount =
     (resumeAvail ? 1 : 0) +
+    (missionProposal ? 1 : 0) +
     (reviewProp ? 1 : 0) +
     (compactAvail ? 1 : 0) +
     (handedOff ? 1 : 0) +
@@ -145,28 +150,60 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
+  if (reviewProp && reviewProp.recommendBoost && input.review?.boostAvailable) {
+    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
+    const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
+    const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
+    return {
+      ...base,
+      state: 'boost',
+      tone: 'warn',
+      icon: '⚡',
+      iconKind: 'compact',
+      label: tr('建议 /boost', 'Try /boost'),
+      tightLabel: 'Boost',
+      tip: reviewProp.tip || tr('连续报错未解，点击直接运行 /boost', 'Persistent failure — click to run /boost'),
+      canDismiss: true,
+      dismissTarget: 'review',
+      dismissPayload: reviewProp,
+      reviewerModel: revModel,
+      reviewerLabel: spec.shortLabel,
+      alternateReviewerModel: altModel,
+    };
+  }
+
+  if (missionProposal) {
+    const tier = String(missionProposal.baseline?.tier || '').toLowerCase();
+    const tone = tier === 'zero_tests' ? 'danger' : tier === 'already_green' ? 'warn' : 'review';
+    const badgeText =
+      tier === 'zero_tests' ? '0 TEST' : tier === 'already_green' ? 'GREEN' : tier === 'red' ? 'RED' : 'NEW';
+    const goalPart = missionProposal.goal ? ` · ${String(missionProposal.goal).slice(0, 48)}` : '';
+    const tierTip =
+      tier === 'zero_tests'
+        ? tr('基线未检测到有效测试（已禁止点火）', 'Baseline has 0 tests (Arm blocked)')
+        : tier === 'already_green'
+          ? tr('基线已全绿（需二次确认）', 'Baseline already green (confirmation required)')
+          : tr('红态基线已验证，点击一键桌面点火', 'Red baseline verified — click to review & arm');
+    return {
+      ...base,
+      state: 'mission_proposal',
+      tone,
+      icon: '∞',
+      iconKind: profile,
+      badgeText,
+      label: tr('∞ 待点火契约', '∞ Mission Ready'),
+      tightLabel: '∞',
+      tip: `${tierTip}${goalPart}`,
+      canDismiss: true,
+      dismissTarget: 'mission_proposal',
+      dismissPayload: missionProposal.revision ?? null,
+    };
+  }
+
   if (reviewProp) {
     const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
     const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
     const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
-    if (reviewProp.recommendBoost && input.review?.boostAvailable) {
-      return {
-        ...base,
-        state: 'boost',
-        tone: 'warn',
-        icon: '⚡',
-        iconKind: 'compact',
-        label: tr('建议 /boost', 'Try /boost'),
-        tightLabel: 'Boost',
-        tip: reviewProp.tip || tr('连续报错未解，点击直接运行 /boost', 'Persistent failure — click to run /boost'),
-        canDismiss: true,
-        dismissTarget: 'review',
-        dismissPayload: reviewProp,
-        reviewerModel: revModel,
-        reviewerLabel: spec.shortLabel,
-        alternateReviewerModel: altModel,
-      };
-    }
     const samePoolProp = !reviewProp.quotaPool || reviewProp.quotaPool === spec.pool;
     const hasPrecomputedPool = samePoolProp && Boolean(reviewProp.quotaText) && reviewProp.quotaBlocked !== undefined;
     const live = hasPrecomputedPool
@@ -248,9 +285,9 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
-  if (input.mission?.active && input.mission?.mission) {
-    const m = input.mission.mission;
-    const mState = String(m.state || 'DRAFTED').toUpperCase();
+  if (rawMission && rawMissionState !== 'KILLED' && rawMissionState !== 'DISMISSED') {
+    const m = rawMission;
+    const mState = rawMissionState;
     const badgeText = `${m.currentSprint || 0}/${m.maxSprints || 4}`;
     const tone =
       mState === 'TRIPPED' || mState === 'STALLED'

@@ -23,7 +23,7 @@ import {
   runtimeState,
   skippedNonHostTargets
 } from './daemon/env.mjs';
-import { checkPidOwnership, claimPidFile, isOwnDaemonProcess } from './daemon/pid.mjs';
+import { checkPidOwnership, claimPidFile, isOwnDaemonProcess, registerShutdownHook } from './daemon/pid.mjs';
 import { startCdpBootstrap, startMacCdpBootstrap, waitForMacRelaunchReady } from './daemon/cdp-bootstrap.mjs';
 import {
   DEFAULT_STUDIO_PREFS,
@@ -143,7 +143,10 @@ if (isMainModule) {
       let missionRunner = null;
       try {
         const { createMissionRunner } = await import('../studio/daemon/mission-service.mjs');
-        if (typeof createMissionRunner === 'function') missionRunner = createMissionRunner();
+        if (typeof createMissionRunner === 'function') {
+          missionRunner = createMissionRunner();
+          registerShutdownHook(() => missionRunner?.stop?.());
+        }
       } catch (err) {
         if (err?.code !== 'ERR_MODULE_NOT_FOUND') {
           console.warn(`[Anti-Claude Daemon] Mission runner init failed: ${err?.message || err}`);

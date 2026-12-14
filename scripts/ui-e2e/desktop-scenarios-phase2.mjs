@@ -1057,12 +1057,99 @@ export function getDesktopPhase2Scenarios(
         });
         allFindings.push(...(darkAudit?.findings || []));
 
-        const meta = { pillInfo, lightInfo, darkSoloInfo };
+        // Phase 3 (Light): Agent-Native PROPOSED contract -> Row-1 mission_proposal pill, 1-click confirmation card, Edit Details toggle, and revision-bound Arm
+        await page.emulateMedia({ colorScheme: 'light' });
+        await openHarness(
+          page,
+          baseUrl,
+          { platform: 'darwin', theme: 'light', lang: 'zh', profile: 'normal', mission: 'proposed' },
+          '#agy-autonomy-pill[data-state="mission_proposal"]'
+        );
+        await page.waitForSelector('#agy-autonomy-pill[data-state="mission_proposal"]', { timeoutMs: 6000 });
+        await sleep(160);
+        const propPill = await page.eval(`(() => {
+          const pill = document.getElementById('agy-autonomy-pill');
+          return {
+            state: pill?.getAttribute('data-state') || '',
+            label: pill?.querySelector('.agy-auto-label')?.textContent?.trim() || '',
+            badge: pill?.querySelector('.agy-auto-badge')?.textContent?.trim() || '',
+          };
+        })()`);
+        await page.click('#agy-autonomy-pill .agy-auto-main');
+        await page.waitForSelector('#agy-mission-popover [data-mission-proposal-card="1"]', { timeoutMs: 5000 });
+        await sleep(160);
+        const propLightAudit = await auditPage(page, {
+          scopeSelector: '#agy-mission-popover .agy-ms-card',
+          checkTapTargets: true,
+          strictTruncation: true,
+          colorScheme: 'light',
+        });
+        allFindings.push(...(propLightAudit?.findings || []));
+        await snap(page, screenshotDir, 'continuous-mission-proposal-light', screenshots);
+
+        const propCardInfo = await page.eval(`(() => {
+          const pop = document.getElementById('agy-mission-popover');
+          const banner = pop?.querySelector('[data-mission-baseline-banner="1"]');
+          const armBtn = pop?.querySelector('[data-mission-action="arm"]');
+          return {
+            tier: banner?.getAttribute('data-baseline-tier') || '',
+            hasAutoWt: Boolean(pop?.querySelector('[data-mission-auto-wt="1"]')),
+            hasContextPacket: Boolean(pop?.querySelector('[data-mission-context-packet="1"]')),
+            recEngine: pop?.querySelector('[data-mission-engine-rec="1"]')?.getAttribute('data-engine') || '',
+            armDisabled: Boolean(armBtn?.disabled),
+          };
+        })()`);
+        await page.click('#agy-mission-popover [data-mission-action="edit-details"]');
+        await page.waitForSelector('#agy-mission-popover [data-mission-field="planSummary"]', { timeoutMs: 5000 });
+        await page.click('#agy-mission-popover [data-mission-action="back-proposal"]');
+        await page.waitForSelector('#agy-mission-popover [data-mission-proposal-card="1"]', { timeoutMs: 5000 });
+        await page.click('#agy-mission-popover [data-mission-action="arm"]');
+        await page.waitForSelector('#agy-mission-popover [data-mission-status="ARMED"]', { timeoutMs: 5000 });
+        const propArmedStatus = await page.eval(`document.querySelector('#agy-mission-popover [data-mission-status]')?.getAttribute('data-mission-status') || ''`);
+
+        // Phase 4 (Dark): zero_tests hard-blocks Arm & already_green requires confirmation checkbox (caps sprints <= 2)
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await openHarness(
+          page,
+          baseUrl,
+          { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'normal', mission: 'proposed_zero_tests' },
+          '#agy-autonomy-pill[data-state="mission_proposal"]'
+        );
+        await page.click('#agy-autonomy-pill .agy-auto-main');
+        await page.waitForSelector('#agy-mission-popover [data-mission-proposal-card="1"]', { timeoutMs: 5000 });
+        const zeroTestsBlocked = await page.eval(`Boolean(document.querySelector('#agy-mission-popover [data-mission-action="arm"]')?.disabled)`);
+
+        await openHarness(
+          page,
+          baseUrl,
+          { platform: 'darwin', theme: 'dark', lang: 'zh', profile: 'normal', mission: 'proposed_already_green' },
+          '#agy-autonomy-pill[data-state="mission_proposal"]'
+        );
+        await page.click('#agy-autonomy-pill .agy-auto-main');
+        await page.waitForSelector('#agy-mission-popover [data-mission-confirm-green="1"]', { timeoutMs: 5000 });
+        const greenBlockedBeforeTick = await page.eval(`Boolean(document.querySelector('#agy-mission-popover [data-mission-action="arm"]')?.disabled)`);
+        await page.click('#agy-mission-popover [data-mission-confirm-green="1"]');
+        await sleep(120);
+        const greenEnabledAfterTick = await page.eval(`Boolean(document.querySelector('#agy-mission-popover [data-mission-action="arm"]')?.disabled === false)`);
+        await page.click('#agy-mission-popover [data-mission-action="arm"]');
+        await page.waitForSelector('#agy-mission-popover [data-mission-status="ARMED"]', { timeoutMs: 5000 });
+        const greenSprintCounter = await page.eval(`document.querySelector('#agy-mission-popover [data-mission-sprint-counter="1"]')?.textContent?.trim() || ''`);
+        const propDarkAudit = await auditPage(page, {
+          scopeSelector: '#agy-mission-popover .agy-ms-card',
+          checkTapTargets: true,
+          strictTruncation: true,
+          colorScheme: 'dark',
+        });
+        allFindings.push(...(propDarkAudit?.findings || []));
+
+        const meta = { pillInfo, lightInfo, darkSoloInfo, propPill, propCardInfo, propArmedStatus, zeroTestsBlocked, greenBlockedBeforeTick, greenEnabledAfterTick, greenSprintCounter };
         const assertions = [
           mkAssert('autonomy pill enters mission state and displays 2/4 sprint badge', pillInfo.state === 'mission' && pillInfo.badge === '2/4', { selector: '#agy-autonomy-pill', detail: meta }),
           mkAssert('codex budget meter (72%) and runtime controls render inside viewport', lightInfo.budgetInViewport && lightInfo.runtimeInViewport && lightInfo.budgetText.includes('72%') && lightInfo.codexChecked && lightInfo.persistentChecked, { selector: '#agy-mission-popover [data-mission-budget-bar="1"]', detail: meta }),
           mkAssert('live steer button delivers in-flight steering feedback', lightInfo.steerBtnLabel.includes('Live Steer') && lightInfo.feedbackText.includes('已实时送达当前回合') && lightInfo.steerRpcCalls === 1, { selector: '#agy-mission-popover [data-mission-action="steer"]', detail: meta }),
           mkAssert('dark mode Solo profile locks Arm button and displays Solo warning on editable DRAFTED contract', darkSoloInfo.statusBadge === 'DRAFTED' && darkSoloInfo.soloWarnVisible && darkSoloInfo.armDisabled && darkSoloInfo.draftDisabled && darkSoloInfo.hasPersistentField && darkSoloInfo.hasSprintCapField, { selector: '#agy-mission-popover [data-mission-solo-warn="1"]', detail: meta }),
+          mkAssert('proposed red-baseline mission surfaces mission_proposal pill, confirmation card, edit toggle, and 1-click Desktop Arm', propPill.state === 'mission_proposal' && propPill.badge === 'RED' && propCardInfo.tier === 'red' && propCardInfo.hasAutoWt && propCardInfo.hasContextPacket && propCardInfo.recEngine === 'codex' && !propCardInfo.armDisabled && propArmedStatus === 'ARMED', { selector: '#agy-mission-popover [data-mission-proposal-card="1"]', detail: meta }),
+          mkAssert('zero_tests hard-blocks Arm and already_green requires confirmation checkbox with sprint cap <= 2', zeroTestsBlocked && greenBlockedBeforeTick && greenEnabledAfterTick && greenSprintCounter.includes('/2'), { selector: '#agy-mission-popover [data-mission-baseline-banner="1"]', detail: meta }),
         ];
         return finishScenario({ findings: allFindings }, assertions, screenshots, [], meta);
       }

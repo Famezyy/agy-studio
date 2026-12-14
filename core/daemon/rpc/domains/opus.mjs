@@ -42,6 +42,8 @@ async function handleMission(action, payload) {
 
 for (const name of [
   'mission.status.get',
+  'mission.contract.propose',
+  'mission.proposal.dismiss',
   'mission.contract.draft',
   'mission.contract.arm',
   'mission.control.pause',

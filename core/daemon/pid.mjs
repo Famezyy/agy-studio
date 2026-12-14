@@ -108,6 +108,15 @@ export function isOwnDaemonProcess(
 
 let pidCleanupBound = false;
 let stopWatcherHandle = null;
+const shutdownHooks = new Set();
+
+export function registerShutdownHook(fn) {
+  if (typeof fn !== 'function') return () => {};
+  shutdownHooks.add(fn);
+  return () => {
+    shutdownHooks.delete(fn);
+  };
+}
 
 export function removeOwnPidFile(pidFile = PID_FILE) {
   try {
@@ -121,7 +130,7 @@ export function removeOwnPidFile(pidFile = PID_FILE) {
 
 export function triggerGracefulShutdown(
   pidFile = PID_FILE,
-  { onStop = null, exitFn = process.exit, relaunchTimeoutMs = 6000 } = {}
+  { onStop = null, exitFn = process.exit, relaunchTimeoutMs = 6000, shutdownHookTimeoutMs = 2500 } = {}
 ) {
   if (typeof onStop === 'function') {
     onStop();
@@ -144,11 +153,34 @@ export function triggerGracefulShutdown(
     removeOwnPidFile(pidFile);
     exitFn(0);
   };
+  const pending = [];
   if (runtimeState.activeRelaunchPromise) {
-    Promise.race([
-      runtimeState.activeRelaunchPromise,
-      new Promise((r) => setTimeout(r, relaunchTimeoutMs).unref?.())
-    ]).finally(finish);
+    pending.push(
+      Promise.race([
+        runtimeState.activeRelaunchPromise,
+        new Promise((r) => setTimeout(r, relaunchTimeoutMs).unref?.()),
+      ])
+    );
+  }
+  if (shutdownHooks.size > 0) {
+    const hookPromises = [];
+    for (const hook of Array.from(shutdownHooks)) {
+      try {
+        const res = hook();
+        if (res && typeof res.then === 'function') hookPromises.push(res.catch(() => {}));
+      } catch {}
+    }
+    if (hookPromises.length > 0) {
+      pending.push(
+        Promise.race([
+          Promise.allSettled(hookPromises),
+          new Promise((r) => setTimeout(r, shutdownHookTimeoutMs).unref?.()),
+        ])
+      );
+    }
+  }
+  if (pending.length > 0) {
+    Promise.allSettled(pending).finally(finish);
   } else {
     finish();
   }

@@ -32,6 +32,24 @@ const ALLOWED_KEYS = new Set([
   'scope',
 ]);
 const MILESTONE_ALLOWED_KEYS = new Set(['stage_key', 'title', 'status', 'detail', 'evidence_ref']);
+const MISSION_PROPOSE_ALLOWED_KEYS = new Set([
+  'goal',
+  'verify_command',
+  'owned_files',
+  'read_only_test_paths',
+  'worktree_path',
+  'engine',
+  'max_sprints',
+  'max_sprint_tokens',
+  'allow_persistent',
+  'plan_summary',
+  'decisions',
+  'rejected_options',
+  'constraints',
+  'acceptance_criteria',
+  'toolSummary',
+]);
+const VALID_MISSION_ENGINES = new Set(['auto', 'codex', 'host']);
 const FIELD_LIMITS = Object.freeze({
   statement: 220,
   detail: 480,
@@ -158,6 +176,101 @@ export const MCP_TOOLS = Object.freeze([
           type: 'string',
           maxLength: 120,
           description: 'Optional commit, artifact, run_id, or turn ref (<=120 chars).',
+        },
+      },
+    },
+  },
+  {
+    name: 'mission_propose',
+    description:
+      'Propose a Continuous Mission contract and distilled context packet for 1-click Desktop Arm confirmation. Never auto-arms; the daemon verifies primary-chat authority, runs a 3-tier baseline test probe, recommends Codex vs Host execution, and surfaces a Desktop confirmation card.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['goal', 'verify_command', 'owned_files'],
+      properties: {
+        goal: {
+          type: 'string',
+          maxLength: 500,
+          description: 'Clear end-state objective for the continuous mission (<=500 chars).',
+        },
+        verify_command: {
+          type: 'string',
+          maxLength: 500,
+          description: 'Deterministic shell command that runs real assertions and reports test counts.',
+        },
+        owned_files: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: { type: 'string', maxLength: 260 },
+          description: 'Repo-relative file paths or trailing-slash directory prefixes this mission may edit.',
+        },
+        read_only_test_paths: {
+          type: 'array',
+          maxItems: 12,
+          items: { type: 'string', maxLength: 260 },
+          description: 'Optional repo-relative test file paths pinned read-only by SHA-256.',
+        },
+        worktree_path: {
+          type: 'string',
+          maxLength: 500,
+          description: 'Optional absolute workspace or linked worktree path (daemon defaults to active workspace).',
+        },
+        engine: {
+          type: 'string',
+          enum: ['auto', 'codex', 'host'],
+          description: 'Execution engine preference (default auto lets the daemon recommend Codex vs Host).',
+        },
+        max_sprints: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 6,
+          description: 'Maximum sprint waves (1-6, default 4).',
+        },
+        max_sprint_tokens: {
+          type: 'integer',
+          minimum: 10000,
+          maximum: 8000000,
+          description: 'Optional per-sprint token budget cap for Codex execution.',
+        },
+        allow_persistent: {
+          type: 'boolean',
+          description: 'Optional opt-in for bounded Codex persistent reasoning within token budget.',
+        },
+        plan_summary: {
+          type: 'string',
+          maxLength: 1200,
+          description: 'Distilled implementation plan to carry into isolated worktree sprints and re-anchors.',
+        },
+        decisions: {
+          type: 'array',
+          maxItems: 12,
+          items: { type: 'string', maxLength: 240 },
+          description: 'Locked design decisions to preserve across sprints.',
+        },
+        rejected_options: {
+          type: 'array',
+          maxItems: 8,
+          items: { type: 'string', maxLength: 240 },
+          description: 'Approaches explicitly ruled out so sprints do not revisit them.',
+        },
+        constraints: {
+          type: 'array',
+          maxItems: 12,
+          items: { type: 'string', maxLength: 240 },
+          description: 'Hard engineering invariants or scope constraints.',
+        },
+        acceptance_criteria: {
+          type: 'array',
+          maxItems: 8,
+          items: { type: 'string', maxLength: 240 },
+          description: 'Observable acceptance criteria defining mission completion.',
+        },
+        toolSummary: {
+          type: 'string',
+          maxLength: 80,
+          description: 'Optional brief 2-5 word summary for the UI.',
         },
       },
     },
@@ -365,6 +478,156 @@ export function handleMilestoneRecordCall(rawArgs = {}, opts = {}) {
   };
 }
 
+function normalizeRelContractPath(raw, filesOnly = false) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  const rel = trimmed.replaceAll('\\', '/');
+  if (rel.startsWith('/') || /^[a-z]:/i.test(rel)) return '';
+  if (rel.split('/').includes('..')) return '';
+  const normalized = path.posix.normalize(rel);
+  if (!normalized || normalized === '..' || normalized.startsWith('../')) return '';
+  if (/(?:^|\/)(?:\.git|\.githooks|\.agents)(?:\/|$)/i.test(normalized)) return '';
+  if (/(?:^|\/)(?:AGENTS|GEMINI)\.md\/?$/i.test(normalized)) return '';
+  if (filesOnly && (normalized === '.' || normalized.endsWith('/'))) return '';
+  return normalized === './' ? '.' : normalized;
+}
+
+function validateStringList(raw, fieldName, maxItems, maxItemLen) {
+  if (raw === undefined) return { ok: true, items: [] };
+  if (!Array.isArray(raw)) {
+    return failValidation('invalid_type', `Parameter '${fieldName}' must be an array of strings.`);
+  }
+  if (raw.length > maxItems) {
+    return failValidation('too_many_items', `Parameter '${fieldName}' supports at most ${maxItems} items.`);
+  }
+  const items = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      return failValidation('invalid_type', `Every entry in '${fieldName}' must be a string.`);
+    }
+    const cleaned = cleanText(entry, maxItemLen);
+    if (cleaned) items.push(cleaned);
+  }
+  return { ok: true, items };
+}
+
+export function handleMissionProposeCall(rawArgs = {}, opts = {}) {
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return failValidation('invalid_arguments', 'Arguments must be a JSON object.');
+  }
+  for (const key of Object.keys(rawArgs)) {
+    if (!MISSION_PROPOSE_ALLOWED_KEYS.has(key)) {
+      return failValidation('unexpected_parameter', `Unsupported parameter '${key}'.`);
+    }
+  }
+  if (typeof rawArgs.goal !== 'string') {
+    return failValidation('missing_goal', 'goal is required and must be a string.');
+  }
+  const goal = cleanText(rawArgs.goal, 500);
+  if (!goal) return failValidation('missing_goal', 'goal is required and cannot be blank.');
+
+  if (typeof rawArgs.verify_command !== 'string') {
+    return failValidation('missing_verify_command', 'verify_command is required and must be a string.');
+  }
+  const verifyCommand = cleanText(rawArgs.verify_command, 500);
+  if (!verifyCommand) {
+    return failValidation('missing_verify_command', 'verify_command is required and cannot be blank.');
+  }
+
+  if (!Array.isArray(rawArgs.owned_files) || rawArgs.owned_files.length === 0 || rawArgs.owned_files.length > 20) {
+    return failValidation('invalid_owned_files', 'owned_files must be a non-empty array of 1-20 repo-relative paths.');
+  }
+  const ownedFiles = [];
+  for (const entry of rawArgs.owned_files) {
+    const norm = normalizeRelContractPath(entry, false);
+    if (!norm) {
+      return failValidation(
+        'invalid_owned_files',
+        `Invalid owned_files entry '${String(entry)}': must be repo-relative without '..' or protected paths.`
+      );
+    }
+    if (!ownedFiles.includes(norm)) ownedFiles.push(norm);
+  }
+
+  const readOnlyTestPaths = [];
+  if (rawArgs.read_only_test_paths !== undefined) {
+    if (!Array.isArray(rawArgs.read_only_test_paths) || rawArgs.read_only_test_paths.length > 12) {
+      return failValidation('invalid_read_only_test_paths', 'read_only_test_paths must be an array of at most 12 file paths.');
+    }
+    for (const entry of rawArgs.read_only_test_paths) {
+      const norm = normalizeRelContractPath(entry, true);
+      if (!norm) {
+        return failValidation(
+          'invalid_read_only_test_paths',
+          `Invalid read_only_test_paths entry '${String(entry)}': must be a repo-relative file path (no trailing slash).`
+        );
+      }
+      if (!readOnlyTestPaths.includes(norm)) readOnlyTestPaths.push(norm);
+    }
+  }
+
+  if (rawArgs.worktree_path !== undefined) {
+    if (typeof rawArgs.worktree_path !== 'string' || rawArgs.worktree_path.includes('\0')) {
+      return failValidation('invalid_worktree_path', 'worktree_path must be a valid path string.');
+    }
+    const wt = cleanText(rawArgs.worktree_path, 500);
+    if (wt && !path.isAbsolute(wt)) {
+      return failValidation('invalid_worktree_path', 'worktree_path must be an absolute path when provided.');
+    }
+  }
+
+  const engine = rawArgs.engine === undefined ? 'auto' : String(rawArgs.engine);
+  if (!VALID_MISSION_ENGINES.has(engine)) {
+    return failValidation('invalid_engine', 'engine must be one of: auto, codex, host.');
+  }
+
+  if (rawArgs.max_sprints !== undefined) {
+    const n = rawArgs.max_sprints;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 6) {
+      return failValidation('invalid_max_sprints', 'max_sprints must be an integer between 1 and 6.');
+    }
+  }
+  if (rawArgs.max_sprint_tokens !== undefined) {
+    const n = rawArgs.max_sprint_tokens;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 10_000 || n > 8_000_000) {
+      return failValidation('invalid_max_sprint_tokens', 'max_sprint_tokens must be an integer between 10000 and 8000000.');
+    }
+  }
+  if (rawArgs.allow_persistent !== undefined && typeof rawArgs.allow_persistent !== 'boolean') {
+    return failValidation('invalid_type', 'allow_persistent must be a boolean.');
+  }
+  if (rawArgs.plan_summary !== undefined && typeof rawArgs.plan_summary !== 'string') {
+    return failValidation('invalid_type', 'plan_summary must be a string.');
+  }
+  if (rawArgs.toolSummary !== undefined && typeof rawArgs.toolSummary !== 'string') {
+    return failValidation('invalid_type', 'toolSummary must be a string.');
+  }
+
+  for (const [key, maxItems] of [
+    ['decisions', 12],
+    ['rejected_options', 8],
+    ['constraints', 12],
+    ['acceptance_criteria', 8],
+  ]) {
+    const checked = validateStringList(rawArgs[key], key, maxItems, 240);
+    if (!checked.ok) return checked;
+  }
+
+  const proposalId = `mp:${sha1Short(`${goal}|${verifyCommand}|${ownedFiles.join(',')}|${opts.now ?? ''}`, 12)}`;
+  return {
+    ok: true,
+    received: true,
+    proposalId,
+    goal,
+    verifyCommand,
+    ownedFilesCount: ownedFiles.length,
+    readOnlyTestCount: readOnlyTestPaths.length,
+    engine,
+    note: 'Mission proposal received; daemon verifies primary-chat authority, probes baseline, and surfaces a Desktop Arm card for 1-click user confirmation.',
+  };
+}
+
 function makeJsonRpcResult(id, result) {
   return { jsonrpc: '2.0', id, result };
 }
@@ -412,6 +675,10 @@ export async function handleToolCall(name, rawArgs = {}, opts = {}) {
   }
   if (name === 'milestone_record') {
     const res = handleMilestoneRecordCall(rawArgs, opts);
+    return makeToolResultPayload(res, !res.ok);
+  }
+  if (name === 'mission_propose') {
+    const res = handleMissionProposeCall(rawArgs, opts);
     return makeToolResultPayload(res, !res.ok);
   }
   return null;
