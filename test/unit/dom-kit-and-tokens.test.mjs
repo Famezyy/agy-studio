@@ -211,7 +211,7 @@ test('Zero literal z-index > 5, valid token refs, fallback safety in standalone 
   const vDrawer = findVal('studio-settings.css', 9500);
   const vGhost = findVal('user/custom.css', 9500);
   const vCodexLive = findVal('codex-live-capsule.css', 9500);
-  const vQuota = findVal('composer-bar-undo.css', 9999);
+  const vQuota = findVal('quota-popover.css', 9999);
   const vWtMenu = findVal('topbar-worktree.css', 99999);
   const vConvMenu = findVal('topbar-worktree.css', 2147482600);
   const vSortMenu = findVal('sidebar-projects.css', 2147482900);
@@ -249,9 +249,9 @@ test('Disciplined !important reduction on isolated Studio containers without mas
     const txt = fs.readFileSync(path.join(REPO, rel), 'utf8');
     totalImportant += (txt.match(/!important/g) || []).length;
   }
-  // Baseline prior to refactor was 7080; isolated Studio container cleanup cuts > 4000 declarations.
-  assert.ok(totalImportant <= 3500, `Expected disciplined !important reduction <= 3500 (got ${totalImportant})`);
-  assert.ok(totalImportant >= 2000, `Expected host/Tailwind !important guards to remain intact (got ${totalImportant})`);
+  // Host Antigravity 2.40 uses Tailwind v4 @layer, so unlayered Studio rules beat host utilities cleanly.
+  assert.ok(totalImportant <= 520, `Expected disciplined !important reduction <= 520 (got ${totalImportant})`);
+  assert.ok(totalImportant >= 100, `Expected host inline/jetbox !important guards to remain intact (got ${totalImportant})`);
 
   const quotaPopoverCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'quota-popover.css'), 'utf8');
   assert.equal((quotaPopoverCss.match(/!important/g) || []).length, 0, 'quota-popover.css should have zero !important');

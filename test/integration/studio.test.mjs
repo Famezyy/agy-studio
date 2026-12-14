@@ -4877,7 +4877,7 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
     assert.equal(OWN_HOST_IDS.has(id), true, `OWN_HOST_IDS must include ${id}`);
     assert.match(
       footerCss,
-      new RegExp(`:not\\(#${id}\\)`),
+      new RegExp(`:not\\([^)]*#${id}(?:[,\\s)]|$)`),
       `footer-capsules.css Order 7 exclusion must exclude #${id}`
     );
   }
