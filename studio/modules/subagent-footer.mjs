@@ -7,7 +7,7 @@ import { desktopRpc } from '../shared/rpc-client.mjs';
 import { createMainSubagentPillController } from './subagent/main-pill.mjs';
 import { SUBAGENT_NODE_SEL, createPanelHandoffController, extractSubagentNodeCascadeId, getActiveSubagentTabId, isAuxPanelOpen } from './subagent/panel-handoff.mjs';
 import { fmtElapsed, renderSubCtxPill, renderSubModelPill, renderSubSpeedPill, renderSubTaskPill } from './subagent/pills.mjs';
-import { computeLiveTaskState } from './subagent/state.mjs';
+import { collectReduxDescendantEntries, computeLiveTaskState, findLiveReduxStore, isReduxSummaryRunning } from './subagent/state.mjs';
 
 const qs = (s, r = document) => r?.querySelector?.(s) || null;
 const setIf = (el, a, v) => { if (el.getAttribute(a) !== v) el.setAttribute(a, v); };
@@ -20,6 +20,14 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   let lastTabCid = '';
   let tickTimer = 0;
   let reqSeq = 0;
+  let reduxStore = null;
+  let offRedux = null;
+  let reduxRouteCid = '';
+  let reduxFlushTimer = 0;
+  const reduxChildSig = new Map();
+  const pendingForceIds = new Set();
+  const inFlightReq = new Map();
+  const lastPollTs = new Map();
   const cache = new Map();
   const enabled = () => studioPrefs?.get?.()?.subagentFooterEnabled !== false;
 
@@ -27,7 +35,28 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     if (!cid) return;
     if (cache.has(cid)) cache.delete(cid);
     cache.set(cid, entry);
-    if (cache.size > 32) { const old = cache.keys().next().value; if (old !== undefined) cache.delete(old); }
+    if (cache.size > 128) {
+      let evictKey = undefined;
+      for (const [k, v] of cache) {
+        if (!inFlightReq.has(k) && !v?.priority) { evictKey = k; break; }
+      }
+      if (evictKey === undefined) {
+        for (const k of cache.keys()) {
+          if (!inFlightReq.has(k)) { evictKey = k; break; }
+        }
+      }
+      if (evictKey !== undefined) cache.delete(evictKey);
+    }
+  }
+
+  function recordPollTs(cid, ts) {
+    if (!cid) return;
+    if (lastPollTs.has(cid)) lastPollTs.delete(cid);
+    lastPollTs.set(cid, ts);
+    if (lastPollTs.size > 256) {
+      const old = lastPollTs.keys().next().value;
+      if (old !== undefined) lastPollTs.delete(old);
+    }
   }
 
   const hidePills = (root) => root?.querySelectorAll?.(`:scope > [${SUB_A}]`)?.forEach((el) => { if (!el.hidden) el.hidden = true; });
@@ -65,7 +94,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     isEnabled: enabled,
     isDisposed: () => disposed,
     onOpenSubagent: (id, label) => handoff.openOrToggleSubagentSidePanel(id, { label, allowToggleClose: true }),
-    onPollActiveChild: (id, pollOpts = null) => fetchMetrics(id, { parentPoll: true, ...(pollOpts?.silent ? { silent: true } : {}) }),
+    onPollActiveChild: (id, pollOpts = null) => fetchMetrics(id, { parentPoll: true, priority: true, ...(pollOpts?.silent ? { silent: true } : {}) }),
     onLayoutChange,
   });
 
@@ -85,6 +114,74 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   document.addEventListener('keydown', onDocKey, true);
   document.addEventListener('visibilitychange', onVis);
 
+  function scheduleReduxFlush() {
+    if (disposed || reduxFlushTimer) return;
+    reduxFlushTimer = setTimeout(() => {
+      reduxFlushTimer = 0;
+      if (disposed || !enabled() || (typeof document !== 'undefined' && document.hidden)) return;
+      const forced = Array.from(pendingForceIds);
+      pendingForceIds.clear();
+      for (const id of forced) fetchMetrics(id, { parentPoll: true, priority: true, force: true });
+      mainPill.syncMainEntry();
+      syncSideFooter();
+      syncNodes();
+      updateTicker();
+    }, 32);
+    reduxFlushTimer?.unref?.();
+  }
+
+  function handleReduxUpdate() {
+    if (disposed || !enabled() || (typeof document !== 'undefined' && document.hidden)) return;
+    const cid = getActiveRouteCid();
+    if (!cid) return;
+    const sums = reduxStore?.getState?.()?.trajectorySummaries?.summaries;
+    if (!sums || typeof sums !== 'object') return;
+    if (cid !== reduxRouteCid) {
+      reduxRouteCid = cid;
+      reduxChildSig.clear();
+    }
+    const entries = collectReduxDescendantEntries(cid, sums);
+    const seen = new Set();
+    let changed = false;
+    for (const [id, s] of entries) {
+      seen.add(id);
+      const run = isReduxSummaryRunning(s) ? 1 : 0;
+      const killed = s.killed ? 1 : 0;
+      const attn = !killed && Array.isArray(s.waitingSteps) && s.waitingSteps.length > 0 ? 1 : 0;
+      const sc = Number(s.stepCount || 0);
+      const sig = `${run}|${killed}|${attn}|${sc}`;
+      const prev = reduxChildSig.get(id);
+      if (prev !== sig) {
+        changed = true;
+        reduxChildSig.set(id, sig);
+        const prevPrefix = prev ? prev.slice(0, 5) : '';
+        const nextPrefix = `${run}|${killed}|${attn}`;
+        if (prevPrefix !== nextPrefix) {
+          const cached = cache.get(id);
+          if (cached) cached.ts = 0;
+          lastPollTs.delete(id);
+          if (run || attn || (cached && cached.data?.running)) pendingForceIds.add(id);
+        }
+      }
+    }
+    for (const id of Array.from(reduxChildSig.keys())) {
+      if (!seen.has(id)) {
+        reduxChildSig.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) scheduleReduxFlush();
+  }
+
+  function ensureReduxSubscription() {
+    if (disposed) return;
+    const store = findLiveReduxStore();
+    if (!store || store === reduxStore) return;
+    try { offRedux?.(); } catch {}
+    reduxStore = store;
+    offRedux = typeof store.subscribe === 'function' ? store.subscribe(handleReduxUpdate) : null;
+  }
+
   function fetchMetrics(cid, opts = {}) {
     if (!cid || disposed || !desktopRpc.isAvailable()) return;
     const now = Date.now();
@@ -96,21 +193,40 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
       : opts.parentPoll
         ? (bg ? 2000 : 4000)
         : (prev?.data?.state && prev.data.state !== 'done') || prev?.data?.running ? 1400 : 3500;
-    if (prev && (prev.inFlight || now - prev.ts < ttl)) return;
+    if (inFlightReq.has(cid) || prev?.inFlight) {
+      if (opts.force) pendingForceIds.add(cid);
+      return;
+    }
+    const lastTs = Math.max(prev?.ts || 0, lastPollTs.get(cid) || 0);
+    if (!opts.force && lastTs > 0 && now - lastTs < ttl) return;
     const gen = ++reqSeq;
     let ok = false;
-    setCache(cid, { ts: prev?.ts || 0, fetchedAt: prev?.fetchedAt || 0, reqGen: gen, inFlight: true, data: prev?.data || null });
+    const isPriority = Boolean(opts.priority || !opts.parentPoll || prev?.priority);
+    inFlightReq.set(cid, gen);
+    recordPollTs(cid, now);
     desktopRpc.conversation.subagentMetrics
       .get({ cascadeId: cid })
       .then((res) => {
-        const cur = cache.get(cid);
-        if (disposed || !cur || cur.reqGen !== gen) return;
-        if (res?.ok) { ok = true; const t = Date.now(); setCache(cid, { ...cur, data: res, ts: t, fetchedAt: t }); }
+        if (disposed || inFlightReq.get(cid) !== gen) return;
+        if (res?.ok) {
+          ok = true;
+          const t = Date.now();
+          recordPollTs(cid, t);
+          setCache(cid, { reqGen: gen, inFlight: false, priority: isPriority, data: res, ts: t, fetchedAt: t });
+        }
       })
       .finally(() => {
-        const cur = cache.get(cid);
-        if (cur && cur.reqGen === gen) setCache(cid, { ...cur, inFlight: false, ...(ok ? {} : { ts: Date.now() }) });
-        if (!disposed) { syncSideFooter(); syncNodes(); mainPill.syncMainEntry(); updateTicker(); }
+        if (inFlightReq.get(cid) === gen) inFlightReq.delete(cid);
+        const doneAt = Date.now();
+        if (!ok) {
+          recordPollTs(cid, doneAt);
+          const cur = cache.get(cid);
+          if (cur) setCache(cid, { ...cur, inFlight: false, ts: doneAt });
+        }
+        if (!disposed) {
+          if (pendingForceIds.delete(cid)) fetchMetrics(cid, { parentPoll: true, priority: true, force: true });
+          syncSideFooter(); syncNodes(); mainPill.syncMainEntry(); updateTicker();
+        }
       });
   }
 
@@ -187,6 +303,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
 
   function hasLiveWork() {
     if (disposed || !enabled() || (typeof document !== 'undefined' && document.hidden)) return false;
+    if (mainPill?.hasActiveWork?.()) return true;
     const tabCid = isAuxPanelOpen() ? getActiveSubagentTabId() : '';
     if (tabCid) {
       const d = cache.get(tabCid)?.data;
@@ -226,6 +343,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snap);
     if (!plan) return;
+    ensureReduxSubscription();
     handoff.enforcePanelMutualExclusion();
     handoff.ensureDefaultOverviewOpen();
     mainPill.syncMainEntry(plan.mainBox, plan.cid);
@@ -242,6 +360,14 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     disposed = true;
     reqSeq++;
     stopTicker();
+    if (reduxFlushTimer) { clearTimeout(reduxFlushTimer); reduxFlushTimer = 0; }
+    try { offRedux?.(); } catch {}
+    offRedux = null;
+    reduxStore = null;
+    reduxChildSig.clear();
+    pendingForceIds.clear();
+    inFlightReq.clear();
+    lastPollTs.clear();
     cache.clear();
     offPrefs?.();
     handoff.dispose();

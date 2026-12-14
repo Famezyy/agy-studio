@@ -23,6 +23,7 @@ const TIER_LABEL = {
 const DEFAULT_STALL_THRESHOLD_MS = 180_000;
 const MAX_EFFECTIVE_STALL_MS = 300_000;
 export const DEFAULT_LLM_SILENT_MS = 15 * 60 * 1000;
+export const INTER_STEP_GRACE_MS = 15_000;
 const ORPHAN_QUIET_MS = 15_000;
 const ACTIVE_CACHE_TTL_MS = 1000;
 export const SILENT_CACHE_TTL_MS = 15_000;
@@ -195,17 +196,21 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
+    let activeStepIndices = [];
     let running = false;
     if (hasSteps) {
-      const lastStep = db.prepare('SELECT status FROM steps ORDER BY idx DESC LIMIT 1').get();
-      if (lastStep && (lastStep.status === 2 || lastStep.status === 8)) {
-        running = true;
-      }
+      const activeRows = db
+        .prepare('SELECT idx FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC LIMIT 24')
+        .all();
+      activeStepIndices = activeRows
+        .map((r) => Number(r.idx))
+        .filter((n) => Number.isInteger(n) && n >= 0);
+      running = activeStepIndices.length > 0;
     }
 
-    if (!hasGen) return { hasData: false, running };
+    if (!hasGen) return { hasData: false, running, activeStepIndices };
     const rows = db.prepare('SELECT data FROM gen_metadata ORDER BY idx ASC').all();
-    if (!rows.length) return { hasData: false, running };
+    if (!rows.length) return { hasData: false, running, activeStepIndices };
 
     let latest = null;
     let maxCtxLimit = 0;
@@ -248,7 +253,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
       }
     }
 
-    if (!latest) return { hasData: false, running };
+    if (!latest) return { hasData: false, running, activeStepIndices };
 
     const { modelName, effort } = splitModelDisplay(latest.rawModel);
     const maxContextTokens = maxCtxLimit > 0 ? maxCtxLimit : inferDefaultLimit(modelName);
@@ -278,6 +283,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
       isHold: !useStream && latest.ttft !== null,
       calls,
       running,
+      activeStepIndices,
     };
   }, {
     meta: dbMeta,
@@ -328,9 +334,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
     conversationsDir,
     ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
   });
-  const rawBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks)
-    ? bgState.tasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer')
-    : [];
+  const allBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks) ? bgState.tasks : [];
+  const rawBgTasks = allBgTasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer');
   const targetStepIndices = rawBgTasks.map((t) => t.stepIdx);
   const logActivity = inspectTaskLogActivity(cascadeId, brainDir, targetStepIndices);
 
@@ -363,15 +368,43 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       DatabaseSyncImpl,
     });
 
-    const rawLlmRunning = Boolean(snap.running && !summary?.killed);
+    const allBgStepIndices = new Set(allBgTasks.map((t) => Number(t.stepIdx)));
+    const hasNonBgActiveStep = Array.isArray(snap.activeStepIndices)
+      ? snap.activeStepIndices.some((idx) => !allBgStepIndices.has(idx))
+      : Boolean(snap.running && allBgStepIndices.size === 0);
+    const hasIgnoredOnlyBg = Boolean(allBgTasks.length > 0 && rawBgTasks.length === 0);
+
     const dbMtimeMs = Math.floor(dbMeta.mtimeMs || 0);
     const walMtimeMs = dbMeta.walSize > 0 ? Math.floor(dbMeta.walMtimeMs || 0) : 0;
     const lastDbOrWalMtimeMs = Math.max(dbMtimeMs, walMtimeMs);
+    const dbQuietMs = lastDbOrWalMtimeMs > 0 ? Math.max(0, nowMs - lastDbOrWalMtimeMs) : Infinity;
+    const corroboratedTerminal = Boolean(
+      summary && (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus))
+    );
+    const interStepActive = Boolean(
+      !summary?.killed &&
+      !hasNonBgActiveStep &&
+      rawBgTasks.length === 0 &&
+      !hasIgnoredOnlyBg &&
+      dbQuietMs < INTER_STEP_GRACE_MS &&
+      (summary?.isRunningStatus || summary?.notFullyIdle)
+    );
+    const rawLlmRunning = Boolean((hasNonBgActiveStep || interStepActive) && !summary?.killed);
+    const llmSilentMs =
+      rawLlmRunning && lastDbOrWalMtimeMs > 0
+        ? Math.max(0, nowMs - lastDbOrWalMtimeMs)
+        : 0;
+    let llmRunning = rawLlmRunning;
+    let isLlmSilent = false;
+    if (rawLlmRunning && llmSilentMs >= llmSilentThresholdMs) {
+      llmRunning = false;
+      isLlmSilent = !corroboratedTerminal;
+    }
+
     const isOrphaned = Boolean(
-      !rawLlmRunning &&
       rawBgTasks.length > 0 &&
       summary &&
-      (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus && (nowMs - lastDbOrWalMtimeMs) > ORPHAN_QUIET_MS))
+      (summary.killed || (corroboratedTerminal && dbQuietMs > ORPHAN_QUIET_MS))
     );
 
     let liveBgTasks = [];
@@ -415,20 +448,6 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       });
     }
 
-    const llmSilentMs =
-      rawLlmRunning && liveBgTasks.length === 0 && lastDbOrWalMtimeMs > 0
-        ? Math.max(0, nowMs - lastDbOrWalMtimeMs)
-        : 0;
-    let llmRunning = rawLlmRunning;
-    let isLlmSilent = false;
-    if (rawLlmRunning && liveBgTasks.length === 0 && llmSilentMs >= llmSilentThresholdMs) {
-      const corroboratedTerminal = Boolean(
-        summary && (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus))
-      );
-      llmRunning = false;
-      isLlmSilent = !corroboratedTerminal;
-    }
-
     const state = llmRunning
       ? 'running'
       : liveBgTasks.some((t) => t.isStale)
@@ -444,10 +463,11 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       : (isLlmSilent ? llmSilentMs : 0);
     const hasData = Boolean(snap.hasData || state !== 'done');
 
+    const { activeStepIndices: _activeStepIndices, ...publicSnap } = snap;
     const value = {
       ok: true,
       cascadeId,
-      ...snap,
+      ...publicSnap,
       hasData,
       running,
       llmRunning,
@@ -456,6 +476,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       silentMs: maxSilentMs,
       lastActivityMs: lastDbOrWalMtimeMs,
       serverNowMs: nowMs,
+      ...(hasIgnoredOnlyBg && state === 'done' ? { ignoredBgOnly: true } : {}),
       bgTasks: liveBgTasks,
     };
     setBoundedCache(cache, cacheKey, { key: stampKey, cachedAtNow: nowMs, value }, MAX_METRICS_CACHE);

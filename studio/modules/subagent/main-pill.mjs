@@ -16,6 +16,7 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
   let menuEl = null;
   let menuOpen = false;
   let showHistory = false;
+  let hasActiveOrPending = false;
 
   function closeMenu() {
     menuOpen = false;
@@ -83,19 +84,24 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
   const handleDocKey = (e) => { if (menuOpen && e.key === 'Escape') closeMenu(); };
 
   function syncMainEntry(mainBoxArg = null, cidArg = undefined) {
-    if (isDisposed() || !isEnabled()) { byId(MAIN_SUBAGENT_PILL_ID)?.remove(); closeMenu(); return; }
+    if (isDisposed() || !isEnabled()) { hasActiveOrPending = false; byId(MAIN_SUBAGENT_PILL_ID)?.remove(); closeMenu(); return; }
     const box = mainBoxArg || byId('antigravity.agentSidePanelInputBox') || document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]');
     const left = box?.querySelector('.agy-composer-footer')?.children?.[0];
-    if (!left) { closeMenu(); return; }
+    if (!left) { hasActiveOrPending = false; closeMenu(); return; }
 
     const addBtn = left.querySelector(':scope > button:first-of-type');
     const hasNative = Array.from(left.children).some(
       (ch) =>
         ch !== addBtn &&
+        !ch.hidden &&
+        ch.style?.display !== 'none' &&
         !OWN_FOOTER_PILL_IDS.has(ch.id) &&
         ch.id !== 'agy-capsule-picker-host' &&
         !ch.hasAttribute('data-agy-picker-host') &&
+        !ch.hasAttribute('data-agy-sub-pill') &&
         ch.getAttribute?.('data-agy-model-wrap') !== '1' &&
+        ch.getAttribute?.('data-deck-model-bubble') !== 'hidden' &&
+        ch.getAttribute?.('data-testid') !== 'selected-agent-chip' &&
         ch.tagName !== 'INPUT' &&
         !ch.querySelector?.('button[data-deck-model-bubble="hidden"]') &&
         ch.getBoundingClientRect().width > 1
@@ -105,13 +111,16 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     if (Array.isArray(st.silent) && st.silent.length) {
       for (const ch of st.silent) onPollActiveChild?.(ch.id, { silent: true });
     }
+    const pollList = Array.isArray(st.pollCandidates) ? st.pollCandidates : st.active;
+    hasActiveOrPending = st.active.length > 0 || pollList.length > 0;
+    for (const ch of pollList) onPollActiveChild?.(ch.id);
+
     let pill = byId(MAIN_SUBAGENT_PILL_ID);
     if (hasNative || !st.shouldShowMainPill) {
       if (pill) { pill.remove(); onLayoutChange?.(); }
       closeMenu();
       return;
     }
-    for (const ch of st.active) onPollActiveChild?.(ch.id);
 
     if (!pill) {
       pill = document.createElement('button');
@@ -157,9 +166,10 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     syncMainEntry,
     closeMenu,
     isMenuOpen: () => menuOpen,
+    hasActiveWork: () => hasActiveOrPending,
     handleDocClickOutside,
     handleDocKey,
     removeDom,
-    dispose() { resetReduxStoreCache(); removeDom(); },
+    dispose() { hasActiveOrPending = false; resetReduxStoreCache(); removeDom(); },
   };
 }
