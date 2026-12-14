@@ -1,7 +1,7 @@
 /**
  * AGY Studio Codex Exec / Resume — Opt-In Worktree-Isolated Write Execution,
  * Pre/Post Git Delta & Scope Audit, and Per-Worktree Concurrency Mutex.
- * Pure Node built-ins + sibling ./codex-policy.mjs & ./codex-runner.mjs only (I5).
+ * Pure Node built-ins and sibling modules only (I5).
  * Enforces I12 CoT privacy (never retains or returns reasoning traces).
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -43,7 +43,12 @@ import {
   validateModelId,
 } from './codex-runner.mjs';
 
-import { buildCodexExitFailure } from './codex-review-output.mjs';
+import {
+  MAX_INLINE_REVIEW_CHARS,
+  buildCodexExitFailure,
+  trimFieldText,
+  writeRedactedReport,
+} from './codex-review-output.mjs';
 import {
   SESSION_ID_RE,
   recordCodexSessionBinding,
@@ -60,6 +65,8 @@ export const ACTIVE_EXEC_CWDS = new Set();
 export const ACTIVE_EXEC_SESSIONS = new Set();
 
 const EXEC_STATUSES = new Set(['DONE', 'PARTIAL', 'BLOCKED']);
+const MAX_INLINE_NOTES = 3;
+const PENDING_CHECK_RE = /\b(?:partial|eperm|sandbox|host|pending[ -](?:command|check|verification))\b/i;
 const EXEC_ROOT_KEYS = new Set(['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes']);
 const EXEC_STRING_LIST_KEYS = ['files_modified', 'commands_run', 'risks_or_notes'];
 const TOOL_PARAM_KEYS = new Set(['cwd', 'prompt', 'owned_files', 'model', 'reasoning_effort', 'timeout_sec', 'allow_non_worktree', 'ephemeral', 'session_id']);
@@ -357,7 +364,10 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     '- NEVER modify `.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, or `GEMINI.md` (root or nested).',
     '- NEVER run `git push`, `git reset --hard`, or write outside the worktree.',
     '- Run targeted local verification for your changes and return exact JSON matching the output schema.',
-    '- If sandbox restrictions (e.g. loopback bind EPERM or blocked host services) prevent a required verification check, keep `status: "PARTIAL"` (never report `"DONE"` for unrun required checks) and clearly separate completed edits/checks from the exact host-run verification commands pending for the parent agent inside `risks_or_notes`.',
+    '- If sandbox restrictions (e.g. loopback bind EPERM or blocked host services) prevent a required check, keep `status: "PARTIAL"`. Never report `"DONE"` for unrun required checks.',
+    '- Keep `summary` to 1-2 plain factual sentences. In `verification`, list only exact commands run and pass/fail counts.',
+    `- Limit \`risks_or_notes\` to at most ${MAX_INLINE_NOTES} concrete blockers or pending host-run commands. Label each pending check "Pending host command" and include the exact command for the parent to run.`,
+    '- Omit defensive disclaimers, hedging prose and hypothetical caveats.',
     '',
     'Owned Files Scope:',
     ...scopeList,
@@ -365,6 +375,38 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     'Task Instructions:',
     cleanPrompt,
   ].join('\n');
+}
+
+/** Keep the audit and command ledger intact even when they exceed the inline budget. */
+export function compactExecResult(result, opts = {}) {
+  if (result?.ok !== true) return result;
+  const notes = Array.isArray(result.risks_or_notes) ? result.risks_or_notes : [];
+  if (notes.length <= MAX_INLINE_NOTES && JSON.stringify(result).length <= MAX_INLINE_REVIEW_CHARS) return result;
+
+  const reportPath = writeRedactedReport(result, opts, 'exec-');
+  if (!reportPath) return result;
+
+  const pending = [];
+  const other = [];
+  for (const note of notes) {
+    if (PENDING_CHECK_RE.test(note)) pending.push(redactMaskedOutput(note));
+    else other.push(note);
+  }
+  // Group overflow checks in the last slot so no command is clipped or lost.
+  if (pending.length > MAX_INLINE_NOTES) {
+    const overflow = pending.splice(MAX_INLINE_NOTES - 1);
+    pending.push(overflow.join('\n'));
+  }
+  const keptOther = other.slice(0, MAX_INLINE_NOTES - pending.length);
+  return {
+    ...result,
+    summary: trimFieldText(result.summary, 500),
+    verification: trimFieldText(result.verification, 900),
+    risks_or_notes: [...pending, ...keptOther.map((note) => trimFieldText(note))],
+    omitted_notes_count: other.length - keptOther.length,
+    truncated: true,
+    report_path: reportPath,
+  };
 }
 
 function splitParamsAndOpts(params = {}, opts = {}) {
@@ -684,7 +726,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       estimated_cost_usd: estimatedCostUsd,
     }, { ...merged, fsMod });
 
-    return result;
+    return compactExecResult(result, { ...merged, fsMod });
   } finally {
     if (cleanupUnresolved && !childExited && activeChild) {
       job.status = 'cleanup_unresolved';

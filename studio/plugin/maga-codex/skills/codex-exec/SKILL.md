@@ -3,31 +3,41 @@ name: codex-exec
 description: Opt-in worktree-isolated coding execution (`codex_exec` / `codex_resume`) via local OpenAI Codex CLI under `--sandbox workspace-write`, explicit `owned_files` fencing, and post-run git delta audit.
 ---
 
-# MAGA Codex Exec (`codex-exec`)
+# Codex Exec (`codex-exec`)
 
-Delegate bounded implementation or surgical refactoring tasks to local OpenAI Codex CLI via `maga-codex` MCP tools (`codex_status`, `codex_quota`, `codex_exec`, `codex_resume`, `codex_cancel`).
+## Routing & Safety Boundaries
 
-## Strict Opt-In & Non-Hijack Policy
-- **Opt-In Gate**: `codex_exec` and `codex_resume` fail closed unless `codexExecEnabled: true` in AGY Studio Settings (`studio-prefs.json`) or `AGY_CODEX_EXEC_ENABLED=1`.
-- **Smart-Split Boundary (Never Hijack `maga-fleet`)**: Invoke `codex_exec` / `codex_resume` only on explicit user request or when user global policy authorizes Pro-tier bounded delegation (`codexExecEnabled: true`, linked worktree, `owned_files` fenced). Never substitute for routine `maga-fleet` (`scout`/`runner`/`worker`/`verifier`), scaffolding, frontend/UI, small edits, or host-coupled verification; always supply exact `file:line` context & existing reusable helpers.
+- **Use for** bounded implementation or surgical refactoring with clear acceptance tests and a narrow file scope. Dispatch only on explicit user request or when the user's policy authorizes Pro-tier delegation.
+- **Not for** routine scouting, scaffolding, UI work, small edits, read-only review or host-dependent verification. Keep those tasks with the appropriate local role.
+- **Hard gate.** Both `codex_exec` and `codex_resume` require `codexPluginEnabled: true` and `codexExecEnabled: true` in preferences or the existing `AGY_CODEX_EXEC_ENABLED=1` override. An explicit request cannot bypass a closed gate.
+- **Single writer per worktree.** Never run Codex in parallel with a `worker` in the same checkout, even for disjoint files. Wait for the writer to finish on `worktree_busy`. The default global limit is two concurrent jobs.
+- Use a linked Git worktree on a feature branch. Detached HEAD, `main`, `master` and `release/*` are blocked. Third-party relays require explicit repository access through `codexRelayAllowedRepos`. Keep `--sandbox workspace-write` and `approval_policy="never"`.
 
-## Mandatory Safety & Isolation Rules
-1. **Preflight (`codex_status` + `codex_quota`)**:
-   - Call `codex_status` with `{ cwd }` and verify:
-     - `exec_enabled.enabled === true`
-     - `worktree_isolation.allowed === true` (linked Git worktree on a non-protected feature branch; `main`, `master`, `release/*`, and detached HEAD are always blocked)
-     - `repo_access.allowed === true` (when using a third-party relay, the worktree/repo MUST be in `codexRelayAllowedRepos`; unlisted repos and `~/Research/**` are never auto-allowed)
-   - Call `codex_quota` (**mandatory** for policy-authorized dispatch; optional for explicit user requests) to inspect local spend telemetry and official ChatGPT rate limits (skipped automatically on third-party relays). Policy-authorized dispatch MUST fail closed if `official_quota.available !== true`, `planType` is null/non-Pro, or remaining quota is below floor.
-2. **Scoped Dispatch (`codex_exec`)**:
-   - Pass exact `cwd` (linked worktree path), explicit `owned_files` (worktree-relative files or trailing-`/` directory prefixes; new files not yet on disk are permitted if parent dirs stay inside the worktree without symlink escape), and a concrete task `prompt` with acceptance criteria & test expectations.
-   - Codex runs strictly with `--sandbox workspace-write` and `approval_policy="never"` (never `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access`).
-   - Only one write job may run per worktree at a time (`worktree_busy`), capped at 2 concurrent jobs globally.
-3. **Follow-Up Turns (`codex_resume`)**:
-   - Reuse the returned `session_id` with `codex_resume` in the same linked worktree and a **required non-empty** `owned_files` scope (`minItems: 1`; omitted or empty `owned_files` fails closed with `codex_owned_files_required`). Do not use `codex_resume` merely to retry verification commands blocked by sandbox restrictions.
-   - Rate-limit / usage-limit exits on `codex_exec` or `codex_resume` return `error: "codex_quota_exhausted"` (with optional `retry_hint`) while preserving post-run git delta audit fields.
-4. **Post-Run Audit, Sandbox-Blocked Checks & Independent Verification**:
-   - Inspect `out_of_scope_files`, `protected_path_violations` (`.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, `GEMINI.md`), and `needs_audit`. If `needs_audit` is `true`, inspect `git diff` immediately and revert unauthorized edits.
-   - **Honest `PARTIAL` on Sandbox-Blocked Checks**: When sandbox limits (such as loopback bind `EPERM` or blocked host services) prevent required verification inside `codex_exec`, `status` stays `"PARTIAL"` and `risks_or_notes` separates completed edits/checks from the exact pending host-run commands. Run those pending commands yourself in the worktree rather than auto-treating `"PARTIAL"` as `"DONE"`.
-   - **Never trust `status: "DONE"` or `verification` claims blindly**: inspect modified files, run targeted local tests yourself, and invoke an independent Verifier (`maga-fleet` `verifier` or Opus gate) before landing.
-5. **Abort (`codex_cancel`)**:
-   - Call `codex_cancel` (`{ job_id }` or `{ job_id: "all" }`) if a run stalls or drifts; entire process trees are terminated cleanly.
+## Preflight and Dispatch
+
+Use the two-call flow `codex_quota → codex_exec` for policy-authorized dispatch.
+
+1. **Check quota.** `codex_quota` is mandatory for policy-authorized dispatch and optional for an explicit user request. For policy dispatch, stop unless `official_quota.available === true`, `planType` confirms Pro and remaining quota meets the policy floor. Relays skip the official probe.
+2. **Dispatch.** Call `codex_exec` with the exact worktree root as `cwd`, non-empty `owned_files` and a focused `prompt`. Include relevant `file:line` references, reusable helpers, acceptance criteria and exact test commands. Use worktree-relative files or narrow trailing-`/` directory prefixes. New paths must stay inside the worktree without symlink escape.
+
+`codex_status` is diagnostic-only. Use it with `{ cwd }` to investigate a failed gate, CLI availability, `exec_enabled`, `worktree_isolation` or `repo_access`. Dispatch enforces the gates directly.
+
+## Selective Spec-First Cross-Family TDD
+
+Choose spec-first TDD when another model family can express the intended behavior as deterministic tests, such as a bug reproduction or a boundary condition.
+
+1. The parent writes the failing tests first in the linked worktree. Run them and confirm they fail for the expected reason. Keep a baseline of their contents, including untracked files.
+2. Exclude all test files from `owned_files`, including through directory prefixes. Give Codex the read-only spec path and command. Ask it to change implementation files only and report `BLOCKED` with the conflicting assertion and contract if they disagree.
+3. Allow at most one `BLOCKED` spec-fix round. The parent verifies the conflict, corrects a genuinely incorrect spec and reruns it before resuming. Never weaken a valid assertion to pass. Stop and resolve any remaining disagreement before further dispatch.
+
+## Audit and Follow-Up
+
+- Inspect `changed_files`, `commits_added`, `out_of_scope_files` and `protected_path_violations` after every run. **`needs_audit: true` blocks landing** even with `ok: true, status: "DONE"`. Review the diff, staged changes and untracked specs against the baseline. Resolve unauthorized changes without disturbing pre-existing work. Protected paths include `.git/`, `.githooks/`, `.agents/`, `AGENTS.md` and `GEMINI.md`.
+- When `truncated: true`, inspect the full redacted JSON at `report_path` before acting. Check `omitted_notes_count` and recover every pending command. Distinguish observed commands from `commands_reported_unobserved`. Independently run targeted tests and obtain independent verification before landing.
+- A sandbox restriction such as loopback bind `EPERM` or a blocked host service leaves required checks `PARTIAL`. The parent runs the exact pending commands on the host in the same worktree. Keep the result partial until the required checks run.
+- Use at most 2 `codex_resume` rounds for focused implementation fixes, counting any spec-fix round. Reuse the bound `session_id`, provider and worktree. Pass non-empty `owned_files` each time or the call fails with `codex_owned_files_required`. Never resume just to retry sandbox-blocked checks. If blockers remain, return them to the parent.
+- On `codex_quota_exhausted`, inspect the audit and optional `retry_hint` before retrying. For a stalled or drifting job, call `codex_cancel` with its `job_id`.
+
+## Parent Plain-Language Filter
+
+Never echo raw `risks_or_notes` or defensive caveats verbatim to the user. Report what changed, which checks passed or failed and what remains blocked in plain language. Preserve exact pending commands and omit speculative caveats.
