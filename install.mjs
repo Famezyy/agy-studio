@@ -687,7 +687,11 @@ function deployFile(f, text, state) {
   fs.rmSync(path.join(INCOMING_DIR, f), { force: true });
   if (f === 'config.json') {
     try {
-      syncStudioPrefsConfigSha({ stateDir: STATE_DIR, userConfigFile: path.join(USER_DIR, 'config.json') });
+      syncStudioPrefsConfigSha({
+        stateDir: STATE_DIR,
+        studioPrefsFile: path.join(STATE_DIR, 'studio-prefs.json'),
+        userConfigFile: path.join(USER_DIR, 'config.json'),
+      });
     } catch {}
   }
 }
@@ -769,7 +773,11 @@ function installUserLayer(
           writeFileAtomic(dst, mergedText);
           if (f === 'config.json') {
             try {
-              syncStudioPrefsConfigSha({ stateDir: STATE_DIR, userConfigFile: dst });
+              syncStudioPrefsConfigSha({
+                stateDir: STATE_DIR,
+                studioPrefsFile: path.join(STATE_DIR, 'studio-prefs.json'),
+                userConfigFile: path.join(USER_DIR, 'config.json'),
+              });
             } catch {}
           }
         }

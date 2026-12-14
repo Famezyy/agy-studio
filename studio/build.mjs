@@ -297,7 +297,7 @@ export async function composeStudioUserFiles({ repoRoot = REPO_ROOT, allowPrebui
 
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 
-export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, stateDir } = {}) {
+export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, studioPrefsFile, stateDir } = {}) {
   if (!existsSync(configPath)) return;
   const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
   cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
@@ -313,12 +313,16 @@ export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, state
   if (dirty) {
     writeAtomicUtf8(configPath, JSON.stringify(cfg, null, 2) + '\n');
     try {
-      const resolvedStateDir =
-        stateDir ||
-        (path.basename(path.dirname(configPath)) === 'user' ? path.dirname(path.dirname(configPath)) : undefined);
+      const configDir = path.dirname(path.resolve(configPath));
+      const inferredStateDir = stateDir
+        ? path.resolve(stateDir)
+        : path.basename(configDir).toLowerCase() === 'user'
+          ? path.dirname(configDir)
+          : configDir;
+      const resolvedPrefs = studioPrefsFile || path.join(inferredStateDir, 'studio-prefs.json');
       syncStudioPrefsConfigSha({
-        ...(resolvedStateDir ? { stateDir: resolvedStateDir } : {}),
         userConfigFile: configPath,
+        studioPrefsFile: resolvedPrefs,
       });
     } catch {}
   }
