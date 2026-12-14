@@ -164,6 +164,34 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           ),
           advBodyEl
         ),
+        renderRow(
+          [
+            renderRowText(
+              L('∞ 持续任务契约', '∞ Continuous Mission'),
+              activeProfile === 'solo'
+                ? L('专注档位下已禁用点火；切换护航/并行档位后可在桌面点火', 'Switch to Guarded or Fleet profile to arm a mission on Desktop')
+                : L('绑定验收命令与文件白名单，空闲对话也可在桌面配置并点火', 'Configure verify command & owned-file fence and arm on Desktop'),
+              doc
+            ),
+            h(
+              'button',
+              {
+                doc,
+                type: 'button',
+                className: 'agy-ms-btn',
+                'data-ms-mission-open': '1',
+                onClick: () => {
+                  const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+                  win?.__agyMissionPopover?.open?.();
+                },
+              },
+              L('配置 ∞ 任务', 'Configure ∞ Mission')
+            ),
+          ],
+          '',
+          { style: { borderTop: '1px solid var(--ms-border)' } },
+          doc
+        ),
       ],
       'agy-ms-profile-shell',
       doc

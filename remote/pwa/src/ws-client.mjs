@@ -1089,6 +1089,22 @@ export function createRemoteWsClient(identity, handlers = {}) {
         ? Promise.reject(new Error('invalid_proposal_id'))
         : request('opus.dismiss', addOpt({ cascadeId, proposalId, idempotencyKey }, { ts: Number.isFinite(Number(ts)) && Number(ts) > 0 ? Number(ts) : 0 }), 12_000)
     );
+  const missionPause = (cascadeId, { resume, idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () =>
+      request(
+        'mission.pause',
+        { cascadeId, ...(typeof resume === 'boolean' ? { resume } : {}), idempotencyKey },
+        10_000
+      )
+    );
+  const missionKill = (cascadeId, { idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => request('mission.kill', { cascadeId, idempotencyKey }, 10_000));
+  const missionSteer = (cascadeId, text, { idempotencyKey = createIdempotencyKey() } = {}) =>
+    withCid(cascadeId, () => {
+      const clean = typeof text === 'string' ? text.trim() : '';
+      if (!clean) return Promise.reject(new Error('invalid_text_length'));
+      return request('mission.steer', { cascadeId, text: clean, idempotencyKey }, 10_000);
+    });
   const createConversation = ({ projectId = '', text = '', idempotencyKey = '', turboWriteConfirmed = false } = {}) =>
     !text || !String(text).trim()
       ? Promise.reject(new Error('invalid_text_length'))
@@ -1185,6 +1201,9 @@ export function createRemoteWsClient(identity, handlers = {}) {
     annotateConversation,
     setProjectSidebarState,
     dismissOpusProposal,
+    missionPause,
+    missionKill,
+    missionSteer,
     fetchModels,
     selectModel,
     listHostDirs: (dirPath = '') => request('fs.listDirs', dirPath ? { dirPath } : {}, 8000),
