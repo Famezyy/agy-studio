@@ -39,7 +39,7 @@ import {
 } from '../core/dom-svg.mjs';
 
 export function createSidebarRecentsModule(rt) {
-  const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText, hooks } = rt;
+  const { FEAT, L, CFG_UI_STATE, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText, hooks } = rt;
   const activeReactFiber = (...args) => hooks.activeReactFiber?.(...args);
   const getActiveCascadeId = (...args) => hooks.getActiveCascadeId?.(...args) || '';
   const appendDroppedMentionsToPdComposer = (...args) => hooks.appendDroppedMentionsToPdComposer?.(...args);
@@ -437,24 +437,8 @@ export function createSidebarRecentsModule(rt) {
     window.removeEventListener('pointercancel', onPinnedRowPointerCancel, true);
   };
   document.addEventListener('pointerdown', onPinnedRowPointerDown, true);
-  rtState.recentCollapsed = (() => {
-    try {
-      if (trustLocalOverrides && typeof localStorage === 'object' && localStorage) {
-        const v = localStorage.getItem('ag_claude_ux_recent_collapsed');
-        if (v === '1' || v === '0') return v === '1';
-      }
-    } catch {}
-    return Boolean(CFG_UI_STATE.recentCollapsed);
-  })();
-  rtState.unifiedRecentCollapsed = (() => {
-    try {
-      if (trustLocalOverrides && typeof localStorage === 'object' && localStorage) {
-        const v = localStorage.getItem('ag_claude_ux_unified_recents_collapsed');
-        if (v === '1' || v === '0') return v === '1';
-      }
-    } catch {}
-    return Boolean(CFG_UI_STATE.unifiedRecentCollapsed);
-  })();
+  rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
+  rtState.unifiedRecentCollapsed = Boolean(CFG_UI_STATE.unifiedRecentCollapsed);
 
   function protoSeconds(ts) {
     if (!ts) return 0;
@@ -1063,18 +1047,9 @@ export function createSidebarRecentsModule(rt) {
         }
         const hdr = ev.target && ev.target.closest && ev.target.closest('[data-ag-recent-toggle]');
         if (hdr) {
-          if (sec.getAttribute('data-mode') === 'unified') {
-            rtState.unifiedRecentCollapsed = !rtState.unifiedRecentCollapsed;
-            try {
-              localStorage.setItem('ag_claude_ux_unified_recents_collapsed', rtState.unifiedRecentCollapsed ? '1' : '0');
-            } catch {}
-          } else {
-            rtState.recentCollapsed = !rtState.recentCollapsed;
-            try {
-              localStorage.setItem('ag_claude_ux_recent_collapsed', rtState.recentCollapsed ? '1' : '0');
-            } catch {}
-          }
-          persistUiPrefsToDaemon();
+          const key = sec.getAttribute('data-mode') === 'unified' ? 'unifiedRecentCollapsed' : 'recentCollapsed';
+          rtState[key] = !rtState[key];
+          persistUiPrefsToDaemon({ uiState: { [key]: rtState[key] } });
           rtState.recentLastSig = '';
           syncSidebarEnhancements();
           return;

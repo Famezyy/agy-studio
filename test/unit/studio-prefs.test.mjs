@@ -116,15 +116,12 @@ test('studio-prefs merges rapid back-to-back patches (flat & nested plain object
     assert.deepEqual(sent.hiddenModels, ['model-b'], 'arrays must be replaced by newer value');
     assert.equal(sent.nestedClear, null, 'null must replace prior plain object');
 
-    // Echoed res.prefs must preserve all three slider values in state and localStorage
+    // Echoed res.prefs must preserve all three slider values in state
     const cur = studioPrefs.get();
     assert.equal(cur.appearanceWallpaperOpacity, 55);
     assert.equal(cur.appearanceWallpaperBlur, 12);
     assert.equal(cur.appearanceWallpaperDim, 25);
-    const cached = JSON.parse(harness.dom.window.localStorage.getItem('agy_studio_prefs_cache_v1'));
-    assert.equal(cached.appearanceWallpaperOpacity, 55);
-    assert.equal(cached.appearanceWallpaperBlur, 12);
-    assert.equal(cached.appearanceWallpaperDim, 25);
+    assert.equal(harness.dom.window.localStorage.getItem('agy_studio_prefs_cache_v1'), null);
   } finally {
     harness.cleanup(studioPrefs);
   }

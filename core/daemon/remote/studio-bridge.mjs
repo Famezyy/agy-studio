@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOME, NATIVE_PROJECTS_DIR, UUID_RE, readJsonOrFallback } from '../env.mjs';
-import { getActiveConfig, loadStudioPrefs } from '../prefs-bundle.mjs';
+import { loadStudioPrefs } from '../prefs-bundle.mjs';
 import { parseConversationMetrics } from '../metrics-db.mjs';
 import {
   extractNativeProjectFolderUris,
@@ -207,8 +207,7 @@ function sanitizeQuotaSnapshot(raw) {
 }
 
 export function readRemoteStudioPrefs(opts = {}) {
-  const p = loadStudioPrefs({ ...opts, migrate: false });
-  const sidebarModules = opts.studioPrefsFile ? p.uiModules : getActiveConfig().modules;
+  const p = loadStudioPrefs(opts);
   return {
     customizeModelList: Boolean(p.customizeModelList),
     hiddenModels: Array.isArray(p.hiddenModels) ? p.hiddenModels.slice(0, 64) : [],
@@ -234,7 +233,7 @@ export function readRemoteStudioPrefs(opts = {}) {
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
     opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
-    desktopSidebarListStyle: (sidebarModules.claudeUxHideSidebarProjects ?? p.uiModules.claudeUxHideSidebarProjects)
+    desktopSidebarListStyle: p.uiModules.claudeUxHideSidebarProjects
       ? 'flat' : 'project',
     sidebarProjectCapEnabled: p.sidebarProjectCapEnabled !== false,
     sidebarProjectMaxPerProject: Number(p.sidebarProjectMaxPerProject ?? 4),

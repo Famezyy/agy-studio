@@ -1,6 +1,6 @@
 /**
  * Headless Interrupted-Task Resume Controller & Subtle Timeline Divider:
- * Detects abnormal mid-task termination via daemon RPC `getResumeState`, suppresses
+ * Detects abnormal mid-task termination via daemon RPC `conversation.resumeState.get`, suppresses
  * waiting-state false positives, and renders Style B timeline divider (`─── ▸ Resumed ───`).
  */
 import {

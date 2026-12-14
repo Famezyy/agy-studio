@@ -551,7 +551,7 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     const rawHooks = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-git-workflow', 'hooks.json'), 'utf8');
     fs.writeFileSync(path.join(pluginsDir, 'maga-git-workflow', 'hooks.json'), rawHooks, 'utf8');
     assert.equal(verifyGitWorkflowHookNodeRuntime({ pluginsDir }).pinned, false);
-    const stUnpinned = await handleGitWorkflowRpc('getGitWorkflowPolicy', {}, { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir });
+    const stUnpinned = await handleGitWorkflowRpc('git.policy.get', {}, { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir });
     assert.equal(stUnpinned.guardActive, false);
     // Re-sync restores pinned state
     assert.equal(syncGitWorkflowPlugin({}, { pluginsDir }).pinned, true);
@@ -580,7 +580,7 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
       fs.rmSync(policyLock, { force: true });
     }
 
-    const rpcSt = await handleGitWorkflowRpc('getGitWorkflowPolicy', {}, { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir });
+    const rpcSt = await handleGitWorkflowRpc('git.policy.get', {}, { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir });
     assert.equal(rpcSt.ok, true);
     assert.equal(loadGitWorkflowPolicy({ policyFile }).blockPushTags, true);
 
@@ -785,7 +785,7 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     assert.deepEqual(pyEntry3.gates, { review: 'off', shellLocks: 'launcher', remoteKill: 'dedicated' });
 
     const statusAfterPatch = await handleGitWorkflowRpc(
-      'getGitWorkflowPolicy',
+      'git.policy.get',
       {},
       { stateDir: polStateDir, nativeProjectsDir: nativeProjDir }
     );

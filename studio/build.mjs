@@ -1,7 +1,7 @@
 /**
  * Modular esbuild bundler & deployer for agy-studio.
  * Compiles studio/entry.mjs (ESM) + studio/styles/*.css into bounded blocks inside
- * ~/.gemini/antigravity/anti-claude/user/{custom.js,custom.css,config.json}.
+ * ~/.gemini/antigravity/anti-claude/user/{custom.js,custom.css}.
  */
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,6 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { writeAtomicUtf8 } from '../core/daemon/env.mjs';
-import { syncStudioPrefsConfigSha } from '../core/daemon/prefs-bundle.mjs';
 import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
 import { CAPSULE_LABELS } from './shared/capsule-labels.mjs';
@@ -48,7 +47,6 @@ export const STATE_DIR = path.join(HOME, '.gemini', 'antigravity', 'anti-claude'
 export const TARGET_USER_DIR = path.join(STATE_DIR, 'user');
 export const TARGET_CUSTOM_JS = path.join(TARGET_USER_DIR, 'custom.js');
 export const TARGET_CUSTOM_CSS = path.join(TARGET_USER_DIR, 'custom.css');
-export const TARGET_CONFIG_JSON = path.join(TARGET_USER_DIR, 'config.json');
 const STUDIO_PREFS_PATH = path.join(STATE_DIR, 'studio-prefs.json');
 
 export const JS_BEGIN = '/* === BEGIN AGY-STUDIO === */';
@@ -107,10 +105,7 @@ function loadUserCapsulePrefs() {
       saved = JSON.parse(readFileSync(STUDIO_PREFS_PATH, 'utf8'));
     }
   } catch {}
-  return {
-    ...sanitizeStudioPrefs(saved, DEFAULT_PREFS),
-    modelEffortPicker: true,
-  };
+  return sanitizeStudioPrefs(saved, DEFAULT_PREFS);
 }
 
 export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = false } = {}) {
@@ -285,39 +280,6 @@ export async function composeStudioUserFiles({ repoRoot = REPO_ROOT, allowPrebui
   return { jsText, cssText, jsBlock, cssBlock, prefs };
 }
 
-const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
-
-export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, studioPrefsFile, stateDir } = {}) {
-  if (!existsSync(configPath)) return;
-  const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
-  cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
-  let dirty = false;
-  if (cfg.modules.claudeUxStepUnfold === undefined) {
-    cfg.modules.claudeUxStepUnfold = DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold;
-    dirty = true;
-  }
-  if (!VALID_CJK_SCALES.has(String(cfg.cjkFontScale ?? '').trim())) {
-    cfg.cjkFontScale = '95';
-    dirty = true;
-  }
-  if (dirty) {
-    writeAtomicUtf8(configPath, JSON.stringify(cfg, null, 2) + '\n');
-    try {
-      const configDir = path.dirname(path.resolve(configPath));
-      const inferredStateDir = stateDir
-        ? path.resolve(stateDir)
-        : path.basename(configDir).toLowerCase() === 'user'
-          ? path.dirname(configDir)
-          : configDir;
-      const resolvedPrefs = studioPrefsFile || path.join(inferredStateDir, 'studio-prefs.json');
-      syncStudioPrefsConfigSha({
-        userConfigFile: configPath,
-        studioPrefsFile: resolvedPrefs,
-      });
-    } catch {}
-  }
-}
-
 function stripAllBlocks(content, beginMarker, endMarker) {
   let out = String(content ?? '');
   for (let prev = ''; prev !== out; ) {
@@ -398,7 +360,6 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     } catch {}
   }
 
-  syncLiveConfigForStudio();
   const deployedFrom = writeDeployMeta(REPO_ROOT, metaPath, { preview: Boolean(guard.preview) });
 
   return {
@@ -406,7 +367,7 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     action: 'deployed',
     customJsPath: TARGET_CUSTOM_JS,
     customCssPath: TARGET_CUSTOM_CSS,
-    configJsonPath: TARGET_CONFIG_JSON,
+    studioPrefsPath: STUDIO_PREFS_PATH,
     jsBytes: Buffer.byteLength(jsBlock, 'utf8'),
     cssBytes: Buffer.byteLength(cssBlock, 'utf8'),
     remotePwa,

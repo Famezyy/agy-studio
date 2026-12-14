@@ -19,7 +19,6 @@ import {
   handleCodexMcpJobsOpenTui,
   handleCodexMcpJobsSteer,
 } from './codex-mcp-jobs.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 
 export const CODEX_PLUGIN_NAME = 'maga-codex';
 
@@ -67,14 +66,10 @@ const homeSaveQueues = new Map();
 let nextQuotaGen = 0;
 
 export const CODEX_ACTIONS = new Set([
-  'syncCodexPlugin',
-  'getCodexStatus',
+  'codex.plugin.sync',
   'codex.status',
-  'codex.quota',
   'codex.config.save',
-  'saveCodexConfig',
   'codex.login.start',
-  'startCodexOAuthLogin',
   'codex.mcpJobs.list',
   'codex.mcpJobs.steer',
   'codex.mcpJobs.interrupt',
@@ -1047,7 +1042,7 @@ export function probeLocalCodexStatus(opts = {}) {
 }
 
 export async function handleCodexRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'codex.plugin.sync':
       return syncCodexPlugin(payload, opts);
     case 'codex.status': {
@@ -1059,22 +1054,6 @@ export async function handleCodexRpc(action, payload = {}, opts = {}) {
       return {
         ...status,
         pluginDir: getPluginTargetDir(CODEX_PLUGIN_NAME, opts),
-      };
-    }
-    case 'codex.quota': {
-      const status = await probeLocalCodexStatus({
-        ...opts,
-        includeQuota: true,
-        forceRefresh: Boolean(payload?.forceRefresh),
-      });
-      return {
-        ok: true,
-        available: Boolean(status.officialQuota?.available),
-        officialQuota: status.officialQuota,
-        telemetry: status.telemetry,
-        transport: status.transport,
-        execEnabled: status.execEnabled,
-        pluginEnabled: status.pluginEnabled,
       };
     }
     case 'codex.config.save':

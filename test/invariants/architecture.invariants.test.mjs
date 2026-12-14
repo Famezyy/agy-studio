@@ -10,7 +10,6 @@ import { STATE_REGISTRY } from '../../studio/daemon/state-gc.mjs';
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
-  RPC_LEGACY_ALIAS_REMOVE_IN,
 } from '../../studio/shared/rpc-contract.mjs';
 import { RUNTIME_HOOK_KEYS } from '../../user/src/core/runtime-ctx.mjs';
 import { REPO, gitLsFiles, readSrc } from '../helpers/repo.mjs';
@@ -337,14 +336,9 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     );
   }
 
-  const hasLegacyRpcAliases = Object.values(RPC_CONTRACT).some(
-    (spec) => Array.isArray(spec?.legacy) && spec.legacy.length > 0
-  );
-  if (hasLegacyRpcAliases) {
-    parseTuple(RPC_LEGACY_ALIAS_REMOVE_IN, strictRe, 'RPC_LEGACY_ALIAS_REMOVE_IN');
-    const rpcShim = COMPAT_SHIMS.find((s) => s.id === 'rpc-legacy-boundary-aliases');
-    assert.ok(rpcShim, 'RPC_CONTRACT contains legacy aliases without a tracked rpc-legacy-boundary-aliases COMPAT_SHIMS entry');
-    assert.equal(rpcShim.removeIn, RPC_LEGACY_ALIAS_REMOVE_IN, 'rpc-legacy-boundary-aliases removeIn must match RPC_LEGACY_ALIAS_REMOVE_IN');
+  assert.deepEqual(COMPAT_SHIMS, []);
+  for (const [name, spec] of Object.entries(RPC_CONTRACT)) {
+    assert.deepEqual(Object.keys(spec), ['timeoutMs'], name);
   }
 
   assert.ok(Array.isArray(STATE_REGISTRY), 'STATE_REGISTRY must be an array');

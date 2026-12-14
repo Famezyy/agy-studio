@@ -64,7 +64,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
   let resolveSlowRead = null;
   window.__agProjectCall = (action, payload) => {
     rpcCalls.push({ action, payload: JSON.parse(JSON.stringify(payload || {})) });
-    if (action === 'project.context.list' || action === 'listContexts') {
+    if (action === 'project.context.list') {
       /* Delay initial listContexts so cache is NOT populated yet when user edits instructions */
       return new Promise((r) => {
         resolveSlowRead = () =>
@@ -83,7 +83,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
           });
       });
     }
-    if (action === 'project.context.read' || action === 'readContext') {
+    if (action === 'project.context.read') {
       return new Promise((r) => setTimeout(() => r({
         ok: true,
         dirPath: '/tmp/alpha-case',
@@ -93,10 +93,10 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
         scheduledTasks: []
       }), 80));
     }
-    if (action === 'host.folder.pick' || action === 'pickFolder') {
+    if (action === 'host.folder.pick') {
       return Promise.resolve({ ok: true, canceled: false, folderPath: '/tmp/newly-linked', name: 'newly-linked' });
     }
-    if (action === 'project.context.save' || action === 'saveContext') {
+    if (action === 'project.context.save') {
       return Promise.resolve({
         ok: true,
         dirPath: payload.dirPath,
@@ -125,7 +125,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     doc.querySelector('[data-ag-pm-save]').click();
     await new Promise((r) => setTimeout(r, 20));
 
-    const instSaveCall = rpcCalls.find((c) => c.action === 'project.context.save' || c.action === 'saveContext');
+    const instSaveCall = rpcCalls.find((c) => c.action === 'project.context.save');
     assert.ok(instSaveCall, 'saveContext called');
     assert.equal(instSaveCall.payload.instructions, 'New instructions while loading');
     assert.equal(instSaveCall.payload.files, undefined, 'instructions modal never submits empty files: []');
@@ -785,7 +785,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
     ok: true,
     contexts: {},
     projectMtimes:
-      action === 'project.context.list' || action === 'listContexts'
+      action === 'project.context.list'
         ? {
             'proj-empty': Date.now() - 2 * 3600 * 1000,
             'default-cli-project': Date.now() - 5 * 86400 * 1000
@@ -1050,9 +1050,9 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Un
     return: null
   };
   window.__agProjectCall = async (action) => {
-    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: {}, projectMtimes: {} };
-    if (action === 'project.context.read' || action === 'readContext') return { ok: true, instructions: '', files: [], scheduledTasks: [] };
-    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
+    if (action === 'project.context.list') return { ok: true, contexts: {}, projectMtimes: {} };
+    if (action === 'project.context.read') return { ok: true, instructions: '', files: [], scheduledTasks: [] };
+    if (action === 'studio.uiPrefs.save') return { ok: true };
     return { ok: false };
   };
   window.ctx = {
@@ -1311,7 +1311,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
   let deleteTaskCalls = 0;
   let readShouldFail = false;
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list' || action === 'listContexts') {
+    if (action === 'project.context.list') {
       return {
         ok: true,
         contexts: {
@@ -1326,7 +1326,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
         }
       };
     }
-    if (action === 'project.context.read' || action === 'readContext') {
+    if (action === 'project.context.read') {
       if (readShouldFail || payload?.dirPath === timeoutProjDir) return { ok: false, error: 'timeout' };
       return {
         ok: true,
@@ -1337,15 +1337,15 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
         scheduledTasks: mockSchedTasks
       };
     }
-    if (action === 'project.context.save' || action === 'saveContext') {
+    if (action === 'project.context.save') {
       saveContextCalls += 1;
       return { ok: true, dirPath: projDir, instructions: '', files: [], extraFolders: [], scheduledTasks: [] };
     }
-    if (action === 'project.task.delete' || action === 'deleteScheduledTask') {
+    if (action === 'project.task.delete') {
       deleteTaskCalls += 1;
       return { ok: true, dirPath: projDir, instructions: 'Keep me', files: [], extraFolders: [], scheduledTasks: [] };
     }
-    if (action === 'host.folder.pick' || action === 'pickFolder') {
+    if (action === 'host.folder.pick') {
       return { ok: true, folderPath: otherFolder, name: 'other-folder' };
     }
     return { ok: true };

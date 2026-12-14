@@ -18,7 +18,6 @@ export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 export const HOME = os.homedir();
 export const GEMINI_DIR = path.join(HOME, '.gemini');
 export const AGY_DIR = path.join(GEMINI_DIR, 'antigravity');
-export const AGENTS_MD = path.join(GEMINI_DIR, 'AGENTS.md');
 export const AGY_CLI_DIR = path.join(GEMINI_DIR, 'antigravity-cli');
 export const AGY_CLI_SETTINGS_JSON = path.join(AGY_CLI_DIR, 'settings.json');
 export const AGY_CLI_STATUSLINE_NAME = 'anti-claude-statusline.mjs';
@@ -29,7 +28,6 @@ export const USER_DIR = path.join(STATE_DIR, 'user');
 export const STATE_FILE = path.join(STATE_DIR, 'install-state.json');
 export const PID_FILE = path.join(STATE_DIR, 'daemon.pid');
 export const PROJECTS_REGISTRY_FILE = path.join(STATE_DIR, 'projects-registry.json');
-export const UI_PREFS_FILE = path.join(STATE_DIR, 'ui-prefs.json');
 export const BACKUP_DIR = path.join(STATE_DIR, 'backup');
 export const BASE_DIR = path.join(STATE_DIR, 'base');
 export const INCOMING_DIR = path.join(STATE_DIR, 'incoming');
@@ -50,37 +48,17 @@ export const AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${AUTO
 export const WIN_STOP_SIGNAL_FILE = path.join(STATE_DIR, 'daemon-stop.signal');
 export const WIN_DAEMON_META_FILE = path.join(STATE_DIR, 'win-daemon-meta.json');
 
-/* Legacy paths (v1, pre-rename claude-ux, and retired upstream theme-patch) — migrated & cleaned up automatically */
-export const LEGACY_V2_STATE_DIR = path.join(AGY_DIR, 'claude-ux');
-export const LEGACY_V2_STATE_FILE = path.join(LEGACY_V2_STATE_DIR, 'install-state.json');
-export const LEGACY_THEME_PATCH_DIR = path.join(AGY_DIR, 'theme-patch');
-export const LEGACY_THEME_USER_DIR = path.join(LEGACY_THEME_PATCH_DIR, 'user');
-export const LEGACY_BACKUP_DIR = path.join(LEGACY_THEME_USER_DIR, '.backup-before-claude-ux');
-export const LEGACY_SYNC_STATE_FILE = path.join(LEGACY_THEME_USER_DIR, '.claude-ux-sync-state.json');
-export const LEGACY_SYNC_LOG_FILE = path.join(LEGACY_THEME_USER_DIR, 'auto-sync.log');
-export const LEGACY_AUTOSYNC_LABEL = 'com.antigravity.claude-ux.autosync';
-export const LEGACY_AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_AUTOSYNC_LABEL}.plist`);
-export const LEGACY_THEME_DAEMON_LABEL = 'com.antigravity.theme';
-export const LEGACY_THEME_DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_THEME_DAEMON_LABEL}.plist`);
-export const LEGACY_DAEMON_WRAPPER_FILE = path.join(AGY_DIR, 'scripts', 'antigravity-font-daemon.mjs');
-export const LEGACY_AG2_SYNC_SCRIPT = path.join(AGY_DIR, 'scripts', 'sync-antigravity-2.mjs');
-
 export const SELF_REPO = 'https://github.com/LiWithDream/agy-studio.git';
-export const FAST_IO_RULE_BEGIN = '<!-- BEGIN agy-fast-io-pruned -->';
-export const RULE_BEGIN = '<!-- BEGIN anti-claude -->';
-export const RULE_END = '<!-- END anti-claude -->';
-export const LEGACY_RULE_BEGIN = '<!-- BEGIN antigravity-claude-ux -->';
-export const LEGACY_RULE_END = '<!-- END antigravity-claude-ux -->';
-export const USER_LAYER_FILES = ['config.json', 'custom.css', 'custom.js', 'i18n.override.json'];
+export const USER_LAYER_FILES = ['custom.css', 'custom.js', 'i18n.override.json'];
 export const STUB_CONTENT = { 'custom.css': '/* user/custom.css */\n', 'custom.js': '/* user/custom.js */\n' };
 
 export const REMOTE_CHECK_INTERVAL_MS = 11 * 3600 * 1000; // < launchd StartInterval (12h)
-export const NO_NETWORK = process.env.ANTI_CLAUDE_NO_NETWORK === '1' || process.env.CLAUDE_UX_NO_NETWORK === '1';
-export const NO_LAUNCHD = process.env.ANTI_CLAUDE_NO_LAUNCHD === '1' || process.env.CLAUDE_UX_NO_LAUNCHD === '1';
-export const NO_CDP = process.env.ANTI_CLAUDE_NO_CDP === '1' || process.env.CLAUDE_UX_NO_CDP === '1';
-export const NO_FONTS = process.env.ANTI_CLAUDE_NO_FONTS === '1' || process.env.CLAUDE_UX_NO_FONTS === '1';
-export const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1' || process.env.CLAUDE_UX_NO_CLI === '1';
-export const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS || process.env.CLAUDE_UX_CDP_TIMEOUT_MS) || 5000;
+export const NO_NETWORK = process.env.ANTI_CLAUDE_NO_NETWORK === '1';
+export const NO_LAUNCHD = process.env.ANTI_CLAUDE_NO_LAUNCHD === '1';
+export const NO_CDP = process.env.ANTI_CLAUDE_NO_CDP === '1';
+export const NO_FONTS = process.env.ANTI_CLAUDE_NO_FONTS === '1';
+export const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1';
+export const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS) || 5000;
 export const STATE_SCHEMA = 2;
 
 export function getUserFontsDir() {

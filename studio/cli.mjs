@@ -26,7 +26,6 @@ import {
   PREBUILT_STUDIO_ENTRY,
   REPO_ROOT,
   STUDIO_CSS_SENTINEL,
-  TARGET_CONFIG_JSON,
   TARGET_CUSTOM_CSS,
   TARGET_CUSTOM_JS,
   buildRemotePwa,
@@ -47,7 +46,6 @@ import {
 import { HOOK_CORE_OUTPUTS } from './hook-core/manifest.mjs';
 import { collectUsageStatsAsync } from './daemon/usage-service.mjs';
 import {
-  hasLegacyFastIoAgentsMdRule,
   isFastIoPluginInstalled,
   reconcileFastIoRules,
   resolveInstallFastIoAction,
@@ -91,7 +89,6 @@ import { loadAcceptanceConfig } from '../core/shared/acceptance-config.mjs';
 export { collectRemoteControlDiagnostics } from './remote-cli.mjs';
 
 const HOME = homedir();
-const AGENTS_MD = path.join(HOME, '.gemini', 'AGENTS.md');
 const AGY_CONFIG_JSON = path.join(HOME, '.gemini', 'config', 'config.json');
 const DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', 'com.antigravity.anti-claude.daemon.plist');
 
@@ -143,12 +140,7 @@ async function seedFreshInstallCollapsedSteps() {
 }
 
 function readAutoRelaunchEnabled() {
-  const daemonOpts = readJsonSafe(DAEMON_OPTIONS_FILE);
-  if (daemonOpts && typeof daemonOpts.autoRelaunch === 'boolean') {
-    return daemonOpts.autoRelaunch;
-  }
-  const userCfg = readJsonSafe(TARGET_CONFIG_JSON);
-  return userCfg?.autoRelaunch !== false;
+  return readJsonSafe(DAEMON_OPTIONS_FILE)?.autoRelaunch !== false;
 }
 
 function persistAutoRelaunchPreference(autoRelaunch) {
@@ -187,7 +179,7 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
   const prebuiltBundle = await buildStudioBundle({ allowPrebuilt: true });
 
   const installScript = path.join(REPO_ROOT, 'install.mjs');
-  const args = [installScript, 'install', '--no-auto-update', '--no-agents-rule', '--no-step-unlock'];
+  const args = [installScript, 'install', '--no-auto-update', '--no-step-unlock'];
   if (noShortcut) args.push('--no-shortcut');
   execFileSync(process.execPath, args, { stdio: 'inherit', cwd: REPO_ROOT, windowsHide: true });
 
@@ -331,9 +323,7 @@ export async function runDoctor(opts = {}) {
   const agyCfg = readJsonSafe(AGY_CONFIG_JSON);
   const autoRelaunchEnabled = readAutoRelaunchEnabled();
   const fastIoPluginInstalled = isFastIoPluginInstalled();
-  const fastIoLegacyRulePresent = hasLegacyFastIoAgentsMdRule(AGENTS_MD);
-  const hasFastIo = fastIoPluginInstalled || fastIoLegacyRulePresent;
-  const studioPrefs = loadStudioPrefs({ migrate: false });
+  const studioPrefs = loadStudioPrefs();
   let codexStatus = probeLocalCodexStatus({ studioPrefs });
   if (codexStatus.codexAvailable || codexStatus.isThirdPartyRelay) {
     try {
@@ -449,7 +439,7 @@ export async function runDoctor(opts = {}) {
   }
   if (effectiveConfig.configEnabled === false || (!effectiveConfig.enabled && !controlState.paused && !controlState.safeMode?.active)) {
     issues.push(
-      'AGY Studio is disabled in user/config.json (enabled: false). Run "node studio/cli.mjs config set enabled true" to re-enable.'
+      'AGY Studio is disabled in studio-prefs.json (enabled: false). Run "node studio/cli.mjs config set enabled true" to re-enable.'
     );
   }
   if (effectiveModules.customCss === false) {
@@ -550,9 +540,8 @@ export async function runDoctor(opts = {}) {
     orchestratorModel: agyCfg?.userSettings?.orchestratorModel ?? null,
     autoRelaunchEnabled,
     fastIoRulesEnabled: studioPrefs?.fastIoRulesEnabled !== false,
-    fastIoRuleInstalled: hasFastIo,
+    fastIoRuleInstalled: fastIoPluginInstalled,
     fastIoPluginInstalled,
-    fastIoLegacyRulePresent,
     opusGatePluginInstalled: isOpusGatePluginInstalled(),
     opusGateHookNode: verifyOpusGateHookNodeRuntime(),
     opusGateQuotaStatePresent: existsSync(QUOTA_STATE_FILE),
@@ -695,7 +684,6 @@ if (isMainModule) {
         enableRulesSync,
         stateDir: STATE_DIR,
         studioPrefsPath,
-        ppid: process.ppid,
       });
       if (fastIoInstallAction.shouldPersist && typeof fastIoInstallAction.persistValue === 'boolean') {
         const saveRes = await saveStudioPrefsAsync(
@@ -710,7 +698,6 @@ if (isMainModule) {
       }
       const rulesRes = reconcileFastIoRules({
         mode: fastIoInstallAction.mode,
-        agentsMdPath: AGENTS_MD,
         studioPrefsPath,
       });
       const pluginRes = syncOpusGatePlugin();
@@ -718,7 +705,7 @@ if (isMainModule) {
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
       const fleetPluginRes = syncFleetPlugin({ remove: !readFleetDelegationEnabled() });
-      const studioPrefs = loadStudioPrefs({ migrate: false });
+      const studioPrefs = loadStudioPrefs();
       const codexPluginRes = reconcileCodexPlugin(studioPrefs);
       console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
@@ -726,9 +713,9 @@ if (isMainModule) {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
       const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
-      const studioPrefs = loadStudioPrefs({ migrate: false });
+      const studioPrefs = loadStudioPrefs();
       const fastIoPluginRes = shouldSyncPlugins
-        ? reconcileFastIoRules({ mode: 'auto', agentsMdPath: AGENTS_MD, studioPrefsPath })
+        ? reconcileFastIoRules({ mode: 'auto', studioPrefsPath })
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       const opusGatePluginRes = shouldSyncPlugins
         ? syncOpusGatePlugin()
@@ -764,7 +751,7 @@ if (isMainModule) {
       try {
         rmSync(PENDING_HOST_SEED_FILE, { force: true });
       } catch {}
-      const rulesRes = reconcileFastIoRules({ mode: 'disable', agentsMdPath: AGENTS_MD });
+      const rulesRes = reconcileFastIoRules({ mode: 'disable' });
       const pluginRes = syncOpusGatePlugin({ remove: true });
       const compactPluginRes = syncAutoCompactPlugin({ remove: true });
       const gitWorkflowPluginRes = syncGitWorkflowPlugin({ remove: true });

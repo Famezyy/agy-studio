@@ -29,7 +29,6 @@ import {
 
 const COLLAPSED_PROJS_KEY = 'agy_sbp_collapsed_v1';
 const COLLAPSED_SECS_KEY = 'agy_sbp_sec_collapsed_v1';
-const SORT_PREFS_KEY = 'agy_sbp_sort_prefs_v1';
 const DEFAULT_MAX_PER_PROJECT = 4;
 const DEFAULT_MAX_TOTAL = 8;
 const DEFAULT_STANDALONE_LIMIT = 8;
@@ -234,35 +233,20 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function readSortPrefs() {
-    let localParsed = null;
-    try {
-      const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(SORT_PREFS_KEY) : null;
-      if (raw) localParsed = JSON.parse(raw);
-    } catch {}
-
     const attrMode = docRoot?.getAttribute?.('data-agy-sb-sort');
     const attrCd = docRoot?.getAttribute?.('data-agy-sb-sort-cd');
-    const sortMode = VALID_SORT_MODES.has(attrMode)
-      ? attrMode
-      : VALID_SORT_MODES.has(localParsed?.sortMode)
-        ? localParsed.sortMode
-        : DEFAULT_SORT_MODE;
+    const sortMode = VALID_SORT_MODES.has(attrMode) ? attrMode : DEFAULT_SORT_MODE;
 
     const parseCd = (v) => {
       if (v === null || v === undefined || v === '') return null;
       const n = Number(v);
       return Number.isFinite(n) && VALID_SORT_COOLDOWNS.has(Math.round(n)) ? Math.round(n) : null;
     };
-    const cooldownSec = parseCd(attrCd) ?? parseCd(localParsed?.cooldownSec) ?? DEFAULT_SORT_COOLDOWN_SEC;
+    const cooldownSec = parseCd(attrCd) ?? DEFAULT_SORT_COOLDOWN_SEC;
     return { sortMode, cooldownSec };
   }
 
-  function persistLocalSortPrefs(sortMode, cooldownSec) {
-    try {
-      if (typeof localStorage === 'object' && localStorage) {
-        localStorage.setItem(SORT_PREFS_KEY, JSON.stringify({ sortMode, cooldownSec }));
-      }
-    } catch {}
+  function applySortAttributes(sortMode, cooldownSec) {
     if (docRoot) {
       docRoot.setAttribute('data-agy-sb-sort', sortMode);
       docRoot.setAttribute('data-agy-sb-sort-cd', String(cooldownSec));
@@ -273,7 +257,7 @@ export function createSidebarProjectsModule(rt) {
     const cur = readSortPrefs();
     const nextMode = VALID_SORT_MODES.has(sortMode) ? sortMode : cur.sortMode;
     const nextCd = VALID_SORT_COOLDOWNS.has(cooldownSec) ? cooldownSec : cur.cooldownSec;
-    persistLocalSortPrefs(nextMode, nextCd);
+    applySortAttributes(nextMode, nextCd);
     try {
       if (typeof window === 'object' && window.__agyStudioPrefs && typeof window.__agyStudioPrefs.patch === 'function') {
         window.__agyStudioPrefs.patch({

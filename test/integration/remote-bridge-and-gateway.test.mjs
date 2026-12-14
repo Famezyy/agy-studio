@@ -171,7 +171,7 @@ test('Phase 2 cascade-lock enforces single writer per cascade and suppresses des
 
     // Active lock suppresses desktop getResumeState
     const duringActive = await handleProjectRpcRequest(
-      JSON.stringify({ reqId: 'rpc-1', token: 'tok-1', action: 'getResumeState', payload: { cascadeId: cid1 } }),
+      JSON.stringify({ reqId: 'rpc-1', token: 'tok-1', action: 'conversation.resumeState.get', payload: { cascadeId: cid1 } }),
       { rpcToken: 'tok-1', hostConfirmed: true }
     );
     assert.equal(duringActive.result.ok, true);
@@ -186,7 +186,7 @@ test('Phase 2 cascade-lock enforces single writer per cascade and suppresses des
 
     // Cooldown window still suppresses desktop getResumeState
     const duringCooldown = await handleProjectRpcRequest(
-      JSON.stringify({ reqId: 'rpc-2', token: 'tok-1', action: 'getResumeState', payload: { cascadeId: cid1 } }),
+      JSON.stringify({ reqId: 'rpc-2', token: 'tok-1', action: 'conversation.resumeState.get', payload: { cascadeId: cid1 } }),
       { rpcToken: 'tok-1', hostConfirmed: true }
     );
     assert.equal(duringCooldown.result.reason, 'remote_write_active');

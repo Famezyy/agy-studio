@@ -393,7 +393,6 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.equal(h.doc.getElementById('p-active').textContent, '正在编辑 custom.js');
   assert.equal(h.doc.getElementById('p-runfor').textContent, '已运行 4s');
   assert.equal(h.doc.getElementById('p-working').textContent, '正在工作');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"i18n":true/);
 
   /* Newly rendered React nodes (e.g. Knowledge Work / Software Engineering toggle) must translate synchronously in the microtask before Frame 0 paints (zero 40ms English flash) */
   const modeWrap = h.doc.createElement('div');
@@ -418,7 +417,6 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.equal(h.doc.getElementById('p-active').textContent, 'Editing custom.js');
   assert.equal(h.doc.getElementById('p-runfor').textContent, 'Running for 4s');
   assert.equal(h.doc.getElementById('p-working').textContent, 'Working');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"i18n":false/);
 
   /* Verify Projects and Not in Project are grouped under collapsible "Stats / 统计" (3-level stepped tree) */
   const statsToggle = h.doc.getElementById('ag-settings-stats-toggle');
@@ -444,19 +442,16 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.equal(h.doc.documentElement.getAttribute('data-ag-cjk-scale'), '95', 'defaults to 95% CJK optical scale');
   assert.equal(bridge.setCjkScale('94.5'), '94.5');
   assert.equal(h.doc.documentElement.getAttribute('data-ag-cjk-scale'), '94.5');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"cjkFontScale":"94\.5"/);
 
   assert.equal(bridge.setCjkScale('100'), '100');
   assert.equal(h.doc.documentElement.getAttribute('data-ag-cjk-scale'), '100');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"cjkFontScale":"100"/);
 
   bridge.setModule('claudeUxProjects', false);
   assert.equal(bridge.getState().modules.claudeUxProjects, false);
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxProjects":false/);
+  assert.equal(h.window.localStorage.getItem('ag_claude_ux_modules_v1'), null);
 
   bridge.setModule('claudeUxHideSidebarProjects', false);
   assert.equal(bridge.getState().modules.claudeUxHideSidebarProjects, false);
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxHideSidebarProjects":false/);
 
   h.doc.querySelector('button[data-testid="settings-nav-item-General"]').click();
   assert.equal(rightHost.hasAttribute('data-ag-claude-settings-open'), false, 'clicking native nav item restores native settings pane');
@@ -817,7 +812,7 @@ test('inline pill CJK hygiene & fractional sub-1 tok/s metrics formatting', { sk
 
 test('dictation editor isolation, ask-question icon removal & i18n Orchestrator override protection', { skip }, () => {
   const customCss = readDesktopCssSources();
-  const configJson = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'config.json'), 'utf8'));
+  const prefsBundle = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'prefs-bundle.mjs'), 'utf8');
   const i18nOverride = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'i18n.override.json'), 'utf8'));
 
   /* 1. Editable Lexical / textarea / input blocks isolate from @font-face size-adjust and force no-autospace + space-all */
@@ -829,7 +824,7 @@ test('dictation editor isolation, ask-question icon removal & i18n Orchestrator 
   assert.match(customCss, /\[data-testid="ask-question-header-icon"\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
 
   /* 2. i18n config & override protect all Orchestrator model names */
-  const ex = configJson.selectors && configJson.selectors.excludeI18n;
+  const ex = prefsBundle;
   for (const sel of ['[data-testid="model-selector-trigger"]', '[data-ag-i18n-ignore="1"]']) {
     assert.ok(ex.includes(sel), `excludeI18n contains ${sel}`);
   }
@@ -1109,7 +1104,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
     scheduledTasks: []
   };
   h.window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list' || action === 'listContexts') {
+    if (action === 'project.context.list') {
       return {
         ok: true,
         contexts: {
@@ -1123,7 +1118,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
         }
       };
     }
-    if (action === 'project.context.read' || action === 'readContext') {
+    if (action === 'project.context.read') {
       return {
         ok: true,
         dirPath: payload.dirPath,
@@ -1132,10 +1127,10 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'host.folder.pick' || action === 'pickFolder') {
+    if (action === 'host.folder.pick') {
       return { ok: true, canceled: false, folderPath: '/Volumes/GM7/CivilLaw/Guide', name: 'Guide' };
     }
-    if (action === 'project.context.save' || action === 'saveContext') {
+    if (action === 'project.context.save') {
       savedPayload = payload;
       mockState.instructions = payload.instructions;
       mockState.extraFolders = payload.extraFolders || [];
@@ -1147,7 +1142,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'project.task.save' || action === 'saveScheduledTask') {
+    if (action === 'project.task.save') {
       savedScheduledPayload = payload;
       const t = { ...payload.task, id: 'ac-daily-briefing-1', sidecarId: payload.task.frequency !== 'manual' ? 'ac-daily-briefing-1' : '', syncedSidecar: payload.task.frequency !== 'manual' };
       mockState.scheduledTasks = [t];
@@ -1507,17 +1502,15 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   const rpcCalls = [];
   h.window.__agProjectCall = async (action, payload) => {
     rpcCalls.push({ action, payload });
-    if (action === 'host.skill.create' || action === 'createLocalSkill') {
+    if (action === 'host.skill.create') {
       return { ok: true, folderName: 'lint-check', dirPath: '/Users/demo/.gemini/config/skills/lint-check' };
     }
-    if (action === 'host.agent.create' || action === 'createLocalAgent') {
+    if (action === 'host.agent.create') {
       return { ok: true, name: 'code-reviewer', filePath: '/Users/demo/.gemini/config/agents/code-reviewer.md' };
     }
     if (
       action === 'host.skills.open' ||
-      action === 'openSkillsDir' ||
-      action === 'host.agents.open' ||
-      action === 'openAgentsDir'
+      action === 'host.agents.open'
     ) return { ok: true };
     return { ok: false };
   };
@@ -1572,7 +1565,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   await h.microtasks();
   await h.microtasks();
   assert.ok(
-    rpcCalls.some((c) => (c.action === 'host.skill.create' || c.action === 'createLocalSkill') && c.payload.name === 'lint-check'),
+    rpcCalls.some((c) => c.action === 'host.skill.create' && c.payload.name === 'lint-check'),
     'invokes createLocalSkill RPC'
   );
   assert.match(h.doc.getElementById('ag-claude-project-modal').textContent, /lint-check/);
@@ -1599,7 +1592,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   agentModal2.querySelector('[data-ag-agent-save]').click();
   await h.microtasks();
   await h.microtasks();
-  const agentCall = rpcCalls.find((c) => c.action === 'host.agent.create' || c.action === 'createLocalAgent');
+  const agentCall = rpcCalls.find((c) => c.action === 'host.agent.create');
   assert.ok(agentCall, 'invokes createLocalAgent RPC');
   assert.equal(agentCall.payload.name, 'code-reviewer');
   assert.deepEqual(Array.from(agentCall.payload.tools), ['read_file', 'edit_file', 'write_file', 'search_web']);
@@ -1690,9 +1683,7 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
     rpcCalls.push({ action, payload });
     if (
       action === 'project.context.read' ||
-      action === 'readContext' ||
-      action === 'project.context.list' ||
-      action === 'listContexts'
+      action === 'project.context.list'
     ) {
       return {
         ok: true,
@@ -1706,7 +1697,7 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
         },
       };
     }
-    if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
+    if (action === 'project.workspace.read') {
       return { ok: true, isGit: true, branch: 'main', commits: [], dirtyFiles: [], changedFiles: 0, added: 0, deleted: 0 };
     }
     return { ok: true };

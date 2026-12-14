@@ -22,7 +22,6 @@ import {
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../../core/daemon/worktrees.mjs';
 import {
   hasValidLocalGuardrail,
@@ -81,10 +80,10 @@ const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs']);
 const LOCK_STALE_MS = 5000;
 
 export const GIT_WORKFLOW_ACTIONS = new Set([
-  'getGitWorkflowPolicy',
-  'setGitWorkflowPolicy',
-  'syncGitWorkflowPlugin',
-  'initProjectGit',
+  'git.policy.get',
+  'git.policy.set',
+  'git.plugin.sync',
+  'git.repo.init',
 ]);
 
 function withPolicyLock(policyFile, fn, { maxWaitMs = 400 } = {}) {
@@ -600,7 +599,7 @@ export async function initProjectGit(payload = {}, opts = {}) {
       localOnlyPaths: payload.localOnlyPaths,
       overrideReason: typeof payload.overrideReason === 'string' && payload.overrideReason.trim()
         ? payload.overrideReason.trim()
-        : 'initProjectGit',
+        : 'git.repo.init',
     },
     { ...opts, allowUnregistered: true }
   );
@@ -620,7 +619,7 @@ export async function initProjectGit(payload = {}, opts = {}) {
 }
 
 export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'git.policy.get':
       return getGitWorkflowStatus(payload, opts);
     case 'git.policy.set':

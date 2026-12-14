@@ -19,7 +19,6 @@ import {
 } from '../../core/daemon/env.mjs';
 import { execGitAsync } from '../../core/daemon/git-exec.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
   CONV_WORKTREES_DIR,
   listRepoWorktreesAsync,
@@ -44,10 +43,10 @@ export function buildThinkingConfig(modelName) {
 }
 
 export const PROJECT_SUGGESTIONS_ACTIONS = new Set([
-  'getProjectSuggestionsConfig',
-  'saveProjectSuggestionsConfig',
-  'testProjectSuggestionsConfig',
-  'getProjectSuggestions',
+  'project.suggestionsConfig.get',
+  'project.suggestionsConfig.save',
+  'project.suggestionsConfig.test',
+  'project.suggestions.get',
 ]);
 
 const MODEL_NAME_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
@@ -967,10 +966,9 @@ export async function getProjectSuggestions(
 }
 
 export async function handleProjectSuggestionsRpc(action, payload = {}, opts = {}) {
-  const canonicalAction = resolveCanonicalRpcAction(action);
-  if (canonicalAction === 'project.suggestionsConfig.get') return getPublicProjectSuggestionsConfig(opts);
-  if (canonicalAction === 'project.suggestionsConfig.save') return saveProjectSuggestionsConfig(payload, opts);
-  if (canonicalAction === 'project.suggestionsConfig.test') return testProjectSuggestionsConfig(payload, opts);
-  if (canonicalAction === 'project.suggestions.get') return getProjectSuggestions(payload, opts);
+  if (action === 'project.suggestionsConfig.get') return getPublicProjectSuggestionsConfig(opts);
+  if (action === 'project.suggestionsConfig.save') return saveProjectSuggestionsConfig(payload, opts);
+  if (action === 'project.suggestionsConfig.test') return testProjectSuggestionsConfig(payload, opts);
+  if (action === 'project.suggestions.get') return getProjectSuggestions(payload, opts);
   return { ok: false, error: `unknown_action:${action}` };
 }

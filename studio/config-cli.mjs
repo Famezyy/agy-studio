@@ -1,14 +1,12 @@
 /**
- * AGY Studio Config CLI — deterministic get/set/reset over canonical Studio prefs & user/config.json.
+ * AGY Studio Config CLI — deterministic get/set/reset over studio-prefs.json.
  */
 import {
   DEFAULT_STUDIO_PREFS,
   UI_MODULE_KEYS,
   VALID_CJK_SCALES,
 } from './shared/prefs-schema.mjs';
-import { inspectEffectiveConfig, saveUiPrefs } from '../core/daemon/prefs-bundle.mjs';
-import { readJsonOrFallback, writeAtomicUtf8 } from '../core/daemon/env.mjs';
-
+import { inspectEffectiveConfig, saveStudioPrefs, saveUiPrefs } from '../core/daemon/prefs-bundle.mjs';
 const UI_MODULE_KEY_SET = new Set(UI_MODULE_KEYS);
 
 export const CONFIG_VALID_KEYS = Object.freeze([
@@ -16,23 +14,6 @@ export const CONFIG_VALID_KEYS = Object.freeze([
   'cjkFontScale',
   ...UI_MODULE_KEYS,
 ]);
-
-const RESET_MODULE_DEFAULTS = Object.freeze({
-  ...DEFAULT_STUDIO_PREFS.uiModules,
-  metrics: true,
-  composerWaxSeal: false,
-  deadlockHealer: true,
-  coldBootHealer: true,
-  zoomShortcuts: true,
-  customCss: true,
-  customJs: true,
-  claudeUxCollapseAnimation: true,
-  claudeUxRunningTimer: true,
-  claudeUxInlineUndo: true,
-  claudeUxFolderStatus: true,
-  claudeUxRecentSection: false,
-  claudeUxOverviewPanel: true,
-});
 
 function parseBoolValue(raw, key) {
   if (typeof raw === 'boolean') return raw;
@@ -52,13 +33,6 @@ function parseCjkScaleValue(raw) {
 
 function unknownKeyError(key) {
   return new Error(`Unknown config key "${key}". Valid keys: ${CONFIG_VALID_KEYS.join(', ')}`);
-}
-
-function publicPaths(inspected) {
-  return {
-    studioPrefsFile: inspected.paths.studioPrefsFile,
-    userConfigFile: inspected.paths.userConfigFile,
-  };
 }
 
 export function handleConfigCommand(args = [], opts = {}) {
@@ -99,7 +73,7 @@ export function handleConfigCommand(args = [], opts = {}) {
       uiPrefsUpdatedAt: inspected.uiPrefsUpdatedAt,
       installEpoch: inspected.installEpoch,
       sources: inspected.sources,
-      paths: publicPaths(inspected),
+      paths: inspected.paths,
     };
     if (!key) return base;
     if (key === 'enabled') {
@@ -153,18 +127,12 @@ export function handleConfigCommand(args = [], opts = {}) {
 
     if (key === 'enabled') {
       const value = parseBoolValue(rawVal, 'enabled');
-      const before = inspectEffectiveConfig(opts);
-      const userConfigFile = before.paths.userConfigFile;
-      const existingCfg = readJsonOrFallback(userConfigFile, null);
-      const nextCfg = existingCfg && typeof existingCfg === 'object' && !Array.isArray(existingCfg)
-        ? { ...existingCfg }
-        : {};
-      nextCfg.enabled = value;
-      writeAtomicUtf8(userConfigFile, `${JSON.stringify(nextCfg, null, 2)}\n`);
+      const saved = saveStudioPrefs({ enabled: value }, opts);
+      if (!saved.ok) throw new Error(`Failed to save enabled: ${saved.error}`);
       const effective = inspectEffectiveConfig(opts);
       const warnings = [];
       if (value === false) {
-        warnings.push('AGY Studio injection disabled (enabled=false in user/config.json). Set enabled=true to re-enable.');
+        warnings.push('AGY Studio injection disabled (enabled=false in studio-prefs.json). Set enabled=true to re-enable.');
       } else if (effective.paused || effective.safeModeActive) {
         warnings.push('Daemon is currently paused or in safeMode; run `node studio/cli.mjs on` to resume injection.');
       }
@@ -175,7 +143,7 @@ export function handleConfigCommand(args = [], opts = {}) {
         key: 'enabled',
         value,
         effective,
-        note: `Updated enabled=${value} in ${userConfigFile}. Daemon will hot-reload automatically within ~2.5s.`,
+        note: `Updated enabled=${value} in ${effective.paths.studioPrefsFile}. Daemon will hot-reload automatically within ~2.5s.`,
         warnings,
       };
     }
@@ -233,7 +201,7 @@ export function handleConfigCommand(args = [], opts = {}) {
 
   if (sub === 'reset') {
     const saved = saveUiPrefs(
-      { modules: { ...RESET_MODULE_DEFAULTS }, cjkFontScale: DEFAULT_STUDIO_PREFS.cjkFontScale },
+      { modules: DEFAULT_STUDIO_PREFS.uiModules, cjkFontScale: DEFAULT_STUDIO_PREFS.cjkFontScale },
       opts
     );
     if (!saved?.ok) {

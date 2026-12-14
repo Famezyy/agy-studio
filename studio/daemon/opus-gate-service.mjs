@@ -22,7 +22,6 @@ import {
   withReadOnlySqlite,
 } from '../../core/shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from '../../core/shared/proto-wire.mjs';
 
@@ -481,7 +480,7 @@ export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'codex') return 'codex';
   if (s === 'split') return 'split';
-  if (s === 'opus' || s === 'carbon') return 'opus';
+  if (s === 'opus') return 'opus';
   return fallback === 'codex' || fallback === 'split' ? fallback : 'opus';
 }
 
@@ -590,7 +589,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
   const matchingProp = !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase() ? prop : null;
-  // Carbon is a concrete split reviewer. Legacy standalone Carbon requests still migrate to Opus.
+  // Carbon is a concrete split reviewer.
   const requested = normalizeConcreteReviewerModel(payload?.model);
   const mode = configuredModel === 'split' ? 'split' : normalizeReviewerModel(payload?.model, configuredModel);
   const proposalOpts = { ...matchingProp };
@@ -905,7 +904,7 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
 }
 
 export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'opus.quota.save':
       return saveQuotaState(payload, opts);
     case 'opus.status.get':

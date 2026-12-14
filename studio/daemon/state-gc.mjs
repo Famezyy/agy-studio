@@ -17,7 +17,6 @@ const def = (name, kind, owner, schema, status = 'active', removeIn) =>
 export const STATE_REGISTRY = Object.freeze([
   // Active runtime & configuration state (NEVER archived)
   def('studio-prefs.json', 'file', 'core/daemon/prefs-bundle.mjs', 'studio-prefs@3'),
-  def('ui-prefs.json', 'file', 'core/daemon/prefs-bundle.mjs', 'ui-prefs@legacy', 'active', '2.7.0'),
   def('base', 'dir', 'core/install/paths.mjs', 'base-assets@1'),
   def('local-saves', 'dir', 'core/install/paths.mjs', 'local-saves@1'),
   def('opus-gate-data', 'dir', 'studio/daemon/opus-gate-service.mjs', 'opus-gate-data@1'),

@@ -17,7 +17,6 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../core/shared/proto-wire.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import {
   classifyQuietBoundary,
   readCompletedCheckpointWatermark,
@@ -657,7 +656,7 @@ export function verifyLiveScheduleStepDecoder(
 }
 
 export async function handleAutoCompactRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'compact.status.get':
       return getAutoCompactStatus(payload, opts);
     case 'compact.request.claim':

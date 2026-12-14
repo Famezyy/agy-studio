@@ -1,6 +1,6 @@
 /**
  * Hermetic regression suite for AGY Studio v2.0 Pillar 1B:
- * - 3-tier Autonomy Profiles (`solo` / `guarded` / `fleet`) & lossless legacy studio-prefs.json migration
+ * - 3-tier Autonomy Profiles (`solo` / `guarded` / `fleet`) & v3 preference persistence
  * - 4-in-1 Unified Row-1 Capsule (`#agy-autonomy-pill` + `#agy-autonomy-menu`), priority order,
  *   Row-1 non-button container invariant, responsive dock tiers & Wave 2 `inboxCount` extension slot
  * - Settings subtraction refactor (L1 top 3-card selector + collapsed Advanced Overrides drawer)
@@ -187,101 +187,24 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal('autoCompactHighWaterTokens' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterTokens');
 });
 
-test('Lossless migration of legacy studio-prefs.json & custom override tracking across daemon and runtime', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-autonomy-prefs-'));
-  const prefsFile = path.join(dir, 'studio-prefs.json');
-
-  try {
-    // 1. Exact-match legacy Solo config (no autonomyProfile field, stale anchorsProposalsEnabled)
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        schema: 1,
-        opusGateMode: 'off',
-        opusGateModel: 'carbon',
-        autoCompactMode: 'semi',
-        autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: false },
-        anchorsMode: 'semi',
-        anchorsProposalsEnabled: true,
-        resumeBannerEnabled: true,
-      }),
-      'utf8'
-    );
-    const loadedSolo = loadStudioPrefs({ studioPrefsFile: prefsFile });
-    assert.equal(loadedSolo.autonomyProfile, 'solo');
-    assert.equal(loadedSolo.opusGateModel, 'opus');
-    assert.equal('anchorsProposalsEnabled' in loadedSolo, false);
-    assert.equal(resolveAutonomyProfileState(loadedSolo).isCustom, false);
-
-    // 2. Exact-match legacy Fleet config
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        opusGateMode: 'auto',
-        autoCompactMode: 'auto',
-        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
-        autoCompactHighWaterPct: 85,
-        anchorsMode: 'semi',
-        resumeBannerEnabled: true,
-      }),
-      'utf8'
-    );
-    const loadedFleet = loadStudioPrefs({ studioPrefsFile: prefsFile });
-    assert.equal(loadedFleet.autonomyProfile, 'fleet');
-    assert.equal(loadedFleet.autoCompactHighWaterPct, 85);
-    assert.equal(resolveAutonomyProfileState(loadedFleet).isCustom, false);
-
-    // 3. Mixed legacy custom config -> inferred base 'guarded', preserves ALL custom values, reports isCustom: true
-    fs.writeFileSync(
-      prefsFile,
-      JSON.stringify({
-        opusGateMode: 'off',
-        opusGateModel: 'carbon',
-        autoCompactMode: 'auto',
-        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-        anchorsMode: 'off',
-        resumeBannerEnabled: false,
-      }),
-      'utf8'
-    );
-    const loadedCustom = loadStudioPrefs({ studioPrefsFile: prefsFile });
-    assert.equal(loadedCustom.autonomyProfile, 'guarded');
-    assert.equal(loadedCustom.opusGateMode, 'off', 'never silently discards legacy opusGateMode');
-    assert.equal(loadedCustom.autoCompactMode, 'auto', 'never silently discards legacy autoCompactMode');
-    assert.equal(loadedCustom.anchorsMode, 'off', 'never silently discards legacy anchorsMode');
-    assert.equal(loadedCustom.resumeBannerEnabled, false, 'never silently discards legacy resumeBannerEnabled');
-    const stCustom = resolveAutonomyProfileState(loadedCustom);
-    assert.equal(stCustom.effectiveProfile, 'custom');
-    assert.equal(stCustom.isCustom, true);
-    assert.deepEqual(stCustom.overriddenKeys.sort(), ['autoCompactMode', 'opusGateMode']);
-
-    // 4. Saving an unrelated field (motionLevel) does NOT clobber custom autonomy overrides
-    const saved = saveStudioPrefs({ motionLevel: 'reduced' }, { studioPrefsFile: prefsFile });
-    assert.equal(saved.ok, true);
-    assert.equal(saved.prefs.motionLevel, 'reduced');
-    assert.equal(saved.prefs.opusGateMode, 'off');
-    assert.equal(saved.prefs.autoCompactMode, 'auto');
-    assert.equal(saved.prefs.anchorsMode, 'off');
-
-    // 5. Daemon replace:true with legacy Solo JSON infers solo cleanly without pre-clobbering to guarded
-    const replaced = saveStudioPrefs(
-      {
-        replace: true,
-        prefs: {
-          opusGateMode: 'off',
-          autoCompactMode: 'semi',
-          autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: false },
-          anchorsMode: 'semi',
-          resumeBannerEnabled: true,
-        },
-      },
-      { studioPrefsFile: prefsFile }
-    );
-    assert.equal(replaced.prefs.autonomyProfile, 'solo');
-    assert.equal(diffAutonomyProfileOverrides(replaced.prefs).length, 0);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('v3 autonomy profiles and explicit overrides round-trip through studio-prefs.json', (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-autonomy-prefs-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  for (const profile of ['solo', 'guarded', 'fleet']) {
+    const prefs = buildAutonomyProfilePatch(profile, DEFAULT_STUDIO_PREFS);
+    assert.equal(saveStudioPrefs({ replace: true, prefs }, { stateDir }).ok, true);
+    const loaded = loadStudioPrefs({ stateDir });
+    assert.equal(loaded.schemaVersion, 3);
+    assert.equal(loaded.autonomyProfile, profile);
+    assert.deepEqual(diffAutonomyProfileOverrides(loaded), []);
   }
+  saveStudioPrefs({ opusGateMode: 'auto', opusGateModel: 'split' }, { stateDir });
+  saveStudioPrefs({ motionLevel: 'reduced' }, { stateDir });
+  const current = loadStudioPrefs({ stateDir });
+  assert.equal(current.autonomyProfile, 'fleet');
+  assert.equal(current.opusGateModel, 'split');
+  assert.equal(current.opusGateMode, 'auto');
+  assert.deepEqual(resolveAutonomyProfileState(current).overriddenKeys, ['opusGateMode']);
 });
 
 test('resolveAutonomyPillViewModel enforces strict priority order, custom dot metadata & busy suppression', () => {
@@ -638,7 +561,7 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
       const fastIoSyncCalls = [];
       const prevProjectCall = window.__agProjectCall;
       window.__agProjectCall = async (action, payload) => {
-        if (action === 'fleet.plugin.sync' || action === 'syncFleetPlugin') fleetSyncCalls.push(payload);
+        if (action === 'fleet.plugin.sync') fleetSyncCalls.push(payload);
         if (action === 'studio.fastIo.sync') {
           fastIoSyncCalls.push(payload);
           return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
@@ -776,7 +699,7 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
     const rpcCalls = [];
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         return {
           ok: true,
           quotaState: {
@@ -786,9 +709,9 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
           proposal: null,
         };
       }
-      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: null };
-      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
-      if (action === 'conversation.resumeState.get' || action === 'getResumeState') return { ok: true, interrupted: false };
+      if (action === 'compact.status.get') return { ok: true, request: null };
+      if (action === 'anchors.status.get') return { ok: true, compactionCount: 0 };
+      if (action === 'conversation.resumeState.get') return { ok: true, interrupted: false };
       return { ok: true };
     };
 
@@ -848,7 +771,7 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(studioPrefs.get().opusGateMode, 'semi');
         assert.ok(
-          rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
+          rpcCalls.some((c) => c.action === 'opus.plugin.sync'),
           'resetting autonomy profile via Studio Settings must sync activated managed plugins'
         );
       } finally {
@@ -980,7 +903,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
         stateChanges += 1;
       },
       callProject: async (action) => {
-        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get') {
           return {
             ok: true,
             entries: {
@@ -988,7 +911,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
             },
           };
         }
-        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get') {
           return statusPayload;
         }
         return { ok: false };
@@ -1074,7 +997,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
     const vl = createVerifyLandSignalRuntime({
       studioPrefs,
       callProject: async (action) => {
-        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get') {
           return {
             ok: true,
             entries: worktreeLinked
@@ -1082,7 +1005,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
               : {},
           };
         }
-        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get') {
           statusCalls += 1;
           if (statusCalls === 1) {
             await new Promise((resolve) => {

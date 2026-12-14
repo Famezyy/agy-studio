@@ -107,8 +107,8 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
 
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return statusOverride;
-      if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
+      if (action === 'anchors.status.get') return statusOverride;
+      if (action === 'anchors.handoff.create') {
         const lineage = {
           directChildren: [{ toCid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now() }],
           chain: [{ cid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now(), hops: 1 }],

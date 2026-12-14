@@ -187,16 +187,14 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
 
     assert.equal(CODEX_PLUGIN_NAME, 'maga-codex');
     assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/core.gen.mjs'));
-    assert.ok(CODEX_ACTIONS.has('syncCodexPlugin'));
-    assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
+    assert.ok(CODEX_ACTIONS.has('codex.plugin.sync'));
     assert.ok(CODEX_ACTIONS.has('codex.status'));
-    assert.ok(CODEX_ACTIONS.has('codex.quota'));
     assert.ok(CODEX_ACTIONS.has('codex.config.save'));
     assert.ok(CODEX_ACTIONS.has('codex.login.start'));
     assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
 
     const syncRes = await handleCodexRpc(
-      'syncCodexPlugin',
+      'codex.plugin.sync',
       {},
       {
         pluginsDir: dirs.pluginsDir,
@@ -275,7 +273,7 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
       'utf8'
     );
     const relayRes = await handleCodexRpc(
-      'getCodexStatus',
+      'codex.status',
       {},
       {
         pluginsDir: dirs.pluginsDir,
@@ -316,7 +314,7 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
   }
 });
 
-test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, forceRefresh bypass, and fail-soft fallback', async () => {
+test('codex.status({ includeQuota: true }) enforces 60s cache, forceRefresh bypass, and fail-soft fallback', async () => {
   const dirs = makeTempWorkspace('codex-quota-rpc-');
   try {
     fs.writeFileSync(
@@ -359,25 +357,25 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
     assert.equal(first.telemetry?.ok, true);
     assert.equal(probeCalls, 1);
 
-    const cached = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_045_000 });
+    const cached = await handleCodexRpc('codex.status', { includeQuota: true }, { ...rpcOpts, nowMs: 1_045_000 });
     assert.equal(cached.ok, true);
-    assert.equal(cached.available, true);
+    assert.equal(cached.officialQuota?.available, true);
     assert.equal(cached.execEnabled, true);
     assert.equal(cached.pluginEnabled, true);
     assert.equal(cached.officialQuota?.secondary?.remainingPct, 75);
     assert.equal(probeCalls, 1, '60s cache should avoid duplicate quota probes within 45s');
 
-    const refreshed = await handleCodexRpc('codex.quota', { forceRefresh: true }, { ...rpcOpts, nowMs: 1_045_000 });
+    const refreshed = await handleCodexRpc('codex.status', { includeQuota: true, forceRefresh: true }, { ...rpcOpts, nowMs: 1_045_000 });
     assert.equal(refreshed.ok, true);
     assert.equal(probeCalls, 2, 'forceRefresh should bypass 60s cache');
 
-    const expired = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_106_000 });
+    const expired = await handleCodexRpc('codex.status', { includeQuota: true }, { ...rpcOpts, nowMs: 1_106_000 });
     assert.equal(expired.ok, true);
     assert.equal(probeCalls, 3, 'quota cache should expire after 60s');
 
     const failed = await handleCodexRpc(
-      'codex.quota',
-      { forceRefresh: true },
+      'codex.status',
+      { includeQuota: true, forceRefresh: true },
       {
         ...rpcOpts,
         probeQuotaFn: async () => {
@@ -386,7 +384,7 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
       }
     );
     assert.equal(failed.ok, true);
-    assert.equal(failed.available, false);
+    assert.equal(failed.officialQuota?.available, false);
     assert.equal(failed.officialQuota?.reason, 'probe_failed');
 
     // Concurrent cache misses deduplicate into 1 probeQuotaFn invocation, and forceRefresh generation guard prevents stale overwrite
@@ -423,9 +421,9 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
     fs.mkdirSync(concOpts.codexHome, { recursive: true });
     fs.writeFileSync(path.join(concOpts.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
 
-    const p1 = handleCodexRpc('codex.quota', {}, concOpts);
-    const p2 = handleCodexRpc('codex.quota', {}, concOpts);
-    const pForce = handleCodexRpc('codex.quota', { forceRefresh: true }, { ...concOpts, nowMs: 2_001_000 });
+    const p1 = handleCodexRpc('codex.status', { includeQuota: true }, concOpts);
+    const p2 = handleCodexRpc('codex.status', { includeQuota: true }, concOpts);
+    const pForce = handleCodexRpc('codex.status', { includeQuota: true, forceRefresh: true }, { ...concOpts, nowMs: 2_001_000 });
     const forcedRes = await pForce;
     assert.equal(forcedRes.officialQuota?.primary?.remainingPct, 90);
     assert.equal(concCalls, 2, 'concurrent misses deduplicate to 1 + 1 forceRefresh');
@@ -436,7 +434,7 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
     assert.equal(r2.officialQuota?.primary?.remainingPct, 50);
     assert.equal(concCalls, 2);
 
-    const postSlow = await handleCodexRpc('codex.quota', {}, { ...concOpts, nowMs: 2_002_000 });
+    const postSlow = await handleCodexRpc('codex.status', { includeQuota: true }, { ...concOpts, nowMs: 2_002_000 });
     assert.equal(postSlow.officialQuota?.primary?.remainingPct, 90, 'older in-flight probe must not overwrite newer generation');
 
     // Switching from official transport to third-party relay within 30s TTL must short-circuit immediately
@@ -461,8 +459,8 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
         };
       },
     };
-    const officialFirst = await handleCodexRpc('codex.quota', {}, switchOpts);
-    assert.equal(officialFirst.available, true);
+    const officialFirst = await handleCodexRpc('codex.status', { includeQuota: true }, switchOpts);
+    assert.equal(officialFirst.officialQuota?.available, true);
     assert.equal(relayProbeCalls, 1);
 
     fs.writeFileSync(
@@ -470,9 +468,9 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, fo
       'model_provider = "crs"\n[model_providers.crs]\nname = "crs"\nbase_url = "https://relay.example.com/openai"\n',
       'utf8'
     );
-    const switchedRelay = await handleCodexRpc('codex.quota', {}, { ...switchOpts, nowMs: 3_005_000 });
+    const switchedRelay = await handleCodexRpc('codex.status', { includeQuota: true }, { ...switchOpts, nowMs: 3_005_000 });
     assert.equal(switchedRelay.ok, true);
-    assert.equal(switchedRelay.available, false);
+    assert.equal(switchedRelay.officialQuota?.available, false);
     assert.equal(switchedRelay.officialQuota?.reason, 'third_party_relay');
     assert.equal(switchedRelay.transport?.isThirdPartyRelay, true);
     assert.equal(relayProbeCalls, 1, 'relay transport must short-circuit before cache or probe');
@@ -842,7 +840,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const rpcCalls = [];
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -858,9 +856,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: pillRuntime });
     try {
       studioPrefs.patch({ codexPluginEnabled: true });
-      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.plugin.sync' && c.payload.remove === false));
       studioPrefs.patch({ codexPluginEnabled: false });
-      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.plugin.sync' && c.payload.remove === true));
 
       // Verify Settings UI L2 models switches + L3 models-codex status/channel/allowlist & loadCodexStatusIfNeeded triggers
       const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -886,21 +884,21 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, true);
-      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.plugin.sync' && c.payload.remove === false));
 
       rpcCalls.length = 0;
       renderSettings('/tmp/active-ws', 'models');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexExecEnabled, true);
-      assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
+      assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync'), false);
 
       rpcCalls.length = 0;
       renderSettings('/tmp/active-ws', 'models');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, false);
-      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.plugin.sync' && c.payload.remove === true));
       renderSettings('/tmp/active-ws', 'models');
       assert.ok(settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]'), 'codexExecEnabled stays visible while true even if plugin toggled off');
 
@@ -1043,7 +1041,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       studioPrefs.patch({ opusGateModel: 'codex' });
       assert.equal(studioPrefs.get().opusGateModel, 'codex');
       dom.window.__agProjectCall = async (action) => {
-        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+        if (action === 'opus.status.get') {
           return {
             ok: true,
             pluginInstalled: true,

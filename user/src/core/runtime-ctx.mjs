@@ -162,8 +162,6 @@ export function createCustomRuntime(ctxArg) {
     CFG_ROOT.uiState && typeof CFG_ROOT.uiState === 'object' && !Array.isArray(CFG_ROOT.uiState)
       ? CFG_ROOT.uiState
       : {};
-  const cfgUiPrefsTs = Number(CFG_ROOT.uiPrefsUpdatedAt) > 0 ? Number(CFG_ROOT.uiPrefsUpdatedAt) : 0;
-  const MODULE_STORAGE_KEY = 'ag_claude_ux_modules_v1';
   const VALID_CJK_SCALES = ['94.5', '95', '100'];
 
   function normalizeCjkScale(v) {
@@ -171,47 +169,7 @@ export function createCustomRuntime(ctxArg) {
     return VALID_CJK_SCALES.includes(s) ? s : null;
   }
 
-  function loadLocalModuleOverrides() {
-    try {
-      const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(MODULE_STORAGE_KEY) : null;
-      const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-
-  const rawLocalModOverrides = loadLocalModuleOverrides();
-  const localOverrideTs = Number(rawLocalModOverrides._ts) > 0 ? Number(rawLocalModOverrides._ts) : 0;
-  const currentEpoch = String(CFG_ROOT.installEpoch || ctxArg?.studioPrefs?.installEpoch || '').trim();
-  const localEpoch = String(rawLocalModOverrides._epoch || '').trim();
-  const epochMatches = !currentEpoch || Boolean(localEpoch && localEpoch === currentEpoch);
-  const hasDaemonAuthority = Boolean(ctxArg && (ctxArg.studioPrefs || currentEpoch || cfgUiPrefsTs > 0));
-  const trustLocalOverrides =
-    epochMatches &&
-    (hasDaemonAuthority
-      ? localOverrideTs > cfgUiPrefsTs && (cfgUiPrefsTs > 0 || !ctxArg?.studioPrefs?.freshDiskDefault)
-      : cfgUiPrefsTs === 0 || localOverrideTs >= cfgUiPrefsTs);
-  const localModOverrides = trustLocalOverrides ? rawLocalModOverrides : {};
-  if (!trustLocalOverrides && Object.keys(rawLocalModOverrides).length > 0) {
-    try {
-      if (typeof localStorage === 'object' && localStorage) {
-        localStorage.removeItem(MODULE_STORAGE_KEY);
-        localStorage.removeItem('ag_claude_ux_recent_collapsed');
-        localStorage.removeItem('ag_claude_ux_unified_recents_collapsed');
-      }
-    } catch {}
-  }
-
-  const needsInitialPrefsSync =
-    trustLocalOverrides &&
-    ((cfgUiPrefsTs === 0 && Object.keys(localModOverrides).some((k) => k !== '_ts' && k !== '_epoch')) ||
-      (cfgUiPrefsTs > 0 && localOverrideTs > cfgUiPrefsTs));
-
-  let currentCjkScale =
-    normalizeCjkScale(localModOverrides.cjkFontScale) ||
-    normalizeCjkScale(CFG_ROOT.cjkFontScale) ||
-    '95';
+  let currentCjkScale = normalizeCjkScale(CFG_ROOT.cjkFontScale) || '95';
 
   function resolveStudioCssReady() {
     if (Object.prototype.hasOwnProperty.call(MODS, 'customCss') && MODS.customCss === false) {
@@ -242,9 +200,6 @@ export function createCustomRuntime(ctxArg) {
   const studioCssReady = resolveStudioCssReady();
 
   function effectiveModBool(key, defaultVal = true) {
-    if (Object.prototype.hasOwnProperty.call(localModOverrides, key)) {
-      return Boolean(localModOverrides[key]);
-    }
     if (Object.prototype.hasOwnProperty.call(MODS, key)) {
       return Boolean(MODS[key]);
     }
@@ -401,45 +356,9 @@ export function createCustomRuntime(ctxArg) {
     claudeUxOverviewPanel: 'overviewPanel',
   };
 
-  let prefsSyncRetryTimer = 0;
-  function persistUiPrefsToDaemon(explicitTs = 0) {
-    const updatedAt = explicitTs > 0 ? explicitTs : Date.now();
-    localModOverrides._ts = updatedAt;
-    if (currentEpoch) {
-      localModOverrides._epoch = currentEpoch;
-    }
-    try {
-      if (typeof localStorage === 'object' && localStorage) {
-        localStorage.setItem(MODULE_STORAGE_KEY, JSON.stringify(localModOverrides));
-      }
-    } catch {}
+  function persistUiPrefsToDaemon(patch) {
     if (!desktopRpc.isAvailable()) return;
-    const modulesPayload = {};
-    for (const [modKey, featKey] of Object.entries(BRIDGED_MOD_FEAT_MAP)) {
-      modulesPayload[modKey] = Boolean(FEAT[featKey]);
-    }
-    const reqPayload = {
-      updatedAt,
-      modules: modulesPayload,
-      cjkFontScale: currentCjkScale,
-      uiState: {
-        recentCollapsed: Boolean(state.recentCollapsed),
-        unifiedRecentCollapsed: Boolean(state.unifiedRecentCollapsed),
-      },
-    };
-    desktopRpc.studio.uiPrefs
-      .save(reqPayload)
-      .then((res) => {
-        if (state.disposed) return;
-        if (!res || !res.ok) {
-          cancelLater(prefsSyncRetryTimer);
-          prefsSyncRetryTimer = later(() => {
-            if (!state.disposed && desktopRpc.isAvailable()) {
-              desktopRpc.studio.uiPrefs.save(reqPayload);
-            }
-          }, 450);
-        }
-      });
+    desktopRpc.studio.uiPrefs.save({ ...patch, updatedAt: Date.now() });
   }
 
   /** @type {RuntimeHooks} */
@@ -513,17 +432,15 @@ export function createCustomRuntime(ctxArg) {
     const next = normalizeCjkScale(rawScale);
     if (!next) return;
     currentCjkScale = next;
-    localModOverrides.cjkFontScale = next;
-    persistUiPrefsToDaemon();
+    persistUiPrefsToDaemon({ cjkFontScale: next });
     if (docRoot) {
       docRoot.setAttribute('data-ag-cjk-scale', next);
     }
   }
 
   function setModuleOverride(modKey, featKey, nextBool) {
-    localModOverrides[modKey] = Boolean(nextBool);
     FEAT[featKey] = Boolean(nextBool);
-    persistUiPrefsToDaemon();
+    persistUiPrefsToDaemon({ modules: { [modKey]: FEAT[featKey] } });
     applyImmediateFeatureEffects(featKey, FEAT[featKey]);
   }
 
@@ -532,13 +449,8 @@ export function createCustomRuntime(ctxArg) {
     CFG_ROOT,
     MODS,
     CFG_UI_STATE,
-    MODULE_STORAGE_KEY,
     VALID_CJK_SCALES,
     normalizeCjkScale,
-    localModOverrides,
-    localOverrideTs,
-    trustLocalOverrides,
-    needsInitialPrefsSync,
     studioCssReady,
     getCjkScale: () => currentCjkScale,
     FEAT,

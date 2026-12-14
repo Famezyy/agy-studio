@@ -366,7 +366,7 @@ test('worktrees.mjs: security guards, symlinked -wt block, node_modules clean re
     const revealDenied = JSON.parse(
       JSON.stringify(
         await handleProjectRpcRequest(
-          JSON.stringify({ reqId: 'r1', action: 'revealFile', payload: { targetPath: '/etc/hosts' } })
+          JSON.stringify({ reqId: 'r1', action: 'host.file.reveal', payload: { targetPath: '/etc/hosts' } })
         )
       )
     );
@@ -651,9 +651,9 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     let simulateScanFailed = false;
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') return { ok: true, entries: convMap };
-      if (action === 'git.worktree.list' || action === 'listRepoWorktrees') return { ok: true, mainDirPath: mainPath, baseBranch: 'main', worktrees: worktreeList };
-      if (action === 'git.worktreeBinding.set' || action === 'bindConversationWorktree') {
+      if (action === 'git.worktreeBindings.get') return { ok: true, entries: convMap };
+      if (action === 'git.worktree.list') return { ok: true, mainDirPath: mainPath, baseBranch: 'main', worktrees: worktreeList };
+      if (action === 'git.worktreeBinding.set') {
         if (!payload.worktreePath) {
           delete convMap[payload.cid];
           return { ok: true, cid: payload.cid, mode: 'auto', worktreePath: '' };
@@ -662,17 +662,17 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
         convMap[payload.cid] = { cid: payload.cid, worktreePath: matched.realPath, branch: matched.branch, repoRoot: mainPath, source: 'manual', updatedAt: Date.now() };
         return { ok: true, cid: payload.cid, mode: 'manual', worktreePath: matched.realPath, branch: matched.branch };
       }
-      if (action === 'git.worktree.create' || action === 'createRepoWorktree') {
+      if (action === 'git.worktree.create') {
         const branch = `${payload.type}/${payload.slug}`;
         const nw = { path: wt3Path, realPath: wt3Path, branch, isMain: false, isProtected: false, boundCids: [], collisionCids: [], git: { branch, changedFiles: 0, added: 0, deleted: 0 }, ahead: 0 };
         worktreeList = [...worktreeList, nw];
         return { ok: true, worktreePath: wt3Path, branch, baseBranch: 'main', mainDirPath: mainPath };
       }
-      if (action === 'git.worktree.remove' || action === 'removeRepoWorktree') {
+      if (action === 'git.worktree.remove') {
         worktreeList = worktreeList.filter((x) => x.realPath !== payload.worktreePath);
         return { ok: true, removedPath: payload.worktreePath, branch: 'feat/wt-2', branchDeleted: false };
       }
-      if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
+      if (action === 'git.landingStatus.get') {
         const isWt1 = payload.worktreePath === wt1Path;
         if (!isWt1 && simulateScanFailed) {
           return {
@@ -710,21 +710,21 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
           collisions: isWt1 ? [] : [{ otherBranch: 'feat/wt-1', worktreePath: wt1Path, files: ['app.mjs'], hasMergeConflict: false }],
         };
       }
-      if (action === 'git.receipt.export' || action === 'exportReceiptMarkdown') {
+      if (action === 'git.receipt.export') {
         return { ok: true, markdown: '# PR Summary\n- branch: feat/wt-2' };
       }
-      if (action === 'git.receipt.land' || action === 'landWorktreeFromReceipt') {
+      if (action === 'git.receipt.land') {
         worktreeList = worktreeList.filter((x) => x.realPath !== payload.worktreePath);
         delete convMap[payload.cid];
         return { ok: true, landedSha: 'cafebabe123', landedShortSha: 'cafebab', baseBranch: 'main', pushed: Boolean(payload.pushOrigin) };
       }
-      if (action === 'project.context.read' || action === 'readContext') {
+      if (action === 'project.context.read') {
         return { ok: true, dirPath: payload.dirPath, gitBranch: 'main', instructions: '# Rules', files: [], extraFolders: [], scheduledTasks: [] };
       }
-      if (action === 'project.context.list' || action === 'listContexts') {
+      if (action === 'project.context.list') {
         return { ok: true, contexts: { [mainPath]: { ok: true, dirPath: mainPath, gitBranch: 'main', instructions: '# Rules', files: [], extraFolders: [], scheduledTasks: [] } }, projectMtimes: {} };
       }
-      if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
+      if (action === 'project.workspace.read') {
         const target = payload.worktreePath || payload.dirPath;
         const wt = worktreeList.find((x) => x.realPath === target) || worktreeList[0];
         return {
@@ -854,10 +854,10 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     assert.equal(wtMenu3.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main + Push');
     wtMenu3.querySelector('[data-ag-wt-pr-summary]')?.click();
     await settle(15);
-    assert.ok(rpcCalls.some((c) => c.action === 'git.receipt.export' || c.action === 'exportReceiptMarkdown'));
+    assert.ok(rpcCalls.some((c) => c.action === 'git.receipt.export'));
     wtMenu3.querySelector('[data-ag-wt-land]')?.click();
     await settle(30);
-    const landCall = rpcCalls.find((c) => c.action === 'git.receipt.land' || c.action === 'landWorktreeFromReceipt');
+    const landCall = rpcCalls.find((c) => c.action === 'git.receipt.land');
     assert.ok(landCall && landCall.payload?.pushOrigin === true, 'dispatches git.receipt.land with pushOrigin=true');
     assert.equal(d.getElementById('agy-wt-menu'), null);
     // Re-bind convMap back to wt2 & exercise #agy-wt-menu create + 2-step remove + Project Detail chat branch badge
@@ -883,7 +883,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     createForm.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
     await settle(40);
     assert.ok(
-      rpcCalls.some((c) => (c.action === 'git.worktree.create' || c.action === 'createRepoWorktree') && c.payload?.type === 'fix' && c.payload?.slug === 'race'),
+      rpcCalls.some((c) => c.action === 'git.worktree.create' && c.payload?.type === 'fix' && c.payload?.slug === 'race'),
       'submitting + New worktree form in #agy-wt-menu dispatches git.worktree.create RPC'
     );
 
@@ -897,7 +897,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     confirmDel.click();
     await settle(40);
     assert.ok(
-      rpcCalls.some((c) => (c.action === 'git.worktree.remove' || c.action === 'removeRepoWorktree') && c.payload?.worktreePath === wt2Path),
+      rpcCalls.some((c) => c.action === 'git.worktree.remove' && c.payload?.worktreePath === wt2Path),
       'confirming removal calls git.worktree.remove RPC'
     );
 
@@ -953,10 +953,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
   try {
     const bw = domB.window;
     const bd = bw.document;
-    bw.localStorage.setItem(
-      'ag_claude_ux_modules_v1',
-      JSON.stringify({ claudeUxHideSidebarProjects: true, claudeUxRecentSection: true, claudeUxOverviewPanel: true })
-    );
+    bw.ctx = { modules: { claudeUxHideSidebarProjects: true, claudeUxRecentSection: true, claudeUxOverviewPanel: true } };
     const nowSec = Math.floor(Date.now() / 1000);
     const sbStore = {
       getState: () => ({
@@ -980,7 +977,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     const ovCalls = [];
     bw.__agProjectCall = async (action, payload) => {
       ovCalls.push({ action, payload });
-      if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
+      if (action === 'git.worktreeBindings.get') {
         return {
           ok: true,
           entries: {
@@ -988,7 +985,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
           },
         };
       }
-      if (action === 'studio.overview.get' || action === 'getOverviewSnapshot') {
+      if (action === 'studio.overview.get') {
         return {
           ok: true,
           workspace: {
@@ -1032,8 +1029,8 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     bw.history.pushState(null, '', `/c/${cidOvB}`);
     bw.__ag_render_metrics({ cascadeId: cidOvB, hasData: false, inlineHtml: '', tooltipHtml: '' });
     await settle(60);
-    assert.ok(ovCalls.some((c) => (c.action === 'studio.overview.get' || c.action === 'getOverviewSnapshot') && c.payload?.cid === cidOvA));
-    assert.ok(ovCalls.some((c) => (c.action === 'studio.overview.get' || c.action === 'getOverviewSnapshot') && c.payload?.cid === cidOvB));
+    assert.ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvA));
+    assert.ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvB));
     assert.equal(ovSec.querySelector('.ag-ov-wt-tag'), null, 'main conversation omits wt tag');
     assert.match(ovSec.querySelector('.ag-ov-git-pill')?.textContent || '', /main/);
 
@@ -1045,7 +1042,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     assert.equal(rowB.querySelector('.ag-recent-branch'), null, 'main-branch chat omits branch micro-badge in Recents');
     assert.match(rowA.getAttribute('title') || '', /Worktree:\s*feat\/ov-wt/);
     assert.doesNotMatch(rowB.getAttribute('title') || '', /Worktree:/);
-    assert.equal(ovCalls.filter((c) => c.action === 'git.worktreeBindings.get' || c.action === 'getConvWorktreeMap').length <= 1, true, 'zero per-row worktree RPCs');
+    assert.equal(ovCalls.filter((c) => c.action === 'git.worktreeBindings.get').length <= 1, true, 'zero per-row worktree RPCs');
 
     bw.__agClaudeUxDispose?.();
   } finally {

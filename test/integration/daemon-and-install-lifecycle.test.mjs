@@ -447,64 +447,20 @@ test('[Audit R2-#10] createLocalSkill & createLocalAgent escape colons, hashes, 
   }
 });
 
-test('[Audit #2 & R2-#2] first-time install preserves standalone theme-patch user files and archives extra custom files', () => {
+test('desktop install and uninstall leave unrelated installations and user settings untouched', () => {
   const h = makeSandboxHome();
   try {
-    const legacyPatchDir = path.join(h.home, '.gemini', 'antigravity', 'theme-patch');
-    const legacyUserDir = path.join(legacyPatchDir, 'user');
-    fs.mkdirSync(legacyUserDir, { recursive: true });
-    fs.writeFileSync(path.join(legacyUserDir, 'custom.css'), '/* standalone theme-patch custom css */\n');
-    fs.writeFileSync(path.join(legacyUserDir, 'my-extra-snippet.css'), 'body { --my-var: 1; }\n');
-
-    const inst = runInstallCli(h.home, ['install']);
-    assert.equal(inst.status, 0, inst.stderr);
-    assert.ok(inst.out.legacyMigration.backupDir, 'standalone theme-patch archived to backupDir');
-    assert.equal(
-      fs.readFileSync(path.join(inst.out.legacyMigration.backupDir, 'user', 'my-extra-snippet.css'), 'utf8'),
-      'body { --my-var: 1; }\n',
-      'custom extra file preserved in archive'
-    );
-    assert.equal(
-      fs.readFileSync(path.join(inst.out.legacyMigration.backupDir, 'user', 'custom.css'), 'utf8'),
-      '/* standalone theme-patch custom css */\n'
-    );
-
-    /* Uninstalling restores the user's pre-existing custom.css */
-    const un = runInstallCli(h.home, ['uninstall']);
-    assert.equal(un.status, 0, un.stderr);
-    assert.equal(
-      fs.readFileSync(path.join(h.home, '.gemini', 'antigravity', 'anti-claude', 'user', 'custom.css'), 'utf8'),
-      '/* standalone theme-patch custom css */\n',
-      'pre-existing standalone custom.css restored on uninstall'
-    );
-  } finally {
-    h.cleanup();
-  }
-});
-
-test('[Audit #3] migrating from v1 with user-modified CSS preserves modified CSS and writes new template to incoming/', () => {
-  const h = makeSandboxHome();
-  try {
-    const agy = path.join(h.home, '.gemini', 'antigravity');
-    const legacyUserDir = path.join(agy, 'theme-patch', 'user');
-    const legacyBak = path.join(legacyUserDir, '.backup-before-claude-ux');
-    fs.mkdirSync(legacyBak, { recursive: true });
-    for (const f of ['custom.css', 'custom.js', 'config.json', 'i18n.override.json']) {
-      fs.writeFileSync(path.join(legacyBak, f), `/* stock ${f} */\n`);
-      fs.copyFileSync(path.join(REPO, 'user', f), path.join(legacyUserDir, f));
+    const root = path.join(h.home, '.gemini', 'antigravity');
+    const foreign = ['theme-patch/user/custom.css', 'claude-ux/install-state.json', 'anti-claude/user/config.json'];
+    for (const rel of foreign) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), 'unmanaged');
     }
-    /* User customized v1 custom.css */
-    fs.writeFileSync(path.join(legacyUserDir, 'custom.css'), '/* user v1 custom css modification */\n.my-rule { color: red; }\n');
-
-    const up = runInstallCli(h.home, ['sync-upgrade']);
-    assert.equal(up.status, 0, up.stderr);
-    const liveCss = fs.readFileSync(path.join(agy, 'anti-claude', 'user', 'custom.css'), 'utf8');
-    assert.match(liveCss, /user v1 custom css modification/, 'modified v1 CSS was NOT overwritten');
-    assert.equal(
-      fs.existsSync(path.join(agy, 'anti-claude', 'incoming', 'custom.css')),
-      true,
-      'new template saved alongside in incoming/custom.css for comparison'
-    );
+    for (const command of ['install', 'sync-upgrade', 'uninstall']) {
+      const result = runInstallCli(h.home, [command]);
+      assert.equal(result.status, 0, result.stderr);
+      for (const rel of foreign) assert.equal(fs.readFileSync(path.join(root, rel), 'utf8'), 'unmanaged');
+    }
   } finally {
     h.cleanup();
   }
@@ -533,14 +489,14 @@ test('[Audit #9 & #10 & R2-#5] --cli-only does not disable existing desktop upgr
     assert.equal(fs.existsSync(cssPath), true, 'desktop CSS restored by sync-upgrade after --cli-only');
 
     /* Positive flags re-enable previously disabled options */
-    runInstallCli(h.home, ['install', '--no-step-unlock', '--no-agents-rule']);
-    const reEnabled = runInstallCli(h.home, ['install', '--step-unlock', '--agents-rule']);
+    runInstallCli(h.home, ['install', '--no-step-unlock']);
+    const reEnabled = runInstallCli(h.home, ['install', '--step-unlock']);
     assert.equal(reEnabled.status, 0);
     const st = JSON.parse(
       fs.readFileSync(path.join(h.home, '.gemini', 'antigravity', 'anti-claude', 'install-state.json'), 'utf8')
     );
     assert.equal(st.options.stepUnlock, true);
-    assert.equal(st.options.agentsRule, true);
+    assert.equal(fs.readFileSync(path.join(h.home, '.gemini', 'AGENTS.md'), 'utf8'), '# my global rules\n');
 
     /* 3. Edit CSS, run `sync-upgrade --overwrite-local` (creates only copy in local-saves/), then `uninstall` */
     fs.appendFileSync(cssPath, '\n/* precious local tweak before overwrite */\n');
@@ -569,12 +525,12 @@ test('[Audit #11 & R2-M6] validateSourceRoot rejects missing/corrupt JSON and un
       fs.writeFileSync(path.join(fakeRoot, rel), 'export const ok = 1;\n');
     }
     fs.writeFileSync(path.join(fakeRoot, 'core', 'base.css'), '/* css */\n');
-    /* 1 invalid JSON + 2 missing JSON files */
+    /* 1 invalid JSON + 1 missing JSON file */
     fs.writeFileSync(path.join(fakeRoot, 'core', 'i18n.json'), '{corrupt json');
 
     const res = installer.validateSourceRoot(fakeRoot);
     assert.equal(res.ok, false, 'validation must fail on corrupt and missing JSON');
-    assert.equal(res.problems.length, 3);
+    assert.equal(res.problems.length, 2);
   } finally {
     fs.rmSync(fakeRoot, { recursive: true, force: true });
   }

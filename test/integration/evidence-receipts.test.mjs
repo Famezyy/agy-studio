@@ -803,12 +803,12 @@ test('Windows path parity & Remote read-only sanitization strip host absolute pa
 test('Remote boundary: convo.receipt is strictly read-only and ws-server blocks write/land merge RPCs', async () => {
   assert.equal(READ_METHODS.has('convo.receipt'), true);
   assert.equal(isWsWriteMethod('convo.receipt'), false);
-  assert.equal(READ_METHODS.has('landWorktreeFromReceipt'), false);
-  assert.equal(isWsWriteMethod('landWorktreeFromReceipt'), false);
+  assert.equal(READ_METHODS.has('git.receipt.land'), false);
+  assert.equal(isWsWriteMethod('git.receipt.land'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
   assert.ok(/'convo\.receipt'\s*:/.test(bridgeSrc));
-  assert.equal(bridgeSrc.includes('landWorktreeFromReceipt'), false);
+  assert.equal(bridgeSrc.includes('git.receipt.land'), false);
 
   const tmp = mkTmp();
   try {
@@ -912,7 +912,7 @@ test('handleReceiptRpc exports valid Markdown and rejects unknown actions', asyn
   const retired = await handleReceiptRpc('getEvidenceReceipt', { cid: '../etc/passwd' });
   assert.equal(retired.ok, false);
   assert.match(retired.error, /^unknown_receipt_action:/);
-  const badCid = await handleReceiptRpc('exportReceiptMarkdown', { cid: '../etc/passwd' });
+  const badCid = await handleReceiptRpc('git.receipt.export', { cid: '../etc/passwd' });
   assert.equal(badCid.ok, false);
   assert.equal(badCid.error, 'invalid_cascade_id');
 });
@@ -1105,7 +1105,7 @@ test('getTopbarVerifyLandStatus caches with 15s TTL, invalidates by repoRoot, an
 
     invalidateVerifyLandCache(sb.repoDir);
     const res3 = await handleVerifyLandRpc(
-      'getTopbarVerifyLandStatus',
+      'git.landingStatus.get',
       { cid: cidA, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
       { ...callOpts, now: t0 + 6000 }
     );

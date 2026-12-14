@@ -13,7 +13,6 @@ import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { withReadOnlyDb } from '../../core/shared/sqlite.mjs';
 import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } from './plugin-sync.mjs';
 
 export const ANCHORS_PLUGIN_NAME = 'maga-anchors';
@@ -446,17 +445,15 @@ export function undoWorkingGuideline(payload = {}, opts = {}) {
 }
 
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
-  const act = resolveCanonicalRpcAction(action);
-  if (act === 'anchors.status.get') return getAnchorsStatus(payload, opts);
-  if (act === 'anchors.handoff.create') return createMilestoneHandoff(payload, opts);
-  if (act === 'anchors.plugin.sync') return syncAnchorsPlugin(payload, opts);
+  if (action === 'anchors.status.get') return getAnchorsStatus(payload, opts);
+  if (action === 'anchors.handoff.create') return createMilestoneHandoff(payload, opts);
+  if (action === 'anchors.plugin.sync') return syncAnchorsPlugin(payload, opts);
   return { ok: false, error: 'unknown_anchors_action' };
 }
 export async function handleWorkingGuidelinesRpc(action, payload = {}, opts = {}) {
-  const act = resolveCanonicalRpcAction(action);
-  if (act === 'studio.guidelines.get') return getWorkingGuidelines(payload, opts);
-  if (act === 'studio.guidelines.save') return saveWorkingGuideline(payload, opts);
-  if (act === 'studio.guidelines.dismiss') return dismissWorkingGuideline(payload, opts);
-  if (act === 'studio.guidelines.undo') return undoWorkingGuideline(payload, opts);
+  if (action === 'studio.guidelines.get') return getWorkingGuidelines(payload, opts);
+  if (action === 'studio.guidelines.save') return saveWorkingGuideline(payload, opts);
+  if (action === 'studio.guidelines.dismiss') return dismissWorkingGuideline(payload, opts);
+  if (action === 'studio.guidelines.undo') return undoWorkingGuideline(payload, opts);
   return { ok: false, error: 'unknown_guidelines_action' };
 }

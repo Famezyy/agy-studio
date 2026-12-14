@@ -623,7 +623,7 @@ test('Auto-compact controller formats distinct Chinese/English tooltips & labels
 
   let currentReq = null;
   dom.window.__agProjectCall = async (action) => {
-    if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+    if (action === 'compact.status.get') {
       return { ok: true, request: currentReq };
     }
     return { ok: true };

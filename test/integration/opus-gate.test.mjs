@@ -189,22 +189,20 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
     stop: true,
   });
 
-  const legacyCarbon = sanitizeStudioPrefs({
+  const configuredOpus = sanitizeStudioPrefs({
     opusGateMode: 'auto',
-    opusGateModel: 'carbon',
-    opusGateCarbonFallback: true,
+    opusGateModel: 'opus',
     opusGateMinQuota5hPct: 35,
     opusGateMinQuotaWeeklyPct: 25,
     opusGateMaxAutoPerSession: 3,
     opusGateCheckpoints: { plan: true, risk: false, debug: true, stop: false },
   });
-  assert.equal(legacyCarbon.opusGateMode, 'auto');
-  assert.equal(legacyCarbon.opusGateModel, 'opus');
-  assert.equal(legacyCarbon.opusGateCarbonFallback, false);
-  assert.equal(legacyCarbon.opusGateMinQuota5hPct, 35);
-  assert.equal(legacyCarbon.opusGateMinQuotaWeeklyPct, 25);
-  assert.equal(legacyCarbon.opusGateMaxAutoPerSession, 3);
-  assert.deepEqual(legacyCarbon.opusGateCheckpoints, {
+  assert.equal(configuredOpus.opusGateMode, 'auto');
+  assert.equal(configuredOpus.opusGateModel, 'opus');
+  assert.equal(configuredOpus.opusGateMinQuota5hPct, 35);
+  assert.equal(configuredOpus.opusGateMinQuotaWeeklyPct, 25);
+  assert.equal(configuredOpus.opusGateMaxAutoPerSession, 3);
+  assert.deepEqual(configuredOpus.opusGateCheckpoints, {
     plan: true,
     risk: false,
     debug: true,
@@ -214,28 +212,22 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
   const validCodex = sanitizeStudioPrefs({
     opusGateMode: 'auto',
     opusGateModel: 'codex',
-    opusGateCarbonFallback: true,
   });
   assert.equal(validCodex.opusGateModel, 'codex');
-  assert.equal(validCodex.opusGateCarbonFallback, false);
 
   const validSplit = sanitizeStudioPrefs({
     opusGateMode: 'auto',
     opusGateModel: 'split',
-    opusGateCarbonFallback: true,
   });
   assert.equal(validSplit.opusGateModel, 'split');
-  assert.equal(validSplit.opusGateCarbonFallback, false);
 
   const rt = createStudioPrefsRuntime();
   try {
     assert.equal(rt.get().opusGateMode, 'semi');
     assert.equal(rt.get().opusGateModel, 'opus');
-    assert.equal(rt.get().opusGateCarbonFallback, false);
-    rt.patch({ opusGateMode: 'auto', opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateCheckpoints: { debug: false } });
+    rt.patch({ opusGateMode: 'auto', opusGateModel: 'opus', opusGateCheckpoints: { debug: false } });
     assert.equal(rt.get().opusGateMode, 'auto');
     assert.equal(rt.get().opusGateModel, 'opus');
-    assert.equal(rt.get().opusGateCarbonFallback, false);
     rt.patch({ opusGateModel: 'split' });
     assert.equal(rt.get().opusGateModel, 'split');
     rt.patch({ opusGateModel: 'codex' });
@@ -330,24 +322,24 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.equal(active.proposal?.quotaPool, 'claude');
     assert.equal(active.proposal?.quotaBlocked, false);
 
-    // Legacy 'carbon' & opusGateCarbonFallback=true normalize to 'opus' without substitution; 'codex' switches cleanly
-    const activeLegacyCarbon = getOpusGateStatus(
+    // Explicit Opus and Codex use their respective quotas
+    const activeOpus = getOpusGateStatus(
       { cascadeId: cid },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20 },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateMinQuota5hPct: 20 },
         pluginsDir: dirs.pluginsDir,
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         now: 120_000,
       }
     );
-    assert.equal(activeLegacyCarbon.proposal?.reviewerModel, 'opus');
-    assert.equal(activeLegacyCarbon.proposal?.effectiveModel, 'opus');
-    assert.equal(activeLegacyCarbon.proposal?.recommendedModelId, 'claude-opus-5-5-high');
-    assert.equal(activeLegacyCarbon.proposal?.quotaPool, 'claude');
-    assert.equal(activeLegacyCarbon.proposal?.useFallback, false);
-    assert.equal(activeLegacyCarbon.proposal?.fallbackModel, null);
-    assert.equal(activeLegacyCarbon.proposal?.quotaBlocked, false);
+    assert.equal(activeOpus.proposal?.reviewerModel, 'opus');
+    assert.equal(activeOpus.proposal?.effectiveModel, 'opus');
+    assert.equal(activeOpus.proposal?.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(activeOpus.proposal?.quotaPool, 'claude');
+    assert.equal(activeOpus.proposal?.useFallback, false);
+    assert.equal(activeOpus.proposal?.fallbackModel, null);
+    assert.equal(activeOpus.proposal?.quotaBlocked, false);
 
     const activeCodex = getOpusGateStatus(
       { cascadeId: cid },
@@ -472,19 +464,6 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.equal(briefOverrideCodex.reviewerModel, 'codex');
     assert.equal(briefOverrideCodex.recommendedModelId, 'codex-cli');
 
-    const briefLegacyCarbon = await buildOpusHandoffBrief(
-      { cascadeId: cid, kind: 'risk', model: 'carbon' },
-      {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
-        quotaStateFile: dirs.quotaStateFile,
-        proposalsDir: dirs.proposalsDir,
-        allowAnyDir: true,
-        now: 120_000,
-      }
-    );
-    assert.equal(briefLegacyCarbon.reviewerModel, 'opus');
-    assert.equal(briefLegacyCarbon.recommendedModelId, 'claude-opus-5-5-high');
-
     const briefInvalidOverride = await buildOpusHandoffBrief(
       { cascadeId: cid, kind: 'risk', model: 'invalid-model' },
       {
@@ -508,7 +487,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const blockedStatus = getOpusGateStatus(
       { cascadeId: cid },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         pluginsDir: dirs.pluginsDir,
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
@@ -527,7 +506,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const blockedBrief = await buildOpusHandoffBrief(
       { cascadeId: cid, kind: 'risk' },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         allowAnyDir: true,
@@ -565,7 +544,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
 
     // Unified handleOpusGateRpc dispatcher
     const rpcStatus = await handleOpusGateRpc(
-      'getOpusGateStatus',
+      'opus.status.get',
       { cascadeId: cid },
       { pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 120_000 }
     );
@@ -792,7 +771,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.equal(prop?.quotaBlocked, true);
     assert.equal(prop?.quotaPool, 'claude');
 
-    // 7. Strict no auto-substitution for Opus + legacy 'carbon' normalization + fail-closed codex_review
+    // 7. Strict no auto-substitution for Opus + fail-closed codex_review
     assert.equal(isSelfOrHigherModel('opus', 'Claude Opus 5.5 (High)'), true);
     assert.equal(isSelfOrHigherModel('opus', 'Gemini 4 Carbon (High)'), false);
     assert.equal(isSelfOrHigherModel('carbon', 'Claude Opus 5.5 (High)'), true);
@@ -800,7 +779,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false);
 
     const cidNoSub = 'conv_nosub_2222';
-    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 });
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 });
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1042,7 +1021,7 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
         wtRoot,
       ],
       {
-        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir, PLUGIN_DATA: dirs.pluginDataDir },
         input: undefined,
         encoding: 'utf8',
         timeout: 3000,
@@ -1076,7 +1055,7 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
 
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -1096,7 +1075,7 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
           },
         };
       }
-      if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
+      if (action === 'opus.handoff.build') {
         const model = payload.model === 'codex' ? 'codex' : 'opus';
         return {
           ok: true,
@@ -1107,7 +1086,7 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
           swarmPrompt: `[MAGA Review Gate · risk] model=${model}`,
         };
       }
-      if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') {
+      if (action === 'opus.proposal.dismiss') {
         return { ok: true };
       }
       return { ok: false };
@@ -1165,8 +1144,8 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
 
       assert.equal(submittedPrompts.length, 1);
       assert.match(submittedPrompts[0], /MAGA Review Gate.*model=codex/);
-      assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'codex'));
-      assert.ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss' || c.action === 'dismissOpusGateProposal'));
+      assert.ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'codex'));
+      assert.ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss'));
       assert.equal(pill.hidden, true);
       assert.equal(pill.getAttribute('data-state'), 'idle');
 
@@ -1339,8 +1318,8 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
       { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'opus' }
     );
 
-    // Legacy opusGateModel='carbon' sanitizes to 'opus' (only Opus self-skips)
-    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'carbon' });
+    // Only Opus self-skips in Opus mode
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
     assert.deepEqual(
       evaluatePreflight({ kind: 'plan', model: 'Claude Opus 5.5 (High)', cid }, pfOpts()),
       { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'opus' }
@@ -1410,9 +1389,9 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
     assert.equal(blocked.downgradedReason, 'quota_blocked');
     assert.equal(blocked.quotaBlocked, true);
 
-    // Strict No Auto-Substitution: even with opusGateCarbonFallback=true & high Gemini quota, Opus NEVER downgrades
+    // Strict No Auto-Substitution: even with high Gemini quota, Opus NEVER downgrades
     const cidPrefNoFallback = 'conv_preflight_nosub_777';
-    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20 });
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 20 });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 5 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 800_000);
     const noFallbackPre = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'State machine edge', cid: cidPrefNoFallback }, pfOpts());
     assert.equal(noFallbackPre.action, 'propose');
@@ -1450,7 +1429,7 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
         'docs/plan.md',
       ],
       {
-        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir, PLUGIN_DATA: dirs.pluginDataDir },
         input: undefined,
         encoding: 'utf8',
         timeout: 3000,
@@ -2071,7 +2050,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       ts: Date.now(),
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -3271,7 +3250,7 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
   await withMockDom(dom, async () => {
     let fetchedCount = 0;
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         if (payload?.cascadeId === cid) fetchedCount += 1;
         return {
           ok: true,
@@ -3497,7 +3476,7 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
     const preMalformed = spawnSync(process.execPath, [gateCliPath], {
       input: '{"hookEventName":"PreToolUse", broken',
       encoding: 'utf8',
-      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir, PLUGIN_DATA: dirs.pluginDataDir },
     });
     assert.equal(preMalformed.status, 0);
     assert.deepEqual(JSON.parse(preMalformed.stdout.trim()), { decision: 'allow' });
@@ -3505,7 +3484,7 @@ test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 
     const stopMalformed = spawnSync(process.execPath, [gateCliPath], {
       input: '{"hookEventName":"Stop", broken',
       encoding: 'utf8',
-      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir, PLUGIN_DATA: dirs.pluginDataDir },
     });
     assert.equal(stopMalformed.status, 0);
     assert.deepEqual(JSON.parse(stopMalformed.stdout.trim()), {});

@@ -538,7 +538,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     const rpcActions = [];
     window.__agProjectCall = async (action) => {
       rpcActions.push(action);
-      if (action === 'conversation.backgroundTasks.get' || action === 'getBackgroundTaskStates') {
+      if (action === 'conversation.backgroundTasks.get') {
         return {
           ok: true,
           states: {
@@ -548,7 +548,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
           },
         };
       }
-      if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
+      if (action === 'git.worktreeBindings.get') {
         return {
           ok: true,
           entries: {
@@ -556,7 +556,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
           },
         };
       }
-      if (action === 'studio.usage.get' || action === 'getUsageStats') {
+      if (action === 'studio.usage.get') {
         return {
           ok: true,
           byProject: {
@@ -597,7 +597,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
 
     const sbSec = doc.getElementById('ag-claude-sidebar-projects');
     assert.ok(sbSec);
-    assert.ok(rpcActions.includes('conversation.backgroundTasks.get') || rpcActions.includes('getBackgroundTaskStates'));
+    assert.ok(rpcActions.includes('conversation.backgroundTasks.get'));
 
     // 1. Initial `recent` order: p-zulu (now-10), p-alpha (now-60), p-beta (now-120), p-gamma (now-180)
     const getProjOrder = () =>
@@ -693,7 +693,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     sbSec.querySelector('[data-ag-sbp-sort-toggle]').click();
     doc.getElementById('ag-sbp-sort-menu').querySelector('[data-ag-sbp-sort-mode="usage"]').click();
     await waitFor(() => getProjOrder()[0] === 'p-beta');
-    assert.ok(rpcActions.includes('studio.usage.get') || rpcActions.includes('getUsageStats'));
+    assert.ok(rpcActions.includes('studio.usage.get'));
     assert.deepEqual(getProjOrder(), ['p-beta', 'p-zulu', 'p-alpha', 'p-gamma']);
 
     // 5. Projects Overview cards & Project Detail rows reflect differentiated running subkinds

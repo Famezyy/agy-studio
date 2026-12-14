@@ -25,7 +25,6 @@ const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-p
 const { renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
 const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../studio/daemon/opus-budget.mjs');
 const {
-  GATE_DEFAULT_PREFS,
   evaluateHookEvent,
   evaluatePreflight,
 } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
@@ -152,11 +151,9 @@ test('v3.1 buildOpusScalpelBrief preserves claim-cited diff hunks ahead of earli
   assert.match(brief.markdown, /criticalGuard/);
 });
 
-test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings L3 gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
-  assert.equal(DEFAULT_STUDIO_PREFS.opusGateCarbonFallback, false);
-  assert.equal(GATE_DEFAULT_PREFS.opusGateCarbonFallback, DEFAULT_STUDIO_PREFS.opusGateCarbonFallback);
-  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateModel, 'opus');
-  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateCarbonFallback, false);
+test('3-way Opus/Codex/Split pref parity, Settings L3 gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon' }, { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }).opusGateModel, 'codex');
+  assert.equal('opusGateCarbonFallback' in sanitizeStudioPrefs({ opusGateCarbonFallback: true }), false);
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'codex' }).opusGateModel, 'codex');
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
 
@@ -176,7 +173,7 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
   const settingsHost = settingsDoc.createElement('div');
   settingsHost.appendChild(
     renderL3OpusGate(
-      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true },
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
       { L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }
     )
   );
@@ -229,11 +226,11 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
       { proposalsDir: dirs.proposalsDir }
     );
 
-    // 1. Legacy 'carbon' + opusGateCarbonFallback:true still keeps Opus quotaBlocked=true with zero auto-substitution
+    // 1. Opus keeps Opus quotaBlocked=true with zero auto-substitution
     const statusDefault = getOpusGateStatus(
       { cascadeId: cidDefault },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         pluginsDir: dirs.pluginsDir,
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
@@ -258,7 +255,6 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
         ...DEFAULT_STUDIO_PREFS,
         opusGateMode: 'auto',
         opusGateModel: 'opus',
-        opusGateCarbonFallback: true,
         opusGateMinQuota5hPct: 20,
         opusGateMinQuotaWeeklyPct: 15,
       })
@@ -313,7 +309,6 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
         ...DEFAULT_STUDIO_PREFS,
         opusGateMode: 'auto',
         opusGateModel: 'opus',
-        opusGateCarbonFallback: true,
         opusGateMinQuota5hPct: 20,
         opusGateMinQuotaWeeklyPct: 15,
       })
@@ -354,7 +349,7 @@ test('3-way Opus/Codex/Split pref parity, legacy carbon normalization, Settings 
     const brief = await buildOpusHandoffBrief(
       { cascadeId: cidDefault, dirPath: repoDir, kind: 'stop' },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         allowAnyDir: true,
@@ -403,7 +398,7 @@ test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitutio
       };
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });
-        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+        if (action === 'opus.status.get') {
           return {
             ok: true,
             pluginInstalled: true,
@@ -424,10 +419,10 @@ test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitutio
             },
           };
         }
-        if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
+        if (action === 'opus.handoff.build') {
           return { ok: true, swarmPrompt: `[MAGA Review Gate] model=${payload.model}` };
         }
-        if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') return { ok: true };
+        if (action === 'opus.proposal.dismiss') return { ok: true };
         return { ok: false };
       };
 
@@ -460,14 +455,14 @@ test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitutio
         pill.querySelector('.agy-auto-main').click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(submitted, 1);
-        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'opus'));
+        assert.ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'opus'));
 
         // Explicit Codex review dispatch works cleanly after proposal dismissal
         rpcCalls.length = 0;
         submitted = 0;
         await reviewRt.runReview('manual', 'codex');
         assert.equal(submitted, 1);
-        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'codex'));
+        assert.ok(rpcCalls.some((c) => c.action === 'opus.handoff.build' && c.payload.model === 'codex'));
       } finally {
         autonomy.dispose();
         reviewRt.dispose();
@@ -575,7 +570,7 @@ test('tracked opus-gate skill has valid frontmatter and contracts', () => {
 
 test('Wave 1 split routing, proposal preservation, unified quota boundaries, Codex exhaustion & pill/PWA alignment', async () => {
   assert.equal(normalizeServiceReviewerModel('split'), 'split');
-  assert.equal(normalizeServiceReviewerModel('carbon'), 'opus');
+  assert.equal(normalizeServiceReviewerModel('unknown', 'codex'), 'codex');
   assert.equal(normalizeServiceReviewerModel('codex'), 'codex');
 
   for (const opusKind of ['plan', 'brainstorm', 'architect', 'ui-review', 'review', 'stop']) {
