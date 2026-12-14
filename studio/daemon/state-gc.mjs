@@ -40,6 +40,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('install-state.json', 'file', 'core/install/state.mjs', 'install-state@1'),
   def('learn-packs', 'dir', 'studio/daemon/learn-pack-service.mjs', 'learn-packs@1'),
   def('learn-state', 'dir', 'studio/daemon/learn-pack-service.mjs', 'learn-state@1'),
+  def('missions', 'dir', 'studio/daemon/mission-service.mjs', 'missions@1'),
   def('project-suggestions-cache', 'dir', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-cache@1'),
   def('project-suggestions-config.json', 'file', 'studio/daemon/project-suggestions.mjs', 'project-suggestions-config@1'),
   def('quota-state.json', 'file', 'studio/daemon/opus-gate-service.mjs', 'quota-state@1'),

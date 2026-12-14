@@ -1,0 +1,557 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
+import { REMOTE_WRITE_ACTIONS } from '../../remote/shared/protocol.mjs';
+import {
+  acquireCascadeLease,
+  resetCascadeWriteLocksForTest,
+} from '../../core/daemon/cascade-lease.mjs';
+import {
+  claimAutoCompactRequest,
+  commitAutoCompactRequest,
+  writeAutoCompactRequest,
+} from '../../studio/daemon/auto-compact-service.mjs';
+
+const realNative = fs.realpathSync.native || fs.realpathSync;
+
+function gitIn(dir, args) {
+  return execFileSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  });
+}
+
+function makeMissionSandbox(prefix = 'apsis-mission-s1-') {
+  const root = realNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const stateDir = path.join(root, 'state');
+  const pluginDataDir = path.join(root, 'plugin-data');
+  const requestsDir = path.join(stateDir, 'auto-compact-requests');
+  const conversationsDir = path.join(root, 'conversations');
+  const brainDir = path.join(root, 'brain');
+  fs.mkdirSync(requestsDir, { recursive: true });
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  fs.mkdirSync(brainDir, { recursive: true });
+
+  const mainRepo = path.join(root, 'repo-main');
+  const wtDir = path.join(root, 'repo-wt');
+  fs.mkdirSync(path.join(mainRepo, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(mainRepo, 'test'), { recursive: true });
+  gitIn(mainRepo, ['init', '-b', 'main']);
+  fs.writeFileSync(path.join(mainRepo, 'src', 'feature.mjs'), 'export const calc = () => 1;\n', 'utf8');
+  fs.writeFileSync(path.join(mainRepo, 'src', 'forbidden.mjs'), 'export const keep = true;\n', 'utf8');
+  fs.writeFileSync(
+    path.join(mainRepo, 'test', 'feature.test.mjs'),
+    'import assert from "node:assert/strict";\nassert.equal(1, 1);\nassert.equal(2, 2);\n',
+    'utf8'
+  );
+  gitIn(mainRepo, ['add', '.']);
+  gitIn(mainRepo, ['commit', '-m', 'init']);
+  gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/mission-target', wtDir]);
+
+  fs.writeFileSync(
+    path.join(stateDir, 'studio-prefs.json'),
+    JSON.stringify({ autonomyProfile: 'guarded', anchorsMode: 'auto', autoCompactMode: 'auto' }),
+    'utf8'
+  );
+
+  return {
+    root,
+    stateDir,
+    pluginDataDir,
+    requestsDir,
+    conversationsDir,
+    brainDir,
+    mainRepo: realNative(mainRepo),
+    wtDir: realNative(wtDir),
+    prefsFile: path.join(stateDir, 'studio-prefs.json'),
+    cleanup: () => {
+      resetCascadeWriteLocksForTest();
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test('L0 protocol invariants: mission.contract.arm is Desktop-only and excluded from REMOTE_WRITE_ACTIONS', () => {
+  assert.ok(RPC_CONTRACT['mission.status.get']);
+  assert.ok(RPC_CONTRACT['mission.contract.draft']);
+  assert.ok(RPC_CONTRACT['mission.contract.arm']);
+  assert.ok(RPC_CONTRACT['mission.control.pause']);
+  assert.ok(RPC_CONTRACT['mission.control.kill']);
+  assert.ok(RPC_CONTRACT['mission.control.steer']);
+
+  assert.equal(REMOTE_WRITE_ACTIONS.has('mission.pause'), true);
+  assert.equal(REMOTE_WRITE_ACTIONS.has('mission.kill'), true);
+  assert.equal(REMOTE_WRITE_ACTIONS.has('mission.steer'), true);
+  assert.equal(REMOTE_WRITE_ACTIONS.has('mission.arm'), false);
+  assert.equal(REMOTE_WRITE_ACTIONS.has('mission.contract.arm'), false);
+});
+
+test('AC1: Desktop-only Arm, Solo-profile rejection, and fail-closed Done-Predicate (red verifyCommand, test tampering, out-of-scope edits, collisions)', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-ac1-');
+  t.after(sb.cleanup);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const cid = '11111111-aaaa-4bbb-8ccc-111111111111';
+  const opts = { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 10_000 };
+
+  const draft = await missionMod.draftMissionContract(
+    {
+      cid,
+      goal: 'Implement calc() = 42',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 4,
+    },
+    opts
+  );
+  assert.equal(draft.ok, true);
+  assert.equal(draft.mission.state, 'DRAFTED');
+
+  // 1. Remote source CANNOT arm a mission
+  const remoteArm = await missionMod.armMissionContract({ cid }, { ...opts, source: 'remote' });
+  assert.equal(remoteArm.ok, false);
+  assert.equal(remoteArm.code, 'desktop_arm_required');
+
+  // 2. Solo autonomyProfile CANNOT arm a mission
+  const soloArm = await missionMod.armMissionContract(
+    { cid },
+    { ...opts, prefs: { autonomyProfile: 'solo' } }
+  );
+  assert.equal(soloArm.ok, false);
+  assert.equal(soloArm.code, 'mission_disabled_on_solo');
+
+  // 3. Desktop Guarded profile arms cleanly and pins baseSha + test hashes
+  const armed = await missionMod.armMissionContract({ cid }, opts);
+  assert.equal(armed.ok, true);
+  assert.equal(armed.mission.state, 'ARMED');
+  assert.ok(armed.mission.baseSha);
+  assert.ok(armed.mission.pinnedTestHashes['test/feature.test.mjs']);
+
+  // Launch Sprint 1
+  const dispatchedPrompts = [];
+  const w1 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 11_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 80, codexWeeklyPct: 90 },
+      dispatchWavePrompt: async ({ text }) => {
+        dispatchedPrompts.push(text);
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(w1.ok, true);
+  assert.equal(w1.mission.currentSprint, 1);
+  assert.equal(w1.mission.state, 'RUNNING');
+  assert.equal(dispatchedPrompts.length, 1);
+
+  // 4. Forced-red predicate NEVER reaches LANDABLE even when conversation settles idle;
+  //    and tampering with pinned read-only test file immediately trips the mission!
+  fs.writeFileSync(path.join(sb.wtDir, 'test', 'feature.test.mjs'), '// gutted assertions\n', 'utf8');
+  const afterTamper = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 20_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 80, codexWeeklyPct: 90 },
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+      execVerifyCommand: async () => ({ exitCode: 0, timedOut: false, passCount: 1, failCount: 0, outputPreview: 'ok' }),
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  assert.equal(afterTamper.mission.state, 'TRIPPED');
+  assert.match(afterTamper.mission.tripReason, /tamper|out_of_scope|anticheat/i);
+
+  // 5. Re-arm clean draft and verify non-empty sibling worktree collision trips fail-closed
+  gitIn(sb.wtDir, ['checkout', '--', 'test/feature.test.mjs']);
+  await missionMod.draftMissionContract(
+    {
+      cid,
+      goal: 'Collision check',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 3,
+    },
+    { ...opts, now: 25_000 }
+  );
+  await missionMod.armMissionContract({ cid }, { ...opts, now: 26_000 });
+  await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 27_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  const colRes = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 35_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      runAntiCheat: () => ({ available: true, passed: true, violations: [] }),
+      scanCollisions: async () => ({ ok: true, collisions: [{ otherBranch: 'feat/other', files: ['src/feature.mjs'] }] }),
+      execVerifyCommand: async () => ({ exitCode: 0, timedOut: false, passCount: 2, failCount: 0, outputPreview: 'ok' }),
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  assert.equal(colRes.mission.state, 'TRIPPED');
+  assert.equal(colRes.mission.tripReason, 'worktree_collision');
+});
+
+test('AC2: Post-compaction re-anchor write-gate & daemon kickstart lease recovery with zero double-submit', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-ac2-');
+  t.after(sb.cleanup);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const { evaluateHookEvent } = await import('../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs');
+
+  const cid = '22222222-bbbb-4ccc-8ddd-222222222222';
+  const opts = {
+    stateDir: sb.stateDir,
+    requestsDir: sb.requestsDir,
+    conversationsDir: sb.conversationsDir,
+    studioPrefsFile: sb.prefsFile,
+    now: 50_000,
+  };
+
+  await missionMod.draftMissionContract(
+    {
+      cid,
+      goal: 'Survive compaction and daemon restart',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 4,
+    },
+    opts
+  );
+  await missionMod.armMissionContract({ cid }, opts);
+
+  // Simulate crashed/kickstarted daemon holding dead-PID lease before Sprint 1
+  acquireCascadeLease(cid, 'dead.daemon', { stateDir: sb.stateDir, pid: 999_999_992, now: 51_000 });
+  resetCascadeWriteLocksForTest({ memoryOnly: true });
+
+  let sendCount = 0;
+  const s1 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 52_000,
+      isPidAlive: () => false,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => {
+        sendCount += 1;
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(s1.ok, true);
+  assert.equal(sendCount, 1);
+  assert.equal(s1.mission.currentSprint, 1);
+
+  // Stop hook records observational telemetry and ALWAYS returns {} (never decision: "continue")
+  const hookOpts = {
+    stateDir: sb.stateDir,
+    pluginDataDir: sb.pluginDataDir,
+    prefsFile: sb.prefsFile,
+    conversationsDir: sb.conversationsDir,
+    brainDir: sb.brainDir,
+    now: 55_000,
+  };
+  const stopRes = evaluateHookEvent(
+    {
+      hookEventName: 'Stop',
+      conversationId: cid,
+      terminationReason: 'MAX_INVOCATIONS',
+      continuationActive: false,
+      executionNum: 0,
+    },
+    hookOpts
+  );
+  assert.deepEqual(stopRes, {});
+
+  // 1. Unconfirmed compaction (no DB snapshot) pauses mission instead of blind continuation
+  writeAutoCompactRequest(
+    cid,
+    { schema: 1, id: 'req_no_db', cid, kind: 'high_water', ctxPct: 85, ts: 56_000, consumed: false, dismissed: false },
+    { requestsDir: sb.requestsDir, now: 56_000 }
+  );
+  const cl = claimAutoCompactRequest(
+    { cascadeId: cid, requestId: 'req_no_db' },
+    { requestsDir: sb.requestsDir, conversationsDir: sb.conversationsDir, skipQuietCheck: true, now: 56_100 }
+  );
+  commitAutoCompactRequest(
+    { cascadeId: cid, requestId: 'req_no_db', claimToken: cl.claimToken },
+    { requestsDir: sb.requestsDir, conversationsDir: sb.conversationsDir, requireObservedCheckpoint: true, now: 56_200 }
+  );
+
+  const pausedOnNoSnap = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 57_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      runAntiCheat: () => ({ available: true, passed: true, violations: [] }),
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+      execVerifyCommand: async () => ({ exitCode: 1, timedOut: false, passCount: 1, failCount: 1, failureSignature: 'sig1', outputPreview: '1 fail' }),
+      dispatchWavePrompt: async () => {
+        sendCount += 1;
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(pausedOnNoSnap.mission.state, 'PAUSED');
+  assert.equal(pausedOnNoSnap.mission.pauseReason, 'compaction_unconfirmed');
+  assert.equal(sendCount, 1);
+
+  // 2. Simulate observed checkpoint watermark -> publishes re-anchor packet and dispatches Sprint 2
+  writeAutoCompactRequest(
+    cid,
+    {
+      schema: 1,
+      id: 'req_verified_cp',
+      cid,
+      kind: 'high_water',
+      ctxPct: 85,
+      ts: 58_000,
+      consumed: true,
+      dismissed: false,
+      verified: true,
+      verificationEvidence: 'checkpoint_watermark',
+      preClaimCpWatermark: 10,
+      verifiedAt: 58_500,
+    },
+    { requestsDir: sb.requestsDir, now: 58_500 }
+  );
+  await missionMod.resumePausedMission({ cid }, { ...opts, now: 58_600 });
+  await missionMod.steerMission({ cid, text: 'Use memoized helper in feature.mjs', source: 'remote' }, { ...opts, now: 58_700 });
+
+  let sprint2Prompt = '';
+  const s2 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...opts,
+      now: 59_000,
+      observedCompactionEpoch: 15,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      runAntiCheat: () => ({ available: true, passed: true, violations: [] }),
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+      execVerifyCommand: async () => ({ exitCode: 1, timedOut: false, passCount: 1, failCount: 1, failureSignature: 'sig1', outputPreview: '1 fail' }),
+      dispatchWavePrompt: async ({ text }) => {
+        sendCount += 1;
+        sprint2Prompt = text;
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(s2.mission.state, 'RUNNING');
+  assert.equal(s2.mission.currentSprint, 2);
+  assert.match(sprint2Prompt, /Use memoized helper in feature\.mjs/);
+  assert.equal(s2.mission.queuedSteers.length, 0);
+
+  // Before PreInvocation injects the re-anchor packet: mutating tools are blocked, read_file & schedule allowed!
+  const writeBeforeReanchor = evaluateHookEvent(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: sb.wtDir,
+      toolCall: { name: 'edit_file', args: { Path: path.join(sb.wtDir, 'src', 'feature.mjs') } },
+    },
+    hookOpts
+  );
+  assert.equal(writeBeforeReanchor.decision, 'deny');
+
+  const readBeforeReanchor = evaluateHookEvent(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: sb.wtDir,
+      toolCall: { name: 'read_file', args: { Path: path.join(sb.wtDir, 'src', 'feature.mjs') } },
+    },
+    hookOpts
+  );
+  assert.equal(readBeforeReanchor.decision, 'allow');
+
+  // PreInvocation injects the Mission re-anchor packet and writes ack -> edit_file immediately unlocks!
+  const preInv = evaluateHookEvent(
+    {
+      hookEventName: 'PreInvocation',
+      conversationId: cid,
+      cwd: sb.wtDir,
+    },
+    { ...hookOpts, now: 60_000 }
+  );
+  assert.ok(Array.isArray(preInv.injectSteps) && preInv.injectSteps.length >= 1);
+
+  const writeAfterReanchor = evaluateHookEvent(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: sb.wtDir,
+      toolCall: { name: 'edit_file', args: { Path: path.join(sb.wtDir, 'src', 'feature.mjs') } },
+    },
+    { ...hookOpts, now: 60_100 }
+  );
+  assert.equal(writeAfterReanchor.decision, 'allow');
+});
+
+test('AC3: Zero-progress & quota-floor circuit breakers, LANDABLE transition, and Remote-safe Inbox projection', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-ac3-');
+  t.after(sb.cleanup);
+
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const { buildDecisionInbox, sanitizeInboxForRemote } = await import('../../studio/daemon/inbox-service.mjs');
+
+  const cid = '33333333-cccc-4ddd-8eee-333333333333';
+  const opts = { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 100_000 };
+
+  await missionMod.draftMissionContract(
+    {
+      cid,
+      goal: 'Burn down failing suite',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      maxSprints: 5,
+      minQuotaFloorPct: 20,
+    },
+    opts
+  );
+  await missionMod.armMissionContract({ cid }, opts);
+
+  const baseWaveOpts = {
+    ...opts,
+    checkConversationIdle: () => ({ idle: true }),
+    quotaSnapshot: { gemini5hPct: 80, claude5hPct: 80, codexWeeklyPct: 80 },
+    runAntiCheat: () => ({ available: true, passed: true, violations: [] }),
+    scanCollisions: async () => ({ ok: true, collisions: [] }),
+    dispatchWavePrompt: async () => ({ ok: true }),
+  };
+
+  // Launch Sprint 1
+  await missionMod.advanceMissionWave({ cid }, { ...baseWaveOpts, now: 101_000 });
+  // Sprint 1 finishes with baseline 1 pass / 2 fail -> launches Sprint 2
+  const afterS1 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 105_000,
+      execVerifyCommand: async () => ({ exitCode: 1, timedOut: false, passCount: 1, failCount: 2, failureSignature: 'sig_a', outputPreview: '2 fail' }),
+    }
+  );
+  assert.equal(afterS1.mission.currentSprint, 2);
+
+  // Sprint 2 makes zero gain (1 pass / 2 fail) -> launches Sprint 3 (1st zero-gain wave)
+  const afterS2 = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 110_000,
+      execVerifyCommand: async () => ({ exitCode: 1, timedOut: false, passCount: 1, failCount: 2, failureSignature: 'sig_b', outputPreview: '2 fail' }),
+    }
+  );
+  assert.equal(afterS2.mission.currentSprint, 3);
+
+  // Sprint 3 ALSO makes zero gain -> 2 consecutive zero-progress waves -> STALLED!
+  const stalled = await missionMod.advanceMissionWave(
+    { cid },
+    {
+      ...baseWaveOpts,
+      now: 115_000,
+      execVerifyCommand: async () => ({ exitCode: 1, timedOut: false, passCount: 1, failCount: 2, failureSignature: 'sig_c', outputPreview: '2 fail' }),
+    }
+  );
+  assert.equal(stalled.mission.state, 'STALLED');
+  assert.equal(stalled.mission.tripReason, 'zero_progress_2_sprints');
+
+  // Verify Decision Inbox surfaces the STALLED mission, and Remote sanitization strips paths & arm/land actions
+  const inbox = await buildDecisionInbox(
+    { liveConversations: [{ cascadeId: cid, title: 'Mission Chat' }] },
+    {
+      stateDir: sb.stateDir,
+      conversationsDir: sb.conversationsDir,
+      brainDir: sb.brainDir,
+      authorizedDirs: [sb.mainRepo],
+      now: 116_000,
+    }
+  );
+  const missionItem = inbox.items.find((it) => it.kind === 'mission' && it.cascadeId === cid);
+  assert.ok(missionItem, 'Expected stalled mission in Decision Inbox');
+
+  const remoteInbox = sanitizeInboxForRemote(inbox, { homeDir: sb.root });
+  const remoteItem = remoteInbox.items.find((it) => it.kind === 'mission' && it.cascadeId === cid);
+  assert.ok(remoteItem);
+  assert.equal(remoteItem.actions.includes('mission_arm'), false);
+  assert.equal(remoteItem.actions.includes('land'), false);
+  assert.equal(remoteItem.actions.includes('mission_kill'), true);
+  assert.equal(JSON.stringify(remoteItem).includes(sb.wtDir), false, 'Remote inbox must scrub host worktree paths');
+
+  // Quota floor trip test on a second conversation
+  const cid2 = '44444444-dddd-4eee-8fff-444444444444';
+  await missionMod.draftMissionContract(
+    {
+      cid: cid2,
+      goal: 'Quota & Landable test',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      minQuotaFloorPct: 25,
+    },
+    opts
+  );
+  await missionMod.armMissionContract({ cid: cid2 }, opts);
+  const trippedQuota = await missionMod.advanceMissionWave(
+    { cid: cid2 },
+    {
+      ...baseWaveOpts,
+      now: 120_000,
+      quotaSnapshot: { gemini5hPct: 80, claude5hPct: 12, codexWeeklyPct: 80 },
+    }
+  );
+  assert.equal(trippedQuota.mission.state, 'TRIPPED');
+  assert.equal(trippedQuota.mission.tripReason, 'quota_floor_reached');
+
+  // Re-arm and pass verifyCommand cleanly -> reaches LANDABLE!
+  await missionMod.armMissionContract({ cid: cid2 }, { ...opts, now: 121_000 });
+  await missionMod.advanceMissionWave({ cid: cid2 }, { ...baseWaveOpts, now: 122_000 });
+  fs.writeFileSync(path.join(sb.wtDir, 'src', 'feature.mjs'), 'export const calc = () => 42;\n', 'utf8');
+  const landable = await missionMod.advanceMissionWave(
+    { cid: cid2 },
+    {
+      ...baseWaveOpts,
+      now: 125_000,
+      execVerifyCommand: async () => ({ exitCode: 0, timedOut: false, passCount: 2, failCount: 0, outputPreview: '2 pass' }),
+    }
+  );
+  assert.equal(landable.mission.state, 'LANDABLE');
+});
