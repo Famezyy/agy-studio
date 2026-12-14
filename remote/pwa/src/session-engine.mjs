@@ -195,13 +195,18 @@ export async function attachDraftFiles({
   const maxAtt = normalizeMaxAttachments(maxAttachments);
   const hasDraft = () => Boolean(String(getText() || '').trim()) || getMedia().length > 0;
   const prevHas = hasDraft();
-  const patchStashedMedia = (transform) => {
-    if (!mediaMap || !cascadeId) return;
-    const stashed = Array.isArray(mediaMap.get(cascadeId)) ? mediaMap.get(cascadeId) : null;
-    if (!stashed) return;
-    const next = transform(stashed);
-    if (next.length) mediaMap.set(cascadeId, next);
-    else mediaMap.delete(cascadeId);
+  const patchStashedMedia = (tempId, transform) => {
+    if (mediaMap && cascadeId) {
+      const stashed = Array.isArray(mediaMap.get(cascadeId)) ? mediaMap.get(cascadeId) : null;
+      if (stashed && stashed.some((m) => m?.id === tempId)) {
+        const next = transform(stashed);
+        if (next.length) mediaMap.set(cascadeId, next);
+        else mediaMap.delete(cascadeId);
+        return;
+      }
+    }
+    const live = getMedia();
+    if (live.some((m) => m?.id === tempId)) setMedia(transform(live));
   };
   for (const file of list) {
     if (!isTargetActive()) break;
@@ -249,7 +254,7 @@ export async function attachDraftFiles({
         ...(provider ? { provider } : {}),
       });
       if (!isTargetActive()) {
-        patchStashedMedia((arr) => arr.map((m) => (m.id === tempId ? up : m)));
+        patchStashedMedia(tempId, (arr) => arr.map((m) => (m.id === tempId ? up : m)));
         break;
       }
       setMedia(getMedia().map((m) => (m.id === tempId ? up : m)));
@@ -257,7 +262,7 @@ export async function attachDraftFiles({
       setActionNotice(`${uploadNoticePrefix} ${up.name}`);
     } catch (err) {
       if (!isTargetActive()) {
-        patchStashedMedia((arr) => arr.filter((m) => m.id !== tempId));
+        patchStashedMedia(tempId, (arr) => arr.filter((m) => m.id !== tempId));
         break;
       }
       setMedia(getMedia().filter((m) => m.id !== tempId));
