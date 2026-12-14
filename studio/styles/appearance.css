@@ -5,7 +5,6 @@
  * - Adaptive Light / Dark translucent surfaces & contrast scrim
  * - Dual-OS safe: zero backdrop-filter blur on html[data-agy-platform="win32"]
  * - Radius scale & accent token propagation across Studio controls
- * - Zero CSS parent-selector rules; disciplined !important budget
  * ========================================================================== */
 
 /* --- 1. Dedicated Behind-Chrome Wallpaper Layer --- */
@@ -214,7 +213,7 @@ html[data-agy-wallpaper="on"] :is([data-ag-code-wrap="true"], [data-markdown-roo
 }
 
 /* Floating dialogs, menus, popovers, command palettes & tooltips remain crisp and high-opacity (~96%) */
-html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #ag-claude-quota-popover, #ag-live-metrics-tooltip) {
+html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #ag-live-metrics-tooltip) {
   --background: var(--agy-wp-floating);
   --color-background: var(--agy-wp-floating);
   --card: var(--agy-wp-floating);
@@ -313,7 +312,7 @@ html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-bt
 }
 html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill,
 html[data-agy-radius="rounded"] #agy-autonomy-pill#agy-autonomy-pill {
-  border-radius: var(--agy-radius-md) !important;
+  border-radius: var(--agy-radius-md);
 }
 html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-seg-btn, .agy-ms-back) {
   border-radius: var(--agy-radius-sm);
