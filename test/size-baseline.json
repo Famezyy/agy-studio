@@ -23,8 +23,6 @@
     "remote/pwa/dist/styles.css": 190000
   },
   "authoredMjsLineExceptions": {
-    "test/unit/remote-liquid-glass.test.mjs": 1606,
-    "test/unit/remote-mobile-ux.test.mjs": 1628,
     "test/integration/windows.test.mjs": 1726,
     "vendor/agy-capsule/effort_bar.mjs": 1724,
     "vendor/agy-capsule/effort_upstream.mjs": 2590,
