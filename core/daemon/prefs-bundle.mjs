@@ -295,7 +295,7 @@ export function rebuildBundleIfNeeded() {
   const desktop = enabled && modules.customJs !== false ? readTextOrEmpty(userJsFile) : '';
   cachedRuntimeTemplate = prepareRuntimeTemplate(readTextOrEmpty(CORE_RUNTIME_FILE), desktop);
 
-  activeConfig = { ...controls, ...config, endpoints };
+  activeConfig = { ...controls, ...config, endpoints, hasStudioDesktop: desktop.includes('__agyStudio') };
 
   cachedBootPayloadBase = {
     version: cachedVersion,
@@ -322,6 +322,7 @@ export function rebuildBundleIfNeeded() {
 
 // Keep executable source out of serialized preferences and outside the RPC token closure.
 export function prepareRuntimeTemplate(runtime, desktop) {
+  if (!String(desktop || '').trim()) return runtime;
   return runtime.replace('(__AG_BOOT_PAYLOAD__);', () =>
     '(__AG_BOOT_PAYLOAD__, (ctx) => {\n' + desktop + '\n});'
   );

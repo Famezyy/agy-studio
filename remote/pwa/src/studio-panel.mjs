@@ -939,7 +939,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
             ? categories.find((c) => c.id === section) || null
             : null;
 
-  const sheet = el('div', { className: 'rc-more-sheet', onClick: (ev) => ev?.stopPropagation?.() }, div('rc-more-grabber', null));
+  const sheet = el('div', { className: 'rc-more-sheet', role: 'dialog', 'aria-modal': 'true', onClick: (ev) => ev?.stopPropagation?.() }, div('rc-more-grabber', null));
   const closeMenuBtn = onClose ? btn('rc-more-close-btn', '×', stop(onClose), { 'aria-label': '关闭设置' }) : null;
 
   if (activeCat) {

@@ -122,14 +122,37 @@ class MockElement extends MockNode {
     else this.#attrs.delete(name);
   }
   matches(selector) {
+    const matchCompound = (el, raw) => {
+      if (!el || !raw) return false;
+      let rest = raw.trim();
+      for (const m of rest.matchAll(/\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]/g)) {
+        if (m[2] === undefined ? !el.hasAttribute(m[1]) : el.getAttribute(m[1]) !== m[2]) return false;
+      }
+      rest = rest.replace(/\[[^\]]*\]/g, '');
+      const idMatch = rest.match(/#([\w-]+)/);
+      if (idMatch && el.id !== idMatch[1]) return false;
+      rest = rest.replace(/#[\w-]+/g, '');
+      const [tag, ...classes] = rest.split('.');
+      return (!tag || tag === '*' || tag.toLowerCase() === el.tagName.toLowerCase()) &&
+        classes.filter(Boolean).every(name => el.classList.contains(name));
+    };
     return selector.split(',').some(part => {
-      const token = part.trim();
-      if (token.startsWith('#')) return this.id === token.slice(1);
-      const attr = token.match(/^\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]$/);
-      if (attr) return attr[2] === undefined ? this.hasAttribute(attr[1]) : this.getAttribute(attr[1]) === attr[2];
-      const [tag, ...classes] = token.split('.');
-      return (!tag || tag === '*' || tag.toLowerCase() === this.tagName.toLowerCase()) &&
-        classes.every(name => this.classList.contains(name));
+      const tokens = part.trim().replace(/\s*>\s*/g, ' > ').split(/\s+/).filter(Boolean);
+      if (!tokens.length || !matchCompound(this, tokens[tokens.length - 1])) return false;
+      let cur = this;
+      for (let i = tokens.length - 2; i >= 0; i--) {
+        if (tokens[i] === '>') {
+          cur = cur.parentElement;
+          i--;
+          if (!cur || !matchCompound(cur, tokens[i])) return false;
+        } else {
+          let anc = cur.parentElement;
+          while (anc && !matchCompound(anc, tokens[i])) anc = anc.parentElement;
+          if (!anc) return false;
+          cur = anc;
+        }
+      }
+      return true;
     });
   }
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }

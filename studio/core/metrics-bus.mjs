@@ -469,6 +469,15 @@ export function createDesktopMetrics(rt) {
     return pill;
   }
 
+  function clearTooltip(tt) {
+    if (!tt) return;
+    tt.removeAttribute('data-visible');
+    tt.removeAttribute('data-ag-pinned');
+    tt.removeAttribute('data-ag-ux-tt');
+    tt.replaceChildren();
+    tt.__agLastTooltipHtml = '';
+  }
+
   function render(payload) {
     if (state.disposed || !enabled) return;
     const cid = payload?.cascadeId;
@@ -486,7 +495,7 @@ export function createDesktopMetrics(rt) {
     if (pill) {
       const tooltip = ensureMetricsTooltip();
       if (tooltip && data?.hasData) renderTooltip(tooltip, data.tooltipHtml || '');
-      else tooltip?.removeAttribute('data-visible');
+      else clearTooltip(tooltip);
       renderSpeedSlots(pill, pill.querySelector('#ag-live-metrics-text'), data, { cid: current });
     }
     metricsQuota.onMetrics(data);
@@ -529,8 +538,7 @@ export function createDesktopMetrics(rt) {
         window.__ag_watched_cascade_id = '';
         const pill = document.getElementById('ag-live-metrics-pill');
         if (pill && pill.style.display !== 'none') pill.style.display = 'none';
-        const ttEl = document.getElementById('ag-live-metrics-tooltip');
-        if (ttEl) ttEl.removeAttribute('data-visible');
+        clearTooltip(document.getElementById('ag-live-metrics-tooltip'));
         return;
       }
 
@@ -538,14 +546,18 @@ export function createDesktopMetrics(rt) {
         window.__ag_watched_cascade_id = cid;
         layoutSignature = '';
         const ttEl = document.getElementById('ag-live-metrics-tooltip');
-        if (ttEl) {
-          ttEl.removeAttribute('data-visible');
-          ttEl.removeAttribute('data-ag-pinned');
-        }
         const pill = ensureMetricsPill(true, true);
         rawMetrics = cache.get(cid) || null;
-        if (rawMetrics) render(rawMetrics);
-        else if (pill) pill.style.display = 'none';
+        if (rawMetrics) {
+          if (ttEl) {
+            ttEl.removeAttribute('data-visible');
+            ttEl.removeAttribute('data-ag-pinned');
+          }
+          render(rawMetrics);
+        } else {
+          clearTooltip(ttEl);
+          if (pill) pill.style.display = 'none';
+        }
         if (typeof window.__agRequestMetrics === 'function') {
           try {
             window.__agRequestMetrics(cid);

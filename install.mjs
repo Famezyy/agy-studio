@@ -839,7 +839,7 @@ async function cmdDoctor() {
   } catch {}
   const customJsText = readTextSafe(path.join(USER_DIR, 'custom.js')) || '';
   const customCssText = readTextSafe(path.join(USER_DIR, 'custom.css')) || '';
-  const userLayerInstalled = customJsText.includes('__agClaudeUxDispose');
+  const userLayerInstalled = customJsText.includes('__agyStudio') || customJsText.includes('__agClaudeUxDispose');
   const jsInjected = hasPairedBlock(customJsText, markers.JS_BEGIN, markers.JS_END);
   const cssMarkerPaired = hasPairedBlock(customCssText, markers.CSS_BEGIN, markers.CSS_END);
   const cssSentinel = customCssText.includes(markers.STUDIO_CSS_SENTINEL);

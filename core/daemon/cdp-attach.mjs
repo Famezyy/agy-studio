@@ -436,7 +436,10 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
     const activeConfig = getActiveConfig();
     if (!activeConfig.enabled) return;
-    const needCustomJs = page.type === 'page' && activeConfig.modules.customJs !== false;
+    const needCustomJs =
+      page.type === 'page' &&
+      activeConfig.modules.customJs !== false &&
+      activeConfig.hasStudioDesktop !== false;
     const cachedCustomCss = getCachedBootPayload()?.customCss || '';
     const needCustomCss =
       page.type === 'page' &&
