@@ -115,13 +115,33 @@ async function scanSiblings(contract, opts) {
   return { ...scan, collisions };
 }
 
-function testCounts(output) {
-  const counts = { passCount: 0, failCount: 0 };
-  for (const match of output.matchAll(/\b(pass|fail)(?:ed|ures?|es)?\s*[:=]?\s*(\d+)\b|\b(\d+)\s+(pass|fail)(?:ed|ing|ures?|es)?\b/gi)) {
-    const type = (match[1] || match[4]).toLowerCase();
-    counts[type + 'Count'] = Number(match[2] || match[3]);
+export function testCounts(output) {
+  let passCount = 0;
+  let failCount = 0;
+  for (const line of String(output || '').split(/\r?\n/)) {
+    let m;
+    if ((m = line.match(/^\s*(?:[ℹ#]|diag)?\s*pass\s+(\d+)\s*$/i))) {
+      passCount += Number(m[1]);
+    } else if ((m = line.match(/^\s*(?:[ℹ#]|diag)?\s*fail\s+(\d+)\s*$/i))) {
+      failCount += Number(m[1]);
+    } else if ((m = line.match(/^\s*Tests:?\s+(.+)$/))) {
+      const p = m[1].match(/\b(\d+)\s+passed\b/i);
+      const f = m[1].match(/\b(\d+)\s+failed\b/i);
+      if (p) passCount += Number(p[1]);
+      if (f) failCount += Number(f[1]);
+    } else if ((m = line.match(/^\s*(\d+)\s+passing\b/i))) {
+      passCount += Number(m[1]);
+    } else if ((m = line.match(/^\s*(\d+)\s+failing\b/i))) {
+      failCount += Number(m[1]);
+    } else if (/^\s*=+.*\b\d+\s+(?:passed|failed|errors?)\b.*?=+\s*$/i.test(line)) {
+      for (const pm of line.matchAll(/\b(\d+)\s+passed\b/gi)) passCount += Number(pm[1]);
+      for (const fm of line.matchAll(/\b(\d+)\s+(?:failed|errors?)\b/gi)) failCount += Number(fm[1]);
+    } else if ((m = line.match(/^\s*test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;/i))) {
+      passCount += Number(m[1]);
+      failCount += Number(m[2]);
+    }
   }
-  return counts;
+  return { passCount, failCount };
 }
 
 function runVerifySubprocess(contract) {

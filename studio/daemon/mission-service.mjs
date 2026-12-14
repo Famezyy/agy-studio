@@ -10,6 +10,7 @@ import {
   AUTO_COMPACT_REQUEST_TTL_MS,
   isCompactionCheckpointObserved,
   readAutoCompactRequest,
+  verifyCommittedCompaction,
 } from './auto-compact-service.mjs';
 import {
   evaluateMissionDonePredicate,
@@ -360,13 +361,20 @@ async function runWave(mission, fenceToken, opts) {
     return persist({ state: 'TRIPPED', tripReason: 'quota_floor_reached' });
   }
 
-  const req = readAutoCompactRequest(cid, opts);
+  let req = readAutoCompactRequest(cid, opts);
   if (req && !req.consumed && !req.dismissed &&
       (!req.ts || now - req.ts < AUTO_COMPACT_REQUEST_TTL_MS || req.claimExpiresAt > now)) {
     return deferWithStop('waiting_compaction');
   }
   let compactionEpoch = 0;
   if (req?.consumed && req.id !== mission.lastHandledCompactReqId) {
+    if (req.verified === false) {
+      verifyCommittedCompaction(cid, { ...opts, now });
+      req = readAutoCompactRequest(cid, opts);
+      if (req?.verified === false && Number(req.verifyDeadlineAt) > now) {
+        return deferWithStop('waiting_compaction');
+      }
+    }
     if (!isCompactionCheckpointObserved(req)) {
       return persist({ state: 'PAUSED', pauseReason: 'compaction_unconfirmed' });
     }
@@ -386,17 +394,16 @@ async function runWave(mission, fenceToken, opts) {
     if (!RUNNABLE.has(mission.state)) return persist();
   }
 
+  const aborted = checkFence();
+  if (aborted) return aborted;
   const sprint = mission.currentSprint + 1;
   if (compactionEpoch > 0) {
     writeRecord(missionPath(opts, 'reanchor-packets', cid + '.json'), {
       schema: 1, cid, epoch: compactionEpoch, goal: mission.goal, verifyCommand: mission.verifyCommand,
       ownedFiles: mission.ownedFiles, currentSprint: sprint, maxSprints: mission.maxSprints, updatedAt: now,
     });
-    mission.reanchorRequiredEpoch = compactionEpoch;
+    persist({ reanchorRequiredEpoch: compactionEpoch });
   }
-
-  const aborted = checkFence();
-  if (aborted) return aborted;
   const sentSteers = mission.queuedSteers;
   const text = sprintPrompt(mission, sprint, pred);
   const result = opts.dispatchWavePrompt

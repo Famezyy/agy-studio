@@ -40,6 +40,7 @@ async function loadModAsync(key) {
   if (!mod) modCache.set(key, (mod = await LAZY_MODULES[key][1]()));
   return mod;
 }
+const hasMissionFile = (paths, cid) => Boolean(cid && fs.existsSync(path.join(paths.stateDir, 'missions', `${cid}.json`)));
 let cachedDatabaseSync;
 let databaseSyncLoaded = false;
 function getDatabaseSync() {
@@ -643,7 +644,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   if (cid) {
-    if (fs.existsSync(path.join(paths.stateDir, 'missions', `${cid}.json`)) && !isChildConversation(cid, payload, opts)) {
+    if (hasMissionFile(paths, cid) && !isChildConversation(cid, payload, opts)) {
       const mFence = loadModSync('mission-guard').evaluateMissionPreToolUseWriteFence(cid, payload, paths);
       if (mFence) return mFence;
     }
@@ -1299,7 +1300,7 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
   }
 
-  const mReanchor = loadModSync('mission-guard').evaluateMissionPreInvocationReanchor(cid, paths, state, opts);
+  const mReanchor = hasMissionFile(paths, cid) ? loadModSync('mission-guard').evaluateMissionPreInvocationReanchor(cid, paths, state, opts) : {};
   if (mReanchor.dirty) dirty = true;
   if (mReanchor.step) injectSteps.push(mReanchor.step);
 
@@ -1362,7 +1363,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   if (!cid) return {};
   const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: memoryEnabled });
   if (isChild) return {};
-  loadModSync('mission-guard').recordMissionStopObservation(cid, payload, paths, opts);
+  if (hasMissionFile(paths, cid)) loadModSync('mission-guard').recordMissionStopObservation(cid, payload, paths, opts);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   let stateDirty = false;
@@ -1466,7 +1467,10 @@ export async function runAnchorGuardCliAsync(opts = {}) {
     const payload = raw ? JSON.parse(raw) : {};
     const ev = String(payload?.hookEventName || '');
     if (ev === 'PreInvocation' || (ev === 'PostToolUse' && mayBeAnchorRecordTool(String(payload?.toolCall?.name || '').toLowerCase()))) {
-      await Promise.all([loadModAsync('reanchor'), loadModAsync('pulse-adoption'), loadModAsync('mission-guard')]);
+      await Promise.all([loadModAsync('reanchor'), loadModAsync('pulse-adoption')]);
+    }
+    if ((ev === 'PreToolUse' || !ev || ev === 'PreInvocation' || ev === 'Stop') && hasMissionFile(resolveAnchorPaths(opts), getSafeCid(payload?.conversationId))) {
+      await loadModAsync('mission-guard');
     }
     process.stdout.write(`${JSON.stringify(dispatchAnchorGuardPayload(payload, opts))}\n`);
   } catch {

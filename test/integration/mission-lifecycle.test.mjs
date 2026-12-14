@@ -908,3 +908,261 @@ test('Live-host SQLite WAL lag, post-stop settle grace, and user_canceled pause/
   assert.equal(sendCount, 2);
 });
 
+test('Review regressions: syncAnchorsPlugin mission-guard deploy, live CLI PreToolUse default-deny in ARMED/RESTING pre-send, async pending_watermark compaction defer, and anchored additive testCounts', async (t) => {
+  const sb = makeMissionSandbox('apsis-mission-review-reg-');
+  t.after(sb.cleanup);
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+  const { evaluateMissionDonePredicate, testCounts } = await import('../../studio/daemon/mission-predicate.mjs');
+  const { isAnchorsPluginInstalled, syncAnchorsPlugin } = await import('../../studio/daemon/anchors-service.mjs');
+
+  // 1. Anchored runner summary parsing & additive multi-suite summing (P1-3)
+  assert.deepEqual(
+    testCounts([
+      ' ✓ test/retry.test.ts > should fail 3 times before succeeding 2ms',
+      ' Tests  4 passed (4)',
+    ].join('\n')),
+    { passCount: 4, failCount: 0 }
+  );
+  assert.deepEqual(
+    testCounts([
+      '✔ should fail 3 times and pass 99 checks in prose (0.4ms)',
+      'ℹ pass 1',
+      'ℹ fail 0',
+    ].join('\n')),
+    { passCount: 1, failCount: 0 }
+  );
+  assert.deepEqual(
+    testCounts([
+      '# Subtest: suiteA',
+      'ℹ pass 3',
+      'ℹ fail 2',
+      '# Subtest: suiteB',
+      'ℹ pass 5',
+      'ℹ fail 0',
+    ].join('\n')),
+    { passCount: 8, failCount: 2 }
+  );
+  assert.deepEqual(
+    testCounts([
+      '  6 passing (15ms)',
+      '  1 failing',
+      '================ 2 failed, 1 error, 4 passed in 0.20s ================',
+      'test result: FAILED. 7 passed; 2 failed; 0 ignored;',
+    ].join('\n')),
+    { passCount: 17, failCount: 6 }
+  );
+
+  // Verify real subprocess chained suites `suiteA (fail 2) ; suiteB (fail 0)` stays non-landable despite exitCode 0
+  const cidPred = '77777777-aaaa-4bbb-8ccc-777777777777';
+  const baseOpts = {
+    stateDir: sb.stateDir,
+    requestsDir: sb.requestsDir,
+    conversationsDir: sb.conversationsDir,
+    brainDir: sb.brainDir,
+    studioPrefsFile: sb.prefsFile,
+    authorizedDirs: [sb.mainRepo],
+    now: 100_000,
+  };
+  const armedChained = await missionMod.armMissionContract(
+    {
+      cid: cidPred,
+      goal: 'Reject chained suite masking and allow green prose titles',
+      verifyCommand: `"${process.execPath}" -e "console.log(['ℹ pass 3','ℹ fail 2'].join(String.fromCharCode(10))); process.exitCode = 1;" ; "${process.execPath}" -e "console.log(['✔ should fail 3 times','ℹ pass 5','ℹ fail 0'].join(String.fromCharCode(10)))"`,
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+    },
+    baseOpts
+  );
+  assert.equal(armedChained.ok, true);
+  const chainedPred = await evaluateMissionDonePredicate(armedChained.mission, baseOpts);
+  assert.equal(chainedPred.passCount, 8);
+  assert.equal(chainedPred.failCount, 2);
+  assert.equal(chainedPred.status, 'incomplete');
+  assert.equal(chainedPred.passed, false);
+
+  const greenProseContract = {
+    ...armedChained.mission,
+    verifyCommand: `"${process.execPath}" -e "console.log(['✔ should fail 3 times','ℹ pass 2','ℹ fail 0'].join(String.fromCharCode(10)))"`,
+  };
+  const greenProsePred = await evaluateMissionDonePredicate(greenProseContract, baseOpts);
+  assert.equal(greenProsePred.failCount, 0);
+  assert.equal(greenProsePred.passCount, 2);
+  assert.equal(greenProsePred.status, 'landable');
+  assert.equal(greenProsePred.passed, true);
+
+  // 2. syncAnchorsPlugin deploys hooks/lib/mission-guard.mjs & live CLI subprocess enforces default-deny in ARMED/RESTING pre-send (P0-1 & P1-2)
+  const pluginsDir = path.join(sb.root, 'plugins');
+  assert.equal(isAnchorsPluginInstalled({ pluginsDir }), false);
+  const syncRes = syncAnchorsPlugin({}, { pluginsDir, stateDir: sb.stateDir });
+  assert.equal(syncRes.ok, true);
+  const syncedMissionGuard = path.join(pluginsDir, 'maga-anchors', 'hooks', 'lib', 'mission-guard.mjs');
+  const syncedAnchorGuard = path.join(pluginsDir, 'maga-anchors', 'hooks', 'anchor-guard.mjs');
+  assert.equal(fs.existsSync(syncedMissionGuard), true);
+  assert.equal(isAnchorsPluginInstalled({ pluginsDir }), true);
+  fs.unlinkSync(syncedMissionGuard);
+  assert.equal(isAnchorsPluginInstalled({ pluginsDir }), false);
+  assert.equal(syncAnchorsPlugin({}, { pluginsDir, stateDir: sb.stateDir }).ok, true);
+  assert.equal(isAnchorsPluginInstalled({ pluginsDir }), true);
+
+  const runLiveCliHook = (payload) =>
+    JSON.parse(
+      execFileSync(process.execPath, [syncedAnchorGuard], {
+        input: JSON.stringify(payload),
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ANTI_CLAUDE_STATE_DIR: sb.stateDir,
+          PLUGIN_DATA: sb.pluginDataDir,
+          ANTI_CLAUDE_CONVERSATIONS_DIR: sb.conversationsDir,
+          ANTI_CLAUDE_BRAIN_DIR: sb.brainDir,
+        },
+      }).trim()
+    );
+
+  // 3. Async /compact pending_watermark defers 'waiting_compaction' until DB checkpoint lands, then pre-send persists reanchorRequiredEpoch in ARMED & RESTING (P1-1 & P1-2)
+  const cidAsync = '88888888-bbbb-4ccc-8ddd-888888888888';
+  const dbPath = path.join(sb.conversationsDir, `${cidAsync}.db`);
+  const initDb = new DatabaseSync(dbPath);
+  try {
+    initDb.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);');
+    initDb.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(4, 23, 3);
+  } finally {
+    initDb.close();
+  }
+
+  await missionMod.armMissionContract(
+    {
+      cid: cidAsync,
+      goal: 'Verify async pending_watermark compaction and pre-send CLI write-fence',
+      verifyCommand: 'node --test test/feature.test.mjs',
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+    },
+    baseOpts
+  );
+
+  // Committed compaction with verified: false (pending_watermark) and verifyDeadlineAt > now MUST defer 'waiting_compaction'
+  writeAutoCompactRequest(
+    cidAsync,
+    {
+      schema: 1,
+      id: 'req_async_pending',
+      cid: cidAsync,
+      kind: 'high_water',
+      ctxPct: 86,
+      ts: 101_000,
+      consumed: true,
+      dismissed: false,
+      verified: false,
+      verificationEvidence: 'pending_watermark',
+      preClaimCpWatermark: 4,
+      verifyDeadlineAt: 130_000,
+    },
+    { requestsDir: sb.requestsDir, now: 101_000 }
+  );
+
+  const pendingWave = await missionMod.advanceMissionWave(
+    { cid: cidAsync },
+    {
+      ...baseOpts,
+      now: 105_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => ({ ok: true }),
+    }
+  );
+  assert.equal(pendingWave.deferred, true);
+  assert.equal(pendingWave.reason, 'waiting_compaction');
+  assert.equal(pendingWave.mission.state, 'ARMED');
+
+  // Insert new completed checkpoint (idx 9 > preClaimCpWatermark 4) into <cid>.db -> verifyCommittedCompaction promotes to verified: true!
+  const cpDb = new DatabaseSync(dbPath);
+  try {
+    cpDb.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(9, 23, 3);
+  } finally {
+    cpDb.close();
+  }
+
+  // Exercise live CLI default-deny write-fence INSIDE dispatchWavePrompt while disk mission.state is still 'ARMED' (pre-send!)
+  let preSendCheckedInArmed = false;
+  const launchedFromArmed = await missionMod.advanceMissionWave(
+    { cid: cidAsync },
+    {
+      ...baseOpts,
+      now: 110_000,
+      checkConversationIdle: () => ({ idle: true }),
+      quotaSnapshot: { gemini5hPct: 90 },
+      dispatchWavePrompt: async () => {
+        const onDisk = missionMod.getMissionStatus({ cid: cidAsync }, baseOpts).mission;
+        assert.equal(onDisk.state, 'ARMED');
+        assert.ok(onDisk.reanchorRequiredEpoch > 0, 'reanchorRequiredEpoch must be persisted to disk BEFORE dispatchWavePrompt');
+
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'run_workflow', args: {} } }).decision,
+          'deny'
+        );
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'plugin:write', args: {} } }).decision,
+          'deny'
+        );
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'manage_task', args: {} } }).decision,
+          'deny'
+        );
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'read_file', args: { Path: path.join(sb.wtDir, 'src', 'feature.mjs') } } }).decision,
+          'allow'
+        );
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'schedule', args: {} } }).decision,
+          'allow'
+        );
+        assert.equal(
+          runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'view_file_outline', args: {} } }).decision,
+          'allow'
+        );
+        preSendCheckedInArmed = true;
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(preSendCheckedInArmed, true);
+  assert.equal(launchedFromArmed.mission.state, 'RUNNING');
+  assert.equal(launchedFromArmed.mission.currentSprint, 1);
+
+  // Transition mission to 'RESTING' (waiting_timer) BEFORE PreInvocation acks, and prove live CLI still enforces write-fence in RESTING, then unlocks on PreInvocation!
+  const restingWave = await missionMod.advanceMissionWave(
+    { cid: cidAsync },
+    {
+      ...baseOpts,
+      now: 112_000,
+      checkConversationIdle: () => ({ ok: true, waiting: true, reason: 'waiting_timer', lastIdx: 12 }),
+      quotaSnapshot: { gemini5hPct: 90 },
+    }
+  );
+  assert.equal(restingWave.mission.state, 'RESTING');
+  assert.equal(
+    runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'run_workflow', args: {} } }).decision,
+    'deny'
+  );
+  assert.equal(
+    runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'swarm_wait', args: {} } }).decision,
+    'allow'
+  );
+
+  const cliPreInv = runLiveCliHook({ hookEventName: 'PreInvocation', conversationId: cidAsync, cwd: sb.wtDir });
+  assert.ok(Array.isArray(cliPreInv.injectSteps) && cliPreInv.injectSteps.length >= 1);
+  assert.equal(
+    runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'run_workflow', args: {} } }).decision,
+    'allow'
+  );
+  assert.equal(
+    runLiveCliHook({ hookEventName: 'PreToolUse', conversationId: cidAsync, cwd: sb.wtDir, toolCall: { name: 'plugin:write', args: {} } }).decision,
+    'allow'
+  );
+});
+

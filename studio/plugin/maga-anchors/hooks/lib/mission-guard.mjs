@@ -12,27 +12,19 @@ const SAFE_CID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const READ_ONLY_OR_REST_TOOLS = new Set([
   'read_file',
   'view_file',
+  'view_file_outline',
+  'view_code_item',
   'grep_search',
   'find_by_name',
   'list_dir',
   'schedule',
+  'swarm_wait',
+  'read_board',
   'update_focus',
   'update_steps',
   'search_web',
   'list_resources',
   'read_resource',
-]);
-
-const MUTATING_TOOLS = new Set([
-  'edit_file',
-  'write_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'run_command',
-  'call_mcp_tool',
-  'invoke_subagent',
-  'swarm',
 ]);
 
 const OBSERVED_STOP_STATES = new Set(['ARMED', 'RUNNING', 'RESTING']);
@@ -109,7 +101,7 @@ export function evaluateMissionPreInvocationReanchor(cid, paths, state, opts = {
   const mission = readJsonFile(path.join(missionsDir, `${safeCid}.json`));
   const packet = readJsonFile(path.join(missionsDir, 'reanchor-packets', `${safeCid}.json`));
   const packetEpoch = Number(packet?.epoch || 0);
-  if (!mission || mission.state !== 'RUNNING' || !packet || !(packetEpoch > 0)) {
+  if (!mission || !OBSERVED_STOP_STATES.has(mission.state) || !packet || !(packetEpoch > 0)) {
     return { step: null, dirty: false };
   }
 
@@ -166,7 +158,7 @@ export function evaluateMissionPreToolUseWriteFence(cid, payload, paths) {
 
   const missionsDir = path.join(stateDir, 'missions');
   const mission = readJsonFile(path.join(missionsDir, `${safeCid}.json`));
-  if (!mission || mission.state !== 'RUNNING') return null;
+  if (!mission || !OBSERVED_STOP_STATES.has(mission.state)) return null;
 
   const reqEpoch = Number(mission.reanchorRequiredEpoch || 0);
   if (!(reqEpoch > 0)) return null;
@@ -176,8 +168,7 @@ export function evaluateMissionPreToolUseWriteFence(cid, payload, paths) {
 
   const rawTool = String(payload?.toolCall?.name || '').trim().toLowerCase();
   const toolName = rawTool.startsWith('default_api:') ? rawTool.slice('default_api:'.length) : rawTool;
-  if (READ_ONLY_OR_REST_TOOLS.has(toolName)) return null;
-  if (MUTATING_TOOLS.has(toolName) || toolName.startsWith('mcp_')) {
+  if (!toolName || !READ_ONLY_OR_REST_TOOLS.has(toolName)) {
     return {
       decision: 'deny',
       reason: WRITE_FENCE_DENY_REASON,
