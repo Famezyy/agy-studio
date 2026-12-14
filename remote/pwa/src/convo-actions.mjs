@@ -57,6 +57,7 @@ export function createConvoActionHandlers({
       setActionError: (m) => { state.actionError = m; },
       setActionNotice,
       syncComposer: syncComposerControls,
+      mediaMap: state.draftMediaByCid,
       onDraftPresenceChanged: () => renderSidebar?.(),
     });
   }

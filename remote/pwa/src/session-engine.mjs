@@ -185,6 +185,7 @@ export async function attachDraftFiles({
   setActionError,
   setActionNotice,
   syncComposer,
+  mediaMap = null,
   onDraftPresenceChanged = null,
   uploadPrefix = 'up',
   uploadNoticePrefix = '已上传附件',
@@ -194,6 +195,14 @@ export async function attachDraftFiles({
   const maxAtt = normalizeMaxAttachments(maxAttachments);
   const hasDraft = () => Boolean(String(getText() || '').trim()) || getMedia().length > 0;
   const prevHas = hasDraft();
+  const patchStashedMedia = (transform) => {
+    if (!mediaMap || !cascadeId) return;
+    const stashed = Array.isArray(mediaMap.get(cascadeId)) ? mediaMap.get(cascadeId) : null;
+    if (!stashed) return;
+    const next = transform(stashed);
+    if (next.length) mediaMap.set(cascadeId, next);
+    else mediaMap.delete(cascadeId);
+  };
   for (const file of list) {
     if (!isTargetActive()) break;
     if (getMedia().length >= maxAtt) {
@@ -239,12 +248,18 @@ export async function attachDraftFiles({
         file,
         ...(provider ? { provider } : {}),
       });
-      if (!isTargetActive()) break;
+      if (!isTargetActive()) {
+        patchStashedMedia((arr) => arr.map((m) => (m.id === tempId ? up : m)));
+        break;
+      }
       setMedia(getMedia().map((m) => (m.id === tempId ? up : m)));
       onMutated?.();
       setActionNotice(`${uploadNoticePrefix} ${up.name}`);
     } catch (err) {
-      if (!isTargetActive()) break;
+      if (!isTargetActive()) {
+        patchStashedMedia((arr) => arr.filter((m) => m.id !== tempId));
+        break;
+      }
       setMedia(getMedia().filter((m) => m.id !== tempId));
       const code = String(err?.message || err?.code || 'upload_failed');
       setActionError(
@@ -255,7 +270,10 @@ export async function attachDraftFiles({
     }
     syncComposer();
   }
-  if (!isTargetActive()) return;
+  if (!isTargetActive()) {
+    onDraftPresenceChanged?.();
+    return;
+  }
   syncComposer();
   if (prevHas !== hasDraft()) onDraftPresenceChanged?.();
 }
