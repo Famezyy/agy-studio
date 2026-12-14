@@ -13,6 +13,9 @@ export const REVIEW_RECEIPTS_FILENAME = 'codex-review-receipts.jsonl';
 export const MAX_SESSION_BINDINGS = 256;
 export const MAX_REVIEW_RESUME_ROUNDS = 2;
 export const MAX_REVIEW_RESUME_INPUT_TOKENS = 2_000_000;
+export const MAX_EXEC_RESUME_ROUNDS = 6;
+export const MAX_EXEC_CUMULATIVE_INPUT_TOKENS = 8_000_000;
+export const MAX_EXEC_CUMULATIVE_COST_USD = 25;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 
 const RECEIPT_GIT_TIMEOUT_MS = 3000;
@@ -280,6 +283,29 @@ function normalizeNonNegInt(val, fallback = 0) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
 }
 
+function normalizeOwnedFiles(files) {
+  return Array.isArray(files)
+    ? files.filter(file => typeof file === 'string').map(file => file.trim()).filter(Boolean)
+    : [];
+}
+
+/** Compare normalized worktree-relative grants. Only trailing slashes grant descendants. */
+export function isOwnedFilesSubset(candidateList, boundList) {
+  if (!Array.isArray(candidateList) || !Array.isArray(boundList) || !boundList.length) return false;
+  return candidateList.every(cand => typeof cand === 'string' && cand.length > 0 &&
+    boundList.some(bound => typeof bound === 'string' &&
+      (bound === '.' || cand === bound || (bound.endsWith('/') && cand.startsWith(bound)))));
+}
+
+function nonNegativeNumber(value, fallback = 0) {
+  if (typeof value === 'string' && value.trim()) value = Number(value);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function normalizeCostUsd(value) {
+  return Number(nonNegativeNumber(value).toFixed(6));
+}
+
 /** Record or update a session binding in the server-owned atomic store (bounded to 256 sessions). */
 export function recordCodexSessionBinding(binding = {}, opts = {}) {
   const merged = { ...binding, ...opts };
@@ -325,6 +351,10 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
     const cumulativeInputTokens = rawCumInput !== undefined && rawCumInput !== null
       ? normalizeNonNegInt(rawCumInput, 0)
       : normalizeNonNegInt(existing?.cumulative_input_tokens, 0);
+    const rawOutput = binding.cumulative_output_tokens ?? binding.cumulativeOutputTokens
+      ?? binding.output_tokens ?? binding.outputTokens ?? existing?.cumulative_output_tokens;
+    const rawCost = binding.cumulative_cost_usd ?? binding.cumulativeCostUsd
+      ?? binding.estimated_cost_usd ?? binding.estimatedCostUsd ?? existing?.cumulative_cost_usd;
     const record = {
       session_id: sessionId,
       canonical_cwd: canonicalCwd,
@@ -335,6 +365,9 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
       last_used_at: lastUsedAt,
       resume_count: resumeCount,
       cumulative_input_tokens: cumulativeInputTokens,
+      owned_files: normalizeOwnedFiles(binding.owned_files ?? binding.ownedFiles ?? existing?.owned_files),
+      cumulative_output_tokens: normalizeNonNegInt(rawOutput, 0),
+      cumulative_cost_usd: normalizeCostUsd(rawCost),
     };
     const nextSessions = pruneBindingsMap({ ...store.sessions, [sessionId]: record }, sessionId);
     writeBindingsAtomic(bindingsPath, { schema: 1, sessions: nextSessions }, merged);
@@ -365,6 +398,11 @@ export function touchCodexSessionBinding(sessionId, opts = {}) {
       last_used_at: toIsoNow(opts.now),
       resume_count: opts.incrementResume === true ? prevResumeCount + 1 : prevResumeCount,
       cumulative_input_tokens: prevCumInput + deltaInput,
+      owned_files: normalizeOwnedFiles(existing.owned_files ?? opts.owned_files ?? opts.ownedFiles),
+      cumulative_output_tokens: normalizeNonNegInt(existing.cumulative_output_tokens, 0)
+        + normalizeNonNegInt(opts.addOutputTokens ?? opts.outputTokens, 0),
+      cumulative_cost_usd: normalizeCostUsd(nonNegativeNumber(existing.cumulative_cost_usd)
+        + nonNegativeNumber(opts.addCostUsd ?? opts.estimatedCostUsd)),
     };
     const nextSessions = pruneBindingsMap({ ...store.sessions, [sid]: updated }, sid);
     writeBindingsAtomic(bindingsPath, { schema: 1, sessions: nextSessions }, opts);
@@ -396,6 +434,9 @@ export function getCodexSessionBinding(sessionId, opts = {}) {
     last_used_at: typeof rec.last_used_at === 'string' ? rec.last_used_at : null,
     resume_count: normalizeNonNegInt(rec.resume_count, 0),
     cumulative_input_tokens: normalizeNonNegInt(rec.cumulative_input_tokens, 0),
+    owned_files: normalizeOwnedFiles(rec.owned_files),
+    cumulative_output_tokens: normalizeNonNegInt(rec.cumulative_output_tokens, 0),
+    cumulative_cost_usd: normalizeCostUsd(rec.cumulative_cost_usd),
   };
 }
 
@@ -458,6 +499,45 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
       message: `Codex session '${sessionId}' is bound to a different provider or base_url.`,
       binding,
     };
+  }
+
+  if (boundMode === 'exec' && Array.isArray(merged.candidateOwnedFiles) && binding.owned_files.length) {
+    const widened = merged.candidateOwnedFiles.filter(entry => !isOwnedFilesSubset([entry], binding.owned_files));
+    if (widened.length) {
+      return {
+        ok: false,
+        error: 'codex_owned_files_widened',
+        code: 'codex_owned_files_widened',
+        session_id: sessionId,
+        widened_files: widened,
+        bound_owned_files: binding.owned_files,
+        message: `Resume requests paths outside the original owned_files grant: ${widened.join(', ')}.`,
+        binding,
+      };
+    }
+  }
+
+  if (boundMode === 'exec' && merged.enforceExecBudget === true) {
+    const env = merged.env ?? process.env;
+    const limit = (option, envValue, fallback) => nonNegativeNumber(option, nonNegativeNumber(envValue, fallback));
+    const maxRounds = Math.floor(limit(merged.maxExecResumeRounds, env.AGY_CODEX_MAX_EXEC_RESUMES, MAX_EXEC_RESUME_ROUNDS));
+    const maxInputTokens = Math.floor(limit(merged.maxExecInputTokens, env.AGY_CODEX_MAX_EXEC_INPUT_TOKENS, MAX_EXEC_CUMULATIVE_INPUT_TOKENS));
+    const maxCostUsd = limit(merged.maxExecCostUsd, env.AGY_CODEX_MAX_EXEC_COST_USD, MAX_EXEC_CUMULATIVE_COST_USD);
+    if (binding.resume_count >= maxRounds || binding.cumulative_input_tokens >= maxInputTokens ||
+        binding.cumulative_cost_usd >= maxCostUsd) {
+      return {
+        ok: false,
+        error: 'codex_exec_budget_exceeded',
+        code: 'codex_exec_budget_exceeded',
+        session_id: sessionId,
+        resume_count: binding.resume_count,
+        cumulative_input_tokens: binding.cumulative_input_tokens,
+        cumulative_output_tokens: binding.cumulative_output_tokens,
+        cumulative_cost_usd: binding.cumulative_cost_usd,
+        message: `Codex exec budget reached for session '${sessionId}' (${binding.resume_count}/${maxRounds} resumes, ${binding.cumulative_input_tokens}/${maxInputTokens} input tokens, USD ${binding.cumulative_cost_usd}/${maxCostUsd}).`,
+        binding,
+      };
+    }
   }
 
   if (merged.enforceReviewBudget === true && (boundMode === 'code_review' || boundMode === 'analysis')) {
