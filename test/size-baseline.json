@@ -12,14 +12,13 @@
   "oversizeRatchet": {},
   "cssImportantMax": 2500,
   "userInnerHtmlMax": 0,
-  "runtimeHooksMax": 70,
+  "runtimeHooksMax": 0,
   "daemonCrossImportEdgeMax": 0,
-  "legacyUserSrcLinesMax": 28241,
-  "legacyUserSrcFilesMax": 38,
+  "legacyUserSrcLinesMax": 27250,
+  "legacyUserSrcFilesMax": 37,
   "bundleBytesMax": {
-    "studio-entry IIFE": 843000,
     "studio/styles/*.css": 481000,
-    "user/custom.js": 890000,
+    "user/custom.js": 1300000,
     "remote/pwa/dist/app.js": 688000,
     "remote/pwa/dist/styles.css": 190000
   },
@@ -32,7 +31,7 @@
     "test/integration/studio.test.mjs": 6553,
     "test/unit/ui.test.mjs": 1816,
     "test/integration/windows.test.mjs": 1726,
-    "vendor/agy-capsule/effort_bar.mjs": 1727,
+    "vendor/agy-capsule/effort_bar.mjs": 1724,
     "vendor/agy-capsule/effort_upstream.mjs": 2590,
     "vendor/agy-capsule/motion_themes.mjs": 1599
   }

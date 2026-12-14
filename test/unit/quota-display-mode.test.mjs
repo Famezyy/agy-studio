@@ -65,15 +65,17 @@ test('studioPrefs syncs data-agy-quota-display and desktop quota views update li
   globalThis.requestAnimationFrame = () => 0;
   globalThis.cancelAnimationFrame = () => {};
 
-  const events = [];
-  dom.window.addEventListener('agy:quota-display-mode-changed', (e) => {
-    events.push(e.detail?.mode);
-  });
-
-  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { ...DEFAULT_STUDIO_PREFS } });
   const rt = createCustomRuntime({ modules: { i18n: true, claudeUxContextRing: true, claudeUxOverviewPanel: true } });
   const mq = createMetricsQuotaModule(rt);
   const ov = createOverviewPanelModule(rt, mq);
+  const studioPrefs = createStudioPrefsRuntime({
+    initialPrefs: DEFAULT_STUDIO_PREFS,
+    onQuotaDisplayChange(mode) {
+      rt.state.quotaDisplayMode = mode;
+      mq.onQuotaDisplayModeChanged();
+      ov.onQuotaDisplayModeChanged();
+    },
+  });
 
   try {
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-quota-display'), 'used');
@@ -113,7 +115,7 @@ test('studioPrefs syncs data-agy-quota-display and desktop quota views update li
     // 2. Switch to 'remaining' mode via studioPrefs.patch -> live DOM update
     studioPrefs.patch({ quotaDisplayMode: 'remaining' }, { skipDaemon: true });
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-quota-display'), 'remaining');
-    assert.deepEqual(events.slice(-1), ['remaining']);
+    assert.equal(mq.getQuotaDisplayMode(), 'remaining');
 
     assert.match(pop.innerHTML, /套餐可用额度/);
     assert.match(pop.innerHTML, /<span class="ag-qp-pct">70% 可用<\/span>/);

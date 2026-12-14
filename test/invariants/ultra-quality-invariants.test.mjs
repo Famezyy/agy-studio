@@ -578,3 +578,16 @@ test('INV-09: Hermetic LS isolation — no || env fallback on lsAddress/csrfToke
     }
   }
 });
+
+test('Desktop entry owns one frozen handle and one MagaKernel mutation observer', () => {
+  const files = gitLsFiles(['user/src', 'studio/core', 'studio/modules', 'studio/entry.mjs'])
+    .filter((file) => file.endsWith('.mjs'));
+  const source = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+  const owners = (pattern) => files.flatMap((file) => [...source(file).matchAll(pattern)].map(() => file));
+  assert.deepEqual(owners(/new\s+MutationObserver\s*\(/g), ['studio/core/kernel.mjs']);
+  assert.deepEqual(owners(/=\s*createMagaKernel\s*\(/g), ['user/src/entry.mjs']);
+  assert.deepEqual(owners(/window\.__agyStudio\s*=\s*Object\.freeze\(/g), ['user/src/entry.mjs']);
+  assert.match(source('user/src/entry.mjs'), /from '\.\.\/\.\.\/studio\/entry\.mjs'/);
+  assert.doesNotMatch(source('studio/build.mjs'), /compileStudioCoreIife|BEGIN AGY-STUDIO-JS/);
+  assert.doesNotMatch(source('core/runtime.js'), /\bnew\s+Function\b/);
+});

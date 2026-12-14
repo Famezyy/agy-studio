@@ -10,7 +10,7 @@ import {
 } from '../shared/prefs-schema.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 
-export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods, pendingHostSeed } = {}) {
+export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods, pendingHostSeed, desktop, onQuotaDisplayChange } = {}) {
   const HOST_SEED_APPLIED_KEY = 'agy_host_seed_applied_v1';
   const MODEL_CATALOG_CACHE_KEY = 'agy_studio_model_catalog_v1';
   const EFFORT_EVENT = 'agy-capsule:effort-bar';
@@ -120,14 +120,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const quotaDisplayMode = cur.quotaDisplayMode === 'remaining' ? 'remaining' : 'used';
     if (docRoot.getAttribute('data-agy-quota-display') !== quotaDisplayMode) {
       docRoot.setAttribute('data-agy-quota-display', quotaDisplayMode);
-      if (typeof window === 'object' && window && typeof window.dispatchEvent === 'function') {
-        try {
-          const Ctor = window.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null);
-          if (Ctor) {
-            window.dispatchEvent(new Ctor('agy:quota-display-mode-changed', { detail: { mode: quotaDisplayMode } }));
-          }
-        } catch {}
-      }
+      onQuotaDisplayChange?.(quotaDisplayMode);
     }
   }
 
@@ -577,7 +570,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   /* ---- Anti-Claude Base Bridge ---- */
 
   function getBaseState() {
-    const bridge = typeof window === 'object' ? window.__agClaudeUxBridge : null;
+    const bridge = desktop ?? globalThis.window?.__agyStudio;
     if (bridge && typeof bridge.getState === 'function') {
       try {
         const res = bridge.getState();
@@ -612,7 +605,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
 
   function setBaseModule(modKey, nextBool) {
     const val = Boolean(nextBool);
-    const bridge = typeof window === 'object' ? window.__agClaudeUxBridge : null;
+    const bridge = desktop ?? globalThis.window?.__agyStudio;
     if (bridge && typeof bridge.setModule === 'function') {
       try {
         bridge.setModule(modKey, val);
@@ -639,7 +632,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
 
   function setCjkScale(rawScale) {
     const normScale = rawScale === '94.5' || rawScale === '95' || rawScale === '100' ? String(rawScale) : null;
-    const bridge = typeof window === 'object' ? window.__agClaudeUxBridge : null;
+    const bridge = desktop ?? globalThis.window?.__agyStudio;
     if (bridge && typeof bridge.setCjkScale === 'function') {
       try {
         bridge.setCjkScale(rawScale);
@@ -873,7 +866,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         .map((o) => ({ label: o.label, modelId: o.modelId || '', value: o.value }))
     );
 
-    const execBaseIds = window.__agClaudeUxBridge?.getExecutorBaseIds?.() || null;
+    const execBaseIds = (desktop ?? globalThis.window?.__agyStudio)?.getExecutorBaseIds?.() || null;
     const execSet = Array.isArray(execBaseIds) && execBaseIds.length > 0 ? new Set(execBaseIds) : null;
     const executors = sortOptionsByFamilyAndTierDesc(
       usable

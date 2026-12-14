@@ -1151,7 +1151,7 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
 
       // Manual trigger opens Studio Settings drawer (no #agy-autonomy-menu popover)
       let drawerOpened = 0;
-      window.__agyStudioSettings = { openDrawer: () => { drawerOpened += 1; } };
+      window.__agyStudio = { settings: { openDrawer: () => { drawerOpened += 1; } } };
       window.__agyOpusGateTrigger('manual');
       assert.equal(drawerOpened, 1);
       assert.equal(document.getElementById('agy-autonomy-menu'), null);
@@ -1166,7 +1166,7 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
 
 test('buildStudioBundle compiles Opus Gate runtime & settings views without global :has() CSS', async () => {
   const bundle = await buildStudioBundle();
-  assert.match(bundle.jsBlock, /createOpusGatePillRuntime/);
+  assert.ok(bundle.jsBlock.includes('opus-gate-pill'));
   assert.match(bundle.jsBlock, /models-opus-gate/);
 });
 

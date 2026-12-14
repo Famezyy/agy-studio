@@ -280,7 +280,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
       const p = await buildRemotePwa({ allowPrebuilt: true });
       if (!u.prebuilt || u.bytes < 1000) throw new Error('Expected prebuilt user/custom.js');
       if (!p.prebuilt || !p.files?.['app.js']) throw new Error('Expected prebuilt remote PWA bundle');
-      if (!b.jsBlock.includes('createMagaKernel') || !b.cssBlock.includes('studio-settings.css')) {
+      if (b.jsBlock !== u.code || !u.code.includes('__agyStudio') || !b.cssBlock.includes('studio-settings.css')) {
         throw new Error('Prebuilt studio bundle missing expected markers');
       }
       console.log(JSON.stringify({ ok: true, userBytes: u.bytes, studioBytes: b.jsBlock.length, remoteBytes: p.files['app.js'] }));

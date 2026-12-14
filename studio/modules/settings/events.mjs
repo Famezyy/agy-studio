@@ -737,7 +737,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           await applyGitPolicy({ pruneStale: true }, '✓ 已清理失效项目策略', '✓ Pruned stale entries', '清理失败', 'Prune failed');
         } else if (act === 'trigger-compact-now') {
           closeDrawer({ restore: false });
-          const fn = window.__agClaudeUxBridge?.triggerConversationCompact;
+          const fn = window.__agyStudio?.triggerConversationCompact;
           if (typeof fn === 'function' && !(await Promise.resolve(fn()).catch(() => false))) {
             flashToast('当前会话暂不可压缩', 'Cannot compact right now', 'error');
           }

@@ -6,7 +6,7 @@ import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
 import { setChildren, strokeSvg, renderIcon } from '../core/dom-svg.mjs';
 
 export function createOverviewPanelModule(rt, metricsQuota) {
-  const { FEAT, L, FILE_MANAGER_EN, state: rtState, frame, later, cancelLater, setLeafText, hooks } = rt;
+  const { FEAT, L, FILE_MANAGER_EN, state: rtState, frame, later, cancelLater, setLeafText } = rt;
   const {
     SVG_COMPACT_ICON,
     SVG_COMPACT_DONE,
@@ -27,13 +27,13 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     formatQuotaUsedPctStr,
   } = metricsQuota;
 
-  const resolveProjectsStoreAndBindings = (...args) => hooks.resolveProjectsStoreAndBindings?.(...args) || {};
-  const collectNativeProjects = (...args) => hooks.collectNativeProjects?.(...args) || [];
-  const decodeFileUriToPath = (...args) => hooks.decodeFileUriToPath?.(...args) || '';
-  const formatShortHomePath = (...args) => hooks.formatShortHomePath?.(...args) || '';
-  const showProjectsFloatingNotice = (...args) => hooks.showProjectsFloatingNotice?.(...args);
-  const openProjectInstructionsModal = (...args) => hooks.openProjectInstructionsModal?.(...args);
-  const openProjectsView = (...args) => hooks.openProjectsView?.(...args);
+  const resolveProjectsStoreAndBindings = (...args) => rt.projects?.resolveProjectsStoreAndBindings?.(...args) || {};
+  const collectNativeProjects = (...args) => rt.projects?.collectNativeProjects?.(...args) || [];
+  const decodeFileUriToPath = (...args) => rt.projects?.decodeFileUriToPath?.(...args) || '';
+  const formatShortHomePath = (...args) => rt.projects?.formatShortHomePath?.(...args) || '';
+  const showProjectsFloatingNotice = (...args) => rt.projects?.showProjectsFloatingNotice?.(...args);
+  const openProjectInstructionsModal = (...args) => rt.projects?.openProjectInstructionsModal?.(...args);
+  const openProjectsView = (...args) => rt.projects?.openProjectsView?.(...args);
 
   /* ==========================================================================
    * 11. Enhanced Right Overview Panel (`claudeUxOverviewPanel`)
@@ -843,7 +843,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   }
   window.addEventListener('focus', onQuotaVisibilityOrFocus);
   document.addEventListener('visibilitychange', onQuotaVisibilityOrFocus);
-  window.addEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
 
   function stopOverviewMinuteTicker() {
     if (ovMinuteTickerId) {
@@ -970,11 +969,11 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   function dispose() {
     window.removeEventListener('focus', onQuotaVisibilityOrFocus);
     document.removeEventListener('visibilitychange', onQuotaVisibilityOrFocus);
-    window.removeEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
     teardownOverviewPanel();
   }
 
   return {
+    onQuotaDisplayModeChanged,
     invalidateOverviewSnapshotCache,
     renderOverviewPanel,
     syncOverviewPanel,

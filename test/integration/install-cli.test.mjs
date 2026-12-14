@@ -273,7 +273,7 @@ test('fresh install deploys standalone user layer without mutating host config/p
     assert.equal(inst.out.status, 'ok', JSON.stringify(inst.out));
     assert.equal(h.exists('.gemini/antigravity/theme-patch'), false, 'no external theme-patch directory created');
     assert.equal(fs.existsSync(h.user('config.json')), false);
-    assert.match(h.readUser('custom.js'), /__agClaudeUxDispose/);
+    assert.match(h.readUser('custom.js'), /__agyStudio/);
     assert.equal(
       h.read('.gemini/antigravity/antigravity_state.pbtxt'),
       before.pbtxt,

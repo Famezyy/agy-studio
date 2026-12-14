@@ -292,8 +292,8 @@ export function rebuildBundleIfNeeded() {
 
   const baseCss = readTextOrEmpty(CORE_BASE_CSS_FILE);
   const customCss = readTextOrEmpty(userCssFile);
-  const customJs = readTextOrEmpty(userJsFile);
-  cachedRuntimeTemplate = readTextOrEmpty(CORE_RUNTIME_FILE);
+  const desktop = enabled && modules.customJs !== false ? readTextOrEmpty(userJsFile) : '';
+  cachedRuntimeTemplate = prepareRuntimeTemplate(readTextOrEmpty(CORE_RUNTIME_FILE), desktop);
 
   activeConfig = { ...controls, ...config, endpoints };
 
@@ -307,7 +307,6 @@ export function rebuildBundleIfNeeded() {
     pendingHostSeed: readJsonOrFallback(PENDING_HOST_SEED_FILE, null),
     cssText: baseCss,
     customCss,
-    customJs,
     dict: mergedDict
   };
 
@@ -321,6 +320,13 @@ export function rebuildBundleIfNeeded() {
   return true;
 }
 
+// Keep executable source out of serialized preferences and outside the RPC token closure.
+export function prepareRuntimeTemplate(runtime, desktop) {
+  return runtime.replace('(__AG_BOOT_PAYLOAD__);', () =>
+    '(__AG_BOOT_PAYLOAD__, (ctx) => {\n' + desktop + '\n});'
+  );
+}
+
 export function buildRuntimeScript(hostThemeMode = null, rpcToken = '', rpcSessionId = '') {
   if (!cachedRuntimeTemplate || !cachedBootPayloadBase) return '';
   const extra = {};
@@ -328,5 +334,5 @@ export function buildRuntimeScript(hostThemeMode = null, rpcToken = '', rpcSessi
   if (rpcToken) extra.rpcToken = rpcToken;
   if (rpcSessionId) extra.rpcSessionId = rpcSessionId;
   const payload = Object.keys(extra).length > 0 ? Object.assign({}, cachedBootPayloadBase, extra) : cachedBootPayloadBase;
-  return cachedRuntimeTemplate.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(payload)});`);
+  return cachedRuntimeTemplate.replace('__AG_BOOT_PAYLOAD__', () => JSON.stringify(payload));
 }

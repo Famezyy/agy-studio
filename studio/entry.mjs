@@ -1,10 +1,7 @@
-/**
- * MAGA Studio Browser Entry (ESM, bundled to zero-dep browser IIFE via esbuild).
- * Boots StudioPrefs, MagaKernel single-observer scheduler, and all 6 Feature plugins.
- */
-/* global __STUDIO_DEFAULT_PREFS__, __STUDIO_PREFS__, __STUDIO_LABELS__, __PICKER_SHADOW_CSS__, ctx */
+/* global __PICKER_SHADOW_CSS__ */
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
-import { createMagaKernel } from './core/kernel.mjs';
+import { CAPSULE_LABELS } from './shared/capsule-labels.mjs';
+import { DEFAULT_STUDIO_PREFS } from './shared/prefs-schema.mjs';
 import { createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from './modules/capsule-picker.mjs';
 import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
 import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
@@ -26,41 +23,10 @@ import { effortEffects, mountEffortBar, mountOrchestratorSwitch } from '../vendo
 import { syncModelPicker } from '../vendor/agy-capsule/model_picker.mjs';
 import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
 
-(function bootAgyStudio() {
-  if (typeof window !== 'undefined' && typeof window.__agyStudioDispose === 'function') {
-    try {
-      window.__agyStudioDispose();
-    } catch {}
-  }
-  if (typeof window !== 'undefined' && typeof window.__agyCapsulePickerDispose === 'function') {
-    try {
-      window.__agyCapsulePickerDispose();
-    } catch {}
-  }
-  if (
-    typeof ctx !== 'undefined' &&
-    ctx &&
-    ((typeof ctx.isStudioCssReady === 'function' && !ctx.isStudioCssReady()) || ctx.studioCssReady === false)
-  ) {
-    console.warn('[AGY Studio] Studio CSS not ready; skipping Studio UI mount.');
-    return;
-  }
-
-  const STUDIO_DEFAULT_PREFS = __STUDIO_DEFAULT_PREFS__;
-  const STUDIO_PREFS = __STUDIO_PREFS__;
-  const INITIAL_STUDIO_PREFS =
-    typeof ctx !== 'undefined' && ctx && ctx.studioPrefs && typeof ctx.studioPrefs === 'object'
-      ? ctx.studioPrefs
-      : STUDIO_PREFS;
-  const STUDIO_LABELS = __STUDIO_LABELS__;
-  const PICKER_SHADOW_CSS = __PICKER_SHADOW_CSS__;
-  const CFG_MODS =
-    (typeof ctx !== 'undefined' && ctx && (ctx.modules || (ctx.config && ctx.config.modules))) || {};
-
-  const navPlatform = typeof navigator !== 'undefined' && navigator ? String(navigator.platform || navigator.userAgent || '') : '';
-  const detectedPlatform =
-    (typeof ctx !== 'undefined' && ctx && ctx.boot && ctx.boot.platform) ||
-    (/Win/i.test(navPlatform) ? 'win32' : /Linux/i.test(navPlatform) ? 'linux' : 'darwin');
+export function registerStudio(rt, desktop) {
+  const { ctx, kernel, platform: detectedPlatform, metricsQuota, overviewPanel } = rt;
+  const shadowCss = __PICKER_SHADOW_CSS__;
+  const prefs = ctx.studioPrefs || DEFAULT_STUDIO_PREFS;
   let didSetPerfAttr = false;
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.setAttribute('data-agy-platform', detectedPlatform);
@@ -71,21 +37,24 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   }
 
   const studioPrefs = createStudioPrefsRuntime({
-    initialPrefs: INITIAL_STUDIO_PREFS,
-    defaultPrefs: STUDIO_DEFAULT_PREFS,
+    desktop,
+    initialPrefs: prefs,
     effortEffects,
-    cfgMods: CFG_MODS,
-    pendingHostSeed:
-      (typeof ctx !== 'undefined' && ctx && ctx.boot && ctx.boot.pendingHostSeed) || null,
+    cfgMods: rt.MODS,
+    pendingHostSeed: ctx.boot?.pendingHostSeed,
+    onQuotaDisplayChange: (mode) => {
+      rt.state.quotaDisplayMode = mode;
+      metricsQuota.onQuotaDisplayModeChanged();
+      overviewPanel.onQuotaDisplayModeChanged();
+    },
   });
 
-  const kernel = createMagaKernel();
-
   const picker = createCapsulePickerRuntime({
-    prefs: STUDIO_PREFS,
+    kernel,
+    prefs,
     studioPrefs,
-    labelsByLang: STUDIO_LABELS,
-    shadowCss: PICKER_SHADOW_CSS,
+    labelsByLang: CAPSULE_LABELS,
+    shadowCss,
     syncModelPicker,
     effortEffects,
     motionThemes,
@@ -95,7 +64,6 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
 
   const footer = createFooterUnifiedRuntime({
     onTierChange: () => kernel.markDirty(['composer', 'subagent'], true),
-    kernel,
   });
 
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
@@ -122,9 +90,12 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     onStateChange: onAutonomySignalChange,
     onManualTrigger: ({ section = 'review' } = {}) => autonomyPill?.openMenu?.({ section }),
   });
-  const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs });
+  const autoCompact = createAutoCompactRuntime({ compact: metricsQuota, studioPrefs, onStateChange: onAutonomySignalChange });
+  const anchorsPill = rt.anchors = createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange: onAutonomySignalChange });
+  const verifyLandSignal = createVerifyLandSignalRuntime({
+    studioPrefs,
+    loadWorktreeBindings: rt.projects?.loadConvWorktreeMap,
+  });
   const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs,
@@ -137,38 +108,20 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   });
   const scrollbarClamp = createScrollbarClampRuntime();
   const appearance = createAppearanceRuntime({ studioPrefs });
-  const studioSettings = createStudioSettingsRuntime({
+  const studioSettings = rt.settings = createStudioSettingsRuntime({
+    runtime: rt,
     studioPrefs,
     appearance,
     mountEffortBar,
     mountOrchestratorSwitch,
     motionThemes,
-    shadowCss: PICKER_SHADOW_CSS,
-    labelsByLang: STUDIO_LABELS,
+    shadowCss,
+    labelsByLang: CAPSULE_LABELS,
   });
 
   const domFlags = createDomFlagsFeature();
 
   kernel.register({ id: 'dom-flags', ...domFlags });
-
-  const customHooks = typeof window !== 'undefined' ? window.__agClaudeUxKernelHooks : null;
-  let offCustomImmediate = null;
-  if (customHooks && typeof customHooks.attachKernel === 'function') {
-    customHooks.attachKernel(kernel);
-    if (typeof customHooks.handleImmediateMutation === 'function') {
-      offCustomImmediate = kernel.registerImmediateMutationHandler(customHooks.handleImmediateMutation);
-    }
-    kernel.register({
-      id: 'custom-ux',
-      topics: ['all'],
-      write: (snapshot) => customHooks.syncByTopics(snapshot.topics),
-      dispose: () => {
-        offCustomImmediate?.();
-        offCustomImmediate = null;
-        customHooks.detachKernel?.();
-      },
-    });
-  }
 
   // Remove any stale legacy Row-1 pill DOM nodes before the first kernel write (hot-reload safety)
   cleanupLegacyRow1Pills();
@@ -204,11 +157,8 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     }
   });
 
-  kernel.start();
-
-  function dispose() {
-    offPrefsSync?.();
-    kernel.dispose();
+  return () => {
+    offPrefsSync();
     studioPrefs.dispose();
     if (typeof document !== 'undefined' && document.documentElement) {
       document.documentElement.removeAttribute('data-agy-platform');
@@ -217,15 +167,5 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
         didSetPerfAttr = false;
       }
     }
-    if (typeof window !== 'undefined' && window.__agyStudioDispose === dispose) {
-      window.__agyStudioDispose = null;
-    }
-  }
-
-  if (typeof window !== 'undefined') {
-    window.__agyStudioDispose = dispose;
-  }
-  if (typeof ctx !== 'undefined' && ctx && typeof ctx.onCleanup === 'function') {
-    ctx.onCleanup(dispose);
-  }
-})();
+  };
+}

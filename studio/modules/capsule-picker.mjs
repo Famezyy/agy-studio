@@ -549,6 +549,7 @@ export function shortenEffortBadge(effortText) {
  * Relies on vendored agy-capsule helpers already in scope inside the bundle.
  */
 export function createCapsulePickerRuntime({
+  kernel,
   prefs,
   studioPrefs,
   labelsByLang,
@@ -579,7 +580,7 @@ export function createCapsulePickerRuntime({
   let disposed = false;
   let seededPrefs = false;
   let lastScheduleParent = null;
-  const instances = new Map(); // footerLeft -> { hostEl, rootEl, footerObs, modelWrap, ... }
+  const instances = new Map(); // footerLeft -> { hostEl, rootEl, stopObservingTrigger, modelWrap, ... }
   const activePrefs = () => (studioPrefs ? studioPrefs.get() : prefs);
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
@@ -648,8 +649,8 @@ export function createCapsulePickerRuntime({
     const inst = instances.get(footerLeft);
     if (!inst) return;
     instances.delete(footerLeft);
-    if (inst.footerObs) {
-      try { inst.footerObs.disconnect(); } catch {}
+    if (inst.stopObservingTrigger) {
+      try { inst.stopObservingTrigger(); } catch {}
     }
     if (inst.rootEl && inst.rootEl._modelPicker) {
       try { inst.rootEl._modelPicker.dispose(); } catch {}
@@ -729,7 +730,7 @@ export function createCapsulePickerRuntime({
       inst = {
         hostEl,
         rootEl,
-        footerObs: inst?.footerObs || null,
+        stopObservingTrigger: inst?.stopObservingTrigger || null,
         modelWrap: null,
         dirty: true,
         visibleVerified: true,
@@ -957,21 +958,20 @@ export function createCapsulePickerRuntime({
       }
 
       // Scoped strictly to native trigger button text/child/attribute mutations (never whole footer subtree)
-      if (trigger && inst.observedTrigger !== trigger && typeof MutationObserver === 'function') {
-        if (inst.footerObs) {
-          try { inst.footerObs.disconnect(); } catch {}
+      if (trigger && inst.observedTrigger !== trigger && kernel) {
+        if (inst.stopObservingTrigger) {
+          try { inst.stopObservingTrigger(); } catch {}
         }
         inst.observedTrigger = trigger;
-        inst.footerObs = new MutationObserver(() => {
-          inst.dirty = true;
-          lastScheduleParent?.();
-        });
-        inst.footerObs.observe(trigger, {
+        inst.stopObservingTrigger = kernel.observeTarget(trigger, {
           subtree: true,
           characterData: true,
           childList: true,
           attributes: true,
           attributeFilter: ['disabled', 'aria-disabled', 'aria-label', 'title'],
+        }, () => {
+          inst.dirty = true;
+          lastScheduleParent?.();
         });
       }
     }

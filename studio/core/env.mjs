@@ -218,7 +218,7 @@ function decodeWorkspaceUri(raw) {
 export function resolveActiveWorkspacePath(cid = getActiveRouteCid()) {
   if (typeof window === 'object' && window) {
     try {
-      const ctx = window.__agClaudeUxBridge?.resolveActiveConversationContext?.(cid || '');
+      const ctx = window.__agyStudio?.resolveActiveConversationContext?.(cid || '');
       if (typeof ctx?.repoRoot === 'string' && ctx.repoRoot.trim()) {
         return ctx.repoRoot.trim();
       }

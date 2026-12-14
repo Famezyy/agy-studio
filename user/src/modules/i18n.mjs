@@ -44,7 +44,6 @@ export function createI18nModule(rt) {
   const UX_I18N_MAX_DIRTY_ROOTS = 256;
   const UX_I18N_SYNC_BURST_BUDGET = 2;
   const UX_I18N_SYNC_MAX_ROOTS = 8;
-  let uxI18nObserver = null;
   let uxI18nFlushTimer = 0;
   let uxI18nFlushRaf = 0;
   let uxI18nLastFlushTs = 0;
@@ -608,11 +607,6 @@ export function createI18nModule(rt) {
       }
       if (!covered) uxTranslateSubtree(r);
     }
-    if (uxI18nObserver) {
-      try {
-        uxI18nObserver.takeRecords();
-      } catch {}
-    }
   }
 
   function scheduleUxI18nFlush() {
@@ -634,12 +628,6 @@ export function createI18nModule(rt) {
   }
 
   function stopUxI18nObserver() {
-    if (uxI18nObserver) {
-      try {
-        uxI18nObserver.disconnect();
-      } catch {}
-      uxI18nObserver = null;
-    }
     disconnectLegacyI18nObserver();
     if (uxI18nFlushRaf) {
       if (typeof cancelAnimationFrame === 'function') {
@@ -672,62 +660,59 @@ export function createI18nModule(rt) {
     if (document.body) {
       disconnectLegacyI18nObserver();
       uxTranslateSubtree(document.body);
-      if (!uxI18nObserver && typeof MutationObserver !== 'undefined') {
-        uxI18nObserver = new MutationObserver((mutations) => {
-          if (rtState.disposed || !FEAT.i18n) return;
-          let addedAny = false;
-          const enqueue = (node, allowFormAttr = false) => {
-            if (!node || uxI18nDirtyRoots.has(node)) return;
-            if (allowFormAttr && node.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(node.tagName)) {
-              if (!hasTranslatableAttr(node) || hasCommonExcludedInChain(node.parentElement)) return;
-            } else if (isFastI18nIgnored(node)) {
-              return;
-            }
-            if (uxI18nDirtyRoots.size >= UX_I18N_MAX_DIRTY_ROOTS) return;
-            uxI18nDirtyRoots.add(node);
-            addedAny = true;
-          };
-          for (const m of mutations) {
-            if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-              enqueue(m.target, true);
-              continue;
-            }
-            if (m.target && isFastI18nIgnored(m.target)) continue;
-            if (m.type === 'characterData' && m.target) {
-              enqueue(m.target);
-            } else if (m.type === 'childList') {
-              for (const n of m.addedNodes) {
-                if (n.nodeType === 1 || n.nodeType === 3) enqueue(n, n.nodeType === 1);
-              }
-            }
-          }
-          if (!addedAny) return;
-          const now = Date.now();
-          if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) {
-            uxI18nBurstWindowTs = now;
-            uxI18nBurstCount = 0;
-          }
-          if (
-            !uxI18nFlushRaf &&
-            !uxI18nFlushTimer &&
-            uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
-            uxI18nDirtyRoots.size <= UX_I18N_SYNC_MAX_ROOTS
-          ) {
-            uxI18nBurstCount += 1;
-            flushUxI18nDirtyRoots();
-            return;
-          }
-          scheduleUxI18nFlush();
-        });
-        uxI18nObserver.observe(document.body, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: ['title', 'placeholder', 'aria-label']
-        });
+    }
+  }
+
+  function handleMutations(mutations) {
+    if (rtState.disposed || !FEAT.i18n) return;
+    let addedAny = false;
+    const enqueue = (node, allowFormAttr = false) => {
+      if (!node || uxI18nDirtyRoots.has(node)) return;
+      if (allowFormAttr && node.nodeType === 1 && UX_I18N_TEXT_ONLY_TAGS.has(node.tagName)) {
+        if (!hasTranslatableAttr(node) || hasCommonExcludedInChain(node.parentElement)) return;
+      } else if (isFastI18nIgnored(node)) {
+        return;
+      }
+      if (uxI18nDirtyRoots.size >= UX_I18N_MAX_DIRTY_ROOTS) return;
+      uxI18nDirtyRoots.add(node);
+      addedAny = true;
+    };
+    for (const m of mutations) {
+      if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
+        const attr = m.attributeName;
+        if (UX_I18N_ATTR_NAMES.includes(attr) &&
+            m.target.getAttribute('data-ag-orig-' + attr + '-last') !== m.target.getAttribute(attr)) {
+          enqueue(m.target, true);
+        }
+        continue;
+      }
+      if (m.target && isFastI18nIgnored(m.target)) continue;
+      if (m.type === 'characterData' && m.target) {
+        // A deferred translation writes its own mutation records after the observer callback.
+        if (window.__ag_orig_text_map?.get(m.target)?.lastVal !== m.target.nodeValue) enqueue(m.target);
+      } else if (m.type === 'childList') {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 || n.nodeType === 3) enqueue(n, n.nodeType === 1);
+        }
       }
     }
+    if (!addedAny) return;
+    const now = Date.now();
+    if (now - uxI18nBurstWindowTs >= UX_I18N_MIN_FLUSH_GAP_MS) {
+      uxI18nBurstWindowTs = now;
+      uxI18nBurstCount = 0;
+    }
+    if (
+      !uxI18nFlushRaf &&
+      !uxI18nFlushTimer &&
+      uxI18nBurstCount < UX_I18N_SYNC_BURST_BUDGET &&
+      uxI18nDirtyRoots.size <= UX_I18N_SYNC_MAX_ROOTS
+    ) {
+      uxI18nBurstCount += 1;
+      flushUxI18nDirtyRoots();
+      return;
+    }
+    scheduleUxI18nFlush();
   }
 
   /* ---- Native Electron NSMenu Context Menu Localization (e.g., Pinned Conversations) ---- */
@@ -896,6 +881,7 @@ export function createI18nModule(rt) {
   return {
     uxTranslateSubtree,
     applyUiI18nState,
+    handleMutations,
     stopUxI18nObserver,
     dispose,
   };

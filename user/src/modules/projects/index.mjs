@@ -373,7 +373,7 @@ export function createProjectsModule(rt, modelApi) {
       pState.projectsViewEl.setAttribute('data-open', 'false');
     }
     emitProjectsEvent('agy:projects-rendered');
-    if (typeof window !== 'undefined') window.__agyMagaKernel?.markDirty?.(['composer'], false);
+    rt.scheduleSync?.(['composer'], false);
     updateProjectsNavActiveVisual();
     convTopbar.sync();
   }
@@ -1050,8 +1050,8 @@ export function createProjectsModule(rt, modelApi) {
     buildDetailFiles: workspaceUi.buildDetailFiles,
     buildDetailScheduled: workspaceUi.buildDetailScheduled,
     buildFolderMenu: workspaceUi.buildFolderMenu,
-    openRecentRowMenu: (...args) => ctx.hooks.openRecentRowMenu?.(...args),
-    mutateRecentConversationAnnotation: (...args) => ctx.hooks.mutateRecentConversationAnnotation?.(...args),
+    openRecentRowMenu: (...args) => rt.sidebarRecents?.openRecentRowMenu?.(...args),
+    mutateRecentConversationAnnotation: (...args) => rt.sidebarRecents?.mutateRecentConversationAnnotation?.(...args),
     findSidebarBindings: ctx.findSidebarBindings,
     renderProjectsView,
     enterProjectWorkspace,
@@ -1084,7 +1084,7 @@ export function createProjectsModule(rt, modelApi) {
           renderProjectTasksModal();
         }
         emitProjectsEvent('agy:projects-rendered');
-        if (typeof window !== 'undefined') window.__agyMagaKernel?.markDirty?.(['composer'], false);
+        rt.scheduleSync?.(['composer'], false);
         return;
       }
       pState.activeProjectId = null;
@@ -1175,7 +1175,7 @@ export function createProjectsModule(rt, modelApi) {
       });
     });
     emitProjectsEvent('agy:projects-rendered');
-    if (typeof window !== 'undefined') window.__agyMagaKernel?.markDirty?.(['composer'], false);
+    rt.scheduleSync?.(['composer'], false);
   }
 
 
@@ -1414,7 +1414,7 @@ export function createProjectsModule(rt, modelApi) {
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
   });
 
-  const handoffLaunch = createHandoffLaunchHelper({ rtState, hooks: ctx.hooks, modelApi, activeReactFiber, getActiveCascadeId, decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject });
+  const handoffLaunch = createHandoffLaunchHelper({ rtState, setComposerText: ctx.setComposerText, modelApi, activeReactFiber, getActiveCascadeId, decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject });
 
   function dispose() {
     pState.projectComposerDrafts.clear();
@@ -1460,6 +1460,7 @@ export function createProjectsModule(rt, modelApi) {
     refreshProjectsViewIfOpen,
     ensureSharedModalEscBound,
     closeProjectsModal,
+    loadConvWorktreeMap: worktreeUi.loadConvWorktreeMap,
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
     ...handoffLaunch,
     dispose,

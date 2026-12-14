@@ -5,10 +5,10 @@ import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { h, setChildren, iconFolder16, iconPlus16 } from '../core/dom-svg.mjs';
 
 export function createCustomizationsModule(rt) {
-  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, state: rtState, hooks } = rt;
-  const ensureSharedModalEscBound = (...args) => hooks.ensureSharedModalEscBound?.(...args);
-  const closeProjectsModal = (...args) => hooks.closeProjectsModal?.(...args);
-  const invalidateOverviewSnapshotCache = (...args) => hooks.invalidateOverviewSnapshotCache?.(...args);
+  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, state: rtState } = rt;
+  const ensureSharedModalEscBound = (...args) => rt.projects?.ensureSharedModalEscBound?.(...args);
+  const closeProjectsModal = (...args) => rt.projects?.closeProjectsModal?.(...args);
+  const invalidateOverviewSnapshotCache = (...args) => rt.overviewPanel?.invalidateOverviewSnapshotCache?.(...args);
 
   /* ==========================================================================
    * 10. Claude-Style Customizations Enhancement (`claudeUxCustomizations`)

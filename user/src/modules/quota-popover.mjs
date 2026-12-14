@@ -154,11 +154,7 @@ export function createQuotaPopoverController(rt, deps) {
         if (!handoffBtn.disabled) {
           const cid = handoffBtn.getAttribute('data-ag-qp-cid') || getActiveCascadeId() || '';
           closeQuotaPopover();
-          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-            try {
-              window.dispatchEvent(new CustomEvent('agy:continue-in-new-chat', { detail: { cid } }));
-            } catch {}
-          }
+          if (cid) void rt.anchors?.executeHandoff({ cid });
         }
         return;
       }
@@ -218,21 +214,7 @@ export function createQuotaPopoverController(rt, deps) {
   }
 
   function getQuotaDisplayMode() {
-    try {
-      const attr =
-        typeof document === 'object' && document?.documentElement
-          ? document.documentElement.getAttribute('data-agy-quota-display')
-          : null;
-      if (attr === 'remaining' || attr === 'used') return attr;
-      if (typeof localStorage === 'object' && localStorage) {
-        const raw = localStorage.getItem('agy_studio_prefs_cache_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.quotaDisplayMode === 'remaining') return 'remaining';
-        }
-      }
-    } catch {}
-    return 'used';
+    return rtState.quotaDisplayMode || 'used';
   }
 
   function formatQuotaUsedPctStr(val) {
@@ -554,9 +536,7 @@ export function createQuotaPopoverController(rt, deps) {
       h('div', { className: 'ag-qp-group-list' }, quotaRowNodes)
     );
     if (!skipPosition) applyQuotaPopoverPos(pop, prePos);
-    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      try { window.dispatchEvent(new CustomEvent('agy:quota-popover-rendered')); } catch {}
-    }
+    rt.scheduleSync?.('composer', true);
   }
 
   function openQuotaPopover() {
@@ -795,13 +775,7 @@ export function createQuotaPopoverController(rt, deps) {
       }, 120);
     }
 
-    if (newlyInserted && typeof window.__ag_ensure_metrics_pill_fn === 'function') {
-      frame(() => {
-        if (typeof window.__ag_ensure_metrics_pill_fn === 'function') {
-          window.__ag_ensure_metrics_pill_fn(true);
-        }
-      });
-    }
+    if (newlyInserted) frame(() => rt.metrics?.ensurePill(true));
   }
 
   function clearLoadingHold() {
@@ -840,7 +814,6 @@ export function createQuotaPopoverController(rt, deps) {
   document.addEventListener('pointerdown', onOutsidePopoverPointerDown, true);
   document.addEventListener('keydown', onPopoverKeyDown, true);
   window.addEventListener('resize', onWindowResizePopover);
-  window.addEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
 
   function dispose() {
     cancelLater(quotaHoldTimer);
@@ -849,11 +822,11 @@ export function createQuotaPopoverController(rt, deps) {
     document.removeEventListener('pointerdown', onOutsidePopoverPointerDown, true);
     document.removeEventListener('keydown', onPopoverKeyDown, true);
     window.removeEventListener('resize', onWindowResizePopover);
-    window.removeEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
     document.querySelectorAll('#ag-claude-ctx-ring, #ag-claude-quota-popover').forEach((el) => el.remove());
   }
 
   return {
+    onQuotaDisplayModeChanged,
     formatResetLabel,
     localizeGroupShortName,
     detectDefaultGroupIndex,

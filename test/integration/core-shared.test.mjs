@@ -696,7 +696,7 @@ test('compact-controller detects trajectorySlice & DOM compact states, enforces 
           manualCompactPending: { cascadeId: '', startedAt: 0 },
           quotaPopoverOpen: false,
         },
-        hooks: { composerHasExistingDraft: () => false },
+        inlineUndo: { composerHasExistingDraft: () => false },
       },
       { fmtCompactTokens: (n) => `${(n / 1000).toFixed(1)}k`, onRingVisuals: () => { ringCalls += 1; } }
     );

@@ -118,6 +118,8 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     doc.querySelector('.ag-proj-card').click();
 
     /* #1 UI: Immediately open Working guidelines (falls back to Instructions modal when Studio Settings absent) BEFORE context cache resolves, edit, and click Save */
+    const settings = window.__agyStudio.settings, openDrawer = settings.openDrawer;
+    settings.openDrawer = undefined;
     doc.querySelector('[data-ag-pd-open-guidelines]').click();
     const instBox = doc.getElementById('ag-pm-instructions');
     instBox.value = 'New instructions while loading';
@@ -136,10 +138,10 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
 
     /* Working guidelines header button delegates to Studio Settings Working guidelines drawer when present */
     const openedGuidelines = [];
-    window.__agyStudioSettings = { openDrawer: (tab) => { openedGuidelines.push(tab); return true; } };
+    settings.openDrawer = (tab) => { openedGuidelines.push(tab); return true; };
     doc.querySelector('[data-ag-pd-open-guidelines]').click();
     assert.deepEqual(openedGuidelines, ['working-guidelines'], 'Working guidelines trigger opens Studio Settings drawer');
-    delete window.__agyStudioSettings;
+    settings.openDrawer = openDrawer;
 
     /* #12: Type unsent chat draft -> click folder dropdown -> draft & Send button stay intact */
     const comp = doc.getElementById('ag-pd-composer-input');

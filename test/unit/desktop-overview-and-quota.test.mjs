@@ -32,6 +32,7 @@ test('[Audit #6 & #15 & R2-#4] early pre-body injection mounts full UI once body
   const runtimeSrc = fs.readFileSync(path.join(REPO, 'core', 'runtime.js'), 'utf8');
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
 
+  const { prepareRuntimeTemplate } = await import('../../core/daemon/prefs-bundle.mjs');
   const runRuntime = (win, bootOverrides = {}) => {
     const payload = {
       version: 'anti-claude-test',
@@ -43,11 +44,10 @@ test('[Audit #6 & #15 & R2-#4] early pre-body injection mounts full UI once body
       darkThemeVars: {},
       cssText: '/* base */',
       customCss: '/* === BEGIN AGY-STUDIO-CSS === */\n:root { --ag-studio-css-ready: 1; }\n/* === END AGY-STUDIO-CSS === */',
-      customJs: customJsSrc,
       dict: {},
       ...bootOverrides
     };
-    const script = runtimeSrc.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(payload)});`);
+    const script = prepareRuntimeTemplate(runtimeSrc, customJsSrc).replace('__AG_BOOT_PAYLOAD__', () => JSON.stringify(payload));
     return win.eval(script);
   };
 
@@ -406,7 +406,7 @@ test('[Audit-2026-11-21 · Pill & Checklists] pill restore preserves streamed su
       const fol = codeEl.nextSibling;
       assert.equal(fol.nodeValue, '\u2060，开头');
       fol.nodeValue = '\u2060，开头之后流式追加了很长一段重要内容';
-      window.__agClaudeUxDispose();
+      window.__agyStudio.dispose();
       assert.equal(
         fol.nodeValue,
         ' ，开头之后流式追加了很长一段重要内容',
@@ -577,9 +577,6 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     return { ok: true };
   };
 
-  window.__ag_render_metrics = (payload) => {
-    window.__ag_last_metrics = payload;
-  };
   window.ctx = {
     modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true },
     onCleanup: () => {}
@@ -587,7 +584,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   window.eval(customJsSrc);
 
   try {
-    window.__ag_render_metrics({
+    window.__agyStudio.renderMetrics({
       cascadeId: cid,
       hasData: true,
       inlineHtml: '<span>120 tok/s</span>',
@@ -659,7 +656,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     assert.match(boxesAfterSwitch[0]?.querySelector('.ag-ov-qpct')?.textContent || '', /20% used/);
     assert.match(boxesAfterSwitch[1]?.querySelector('.ag-ov-qtitle')?.textContent || '', /Gemini/, 'Gemini remains promoted as full quota box when Claude is active');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
     assert.equal(doc.getElementById('ag-claude-ov-sections'), null, 'teardown removes overview sections cleanly');
     assert.equal(panel.hasAttribute('data-ag-ov-enhanced'), false, 'teardown removes enhanced marker');
     assert.equal(doc.querySelector('[data-ag-ov-native-artifact]'), null, 'teardown removes artifact marker');
@@ -714,7 +711,7 @@ test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, 
         </div>
       </div>
     </body></html>`,
-    { runScripts: 'outside-only', url: 'https://127.0.0.1:61999/' }
+    { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://127.0.0.1:61999/' }
   );
   const { window } = dom;
   const doc = window.document;
@@ -779,7 +776,7 @@ test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, 
     assert.equal(doc.getElementById('plan-lbl').textContent, '当前方案：Google AI Ultra');
     assert.equal(doc.getElementById('bd-btn').textContent, '展开 57 项明细');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
   } finally {
     window.close();
   }
@@ -826,17 +823,17 @@ test('[Mendel Whitelist · Orchestrator Executor BaseIds] exposes orchestrator-m
   window.eval(customJsSrc);
 
   try {
-    assert.ok(window.__agClaudeUxBridge, '__agClaudeUxBridge available');
-    assert.equal(window.__agClaudeUxBridge.getExecutorBaseIds(), null);
+    assert.ok(window.__agyStudio, '__agyStudio available');
+    assert.equal(window.__agyStudio.getExecutorBaseIds(), null);
     assert.equal(mendelCalls, 1, 'fetches official orchestrator-model-roles directly from root fiber lsClient');
     await new Promise((r) => setTimeout(r, 30));
     assert.deepStrictEqual(
-      Array.from(window.__agClaudeUxBridge.getExecutorBaseIds() || []),
+      Array.from(window.__agyStudio.getExecutorBaseIds() || []),
       ['gemini-4-hydrogen', 'claude-sonnet-5-5']
     );
 
-    window.__agClaudeUxDispose();
-    assert.equal(window.__agClaudeUxBridge, null, 'clears __agClaudeUxBridge on dispose');
+    window.__agyStudio.dispose();
+    assert.equal(window.__agyStudio, null, 'clears __agyStudio on dispose');
   } finally {
     window.close();
   }
@@ -959,7 +956,7 @@ test('[Native Context Menu i18n & Clean Project Cards] localizes macOS native sh
     assert.equal(capturedPayloads.length, 1);
 
     /* 3. After dispose, listener is cleanly removed */
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
     const afterEv = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
     pinnedRow.dispatchEvent(afterEv);
     assert.equal(afterEv.defaultPrevented, false, 'dispose detaches contextmenu capture listener');
@@ -989,7 +986,7 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
         </aside>
       </div>
     </body></html>`,
-    { runScripts: 'outside-only', url: `https://127.0.0.1:61999/c/${cid}` }
+    { runScripts: 'outside-only', pretendToBeVisual: true, url: `https://127.0.0.1:61999/c/${cid}` }
   );
   const { window } = dom;
   const doc = window.document;
@@ -1025,9 +1022,6 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
     return: null
   };
 
-  window.__ag_render_metrics = (payload) => {
-    window.__ag_last_metrics = payload;
-  };
   window.__agProjectCall = async () => ({ ok: true, workspace: null, rules: [], skills: { total: 0, items: [] }, agents: { total: 0, items: [] }, connectors: [] });
   window.ctx = {
     modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true },
@@ -1048,14 +1042,14 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
       lastCacheRate: 97, sessionCacheRate: 92, turns: 10, calls, totalThink: 50000, totalResp: 80000, totalOut: 130000,
       childCount: 0, childCalls: 0, children: []
     });
-    window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>90 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(10) });
+    window.__agyStudio.renderMetrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>90 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(10) });
 
     /* Advance clock cooldown via manual reset simulation: a new model API call finishes and consumes quota */
     liveRem5h = 0.716; // 28.4% used
     liveRemWk = 0.88;  // 12% used
     const beforeCalls = callsLog.length;
     /* Wait briefly then emit incremented stats.calls (10 -> 11) */
-    window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>95 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(11) });
+    window.__agyStudio.renderMetrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>95 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(11) });
 
     /* Wait past the 4.5s anti-burst floor? Wait: in unit test let's verify timer fires within ~4.6s OR let's check minGapMs! */
     await waitFor(() => callsLog.length > beforeCalls, { timeout: 6500, label: 'auto quota refresh' });
@@ -1064,7 +1058,7 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
     assert.match(sec.textContent || '', /28\.4% used/, 'Overview quota automatically updates to 28.4% without clicking refresh');
     assert.match(sec.textContent || '', /12% used/, 'exact .0 percentage renders cleanly as 12%');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
   } finally {
     window.close();
   }
@@ -1148,7 +1142,7 @@ test('[Windows Projects Overlay] skips full-width top menu bar .bg-sidebar, trac
     roCb?.();
     assert.equal(view.style.left, '0px', 'sliver <= 8px snaps cleanly to 0px');
     assert.equal(view.getAttribute('data-sidebar-collapsed'), 'true');
-    window.__agClaudeUxDispose?.();
+    window.__agyStudio?.dispose();
   } finally {
     window.close();
   }

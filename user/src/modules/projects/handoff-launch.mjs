@@ -303,7 +303,7 @@ function extractSummarySearchText(sum) {
 export function createHandoffLaunchHelper(deps) {
   const {
     rtState,
-    hooks,
+    setComposerText,
     modelApi = null,
     activeReactFiber,
     getActiveCascadeId,
@@ -474,8 +474,8 @@ export function createHandoffLaunchHelper(deps) {
             .trim();
           if (!curText) {
             const ctx = findInputContextOnBox(box);
-            if (ctx && typeof hooks?.setComposerText === 'function') {
-              hooks.setComposerText(ctx, savedDraft);
+            if (ctx && typeof setComposerText === 'function') {
+              setComposerText(ctx, savedDraft);
             } else {
               editor.textContent = savedDraft;
             }

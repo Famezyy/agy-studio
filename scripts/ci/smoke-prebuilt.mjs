@@ -46,6 +46,11 @@ export function assertPrebuiltDaemonAssets(prebuiltRoot, sourceRoot = REPO_ROOT)
 }
 
 export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
+  const desktop = readFileSync(path.join(prebuiltRoot, 'user', 'custom.js'), 'utf8');
+  if (!desktop.includes('__agyStudio') || !desktop.includes('studio-settings') ||
+      readFileSync(path.join(prebuiltRoot, 'studio/prebuilt/studio-entry.js'), 'utf8').trim() !== '// Desktop entry is user/custom.js') {
+    throw new Error('Expected one prebuilt desktop bundle');
+  }
   const bundles = HOOK_CORE_OUTPUTS;
   if (bundles.length !== 5) throw new Error(`Expected five generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);

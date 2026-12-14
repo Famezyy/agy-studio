@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
-import { createStudioSettingsRuntime } from '../../studio/modules/studio-settings.mjs';
+import { createSettingsHostModule, createStudioSettingsRuntime } from '../../studio/modules/studio-settings.mjs';
 import {
   handleRemoteSettingsClick,
   handleRemoteSettingsInput,
@@ -19,7 +19,6 @@ import {
 import { renderL3AutoCompact, renderL3OpusGate } from '../../studio/modules/settings/views-autonomy.mjs';
 import { renderL2Workspace } from '../../studio/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
-import { createSettingsHostModule } from '../../user/src/modules/settings-host.mjs';
 
 const GLOBALS = ['window', 'document', 'location', 'localStorage', 'navigator', 'CustomEvent', 'MouseEvent', 'KeyboardEvent', 'Element', 'HTMLElement'];
 

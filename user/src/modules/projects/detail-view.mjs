@@ -339,7 +339,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
   }
 
   function openWorkingGuidelines(project) {
-    const settingsApi = typeof window !== 'undefined' ? window.__agyStudioSettings : null;
+    const settingsApi = typeof window !== 'undefined' ? window.__agyStudio?.settings : null;
     if (typeof settingsApi?.openDrawer === 'function') {
       let opened = false;
       try {

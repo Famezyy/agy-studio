@@ -16,8 +16,7 @@ import {
 } from '../../core/dom-svg.mjs';
 
 export function createProjectSharedContext(rt, modelApi) {
-  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, state: rtState, frame, later, escapeHtml, setLeafText, syncAttrTargetSet, hooks } = rt;
-  const getSidebarHook = (name) => (...args) => hooks[name]?.(...args);
+  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, state: rtState, frame, later, escapeHtml, setLeafText, syncAttrTargetSet } = rt;
 
   const ICONS = {
     SVG_CLAUDE_PROJECTS_ICON: (doc) =>
@@ -230,32 +229,32 @@ export function createProjectSharedContext(rt, modelApi) {
     escapeHtml,
     setLeafText,
     syncAttrTargetSet,
-    hooks,
+    setComposerText: rt.inlineUndo?.setComposerText,
     modelApi,
     ICONS,
     pState,
     pHooks,
-    activeReactFiber: (...args) => hooks.activeReactFiber?.(...args),
-    getActiveCascadeId: (...args) => hooks.getActiveCascadeId?.(...args) || '',
-    syncSidebarHideNativeProjects: (...args) => hooks.syncSidebarHideNativeProjects?.(...args),
-    syncCustomizationsEnhancement: (...args) => hooks.syncCustomizationsEnhancement?.(...args),
-    teardownCustomizationsEnhancement: (...args) => hooks.teardownCustomizationsEnhancement?.(...args),
-    invalidateOverviewSnapshotCache: (...args) => hooks.invalidateOverviewSnapshotCache?.(...args),
-    isSidebarVisibleSummary: getSidebarHook('isSidebarVisibleSummary'),
-    isSummaryPinned: getSidebarHook('isSummaryPinned'),
-    classifySidebarConversation: getSidebarHook('classifySidebarConversation'),
-    formatRunningStatusTooltip: getSidebarHook('formatRunningStatusTooltip'),
-    formatRunningPillText: getSidebarHook('formatRunningPillText'),
-    formatRunningBreakdownTooltip: getSidebarHook('formatRunningBreakdownTooltip'),
-    pickDominantRunningSubkind: getSidebarHook('pickDominantRunningSubkind'),
-    protoSeconds: getSidebarHook('protoSeconds'),
-    findSidebarBindings: getSidebarHook('findSidebarBindings'),
-    scheduleSidebarSync: getSidebarHook('scheduleSidebarSync'),
-    closeRecentRowMenu: getSidebarHook('closeRecentRowMenu'),
-    navigateSidebarConversation: getSidebarHook('navigateSidebarConversation'),
-    hasDroppedContextPayload: getSidebarHook('hasDroppedContextPayload'),
-    extractDroppedContextMentions: getSidebarHook('extractDroppedContextMentions'),
-    attachConversationDragTransfer: getSidebarHook('attachConversationDragTransfer'),
-    attachFileDragTransfer: getSidebarHook('attachFileDragTransfer'),
+    activeReactFiber: (...args) => rt.inlineUndo?.activeReactFiber?.(...args),
+    getActiveCascadeId: (...args) => rt.metricsQuota?.getActiveCascadeId?.(...args) || '',
+    syncSidebarHideNativeProjects: (...args) => rt.sidebarRecents?.syncSidebarHideNativeProjects?.(...args),
+    syncCustomizationsEnhancement: (...args) => rt.customizations?.syncCustomizationsEnhancement?.(...args),
+    teardownCustomizationsEnhancement: (...args) => rt.customizations?.teardownCustomizationsEnhancement?.(...args),
+    invalidateOverviewSnapshotCache: (...args) => rt.overviewPanel?.invalidateOverviewSnapshotCache?.(...args),
+    isSidebarVisibleSummary: rt.sidebarRecents?.isSidebarVisibleSummary,
+    isSummaryPinned: rt.sidebarRecents?.isSummaryPinned,
+    classifySidebarConversation: rt.sidebarRecents?.classifySidebarConversation,
+    formatRunningStatusTooltip: rt.sidebarRecents?.formatRunningStatusTooltip,
+    formatRunningPillText: rt.sidebarRecents?.formatRunningPillText,
+    formatRunningBreakdownTooltip: rt.sidebarRecents?.formatRunningBreakdownTooltip,
+    pickDominantRunningSubkind: rt.sidebarRecents?.pickDominantRunningSubkind,
+    protoSeconds: rt.sidebarRecents?.protoSeconds,
+    findSidebarBindings: rt.sidebarRecents?.findSidebarBindings,
+    scheduleSidebarSync: rt.sidebarRecents?.scheduleSidebarSync,
+    closeRecentRowMenu: rt.sidebarRecents?.closeRecentRowMenu,
+    navigateSidebarConversation: rt.sidebarRecents?.navigateSidebarConversation,
+    hasDroppedContextPayload: rt.sidebarRecents?.hasDroppedContextPayload,
+    extractDroppedContextMentions: rt.sidebarRecents?.extractDroppedContextMentions,
+    attachConversationDragTransfer: rt.sidebarRecents?.attachConversationDragTransfer,
+    attachFileDragTransfer: rt.sidebarRecents?.attachFileDragTransfer,
   };
 }

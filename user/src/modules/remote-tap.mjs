@@ -681,15 +681,15 @@ export function createRemoteTapModule(rt, modelApi = null) {
         agentStream: Boolean(lsClient && typeof lsClient.createAgentStateProviderForConvo === 'function'),
         sendMessage: Boolean(lsClient && typeof lsClient.sendUserCascadeMessage === 'function'),
         createConversation: Boolean(
-          typeof rt?.hooks?.startNewChatInProjectById === 'function' ||
-            (typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.startNewChatInProjectById === 'function')
+          typeof rt.projects?.startNewChatInProjectById === 'function' ||
+            (typeof window !== 'undefined' && typeof window.__agyStudio?.startNewChatInProjectById === 'function')
         ),
         cancel: Boolean(lsClient && typeof lsClient.cancelCascadeInvocation === 'function'),
         approval: Boolean(lsClient && typeof lsClient.handleCascadeUserInteraction === 'function'),
         compact: Boolean(
           (lsClient && typeof lsClient.sendUserCascadeMessage === 'function') ||
             (typeof window !== 'undefined' &&
-              typeof window.__agClaudeUxBridge?.triggerConversationCompact === 'function')
+              typeof (rt.metricsQuota ?? window.__agyStudio)?.triggerConversationCompact === 'function')
         ),
         modelSelect: Boolean(store && typeof store.dispatch === 'function'),
         imageAttachments: Boolean(lsClient && typeof lsClient.sendUserCascadeMessage === 'function'),

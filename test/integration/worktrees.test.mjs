@@ -753,8 +753,8 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
       escapeHtml,
       setLeafText: (el, txt) => { if (el) el.textContent = txt; },
       syncAttrTargetSet: () => {},
-      hooks: {
-        activeReactFiber: () => null,
+      inlineUndo: { activeReactFiber: () => null },
+      sidebarRecents: {
         findSidebarBindings: () => ({
           store: { getState: () => mockState, dispatch: () => {}, subscribe: () => () => {} },
           router: { state: { location: routerLoc }, navigate: () => {} },
@@ -1012,9 +1012,8 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
       }
       return { ok: true };
     };
-    bw.__ag_render_metrics = () => {};
     bw.eval(built.code);
-    bw.__ag_render_metrics({ cascadeId: cidOvA, hasData: false, inlineHtml: '', tooltipHtml: '' });
+    bw.__agyStudio.renderMetrics({ cascadeId: cidOvA, hasData: false, inlineHtml: '', tooltipHtml: '' });
     await settle(60);
 
     // 1. Overview shows worktree `wt` badge, worktree path, and keeps AGENTS.md edit button on main repo
@@ -1027,7 +1026,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
 
     // Cache isolation per (dirPath, cid): navigating to cidOvB sends a fresh studio.overview.get with cidOvB
     bw.history.pushState(null, '', `/c/${cidOvB}`);
-    bw.__ag_render_metrics({ cascadeId: cidOvB, hasData: false, inlineHtml: '', tooltipHtml: '' });
+    bw.__agyStudio.renderMetrics({ cascadeId: cidOvB, hasData: false, inlineHtml: '', tooltipHtml: '' });
     await settle(60);
     assert.ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvA));
     assert.ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvB));
@@ -1044,7 +1043,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     assert.doesNotMatch(rowB.getAttribute('title') || '', /Worktree:/);
     assert.equal(ovCalls.filter((c) => c.action === 'git.worktreeBindings.get').length <= 1, true, 'zero per-row worktree RPCs');
 
-    bw.__agClaudeUxDispose?.();
+    bw.__agyStudio?.dispose();
   } finally {
     domB.window.close();
   }

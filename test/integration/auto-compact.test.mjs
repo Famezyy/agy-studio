@@ -692,7 +692,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
     let compactStatus = 'idle';
     let triggerCalls = 0;
 
-    window.__agClaudeUxBridge = {
+    window.__agyStudio = {
       detectCompactStatus: () => compactStatus,
       triggerConversationCompact: async (opts) => {
         triggerCalls += 1;
@@ -875,12 +875,12 @@ test('user/custom.js bridge triggerConversationCompact protects live drafts and 
       return: null,
     };
 
-    assert.equal(typeof window.__agClaudeUxBridge?.triggerConversationCompact, 'function');
-    assert.equal(typeof window.__agClaudeUxBridge?.detectCompactStatus, 'function');
+    assert.equal(typeof window.__agyStudio?.triggerConversationCompact, 'function');
+    assert.equal(typeof window.__agyStudio?.detectCompactStatus, 'function');
 
     // Wrong expectedCid rejected
     assert.equal(
-      await window.__agClaudeUxBridge.triggerConversationCompact({
+      await window.__agyStudio.triggerConversationCompact({
         expectedCid: '00000000-0000-4000-8000-000000000000',
         requireEmptyDraft: true,
       }),
@@ -891,7 +891,7 @@ test('user/custom.js bridge triggerConversationCompact protects live drafts and 
     const ed = box.querySelector('[data-lexical-editor="true"]');
     ed.textContent = 'keep my draft!';
     assert.equal(
-      await window.__agClaudeUxBridge.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true }),
+      await window.__agyStudio.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true }),
       false
     );
     assert.equal(submitted.length, 0);
@@ -899,7 +899,7 @@ test('user/custom.js bridge triggerConversationCompact protects live drafts and 
     // Empty draft submits plain '/compact ' (trailing ' ')
     ed.textContent = '';
     assert.equal(
-      await window.__agClaudeUxBridge.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true }),
+      await window.__agyStudio.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true }),
       true
     );
     assert.equal(submitted.length, 1);
@@ -912,7 +912,7 @@ test('user/custom.js bridge triggerConversationCompact protects live drafts and 
 
 test('buildStudioBundle compiles Auto-Compact runtime & settings L3 without :has() CSS', async () => {
   const bundle = await buildStudioBundle();
-  assert.match(bundle.jsBlock, /createAutoCompactRuntime/);
+  assert.ok(bundle.jsBlock.includes('auto-compact') && bundle.jsBlock.includes('triggerConversationCompact'));
   assert.match(bundle.jsBlock, /stream-auto-compact/);
 });
 
@@ -1008,7 +1008,7 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
       let activeReq = { schema: 1, id: 'req_stale_id', cid: 'conv-p2-ui', kind: 'long_timer', ctxPct: 60, ts: Date.now() };
       let triggerCount = 0;
 
-      window.__agClaudeUxBridge = {
+      window.__agyStudio = {
         detectCompactStatus: () => 'idle',
         triggerConversationCompact: async () => {
           triggerCount += 1;
@@ -1086,7 +1086,7 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
         },
         return: null,
       };
-      const ok = await w.__agClaudeUxBridge.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true });
+      const ok = await w.__agyStudio.triggerConversationCompact({ expectedCid: testCid, requireEmptyDraft: true });
       assert.equal(ok, false);
       assert.equal(ed.textContent, '', 'missing ref.submit must not pollute composer text');
     } finally {
@@ -1506,7 +1506,7 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
     let currentRequest = null;
 
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });
-    window.__agClaudeUxBridge = {
+    window.__agyStudio = {
       detectCompactStatus: () => 'idle',
       triggerConversationCompact: async () => {
         triggerCalls += 1;
@@ -1603,7 +1603,7 @@ test('foreground auto-compact unblocks during timer waits, re-polls after 8s blo
       request: { schema: 2, id: 'req_timer_1', cid, kind: 'long_timer', ctxPct: 63, ts: Date.now() },
     };
 
-    window.__agClaudeUxBridge = {
+    window.__agyStudio = {
       detectCompactStatus: () => 'idle',
       triggerConversationCompact: async () => {
         triggerCalls += 1;

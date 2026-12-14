@@ -51,7 +51,7 @@ test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-h
     import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'inline-undo.mjs')).href),
     import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'mentions-media.mjs')).href),
     import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'customizations.mjs')).href),
-    import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'settings-host.mjs')).href),
+    import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs')).href),
     import(pathToFileURL(path.join(REPO, 'user', 'src', 'core', 'dom-svg.mjs')).href),
   ]);
 
@@ -235,7 +235,8 @@ test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-h
     settingsHost.reconcileSettingsPanel();
     const navBtn = doc.querySelector('#ag-claude-ux-settings-nav [data-testid="settings-nav-item-ClaudeUX"]');
     assert.ok(navBtn, 'settings nav button mounted via Pure-DOM');
-    assert.equal(navBtn.textContent, 'AGY Studio Settings');
+    assert.equal(navBtn.textContent, 'AGY Studio');
+    assert.equal(navBtn.getAttribute('aria-label'), 'AGY Studio Settings');
     const sb = doc.querySelector('[data-testid="settings-sidebar"]');
     assert.ok(sb.querySelector('#ag-settings-stats-toggle svg'), 'Stats toggle chevron rendered as Pure-DOM SVG');
     assert.ok(sb.querySelectorAll('.ag-settings-subhdr-chev svg').length >= 2, 'Stats subheader chevrons rendered as Pure-DOM SVGs');
@@ -310,6 +311,9 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
       },
     });
 
+    const { createMagaKernel } = await import('../../studio/core/kernel.mjs');
+    const kernel = createMagaKernel({ onMutations: i18n.handleMutations });
+    kernel.start();
     i18n.applyUiI18nState(true);
     assert.equal(legacyDisconnected, 1, 'legacy observer disconnected on enable');
     assert.equal(doc.getElementById('b0').textContent, '设置');
@@ -373,6 +377,7 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
 
     // dispose() cancels pending timer, disconnects observer & prevents post-dispose translation
     rtState.disposed = true;
+    kernel.dispose();
     i18n.dispose();
     assert.equal(cancelledTimers.length, 1, 'dispose cancels pending flush timer');
     assert.equal(pendingTimers.size, 0);

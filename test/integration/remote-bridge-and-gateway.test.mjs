@@ -349,7 +349,7 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     let cidWaitingSteps = [];
     const sentMessages = [];
     const compactCalls = [];
-    dom.window.__agClaudeUxBridge = {
+    dom.window.__agyStudio = {
       async triggerConversationCompact(opts) {
         compactCalls.push(opts);
         if (hasDraft) return false;

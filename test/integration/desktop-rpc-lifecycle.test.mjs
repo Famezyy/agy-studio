@@ -3,6 +3,7 @@
  * token drift auto-heal, ephemeral port language persistence, and daemon security bindings.
  */
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -259,8 +260,8 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en', 'fresh disk state discards un-epoched stale localStorage');
     assert.equal(fs.existsSync(studioPrefsPath), false, 'stale un-epoched localStorage must not resurrect studio-prefs.json');
-    dom1.window.__agClaudeUxBridge.setModule('i18n', true);
-    dom1.window.__agClaudeUxBridge.setCjkScale('94.5');
+    dom1.window.__agyStudio.setModule('i18n', true);
+    dom1.window.__agyStudio.setCjkScale('94.5');
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-cjk-scale'), '94.5');
@@ -287,8 +288,8 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     navBtn.click();
     const panel = dom2.window.document.getElementById('ag-claude-ux-settings-panel');
     assert.ok(panel && !panel.hidden, 'mounts settings host panel');
-    assert.equal(dom2.window.__agClaudeUxBridge.getState().modules.i18n, true);
-    dom2.window.__agClaudeUxBridge.setModule('i18n', false);
+    assert.equal(dom2.window.__agyStudio.getState().modules.i18n, true);
+    dom2.window.__agyStudio.setModule('i18n', false);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom2.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
     assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 still never recreates ui-prefs.json on module toggle');
@@ -354,10 +355,10 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
           if (expr.includes("return 'swarm'")) {
             reply({ result: { value: 'host' } });
           } else if (expr.includes('document.getElementById("ag-custom-fonts")')) {
-            const ok = new Function('document', 'window', `return (${expr});`)(
-              { getElementById: (eid) => (eid === 'ag-custom-fonts' && simState.hasFonts ? {} : null) },
-              { __ag_custom_js_mounted: simState.customJsMounted, __ag_rpc_session_id: simState.sessionId }
-            );
+            const ok = runInNewContext(expr, {
+              document: { body: {}, getElementById: (eid) => (eid === 'ag-custom-fonts' && simState.hasFonts ? {} : null) },
+              window: { __agyStudio: { isUsingKernel: () => true }, __ag_custom_js_mounted: simState.customJsMounted, __ag_rpc_session_id: simState.sessionId },
+            });
             reply({ result: { value: Boolean(ok) } });
           } else {
             const m = expr.match(/"rpcSessionId":"([a-f0-9]+)"/i);
@@ -429,7 +430,7 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
       'readOnly attach registers zero bindings or NewDocument scripts'
     );
     assert.equal(
-      cdpCalls.some((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('__AG_BOOT_PAYLOAD__')),
+      cdpCalls.some((c) => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('function runBoot(')),
       false,
       'readOnly attach never injects or overwrites live runtime payload'
     );

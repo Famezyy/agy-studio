@@ -15,7 +15,7 @@ import {
 } from '../../core/dom-svg.mjs';
 
 export function createSidebarRecentRowMenu(rt, deps = {}) {
-  const { FEAT, L, state: rtState, frame, hooks } = rt;
+  const { FEAT, L, state: rtState, frame } = rt;
   const {
     icons = {},
     findSidebarBindings,
@@ -159,9 +159,9 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           return;
         }
         if (act === 'rename') {
-          if (cur.source === 'sbp' && typeof hooks.startSidebarProjectInlineRename === 'function') {
+          if (cur.source === 'sbp' && typeof rt.sidebarProjects?.startInlineRename === 'function') {
             closeRecentRowMenu();
-            hooks.startSidebarProjectInlineRename(cur.id);
+            rt.sidebarProjects?.startInlineRename(cur.id);
           } else {
             startRecentInlineRename(cur.id);
           }
@@ -171,7 +171,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           const cid = cur.id;
           closeRecentRowMenu();
           copyRecentText(cid).then((ok) => {
-            if (ok) hooks.showProjectsFloatingNotice?.(L('已复制对话 ID', 'Conversation ID copied'));
+            if (ok) rt.projects?.showProjectsFloatingNotice?.(L('已复制对话 ID', 'Conversation ID copied'));
           });
           return;
         }

@@ -62,7 +62,7 @@ export function createSplitSettleScheduler(onSettle, isDisposed) {
   return { schedule, clear };
 }
 
-export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120, fallbackPollMs = 15000 } = {}) {
+export function createMagaKernel({ onMutations, syncTheme, ownFallbackSel = '', minStreamSyncGapMs = 120, fallbackPollMs = 15000 } = {}) {
   const features = [];
   const immediateMutationHandlers = [];
   const dirtyTopics = new Set();
@@ -240,7 +240,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
       } else if (t.closest('[data-testid="settings-sidebar"], [role="dialog"]')) {
         topics.add('settings');
         urgent = true;
-      } else if (t.closest('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"]')) {
+      } else if (t.closest('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="planner-response-text"]')) {
         topics.add('stream');
       } else if (t.closest('aside, [data-testid="sidebar"], .bg-sidebar')) {
         topics.add('sidebar');
@@ -264,7 +264,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
   }
 
   function scheduleFlush(urgent = false, forceEdge = false) {
-    if (disposed || !started) return;
+    if (disposed || !started || (typeof document !== 'undefined' && document.hidden)) return;
     const splitCoalesce = !forceEdge && Boolean(getActiveSplitTransitionEl()) && !dirtyTopics.has('route') && !dirtyTopics.has('settings') && !dirtyTopics.has('all');
     if (urgent && !splitCoalesce) {
       pendingUrgent = true;
@@ -298,6 +298,12 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
   function flush(forceAll = false) {
     if (disposed) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    const pending = docObs?.takeRecords?.();
+    if (pending?.length) {
+      deliverRecords(pending);
+      for (const handler of immediateMutationHandlers) handler(pending);
+      forceAll = true;
+    }
     const topicsToRun = forceAll ? new Set(['all']) : new Set(dirtyTopics);
     dirtyTopics.clear();
     pendingUrgent = false;
@@ -390,8 +396,42 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     ['popstate', onNavSync],
     ['agy:route-change', onNavSync],
     ['agy:overview-rendered', () => markDirty(['overview'], true)],
-    ['agy:quota-popover-rendered', () => markDirty(['composer'], true)],
   ];
+
+  // Share the body observer with narrow attribute subscriptions. Observing style
+  // on the entire host tree would turn every animation into a layout update.
+  const targets = new Map();
+  function observeTarget(node, options, notify) {
+    if (disposed || !node) return () => {};
+    const subscription = { options, notify };
+    targets.set(node, subscription);
+    docObs?.observe(node, options);
+    return () => {
+      if (targets.get(node) !== subscription) return;
+      targets.delete(node);
+      if (!docObs || disposed) return;
+      // MutationObserver has no unobserve(target). Re-arm the remaining roots.
+      const pending = docObs.takeRecords();
+      docObs.disconnect();
+      bindBodyObserver();
+      if (pending.length) {
+        onMutations?.(pending);
+        markDirty('all');
+      }
+    };
+  }
+
+  function deliverRecords(records) {
+    if (syncTheme && records.some(({ target, type }) =>
+      type === 'attributes' && (target === document.body || target === document.documentElement))) syncTheme();
+    for (const [node, { options, notify }] of targets) {
+      const relevant = records.filter((m) =>
+        (m.type === 'attributes' ? options.attributeFilter.includes(m.attributeName) : options[m.type]) &&
+        (node === m.target || node.contains(m.target)));
+      if (relevant.length) notify(relevant);
+    }
+    onMutations?.(records);
+  }
 
   function bindBodyObserver() {
     if (disposed || !docObs || typeof document === 'undefined' || !document.body) return false;
@@ -399,8 +439,11 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-expanded', 'aria-pressed', 'hidden', 'aria-hidden', 'class', 'data-split-transition'],
+      characterData: Boolean(onMutations),
+      attributeFilter: ['data-agy-theme', 'data-newux-theme', 'title', 'placeholder', 'aria-label', 'aria-expanded', 'aria-pressed', 'hidden', 'aria-hidden', 'class', 'data-split-transition'],
     });
+    if (syncTheme) docObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+    for (const [node, { options }] of targets) docObs.observe(node, options);
     stats.observerCount = 1;
     return true;
   }
@@ -429,8 +472,15 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     }
 
     if (typeof MutationObserver === 'function') {
+      let onReady;
       docObs = new MutationObserver((mutations) => {
         if (disposed) return;
+        if (bodyReadyCleanup) {
+          if (document.body) onReady();
+          return;
+        }
+        // Translation needs text and form labels even when layout classification skips them.
+        deliverRecords(mutations);
         const mutTopics = new Set();
         const externalMuts = [];
         let urgent = pendingUrgent;
@@ -438,6 +488,8 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
         let splitEdge = false;
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
+          if (m.type === 'characterData' || ['title', 'placeholder', 'aria-label', 'style', 'data-subtext',
+            'data-index', 'disabled', 'aria-disabled', 'data-theme', 'data-agy-theme', 'data-newux-theme'].includes(m.attributeName)) continue;
           if (isOwnMutation(m)) continue;
           if (
             m.type === 'attributes' &&
@@ -452,6 +504,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
           externalMuts.push(m);
           if (res) urgent = true;
         }
+        docObs?.takeRecords?.();
         if (!hasExternal) return;
         if (immediateMutationHandlers.length && externalMuts.length) {
           for (let i = 0; i < immediateMutationHandlers.length; i++) {
@@ -466,24 +519,17 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
       });
 
       if (!bindBodyObserver() && typeof window !== 'undefined' && typeof document !== 'undefined') {
-        const onReady = () => {
-          if (bindBodyObserver()) {
-            bodyReadyCleanup?.();
-            bodyReadyCleanup = null;
-            markDirty('all', true);
-          }
+        onReady = () => {
+          if (!document.body || disposed || !bodyReadyCleanup) return;
+          docObs.disconnect();
+          bodyReadyCleanup();
+          bodyReadyCleanup = null;
+          bindBodyObserver();
+          markDirty('all', true);
         };
         window.addEventListener('DOMContentLoaded', onReady, { once: true });
-        let elObs = null;
-        if (document.documentElement) {
-          elObs = new MutationObserver(() => onReady());
-          elObs.observe(document.documentElement, { childList: true });
-        }
-        bodyReadyCleanup = () => {
-          window.removeEventListener('DOMContentLoaded', onReady);
-          elObs?.disconnect();
-          elObs = null;
-        };
+        bodyReadyCleanup = () => window.removeEventListener('DOMContentLoaded', onReady);
+        if (document.documentElement) docObs.observe(document.documentElement, { childList: true });
       }
     }
 
@@ -497,7 +543,6 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
 
     if (typeof window !== 'undefined') {
       for (const [ev, fn] of winListeners) window.addEventListener(ev, fn);
-      window.__agyMagaKernel = api;
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibleSync);
@@ -543,12 +588,12 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     bodyReadyCleanup = null;
     if (typeof window !== 'undefined') {
       for (const [ev, fn] of winListeners) window.removeEventListener(ev, fn);
-      if (window.__agyMagaKernel === api) window.__agyMagaKernel = null;
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibleSync);
     }
     docObs?.disconnect?.();
+    targets.clear();
     stats.observerCount = 0;
     for (let i = features.length - 1; i >= 0; i--) {
       try {
@@ -563,6 +608,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
 
   const api = {
     register,
+    observeTarget,
     registerImmediateMutationHandler,
     start,
     markDirty,

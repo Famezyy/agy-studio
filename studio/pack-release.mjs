@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Release Packager for AGY Studio (`agy-studio`).
- * Pre-compiles browser bundles (`user/custom.js` + `studio/prebuilt/studio-entry.js`)
+ * Pre-compiles the desktop bundle in user/custom.js
  * and emits zero-`npm-install` Release archives (`.tar.gz` for macOS, `.zip` for Windows)
  * + SHA-256 checksums under `dist/`.
  */
@@ -28,7 +28,6 @@ import {
   REPO_ROOT,
   buildRemotePwa,
   buildUserCustomJs,
-  compileStudioCoreIife,
 } from './build.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -227,7 +226,6 @@ export async function packRelease({
   // Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
   //    and concurrent tests / pack runs never overwrite browser build outputs.
   const userBundle = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
-  const studioIife = await compileStudioCoreIife();
   mkdirSync(stageDir, { recursive: true });
   const remoteStageDir = mkdtempSync(path.join(stageDir, 'maga-remote-stage-'));
   const remoteDistTemp = path.join(remoteStageDir, 'dist');
@@ -253,7 +251,8 @@ export async function packRelease({
         copyPathRecursiveSync(remoteDistTemp, path.join(stageRoot, 'remote', 'pwa', 'dist'));
         const prebuiltEntry = path.join(stageRoot, 'studio', 'prebuilt', 'studio-entry.js');
         mkdirSync(path.dirname(prebuiltEntry), { recursive: true });
-        writeFileSync(prebuiltEntry, `${studioIife}\n`, 'utf8');
+        // Presence signals a dependency-free release to the CLI and update worker.
+        writeFileSync(prebuiltEntry, '// Desktop entry is user/custom.js\n', 'utf8');
 
         if (target === 'windows') {
           createZipArchive(stageParent, rootName, archivePath);

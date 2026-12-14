@@ -7,7 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { buildStudioBundle, CSS_BEGIN, CSS_END, JS_BEGIN, JS_END } from '../../studio/build.mjs';
+import { buildStudioBundle, CSS_BEGIN, CSS_END, PICKER_HOST_DEFINE } from '../../studio/build.mjs';
 import {
   buildPickerShadowCss,
   createCapsulePickerRuntime,
@@ -26,7 +26,20 @@ import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS, OWN_ATTR, setAttr
 import { createDomFlagsFeature } from '../../studio/core/dom-flags.mjs';
 import { createMagaKernel } from '../../studio/core/kernel.mjs';
 import { renderSpeedSlots } from '../../studio/core/metrics-bus.mjs';
-import { syncModelPicker } from '../../vendor/agy-capsule/model_picker.mjs';
+import { build } from 'esbuild';
+import { prepareRuntimeTemplate } from '../../core/daemon/prefs-bundle.mjs';
+
+// Exercise the same host mapping as the shipping bundle without editing the vendor snapshot.
+const pickerBuild = await build({
+  entryPoints: [fileURLToPath(new URL('../../vendor/agy-capsule/model_picker.mjs', import.meta.url))],
+  bundle: true, format: 'esm', write: false, define: PICKER_HOST_DEFINE,
+});
+const { syncModelPicker } = await import('data:text/javascript;base64,' + Buffer.from(pickerBuild.outputFiles[0].contents).toString('base64'));
+
+function desktopScript(runtime, payload) {
+  const desktop = readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+  return prepareRuntimeTemplate(runtime, desktop).replace('__AG_BOOT_PAYLOAD__', () => JSON.stringify(payload));
+}
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -394,20 +407,15 @@ async function withGlobals(mockEnv, fn) {
 test('buildStudioBundle compiles clean JS and complete CSS bundle', async () => {
   const { jsBlock, cssBlock, prefs } = await buildStudioBundle();
   assert.equal(prefs.modelEffortPicker, true);
-  assert.ok(jsBlock.startsWith(JS_BEGIN));
-  assert.ok(jsBlock.trimEnd().endsWith(JS_END));
+  assert.equal(jsBlock, readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8'));
   assert.ok(cssBlock.startsWith(CSS_BEGIN));
   assert.ok(cssBlock.trimEnd().endsWith(CSS_END));
-
-  // Verify JS syntax compiles cleanly
-  assert.doesNotThrow(() => new Function('ctx', jsBlock));
-
-  // Verify esbuild output retains MagaKernel self-trigger draining, data-maga-own filter & hidden guard
-  assert.match(jsBlock, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);?\s*\}/);
-  assert.match(jsBlock, /OWN_ATTR\s*=\s*["']data-maga-own["']/);
+  const kernelSource = readFileSync(path.join(REPO, 'studio', 'core', 'kernel.mjs'), 'utf8');
+  assert.match(kernelSource, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);?\s*\}/);
+  assert.match(jsBlock, /data-maga-own/);
   assert.match(jsBlock, /document\.hidden/);
-  assert.match(jsBlock, /createMagaKernel/);
-  assert.match(jsBlock, /createSubagentFooterRuntime\(/);
+  assert.match(jsBlock, /__agyStudio/);
+  assert.match(jsBlock, /subagent-footer/);
 
   // Verify all 5 style files are bundled
   for (const name of ['typography.css', 'footer-capsules.css', 'quota-popover.css', 'overview-usage.css', 'studio-settings.css']) {
@@ -1270,7 +1278,7 @@ test('subagent-footer opens Overview by default and restores previous Overview s
 
 test('Gemini 4 Neon defaults to High thinking effort across picker rows and fallback selector', async () => {
   const modelPickerSrc = readFileSync(path.join(REPO, 'vendor', 'agy-capsule', 'model_picker.mjs'), 'utf8');
-  const customJsSrc = readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+  const customJsSrc = readFileSync(path.join(REPO, 'user', 'src', 'core', 'model-api.mjs'), 'utf8');
 
   assert.match(modelPickerSrc, /const defaultTierFor = name => \{[\s\S]*?return \/\\bneon\\b\/i\.test\(key\) \? 'high' : 'medium';/);
   assert.match(modelPickerSrc, /showSubFor[\s\S]*?const defTier = defaultTierFor\(planner\.name\);/);
@@ -1467,7 +1475,7 @@ test('sanitizeStudioPrefs, loadStudioPrefs & saveStudioPrefs validate enums, def
 
 test('buildStudioBundle includes unified MAGA settings runtime & non-nested CSS', async () => {
   const { jsBlock, cssBlock } = await buildStudioBundle();
-  assert.ok(jsBlock.includes('createStudioPrefsRuntime') && jsBlock.includes('createStudioSettingsRuntime'));
+  assert.ok(jsBlock.includes('studio-settings') && jsBlock.includes('daemon-hydrate'));
   assert.ok(jsBlock.includes('models-codex') && jsBlock.includes('models-theme') && jsBlock.includes('stream-auto-compact') && jsBlock.includes('Models & Agents'));
   assert.ok(cssBlock.includes('/* --- studio/styles/studio-settings.css --- */'));
 });
@@ -1976,7 +1984,7 @@ test('core/daemon.mjs maintains complete public API re-exports', async () => {
   }
 });
 
-test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKernel single-observer bridge', async () => {
+test('unified desktop starts one MagaKernel, exposes one frozen handle and disposes on reload', async () => {
   const { JSDOM } = await import('jsdom');
 
   const customJsSrc = readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
@@ -1998,28 +2006,22 @@ test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKe
   globalThis.MutationObserver = win.MutationObserver;
 
   try {
-    win.ctx = { modules: { i18n: false }, onCleanup: () => {} };
+    let roots = 0;
+    win.MutationObserver = class extends win.MutationObserver {
+      observe(node, options) {
+        if (node === doc.body && options.subtree) roots++;
+        super.observe(node, options);
+      }
+    };
+    win.ctx = { version: 'desktop-test', modules: { i18n: true } };
     win.eval(customJsSrc);
-
-    const hooks = win.__agClaudeUxKernelHooks;
-    assert.ok(hooks && typeof hooks.attachKernel === 'function', 'user/custom.js must expose __agClaudeUxKernelHooks');
-    assert.equal(hooks.isUsingKernel(), false, 'starts standalone until kernel attaches');
-
-    const kernel = createMagaKernel();
-    hooks.attachKernel(kernel);
-    const offImmediate = kernel.registerImmediateMutationHandler(hooks.handleImmediateMutation);
-    kernel.register({
-      id: 'custom-ux',
-      topics: ['all'],
-      write: (snap) => hooks.syncByTopics(snap.topics),
-      dispose: () => {
-        offImmediate?.();
-        hooks.detachKernel?.();
-      },
-    });
-    kernel.start();
-
-    assert.equal(hooks.isUsingKernel(), true, 'custom runtime runs under unified MagaKernel');
+    const desktop = win.__agyStudio;
+    assert.ok(Object.isFrozen(desktop));
+    assert.equal(desktop.version, 'desktop-test');
+    assert.equal(typeof desktop.openProject, 'function');
+    assert.equal(roots, 1);
+    assert.equal(desktop.isUsingKernel(), true);
+    const { kernel } = desktop;
     const st = kernel.getStats();
     assert.equal(st.observerCount, 1, 'exactly 1 root MutationObserver when custom-ux + kernel are active');
     assert.ok(st.features.includes('custom-ux'));
@@ -2029,9 +2031,14 @@ test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKe
     kernel.markDirty(['composer'], false);
     kernel.flush();
 
-    kernel.dispose();
-    win.__agClaudeUxDispose();
-    assert.equal(win.__agClaudeUxKernelHooks, null, 'dispose clears __agClaudeUxKernelHooks');
+    assert.ok(st.features.includes('studio-settings'));
+    win.eval(customJsSrc);
+    assert.equal(roots, 2);
+    assert.equal(desktop.isUsingKernel(), false);
+    assert.equal(kernel.getStats().observerCount, 0);
+    assert.equal(win.__agyStudio.isUsingKernel(), true);
+    win.__agyStudio.dispose();
+    assert.equal(win.__agyStudio, null);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);
@@ -2043,9 +2050,7 @@ test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKe
 });
 
 test('capsule-picker mounts MAGA capsule in Project Detail composer, uses downward popover near top, and tears down on close', async () => {
-  const { syncModelPicker: realSyncModelPicker } = await import(
-    pathToFileURL(path.join(REPO, 'vendor', 'agy-capsule', 'model_picker.mjs')).href
-  );
+  const realSyncModelPicker = syncModelPicker;
   const env = makeMockDomEnv({ pathname: '/projects', lang: 'en', width: 1200 });
   await withGlobals(env, () => {
     const pv = env.createEl('section');
@@ -2145,7 +2150,7 @@ test('capsule-picker mounts MAGA capsule in Project Detail composer, uses downwa
       selectedModel,
       { label: 'Claude Opus 5.5 (High)', value: 202, modelId: 'claude-opus-5-5' },
     ];
-    w.__agClaudeUxBridge = {
+    w.__agyStudio = {
       getProjectModelSelector: () => ({
         isReduxFallback: true,
         modelOptions,
@@ -2359,8 +2364,8 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
       escapeHtml,
       setLeafText: (el, txt) => { if (el) el.textContent = txt; },
       syncAttrTargetSet: () => {},
-      hooks: {
-        activeReactFiber: () => null,
+      inlineUndo: { activeReactFiber: () => null },
+      sidebarRecents: {
         findSidebarBindings: () => ({ store: { getState: () => mockState }, router: null }),
         isSidebarVisibleSummary: () => true,
         isSummaryPinned: () => false,
@@ -2406,10 +2411,10 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
     tasksModal.querySelector('[data-ag-pm-close]').click();
 
     const openedTabs = [];
-    w.__agyStudioSettings = { openDrawer: (tab) => { openedTabs.push(tab); return true; } };
+    w.__agyStudio = { settings: { openDrawer: (tab) => { openedTabs.push(tab); return true; } } };
     view.querySelector('[data-ag-pd-open-guidelines]').click();
     assert.deepEqual(openedTabs, ['working-guidelines'], 'Working guidelines button opens settings working-guidelines drawer');
-    delete w.__agyStudioSettings;
+    delete w.__agyStudio;
 
     // Composer input enables send button
     const compInput = d.getElementById('ag-pd-composer-input');
@@ -2770,9 +2775,7 @@ test('capsule picker isolates [role="status"] inline-size and soft-intercepts lo
     'muted tone style exists for busy notice'
   );
 
-  const { syncModelPicker: realSyncModelPicker } = await import(
-    pathToFileURL(path.join(REPO, 'vendor', 'agy-capsule', 'model_picker.mjs')).href
-  );
+  const realSyncModelPicker = syncModelPicker;
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM(
     '<!doctype html><html data-ag-ux-lang="zh-CN"><body><div id="ag-claude-projects-view" data-open="true"><div class="ag-pd-composer-right"><button id="ag-pd-model-btn" data-ag-pd-model-trigger="true" aria-disabled="true">Gemini 4 Carbon (High)</button></div></div></body></html>',
@@ -2791,7 +2794,7 @@ test('capsule picker isolates [role="status"] inline-size and soft-intercepts lo
     let chooseCalls = 0;
     const modelA = { label: 'Gemini 4 Carbon (High)', value: 1, modelId: 'g4-carbon-high' };
     const modelB = { label: 'Gemini 4 Neon (High)', value: 2, modelId: 'g4-neon-high' };
-    w.__agClaudeUxBridge = {
+    w.__agyStudio = {
       getProjectModelSelector: () => ({
         modelOptions: [modelA, modelB],
         selectedModel: modelA,
@@ -2842,9 +2845,7 @@ test('Project Detail Redux-only model selector (no native trigger in DOM) preser
   const { createModelApi } = await import(
     pathToFileURL(path.join(REPO, 'user', 'src', 'core', 'model-api.mjs')).href
   );
-  const { syncModelPicker: realSyncModelPicker } = await import(
-    pathToFileURL(path.join(REPO, 'vendor', 'agy-capsule', 'model_picker.mjs')).href
-  );
+  const realSyncModelPicker = syncModelPicker;
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="ag-claude-projects-view" data-open="true"><div class="ag-pd-composer-right"><button id="ag-pd-model-btn" data-ag-pd-model-trigger="true">Gemini 4 Neon High</button></div></div></body></html>',
@@ -2911,12 +2912,12 @@ test('Project Detail Redux-only model selector (no native trigger in DOM) preser
       L: (_zh, en) => en,
       later: (fn) => fn(),
       state: { disposed: false },
-      hooks: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
+      projects: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
     });
     const pdBtn = d.getElementById('ag-pd-model-btn');
     assert.equal(d.querySelector('button[data-testid="model-selector-trigger"]'), null, 'no native trigger in DOM');
 
-    w.__agClaudeUxBridge = {
+    w.__agyStudio = {
       getProjectModelSelector: (btn) => modelApi.discoverModelSelectorApi(btn),
       getOrchestratorPrefModel: () => modelApi.getOrchestratorPrefModel(),
     };
@@ -2959,9 +2960,7 @@ test('Project Detail Redux-only model selector (no native trigger in DOM) preser
 });
 
 test('Remote/cloud native trigger (orchestratorPick undefined, static Orchestrator (Neon/Carbon/Argon) options) folds into standalone Orchestrator dock and switches cleanly', async () => {
-  const { syncModelPicker: realSyncModelPicker } = await import(
-    pathToFileURL(path.join(REPO, 'vendor', 'agy-capsule', 'model_picker.mjs')).href
-  );
+  const realSyncModelPicker = syncModelPicker;
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM(
     '<!doctype html><html><body><div class="footer"><button data-testid="model-selector-trigger">Orchestrator (Neon)</button></div></body></html>',
@@ -3450,7 +3449,7 @@ test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigDa
       L: (_zh, en) => en,
       later: (fn) => fn(),
       state: { disposed: false },
-      hooks: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
+      projects: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
     });
 
     // Populate cachedNativeMeta while Account A is active
@@ -3946,43 +3945,30 @@ test('core/runtime.js never detaches #ag-live-metrics-pill or resurrects __ag_me
   }
 
   try {
-    window.__agyStudioMetricsRenderer = (payload, pill, textEl) => {
-      if (textEl) textEl.textContent = `${Math.round(payload?.metrics?.displayTps || 0)} tok/s`;
-    };
     const payload = {
       version: 'anti-claude-test',
       platform: 'darwin',
       enabled: true,
-      modules: { i18n: false, metrics: true, zoomShortcuts: false, customCss: false, customJs: false },
+      modules: { i18n: false, metrics: true, zoomShortcuts: false, customCss: false, customJs: true },
       themeVars: {},
       darkThemeVars: {},
       cssText: '',
       customCss: '',
-      customJs: '',
       dict: {},
     };
-    const script = runtimeSrc.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(payload)});`);
-    window.eval(script);
-
-    assert.equal(roCount, 0, 'Studio-managed boot must not create legacy __ag_metrics_ro');
-    assert.equal(window.__ag_metrics_ro || null, null);
-
-    let ensureSpyCalls = 0;
-    const origEnsure = window.__ag_ensure_metrics_pill_fn;
-    window.__ag_ensure_metrics_pill_fn = (...args) => {
-      ensureSpyCalls += 1;
-      return origEnsure(...args);
-    };
-
-    window.__ag_render_metrics({
+    window.eval(desktopScript(runtimeSrc, payload));
+    assert.equal(roCount, 0, 'Studio-managed boot must not create a fallback ResizeObserver');
+    const origEnsure = window.__agyStudio.ensureMetricsPill;
+    const originalPill = origEnsure();
+    window.__agyStudio.renderMetrics({
       cascadeId: cid1,
       hasData: true,
       metrics: { displayTps: 228, useStream: true, ttft: 4.9 },
       tooltipHtml: '',
     });
     window.history.pushState({}, '', `/c/${cid2}`);
-    window.__ag_check_route_fn();
-    window.__ag_render_metrics({
+    window.__agyStudio.checkRoute();
+    window.__agyStudio.renderMetrics({
       cascadeId: cid2,
       hasData: true,
       metrics: { displayTps: 228, useStream: true, ttft: 4.9 },
@@ -3991,18 +3977,15 @@ test('core/runtime.js never detaches #ag-live-metrics-pill or resurrects __ag_me
 
     const pill = doc.getElementById('ag-live-metrics-pill');
     assert.ok(pill, 'metrics pill must exist');
-    assert.ok(ensureSpyCalls >= 3, 'runtime paths must invoke window.__ag_ensure_metrics_pill_fn');
+    assert.equal(pill, originalPill);
+    assert.match(pill.textContent, /228 tok\/s/);
     assert.equal(pill.parentElement, leftGroup, 'Studio pill must remain inside footer leftGroup');
     assert.equal(pill.getAttribute('data-ag-row-mode'), 'middle');
     assert.equal(footer.getAttribute('data-ag-row-mode'), 'middle');
     assert.equal(roCount, 0, 'Studio render/route checks must never resurrect ResizeObserver');
-    assert.equal(window.__ag_metrics_ro || null, null);
 
     // Non-Studio fallback: without Studio renderer & data-agy-has-row2, narrow layout enters bottom row
-    window.__ag_ensure_metrics_pill_fn = origEnsure;
-    window.__agyStudioMetricsRenderer = null;
     footer.removeAttribute('data-agy-has-row2');
-    window.__ag_last_metrics_layout_sig = '';
     origEnsure(true, true);
 
     assert.equal(pill.getAttribute('data-ag-row-mode'), 'bottom');
@@ -4010,15 +3993,12 @@ test('core/runtime.js never detaches #ag-live-metrics-pill or resurrects __ag_me
     assert.equal(pill.parentElement, cardParent);
     assert.equal(footer.nextElementSibling, pill);
     assert.equal(roCount, 1);
-    assert.ok(window.__ag_metrics_ro, 'Non-Studio fallback creates __ag_metrics_ro');
 
     // Re-enabling Studio disconnects __ag_metrics_ro and re-anchors pill into leftGroup
     footer.setAttribute('data-agy-has-row2', 'true');
-    window.__agyStudioMetricsRenderer = () => {};
     origEnsure(false, false);
 
     assert.equal(roDisconnects, 1);
-    assert.equal(window.__ag_metrics_ro, null);
     assert.equal(pill.parentElement, leftGroup);
     assert.equal(pill.getAttribute('data-ag-row-mode'), 'middle');
     assert.equal(footer.getAttribute('data-ag-row-mode'), 'middle');
@@ -4027,14 +4007,6 @@ test('core/runtime.js never detaches #ag-live-metrics-pill or resurrects __ag_me
       for (const fn of window.__ag_cleanup_fns.splice(0)) {
         try { fn(); } catch {}
       }
-    }
-    if (window.__ag_metrics_route_watcher) {
-      clearInterval(window.__ag_metrics_route_watcher);
-      window.__ag_metrics_route_watcher = null;
-    }
-    if (window.__ag_metrics_ro) {
-      try { window.__ag_metrics_ro.disconnect(); } catch {}
-      window.__ag_metrics_ro = null;
     }
     dom.window.close();
   }
@@ -4959,12 +4931,13 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
   assert.equal('language' in schemaDefaults, false, 'dead language key must be removed');
   assert.equal('settingsLanguage' in schemaDefaults, false, 'dead settingsLanguage key must be removed');
 
+  const metaKeys = new Set(['schema', 'schemaVersion', 'updatedAt', 'uiPrefsUpdatedAt']);
   const rt = createStudioPrefsRuntime({});
   try {
     const rtState = rt.get();
     assert.equal(rtState.schemaVersion, 3);
     const rtKeys = Object.keys(rtState)
-      .filter((k) => k !== 'schema' && k !== 'schemaVersion' && k !== 'updatedAt')
+      .filter((k) => !metaKeys.has(k))
       .sort();
     assert.deepEqual(rtKeys, Object.keys(schemaDefaults).sort());
   } finally {
@@ -4972,10 +4945,8 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
   }
 
   const bundle = await buildStudioBundle({ allowPrebuilt: false });
-  const match = bundle.jsBlock.match(/const __STUDIO_DEFAULT_PREFS__ = (\{[^\n]+\});/);
-  assert.ok(match, 'buildStudioBundle embeds __STUDIO_DEFAULT_PREFS__');
-  const embedded = JSON.parse(match[1]);
-  assert.deepEqual(Object.keys(embedded).sort(), Object.keys(schemaDefaults).sort());
+  assert.deepEqual(Object.keys(bundle.prefs).filter((key) => !metaKeys.has(key)).sort(), Object.keys(schemaDefaults).sort());
+  for (const key of Object.keys(schemaDefaults)) assert.ok(bundle.jsBlock.includes(key), key);
 });
 
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {
@@ -5486,18 +5457,13 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     let scheduledTimerId = 0;
     const cancelledTimers = [];
     let nextTimerId = 100;
-    let moConnected = 0;
-    let moDisconnected = 0;
-    const OrigMo = w.MutationObserver;
-    globalThis.MutationObserver = class extends OrigMo {
-      observe(...args) {
-        moConnected += 1;
-        return super.observe(...args);
-      }
-      disconnect() {
-        moDisconnected += 1;
-        return super.disconnect();
-      }
+    let watchedList = null;
+    const kernel = {
+      observeTarget(node, options) {
+        watchedList = node;
+        assert.deepEqual(options.attributeFilter, ['style', 'data-subtext', 'data-index']);
+        return () => { watchedList = null; };
+      },
     };
     const scrollAdded = [];
     const scrollRemoved = [];
@@ -5513,6 +5479,7 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     };
     const hideNativeProjects = createSidebarHideNativeProjects(
       {
+        kernel,
         FEAT: { hideSidebarProjects: true },
         L: (_zh, en) => en,
         state: { disposed: false },
@@ -5553,12 +5520,12 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     assert.equal(sbWrap.getAttribute('data-ag-sb-unified'), 'pinned');
     assert.equal(row1.getAttribute('data-ag-sb-hide-proj'), '1');
     assert.ok(scheduledTimerId > 0, 'schedules retry timer when cutItem transform is still 0px');
-    assert.equal(moConnected, 1, 'attaches virtual-list layout observer');
+    assert.equal(watchedList, scrollBox.firstElementChild, 'subscribes the virtual list through the kernel');
     assert.equal(scrollAdded.length, 1, 'attaches scroll listener on sidebar container');
 
     hideNativeProjects.dispose();
     assert.ok(cancelledTimers.includes(scheduledTimerId), 'dispose cancels pending retry timer');
-    assert.equal(moDisconnected, 1, 'dispose disconnects virtual-list layout observer');
+    assert.equal(watchedList, null, 'dispose releases the kernel subscription');
     assert.equal(scrollRemoved.length, 1, 'dispose removes exact scroll listener');
     assert.equal(scrollRemoved[0], scrollAdded[0]);
     assert.equal(sbWrap.getAttribute('data-ag-sb-unified'), null);
@@ -5624,32 +5591,31 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
       version: 'anti-claude-test',
       platform: 'darwin',
       enabled: true,
-      modules: { i18n: false, metrics: true, zoomShortcuts: false, customCss: false, customJs: false },
+      modules: { i18n: false, metrics: true, zoomShortcuts: false, customCss: false, customJs: true },
       themeVars: {},
       darkThemeVars: {},
       cssText: '',
       customCss: '',
-      customJs: '',
       dict: {},
     };
-    rw.eval(runtimeSrc.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(bootPayload)});`));
+    rw.eval(desktopScript(runtimeSrc, bootPayload));
 
     const m1 = { cascadeId: cid1, hasData: true, inlineHtml: '<span>120 tok/s</span>', tooltipHtml: '<div>A</div>', metrics: { displayTps: 120 } };
     const m2 = { cascadeId: cid2, hasData: true, inlineHtml: '<span>45 tok/s</span>', tooltipHtml: '<div>B</div>', metrics: { displayTps: 45 } };
-    rw.__ag_render_metrics(m1);
+    rw.__agyStudio.renderMetrics(m1);
 
     rw.history.pushState({}, '', `/c/${cid2}`);
-    rw.__ag_check_route_fn();
-    rw.__ag_render_metrics(m2);
+    rw.__agyStudio.checkRoute();
+    rw.__agyStudio.renderMetrics(m2);
     assert.equal(rw.__ag_last_metrics.cascadeId, cid2);
 
     // Late push for cid1 while viewing cid2 must NOT clobber __ag_last_metrics
-    rw.__ag_render_metrics({ ...m1, tooltipHtml: '<div>A-late</div>' });
+    rw.__agyStudio.renderMetrics({ ...m1, tooltipHtml: '<div>A-late</div>' });
     assert.equal(rw.__ag_last_metrics.cascadeId, cid2, 'stale cross-cid metrics must not clobber active cid');
 
     // Return to cid1 -> immediately restores cached m1 synchronously while revalidating
     rw.history.pushState({}, '', `/c/${cid1}`);
-    rw.__ag_check_route_fn();
+    rw.__agyStudio.checkRoute();
     assert.equal(rw.__ag_last_metrics.cascadeId, cid1, 'SWR restores cached metrics synchronously on switch back');
     assert.equal(rw.document.getElementById('ag-live-metrics-pill').style.display, 'inline-flex');
     assert.equal(requestedCids.at(-1), cid1);

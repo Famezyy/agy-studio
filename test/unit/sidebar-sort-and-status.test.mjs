@@ -732,7 +732,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     assert.equal(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`), rowCmdBefore, 'switching activeId back keeps exact row node without SVG animation restart');
     assert.equal(rowOrbitBefore.getAttribute('data-active'), 'false');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
     assert.equal(doc.getElementById('ag-sbp-sort-menu'), null);
   });
@@ -845,7 +845,7 @@ test('built user/custom.js resets expanded projects to compact on collapse, weig
       return Boolean(cond());
     };
 
-    window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxFolderStatus: true, claudeUxProjects: true }, onCleanup: () => {} };
+    window.ctx = { studioPrefs: { sidebarProjectMaxPerProject: 5, sidebarProjectMaxTotal: 10 }, modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxFolderStatus: true, claudeUxProjects: true }, onCleanup: () => {} };
     window.eval(customJsSrc);
 
     await waitFor(() => Boolean(doc.querySelector('#ag-claude-sidebar-projects [data-proj-id="p-hot"]')));
@@ -896,7 +896,7 @@ test('built user/custom.js resets expanded projects to compact on collapse, weig
     assert.ok(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges [data-kind="unread"]'));
     assert.match(sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').getAttribute('title'), /1 条未读/);
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
   });
 });
 
@@ -911,7 +911,7 @@ test('Unified Recents sidebar updates data-active in-place across conversation s
     `<!DOCTYPE html><html><body>
       <div data-testid="conversation-list-sidebar"><div id="sb-inner"><div id="anchor"></div></div></div>
     </body></html>`,
-    { url: `https://127.0.0.1/c/${c1}`, runScripts: 'outside-only' }
+    { url: `https://127.0.0.1/c/${c1}`, pretendToBeVisual: true, runScripts: 'outside-only' }
   );
 
   await withDomGlobals(dom, async () => {
@@ -956,7 +956,7 @@ test('Unified Recents sidebar updates data-active in-place across conversation s
     assert.equal(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`), row2, 'recent row node preserved in-place');
     assert.equal(row1.getAttribute('data-active'), 'false');
 
-    window.__agClaudeUxDispose();
+    window.__agyStudio.dispose();
   });
 });
 

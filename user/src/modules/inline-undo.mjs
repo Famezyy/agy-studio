@@ -4,8 +4,8 @@
 import { h, clear, setChildren } from '../core/dom-svg.mjs';
 
 export function createInlineUndoModule(rt) {
-  const { FEAT, L, state: rtState, frame, later, hooks, platform } = rt;
-  const discoverAgentInputProps = (...args) => hooks.discoverAgentInputProps?.(...args);
+  const { FEAT, L, state: rtState, frame, later, platform } = rt;
+  const discoverAgentInputProps = (...args) => rt.metricsQuota?.discoverAgentInputProps?.(...args);
 
   /* ==========================================================================
    * 7. Inline Undo & Edit (Claude-Style Message In-Bubble Re-Edit)
@@ -17,8 +17,8 @@ export function createInlineUndoModule(rt) {
   let inlineUndoBusy = false;
 
   function resolveLiveCid() {
-    if (typeof hooks.getActiveCascadeId === 'function') {
-      const id = hooks.getActiveCascadeId();
+    if (typeof rt.metricsQuota?.getActiveCascadeId === 'function') {
+      const id = rt.metricsQuota?.getActiveCascadeId();
       if (id) return id;
     }
     const m = typeof window !== 'undefined' ? (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i) : null;
@@ -634,6 +634,7 @@ export function createInlineUndoModule(rt) {
   }
 
   return {
+    onInlineRouteChange,
     activeReactFiber,
     composerHasExistingDraft,
     setComposerText,

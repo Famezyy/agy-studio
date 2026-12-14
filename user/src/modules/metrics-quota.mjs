@@ -1,5 +1,5 @@
 /**
- * Composer Context Ring, Plan Usage Quota Popover & Metrics Pill wrapper.
+ * Composer Context Ring, Plan Usage Quota Popover & Metrics Pill.
  */
 import { createCompactController } from './compact-controller.mjs';
 import { createQuotaPopoverController } from './quota-popover.mjs';
@@ -7,8 +7,8 @@ import { strokeSvg } from '../core/dom-svg.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export function createMetricsQuotaModule(rt) {
-  const { FEAT, L, state: rtState, later, cancelLater, hooks } = rt;
-  const renderOverviewPanel = (...args) => hooks.renderOverviewPanel?.(...args);
+  const { FEAT, L, state: rtState, later, cancelLater } = rt;
+  const renderOverviewPanel = (...args) => rt.overviewPanel?.renderOverviewPanel?.(...args);
 
   /* ==========================================================================
    * 5. Claude-Style Composer Context Ring + Live Plan Quota Popover + Slim Pill
@@ -1055,75 +1055,30 @@ export function createMetricsQuotaModule(rt) {
     ensureComposerContextRing,
   } = quotaPopoverCtl;
 
-  /* Wrapped lazily (retried every sync) so load order vs. the upstream runtime does not matter.
-     A stale wrapper left by an older instance is unwrapped first; after dispose or feature toggle-off ours restores original HTML. */
-  let ownMetricsWrapper = null;
-  function ensureMetricsWrapped() {
-    let cur = window.__ag_render_metrics;
-    if (typeof cur !== 'function' || cur === ownMetricsWrapper) return;
-    while (cur && cur.__agSlimWrapped && typeof cur.__agOrig === 'function') cur = cur.__agOrig;
-    const origRenderMetrics = cur;
-    const wrappedRender = function (payload) {
-      if (rtState.disposed || !FEAT.contextRing) {
-        const rawPayload =
-          payload && typeof payload === 'object'
-            ? Object.assign({}, payload, {
-                inlineHtml: payload.__agOrigInlineHtml !== undefined ? payload.__agOrigInlineHtml : payload.inlineHtml,
-                tooltipHtml: payload.__agOrigTooltipHtml !== undefined ? payload.__agOrigTooltipHtml : payload.tooltipHtml
-              })
-            : payload;
-        const ret = origRenderMetrics.call(this, rawPayload);
-        if (!rtState.disposed && FEAT.overviewPanel) renderOverviewPanel(false);
-        return ret;
-      }
-      const slimPayload = parseAndSlimMetricsPayload(payload);
-      const ret = origRenderMetrics.call(this, slimPayload);
-      const ttNow = document.getElementById('ag-live-metrics-tooltip');
-      if (ttNow) {
-        const hasUxTt = Boolean(ttNow.querySelector(':scope > .ag-ux-tt'));
-        if (hasUxTt) {
-          if (ttNow.getAttribute('data-ag-ux-tt') !== '1') ttNow.setAttribute('data-ag-ux-tt', '1');
-        } else if (ttNow.hasAttribute('data-ag-ux-tt')) {
-          ttNow.removeAttribute('data-ag-ux-tt');
-        }
-      }
-      if (payload && payload.__agOrigInlineHtml === undefined && window.__ag_last_metrics === slimPayload) {
-        window.__ag_last_metrics.__agOrigInlineHtml = payload.inlineHtml;
-      }
-      if (payload && payload.__agOrigTooltipHtml === undefined && window.__ag_last_metrics === slimPayload) {
-        window.__ag_last_metrics.__agOrigTooltipHtml = payload.tooltipHtml;
-      }
+  function onMetrics(payload) {
+    if (rtState.disposed) return;
+    if (FEAT.contextRing) {
       updateComposerRingVisuals();
       if (rtState.quotaPopoverOpen) renderQuotaPopoverBody();
-      if (FEAT.overviewPanel) renderOverviewPanel(false);
-      if (payload && payload.hasData && payload.stats) {
-        const curCidSig = String(payload.cascadeId || '');
-        const nextUsageSig = `${curCidSig}:${payload.stats.calls || 0}:${payload.stats.turns || 0}:${payload.stats.childCalls || 0}`;
-        const prevUsageSig = curCidSig ? lastQuotaUsageSigByCid.get(curCidSig) || '' : lastQuotaUsageSig;
-        if (curCidSig) setBoundedQuotaMap(lastQuotaUsageSigByCid, curCidSig, nextUsageSig, 64);
-        else lastQuotaUsageSig = nextUsageSig;
-        if (prevUsageSig && nextUsageSig !== prevUsageSig) {
-          if (FEAT.overviewPanel || FEAT.contextRing) {
-            scheduleAutoQuotaRefresh(650, 4500);
-          }
-        } else if (!prevUsageSig) {
-          if ((isOverviewPanelVisible() || rtState.quotaPopoverOpen) && Date.now() - rtState.lastForceQuotaFetchTs >= 8000) {
-            scheduleAutoQuotaRefresh(250, 5000);
-          }
+    }
+    if (FEAT.overviewPanel) renderOverviewPanel(false);
+    if (payload?.hasData && payload.stats) {
+      const curCidSig = String(payload.cascadeId || '');
+      const nextUsageSig = `${curCidSig}:${payload.stats.calls || 0}:${payload.stats.turns || 0}:${payload.stats.childCalls || 0}`;
+      const prevUsageSig = curCidSig ? lastQuotaUsageSigByCid.get(curCidSig) || '' : lastQuotaUsageSig;
+      if (curCidSig) setBoundedQuotaMap(lastQuotaUsageSigByCid, curCidSig, nextUsageSig, 64);
+      else lastQuotaUsageSig = nextUsageSig;
+      if (prevUsageSig && nextUsageSig !== prevUsageSig) {
+        if (FEAT.overviewPanel || FEAT.contextRing) {
+          scheduleAutoQuotaRefresh(650, 4500);
+        }
+      } else if (!prevUsageSig) {
+        if ((isOverviewPanelVisible() || rtState.quotaPopoverOpen) && Date.now() - rtState.lastForceQuotaFetchTs >= 8000) {
+          scheduleAutoQuotaRefresh(250, 5000);
         }
       }
-      return ret;
-    };
-    wrappedRender.__agSlimWrapped = true;
-    wrappedRender.__agOrig = origRenderMetrics;
-    ownMetricsWrapper = wrappedRender;
-    window.__ag_render_metrics = wrappedRender;
-
-    if (window.__ag_last_metrics) {
-      window.__ag_render_metrics(window.__ag_last_metrics);
     }
   }
-  ensureMetricsWrapped();
 
   function sync() {
     if (rtState.disposed) return;
@@ -1146,7 +1101,6 @@ export function createMetricsQuotaModule(rt) {
       syncQuotaStateToDaemon(rtState.cachedQuotaGroups, rtState.cachedUserTierName);
     }
     if (FEAT.contextRing || FEAT.overviewPanel) {
-      ensureMetricsWrapped();
       syncCompactVisualState(false);
     }
     if (FEAT.contextRing) {
@@ -1181,22 +1135,6 @@ export function createMetricsQuotaModule(rt) {
       ttEl.removeAttribute('data-ag-pinned');
       ttEl.removeAttribute('data-visible');
     }
-    if (ownMetricsWrapper && window.__ag_render_metrics === ownMetricsWrapper) {
-      window.__ag_render_metrics = ownMetricsWrapper.__agOrig;
-      if (window.__ag_last_metrics && typeof window.__ag_last_metrics === 'object') {
-        if (window.__ag_last_metrics.__agOrigInlineHtml !== undefined) {
-          window.__ag_last_metrics.inlineHtml = window.__ag_last_metrics.__agOrigInlineHtml;
-        }
-        if (window.__ag_last_metrics.__agOrigTooltipHtml !== undefined) {
-          window.__ag_last_metrics.tooltipHtml = window.__ag_last_metrics.__agOrigTooltipHtml;
-        }
-      }
-      if (typeof window.__ag_render_metrics === 'function' && window.__ag_last_metrics) {
-        try {
-          window.__ag_render_metrics(window.__ag_last_metrics);
-        } catch {}
-      }
-    }
   }
 
   return {
@@ -1207,7 +1145,9 @@ export function createMetricsQuotaModule(rt) {
     cacheTierForRate,
     detectCompactStatus,
     triggerConversationCompact,
-    ensureMetricsWrapped,
+    onMetrics,
+    onQuotaDisplayModeChanged: quotaPopoverCtl.onQuotaDisplayModeChanged,
+    hasLiveComposerDraft: compactCtl.hasLiveComposerDraft,
     syncCompactVisualState,
     ensureComposerContextRing,
     closeQuotaPopover,

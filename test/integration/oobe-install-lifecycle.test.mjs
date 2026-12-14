@@ -148,8 +148,7 @@ function createAntigravityDom() {
             } catch {}
           }
         }
-        if (typeof window.__agyStudioDispose === 'function') window.__agyStudioDispose();
-        if (typeof window.__agClaudeUxDispose === 'function') window.__agClaudeUxDispose();
+        window.__agyStudio?.dispose();
       } catch {}
       window.close();
     },
@@ -161,6 +160,7 @@ function createAntigravityDom() {
 // ============================================================================
 
 test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt CSS while keeping i18n working, and mounts on valid sentinel CSS', { skip: skipDom }, async () => {
+  const { prepareRuntimeTemplate } = await import('../../core/daemon/prefs-bundle.mjs');
   const { composeStudioUserFiles, stripCssComments } = await import(pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href);
   const runtimeSrc = fs.readFileSync(path.join(REPO, 'core', 'runtime.js'), 'utf8');
   const rawUserCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
@@ -177,11 +177,10 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       darkThemeVars: {},
       cssText: '/* base */',
       customCss: composed.cssText,
-      customJs: composed.jsText,
       dict: { 'New Chat': '新建对话', Automations: '自动化' },
       ...bootOverrides,
     };
-    const script = runtimeSrc.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(payload)});`);
+    const script = prepareRuntimeTemplate(runtimeSrc, composed.jsText).replace('__AG_BOOT_PAYLOAD__', () => JSON.stringify(payload));
     return env.window.eval(script);
   };
 
@@ -192,9 +191,9 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       runBootInDom(env, { customCss: rawUserCss });
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.window.__ag_studio_css_ready, false, 'missing Studio CSS sets __ag_studio_css_ready=false');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, false, 'ctx.studioCssReady must be false');
+      assert.equal(env.window.__agyStudio.studioCssReady, false, 'ctx.studioCssReady must be false');
       assert.equal(env.doc.getElementById('ag-claude-sidebar-projects'), null, '#ag-claude-sidebar-projects must not mount');
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined', 'studio/entry.mjs must skip mounting without CSS');
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false, 'studio/entry.mjs must skip mounting without CSS');
       const nativeRow = env.doc.getElementById('native-project-row');
       assert.ok(nativeRow && nativeRow.style.display !== 'none', 'native sidebar row stays untouched');
       assert.equal(env.doc.getElementById('i18n-target').textContent, '新建对话', 'i18n still translates text when Studio CSS is missing');
@@ -215,9 +214,9 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.doc.getElementById('antigravity-user-custom-style'), null, 'customCss=false must remove custom style tag');
       assert.equal(env.window.__ag_studio_css_ready, false);
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, false);
+      assert.equal(env.window.__agyStudio.studioCssReady, false);
       assert.equal(env.doc.getElementById('ag-claude-sidebar-projects'), null);
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined');
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false);
       assert.equal(env.doc.getElementById('native-project-row').style.display, '');
     } finally {
       env.disposeAndClose();
@@ -233,9 +232,9 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       runBootInDom(env, { customCss: corruptedCss });
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.window.__ag_studio_css_ready, false, 'unclosed CSS comment must fail closed');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, false);
+      assert.equal(env.window.__agyStudio.studioCssReady, false);
       assert.equal(env.doc.getElementById('ag-claude-sidebar-projects'), null);
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined');
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false);
     } finally {
       env.disposeAndClose();
     }
@@ -248,9 +247,9 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       runBootInDom(env, { customCss: composed.cssText });
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.window.__ag_studio_css_ready, true, 'valid Studio CSS sentinel activates __ag_studio_css_ready');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, true);
+      assert.equal(env.window.__agyStudio.studioCssReady, true);
       assert.equal(env.window.__ag_custom_js_mounted, true);
-      assert.equal(typeof env.window.__agyStudioDispose, 'function', 'studio/entry.mjs mounts when CSS sentinel is ready');
+      assert.equal(typeof env.window.__agyStudio?.settings?.openDrawer, 'function', 'studio/entry.mjs mounts when CSS sentinel is ready');
     } finally {
       env.disposeAndClose();
     }
@@ -286,8 +285,8 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
         true,
         'isStudioCssReady succeeds via el.sheet.cssRules when CSS.supports exists and getComputedStyle returns ""'
       );
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, true);
-      assert.equal(typeof env.window.__agyStudioDispose, 'function');
+      assert.equal(env.window.__agyStudio.studioCssReady, true);
+      assert.equal(typeof env.window.__agyStudio?.settings?.openDrawer, 'function');
     } finally {
       env.disposeAndClose();
     }
@@ -301,8 +300,8 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       runBootInDom(env, { customCss: unclosedCommentCss });
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.window.__ag_studio_css_ready, false, 'unclosed /* fails closed even with CSS.supports defined');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, false);
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined');
+      assert.equal(env.window.__agyStudio.studioCssReady, false);
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false);
     } finally {
       env.disposeAndClose();
     }
@@ -316,8 +315,8 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       runBootInDom(env, { customCss: unclosedBraceCss });
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(env.window.__ag_studio_css_ready, false, 'unclosed { brace fails closed even with CSS.supports defined');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, false);
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined');
+      assert.equal(env.window.__agyStudio.studioCssReady, false);
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false);
     } finally {
       env.disposeAndClose();
     }
@@ -345,7 +344,7 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
 
       runBootInDom(env, { customCss: composed.cssText });
       assert.equal(env.window.__ag_studio_css_ready, false, 'initial preload before body/sheet readiness stays fail-closed');
-      assert.equal(typeof env.window.__agyStudioDispose, 'undefined', 'studio/entry.mjs does not mount prematurely during preload');
+      assert.equal(Boolean(env.window.__agyStudio?.settings), false, 'studio/entry.mjs does not mount prematurely during preload');
 
       // Now document.body arrives (MutationObserver / DOMContentLoaded triggers onRuntimeBodyReady)
       env.doc.documentElement.appendChild(detachedBody);
@@ -353,9 +352,9 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
       await new Promise((r) => setTimeout(r, 50));
 
       assert.equal(env.window.__ag_studio_css_ready, true, 'onRuntimeBodyReady flips __ag_studio_css_ready to true once body arrives');
-      assert.equal(env.window.__AG_PATCH_CTX__.studioCssReady, true);
+      assert.equal(env.window.__agyStudio.studioCssReady, true);
       assert.equal(env.window.__ag_custom_js_mounted, true);
-      assert.equal(typeof env.window.__agyStudioDispose, 'function', 'onRuntimeBodyReady recovers and mounts Studio UI');
+      assert.equal(typeof env.window.__agyStudio?.settings?.openDrawer, 'function', 'onRuntimeBodyReady recovers and mounts Studio UI');
     } finally {
       env.disposeAndClose();
     }
@@ -367,7 +366,7 @@ test('fail-closed CSS guard blocks Studio UI mount on missing/disabled/corrupt C
 // ============================================================================
 
 test('direct install.mjs deploys full Studio JS+CSS, sync-upgrade --overwrite-local preserves Studio CSS, and uninstall --purge removes state cleanly', async () => {
-  const { CSS_BEGIN, CSS_END, JS_BEGIN, JS_END, STUDIO_CSS_SENTINEL } = await import(
+  const { CSS_BEGIN, CSS_END, STUDIO_CSS_SENTINEL } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href
   );
   const h = makeSandboxHome();
@@ -378,8 +377,8 @@ test('direct install.mjs deploys full Studio JS+CSS, sync-upgrade --overwrite-lo
 
     const liveJs = fs.readFileSync(path.join(h.userDir, 'custom.js'), 'utf8');
     const liveCss = fs.readFileSync(path.join(h.userDir, 'custom.css'), 'utf8');
-    assert.ok(liveJs.includes('__agClaudeUxDispose'), 'user/custom.js includes base runtime');
-    assert.ok(liveJs.includes(JS_BEGIN) && liveJs.includes(JS_END), 'user/custom.js includes paired AGY-STUDIO markers');
+    assert.equal(liveJs, fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8'));
+    assert.ok(liveJs.includes('__agyStudio') && liveJs.includes('studio-settings'));
     assert.ok(liveCss.includes(CSS_BEGIN) && liveCss.includes(CSS_END), 'user/custom.css includes paired AGY-STUDIO-CSS markers');
     assert.ok(liveCss.includes(STUDIO_CSS_SENTINEL), 'user/custom.css includes --ag-studio-css-ready sentinel');
 
@@ -597,7 +596,7 @@ test('runVerifyOnce and studio/cli.mjs doctor honestly surface paused, safe_mode
   const { runVerifyOnce } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'sync-loop.mjs')).href);
   const { attachedTargets } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'env.mjs')).href);
   const { runDoctor } = await import(pathToFileURL(STUDIO_CLI).href);
-  const { CSS_BEGIN, CSS_END, JS_BEGIN, JS_END, STUDIO_CSS_SENTINEL } = await import(
+  const { CSS_BEGIN, CSS_END, STUDIO_CSS_SENTINEL } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href
   );
 
@@ -680,7 +679,7 @@ test('runVerifyOnce and studio/cli.mjs doctor honestly surface paused, safe_mode
     const completeJs = path.join(tmpDir, 'complete.js');
     const completeCss = path.join(tmpDir, 'complete.css');
     const strippedCss = path.join(tmpDir, 'stripped.css');
-    fs.writeFileSync(completeJs, `/* base */\n${JS_BEGIN}\n/* studio */\n${JS_END}\n`, 'utf8');
+    fs.copyFileSync(path.join(REPO, 'user', 'custom.js'), completeJs);
     fs.writeFileSync(completeCss, `/* base */\n${CSS_BEGIN}\n:root { ${STUDIO_CSS_SENTINEL}: 1; }\n${CSS_END}\n`, 'utf8');
     fs.writeFileSync(strippedCss, '/* raw user css without studio block */\n', 'utf8');
 
@@ -763,7 +762,7 @@ test('runVerifyOnce and studio/cli.mjs doctor honestly surface paused, safe_mode
   try {
     fs.mkdirSync(h.userDir, { recursive: true });
     fs.writeFileSync(path.join(h.stateDir, 'studio-prefs.json'), JSON.stringify({ schemaVersion: 3, enabled: true, uiModules: { customCss: true } }), 'utf8');
-    fs.writeFileSync(path.join(h.userDir, 'custom.js'), `/* base */\n${JS_BEGIN}\n${JS_END}\n`, 'utf8');
+    fs.copyFileSync(path.join(REPO, 'user', 'custom.js'), path.join(h.userDir, 'custom.js'));
     fs.writeFileSync(path.join(h.userDir, 'custom.css'), '/* stripped css */\n', 'utf8');
     fs.writeFileSync(path.join(h.stateDir, 'daemon-options.json'), JSON.stringify({ paused: true }), 'utf8');
 

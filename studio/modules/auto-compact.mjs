@@ -14,6 +14,7 @@ import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createAutoCompactRuntime({
   studioPrefs,
+  compact = globalThis.window?.__agyStudio,
   settleDelayMs = 750,
   retryDelayMs = undefined,
   retryDelaysMs = undefined,
@@ -58,10 +59,9 @@ export function createAutoCompactRuntime({
   const reqRpc = (op, cid, requestId, extra = null, opts = undefined) =>
     desktopRpc.compact.request[op]({ cascadeId: cid, requestId: requestId || '', ...(extra || {}) }, opts);
 
-  function getBridgeCompactStatus(cid) {
+  function getCompactStatus(cid) {
     try {
-      const fn = typeof window !== 'undefined' ? window.__agClaudeUxBridge?.detectCompactStatus : null;
-      if (typeof fn === 'function') return fn(cid) || 'idle';
+      return compact?.detectCompactStatus?.(cid) || 'idle';
     } catch {}
     return 'idle';
   }
@@ -83,8 +83,8 @@ export function createAutoCompactRuntime({
   async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null, { requireEmptyDraft = true } = {}) {
     const req = reqArg || statusGuard.get(cid)?.data?.request || null;
     if (disposed || inFlightClaim || !cid || !req?.id || !desktopRpc.isAvailable()) return false;
-    const bridgeTrigger = window.__agClaudeUxBridge?.triggerConversationCompact;
-    if (typeof bridgeTrigger !== 'function') return false;
+    const triggerCompact = compact?.triggerConversationCompact;
+    if (typeof triggerCompact !== 'function') return false;
 
     inFlightClaim = true;
     emitChange();
@@ -101,7 +101,7 @@ export function createAutoCompactRuntime({
       }
 
       const tok = { claimToken: claimRes.claimToken };
-      if (getLiveMode() === 'off' || getBridgeCompactStatus(cid) !== 'idle') {
+      if (getLiveMode() === 'off' || getCompactStatus(cid) !== 'idle') {
         await reqRpc('dismiss', cid, req.id);
         clearCachedRequest(cid, req.id);
         return false;
@@ -111,7 +111,7 @@ export function createAutoCompactRuntime({
         return false;
       }
 
-      const submitted = await Promise.resolve(bridgeTrigger({ expectedCid: cid, requireEmptyDraft: Boolean(requireEmptyDraft) })).catch(() => false);
+      const submitted = await Promise.resolve(triggerCompact({ expectedCid: cid, requireEmptyDraft: Boolean(requireEmptyDraft) })).catch(() => false);
       if (submitted) {
         handledRequestIds.add(req.id);
         const commitRes = await reqRpc('commit', cid, req.id, tok, { timeoutMs: 3000 });
@@ -136,15 +136,15 @@ export function createAutoCompactRuntime({
     if (disposed || !cid) return false;
     const req = statusGuard.get(cid)?.data?.request || null;
     if (req && !req.consumed && !req.dismissed) return executeClaimAndCompact(cid, req, { requireEmptyDraft: false });
-    const bridgeTrigger = window?.__agClaudeUxBridge?.triggerConversationCompact;
-    if (typeof bridgeTrigger !== 'function') return false;
-    return Boolean(await Promise.resolve(bridgeTrigger({ expectedCid: cid, requireEmptyDraft: false })).catch(() => false));
+    const triggerCompact = compact?.triggerConversationCompact;
+    if (typeof triggerCompact !== 'function') return false;
+    return Boolean(await Promise.resolve(triggerCompact({ expectedCid: cid, requireEmptyDraft: false })).catch(() => false));
   }
 
   function processFetchedRequest(cid, req) {
     if (disposed || !cid || !req || req.consumed || req.dismissed) return;
     const mode = getLiveMode();
-    if (mode === 'off' || getBridgeCompactStatus(cid) !== 'idle') { dismissRequest(cid, req, { persist: false }); return; }
+    if (mode === 'off' || getCompactStatus(cid) !== 'idle') { dismissRequest(cid, req, { persist: false }); return; }
     if (dismissed.has(requestKey(cid, req))) return;
     if (mode === 'auto' && !fallbackPillIds.has(req.id) && !handledRequestIds.has(req.id) && !inFlightClaim && getActiveRouteCid() === cid && !isCompactGateBusy(cid) && isComposerEditorEmpty()) {
       void executeClaimAndCompact(cid, req);
@@ -219,7 +219,7 @@ export function createAutoCompactRuntime({
     const busy = isCompactGateBusy(cid, { isRunning: plan ? plan.running : isComposerRunning(), plan });
     const editorEmpty = plan ? plan.editorEmpty : isComposerEditorEmpty(box);
     const req = statusGuard.get(cid)?.data?.request || null;
-    if (busy || !editorEmpty || !req || req.consumed || req.dismissed || getBridgeCompactStatus(cid) !== 'idle') return empty();
+    if (busy || !editorEmpty || !req || req.consumed || req.dismissed || getCompactStatus(cid) !== 'idle') return empty();
     const key = requestKey(cid, req);
     if (dismissed.has(key)) return empty();
     if (mode === 'auto' && !fallbackPillIds.has(req.id)) return empty(req);
@@ -285,7 +285,7 @@ export function createAutoCompactRuntime({
       const cached = statusGuard.get(cid);
       if (!cached) fetchStatus(cid, { force: false, allowRetry: false });
       else if (cached.data?.request) {
-        if (getBridgeCompactStatus(cid) !== 'idle') dismissRequest(cid, cached.data.request, { persist: false });
+        if (getCompactStatus(cid) !== 'idle') dismissRequest(cid, cached.data.request, { persist: false });
         else processFetchedRequest(cid, cached.data.request);
       } else if (cached.data?.blocked && cached.data.blockedReason !== 'already_compacted' && !cached.inFlight && Date.now() - Number(cached.ts || 0) >= 8000) {
         fetchStatus(cid, { force: false, allowRetry: false });

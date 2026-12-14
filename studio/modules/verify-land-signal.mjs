@@ -19,7 +19,7 @@ function isLinkedWorktreeRecord(rec) {
   return !(rec.repoRoot && normPathKey(rec.worktreePath) === normPathKey(rec.repoRoot));
 }
 
-export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, callProject, clock } = {}) {
+export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, callProject, clock, loadWorktreeBindings } = {}) {
   const nowFn = typeof clock?.now === 'function' ? () => clock.now() : () => Date.now();
   const rpc = typeof callProject === 'function' ? createRpcClient({ call: callProject }) : desktopRpc;
 
@@ -53,15 +53,25 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
   async function resolveConvWorktree(cid, { force = false } = {}) {
     if (!cid || disposed) return null;
     if (!force && convMapCache.ts && nowFn() - convMapCache.ts < CONV_MAP_TTL_MS) return convMapCache.entries?.[cid] || null;
-    if (!convMapCache.promise) {
-      convMapCache.promise = rpc.git.worktreeBindings.get().then((res) => {
-        convMapCache.promise = null;
-        if (!disposed && res?.ok && res.entries && typeof res.entries === 'object') {
-          convMapCache.entries = res.entries;
-          convMapCache.ts = nowFn();
-        }
-        return convMapCache.entries;
-      });
+    if (!convMapCache.promise || force) {
+      const fetchEntries =
+        typeof loadWorktreeBindings === 'function'
+          ? loadWorktreeBindings(force)
+          : rpc.git.worktreeBindings.get().then((res) => (res?.ok && res.entries && typeof res.entries === 'object' ? res.entries : null));
+      const req = Promise.resolve(fetchEntries)
+        .then((entries) => {
+          if (convMapCache.promise === req) convMapCache.promise = null;
+          if (!disposed && entries && typeof entries === 'object') {
+            convMapCache.entries = entries;
+            convMapCache.ts = nowFn();
+          }
+          return convMapCache.entries;
+        })
+        .catch(() => {
+          if (convMapCache.promise === req) convMapCache.promise = null;
+          return convMapCache.entries;
+        });
+      convMapCache.promise = req;
     }
     return (await convMapCache.promise)?.[cid] || null;
   }

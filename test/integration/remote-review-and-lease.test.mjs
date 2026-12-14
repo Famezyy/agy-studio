@@ -314,7 +314,7 @@ test('Phase 0 helpers & PWA search/slashCommands: cold-start compact fallback, d
   try {
     globalThis.window = {
       location: { pathname: `/c/${cid}` },
-      __agClaudeUxBridge: {
+      __agyStudio: {
         triggerConversationCompact: async (arg) => {
           domCalls.push(arg);
           return true;

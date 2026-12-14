@@ -3,10 +3,10 @@
  * Extracted from metrics-quota.mjs to keep user/src modules well under the 2,000-line invariant.
  */
 export function createCompactController(rt, deps = {}) {
-  const { FEAT, state: rtState, hooks } = rt;
-  const composerHasExistingDraft = (...args) => hooks.composerHasExistingDraft?.(...args) ?? false;
-  const setComposerText = (...args) => hooks.setComposerText?.(...args);
-  const renderOverviewPanel = (...args) => hooks.renderOverviewPanel?.(...args);
+  const { FEAT, state: rtState } = rt;
+  const composerHasExistingDraft = (...args) => rt.inlineUndo?.composerHasExistingDraft?.(...args) ?? false;
+  const setComposerText = (...args) => rt.inlineUndo?.setComposerText?.(...args);
+  const renderOverviewPanel = (...args) => rt.overviewPanel?.renderOverviewPanel?.(...args);
   const fmtCompactTokens = deps.fmtCompactTokens || ((n) => String(n || ''));
   const onRingVisuals = deps.onRingVisuals || (() => {});
   const onPopoverBody = deps.onPopoverBody || (() => {});
@@ -356,12 +356,7 @@ export function createCompactController(rt, deps = {}) {
 
     if (st === 'compacting') ensureCompactPollTimer();
 
-    if (window.__ag_last_metrics && typeof window.__ag_render_metrics === 'function') {
-      try {
-        window.__ag_render_metrics(window.__ag_last_metrics);
-        return;
-      } catch {}
-    }
+    if (rt.metrics?.refresh()) return;
     if (FEAT.contextRing) {
       onRingVisuals();
       if (rtState.quotaPopoverOpen) onPopoverBody();
@@ -482,6 +477,7 @@ export function createCompactController(rt, deps = {}) {
 
   return {
     getActiveCascadeId,
+    hasLiveComposerDraft,
     getActiveInputBox,
     discoverAgentInputProps,
     isPaneCurrentlyRunning,
