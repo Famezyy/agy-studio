@@ -1016,6 +1016,37 @@ async function handleProjectCreate(params = {}) {
   return res;
 }
 
+async function handleRemoteMissionControl(method, params = {}) {
+  const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+  if (!UUID_RE.test(cascadeId)) {
+    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+  }
+  let mod;
+  try {
+    mod = await import('../../studio/daemon/mission-service.mjs');
+  } catch (err) {
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+      throw Object.assign(new Error('mission_service_unavailable'), { code: 'mission_service_unavailable' });
+    }
+    throw err;
+  }
+  const studioOpts = getBridgeStudioOpts();
+  const res = await mod.handleMissionRpc(
+    method,
+    { ...params, cid: cascadeId, cascadeId },
+    {
+      ...(studioOpts.stateDir ? { stateDir: studioOpts.stateDir } : {}),
+      ...(studioOpts.conversationsDir ? { conversationsDir: studioOpts.conversationsDir } : {}),
+      source: 'remote',
+    }
+  );
+  if (res?.ok === false) {
+    const code = String(res.code || res.error || 'mission_control_failed');
+    throw Object.assign(new Error(code), { code });
+  }
+  return res;
+}
+
 const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'bridge.health': (params) => probeRemoteCapabilities({ bypassCache: Boolean(params?.fresh) }),
   'tap.setActive': (params) => setTapActive(Boolean(params.active)),
@@ -1040,6 +1071,9 @@ const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'models.list': handleModelsList,
   'models.select': handleModelsSelect,
   'opus.dismiss': (params) => handleRemoteOpusDismiss(params, bridgeState?.studioOpts),
+  'mission.pause': (params) => handleRemoteMissionControl('mission.pause', params),
+  'mission.kill': (params) => handleRemoteMissionControl('mission.kill', params),
+  'mission.steer': (params) => handleRemoteMissionControl('mission.steer', params),
   'convo.artifacts': (params) => listConversationArtifacts(params?.cascadeId, bridgeState?.studioOpts),
   'convo.artifactRead': (params) => readConversationArtifact(params?.cascadeId, params?.fileName, bridgeState?.studioOpts),
   'project.gitStatus': (params) => getRemoteProjectGitStatus(params, bridgeState?.studioOpts),

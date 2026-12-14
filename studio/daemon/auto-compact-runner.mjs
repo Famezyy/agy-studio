@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AUTO_COMPACT_REQUESTS_DIR, DAEMON_OPTIONS_FILE, readJsonOrFallback } from '../../core/daemon/env.mjs';
+import { withCascadeWriteLock } from '../../core/daemon/cascade-lease.mjs';
 import { inspectCascadeHostPresence, invokeTapOnHost } from '../../core/daemon/host-tap.mjs';
 import {
   AUTO_COMPACT_MAX_AUTO_PER_SESSION,
@@ -204,42 +205,58 @@ export function createAutoCompactRunner(opts = {}) {
           continue;
         }
 
-        const claim = claimAutoCompactRequest(
-          { cascadeId: cid, requestId: reqId },
-          { ...mergedOpts, now: curNow, requireDb }
-        );
-        if (!claim?.matched || !claim?.claimToken) {
-          deferred += 1;
-          continue;
-        }
-
-        let rpcRes = null;
         try {
-          rpcRes = fgFallbackEligible
-            ? await dispatchCompact(presence.host, cid, { requireEmptyDraft: true })
-            : await dispatchCompact(presence.host, cid);
-        } catch (err) {
-          rpcRes = { ok: false, error: String(err?.message || err || 'dispatch_error') };
-        }
+          await withCascadeWriteLock(
+            cid,
+            'auto-compact.runner',
+            async () => {
+              const claim = claimAutoCompactRequest(
+                { cascadeId: cid, requestId: reqId },
+                { ...mergedOpts, now: curNow, requireDb }
+              );
+              if (!claim?.matched || !claim?.claimToken) {
+                deferred += 1;
+                return;
+              }
 
-        if (rpcRes?.ok && rpcRes.value?.ok) {
-          commitAutoCompactRequest(
-            { cascadeId: cid, requestId: reqId, claimToken: claim.claimToken },
-            { ...mergedOpts, now: curNow }
+              let rpcRes = null;
+              try {
+                rpcRes = fgFallbackEligible
+                  ? await dispatchCompact(presence.host, cid, { requireEmptyDraft: true })
+                  : await dispatchCompact(presence.host, cid);
+              } catch (err) {
+                rpcRes = { ok: false, error: String(err?.message || err || 'dispatch_error') };
+              }
+
+              if (rpcRes?.ok && rpcRes.value?.ok) {
+                commitAutoCompactRequest(
+                  { cascadeId: cid, requestId: reqId, claimToken: claim.claimToken },
+                  { ...mergedOpts, now: curNow }
+                );
+                retryAfterByReqId.delete(reqId);
+                dispatched += 1;
+              } else {
+                releaseAutoCompactRequest(
+                  { cascadeId: cid, requestId: reqId, claimToken: claim.claimToken },
+                  { ...mergedOpts, now: curNow }
+                );
+                if (retryBackoffMs > 0) {
+                  retryAfterByReqId.set(reqId, curNow + retryBackoffMs);
+                }
+                const errReason = String(rpcRes?.value?.error || rpcRes?.error || 'dispatch_rejected');
+                updateAutoCompactBlockedReason(cid, reqId, errReason, { ...mergedOpts, now: curNow });
+                deferred += 1;
+              }
+            },
+            { stateDir: mergedOpts.stateDir, now: curNow }
           );
-          retryAfterByReqId.delete(reqId);
-          dispatched += 1;
-        } else {
-          releaseAutoCompactRequest(
-            { cascadeId: cid, requestId: reqId, claimToken: claim.claimToken },
-            { ...mergedOpts, now: curNow }
-          );
-          if (retryBackoffMs > 0) {
-            retryAfterByReqId.set(reqId, curNow + retryBackoffMs);
+        } catch (err) {
+          if (err?.code === 'cascade_write_busy') {
+            updateAutoCompactBlockedReason(cid, reqId, 'cascade_write_busy', { ...mergedOpts, now: curNow });
+            deferred += 1;
+            continue;
           }
-          const errReason = String(rpcRes?.value?.error || rpcRes?.error || 'dispatch_rejected');
-          updateAutoCompactBlockedReason(cid, reqId, errReason, { ...mergedOpts, now: curNow });
-          deferred += 1;
+          throw err;
         }
       }
 

@@ -14,7 +14,7 @@ import { createMemorySyncRuntime } from './modules/memory-sync.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
-import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
+import { cleanupLegacyRow1Pills, createAutonomyPillRuntime, createMissionController } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
@@ -124,6 +124,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const memorySync = createMemorySyncRuntime({ studioPrefs });
   const anchorsPill = createAnchorsPillRuntime({ studioPrefs, memorySync, onStateChange: onAutonomySignalChange });
+  const missionController = createMissionController({ studioPrefs, onChange: onAutonomySignalChange });
   const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs });
   const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
@@ -133,6 +134,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     reviewController: opusGatePill,
     compactController: autoCompact,
     handoffController: anchorsPill,
+    missionController,
     onPillVisualChange: () => kernel.markDirty('composer', false),
   });
   const scrollbarClamp = createScrollbarClampRuntime();
@@ -186,6 +188,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'auto-compact', ...autoCompact });
   kernel.register({ id: 'memory-sync', ...memorySync });
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
+  kernel.register({ id: 'mission-popover', ...missionController });
   kernel.register({ id: 'verify-land-signal', ...verifyLandSignal });
   kernel.register({ id: 'step-plan-bar', ...stepPlanBar });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });

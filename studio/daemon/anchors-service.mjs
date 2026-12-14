@@ -66,6 +66,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/anchor-paths.mjs',
   'hooks/lib/pulse-adoption.mjs',
   'hooks/lib/reanchor.mjs',
+  'hooks/lib/mission-guard.mjs',
   'hooks/lib/core.gen.mjs',
 ];
 const PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'skills/anchors/SKILL.md'];

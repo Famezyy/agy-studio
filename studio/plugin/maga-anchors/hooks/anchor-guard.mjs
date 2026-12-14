@@ -21,13 +21,14 @@ import {
   renameWithWinRetry, resolveAnchorPaths, resolveExistingPrefixRealpath, resolveProjectShellLocksMode, sha1Short, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
 
-export { CHARTER_ID_PREFIXES, readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, resolveAnchorPaths, sha1Short };
+export { CHARTER_ID_PREFIXES, dispatchAnchorGuardPayload as evaluateHookEvent, readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, resolveAnchorPaths, sha1Short };
 
 const req = createRequire(import.meta.url);
 const modCache = new Map();
 const LAZY_MODULES = {
   reanchor: ['./lib/reanchor.mjs', () => import('./lib/reanchor.mjs')],
   'pulse-adoption': ['./lib/pulse-adoption.mjs', () => import('./lib/pulse-adoption.mjs')],
+  'mission-guard': ['./lib/mission-guard.mjs', () => import('./lib/mission-guard.mjs')],
 };
 function loadModSync(key) {
   let mod = modCache.get(key);
@@ -39,6 +40,7 @@ async function loadModAsync(key) {
   if (!mod) modCache.set(key, (mod = await LAZY_MODULES[key][1]()));
   return mod;
 }
+const hasMissionFile = (paths, cid) => Boolean(cid && fs.existsSync(path.join(paths.stateDir, 'missions', `${cid}.json`)));
 let cachedDatabaseSync;
 let databaseSyncLoaded = false;
 function getDatabaseSync() {
@@ -642,6 +644,10 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   if (cid) {
+    if (hasMissionFile(paths, cid) && !isChildConversation(cid, payload, opts)) {
+      const mFence = loadModSync('mission-guard').evaluateMissionPreToolUseWriteFence(cid, payload, paths);
+      if (mFence) return mFence;
+    }
     const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
     // 0a. Zombie Standing Cron & Parent Schedule Handover Guard (single-turn human reply exempt without deleting state)
@@ -1294,6 +1300,10 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
     injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
   }
 
+  const mReanchor = hasMissionFile(paths, cid) ? loadModSync('mission-guard').evaluateMissionPreInvocationReanchor(cid, paths, state, opts) : {};
+  if (mReanchor.dirty) dirty = true;
+  if (mReanchor.step) injectSteps.push(mReanchor.step);
+
   if (memoryEnabled) {
     loadModSync('pulse-adoption').recordSessionPulseAndHeartbeat(paths, cid, opts);
     const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
@@ -1353,6 +1363,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   if (!cid) return {};
   const { isChild, sqlGen } = readConversationDbInfo(cid, payload, opts, { includeCompactionGen: memoryEnabled });
   if (isChild) return {};
+  if (hasMissionFile(paths, cid)) loadModSync('mission-guard').recordMissionStopObservation(cid, payload, paths, opts);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   let stateDirty = false;
@@ -1457,6 +1468,9 @@ export async function runAnchorGuardCliAsync(opts = {}) {
     const ev = String(payload?.hookEventName || '');
     if (ev === 'PreInvocation' || (ev === 'PostToolUse' && mayBeAnchorRecordTool(String(payload?.toolCall?.name || '').toLowerCase()))) {
       await Promise.all([loadModAsync('reanchor'), loadModAsync('pulse-adoption')]);
+    }
+    if ((ev === 'PreToolUse' || !ev || ev === 'PreInvocation' || ev === 'Stop') && hasMissionFile(resolveAnchorPaths(opts), getSafeCid(payload?.conversationId))) {
+      await loadModAsync('mission-guard');
     }
     process.stdout.write(`${JSON.stringify(dispatchAnchorGuardPayload(payload, opts))}\n`);
   } catch {
