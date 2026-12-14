@@ -68,8 +68,18 @@ function makeS2Sandbox(prefix = 'apsis-mission-s2-') {
     'utf8'
   );
 
+  const cleanEnv = {
+    ...process.env,
+    OPENAI_BASE_URL: '',
+    OPENAI_API_BASE: '',
+    CODEX_HOME: '',
+    AGY_CODEX_ALLOWED_REPOS: '',
+  };
+
   return {
     root,
+    homeDir: root,
+    env: cleanEnv,
     stateDir,
     binDir,
     prefsFile,
@@ -106,11 +116,11 @@ test('AC5-1 & P2-2: capability handshake runs controlled persistent inside signe
       readOnlyTestPaths: ['test/does-not-exist.test.mjs'],
       engine: 'codex',
     },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 1_000 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 1_000 }
   );
   const badArm = await missionMod.armMissionContract(
     { cid: cidMissing },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 1_500 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 1_500 }
   );
   assert.equal(badArm.ok, false);
   assert.equal(badArm.code, 'missing_read_only_test_path');
@@ -165,11 +175,11 @@ if (args[0] === 'app-server') {
       allowPersistent: true,
       maxSprintTokens: 200_000,
     },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 2_000 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 2_000 }
   );
   const armed = await missionMod.armMissionContract(
     { cid },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 2_500 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 2_500 }
   );
   assert.equal(armed.ok, true);
   assert.equal(armed.mission.engine, 'codex');
@@ -179,6 +189,8 @@ if (args[0] === 'app-server') {
     { cid },
     {
       stateDir: sb.stateDir,
+      homeDir: sb.homeDir,
+      env: sb.env,
       studioPrefsFile: sb.prefsFile,
       now: 3_000,
       quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
@@ -303,14 +315,16 @@ rl.on('line', (line) => {
       allowPersistent: true,
       maxSprintTokens: 100_000,
     },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 5_000 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 5_000 }
   );
-  await missionMod.armMissionContract({ cid }, { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 5_500 });
+  await missionMod.armMissionContract({ cid }, { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 5_500 });
 
   const wave = await missionMod.advanceMissionWave(
     { cid },
     {
       stateDir: sb.stateDir,
+      homeDir: sb.homeDir,
+      env: sb.env,
       studioPrefsFile: sb.prefsFile,
       now: 6_000,
       quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
@@ -390,13 +404,15 @@ rl.on('line', (line) => {
       engine: 'codex',
       maxSprintTokens: 100_000,
     },
-    { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 8_000 }
+    { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 8_000 }
   );
-  await missionMod.armMissionContract({ cid: cidDiff }, { stateDir: sb.stateDir, studioPrefsFile: sb.prefsFile, now: 8_500 });
+  await missionMod.armMissionContract({ cid: cidDiff }, { stateDir: sb.stateDir, homeDir: sb.homeDir, env: sb.env, studioPrefsFile: sb.prefsFile, now: 8_500 });
   const diffWave = await missionMod.advanceMissionWave(
     { cid: cidDiff },
     {
       stateDir: sb.stateDir,
+      homeDir: sb.homeDir,
+      env: sb.env,
       studioPrefsFile: sb.prefsFile,
       now: 9_000,
       quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
@@ -456,6 +472,8 @@ rl.on('line', (line) => {
   const cid = '44444444-eeee-4bbb-8ccc-555555555555';
   const baseOpts = {
     stateDir: sb.stateDir,
+    homeDir: sb.homeDir,
+    env: sb.env,
     studioPrefsFile: sb.prefsFile,
     appSupervisor: supervisor,
   };
@@ -501,6 +519,9 @@ rl.on('line', (line) => {
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(supervisor.getActiveSession(cid)?.turnId, 'turn-steer-42');
+  // P1-3: getMissionStatus overlays live activeTurnId mid-turn (even before first token delta)
+  const midTurnStatus = missionMod.getMissionStatus({ cid }, baseOpts);
+  assert.equal(midTurnStatus.mission.liveUsage?.activeTurnId, 'turn-steer-42');
 
   const liveSteer = await missionMod.steerMission(
     { cid, text: 'Return exact constant 42 now', source: 'remote' },
@@ -514,6 +535,7 @@ rl.on('line', (line) => {
   assert.equal(waveDone.mission.state, 'LANDABLE');
   assert.equal(waveDone.mission.codexThreadId, 'thr-steer-1');
   assert.equal(waveDone.mission.queuedSteers.length, 0);
+  assert.equal(missionMod.getMissionStatus({ cid }, baseOpts).mission.liveUsage?.activeTurnId, '');
 
   const rpcMsgs = fs
     .readFileSync(steerEventsFile, 'utf8')
@@ -525,4 +547,209 @@ rl.on('line', (line) => {
   assert.equal(steerRpc.params.threadId, 'thr-steer-1');
   assert.equal(steerRpc.params.expectedTurnId, 'turn-steer-42');
   assert.equal(steerRpc.params.input[0].text, 'Return exact constant 42 now');
+});
+
+test('Review-Carbon P0-1, P1-1, P1-2 & P1-3 regressions: relay/worktree isolation gates, mid-turn pause preservation, hunk-body diff isolation, and live activeTurnId lifecycle', async (t) => {
+  const sb = makeS2Sandbox('apsis-s2-review-reg-');
+  t.after(sb.cleanup);
+
+  const supMod = await import('../../studio/daemon/mission-app-supervisor.mjs');
+  const missionMod = await import('../../studio/daemon/mission-service.mjs');
+
+  // 1. P1-2: parseUnifiedDiffPaths ignores --- / +++ prefixes inside @@ hunk bodies while catching real subsequent file headers
+  const hunkDiff = [
+    'diff --git a/src/feature.mjs b/src/feature.mjs',
+    '--- a/src/feature.mjs',
+    '+++ b/src/feature.mjs',
+    '@@ -1,3 +1,3 @@',
+    ' export const header = 1;',
+    '--- --flag a/src/forbidden.mjs',
+    '+++ ++note b/src/forbidden.mjs',
+    '\\ No newline at end of file',
+    ' export const tail = 2;',
+  ].join('\n');
+  assert.deepEqual(supMod.parseUnifiedDiffPaths(hunkDiff), ['src/feature.mjs']);
+
+  const multiFilePatch = [
+    '--- a/src/feature.mjs',
+    '+++ b/src/feature.mjs',
+    '@@ -1,2 +1,2 @@',
+    ' const ok = 1;',
+    '--- a/src/not-a-header.mjs',
+    '+++ b/src/not-a-header.mjs',
+    '--- a/src/forbidden.mjs',
+    '+++ b/src/forbidden.mjs',
+    '@@ -1 +1 @@',
+    '-export const keep = true;',
+    '+export const keep = false;',
+  ].join('\n');
+  assert.deepEqual(supMod.parseUnifiedDiffPaths(multiFilePatch), ['src/feature.mjs', 'src/forbidden.mjs']);
+
+  // 2. P0-1: engine === 'codex' enforces evaluateRepoAccess (relay allowlist) & evaluateWorktreeIsolation (linked worktree required)
+  const baseOpts = {
+    stateDir: sb.stateDir,
+    homeDir: sb.homeDir,
+    env: sb.env,
+    studioPrefsFile: sb.prefsFile,
+  };
+  const relayEnv = { ...sb.env, OPENAI_BASE_URL: 'https://relay.example.invalid/v1' };
+
+  const cidRelay = '55555555-aaaa-4bbb-8ccc-111111111111';
+  await missionMod.draftMissionContract(
+    {
+      cid: cidRelay,
+      goal: 'Block unallowlisted third-party relay on Arm',
+      verifyCommand: `"${process.execPath}" --test test/feature.test.mjs`,
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      engine: 'codex',
+    },
+    { ...baseOpts, env: relayEnv, now: 1_000 }
+  );
+  const relayArm = await missionMod.armMissionContract({ cid: cidRelay }, { ...baseOpts, env: relayEnv, now: 1_200 });
+  assert.equal(relayArm.ok, false);
+  assert.equal(relayArm.code, 'relay_repo_not_allowlisted');
+
+  // Check primary-checkout feature branch (non-worktree) is blocked with worktree_required for engine: 'codex'
+  gitIn(sb.mainRepo, ['checkout', '-b', 'feat/primary-non-worktree']);
+  const cidNonWt = '55555555-bbbb-4bbb-8ccc-222222222222';
+  const nonWtArm = await missionMod.armMissionContract(
+    {
+      cid: cidNonWt,
+      goal: 'Block non-worktree primary checkout for codex mission',
+      verifyCommand: `"${process.execPath}" --test test/feature.test.mjs`,
+      worktreePath: sb.mainRepo,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      engine: 'codex',
+    },
+    { ...baseOpts, now: 1_500 }
+  );
+  assert.equal(nonWtArm.ok, false);
+  assert.equal(nonWtArm.code, 'worktree_required');
+
+  // Runtime relay flip after Arm -> trips before spawning Codex
+  const armedBeforeFlip = await missionMod.armMissionContract({ cid: cidRelay }, { ...baseOpts, now: 1_800 });
+  assert.equal(armedBeforeFlip.ok, true);
+  const trippedOnFlip = await missionMod.advanceMissionWave(
+    { cid: cidRelay },
+    {
+      ...baseOpts,
+      env: relayEnv,
+      now: 2_000,
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+    }
+  );
+  assert.equal(trippedOnFlip.ok, true);
+  assert.equal(trippedOnFlip.mission.state, 'TRIPPED');
+  assert.equal(trippedOnFlip.mission.tripReason, 'relay_repo_not_allowlisted');
+
+  // 3. P1-1 & P1-3 (& live hunk diff): mid-turn pauseMission preserves PAUSED without evaluating/tripping, and live activeTurnId transitions cleanly
+  const pauseBin = makeFakeCodexScript(
+    path.join(sb.binDir, 'pausebin'),
+    `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { codexHome: '/tmp', platformFamily: 'unix', platformOs: 'macos', userAgent: 'codex/0.177.3' } }) + '\\n');
+  } else if (msg.method === 'thread/start') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { approvalPolicy: 'never', approvalsReviewer: 'none', cwd: msg.params.cwd, model: 'gpt-6.3-astra', modelProvider: 'openai', sandbox: 'workspace-write', thread: { id: 'thr-pause-1' } } }) + '\\n');
+  } else if (msg.method === 'turn/start') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-pause-7', status: 'inProgress' } } }) + '\\n');
+    // Emit in-scope diff containing --- / +++ inside hunk body (must NOT false-trip!) and token usage
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'turn/diff/updated',
+        params: {
+          threadId: 'thr-pause-1',
+          turnId: 'turn-pause-7',
+          diff: 'diff --git a/src/feature.mjs b/src/feature.mjs\\n--- a/src/feature.mjs\\n+++ b/src/feature.mjs\\n@@ -1 +1,2 @@\\n--- --comment a/src/forbidden.mjs\\n+++ ++note b/src/forbidden.mjs\\n+export const calc = () => 1;\\n',
+        },
+      }) + '\\n');
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId: 'thr-pause-1',
+          turnId: 'turn-pause-7',
+          tokenUsage: { total: { inputTokens: 14000, outputTokens: 6000 } },
+        },
+      }) + '\\n');
+    }, 20);
+  } else if (msg.method === 'turn/interrupt') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'turn/completed',
+        params: { threadId: 'thr-pause-1', turn: { id: 'turn-pause-7', status: 'interrupted' } },
+      }) + '\\n');
+      setTimeout(() => process.exit(1), 15);
+    }, 20);
+  }
+});
+`
+  );
+  const pauseSup = supMod.createMissionAppSupervisor({ codexBin: pauseBin });
+  t.after(() => pauseSup.shutdownAll());
+
+  const cidPause = '55555555-cccc-4bbb-8ccc-333333333333';
+  const pauseOpts = { ...baseOpts, appSupervisor: pauseSup };
+  await missionMod.armMissionContract(
+    {
+      cid: cidPause,
+      goal: 'Pause mid-turn cleanly without evaluating or tripping',
+      verifyCommand: `"${process.execPath}" --test test/feature.test.mjs`,
+      worktreePath: sb.wtDir,
+      ownedFiles: ['src/feature.mjs'],
+      readOnlyTestPaths: ['test/feature.test.mjs'],
+      engine: 'codex',
+      maxSprintTokens: 100_000,
+    },
+    { ...pauseOpts, now: 3_000 }
+  );
+
+  let verifyCalled = 0;
+  const pauseWavePromise = missionMod.advanceMissionWave(
+    { cid: cidPause },
+    {
+      ...pauseOpts,
+      now: 3_500,
+      quotaSnapshot: { gemini5hPct: 90, claude5hPct: 90, codexWeeklyPct: 90 },
+      scanCollisions: async () => ({ ok: true, collisions: [] }),
+      execVerifyCommand: async () => {
+        verifyCalled += 1;
+        return { exitCode: 1, timedOut: false, passCount: 0, failCount: 1, failureSignature: 'should_not_run' };
+      },
+    }
+  );
+
+  for (let i = 0; i < 60; i += 1) {
+    const st = missionMod.getMissionStatus({ cid: cidPause }, pauseOpts).mission;
+    if (st?.liveUsage?.activeTurnId === 'turn-pause-7' && st?.liveUsage?.totalTokens === 20_000) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const activeStatus = missionMod.getMissionStatus({ cid: cidPause }, pauseOpts).mission;
+  assert.equal(activeStatus.liveUsage.activeTurnId, 'turn-pause-7');
+  assert.equal(activeStatus.liveUsage.totalTokens, 20_000);
+
+  const paused = missionMod.pauseMission({ cid: cidPause, reason: 'manual_pause' }, { ...pauseOpts, now: 3_800 });
+  assert.equal(paused.ok, true);
+  assert.equal(paused.mission.state, 'PAUSED');
+
+  const afterPauseWave = await pauseWavePromise;
+  assert.equal(afterPauseWave.ok, true);
+  assert.equal(afterPauseWave.mission.state, 'PAUSED');
+  assert.equal(afterPauseWave.mission.pauseReason, 'manual_pause');
+  assert.equal(afterPauseWave.mission.tripReason, '');
+  assert.equal(afterPauseWave.mission.zeroProgressStreak, 0);
+  assert.equal(afterPauseWave.mission.codexThreadId, 'thr-pause-1');
+  assert.equal(afterPauseWave.mission.liveUsage.activeTurnId, '');
+  assert.equal(verifyCalled, 0, 'paused sprint must not run Done-Predicate evaluation');
+  assert.equal(missionMod.getMissionStatus({ cid: cidPause }, pauseOpts).mission.liveUsage.activeTurnId, '');
 });

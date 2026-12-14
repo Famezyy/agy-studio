@@ -22,12 +22,46 @@ function diffPaths(diffText) {
     const name = unquotePath(raw);
     if (name !== '/dev/null') paths.add(normalizeMissionPath(name.replace(/^[ab]\//, '')));
   }
+  let oldRem = 0;
+  let newRem = 0;
   for (const line of String(diffText ?? '').split(/\r?\n/)) {
     if (line.startsWith('diff --git ')) {
+      oldRem = 0;
+      newRem = 0;
       const header = line.slice(11);
       const pair = header.match(/^("(?:\\.|[^"\\])*"|.+?)\s+("(?:\\.|[^"\\])*"|b\/.+|\/dev\/null)$/)
         || header.match(/^(\S+)\s+(\S+)$/);
       if (pair) { add(pair[1]); add(pair[2]); }
+      continue;
+    }
+    if (oldRem > 0 || newRem > 0) {
+      const ch = line[0];
+      if (ch === ' ' && oldRem > 0 && newRem > 0) {
+        oldRem -= 1;
+        newRem -= 1;
+        continue;
+      }
+      if (ch === '-' && oldRem > 0) {
+        oldRem -= 1;
+        continue;
+      }
+      if (ch === '+' && newRem > 0) {
+        newRem -= 1;
+        continue;
+      }
+      if (ch === '\\') continue;
+      if (line === '' && oldRem > 0 && newRem > 0) {
+        oldRem -= 1;
+        newRem -= 1;
+        continue;
+      }
+      oldRem = 0;
+      newRem = 0;
+    }
+    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (hunk) {
+      oldRem = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      newRem = hunk[4] === undefined ? 1 : Number(hunk[4]);
     } else if (/^(?:---|\+\+\+) /.test(line)) {
       add(line.slice(4).split('\t', 1)[0]);
     }
@@ -174,14 +208,16 @@ export async function probeCodexAppServerCapabilities(opts = {}) {
   }
 }
 
-function measureUsage(usage, cap, previous) {
+function measureUsage(usage, cap, previous, activeTurnId = '') {
   const tokens = usage?.total ?? usage?.last ?? usage ?? {};
   const inputTokens = Number(tokens.inputTokens ?? tokens.input_tokens) || 0;
   const outputTokens = Number(tokens.outputTokens ?? tokens.output_tokens) || 0;
   const totalTokens = inputTokens + outputTokens;
   return {
-    inputTokens, outputTokens, totalTokens, pct: cap > 0 ? Math.round((totalTokens / cap) * 100) : 0,
+    inputTokens, outputTokens, totalTokens, maxSprintTokens: cap,
+    pct: cap > 0 ? Math.round((totalTokens / cap) * 100) : 0,
     softInterrupted: previous?.softInterrupted ?? false, hardKilled: false,
+    activeTurnId: activeTurnId || '',
   };
 }
 
@@ -224,7 +260,9 @@ async function runAttempt(session, mission, text, opts, bounded) {
   function finish(tripReason = '') {
     if (finished) return;
     finished = true;
+    turnId = '';
     session.turnId = '';
+    if (liveUsage) liveUsage = { ...liveUsage, activeTurnId: '' };
     done.resolve({ ok: !tripReason, degradedToBoundedExec: bounded, threadId, liveUsage, tripReason });
   }
   function trip(reason) {
@@ -232,18 +270,20 @@ async function runAttempt(session, mission, text, opts, bounded) {
     finish(reason);
   }
   function updateUsage(usage) {
-    liveUsage = measureUsage(usage, cap, liveUsage);
+    liveUsage = measureUsage(usage, cap, liveUsage, finished ? '' : turnId);
     if (cap > 0 && turnId && !liveUsage.softInterrupted && liveUsage.totalTokens >= Math.ceil(cap * 0.9)) {
       liveUsage.softInterrupted = true;
       interrupt();
       graceTimer = setTimeout(() => {
-        liveUsage = { ...liveUsage, hardKilled: true };
+        liveUsage = { ...liveUsage, hardKilled: true, activeTurnId: '' };
         finish();
       }, opts.interruptGraceMs ?? 5000);
     }
     if (cap > 0 && liveUsage.totalTokens >= cap) {
       liveUsage.hardKilled = true;
+      opts.onUsageUpdate?.({ ...liveUsage, activeTurnId: '' });
       finish();
+      return;
     }
     opts.onUsageUpdate?.(liveUsage);
   }
@@ -294,7 +334,13 @@ async function runAttempt(session, mission, text, opts, bounded) {
     }, remaining());
     turnId = result?.turn?.id;
     if (!turnId) throw new Error('missing_turn_id');
-    if (!finished) Object.assign(session, { threadId, turnId, server });
+    if (!finished) {
+      Object.assign(session, { threadId, turnId, server });
+      liveUsage = liveUsage
+        ? { ...liveUsage, activeTurnId: turnId }
+        : measureUsage(null, cap, null, turnId);
+      opts.onUsageUpdate?.(liveUsage);
+    }
   }
 
   const timeout = setTimeout(() => trip('sprint_timeout'), Math.min(opts.timeoutMs || MAX_SPRINT_MS, MAX_SPRINT_MS));

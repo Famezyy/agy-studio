@@ -4,6 +4,7 @@ import { validateCascadeFence, withCascadeWriteLock } from '../../core/daemon/ca
 import { STATE_DIR, STUDIO_PREFS_FILE, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import { inspectCascadeHostPresence, invokeTapOnHost } from '../../core/daemon/host-tap.mjs';
 import { getSafeCid } from '../../core/shared/cid.mjs';
+import { evaluateRepoAccess, evaluateWorktreeIsolation } from '../../core/shared/codex-core.mjs';
 import { execGitAsyncWithRaw, resolveCommonGitDir } from '../../core/shared/git-paths.mjs';
 import { clampInt, resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import {
@@ -57,7 +58,23 @@ export function getMissionStatus({ cid: rawCid } = {}, opts = {}) {
   const cid = getSafeCid(rawCid);
   if (!cid) return failure('invalid_cid');
   const record = readJsonOrFallback(missionPath(opts, cid + '.json'), null);
-  return { ok: true, cid, mission: record?.cid === cid ? record : null };
+  if (record?.cid !== cid) return { ok: true, cid, mission: null };
+  const activeTurnId = (opts.appSupervisor || defaultAppSupervisor)?.getActiveSession?.(cid)?.turnId || '';
+  if (record.liveUsage && typeof record.liveUsage === 'object') {
+    record.liveUsage = { ...record.liveUsage, activeTurnId };
+  } else if (activeTurnId) {
+    record.liveUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      maxSprintTokens: Number(record.maxSprintTokens) || 1_500_000,
+      pct: 0,
+      softInterrupted: false,
+      hardKilled: false,
+      activeTurnId,
+    };
+  }
+  return { ok: true, cid, mission: record };
 }
 
 export function listMissions(opts = {}) {
@@ -143,6 +160,19 @@ export async function armMissionContract(payload = {}, opts = {}) {
   if (opts.allowProtectedBranchForTest !== true) {
     if (!branch) return failure('detached_head');
     if (/^(?:main|master|release\/.+)$/i.test(branch)) return failure('protected_branch');
+  }
+  if (mission.engine === 'codex') {
+    const policyOpts = {
+      stateDir: opts.stateDir || STATE_DIR,
+      ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+      ...(opts.env ? { env: opts.env } : {}),
+    };
+    const access = evaluateRepoAccess(worktreePath, policyOpts);
+    if (!access.allowed) return failure(access.code || 'relay_repo_not_allowlisted');
+    if (opts.allowProtectedBranchForTest !== true) {
+      const iso = evaluateWorktreeIsolation({ cwd: worktreePath, ...policyOpts });
+      if (!iso.allowed) return failure(iso.code || 'worktree_required');
+    }
   }
   let pinnedTestHashes;
   try {
@@ -308,6 +338,14 @@ function defer(mission, reason) {
 }
 
 async function runCodexSprint(mission, text, opts, checkFence, persist) {
+  const access = evaluateRepoAccess(mission.worktreePath, {
+    stateDir: opts.stateDir || STATE_DIR,
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
+  });
+  if (!access.allowed) {
+    return persist({ state: 'TRIPPED', tripReason: access.code || 'relay_repo_not_allowlisted' });
+  }
   const supervisor = opts.appSupervisor || (defaultAppSupervisor ??= createMissionAppSupervisor());
   const sprint = mission.currentSprint;
   const result = await supervisor.runSupervisedSprint(mission, text, {
@@ -317,9 +355,17 @@ async function runCodexSprint(mission, text, opts, checkFence, persist) {
   });
   const aborted = checkFence(true);
   if (aborted) return aborted;
+  const rawUsage = result.liveUsage ?? mission.liveUsage;
   mission.codexThreadId = result.threadId || '';
   mission.degradedToBoundedExec = result.degradedToBoundedExec === true;
-  mission.liveUsage = result.liveUsage ?? mission.liveUsage;
+  mission.liveUsage = rawUsage ? { ...rawUsage, activeTurnId: '' } : null;
+  if (mission.state === 'PAUSED') {
+    return persist({
+      codexThreadId: mission.codexThreadId,
+      degradedToBoundedExec: mission.degradedToBoundedExec,
+      liveUsage: mission.liveUsage,
+    });
+  }
   if (result.tripReason) return persist({ state: 'TRIPPED', tripReason: result.tripReason });
 
   const pred = await evaluateMissionDonePredicate(mission, opts);
