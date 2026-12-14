@@ -198,6 +198,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.match(delegateSkill, /Anchor-Rich Worker Briefs/i);
   assert.match(delegateSkill, /Fatal Child Cleanup Hygiene/i);
   assert.match(delegateSkill, /Pre-Compact Receipt Index/i);
+  assert.match(delegateSkill, /Final-Report Translation/i);
 
   const autoCompactRule = fs.readFileSync(
     path.join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'),
@@ -208,7 +209,10 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     'utf8'
   );
   assert.match(autoCompactRule, /Subagent Receipt Index/i);
+  assert.match(autoCompactRule, /never in normal or final user delivery reports/i);
   assert.match(autoCompactSkill, /Subagent Receipt Index/i);
+  assert.match(autoCompactSkill, /in this handoff response/i);
+  assert.match(autoCompactSkill, /never in normal or final user delivery reports/i);
 
   const rulesPath = path.join(REPO, 'studio', 'plugin', 'maga-fleet', 'rules', 'AGENTS.md');
   const rulesStat = fs.statSync(rulesPath);
