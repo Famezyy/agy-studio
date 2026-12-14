@@ -26,7 +26,11 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
   }
 
   const rt = createCustomRuntime(typeof ctx !== 'undefined' ? ctx : undefined);
-  const { FEAT, docRoot, state: rtState, hooks } = rt;
+  const { FEAT, docRoot, state: rtState, hooks, studioCssReady } = rt;
+
+  if (!studioCssReady) {
+    console.warn('[AGY Studio] Studio CSS missing or disabled (customCss=false); keeping native Antigravity UI.');
+  }
 
   if (docRoot && rt.origDocLang !== 'zh-CN') {
     docRoot.setAttribute('lang', 'zh-CN');
@@ -140,6 +144,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
       if (pending && pending.length) handleImmediateMutation(pending);
     }
     rtState.lastSyncTs = Date.now();
+    if (!studioCssReady) return;
     stepStream.sync();
     metricsQuota.sync();
     sidebarRecents.syncSidebarEnhancements();
@@ -159,6 +164,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
       return;
     }
     rtState.lastSyncTs = Date.now();
+    if (!studioCssReady) return;
     const isRoute = topics.has('route');
     if (topics.has('stream')) {
       stepStream.sync();
@@ -212,11 +218,11 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         const t = m.target;
         if (!t || !t.getAttribute) continue;
         if (m.attributeName === 'aria-expanded') {
-          stepStream.handleAriaExpandedMutation(t);
+          if (studioCssReady) stepStream.handleAriaExpandedMutation(t);
           if (!rt.isOwnNode(t)) needSync = true;
         } else if (m.attributeName === 'class') {
           if (!rt.isOwnNode(t) && t.closest && t.closest(rt.CLASS_WATCH_SEL)) {
-            stepStream.invalidateCachesForNode(t);
+            if (studioCssReady) stepStream.invalidateCachesForNode(t);
             needSync = true;
           }
         }
@@ -226,9 +232,9 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
           sawChildList = true;
           if (m.target) {
             childListTargets.push(m.target);
-            stepStream.invalidateCachesForNode(m.target);
+            if (studioCssReady) stepStream.invalidateCachesForNode(m.target);
           }
-          if (m.addedNodes && m.addedNodes.length) {
+          if (studioCssReady && m.addedNodes && m.addedNodes.length) {
             for (let j = 0; j < m.addedNodes.length; j++) {
               const added = m.addedNodes[j];
               if (added && added.nodeType === 1) {
@@ -248,7 +254,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
           const dlgRoot = sbNow.closest('[role="dialog"]') || sbNow.closest('[data-split-root]') || sbNow.parentElement || sbNow;
           i18n.uxTranslateSubtree(dlgRoot);
         }
-        settingsHost.reconcileSettingsPanel();
+        if (studioCssReady) settingsHost.reconcileSettingsPanel();
       } else if (sbNow) {
         const dlgRoot = sbNow.closest('[role="dialog"]') || sbNow.closest('[data-split-root]') || sbNow.parentElement || sbNow;
         let touchedSettings = false;
@@ -261,7 +267,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         }
         if (touchedSettings) {
           if (FEAT.i18n) i18n.uxTranslateSubtree(dlgRoot);
-          settingsHost.reconcileSettingsPanel();
+          if (studioCssReady) settingsHost.reconcileSettingsPanel();
         }
       }
     }

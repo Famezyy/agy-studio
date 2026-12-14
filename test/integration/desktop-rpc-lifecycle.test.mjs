@@ -254,13 +254,20 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
   let dom3 = null;
   let dom4 = null;
   try {
-    /* 1. Boot on port 51016 with legacy unsynced localStorage { i18n: true } -> auto-migrates to v3 studio-prefs.json without recreating ui-prefs.json */
+    /* 1. Fresh disk default rejects & clears un-epoched stale localStorage (post-purge no-resurrection),
+     *    then enabling Chinese + CJK scale 94.5 via bridge persists to v3 studio-prefs.json without recreating ui-prefs.json */
     dom1 = openSimulatedWindow(51016, { i18n: true, cjkFontScale: '94.5' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en', 'fresh disk state discards un-epoched stale localStorage');
+    assert.equal(dom1.window.localStorage.getItem('ag_claude_ux_modules_v1'), null, 'clears stale un-epoched localStorage on fresh disk state');
+    assert.equal(fs.existsSync(studioPrefsPath), false, 'stale un-epoched localStorage must not resurrect studio-prefs.json');
+    dom1.window.__agClaudeUxBridge.setModule('i18n', true);
+    dom1.window.__agClaudeUxBridge.setCjkScale('94.5');
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-cjk-scale'), '94.5');
     assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 never recreates legacy ui-prefs.json');
-    assert.equal(fs.existsSync(studioPrefsPath), true, 'auto-migrates existing session localStorage to v3 studio-prefs.json');
+    assert.equal(fs.existsSync(studioPrefsPath), true, 'persists language & CJK scale to v3 studio-prefs.json');
     const saved1 = JSON.parse(fs.readFileSync(studioPrefsPath, 'utf8'));
     assert.equal(saved1.schemaVersion, 3);
     assert.equal(saved1.uiModules.i18n, true);
@@ -295,7 +302,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     dom3 = openSimulatedWindow(61200);
     assert.equal(dom3.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
 
-    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.uiPrefsUpdatedAt });
+    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.uiPrefsUpdatedAt, _epoch: saved1.installEpoch });
     assert.equal(
       dom4.window.document.documentElement.getAttribute('data-ag-ux-lang'),
       'en',

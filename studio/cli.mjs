@@ -7,6 +7,7 @@
  *   node studio/cli.mjs plan            Print install surface & boundary manifest without modifying files
  *   node studio/cli.mjs deploy          Rebuild & hot-deploy studio JS/CSS bundle into live user/ directory
  *   node studio/cli.mjs doctor          Verify daemon, plist, CDP, usage stats, bundle markers & config
+ *   node studio/cli.mjs config          Inspect or update effective AGY Studio config (get|list|set|reset)
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
@@ -21,15 +22,19 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CSS_BEGIN,
+  CSS_END,
   JS_BEGIN,
+  JS_END,
   REPO_ROOT,
+  STUDIO_CSS_SENTINEL,
   TARGET_CONFIG_JSON,
   TARGET_CUSTOM_CSS,
   TARGET_CUSTOM_JS,
+  buildRemotePwa,
+  buildStudioBundle,
   buildUserCustomJs,
   deployStudio,
   rollbackStudio,
-  stripStudioBlocksOnly,
 } from './build.mjs';
 import {
   DAEMON_OPTIONS_FILE,
@@ -74,11 +79,12 @@ import {
 } from './daemon/anchors-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
 import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from './daemon/codex-service.mjs';
-import { loadStudioPrefs, saveStudioPrefsAsync } from '../core/daemon/prefs-bundle.mjs';
+import { inspectEffectiveConfig, loadStudioPrefs, saveStudioPrefsAsync } from '../core/daemon/prefs-bundle.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
 import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from './host/contracts.mjs';
+import { handleConfigCommand } from './config-cli.mjs';
 import { collectRemoteControlDiagnostics, handleRemoteCommand } from './remote-cli.mjs';
 import { inspectPluginPulses } from './plugin-pulse.mjs';
 import { loadAcceptanceConfig } from '../core/shared/acceptance-config.mjs';
@@ -160,9 +166,11 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
   const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
   const isFreshInstall = !existsSync(installStatePath) && !existsSync(studioPrefsPath);
 
+  // Pre-build & validate all assets BEFORE touching live files so build failures abort cleanly.
   await buildUserCustomJs({ writeToRepo: true, allowPrebuilt: true });
-  // Strip studio blocks before base install so base custom.{js,css} installs cleanly
-  stripStudioBlocksOnly();
+  await buildRemotePwa({ allowPrebuilt: true });
+  const prebuiltBundle = await buildStudioBundle({ allowPrebuilt: true });
+
   const installScript = path.join(REPO_ROOT, 'install.mjs');
   const args = [installScript, 'install', '--no-auto-update', '--no-agents-rule', '--no-step-unlock'];
   if (noShortcut) args.push('--no-shortcut');
@@ -174,6 +182,7 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
   if (isFreshInstall) {
     await seedFreshInstallCollapsedSteps();
   }
+  return { prebuiltBundle };
 }
 
 function sameNormalizedPath(aPath, bPath) {
@@ -241,24 +250,29 @@ export function collectLiveHubDiagnostics(
   return { liveHubs, staleHubs, dualHubConflict, warning };
 }
 
-export async function runDoctor() {
-  let baseDoctor = null;
-  try {
-    const out = execFileSync(process.execPath, [path.join(REPO_ROOT, 'install.mjs'), 'doctor'], {
-      encoding: 'utf8',
-      cwd: REPO_ROOT,
-      windowsHide: true,
-    });
-    baseDoctor = JSON.parse(out);
-  } catch (err) {
-    baseDoctor = { ok: false, error: String(err?.message || err) };
+export async function runDoctor(opts = {}) {
+  let baseDoctor = opts.baseDoctor ?? null;
+  if (!baseDoctor) {
+    try {
+      const out = execFileSync(process.execPath, [path.join(REPO_ROOT, 'install.mjs'), 'doctor'], {
+        encoding: 'utf8',
+        cwd: REPO_ROOT,
+        windowsHide: true,
+      });
+      baseDoctor = JSON.parse(out);
+    } catch (err) {
+      baseDoctor = { ok: false, error: String(err?.message || err) };
+    }
   }
 
   const expectedDaemonScript = path.join(REPO_ROOT, 'core', 'daemon.mjs');
   let pointsToStudio = false;
   let daemonRepoDir = null;
 
-  if (process.platform === 'darwin') {
+  if (typeof opts.pointsToStudio === 'boolean') {
+    pointsToStudio = opts.pointsToStudio;
+    daemonRepoDir = opts.daemonRepoDir ?? REPO_ROOT;
+  } else if (process.platform === 'darwin') {
     const plistText = existsSync(DAEMON_PLIST) ? readFileSync(DAEMON_PLIST, 'utf8') : '';
     pointsToStudio = plistText.includes(expectedDaemonScript);
     const plistDaemonMatch = plistText.match(/<string>([^<]*[\\/]core[\\/]daemon\.mjs)<\/string>/);
@@ -277,8 +291,28 @@ export async function runDoctor() {
     daemonRepoDir = daemonScriptPath ? path.dirname(path.dirname(daemonScriptPath)) : null;
   }
 
-  const hasJsMarker = existsSync(TARGET_CUSTOM_JS) && readFileSync(TARGET_CUSTOM_JS, 'utf8').includes(JS_BEGIN);
-  const hasCssMarker = existsSync(TARGET_CUSTOM_CSS) && readFileSync(TARGET_CUSTOM_CSS, 'utf8').includes(CSS_BEGIN);
+  const customJsPath = opts.customJsPath || TARGET_CUSTOM_JS;
+  const customCssPath = opts.customCssPath || TARGET_CUSTOM_CSS;
+  const jsRaw = existsSync(customJsPath) ? readFileSync(customJsPath, 'utf8') : '';
+  const cssRaw = existsSync(customCssPath) ? readFileSync(customCssPath, 'utf8') : '';
+  const jsBeginIdx = jsRaw.indexOf(JS_BEGIN);
+  const hasJsMarker = jsBeginIdx !== -1 && jsRaw.indexOf(JS_END, jsBeginIdx + JS_BEGIN.length) > jsBeginIdx;
+  const cssBeginIdx = cssRaw.indexOf(CSS_BEGIN);
+  const hasCssMarker = cssBeginIdx !== -1 && cssRaw.indexOf(CSS_END, cssBeginIdx + CSS_BEGIN.length) > cssBeginIdx;
+  const hasCssSentinel = cssRaw.includes(STUDIO_CSS_SENTINEL);
+
+  const rawEffectiveConfig = opts.effectiveConfig ?? inspectEffectiveConfig();
+  const effectiveModules = rawEffectiveConfig?.effectiveModules || rawEffectiveConfig?.modules || {};
+  const effectiveConfig = {
+    ...rawEffectiveConfig,
+    effectiveModules,
+    modules: effectiveModules,
+  };
+  const daemonRunning =
+    typeof opts.daemonRunning === 'boolean'
+      ? opts.daemonRunning
+      : Boolean(baseDoctor?.coreEngine?.daemon?.running);
+
   const agyCfg = readJsonSafe(AGY_CONFIG_JSON);
   const autoRelaunchEnabled = readAutoRelaunchEnabled();
   const fastIoPluginInstalled = isFastIoPluginInstalled();
@@ -296,13 +330,15 @@ export async function runDoctor() {
     } catch {}
   }
   const codexPluginInstalled = codexStatus.pluginInstalled;
-  const usage = await collectUsageStatsAsync({ force: true });
+  const usage = opts.usage ?? (await collectUsageStatsAsync({ force: true }));
   const deployMeta = readDeployMeta();
-  const pluginPulses = inspectPluginPulses({
-    deployedAt: Number(deployMeta.meta?.deployedAt || 0),
-    requireFreshSinceDeploy: false,
-    strictSharedModeOverdue: false,
-  });
+  const pluginPulses =
+    opts.pluginPulses ??
+    inspectPluginPulses({
+      deployedAt: Number(deployMeta.meta?.deployedAt || 0),
+      requireFreshSinceDeploy: false,
+      strictSharedModeOverdue: false,
+    });
   const acceptanceCfg = loadAcceptanceConfig(REPO_ROOT);
   const acceptanceProbes = Array.isArray(acceptanceCfg?.probes) ? acceptanceCfg.probes : [];
   const acceptanceConfig = {
@@ -312,8 +348,8 @@ export async function runDoctor() {
     probeIds: acceptanceProbes.map((p) => p?.id).filter(Boolean),
     ...(acceptanceCfg?.error ? { error: acceptanceCfg.error } : {}),
   };
-  const remoteControl = collectRemoteControlDiagnostics();
-  const controlState = readDaemonControlState();
+  const remoteControl = opts.remoteControl ?? collectRemoteControlDiagnostics();
+  const controlState = opts.controlState ?? readDaemonControlState();
   const installedHostVersion = baseDoctor?.antigravityAppVersion || 'unknown';
   const hostBaseline = {
     minVerified: VERIFIED_HOST_BASELINES.minVerifiedVersion,
@@ -332,15 +368,24 @@ export async function runDoctor() {
   const baseDoctorOk = Boolean(
     baseDoctor && !baseDoctor.error && (baseDoctor.ok === true || baseDoctor.status === 'partial')
   );
-  const devToolsPortPresent = discoverEndpoints().some((ep) => Boolean(ep.portFile && existsSync(ep.portFile)));
+  const devToolsPortPresent =
+    typeof opts.devToolsPortPresent === 'boolean'
+      ? opts.devToolsPortPresent
+      : discoverEndpoints().some((ep) => Boolean(ep.portFile && existsSync(ep.portFile)));
   const cdpStatus = devToolsPortPresent ? 'ready' : 'pending_restart';
   const restartRequired = !devToolsPortPresent;
   const restartHint = restartRequired
     ? 'Antigravity is not yet exposing DevToolsActivePort. Ask the user to manually quit and reopen Antigravity once (never force-kill from inside an active Antigravity session) so the daemon can attach via CDP.'
     : null;
 
-  let daemonAlignedWithDeploy = true;
-  if (daemonRepoDir && deployMeta.present && deployMeta.meta?.worktreePath) {
+  let daemonAlignedWithDeploy =
+    typeof opts.daemonAlignedWithDeploy === 'boolean' ? opts.daemonAlignedWithDeploy : true;
+  if (
+    typeof opts.daemonAlignedWithDeploy !== 'boolean' &&
+    daemonRepoDir &&
+    deployMeta.present &&
+    deployMeta.meta?.worktreePath
+  ) {
     daemonAlignedWithDeploy = sameNormalizedPath(deployMeta.meta.worktreePath, daemonRepoDir);
   }
   const daemonLabel =
@@ -354,17 +399,119 @@ export async function runDoctor() {
       ? `UI/daemon split-brain: live bundle deployed from '${deployMeta.meta.branch || 'unknown'}' (${deployMeta.meta.worktreePath}), while ${daemonLabel} runs core/daemon.mjs from '${daemonRepoDir}'.`
       : null;
 
+  const hubDiagnostics = opts.hubDiagnostics ?? collectLiveHubDiagnostics();
+
+  const issues = [];
+  if (!baseDoctorOk) {
+    issues.push(
+      `Base installer doctor check failed (${baseDoctor?.error || baseDoctor?.status || 'unknown'}). Run "node studio/cli.mjs install" to repair.`
+    );
+  }
+  if (!pointsToStudio) {
+    issues.push(
+      `Background ${daemonLabel} does not point to this AGY Studio checkout (${REPO_ROOT}). Run "node studio/cli.mjs install" to re-register the daemon.`
+    );
+  }
+  if (!daemonRunning) {
+    issues.push(
+      `AGY Studio background daemon is not running. Run "node studio/cli.mjs install" to start the daemon.`
+    );
+  }
+  if (!hasJsMarker || !hasCssMarker || !hasCssSentinel) {
+    const missingParts = [
+      ...(!hasJsMarker ? ['AGY-STUDIO JS block in user/custom.js'] : []),
+      ...(!hasCssMarker || !hasCssSentinel ? ['AGY-STUDIO-CSS block / --ag-studio-css-ready sentinel in user/custom.css'] : []),
+    ];
+    issues.push(
+      `Incomplete Studio bundle (${missingParts.join(' and ')}). Run "node studio/cli.mjs install" to restore complete UI styles and scripts.`
+    );
+  }
+  if (controlState.paused) {
+    issues.push(pausedHint);
+  }
+  if (controlState.safeMode?.active) {
+    issues.push(safeModeHint);
+  }
+  if (effectiveConfig.configEnabled === false || (!effectiveConfig.enabled && !controlState.paused && !controlState.safeMode?.active)) {
+    issues.push(
+      'AGY Studio is disabled in user/config.json (enabled: false). Run "node studio/cli.mjs config set enabled true" to re-enable.'
+    );
+  }
+  if (effectiveModules.customCss === false) {
+    issues.push(
+      'AGY Studio stylesheet module is disabled (modules.customCss=false); Studio UI overlays stay off until re-enabled. Run "node studio/cli.mjs config set customCss true".'
+    );
+  }
+  if (effectiveModules.customJs === false) {
+    issues.push(
+      'AGY Studio runtime script module is disabled (modules.customJs=false). Run "node studio/cli.mjs config set customJs true" to re-enable.'
+    );
+  }
+  if (!daemonAlignedWithDeploy) {
+    issues.push(
+      daemonSplitBrainWarning ||
+        `UI/daemon split-brain: deployed bundle does not match ${daemonLabel} checkout. Run "node studio/cli.mjs install" from the active checkout.`
+    );
+  }
+  if (hubDiagnostics.dualHubConflict) {
+    issues.push(
+      hubDiagnostics.warning ||
+        'Multiple live Antigravity language server hubs detected. Quit the extra host app so only one hub owns ~/.gemini/antigravity.'
+    );
+  }
+  if (!usage?.ok) {
+    issues.push('Usage statistics collector reported an error. Check ~/.gemini/antigravity/conversations access and re-run "node studio/cli.mjs doctor".');
+  }
+  if (!remoteControl.ok) {
+    issues.push('Remote control diagnostics reported an unhealthy state. Run "node studio/cli.mjs remote status" to inspect.');
+  }
+  if (!pluginPulses.ok) {
+    issues.push('Managed plugin pulse check failed. Run "node studio/cli.mjs install" to re-sync managed plugins.');
+  }
+  if (!devToolsPortPresent) {
+    issues.push(restartHint);
+  }
+
+  const installOk = Boolean(
+    baseDoctorOk &&
+    pointsToStudio &&
+    daemonRunning &&
+    hasJsMarker &&
+    hasCssMarker &&
+    hasCssSentinel &&
+    usage?.ok &&
+    remoteControl.ok &&
+    pluginPulses.ok &&
+    effectiveConfig.enabled &&
+    effectiveModules.customCss !== false &&
+    effectiveModules.customJs !== false
+  );
+  const liveAttached = Boolean(
+    devToolsPortPresent &&
+    !controlState.paused &&
+    !controlState.safeMode?.active &&
+    effectiveConfig.enabled
+  );
+  const status = controlState.paused
+    ? 'paused'
+    : controlState.safeMode?.active
+      ? 'safe_mode'
+      : !installOk
+        ? 'failed'
+        : !daemonAlignedWithDeploy || hubDiagnostics.dualHubConflict
+          ? 'degraded'
+          : !devToolsPortPresent
+            ? 'needs_restart'
+            : 'ok';
+  const ok = status === 'ok';
+
   return {
-    ok: Boolean(
-      baseDoctorOk &&
-      pointsToStudio &&
-      hasJsMarker &&
-      hasCssMarker &&
-      usage?.ok &&
-      remoteControl.ok &&
-      !controlState.safeMode?.active &&
-      pluginPulses.ok
-    ),
+    ok,
+    status,
+    installOk,
+    liveAttached,
+    effectiveConfig,
+    issues,
     paused: controlState.paused,
     ...(pausedHint ? { pausedHint } : {}),
     safeMode: controlState.safeMode,
@@ -381,7 +528,7 @@ export async function runDoctor() {
     ...(deployMeta.nonMainWarning ? { deployedFromWarning: deployMeta.nonMainWarning } : {}),
     daemonPointsToStudio: pointsToStudio,
     ...(baseDoctor?.antigravityAppExe ? { antigravityAppExe: baseDoctor.antigravityAppExe } : {}),
-    studioBundle: { jsInjected: hasJsMarker, cssInjected: hasCssMarker },
+    studioBundle: { jsInjected: hasJsMarker, cssInjected: hasCssMarker && hasCssSentinel, cssSentinel: hasCssSentinel },
     remoteControlEnabled: agyCfg?.userSettings?.remoteControlEnabled ?? agyCfg?.remoteControlEnabled ?? null,
     remoteControl,
     verboseConversationSteps: agyCfg?.userSettings?.verboseConversationSteps ?? null,
@@ -443,7 +590,7 @@ export async function runDoctor() {
         }
       : {}),
     gitWorkflowStaleProjects: findStalePolicyProjects(loadGitWorkflowPolicy()),
-    hubDiagnostics: collectLiveHubDiagnostics(),
+    hubDiagnostics,
     proxyDiagnostics: collectProxyDiagnostics(),
     usageSummary: {
       daysCount: usage.days.length,
@@ -529,8 +676,11 @@ if (isMainModule) {
       if (!installGuard.allowed) {
         throw new Error(installGuard.reason);
       }
-      await runAntiClaudeInstall({ noShortcut: skipShortcut, autoRelaunchMode });
-      const deployRes = await deployStudio({ allowNonMain: allowNonMainDeploy, mode: 'install' });
+      const { prebuiltBundle } = await runAntiClaudeInstall({ noShortcut: skipShortcut, autoRelaunchMode });
+      const deployRes = await deployStudio({ allowNonMain: allowNonMainDeploy, mode: 'install', prebuiltBundle });
+      if (readDaemonControlState().paused === true) {
+        setPausedState(false);
+      }
       const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
       const fastIoInstallAction = resolveInstallFastIoAction({
         skipRulesSync,
@@ -594,6 +744,12 @@ if (isMainModule) {
       const report = await runDoctor();
       console.log(JSON.stringify(report, null, 2));
       process.exit(report.ok ? 0 : 1);
+    } else if (cmd === 'config') {
+      const res = await handleConfigCommand(cliArgs);
+      console.log(JSON.stringify(res, null, 2));
+      if (res && res.ok === false) {
+        process.exit(1);
+      }
     } else if (cmd === 'rollback') {
       const rollbackRes = rollbackStudio();
       try {
@@ -841,7 +997,7 @@ if (isMainModule) {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | rollback | off | on | safe-mode | learn | maintain | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | learn | maintain | remote`);
       process.exit(1);
     }
   } catch (err) {

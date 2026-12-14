@@ -80,6 +80,21 @@ Options:
       }
     }
 
+    function Invoke-GitNetworkStep([string]$Label, [string]$GitExe, [string[]]$GitArgs) {
+      $prevPrompt = $env:GIT_TERMINAL_PROMPT
+      $env:GIT_TERMINAL_PROMPT = '0'
+      try {
+        $guardedArgs = @('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=30') + $GitArgs
+        Invoke-NativeStep $Label $GitExe $guardedArgs
+      } finally {
+        if ($null -eq $prevPrompt) {
+          Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+        } else {
+          $env:GIT_TERMINAL_PROMPT = $prevPrompt
+        }
+      }
+    }
+
     if ($HelpArg) {
       Show-Usage
       return
@@ -268,6 +283,8 @@ let lsOut = '';
 try {
   lsOut = execFileSync('git', ['ls-remote', '--tags', '--refs', repoUrl, 'refs/tags/v*'], {
     encoding: 'utf8',
+    timeout: 10000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -314,7 +331,7 @@ process.exit(1);
           Fail-Install "$GitTargetDir has local uncommitted changes. Commit/stash them or re-run with -Force." 1
         }
       }
-      Invoke-NativeStep 'git fetch main' $GitExe @('-C', $GitTargetDir, 'fetch', '--prune', 'origin', 'main')
+      Invoke-GitNetworkStep 'git fetch main' $GitExe @('-C', $GitTargetDir, 'fetch', '--prune', 'origin', 'main')
       if ($ChannelName -eq 'edge') {
         Write-Output "Switching $GitTargetDir to edge channel (origin/main)..."
         Invoke-NativeStep 'git checkout main' $GitExe @('-C', $GitTargetDir, 'checkout', '-B', 'main', 'origin/main')
@@ -325,7 +342,7 @@ process.exit(1);
         }
         Write-Output "Switching $GitTargetDir to stable release $stableTag..."
         $refSpec = "refs/tags/${stableTag}:refs/tags/${stableTag}"
-        Invoke-NativeStep 'git fetch tag' $GitExe @('-C', $GitTargetDir, 'fetch', '--prune', 'origin', $refSpec)
+        Invoke-GitNetworkStep 'git fetch tag' $GitExe @('-C', $GitTargetDir, 'fetch', '--prune', 'origin', $refSpec)
         Invoke-NativeStep 'git checkout tag' $GitExe @('-C', $GitTargetDir, 'checkout', '--detach', "refs/tags/$stableTag")
       }
     }
@@ -436,7 +453,7 @@ process.exit(1);
           New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
         }
         Write-Output "Cloning AGY Studio into $TargetDir..."
-        Invoke-NativeStep 'git clone' $gitCmd.Source @('clone', $EffectiveRepoUrl, $TargetDir)
+        Invoke-GitNetworkStep 'git clone' $gitCmd.Source @('clone', $EffectiveRepoUrl, $TargetDir)
       }
       Sync-GitChannel $gitCmd.Source $TargetDir $EffectiveRepoUrl $ChannelVal
       $hasCustomJs = Test-Path -LiteralPath (Join-Path $TargetDir 'user\custom.js') -PathType Leaf

@@ -11,7 +11,7 @@ import {
 } from './env.mjs';
 import { parseConversationMetrics } from './metrics-db.mjs';
 import { dispatchRpc } from './rpc/dispatch.mjs';
-import { buildRuntimeScript, getActiveConfig, getBundleHash } from './prefs-bundle.mjs';
+import { buildRuntimeScript, getActiveConfig, getBundleHash, getCachedBootPayload } from './prefs-bundle.mjs';
 
 const NON_HOST_SKIP_TTL_MS = 15000;
 const INJECT_BACKOFF_BASE_MS = 1000;
@@ -437,12 +437,18 @@ export async function attachTarget(page, endpoint, opts = {}) {
     const activeConfig = getActiveConfig();
     if (!activeConfig.enabled) return;
     const needCustomJs = page.type === 'page' && activeConfig.modules.customJs !== false;
+    const cachedCustomCss = getCachedBootPayload()?.customCss || '';
+    const needCustomCss =
+      page.type === 'page' &&
+      activeConfig.modules.customCss !== false &&
+      Boolean(cachedCustomCss);
+    const needStudioCssReady = needCustomCss && cachedCustomCss.includes('--ag-studio-css-ready');
     const sessionCheck =
       page.type === 'page' && entry.rpcSessionId
         ? ` && window.__ag_rpc_session_id === ${JSON.stringify(entry.rpcSessionId)}`
         : '';
     const probe = await evalInHostContext(
-      `Boolean(document.getElementById("ag-custom-fonts"))${sessionCheck} && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted))`,
+      `Boolean(document.getElementById("ag-custom-fonts"))${sessionCheck} && (!${needCustomCss} || Boolean(document.getElementById("antigravity-user-custom-style"))) && (!${needStudioCssReady} || window.__ag_studio_css_ready === true) && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted))`,
       true
     ).catch(() => null);
     if (probe?.result?.result?.value === false) {

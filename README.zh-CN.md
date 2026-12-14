@@ -145,6 +145,17 @@ curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
+**开启中文界面（`i18n`，默认关闭）**：在 AGY Studio 设置抽屉中开启中文界面开关，或在安装目录下运行一行命令：
+
+```bash
+node studio/cli.mjs config set i18n true   # 启用简体中文界面
+node studio/cli.mjs config get             # 查看当前 AGY Studio 配置
+```
+
+*（请勿手动修改宿主 `~/.gemini/config/config.json`：`studio/cli.mjs config set` 会持久化到 `~/.gemini/antigravity/anti-claude/studio-prefs.json`，手动修改 `~/.gemini/antigravity/anti-claude/user/config.json` 也会按内容差异自动生效且不会覆盖其它设置开关。）*
+
+**AI 协助安装与排障原则**：始终通过 `install.sh` / `install.ps1` 或 `node studio/cli.mjs install` 安装修复，完成后运行 `node studio/cli.mjs doctor` 核对状态（`status: "ok"` 表示 `ok: true`、退出码 `0`；`status: "needs_restart"` 表示 `installOk: true`、`liveAttached: false`、`ok: false`、退出码 `1`，此时只需重启一次 Antigravity 而不要重装循环），切勿保留 `modules.customCss: false` 或只单独运行 `npm run build:user`。
+
 临时开关与卸载：
 
 ```bash
@@ -152,7 +163,17 @@ npm run studio:off   # 临时切回原版
 npm run studio:on    # 重新启用
 ```
 
-卸载在 macOS 运行 `bash ./uninstall.sh`，Windows 运行 `.\uninstall.ps1`。完整步骤见 [INSTALL.md](./INSTALL.md)。
+```bash
+# macOS 卸载（本地克隆目录内也可运行 `bash ./uninstall.sh`；加 `--purge` 彻底清除个人偏好与本地缓存）
+bash ~/.local/share/agy-studio/uninstall.sh
+```
+
+```powershell
+# Windows PowerShell 卸载（在 %LOCALAPPDATA%\agy-studio 内也可运行 `.\uninstall.ps1`；加 `-Purge` 彻底清除个人偏好与本地缓存）
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall.ps1"
+```
+
+完整步骤见 [INSTALL.md](./INSTALL.md)。
 
 **运行机制与平台现状**：AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。macOS 在 Antigravity `2.39.0` 上日常实测（兼容 `2.33–2.39`）；Windows 目前自动化 CI 全绿，尚未在实机上长期运行。
 

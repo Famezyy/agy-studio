@@ -870,7 +870,7 @@ test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache an
   const preCmd = pluginHooks.PreToolUse[0].hooks[0].command;
   assert.equal(preCmd, 'node ./hooks/git-guard.mjs');
 
-  const posixPinned = JSON.parse(buildPinnedHooksJsonForPlugin('maga-git-workflow', rawHooksText, '/opt/homebrew/bin/node'));
+  const posixPinned = JSON.parse(buildPinnedHooksJsonForPlugin('maga-git-workflow', rawHooksText, '/opt/homebrew/bin/node', { platform: 'darwin' }));
   assert.equal(posixPinned['maga-git-workflow'].PreToolUse[0].hooks[0].command, "'/opt/homebrew/bin/node' ./hooks/git-guard.mjs");
   assert.equal(posixPinned['maga-git-workflow'].PostToolUse, undefined);
 

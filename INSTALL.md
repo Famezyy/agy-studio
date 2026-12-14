@@ -18,6 +18,10 @@ Follow this guide to install, update, or verify **AGY Studio (`agy-studio`)** on
    - Try **Method 1 → Method 2 → Method 3** in order.
    - Stop as soon as a method exits `0`, then jump directly to **Verify & Report**.
    - If your host environment restricts running installer scripts directly, skip straight to **Method 3**.
+6. **AI-Assisted Install & Troubleshooting Guardrails**:
+   - Always install or repair via `install.sh` / `install.ps1` or `node studio/cli.mjs install` — **never** run `npm run build:user` alone (that skips studio bundling, daemon setup, and plugin sync, and fails in prebuilt archives without `esbuild`).
+   - Always verify with `node studio/cli.mjs doctor` and check `status` (`"ok"` vs `"needs_restart"` / `cdpStatus: "pending_restart"`).
+   - **Never** leave `modules.customCss: false` in `~/.gemini/antigravity/anti-claude/user/config.json`, and **never** edit host `~/.gemini/config/config.json` to configure AGY Studio (use `node studio/cli.mjs config set ...` instead).
 
 ---
 
@@ -149,10 +153,28 @@ cd ~/.local/share/agy-studio && node studio/cli.mjs doctor
 Set-Location "$env:LOCALAPPDATA\agy-studio"; node studio/cli.mjs doctor
 ```
 
-Confirm `ok: true`, `daemonPointsToStudio: true`, and `studioBundle.jsInjected: true`, then summarize for the user:
+Check `daemonPointsToStudio: true`, `studioBundle.jsInjected: true`, `studioBundle.cssInjected: true`, and `status`:
+- **`status: "ok"`** (`ok: true`, exit `0`): installed and live-attached; UI changes hot-reload automatically.
+- **`status: "needs_restart"`** (`installOk: true`, `liveAttached: false`, `ok: false`, exit `1`): files and daemon are installed cleanly, and Antigravity is only waiting for a restart to attach via CDP — **do NOT reinstall or run repair loops**. Ask the user to manually quit and reopen Antigravity once (on Windows — especially with `-NoAutoRelaunch` — they can launch via the **Antigravity (AGY Studio)** Start Menu shortcut), then re-run `node studio/cli.mjs doctor` to verify `status: "ok"`.
+
+Then summarize for the user:
 - Installed directory path, method used, and Node.js version.
-- Key `doctor` fields (`ok`, `cdpStatus`, `autoRelaunchEnabled`, `usageSummary.daysCount`, `antigravityAppExe` on Windows, any `proxyDiagnostics.hint`).
-- If `cdpStatus` is `"pending_restart"` (or `restartRequired: true`), ask the user to manually quit and reopen Antigravity once (on Windows — especially with `-NoAutoRelaunch` — they can launch via the **Antigravity (AGY Studio)** Start Menu shortcut). Otherwise note that UI changes hot-reload automatically.
+- Key `doctor` fields (`ok`, `installOk`, `liveAttached`, `status`, `cdpStatus`, `autoRelaunchEnabled`, `usageSummary.daysCount`, `antigravityAppExe` on Windows, any `proxyDiagnostics.hint`).
+
+---
+
+## Enable Chinese UI (`i18n`, Off by Default)
+
+Simplified Chinese localization (`i18n`) is **off by default** so fresh installs keep English UI until opted in. Enable it in either way:
+
+- **In Settings UI**: open the **AGY Studio Settings** drawer and toggle **Chinese UI (`i18n`)** on.
+- **Via CLI (1 line, from your AGY Studio install directory)**:
+  ```bash
+  node studio/cli.mjs config set i18n true
+  node studio/cli.mjs config get
+  ```
+
+> Do **not** edit host `~/.gemini/config/config.json` — `node studio/cli.mjs config set i18n true` persists to AGY Studio's own preferences (`~/.gemini/antigravity/anti-claude/studio-prefs.json`) and hot-reloads the live UI (manual edits to `~/.gemini/antigravity/anti-claude/user/config.json` are also detected automatically by content diff without wiping other Settings toggles).
 
 ---
 
@@ -180,7 +202,26 @@ Preview every managed path and untouched host file with zero disk changes via `n
 | `--no-auto-relaunch` / `-NoAutoRelaunch` | Persistently disable cold-boot relaunch (attach only via shortcut / manual CDP launch; re-enable with `--auto-relaunch` / `-AutoRelaunch`) |
 | `-NoShortcut` | Skip creating the Windows Start Menu shortcut |
 | `--channel edge` / `-Channel edge` | Track bleeding-edge `main` instead of the latest stable Release tag |
-| `node studio/cli.mjs doctor` | Verify daemon health, client attachment, plugin sync, and proxy environment |
+| `node studio/cli.mjs doctor` | Verify daemon health, `status` (`"ok"` vs `"needs_restart"`), client attachment, plugin sync, and proxy environment |
+| `node studio/cli.mjs config get` / `set i18n true` | Read effective config or persist toggles (e.g. Simplified Chinese UI `i18n`, off by default) to `studio-prefs.json` without touching host `~/.gemini/config/config.json` |
 | `node studio/cli.mjs maintain --dir .` / `--undo` | Inspect repo-scoped Workspace Hygiene or undo a recent 24h batch archive (dry-run unless `--apply`) |
 | `npm run probe:live` / `npm run probe:shadow` | Run live CDP DOM/screenshot probes or read-only real-corpus shadow E2E verification |
-| `bash ./uninstall.sh` / `.\uninstall.ps1` | Cleanly remove the runtime layer, managed plugins, and daemon while preserving all chats & personal settings |
+| `bash ~/.local/share/agy-studio/uninstall.sh` / `.\uninstall.ps1` | Cleanly remove the runtime layer, managed plugins, and daemon while preserving all chats & personal settings (add `--purge` / `-Purge` for a completely clean reset) |
+
+### Uninstall & Clean Reset
+
+Run the uninstaller from either your default install directory or a local repo checkout:
+
+```bash
+# macOS (default install path, or `bash ./uninstall.sh` inside a local clone)
+bash ~/.local/share/agy-studio/uninstall.sh
+# Clean reset (also removes studio-prefs.json, daemon-options.json, and live localStorage)
+bash ~/.local/share/agy-studio/uninstall.sh --purge
+```
+
+```powershell
+# Windows PowerShell (default install path, or `.\uninstall.ps1` inside %LOCALAPPDATA%\agy-studio)
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall.ps1"
+# Clean reset (also removes studio-prefs.json, daemon-options.json, and live localStorage)
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall.ps1" -Purge
+```

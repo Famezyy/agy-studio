@@ -14,7 +14,7 @@ Usage: uninstall.sh [options]
 
 Options:
   --dry-run    Print actions without modifying files or LaunchAgents
-  --purge      Also remove ~/.gemini/antigravity/anti-claude/studio-prefs.json
+  --purge      Also remove ~/.gemini/antigravity/anti-claude/studio-prefs.json, daemon-options.json, and live localStorage
   -h, --help   Show this help message
 EOF
 }
@@ -58,15 +58,38 @@ resolve_node() {
     candidates+=("$(command -v node)")
   fi
   candidates+=("/opt/homebrew/bin/node" "/usr/local/bin/node")
-  local glob_cand
+  local versioned_lines=""
+  local glob_cand ver_part maj min pat
   for glob_cand in \
     "$HOME"/.nvm/versions/node/*/bin/node \
-    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \
-    "$HOME"/.volta/bin/node; do
+    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node; do
     if [[ -x "$glob_cand" ]]; then
-      candidates+=("$glob_cand")
+      ver_part="$glob_cand"
+      ver_part="${ver_part%/installation/bin/node}"
+      ver_part="${ver_part%/bin/node}"
+      ver_part="${ver_part##*/}"
+      ver_part="${ver_part#v}"
+      IFS='.' read -r maj min pat _ <<< "$ver_part"
+      maj="${maj%%[^0-9]*}"
+      min="${min%%[^0-9]*}"
+      pat="${pat%%[^0-9]*}"
+      [[ "$maj" =~ ^[0-9]+$ ]] || maj=0
+      [[ "$min" =~ ^[0-9]+$ ]] || min=0
+      [[ "$pat" =~ ^[0-9]+$ ]] || pat=0
+      versioned_lines+="$(printf '%08d.%08d.%08d\t%s' "$((10#$maj))" "$((10#$min))" "$((10#$pat))" "$glob_cand")"$'\n'
     fi
   done
+  if [[ -n "$versioned_lines" ]]; then
+    local sorted_cand
+    while IFS=$'\t' read -r _ sorted_cand; do
+      if [[ -n "$sorted_cand" ]]; then
+        candidates+=("$sorted_cand")
+      fi
+    done < <(printf '%s' "$versioned_lines" | LC_ALL=C sort -r)
+  fi
+  if [[ -x "$HOME/.volta/bin/node" ]]; then
+    candidates+=("$HOME/.volta/bin/node")
+  fi
   local cand major
   for cand in "${candidates[@]}"; do
     if [[ -x "$cand" ]]; then
@@ -106,10 +129,17 @@ fi
 PREFS_FILE="$HOME/.gemini/antigravity/anti-claude/studio-prefs.json"
 DAEMON_OPTS_FILE="$HOME/.gemini/antigravity/anti-claude/daemon-options.json"
 
+UNINSTALL_ARGS=("install.mjs" "uninstall")
+UNINSTALL_CMD_STR="install.mjs uninstall"
+if [[ "$PURGE" -eq 1 ]]; then
+  UNINSTALL_ARGS+=("--purge")
+  UNINSTALL_CMD_STR="install.mjs uninstall --purge"
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] node=$NODE_BIN"
   echo "[dry-run] targetDir=$TARGET_DIR"
-  echo "[dry-run] exec: \"$NODE_BIN\" studio/cli.mjs rollback && \"$NODE_BIN\" install.mjs uninstall"
+  echo "[dry-run] exec: \"$NODE_BIN\" $UNINSTALL_CMD_STR && \"$NODE_BIN\" studio/cli.mjs rollback"
   if [[ "$PURGE" -eq 1 ]]; then
     echo "[dry-run] exec: rm -f \"$PREFS_FILE\" \"$DAEMON_OPTS_FILE\""
   else
@@ -119,8 +149,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 
 cd "$TARGET_DIR"
+"$NODE_BIN" "${UNINSTALL_ARGS[@]}"
 "$NODE_BIN" studio/cli.mjs rollback
-"$NODE_BIN" install.mjs uninstall
 
 if [[ "$PURGE" -eq 1 ]]; then
   if [[ -f "$PREFS_FILE" ]]; then

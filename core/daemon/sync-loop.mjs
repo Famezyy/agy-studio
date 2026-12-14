@@ -242,6 +242,8 @@ export async function runVerifyOnce(opts = {}) {
   const inspectLiveStyles = async () => {
     let themeStyle = { present: false, length: 0 };
     let customStyle = { present: false, length: 0 };
+    let studioCssReady;
+    let customJsMounted;
     let hostPages = 0;
 
     for (const [, entry] of attachedTargets.entries()) {
@@ -254,7 +256,9 @@ export async function runVerifyOnce(opts = {}) {
             const s2 = document.getElementById('antigravity-user-custom-style');
             return {
               themeStyle: { present: Boolean(s1), length: s1 ? (s1.textContent || '').length : 0 },
-              customStyle: { present: Boolean(s2), length: s2 ? (s2.textContent || '').length : 0 }
+              customStyle: { present: Boolean(s2), length: s2 ? (s2.textContent || '').length : 0 },
+              studioCssReady: typeof window.__ag_studio_css_ready === 'boolean' ? window.__ag_studio_css_ready : undefined,
+              customJsMounted: typeof window.__ag_custom_js_mounted === 'boolean' ? window.__ag_custom_js_mounted : undefined
             };
           })()`,
           returnByValue: true
@@ -263,16 +267,32 @@ export async function runVerifyOnce(opts = {}) {
       const val = r?.result?.result?.value;
       if (val?.themeStyle?.present) themeStyle = val.themeStyle;
       if (val?.customStyle?.present) customStyle = val.customStyle;
+      if (typeof val?.studioCssReady === 'boolean') {
+        studioCssReady = studioCssReady === undefined ? val.studioCssReady : studioCssReady && val.studioCssReady;
+      }
+      if (typeof val?.customJsMounted === 'boolean') {
+        customJsMounted = customJsMounted === undefined ? val.customJsMounted : customJsMounted && val.customJsMounted;
+      }
     }
-    return { themeStyle, customStyle, hostPages };
+    return { themeStyle, customStyle, studioCssReady, customJsMounted, hostPages };
   };
 
-  let { themeStyle, customStyle, hostPages } = await inspectLiveStyles();
-  const stylesReady = () => themeStyle.present && (!activeConfig.modules.customCss || customStyle.present);
-  if (hostPages > 0 && activeConfig.enabled && !stylesReady()) {
+  const paused = activeConfig.paused === true;
+  const safeModeActive = activeConfig.safeModeActive === true;
+  const modules = activeConfig.modules || {};
+  const customCssDisabledWithJs = modules.customCss === false && modules.customJs !== false;
+
+  let { themeStyle, customStyle, studioCssReady, customJsMounted, hostPages } = await inspectLiveStyles();
+  const stylesReady = () =>
+    themeStyle.present &&
+    (modules.customCss === false || customStyle.present) &&
+    !customCssDisabledWithJs &&
+    studioCssReady !== false &&
+    (modules.customJs === false || customJsMounted !== false);
+  if (hostPages > 0 && activeConfig.enabled && !paused && !safeModeActive && !customCssDisabledWithJs && !stylesReady()) {
     for (let i = 0; i < 4 && !stylesReady(); i++) {
       await sleepFn(retryDelayMs);
-      ({ themeStyle, customStyle, hostPages } = await inspectLiveStyles());
+      ({ themeStyle, customStyle, studioCssReady, customJsMounted, hostPages } = await inspectLiveStyles());
     }
     if (!stylesReady()) {
       for (const [, entry] of attachedTargets.entries()) {
@@ -282,7 +302,7 @@ export async function runVerifyOnce(opts = {}) {
             .catch(() => {});
         }
       }
-      ({ themeStyle, customStyle, hostPages } = await inspectLiveStyles());
+      ({ themeStyle, customStyle, studioCssReady, customJsMounted, hostPages } = await inspectLiveStyles());
     }
   }
 
@@ -295,15 +315,20 @@ export async function runVerifyOnce(opts = {}) {
   const reachable = hostPages > 0;
   const ok =
     reachable &&
-    (!activeConfig.enabled ||
-      (themeStyle.present && (!activeConfig.modules.customCss || customStyle.present)));
+    !paused &&
+    !safeModeActive &&
+    (!activeConfig.enabled || stylesReady());
 
   const report = {
     ok,
     version: getCachedVersionFn(),
     userDir: USER_DIR,
+    paused,
+    safeModeActive,
     themeStyle,
     customStyle,
+    studioCssReady: typeof studioCssReady === 'boolean' ? studioCssReady : null,
+    customJsMounted: typeof customJsMounted === 'boolean' ? customJsMounted : null,
     live: {
       reachable,
       port: runtimeState.lastReachablePort || null,

@@ -137,15 +137,38 @@ resolve_node() {
   fi
   candidates+=("/opt/homebrew/bin/node" "/usr/local/bin/node")
 
-  local glob_cand
+  local versioned_lines=""
+  local glob_cand ver_part maj min pat
   for glob_cand in \
     "$HOME"/.nvm/versions/node/*/bin/node \
-    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \
-    "$HOME"/.volta/bin/node; do
+    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node; do
     if [[ -x "$glob_cand" ]]; then
-      candidates+=("$glob_cand")
+      ver_part="$glob_cand"
+      ver_part="${ver_part%/installation/bin/node}"
+      ver_part="${ver_part%/bin/node}"
+      ver_part="${ver_part##*/}"
+      ver_part="${ver_part#v}"
+      IFS='.' read -r maj min pat _ <<< "$ver_part"
+      maj="${maj%%[^0-9]*}"
+      min="${min%%[^0-9]*}"
+      pat="${pat%%[^0-9]*}"
+      [[ "$maj" =~ ^[0-9]+$ ]] || maj=0
+      [[ "$min" =~ ^[0-9]+$ ]] || min=0
+      [[ "$pat" =~ ^[0-9]+$ ]] || pat=0
+      versioned_lines+="$(printf '%08d.%08d.%08d\t%s' "$((10#$maj))" "$((10#$min))" "$((10#$pat))" "$glob_cand")"$'\n'
     fi
   done
+  if [[ -n "$versioned_lines" ]]; then
+    local sorted_cand
+    while IFS=$'\t' read -r _ sorted_cand; do
+      if [[ -n "$sorted_cand" ]]; then
+        candidates+=("$sorted_cand")
+      fi
+    done < <(printf '%s' "$versioned_lines" | LC_ALL=C sort -r)
+  fi
+  if [[ -x "$HOME/.volta/bin/node" ]]; then
+    candidates+=("$HOME/.volta/bin/node")
+  fi
 
   local cand major
   for cand in "${candidates[@]}"; do
@@ -254,6 +277,8 @@ let lsOut = '';
 try {
   lsOut = execFileSync('git', ['ls-remote', '--tags', '--refs', repoUrl, 'refs/tags/v*'], {
     encoding: 'utf8',
+    timeout: 10000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -275,6 +300,10 @@ process.exit(1);
 EOF
 }
 
+git_net() {
+  GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "$@"
+}
+
 sync_git_channel() {
   local target_dir="$1"
   local repo_url="$2"
@@ -288,7 +317,7 @@ sync_git_channel() {
       exit 1
     fi
   fi
-  git -C "$target_dir" fetch --prune origin main
+  git_net -C "$target_dir" fetch --prune origin main
   if [[ "$channel" == "edge" ]]; then
     echo "Switching $target_dir to edge channel (origin/main)..."
     git -C "$target_dir" checkout -B main origin/main
@@ -299,7 +328,7 @@ sync_git_channel() {
       exit 1
     fi
     echo "Switching $target_dir to stable release $stable_tag..."
-    git -C "$target_dir" fetch --prune origin "refs/tags/$stable_tag:refs/tags/$stable_tag"
+    git_net -C "$target_dir" fetch --prune origin "refs/tags/$stable_tag:refs/tags/$stable_tag"
     git -C "$target_dir" checkout --detach "refs/tags/$stable_tag"
   fi
 }
@@ -389,7 +418,7 @@ if [[ "$MODE" == "remote-clone" ]]; then
   else
     mkdir -p "$(dirname "$TARGET_DIR")"
     echo "Cloning AGY Studio into $TARGET_DIR..."
-    git clone "$REPO_URL" "$TARGET_DIR"
+    git_net clone "$REPO_URL" "$TARGET_DIR"
   fi
   sync_git_channel "$TARGET_DIR" "$REPO_URL" "$CHANNEL"
   if [[ -f "$TARGET_DIR/user/custom.js" && -f "$TARGET_DIR/studio/prebuilt/studio-entry.js" ]]; then

@@ -2,13 +2,16 @@
 /**
  * Standalone AGY Studio installer, daemon manager, updater, and uninstaller (Node.js >= 22).
  *
- * Commands:
- *   node install.mjs install [--cli] [--cli-only] [--no-cli] [--no-cli-statusline] [--no-auto-update] [--no-step-unlock] [--no-agents-rule] [--overwrite-local]
- *   node install.mjs sync-upgrade [--force] [--overwrite-local]
+ * Recommended full entry point (installs daemon + Studio bundle + managed plugins):
+ *   node studio/cli.mjs install
+ *
+ * Direct commands (also compose the complete Studio JS+CSS bundle unless `--base-only` is passed):
+ *   node install.mjs install [--base-only] [--cli] [--cli-only] [--no-cli] [--no-cli-statusline] [--no-auto-update] [--no-step-unlock] [--no-agents-rule] [--overwrite-local]
+ *   node install.mjs sync-upgrade [--base-only] [--force] [--overwrite-local]
  *   node install.mjs auto-update-on | auto-update-off
  *   node install.mjs doctor
  *   node install.mjs sync-fonts
- *   node install.mjs uninstall          Idempotent: a second run is a no-op
+ *   node install.mjs uninstall [--purge] [--base-only]   Idempotent: a second run is a no-op
  *
  * Installs runtime files and stores backups under ~/.gemini/antigravity/anti-claude/.
  * Legacy theme installations are retired during install or sync-upgrade.
@@ -18,8 +21,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyPathRecursiveSync, isDirectEntryExecution } from './core/daemon/env.mjs';
+import { syncStudioPrefsConfigSha } from './core/daemon/prefs-bundle.mjs';
 import { buildWinStartupVbs, getWinAntigravityFingerprint } from './core/daemon/win-service.mjs';
 import {
   AGY_CLI_STATUSLINE_NAME,
@@ -551,20 +555,153 @@ function removeAgentsMdRule() {
   return true;
 }
 
+// Studio bundle composition & plugin cleanup helpers (lazy dynamic imports keep install.mjs acyclic)
+const STUDIO_DEFAULT_MARKERS = Object.freeze({
+  JS_BEGIN: '/* === BEGIN AGY-STUDIO === */',
+  JS_END: '/* === END AGY-STUDIO === */',
+  CSS_BEGIN: '/* === BEGIN AGY-STUDIO-CSS === */',
+  CSS_END: '/* === END AGY-STUDIO-CSS === */',
+  STUDIO_CSS_SENTINEL: '--ag-studio-css-ready',
+});
+
+const STUDIO_AUX_STATE_FILES = Object.freeze([
+  'deploy-meta.json',
+  'plugin-pulses.json',
+  'maintenance-snapshot.json',
+  'relaunch-intent.json',
+  'pending-host-seed.json',
+  'quota-state.json',
+  'ui-prefs.json.migrated-v3',
+  'ui-prefs.json.v2.bak',
+]);
+
+const STUDIO_PURGE_STATE_FILES = Object.freeze([
+  'studio-prefs.json',
+  'daemon-options.json',
+]);
+
+async function loadStudioComposer(sourceRoot = __dirname) {
+  const buildScript = path.join(sourceRoot, 'studio', 'build.mjs');
+  if (!fs.existsSync(buildScript)) return null;
+  const mod = await import(pathToFileURL(buildScript).href);
+  return {
+    composeStudioUserFiles: mod.composeStudioUserFiles,
+    JS_BEGIN: mod.JS_BEGIN || STUDIO_DEFAULT_MARKERS.JS_BEGIN,
+    JS_END: mod.JS_END || STUDIO_DEFAULT_MARKERS.JS_END,
+    CSS_BEGIN: mod.CSS_BEGIN || STUDIO_DEFAULT_MARKERS.CSS_BEGIN,
+    CSS_END: mod.CSS_END || STUDIO_DEFAULT_MARKERS.CSS_END,
+    STUDIO_CSS_SENTINEL: mod.STUDIO_CSS_SENTINEL || STUDIO_DEFAULT_MARKERS.STUDIO_CSS_SENTINEL,
+    stripBlock: mod.stripBlock,
+  };
+}
+
+function makeStudioMarkerStripper(composer) {
+  if (!composer || typeof composer.stripBlock !== 'function') return null;
+  return (text, filename) => {
+    let out = String(text ?? '');
+    const pair =
+      filename === 'custom.js'
+        ? [composer.JS_BEGIN, composer.JS_END]
+        : filename === 'custom.css'
+          ? [composer.CSS_BEGIN, composer.CSS_END]
+          : null;
+    if (!pair) return out;
+    for (let prev = ''; prev !== out; ) {
+      prev = out;
+      out = composer.stripBlock(out, pair[0], pair[1]);
+    }
+    return out;
+  };
+}
+
+function hasPairedBlock(text, beginMarker, endMarker) {
+  if (typeof text !== 'string' || !text || !beginMarker || !endMarker) return false;
+  const begin = text.indexOf(beginMarker);
+  if (begin === -1) return false;
+  const end = text.indexOf(endMarker, begin + beginMarker.length);
+  return end > begin;
+}
+
+async function resolveStudioComposeOptions(flags, warnings, sourceRoot = __dirname) {
+  let composer = null;
+  try {
+    composer = await loadStudioComposer(sourceRoot);
+  } catch (err) {
+    if (!flags.has('--base-only')) {
+      warnings.push(`studio bundle composer unavailable (deployed base user layer only): ${err?.message || err}`);
+    }
+    return { composedOverrides: null, stripStudioMarkers: null };
+  }
+  if (!composer) return { composedOverrides: null, stripStudioMarkers: null };
+  const stripStudioMarkers = makeStudioMarkerStripper(composer);
+  if (flags.has('--base-only') || typeof composer.composeStudioUserFiles !== 'function') {
+    return { composedOverrides: null, stripStudioMarkers };
+  }
+  try {
+    const composed = await composer.composeStudioUserFiles({ repoRoot: sourceRoot, allowPrebuilt: true });
+    return {
+      composedOverrides: {
+        'custom.js': composed.jsText,
+        'custom.css': composed.cssText,
+      },
+      stripStudioMarkers,
+    };
+  } catch (err) {
+    warnings.push(`studio bundle compose failed (deployed base user layer only): ${err?.message || err}`);
+    return { composedOverrides: null, stripStudioMarkers };
+  }
+}
+
+async function removeManagedStudioPlugins() {
+  const daemonDir = path.join(__dirname, 'studio', 'daemon');
+  if (!fs.existsSync(daemonDir)) return { skipped: true };
+  const removed = [];
+  const specs = [
+    ['fast-io-service.mjs', 'reconcileFastIoRules', () => ({ mode: 'disable', agentsMdPath: AGENTS_MD })],
+    ['opus-gate-service.mjs', 'syncOpusGatePlugin', () => ({ remove: true })],
+    ['auto-compact-service.mjs', 'syncAutoCompactPlugin', () => ({ remove: true })],
+    ['git-workflow-service.mjs', 'syncGitWorkflowPlugin', () => ({ remove: true })],
+    ['anchors-service.mjs', 'syncAnchorsPlugin', () => ({ remove: true })],
+    ['fleet-service.mjs', 'syncFleetPlugin', () => ({ remove: true })],
+    ['codex-service.mjs', 'syncCodexPlugin', () => ({ remove: true })],
+  ];
+  for (const [file, fnName, makeArg] of specs) {
+    const abs = path.join(daemonDir, file);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const mod = await import(pathToFileURL(abs).href);
+      if (typeof mod?.[fnName] === 'function') {
+        mod[fnName](makeArg());
+        removed.push(file.replace(/-service\.mjs$/, ''));
+      }
+    } catch {}
+  }
+  return { ok: true, removed };
+}
+
 // User layer deploy / restore (`~/.gemini/antigravity/anti-claude/user/`)
 function deployFile(f, text, state) {
   writeFileAtomic(path.join(USER_DIR, f), text);
   writeFileAtomic(path.join(BASE_DIR, f), text);
   state.files[f].deployedSha = sha256Text(text);
   fs.rmSync(path.join(INCOMING_DIR, f), { force: true });
+  if (f === 'config.json') {
+    try {
+      syncStudioPrefsConfigSha({ stateDir: STATE_DIR, userConfigFile: path.join(USER_DIR, 'config.json') });
+    } catch {}
+  }
 }
 
-function installUserLayer(state, { sourceRoot = __dirname, overwriteLocal = false } = {}) {
+function installUserLayer(
+  state,
+  { sourceRoot = __dirname, overwriteLocal = false, composedOverrides = null, stripStudioMarkers = null } = {}
+) {
   fs.mkdirSync(USER_DIR, { recursive: true });
   const result = { created: [], updated: [], merged: [], conflicts: [], unchanged: [] };
   for (const f of USER_LAYER_FILES) {
     const src = path.join(sourceRoot, 'user', f);
-    const srcText = readTextSafe(src);
+    const srcText =
+      composedOverrides && typeof composedOverrides[f] === 'string' ? composedOverrides[f] : readTextSafe(src);
     if (srcText === null) continue;
     const dst = path.join(USER_DIR, f);
     const localText = readTextSafe(dst);
@@ -602,7 +739,17 @@ function installUserLayer(state, { sourceRoot = __dirname, overwriteLocal = fals
       continue;
     }
     const baseText = readTextSafe(path.join(BASE_DIR, f));
-    const localUntouched = baseText !== null ? localText === baseText : sha256Text(localText) === entry.deployedSha;
+    let localUntouched = baseText !== null ? localText === baseText : sha256Text(localText) === entry.deployedSha;
+    if (
+      !localUntouched &&
+      baseText !== null &&
+      typeof stripStudioMarkers === 'function' &&
+      (f === 'custom.js' || f === 'custom.css')
+    ) {
+      try {
+        localUntouched = stripStudioMarkers(localText, f).trim() === stripStudioMarkers(baseText, f).trim();
+      } catch {}
+    }
     if (localUntouched) {
       deployFile(f, srcText, state);
       result.updated.push(f);
@@ -618,7 +765,14 @@ function installUserLayer(state, { sourceRoot = __dirname, overwriteLocal = fals
       try {
         const merged = threeWayMergeJson(JSON.parse(baseText), JSON.parse(localText), JSON.parse(srcText));
         const mergedText = `${JSON.stringify(merged, null, 2)}\n`;
-        if (mergedText !== localText) writeFileAtomic(dst, mergedText);
+        if (mergedText !== localText) {
+          writeFileAtomic(dst, mergedText);
+          if (f === 'config.json') {
+            try {
+              syncStudioPrefsConfigSha({ stateDir: STATE_DIR, userConfigFile: dst });
+            } catch {}
+          }
+        }
         writeFileAtomic(path.join(BASE_DIR, f), srcText);
         entry.deployedSha = sha256Text(mergedText);
         result.merged.push(f);
@@ -792,11 +946,15 @@ function runLiveVerify() {
   };
 }
 
-function runLiveTeardownOnce() {
+function runLiveTeardownOnce({ purgeLocalStorage = false } = {}) {
   if (NO_CDP || !fs.existsSync(CORE_DAEMON_SCRIPT)) return { skipped: true };
   const tmpTeardownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-teardown-'));
   try {
-    fs.writeFileSync(path.join(tmpTeardownDir, 'config.json'), JSON.stringify({ enabled: false }), 'utf8');
+    fs.writeFileSync(
+      path.join(tmpTeardownDir, 'config.json'),
+      JSON.stringify({ enabled: false, ...(purgeLocalStorage ? { purgeLocalStorage: true } : {}) }),
+      'utf8'
+    );
     execFileSync(process.execPath, [CORE_DAEMON_SCRIPT, '--once', '--user-dir', tmpTeardownDir], {
       timeout: 8000,
       windowsHide: true,
@@ -829,6 +987,22 @@ async function cmdDoctor() {
         ? 'desktop+cli'
         : 'desktop'
     : null;
+  let markers = STUDIO_DEFAULT_MARKERS;
+  try {
+    const composer = await loadStudioComposer(__dirname);
+    if (composer) markers = composer;
+  } catch {}
+  const customJsText = readTextSafe(path.join(USER_DIR, 'custom.js')) || '';
+  const customCssText = readTextSafe(path.join(USER_DIR, 'custom.css')) || '';
+  const userLayerInstalled = customJsText.includes('__agClaudeUxDispose');
+  const jsInjected = hasPairedBlock(customJsText, markers.JS_BEGIN, markers.JS_END);
+  const cssMarkerPaired = hasPairedBlock(customCssText, markers.CSS_BEGIN, markers.CSS_END);
+  const cssSentinel = customCssText.includes(markers.STUDIO_CSS_SENTINEL);
+  const studioBundle = {
+    jsInjected,
+    cssInjected: cssMarkerPaired && cssSentinel,
+    cssSentinel,
+  };
   const warnings = [];
   if (daemon.installed && daemon.nodeExists === false) warnings.push('core daemon LaunchAgent points to a missing node binary: run `install` again');
   if (daemon.installed && daemon.scriptExists === false) warnings.push('core daemon LaunchAgent points to a missing core/daemon.mjs');
@@ -842,6 +1016,9 @@ async function cmdDoctor() {
     warnings.push('legacy theme-patch installation detected: run `install` once to migrate customizations and retire theme-patch');
   }
   if (agent.legacyPlist) warnings.push('legacy claude-ux LaunchAgent detected: run `install` or `auto-update-on` to migrate to com.antigravity.anti-claude.autosync');
+  if (mode !== 'cli-only' && userLayerInstalled && !studioBundle.cssInjected) {
+    warnings.push('AGY Studio CSS block missing from user/custom.css (run "node studio/cli.mjs install" to restore sidebar & UI styles)');
+  }
   const fp = getAntigravityAppFingerprint();
   return finalize(
     {
@@ -860,7 +1037,8 @@ async function cmdDoctor() {
       },
       legacyThemePatchPresent,
       installState: state ? { installedAt: state.installedAt, options: state.options, files: Object.keys(state.files || {}) } : null,
-      userLayerInstalled: (readTextSafe(path.join(USER_DIR, 'custom.js')) || '').includes('__agClaudeUxDispose'),
+      userLayerInstalled,
+      studioBundle,
       autoUpdate: agent,
       lastSync: state?.sync || null,
       fonts: checkFontsInstalled(),
@@ -941,9 +1119,14 @@ async function cmdInstall(flags) {
   const fontsBefore = checkFontsInstalled();
   const fontSync = fontsBefore.hasAnthropicSans || NO_FONTS ? null : syncFontsFromLocalClaudeApp(state);
 
+  const { composedOverrides, stripStudioMarkers } = await resolveStudioComposeOptions(flags, warnings);
   let layer;
   try {
-    layer = installUserLayer(state, { overwriteLocal: flags.has('--overwrite-local') });
+    layer = installUserLayer(state, {
+      overwriteLocal: flags.has('--overwrite-local'),
+      composedOverrides,
+      stripStudioMarkers,
+    });
   } catch (err) {
     saveState(state);
     return finalize({}, { critical: [`user layer deploy failed: ${err?.message || err}`] });
@@ -1079,7 +1262,12 @@ async function cmdSyncUpgrade(flags) {
   }
 
   const legacyMigration = retireLegacyThemePatch(state);
-  const layer = installUserLayer(state, { overwriteLocal: flags.has('--overwrite-local') });
+  const { composedOverrides, stripStudioMarkers } = await resolveStudioComposeOptions(flags, warnings);
+  const layer = installUserLayer(state, {
+    overwriteLocal: flags.has('--overwrite-local'),
+    composedOverrides,
+    stripStudioMarkers,
+  });
   if (layer.conflicts.length) warnings.push(`local edits kept, new versions in ${INCOMING_DIR}: ${layer.conflicts.join(', ')}`);
 
   const coreDaemon = ensureCoreDaemon({ createShortcut: !flags.has('--no-shortcut') });
@@ -1109,11 +1297,28 @@ async function cmdSyncUpgrade(flags) {
   return finalize({ summary, selfPull, legacyMigration, userLayer: layer, cliLayer, coreDaemon, stepUnlock, ruleStatus, verify }, { warnings });
 }
 
-async function cmdUninstall() {
+async function cmdUninstall(flags = new Set()) {
+  const purge = flags.has('--purge');
+  const baseOnly = flags.has('--base-only');
   const state = loadState();
   if (!state) {
     const autoUpdateRemoved = disableMacAutoUpdateAgent();
     const daemonStopped = disableCoreDaemon();
+    if (purge) {
+      let purgedAny = false;
+      for (const rel of [...STUDIO_AUX_STATE_FILES, ...STUDIO_PURGE_STATE_FILES]) {
+        const fp = path.join(STATE_DIR, rel);
+        if (fs.existsSync(fp)) {
+          fs.rmSync(fp, { force: true });
+          purgedAny = true;
+        }
+      }
+      removeDirIfEmpty(USER_DIR);
+      removeDirIfEmpty(STATE_DIR);
+      if (purgedAny) {
+        return finalize({ noop: false, purged: true, reason: 'purged_remaining_prefs', autoUpdateRemoved, daemonStopped });
+      }
+    }
     return finalize({ noop: true, reason: 'not_installed', autoUpdateRemoved, daemonStopped });
   }
   const warnings = [];
@@ -1121,7 +1326,7 @@ async function cmdUninstall() {
   const isDesktop = state.options?.desktop !== false || Object.keys(state.files || {}).length > 0;
   const autoUpdateRemoved = disableMacAutoUpdateAgent();
   const daemonStopped = isDesktop ? disableCoreDaemon() : { stopped: false };
-  const liveTeardown = isDesktop ? runLiveTeardownOnce() : { skipped: 'cli_only' };
+  const liveTeardown = isDesktop ? runLiveTeardownOnce({ purgeLocalStorage: purge }) : { skipped: 'cli_only' };
   const settings = isDesktop ? await revertStepUnlock(state) : { skipped: 'cli_only' };
   if (settings.live && !settings.live.ok && settings.live.appRunning !== false) warnings.push(`live settings revert: ${settings.live.reason}`);
   const files = isDesktop ? restoreUserLayer(state, saveDir) : { restored: [], removed: [], stubbed: [], kept: [], savedLocalEdits: [] };
@@ -1133,10 +1338,11 @@ async function cmdUninstall() {
   const cli = restoreCliLayer(state, saveDir);
   if (cli.savedLocalEdits.length) warnings.push(`your post-install CLI edits were saved: ${cli.savedLocalEdits.join(', ')}`);
   const ruleRemoved = removeAgentsMdRule();
+  const studioPlugins = !baseOnly && isDesktop ? await removeManagedStudioPlugins() : { skipped: baseOnly ? 'base_only' : 'cli_only' };
   const extras = cleanupUninstallExtras(state);
 
   /* Remove owned state artifacts while preserving USER_DIR if pre-existing user files were restored into it */
-  for (const p of [
+  const statePathsToRemove = [
     STATE_FILE,
     PID_FILE,
     WIN_STOP_SIGNAL_FILE,
@@ -1149,8 +1355,11 @@ async function cmdUninstall() {
     LOCAL_SAVE_DIR,
     SYNC_LOG_FILE,
     LAUNCHD_LOG_FILE,
-    DAEMON_LOG_FILE
-  ]) {
+    DAEMON_LOG_FILE,
+    ...STUDIO_AUX_STATE_FILES.map((rel) => path.join(STATE_DIR, rel)),
+    ...(purge ? STUDIO_PURGE_STATE_FILES.map((rel) => path.join(STATE_DIR, rel)) : []),
+  ];
+  for (const p of statePathsToRemove) {
     fs.rmSync(p, { recursive: true, force: true });
   }
   removeDirIfEmpty(USER_DIR);
@@ -1158,7 +1367,10 @@ async function cmdUninstall() {
   fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
   fs.rmSync(LEGACY_SYNC_LOG_FILE, { force: true });
 
-  return finalize({ autoUpdateRemoved, daemonStopped, liveTeardown, settings, files, cli, ruleRemoved, extras }, { warnings });
+  return finalize(
+    { autoUpdateRemoved, daemonStopped, liveTeardown, settings, files, cli, ruleRemoved, studioPlugins, purged: purge, extras },
+    { warnings }
+  );
 }
 
 async function main(argv) {
@@ -1182,7 +1394,7 @@ async function main(argv) {
     }
     return console.log(JSON.stringify(disableMacAutoUpdateAgent(), null, 2));
   }
-  if (sub === 'uninstall') return cmdUninstall();
+  if (sub === 'uninstall') return cmdUninstall(flags);
   if (sub === 'sync-fonts') {
     const state = loadState();
     const res = syncFontsFromLocalClaudeApp(state);

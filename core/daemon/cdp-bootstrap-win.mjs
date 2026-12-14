@@ -172,26 +172,60 @@ export function buildWinCimCreateScript(commandLine, workingDir) {
 export async function waitForWinRelaunchReady({
   hasLockfile,
   onReadyToOpen,
+  retryClose = null,
   pollMs = 150,
+  retryExitTimeoutMs = 6000,
+  lateExitWaitMs = 1500,
   ...rest
 }) {
-  return waitForCdpRelaunchReady({
-    ...rest,
-    hasLock: hasLockfile,
-    pollMs,
-    onLockFree: async () => {
-      const launched = await onReadyToOpen();
-      return launched === false ? { relaunched: false, reason: 'launch_failed' } : { relaunched: true };
-    },
-    onLockTimeout: async () => {
-      // Target PID already exited after WM_CLOSE; launch anyway rather than leaving Antigravity gone.
-      // Chromium single-instance lock either cleans stale lockfiles or forwards to any live holder.
-      const launched = await onReadyToOpen();
-      return launched === false
-        ? { relaunched: false, reason: 'lockfile_held_launch_failed' }
-        : { relaunched: true, reason: 'lockfile_timeout_launched' };
-    },
-  });
+  const sleepFn = typeof rest.sleepFn === 'function' ? rest.sleepFn : sleep;
+  const runWait = (overrides = {}) =>
+    waitForCdpRelaunchReady({
+      ...rest,
+      ...overrides,
+      hasLock: hasLockfile,
+      pollMs,
+      onLockFree: async () => {
+        const launched = await onReadyToOpen();
+        return launched === false ? { relaunched: false, reason: 'launch_failed' } : { relaunched: true };
+      },
+      onLockTimeout: async () => {
+        // Target PID already exited after WM_CLOSE; launch anyway rather than leaving Antigravity gone.
+        // Chromium single-instance lock either cleans stale lockfiles or forwards to any live holder.
+        const launched = await onReadyToOpen();
+        return launched === false
+          ? { relaunched: false, reason: 'lockfile_held_launch_failed' }
+          : { relaunched: true, reason: 'lockfile_timeout_launched' };
+      },
+    });
+
+  let outcome = await runWait();
+  if (!outcome.relaunched && outcome.reason === 'exit_timeout' && typeof retryClose === 'function') {
+    const stillAlive = typeof rest.isProcessAlive === 'function' ? rest.isProcessAlive(rest.targetPid) : true;
+    const retried = stillAlive ? await retryClose(rest.targetPid) : true;
+    const aliveAfterRetry = typeof rest.isProcessAlive === 'function' ? rest.isProcessAlive(rest.targetPid) : false;
+    if (retried !== false || !aliveAfterRetry) {
+      outcome = await runWait({ exitTimeoutMs: retryExitTimeoutMs });
+      if (outcome.relaunched) {
+        return {
+          ...outcome,
+          ...(stillAlive && retried !== false ? { retriedWmClose: true } : { lateExitRecovered: true }),
+        };
+      }
+    }
+    if (!outcome.relaunched && outcome.reason === 'exit_timeout' && lateExitWaitMs > 0) {
+      await sleepFn(lateExitWaitMs);
+      const aliveLate = typeof rest.isProcessAlive === 'function' ? rest.isProcessAlive(rest.targetPid) : true;
+      const remainingProcs = typeof rest.listMainProcs === 'function' ? await rest.listMainProcs() : [];
+      if (!aliveLate && (!Array.isArray(remainingProcs) || remainingProcs.length === 0)) {
+        const launched = await onReadyToOpen();
+        return launched === false
+          ? { relaunched: false, reason: 'launch_failed' }
+          : { relaunched: true, lateExitRecovered: true };
+      }
+    }
+  }
+  return outcome;
 }
 
 export function startWinCdpBootstrap() {
@@ -312,6 +346,7 @@ export function startWinCdpBootstrap() {
     },
     emptyDelays: [1500, 2500, 4000],
     activePollDelayMs: 1000,
+    wakeRuntimeKey: 'wakeMacBootstrap',
     getYoungCandidateDelay: (age) => (age < 3 ? Math.max(700, Math.ceil((3 - age) * 1000)) : null),
     prepareCandidate: (candidate, extraArgs) => ({
       exePath: candidate.exePath,
@@ -329,6 +364,7 @@ export function startWinCdpBootstrap() {
         isProcessAlive,
         listMainProcs: queryMainProcs,
         hasLockfile,
+        retryClose: () => requestWmClose(targetPid),
         onReadyToOpen: () => launchWinAppBreakaway(prep.exePath, prep.extraArgs),
       }),
   });
