@@ -14,11 +14,13 @@ function tsToMs(ts) {
   return Number.isFinite(p) && p > 0 ? p : 0;
 }
 
-export function readLiveReduxSummaries() {
+export const RECENT_DB_ACTIVITY_MS = 12_000;
+export const STALE_DONE_CACHE_MS = 8_000;
+
+export function findLiveReduxStore() {
   if (typeof document === 'undefined') return null;
   try {
-    const c = cachedStore?.getState?.()?.trajectorySummaries?.summaries;
-    if (c) return c;
+    if (cachedStore?.getState?.()?.trajectorySummaries?.summaries) return cachedStore;
     const now = Date.now();
     if (now - lastScanTs < 4000) return null;
     lastScanTs = now;
@@ -34,14 +36,56 @@ export function readLiveReduxSummaries() {
         seen.add(f);
         const mp = f.memoizedProps;
         const store = mp?.store || mp?.sidebarStore || mp?.value?.store;
-        const sums = store?.getState?.()?.trajectorySummaries?.summaries;
-        if (sums) { cachedStore = store; return sums; }
+        if (store?.getState?.()?.trajectorySummaries?.summaries) { cachedStore = store; return store; }
         if (f.child) st.push(f.child);
         if (f.sibling) st.push(f.sibling);
       }
     }
   } catch {}
   return null;
+}
+
+export function readLiveReduxSummaries() {
+  return findLiveReduxStore()?.getState?.()?.trajectorySummaries?.summaries || null;
+}
+
+export function isReduxSummaryRunning(s) {
+  if (!s || s.killed) return false;
+  const st = s.status ?? '';
+  return Boolean(s.notFullyIdle || st === 2 || st === 3 || st === 4 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(st)));
+}
+
+export function collectReduxDescendantEntries(parentCid, reduxSummaries) {
+  if (!parentCid || !reduxSummaries || typeof reduxSummaries !== 'object') return [];
+  const byParent = new Map();
+  const direct = new Set();
+  for (const [id, s] of Object.entries(reduxSummaries)) {
+    if (!s || id === parentCid) continue;
+    const p = s.parentConversationId || s.trajectoryMetadata?.parentConversationId || '';
+    const r = s.rootConversationId || s.trajectoryMetadata?.rootConversationId || '';
+    if (p) {
+      let list = byParent.get(p);
+      if (!list) { list = []; byParent.set(p, list); }
+      list.push(id);
+    }
+    if (p === parentCid || r === parentCid) direct.add(id);
+  }
+  if (direct.size === 0) return [];
+  const queue = Array.from(direct);
+  const seen = new Set([parentCid, ...queue]);
+  for (let i = 0; i < queue.length; i += 1) {
+    const kids = byParent.get(queue[i]);
+    if (!kids) continue;
+    for (const kid of kids) {
+      if (!seen.has(kid)) { seen.add(kid); queue.push(kid); }
+    }
+  }
+  const out = [];
+  for (const id of queue) {
+    const s = reduxSummaries[id];
+    if (s) out.push([id, s]);
+  }
+  return out;
 }
 
 export function resetReduxStoreCache() { cachedStore = null; lastScanTs = 0; }
@@ -85,7 +129,7 @@ export function isSubagentChildActive(ch) {
   return Boolean(ch.running || ch.bgRunning || ch.stale || ch.state === 'running' || ch.state === 'bg-running' || ch.state === 'stale');
 }
 
-const mkChild = (id) => ({ id, title: '', role: '', agentName: '', typeName: '', running: false, killed: false, needsAttention: false, calls: 0, outTok: 0, lastModifiedMs: 0, bgRunning: false, stale: false, silent: false, activeBgCount: 0, elapsedMs: 0, silentMs: 0, state: 'done' });
+const mkChild = (id) => ({ id, title: '', role: '', agentName: '', typeName: '', running: false, summaryRunning: false, fromRedux: false, killed: false, needsAttention: false, calls: 0, outTok: 0, lastModifiedMs: 0, bgRunning: false, stale: false, silent: false, activeBgCount: 0, elapsedMs: 0, silentMs: 0, state: 'done' });
 
 export function collectEnrichedChildren(parentCid, { metricsPayload = null, reduxSummaries = null, subCacheByCid = null, now = Date.now() } = {}) {
   if (!parentCid) return [];
@@ -97,25 +141,28 @@ export function collectEnrichedChildren(parentCid, { metricsPayload = null, redu
       const killed = Boolean(ch.killed), running = Boolean(ch.running && !killed);
       Object.assign(getOr(ch.id), {
         title: trim(ch.title), role: trim(ch.role), agentName: trim(ch.agentName), typeName: trim(ch.typeName),
-        running, killed, needsAttention: Boolean(ch.needsAttention), calls: Number(ch.calls || 0), outTok: Number(ch.outTok || 0),
+        running, summaryRunning: running, killed, needsAttention: Boolean(ch.needsAttention), calls: Number(ch.calls || 0), outTok: Number(ch.outTok || 0),
         lastModifiedMs: Number(ch.lastModifiedMs || 0), state: killed ? 'killed' : running ? 'running' : 'done',
       });
     }
   }
   if (reduxSummaries && typeof reduxSummaries === 'object') {
-    for (const [id, s] of Object.entries(reduxSummaries)) {
-      if (!s || id === parentCid || (s.parentConversationId || s.trajectoryMetadata?.parentConversationId || '') !== parentCid) continue;
+    for (const [id, s] of collectReduxDescendantEntries(parentCid, reduxSummaries)) {
       const tm = s.trajectoryMetadata, spec = tm?.subagentSpec, sp = tm?.sourceMetadata?.payload;
       const tp = trim(spec?.typeName), killed = Boolean(s.killed);
-      const attn = Boolean(!killed && s.waitingSteps?.length > 0);
-      const st = s.status ?? '', rRun = Boolean(!killed && (s.notFullyIdle || st === 2 || st === 3 || st === 4 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(st))));
-      const prev = getOr(id), mk = killed || prev.killed, mr = !mk && (rRun || prev.running);
+      const hasWaitingProp = Array.isArray(s.waitingSteps);
+      const attn = Boolean(!killed && hasWaitingProp && s.waitingSteps.length > 0);
+      const rRun = isReduxSummaryRunning(s);
+      const prev = getOr(id), mk = killed || prev.killed;
+      const mr = !mk && rRun;
+      const ma = !mk && (hasWaitingProp ? attn : prev.needsAttention);
       Object.assign(prev, {
         role: trim(spec?.role) || prev.role, typeName: tp || prev.typeName,
         title: trim(s.annotations?.title || (!spec && sp?.case === 'tool' ? sp.value?.title : '') || s.summary) || prev.title,
-        agentName: trim(s.agentName) || tp || prev.agentName, killed: mk, needsAttention: !mk && (attn || prev.needsAttention),
-        running: mr, lastModifiedMs: Math.max(tsToMs(s.lastModifiedTime), tsToMs(s.createdTime), prev.lastModifiedMs),
-        state: mk ? 'killed' : attn ? 'needs-attention' : mr ? 'running' : prev.state,
+        agentName: trim(s.agentName) || tp || prev.agentName, killed: mk, needsAttention: ma,
+        running: mr, summaryRunning: mr, fromRedux: true,
+        lastModifiedMs: Math.max(tsToMs(s.lastModifiedTime), tsToMs(s.createdTime), prev.lastModifiedMs),
+        state: mk ? 'killed' : ma ? 'needs-attention' : mr ? 'running' : 'done',
       });
     }
   }
@@ -125,7 +172,25 @@ export function collectEnrichedChildren(parentCid, { metricsPayload = null, redu
       if (!d?.ok || d.hasData !== true) continue;
       const live = computeLiveTaskState(d, entry.fetchedAt > 0 ? Math.max(0, now - entry.fetchedAt) : 0);
       const snapNowMs = Number(d.serverNowMs || entry.fetchedAt || 0);
-      if (live.stateAttr === 'done' && snapNowMs > 0 && item.lastModifiedMs > snapNowMs + 1000) continue;
+      const lastActMs = Number(d.lastActivityMs || 0);
+      const cacheAgeMs = entry.fetchedAt > 0 ? Math.max(0, now - entry.fetchedAt) : 0;
+      const wokenByMtime = snapNowMs > 0 && item.lastModifiedMs > snapNowMs + 1000;
+      if (live.stateAttr === 'done' && item.summaryRunning) {
+        const refNowMs = Math.max(now, snapNowMs);
+        const recentDbWrite = !d.ignoredBgOnly && lastActMs > 0 && refNowMs > 0 && (refNowMs - lastActMs) < RECENT_DB_ACTIVITY_MS;
+        const staleDoneSnap = cacheAgeMs > STALE_DONE_CACHE_MS;
+        if (wokenByMtime || recentDbWrite || staleDoneSnap) continue;
+      }
+      if (live.stateAttr === 'silent' && item.summaryRunning && wokenByMtime) continue;
+      if (
+        item.fromRedux &&
+        !item.summaryRunning &&
+        !item.needsAttention &&
+        (live.stateAttr === 'running' || live.stateAttr === 'bg-running') &&
+        wokenByMtime
+      ) {
+        continue;
+      }
       const bg = !item.killed && live.isBg, llm = !item.killed && live.isLlm, stale = !item.killed && live.isStale;
       const silent = !item.killed && !item.needsAttention && live.isSilent;
       const activeBgCount = Number(d.activeBgCount || 0);
@@ -147,18 +212,23 @@ export function createSubagentLifecycleStore() {
     const active = [];
     const history = [];
     const silent = [];
+    const pollCandidates = [];
     const linkedOpenChild = auxOpen && activeTabId ? all.find((c) => c.id === activeTabId) || null : null;
     for (const c of all) {
-      if (isSubagentChildActive(c)) active.push(c);
-      else {
+      if (isSubagentChildActive(c)) {
+        active.push(c);
+        pollCandidates.push(c);
+      } else {
         history.push(c);
         if (!c?.killed && (c?.silent || c?.state === 'silent')) silent.push(c);
+        else if (!c?.killed && c?.summaryRunning) pollCandidates.push(c);
       }
     }
     return {
       all,
       active,
       silent,
+      pollCandidates,
       unreadDone: [],
       relevant: active,
       history,

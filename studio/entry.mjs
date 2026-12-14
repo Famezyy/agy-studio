@@ -173,6 +173,13 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   // Remove any stale legacy Row-1 pill DOM nodes before the first kernel write (hot-reload safety)
   cleanupLegacyRow1Pills();
 
+  kernel.register({
+    id: 'capsule-picker',
+    topics: picker.topics,
+    read: picker.read,
+    write: (snapshot, plan) => picker.write(snapshot, plan, () => kernel.markDirty('composer', true)),
+    dispose: picker.dispose,
+  });
   kernel.register({ id: 'subagent-footer', ...subagentFooter });
   kernel.register({ id: 'resume-banner', ...resumeBanner });
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
@@ -184,13 +191,6 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
   kernel.register({ id: 'appearance', ...appearance });
-  kernel.register({
-    id: 'capsule-picker',
-    topics: picker.topics,
-    read: picker.read,
-    write: (snapshot, plan) => picker.write(snapshot, plan, () => kernel.markDirty('composer', true)),
-    dispose: picker.dispose,
-  });
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'project-usage', ...projectUsage });

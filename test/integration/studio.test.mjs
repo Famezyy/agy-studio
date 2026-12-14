@@ -5937,8 +5937,9 @@ test('Pillar 2 Daemon: bg-task-status tasks[] & subagent-metrics liveness-verifi
     resetSubagentMetricsCache();
     const baseNow = 1_760_000_000_000;
 
-    // 1. State 'running' even before gen_metadata exists (early step status=2)
+    // 1. State 'running' even before gen_metadata exists (early non-bg LLM step status=2 alongside bg run_command)
     writeConvoDb([
+      { idx: 2, stepType: 15, status: 2, metadata: null },
       {
         idx: 1,
         stepType: 132,
