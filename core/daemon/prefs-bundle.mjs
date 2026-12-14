@@ -182,7 +182,7 @@ function nextTimestamp(current, incoming) {
 }
 
 function buildUiPrefsUpdate(payload) {
-  const patch = sanitizeUiPrefsPatch({ ...payload, uiModules: payload?.modules });
+  const patch = sanitizeUiPrefsPatch({ ...payload, uiModules: payload?.modules ?? payload?.uiModules });
   return (cur) => sanitizeStudioPrefs({
     ...cur,
     ...mergeUiPrefs(cur, patch),
