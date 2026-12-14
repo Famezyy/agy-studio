@@ -535,6 +535,7 @@ test('Companion RPC bridge binds 0600 socket, routes P256 watcher RPCs, blocks L
       remoteDir,
       sockPath: path.join(tmpRoot, 'unused-bridge.sock'),
       udsClient: fakeUdsClient,
+      config: { codex: { enabled: false } },
       port: 0,
       writePid: false,
       helloTimeoutMs: 2500,

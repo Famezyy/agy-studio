@@ -81,7 +81,9 @@ export const MCP_TOOLS = Object.freeze([
   {
     name: 'codex_exec',
     description:
-      'Run an opt-in worktree-isolated Codex write session (--sandbox workspace-write) with explicit owned_files fence, pre/post git delta audit, and strict schema output.',
+      'Delegate one bounded parser, concurrency, state-machine, security, or eval-math module with tests. ' +
+      'Keep UI, scaffolding, host/cluster loops, and <30-line edits with the parent or Fleet. ' +
+      'Requires codexExecEnabled and explicit owned_files. Single writer per worktree, never parallel with worker.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -91,6 +93,7 @@ export const MCP_TOOLS = Object.freeze([
         prompt: { type: 'string', description: 'Clear implementation spec and verification instructions (no secrets).' },
         owned_files: {
           type: 'array',
+          minItems: 1,
           items: { type: 'string' },
           description: 'Worktree-relative file paths or directory prefixes Codex may edit or create.',
         },

@@ -1,11 +1,22 @@
 ---
 name: opus-gate
-description: Quota-guarded review workflow using Claude Opus 5.5 (High) via swarm or optional Codex CLI (codex_review) for plan review, high-risk diffs, repeated debugging failures, and pre-completion audits.
+description: Quota-guarded plan, UI, debugging, and code reviews using Claude Opus, Gemini 4 Carbon, or the read-only Codex CLI.
 ---
 
 # MAGA Review Gate (`opus-gate`)
 
-Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`Claude Opus 5.5 (High)`** (`claude-opus-5-5-high`, worker `review-opus` via `swarm`; never `medium`) as architectural/plan/UI reviewer, optional **`Codex`** (`codex_review` MCP tool from `maga-codex`) when selected (`opusGateModel: 'codex'`) or explicitly requested for backend audits, or opt-in **`split` routing** (`opusGateModel: 'split'`) dispatching `plan|brainstorm|architect|ui-review` (plus UI-only `risk` diffs) to `review-opus` and `risk|debug|diff|release` to `codex_review`.
+Choose `opus`, `codex`, or `split` with `opusGateModel`. Opus uses Claude Opus 5.5 (High) via `swarm`. Codex uses the read-only `codex_review` MCP tool from `maga-codex`. Split mode selects a reviewer for each checkpoint. Carbon is available through split routing only.
+
+## Split routing
+
+Apply the first matching rule.
+
+1. Send deadlocks to `review-opus` for arbitration, even on Codex-authored diffs. This includes two consecutive `REVISE` verdicts, `codexEscalationRequired`, or an explicit `overrideModel: "opus"`.
+2. Send `plan`, `architect`, `brainstorm`, `ui-review`, and UI-only `risk` changes to `review-opus`.
+3. For Codex-authored code, use an independent read-only `review-carbon` worker via `swarm` with `gemini-4-carbon-high` (Gemini 4 Carbon High). This applies to `risk`, `debug`, `diff`, `release`, and `code_audit`, plus `review` or `stop` with audit subtype `diff`, `release`, `code_audit`, or `risk`.
+4. Send all other code diffs to `codex_review`. Generic `review` and `stop` checkpoints without a code audit subtype use Opus.
+
+Resolve the reviewer before checking the parent model. Gemini Neon and Carbon coordinators can dispatch `review-carbon`. An Opus parent skips Opus and Carbon checkpoints and remains eligible for Codex review.
 
 ## Procedure
 
@@ -14,9 +25,6 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
 - **Never Spawn Top-Level Opus Sessions**: When the user asks to brainstorm or discuss with Opus, NEVER create a new top-level `claude-opus-*` conversation via `CreateConversation` — open a standard Gemini session and summon `review-opus` via `swarm`.
 - Launch `claude-opus-5-5-high` (worker `review-opus`) for Opus reviews (or when configured `opusGateModel` is `'opus'`). If the runtime returns an actual quota exhaustion or model error, notify the user directly — **never auto-substitute Opus with Carbon or Codex** (or vice versa).
 - **Codex CLI Reviewer (`opusGateModel === 'codex'` or Codex-routed `split`)**: When `opusGateModel === 'codex'`, Step 0 returns `reviewerModel: "codex"` / `dispatchTool: "codex_review"`, or the user explicitly asks for a Codex review, invoke the read-only `codex_review` MCP tool from `maga-codex` directly instead of `swarm`. If `codex_review` fails (binary missing, relay repo not allowlisted, timeout, or schema error), treat the gate as **not passed** (fail-closed — never silently approve; rerun or invoke `review-opus` manually).
-- **Opt-In Split Routing (`opusGateModel === 'split'`)**:
-  - Routes `plan`, `brainstorm`, `architect`, and `ui-review` (including UI-only `risk` diffs touching only stylesheet/component/markup extensions) to `review-opus` (`swarm`), and routes `risk`, `debug`, `diff`, and `release` to `codex_review` (`maga-codex`).
-  - Resolves the target checkpoint reviewer **before** self-skip: an Opus parent skips Opus-directed `plan`/`ui-review` while remaining eligible for Codex-directed `risk`/`debug`. Never auto-substitutes between Opus and Codex if either pool is unavailable or below floor.
 - **Dual-Expert Protocol (Explicit Request OR Codex Escalation)**: Use when the user explicitly requests **both** Claude Opus and Codex, OR when Codex returns **`HOLD`**, hits **`codex_resume_budget_exceeded`**, reaches **`>= 2` consecutive `REVISE` verdicts** on the same state cluster/diff, or raises an **architectural P0 dispute**:
   - **Cross-Family Split, P2 Backlog & Convergence Stop**: Codex (`codex_review`) excels at backend logic, concurrency, state machines, security boundaries, and narrow code/math fact-checks; reserve open-ended direction, trade-offs, UI/design critique, and architecture co-design for `review-opus`. Keep P2s in backlog (no mid-loop P2 fixes or refactors) and summarize in plain language. If a diff hits `>= 2` consecutive `REVISE` verdicts on the same state cluster, stop stacking counters or band-aid patches — step back to a single-owner state machine and escalate to `review-opus` to decide architecture redesign vs. downgrade/approve.
   - Require `review-opus` to verify material code, CLI, or config feasibility claims directly against repository files within its existing `<= 3` batched read/verify turn budget before issuing a final ruling.
@@ -26,29 +34,29 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
    - Run this preflight check **before** calling `swarm` whenever you initiate a Review Gate via semantic self-judgment. (Skip Step 0 on explicit user requests OR `[MAGA Review Gate]` / `[MAGA Opus Gate]` `PreToolUse` plan-gate / `Stop` auto-continue hooks.)
    - Always pass `--model` with your active session model name/id so checkpoint-aware self-skip works accurately:
      ```bash
-     node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --kind <plan|risk|debug|stop|review|brainstorm|architect|ui-review|diff|release> --model "<your current model name or id>" --reason "<concise 1-line summary>" --cid "<Conversation ID>" [--files "<comma-separated paths>"]
+     node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --kind <plan|risk|debug|stop|review|brainstorm|architect|ui-review|diff|release|code_audit> --model "<your current model name or id>" --reason "<concise 1-line summary>" --cid "<Conversation ID>" [--files "<comma-separated paths>"]
      ```
-     (Omit `--cid` only if no conversation ID is available in your context.)
+     Pass changed repo-relative paths with `--files` so preflight can detect Codex authorship and UI-only changes. Supply `--audit-subtype` for code audits under `review` or `stop`. Omit `--cid` only when no conversation ID is available.
    - Branch strictly on the returned JSON `action`:
      - `"skip"` → Do **NOT** call `swarm`; proceed silently.
      - `"propose"` → Do **NOT** call `swarm`; add a concise 1-line note at the end of your reply stating that a Review Gate suggestion is queued in the MAGA bottom-bar pill (`✦ 请求审查`) for user confirmation (and note if automatic review paused at the quota floor).
      - `"run_swarm"` → Proceed to **Steps 1–4** using the returned `recommendedModelId` and `workerName` (or `codex_review` directly when `dispatchTool === "codex_review"`).
 
 1. **Live Quota Check (Hook & Semantic Auto Paths Only)**:
-   - On `[MAGA Review Gate]` / `[MAGA Opus Gate]` hooks or `"run_swarm"` preflight results for `review-opus`, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for `claude-opus-5-5-high` (`High` effort).
-   - **Strict No Auto-Substitution**: When `claude-opus-5-5-high` hits its quota floor (strictly weekly `< 15%` or 5h `< 20%`, or exhausted), **pause automatic triggers and surface the manual dock pill** so the user decides — **never auto-substitute Opus with Carbon or Codex** (and never auto-substitute Codex with Opus when Codex quota is `<= 0%` / exhausted).
+   - For `review-opus` and `review-carbon`, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for the selected model. Check the Claude pool for Opus and the Gemini pool for Carbon.
+   - **Strict No Auto-Substitution** applies to all three reviewers. Pause automatic review and show the manual dock pill if the selected Claude or Gemini pool is below either configured floor (defaults of 20% for five hours and 15% weekly). For Codex, pause at 0% in either window. Keep the selected reviewer even if another pool has quota.
 
-2. **Spawn or Reuse One Model-Scoped Worker (`review-opus`)**:
+2. **Spawn or reuse one model-scoped worker**
    - Do **NOT** add `narrator` or `monitor` workers.
-   - Always scope the worker name to `review-opus` with `model: "claude-opus-5-5-high"`.
-   - If this conversation already has a `waiting` worker named `review-opus`, check via `swarm{action: "status"}` (only if a swarm is already active) and wake it incrementally with `post_message` to preserve prompt cache.
+   - Pair `review-opus` with `model: "claude-opus-5-5-high"` and `review-carbon` with `model: "gemini-4-carbon-high"`. Use the selected pair throughout the review.
+   - If this conversation already has a `waiting` worker for the selected pair, check via `swarm{action: "status"}` (only if a swarm is already active) and wake it incrementally with `post_message` to preserve prompt cache.
    - If a worker with that base name was already `killed` earlier in the same conversation, suffix `-2` / `-3` (e.g., `review-opus-2`), as `swarm add` rejects previously killed names.
-   - Otherwise spawn one worker:
+   - Otherwise spawn one worker using the selected pair. This example runs a Carbon review.
      ```
      swarm{
        action: "add",
-       name: "review-opus",
-       model: "claude-opus-5-5-high",
+       name: "review-carbon",
+       model: "gemini-4-carbon-high",
        brief: "..."
      }
      ```
@@ -70,7 +78,7 @@ Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`C
    - Remember board tools (`post_message`, `read_board`, `swarm_wait`) arrive one turn *after* the first `swarm add` — end your turn with the exact `open_board` line returned by `swarm add` so its `@coordinator` post wakes you.
    - When `@coordinator [done]` arrives, present a concise summary of the reviewer's Verdict and which P0/P1 findings are adopted or deferred.
    - **Separate Warm `waiting` Reuse from Final `kill` (`waiting` costs 0 tokens)**:
-     - **NEVER `kill` `review-opus` on `HOLD` / `REVISE` or mid-task checkpoints!** Keep the `waiting` reviewer alive across P0/P1 fix-ups and multi-stage checkpoints within the same conversation, waking it with only the concise fix diff delta via `post_message` so prompt cache stays hot.
+     - **NEVER `kill` `review-opus` or `review-carbon` on `HOLD` / `REVISE` or mid-task checkpoints!** Keep the `waiting` reviewer alive across P0/P1 fix-ups and multi-stage checkpoints within the same conversation, waking it with only the concise fix diff delta via `post_message` so prompt cache stays hot.
      - **`swarm{action: "kill"}` NEVER approves a gate**: killing a worker only clears active worker tracking and does **not** advance `lastAudited*` baselines.
    - **Explicit Verdict Clear (`--clear --verdict`)**:
      - Record non-approving outcomes without advancing baselines (`REVISE` / `HOLD` / `CHALLENGE`):

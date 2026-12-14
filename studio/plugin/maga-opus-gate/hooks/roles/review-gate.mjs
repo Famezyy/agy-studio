@@ -4,7 +4,7 @@ import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyP
 import { getActiveRung2Escalation } from '../lib/escalation.mjs';
 import { detectDiscussPendingMarker } from '../lib/conversation-state.mjs';
 import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
-import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
+import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
 
 const PLAN_PATH_RE =
@@ -128,20 +128,20 @@ export function evaluate(event, ctx) {
             prefs.opusGateModel === 'split'
               ? detectCodexAuthoredOverlap({ stateDir, gitRoot: effectiveGitRoot || git.gitRoot || payload.cwd || '', changedRelPaths, now })
               : { matched: false, matchedFiles: [], jobIds: [] };
-          const landingCodexLoopEscalate = prefs.opusGateModel === 'split' && conv.codexEscalationRequired === true;
+          const landingCodexLoopEscalate = prefs.opusGateModel === 'split' && isCodexDeadlock(conv);
           const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
             kind: 'risk',
             changedRelPaths,
             currentModelName: payload.modelName,
             codexAuthored: landingCodexOverlap.matched,
             codexAuthoredFiles: landingCodexOverlap.matchedFiles,
-            ...(landingCodexLoopEscalate && !landingCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
+            ...(landingCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
           });
           if (!isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
             const effKind = quotaPolicy.effectiveKind || 'risk';
             const authorNote =
               quotaPolicy.authorOverride === 'codex_authored'
-                ? '; Codex-authored -> Opus'
+                ? '; Codex-authored -> Carbon'
                 : landingCodexLoopEscalate && effKind !== 'ui-review'
                   ? '; Codex loop -> Opus'
                   : '';
@@ -416,7 +416,7 @@ export function evaluate(event, ctx) {
       prefs.opusGateModel === 'split' && (debugNotDismissed || riskEligible) && riskChangedRel.length > 0
         ? detectCodexAuthoredOverlap({ stateDir, gitRoot: receiptRoot, changedRelPaths: riskChangedRel, now })
         : { matched: false, matchedFiles: [], jobIds: [] };
-    const stopCodexLoopEscalate = prefs.opusGateModel === 'split' && conv.codexEscalationRequired === true;
+    const stopCodexLoopEscalate = prefs.opusGateModel === 'split' && isCodexDeadlock(conv);
     const candidates = [];
     if (debugNotDismissed) {
       const qp = evaluateQuotaPolicy(prefs, quota, {
@@ -424,12 +424,12 @@ export function evaluate(event, ctx) {
         currentModelName: payload.modelName,
         codexAuthored: stopCodexOverlap.matched,
         codexAuthoredFiles: stopCodexOverlap.matchedFiles,
-        ...(stopCodexLoopEscalate && !stopCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
+        ...(stopCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
         const authorNote =
           qp.authorOverride === 'codex_authored'
-            ? '; Codex-authored -> Opus'
+            ? '; Codex-authored -> Carbon'
             : stopCodexLoopEscalate
               ? '; Codex loop -> Opus'
               : '';
@@ -457,13 +457,13 @@ export function evaluate(event, ctx) {
         currentModelName: payload.modelName,
         codexAuthored: stopCodexOverlap.matched,
         codexAuthoredFiles: stopCodexOverlap.matchedFiles,
-        ...(stopCodexLoopEscalate && !stopCodexOverlap.matched ? { overrideModel: 'opus' } : {}),
+        ...(stopCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
         const effKind = qp.effectiveKind || 'risk';
         const authorNote =
           qp.authorOverride === 'codex_authored'
-            ? '; Codex-authored -> Opus'
+            ? '; Codex-authored -> Carbon'
             : stopCodexLoopEscalate && effKind !== 'ui-review'
               ? '; Codex loop -> Opus'
               : '';

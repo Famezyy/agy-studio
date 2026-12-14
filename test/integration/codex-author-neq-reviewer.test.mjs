@@ -124,44 +124,45 @@ test('detectCodexAuthoredOverlap matches exact/dir-prefix paths, enforces TTL/wo
 
 test('resolveCheckpointReviewer & evaluateQuotaPolicy enforce Author != Reviewer only in split mode without breaking No-Auto-Substitution', () => {
   assert.equal(resolveCheckpointReviewer('split', 'risk', { codexAuthored: false }), 'codex');
-  assert.equal(resolveCheckpointReviewer('split', 'risk', { codexAuthored: true }), 'opus');
-  assert.equal(resolveCheckpointReviewer('split', 'diff', { codexAuthored: true }), 'opus');
-  assert.equal(resolveCheckpointReviewer('split', 'debug', { codexAuthored: true }), 'opus');
-  assert.equal(resolveCheckpointReviewer('split', 'review', { auditSubtype: 'code_audit', codexAuthored: true }), 'opus');
-  assert.equal(daemonResolveCheckpointReviewer('split', 'risk', { codexAuthored: true }), 'opus');
-  // Explicit codex-only mode must NOT silently substitute Opus
+  assert.equal(resolveCheckpointReviewer('split', 'risk', { codexAuthored: true }), 'carbon');
+  assert.equal(resolveCheckpointReviewer('split', 'diff', { codexAuthored: true }), 'carbon');
+  assert.equal(resolveCheckpointReviewer('split', 'debug', { codexAuthored: true }), 'carbon');
+  assert.equal(resolveCheckpointReviewer('split', 'review', { auditSubtype: 'code_audit', codexAuthored: true }), 'carbon');
+  assert.equal(daemonResolveCheckpointReviewer('split', 'risk', { codexAuthored: true }), 'carbon');
+  // Explicit codex-only mode must NOT silently substitute Carbon/Opus
   assert.equal(resolveCheckpointReviewer('codex', 'risk', { codexAuthored: true }), 'codex');
   assert.equal(daemonResolveCheckpointReviewer('codex', 'risk', { codexAuthored: true }), 'codex');
 
   const prefs = { opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
-  const healthyQuota = { claude5hPct: 80, claudeWeeklyPct: 80, codexFiveHourPct: 90, codexWeeklyPct: 90 };
+  const healthyQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 80, geminiWeeklyPct: 80, codexFiveHourPct: 90, codexWeeklyPct: 90 };
   const forced = evaluateQuotaPolicy(prefs, healthyQuota, {
     kind: 'risk',
     changedRelPaths: ['core/daemon/worker.mjs'],
     codexAuthored: true,
     codexAuthoredFiles: ['core/daemon/worker.mjs'],
   });
-  assert.equal(forced.reviewerModel, 'opus');
-  assert.equal(forced.workerName, 'review-opus');
+  assert.equal(forced.reviewerModel, 'carbon');
+  assert.equal(forced.workerName, 'review-carbon');
   assert.equal(forced.dispatchTool, 'swarm');
   assert.equal(forced.authorOverride, 'codex_authored');
   assert.deepEqual(forced.codexAuthoredFiles, ['core/daemon/worker.mjs']);
 
-  // If Claude is below floor when Author != Reviewer forces Opus, block cleanly (NEVER fall back to codex)
-  const lowClaudeQuota = { claude5hPct: 10, claudeWeeklyPct: 80, codexFiveHourPct: 90, codexWeeklyPct: 90 };
-  const blocked = evaluateQuotaPolicy(prefs, lowClaudeQuota, {
+  // If Gemini is below floor when Author != Reviewer forces Carbon, block cleanly (NEVER fall back to codex or opus)
+  const lowGeminiQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 10, geminiWeeklyPct: 80, codexFiveHourPct: 90, codexWeeklyPct: 90 };
+  const blocked = evaluateQuotaPolicy(prefs, lowGeminiQuota, {
     kind: 'risk',
     changedRelPaths: ['core/daemon/worker.mjs'],
     codexAuthored: true,
     codexAuthoredFiles: ['core/daemon/worker.mjs'],
   });
-  assert.equal(blocked.reviewerModel, 'opus');
+  assert.equal(blocked.reviewerModel, 'carbon');
   assert.equal(blocked.healthy, false);
   assert.equal(blocked.quotaBlocked, true);
+  assert.equal(blocked.useFallback, false);
   assert.equal(blocked.authorOverride, 'codex_authored');
 });
 
-test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolUse/Stop hooks force review-opus in split mode', async () => {
+test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolUse/Stop hooks force review-carbon in split mode', async () => {
   const tmp = makeTempDir();
   try {
     const { wtDir } = createLinkedWorktreeRepo(tmp);
@@ -190,6 +191,7 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
       path.join(stateDir, 'quota-state.json'),
       JSON.stringify({
         claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+        gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
         codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 },
       }),
       'utf8'
@@ -235,14 +237,15 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
     assert.deepEqual(telLines[0].owned_files, ['core/daemon/auth.mjs']);
     assert.deepEqual(telLines[0].changed_files, ['core/daemon/auth.mjs']);
 
-    // 1. Preflight on Codex-authored file forces review-opus; unrelated file stays codex_review
+    // 1. Preflight on Codex-authored file forces review-carbon; unrelated file stays codex_review
     const preAuthored = evaluatePreflight(
       { kind: 'diff', cwd: wtDir, files: 'core/daemon/auth.mjs', model: 'Gemini 4 Neon (XHigh)', cid: 'cid-pre-1' },
       { stateDir, pluginDataDir, proposalsDir, now: nowMs + 1000 },
       () => false
     );
     assert.equal(preAuthored.action, 'run_swarm');
-    assert.equal(preAuthored.reviewerModel, 'opus');
+    assert.equal(preAuthored.reviewerModel, 'carbon');
+    assert.equal(preAuthored.workerName, 'review-carbon');
     assert.equal(preAuthored.dispatchTool, 'swarm');
     assert.equal(preAuthored.authorOverride, 'codex_authored');
     assert.deepEqual(preAuthored.codexAuthoredFiles, ['core/daemon/auth.mjs']);
@@ -288,8 +291,8 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
       hookOpts
     );
     assert.ok(stopRes && stopRes.decision === 'continue', 'Stop hook must trigger auto-continue review for Codex-authored high-risk edit');
-    assert.match(stopRes.reason, /review-opus/);
-    assert.match(stopRes.reason, /Codex-authored -> Opus/);
+    assert.match(stopRes.reason, /review-carbon/);
+    assert.match(stopRes.reason, /Codex-authored -> Carbon/);
     assert.doesNotMatch(stopRes.reason, /codex_review/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -320,6 +323,7 @@ test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted esc
       path.join(stateDir, 'quota-state.json'),
       JSON.stringify({
         claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
+        gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
         codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 },
       }),
       'utf8'

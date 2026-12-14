@@ -1,6 +1,6 @@
 /**
  * Low-friction `maga-fleet` Runtime Delegation Levers & Subagent Cluster Safety Guard.
- * Standalone hook helper (Node built-ins + `./git-landing.mjs` + `./escalation.mjs` only).
+ * Standalone hook helper using Node built-ins and plugin-local helpers.
  *
  * - P0 `exit_plan_mode` Execution License overwrite (dual-model Plan-Execute alignment)
  * - Red-team Subagent SSH destructive/job-control command `ask` gate
@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { isCodexProHintEligible } from './quota-probe.mjs';
 import {
   extractRemoteSubcommands,
   readTranscriptTailUtf8,
@@ -36,7 +37,7 @@ import {
 } from './git-landing.mjs';
 
 const PLAN_MENTIONS_DELEGATION_RE =
-  /(?:Execution license:|\binvoke_subagent\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
+  /(?:Execution license:|\binvoke_subagent\b|(?:\b|_)codex_(?:exec|resume)\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
 const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|smoke|benchmark|container|cluster)\b/i;
 const TEST_LOOP_SIGNAL_RE = /\b(?:pytest|npm\s+test|cargo\s+test|go\s+test|vitest|jest)\b/i;
 
@@ -45,7 +46,7 @@ const DOCKER_DESTRUCTIVE_VERBS = new Set(['rm', 'stop', 'kill', 'restart']);
 const SAFE_REMOTE_TMP_TARGET_RE = /^\/tmp\/(?!\*(?:\/|$))(?!\.\.?(?:\/|$))[^/\s]+(?:\/[^\s]*)?$/;
 
 const PLAN_BOUNDARY_TYPES = new Set(['USER_INPUT']);
-const PLAN_BOUNDARY_TOOLS = new Set(['exit_plan_mode', 'enter_plan_mode', 'invoke_subagent', 'swarm']);
+const PLAN_BOUNDARY_TOOLS = new Set(['exit_plan_mode', 'enter_plan_mode']);
 export const EDIT_TOOLS = new Set([
   'edit_file',
   'write_file',
@@ -67,12 +68,27 @@ const PLAN_EXPLORE_TOOLS = new Set([
 const NEUTRAL_PLANNER_TOOLS = new Set(['update_focus', 'update_steps']);
 const NEUTRAL_MCP_STATUS_RE = /(?:^|[_:/.-])codex_(?:status|quota)$/i;
 
+function plannerToolName(toolName, args) {
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  if (name !== 'call_mcp_tool') return name;
+  const wrapped = args?.ToolName || args?.tool_name || args?.name;
+  return typeof wrapped === 'string' ? wrapped.trim() : '';
+}
+
+export function isCodexWriteDelegationTool(toolName, args) {
+  return /(?:^|_)codex_(?:exec|resume)$/i.test(plannerToolName(toolName, args));
+}
+
+function isDelegationCall(tc) {
+  return tc?.name === 'invoke_subagent' || tc?.name === 'swarm' || isCodexWriteDelegationTool(tc?.name, tc?.args);
+}
+
+function isPlanBoundary(tc) {
+  return PLAN_BOUNDARY_TOOLS.has(tc?.name) || isDelegationCall(tc);
+}
+
 function isNeutralPlannerToolCall(tc) {
-  const rawName = String(tc?.name || '').trim();
-  if (!rawName) return false;
-  const name = rawName === 'call_mcp_tool'
-    ? String(tc?.args?.ToolName || tc?.args?.tool_name || tc?.args?.name || '').trim()
-    : rawName;
+  const name = plannerToolName(tc?.name, tc?.args);
   if (!name) return false;
   if (NEUTRAL_PLANNER_TOOLS.has(name) || NEUTRAL_MCP_STATUS_RE.test(name)) return true;
   if (name.toLowerCase() === 'manage_task') {
@@ -177,11 +193,17 @@ export function ensureFleetNudgeState(conv) {
   return state;
 }
 
+function codexDelegationHint(prefs, quota, now) {
+  return isCodexProHintEligible(prefs, quota, { now })
+    ? ' For one bounded logic/backend/math module with tests, use `codex_exec` (single writer per worktree, never parallel with `worker`).'
+    : '';
+}
+
 /**
  * Append a concise <=320B `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
  * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
  */
-export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy) {
+export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now } = {}) {
   const text = typeof rawPlan === 'string' ? rawPlan : '';
   const trimmed = text.trim();
   if (!trimmed || PLAN_MENTIONS_DELEGATION_RE.test(trimmed)) return null;
@@ -194,10 +216,11 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
   if (!isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
 
   let suffix =
-    '\n\n---\nExecution license: delegating remote/cluster smoke tests, >=3-step run-fix loops (`runner`), or multi-file/log/doc lookups (`scout`) via `invoke_subagent` IS executing this plan.';
+    '\n\n---\nExecution license: `invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
   if (hasOffloadSignal) {
-    suffix += '\nOffload hint: detected remote/smoke/research steps above - prefer `runner`/`scout`.';
+    suffix += '\nOffload hint: prefer `runner`/`scout`.';
   }
+  suffix += codexDelegationHint(prefs, quota, now);
   return { plan: `${text.trimEnd()}${suffix}` };
 }
 
@@ -449,8 +472,7 @@ const ALLOWED_EXPLORE_BOUNDARIES = new Set([
   'enter_plan_mode',
   'start',
   'exit_plan_mode',
-  'invoke_subagent',
-  'swarm',
+  'delegation',
   'child_receipt',
 ]);
 
@@ -703,7 +725,7 @@ export function isParentOnlyLandingCommand(cmdLine, cwd = '', repoPolicy = null)
 export function evaluateFleetPreInvocationNudge(
   conv,
   transcriptPath,
-  { fsModule = fs, onStateChange, cwd = '', cid = '', compactionGen, checkpointCount, repoPolicy = null } = {}
+  { fsModule = fs, onStateChange, cwd = '', cid = '', compactionGen, checkpointCount, repoPolicy = null, prefs, quota, now } = {}
 ) {
   const st = ensureFleetNudgeState(conv);
   const markChanged = () => {
@@ -758,15 +780,12 @@ export function evaluateFleetPreInvocationNudge(
   const plannerRows = rowsAfterCp.filter((r) => r.type === 'PLANNER_RESPONSE');
   if (!plannerRows.length) return null;
 
-  // Reset exploration auto-mute whenever a new `invoke_subagent` / `swarm` call appears in the current epoch.
+  // Reset exploration auto-mute on new Fleet or Codex delegation in the current epoch.
   let latestDelegationKey = '';
   for (let i = rowsAfterCp.length - 1; i >= 0; i -= 1) {
     const r = rowsAfterCp[i];
     if (r.type !== 'PLANNER_RESPONSE') continue;
-    const delTc = getRowToolCalls(r).find((tc) => {
-      const n = String(tc?.name || '');
-      return n === 'invoke_subagent' || n === 'swarm';
-    });
+    const delTc = getRowToolCalls(r).find(isDelegationCall);
     if (delTc) {
       latestDelegationKey = String(buildBoundaryEpochKey(r, String(delTc.name), delTc));
       break;
@@ -837,9 +856,9 @@ export function evaluateFleetPreInvocationNudge(
     let hasOther = false;
     for (const tc of tcs) {
       const name = String(tc?.name || '');
-      if (PLAN_BOUNDARY_TOOLS.has(name)) {
+      if (isPlanBoundary(tc)) {
         boundaryIdx = buildBoundaryEpochKey(r, name, tc);
-        boundaryKind = name;
+        boundaryKind = PLAN_BOUNDARY_TOOLS.has(name) ? name : 'delegation';
         hitBoundaryTool = true;
         break;
       }
@@ -879,6 +898,10 @@ export function evaluateFleetPreInvocationNudge(
     }
   }
 
+  const delegationNudge = (message) => ({
+    injectSteps: [{ systemMessage: { systemMessage: message + codexDelegationHint(prefs, quota, now) } }],
+  });
+
   // 1. Context-pressure check: 50k token band + cid-hash dedupe, capped at <=2 fires per compaction epoch.
   let latestTokens = 0;
   for (let i = plannerRows.length - 1; i >= 0; i -= 1) {
@@ -890,9 +913,7 @@ export function evaluateFleetPreInvocationNudge(
   }
 
   const recent10 = plannerRows.slice(-10);
-  const recentHasSubagent = recent10.some((r) =>
-    getRowToolCalls(r).some((tc) => tc?.name === 'invoke_subagent' || tc?.name === 'swarm')
-  );
+  const recentHasDelegation = recent10.some((r) => getRowToolCalls(r).some(isDelegationCall));
   const noisyCount = recent10.filter((r) =>
     getRowToolCalls(r).some((tc) => {
       if (tc?.name === 'read_file' || EDIT_TOOLS.has(tc?.name)) return true;
@@ -911,7 +932,7 @@ export function evaluateFleetPreInvocationNudge(
     st.ctxNudgeCount < CTX_NUDGE_MAX_PER_EPOCH &&
     recent10.length >= 6 &&
     noisyRatio >= 0.7 &&
-    !recentHasSubagent
+    !recentHasDelegation
   ) {
     const effectiveCid = String(cid || conv?.__cid || conv?.cid || '').trim();
     const cidHash = sha1Short(effectiveCid || transcriptPath || 'session', 8);
@@ -931,9 +952,7 @@ export function evaluateFleetPreInvocationNudge(
             'Offload parallel disjoint edits to `worker`, log mining/research to `scout`, and iterative run->fix checks to `runner` via `invoke_subagent` (delegating steps IS executing the plan).'
           : `[MAGA Fleet · Context ${ctxK}k] Main context passed ${band * 50}k during heavy inline exploration/command/edit runs. ` +
             'Delegate parallel disjoint edits to `worker`, further exploration to `scout`, or test/smoke loops to `runner` via `invoke_subagent` so the parent stays clean.';
-      return {
-        injectSteps: [{ systemMessage: { systemMessage: msg } }],
-      };
+      return delegationNudge(msg);
     }
   }
 
@@ -949,7 +968,7 @@ export function evaluateFleetPreInvocationNudge(
     if (r.type !== 'PLANNER_RESPONSE') continue;
     const tcs = getRowToolCalls(r);
     if (!tcs.length) continue;
-    const boundaryTc = tcs.find((tc) => PLAN_BOUNDARY_TOOLS.has(String(tc?.name || '')));
+    const boundaryTc = tcs.find(isPlanBoundary);
     if (boundaryTc) {
       editBoundaryIdx = String(buildBoundaryEpochKey(r, String(boundaryTc.name), boundaryTc));
       break;
@@ -968,17 +987,10 @@ export function evaluateFleetPreInvocationNudge(
       st.editFanoutEpoch = editBoundaryIdx;
       st.plannerScoutEpoch = boundaryIdx;
       markChanged();
-      return {
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage:
-                `[MAGA Fleet · Parallel Workers] Edited ${fileCount} distinct files across ${dirCount} areas inline without delegation. ` +
-                'For independent clusters (>=3 files each), fan out 2-4 parallel `worker` subagents with disjoint `Owned files` instead of editing serially in the parent.',
-            },
-          },
-        ],
-      };
+      return delegationNudge(
+        `[MAGA Fleet · Parallel Workers] Edited ${fileCount} distinct files across ${dirCount} areas inline without delegation. ` +
+        'For independent clusters (>=3 files each), fan out 2-4 parallel `worker` subagents with disjoint `Owned files` instead of editing serially in the parent.'
+      );
     }
   }
 
@@ -1003,15 +1015,7 @@ export function evaluateFleetPreInvocationNudge(
     const msg =
       `[MAGA Fleet · Exploration] ${exploreStreak} consecutive inline ${stepKinds} steps without delegation. ` +
       'Fan out 2-3 parallel `scout` subagents (`model: "flash"`) for independent multi-file/log/doc lookup targets, `worker` for disjoint edits, or `runner` for iterative checks.';
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: msg,
-          },
-        },
-      ],
-    };
+    return delegationNudge(msg);
   }
 
   return null;

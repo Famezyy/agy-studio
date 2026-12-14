@@ -1238,8 +1238,9 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     assert.equal(opusSendCalls.length, 1);
     assert.equal(opusSendCalls[0].cid, liveCid);
     assert.match(opusSendCalls[0].text, /codex_review/);
-    await opusActions.triggerReview({ id: 'prop-merge-2', kind: 'stop', reason: 'Legacy check', ts: 12346 }, 'carbon');
-    assert.match(opusSendCalls[1].text, /claude-opus-5-5-high/);
+    await opusActions.triggerReview({ id: 'prop-merge-2', kind: 'stop', reason: 'Carbon check', ts: 12346 }, 'carbon');
+    assert.match(opusSendCalls[1].text, /review-carbon/);
+    assert.match(opusSendCalls[1].text, /gemini-4-carbon-high/);
     assert.equal(opusSendCalls[0].opts.idempotencyKey, 'opus-rev-key-1');
     assert.equal(opusDismissCalls.length, 2);
   } finally {

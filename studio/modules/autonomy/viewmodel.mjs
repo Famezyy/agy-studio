@@ -3,7 +3,14 @@
  * Acyclic leaf imported by `studio/modules/autonomy-pill.mjs`.
  */
 import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
-import { normalizeReviewerModel, resolveProposalReviewerModel } from '../opus-gate-pill.mjs';
+import {
+  REVIEWER_META,
+  computeReviewerPoolState,
+  normalizeConcreteReviewerModel,
+  normalizeReviewerModel,
+  resolveAlternateReviewerModel,
+  resolveProposalReviewerModel,
+} from '../opus-gate-pill.mjs';
 
 export const AUTONOMY_PILL_ID = 'agy-autonomy-pill';
 
@@ -84,7 +91,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     (handedOff ? 1 : 0) +
     (handoffRec ? 1 : 0);
 
-  const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || 'opus';
+  const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
 
   const base = {
@@ -103,8 +110,8 @@ export function resolveAutonomyPillViewModel(input = {}) {
   };
 
   if (activeReview) {
-    const revModel = normalizeReviewerModel(activeReview.model, 'opus');
-    const short = revModel === 'codex' ? 'Codex' : 'Opus';
+    const revModel = normalizeConcreteReviewerModel(activeReview.model) || normalizeReviewerModel(activeReview.model, 'opus');
+    const short = revModel === 'codex' ? 'Codex' : revModel === 'carbon' ? 'Carbon' : 'Opus';
     const label = tr(`${short} 审查中`, `${short} Reviewing`);
     return {
       ...base,
@@ -117,6 +124,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tip: activeReview.tip || label,
       reviewing: true,
       reviewerModel: revModel,
+      reviewerLabel: REVIEWER_META[revModel]?.shortLabel || short,
       linkedOpen: Boolean(activeReview.linkedOpen),
     };
   }
@@ -139,6 +147,8 @@ export function resolveAutonomyPillViewModel(input = {}) {
 
   if (reviewProp) {
     const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
+    const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
+    const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
     if (reviewProp.recommendBoost && input.review?.boostAvailable) {
       return {
         ...base,
@@ -153,9 +163,19 @@ export function resolveAutonomyPillViewModel(input = {}) {
         dismissTarget: 'review',
         dismissPayload: reviewProp,
         reviewerModel: revModel,
+        reviewerLabel: spec.shortLabel,
+        alternateReviewerModel: altModel,
       };
     }
-    const quotaBlocked = Boolean(reviewProp.quotaBlocked);
+    const samePoolProp = !reviewProp.quotaPool || reviewProp.quotaPool === spec.pool;
+    const hasPrecomputedPool = samePoolProp && Boolean(reviewProp.quotaText) && reviewProp.quotaBlocked !== undefined;
+    const live = hasPrecomputedPool
+      ? null
+      : computeReviewerPoolState(revModel, input.review?.quotaState || null, reviewProp, input.prefs || null, isZh);
+    const quotaBlocked = live ? live.quotaBlocked : Boolean(reviewProp.quotaBlocked);
+    const quotaText = (samePoolProp && reviewProp.quotaText) || live?.quotaText || spec.shortLabel;
+    const tipParts = [reviewProp.formattedReason || reviewProp.reason || tr('点击发起审查', 'Click to start review'), spec.shortLabel];
+    if (quotaText && quotaText !== spec.shortLabel) tipParts.push(quotaText);
     return {
       ...base,
       state: 'review',
@@ -164,11 +184,15 @@ export function resolveAutonomyPillViewModel(input = {}) {
       iconKind: 'review',
       label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
       tightLabel: tr('审查', 'Review'),
-      tip: reviewProp.tip || tr('点击发起审查', 'Click to start review'),
+      tip: reviewProp.tip || tipParts.join(' · '),
       canDismiss: true,
       dismissTarget: 'review',
       dismissPayload: reviewProp,
       reviewerModel: revModel,
+      reviewerLabel: spec.shortLabel,
+      quotaPool: spec.pool,
+      quotaText,
+      alternateReviewerModel: altModel,
       quotaBlocked,
     };
   }

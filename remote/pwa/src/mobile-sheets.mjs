@@ -697,7 +697,8 @@ export function createOpusGateActions({
     state.actionNotice = '';
     syncComposerControls();
     try {
-      const targetModel = String(reviewerModel || '').trim().toLowerCase() === 'codex' ? 'codex' : 'opus';
+      const rawModel = String(reviewerModel || '').trim().toLowerCase();
+      const targetModel = rawModel === 'codex' || rawModel === 'carbon' ? rawModel : 'opus';
       const prompt = buildPrompt(prop, targetModel);
       await wsClient.sendMessage(targetCid, prompt, {
         turboWriteConfirmed: confirmed,
@@ -705,7 +706,13 @@ export function createOpusGateActions({
       });
       await wsClient.dismissOpusProposal(targetCid, prop.id, { ts: prop.ts }).catch(() => {});
       if (state.selectedId === targetCid) {
-        setActionNotice(targetModel === 'codex' ? '已发起 Codex 审查' : '已发起 Opus High 审查');
+        setActionNotice(
+          targetModel === 'codex'
+            ? '已发起 Codex 审查'
+            : targetModel === 'carbon'
+              ? '已发起 Carbon High 审查'
+              : '已发起 Opus High 审查'
+        );
       }
       refreshAllData();
     } catch (err) {
