@@ -314,6 +314,14 @@ export function claimAutoCompactRequest(payload = {}, opts = {}) {
   }, { now });
 }
 
+export function isCompactionCheckpointObserved(reqRecord) {
+  return Boolean(
+    reqRecord &&
+      reqRecord.verified === true &&
+      reqRecord.verificationEvidence === 'checkpoint_watermark'
+  );
+}
+
 export function commitAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
@@ -356,7 +364,15 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
       nowSnap.count > 0 &&
       nowSnap.maxIdx > claimWatermark
     );
-    const isVerified = !hasDbCp || alreadyVerified;
+    const verificationEvidence = alreadyVerified
+      ? 'checkpoint_watermark'
+      : !hasDbCp
+        ? 'no_db_snapshot'
+        : 'pending_watermark';
+    const isVerified =
+      opts.requireObservedCheckpoint === true && !hasDbCp
+        ? 'unknown'
+        : !hasDbCp || alreadyVerified;
     const nextAutoCount = Number(cur.autoCount || 0) + 1;
     const next = {
       ...cur,
@@ -379,10 +395,11 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
             }
           : {}),
       verified: isVerified,
-      verifyDeadlineAt: isVerified ? 0 : now + AUTO_COMPACT_VERIFY_TIMEOUT_MS,
+      verificationEvidence,
+      verifyDeadlineAt: isVerified === false ? now + AUTO_COMPACT_VERIFY_TIMEOUT_MS : 0,
       blockedReason: '',
     };
-    if (isVerified) {
+    if (isVerified === true) {
       next.verifiedAt = now;
     } else {
       delete next.verifiedAt;
@@ -391,7 +408,14 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
     delete next.claimedAt;
     delete next.claimExpiresAt;
     writeAutoCompactRequest(cid, next, opts);
-    return { ok: true, cascadeId: cid, matched: true, autoCount: nextAutoCount, verified: isVerified };
+    return {
+      ok: true,
+      cascadeId: cid,
+      matched: true,
+      autoCount: nextAutoCount,
+      verified: isVerified,
+      verificationEvidence,
+    };
   }, { now });
 }
 
@@ -425,7 +449,12 @@ export function verifyCommittedCompaction(cid, opts = {}) {
         ? nowSnap.maxIdx > baselineWatermark
         : nowSnap.maxIdx >= 0 && nowSnap.count > Number(cur.preCommitCpCount || 0));
     if (isVerified) {
-      const next = { ...cur, verified: true, verifiedAt: now };
+      const next = {
+        ...cur,
+        verified: true,
+        verificationEvidence: 'checkpoint_watermark',
+        verifiedAt: now,
+      };
       writeAutoCompactRequest(safeCid, next, opts);
       return {
         ok: true,
@@ -441,6 +470,7 @@ export function verifyCommittedCompaction(cid, opts = {}) {
         ...cur,
         autoCount: rolledBack,
         verified: 'unconfirmed',
+        verificationEvidence: 'unconfirmed',
         verifiedAt: now,
         lastCommittedGenIdx: Number(cur.prevCommittedGenIdx || 0),
         backoffUntil: now + AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS,

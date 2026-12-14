@@ -160,6 +160,7 @@ function buildProfileFixture({
   autoCompact = '',
   resumeBanner = false,
   verifyLand = '',
+  mission = '',
   narrowSplit = false,
   themeAttr = 'both',
   ruleProposal = false,
@@ -213,7 +214,7 @@ function buildProfileFixture({
   const wantsIdleConversation = Boolean(
     !subagents &&
     !wantsReviewingSubagent &&
-    (opusGate === 'pending' || opusGate === 'manual' || autoCompact === 'armed' || autoCompact === 'running' || resumeBanner || verifyLand)
+    (opusGate === 'pending' || opusGate === 'manual' || autoCompact === 'armed' || autoCompact === 'running' || resumeBanner || verifyLand || Boolean(mission))
   );
   const baseSubChildren =
     profile === 'empty'
@@ -445,7 +446,7 @@ function buildProfileFixture({
       ? { ok: true, compactionCount: 0, repoRoot: '', handoffLineage: { ancestors: [], chain: [] }, pendingProposals: [], recentMemoryNote: null }
       : {
           ok: true,
-          compactionCount: profile === 'stress' ? 4 : 2,
+          compactionCount: mission ? 0 : profile === 'stress' ? 4 : 2,
           repoRoot: primaryDir,
           activeWorktreeRoot: primaryWt,
           handoffLineage: { ancestors, chain: [], latestCompactionCountAtHandoff: 0 },
@@ -519,7 +520,7 @@ function buildProfileFixture({
           diffHash: `hash-${profile}-1`, ts: nowMs - 30_000, quotaPool: 'claude',
           pool5hPct: profile === 'stress' ? 12 : 76, poolWeeklyPct: profile === 'stress' ? 14 : 68, quotaBlocked: profile === 'stress',
         };
-  if (opusGate === 'manual' || opusGate === 'off') {
+  if (opusGate === 'manual' || opusGate === 'off' || (mission && !opusGate)) {
     opusProposal = null;
   } else if (opusGate === 'pending') {
     opusProposal = {
@@ -550,7 +551,7 @@ function buildProfileFixture({
     profile === 'empty'
       ? null
       : { id: `cmp-${profile}-1`, kind: profile === 'stress' ? 'high_water' : 'long_timer', ctxPct: profile === 'stress' ? 94 : 62, ctxTokens: profile === 'stress' ? 188_000 : 124_000, waitSec: 420, reason: 'Long background wait while cache is warm', ts: nowMs - 20_000 };
-  if (autoCompact === 'off') {
+  if (autoCompact === 'off' || (mission && !autoCompact)) {
     compactRequest = null;
   } else if (autoCompact === 'armed') {
     compactRequest = { id: 'cmp-armed-1', kind: 'long_timer', ctxPct: 68, ctxTokens: 136_000, waitSec: 600, reason: 'Long background wait while Prompt Cache is hot', ts: nowMs - 10_000 };
@@ -561,10 +562,106 @@ function buildProfileFixture({
 
   const resumeState = {
     ok: true,
-    interrupted: Boolean(resumeBanner || profile === 'stress'),
+    interrupted: Boolean(resumeBanner || (!mission && profile === 'stress')),
     lastIdx: 12,
     reason: 'mid_tool',
   };
+
+  const missionFixture =
+    mission === 'codex'
+      ? {
+          cid,
+          revision: 2,
+          state: 'RUNNING',
+          engine: 'codex',
+          allowPersistent: true,
+          currentSprint: 2,
+          maxSprints: 4,
+          maxSprintTokens: 200000,
+          worktreePath: primaryWt,
+          goal: 'Implement real-time mission supervisor',
+          verifyCommand: 'npm test',
+          ownedFiles: ['studio/daemon/mission-service.mjs'],
+          readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
+          queuedSteers: [],
+          liveUsage: {
+            totalTokens: 144000,
+            maxSprintTokens: 200000,
+            pct: 72,
+            softInterrupted: false,
+            hardKilled: false,
+            activeTurnId: 'turn-live-2',
+          },
+          ledger: [{ sprint: 1, status: 'incomplete', passCount: 8, failCount: 1 }],
+        }
+      : mission === 'running'
+        ? {
+            cid,
+            revision: 1,
+            state: 'RUNNING',
+            engine: 'host',
+            allowPersistent: false,
+            currentSprint: 2,
+            maxSprints: 4,
+            maxSprintTokens: 1500000,
+            worktreePath: primaryWt,
+            goal: 'Burn down integration test regressions',
+            verifyCommand: 'npm test',
+            ownedFiles: ['studio/daemon/mission-service.mjs'],
+            readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
+            queuedSteers: [],
+            ledger: [{ sprint: 1, status: 'incomplete', passCount: 6, failCount: 2 }],
+          }
+        : mission === 'tripped'
+          ? {
+              cid,
+              revision: 3,
+              state: 'TRIPPED',
+              tripReason: 'out_of_scope_write',
+              engine: 'codex',
+              allowPersistent: false,
+              degradedToBoundedExec: true,
+              currentSprint: 2,
+              maxSprints: 4,
+              maxSprintTokens: 200000,
+              worktreePath: primaryWt,
+              goal: 'Implement real-time mission supervisor',
+              verifyCommand: 'npm test',
+              ownedFiles: ['studio/daemon/mission-service.mjs'],
+              readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
+              queuedSteers: [],
+              liveUsage: {
+                totalTokens: 184000,
+                maxSprintTokens: 200000,
+                pct: 92,
+                softInterrupted: true,
+                hardKilled: false,
+                activeTurnId: '',
+              },
+              ledger: [
+                { sprint: 1, status: 'incomplete', passCount: 8, failCount: 1 },
+                { sprint: 2, status: 'tripped', tripReason: 'out_of_scope_write' },
+              ],
+            }
+          : mission === 'drafted'
+            ? {
+                cid,
+                revision: 1,
+                state: 'DRAFTED',
+                engine: 'codex',
+                allowPersistent: true,
+                currentSprint: 0,
+                maxSprints: 4,
+                maxSprintTokens: 200000,
+                worktreePath: primaryWt,
+                goal: 'Implement real-time mission supervisor',
+                verifyCommand: 'npm test',
+                ownedFiles: ['studio/daemon/mission-service.mjs'],
+                readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
+                queuedSteers: [],
+                ledger: [],
+              }
+            : null;
 
   const hasVerifyLand = verifyLand === '1' || verifyLand === 'ready' || verifyLand === 'collision';
   const landingStatus = {
@@ -621,7 +718,7 @@ function buildProfileFixture({
   const calls = !hasMetrics ? 0 : profile === 'stress' ? 88 : 14;
   const turns = !hasMetrics ? 0 : profile === 'stress' ? 29 : 6;
   const childCalls = !hasMetrics ? 0 : profile === 'stress' ? 16 : 3;
-  const compactions = !hasMetrics ? 0 : profile === 'stress' ? 4 : 2;
+  const compactions = !hasMetrics || mission ? 0 : profile === 'stress' ? 4 : 2;
 
   const metrics = {
     hasData: hasMetrics, cascadeId: cid,
@@ -670,7 +767,7 @@ function buildProfileFixture({
 
   return {
     cid, profile, platform, lang, subagents, overview, primaryDir, primaryWt, activeBranch,
-    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, narrowSplit, themeAttr,
+    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, mission, missionFixture, narrowSplit, themeAttr,
     projects, worktrees, subChildren, summaries, byProject, sidebarIds, pinnedIds, byParent,
     usageDays, globalTotalTokens, byChat, digestData, anchorsStatus, guidelinesData,
     opusStatus, compactStatus, resumeState, landingStatus,
@@ -799,6 +896,8 @@ let remoteState={
   ]
 };
 let convWorktreeBindings=F.profile==='empty'&&!F.verifyLand?{}:{[F.cid]:{cid:F.cid,repoRoot:F.primaryDir,worktreePath:F.primaryWt,branch:F.activeBranch,source:'manual'}};
+const missionStore=F.missionFixture?{[F.cid]:JSON.parse(JSON.stringify(F.missionFixture))}:{};
+window.__e2eMissionStore=missionStore;
 
 window.ctx={boot:{platform:F.platform},studioPrefs:prefs,modules:{...prefs.uiModules},config:{modules:{...prefs.uiModules},cjkFontScale:'95'},onCleanup(fn){if(typeof fn==='function')window.__e2eCleanups.push(fn);}};
 const ovBtn=document.querySelector('button[data-testid="toggle-overview-panel"]'),ovPanel=document.querySelector('[data-testid="overview-panel"]'),ovHost=document.querySelector('[data-testid="overview-panel-host"]');
@@ -1047,6 +1146,79 @@ window.__agProjectCall=async function(rawAction,payload={}){
     }
     case 'remote.diagnostics.run':return{ok:true,items:[]};
     case 'studio.overview.get':return{ok:true,workspace:{dirPath:F.primaryDir,worktreePath:F.profile==='empty'?F.primaryDir:F.primaryWt,isWorktree:F.profile!=='empty',name:'AGY Studio',git:{branch:F.activeBranch,added:42,deleted:9,changedFiles:2}},rules:[],skills:{total:0,userCount:0,items:[]},agents:{total:0,items:[]},connectors:[]};
+    case 'mission.status.get':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      const rec=missionStore[mCid]||null;
+      return{ok:true,cid:mCid,mission:rec?JSON.parse(JSON.stringify(rec)):null};
+    }
+    case 'mission.contract.draft':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      const prev=missionStore[mCid]||null;
+      const engine=payload?.engine==='codex'?'codex':'host';
+      const next={
+        ...(prev||{}),
+        cid:mCid,
+        revision:(prev?.revision||0)+1,
+        state:'DRAFTED',
+        goal:String(payload?.goal??prev?.goal??''),
+        verifyCommand:String(payload?.verifyCommand??prev?.verifyCommand??''),
+        worktreePath:String(payload?.worktreePath||prev?.worktreePath||F.primaryWt||''),
+        ownedFiles:Array.isArray(payload?.ownedFiles)?payload.ownedFiles:(prev?.ownedFiles||[]),
+        readOnlyTestPaths:Array.isArray(payload?.readOnlyTestPaths)?payload.readOnlyTestPaths:(prev?.readOnlyTestPaths||[]),
+        maxSprints:Math.max(1,Math.min(6,Math.round(Number(payload?.maxSprints))||4)),
+        engine,
+        allowPersistent:engine==='codex'&&Boolean(payload?.allowPersistent),
+        maxSprintTokens:Math.max(10000,Math.min(8000000,Math.round(Number(payload?.maxSprintTokens))||1500000)),
+        currentSprint:0,
+        tripReason:'',
+        pauseReason:'',
+        queuedSteers:[],
+        ledger:prev?.ledger||[],
+      };
+      missionStore[mCid]=next;
+      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
+    case 'mission.contract.arm':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      if(prefs?.autonomyProfile==='solo')return{ok:false,code:'solo_profile_blocked',error:'solo_profile_blocked'};
+      const cur=missionStore[mCid];
+      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
+      const next={...cur,revision:(cur.revision||0)+1,state:'ARMED',tripReason:'',pauseReason:''};
+      missionStore[mCid]=next;
+      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
+    case 'mission.control.pause':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      const cur=missionStore[mCid];
+      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
+      const resume=Boolean(payload?.resume);
+      const next={...cur,revision:(cur.revision||0)+1,state:resume?'RUNNING':'PAUSED',pauseReason:resume?'':'manual_pause'};
+      missionStore[mCid]=next;
+      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
+    case 'mission.control.kill':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      const cur=missionStore[mCid];
+      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
+      const next={...cur,revision:(cur.revision||0)+1,state:'KILLED',liveUsage:cur.liveUsage?{...cur.liveUsage,activeTurnId:''}:undefined};
+      missionStore[mCid]=next;
+      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
+    }
+    case 'mission.control.steer':{
+      const mCid=String(payload?.cid||F.cid).trim();
+      const cur=missionStore[mCid];
+      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
+      const text=String(payload?.text||'').trim();
+      const deliveredLive=Boolean(cur.engine==='codex'&&cur.liveUsage?.activeTurnId);
+      const next={
+        ...cur,
+        revision:(cur.revision||0)+1,
+        queuedSteers:deliveredLive?(cur.queuedSteers||[]):[...(cur.queuedSteers||[]),text],
+        lastSteerText:text,
+      };
+      missionStore[mCid]=next;
+      return{ok:true,cid:mCid,deliveredLive,mission:JSON.parse(JSON.stringify(next))};
+    }
     default:return{ok:true};
   }
 };
@@ -1074,6 +1246,7 @@ function renderHarnessHtml({
   autoCompact = '',
   resumeBanner = false,
   verifyLand = '',
+  mission = '',
   narrowSplit = false,
   themeAttr = 'both',
   ruleProposal = false,
@@ -1084,7 +1257,7 @@ function renderHarnessHtml({
   const f = buildProfileFixture({
     profile, platform, lang, cid, subagents, overview,
     wallpaper, accent, radius, opacity, blur, dim,
-    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, narrowSplit, themeAttr,
+    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, mission, narrowSplit, themeAttr,
     ruleProposal, memoryNote,
   });
   const sidebarW = isWin ? 256 : 260;
@@ -1278,6 +1451,7 @@ export async function startDesktopHarnessServer() {
         autoCompact: sp.get('autoCompact') || '',
         resumeBanner: sp.get('resumeBanner') === '1',
         verifyLand: sp.get('verifyLand') || '',
+        mission: ['running', 'codex', 'tripped', 'drafted'].includes(sp.get('mission') || '') ? sp.get('mission') : '',
         narrowSplit: sp.get('narrowSplit') === '1',
         themeAttr: themeAttrParam === 'class' || themeAttrParam === 'attr' ? themeAttrParam : 'both',
         ruleProposal: sp.get('ruleProposal') === '1',

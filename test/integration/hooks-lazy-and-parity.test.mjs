@@ -83,6 +83,7 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'core.gen.mjs'), path.join(libDir, 'core.gen.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'reanchor.mjs'), path.join(libDir, 'reanchor.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'rule-guard.mjs'), path.join(libDir, 'rule-guard.mjs'));
+  fs.copyFileSync(path.join(srcPluginDir, 'hooks', 'lib', 'mission-guard.mjs'), path.join(libDir, 'mission-guard.mjs'));
   fs.copyFileSync(path.join(srcPluginDir, 'mcp', 'anchors-mcp-server.mjs'), path.join(mcpDir, 'anchors-mcp-server.mjs'));
 
   const env = {

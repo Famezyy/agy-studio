@@ -22,7 +22,31 @@ async function handleCodex(action, payload) {
   return handleCodexRpc(action, payload);
 }
 
-defineServiceRpc('codex.plugin.sync', handleCodex);
-defineServiceRpc('codex.status', handleCodex);
-defineServiceRpc('codex.config.save', handleCodex);
-defineServiceRpc('codex.login.start', handleCodex);
+for (const name of [
+  'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
+  'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt', 'codex.mcpJobs.openTui',
+]) {
+  defineServiceRpc(name, handleCodex);
+}
+
+async function handleMission(action, payload) {
+  let mod;
+  try {
+    mod = await import('../../../../studio/daemon/mission-service.mjs');
+  } catch (err) {
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') return { ok: false, code: 'mission_service_unavailable' };
+    throw err;
+  }
+  return mod.handleMissionRpc(action, payload);
+}
+
+for (const name of [
+  'mission.status.get',
+  'mission.contract.draft',
+  'mission.contract.arm',
+  'mission.control.pause',
+  'mission.control.kill',
+  'mission.control.steer',
+]) {
+  defineServiceRpc(name, handleMission);
+}

@@ -14,11 +14,11 @@
   "userInnerHtmlMax": 0,
   "runtimeHooksMax": 70,
   "bundleBytesMax": {
-    "studio-entry IIFE": 842000,
+    "studio-entry IIFE": 843000,
     "studio/styles/*.css": 481000,
     "user/custom.js": 1223000,
     "remote/pwa/dist/app.js": 688000,
-    "remote/pwa/dist/styles.css": 191000
+    "remote/pwa/dist/styles.css": 190000
   },
   "authoredMjsLineExceptions": {
     "test/integration/auto-compact.test.mjs": 1904,

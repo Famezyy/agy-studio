@@ -58,6 +58,10 @@ import {
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
 import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
+import {
+  initDefaultCodexMcpJobsBroker,
+  shutdownDefaultCodexMcpJobsBroker,
+} from '../studio/daemon/codex-mcp-jobs.mjs';
 import { runReversibleStartupStateGc } from '../studio/daemon/state-gc.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -136,18 +140,37 @@ if (isMainModule) {
     rebuildBundleIfNeeded();
     if (!RUN_ONCE && !VERIFY_ONCE) {
       const autoCompactRunner = createAutoCompactRunner();
+      let missionRunner = null;
+      try {
+        const { createMissionRunner } = await import('../studio/daemon/mission-service.mjs');
+        if (typeof createMissionRunner === 'function') missionRunner = createMissionRunner();
+      } catch (err) {
+        if (err?.code !== 'ERR_MODULE_NOT_FOUND') {
+          console.warn(`[Anti-Claude Daemon] Mission runner init failed: ${err?.message || err}`);
+        }
+      }
       process.on('exit', () => {
         try {
           autoCompactRunner.stop();
         } catch {}
         try {
+          shutdownDefaultCodexMcpJobsBroker();
+        } catch {}
+        try {
+          missionRunner?.stop?.();
+        } catch {}
+        try {
           shutdownRemoteBridgeSync();
         } catch {}
+      });
+      await initDefaultCodexMcpJobsBroker({ stateDir: STATE_DIR }).catch((err) => {
+        console.warn(`[Anti-Claude Daemon] Codex MCP jobs broker init failed: ${err?.message || err}`);
       });
       await initRemoteBridge().catch((err) => {
         console.warn(`[Anti-Claude Daemon] Remote bridge init failed: ${err?.message || err}`);
       });
       autoCompactRunner.start();
+      missionRunner?.start?.();
     }
     setImmediate(() => {
       try {

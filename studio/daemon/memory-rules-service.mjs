@@ -17,8 +17,11 @@ import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } from './plugin-sync.mjs';
 
 export const ANCHORS_PLUGIN_NAME = 'maga-anchors';
-const ANCHORS_REQUIRED_FILES = ['plugin.json', 'hooks.json', 'mcp_config.json', 'mcp/anchors-mcp-server.mjs', 'hooks/anchor-guard.mjs'];
-const ANCHORS_PLUGIN_FILES = [...ANCHORS_REQUIRED_FILES, 'rules/AGENTS.md', 'skills/anchors/SKILL.md', 'hooks/lib/anchor-paths.mjs', 'hooks/lib/core.gen.mjs', 'hooks/lib/reanchor.mjs', 'hooks/lib/rule-guard.mjs'];
+const ANCHORS_REQUIRED_FILES = [
+  'plugin.json', 'hooks.json', 'mcp_config.json', 'mcp/anchors-mcp-server.mjs', 'hooks/anchor-guard.mjs',
+  'hooks/lib/anchor-paths.mjs', 'hooks/lib/core.gen.mjs', 'hooks/lib/reanchor.mjs', 'hooks/lib/rule-guard.mjs', 'hooks/lib/mission-guard.mjs',
+];
+const ANCHORS_PLUGIN_FILES = [...ANCHORS_REQUIRED_FILES, 'rules/AGENTS.md', 'skills/anchors/SKILL.md'];
 const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
 const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RULE_SLUG_RE = /^\.agents\/rules\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.md$/;

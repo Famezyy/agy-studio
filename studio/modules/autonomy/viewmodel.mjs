@@ -49,7 +49,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > idle (hidden).
+ * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > mission > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -245,6 +245,45 @@ export function resolveAutonomyPillViewModel(input = {}) {
       canDismiss: true,
       dismissTarget: 'handoff',
       dismissPayload: handoffGen,
+    };
+  }
+
+  if (input.mission?.active && input.mission?.mission) {
+    const m = input.mission.mission;
+    const mState = String(m.state || 'DRAFTED').toUpperCase();
+    const badgeText = `${m.currentSprint || 0}/${m.maxSprints || 4}`;
+    const tone =
+      mState === 'TRIPPED' || mState === 'STALLED'
+        ? 'danger'
+        : mState === 'LANDABLE'
+          ? 'review'
+          : 'compact';
+    const stateLabels = {
+      DRAFTED: tr('∞ 任务草稿', '∞ Drafted'),
+      ARMED: tr('∞ 已点火', '∞ Armed'),
+      RUNNING: tr('∞ 持续冲刺', '∞ Mission'),
+      RESTING: tr('∞ 波次休整', '∞ Resting'),
+      PAUSED: tr('∞ 已暂停', '∞ Paused'),
+      STALLED: tr('∞ 停滞熔断', '∞ Stalled'),
+      TRIPPED: tr('∞ 护栏熔断', '∞ Tripped'),
+      LANDABLE: tr('∞ 验收就绪', '∞ Landable'),
+    };
+    const label = stateLabels[mState] || tr('∞ 持续任务', '∞ Mission');
+    const reasonPart = m.tripReason || m.pauseReason ? ` · ${m.tripReason || m.pauseReason}` : '';
+    const goalPart = m.goal ? ` · ${String(m.goal).slice(0, 48)}` : '';
+    return {
+      ...base,
+      state: 'mission',
+      tone,
+      icon: '∞',
+      iconKind: profile,
+      badgeText,
+      label,
+      tightLabel: '∞',
+      tip: tr(
+        `持续任务 [${mState}] 波次 ${badgeText}${reasonPart}${goalPart}（点击打开任务面板）`,
+        `Continuous Mission [${mState}] Sprint ${badgeText}${reasonPart}${goalPart} — click to open`
+      ),
     };
   }
 

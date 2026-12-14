@@ -17,6 +17,7 @@ import {
   isProtectedPath,
   readCodexConfig,
   redactMaskedOutput,
+  resolvePolicyPaths,
   validateOwnedFiles,
 } from './codex-policy.mjs';
 import {
@@ -32,16 +33,23 @@ import {
   createJsonlAccumulator,
   estimateCodexCostUsd,
   finalizeJsonlAccumulator,
+  isPreSubmissionIncompatible,
   probeCodexBinary,
   reconcileObservedCommands,
   recordActivePid,
+  registerLiveControlJob,
   removeActivePid,
   resolveCodexSpawnSpec,
   resolveEffectiveTimeoutMs,
+  resolveSharedCodexRuntime,
+  runWarmCodexTurn,
   sanitizeEffortToken,
+  shouldUseWarmAppServer,
   triggerJobKill,
+  unregisterLiveControlJob,
   validateModelId,
 } from './codex-runner.mjs';
+import { acquireWorktreeLease } from './warm-core.gen.mjs';
 
 import {
   MAX_INLINE_REVIEW_CHARS,
@@ -446,6 +454,108 @@ function readExecOutputFile(outPath, fsMod) {
   }
 }
 
+function parseAndValidateWarmExecText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return { ok: false, details: ['Codex warm turn completed without final JSON output'] };
+  try {
+    const v = validateExecPayload(JSON.parse(trimmed));
+    return v.valid ? { ok: true, value: v.value } : { ok: false, details: v.errors };
+  } catch (err) {
+    return { ok: false, details: [`Malformed JSON in warm turn output: ${err?.message || err}`] };
+  }
+}
+
+const FORBIDDEN_GIT_SUBCOMMANDS = new Set(['commit', 'reset', 'checkout', 'stash', 'push', 'clean']);
+const GIT_GLOBAL_ARG_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
+
+function unquoteShellToken(tok) {
+  const s = String(tok || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+  return s;
+}
+
+function classifyLiveTouchedPath(rawPath, worktreeRoot, ownedNormalized, platform = process.platform) {
+  const raw = String(rawPath || '').trim();
+  if (!raw) return null;
+  const pathMod = platform === 'win32' ? path.win32 : path;
+  let rel = raw;
+  if (pathMod.isAbsolute(raw) || (platform === 'win32' && /^[a-z]:[\\/]/i.test(raw))) {
+    rel = pathMod.relative(worktreeRoot, raw);
+    if (!rel || rel === '.') return null;
+    const slashRel = rel.replaceAll('\\', '/');
+    if (slashRel === '..' || slashRel.startsWith('../') || pathMod.isAbsolute(rel)) {
+      return { path: raw.replaceAll('\\', '/'), inScope: false, protectedViolation: isProtectedPath(slashRel) };
+    }
+  }
+  const slash = rel.replaceAll('\\', '/');
+  if (slash.split('/').includes('..')) {
+    return { path: slash, inScope: false, protectedViolation: isProtectedPath(slash) };
+  }
+  const cleanRel = normRelPath(slash);
+  if (!cleanRel) return null;
+  const audited = auditChangedFiles([cleanRel], ownedNormalized, { platform });
+  return {
+    path: cleanRel,
+    inScope: audited.outOfScopeFiles.length === 0,
+    protectedViolation: audited.protectedPathViolations.length > 0,
+  };
+}
+
+export function isForbiddenExecCommand(rawCommand, { worktreeRoot, scratchDir = '', ownedNormalized = [], platform = process.platform } = {}) {
+  const cmd = String(rawCommand || '');
+  if (!cmd.trim()) return false;
+  if (/\bgit\s+(?:commit|reset|checkout|stash|push|clean)\b/.test(cmd)) return true;
+
+  const pathMod = platform === 'win32' ? path.win32 : path;
+  const segments = cmd.split(/(?:&&|\|\||[;|\r\n])+/);
+  for (const seg of segments) {
+    const tokens = (seg.match(/(?:"[^"]*"|'[^']*'|[^\s"']+)/g) || []).map(unquoteShellToken).filter(Boolean);
+    if (!tokens.length) continue;
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx += 1;
+    if (idx >= tokens.length) continue;
+    const bin = path.basename(tokens[idx]);
+
+    if (bin === 'git') {
+      let g = idx + 1;
+      while (g < tokens.length && tokens[g].startsWith('-')) {
+        if (GIT_GLOBAL_ARG_FLAGS.has(tokens[g])) g += 2;
+        else g += 1;
+      }
+      if (g < tokens.length && FORBIDDEN_GIT_SUBCOMMANDS.has(tokens[g])) return true;
+    }
+
+    if (bin === 'rm') {
+      let recursive = false;
+      const targets = [];
+      let endFlags = false;
+      for (let r = idx + 1; r < tokens.length; r += 1) {
+        const t = tokens[r];
+        if (!endFlags && t === '--') { endFlags = true; continue; }
+        if (!endFlags && t.startsWith('-')) {
+          if (t === '--recursive' || /^-[A-Za-z]*[rR]/.test(t)) recursive = true;
+          continue;
+        }
+        targets.push(t);
+      }
+      if (recursive) {
+        if (!targets.length) return true;
+        for (const target of targets) {
+          if (target.startsWith('$TMPDIR/') || target.startsWith('${TMPDIR}/')) continue;
+          if (scratchDir) {
+            const absCandidate = pathMod.isAbsolute(target) ? target : pathMod.resolve(worktreeRoot, target);
+            const relScratch = pathMod.relative(scratchDir, absCandidate).replaceAll('\\', '/');
+            if (relScratch && relScratch !== '..' && !relScratch.startsWith('../') && !pathMod.isAbsolute(relScratch)) continue;
+          }
+          const classified = classifyLiveTouchedPath(target, worktreeRoot, ownedNormalized, platform);
+          if (!classified || !classified.inScope || classified.protectedViolation) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const isResume = mode === 'resume';
   const merged = splitParamsAndOpts(params, opts);
@@ -524,7 +634,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       mode: 'exec',
       provider_id: accessRoot.transport?.providerId || '',
       base_url: accessRoot.transport?.baseUrl || '',
-    }, { ...merged, fsMod });
+    }, { ...merged, fsMod, candidateOwnedFiles: ownedCheck.normalized, enforceExecBudget: true });
     if (!bindingCheck.ok) {
       return failGate(bindingCheck.code, bindingCheck.message, { session_id: sessionId });
     }
@@ -557,14 +667,104 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const timeoutMs = resolveEffectiveTimeoutMs(params.timeout_sec, merged);
   const jobId = merged.jobId || `cdx-${isResume ? 'res' : 'exec'}-${crypto.randomBytes(5).toString('hex')}`;
   const startedAt = nowFn();
+  const isEphemeral = !isResume && params.ephemeral === true;
+  const tryWarm = shouldUseWarmAppServer(merged);
+  const resolvedStateDir = merged.stateDir || resolvePolicyPaths({ ...merged, fsMod }).stateDir;
+  const { appPool, ipcClient } = resolveSharedCodexRuntime({ ...merged, stateDir: resolvedStateDir, fsMod, maxConcurrentJobs: maxConcurrent });
+
+  const lease = acquireWorktreeLease(
+    wt.worktreeRoot,
+    {
+      jobId,
+      instanceId: ipcClient?.instanceId || null,
+      pid: merged.serverPid ?? process.pid,
+      mode: isResume ? 'resume' : 'exec',
+    },
+    {
+      stateDir: resolvedStateDir,
+      homeDir: merged.homeDir,
+      locksDir: merged.locksDir,
+      env,
+      platform: merged.platform,
+      fsImpl: fsMod,
+      ...(merged.isPidAliveFn ? { isPidAlive: merged.isPidAliveFn } : {}),
+    },
+  );
+  if (!lease.ok) {
+    return failGate('worktree_busy', `Another Codex write job is already active in worktree: ${wt.worktreeRoot}`, {
+      worktree_root: wt.worktreeRoot,
+      ...(lease.holder ? { lease_holder: lease.holder } : {}),
+    });
+  }
+  let leaseReleased = false;
+  const releaseLeaseOnce = () => {
+    if (leaseReleased) return;
+    leaseReleased = true;
+    try { lease.release(); } catch {}
+  };
+
   let tmpDir;
   if (isResume) activeSessions.add(sessionId);
   execCwds.add(cwdKey);
-  const job = { jobId, pid: null, cwd: wt.worktreeRoot, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: merged.killGraceMs, onAfterKill: null };
+  const job = {
+    jobId,
+    pid: null,
+    cwd: wt.worktreeRoot,
+    branch: wt.branch || '',
+    kind: isResume ? 'resume' : 'exec',
+    mode: 'exec',
+    engine: tryWarm ? 'warm_app_server' : 'fallback_exec',
+    model,
+    effort,
+    threadId: sessionId || null,
+    turnId: null,
+    ephemeral: isEphemeral,
+    ownedFiles: [...ownedCheck.normalized],
+    touchedFiles: [],
+    scopeClean: true,
+    liveViolationReason: '',
+    startedAt,
+    updatedAt: startedAt,
+    finishedAt: null,
+    status: 'running',
+    snapshotStatus: 'starting',
+    cancelReason: null,
+    interruptReason: null,
+    killPromise: null,
+    child: null,
+    platform,
+    killFn,
+    spawnFn,
+    killGraceMs: merged.killGraceMs,
+    onAfterKill: null,
+  };
   registry.set(jobId, job);
+  registerLiveControlJob(job, ipcClient, nowFn);
 
-  const jsonlAcc = createJsonlAccumulator();
-  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childClosed = false, cleanupUnresolved = false, activeChild = null;
+  const touchedMap = new Map();
+  let spawnError = null, timedOut = false, childClosed = false, cleanupUnresolved = false, activeChild = null, warmInterrupted = false;
+
+  const recordLiveTouchedPaths = (rawPaths, getHandle = null) => {
+    let changed = false;
+    for (const rawP of rawPaths || []) {
+      const classified = classifyLiveTouchedPath(rawP, wt.worktreeRoot, ownedCheck.normalized, merged.platform);
+      if (!classified) continue;
+      const prev = touchedMap.get(classified.path);
+      if (!prev || prev.inScope !== classified.inScope || prev.protectedViolation !== classified.protectedViolation) {
+        touchedMap.set(classified.path, classified);
+        changed = true;
+      }
+    }
+    if (!changed && job.touchedFiles.length === touchedMap.size) return;
+    job.touchedFiles = [...touchedMap.values()];
+    job.scopeClean = job.touchedFiles.every((f) => f.inScope && !f.protectedViolation);
+    if (!job.scopeClean && !job.liveViolationReason) {
+      job.liveViolationReason = 'live_scope_violation';
+      job.snapshotStatus = 'interrupted';
+      const handle = typeof getHandle === 'function' ? getHandle() : null;
+      if (handle) void handle.interrupt('live_scope_violation');
+    }
+  };
 
   try {
     tmpDir = fsMod.mkdtempSync(path.join(merged.tmpBaseDir || os.tmpdir(), `maga-codex-${jobId}-`));
@@ -579,77 +779,182 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const outPath = path.join(tmpDir, 'result.json');
     const schemaPath = merged.schemaPath || DEFAULT_EXEC_SCHEMA_PATH;
     const fullPrompt = buildCodexExecPrompt(params.prompt, ownedCheck.normalized, { isResume, sessionId, scratchDir });
-
-    const rawArgs = isResume
-      ? ['exec', '-C', wt.worktreeRoot, '--add-dir', scratchDir, 'resume',
-         '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(scratchDir)}]`,
-         '-c', 'approval_policy="never"']
-      : ['exec', '--sandbox', 'workspace-write', '--add-dir', scratchDir, '-c', 'approval_policy="never"'];
-    if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
-    if (isResume) {
-      rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
-    } else {
-      rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '-C', wt.worktreeRoot, '--json', '--output-schema', schemaPath, '-o', outPath);
-      if (params.ephemeral === true) rawArgs.push('--ephemeral');
-      rawArgs.push('--', '-');
-    }
-
-    const spawnSpec = !merged.spawnFn || merged.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, { ...merged, fsMod }) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
-    const childEnv = merged.codexHome ? { ...env, CODEX_HOME: merged.codexHome } : { ...env };
-    childEnv.TMPDIR = scratchDir;
-    childEnv.NODE_DISABLE_COMPILE_CACHE = '1';
-    if (platform === 'win32') childEnv.TEMP = childEnv.TMP = scratchDir;
-    const cltBin = '/Library/Developer/CommandLineTools/usr/bin';
-    if (platform === 'darwin' && fsMod.existsSync(`${cltBin}/git`) && childEnv.PATH?.split(':')[0] !== cltBin) {
-      childEnv.PATH = childEnv.PATH ? `${cltBin}:${childEnv.PATH}` : cltBin;
-    }
-
     const preSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
-    const exitInfo = await new Promise((resolve) => {
-      let settled = false, timeoutHandle = null, postKillTimer = null;
-      const done = (info) => {
-        if (settled) return;
-        settled = true;
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-        if (postKillTimer) clearTimeout(postKillTimer);
-        resolve(info);
-      };
-      let child;
+
+    let parsedEvents = null, checked = null, exitInfo = { code: 0, signal: null }, stderrBuf = '', ranWarm = false;
+
+    if (tryWarm) {
+      let outputSchema = null;
+      try { outputSchema = JSON.parse(fsMod.readFileSync(schemaPath, 'utf8')); } catch {}
       try {
-        child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: wt.worktreeRoot, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
-      } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
-      activeChild = child;
-      job.child = child;
-      job.pid = Number.isInteger(child?.pid) ? child.pid : null;
-      if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: merged.serverPid ?? process.pid, startedAt, platform }, { ...merged, fsMod });
-      job.onAfterKill = (killRes) => {
-        if (killRes?.killed === false && !childClosed) cleanupUnresolved = true;
-        if (settled || postKillTimer) return;
-        postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
-      };
-      if (child.stdin) { child.stdin.on?.('error', () => {}); try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {} }
-      child.stdout?.on?.('data', (chunk) => {
-        stdoutLineBuf += String(chunk);
-        const parts = stdoutLineBuf.split(/\r?\n/);
-        stdoutLineBuf = parts.pop() || '';
-        for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
+        const warmOut = await runWarmCodexTurn({
+          job,
+          pool: appPool,
+          opts: { ...merged, stateDir: resolvedStateDir, fsMod },
+          nowFn,
+          onProgress: merged.onProgress,
+          turnSpec: {
+            cwd: wt.worktreeRoot,
+            resumeThreadId: isResume ? sessionId : null,
+            ephemeral: isEphemeral,
+            model,
+            effort,
+            providerId: providerId || null,
+            baseUrl: accessRoot.transport?.baseUrl || '',
+            sandbox: 'workspace-write',
+            writableRoots: [wt.worktreeRoot, scratchDir],
+            prompt: fullPrompt,
+            outputSchema,
+            timeoutMs,
+          },
+          onEventExtra: (ev, getHandle) => {
+            if (ev.method === 'item/started' && ev.itemType === 'commandExecution' && ev.command) {
+              if (!job.liveViolationReason && isForbiddenExecCommand(ev.command, {
+                worktreeRoot: wt.worktreeRoot,
+                scratchDir,
+                ownedNormalized: ownedCheck.normalized,
+                platform: merged.platform,
+              })) {
+                job.liveViolationReason = 'forbidden_git_or_rm_command';
+                job.snapshotStatus = 'interrupted';
+                const handle = getHandle?.();
+                if (handle) void handle.interrupt('forbidden_git_or_rm_command');
+              }
+            }
+            const evPaths = [...(ev.diffPaths || []), ...(ev.filePaths || [])];
+            if (evPaths.length > 0) recordLiveTouchedPaths(evPaths, getHandle);
+          },
+          onCommandCompletedExtra: (_ev, getHandle) => {
+            if (job.liveViolationReason) return;
+            const midSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
+            const midDelta = computeWorktreeDelta(preSnap, midSnap, wt.worktreeRoot, { execFileSyncFn: execFn });
+            if (midDelta.changedFiles.length > 0) recordLiveTouchedPaths(midDelta.changedFiles, getHandle);
+          },
+        });
+        ranWarm = true;
+        warmInterrupted = Boolean(warmOut.interrupted);
+        if (warmOut.diffPaths?.length) recordLiveTouchedPaths(warmOut.diffPaths, null);
+        parsedEvents = {
+          thread_id: warmOut.threadId,
+          usage: warmOut.usage,
+          commands_run: warmOut.commands_run,
+          error_messages: warmOut.error_messages,
+        };
+        if (warmOut.timedOut) timedOut = true;
+        else if (!warmOut.ok && !job.cancelReason && !job.liveViolationReason && !warmOut.interrupted && !job.interruptReason) {
+          exitInfo = { code: 1, signal: null };
+        } else if (warmOut.ok) {
+          checked = parseAndValidateWarmExecText(warmOut.finalText);
+        }
+      } catch (err) {
+        if (!isPreSubmissionIncompatible(err)) {
+          ranWarm = true;
+          parsedEvents = {
+            thread_id: job.threadId,
+            usage: job.usage,
+            commands_run: [],
+            error_messages: [redactMaskedOutput(String(err?.message || err)).slice(0, 500)],
+          };
+          exitInfo = { code: 1, signal: null };
+        }
+      }
+    }
+
+    if (!ranWarm) {
+      job.engine = 'fallback_exec';
+      job.snapshotStatus = 'running';
+      job.publishSnapshot();
+
+      const rawArgs = isResume
+        ? ['exec', '-C', wt.worktreeRoot, '--add-dir', scratchDir, 'resume',
+           '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(scratchDir)}]`,
+           '-c', 'approval_policy="never"']
+        : ['exec', '--sandbox', 'workspace-write', '--add-dir', scratchDir, '-c', 'approval_policy="never"'];
+      if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
+      if (isResume) {
+        rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
+      } else {
+        rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '-C', wt.worktreeRoot, '--json', '--output-schema', schemaPath, '-o', outPath);
+        if (params.ephemeral === true) rawArgs.push('--ephemeral');
+        rawArgs.push('--', '-');
+      }
+
+      const spawnSpec = !merged.spawnFn || merged.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, { ...merged, fsMod }) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
+      const childEnv = merged.codexHome ? { ...env, CODEX_HOME: merged.codexHome } : { ...env };
+      childEnv.TMPDIR = scratchDir;
+      childEnv.NODE_DISABLE_COMPILE_CACHE = '1';
+      if (platform === 'win32') childEnv.TEMP = childEnv.TMP = scratchDir;
+      const cltBin = '/Library/Developer/CommandLineTools/usr/bin';
+      if (platform === 'darwin' && fsMod.existsSync(`${cltBin}/git`) && childEnv.PATH?.split(':')[0] !== cltBin) {
+        childEnv.PATH = childEnv.PATH ? `${cltBin}:${childEnv.PATH}` : cltBin;
+      }
+
+      const jsonlAcc = createJsonlAccumulator();
+      let stdoutLineBuf = '';
+      exitInfo = await new Promise((resolve) => {
+        let settled = false, timeoutHandle = null, postKillTimer = null;
+        const done = (info) => {
+          if (settled) return;
+          settled = true;
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+          if (postKillTimer) clearTimeout(postKillTimer);
+          resolve(info);
+        };
+        let child;
+        try {
+          child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: wt.worktreeRoot, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
+        } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
+        activeChild = child;
+        job.child = child;
+        job.pid = Number.isInteger(child?.pid) ? child.pid : null;
+        if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: merged.serverPid ?? process.pid, startedAt, platform }, { ...merged, fsMod });
+        job.onAfterKill = (killRes) => {
+          if (killRes?.killed === false && !childClosed) cleanupUnresolved = true;
+          if (settled || postKillTimer) return;
+          postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
+        };
+        if (child.stdin) { child.stdin.on?.('error', () => {}); try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {} }
+        child.stdout?.on?.('data', (chunk) => {
+          stdoutLineBuf += String(chunk);
+          const parts = stdoutLineBuf.split(/\r?\n/);
+          stdoutLineBuf = parts.pop() || '';
+          for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
+          if (jsonlAcc.thread_id) job.threadId = jsonlAcc.thread_id;
+          job.commandsCount = jsonlAcc.commands_run.length;
+          if (jsonlAcc.commands_run.length) job.lastCommand = jsonlAcc.commands_run[jsonlAcc.commands_run.length - 1];
+          job.publishSnapshot();
+        });
+        child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
+        child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
+        child.once?.('close', (code, signal) => { childClosed = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          job.cancelReason = job.cancelReason || 'timeout';
+          job.status = 'timed_out';
+          void triggerJobKill(job, { ...merged, fsMod });
+        }, timeoutMs);
       });
-      child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
-      child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-      child.once?.('close', (code, signal) => { childClosed = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
-      timeoutHandle = setTimeout(() => {
-        timedOut = true;
-        job.cancelReason = job.cancelReason || 'timeout';
-        job.status = 'timed_out';
-        void triggerJobKill(job, { ...merged, fsMod });
-      }, timeoutMs);
-    });
+      parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
+      if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) {
+        checked = readExecOutputFile(outPath, fsMod);
+      }
+    }
 
     const postSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
     const delta = computeWorktreeDelta(preSnap, postSnap, wt.worktreeRoot, { execFileSyncFn: execFn });
     const audit = auditChangedFiles(delta.changedFiles, ownedCheck.normalized, { platform });
-    const parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
+    if (delta.changedFiles.length > 0) {
+      for (const relP of delta.changedFiles) {
+        const classified = classifyLiveTouchedPath(relP, wt.worktreeRoot, ownedCheck.normalized, merged.platform);
+        if (classified) touchedMap.set(classified.path, classified);
+      }
+      job.touchedFiles = [...touchedMap.values()];
+    }
+    job.scopeClean = !job.liveViolationReason && audit.scopeClean && job.touchedFiles.every((f) => f.inScope && !f.protectedViolation);
+    job.usage = parsedEvents.usage;
+    const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const resolvedSessionId = parsedEvents.thread_id || sessionId || null;
+    if (resolvedSessionId) job.threadId = resolvedSessionId;
     let sessionBindingWarning = null;
     if (!isResume && params.ephemeral !== true && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id)) {
       try {
@@ -659,6 +964,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           mode: 'exec',
           provider_id: accessRoot.transport.providerId || '',
           base_url: accessRoot.transport.baseUrl || '',
+          owned_files: ownedCheck.normalized,
+          cumulative_input_tokens: parsedEvents.usage?.input_tokens || 0,
+          cumulative_output_tokens: parsedEvents.usage?.output_tokens || 0,
+          cumulative_cost_usd: estimatedCostUsd,
         }, { ...merged, fsMod, now: nowFn });
         if (bindRes && bindRes.ok === false) {
           sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_resume will fail closed for this session_id.`;
@@ -668,19 +977,28 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       }
     } else if (isResume && !spawnError) {
       try {
-        touchCodexSessionBinding(sessionId, { ...merged, fsMod, now: nowFn });
+        touchCodexSessionBinding(sessionId, {
+          ...merged, fsMod, now: nowFn,
+          incrementResume: true,
+          addInputTokens: parsedEvents.usage?.input_tokens || 0,
+          addOutputTokens: parsedEvents.usage?.output_tokens || 0,
+          addCostUsd: estimatedCostUsd,
+        });
       } catch {}
     }
     const wallMs = Math.max(0, nowFn() - startedAt);
-    const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
-    const needsAudit = audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
+    const hasLiveViolation = Boolean(job.liveViolationReason);
+    const needsAudit = hasLiveViolation || audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
+    const scopeClean = !hasLiveViolation && audit.scopeClean;
     const unresolvedNow = Boolean(cleanupUnresolved && !childClosed);
+    const steersApplied = job.steersApplied;
 
     const basePost = {
       kind: isResume ? 'resume' : 'exec',
       job_id: jobId,
       session_id: resolvedSessionId,
       ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
+      ...(steersApplied.length ? { steers_applied: steersApplied } : {}),
       worktree_root: wt.worktreeRoot,
       branch: wt.branch,
       isolation_mode: wt.mode,
@@ -689,7 +1007,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       commits_added: delta.commitsAdded,
       out_of_scope_files: audit.outOfScopeFiles,
       protected_path_violations: audit.protectedPathViolations,
-      scope_clean: audit.scopeClean,
+      scope_clean: scopeClean,
       needs_audit: needsAudit,
       git_stat: delta.gitStat,
       usage: parsedEvents.usage,
@@ -711,36 +1029,54 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (spawnError) result = failRun(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
     else if (timedOut) result = failRun('codex_timeout', { message: `Codex ${mode} timed out after ${timeoutMs}ms and process tree was terminated.` });
     else if (job.cancelReason) result = failRun(job.cancelReason === 'mcp_disconnect' ? 'codex_aborted' : 'codex_cancelled', { reason: job.cancelReason });
-    else if (exitInfo.code !== 0) {
-      const failure = buildCodexExitFailure(stderrBuf, parsedEvents.error_messages, exitInfo);
+    else if (hasLiveViolation) {
+      result = failRun(job.liveViolationReason, {
+        live_violation_reason: job.liveViolationReason,
+        scope_clean: false,
+        needs_audit: true,
+        message: `Codex ${mode} interrupted by live guard (${job.liveViolationReason}).`,
+      });
+    } else if (job.interruptReason || warmInterrupted) {
+      result = failRun('codex_interrupted', { reason: job.interruptReason || 'interrupted' });
+    } else if (exitInfo.code !== 0 || !checked) {
+      const failure = buildCodexExitFailure(stderrBuf, parsedEvents.error_messages, exitInfo.code !== 0 ? exitInfo : { code: 1, signal: null });
       result = failRun(failure.error, failure.extra);
+    } else if (!checked.ok) {
+      result = failRun('invalid_exec_schema', { details: checked.details });
+    } else {
+      const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
+      result = {
+        ok: true,
+        ...basePost,
+        model,
+        reasoning_effort: effort,
+        status: checked.value.status,
+        summary: checked.value.summary,
+        files_modified: checked.value.files_modified,
+        commands_run: cmdLedger.commands_run,
+        ...(cmdLedger.commands_reported_unobserved.length > 0
+          ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
+          : {}),
+        verification: checked.value.verification,
+        risks_or_notes: sessionBindingWarning
+          ? [...checked.value.risks_or_notes, sessionBindingWarning]
+          : checked.value.risks_or_notes,
+        transport: accessRoot.transport,
+      };
     }
-    else {
-      const checked = readExecOutputFile(outPath, fsMod);
-      if (!checked.ok) {
-        result = failRun('invalid_exec_schema', { details: checked.details });
-      } else {
-        const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
-        result = {
-          ok: true,
-          ...basePost,
-          model,
-          reasoning_effort: effort,
-          status: checked.value.status,
-          summary: checked.value.summary,
-          files_modified: checked.value.files_modified,
-          commands_run: cmdLedger.commands_run,
-          ...(cmdLedger.commands_reported_unobserved.length > 0
-            ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
-            : {}),
-          verification: checked.value.verification,
-          risks_or_notes: sessionBindingWarning
-            ? [...checked.value.risks_or_notes, sessionBindingWarning]
-            : checked.value.risks_or_notes,
-          transport: accessRoot.transport,
-        };
-      }
-    }
+
+    if (!unresolvedNow) releaseLeaseOnce();
+    job.finishedAt = nowFn();
+    job.snapshotStatus = timedOut
+      ? 'timed_out'
+      : job.cancelReason
+        ? 'cancelled'
+        : hasLiveViolation || job.interruptReason || warmInterrupted
+          ? 'interrupted'
+          : result.ok
+            ? 'completed'
+            : 'failed';
+    job.publishSnapshot();
 
     const gitCommonDir = resolveGitCommonDir(wt.worktreeRoot, execFn, fsMod);
     const changedFiles = delta.changedFiles.slice(0, 64);
@@ -756,6 +1092,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       kind: isResume ? 'resume' : 'exec',
       job_id: jobId,
       session_id: resolvedSessionId,
+      engine: job.engine,
       ok: result.ok,
       error: result.ok ? null : result.error,
       status: result.ok ? result.status : null,
@@ -770,6 +1107,8 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       changed_files: changedFiles,
       ...(gitCommonDir ? { git_common_dir: gitCommonDir } : {}),
       ...(Object.keys(changedFileHashes).length ? { changed_file_hashes: changedFileHashes } : {}),
+      ...(steersApplied.length ? { steer_count: steersApplied.length, steers_applied: steersApplied } : {}),
+      ...(hasLiveViolation ? { live_violation_reason: job.liveViolationReason } : {}),
       out_of_scope_count: audit.outOfScopeFiles.length,
       protected_path_violations_count: audit.protectedPathViolations.length,
       needs_audit: needsAudit,
@@ -780,7 +1119,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
     return compactExecResult(result, { ...merged, fsMod });
   } finally {
+    unregisterLiveControlJob(jobId);
     const lateClean = () => {
+      releaseLeaseOnce();
       if (isResume) activeSessions.delete(sessionId);
       execCwds.delete(cwdKey);
       registry.delete(jobId);
