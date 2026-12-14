@@ -1,15 +1,10 @@
-/**
- * MAGA Remote Gateway — RFC 6455 Frame & RFC 7692 permessage-deflate Codec
- * Zero third-party dependencies (Node >= 22 built-ins only).
- */
 import zlib from 'node:zlib';
 
 const WS_DEFLATE_TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
 export const WS_DEFLATE_MIN_BYTES = 1024;
 
 export function encodeWsFrame(opcode, payloadBuf = Buffer.alloc(0), rsv1 = false) {
-  const len = payloadBuf.length;
-  const firstByte = 0x80 | (rsv1 ? 0x40 : 0) | (opcode & 0x0f);
+  const len = payloadBuf.length, firstByte = 0x80 | (rsv1 ? 0x40 : 0) | (opcode & 0x0f);
   let header;
   if (len < 126) {
     header = Buffer.allocUnsafe(2);
@@ -32,21 +27,16 @@ export function encodeWsFrame(opcode, payloadBuf = Buffer.alloc(0), rsv1 = false
 export function deflateWsPayload(rawBuf) {
   try {
     let compressed = zlib.deflateRawSync(rawBuf, {
-      level: 1,
-      finishFlush: zlib.constants.Z_SYNC_FLUSH,
+      level: 1, finishFlush: zlib.constants.Z_SYNC_FLUSH,
     });
     if (
-      compressed.length >= 4 &&
-      compressed[compressed.length - 4] === 0x00 &&
-      compressed[compressed.length - 3] === 0x00 &&
-      compressed[compressed.length - 2] === 0xff &&
+      compressed.length >= 4 && compressed[compressed.length - 4] === 0x00 &&
+      compressed[compressed.length - 3] === 0x00 && compressed[compressed.length - 2] === 0xff &&
       compressed[compressed.length - 1] === 0xff
     ) {
       compressed = compressed.subarray(0, compressed.length - 4);
     }
-    if (compressed.length > 0 && compressed.length < rawBuf.length) {
-      return compressed;
-    }
+    if (compressed.length > 0 && compressed.length < rawBuf.length) return compressed;
   } catch {}
   return null;
 }
@@ -54,8 +44,7 @@ export function deflateWsPayload(rawBuf) {
 export function inflateWsPayload(payloadBuf, maxOutputLength) {
   const withTail = Buffer.concat([payloadBuf, WS_DEFLATE_TAIL]);
   return zlib.inflateRawSync(withTail, {
-    finishFlush: zlib.constants.Z_SYNC_FLUSH,
-    maxOutputLength,
+    finishFlush: zlib.constants.Z_SYNC_FLUSH, maxOutputLength,
   });
 }
 
@@ -68,8 +57,7 @@ export function clientOffersPerMessageDeflate(req) {
 }
 
 export function encodeClosePayload(code = 1000, reason = '') {
-  const reasonBuf = Buffer.from(String(reason).slice(0, 120), 'utf8');
-  const buf = Buffer.allocUnsafe(2 + reasonBuf.length);
+  const reasonBuf = Buffer.from(String(reason).slice(0, 120), 'utf8'), buf = Buffer.allocUnsafe(2 + reasonBuf.length);
   buf.writeUInt16BE(code, 0);
   if (reasonBuf.length > 0) reasonBuf.copy(buf, 2);
   return buf;
@@ -87,9 +75,7 @@ export function writeHttpRejection(socket, status, error) {
         body
     );
   } catch {}
-  try {
-    socket.destroy();
-  } catch {}
+  try { socket.destroy(); } catch {}
 }
 
 /**
@@ -103,10 +89,8 @@ export function computeWatcherConvoSig(c) {
   const turnActive = typeof c.turnActive === 'boolean' ? (c.turnActive ? '1' : '0') : '';
   const bgRunning = typeof c.backgroundRunning === 'boolean' ? (c.backgroundRunning ? '1' : '0') : '';
   const title = String(c.title || '');
-  const summary = String(c.summary || '');
-  const projectId = String(c.projectId || '');
-  const projectName = String(c.projectName || '');
-  const parentId = String(c.parentConversationId || '');
+  const summary = String(c.summary || ''), projectId = String(c.projectId || '');
+  const projectName = String(c.projectName || ''), parentId = String(c.parentConversationId || '');
   const lastReply = String(c.lastReplyPreview || '');
   const waitOwn = Array.isArray(c.waitingSteps)
     ? c.waitingSteps.map((w) => `${w?.stepIndex ?? ''}:${w?.interactionCase || ''}:${w?.toolName || ''}:${w?.commandLine || ''}`).join(',')
@@ -138,7 +122,6 @@ export function filterSummariesDeltaForWatcher(data, sigMap) {
   if (!data || typeof data !== 'object' || !(sigMap instanceof Map)) return data;
   let keptAny = false;
   const out = { ...data };
-
   if (Array.isArray(data.removed) && data.removed.length > 0) {
     for (const rawId of data.removed) {
       const id = String(rawId || '').trim();
@@ -146,7 +129,6 @@ export function filterSummariesDeltaForWatcher(data, sigMap) {
     }
     keptAny = true;
   }
-
   if (Array.isArray(data.changed)) {
     const keptChanged = [];
     for (const c of data.changed) {
@@ -161,7 +143,6 @@ export function filterSummariesDeltaForWatcher(data, sigMap) {
     out.changed = keptChanged;
     if (keptChanged.length > 0) keptAny = true;
   }
-
   if (data.summaries && typeof data.summaries === 'object' && !Array.isArray(data.summaries)) {
     const keptSummaries = {};
     let keptObjCount = 0;
@@ -178,10 +159,7 @@ export function filterSummariesDeltaForWatcher(data, sigMap) {
     out.summaries = keptSummaries;
     if (keptObjCount > 0) keptAny = true;
   }
-
   // If neither changed/summaries/removed was present (e.g. metadata-only update), pass through safely
-  if (!Array.isArray(data.changed) && !(data.summaries && typeof data.summaries === 'object') && !Array.isArray(data.removed)) {
-    return data;
-  }
+  if (!Array.isArray(data.changed) && !(data.summaries && typeof data.summaries === 'object') && !Array.isArray(data.removed)) return data;
   return keptAny ? out : null;
 }

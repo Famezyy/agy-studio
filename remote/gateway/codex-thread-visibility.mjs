@@ -21,7 +21,6 @@ export function createThreadVisibility(diskFallback) {
     known.set(id, hidden);
     return hidden;
   }
-
   function observe(thread) {
     if (!thread?.id) return false;
     if (isInternalCodexThread(thread)) return remember(thread.id, true);
@@ -29,7 +28,6 @@ export function createThreadVisibility(diskFallback) {
     if (thread.threadSource || thread.thread_source) return remember(thread.id, false);
     return false;
   }
-
   function isInternal(threadId) {
     if (!threadId) return false;
     if (known.has(threadId)) return known.get(threadId);
@@ -40,7 +38,6 @@ export function createThreadVisibility(diskFallback) {
     if (hidden || row.thread_source || row.source) remember(threadId, hidden);
     return hidden;
   }
-
   return { observe, isInternal };
 }
 

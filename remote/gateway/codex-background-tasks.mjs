@@ -17,8 +17,7 @@ export function terminalTitle(command) {
     }
     const script = basename(tokens.shift());
     if (/^[\p{L}\p{N}_. -]{1,44}\.(pyw?|[cm]?js|ps1|sh)$/iu.test(script)) {
-      const mode = tokens.find((s) => /^--(loop|wait|once)$/.test(s));
-      const index = tokens.indexOf('--task');
+      const mode = tokens.find((s) => /^--(loop|wait|once)$/.test(s)), index = tokens.indexOf('--task');
       const task = index >= 0 && /^T-\d{1,10}$/.test(tokens[index + 1]) ? tokens[index + 1] : '';
       return [script, mode, task].filter(Boolean).join(' ');
     }
@@ -77,17 +76,14 @@ export function createBackgroundTasks({ client, threads, isOnline, emit, now }) 
         catch (err) { fail(err); }
         if (generation !== epoch) return;
         if (!threads.has(id)) continue;
-        const thread = threads.get(id);
-        const tasks = new Map();
+        const thread = threads.get(id), tasks = new Map();
         for (const term of terminals) {
           const key = String(term?.itemId || term?.processId || '');
           if (key) tasks.set(key, { id: key, title: terminalTitle(term.command) });
         }
         // A foreground command is also listed while it runs. During a turn,
         // ignore one-off commands and back-to-back refreshes.
-        const previous = candidates.get(id);
-        const stamp = now();
-        const seen = new Map();
+        const previous = candidates.get(id), stamp = now(), seen = new Map();
         for (const key of tasks.keys()) seen.set(key, previous?.get(key) ?? stamp);
         candidates.set(id, seen);
         update(id, [...tasks.values()].filter((t) => !thread.isRunning || stamp - seen.get(t.id) >= 5000 ||
