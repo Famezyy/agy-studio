@@ -138,7 +138,7 @@ test('[Audit #4, #8 & R2-#3, R2-#7] CDP host verification: loading retry, Electr
       lastSocket.emitEvent('Runtime.bindingCalled', {
         name: '__agProjectRpc',
         executionContextId: 202,
-        payload: JSON.stringify({ reqId: 'sub_1', action: 'readContext', payload: { dirPath: tmpProj }, token: entry.rpcToken })
+        payload: JSON.stringify({ reqId: 'sub_1', action: 'project.context.read', payload: { dirPath: tmpProj }, token: entry.rpcToken })
       });
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(rpcReplies.length, 0, 'subframe executionContextId rejected');
@@ -147,7 +147,7 @@ test('[Audit #4, #8 & R2-#3, R2-#7] CDP host verification: loading retry, Electr
       lastSocket.emitEvent('Runtime.bindingCalled', {
         name: '__agProjectRpc',
         executionContextId: 101,
-        payload: JSON.stringify({ reqId: 'bad_tok', action: 'readContext', payload: { dirPath: tmpProj }, token: 'wrong' })
+        payload: JSON.stringify({ reqId: 'bad_tok', action: 'project.context.read', payload: { dirPath: tmpProj }, token: 'wrong' })
       });
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(rpcReplies.length, 1);
@@ -157,7 +157,7 @@ test('[Audit #4, #8 & R2-#3, R2-#7] CDP host verification: loading retry, Electr
       lastSocket.emitEvent('Runtime.bindingCalled', {
         name: '__agProjectRpc',
         executionContextId: 101,
-        payload: JSON.stringify({ reqId: 'ok_1', action: 'readContext', payload: { dirPath: tmpProj }, token: entry.rpcToken })
+        payload: JSON.stringify({ reqId: 'ok_1', action: 'project.context.read', payload: { dirPath: tmpProj }, token: entry.rpcToken })
       });
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(rpcReplies.length, 2);
@@ -176,7 +176,7 @@ test('[Audit #4, #8 & R2-#3, R2-#7] CDP host verification: loading retry, Electr
       lastSocket.emitEvent('Runtime.bindingCalled', {
         name: '__agProjectRpc',
         executionContextId: 101,
-        payload: JSON.stringify({ reqId: 'after_nav', action: 'readContext', payload: { dirPath: tmpProj }, token: oldToken })
+        payload: JSON.stringify({ reqId: 'after_nav', action: 'project.context.read', payload: { dirPath: tmpProj }, token: oldToken })
       });
       await new Promise((r) => setTimeout(r, 90));
       assert.equal(rpcReplies.length, 2, 'post-navigation RPC call blocked');
@@ -202,7 +202,6 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
   const studioPrefsPath = path.join(HERMETIC_DAEMON_STATE, 'studio-prefs.json');
   const userDir = path.join(HERMETIC_DAEMON_STATE, 'user');
   fs.mkdirSync(userDir, { recursive: true });
-  fs.copyFileSync(path.join(REPO, 'user', 'config.json'), path.join(userDir, 'config.json'));
   fs.rmSync(uiPrefsPath, { force: true });
   fs.rmSync(studioPrefsPath, { force: true });
 
@@ -232,7 +231,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
       window.localStorage.setItem('ag_claude_ux_modules_v1', JSON.stringify(preseedLocalStorage));
     }
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') {
+      if (action === 'studio.uiPrefs.save') {
         const res = daemon.saveUiPrefs(payload);
         daemon.rebuildBundleIfNeeded();
         return res;
@@ -259,7 +258,6 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     dom1 = openSimulatedWindow(51016, { i18n: true, cjkFontScale: '94.5' });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en', 'fresh disk state discards un-epoched stale localStorage');
-    assert.equal(dom1.window.localStorage.getItem('ag_claude_ux_modules_v1'), null, 'clears stale un-epoched localStorage on fresh disk state');
     assert.equal(fs.existsSync(studioPrefsPath), false, 'stale un-epoched localStorage must not resurrect studio-prefs.json');
     dom1.window.__agClaudeUxBridge.setModule('i18n', true);
     dom1.window.__agClaudeUxBridge.setCjkScale('94.5');
@@ -298,11 +296,11 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     assert.equal(saved2.uiModules.i18n, false, 'persists English selection to v3 studio-prefs.json');
     assert.equal(saved2.cjkFontScale, '94.5', 'preserves CJK font scale across partial uiModules save');
 
-    /* 4. Restart on BOTH a new port (61200) AND a reused old port (51016 with stale _ts) -> both boot in English! */
+    /* 4. Restart on BOTH a new port (61200) AND a reused old port (51016 with a future _ts) -> both boot in English! */
     dom3 = openSimulatedWindow(61200);
     assert.equal(dom3.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
 
-    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.uiPrefsUpdatedAt, _epoch: saved1.installEpoch });
+    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved2.uiPrefsUpdatedAt + 10000, _epoch: saved1.installEpoch });
     assert.equal(
       dom4.window.document.documentElement.getAttribute('data-ag-ux-lang'),
       'en',
@@ -481,18 +479,18 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
   let pickMode = 'ok';
   const savedPayloads = [];
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'project.context.read' || action === 'readContext') return projCtx;
-    if (action === 'project.context.save' || action === 'saveContext') {
+    if (action === 'project.context.list') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
+    if (action === 'project.context.read') return projCtx;
+    if (action === 'project.context.save') {
       savedPayloads.push(payload);
       return { ...projCtx, files: payload.files || [] };
     }
-    if (action === 'host.files.pick' || action === 'pickFiles') {
+    if (action === 'host.files.pick') {
       return pickMode === 'ok'
         ? { ok: true, canceled: false, paths: ['/tmp/p-1/spec.md'] }
         : { ok: false, error: 'unauthorized_context' };
     }
-    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
+    if (action === 'studio.uiPrefs.save') return { ok: true };
     return { ok: false };
   };
   window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
@@ -534,7 +532,7 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
     let pickFilesCalledWhenElectron = 0;
     const origProjectCall = window.__agProjectCall;
     window.__agProjectCall = (action, payload) => {
-      if (action === 'host.files.pick' || action === 'pickFiles') {
+      if (action === 'host.files.pick') {
         pickFilesCalledWhenElectron += 1;
         return Promise.resolve({ ok: false });
       }

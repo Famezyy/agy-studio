@@ -517,14 +517,12 @@ test('Review Gate banner matches Desktop title, Chinese reason, 2-way Opus/Codex
     host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
     assert.deepEqual(picked, ['opus', 'codex']);
 
-    run('codex', 5, 'risk'); // 3. Codex primary bypasses Claude floor; legacy 'carbon' maps to 'opus'
+    run('codex', 5, 'risk'); // 3. Codex primary bypasses Claude floor
     assert.equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
     assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Codex 审查/);
     assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
     host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
     assert.deepEqual(picked, ['codex', 'opus']);
-    run('carbon', 80, 'risk');
-    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

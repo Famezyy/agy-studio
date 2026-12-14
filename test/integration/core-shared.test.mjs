@@ -35,7 +35,7 @@ import {
   isTurboPreset,
   validateMediaItems,
 } from '../../remote/shared/protocol.mjs';
-import { buildRemotePwa, stripBlock, syncLiveConfigForStudio } from '../../studio/build.mjs';
+import { buildRemotePwa, stripBlock } from '../../studio/build.mjs';
 import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
 import { HOOK_CORE_MANIFEST } from '../../studio/hook-core/manifest.mjs';
 
@@ -557,11 +557,10 @@ test('Remote protocol models fail closed and media validation enforces every lim
   for (const [value, error] of invalid) assert.deepEqual(validateMediaItems(value), { ok: false, error });
 });
 
-test('RPC contract declares unique aliases and valid Desktop timeouts', () => {
-  const aliases = Object.values(RPC_CONTRACT).flatMap((entry) => entry.legacy);
-  assert.equal(new Set(aliases).size, aliases.length);
-  assert.deepEqual(RPC_CONTRACT['codex.status'].legacy, ['getCodexStatus']);
-  assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { legacy: [], timeoutMs: 5000 });
+test('RPC contract contains only canonical Desktop actions with valid timeouts', () => {
+  for (const spec of Object.values(RPC_CONTRACT)) assert.deepEqual(Object.keys(spec), ['timeoutMs']);
+  assert.deepEqual(RPC_CONTRACT['codex.status'], { timeoutMs: 15000 });
+  assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { timeoutMs: 5000 });
   for (const [name, { timeoutMs }] of Object.entries(RPC_CONTRACT)) {
     assert.match(name, /^(?:[a-z]+\.[a-z]\w*\.[a-z][a-zA-Z0-9]*|codex\.status)$/);
     assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
@@ -775,7 +774,7 @@ test('core/install/state recovers from corrupt install-state.json via base/backu
   assert.equal(corruptCopies.length, 1, 'corrupt state file preserved before recovery');
 });
 
-test('studio/build helpers: stripBlock edge cases, idempotent syncLiveConfigForStudio, and prebuilt PWA fast-path', async (t) => {
+test('studio/build helpers: stripBlock edge cases, and prebuilt PWA fast-path', async (t) => {
   // 1. stripBlock branches: missing markers, inverted markers, middle block, EOF block
   assert.equal(stripBlock('plain content\n', '/*B*/', '/*E*/'), 'plain content\n');
   assert.equal(stripBlock('/*E*/ middle /*B*/', '/*B*/', '/*E*/'), '/*E*/ middle /*B*/');
@@ -785,30 +784,8 @@ test('studio/build helpers: stripBlock edge cases, idempotent syncLiveConfigForS
   );
   assert.equal(stripBlock('before\n\n/*B*/\nold\n/*E*/\n', '/*B*/', '/*E*/'), 'before\n');
 
-  // 2. syncLiveConfigForStudio repairs the font scale and preserves an explicit module choice
+  // 2. buildRemotePwa prebuilt fast-path in isolated dist dir
   const tmpRoot = makeTempDir('agy-build-unit-', t);
-  const configPath = path.join(tmpRoot, 'config.json');
-  const uiPrefsPath = path.join(tmpRoot, 'ui-prefs.json');
-  fs.writeFileSync(
-    configPath,
-    JSON.stringify({ cjkFontScale: '88', modules: { claudeUxStepUnfold: false } }, null, 2),
-    'utf8'
-  );
-  fs.writeFileSync(uiPrefsPath, '{not-valid-json', 'utf8');
-
-  syncLiveConfigForStudio({ configPath });
-  const cfgAfter1 = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  assert.equal(cfgAfter1.cjkFontScale, '95');
-  assert.equal(cfgAfter1.modules.claudeUxStepUnfold, false);
-  assert.equal(fs.readFileSync(uiPrefsPath, 'utf8'), '{not-valid-json');
-
-  const rawCfg1 = fs.readFileSync(configPath, 'utf8');
-  const rawPrefs1 = fs.readFileSync(uiPrefsPath, 'utf8');
-  syncLiveConfigForStudio({ configPath });
-  assert.equal(fs.readFileSync(configPath, 'utf8'), rawCfg1);
-  assert.equal(fs.readFileSync(uiPrefsPath, 'utf8'), rawPrefs1);
-
-  // 3. buildRemotePwa prebuilt fast-path in isolated dist dir
   const prebuiltDir = path.join(tmpRoot, 'prebuilt-dist');
   fs.mkdirSync(prebuiltDir, { recursive: true });
   const fixtureFiles = {

@@ -10,7 +10,7 @@ import { buildEvidenceReceipt } from './receipt-service.mjs';
 import { normalizeRealPath } from '../../core/shared/git-paths.mjs';
 
 export const VERIFY_LAND_CACHE_TTL_MS = 15_000;
-export const VERIFY_LAND_ACTIONS = new Set(['getTopbarVerifyLandStatus']);
+export const VERIFY_LAND_ACTIONS = new Set(['git.landingStatus.get']);
 
 const statusCache = new Map(); // key -> { ts, repoNorm, data }
 
@@ -221,7 +221,7 @@ export async function getTopbarVerifyLandStatus(payload = {}, opts = {}) {
 }
 
 export async function handleVerifyLandRpc(action, payload = {}, opts = {}) {
-  if (action === 'getTopbarVerifyLandStatus') {
+  if (action === 'git.landingStatus.get') {
     return getTopbarVerifyLandStatus(payload, opts);
   }
   return { ok: false, error: `unknown_verify_land_action:${action}` };

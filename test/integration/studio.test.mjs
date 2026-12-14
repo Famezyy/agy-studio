@@ -7,7 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { buildStudioBundle, CSS_BEGIN, CSS_END, JS_BEGIN, JS_END, syncLiveConfigForStudio } from '../../studio/build.mjs';
+import { buildStudioBundle, CSS_BEGIN, CSS_END, JS_BEGIN, JS_END } from '../../studio/build.mjs';
 import {
   buildPickerShadowCss,
   createCapsulePickerRuntime,
@@ -2251,7 +2251,7 @@ test('readProjectWorkspaceStatusAsync & handleProjectRpcRequest return Git commi
   const rpcOk = await handleProjectRpcRequest(
     JSON.stringify({
       reqId: 'ws-1',
-      action: 'readProjectWorkspaceStatus',
+      action: 'project.workspace.read',
       payload: { dirPath: REPO },
     })
   );
@@ -2314,15 +2314,15 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
     };
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'project.context.list' || action === 'listContexts') {
+      if (action === 'project.context.list') {
         const contexts = {};
         for (const p of payload.paths || []) contexts[p] = { ...sampleCtx, dirPath: p };
         return { ok: true, contexts, projectMtimes: {} };
       }
-      if (action === 'project.context.read' || action === 'readContext') {
+      if (action === 'project.context.read') {
         return { ...sampleCtx, dirPath: payload.dirPath };
       }
-      if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
+      if (action === 'project.workspace.read') {
         return {
           ok: true,
           dirPath: payload.dirPath,
@@ -2339,8 +2339,8 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
           fetchedAt: Date.now(),
         };
       }
-      if (action === 'host.url.open' || action === 'openExternalUrl') return { ok: true, url: payload.url };
-      if (action === 'host.file.reveal' || action === 'revealFile') return { ok: true };
+      if (action === 'host.url.open') return { ok: true, url: payload.url };
+      if (action === 'host.file.reveal') return { ok: true };
       return { ok: false };
     };
 
@@ -2445,7 +2445,7 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
     assert.ok(remoteBtn, 'renders clickable remote repo chip for remote project');
     remoteBtn.click();
     assert.ok(
-      rpcCalls.some((c) => (c.action === 'host.url.open' || c.action === 'openExternalUrl') && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
+      rpcCalls.some((c) => c.action === 'host.url.open' && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
       'clicking remote chip invokes openExternalUrl'
     );
 
@@ -2633,7 +2633,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
     const rpcCalls = [];
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if ((action === 'studio.usage.get' || action === 'getUsageStats') && payload?.projectGroups) {
+      if (action === 'studio.usage.get' && payload?.projectGroups) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -2644,7 +2644,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
           },
         };
       }
-      if ((action === 'studio.usage.get' || action === 'getUsageStats') && Array.isArray(payload?.conversationIds)) {
+      if (action === 'studio.usage.get' && Array.isArray(payload?.conversationIds)) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -3288,7 +3288,7 @@ test('project-usage.mjs re-renders detail card & hero badge on zh <-> en UI lang
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'studio.usage.get' || action === 'getUsageStats') {
+      if (action === 'studio.usage.get') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -4952,58 +4952,6 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
   });
 });
 
-test('syncLiveConfigForStudio preserves valid user cjkFontScale, defaults missing/invalid to 95, and honors user claudeUxStepUnfold while migratePrefsToV3 owns stepUnfoldDefaultMigrated', async () => {
-  const { migratePrefsToV3 } = await import('../../studio/shared/prefs-schema.mjs');
-  const dir = mkdtempSync(path.join(tmpdir(), 'agy-cjk-sync-'));
-  try {
-    const cfgPath = path.join(dir, 'config.json');
-    const uiPrefsPath = path.join(dir, 'ui-prefs.json');
-    for (const scale of ['94.5', '95', '100']) {
-      writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: true } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath });
-      const savedTrue = JSON.parse(readFileSync(cfgPath, 'utf8'));
-      assert.equal(savedTrue.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
-      assert.equal(savedTrue.modules.claudeUxStepUnfold, true);
-
-      // Honors explicit Compact mode (`false`) without clobbering or creating ui-prefs.json
-      writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: false } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath });
-      const savedFalse = JSON.parse(readFileSync(cfgPath, 'utf8'));
-      assert.equal(savedFalse.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
-      assert.equal(savedFalse.modules.claudeUxStepUnfold, false, 'must honor explicit claudeUxStepUnfold=false');
-      assert.equal(existsSync(uiPrefsPath), false, 'must not create legacy ui-prefs.json');
-    }
-
-    writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: '80', modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath });
-    const afterInvalid = JSON.parse(readFileSync(cfgPath, 'utf8'));
-    assert.equal(afterInvalid.cjkFontScale, '95');
-    assert.equal(afterInvalid.modules.claudeUxStepUnfold, true);
-
-    writeFileSync(cfgPath, JSON.stringify({ modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath });
-    const afterMissing = JSON.parse(readFileSync(cfgPath, 'utf8'));
-    assert.equal(afterMissing.cjkFontScale, '95');
-    assert.equal(afterMissing.modules.claudeUxStepUnfold, true);
-
-    // One-time stepUnfoldDefaultMigrated transition now lives inside migratePrefsToV3
-    const firstMig = migratePrefsToV3({
-      studioPrefs: { schema: 2 },
-      uiPrefs: { updatedAt: 100, modules: { claudeUxStepUnfold: false } },
-    });
-    assert.equal(firstMig.prefs.uiModules.claudeUxStepUnfold, true, 'one-time v3 migration restores inline briefs default');
-    assert.ok(firstMig.report.includes('step_unfold_default_applied'));
-
-    const explicitMig = migratePrefsToV3({
-      studioPrefs: { schema: 2 },
-      uiPrefs: { updatedAt: 200, stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } },
-    });
-    assert.equal(explicitMig.prefs.uiModules.claudeUxStepUnfold, false, 'preserves explicit Compact mode when already migrated');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('studio/shared/prefs-schema.mjs is the single source of truth across build, daemon & runtime', async () => {
   const { DEFAULT_STUDIO_PREFS: schemaDefaults } = await import('../../studio/shared/prefs-schema.mjs');
   const { DEFAULT_STUDIO_PREFS: daemonDefaults } = await import('../../core/daemon/prefs-bundle.mjs');
@@ -5159,7 +5107,7 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'studio.usage.get' || action === 'getUsageStats') {
+      if (action === 'studio.usage.get') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -5621,7 +5569,6 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
       FEAT: { i18n: false, projects: false, folderStatus: false, recentSection: false, hideSidebarProjects: false },
       L: (_zh, en) => en,
       CFG_UI_STATE: { recentCollapsed: false, unifiedRecentCollapsed: false },
-      trustLocalOverrides: false,
       docRoot: d.documentElement,
       state: { disposed: false },
       frame: (fn) => fn(),
@@ -5815,17 +5762,17 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
       if (payload?.cascadeId === 'swr-A' && delayA) {
         return new Promise((resolve) => resolveDelayedA.push(resolve));
       }
-      if (action === 'conversation.resumeState.get' || action === 'getResumeState') {
+      if (action === 'conversation.resumeState.get') {
         return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, interrupted: true, reason: 'canceled', lastIdx: 4 } : { ok: true, interrupted: false });
       }
-      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, proposal: { kind: 'risk', reason: 'Diff check', diffHash: 'h1', ts: 10 }, quotaState: null }
             : { ok: true, proposal: null, quotaState: null }
         );
       }
-      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+      if (action === 'compact.status.get') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, request: { id: 'ac-1', ctxPct: 86, kind: 'threshold' } }

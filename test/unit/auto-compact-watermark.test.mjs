@@ -98,7 +98,6 @@ function makeTempDirs(prefix = 'ac-wm-') {
   const pluginDataDir = path.join(root, 'plugin-data');
   const requestsDir = path.join(stateDir, 'auto-compact-requests');
   const conversationsDir = path.join(root, 'conversations');
-  const userConfigFile = path.join(stateDir, 'user', 'config.json');
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(pluginsDir, { recursive: true });
   fs.mkdirSync(pluginDataDir, { recursive: true });
@@ -111,7 +110,6 @@ function makeTempDirs(prefix = 'ac-wm-') {
     pluginDataDir,
     requestsDir,
     conversationsDir,
-    userConfigFile,
     studioPrefsFile: path.join(stateDir, 'studio-prefs.json'),
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };

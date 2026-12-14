@@ -1,32 +1,14 @@
 /**
  * Typed Desktop Project RPC Client (pure zero-dep ESM for Browser & Node tests).
- * Maps canonical `domain.noun.verb` contract keys and legacy aliases onto `window.__agProjectCall`.
+ * Sends canonical contract keys to window.__agProjectCall.
  */
 import { RPC_CONTRACT } from './rpc-contract.mjs';
-
-const LEGACY_TO_CANONICAL = new Map();
-for (const [canonical, spec] of Object.entries(RPC_CONTRACT)) {
-  if (!Array.isArray(spec?.legacy)) continue;
-  for (const alias of spec.legacy) {
-    if (typeof alias === 'string' && alias) {
-      LEGACY_TO_CANONICAL.set(alias, canonical);
-    }
-  }
-}
-
-export function resolveRpcAction(name) {
-  const raw = typeof name === 'string' ? name.trim() : '';
-  if (!raw) return '';
-  if (Object.prototype.hasOwnProperty.call(RPC_CONTRACT, raw)) return raw;
-  return LEGACY_TO_CANONICAL.get(raw) || raw;
-}
 
 export function getRpcTimeoutMs(name, overrideTimeoutMs) {
   if (typeof overrideTimeoutMs === 'number' && Number.isFinite(overrideTimeoutMs) && overrideTimeoutMs > 0) {
     return overrideTimeoutMs;
   }
-  const canonical = resolveRpcAction(name);
-  return RPC_CONTRACT[canonical]?.timeoutMs ?? 5000;
+  return RPC_CONTRACT[name]?.timeoutMs ?? 5000;
 }
 
 export function createRpcClient(options = {}) {
@@ -41,30 +23,20 @@ export function createRpcClient(options = {}) {
   };
 
   async function callAction(name, payload = {}, opts = {}) {
-    const canonical = resolveRpcAction(name);
-    if (!canonical) {
+    if (typeof name !== 'string' || !name.trim()) {
       return { ok: false, error: 'invalid_rpc_action' };
+    }
+    if (!Object.hasOwn(RPC_CONTRACT, name)) {
+      return { ok: false, error: 'unknown_action', action: name };
     }
     const bridgeCall = resolveCall();
     if (typeof bridgeCall !== 'function') {
       return { ok: false, error: 'bridge_unavailable' };
     }
     const explicitTimeout = typeof opts === 'number' ? opts : opts?.timeoutMs;
-    const timeoutMs = explicitTimeout ?? RPC_CONTRACT[canonical]?.timeoutMs ?? 5000;
+    const timeoutMs = getRpcTimeoutMs(name, explicitTimeout);
     try {
-      const res = await bridgeCall(canonical, payload ?? {}, timeoutMs);
-      const legacyAlias = RPC_CONTRACT[canonical]?.legacy?.[0];
-      if (
-        legacyAlias &&
-        legacyAlias !== canonical &&
-        res &&
-        res.ok === false &&
-        typeof res.error === 'string' &&
-        res.error.startsWith('unknown_action')
-      ) {
-        return await bridgeCall(legacyAlias, payload ?? {}, timeoutMs);
-      }
-      return res;
+      return await bridgeCall(name, payload ?? {}, timeoutMs);
     } catch (err) {
       return {
         ok: false,
@@ -76,7 +48,6 @@ export function createRpcClient(options = {}) {
 
   const client = Object.create(null);
   client.call = callAction;
-  client.resolve = resolveRpcAction;
   client.isAvailable = () => typeof resolveCall() === 'function';
 
   const namespaces = [];

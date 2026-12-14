@@ -373,7 +373,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   }
 });
 
-test('studio CLI retires sync-rules and preserves fast-io default-on, pref disable, legacy migration, and rollback', async () => {
+test('Fast I/O plugin follows studio-prefs.json and rollback preserves user rules', async () => {
   const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
   );
@@ -393,15 +393,13 @@ test('studio CLI retires sync-rules and preserves fast-io default-on, pref disab
     const agentsMd = path.join(geminiDir, 'AGENTS.md');
     mkdirSync(geminiDir, { recursive: true });
     mkdirSync(stateDir, { recursive: true });
-    const initialUserRules = '# User Custom Rules\n- Keep my custom workflow.\n';
+    const initialUserRules = '# User Custom Rules\n<!-- BEGIN agy-fast-io-pruned -->\nuser text\n<!-- END agy-fast-io-pruned -->\n';
     writeFileSync(agentsMd, initialUserRules, 'utf8');
 
     // 1. Fresh default-ON auto reconcile installs maga-fast-io and leaves ~/.gemini/AGENTS.md byte-for-byte untouched
-    const freshAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
+    const freshAuto = reconcileFastIoRules({ mode: 'auto', pluginsDir, studioPrefsPath });
     assert.equal(freshAuto.ok, true);
     assert.equal(freshAuto.installed, true);
-    assert.equal(freshAuto.migratedFromLegacy, false);
-    assert.equal(freshAuto.legacyRemoved, false);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
     assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
     const installedPluginRule = readFileSync(path.join(pluginsDir, 'maga-fast-io', 'rules', 'AGENTS.md'), 'utf8');
@@ -410,7 +408,7 @@ test('studio CLI retires sync-rules and preserves fast-io default-on, pref disab
 
     // 1b. Explicit fastIoRulesEnabled: false pref disables auto reconcile and removes plugin without touching AGENTS.md
     writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: false }), 'utf8');
-    const prefDisabled = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
+    const prefDisabled = reconcileFastIoRules({ mode: 'auto', pluginsDir, studioPrefsPath });
     assert.equal(prefDisabled.ok, true);
     assert.equal(prefDisabled.installed, false);
     assert.equal(prefDisabled.disabledByPref, true);
@@ -430,43 +428,10 @@ test('studio CLI retires sync-rules and preserves fast-io default-on, pref disab
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
     assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
 
-    // 3. Legacy ~/.gemini/AGENTS.md block is atomically stripped and migrated to maga-fast-io on auto reconcile
-    writeFileSync(studioPrefsPath, JSON.stringify({ fastIoRulesEnabled: true }), 'utf8');
-    writeFileSync(
-      agentsMd,
-      '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nlegacy rule\n<!-- END agy-fast-io-pruned -->\n',
-      'utf8'
-    );
-    const migrated = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
-    assert.equal(migrated.ok, true);
-    assert.equal(migrated.migratedFromLegacy, true);
-    assert.equal(migrated.legacyRemoved, true);
-    assert.equal(migrated.installed, true);
-    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
-    const afterMigrate = readFileSync(agentsMd, 'utf8');
-    assert.equal(afterMigrate.includes('agy-fast-io-pruned'), false, 'legacy block stripped atomically');
-    assert.match(afterMigrate, /# User Custom Rules/);
-    assert.match(afterMigrate, /Keep my custom workflow\./);
+    writeFileSync(studioPrefsPath, JSON.stringify({ schemaVersion: 3, fastIoRulesEnabled: true }), 'utf8');
+    assert.equal(reconcileFastIoRules({ pluginsDir, studioPrefsPath }).installed, true);
+    assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
 
-    // 3b. Missing END marker must never truncate user AGENTS.md content or rewrite disk (disable or auto)
-    const unclosedContent = '# User Custom Rules\n<!-- BEGIN agy-fast-io-pruned -->\nunclosed legacy line\n# Trailing User Section\n';
-    writeFileSync(agentsMd, unclosedContent, 'utf8');
-    const unclosedDisable = reconcileFastIoRules({ mode: 'disable', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
-    assert.equal(unclosedDisable.legacyRemoved, false, 'missing END marker must report legacyRemoved=false without rewriting');
-    assert.equal(readFileSync(agentsMd, 'utf8'), unclosedContent, 'disable with unclosed marker must keep file byte-for-byte intact');
-    const unclosedAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir, studioPrefsPath });
-    assert.equal(unclosedAuto.legacyRemoved, false, 'auto with unclosed marker must report legacyRemoved=false');
-    assert.equal(unclosedAuto.installed, true);
-    const afterUnclosed = readFileSync(agentsMd, 'utf8');
-    assert.equal(afterUnclosed, unclosedContent, 'missing END marker must never cut to EOF');
-    assert.match(afterUnclosed, /# Trailing User Section/, 'missing END marker must never cut to EOF');
-
-    // 4. Rollback removes maga-fast-io + other managed plugins and still strips any legacy AGENTS.md block
-    writeFileSync(
-      agentsMd,
-      '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nstale block\n<!-- END agy-fast-io-pruned -->\n',
-      'utf8'
-    );
     const rbOut = JSON.parse(
       execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'rollback'], {
         cwd: REPO,
@@ -482,16 +447,13 @@ test('studio CLI retires sync-rules and preserves fast-io default-on, pref disab
     assert.equal(rbOut.gitWorkflowPlugin.installed, false);
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
 
-    const afterRollback = readFileSync(agentsMd, 'utf8');
-    assert.equal(afterRollback.includes('agy-fast-io-pruned'), false, 'rollback must strip fast-io rule block');
-    assert.match(afterRollback, /# User Custom Rules/);
-    assert.match(afterRollback, /Keep my custom workflow\./);
+    assert.equal(readFileSync(agentsMd, 'utf8'), initialUserRules);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 
-test('static guard: production code never writes ~/.gemini/config/config.json or antigravity_state.pbtxt outside legacy rollback', () => {
+test('static guard: production code never writes ~/.gemini/config/config.json or antigravity_state.pbtxt', () => {
   const roots = ['core', 'studio', 'user/src', 'remote', 'cli'];
   const files = [path.join(REPO, 'install.mjs')];
   const walk = (dir) => {
@@ -515,16 +477,7 @@ test('static guard: production code never writes ~/.gemini/config/config.json or
   const violations = [];
   for (const filePath of files) {
     const rel = path.relative(REPO, filePath).split(path.sep).join('/');
-    let src = readFileSync(filePath, 'utf8');
-    if (rel === 'install.mjs') {
-      // Allow ONLY the explicitly marked legacy rollback helper (`revertStepUnlock`).
-      const allowIdx = src.indexOf('LEGACY_HOST_FILE_RESTORE_ALLOWLIST');
-      assert.ok(allowIdx !== -1, 'install.mjs must retain explicit LEGACY_HOST_FILE_RESTORE_ALLOWLIST marker');
-      const revertStart = src.indexOf('async function revertStepUnlock(', allowIdx);
-      const nextSection = src.indexOf('// AGENTS.md rule', revertStart);
-      assert.ok(revertStart > allowIdx && nextSection > revertStart, 'revertStepUnlock bounds must be intact');
-      src = src.slice(0, revertStart) + src.slice(nextSection);
-    }
+    const src = readFileSync(filePath, 'utf8');
     if (hostRefRe.test(src) && !allowedHostRefFiles.has(rel)) {
       violations.push(`${rel}: unexpected host config/pbtxt reference outside read-only allowlist`);
     }
@@ -631,7 +584,7 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     },
   };
   const rpcCalls = [];
-  const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear' || action === 'clearPendingHostSeed';
+  const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear';
   let clearSeedCount = 0;
   const clearSeedWaiters = [];
   const waitForClearSeedCount = (target) =>

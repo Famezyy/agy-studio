@@ -12,14 +12,11 @@ import { assertContractParity, createRpcRegistry, resolveRpc } from '../../core/
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
-  RPC_LEGACY_ALIAS_REMOVE_IN,
-  resolveCanonicalRpcAction,
 } from '../../studio/shared/rpc-contract.mjs';
 import {
   createRpcClient,
   desktopRpc,
   getRpcTimeoutMs,
-  resolveRpcAction,
 } from '../../studio/shared/rpc-client.mjs';
 import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
 import { renderL2Models, renderL3ModelsTheme } from '../../studio/modules/settings/views.mjs';
@@ -53,83 +50,25 @@ function withGlobals(patch, fn) {
   }
 }
 
-// Desktop compatibility names published before the domain registry.
-const LEGACY_ACTIONS = {
-  saveUiPrefs: 'studio.uiPrefs.save',
-  clearPendingHostSeed: 'studio.hostSeed.clear',
-  getStudioPrefs: 'studio.prefs.get',
-  saveStudioPrefs: 'studio.prefs.save',
-  getOverviewSnapshot: 'studio.overview.get',
-  getUsageStats: 'studio.usage.get',
-  getStudioVersionInfo: 'studio.version.get',
-  checkStudioUpdate: 'studio.update.check',
-  startStudioUpdate: 'studio.update.start',
-  getStudioUpdateStatus: 'studio.update.get',
-  listContexts: 'project.context.list',
-  readContext: 'project.context.read',
-  saveContext: 'project.context.save',
-  readProjectWorkspaceStatus: 'project.workspace.read',
-  saveScheduledTask: 'project.task.save',
-  deleteScheduledTask: 'project.task.delete',
-  getProjectSuggestions: 'project.suggestions.get',
-  getProjectSuggestionsConfig: 'project.suggestionsConfig.get',
-  saveProjectSuggestionsConfig: 'project.suggestionsConfig.save',
-  testProjectSuggestionsConfig: 'project.suggestionsConfig.test',
-  openExternalUrl: 'host.url.open',
-  pickFiles: 'host.files.pick',
-  pickFolder: 'host.folder.pick',
-  revealFile: 'host.file.reveal',
-  openSkillsDir: 'host.skills.open',
-  createLocalSkill: 'host.skill.create',
-  importLocalSkill: 'host.skill.import',
-  openAgentsDir: 'host.agents.open',
-  createLocalAgent: 'host.agent.create',
-  importLocalAgent: 'host.agent.import',
-  readGitCommitDetail: 'git.commit.read',
-  initProjectGit: 'git.repo.init',
-  getGitWorkflowPolicy: 'git.policy.get',
-  setGitWorkflowPolicy: 'git.policy.set',
-  syncGitWorkflowPlugin: 'git.plugin.sync',
-  listRepoWorktrees: 'git.worktree.list',
-  createRepoWorktree: 'git.worktree.create',
-  removeRepoWorktree: 'git.worktree.remove',
-  getConvWorktreeMap: 'git.worktreeBindings.get',
-  bindConversationWorktree: 'git.worktreeBinding.set',
-  exportReceiptMarkdown: 'git.receipt.export',
-  landWorktreeFromReceipt: 'git.receipt.land',
-  getTopbarVerifyLandStatus: 'git.landingStatus.get',
-  getSubagentMetrics: 'conversation.subagentMetrics.get',
-  getResumeState: 'conversation.resumeState.get',
-  getBackgroundTaskStates: 'conversation.backgroundTasks.get',
-  saveQuotaState: 'opus.quota.save',
-  getOpusGateStatus: 'opus.status.get',
-  dismissOpusGateProposal: 'opus.proposal.dismiss',
-  buildOpusHandoffBrief: 'opus.handoff.build',
-  buildBoostHandoffBrief: 'opus.boostHandoff.build',
-  syncOpusGatePlugin: 'opus.plugin.sync',
-  syncFleetPlugin: 'fleet.plugin.sync',
-  syncCodexPlugin: 'codex.plugin.sync',
-  getCodexStatus: 'codex.status',
-  saveCodexConfig: 'codex.config.save',
-  startCodexOAuthLogin: 'codex.login.start',
-  getAutoCompactStatus: 'compact.status.get',
-  claimAutoCompactRequest: 'compact.request.claim',
-  commitAutoCompactRequest: 'compact.request.commit',
-  releaseAutoCompactRequest: 'compact.request.release',
-  dismissAutoCompactRequest: 'compact.request.dismiss',
-  syncAutoCompactPlugin: 'compact.plugin.sync',
-  getAnchorsStatus: 'anchors.status.get',
-  createMilestoneHandoff: 'anchors.handoff.create',
-  syncAnchorsPlugin: 'anchors.plugin.sync',
-  getRemoteControlStatus: 'remote.status.get',
-  saveRemoteControlConfig: 'remote.config.save',
-  createRemotePairing: 'remote.pairing.create',
-  revokeRemoteDevice: 'remote.device.revoke',
-  updateRemoteDeviceRole: 'remote.deviceRole.update',
-  runRemoteDiagnostics: 'remote.diagnostics.run',
-};
-
 const RETIRED_ACTIONS = [
+  'saveUiPrefs', 'clearPendingHostSeed', 'getStudioPrefs', 'saveStudioPrefs',
+  'getOverviewSnapshot', 'getUsageStats', 'getStudioVersionInfo', 'checkStudioUpdate',
+  'startStudioUpdate', 'getStudioUpdateStatus', 'listContexts', 'readContext',
+  'saveContext', 'readProjectWorkspaceStatus', 'saveScheduledTask', 'deleteScheduledTask',
+  'getProjectSuggestions', 'getProjectSuggestionsConfig', 'saveProjectSuggestionsConfig', 'testProjectSuggestionsConfig',
+  'openExternalUrl', 'pickFiles', 'pickFolder', 'revealFile',
+  'openSkillsDir', 'createLocalSkill', 'importLocalSkill', 'openAgentsDir',
+  'createLocalAgent', 'importLocalAgent', 'readGitCommitDetail', 'initProjectGit',
+  'getGitWorkflowPolicy', 'setGitWorkflowPolicy', 'syncGitWorkflowPlugin', 'listRepoWorktrees',
+  'createRepoWorktree', 'removeRepoWorktree', 'getConvWorktreeMap', 'bindConversationWorktree',
+  'exportReceiptMarkdown', 'landWorktreeFromReceipt', 'getTopbarVerifyLandStatus', 'getSubagentMetrics',
+  'getResumeState', 'getBackgroundTaskStates', 'saveQuotaState', 'getOpusGateStatus',
+  'dismissOpusGateProposal', 'buildOpusHandoffBrief', 'buildBoostHandoffBrief', 'syncOpusGatePlugin',
+  'syncFleetPlugin', 'syncCodexPlugin', 'getCodexStatus', 'saveCodexConfig',
+  'startCodexOAuthLogin', 'getAutoCompactStatus', 'claimAutoCompactRequest', 'commitAutoCompactRequest',
+  'releaseAutoCompactRequest', 'dismissAutoCompactRequest', 'syncAutoCompactPlugin', 'getAnchorsStatus',
+  'createMilestoneHandoff', 'syncAnchorsPlugin', 'getRemoteControlStatus', 'saveRemoteControlConfig',
+  'createRemotePairing', 'revokeRemoteDevice', 'updateRemoteDeviceRole', 'runRemoteDiagnostics',
   'codex.quota', 'getLearnPackStatus', 'buildLearnPack', 'recordLearnPackSession',
   'project.learnPack.build', 'project.learnSession.record',
   'getLineageCharter', 'updateLineageCharter', 'recordHandoffLineage', 'generateHandoffTitle', 'cleanupRetiredLocalAnchors',
@@ -143,13 +82,12 @@ const RETIRED_ACTIONS = [
   'rollbackProjectGovernance', 'dismissGovernanceEvolution',
 ];
 
-test('rpc-client: zero node:* imports, generates all contract namespaces, resolves canonical + legacy aliases & timeouts', async () => {
+test('rpc-client: zero node:* imports, generates all contract namespaces, uses canonical names and timeouts', async () => {
   const clientSrc = fs.readFileSync(path.join(REPO, 'studio', 'shared', 'rpc-client.mjs'), 'utf8');
   const contractSrc = fs.readFileSync(path.join(REPO, 'studio', 'shared', 'rpc-contract.mjs'), 'utf8');
   assert.doesNotMatch(clientSrc, /['"]node:/, 'rpc-client.mjs must stay browser-pure without node:* imports');
   assert.doesNotMatch(contractSrc, /['"]node:/, 'rpc-contract.mjs must stay browser-pure without node:* imports');
-  assert.match(RPC_LEGACY_ALIAS_REMOVE_IN, /^\d+\.\d+\.\d+$/);
-  assert.ok(COMPAT_SHIMS.some((s) => s.id === 'rpc-legacy-boundary-aliases' && s.removeIn === RPC_LEGACY_ALIAS_REMOVE_IN));
+  assert.deepEqual(COMPAT_SHIMS, []);
 
   const recorded = [];
   const rpc = createRpcClient({
@@ -175,35 +113,26 @@ test('rpc-client: zero node:* imports, generates all contract namespaces, resolv
     assert.deepEqual(out.payload, { testKey: canonical });
     assert.equal(out.timeoutMs, spec.timeoutMs);
 
-    // Every legacy alias resolves to canonical and uses contract timeout
-    for (const alias of spec.legacy) {
-      assert.equal(resolveCanonicalRpcAction(alias), canonical);
-      assert.equal(resolveCanonicalRpcAction(canonical), canonical);
-      assert.equal(resolveRpcAction(alias), canonical);
-      assert.equal(rpc.resolve(alias), canonical);
-      assert.equal(getRpcTimeoutMs(alias), spec.timeoutMs);
-      const legacyOut = await rpc.call(alias, { fromAlias: alias });
-      assert.equal(legacyOut.action, canonical);
-      assert.equal(legacyOut.timeoutMs, spec.timeoutMs);
-    }
+    assert.deepEqual(Object.keys(spec), ['timeoutMs']);
+    assert.equal(getRpcTimeoutMs(canonical), spec.timeoutMs);
   }
 
   // Explicit timeout override wins over contract default
   const overrideRes = await rpc.studio.prefs.get({}, { timeoutMs: 1234 });
   assert.equal(overrideRes.timeoutMs, 1234);
 
-  // Unlisted passthrough action uses fallback 5000ms unless overridden
-  const passthroughRes = await rpc.call('custom.unlisted.action', { a: 1 });
-  assert.equal(passthroughRes.action, 'custom.unlisted.action');
-  assert.equal(passthroughRes.timeoutMs, 5000);
-  assert.equal((await rpc.call('custom.unlisted.action', {}, { timeoutMs: 7777 })).timeoutMs, 7777);
+  const beforeUnknown = recorded.length;
+  for (const action of RETIRED_ACTIONS) {
+    assert.deepEqual(await rpc.call(action), { ok: false, error: 'unknown_action', action });
+  }
+  assert.equal(recorded.length, beforeUnknown);
 
   // 2-segment codex.status namespace works alongside 3-segment codex.plugin.sync & canonical studio.fastIo.sync
   const codexRes = await rpc.codex.status({ includeQuota: true });
   assert.equal(codexRes.action, 'codex.status');
   const codexSyncRes = await rpc.codex.plugin.sync({ remove: false });
   assert.equal(codexSyncRes.action, 'codex.plugin.sync');
-  assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { legacy: [], timeoutMs: 5000 });
+  assert.deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { timeoutMs: 5000 });
   const fastIoSyncRes = await rpc.studio.fastIo.sync({ remove: true, enabled: false });
   assert.equal(fastIoSyncRes.action, 'studio.fastIo.sync');
   assert.deepEqual(fastIoSyncRes.payload, { remove: true, enabled: false });
@@ -395,27 +324,12 @@ test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestra
   );
 });
 
-test('createRpcClient retries once with registered legacy alias on unknown_action (preview deploy vs main daemon)', async () => {
-  const seen = [];
-  const client = createRpcClient({
-    call: async (action, payload, timeoutMs) => {
-      seen.push({ action, payload, timeoutMs });
-      if (action === 'studio.prefs.get') {
-        return { ok: false, error: 'unknown_action:studio.prefs.get' };
-      }
-      if (action === 'getStudioPrefs') {
-        return { ok: true, prefs: { showEffortBar: true } };
-      }
-      return { ok: false, error: 'unexpected' };
-    },
-  });
-  const res = await client.studio.prefs.get({});
-  assert.equal(res.ok, true);
-  assert.equal(res.prefs.showEffortBar, true);
-  assert.deepEqual(
-    seen.map((s) => s.action),
-    ['studio.prefs.get', 'getStudioPrefs']
-  );
+test('createRpcClient returns unknown_action after exactly one canonical call', async () => {
+  const calls = [];
+  const response = { ok: false, error: 'unknown_action', action: 'studio.prefs.get' };
+  const rpc = createRpcClient({ call: (...args) => { calls.push(args); return response; } });
+  assert.equal(await rpc.studio.prefs.get(), response);
+  assert.deepEqual(calls, [['studio.prefs.get', {}, 4000]]);
 });
 
 test('studio-prefs supersedes pending retry timer when a newer patch arrives', async (t) => {
@@ -475,34 +389,17 @@ test('studio-prefs supersedes pending retry timer when a newer patch arrives', a
   }
 });
 
-test('boot registers every contract action and dispatches each surviving alias to the same entry', async () => {
+test('boot registers exactly one handler per canonical action and rejects retired names', async () => {
   assert.doesNotThrow(assertContractParity);
-  const aliases = new Map(Object.entries(RPC_CONTRACT).flatMap(([name, entry]) =>
-    entry.legacy.map((alias) => [alias, name])));
-  assert.deepEqual(Object.fromEntries(aliases), LEGACY_ACTIONS);
-  for (const [name, entry] of Object.entries(RPC_CONTRACT)) {
-    assert.ok(resolveRpc(name), `${name}: canonical action must be registered`);
-    if (entry.legacy.length === 0) continue;
-    assert.equal(LEGACY_ACTIONS[entry.legacy[0]], name, `${name}: primary fallback legacy[0] must match b7f5238 action`);
+  const entries = new Set();
+  for (const name of Object.keys(RPC_CONTRACT)) {
+    const entry = resolveRpc(name);
+    assert.equal(entry?.canonicalName, name);
+    assert.equal(typeof entry.handler, 'function');
+    entries.add(entry);
   }
-  assert.equal(resolveRpc('getCodexStatus'), resolveRpc('codex.status'));
-  assert.equal(resolveRpc('studio.fastIo.sync')?.canonicalName, 'studio.fastIo.sync');
-  // Stub only the final invocation so this covers dispatch without launching pickers or mutating state.
-  const dispatch = createRpcDispatcher({
-    resolve(action) {
-      const entry = resolveRpc(action);
-      return { ...entry, effects: [], handler: (payload) => ({ ok: true, action: entry.canonicalName, payload }) };
-    },
-  });
-  for (const [alias, action] of Object.entries(LEGACY_ACTIONS)) {
-    const payload = { probe: alias };
-    assert.equal(resolveRpc(alias), resolveRpc(action));
-    assert.deepEqual(await dispatch({ reqId: alias, action: alias, payload }), {
-      reqId: alias,
-      result: { ok: true, action, payload },
-    });
-  }
-  for (const action of [...RETIRED_ACTIONS, 'constructor', '__proto__']) {
+  assert.equal(entries.size, Object.keys(RPC_CONTRACT).length);
+  for (const action of [...RETIRED_ACTIONS, 'constructor', '__proto__', ' studio.prefs.get ', null]) {
     assert.equal(resolveRpc(action), undefined);
     assert.deepEqual(await dispatchRpc({ reqId: 'retired', action }), {
       reqId: 'retired', result: { ok: false, error: 'unknown_action', action },
@@ -510,17 +407,17 @@ test('boot registers every contract action and dispatches each surviving alias t
   }
 });
 
-test('the compatibility entry point preserves real handler results for worktrees and project reads', async () => {
-  for (const [action, legacy, expected] of [
-    ['project.context.list', 'listContexts', { ok: true, contexts: {}, projectMtimes: {} }],
-    ['git.worktree.list', 'listRepoWorktrees', {
+test('the project RPC entry point preserves real handler results for worktrees and project reads', async () => {
+  for (const [action, expected] of [
+    ['project.context.list', { ok: true, contexts: {}, projectMtimes: {} }],
+    ['git.worktree.list', {
       ok: false, error: 'invalid_project_dir', mainDirPath: '', baseBranch: '', worktrees: [],
     }],
-    ['host.file.reveal', 'revealFile', { ok: false, error: 'missing_path' }],
+    ['host.file.reveal', { ok: false, error: 'missing_path' }],
   ]) {
     const result = { reqId: 'request', result: expected };
     assert.deepEqual(await dispatchRpc({ reqId: 'request', action }), result);
-    assert.deepEqual(await handleProjectRpcRequest(JSON.stringify({ reqId: 'request', action: legacy })), result);
+    assert.deepEqual(await handleProjectRpcRequest(JSON.stringify({ reqId: 'request', action })), result);
   }
   assert.equal(await handleProjectRpcRequest('{'), null);
   assert.equal(await handleProjectRpcRequest('{}'), null);
@@ -528,26 +425,21 @@ test('the compatibility entry point preserves real handler results for worktrees
 
 test('registration rejects duplicate names and parity reports missing and extra handlers', () => {
   const registry = createRpcRegistry({
-    'test.first.get': { legacy: ['shared'] },
-    'test.second.get': { legacy: ['shared'] },
-    'test.third.get': { legacy: ['test.first.get'] },
-    'test.fourth.get': { legacy: ['duplicate', 'duplicate'] },
+    'test.first.get': { timeoutMs: 5000 },
+    'test.second.get': { timeoutMs: 5000 },
   });
   const params = { handler: () => ({ ok: true }) };
   registry.defineRpc('test.first.get', params);
   assert.throws(() => registry.defineRpc('test.first.get', params), /Duplicate RPC action: test.first.get/);
-  assert.throws(() => registry.defineRpc('test.second.get', params), /Duplicate RPC action: shared/);
-  assert.throws(() => registry.defineRpc('test.third.get', params), /Duplicate RPC action: test.first.get/);
-  assert.throws(() => registry.defineRpc('test.fourth.get', params), /Duplicate RPC action: duplicate/);
   assert.equal(registry.resolveRpc('test.second.get'), undefined);
   registry.defineRpc('test.extra.get', params);
-  assert.throws(registry.assertContractParity, /Missing: \[test.second.get, test.third.get, test.fourth.get\].*Extra: \[test.extra.get\]/);
+  assert.throws(registry.assertContractParity, /Missing: \[test.second.get\].*Extra: \[test.extra.get\]/);
 });
 
 test('defineServiceRpc forwards canonical action names directly without legacy back-translation', async () => {
   const seen = [];
   const registry = createRpcRegistry({
-    'sample.item.get': { legacy: ['getSampleItem'], timeoutMs: 5000 },
+    'sample.item.get': { timeoutMs: 5000 },
   });
   registry.defineServiceRpc('sample.item.get', (action, payload) => {
     seen.push({ action, payload });
@@ -560,12 +452,9 @@ test('defineServiceRpc forwards canonical action names directly without legacy b
   });
   assert.deepEqual(await dispatch({ reqId: 'l1', action: 'getSampleItem', payload: { id: 2 } }), {
     reqId: 'l1',
-    result: { ok: true, action: 'sample.item.get' },
+    result: { ok: false, error: 'unknown_action', action: 'getSampleItem' },
   });
-  assert.deepEqual(seen, [
-    { action: 'sample.item.get', payload: { id: 1 } },
-    { action: 'sample.item.get', payload: { id: 2 } },
-  ]);
+  assert.deepEqual(seen, [{ action: 'sample.item.get', payload: { id: 1 } }]);
 
   // Verify real service-backed handlers accept canonical dispatch cleanly (no disk mutation / pickers).
   const badReceipt = await dispatchRpc({ reqId: 'r1', action: 'git.receipt.export', payload: { cid: '../bad' } });

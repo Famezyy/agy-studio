@@ -159,7 +159,6 @@ function makeTempDirs(prefix = 'ac-unit-') {
   const pluginDataDir = path.join(root, 'plugin-data');
   const requestsDir = path.join(stateDir, 'auto-compact-requests');
   const conversationsDir = path.join(root, 'conversations');
-  const userConfigFile = path.join(stateDir, 'user', 'config.json');
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(pluginsDir, { recursive: true });
   fs.mkdirSync(pluginDataDir, { recursive: true });
@@ -172,7 +171,6 @@ function makeTempDirs(prefix = 'ac-unit-') {
     pluginDataDir,
     requestsDir,
     conversationsDir,
-    userConfigFile,
     studioPrefsFile: path.join(stateDir, 'studio-prefs.json'),
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
@@ -413,7 +411,6 @@ test('evaluateCompactHookEvent enforces triggers, opus-gate continuation refresh
     requestsDir: dirs.requestsDir,
     pluginDataDir: dirs.pluginDataDir,
     conversationsDir: dirs.conversationsDir,
-    userConfigFile: dirs.userConfigFile,
     now: 1_000_000,
     ...extra,
   });
@@ -653,7 +650,7 @@ test('auto-compact daemon service handles plugin sync, TTL expiry, and two-phase
       { schema: 1, id: 'req_dis', cid, kind: 'long_timer', ctxPct: 60, ts: now, consumed: false, dismissed: false },
       { ...dirs, now }
     );
-    const disRes = await handleAutoCompactRpc('dismissAutoCompactRequest', { cascadeId: cid, requestId: 'req_dis' }, dirs);
+    const disRes = await handleAutoCompactRpc('compact.request.dismiss', { cascadeId: cid, requestId: 'req_dis' }, dirs);
     assert.equal(disRes.matched, true);
     assert.equal(readAutoCompactRequest(cid, dirs)?.dismissed, true);
 
@@ -708,19 +705,17 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
     };
     window.__agProjectCall = async (action, payload) => {
       rpcLog.push({ action, payload });
-      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: currentRequest };
-      if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'lease_tok_1' };
-      if (action === 'compact.request.commit' || action === 'commitAutoCompactRequest') {
+      if (action === 'compact.status.get') return { ok: true, request: currentRequest };
+      if (action === 'compact.request.claim') return { ok: true, matched: true, claimToken: 'lease_tok_1' };
+      if (action === 'compact.request.commit') {
         currentRequest = null;
         return { ok: true, matched: true };
       }
       if (
         action === 'compact.request.release' ||
-        action === 'releaseAutoCompactRequest' ||
-        action === 'compact.request.dismiss' ||
-        action === 'dismissAutoCompactRequest'
+        action === 'compact.request.dismiss'
       ) {
-        if (action === 'compact.request.dismiss' || action === 'dismissAutoCompactRequest') currentRequest = null;
+        if (action === 'compact.request.dismiss') currentRequest = null;
         return { ok: true, matched: true };
       }
       return { ok: true };
@@ -745,8 +740,8 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       await tick(50);
 
       assert.equal(triggerCalls, 1);
-      assert.ok(rpcLog.some((c) => c.action === 'compact.request.claim' || c.action === 'claimAutoCompactRequest'));
-      assert.ok(rpcLog.some((c) => (c.action === 'compact.request.commit' || c.action === 'commitAutoCompactRequest') && c.payload.claimToken === 'lease_tok_1'));
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.claim'));
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.commit' && c.payload.claimToken === 'lease_tok_1'));
       assert.equal(document.getElementById('agy-auto-compact-pill'), null);
       assert.ok(!document.getElementById('agy-autonomy-pill') || document.getElementById('agy-autonomy-pill').hidden === true);
 
@@ -764,8 +759,8 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       const ed = box.querySelector('[data-lexical-editor="true"]');
       window.__agProjectCall = async (action, payload) => {
         rpcLog.push({ action, payload });
-        if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: currentRequest };
-        if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') {
+        if (action === 'compact.status.get') return { ok: true, request: currentRequest };
+        if (action === 'compact.request.claim') {
           ed.textContent = 'user started typing mid-rpc';
           return { ok: true, matched: true, claimToken: 'lease_tok_2' };
         }
@@ -776,8 +771,8 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-ac-1', box, footer, leftGroup, running: false, editorEmpty: true, langTag: 'zh' });
       await tick(50);
 
-      assert.ok(rpcLog.some((c) => (c.action === 'compact.request.release' || c.action === 'releaseAutoCompactRequest') && c.payload.claimToken === 'lease_tok_2'));
-      assert.equal(rpcLog.some((c) => c.action === 'compact.request.commit' || c.action === 'commitAutoCompactRequest'), false);
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.release' && c.payload.claimToken === 'lease_tok_2'));
+      assert.equal(rpcLog.some((c) => c.action === 'compact.request.commit'), false);
       assert.equal(ed.textContent, 'user started typing mid-rpc');
 
       ed.textContent = '';
@@ -792,7 +787,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       studioPrefs.patch({ autoCompactMode: 'off' });
       await tick(25);
       assert.equal(document.getElementById('agy-autonomy-pill')?.hidden, true);
-      assert.ok(rpcLog.some((c) => c.action === 'compact.request.dismiss' || c.action === 'dismissAutoCompactRequest'));
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.dismiss'));
 
       // 4. Semi mode surfaces compact cue in unified pill, direct click commits, non-idle detectCompactStatus auto-dismisses
       rpcLog.length = 0;
@@ -808,9 +803,9 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       };
       window.__agProjectCall = async (action, payload) => {
         rpcLog.push({ action, payload });
-        if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: currentRequest };
-        if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'lease_tok_3' };
-        if (action === 'compact.request.commit' || action === 'commitAutoCompactRequest') {
+        if (action === 'compact.status.get') return { ok: true, request: currentRequest };
+        if (action === 'compact.request.claim') return { ok: true, matched: true, claimToken: 'lease_tok_3' };
+        if (action === 'compact.request.commit') {
           currentRequest = null;
           return { ok: true, matched: true };
         }
@@ -827,7 +822,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       semiPill.querySelector('.agy-auto-main').click();
       assert.equal(document.getElementById('agy-autonomy-menu'), null);
       await tick(30);
-      assert.ok(rpcLog.some((c) => (c.action === 'compact.request.commit' || c.action === 'commitAutoCompactRequest') && c.payload.claimToken === 'lease_tok_3'));
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.commit' && c.payload.claimToken === 'lease_tok_3'));
       assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
 
       // 5. Non-idle detectCompactStatus auto-dismisses stale request without flashing compact state
@@ -838,7 +833,7 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       runtime.write(null, { enabled: true, mode: 'semi', cid: 'conv-ac-1', box, footer, leftGroup, running: false, editorEmpty: true, langTag: 'zh' });
       await tick(50);
       assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
-      assert.ok(rpcLog.some((c) => c.action === 'compact.request.dismiss' || c.action === 'dismissAutoCompactRequest'));
+      assert.ok(rpcLog.some((c) => c.action === 'compact.request.dismiss'));
     } finally {
       autonomy.dispose();
       runtime.dispose();
@@ -1021,18 +1016,18 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
         },
       };
       window.__agProjectCall = async (action, payload) => {
-        if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+        if (action === 'compact.status.get') {
           statusGets += 1;
           return { ok: true, request: activeReq };
         }
-        if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') {
+        if (action === 'compact.request.claim') {
           if (payload.requestId === 'req_stale_id') {
             activeReq = { schema: 1, id: 'req_fresh_id', cid: 'conv-p2-ui', kind: 'long_timer', ctxPct: 65, ts: Date.now() };
             return { ok: true, matched: false };
           }
           return { ok: true, matched: true, claimToken: 'tok_fresh' };
         }
-        if (action === 'compact.request.commit' || action === 'commitAutoCompactRequest') {
+        if (action === 'compact.request.commit') {
           commitCalls += 1;
           if (commitCalls === 1) return { ok: true, matched: false }; // fail first, succeed on retry
           activeReq = null;
@@ -1519,7 +1514,7 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
       },
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+      if (action === 'compact.status.get') {
         statusCalls += 1;
         // Return request on 3rd status poll during multi-step settle retry
         if (statusCalls === 3) {
@@ -1527,8 +1522,8 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
         }
         return { ok: true, request: currentRequest };
       }
-      if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'tok_vis' };
-      if (action === 'compact.request.commit' || action === 'commitAutoCompactRequest') {
+      if (action === 'compact.request.claim') return { ok: true, matched: true, claimToken: 'tok_vis' };
+      if (action === 'compact.request.commit') {
         currentRequest = null;
         return { ok: true, matched: true };
       }
@@ -1616,12 +1611,12 @@ test('foreground auto-compact unblocks during timer waits, re-polls after 8s blo
       },
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+      if (action === 'compact.status.get') {
         statusCalls += 1;
         return statusResp;
       }
-      if (action === 'compact.request.claim' || action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'tok_timer_1' };
-      if (action === 'compact.request.commit' || action === 'commitAutoCompactRequest') return { ok: true, matched: true };
+      if (action === 'compact.request.claim') return { ok: true, matched: true, claimToken: 'tok_timer_1' };
+      if (action === 'compact.request.commit') return { ok: true, matched: true };
       return { ok: true, matched: true };
     };
 

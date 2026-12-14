@@ -193,14 +193,14 @@ async function withMockDom(dom, fn) {
 
 test('Remote ACL: studio.inbox stays read-only and never forwards force or write/land RPCs', () => {
   assert.equal(READ_METHODS.has('studio.inbox'), true);
-  for (const method of ['studio.inbox', 'landWorktreeFromReceipt', 'dismissInboxItem']) {
+  for (const method of ['studio.inbox', 'git.receipt.land', 'dismissInboxItem']) {
     assert.equal(isWsWriteMethod(method), false);
   }
-  assert.equal(READ_METHODS.has('landWorktreeFromReceipt'), false);
+  assert.equal(READ_METHODS.has('git.receipt.land'), false);
   assert.equal(READ_METHODS.has('dismissInboxItem'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
-  assert.equal(bridgeSrc.includes('landWorktreeFromReceipt'), false, 'remote-bridge.mjs must never expose landWorktreeFromReceipt');
+  assert.equal(bridgeSrc.includes('git.receipt.land'), false, 'remote-bridge.mjs must never expose landWorktreeFromReceipt');
   assert.equal(bridgeSrc.includes('dismissInboxItem'), false, 'remote-bridge.mjs must never expose dismissInboxItem');
 
   assert.deepEqual(READ_PASSTHROUGH_SPECS['studio.inbox'].build({ projectId: 'project-one', force: true }), {

@@ -4,7 +4,7 @@
  *   1. 4-level `split` precedence across Hook & Daemon (`deadlock > plan/ui > codexAuthored -> carbon > codex`)
  *   2. `isSelfOrHigherModel` for `'carbon'` vs Gemini Neon/Carbon and Claude Opus
  *   3. Symmetric fail-closed Gemini quota (zero Opus or Codex fallback)
- *   4. Full-stack `hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectStudioOverview` + legacy Carbon migration
+ *   4. Full-stack `hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectStudioOverview`
  *   5. Remote PWA (`resolveConcreteReviewModel`, `buildOpusReviewPrompt`, `isReviewPoolBlocked`, `renderOpusGateBanner`, `createOpusGateActions`)
  *   6. Desktop UI (`studio/modules/opus-gate-pill.mjs` & `studio/modules/autonomy/viewmodel.mjs` concrete carbon routing, Gemini pool & hidden Codex alt)
  *
@@ -21,7 +21,6 @@ import { JSDOM } from 'jsdom';
 import {
   evaluateQuotaPolicy,
   isSelfOrHigherModel,
-  normalizeReviewerModel as hookNormalizeReviewerModel,
   resolveCheckpointReviewer as hookResolveCheckpointReviewer,
 } from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/lib/gate-preflight.mjs';
@@ -165,14 +164,16 @@ test('Wave 3.1: 4-level split precedence across Hook & Daemon (deadlock > plan/u
       `[${label}] non-codexAuthored stop(code_audit) must route to codex`
     );
 
-    // Non-split configured modes stay untouched; legacy carbon config migrates to opus
+    // Non-split configured modes stay untouched
     assert.equal(resolve('codex', 'risk', { codexAuthored: true }), 'codex', `[${label}] codex mode stays codex`);
     assert.equal(resolve('opus', 'risk', { codexAuthored: false }), 'opus', `[${label}] opus mode stays opus`);
-    assert.equal(resolve('carbon', 'risk', { codexAuthored: true }), 'opus', `[${label}] legacy carbon config migrates to opus`);
   }
 
-  assert.equal(hookNormalizeReviewerModel('carbon'), 'opus');
-  assert.equal(daemonNormalizeReviewerModel('carbon'), 'opus');
+
+  for (const normalize of [daemonNormalizeReviewerModel, desktopNormalizeReviewerModel]) {
+    assert.equal(normalize('carbon', 'codex'), 'codex');
+    assert.equal(normalize('unknown', 'codex'), 'codex');
+  }
 
   // Deadlock + codexAuthored in evaluateQuotaPolicy resolves to review-opus without codex_authored carbon override
   const deadlockPolicy = evaluateQuotaPolicy(
@@ -309,7 +310,7 @@ test('Wave 3.3: Symmetric fail-closed Gemini quota blocks carbon cleanly with ze
   assert.equal(pre.authorOverride, 'codex_authored');
 });
 
-test('Wave 3.4: Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectStudioOverview preserves carbon & legacy non-split migration', async (t) => {
+test('Wave 3.4: Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectStudioOverview preserves carbon', async (t) => {
   const env = makeTempEnv('codex-w3-stack-');
   t.after(env.cleanup);
 
@@ -448,24 +449,7 @@ test('Wave 3.4: Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief ->
   assert.equal(bridgeProp.authorOverride, 'codex_authored');
   assert.deepEqual(bridgeProp.codexAuthoredFiles, ['core/daemon/auth.mjs']);
 
-  // 5. Legacy buildOpusHandoffBrief({ model: 'carbon' }) under non-split prefs still normalizes to opus
-  for (const legacyConfigured of ['opus', 'carbon']) {
-    const legacyBrief = await buildOpusHandoffBrief(
-      { kind: 'risk', model: 'carbon' },
-      {
-        ...daemonOpts,
-        studioPrefs: {
-          opusGateMode: 'semi',
-          opusGateModel: legacyConfigured,
-          opusGateMinQuota5hPct: 20,
-          opusGateMinQuotaWeeklyPct: 15,
-        },
-      }
-    );
-    assert.equal(legacyBrief.reviewerModel, 'opus', `non-split (${legacyConfigured}) must normalize legacy model:'carbon' to opus`);
-    assert.equal(legacyBrief.workerName, 'review-opus');
-    assert.equal(legacyBrief.recommendedModelId, 'claude-opus-5-5-high');
-  }
+
 });
 
 test('Wave 3.5: Remote PWA handles concrete carbon, fail-closed Gemini quota, mobile triggerReview, and suppresses Codex alt on codex_authored', async () => {
@@ -706,18 +690,6 @@ test('Wave 3.5: Remote PWA handles concrete carbon, fail-closed Gemini quota, mo
       escEnv.cleanup();
     }
 
-    // 4. Legacy config studioPrefs.opusGateModel: 'carbon' on normal proposal still migrates to Opus High
-    renderOpusGateBanner(host, {
-      opusGate: { enabled: true, proposal: { id: 'prop-legacy-1', kind: 'risk', reason: 'High-risk file changes (a.mjs)' } },
-      canWrite: true,
-      online: true,
-      studioPrefs: { opusGateMode: 'semi', opusGateModel: 'carbon' },
-      quota: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 } },
-      onReview: () => {},
-      onDismiss: () => {},
-    });
-    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
-
     // 5. mobile-sheets createOpusGateActions.triggerReview preserves 'carbon' and emits Carbon High notice
     const sent = [];
     const dismissed = [];
@@ -779,12 +751,11 @@ test('Wave 3.6: Desktop opus-gate-pill & autonomy/viewmodel handle concrete carb
     ts: 1700000001000,
   };
 
-  // 1. Metadata & normalization (concrete carbon vs legacy config carbon -> opus)
+  // 1. Metadata & normalization
   assert.equal(DESKTOP_REVIEWER_META.carbon.workerName, 'review-carbon');
   assert.equal(DESKTOP_REVIEWER_META.carbon.modelId, 'gemini-4-carbon-high');
   assert.equal(DESKTOP_REVIEWER_META.carbon.pool, 'gemini');
   assert.equal(desktopNormalizeConcreteReviewerModel('carbon'), 'carbon');
-  assert.equal(desktopNormalizeReviewerModel('carbon'), 'opus');
 
   // 2. Desktop proposal routing precedence & alternate button suppression
   assert.equal(resolveProposalReviewerModel('split', codexAuthoredProp), 'carbon');
@@ -793,7 +764,6 @@ test('Wave 3.6: Desktop opus-gate-pill & autonomy/viewmodel handle concrete carb
   assert.equal(resolveProposalReviewerModel('split', { kind: 'plan', codexAuthored: true }), 'opus');
   assert.equal(resolveProposalReviewerModel('split', { kind: 'risk', codexAuthored: true, changedRelPaths: ['studio/styles/theme.css'] }), 'opus');
   assert.equal(resolveProposalReviewerModel('split', { kind: 'risk' }), 'codex');
-  assert.equal(resolveProposalReviewerModel('carbon', codexAuthoredProp, '', true), 'opus');
 
   assert.equal(resolveAlternateReviewerModel('carbon', codexAuthoredProp), 'opus');
   assert.equal(resolveAlternateReviewerModel('opus', codexAuthoredProp), null, 'must hide codex alternate on codex_authored opus proposal');
@@ -836,7 +806,7 @@ test('Wave 3.6: Desktop opus-gate-pill & autonomy/viewmodel handle concrete carb
     'proposal gemini5hPct below floor must fail-closed on Desktop carbon'
   );
 
-  // 4. Autonomy pill viewmodel: carbon healthy, carbon low-Gemini danger, deadlock opus (no codex alt), reviewing carbon, legacy config
+  // 4. Autonomy pill viewmodel: carbon healthy, carbon low-Gemini danger, deadlock opus (no codex alt), reviewing carbon
   const vmCarbonOk = resolveAutonomyPillViewModel({
     cid,
     isZh: false,
@@ -907,19 +877,5 @@ test('Wave 3.6: Desktop opus-gate-pill & autonomy/viewmodel handle concrete carb
   assert.equal(vmReviewingCarbon.reviewerLabel, 'Carbon');
   assert.equal(vmReviewingCarbon.tightLabel, 'Carbon');
 
-  const vmLegacyConfig = resolveAutonomyPillViewModel({
-    cid,
-    isZh: false,
-    prefs: { ...splitPrefs, opusGateModel: 'carbon' },
-    review: {
-      configuredModel: 'carbon',
-      defaultModel: 'opus',
-      quotaState: lowGeminiHealthyClaude,
-      proposal: { id: 'prop-desk-legacy-1', kind: 'risk', reason: 'High-risk file changes (a.mjs)' },
-    },
-  });
-  assert.equal(vmLegacyConfig.state, 'review');
-  assert.equal(vmLegacyConfig.reviewerModel, 'opus');
-  assert.equal(vmLegacyConfig.quotaPool, 'claude');
-  assert.equal(vmLegacyConfig.alternateReviewerModel, 'codex');
+
 });

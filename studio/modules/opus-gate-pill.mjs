@@ -58,7 +58,7 @@ const isCodexAuthoredProp = (prop) => Boolean(prop && (prop.authorOverride === '
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return s === 'codex' ? 'codex' : s === 'opus' || s === 'carbon' ? 'opus' : fallback === 'codex' ? 'codex' : 'opus';
+  return s === 'codex' ? 'codex' : s === 'opus' ? 'opus' : fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {

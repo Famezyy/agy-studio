@@ -22,7 +22,6 @@ import {
   DAEMON_PLIST,
   HOME,
   LAUNCHD_LOG_FILE,
-  LEGACY_AUTOSYNC_PLIST,
   NO_LAUNCHD,
   PID_FILE,
   REPO_ROOT,
@@ -420,7 +419,6 @@ export function enableMacAutoUpdateAgent({
   tmpDir = os.tmpdir(),
   stateDir = STATE_DIR,
   autosyncPlist = AUTOSYNC_PLIST,
-  legacyAutosyncPlist = LEGACY_AUTOSYNC_PLIST,
   autosyncLabel = AUTOSYNC_LABEL,
   launchdLogFile = LAUNCHD_LOG_FILE,
   nodePathOverride = null,
@@ -475,12 +473,6 @@ export function enableMacAutoUpdateAgent({
 `;
   writeFileAtomic(autosyncPlist, plistXml);
   const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
-  if (fs.existsSync(legacyAutosyncPlist)) {
-    try {
-      execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, legacyAutosyncPlist], { stdio: 'ignore' });
-    } catch {}
-    fs.rmSync(legacyAutosyncPlist, { force: true });
-  }
   try {
     execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' });
   } catch {}
@@ -499,40 +491,32 @@ export function disableMacAutoUpdateAgent({
   platform = process.platform,
   noLaunchd = NO_LAUNCHD,
   autosyncPlist = AUTOSYNC_PLIST,
-  legacyAutosyncPlist = LEGACY_AUTOSYNC_PLIST,
   autosyncLabel = AUTOSYNC_LABEL,
   execFileSyncFn = execFileSync,
   uidOverride = null,
 } = {}) {
   if (platform !== 'darwin') return { removed: false };
   const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
-  let removed = false;
-  for (const plist of [autosyncPlist, legacyAutosyncPlist]) {
-    if (!fs.existsSync(plist)) continue;
-    if (!noLaunchd) {
-      try {
-        execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, plist], { stdio: 'ignore' });
-      } catch {}
-    }
-    fs.rmSync(plist, { force: true });
-    removed = true;
+  if (!fs.existsSync(autosyncPlist)) return { removed: false };
+  if (!noLaunchd) {
+    try {
+      execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' });
+    } catch {}
   }
-  return removed ? { removed: true, label: autosyncLabel } : { removed: false };
+  fs.rmSync(autosyncPlist, { force: true });
+  return { removed: true, label: autosyncLabel };
 }
 
 export function inspectAutoUpdateAgent({
   autosyncPlist = AUTOSYNC_PLIST,
-  legacyAutosyncPlist = LEGACY_AUTOSYNC_PLIST,
 } = {}) {
-  const activePlist = fs.existsSync(autosyncPlist) ? autosyncPlist : fs.existsSync(legacyAutosyncPlist) ? legacyAutosyncPlist : null;
-  const xml = activePlist ? readTextSafe(activePlist) : null;
+  const xml = readTextSafe(autosyncPlist);
   if (!xml) return { installed: false };
   const m = xml.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>\s*<string>([^<]+)<\/string>/);
   const nodePath = m ? xmlUnescape(m[1]) : null;
   const scriptPath = m ? xmlUnescape(m[2]) : null;
   return {
     installed: true,
-    legacyPlist: activePlist === legacyAutosyncPlist,
     nodePath,
     nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
     nodeVersionPinned: Boolean(nodePath && /\/Cellar\/|\/\.nvm\/versions\//.test(nodePath)),

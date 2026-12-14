@@ -179,8 +179,8 @@ test('tri-pool quota: replaces Claude / GPT with Claude and integrates official 
     },
   };
   dom.window.__agProjectCall = async (action, payload) => {
-    if (action === 'codex.status' || action === 'getCodexStatus') return codexStatusMock;
-    if (action === 'opus.quota.save' || action === 'saveQuotaState') {
+    if (action === 'codex.status') return codexStatusMock;
+    if (action === 'opus.quota.save') {
       savedPayloads.push(payload);
       return { ok: true };
     }
@@ -453,12 +453,12 @@ test('codex quota race & daemon sync: agy:codex-status-updated invalidates stale
   const savedPayloads = [];
   const codexResolvers = [];
   dom.window.__agProjectCall = async (action, payload) => {
-    if (action === 'codex.status' || action === 'getCodexStatus') {
+    if (action === 'codex.status') {
       return new Promise((resolve) => {
         codexResolvers.push({ payload, resolve });
       });
     }
-    if (action === 'opus.quota.save' || action === 'saveQuotaState') {
+    if (action === 'opus.quota.save') {
       savedPayloads.push(payload);
       return { ok: true };
     }

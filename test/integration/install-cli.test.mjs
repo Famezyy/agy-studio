@@ -257,7 +257,7 @@ test('desktop+cli install supports --cli and --no-cli, and respects user statusL
 });
 
 // ============================================================================
-// 2. Desktop installer, rollback, sync-upgrade & legacy migrations
+// 2. Desktop installer, rollback, and sync-upgrade
 // ============================================================================
 
 test('fresh install deploys standalone user layer without mutating host config/pbtxt and uninstall removes state cleanly', () => {
@@ -272,6 +272,7 @@ test('fresh install deploys standalone user layer without mutating host config/p
     assert.equal(inst.status, 0, inst.stderr);
     assert.equal(inst.out.status, 'ok', JSON.stringify(inst.out));
     assert.equal(h.exists('.gemini/antigravity/theme-patch'), false, 'no external theme-patch directory created');
+    assert.equal(fs.existsSync(h.user('config.json')), false);
     assert.match(h.readUser('custom.js'), /__agClaudeUxDispose/);
     assert.equal(
       h.read('.gemini/antigravity/antigravity_state.pbtxt'),
@@ -291,40 +292,6 @@ test('fresh install deploys standalone user layer without mutating host config/p
     assert.equal(h.read('.gemini/config/config.json'), before.configJson);
     assert.equal(h.read('.gemini/AGENTS.md'), before.agents);
     assert.equal(h.exists('.gemini/antigravity/anti-claude'), false);
-  } finally {
-    h.cleanup();
-  }
-});
-
-test('uninstall still restores legacy pre-v2.0 pbtxt and config.json step-unlock records', () => {
-  const h = makeHome({ withPreExistingUserFiles: false });
-  try {
-    const inst = runDesktopInstall(h, ['install']);
-    assert.equal(inst.status, 0, inst.stderr);
-
-    // Simulate a legacy pre-v2.0 install that had mutated pbtxt & config.json and recorded rollback metadata
-    const statePath = path.join(h.home, '.gemini', 'antigravity', 'anti-claude', 'install-state.json');
-    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    st.settings = {
-      pbtxt: { changed: true, before: 'PRODUCT_SKIN_NON_TECHNICAL' },
-      verbose: { changed: true, hadKey: true, before: false },
-    };
-    fs.writeFileSync(statePath, JSON.stringify(st, null, 2));
-    fs.writeFileSync(
-      path.join(h.home, '.gemini', 'antigravity', 'antigravity_state.pbtxt'),
-      'foo: 1\nproduct_skin: PRODUCT_SKIN_DEVELOPER\n'
-    );
-    fs.writeFileSync(
-      path.join(h.home, '.gemini', 'config', 'config.json'),
-      JSON.stringify({ userSettings: { verboseConversationSteps: true, other: 1 } })
-    );
-
-    const un = runDesktopInstall(h, ['uninstall']);
-    assert.equal(un.status, 0, un.stderr);
-    assert.match(h.read('.gemini/antigravity/antigravity_state.pbtxt'), /PRODUCT_SKIN_NON_TECHNICAL/);
-    const cfg = JSON.parse(h.read('.gemini/config/config.json'));
-    assert.equal(cfg.userSettings.verboseConversationSteps, false);
-    assert.equal(cfg.userSettings.other, 1);
   } finally {
     h.cleanup();
   }
@@ -359,24 +326,22 @@ test('sync keeps user edits: JSON overrides survive, edited CSS is not overwritt
   const h = makeHome();
   try {
     runDesktopInstall(h, ['install']);
-    const cfg = JSON.parse(h.readUser('config.json'));
-    assert.equal(cfg.modules.i18n, false, 'default config keeps English UI (i18n: false)');
-    cfg.modules.i18n = true;
-    cfg.contextLimit = 999;
-    fs.writeFileSync(h.user('config.json'), JSON.stringify(cfg, null, 2));
+    const prefsPath = path.join(h.home, '.gemini', 'antigravity', 'anti-claude', 'studio-prefs.json');
+    const prefs = JSON.stringify({ schemaVersion: 3, enabled: false, uiModules: { i18n: true } });
+    fs.writeFileSync(prefsPath, prefs);
     fs.appendFileSync(h.user('custom.css'), '\n/* my tweak */\n');
 
     const s = runDesktopInstall(h, ['sync-upgrade', '--force']);
     assert.equal(s.status, 0, s.stderr);
-    const after = JSON.parse(h.readUser('config.json'));
-    assert.equal(after.modules.i18n, true);
-    assert.equal(after.contextLimit, 999);
+    assert.equal(fs.readFileSync(prefsPath, 'utf8'), prefs);
+    assert.equal(fs.existsSync(h.user('config.json')), false);
     assert.match(h.readUser('custom.css'), /my tweak/);
 
     /* explicit overwrite saves the local copy first */
     const o = runDesktopInstall(h, ['sync-upgrade', '--overwrite-local']);
     assert.equal(o.status, 0);
     assert.doesNotMatch(h.readUser('custom.css'), /my tweak/);
+    assert.equal(fs.readFileSync(prefsPath, 'utf8'), prefs);
     const saves = fs.readdirSync(path.join(h.home, '.gemini/antigravity/anti-claude/local-saves'));
     assert.ok(saves.some((f) => f.endsWith('custom.css')));
   } finally {
@@ -405,7 +370,7 @@ test('background sync does not re-add a removed AGENTS.md rule or re-force step 
     fs.writeFileSync(path.join(h.home, '.gemini/AGENTS.md'), '# my rules\n');
     fs.writeFileSync(path.join(h.home, '.gemini/antigravity/antigravity_state.pbtxt'), 'product_skin: PRODUCT_SKIN_NON_TECHNICAL\n');
     const s = runDesktopInstall(h, ['sync-upgrade']);
-    assert.equal(s.out.ruleStatus, 'absent_respected');
+    assert.equal(s.status, 0, s.stderr);
     assert.doesNotMatch(h.read('.gemini/AGENTS.md'), /anti-claude|antigravity-claude-ux/);
     assert.match(h.read('.gemini/antigravity/antigravity_state.pbtxt'), /NON_TECHNICAL/);
   } finally {
@@ -422,112 +387,6 @@ test('live verify ok:false is reported as partial, not success', () => {
     assert.equal(r.out.status, 'partial');
     assert.equal(r.out.verify.ok, false);
     assert.ok(r.out.warnings.some((w) => /verify/.test(w)));
-  } finally {
-    h.cleanup();
-  }
-});
-
-test('legacy theme-patch installs migrate user overrides to anti-claude/user and retire theme-patch cleanly', () => {
-  const h = makeHome({ withPreExistingUserFiles: false });
-  try {
-    /* Simulate <= v2.3.9 layout: state in anti-claude/, live files in theme-patch/user/, wrapper script in scripts/ */
-    const agy = path.join(h.home, '.gemini/antigravity');
-    const legacyUserDir = path.join(agy, 'theme-patch/user');
-    const stateDir = path.join(agy, 'anti-claude');
-    fs.mkdirSync(legacyUserDir, { recursive: true });
-    fs.mkdirSync(path.join(stateDir, 'base'), { recursive: true });
-    fs.mkdirSync(path.join(stateDir, 'backup'), { recursive: true });
-    fs.mkdirSync(path.join(agy, 'scripts'), { recursive: true });
-    fs.writeFileSync(path.join(agy, 'scripts/antigravity-font-daemon.mjs'), '// legacy wrapper\n');
-
-    const filesMeta = {};
-    for (const f of ['config.json', 'custom.css', 'custom.js', 'i18n.override.json']) {
-      const tmpl = fs.readFileSync(path.join(REPO, 'user', f), 'utf8');
-      fs.writeFileSync(path.join(stateDir, 'base', f), tmpl);
-      fs.writeFileSync(path.join(stateDir, 'backup', f), '/* stock upstream */\n');
-      fs.writeFileSync(path.join(legacyUserDir, f), tmpl);
-      filesMeta[f] = { existedBefore: true, deployedSha: 'legacy' };
-    }
-    /* User enabled i18n in legacy theme-patch/user/config.json */
-    const customCfg = JSON.parse(fs.readFileSync(path.join(legacyUserDir, 'config.json'), 'utf8'));
-    customCfg.modules.i18n = true;
-    fs.writeFileSync(path.join(legacyUserDir, 'config.json'), JSON.stringify(customCfg, null, 2));
-
-    fs.writeFileSync(
-      path.join(stateDir, 'install-state.json'),
-      JSON.stringify({
-        schema: 2,
-        installedAt: Date.now() - 10000,
-        options: { desktop: true, cli: false, stepUnlock: true, agentsRule: true, autoUpdate: false },
-        files: filesMeta,
-        settings: {},
-        agentsRule: { inserted: false },
-        sync: {}
-      })
-    );
-
-    const s = runDesktopInstall(h, ['sync-upgrade']);
-    assert.equal(s.status, 0, s.stderr);
-    assert.equal(h.exists('.gemini/antigravity/theme-patch'), false, 'legacy theme-patch dir removed');
-    assert.equal(h.exists('.gemini/antigravity/scripts/antigravity-font-daemon.mjs'), false, 'legacy wrapper removed');
-    const migratedCfg = JSON.parse(h.readUser('config.json'));
-    assert.equal(migratedCfg.modules.i18n, true, 'user config override migrated from theme-patch/user');
-
-    const un = runDesktopInstall(h, ['uninstall']);
-    assert.equal(un.status, 0, un.stderr);
-    assert.equal(h.exists('.gemini/antigravity/anti-claude'), false, 'cleanly removed on uninstall after retiring theme-patch');
-  } finally {
-    h.cleanup();
-  }
-});
-
-test('v1 installs are migrated, retire theme-patch, and uninstall cleanly', () => {
-  const h = makeHome({ withPreExistingUserFiles: false });
-  try {
-    const agy = path.join(h.home, '.gemini/antigravity');
-    const legacyUserDir = path.join(agy, 'theme-patch/user');
-    const legacyBak = path.join(legacyUserDir, '.backup-before-claude-ux');
-    fs.mkdirSync(legacyBak, { recursive: true });
-    fs.writeFileSync(path.join(agy, 'antigravity_state.pbtxt'), 'product_skin: PRODUCT_SKIN_DEVELOPER\n');
-    fs.writeFileSync(path.join(h.home, '.gemini/config/config.json'), JSON.stringify({ userSettings: { verboseConversationSteps: true } }));
-    for (const f of ['custom.css', 'custom.js', 'config.json', 'i18n.override.json']) {
-      fs.writeFileSync(path.join(legacyBak, f), `/* v1 bak ${f} */\n`);
-      fs.copyFileSync(path.join(REPO, 'user', f), path.join(legacyUserDir, f));
-    }
-    const s = runDesktopInstall(h, ['sync-upgrade']);
-    assert.equal(s.status, 0, s.stderr);
-    assert.equal(h.exists('.gemini/antigravity/theme-patch'), false);
-    const un = runDesktopInstall(h, ['uninstall']);
-    assert.equal(un.status, 0);
-    assert.match(un.out.settings.note, /v1/);
-    assert.equal(h.exists('.gemini/antigravity/anti-claude'), false);
-  } finally {
-    h.cleanup();
-  }
-});
-
-test('legacy claude-ux v2 installs migrate automatically to anti-claude and upgrade AGENTS.md marker', () => {
-  const h = makeHome({ withPreExistingUserFiles: false });
-  try {
-    runDesktopInstall(h, ['install']);
-    /* Simulate a pre-rename claude-ux install on disk */
-    fs.renameSync(path.join(h.home, '.gemini/antigravity/anti-claude'), path.join(h.home, '.gemini/antigravity/claude-ux'));
-    fs.writeFileSync(
-      path.join(h.home, '.gemini/AGENTS.md'),
-      '<!-- BEGIN antigravity-claude-ux -->\nold block\n<!-- END antigravity-claude-ux -->\n\n---\n\n# my rules\n'
-    );
-    const s = runDesktopInstall(h, ['sync-upgrade']);
-    assert.equal(s.status, 0, s.stderr);
-    assert.equal(h.exists('.gemini/antigravity/claude-ux'), false, 'old claude-ux state dir migrated away');
-    assert.equal(h.exists('.gemini/antigravity/anti-claude/install-state.json'), true, 'new anti-claude state dir created');
-    assert.equal(s.out.ruleStatus, 'retired_legacy_block');
-    assert.doesNotMatch(h.read('.gemini/AGENTS.md'), /BEGIN anti-claude|BEGIN antigravity-claude-ux/);
-    assert.match(h.read('.gemini/AGENTS.md'), /# my rules/);
-
-    const un = runDesktopInstall(h, ['uninstall']);
-    assert.equal(un.status, 0, un.stderr);
-    assert.equal(h.read('.gemini/AGENTS.md'), '# my rules\n');
-    assert.equal(h.exists('.gemini/antigravity/anti-claude'), false);
   } finally {
     h.cleanup();
   }

@@ -1250,7 +1250,7 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   assert.deepEqual(inspectCoreDaemon({ platform: 'win32', home, inspectWinCoreDaemonFn: () => ({ installed: true }) }), { installed: true });
 });
 
-test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, inspect & disable', (t) => {
+test('install/service: macOS AutoUpdate LaunchAgent enable, inspect & disable', (t) => {
   const root = makeTempDir('agy-svc-auto-', t);
   const fakeTmp = path.join(root, 'tmp');
   const permRepo = path.join(root, 'perm', process.platform === 'win32' ? "a&b'c" : 'a&b"c');
@@ -1272,24 +1272,23 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
     enableMacAutoUpdateAgent({ platform: 'darwin', noLaunchd: false, repoRoot: tempRepo, tmpDir: fakeTmp }).reason,
     /repo_in_temp_dir/
   );
-  assert.deepEqual(inspectAutoUpdateAgent({ autosyncPlist, legacyAutosyncPlist: legacyPlist }), { installed: false });
+  assert.deepEqual(inspectAutoUpdateAgent({ autosyncPlist }), { installed: false });
 
   fs.mkdirSync(path.dirname(legacyPlist), { recursive: true });
   fs.writeFileSync(legacyPlist, '<plist/>', 'utf8');
   const calls = [];
   const en = enableMacAutoUpdateAgent({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir,
-    autosyncPlist, legacyAutosyncPlist: legacyPlist, autosyncLabel: 'test.autosync',
+    autosyncPlist, autosyncLabel: 'test.autosync',
     launchdLogFile: path.join(stateDir, 'launchd.log'), nodePathOverride: cellarNodePosix, uidOverride: 501,
     execFileSyncFn: (_b, args) => { calls.push(args); return ''; },
   });
   assert.equal(en.ok, true);
-  assert.equal(fs.existsSync(legacyPlist), false);
+  assert.equal(fs.readFileSync(legacyPlist, 'utf8'), '<plist/>');
   assert.ok(calls.some((a) => a[0] === 'bootstrap'));
 
-  const insp = inspectAutoUpdateAgent({ autosyncPlist, legacyAutosyncPlist: legacyPlist });
+  const insp = inspectAutoUpdateAgent({ autosyncPlist });
   assert.equal(insp.installed, true);
-  assert.equal(insp.legacyPlist, false);
   assert.equal(insp.nodeVersionPinned, true);
   assert.equal(insp.nodeExists, true);
   assert.equal(insp.scriptPath, path.join(permRepo, 'install.mjs'));
@@ -1297,7 +1296,7 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
 
   const enFail = enableMacAutoUpdateAgent({
     platform: 'darwin', noLaunchd: false, repoRoot: permRepo, tmpDir: fakeTmp, stateDir,
-    autosyncPlist, legacyAutosyncPlist: legacyPlist, autosyncLabel: 'test.autosync',
+    autosyncPlist, autosyncLabel: 'test.autosync',
     nodePathOverride: cellarNode, uidOverride: 501,
     execFileSyncFn: (_b, args) => { if (args[0] === 'bootstrap') throw new Error('bootstrap denied'); return ''; },
   });
@@ -1305,20 +1304,16 @@ test('install/service: macOS AutoUpdate LaunchAgent enable, legacy migration, in
   assert.match(enFail.reason, /launchctl_bootstrap_failed/);
 
   assert.deepEqual(disableMacAutoUpdateAgent({ platform: 'win32' }), { removed: false });
-  fs.writeFileSync(legacyPlist, fs.readFileSync(autosyncPlist, 'utf8'), 'utf8');
-  fs.rmSync(autosyncPlist, { force: true });
-  assert.equal(inspectAutoUpdateAgent({ autosyncPlist, legacyAutosyncPlist: legacyPlist }).legacyPlist, true);
-
   assert.deepEqual(
     disableMacAutoUpdateAgent({
-      platform: 'darwin', noLaunchd: false, autosyncPlist, legacyAutosyncPlist: legacyPlist,
+      platform: 'darwin', noLaunchd: false, autosyncPlist,
       autosyncLabel: 'test.autosync', uidOverride: 501, execFileSyncFn: () => '',
     }),
     { removed: true, label: 'test.autosync' }
   );
-  assert.equal(fs.existsSync(legacyPlist), false);
+  assert.equal(fs.readFileSync(legacyPlist, 'utf8'), '<plist/>');
   assert.deepEqual(
-    disableMacAutoUpdateAgent({ platform: 'darwin', noLaunchd: true, autosyncPlist, legacyAutosyncPlist: legacyPlist }),
+    disableMacAutoUpdateAgent({ platform: 'darwin', noLaunchd: true, autosyncPlist }),
     { removed: false }
   );
 });

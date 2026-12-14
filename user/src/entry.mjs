@@ -306,9 +306,6 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         el.removeAttribute('data-ag-todo-marker-line');
       });
     i18n.applyUiI18nState(FEAT.i18n);
-    if (rt.needsInitialPrefsSync) {
-      rt.persistUiPrefsToDaemon(rt.localOverrideTs || Date.now());
-    }
     if (observer && !rtState.attachedKernel) {
       observer.observe(document.body, {
         subtree: true,

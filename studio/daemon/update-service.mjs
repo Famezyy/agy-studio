@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 import { HOME, PID_FILE, REPO_ROOT, STATE_DIR, STOP_SIGNAL_FILE } from '../../core/daemon/env.mjs';
 import { WIN_TASK_NAME } from '../../core/daemon/win-service.mjs';
 import { readDeployMeta } from '../deploy-meta.mjs';
-import { resolveCanonicalRpcAction } from '../shared/rpc-contract.mjs';
 import { isAllowedDownloadUrl, writeStatusAtomic } from './update-worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,10 +27,10 @@ const STALE_WORKER_MAX_AGE_MS = 10 * 60 * 1000;
 const WORKER_START_GRACE_MS = 3000;
 
 export const STUDIO_UPDATE_RPC_ACTIONS = new Set([
-  'getStudioVersionInfo',
-  'checkStudioUpdate',
-  'startStudioUpdate',
-  'getStudioUpdateStatus',
+  'studio.version.get',
+  'studio.update.check',
+  'studio.update.start',
+  'studio.update.get',
 ]);
 
 const checkCache = new Map();
@@ -699,12 +698,6 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
     };
   }
 
-  // Do not snapshot fastIoRulesEnabled into explicit CLI override flags; the target
-  // CLI resolves the latest persisted studio-prefs.json at install time so Settings
-  // changes made during archive download are never overwritten.
-  const preserveWithRules = false;
-  const preserveNoRules = false;
-
   const nowMs = ctx.now();
   const jobId = `${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
   const workerCopyPath = path.join(ctx.tmpDir, `agy-studio-updater-${jobId}.mjs`);
@@ -728,8 +721,6 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
     archiveUrl: checkRes.check.archiveUrl || '',
     sha256Url: checkRes.check.sha256Url || '',
     archiveName: checkRes.check.archiveName || '',
-    preserveWithRules,
-    preserveNoRules,
     plistPath: ctx.plistPath,
     taskName: ctx.taskName,
     pidFile: ctx.pidFile,
@@ -804,7 +795,7 @@ export async function getStudioUpdateStatus(opts = {}) {
 }
 
 export async function handleStudioUpdateRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'studio.version.get':
       return getStudioVersionInfo(opts);
     case 'studio.update.check':

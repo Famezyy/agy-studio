@@ -411,8 +411,6 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
 function runCliInstall(job, { execFileSyncFn, extraEnv = {} }) {
   const cliScript = path.join(job.repoRoot, 'studio', 'cli.mjs');
   const args = [cliScript, 'install'];
-  if (job.preserveWithRules) args.push('--with-rules');
-  else if (job.preserveNoRules) args.push('--no-rules');
   const out = execFileSyncFn(job.nodeBin, args, {
     cwd: job.repoRoot,
     env: { ...process.env, ...extraEnv },

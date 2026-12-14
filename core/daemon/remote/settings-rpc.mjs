@@ -7,7 +7,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
-import { resolveCanonicalRpcAction } from '../../../studio/shared/rpc-contract.mjs';
 import {
   ALLOWED_TRANSPORT_SET,
   clearPairing,
@@ -43,12 +42,12 @@ import {
 export { detectLocalLanIps };
 
 export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
-  'getRemoteControlStatus',
-  'saveRemoteControlConfig',
-  'createRemotePairing',
-  'revokeRemoteDevice',
-  'updateRemoteDeviceRole',
-  'runRemoteDiagnostics',
+  'remote.status.get',
+  'remote.config.save',
+  'remote.pairing.create',
+  'remote.device.revoke',
+  'remote.deviceRole.update',
+  'remote.diagnostics.run',
 ]);
 
 const VALID_PAIR_ROLES = new Set(['observe', 'steer']);
@@ -790,7 +789,7 @@ export async function runRemoteDiagnostics(opts = {}) {
 }
 
 export async function handleRemoteSettingsRpc(action, payload = {}, opts = {}) {
-  switch (resolveCanonicalRpcAction(action)) {
+  switch (action) {
     case 'remote.status.get':
       return getRemoteControlStatus(opts);
     case 'remote.config.save':

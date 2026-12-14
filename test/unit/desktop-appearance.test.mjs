@@ -44,7 +44,6 @@ import {
   APPEARANCE_WALLPAPER_IDS,
   DEFAULT_STUDIO_PREFS,
   STUDIO_PREFS_ENUMS,
-  migratePrefsToV3,
   sanitizeStudioPrefs,
 } from '../../studio/shared/prefs-schema.mjs';
 import { createRpcClient } from '../../studio/shared/rpc-client.mjs';
@@ -193,15 +192,13 @@ test('prefs-schema: appearance defaults, clamping (opacity/blur/dim), enum valid
     assert.equal(res.appearanceAccent, 'default');
   }
 
-  // Legacy v2 -> v3 migration preserves valid appearance fields and defaults missing ones
-  const migrated = migratePrefsToV3({
-    studioPrefs: { schemaVersion: 2, appearanceWallpaper: 'wp-10', appearanceAccent: 'indigo', appearanceWallpaperBlur: 20 },
-  });
-  assert.equal(migrated.prefs.appearanceWallpaper, 'wp-10');
-  assert.equal(migrated.prefs.appearanceAccent, 'indigo');
-  assert.equal(migrated.prefs.appearanceWallpaperBlur, 20);
-  assert.equal(migrated.prefs.appearanceWallpaperOpacity, 35);
-  assert.equal(migrated.prefs.appearanceRadiusScale, 'default');
+  const prefs = sanitizeStudioPrefs({ appearanceWallpaper: 'wp-10', appearanceAccent: 'indigo', appearanceWallpaperBlur: 20 });
+  assert.equal(prefs.schemaVersion, 3);
+  assert.equal(prefs.appearanceWallpaper, 'wp-10');
+  assert.equal(prefs.appearanceAccent, 'indigo');
+  assert.equal(prefs.appearanceWallpaperBlur, 20);
+  assert.equal(prefs.appearanceWallpaperOpacity, 35);
+  assert.equal(prefs.appearanceRadiusScale, 'default');
 });
 
 test('appearance-service: curated presets wp-01..wp-10, magic-byte validation, atomic upload/replace, rejection & clear', async (t) => {
@@ -922,9 +919,9 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
 
 test('RPC contract, typed client, state-gc registry, and studio domain dispatcher wire studio.appearance.{get,upload,clear}', async () => {
   // 1. Canonical-only contract entries & timeouts
-  assert.deepEqual(RPC_CONTRACT['studio.appearance.get'], { legacy: [], timeoutMs: 8000 });
-  assert.deepEqual(RPC_CONTRACT['studio.appearance.upload'], { legacy: [], timeoutMs: 15000 });
-  assert.deepEqual(RPC_CONTRACT['studio.appearance.clear'], { legacy: [], timeoutMs: 5000 });
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.get'], { timeoutMs: 8000 });
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.upload'], { timeoutMs: 15000 });
+  assert.deepEqual(RPC_CONTRACT['studio.appearance.clear'], { timeoutMs: 5000 });
 
   // 2. Typed client exposes rpc.studio.appearance.{get,upload,clear}
   const seenCalls = [];

@@ -481,8 +481,8 @@ test('Studio settings integration for AI suggestions config (save & test)', { sk
 
     win.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'project.suggestionsConfig.get' || action === 'getProjectSuggestionsConfig') return cfgState;
-      if (action === 'project.suggestionsConfig.save' || action === 'saveProjectSuggestionsConfig') {
+      if (action === 'project.suggestionsConfig.get') return cfgState;
+      if (action === 'project.suggestionsConfig.save') {
         cfgState = {
           ...cfgState,
           enabled: typeof payload.enabled === 'boolean' ? payload.enabled : cfgState.enabled,
@@ -494,7 +494,7 @@ test('Studio settings integration for AI suggestions config (save & test)', { sk
         };
         return cfgState;
       }
-      if (action === 'project.suggestionsConfig.test' || action === 'testProjectSuggestionsConfig') {
+      if (action === 'project.suggestionsConfig.test') {
         return { ok: true, model: payload.model || cfgState.model, latencyMs: 120 };
       }
       return { ok: true };
@@ -535,7 +535,7 @@ test('Studio settings integration for AI suggestions config (save & test)', { sk
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(cfgState.hasApiKey, true);
     assert.ok(
-      rpcCalls.some((c) => c.action === 'project.suggestionsConfig.save' || c.action === 'saveProjectSuggestionsConfig')
+      rpcCalls.some((c) => c.action === 'project.suggestionsConfig.save')
     );
 
     drawer.querySelector('[data-ms-action="ai-sugg-test"]').click();

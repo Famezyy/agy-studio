@@ -6,7 +6,6 @@
  * - Slow-path gitignore auto-exemption on `worktree-only` & `protect-main` (no manual `localOnlyPaths` needed)
  * - Git-boundary secret scanning (`--cached`, `-a`/`-am`, `git add -A && git commit`, pathspec, `git push`, `--no-verify`/`-n`)
  * - T0 Irreversible Guards (`DeleteConversation`, high-value `rm -rf`, cluster job kills, destructive SSH)
- * - `fleet` non-blocking migration (`studio-prefs.json` legacy `opusGateMode: 'auto'` -> `'semi'`)
  * - `research-cluster` repo profile silencing routine `opus-gate` checkpoints
  * - 30-min deduplicated consent for `lockedFiles` & tail-preserving Handoff + parent schedule handover
  */
@@ -184,6 +183,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
     );
 
     // 5. Locked eval file inside repo STILL prompts once, then 30-min deduplicated consent caches after successful PostToolUse
+    const pluginDataDir = path.join(stateDir, 'plugin-data');
     const cid = 'conv-consent-dedup-01';
     const evalAbs = path.join(ssclRepo, 'scripts', 'eval_alpha_sweep.py');
     const firstAsk = evaluateLocksPreToolUse(
@@ -193,7 +193,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
         cwd: ssclRepo,
         toolCall: { name: 'edit_file', args: { Path: evalAbs } },
       },
-      { stateDir, now: 1_000_000 }
+      { stateDir, pluginDataDir, now: 1_000_000 }
     );
     assert.equal(firstAsk.decision, 'force_ask');
 
@@ -205,7 +205,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
         toolCall: { name: 'edit_file', args: { Path: evalAbs } },
         toolResult: { output: 'OK', isError: false },
       },
-      { stateDir, now: 1_001_000 }
+      { stateDir, pluginDataDir, now: 1_001_000 }
     );
 
     assert.deepEqual(
@@ -216,7 +216,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
           cwd: ssclRepo,
           toolCall: { name: 'edit_file', args: { Path: evalAbs } },
         },
-        { stateDir, now: 1_050_000 }
+        { stateDir, pluginDataDir, now: 1_050_000 }
       ),
       { decision: 'allow' },
       'follow-up edit within 30 min reuses consent without re-popping'
@@ -230,7 +230,7 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
           cwd: ssclRepo,
           toolCall: { name: 'edit_file', args: { Path: evalAbs } },
         },
-        { stateDir, now: 1_001_000 + 31 * 60 * 1000 }
+        { stateDir, pluginDataDir, now: 1_001_000 + 31 * 60 * 1000 }
       ).decision,
       'force_ask',
       'consent expires after 30 min'
@@ -549,32 +549,16 @@ test('T0 Irreversible Guards: DeleteConversation, high-value rm -rf, cluster kil
   }
 });
 
-test('Fleet non-blocking migration, research-cluster opus-gate suppression & tail-preserving Handoff with schedule notice', async () => {
+test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppression & tail-preserving Handoff with schedule notice', async () => {
   const { dir: repo } = createTempRepo('maga-lfg-fleet-');
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lfg-fleet-state-')));
   const brainDir = path.join(stateDir, 'brain');
   const cid = 'conv-handoff-tail-01';
 
   try {
-    // 1. Persisted `schema: 1` `fleet` with `opusGateMode: 'auto'` migrates once to v3 (`schema: 3`, `schemaVersion: 3`) `'semi'`,
-    // while an explicit `schema: 2`+ user override back to `'auto'` under `fleet` is respected and persisted.
-    const migrated = sanitizeStudioPrefs({
-      schema: 1,
-      autonomyProfile: 'fleet',
-      opusGateMode: 'auto',
-      autoCompactMode: 'auto',
-      autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
-      autoCompactHighWaterPct: 80,
-    });
     assert.equal(AUTONOMY_PROFILE_PRESETS.fleet.opusGateMode, 'semi');
-    assert.equal(migrated.schema, 3);
-    assert.equal(migrated.schemaVersion, 3);
-    assert.equal(migrated.autonomyProfile, 'fleet');
-    assert.equal(migrated.opusGateMode, 'semi');
-    assert.equal(resolveAutonomyProfileState(migrated).isCustom, false);
-
     const explicitAuto = sanitizeStudioPrefs({
-      schema: 2,
+      schemaVersion: 3,
       autonomyProfile: 'fleet',
       opusGateMode: 'auto',
       autoCompactMode: 'auto',

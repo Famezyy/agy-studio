@@ -1,8 +1,8 @@
 /**
- * AGY Studio Preferences v3 Compatibility & Remote Control Settings, QR SVG & RPC Test Suite
+ * AGY Studio Preferences v3 & Remote Control Settings, QR SVG & RPC Test Suite
  * Tests: zero-dep QR SVG generator (V1..V10 Level L), hermetic daemon settings RPCs,
  * Desktop Settings Remote Control view & click events, XSS escaping, Android UA config,
- * and Prefs v3 schema migration & Desktop/Remote compatibility.
+ * and Prefs v3 Desktop/Remote persistence.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,9 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { loadStudioPrefs, saveStudioPrefs, saveUiPrefs } from '../../core/daemon/prefs-bundle.mjs';
+import { inspectEffectiveConfig, loadStudioPrefs, saveStudioPrefs, saveStudioPrefsAsync, saveUiPrefs, saveUiPrefsAsync } from '../../core/daemon/prefs-bundle.mjs';
 import { readRemoteStudioPrefs } from '../../core/daemon/remote/studio-bridge.mjs';
-import { DEFAULT_STUDIO_PREFS, migratePrefsToV3 } from '../../studio/shared/prefs-schema.mjs';
+import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -74,31 +74,6 @@ function prefsPaths(t) {
     studioPrefsFile: path.join(dir, 'studio-prefs.json'),
     uiPrefsFile: path.join(dir, 'ui-prefs.json'),
   };
-}
-
-function writeLegacyPrefs(paths) {
-  fs.writeFileSync(paths.studioPrefsFile, JSON.stringify({ schema: 2, motionLevel: 'reduced' }));
-  const legacy = JSON.stringify({
-    schema: 1,
-    stepUnfoldDefaultMigrated: true,
-    modules: { claudeUxStepUnfold: false, claudeUxHideSidebarProjects: true, claudeUxInlineUndo: false },
-    cjkFontScale: '94.5',
-    uiState: { recentCollapsed: true, unifiedRecentCollapsed: false },
-    updatedAt: 12345,
-  });
-  fs.writeFileSync(paths.uiPrefsFile, legacy);
-  return legacy;
-}
-
-function assertLegacyChoices(prefs) {
-  assert.equal(prefs.schema, 3);
-  assert.equal(prefs.schemaVersion, 3);
-  assert.equal(prefs.motionLevel, 'reduced');
-  assert.equal(prefs.uiModules.claudeUxStepUnfold, false);
-  assert.equal(prefs.uiModules.claudeUxHideSidebarProjects, true);
-  assert.equal(prefs.uiModules.claudeUxInlineUndo, false);
-  assert.equal(prefs.cjkFontScale, '94.5');
-  assert.deepEqual(prefs.uiState, { recentCollapsed: true, unifiedRecentCollapsed: false });
 }
 
 test('Phase 3 qr-svg encodes V1..V10 Level L matrices, dark module, finders & crisp inline SVG', () => {
@@ -332,8 +307,8 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
 
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'remote.status.get' || action === 'getRemoteControlStatus') return mockStatus;
-      if (action === 'remote.pairing.create' || action === 'createRemotePairing') {
+      if (action === 'remote.status.get') return mockStatus;
+      if (action === 'remote.pairing.create') {
         return {
           ok: true,
           code: 'AABBCCDDEEFF0011',
@@ -344,18 +319,18 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
           localUrl: 'http://127.0.0.1:18791/#pair=AABBCCDDEEFF0011',
         };
       }
-      if (action === 'remote.config.save' || action === 'saveRemoteControlConfig') {
+      if (action === 'remote.config.save') {
         mockStatus = {
           ...mockStatus,
           config: { ...mockStatus.config, ...payload },
         };
         return { ...mockStatus, saved: true };
       }
-      if (action === 'remote.device.revoke' || action === 'revokeRemoteDevice') {
+      if (action === 'remote.device.revoke') {
         mockStatus = { ...mockStatus, devices: [], activeDeviceCount: 0, revokedDeviceCount: 1 };
         return mockStatus;
       }
-      if (action === 'remote.diagnostics.run' || action === 'runRemoteDiagnostics') {
+      if (action === 'remote.diagnostics.run') {
         return { ok: true, items: [], binaries: { cloudflared: true, tailscale: false } };
       }
       return { ok: false };
@@ -410,7 +385,7 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
       flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone }),
     });
     assert.equal(handledPair, true);
-    assert.ok(rpcCalls.at(-1).action === 'remote.pairing.create' || rpcCalls.at(-1).action === 'createRemotePairing');
+    assert.ok(rpcCalls.at(-1).action === 'remote.pairing.create');
     assert.equal(root.querySelector('.agy-ms-remote-qr-box svg') !== null, true, 'should render local QR SVG inside box');
     assert.ok(root.textContent.includes('AABBCCDDEEFF0011'));
 
@@ -537,74 +512,49 @@ test('Android APK custom UA tag defaults to disabled and honors Settings config 
   }
 });
 
-test('pure migration merges legacy UI preferences, applies the default once and strips retired fields', () => {
-  const studioPrefs = Object.freeze({ schema: 1, orchestrator3dStyle: 'c-spark', effortMotion: 'fast', obsolete: true });
-  const uiPrefs = Object.freeze({
-    modules: Object.freeze({ i18n: true, claudeUxStepUnfold: false, customJs: false, invalid: true }),
-    cjkFontScale: '94.5%',
-    uiState: Object.freeze({ unifiedRecentCollapsed: false, recentCollapsed: 'true', invalid: true }),
-    updatedAt: 12345,
-  });
-  const { prefs, report } = migratePrefsToV3({ studioPrefs, uiPrefs });
-  assert.equal(prefs.schema, 3);
-  assert.equal(prefs.schemaVersion, 3);
-  assert.deepEqual(prefs.uiModules, { ...DEFAULT_STUDIO_PREFS.uiModules, i18n: true, customJs: false });
-  assert.equal(prefs.cjkFontScale, '94.5');
-  assert.deepEqual(prefs.uiState, { unifiedRecentCollapsed: false });
-  assert.equal(prefs.orchestrator3dStyle, 'helix');
-  assert.equal(prefs.modelEffortPicker, true);
-  for (const key of ['effortMotion', 'obsolete', 'stepUnfoldDefaultMigrated']) assert.equal(Object.hasOwn(prefs, key), false);
-  assert.deepEqual(report, [
-    'schema_upgraded', 'ui_prefs_merged', 'step_unfold_default_applied', 'effort_motion_removed', 'orchestrator_style_normalized',
-  ]);
-  const explicit = migratePrefsToV3({ studioPrefs, uiPrefs: { ...uiPrefs, stepUnfoldDefaultMigrated: true } }).prefs;
-  assert.equal(explicit.uiModules.claudeUxStepUnfold, false);
-  const rerun = migratePrefsToV3({ studioPrefs: explicit, uiPrefs });
-  assert.equal(rerun.prefs, explicit);
-  assert.deepEqual(rerun.report, []);
+test('only studio-prefs.json supplies preferences and only daemon options gate injection', async (t) => {
+  const paths = prefsPaths(t);
+  const config = path.join(paths.dir, 'user', 'config.json');
+  const options = path.join(paths.dir, 'daemon-options.json');
+  fs.mkdirSync(path.dirname(config));
+  const unrelated = JSON.stringify({ enabled: false, modules: { i18n: true }, cjkFontScale: '100', updatedAt: Date.now() + 60000 });
+  for (const file of [paths.uiPrefsFile, config]) fs.writeFileSync(file, unrelated);
+
+  const fresh = loadStudioPrefs(paths);
+  assert.equal(fresh.schemaVersion, 3);
+  assert.equal(fresh.freshDiskDefault, true);
+  assert.equal(fresh.enabled, true);
+  assert.deepEqual(fresh.uiModules, DEFAULT_STUDIO_PREFS.uiModules);
+  assert.equal(fresh.cjkFontScale, '95');
+  assert.equal(fs.existsSync(paths.studioPrefsFile), false);
+
+  const first = await saveStudioPrefsAsync({ motionLevel: 'off', syncedConfigSha: 'ignored', syncedConfigModules: {} }, paths);
+  assert.equal(first.ok, true);
+  assert.equal(first.prefs.installEpoch, fresh.installEpoch);
+  assert.equal((await saveUiPrefsAsync({ modules: { customCss: false }, cjkFontScale: '94.5' }, paths)).ok, true);
+  const future = new Date(Date.now() + 60000);
+  fs.utimesSync(config, future, future);
+  const disk = JSON.parse(fs.readFileSync(paths.studioPrefsFile, 'utf8'));
+  assert.deepEqual(loadStudioPrefs(paths), disk);
+  assert.equal('syncedConfigSha' in disk, false);
+  assert.equal('syncedConfigModules' in disk, false);
+  assert.equal('freshDiskDefault' in disk, false);
+  assert.equal(disk.motionLevel, 'off');
+  assert.equal(disk.uiModules.i18n, false);
+  assert.equal(disk.cjkFontScale, '94.5');
+  assert.equal(inspectEffectiveConfig(paths).enabled, true);
+  for (const gate of [{ paused: true }, { safeMode: { active: true } }]) {
+    fs.writeFileSync(options, JSON.stringify(gate));
+    const effective = inspectEffectiveConfig(paths);
+    assert.equal(effective.enabled, false);
+    assert.equal(effective.configEnabled, true);
+    assert.equal(effective.effectiveModules.customCss, false);
+    assert.equal(saveStudioPrefs({ enabled: true }, paths).ok, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(options, 'utf8')), gate);
+  }
+  for (const file of [paths.uiPrefsFile, config]) assert.equal(fs.readFileSync(file, 'utf8'), unrelated);
+  assert.equal(fs.readdirSync(paths.dir).filter((name) => name.startsWith('ui-prefs.')).length, 1);
 });
-
-for (const phase of ['after backup', 'after v3 write']) {
-  test(`disk migration resumes ${phase} with the saved UI choices intact`, (t) => {
-    const paths = prefsPaths(t);
-    const { studioPrefsFile, uiPrefsFile } = paths;
-    const backup = `${uiPrefsFile}.v2.bak`;
-    const migrated = `${uiPrefsFile}.migrated-v3`;
-    const legacy = writeLegacyPrefs(paths);
-    const realRename = fs.renameSync;
-    const crash = new Error('simulated interruption');
-    const rename = t.mock.method(fs, 'renameSync', (from, to) => {
-      if (to === studioPrefsFile || to === migrated) {
-        assert.equal(fs.readFileSync(backup, 'utf8'), legacy);
-        if (phase === 'after backup' && to === studioPrefsFile) throw crash;
-        if (to === migrated) {
-          assertLegacyChoices(JSON.parse(fs.readFileSync(studioPrefsFile, 'utf8')));
-          throw crash;
-        }
-      }
-      realRename(from, to);
-    });
-    assert.throws(() => loadStudioPrefs(paths), (err) => err === crash);
-    rename.mock.restore();
-    assert.equal(fs.readFileSync(uiPrefsFile, 'utf8'), legacy);
-    assert.equal(fs.readFileSync(backup, 'utf8'), legacy);
-    assert.equal(fs.existsSync(migrated), false);
-
-    if (phase === 'after v3 write') {
-      const v3 = fs.readFileSync(studioPrefsFile, 'utf8');
-      fs.writeFileSync(uiPrefsFile, JSON.stringify({ modules: { claudeUxStepUnfold: true }, cjkFontScale: '100' }));
-      assertLegacyChoices(loadStudioPrefs(paths));
-      assert.equal(fs.readFileSync(studioPrefsFile, 'utf8'), v3);
-      assert.equal(fs.existsSync(uiPrefsFile), true);
-    } else {
-      assert.equal(JSON.parse(fs.readFileSync(studioPrefsFile, 'utf8')).schema, 2);
-      assertLegacyChoices(loadStudioPrefs(paths));
-      assert.equal(fs.readFileSync(migrated, 'utf8'), legacy);
-      assert.equal(fs.existsSync(uiPrefsFile), false);
-    }
-    assert.equal(fs.readFileSync(backup, 'utf8'), legacy);
-  });
-}
 
 test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and Remote readers', (t) => {
   const paths = prefsPaths(t);
@@ -623,7 +573,7 @@ test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and
   assert.ok(next.updatedAt > first.updatedAt);
   assert.equal(next.modules.claudeUxCodeFold, false);
   assert.equal(next.modules.i18n, true);
-  assert.equal(next.modules.claudeUxProjects, false);
+  assert.equal(next.modules.claudeUxProjects, true);
   assert.equal(Object.hasOwn(next.modules, 'invalid'), false);
   assert.equal(next.cjkFontScale, '100');
   assert.deepEqual(next.uiState, { recentCollapsed: true, unifiedRecentCollapsed: false });
@@ -633,7 +583,7 @@ test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and
   assert.equal(persisted.motionLevel, 'off');
   assert.equal(persisted.updatedAt, studio.prefs.updatedAt);
   assert.deepEqual(persisted.uiModules, next.modules);
-  assert.equal(readRemoteStudioPrefs(paths).desktopSidebarListStyle, 'flat');
+  assert.equal(readRemoteStudioPrefs({ stateDir: paths.dir }).desktopSidebarListStyle, 'flat');
 
   const bundleUrl = new URL('../../core/daemon/prefs-bundle.mjs', import.meta.url).href;
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
@@ -645,6 +595,7 @@ test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and
     encoding: 'utf8',
   });
   for (const config of JSON.parse(output)) {
+    assert.equal(config.modules.claudeUxProjects, true);
     assert.equal(config.modules.claudeUxCodeFold, false);
     assert.equal(config.modules.claudeUxHideSidebarProjects, true);
     assert.equal(config.cjkFontScale, '100');
@@ -652,12 +603,12 @@ test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and
   }
 });
 
-test('older Remote and Android preference payloads can carry retired keys', (t) => {
+test('Remote reads sanitized v3 fields and drops unknown keys', (t) => {
   const paths = prefsPaths(t);
   for (const style of ['c-spark', 'nebula', 'beam', 'orb', 'c-matrix', 'c-louver']) {
     const { ok, prefs } = saveStudioPrefs({
       replace: true,
-      prefs: { schema: 2, effortMotion: 'fast', orchestrator3dStyle: style, showEffortBar: false },
+      prefs: { schemaVersion: 3, effortMotion: 'fast', orchestrator3dStyle: style, showEffortBar: false },
     }, paths);
     assert.equal(ok, true);
     assert.equal(prefs.orchestrator3dStyle, 'helix');
@@ -666,7 +617,7 @@ test('older Remote and Android preference payloads can carry retired keys', (t) 
   }
 });
 
-test('stale Studio replace snapshot never overwrites newer UI preferences, and read-only load does not migrate disk', (t) => {
+test('stale Studio replace snapshot never overwrites newer UI preferences', (t) => {
   const paths = prefsPaths(t);
   saveStudioPrefs({ showEffortBar: true, updatedAt: 1000 }, paths);
   const uiRes = saveUiPrefs({ modules: { claudeUxProjects: false }, cjkFontScale: '100', updatedAt: 5000 }, paths);
@@ -683,30 +634,7 @@ test('stale Studio replace snapshot never overwrites newer UI preferences, and r
   assert.equal(rep.prefs.uiModules.claudeUxProjects, false);
   assert.equal(rep.prefs.cjkFontScale, '100');
 
-  // Read-only loadStudioPrefs({ migrate: false }) leaves legacy ui-prefs.json untouched on disk
-  const roPaths = prefsPaths(t);
-  fs.writeFileSync(roPaths.uiPrefsFile, JSON.stringify({ modules: { i18n: true }, cjkFontScale: '95', updatedAt: 100 }), 'utf8');
-  const roPrefs = loadStudioPrefs({ ...roPaths, migrate: false });
-  assert.equal(roPrefs.uiModules.i18n, true);
-  assert.equal(fs.existsSync(roPaths.uiPrefsFile), true, 'migrate:false must not rename ui-prefs.json');
-  assert.equal(fs.existsSync(`${roPaths.uiPrefsFile}.v2.bak`), false);
-});
-
-test('manual newer user/config.json wins over stale ui-prefs.json during v3 migration', (t) => {
-  const paths = prefsPaths(t);
-  const userConfigFile = path.join(paths.dir, 'user', 'config.json');
-  fs.mkdirSync(path.dirname(userConfigFile), { recursive: true });
-  fs.writeFileSync(paths.uiPrefsFile, JSON.stringify({
-    modules: { claudeUxProjects: true },
-    updatedAt: 1000,
-  }), 'utf8');
-  fs.writeFileSync(userConfigFile, JSON.stringify({
-    modules: { claudeUxProjects: false },
-  }), 'utf8');
-  const future = new Date(Date.now() + 60_000);
-  fs.utimesSync(userConfigFile, future, future);
-  const migrated = loadStudioPrefs({ ...paths, userConfigFile });
-  assert.equal(migrated.uiModules.claudeUxProjects, false);
+  assert.deepEqual(loadStudioPrefs(paths), rep.prefs);
 });
 
 test('Remote pairing epoch fencing, scoped revocation, and config/toggle invalidation work end-to-end on disk', async (t) => {

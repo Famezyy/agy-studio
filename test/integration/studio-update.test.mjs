@@ -547,7 +547,6 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
       archiveName: 'agy-studio-v1.7.0-macos.tar.gz',
       archiveUrl,
       sha256Url: shaUrl,
-      preserveNoRules: true,
       plistPath: path.join(tmp, 'nonexistent.plist'),
       pidFile: path.join(stateDir, 'daemon.pid'),
       statusFile,
@@ -592,7 +591,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     assert.equal(installAttempt, 2, 'rollback should re-run install on restored 1.6.0 tree');
     assert.equal(JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version, '1.6.0');
 
-    // 3. Happy path -> upgrades to 1.7.0, passes MAGA_USE_PREBUILT=1 & --no-rules
+    // 3. Happy path -> upgrades to 1.7.0, passes MAGA_USE_PREBUILT=1 and reads live prefs
     const okRes = await workerMod.runUpdateJob(baseJob, {
       fetchImpl: mockFetch,
       execFileSyncFn: execOk,
@@ -604,7 +603,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     const installCall = recordedCalls.find((c) => c.bin === process.execPath && c.args[1] === 'install');
     assert.ok(installCall);
     assert.equal(installCall.env.MAGA_USE_PREBUILT, '1');
-    assert.ok(installCall.args.includes('--no-rules'));
+    assert.equal(installCall.args.some((arg) => ['--no-rules', '--with-rules'].includes(arg)), false);
     assert.equal(fs.existsSync(path.join(tmp, `.agy-studio-bak-job-ok`)), false);
 
     // 4. Windows prebuilt flow (tar.exe -> .NET ZipFile::ExtractToDirectory fallback, stopSignalFile + schtasks /End)
@@ -708,7 +707,6 @@ test('update-worker git-stable & git-edge flows: conditional npm ci, fast-forwar
         fromVersion: '1.6.0',
         toVersion: '1.7.0',
         targetTag: 'v1.7.0',
-        preserveNoRules: false,
         statusFile,
       },
       { execFileSyncFn: execWrapper }
@@ -962,8 +960,8 @@ test('startStudioUpdate enforces single-flight lock, defers fastIoRulesEnabled t
     assert.equal(spawned[0].opts.detached, true);
     assert.equal(fs.existsSync(spawned[0].args[0]), true, 'worker copied to tmpDir');
     const jobJson = JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
-    assert.equal(jobJson.preserveNoRules, false);
-    assert.equal(jobJson.preserveWithRules, false);
+    assert.equal('preserveNoRules' in jobJson, false);
+    assert.equal('preserveWithRules' in jobJson, false);
     assert.equal(jobJson.toVersion, '1.7.0');
 
     // Second concurrent call -> single-flight lock rejects
@@ -1045,7 +1043,7 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
     let pollTick = 0;
     const toasts = [];
     const mockRpc = async (action) => {
-      if (action === 'studio.update.start' || action === 'startStudioUpdate') {
+      if (action === 'studio.update.start') {
         return {
           ok: true,
           started: true,
@@ -1053,7 +1051,7 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
           status: { inProgress: true, phase: 'restarting', installMode: 'prebuilt', fromVersion: '1.6.0', toVersion: '1.7.0' },
         };
       }
-      if (action === 'studio.update.get' || action === 'getStudioUpdateStatus') {
+      if (action === 'studio.update.get') {
         pollTick += 1;
         if (pollTick <= 2) return null; // Simulate 2 transient daemon restart disconnects
         return {
@@ -1334,7 +1332,7 @@ test('hashLockfileDeps ignores root package version bumps while detecting real d
   }
 });
 
-test('startStudioUpdate emits preserveWithRules/preserveNoRules=false so live studio-prefs.json wins at install time', async () => {
+test('startStudioUpdate omits rule overrides so live studio-prefs.json wins at install time', async () => {
   serviceMod.clearUpdateCheckCache();
   const tmp = makeTempDir('maga-upd-fastio-');
   const homeDir = path.join(tmp, 'home');
@@ -1381,26 +1379,17 @@ test('startStudioUpdate emits preserveWithRules/preserveNoRules=false so live st
     // Never snapshot fastIoRulesEnabled into CLI override flags across absent, explicit true, or explicit false;
     // update-worker invokes plain `studio/cli.mjs install` so mid-download Settings edits survive.
     const absentJob = await runStart(200000, path.join(stateDir, 'absent'));
-    assert.equal(absentJob.preserveWithRules, false);
-    assert.equal(absentJob.preserveNoRules, false);
+    assert.equal('preserveWithRules' in absentJob, false);
+    assert.equal('preserveNoRules' in absentJob, false);
 
     const enabledJob = await runStart(210000, path.join(stateDir, 'enabled'), { fastIoRulesEnabled: true });
-    assert.equal(enabledJob.preserveWithRules, false);
-    assert.equal(enabledJob.preserveNoRules, false);
+    assert.equal('preserveWithRules' in enabledJob, false);
+    assert.equal('preserveNoRules' in enabledJob, false);
 
-    const fastIoDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'maga-fast-io');
-    fs.mkdirSync(path.join(fastIoDir, 'rules'), { recursive: true });
-    fs.writeFileSync(path.join(fastIoDir, 'plugin.json'), '{"name":"maga-fast-io"}\n', 'utf8');
-    fs.writeFileSync(path.join(fastIoDir, 'rules', 'AGENTS.md'), '# fast-io\n', 'utf8');
-    fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# P\n<!-- BEGIN agy-fast-io-pruned -->\nold\n<!-- END agy-fast-io-pruned -->\n', 'utf8');
     const disabledJob = await runStart(220000, path.join(stateDir, 'disabled'), { fastIoRulesEnabled: false });
-    assert.equal(disabledJob.preserveNoRules, false);
-    assert.equal(disabledJob.preserveWithRules, false);
+    assert.equal('preserveNoRules' in disabledJob, false);
+    assert.equal('preserveWithRules' in disabledJob, false);
 
-    // Verify update-worker still keeps legacy --with-rules / --no-rules flag support for old job files
-    const workerSrc = fs.readFileSync(path.join(REPO, 'studio', 'daemon', 'update-worker.mjs'), 'utf8');
-    assert.match(workerSrc, /if\s*\(job\.preserveWithRules\)\s*args\.push\('--with-rules'\)/);
-    assert.match(workerSrc, /else\s+if\s*\(job\.preserveNoRules\)\s*args\.push\('--no-rules'\)/);
   } finally {
     serviceMod.clearUpdateCheckCache();
     fs.rmSync(tmp, { recursive: true, force: true });

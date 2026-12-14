@@ -19,9 +19,7 @@ const CDP_ENV_KEYS = [
   'USERPROFILE',
   'APPDATA',
   'LOCALAPPDATA',
-  'CLAUDE_UX_NO_CDP',
   'ANTI_CLAUDE_NO_CDP',
-  'CLAUDE_UX_CDP_TIMEOUT_MS',
   'ANTI_CLAUDE_CDP_TIMEOUT_MS',
 ];
 const savedCdpEnv = new Map(CDP_ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -30,10 +28,8 @@ process.env.HOME = cdpHome;
 process.env.USERPROFILE = cdpHome;
 process.env.APPDATA = path.join(cdpHome, 'AppData', 'Roaming');
 process.env.LOCALAPPDATA = path.join(cdpHome, 'AppData', 'Local');
-delete process.env.CLAUDE_UX_NO_CDP;
 delete process.env.ANTI_CLAUDE_NO_CDP;
-delete process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS;
-process.env.CLAUDE_UX_CDP_TIMEOUT_MS = '150';
+process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS = '150';
 
 let DatabaseSync = null;
 try {

@@ -259,7 +259,7 @@ test('fleet-service syncs all maga-fleet files atomically, prunes stale files & 
     fs.mkdirSync(path.dirname(stale), { recursive: true });
     fs.writeFileSync(stale, 'stale\n', 'utf8');
 
-    const synced = await handleFleetRpc('syncFleetPlugin', {}, { pluginsDir: dirs.pluginsDir });
+    const synced = await handleFleetRpc('fleet.plugin.sync', {}, { pluginsDir: dirs.pluginsDir });
     assert.equal(synced.ok, true);
     assert.equal(synced.installed, true);
     assert.equal(fs.existsSync(stale), false, 'stale agent file must be pruned');

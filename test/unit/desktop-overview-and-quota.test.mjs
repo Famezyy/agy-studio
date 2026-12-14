@@ -253,15 +253,15 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
   };
   let savedScheduledPayload = null;
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'project.context.read' || action === 'readContext') return projCtx;
-    if (action === 'project.task.save' || action === 'saveScheduledTask') {
+    if (action === 'project.context.list') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
+    if (action === 'project.context.read') return projCtx;
+    if (action === 'project.task.save') {
       savedScheduledPayload = payload;
       const saved = Object.assign({}, payload.task, { id: 'sched-new' });
       projCtx.scheduledTasks = projCtx.scheduledTasks.concat([saved]);
       return projCtx;
     }
-    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
+    if (action === 'studio.uiPrefs.save') return { ok: true };
     return { ok: false };
   };
   window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
@@ -557,7 +557,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   doc.querySelector('.bg-sidebar').__reactFiber$s = { memoizedProps: { sidebarStore: mockStore }, return: null };
 
   window.__agProjectCall = async (action) => {
-    if (action === 'studio.overview.get' || action === 'getOverviewSnapshot') {
+    if (action === 'studio.overview.get') {
       return {
         ok: true,
         workspace: { dirPath: projDir, name: 'DemoProj', git: { branch: 'main', added: 12, deleted: 3, changedFiles: 2 } },
