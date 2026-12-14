@@ -519,7 +519,7 @@ export function createCodexController({
     const c = cx(), tid = sel();
     return attachDraftFiles({
       files, canWrite: canEdit(), getText: () => c.draftText, getMedia: () => c.draftMedia, setMedia: (next) => { c.draftMedia = next; },
-      maxAttachments: getMaxAttachments(), wsClient: getWsClient(), cascadeId: tid, provider: 'codex', isTargetActive: () => sel() === tid,
+      maxAttachments: getMaxAttachments(), wsClient: getWsClient(), cascadeId: tid, provider: 'codex', isTargetActive: () => isCodex() && sel() === tid,
       formatError: formatCodexErr, setActionError: (m) => { state.actionError = m; }, setActionNotice, syncComposer: syncComposerControls,
       onDraftPresenceChanged: () => { if (isCodex()) renderSidebarList(); }, uploadPrefix: 'cup', uploadNoticePrefix: '已上传 Codex 附件',
     });

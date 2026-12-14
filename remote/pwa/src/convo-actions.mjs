@@ -51,7 +51,7 @@ export function createConvoActionHandlers({
       maxAttachments: state.maxAttachments,
       wsClient: getWsClient(),
       cascadeId: targetCid,
-      isTargetActive: () => state.selectedId === targetCid,
+      isTargetActive: () => getActiveEngine?.() !== 'codex' && state.selectedId === targetCid,
       onMutated: () => { state.draftIdempotencyKey = createIdempotencyKey(); },
       formatError: formatWriteError,
       setActionError: (m) => { state.actionError = m; },
@@ -304,12 +304,12 @@ export function createConvoActionHandlers({
     }
   }
 
-  async function runQueueMutation({ cascadeId, needTurbo = false, requireId = true, item, ids, exec, fallbackList, noticeFn, refreshSnap = false }) {
+  async function runQueueMutation({ cascadeId, needTurbo = false, requireId = true, silentGuard = false, item, ids, exec, fallbackList, noticeFn, refreshSnap = false }) {
     const ws = getWsClient();
     const cid = String(cascadeId || state.selectedId || '').trim();
     const messageId = requireId ? String(item?.id || '').trim() : '';
     if (!ws || !cid || !canSteer() || (requireId && !messageId) || (ids && !ids.length)) {
-      if (ids && !requireId) return;
+      if (silentGuard) return;
       throw new Error(DISCONNECT_OR_RO_ERR);
     }
     const confirmed = needTurbo ? checkTurboConfirmed({ throwOnFail: true }) : false;
@@ -345,7 +345,7 @@ export function createConvoActionHandlers({
   const handleReorderQueuedMessages = (cascadeId, messageIds, orderedList = null) => {
     const ids = Array.isArray(messageIds) ? messageIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
     return runQueueMutation({
-      cascadeId, requireId: false, ids,
+      cascadeId, requireId: false, silentGuard: true, ids,
       exec: (ws, cid) => ws.reorderQueuedMessages(cid, ids),
       fallbackList: () => (Array.isArray(orderedList) ? orderedList : null),
       noticeFn: '队列顺序已更新',
@@ -362,7 +362,6 @@ export function createConvoActionHandlers({
 
   const handleMergeSendQueuedMessages = (cascadeId, pickedItems, _mergedText = '', textOverrides = null) => {
     const ids = Array.isArray(pickedItems) ? pickedItems.map((it) => String(it?.id || '').trim()).filter(Boolean) : [];
-    if (!ids.length) return Promise.reject(new Error(DISCONNECT_OR_RO_ERR));
     const idSet = new Set(ids);
     return runQueueMutation({
       cascadeId, requireId: false, ids, needTurbo: true, refreshSnap: true,

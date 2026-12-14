@@ -195,16 +195,25 @@ export async function attachDraftFiles({
   const hasDraft = () => Boolean(String(getText() || '').trim()) || getMedia().length > 0;
   const prevHas = hasDraft();
   for (const file of list) {
+    if (!isTargetActive()) break;
     if (getMedia().length >= maxAtt) {
       setActionError(`单次最多附带 ${maxAtt} 个附件`);
       break;
     }
     if (isInlineImageFile(file)) {
       try {
-        setMedia(getMedia().concat(await compressImageFile(file)));
+        const compressed = await compressImageFile(file);
+        if (!isTargetActive()) break;
+        const curMedia = getMedia();
+        if (curMedia.length >= maxAtt) {
+          setActionError(`单次最多附带 ${maxAtt} 个附件`);
+          break;
+        }
+        setMedia(curMedia.concat(compressed));
         onMutated?.();
         setActionError('');
       } catch (err) {
+        if (!isTargetActive()) break;
         setActionError(formatError(err));
       }
       syncComposer();
@@ -230,24 +239,23 @@ export async function attachDraftFiles({
         file,
         ...(provider ? { provider } : {}),
       });
-      if (isTargetActive()) {
-        setMedia(getMedia().map((m) => (m.id === tempId ? up : m)));
-        onMutated?.();
-        setActionNotice(`${uploadNoticePrefix} ${up.name}`);
-      }
+      if (!isTargetActive()) break;
+      setMedia(getMedia().map((m) => (m.id === tempId ? up : m)));
+      onMutated?.();
+      setActionNotice(`${uploadNoticePrefix} ${up.name}`);
     } catch (err) {
-      if (isTargetActive()) {
-        setMedia(getMedia().filter((m) => m.id !== tempId));
-        const code = String(err?.message || err?.code || 'upload_failed');
-        setActionError(
-          !provider && (code === 'file_too_large_25mb' || code === 'invalid_upload_size' || code === 'file_too_large')
-            ? '单个文件不能超过 25 MB'
-            : formatError(err)
-        );
-      }
+      if (!isTargetActive()) break;
+      setMedia(getMedia().filter((m) => m.id !== tempId));
+      const code = String(err?.message || err?.code || 'upload_failed');
+      setActionError(
+        !provider && (code === 'file_too_large_25mb' || code === 'invalid_upload_size' || code === 'file_too_large')
+          ? '单个文件不能超过 25 MB'
+          : formatError(err)
+      );
     }
     syncComposer();
   }
+  if (!isTargetActive()) return;
   syncComposer();
   if (prevHas !== hasDraft()) onDraftPresenceChanged?.();
 }

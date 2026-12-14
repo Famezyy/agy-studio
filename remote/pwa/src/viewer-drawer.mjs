@@ -184,7 +184,7 @@ function renderGitTab(viewer, { projects = [], onRefreshGit, onSelectProjectGit,
 
   if (viewer.diffTarget) {
     const dt = viewer.diffTarget;
-    body.appendChild(div('rc-viewer-subhead', btnSm('', '‹ 返回列表', () => onBackToGitList?.()), span('rc-mono rc-viewer-filepath', dt.commitHash ? `${dt.commitHash.slice(0, 7)} · ${dt.filePath}` : dt.filePath), diffWrapBtn(viewer, onToggleDiffWrap)));
+    body.appendChild(div('rc-viewer-subhead', btnSm('', '‹ 返回列表', () => onBackToGitList?.()), span('rc-mono rc-viewer-filepath', dt.commitHash ? `${dt.commitHash.slice(0, 7)} · ${dt.filePath}` : dt.filePath), !viewer.diffLoading && !viewer.diffError ? diffWrapBtn(viewer, onToggleDiffWrap) : null));
     if (viewer.diffLoading) return body.appendChild(div('rc-empty', '正在加载单文件 Diff…')), body;
     if (viewer.diffError) return body.appendChild(div('rc-error-banner', viewer.diffError)), body;
     if (viewer.diffResult?.truncated) body.appendChild(div('rc-viewer-warn', 'Diff 超过 64 KB 上限，已截断显示。'));
