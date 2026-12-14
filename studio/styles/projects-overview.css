@@ -1,142 +1,67 @@
-/* ============================================================================
- * Projects Overview Cards — Elevated Surface, Avatar Tones, 5-Tier Token Heat & Live KPIs
- * Zero parent-selector pseudo-classes (Invariant I3).
- * ============================================================================ */
-
+/* Projects Overview Cards — Elevated Surface, Avatar Tones, 5-Tier Token Heat & Live KPIs
+ * Zero parent-selector pseudo-classes (Invariant I3). */
 @keyframes agProjPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.84);
-  }
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
 }
-
-#ag-claude-projects-view .ag-proj-heading-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
+#ag-claude-projects-view .ag-proj-heading-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 #ag-claude-projects-view .ag-proj-summary {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: #73726C;
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  font-size: 12px; line-height: 1.4; color: var(--agy-caption);
 }
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-summary {
-  color: #9A9994;
-}
-
 #ag-claude-projects-view .ag-proj-summary-stat,
 #ag-claude-projects-view .ag-proj-summary-pill,
 #ag-claude-projects-view .ag-proj-summary-usage {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
+  border-radius: var(--agy-radius-pill); font-size: 11.5px; font-weight: 500; line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
-
 #ag-claude-projects-view .ag-proj-summary-stat {
-  background-color: rgba(31, 30, 29, 0.045);
-  border: 1px solid rgba(31, 30, 29, 0.06);
-  color: #575652;
+  background-color: rgba(31, 30, 29, 0.045); border: 1px solid rgba(31, 30, 29, 0.06); color: #575652;
 }
-
 #ag-claude-projects-view .ag-proj-summary-pill[data-kind="pending"] {
-  background-color: rgba(217, 119, 6, 0.13);
-  border: 1px solid rgba(217, 119, 6, 0.24);
-  color: #964204;
+  background-color: rgba(217, 119, 6, 0.13); border: 1px solid rgba(217, 119, 6, 0.24); color: #964204;
 }
-
 #ag-claude-projects-view .ag-proj-summary-pill[data-kind="running"] {
-  background-color: rgba(47, 117, 195, 0.12);
-  border: 1px solid rgba(47, 117, 195, 0.22);
-  color: #1D5AA8;
+  background-color: rgba(47, 117, 195, 0.12); border: 1px solid rgba(47, 117, 195, 0.22); color: #1D5AA8;
 }
-
 #ag-claude-projects-view .ag-proj-summary-usage {
   background: linear-gradient(135deg, rgba(124, 92, 230, 0.11), rgba(47, 117, 195, 0.1));
-  border: 1px solid rgba(124, 92, 230, 0.22);
-  color: #5B3CC4;
-  font-weight: 600;
+  border: 1px solid rgba(124, 92, 230, 0.22); color: #5B3CC4; font-weight: 600;
 }
-
-#ag-claude-projects-view .ag-proj-summary-usage[hidden] {
-  display: none !important;
-}
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-summary-stat {
-  background-color: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: #B8B7B1;
+  background-color: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.08); color: #B8B7B1;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-summary-pill[data-kind="pending"] {
-  background-color: rgba(251, 191, 36, 0.15);
-  border-color: rgba(251, 191, 36, 0.28);
-  color: #FBBF24;
+  background-color: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.28); color: #FBBF24;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-summary-pill[data-kind="running"] {
-  background-color: rgba(96, 165, 250, 0.16);
-  border-color: rgba(96, 165, 250, 0.28);
-  color: #7BB7F8;
+  background-color: rgba(96, 165, 250, 0.16); border-color: rgba(96, 165, 250, 0.28); color: #7BB7F8;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-summary-usage {
   background: linear-gradient(135deg, rgba(167, 139, 250, 0.16), rgba(96, 165, 250, 0.14));
-  border-color: rgba(167, 139, 250, 0.3);
-  color: #C4B5FD;
+  border-color: rgba(167, 139, 250, 0.3); color: #C4B5FD;
 }
 
 /* Elevated grid cards */
-#ag-claude-projects-view .ag-proj-grid {
-  gap: 16px;
-}
-
+#ag-claude-projects-view .ag-proj-grid { gap: 16px; }
 #ag-claude-projects-view .ag-proj-card {
-  position: relative;
-  overflow: hidden;
-  min-height: 138px;
-  gap: 11px;
-  padding: 16px 18px 15px;
-  border-radius: 15px;
-  background-color: #FFFFFF;
-  background-image: none;
+  position: relative; overflow: hidden; min-height: 138px; gap: 11px;
+  padding: 16px 18px 15px; border-radius: 15px; background-color: var(--agy-panel); background-image: none;
   border: 1px solid rgba(31, 30, 29, 0.09);
   box-shadow: 0 1px 2px rgba(31, 30, 29, 0.045), 0 4px 12px rgba(31, 30, 29, 0.03);
   transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
-
 #ag-claude-projects-view .ag-proj-card:hover {
-  transform: translateY(-2px);
-  background-color: #FFFFFF;
-  border-color: rgba(31, 30, 29, 0.18);
+  transform: translateY(-2px); background-color: #FFFFFF; border-color: rgba(31, 30, 29, 0.18);
   box-shadow: 0 4px 10px rgba(31, 30, 29, 0.06), 0 12px 26px rgba(31, 30, 29, 0.065);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card {
-  background-color: #2A2A28;
   border-color: rgba(255, 255, 255, 0.095);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 8px 20px rgba(0, 0, 0, 0.16);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card:hover {
-  background-color: #30302D;
-  border-color: rgba(255, 255, 255, 0.19);
+  background-color: #30302D; border-color: rgba(255, 255, 255, 0.19);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
 }
 
@@ -145,438 +70,239 @@
   background-image: radial-gradient(240px circle at 100% 0%, rgba(59, 130, 246, 0.095), transparent 68%);
   border-color: rgba(59, 130, 246, 0.2);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="heavy"] {
   background-image: radial-gradient(260px circle at 100% 0%, rgba(217, 119, 6, 0.115), transparent 68%);
   border-color: rgba(217, 119, 6, 0.24);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="flagship"] {
-  background-image:
-    radial-gradient(290px circle at 100% 0%, rgba(124, 92, 230, 0.15), transparent 68%),
-    radial-gradient(190px circle at 0% 100%, rgba(217, 119, 6, 0.08), transparent 65%);
+  background-image: radial-gradient(290px circle at 100% 0%, rgba(124, 92, 230, 0.15), transparent 68%), radial-gradient(190px circle at 0% 100%, rgba(217, 119, 6, 0.08), transparent 65%);
   border-color: rgba(124, 92, 230, 0.3);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-usage-tier="mid"] {
   background-image: radial-gradient(240px circle at 100% 0%, rgba(96, 165, 250, 0.13), transparent 68%);
   border-color: rgba(96, 165, 250, 0.26);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-usage-tier="heavy"] {
   background-image: radial-gradient(260px circle at 100% 0%, rgba(251, 191, 36, 0.14), transparent 68%);
   border-color: rgba(251, 191, 36, 0.28);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-usage-tier="flagship"] {
-  background-image:
-    radial-gradient(290px circle at 100% 0%, rgba(167, 139, 250, 0.2), transparent 68%),
-    radial-gradient(190px circle at 0% 100%, rgba(251, 191, 36, 0.1), transparent 65%);
+  background-image: radial-gradient(290px circle at 100% 0%, rgba(167, 139, 250, 0.2), transparent 68%), radial-gradient(190px circle at 0% 100%, rgba(251, 191, 36, 0.1), transparent 65%);
   border-color: rgba(167, 139, 250, 0.36);
 }
 
 /* Flagship top accent beam */
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="flagship"]::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, #7C5CE6, #3B82F6, #D97706);
+  content: ""; position: absolute; top: 0; left: 0;
+  right: 0; height: 3px; background: linear-gradient(90deg, #7C5CE6, #3B82F6, #D97706);
   pointer-events: none;
 }
 
 /* Operational status accents (vivid left stripe + empty state recess) */
 #ag-claude-projects-view .ag-proj-card[data-empty="true"] {
-  background-color: #F7F7F5;
-  background-image: none;
-  border-style: dashed;
-  border-color: rgba(31, 30, 29, 0.14);
-  box-shadow: none;
+  background-color: #F7F7F5; background-image: none; border-style: dashed;
+  border-color: rgba(31, 30, 29, 0.14); box-shadow: none;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-empty="true"] {
-  background-color: #222220;
-  border-color: rgba(255, 255, 255, 0.11);
+  background-color: #222220; border-color: rgba(255, 255, 255, 0.11);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-status="pending"] {
   border-color: rgba(217, 119, 6, 0.42);
   box-shadow: inset 3px 0 0 #D97706, 0 2px 10px rgba(217, 119, 6, 0.08);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-status="running"] {
   border-color: rgba(47, 117, 195, 0.42);
   box-shadow: inset 3px 0 0 #2F75C3, 0 2px 10px rgba(47, 117, 195, 0.08);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="pending"] {
   border-color: rgba(251, 191, 36, 0.42);
   box-shadow: inset 3px 0 0 #FBBF24, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="running"] {
   border-color: rgba(96, 165, 250, 0.42);
   box-shadow: inset 3px 0 0 #60A5FA, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 
 /* Header, Monogram Avatar & Title Cluster */
-#ag-claude-projects-view .ag-proj-card-head {
-  align-items: flex-start;
-  gap: 11px;
-}
-
+#ag-claude-projects-view .ag-proj-card-head { align-items: flex-start; gap: 11px; }
 #ag-claude-projects-view .ag-proj-card-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  user-select: none;
+  display: inline-flex; align-items: center; justify-content: center; width: 36px;
+  height: 36px; border-radius: 10px; font-size: 15px; font-weight: 600;
+  line-height: 1; flex-shrink: 0; border: 1px solid transparent; user-select: none;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="indigo"] {
   background: linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.07));
-  border-color: rgba(99, 102, 241, 0.24);
-  color: #4338CA;
+  border-color: rgba(99, 102, 241, 0.24); color: #4338CA;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="blue"] {
   background: linear-gradient(135deg, rgba(47, 117, 195, 0.16), rgba(59, 130, 246, 0.07));
-  border-color: rgba(47, 117, 195, 0.24);
-  color: #1D4ED8;
+  border-color: rgba(47, 117, 195, 0.24); color: #1D4ED8;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="teal"] {
   background: linear-gradient(135deg, rgba(13, 148, 136, 0.16), rgba(20, 184, 166, 0.07));
-  border-color: rgba(13, 148, 136, 0.24);
-  color: #0F6A62;
+  border-color: rgba(13, 148, 136, 0.24); color: #0F6A62;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="amber"] {
   background: linear-gradient(135deg, rgba(217, 119, 6, 0.16), rgba(245, 158, 11, 0.07));
-  border-color: rgba(217, 119, 6, 0.24);
-  color: #964204;
+  border-color: rgba(217, 119, 6, 0.24); color: #964204;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="rose"] {
   background: linear-gradient(135deg, rgba(225, 29, 72, 0.14), rgba(244, 63, 94, 0.06));
-  border-color: rgba(225, 29, 72, 0.22);
-  color: #B21038;
+  border-color: rgba(225, 29, 72, 0.22); color: #B21038;
 }
-
 #ag-claude-projects-view .ag-proj-card-avatar[data-tone="violet"] {
   background: linear-gradient(135deg, rgba(124, 92, 230, 0.16), rgba(139, 92, 246, 0.07));
-  border-color: rgba(124, 92, 230, 0.26);
-  color: #5B21B6;
+  border-color: rgba(124, 92, 230, 0.26); color: #5B21B6;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="indigo"] {
   background: linear-gradient(135deg, rgba(129, 140, 248, 0.22), rgba(99, 102, 241, 0.1));
-  border-color: rgba(129, 140, 248, 0.32);
-  color: #A5B4FC;
+  border-color: rgba(129, 140, 248, 0.32); color: #A5B4FC;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="blue"] {
   background: linear-gradient(135deg, rgba(96, 165, 250, 0.22), rgba(59, 130, 246, 0.1));
-  border-color: rgba(96, 165, 250, 0.32);
-  color: #93C5FD;
+  border-color: rgba(96, 165, 250, 0.32); color: #93C5FD;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="teal"] {
   background: linear-gradient(135deg, rgba(45, 212, 191, 0.2), rgba(20, 184, 166, 0.09));
-  border-color: rgba(45, 212, 191, 0.3);
-  color: #5EEAD4;
+  border-color: rgba(45, 212, 191, 0.3); color: #5EEAD4;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="amber"] {
   background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(245, 158, 11, 0.1));
-  border-color: rgba(251, 191, 36, 0.32);
-  color: #FCD34D;
+  border-color: rgba(251, 191, 36, 0.32); color: #FCD34D;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="rose"] {
   background: linear-gradient(135deg, rgba(251, 113, 133, 0.2), rgba(244, 63, 94, 0.09));
-  border-color: rgba(251, 113, 133, 0.3);
-  color: #FDA4AF;
+  border-color: rgba(251, 113, 133, 0.3); color: #FDA4AF;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-avatar[data-tone="violet"] {
   background: linear-gradient(135deg, rgba(167, 139, 250, 0.22), rgba(139, 92, 246, 0.1));
-  border-color: rgba(167, 139, 250, 0.34);
-  color: #DDD6FE;
+  border-color: rgba(167, 139, 250, 0.34); color: #DDD6FE;
 }
-
-#ag-claude-projects-view .ag-proj-card[data-empty="true"] .ag-proj-card-avatar {
-  opacity: 0.72;
-}
-
+#ag-claude-projects-view .ag-proj-card[data-empty="true"] .ag-proj-card-avatar { opacity: 0.72; }
 #ag-claude-projects-view .ag-proj-card-title-col {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1 1 0%;
+  display: flex; flex-direction: column; gap: 4px; flex: 1 1 0%;
   min-width: 0;
 }
-
-#ag-claude-projects-view .ag-proj-card-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
+#ag-claude-projects-view .ag-proj-card-title { font-size: 14.5px; font-weight: 600; line-height: 1.3; }
 #ag-claude-projects-view .ag-proj-card-subtags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
   min-width: 0;
 }
-
-#ag-claude-projects-view .ag-proj-card-head-r {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-#ag-claude-projects-view .ag-proj-card-more {
-  margin: 0;
-}
-
+#ag-claude-projects-view .ag-proj-card-head-r { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+#ag-claude-projects-view .ag-proj-card-more { margin: 0; }
 #ag-claude-projects-view .ag-proj-card-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.35;
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+  border-radius: var(--agy-radius-pill); font-size: 11px; font-weight: 500; line-height: 1.35;
   flex-shrink: 0;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] {
-  background-color: rgba(217, 119, 6, 0.13);
-  color: #964204;
+  background-color: rgba(217, 119, 6, 0.13); color: #964204;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="running"] {
-  background-color: rgba(47, 117, 195, 0.12);
-  color: #1D5AA8;
+  background-color: rgba(47, 117, 195, 0.12); color: #1D5AA8;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="unread"] {
-  background-color: rgba(31, 30, 29, 0.065);
-  color: #575652;
+  background-color: rgba(31, 30, 29, 0.065); color: #575652;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] {
-  background-color: rgba(251, 191, 36, 0.16);
-  color: #FBBF24;
+  background-color: rgba(251, 191, 36, 0.16); color: #FBBF24;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="running"] {
-  background-color: rgba(96, 165, 250, 0.16);
-  color: #7BB7F8;
+  background-color: rgba(96, 165, 250, 0.16); color: #7BB7F8;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="unread"] {
-  background-color: rgba(255, 255, 255, 0.09);
-  color: #D0CFC9;
+  background-color: rgba(255, 255, 255, 0.09); color: #D0CFC9;
 }
-
 #ag-claude-projects-view .ag-proj-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background-color: currentColor;
+  width: 6px; height: 6px; border-radius: var(--agy-radius-pill); background-color: currentColor;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot {
   animation: agProjPulse 1.8s ease-in-out infinite;
 }
 
 /* Recessed latest activity strip */
 #ag-claude-projects-view .ag-proj-card-latest-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background-color: rgba(31, 30, 29, 0.036);
-  min-width: 0;
+  display: flex; align-items: center; gap: 7px; padding: 6px 10px;
+  border-radius: 8px; background-color: rgba(31, 30, 29, 0.036); min-width: 0;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-latest-row {
   background-color: rgba(255, 255, 255, 0.045);
 }
-
 #ag-claude-projects-view .ag-proj-card-latest-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #8E8D88;
+  display: inline-flex; align-items: center; justify-content: center; color: #8E8D88;
   flex-shrink: 0;
 }
-
 #ag-claude-projects-view .ag-proj-card-latest {
-  font-size: 12.5px;
-  line-height: 1.4;
-  color: #4D4C48;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1;
+  font-size: 12.5px; line-height: 1.4; color: #4D4C48; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1;
 }
-
-#ag-claude-projects-view .ag-proj-card-latest.is-muted {
-  color: #5C5B56;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-latest {
-  color: #B6B5AF;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-latest.is-muted {
-  color: #AEADA6;
-}
-
+#ag-claude-projects-view .ag-proj-card-latest.is-muted { color: var(--agy-detail); }
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-latest { color: #B6B5AF; }
 #ag-claude-projects-view .ag-proj-card-chip {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background-color: rgba(31, 30, 29, 0.05);
-  color: #55544F;
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: 0.01em !important;
+  flex-shrink: 0; padding: 1px 5px; border-radius: 4px; background-color: rgba(31, 30, 29, 0.05);
+  color: #55544F; font-size: 10px; font-weight: 500; line-height: 1.4;
+  letter-spacing: 0.01em;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-chip {
-  background-color: rgba(255, 255, 255, 0.075);
-  color: #B8B7B0;
+  background-color: rgba(255, 255, 255, 0.075); color: #B8B7B0;
 }
 
 /* 5-tier token usage pills (now prominent in top-right cluster) */
 #ag-claude-projects-view .ag-proj-card-usage {
-  margin-left: 0;
-  padding: 3px 9px;
-  font-size: 12.5px;
-  font-weight: 600;
+  margin-left: 0; padding: 3px 9px; font-size: 12.5px; font-weight: 600;
   line-height: 1.3;
 }
-
 #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="light"] {
-  background-color: rgba(71, 85, 105, 0.08);
-  border-color: rgba(71, 85, 105, 0.18);
-  color: #475569;
+  background-color: rgba(71, 85, 105, 0.08); border-color: rgba(71, 85, 105, 0.18); color: #475569;
 }
-
 #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="mid"] {
-  background-color: rgba(47, 117, 195, 0.11);
-  border-color: rgba(47, 117, 195, 0.24);
-  color: #1D4ED8;
+  background-color: rgba(47, 117, 195, 0.11); border-color: rgba(47, 117, 195, 0.24); color: #1D4ED8;
 }
-
 #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="heavy"] {
-  background-color: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.26);
-  color: #964204;
+  background-color: rgba(217, 119, 6, 0.12); border-color: rgba(217, 119, 6, 0.26); color: #964204;
 }
-
 #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="flagship"] {
   background: linear-gradient(135deg, rgba(124, 92, 230, 0.16), rgba(217, 119, 6, 0.14));
-  border-color: rgba(124, 92, 230, 0.34);
-  color: #5B21B6;
+  border-color: rgba(124, 92, 230, 0.34); color: #5B21B6;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="light"] {
-  background-color: rgba(148, 163, 184, 0.13);
-  border-color: rgba(148, 163, 184, 0.24);
-  color: #CBD5E1;
+  background-color: rgba(148, 163, 184, 0.13); border-color: rgba(148, 163, 184, 0.24); color: #CBD5E1;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="mid"] {
-  background-color: rgba(96, 165, 250, 0.15);
-  border-color: rgba(96, 165, 250, 0.28);
-  color: #7BB7F8;
+  background-color: rgba(96, 165, 250, 0.15); border-color: rgba(96, 165, 250, 0.28); color: #7BB7F8;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="heavy"] {
-  background-color: rgba(251, 191, 36, 0.15);
-  border-color: rgba(251, 191, 36, 0.28);
-  color: #FBBF24;
+  background-color: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.28); color: #FBBF24;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-usage[data-usage-tier="flagship"] {
   background: linear-gradient(135deg, rgba(167, 139, 250, 0.2), rgba(251, 191, 36, 0.15));
-  border-color: rgba(167, 139, 250, 0.38);
-  color: #DDD6FE;
+  border-color: rgba(167, 139, 250, 0.38); color: #DDD6FE;
 }
-
 #ag-claude-projects-view .ag-proj-card-share {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: #5C5B56;
-}
-
-#ag-claude-projects-view .ag-proj-card-share[hidden] {
-  display: none !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-share {
-  color: #AEADA6;
+  flex-shrink: 0; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums;
+  color: var(--agy-detail);
 }
 
 /* Bottom logarithmic usage micro-bar */
 #ag-claude-projects-view .ag-proj-card-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 4px;
-  background-color: rgba(31, 30, 29, 0.045);
-  pointer-events: none;
+  position: absolute; left: 0; right: 0; bottom: 0;
+  height: 4px; background-color: rgba(31, 30, 29, 0.045); pointer-events: none;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-bar {
   background-color: rgba(255, 255, 255, 0.06);
 }
-
-#ag-claude-projects-view .ag-proj-card[data-usage-tier="none"] .ag-proj-card-bar {
-  opacity: 0;
-}
-
+#ag-claude-projects-view .ag-proj-card[data-usage-tier="none"] .ag-proj-card-bar { opacity: 0; }
 #ag-claude-projects-view .ag-proj-card-bar-fill {
-  width: 100%;
-  height: 100%;
-  border-radius: 0 999px 999px 0;
-  transform-origin: left center;
-  transform: scaleX(var(--ag-usage-ratio, 0));
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  width: 100%; height: 100%; border-radius: 0 999px 999px 0; transform-origin: left center;
+  transform: scaleX(var(--ag-usage-ratio, 0)); transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
   background-color: #64748B;
 }
-
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="mid"] .ag-proj-card-bar-fill {
   background: linear-gradient(90deg, #60A5FA, #2563EB);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="heavy"] .ag-proj-card-bar-fill {
   background: linear-gradient(90deg, #F59E0B, #D97706);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-usage-tier="flagship"] .ag-proj-card-bar-fill {
   background: linear-gradient(90deg, #7C5CE6, #3B82F6, #D97706);
 }
@@ -586,87 +312,59 @@
   border-color: rgba(109, 74, 230, 0.42);
   box-shadow: inset 3px 0 0 #6D4AE6, 0 2px 10px rgba(109, 74, 230, 0.08);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="command"] {
   border-color: rgba(15, 138, 123, 0.42);
   box-shadow: inset 3px 0 0 #0F8A7B, 0 2px 10px rgba(15, 138, 123, 0.08);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="timer"] {
   border-color: rgba(180, 122, 42, 0.38);
   box-shadow: inset 3px 0 0 #B47A2A, 0 2px 10px rgba(180, 122, 42, 0.08);
 }
-
 #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="bg-wait"] {
   border-color: rgba(100, 116, 139, 0.36);
   box-shadow: inset 3px 0 0 #64748B, 0 2px 10px rgba(100, 116, 139, 0.07);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="subagent"] {
   border-color: rgba(167, 139, 250, 0.42);
   box-shadow: inset 3px 0 0 #A78BFA, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="command"] {
   border-color: rgba(56, 198, 180, 0.42);
   box-shadow: inset 3px 0 0 #38C6B4, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="timer"] {
   border-color: rgba(229, 181, 103, 0.4);
   box-shadow: inset 3px 0 0 #E5B567, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card[data-status="running"][data-status-subkind="bg-wait"] {
   border-color: rgba(148, 163, 184, 0.36);
   box-shadow: inset 3px 0 0 #94A3B8, 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="subagent"] {
-  background-color: rgba(109, 74, 230, 0.12);
-  color: #5230C8;
+  background-color: rgba(109, 74, 230, 0.12); color: #5230C8;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="command"] {
-  background-color: rgba(15, 138, 123, 0.12);
-  color: #0F6A62;
+  background-color: rgba(15, 138, 123, 0.12); color: #0F6A62;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="timer"] {
-  background-color: rgba(180, 122, 42, 0.12);
-  color: #8A4E04;
+  background-color: rgba(180, 122, 42, 0.12); color: #8A4E04;
 }
-
 #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="bg-wait"] {
-  background-color: rgba(100, 116, 139, 0.12);
-  color: #475569;
+  background-color: rgba(100, 116, 139, 0.12); color: #475569;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="subagent"] {
-  background-color: rgba(167, 139, 250, 0.17);
-  color: #C4B5FD;
+  background-color: rgba(167, 139, 250, 0.17); color: #C4B5FD;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="command"] {
-  background-color: rgba(56, 198, 180, 0.16);
-  color: #5EEAD4;
+  background-color: rgba(56, 198, 180, 0.16); color: #5EEAD4;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="timer"] {
-  background-color: rgba(229, 181, 103, 0.16);
-  color: #FCD34D;
+  background-color: rgba(229, 181, 103, 0.16); color: #FCD34D;
 }
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-status[data-kind="running"][data-subkind="bg-wait"] {
-  background-color: rgba(148, 163, 184, 0.16);
-  color: #CBD5E1;
+  background-color: rgba(148, 163, 184, 0.16); color: #CBD5E1;
 }
-
 #ag-claude-projects-view .ag-pd-chat-status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; width: 14px;
+  height: 14px; flex-shrink: 0;
 }

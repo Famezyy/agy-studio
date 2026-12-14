@@ -80,18 +80,27 @@
   --agy-z-max: 2147483647;
 }
 
-/* Consolidated root font-sans alias (replaces duplicate in typography.css) */
-:root,
-html,
-html[data-ag-cjk-scale="100"],
-body,
-body[data-agy-theme],
-body[data-agy-font] {
-  --font-sans: var(--ag-sans-stack) !important;
-}
-
-/* Consolidated shared capsule, speed, subagent & lineage tokens (Light / Dark) */
+/* Shared surfaces, text, context tiers and capsules. */
 :is(html:not([data-ag-theme-mode="dark"]):not(.dark), html:not([data-ag-theme-mode="dark"]) body:not(.dark)) {
+  --agy-ink: #191918;
+  --agy-heading: #262422;
+  --agy-strong: #191918;
+  --agy-secondary: #575652;
+  --agy-caption: #73726C;
+  --agy-sidebar-label: #5F5E59;
+  --agy-detail: #5C5B56;
+  --agy-hint: #6B6A66;
+  --agy-subtle: #676767;
+  --agy-item-hover: rgba(31, 30, 29, 0.06);
+  --agy-row-hover: #EFEFED;
+  --agy-action-hover: #EFEFED;
+  --agy-canvas: #FFFFFF;
+  --agy-panel: #FFFFFF;
+  --agy-popup: #FFFFFF;
+  --agy-popup-border: 1px solid #E6E6E4;
+  --agy-ctx-warn: #8F4403;
+  --agy-ctx-crit: #B91C1C;
+  --agy-danger: #DC2626;
   --agy-pill-bg: rgba(28, 28, 26, 0.042);
   --agy-pill-bg-hover: rgba(28, 28, 26, 0.082);
   --agy-pill-border: rgba(28, 28, 26, 0.095);
@@ -117,6 +126,25 @@ body[data-agy-font] {
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) {
+  --agy-ink: #ECECEA;
+  --agy-heading: #ECECEA;
+  --agy-strong: #FAF9F5;
+  --agy-secondary: #B4B3AE;
+  --agy-caption: #9A9994;
+  --agy-sidebar-label: #A6A59F;
+  --agy-detail: #AEADA6;
+  --agy-hint: #A8A7A1;
+  --agy-subtle: #9A9994;
+  --agy-item-hover: rgba(255, 255, 255, 0.08);
+  --agy-row-hover: rgba(255, 255, 255, 0.08);
+  --agy-action-hover: rgba(255, 255, 255, 0.06);
+  --agy-canvas: #212120;
+  --agy-panel: #2A2A28;
+  --agy-popup: #252523;
+  --agy-popup-border: 1px solid rgba(255, 255, 255, 0.11);
+  --agy-ctx-warn: #FCD34D;
+  --agy-ctx-crit: #FCA5A5;
+  --agy-danger: #F87171;
   --agy-pill-bg: rgba(255, 255, 255, 0.055);
   --agy-pill-bg-hover: rgba(255, 255, 255, 0.098);
   --agy-pill-border: rgba(255, 255, 255, 0.105);
