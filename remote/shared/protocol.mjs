@@ -61,10 +61,10 @@ export function isTurboPreset(preset) {
 
 const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
 
-export function validateMediaItems(rawMedia) {
+export function validateMediaItems(rawMedia, maxItems = MAX_MEDIA_ITEMS, maxTotal = MAX_MEDIA_B64_TOTAL) {
   if (rawMedia === undefined || rawMedia === null) return { ok: true, items: [] };
   if (!Array.isArray(rawMedia)) return { ok: false, error: 'invalid_media' };
-  if (rawMedia.length > MAX_MEDIA_ITEMS) return { ok: false, error: 'too_many_media_items' };
+  if (rawMedia.length > maxItems) return { ok: false, error: 'too_many_media_items' };
   let totalLength = 0;
   const items = [];
   for (const item of rawMedia) {
@@ -76,7 +76,7 @@ export function validateMediaItems(rawMedia) {
       return { ok: false, error: 'invalid_media_data' };
     }
     totalLength += dataBase64.length;
-    if (totalLength > MAX_MEDIA_B64_TOTAL) return { ok: false, error: 'media_payload_too_large' };
+    if (totalLength > maxTotal) return { ok: false, error: 'media_payload_too_large' };
     const name = typeof item.name === 'string' ? item.name.trim().slice(0, 128) : '';
     items.push({ name: name || 'remote-image.png', mimeType, dataBase64 });
   }
@@ -129,4 +129,16 @@ export function validQueueImageEdit(edit, max = 12) {
     Array.isArray(edit.remove) && edit.remove.length <= edit.count &&
     new Set(edit.remove).size === edit.remove.length &&
     edit.remove.every((i) => Number.isInteger(i) && i >= 0 && i < edit.count);
+}
+
+export const MCP_JOB_WRITES = frozenSet(['codex.mcpJobs.steer', 'codex.mcpJobs.interrupt']);
+
+export function projectSidebarPatch({ collapsed, expandedMore }) {
+  if ((collapsed !== undefined && typeof collapsed !== 'boolean') ||
+      (expandedMore !== undefined && typeof expandedMore !== 'boolean') ||
+      (collapsed === undefined && expandedMore === undefined)) return null;
+  return {
+    ...(collapsed !== undefined ? { collapsed } : {}),
+    ...(expandedMore !== undefined ? { expandedMore } : {}),
+  };
 }

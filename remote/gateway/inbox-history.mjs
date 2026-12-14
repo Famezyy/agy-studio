@@ -3,9 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const TTL = 30 * 86400_000;
-const PAGE = 30;
-const blocking = new Set(['question', 'approval', 'lock']);
+const TTL = 30 * 86400_000, PAGE = 30, blocking = new Set(['question', 'approval', 'lock']);
 const kinds = new Set([...blocking, 'review', 'landable', 'swarm_alert']);
 const hash = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const sensitive = /(?:password|passwd|passphrase|authorization|cookie|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|bearer\s|private[_ -]?key|secret|(?:token|key|pwd)\s*[:=]|:\/\/[^/\s]+:[^/\s]+@|-----BEGIN|密码|口令|凭证|密钥|令牌|验证码|私钥|助记词|一次性代码|安全码|登录码|one.time.code|\botp\b|\bpin\b)/i;
@@ -20,8 +18,7 @@ function clean(value, limit = 200) {
 
 const decisions = new Map(Object.entries({
   accept: '已同意', acceptForSession: '本会话内同意', decline: '已拒绝', cancel: '已取消',
-  allow_once: '已允许一次', deny: '已拒绝', cancel_question: '已取消回答',
-  implement: '已确认实施计划', skip: '已跳过', reject: '已拒绝', approved: '已同意',
+  allow_once: '已允许一次', deny: '已拒绝', cancel_question: '已取消回答', implement: '已确认实施计划', skip: '已跳过', reject: '已拒绝', approved: '已同意',
 }));
 
 function isPrivate(item) {
@@ -55,11 +52,8 @@ export function inboxOutcome(item, meta) {
 export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit }) {
   const file = path.join(remoteDir, 'inbox-history.sqlite');
   let db, timer, stopped = false;
-  const optionLabels = new Map();
-  const report = () => audit?.append?.('inbox_history_error', { error: 'storage_unavailable' });
-  function prune() {
-    db.prepare('DELETE FROM history WHERE stamp < ?').run(now() - TTL);
-  }
+  const optionLabels = new Map(), report = () => audit?.append?.('inbox_history_error', { error: 'storage_unavailable' });
+  function prune() { db.prepare('DELETE FROM history WHERE stamp < ?').run(now() - TTL); }
   // Synchronous operations never hold a Windows file lock while awaiting
   // the desktop host, a mobile client, or the next event.
   let initialized = false;
@@ -89,7 +83,6 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
   expire();
   timer = setInterval(expire, 3600_000);
   timer.unref?.();
-
   // A failed history write must not turn a successful approval into a retry.
   function record(engine, fn) {
     if (stopped) return;
@@ -104,8 +97,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
     } catch { report(); }
   }
   function put(key, engine, item, state, outcome = '', stamp = now()) {
-    const cid = String(item.threadId || item.cid || '');
-    const kind = item.kind;
+    const cid = String(item.threadId || item.cid || ''), kind = item.kind;
     if (!kinds.has(kind) || !Number.isSafeInteger(stamp) || stamp < now() - TTL) return false;
     const old = db.prepare('SELECT * FROM history WHERE key=?').get(key);
     if (old?.state === 'answered' || (old && old.state === state && state !== 'open')) return false;
@@ -159,9 +151,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
         seen.add(key);
         // An approval summary can contain an entire shell command. Keep
         // the action type, never store a command line or its arguments.
-        const safe = ['lock', 'approval'].includes(it.kind)
-          ? { ...it, summary: it.meta?.toolName || (it.kind === 'lock' ? '权限确认' : '操作审批') }
-          : it;
+        const safe = ['lock', 'approval'].includes(it.kind) ? { ...it, summary: it.meta?.toolName || (it.kind === 'lock' ? '权限确认' : '操作审批') } : it;
         if (put(key, 'agy', safe, 'open')) changed = true;
       }
       const rows = db.prepare("SELECT key FROM history WHERE engine='agy' AND state='open' AND (?='' OR project=?)").all(project, project);
@@ -212,8 +202,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
   function page(engine, { projectId = '', before = null } = {}) {
     const base = " FROM history WHERE engine=? AND state!='open' AND stamp>=? AND (?='' OR project=?)";
     const args = [engine, now() - TTL, projectId, projectId];
-    const total = db.prepare('SELECT count(*) AS n' + base).get(...args).n;
-    const cursor = before ? ' AND (stamp,key)<(?,?)' : '';
+    const total = db.prepare('SELECT count(*) AS n' + base).get(...args).n, cursor = before ? ' AND (stamp,key)<(?,?)' : '';
     const rows = db.prepare('SELECT key AS id,cid,kind,title,summary,state,outcome,stamp AS handledAt' + base + cursor +
       ' ORDER BY stamp DESC,key DESC LIMIT ?').all(...args, ...(before ? [before.handledAt, before.id] : []), PAGE + 1);
     const more = rows.length > PAGE;

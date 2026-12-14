@@ -1,49 +1,29 @@
-/**
- * MAGA Remote Gateway — In-Page Isolated Tap Script for Codex Desktop (window.__agyCodexTap)
- * Zero third-party dependencies. Runs in Chromium renderer via CDP Runtime.evaluate.
- */
 
 export const CODEX_TAP_VERSION = '1.3.3';
 
 export function buildCodexTapScript({ ownerId = '' } = {}) {
   return `(() => {
   'use strict';
-  const TAP_VERSION = ${JSON.stringify(CODEX_TAP_VERSION)};
-  const TAP_OWNER_ID = ${JSON.stringify(String(ownerId || ''))};
+  const TAP_VERSION = ${JSON.stringify(CODEX_TAP_VERSION)}, TAP_OWNER_ID = ${JSON.stringify(String(ownerId || ''))};
   try {
     const prev = window.__agyCodexTap;
     if (prev && typeof prev.dispose === 'function') prev.dispose();
   } catch {}
-
-  let seq = 0;
-  let disposed = false;
-  const pendingRpc = new Map();
-  const activeServerRequests = new Map();
-  const managerRequestsByKey = new Map();
-  const managerKeysBySource = new Map();
-  let appServicesRef = null;
-  let appManagersSub = null;
-  let managerClient = null;
-  let managerPort1 = null;
-  let recentSub = null;
-  let threadSub = null;
-  let timelineSub = null;
+  let seq = 0, disposed = false;
+  const pendingRpc = new Map(), activeServerRequests = new Map();
+  const managerRequestsByKey = new Map(), managerKeysBySource = new Map();
+  let appServicesRef = null, appManagersSub = null, managerClient = null, managerPort1 = null;
+  let recentSub = null, threadSub = null, timelineSub = null;
   const timelineMethods = new Set([
-    'turn/started', 'turn/completed', 'item/started', 'item/completed',
-    'item/agentMessage/delta', 'item/plan/delta',
+    'turn/started', 'turn/completed', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta',
   ]);
-  let currentGeneration = '';
-  let watchedManagerThreadId = '';
-
+  let currentGeneration = '', watchedManagerThreadId = '';
   function emitEvent(payload) {
     if (disposed) return;
     const fn = window.__agyCodexTapEvent;
     if (typeof fn !== 'function') return;
-    try {
-      fn(JSON.stringify(payload));
-    } catch {}
+    try { fn(JSON.stringify(payload)); } catch {}
   }
-
   function requireBridge() {
     const b = window.electronBridge;
     if (!b || typeof b.sendMessageFromView !== 'function') {
@@ -53,7 +33,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return b;
   }
-
   function makeRpcError(rpcErr) {
     const msg = typeof rpcErr?.message === 'string' && rpcErr.message ? rpcErr.message : 'codex_rpc_error';
     const err = new Error(msg);
@@ -64,15 +43,12 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return err;
   }
-
   function isVisibleEl(el) {
     if (!el) return false;
     if (el.hidden === true) return false;
     if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
     if (typeof el.closest === 'function') {
-      try {
-        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-      } catch {}
+      try { if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false; } catch {}
     }
     if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
     if (typeof el.getClientRects === 'function') {
@@ -81,16 +57,10 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         if (rects && typeof rects.length === 'number') return rects.length > 0;
       } catch {}
     }
-    if ('offsetParent' in el && el.offsetParent === null && el.style?.position !== 'fixed') {
-      return false;
-    }
+    if ('offsetParent' in el && el.offsetParent === null && el.style?.position !== 'fixed') return false;
     return true;
   }
-
-  function cleanZeroWidth(raw) {
-    return String(raw || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/\\u00A0/g, ' ').trim();
-  }
-
+  function cleanZeroWidth(raw) { return String(raw || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/\\u00A0/g, ' ').trim(); }
   function readComposerDraft(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return cleanZeroWidth(el.value);
@@ -104,7 +74,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     for (const p of copy.querySelectorAll('p')) p.append('\\n');
     return cleanZeroWidth(copy.textContent);
   }
-
   function pickLastStrictlyVisible(nodes) {
     const arr = Array.from(nodes || []);
     for (let i = arr.length - 1; i >= 0; i -= 1) {
@@ -112,14 +81,12 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return null;
   }
-
   function normalizeSidebarThreadId(rawId) {
     const raw = String(rawId || '').trim();
     if (!raw || raw.includes(':client-new-thread:')) return '';
     const colon = raw.indexOf(':');
     return colon >= 0 ? raw.slice(colon + 1).trim() : raw;
   }
-
   function pickFirstVisible(nodes) {
     const arr = Array.from(nodes || []);
     for (let i = 0; i < arr.length; i += 1) {
@@ -127,10 +94,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return arr.length > 0 ? arr[0] : null;
   }
-
-  const SHOW_MORE_RE = /^(展开显示|显示更多|展开余下|Show more|More)/i;
-  const SHOW_LESS_RE = /^(收起|显示更少|Show less|Collapse)/i;
-
+  const SHOW_MORE_RE = /^(展开显示|显示更多|展开余下|Show more|More)/i, SHOW_LESS_RE = /^(收起|显示更少|Show less|Collapse)/i;
   function getRectHeight(el) {
     if (!el) return 0;
     if (typeof el.getBoundingClientRect === 'function') {
@@ -141,13 +105,11 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return 0;
   }
-
   function isSidebarScrollRoot(el) {
     if (!el) return false;
     if (typeof el.hasAttribute === 'function') return el.hasAttribute('data-app-action-sidebar-scroll');
     return el.getAttribute?.('data-app-action-sidebar-scroll') !== null && el.getAttribute?.('data-app-action-sidebar-scroll') !== undefined;
   }
-
   function scanSidebarProjectRow(doc, row, idx = 0) {
     const id = String(row.getAttribute?.('data-app-action-sidebar-project-id') || '').trim();
     const label = String(row.getAttribute?.('data-app-action-sidebar-project-label') || '').trim();
@@ -155,23 +117,15 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const collapsed = collapsedAttr !== null && collapsedAttr !== undefined && collapsedAttr !== ''
       ? collapsedAttr === 'true'
       : row.getAttribute?.('aria-expanded') === 'false';
-
     let box = row.parentElement || row;
     while (
-      box &&
-      box.parentElement &&
-      box.parentElement !== doc.body &&
-      box.parentElement !== doc.documentElement &&
-      !isSidebarScrollRoot(box.parentElement) &&
-      typeof box.parentElement.querySelectorAll === 'function' &&
+      box && box.parentElement && box.parentElement !== doc.body && box.parentElement !== doc.documentElement &&
+      !isSidebarScrollRoot(box.parentElement) && typeof box.parentElement.querySelectorAll === 'function' &&
       box.parentElement.querySelectorAll('[data-app-action-sidebar-project-row]').length === 1
     ) {
       box = box.parentElement;
     }
-
-    const threadEls = typeof box.querySelectorAll === 'function'
-      ? Array.from(box.querySelectorAll('[data-app-action-sidebar-thread-id]') || [])
-      : [];
+    const threadEls = typeof box.querySelectorAll === 'function' ? Array.from(box.querySelectorAll('[data-app-action-sidebar-thread-id]') || []) : [];
     const threadSet = new Set(threadEls);
     let visibleCount = 0, firstThreadId = '';
     for (const el of threadEls) {
@@ -179,13 +133,8 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       visibleCount++;
       if (!firstThreadId) firstThreadId = normalizeSidebarThreadId(el.getAttribute?.('data-app-action-sidebar-thread-id'));
     }
-
-    let showMoreBtn = null;
-    let showLessBtn = null;
-    let showMoreLabel = '';
-    const btnEls = typeof box.querySelectorAll === 'function'
-      ? Array.from(box.querySelectorAll('button, [role="button"]') || [])
-      : [];
+    let showMoreBtn = null, showLessBtn = null, showMoreLabel = '';
+    const btnEls = typeof box.querySelectorAll === 'function' ? Array.from(box.querySelectorAll('button, [role="button"]') || []) : [];
     for (const btn of btnEls) {
       if (!btn || btn === row) continue;
       if (typeof row.contains === 'function' && row.contains(btn)) continue;
@@ -208,26 +157,14 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         showLessBtn = btn;
       }
     }
-
     return {
-      row,
-      box,
-      showMoreBtn,
-      showLessBtn,
+      row, box, showMoreBtn, showLessBtn,
       entry: {
-        id,
-        label,
-        collapsed,
-        visibleCount,
-        firstThreadId,
-        hasShowMore: Boolean(showMoreBtn),
-        hasShowLess: Boolean(showLessBtn),
-        showMoreLabel,
-        order: idx,
+        id, label, collapsed, visibleCount, firstThreadId, hasShowMore: Boolean(showMoreBtn), hasShowLess: Boolean(showLessBtn),
+        showMoreLabel, order: idx,
       },
     };
   }
-
   function findSidebarProjectScan(doc, { projectId = '', legacyProjectId = '', label = '' } = {}) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     const rows = Array.from(doc.querySelectorAll('[data-app-action-sidebar-project-row]') || []).filter(Boolean);
@@ -235,8 +172,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const cleanLabel = String(label || '').trim();
     const matchBy = (pred) => {
       for (let idx = 0; idx < rows.length; idx += 1) {
-        const row = rows[idx];
-        const rid = String(row.getAttribute?.('data-app-action-sidebar-project-id') || '').trim();
+        const row = rows[idx], rid = String(row.getAttribute?.('data-app-action-sidebar-project-id') || '').trim();
         const rlabel = String(row.getAttribute?.('data-app-action-sidebar-project-label') || '').trim();
         if (pred(rid, rlabel)) return scanSidebarProjectRow(doc, row, idx);
       }
@@ -257,12 +193,10 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return null;
   }
-
   function inspectSidebarProjects() {
     const doc = window.document;
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const rows = Array.from(doc.querySelectorAll('[data-app-action-sidebar-project-row]') || []);
-    const result = [];
+    const rows = Array.from(doc.querySelectorAll('[data-app-action-sidebar-project-row]') || []), result = [];
     for (let idx = 0; idx < rows.length; idx += 1) {
       const row = rows[idx];
       if (!row) continue;
@@ -270,15 +204,11 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return result;
   }
-
   function setSidebarProjectState({ projectId = '', legacyProjectId = '', label = '', collapsed, expandedMore } = {}) {
     const doc = window.document;
     let scan = findSidebarProjectScan(doc, { projectId, legacyProjectId, label });
     const domPid = String(scan?.entry?.id || '').trim();
-    let clickedCollapse = false;
-    let clickedMore = false;
-    let usedAtomFallback = false;
-
+    let clickedCollapse = false, clickedMore = false, usedAtomFallback = false;
     if (typeof collapsed === 'boolean') {
       if (scan?.row) {
         if (Boolean(scan.entry.collapsed) !== collapsed && typeof scan.row.click === 'function') {
@@ -293,7 +223,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         }
       }
     }
-
     if (typeof expandedMore === 'boolean' && scan?.box) {
       if (clickedCollapse && doc) scan = scanSidebarProjectRow(doc, scan.row, scan.entry.order);
       const btn = expandedMore ? scan.showMoreBtn : scan.showLessBtn;
@@ -302,37 +231,23 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         clickedMore = true;
       }
     }
-
     if (typeof scheduleSidebarProjectsCheck === 'function') scheduleSidebarProjectsCheck();
     return {
-      ok: true,
-      matched: Boolean(scan?.row),
-      domProjectId: domPid || '',
-      clickedCollapse,
-      clickedMore,
-      usedAtomFallback,
+      ok: true, matched: Boolean(scan?.row), domProjectId: domPid || '', clickedCollapse, clickedMore, usedAtomFallback,
       sidebarProjects: inspectSidebarProjects(),
     };
   }
-
   function inspectDesktopUi(opts) {
-    const includeSidebar = !(opts && opts.includeSidebar === false);
-    const doc = window.document;
+    const includeSidebar = !(opts && opts.includeSidebar === false), doc = window.document;
     if (!doc) {
       return {
-        ok: true,
-        windowFocused: false,
-        visibilityState: 'hidden',
+        ok: true, windowFocused: false, visibilityState: 'hidden',
         selectedSidebar: { rawThreadId: '', threadId: '', hostId: '', title: '', projectId: '', isClientDraft: false },
-        activeThreadId: '',
-        visibleResponseThreadId: '',
-        visibleResponseTurnId: '',
+        activeThreadId: '', visibleResponseThreadId: '', visibleResponseTurnId: '',
         composer: { present: false, editable: false, draftText: '', hasUnsentDraft: false, effort: '', modelLabel: '' },
-        activeRequestCards: [],
-        sidebarProjects: [],
+        activeRequestCards: [], sidebarProjects: [],
       };
     }
-
     const selRow = pickFirstVisible(
       doc.querySelectorAll('[data-app-action-sidebar-thread-selected="true"], [data-app-action-sidebar-thread-id][aria-selected="true"], [data-app-action-sidebar-thread-id][aria-current="page"]')
     );
@@ -342,17 +257,14 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       (rawThreadId.includes(':') ? rawThreadId.split(':')[0] : '')
     ).trim();
     const selTitle = String(
-      selRow?.getAttribute?.('data-app-action-sidebar-thread-title') ||
-      selRow?.getAttribute?.('aria-label') ||
-      selRow?.textContent ||
-      ''
+      selRow?.getAttribute?.('data-app-action-sidebar-thread-title') || selRow?.getAttribute?.('aria-label') ||
+      selRow?.textContent || ''
     ).replace(/\\s+/g, ' ').trim();
     const selProjId = String(
       selRow?.getAttribute?.('data-app-action-sidebar-project-id') ||
       selRow?.closest?.('[data-app-action-sidebar-project-id]')?.getAttribute?.('data-app-action-sidebar-project-id') ||
       ''
     ).trim();
-
     const respNode = pickLastStrictlyVisible(doc.querySelectorAll('[data-response-update-thread]'));
     const turnNode = respNode?.getAttribute?.('data-response-update-turn')
       ? respNode
@@ -362,7 +274,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const isClientDraft = rawThreadId.includes(':client-new-thread:');
     const sidebarThreadId = isClientDraft ? '' : normalizeSidebarThreadId(rawThreadId);
     const activeThreadId = isClientDraft ? '' : (sidebarThreadId || visibleResponseThreadId);
-
     const editableEl = pickFirstVisible(
       doc.querySelectorAll(
         '[data-codex-composer][contenteditable="true"], [data-codex-composer] [contenteditable="true"], [data-composer-input] [contenteditable="true"], [data-codex-composer] textarea, [data-composer-input] textarea, textarea[data-codex-composer]'
@@ -371,12 +282,9 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const composerWrap = editableEl || pickFirstVisible(doc.querySelectorAll('[data-codex-composer], [data-composer-input]'));
     const present = Boolean(composerWrap && isVisibleEl(composerWrap));
     const editable = Boolean(
-      editableEl &&
-      !editableEl.disabled &&
-      editableEl.getAttribute?.('aria-disabled') !== 'true' &&
-      (editableEl.tagName === 'TEXTAREA' ||
-        editableEl.tagName === 'INPUT' ||
-        editableEl.isContentEditable === true ||
+      editableEl && !editableEl.disabled &&
+      editableEl.getAttribute?.('aria-disabled') !== 'true' && (editableEl.tagName === 'TEXTAREA' ||
+        editableEl.tagName === 'INPUT' || editableEl.isContentEditable === true ||
         editableEl.getAttribute?.('contenteditable') === 'true')
     );
     const draftText = readComposerDraft(editableEl);
@@ -384,11 +292,8 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const effort = String(reasonEl?.getAttribute?.('data-selected-reasoning-effort') || '').trim();
     const modelEl = doc.querySelector('[data-composer-navigation-target="model"]');
     const modelLabel = String(
-      modelEl?.textContent ||
-      reasonEl?.querySelector?.('[data-model-label], span')?.textContent ||
-      ''
+      modelEl?.textContent || reasonEl?.querySelector?.('[data-model-label], span')?.textContent || ''
     ).replace(/\\s+/g, ' ').trim();
-
     // Strictly scan [data-codex-composer-request] ONLY; never match generic role="dialog" previews.
     const activeRequestCards = [];
     for (const card of Array.from(doc.querySelectorAll('[data-codex-composer-request]'))) {
@@ -401,45 +306,27 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         .slice(0, 160);
       activeRequestCards.push({ present: true, summary, hasOptions, hasFreeText });
     }
-
     return {
-      ok: true,
-      windowFocused: typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : false,
+      ok: true, windowFocused: typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : false,
       visibilityState: doc.visibilityState || 'visible',
       selectedSidebar: {
-        rawThreadId,
-        threadId: sidebarThreadId,
-        hostId,
-        title: selTitle,
-        projectId: selProjId,
-        isClientDraft,
+        rawThreadId, threadId: sidebarThreadId, hostId, title: selTitle, projectId: selProjId, isClientDraft,
       },
-      activeThreadId,
-      visibleResponseThreadId,
-      visibleResponseTurnId,
+      activeThreadId, visibleResponseThreadId, visibleResponseTurnId,
       composer: {
-        present,
-        editable,
-        draftText,
-        hasUnsentDraft: Boolean(present && draftText.length > 0),
-        effort,
-        modelLabel,
+        present, editable, draftText, hasUnsentDraft: Boolean(present && draftText.length > 0), effort, modelLabel,
       },
-      activeRequestCards,
-      sidebarProjects: includeSidebar ? inspectSidebarProjects() : null,
+      activeRequestCards, sidebarProjects: includeSidebar ? inspectSidebarProjects() : null,
     };
   }
-
   async function rpc(method, params = {}, timeoutMs = 12000) {
     await servicesReady;
     if (disposed) throw Object.assign(new Error('tap_disposed'), { code: 'tap_disposed' });
-    const server = appServicesRef?.appServer;
-    const useService = typeof server?.request === 'function';
+    const server = appServicesRef?.appServer, useService = typeof server?.request === 'function';
     const bridge = useService ? null : requireBridge();
     seq += 1;
     const id = 'agy-cdp-' + seq + '-' + Math.random().toString(36).slice(2, 8);
     const ms = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 12000;
-
     const request = { id, method, params: params ?? {} };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -468,18 +355,13 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
           : bridge.sendMessageFromView({ type: 'mcp-request', hostId: 'local', request });
         Promise.resolve(sent).then((reply) => {
           if (!useService || !reply) return;
-          try {
-            if (reply.type === 'mcp-response' && reply.message?.id === id) onWindowMessage({ data: reply });
-          } finally {
+          try { if (reply.type === 'mcp-response' && reply.message?.id === id) onWindowMessage({ data: reply }); } finally {
             reply[Symbol.dispose]?.();
           }
         }).catch(failDispatch);
-      } catch (err) {
-        failDispatch(err);
-      }
+      } catch (err) { failDispatch(err); }
     });
   }
-
   async function sendManagerReply(method, threadId, rawId, result) {
     if (!managerClient || !threadId) return false;
     try {
@@ -506,22 +388,16 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     } catch {}
     return false;
   }
-
   function clearTrackedServerRequest(key) {
     activeServerRequests.delete(key);
     managerRequestsByKey.delete(key);
     for (const set of managerKeysBySource.values()) set.delete(key);
   }
-
   async function respondServerRequest({ id, threadId = '', requestMethod = '', result = {} } = {}) {
     await servicesReady;
     if (disposed) throw Object.assign(new Error('tap_disposed'), { code: 'tap_disposed' });
-    if (id === undefined || id === null) {
-      throw Object.assign(new Error('invalid_request_id'), { code: 'invalid_request_id' });
-    }
-    const key = String(id);
-    const tracked = activeServerRequests.get(key);
-    const rawId = tracked ? tracked.rawId : id;
+    if (id === undefined || id === null) throw Object.assign(new Error('invalid_request_id'), { code: 'invalid_request_id' });
+    const key = String(id), tracked = activeServerRequests.get(key), rawId = tracked ? tracked.rawId : id;
     const resolvedThreadId = threadId || tracked?.conversationId || tracked?.threadId || '';
     const resolvedMethod = requestMethod || tracked?.method || '';
     if (await sendManagerReply(resolvedMethod, resolvedThreadId, rawId, result)) {
@@ -529,10 +405,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       return { ok: true, id: rawId, via: 'manager' };
     }
     const reply = {
-      hostId: 'local',
-      threadId: resolvedThreadId,
-      requestMethod: resolvedMethod,
-      response: { id: rawId, result: result ?? {} },
+      hostId: 'local', threadId: resolvedThreadId, requestMethod: resolvedMethod, response: { id: rawId, result: result ?? {} },
     };
     const server = appServicesRef?.appServer;
     if (typeof server?.respond === 'function') await server.respond(reply);
@@ -540,7 +413,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     clearTrackedServerRequest(key);
     return { ok: true, id: rawId, via: server?.respond ? 'appServer' : 'bridge' };
   }
-
   async function syncPersistedAtom(key, value) {
     if (disposed) throw Object.assign(new Error('tap_disposed'), { code: 'tap_disposed' });
     const state = appServicesRef?.applicationState;
@@ -548,47 +420,35 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     else await requireBridge().sendMessageFromView({ type: 'persisted-atom-update', key, value });
     return { ok: true, key };
   }
-
   function notifyPinnedThreadsUpdated() {
     try {
       window.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'pinned-threads-updated' },
-        origin: window.location.origin,
-        source: window,
+        data: { type: 'pinned-threads-updated' }, origin: window.location.origin, source: window,
       }));
       return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err?.message || 'notify_pinned_failed' };
-    }
+    } catch (err) { return { ok: false, error: err?.message || 'notify_pinned_failed' }; }
   }
-
   function openThreadInDesktop(threadId) {
     const tid = String(threadId || '').trim();
     if (!tid) return { ok: false, error: 'invalid_thread_id' };
     try {
       if (disposed) return { ok: false, error: 'tap_disposed' };
-      const app = appServicesRef?.desktopApplication;
-      const target = { threadId: tid, path: '/local/' + tid };
+      const app = appServicesRef?.desktopApplication, target = { threadId: tid, path: '/local/' + tid };
       const opened = typeof app?.openInMainWindow === 'function'
         ? app.openInMainWindow(target)
         : requireBridge().sendMessageFromView({ type: 'open-in-main-window', ...target });
       Promise.resolve(opened).catch(() => {});
       scheduleActiveThreadCheck();
       return { ok: true, threadId: tid };
-    } catch (err) {
-      return { ok: false, error: err?.message || 'open_in_main_window_failed' };
-    }
+    } catch (err) { return { ok: false, error: err?.message || 'open_in_main_window_failed' }; }
   }
-
   function onWindowMessage(ev) {
     if (disposed) return;
     const data = ev?.data;
     if (!data || typeof data !== 'object') return;
     const type = String(data.type || '');
-
     if (type === 'mcp-response') {
-      const msg = data.message;
-      const idKey = msg && msg.id !== undefined && msg.id !== null ? String(msg.id) : '';
+      const msg = data.message, idKey = msg && msg.id !== undefined && msg.id !== null ? String(msg.id) : '';
       const entry = idKey ? pendingRpc.get(idKey) : null;
       if (!entry) return;
       pendingRpc.delete(idKey);
@@ -600,7 +460,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       }
       return;
     }
-
     if (type === 'mcp-notification') {
       const body = typeof data.method === 'string' ? data : (data.message || data.request || data);
       const method = String(body?.method || '');
@@ -614,64 +473,45 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       emitEvent({ type: 'mcp-notification', hostId: data.hostId || 'local', method, params });
       return;
     }
-
     if (type === 'mcp-request') {
-      const req = data.request || data.message || data;
-      const reqId = req?.id;
-      const method = String(req?.method || '');
+      const req = data.request || data.message || data, reqId = req?.id, method = String(req?.method || '');
       if (reqId === undefined || reqId === null || !method) return;
       if (typeof reqId === 'string' && reqId.startsWith('agy-cdp-')) return;
       const params = req?.params ?? {};
       activeServerRequests.set(String(reqId), {
-        rawId: reqId,
-        method,
-        threadId: String(params?.threadId || ''),
+        rawId: reqId, method, threadId: String(params?.threadId || ''),
       });
       emitEvent({ type: 'mcp-request', hostId: data.hostId || 'local', request: { id: reqId, method, params } });
       return;
     }
-
     if (type === 'request-user-input-auto-resolution-changed' || type === 'request-user-input-auto-resolution-snapshot') {
       emitEvent({
-        type: 'request-user-input-auto-resolution-changed',
-        hostId: data.hostId || 'local',
-        change: data.change || null,
+        type: 'request-user-input-auto-resolution-changed', hostId: data.hostId || 'local', change: data.change || null,
         ...(Array.isArray(data.pendingRequests) ? { pendingRequests: data.pendingRequests } : {}),
       });
       return;
     }
-
     if (type === 'local-thread-activity-changed' || type === 'persisted-atom-updated') {
       emitEvent({ ...data, type });
       if (type === 'local-thread-activity-changed') scheduleActiveThreadCheck();
     }
   }
-
-  let lastEmittedActiveThreadId = '';
-  let lastSidebarProjectsSig = '';
-  let activeCheckTimers = [];
-  let activePollTimer = null;
-  let sidebarDebounceTimer = null;
-  let sidebarObserver = null;
-  let sidebarObserverTarget = null;
-
+  let lastEmittedActiveThreadId = '', lastSidebarProjectsSig = '', activeCheckTimers = [], activePollTimer = null;
+  let sidebarDebounceTimer = null, sidebarObserver = null, sidebarObserverTarget = null;
   function sidebarProjectsSig(list) {
     if (!Array.isArray(list) || list.length === 0) return '';
     return list
       .map((p) => [p.id, p.label, p.collapsed ? '1' : '0', p.visibleCount, p.firstThreadId, p.hasShowMore ? '1' : '0', p.hasShowLess ? '1' : '0', p.showMoreLabel, p.order].join('|'))
       .join('\\n');
   }
-
   function emitSidebarProjectsIfChanged() {
     if (disposed) return;
-    const sidebarProjects = inspectSidebarProjects();
-    const sig = sidebarProjectsSig(sidebarProjects);
+    const sidebarProjects = inspectSidebarProjects(), sig = sidebarProjectsSig(sidebarProjects);
     if (sig !== lastSidebarProjectsSig) {
       lastSidebarProjectsSig = sig;
       emitEvent({ type: 'sidebar_projects_changed', sidebarProjects });
     }
   }
-
   function scheduleSidebarProjectsCheck() {
     if (disposed) return;
     if (sidebarDebounceTimer) clearTimeout(sidebarDebounceTimer);
@@ -680,7 +520,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       emitSidebarProjectsIfChanged();
     }, 350);
   }
-
   function ensureSidebarObserver() {
     if (disposed || typeof MutationObserver !== 'function') return;
     const doc = window.document;
@@ -700,9 +539,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         scheduleSidebarProjectsCheck();
       });
       sidebarObserver.observe(container, {
-        childList: true,
-        subtree: true,
-        attributes: true,
+        childList: true, subtree: true, attributes: true,
         attributeFilter: ['data-app-action-sidebar-project-collapsed', 'data-app-action-sidebar-thread-id', 'aria-expanded', 'hidden', 'aria-hidden', 'style', 'class'],
       });
       sidebarObserverTarget = container;
@@ -711,21 +548,17 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       sidebarObserverTarget = null;
     }
   }
-
   function emitActiveThreadIfChanged() {
     if (disposed) return;
-    const ui = inspectDesktopUi();
-    const nextId = String(ui?.activeThreadId || '');
+    const ui = inspectDesktopUi(), nextId = String(ui?.activeThreadId || '');
     if (nextId !== lastEmittedActiveThreadId) {
       lastEmittedActiveThreadId = nextId;
       emitEvent({
-        type: 'desktop-active-thread-changed',
-        activeThreadId: nextId,
+        type: 'desktop-active-thread-changed', activeThreadId: nextId,
         visibleResponseThreadId: String(ui?.visibleResponseThreadId || ''),
       });
     }
   }
-
   function scheduleActiveThreadCheck() {
     if (disposed) return;
     for (const ms of [80, 320]) {
@@ -736,7 +569,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       activeCheckTimers.push(t);
     }
   }
-
   window.addEventListener('message', onWindowMessage);
   window.addEventListener('popstate', scheduleActiveThreadCheck);
   window.addEventListener('hashchange', scheduleActiveThreadCheck);
@@ -754,7 +586,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }, 2000);
   }
   ensureSidebarObserver();
-
   function disposeHandle(h) {
     if (!h) return;
     try {
@@ -774,16 +605,10 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         Promise.resolve(h.close()).catch(() => {});
         return;
       }
-      if (typeof h === 'function') {
-        Promise.resolve(h()).catch(() => {});
-      }
+      if (typeof h === 'function') Promise.resolve(h()).catch(() => {});
     } catch {}
   }
-
-  function createSubHolder() {
-    return { raw: null, resolved: null, disposed: false };
-  }
-
+  function createSubHolder() { return { raw: null, resolved: null, disposed: false }; }
   function disposeSubHolder(holder) {
     if (!holder) return;
     holder.disposed = true;
@@ -798,7 +623,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       holder.raw = null;
     }
   }
-
   function bindSubHolder(holder, rawSub) {
     if (!rawSub) return holder;
     if (holder.disposed) {
@@ -820,73 +644,47 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return holder;
   }
-
   function syncThreadRequests(sourceKey, entries) {
     if (disposed) return;
     const list = Array.isArray(entries) ? entries : (entries ? [entries] : []);
     const prevSet = managerKeysBySource.get(sourceKey) || new Set();
-    const nextSet = new Set();
-    const coveredThreadIds = new Set();
-
+    const nextSet = new Set(), coveredThreadIds = new Set();
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
       const summary = entry.summary && typeof entry.summary === 'object' ? entry.summary : null;
       const threadId = String(summary?.id || entry.id || entry.threadId || entry.conversationId || '').trim();
       if (threadId) coveredThreadIds.add(threadId);
-      const threadTitle = String(
-        summary?.name || summary?.title || summary?.preview || entry.name || entry.title || entry.preview || ''
-      ).trim();
-
+      const threadTitle = String(summary?.name || summary?.title || summary?.preview || entry.name || entry.title || entry.preview || '').trim();
       const rawReqs = [];
       if (Array.isArray(entry.requests)) rawReqs.push(...entry.requests);
       if (entry.pendingRequest) rawReqs.push(entry.pendingRequest);
-
       const seenInEntry = new Set();
       for (const req of rawReqs) {
         if (!req || typeof req !== 'object') continue;
-        const reqId = req.id;
-        const method = String(req.method || '');
+        const reqId = req.id, method = String(req.method || '');
         if (reqId === undefined || reqId === null || !method) continue;
         const key = String(reqId);
         if (seenInEntry.has(key)) continue;
         seenInEntry.add(key);
-
         const rawParams = req.params && typeof req.params === 'object' ? req.params : {};
         const reqThreadId = String(rawParams.threadId || threadId);
         const conversationId = threadId || reqThreadId;
         nextSet.add(key);
-
-        activeServerRequests.set(key, {
-          rawId: reqId,
-          method,
-          threadId: reqThreadId,
-          conversationId,
-          viaManager: true,
-        });
-
+        activeServerRequests.set(key, { rawId: reqId, method, threadId: reqThreadId, conversationId, viaManager: true });
         if (!managerRequestsByKey.has(key)) {
           managerRequestsByKey.set(key, {
-            rawId: reqId,
-            method,
-            threadId: reqThreadId,
-            conversationId,
-            params: rawParams,
-            sourceKey,
+            rawId: reqId, method, threadId: reqThreadId, conversationId, params: rawParams, sourceKey,
           });
           emitEvent({
-            type: 'mcp-request',
-            hostId: 'local',
+            type: 'mcp-request', hostId: 'local',
             request: {
-              id: reqId,
-              method,
-              params: { ...rawParams, threadId: reqThreadId },
+              id: reqId, method, params: { ...rawParams, threadId: reqThreadId },
             },
             threadTitle,
           });
         }
       }
     }
-
     const candidateKeys = new Set(prevSet);
     for (const [k, info] of managerRequestsByKey) {
       if ((info.threadId && coveredThreadIds.has(info.threadId)) || (info.conversationId && coveredThreadIds.has(info.conversationId))) {
@@ -894,7 +692,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       }
     }
     managerKeysBySource.set(sourceKey, nextSet);
-
     for (const key of candidateKeys) {
       if (nextSet.has(key)) continue;
       let presentElsewhere = false;
@@ -910,15 +707,12 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       activeServerRequests.delete(key);
       if (prev) {
         emitEvent({
-          type: 'mcp-notification',
-          hostId: 'local',
-          method: 'serverRequest/resolved',
+          type: 'mcp-notification', hostId: 'local', method: 'serverRequest/resolved',
           params: { threadId: prev.threadId, requestId: prev.rawId },
         });
       }
     }
   }
-
   function teardownManagerConnection() {
     disposeSubHolder(timelineSub);
     timelineSub = null;
@@ -936,7 +730,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       try { port.close(); } catch {}
     }
   }
-
   function subscribeTimeline(client) {
     // New desktop builds send item completions and text deltas only over the manager port.
     if (!appServicesRef?.appServer) return;
@@ -949,9 +742,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     };
     try {
       const raw = client.subscribe({
-        type: 'notification',
-        key: { hostId: 'local' },
-        methods: Array.from(timelineMethods),
+        type: 'notification', key: { hostId: 'local' }, methods: Array.from(timelineMethods),
         listener: (event) => {
           if (disposed || timelineSub !== holder || !timelineMethods.has(event?.method)) return;
           holder.ready = true;
@@ -966,28 +757,20 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
         sub.onRpcBroken?.(fallback);
         holder.ready = true;
       }).catch(fallback);
-    } catch {
-      fallback();
-    }
+    } catch { fallback(); }
   }
-
   function subscribeThreadListState(tid) {
     disposeSubHolder(threadSub);
     threadSub = null;
     if (disposed || !managerClient || !tid) return;
-    const myGen = currentGeneration;
-    const holder = createSubHolder();
+    const myGen = currentGeneration, holder = createSubHolder();
     threadSub = holder;
     try {
       const rawSub = managerClient.subscribe({
-        type: 'thread',
-        key: { hostId: 'local', threadId: tid },
-        field: 'listState',
+        type: 'thread', key: { hostId: 'local', threadId: tid }, field: 'listState',
         listener: (ls) => {
           if (disposed || currentGeneration !== myGen) return;
-          if (ls && typeof ls === 'object') {
-            syncThreadRequests('thread', [{ threadId: tid, ...ls }]);
-          }
+          if (ls && typeof ls === 'object') syncThreadRequests('thread', [{ threadId: tid, ...ls }]);
         },
       });
       bindSubHolder(holder, rawSub);
@@ -996,25 +779,18 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       if (threadSub === holder) threadSub = null;
     }
   }
-
   function connectManagerPort(rawGeneration, rpcFactory) {
     const genKey = rawGeneration !== undefined && rawGeneration !== null ? String(rawGeneration).trim() : '';
     if (!genKey || genKey === currentGeneration || disposed) return;
     if (typeof MessageChannel !== 'function' || typeof window.postMessage !== 'function') return;
     teardownManagerConnection();
-    let port1 = null;
-    let port2 = null;
-    let client = null;
+    let port1 = null, port2 = null, client = null;
     try {
       const ch = new MessageChannel();
       port1 = ch.port1;
       port2 = ch.port2;
       const origin = window.location?.origin || '*';
-      window.postMessage(
-        { type: 'codex_desktop:connect-app-server-manager', hostId: 'local', generation: rawGeneration },
-        origin,
-        [port2]
-      );
+      window.postMessage({ type: 'codex_desktop:connect-app-server-manager', hostId: 'local', generation: rawGeneration }, origin, [port2]);
       client = rpcFactory(port1);
       if (!client || typeof client.subscribe !== 'function') {
         disposeHandle(client);
@@ -1025,19 +801,13 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       managerPort1 = port1;
       managerClient = client;
       currentGeneration = genKey;
-
-      const myGen = genKey;
-      const holder = createSubHolder();
+      const myGen = genKey, holder = createSubHolder();
       recentSub = holder;
       const rawSub = client.subscribe({
-        type: 'host',
-        key: { hostId: 'local' },
-        field: 'recentThreads',
+        type: 'host', key: { hostId: 'local' }, field: 'recentThreads',
         listener: (payload) => {
           if (disposed || currentGeneration !== myGen) return;
-          const entries = Array.isArray(payload)
-            ? payload
-            : (Array.isArray(payload?.threads)
+          const entries = Array.isArray(payload) ? payload : (Array.isArray(payload?.threads)
                 ? payload.threads
                 : (Array.isArray(payload?.items)
                     ? payload.items
@@ -1057,54 +827,34 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       teardownManagerConnection();
     }
   }
-
   function watchManagerThread(threadId) {
-    const prevTid = watchedManagerThreadId;
-    const nextTid = String(threadId || '').trim();
-    if (nextTid !== prevTid) {
-      managerKeysBySource.delete('thread');
-    }
+    const prevTid = watchedManagerThreadId, nextTid = String(threadId || '').trim();
+    if (nextTid !== prevTid) managerKeysBySource.delete('thread');
     watchedManagerThreadId = nextTid;
     if (managerClient && watchedManagerThreadId) {
-      if (nextTid !== prevTid || !threadSub || threadSub.disposed) {
-        subscribeThreadListState(watchedManagerThreadId);
-      }
+      if (nextTid !== prevTid || !threadSub || threadSub.disposed) subscribeThreadListState(watchedManagerThreadId);
     } else {
       disposeSubHolder(threadSub);
       threadSub = null;
     }
     return { ok: true, connected: Boolean(managerClient), threadId: watchedManagerThreadId };
   }
-
   function getManagerStatus() {
     return {
-      connected: Boolean(managerClient),
-      timelineConnected: Boolean(timelineSub?.ready),
-      generation: currentGeneration,
+      connected: Boolean(managerClient), timelineConnected: Boolean(timelineSub?.ready), generation: currentGeneration,
       activeRequestCount: activeServerRequests.size,
     };
   }
-
   function isRpcFactoryFn(fn) {
     if (typeof fn !== 'function') return false;
     try {
       const src = Function.prototype.toString.call(fn);
       return src.includes('messagePortReadOrigin') && src.includes('getRemoteMain');
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
-
   function scanWebpackCache(req) {
-    let appServices = null;
-    let appServerManagers = null;
-    let rpcFactory = null;
-    let mods = [];
-    try {
-      mods = Object.values(req?.c || {});
-    } catch {
-      return { appServices: null, appServerManagers: null, rpcFactory: null };
-    }
+    let appServices = null, appServerManagers = null, rpcFactory = null, mods = [];
+    try { mods = Object.values(req?.c || {}); } catch { return { appServices: null, appServerManagers: null, rpcFactory: null }; }
     for (const mod of mods) {
       let ex;
       try { ex = mod?.exports; } catch { continue; }
@@ -1133,9 +883,7 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
             } catch {}
           }
           if (!rpcFactory) {
-            try {
-              if (isRpcFactoryFn(ex.default)) rpcFactory = ex.default;
-            } catch {}
+            try { if (isRpcFactoryFn(ex.default)) rpcFactory = ex.default; } catch {}
           }
         }
       }
@@ -1143,11 +891,8 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     }
     return { appServices, appServerManagers, rpcFactory };
   }
-
   async function resolveProjectsService() {
-    if (appServicesRef?.projects && typeof appServicesRef.projects.createLocal === 'function') {
-      return appServicesRef.projects;
-    }
+    if (appServicesRef?.projects && typeof appServicesRef.projects.createLocal === 'function') return appServicesRef.projects;
     const req = await findWebpackRequire();
     if (disposed || !req) return null;
     const { appServices } = scanWebpackCache(req);
@@ -1155,7 +900,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     const svc = appServicesRef?.projects || null;
     return svc && typeof svc.createLocal === 'function' ? svc : null;
   }
-
   async function createLocalProject({ name = '', sources = [], timeoutMs = 60000 } = {}) {
     if (disposed) return { ok: false, error: 'tap_disposed' };
     const cleanName = String(name || '').trim();
@@ -1168,19 +912,14 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     try {
       const created = await Promise.race([
         svc.createLocal({
-          appearance: null,
-          initializeDefaultWorkspaceGitRepository: false,
-          name: cleanName,
-          setActive: false,
+          appearance: null, initializeDefaultWorkspaceGitRepository: false, name: cleanName, setActive: false,
           sources: cleanSources,
         }),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error('project_consent_timeout'), { code: 'project_consent_timeout' })), ms);
         }),
       ]);
-      if (created === null || created === undefined) {
-        return { ok: false, canceled: true, error: 'project_creation_canceled' };
-      }
+      if (created === null || created === undefined) return { ok: false, canceled: true, error: 'project_creation_canceled' };
       const legacyProjectId = String(created?.projectId || created?.id || '').trim();
       scheduleSidebarProjectsCheck();
       return { ok: true, legacyProjectId, result: created };
@@ -1191,16 +930,11 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       if (timer) clearTimeout(timer);
     }
   }
-
   async function findWebpackRequire() {
     const doc = window.document;
     if (doc && typeof doc.querySelectorAll === 'function') {
       let scripts = [];
-      try {
-        scripts = Array.from(doc.querySelectorAll('script[type="module"][src]'));
-      } catch {
-        scripts = [];
-      }
+      try { scripts = Array.from(doc.querySelectorAll('script[type="module"][src]')); } catch { scripts = []; }
       for (const el of scripts) {
         const src = typeof el?.src === 'string' && el.src
           ? el.src
@@ -1215,7 +949,6 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     if (typeof window.__webpack_require__ === 'function') return window.__webpack_require__;
     return null;
   }
-
   async function startManagerBridge() {
     try {
       const req = await findWebpackRequire();
@@ -1225,20 +958,16 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
       if (disposed || !appServerManagers || !rpcFactory) return;
       const handleManagerInfo = (info) => {
         if (disposed || !info || info.status !== 'ready') return;
-        const rawGen = info.directPortGeneration;
-        const genKey = rawGen !== undefined && rawGen !== null ? String(rawGen).trim() : '';
+        const rawGen = info.directPortGeneration, genKey = rawGen !== undefined && rawGen !== null ? String(rawGen).trim() : '';
         if (!genKey || genKey === currentGeneration) return;
         connectManagerPort(rawGen, rpcFactory);
       };
       appManagersSub = appServerManagers.subscribe('local', handleManagerInfo);
       if (!disposed && !managerClient && typeof appServerManagers.get === 'function') {
-        try {
-          handleManagerInfo(appServerManagers.get('local'));
-        } catch {}
+        try { handleManagerInfo(appServerManagers.get('local')); } catch {}
       }
     } catch {}
   }
-
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -1273,47 +1002,23 @@ export function buildCodexTapScript({ ownerId = '' } = {}) {
     managerKeysBySource.clear();
     watchedManagerThreadId = '';
     activeServerRequests.clear();
-    try {
-      if (window.__agyCodexTap === api) delete window.__agyCodexTap;
-    } catch {}
+    try { if (window.__agyCodexTap === api) delete window.__agyCodexTap; } catch {}
   }
-
   const api = {
-    version: TAP_VERSION,
-    ownerId: TAP_OWNER_ID,
+    version: TAP_VERSION, ownerId: TAP_OWNER_ID,
     get disposed() { return disposed; },
-    isDisposed: () => disposed,
-    rpc,
-    respondServerRequest,
-    syncPersistedAtom,
-    notifyPinnedThreadsUpdated,
-    openThreadInDesktop,
-    watchManagerThread,
-    getManagerStatus,
-    createLocalProject,
-    inspectSidebarProjects,
-    setSidebarProjectState,
-    inspectDesktopUi,
+    isDisposed: () => disposed, rpc, respondServerRequest, syncPersistedAtom, notifyPinnedThreadsUpdated, openThreadInDesktop,
+    watchManagerThread, getManagerStatus, createLocalProject, inspectSidebarProjects, setSidebarProjectState, inspectDesktopUi,
     dispose,
   };
-
-  Object.defineProperty(window, '__agyCodexTap', {
-    value: api,
-    configurable: true,
-    enumerable: false,
-    writable: true,
-  });
-
+  Object.defineProperty(window, '__agyCodexTap', { value: api, configurable: true, enumerable: false, writable: true });
   const initialUi = inspectDesktopUi();
   lastEmittedActiveThreadId = String(initialUi?.activeThreadId || '');
   lastSidebarProjectsSig = sidebarProjectsSig(initialUi?.sidebarProjects);
   const servicesReady = startManagerBridge();
-
   return {
-    ok: true,
-    version: TAP_VERSION,
-    hasBridge: Boolean(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function'),
-    ui: initialUi,
+    ok: true, version: TAP_VERSION,
+    hasBridge: Boolean(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function'), ui: initialUi,
   };
 })();`;
 }
