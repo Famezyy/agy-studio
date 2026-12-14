@@ -27,6 +27,7 @@ export const GATE_DEFAULT_PREFS = Object.freeze({
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
   fleetDelegationEnabled: true,
   codexPluginEnabled: true,
+  codexExecEnabled: false,
 });
 const DEFAULT_PREFS = GATE_DEFAULT_PREFS;
 
@@ -163,14 +164,15 @@ export function loadPrefs(prefsPath) {
         ? raw.fleetDelegationEnabled
         : DEFAULT_PREFS.fleetDelegationEnabled !== false,
     codexPluginEnabled: raw.codexPluginEnabled !== false,
+    codexExecEnabled: raw.codexExecEnabled === true,
   };
 }
 
 export function resolveQuotaSnapshot(quotaPath) {
   const raw = readJsonSafe(quotaPath, null);
-  const claude = raw && typeof raw.claude === 'object' ? raw.claude : {};
-  const gemini = raw && typeof raw.gemini === 'object' ? raw.gemini : {};
-  const codex = raw && typeof raw.codex === 'object' ? raw.codex : {};
+  const claude = raw?.claude ?? {};
+  const gemini = raw?.gemini ?? {};
+  const codex = raw?.codex ?? {};
   const toPct = (v) => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
@@ -179,6 +181,8 @@ export function resolveQuotaSnapshot(quotaPath) {
   const codexFiveHourPct = toPct(codex.fiveHourRemainingPct);
   const codexWeeklyPct = toPct(codex.weeklyRemainingPct);
   return {
+    codexPlanType: typeof raw?.codexPlanType === 'string' ? raw.codexPlanType.trim() || null : null,
+    updatedAt: Number.isFinite(raw?.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : null,
     claude5hPct: toPct(claude.fiveHourRemainingPct),
     claudeWeeklyPct: toPct(claude.weeklyRemainingPct),
     gemini5hPct: toPct(gemini.fiveHourRemainingPct),
@@ -187,6 +191,22 @@ export function resolveQuotaSnapshot(quotaPath) {
     codexFiveHourPct,
     codexWeeklyPct,
   };
+}
+
+export function isCodexProHintEligible(
+  prefs,
+  quota,
+  { now = Date.now(), maxAgeMs = 30 * 60 * 1000, minRemainingPct = 20 } = {}
+) {
+  if (prefs?.codexPluginEnabled === false || prefs?.codexExecEnabled !== true) return false;
+  if (typeof quota?.codexPlanType !== 'string' || !/^pro/i.test(quota.codexPlanType)) return false;
+  const { updatedAt, codexFiveHourPct, codexWeeklyPct } = quota;
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || !Number.isFinite(now) || now <= 0) return false;
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(minRemainingPct)) return false;
+  // Allow at most one minute of clock skew between the quota writer and hook.
+  if (updatedAt > now + 60_000 || now - updatedAt > maxAgeMs) return false;
+  const windows = [codexFiveHourPct, codexWeeklyPct].filter((pct) => pct != null);
+  return windows.length > 0 && windows.every((pct) => Number.isFinite(pct) && pct >= minRemainingPct);
 }
 
 export function evaluateQuotaPolicy(prefs, quota, opts = {}) {

@@ -465,13 +465,13 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (activeSessions.has(sessionId)) {
       return failGate('session_busy', `Codex session '${sessionId}' is already active.`, { session_id: sessionId });
     }
-    if (ownedCheck.normalized.length === 0) {
-      return failGate(
-        'codex_owned_files_required',
-        'codex_resume requires a non-empty owned_files list of worktree-relative paths or directory prefixes.',
-        { session_id: sessionId },
-      );
-    }
+  }
+  if (ownedCheck.normalized.length === 0) {
+    return failGate(
+      'codex_owned_files_required',
+      `codex_${mode} requires a non-empty owned_files list of worktree-relative paths or directory prefixes.`,
+      isResume ? { session_id: sessionId } : {},
+    );
   }
 
   // Gate 5: Global concurrency cap + per-worktree mutex (atomic sync check+add before any await)

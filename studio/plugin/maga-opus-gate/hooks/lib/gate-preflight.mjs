@@ -53,21 +53,20 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   const prefs =
     effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
-  const fileList = (Array.isArray(params?.files) ? params.files : String(params?.files || '').split(','))
+  const fullFileList = (Array.isArray(params?.files) ? params.files : String(params?.files || '').split(','))
     .map((s) => sanitizePathDisplay(s))
-    .filter(Boolean)
-    .slice(0, 10);
+    .filter(Boolean);
   const cid = getSafeCid(params?.cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const preGitRoot = effectiveCwd ? (findGitRootSync(effectiveCwd) || effectiveCwd) : '';
   const codexOverlap =
-    prefs.opusGateModel === 'split' && fileList.length > 0 && preGitRoot
-      ? detectCodexAuthoredOverlap({ stateDir, gitRoot: preGitRoot, changedRelPaths: fileList, now })
+    prefs.opusGateModel === 'split' && fullFileList.length > 0 && preGitRoot
+      ? detectCodexAuthoredOverlap({ stateDir, gitRoot: preGitRoot, changedRelPaths: fullFileList, now })
       : { matched: false, matchedFiles: [], jobIds: [] };
   const quota = resolveQuotaSnapshot(quotaFile);
   const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
     kind,
-    changedRelPaths: fileList,
+    changedRelPaths: fullFileList,
     auditSubtype: params?.auditSubtype,
     overrideModel: params?.overrideModel,
     currentModelName: params?.model,
@@ -89,6 +88,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   }
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
 
+  const fileList = fullFileList.slice(0, 10);
   const reasonText = sanitizePromptText(params?.reason || '', 220) || `Semantic ${effectiveKind} checkpoint`;
   const semanticHash = sha1Short(`${effectiveKind}|${reasonText}|${fileList.join(',')}`);
   const recommendedModelId = quotaPolicy.recommendedModelId;

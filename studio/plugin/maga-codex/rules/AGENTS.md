@@ -1,7 +1,7 @@
 <!-- BEGIN maga-codex-rule -->
 ## MAGA Codex (`maga-codex`)
 
-- **Opt-In**: `codex_review`/`codex_exec`/`codex_resume` on request, Review Gate, or Pro split (`codex_quota`); never hijack `maga-fleet`/UI/host checks.
-- **Isolation**: Load `codex-review`/`codex-exec`; enforce `codexRelayAllowedRepos`, `codexExecEnabled`, worktree+`owned_files`, local tests.
-- **Convergence**: `code_review` defaults resumable `ephemeral: false` (R2+ Scope Lock); P2s in backlog; stop patching, escalate to `review-opus` on resume-budget hit or `>= 2` consecutive `REVISE`.
+- **Routing**: Use `codex_exec`/`codex_resume` (after `codex_quota`) for bounded, test-backed logic modules (`codexExecEnabled`, 1 writer/worktree); keep UI/glue/host checks in `maga-fleet`. Use `codex_review` on request or Review Gate.
+- **Isolation**: Load skill once; enforce `codexRelayAllowedRepos`, worktree+`owned_files`, local tests.
+- **Convergence**: `code_review` defaults `ephemeral: false` (R2+ Scope Lock); P2s in backlog; escalate to `review-opus` on resume-budget hit or `>=2` `REVISE`.
 <!-- END maga-codex-rule -->

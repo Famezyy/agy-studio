@@ -10,7 +10,7 @@ export function evaluate(event, ctx) {
   const { args, payload, fleetActive, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, quota, now, repoPolicy } = ctx;
   const allowWithExitPlanLicense = (rawPlan, exitCalls) => {
     if (!fleetActive) return null;
-    const overwrite = buildPlanDelegationOverwrite(rawPlan, exitCalls, repoPolicy);
+    const overwrite = buildPlanDelegationOverwrite(rawPlan, exitCalls, repoPolicy, { prefs, quota, now });
     return overwrite ? { decision: 'allow', overwrite } : null;
   };
 
