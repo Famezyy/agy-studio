@@ -6,7 +6,8 @@
       "timeoutSeconds": 15,
       "tools": {
         "anchor_record": { "eager": true, "background": "off" },
-        "milestone_record": { "eager": true, "background": "off" }
+        "milestone_record": { "eager": true, "background": "off" },
+        "mission_propose": { "eager": true, "background": "off" }
       }
     }
   }

@@ -103,7 +103,7 @@ function makeGitRepo(root, name = 'repo') {
 test('1. Write-time Chinese UI guard on anchor_record & milestone_record stays hermetic and rejects bare boilerplate', async () => {
   const env = makeEnv('agy-v43-t1-');
   try {
-    assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['anchor_record', 'milestone_record']);
+    assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['anchor_record', 'milestone_record', 'mission_propose']);
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'studio/plugin/maga-anchors/mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['maga-anchors'].tools.milestone_record.eager, true);
 

@@ -487,7 +487,7 @@ test('AC-v2-3: Desktop Arm from main auto-provisions linked worktree, migrates o
 
   // Verify contextPacket injected into Codex app-server sprint prompt AND bounded exec fallback AND compaction re-anchor!
   const captureApp = path.join(sb.root, 'prompt-app.txt');
-  const fakeAppBin = makeFakeCodexExecScript(sb.root, 'fake-codex-app.mjs', 'ok');
+  const fakeAppBin = makeFakeCodexExecScript(sb.root, 'fake-codex-app.cjs', 'ok');
   const appSupervisor = supMod.createMissionAppSupervisor({
     codexBin: fakeAppBin,
     env: { ...sb.env, TEST_PROMPT_CAPTURE: captureApp },
@@ -519,7 +519,7 @@ test('AC-v2-3: Desktop Arm from main auto-provisions linked worktree, migrates o
 
   // Verify bounded exec fallback also receives the same contextPacket
   const captureExec = path.join(sb.root, 'prompt-exec.txt');
-  const fakeFallbackBin = makeFakeCodexExecScript(sb.root, 'fake-codex-fallback.mjs', 'fail_handshake');
+  const fakeFallbackBin = makeFakeCodexExecScript(sb.root, 'fake-codex-fallback.cjs', 'fail_handshake');
   const fallbackSup = supMod.createMissionAppSupervisor({
     codexBin: fakeFallbackBin,
     env: { ...sb.env, TEST_PROMPT_CAPTURE: captureExec },

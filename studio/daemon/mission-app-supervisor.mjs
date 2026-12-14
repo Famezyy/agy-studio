@@ -106,12 +106,6 @@ function startCodex(args, opts, onEvent, onExit) {
   const exec = args[0] === 'exec';
   const viaStdin = exec && (spec.usedCmdShim || /^-|persistent/i.test(args.at(-1)));
   if (viaStdin) spec = resolveCodexSpawnSpec(codexBin, [...args.slice(0, -1), '-'], { env });
-  // Explicit Node launchers can mix ESM imports and CommonJS dependencies.
-  if (path.isAbsolute(spec.command) && spec.command.endsWith('.mjs')) {
-    const preload = "import {createRequire} from 'node:module';globalThis.require=createRequire(process.argv[1])";
-    spec.args = ['--import', 'data:text/javascript,' + encodeURIComponent(preload), spec.command, ...spec.args];
-    spec.command = process.execPath;
-  }
   const child = spawnFn(spec.command, spec.args, {
     cwd, env: opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : env,
     stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true,

@@ -401,8 +401,8 @@ test('Contract 7: anchor_record MCP schema rejects forbidden/invalid params, val
   assert.equal(initResp.result.serverInfo.name, 'maga-anchors');
 
   const listResp = await dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(listResp.result.tools.length, 2);
-  assert.deepEqual(listResp.result.tools.map((t) => t.name), ['anchor_record', 'milestone_record']);
+  assert.equal(listResp.result.tools.length, 3);
+  assert.deepEqual(listResp.result.tools.map((t) => t.name), ['anchor_record', 'milestone_record', 'mission_propose']);
 
   for (const badKey of ['cid', 'cwd', 'inferred_note', 'noop']) {
     const r = handleAnchorRecordCall({
