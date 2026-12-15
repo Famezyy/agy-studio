@@ -102,7 +102,7 @@ export function desktopCases(baseUrl, { makeScenario, openHarness, snap, finishS
           findings.push(...(result?.findings || []));
         };
         const drawer = async () => {
-          await page.click('#agy-maga-settings-trigger');
+          await page.click('#agy-studio-sidebar-entry');
           await page.waitForSelector('#agy-maga-settings-drawer[data-open="1"]', { timeoutMs: 5000 });
         };
         const finish = (meta, assertions) => finishScenario({ findings }, assertions, screenshots, [], meta);

@@ -1,6 +1,6 @@
 /**
  * AGY Studio Unified Settings UI (Stacked L1 -> L2 -> L3 Drill-down):
- * 1. Overview top-bar gear trigger (#agy-maga-settings-trigger) -> right drawer (#agy-maga-settings-drawer).
+ * 1. Left sidebar top-nav entry (#agy-studio-sidebar-entry) -> right drawer (#agy-maga-settings-drawer).
  * 2. Embedded pane inside Antigravity Settings (#ag-claude-ux-settings-nav / #ag-claude-ux-settings-panel).
  */
 import {
@@ -8,14 +8,16 @@ import {
   findOne, hasAttr, nearest, newElement, pageElement, readAttr, stopEvent, unbindEvent, writeAttr, classSpan,
   ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AG_I18N_IGNORE, ATTR_ARIA_CURRENT, ATTR_ARIA_EXPANDED,
   ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID, ATTR_TONE, ATTR_VISIBLE, EVENT_GUIDELINES_UPDATED,
-  SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR,
+  SEL_AUTOMATIONS_BUTTON, SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR,
+  SEL_SIDEBAR_NAVIGATION_ITEMS,
 } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, asText, hasWindow, isCallable, isFiniteNumber, isString, readText } from '../core/env.mjs';
 import { domSignature, h } from '../../studio/shared/dom-kit.mjs';
 import {
-  DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, STUDIO_BRAND_NAME, TRIGGER_ID, buildDefaultPreviewSelectionMap,
-  computeSettingsDrawerTopInset, createGearIcon,
+  DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, SIDEBAR_ENTRY_ID, STUDIO_BRAND_NAME, buildDefaultPreviewSelectionMap,
+  computeSettingsDrawerTopInset,
 } from './settings/constants.mjs';
+import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
   bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded,
   loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
@@ -34,7 +36,6 @@ const ATTR_AG_STATS_HIDDEN = 'data-ag-stats-hidden', ATTR_AG_STATS_LIST = 'data-
 const ATTR_AG_STATS_PASSTHROUGH = 'data-ag-stats-passthrough';
 const ATTR_AG_STATS_READY = 'data-ag-stats-ready', ATTR_AGY_MAGA_HOST = 'data-agy-maga-host';
 const KEY_BG_SIDEBAR_SECONDARY = 'bg-sidebar-secondary';
-const SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER = 'button[data-testid="overview-panel-customize-trigger"]';
 const SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE = 'button[data-testid="settings-nav-item-Appearance"]';
 const SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS = 'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])';
 const SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT = '[data-split-root="true"], [data-split-root]';
@@ -173,13 +174,15 @@ export function createStudioSettingsRuntime({
     return drawerEl;
   }
 
+  const sidebarEntry = createStudioSidebarEntry({
+    isDrawerOpen: () => drawerOpen,
+    toggleDrawer: () => { if (drawerOpen) closeDrawer({ restore: true }); else openDrawer(); },
+    getLabel: () => STUDIO_BRAND_NAME,
+    getAriaLabel: dialogLabel,
+  });
+
   function updateTriggerState() {
-    const btn = elementById(TRIGGER_ID);
-    if (!btn) return;
-    setAttr(btn, ATTR_ARIA_EXPANDED, drawerOpen ? 'true' : 'false');
-    const lbl = dialogLabel();
-    setAttr(btn, ATTR_ARIA_LABEL, lbl);
-    if (btn.title !== lbl) btn.title = lbl;
+    sidebarEntry.syncState();
   }
 
   function applyDrawerTopInset(el, topPx) {
@@ -254,7 +257,7 @@ export function createStudioSettingsRuntime({
     state.resetArmed = state.updateArmed = false;
     state.guidelinesRepoOverride = '';
     clearTransientCredentials();
-    restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, TRIGGER_ID);
+    restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, SIDEBAR_ENTRY_ID);
     hosts.drawer.lastFocus = null;
     updateTriggerState();
     fxController.disposeFxPreview();
@@ -359,29 +362,6 @@ export function createStudioSettingsRuntime({
 
   /* ---- Host Mounting & Native Event Integration ---- */
 
-  function syncOverviewTrigger() {
-    const ov = pageElement(SEL_OVERVIEW_PANEL);
-    const customizeBtn = findOne(ov, SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER);
-    const rightGroup = customizeBtn?.parentElement;
-    if (!rightGroup) return;
-    let btn = elementById(TRIGGER_ID);
-    if (!btn) {
-      btn = newElement('button', { id: TRIGGER_ID, type: 'button' });
-      markOwn(btn);
-      writeAttr(btn, ATTR_AG_I18N_IGNORE, '1');
-      writeAttr(btn, ATTR_NO_DRAG, '');
-      btn.replaceChildren(createGearIcon(document));
-      bindEvent(btn, 'click', (e) => {
-        stopEvent(e);
-        if (drawerOpen) closeDrawer({ restore: true }); else openDrawer();
-      });
-    } else { markOwn(btn); }
-    if (btn.parentElement !== rightGroup || btn.nextElementSibling !== customizeBtn) {
-      rightGroup.insertBefore(btn, customizeBtn);
-    }
-    updateTriggerState();
-  }
-
   function syncNativeSettingsHost() {
     const navWrap = elementById(NAV_WRAP_ID), navBtn = findOne(navWrap, 'button');
     if (navBtn) {
@@ -423,7 +403,7 @@ export function createStudioSettingsRuntime({
   const onDocClickCapture = (e) => {
     if (!drawerOpen) return;
     if (drawerEl?.contains(e.target)) return;
-    if (e.target?.closest?.(`#${TRIGGER_ID}`)) return;
+    if (e.target?.closest?.(`#${SIDEBAR_ENTRY_ID}`)) return;
     const toggleHit = nearest(e.target, 'button[data-testid="toggle-overview-panel"], button[data-testid="toggle-aux-sidebar"]');
     if (toggleHit) { closeDrawer({ restore: false }); }
   };
@@ -448,12 +428,11 @@ export function createStudioSettingsRuntime({
   function read(snapshot = null) {
     if (disposed) return null;
     const curPath = snapshot ? snapshot.pathname : asText(location.pathname);
-    const ov = snapshot ? snapshot.ovPanel : pageElement(SEL_OVERVIEW_PANEL);
-    const customizeBtn = findOne(ov, SEL_BUTTON_OVERVIEW_PANEL_CUSTOMIZE_TRIGGER) || null;
+    const hasSidebarNav = Boolean(pageElement(SEL_SIDEBAR_NAVIGATION_ITEMS) || pageElement(SEL_AUTOMATIONS_BUTTON));
     const navWrap = elementById(NAV_WRAP_ID), activePanel = getActiveEmbeddedPanel();
     const stalePanelRoot = Boolean(mountedPageRoot && (!activePanel || !activePanel.contains(mountedPageRoot) || !mountedPageRoot.isConnected)) || (!activePanel && Boolean(elementById(PANEL_ID)?.querySelector?.(`#${ROOT_ID}`)));
     const drawerTopPx = drawerOpen && drawerEl ? computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()) : -1;
-    return { curPath, customizeBtn, navWrap, activePanel, stalePanelRoot, drawerTopPx };
+    return { curPath, hasSidebarNav, navWrap, activePanel, stalePanelRoot, drawerTopPx };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -462,7 +441,7 @@ export function createStudioSettingsRuntime({
     if (!plan) return;
     if (plan.curPath !== lastRoutePath) { lastRoutePath = plan.curPath; if (drawerOpen) closeDrawer({ restore: false }); }
     if (drawerOpen && drawerEl && plan.drawerTopPx >= 0) applyDrawerTopInset(drawerEl, plan.drawerTopPx);
-    if (plan.customizeBtn) syncOverviewTrigger();
+    if (plan.hasSidebarNav) sidebarEntry.sync();
     nativeHost?.reconcileSettingsPanel();
     if (nativeHost?.getSidebarRef() || plan.navWrap || plan.activePanel || plan.stalePanelRoot) syncNativeSettingsHost();
   }
@@ -487,7 +466,7 @@ export function createStudioSettingsRuntime({
     unbindEvent(document, 'keydown', onDocKeyDown, true);
     unbindEvent(document, 'click', onDocClickCapture, true);
     syncOpen(false);
-    elementById(TRIGGER_ID)?.remove();
+    sidebarEntry.dispose();
     const drawer = drawerEl || elementById(DRAWER_ID);
     drawer?.querySelector?.(`#${ROOT_ID}`)?.__agyMsDispose?.();
     drawer?.__agyMsDispose?.();
@@ -499,7 +478,7 @@ export function createStudioSettingsRuntime({
   }
 
   const api = {
-    topics: ['settings', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, read, write, sync, dispose, isDrawerOpen: () => drawerOpen,
+    topics: ['settings', 'sidebar', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, read, write, sync, dispose, isDrawerOpen: () => drawerOpen,
   };
   return api;
 }

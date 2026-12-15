@@ -88,7 +88,7 @@ export function getDesktopScenarios(baseUrl) {
       }),
     scenario('settings-drawer-light-tabs', 'Settings Drawer All L1/L2 Tabs & Escape Symmetry (Light)', 1440, 900, 'light', 'settings drawer light',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger');
+        await open('#agy-studio-sidebar-entry');
         await drawer();
         await sleep(180);
         await capture('settings-drawer-l1', '#agy-maga-settings-drawer');
@@ -112,7 +112,7 @@ export function getDesktopScenarios(baseUrl) {
       }),
     scenario('settings-drawer-dark-compact', 'Settings Drawer Compact 960x680 (Dark · Stress)', 960, 680, 'dark', 'settings drawer dark compact',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger', { profile: 'stress' });
+        await open('#agy-studio-sidebar-entry', { profile: 'stress' });
         await drawer();
         await sleep(160);
         // Open advanced overrides & models-theme to inspect 3-col grid & studio split
@@ -135,7 +135,7 @@ export function getDesktopScenarios(baseUrl) {
           await page.waitForSelector('#ag-claude-quota-popover[data-open="true"]', { timeoutMs: 4000 }).catch(() => false)
         );
         await sleep(120);
-        await clickFor(page, '#agy-maga-settings-trigger', '#agy-maga-settings-drawer[data-open="1"]', 4000, false);
+        await clickFor(page, '#agy-studio-sidebar-entry', '#agy-maga-settings-drawer[data-open="1"]', 4000, false);
         await sleep(180);
         const zInfo = await page.evalFn(() => {
           const drawer = document.getElementById('agy-maga-settings-drawer');
@@ -162,8 +162,8 @@ export function getDesktopScenarios(baseUrl) {
       }),
     scenario('settings-win32-lite', 'Settings Drawer Win32 30px Titlebar Offset & perf="lite" (Dark)', 1280, 800, 'dark', 'settings win32 dark',
       async ({ page, open, capture, finish }) => {
-        await open('#agy-maga-settings-trigger', { platform: 'win32' });
-        await clickFor(page, '#agy-maga-settings-trigger', '#agy-maga-settings-drawer[data-open="1"]', 4000, false);
+        await open('#agy-studio-sidebar-entry', { platform: 'win32' });
+        await clickFor(page, '#agy-studio-sidebar-entry', '#agy-maga-settings-drawer[data-open="1"]', 4000, false);
         await sleep(180);
         const info = await page.evalFn(() => {
           const root = document.documentElement, drawer = document.getElementById('agy-maga-settings-drawer');

@@ -27,7 +27,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
   return [
     scenario('appearance-studio-l3-light', 'Appearance Studio L3 Panel: Preview, Wallpaper Tiles, Sliders, Accent & Radius (Light)', 1440, 900, 'light', 'appearance settings l3 light',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger');
+        await open('#agy-studio-sidebar-entry');
         await drawer();
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance"]', '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', '#agy-maga-settings-drawer .agy-ap-preview', 5000, false);
@@ -147,7 +147,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
       }),
     scenario('appearance-win32-true-glass', 'Appearance Win32 True Glass: Zero backdrop-filter Anywhere (I13 Parity) & Readability', 1280, 800, 'dark', 'appearance win32 glass i13',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger', { platform: 'win32', wallpaper: 'wp-02' });
+        await open('#agy-studio-sidebar-entry', { platform: 'win32', wallpaper: 'wp-02' });
         await waitForWallpaper(page);
         await drawer();
         await sleep(200);
@@ -190,7 +190,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
         const presets = ['default', 'terracotta', 'indigo', 'emerald', 'rose', 'amber', 'mono'], results = [];
         for (const theme of ['light', 'dark']) {
           await page.emulateMedia({ colorScheme: theme });
-          await open('#agy-maga-settings-trigger', { theme });
+          await open('#agy-studio-sidebar-entry', { theme });
           await drawer();
           await page.click('#agy-maga-settings-drawer [data-ms-action="update-check"]').catch(() => {});
           await page.waitForSelector('#agy-maga-settings-drawer .agy-ms-btn.is-primary', { timeoutMs: 4000 }).catch(() => {});
@@ -237,7 +237,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
       }),
     scenario('settings-l3-opus-codex-dark', 'Settings L3 Opus Gate Checkpoints & GPT/Codex Channel Subviews (Dark)', 1440, 900, 'dark', 'settings l3 opus-gate codex dark',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger');
+        await open('#agy-studio-sidebar-entry');
         await drawer();
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models"]', '#agy-maga-settings-drawer [data-ms-nav="models-opus-gate"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models-opus-gate"]', '#agy-maga-settings-drawer [data-ms-kind="opus-cp"]', 5000, false);
@@ -272,7 +272,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
       }),
     scenario('settings-l3-autocompact-git-light', 'Settings L3 Auto-Compact & Git Parallel Workflow Subviews (Light)', 1440, 900, 'light', 'settings l3 auto-compact git-workflow light',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger');
+        await open('#agy-studio-sidebar-entry');
         await drawer();
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream"]', '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]', 5000, false);
@@ -310,7 +310,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
       }),
     scenario('settings-l3-remote-update-dark', 'Settings Update Banner + Remote Control QR/Tunnel/Device Rows (Dark)', 1440, 900, 'dark', 'settings remote update dark',
       async ({ page, open, drawer, capture, finish }) => {
-        await open('#agy-maga-settings-trigger');
+        await open('#agy-studio-sidebar-entry');
         await drawer();
         await page.waitForSelector('#agy-maga-settings-drawer [data-ms-action="update-check"]', { timeoutMs: 5000 });
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="update-check"]', '#agy-maga-settings-drawer .agy-ms-upd-panel', 5000, false);

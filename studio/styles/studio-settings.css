@@ -18,28 +18,17 @@
 }
 
 /* MAGA Unified Settings System
- * - Overview top-bar gear trigger (#agy-maga-settings-trigger)
+ * - Left sidebar top-nav entry (#agy-studio-sidebar-entry)
  * - Right slide-over drawer (#agy-maga-settings-drawer)
  * - Native Settings embedded host (#ag-claude-ux-settings-panel #agy-maga-settings-root) */
-#agy-maga-settings-trigger {
-  display: inline-flex; align-items: center; justify-content: center; width: 20px;
-  height: 20px; padding: 0; margin-right: 2px; border: none;
-  border-radius: 6px; background: transparent; color: var(--muted-foreground, #787774); cursor: pointer;
-  outline: none;
-  transition: background-color 140ms ease, color 140ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+body #agy-studio-sidebar-entry[data-active="true"] {
+  background-color: #EFEFED; color: var(--agy-strong, var(--foreground, #141413)); font-weight: 500;
 }
-#agy-maga-settings-trigger:is(:hover, :focus-visible) {
-  background-color: color-mix(in srgb, var(--foreground, #888) 9%, transparent);
-  color: var(--foreground, #141413);
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body[data-agy-theme="dark"]) #agy-studio-sidebar-entry[data-active="true"] {
+  background-color: #2F2F2D; color: var(--agy-strong, var(--foreground, #ECECE8));
 }
-#agy-maga-settings-trigger:hover svg { transform: rotate(30deg); }
-#agy-maga-settings-trigger svg {
-  width: 13.5px; height: 13.5px; display: block;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-#agy-maga-settings-trigger[aria-expanded="true"] {
-  background-color: color-mix(in srgb, var(--primary, #2F75C3) 14%, transparent);
-  color: var(--primary, #2F75C3);
+html[data-agy-wallpaper="on"] body #agy-studio-sidebar-entry[data-active="true"] {
+  background-color: color-mix(in srgb, var(--foreground, #888) 12%, transparent);
 }
 
 /* Floating Right Slide-Over Drawer (never obscures main chat or bottom composer) */
@@ -512,14 +501,14 @@ html[data-agy-accent]:not([data-agy-accent="default"]) [data-ms-root="1"] {
 
 /* Reduced / Disabled Motion Compliance */
 @media (prefers-reduced-motion: reduce) {
-  html #agy-maga-settings-drawer, html .agy-ms-body, html .agy-ms-body[data-nav-dir], .agy-ms-toast, html .agy-ms-disclosure > summary::after, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger svg {
+  html #agy-maga-settings-drawer, html .agy-ms-body, html .agy-ms-body[data-nav-dir], .agy-ms-toast, html .agy-ms-disclosure > summary::after, .agy-ms-switch, .agy-ms-switch > span {
     animation: none; transition: none;
   }
 }
 html[data-agy-motion="reduced"] #agy-maga-settings-drawer { transition-duration: 90ms; }
 html[data-agy-motion="reduced"] .agy-ms-body[data-nav-dir] { animation-duration: 80ms; }
 html[data-agy-motion="off"] .agy-ms-disclosure > summary::after,
-html[data-agy-motion="off"] :is(#agy-maga-settings-drawer, .agy-ms-body, .agy-ms-toast, .agy-ms-switch, .agy-ms-switch > span, #agy-maga-settings-trigger, #agy-maga-settings-trigger svg) {
+html[data-agy-motion="off"] :is(#agy-maga-settings-drawer, .agy-ms-body, .agy-ms-toast, .agy-ms-switch, .agy-ms-switch > span) {
   animation: none; transition: none;
 }
 

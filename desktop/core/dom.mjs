@@ -210,7 +210,7 @@ export const OWN_HOST_IDS = new Set([
   'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',
   'agy-anchors-menu', UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card', 'agy-pd-usage-slot',
   'agy-pd-usage-card', 'agy-pd-hero-usage', 'agy-conv-project-bar', 'agy-conv-project-menu', UI_AGY_WT_MENU,
-  'agy-usage-tooltip', 'agy-maga-settings-trigger', 'agy-maga-settings-drawer', 'agy-maga-settings-root',
+  'agy-usage-tooltip', 'agy-studio-sidebar-entry', 'agy-maga-settings-drawer', 'agy-maga-settings-root',
   'agy-appearance-bg', 'agy-appearance-bg-img', 'agy-appearance-bg-scrim', UI_AG_CLAUDE_PROJECTS_NAV_BTN,
   UI_AG_CLAUDE_PROJECTS_VIEW, 'ag-claude-project-modal', UI_AG_CLAUDE_OV_SECTIONS, UI_AG_CLAUDE_RECENT_SECTION,
   UI_AG_CLAUDE_SIDEBAR_PROJECTS, UI_AG_SBP_SORT_MENU, UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU,

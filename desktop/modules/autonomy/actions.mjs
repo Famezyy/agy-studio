@@ -20,7 +20,7 @@ export function createAutonomyActions({
 
   function openSettingsDrawer() {
     if (isCallable(window?.__agyStudio?.settings?.openDrawer)) { window.__agyStudio?.settings.openDrawer(); return true; }
-    const trigger = hasDocument() ? elementById('agy-maga-settings-trigger') : null;
+    const trigger = hasDocument() ? elementById('agy-studio-sidebar-entry') : null;
     if (isCallable(trigger?.click)) { trigger.click(); return true; }
     return false;
   }
