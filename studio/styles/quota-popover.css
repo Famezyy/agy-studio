@@ -11,6 +11,7 @@
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.04);
 }
 html[data-agy-wallpaper="on"] #ag-claude-quota-popover {
+  --agy-popup: var(--agy-wp-floating);
   --background: var(--agy-wp-floating); --color-background: var(--agy-wp-floating);
   --card: var(--agy-wp-floating); --color-card: var(--agy-wp-floating);
   --popover: var(--agy-wp-floating); --glass: var(--agy-wp-floating);

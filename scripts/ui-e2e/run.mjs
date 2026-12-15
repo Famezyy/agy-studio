@@ -2,7 +2,7 @@
 /**
  * Parallel Real-Chrome UI Automation Runner for AGY Studio (`npm run test:ui:chrome`).
  * Spawns isolated headless Google Chrome instances with concurrent incognito BrowserContexts
- * to test Desktop Injected UI (`user/custom.js` + `studio/entry.mjs` + `studio/styles/*.css`),
+ * to test Desktop Injected UI (`user/custom.js` from `desktop/entry.mjs` + `studio/styles/*.css`),
  * Remote Control PWA (`remote/pwa/dist` with real WebCrypto + WS), VitePress Docs Site
  * (`docs-site/.vitepress/dist`), and optional Live Desktop probes.
  */

@@ -10,6 +10,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { isPathWithin } from '../../shared/codex-core.mjs';
+import { findGitRootsNoSpawn } from '../../shared/git-paths.mjs';
 import {
   MAX_CODEX_IPC_LINE_BYTES, isCodexWindowsNamedPipe, resolveCodexMcpIpcPaths,
   verifyCodexIpcToken,
@@ -409,15 +410,25 @@ export async function initCodexMcpJobsBroker({
   function list(payload = {}) {
     const rawFilter = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
     const filterDir = rawFilter ? resolveCanonicalDirMaybe(rawFilter, fsImpl, platform) : '';
+    const repoKeyCache = new Map();
+    const repoKeyFor = (dir) => {
+      if (!dir) return '';
+      if (repoKeyCache.has(dir)) return repoKeyCache.get(dir);
+      let key = '';
+      try { key = findGitRootsNoSpawn(dir, { fsImpl, platform, homeDir })?.commonDirKey || ''; } catch {}
+      repoKeyCache.set(dir, key);
+      return key;
+    };
+    const filterRepoKey = filterDir ? repoKeyFor(filterDir) : '';
     const leaseCache = new Map();
     const out = [];
 
     for (const job of jobsMap.values()) {
       if (filterDir) {
         const jobDir = resolveCanonicalDirMaybe(job.cwd, fsImpl, platform);
-        if (!jobDir || (!isPathWithin(jobDir, filterDir, platform) && !isPathWithin(filterDir, jobDir, platform))) {
-          continue;
-        }
+        const within = jobDir && (isPathWithin(jobDir, filterDir, platform) || isPathWithin(filterDir, jobDir, platform));
+        const sameRepo = !within && filterRepoKey && jobDir && repoKeyFor(jobDir) === filterRepoKey;
+        if (!within && !sameRepo) continue;
       }
       const canInterrupt = job.status === 'starting' || job.status === 'running';
       const canSteer = job.status === 'running' && job.engine === 'warm_app_server' && Boolean(job.turnId);
@@ -441,7 +452,8 @@ export async function initCodexMcpJobsBroker({
       return b.startedAt - a.startedAt;
     });
 
-    return { ok: true, jobs: out };
+    const activeCount = out.reduce((acc, j) => acc + (j.canInterrupt ? 1 : 0), 0);
+    return { ok: true, jobs: out, activeCount };
   }
 
   function sendControl(instanceId, frame, timeoutMs = controlTimeoutMs) {
@@ -615,7 +627,7 @@ export function shutdownDefaultCodexMcpJobsBroker() {
 
 export async function handleCodexMcpJobsList(payload = {}, opts = {}) {
   const broker = opts.broker || defaultBroker;
-  if (!broker) return { ok: true, jobs: [] };
+  if (!broker) return { ok: true, jobs: [], activeCount: 0 };
   return broker.list(payload);
 }
 

@@ -40,11 +40,23 @@ export function verifyCodexIpcToken(provided, expected) {
 
 export function createCodexMcpIpcClient({
   instanceId = `mcp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
-  onControlCommand = null, fsImpl = fs, netImpl = net, ...pathOpts
+  onControlCommand = null, fsImpl = fs, netImpl = net, reconnectBaseMs = 500, ...pathOpts
 } = {}) {
   const { sockPath, tokenPath } = resolveCodexMcpIpcPaths(pathOpts);
   let socket = null, connecting = false, closed = false, lastSnapshotGetter = null;
+  let reconnectTimer = null, reconnectAttempt = 0;
   const pendingFrames = [];
+  const clearReconnect = () => { if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; } };
+  const hasActiveWork = () => pendingFrames.length > 0
+    || (typeof lastSnapshotGetter === 'function' && (lastSnapshotGetter()?.length || 0) > 0);
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer || connecting || (socket && !socket.destroyed) || !hasActiveWork()) return;
+    const base = Math.max(20, Number(reconnectBaseMs) || 500);
+    const delayMs = Math.min(5000, base * (2 ** Math.min(reconnectAttempt, 4)));
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; ensureConnected(); }, delayMs);
+    reconnectTimer.unref?.();
+  };
   const readToken = () => {
     try { return fsImpl.existsSync(tokenPath) ? String(fsImpl.readFileSync(tokenPath, 'utf8') || '').trim() : ''; }
     catch { return ''; }
@@ -66,15 +78,17 @@ export function createCodexMcpIpcClient({
   function ensureConnected() {
     if (closed || connecting || (socket && !socket.destroyed)) return;
     const token = readToken();
-    if (!token) return;
-    if (!isCodexWindowsNamedPipe(sockPath)) { try { if (!fsImpl.existsSync(sockPath)) return; } catch { return; } }
+    if (!token) { scheduleReconnect(); return; }
+    if (!isCodexWindowsNamedPipe(sockPath)) {
+      try { if (!fsImpl.existsSync(sockPath)) { scheduleReconnect(); return; } } catch { scheduleReconnect(); return; }
+    }
     connecting = true;
     let client;
-    try { client = netImpl.createConnection(sockPath); } catch { connecting = false; return; }
+    try { client = netImpl.createConnection(sockPath); } catch { connecting = false; scheduleReconnect(); return; }
     client.unref?.();
     let buf = '';
     client.once('connect', () => {
-      connecting = false; socket = client;
+      connecting = false; reconnectAttempt = 0; clearReconnect(); socket = client;
       sendRaw({ type: 'hello', token, instanceId, pid: process.pid });
       const snap = typeof lastSnapshotGetter === 'function' ? lastSnapshotGetter() : null;
       if (Array.isArray(snap)) for (const j of snap) sendRaw({ type: 'job_update', instanceId, job: j });
@@ -86,7 +100,7 @@ export function createCodexMcpIpcClient({
       const parts = buf.split('\n'); buf = parts.pop() || '';
       for (const p of parts) if (p.trim()) handleLine(p.trim());
     });
-    const reset = () => { connecting = false; if (socket === client) socket = null; };
+    const reset = () => { connecting = false; if (socket === client) socket = null; scheduleReconnect(); };
     client.on('error', reset); client.on('close', reset);
   }
   return {
@@ -102,7 +116,7 @@ export function createCodexMcpIpcClient({
       ensureConnected();
     },
     close() {
-      closed = true; pendingFrames.length = 0;
+      closed = true; clearReconnect(); pendingFrames.length = 0;
       if (socket && !socket.destroyed) { try { socket.destroy(); } catch {} }
       socket = null;
     },

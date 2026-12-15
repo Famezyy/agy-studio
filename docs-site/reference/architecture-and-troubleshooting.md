@@ -12,7 +12,7 @@ AGY Studio runs as a local companion layer alongside Google Antigravity Desktop 
   - Official binaries and archives (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar`)
   - `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, and your personal `~/.gemini/AGENTS.md`
   - Conversation SQLite databases (`~/.gemini/antigravity/conversations/*.db`), opened strictly read-only (`PRAGMA query_only = ON`) with `-wal`/`-shm` sidecar awareness and isolated temp-copy fallback on active databases so Studio never contends with desktop writes
-- **Pure-DOM UI**: Desktop modules (`studio/modules/`) and Remote PWA (`remote/pwa/`) render exclusively via native DOM APIs (`0` `innerHTML` calls), keeping live streaming updates clean alongside Antigravity's React tree.
+- **Pure-DOM UI**: Desktop modules (`desktop/`) and Remote PWA (`remote/pwa/`) render exclusively via native DOM APIs (`0` `innerHTML` calls), keeping live streaming updates clean alongside Antigravity's React tree.
 
 ---
 
@@ -52,7 +52,7 @@ node studio/cli.mjs safe-mode off
 
 ## Compatibility & Troubleshooting
 
-- **Other ecosystem plugins**: `agy-capsule` is built in (`studio/modules/capsule-picker.mjs`); `agy-fast` can coexist; avoid running `agy-powertools` at the same time since both modify composer and footer containers.
+- **Other ecosystem plugins**: `agy-capsule` is built in (`desktop/modules/capsule-picker.mjs`); `agy-fast` can coexist; avoid running `agy-powertools` at the same time since both modify composer and footer containers.
 - **Quick recovery & toggle commands**:
   ```bash
   npm run doctor       # Inspect daemon, CDP status, host contract & proxy hints

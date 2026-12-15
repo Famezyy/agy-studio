@@ -155,7 +155,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 - **Composer In-Bubble Edit**: click any prior user message in the conversation stream to edit inline without discarding downstream replies until you confirm **Resend**.
 - **Remote Shortcut (`Ctrl/Cmd + Enter`)**: sends the prompt in Remote PWA composer.
 - **Internal Architecture Terms**:
-  - *Desktop Cockpit & Appearance Studio*: `studio/modules/*`, `user/src/*`, `MagaKernel` single root observer, `~/.gemini/antigravity/anti-claude/wallpapers/`.
+  - *Desktop Cockpit & Appearance Studio*: `desktop/*`, `studio/styles/*`, `MagaKernel` single root observer, `~/.gemini/antigravity/anti-claude/wallpapers/`.
   - *Verify & Land / Collision Radar*: `verify-land-service.mjs`, `receipt-service.mjs`, `test-anticheat.mjs`, `inbox-git-scan.mjs`.
   - *Lineage Working Memory v4*: `lineage-anchors-v4.mjs`, `lineage-charter.mjs`, `maga-anchors` `anchor_record` MCP (`lineage-v4/`).
   - *Workspace Hygiene v2 & Rule Distillation*: `maintenance-service.mjs`, `maintenance-hygiene.mjs`, `learn-harvest.mjs`, `learn-pack-service.mjs`.

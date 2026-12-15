@@ -522,6 +522,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 
 /* 夜间发送按钮：暖白圆钮 (#ECECEA) + 浓黑箭头 (#191918)，高反差清晰锐利 */
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox :is(button[data-testid="send-button"], .agy-send-button),
+body[data-agy-theme].dark :is(button[data-testid="send-button"], .agy-send-button):not(:disabled),
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(button[data-testid="send-button"], .agy-send-button) {
   background-color: #ECECEA; border: 1px solid #ECECEA; box-shadow: none;
   color: #191918;
@@ -549,6 +550,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   --card: var(--ag-user-bubble); --color-card: var(--ag-user-bubble);
   --card-border: transparent; --color-card-border: transparent;
 }
+body[data-agy-theme] .agy-user-bubble:not(.agy-user-bubble-tinted),
+body[data-agy-theme] .agy-user-bubble.p-1\.5:not(.agy-user-bubble-tinted),
 .agy-user-bubble {
   background-color: var(--ag-user-bubble); border-color: transparent;
   box-shadow: none; padding: 6px 12px;
@@ -639,6 +642,7 @@ html[data-agy-motion="off"] .ag-collapse-ghost { transition: none; }
 /* 3.10 设置界面质感精修（修复文字主次倒挂 · Google 官方蓝控件 · 左栏分界 · 版心居中） */
 
 /* 1) 原生设置卡片（.agy-card）与自绘「界面增强」面板 1:1 统一圆角、内边距、14px/500 行标题与 12.5px 次灰说明 */
+body[data-agy-theme] .agy-card,
 .agy-card {
   border-radius: 12px;
 }
@@ -661,6 +665,7 @@ html[data-agy-motion="off"] .ag-collapse-ghost { transition: none; }
 }
 
 /* 2) Switch 开关与音量滑块：启用 Google 官方强调色 (#2F75C3 / #2F71E3) 与精致白芯圆柄 */
+body[data-agy-theme] button[role="switch"][aria-checked="true"],
 button[role="switch"][aria-checked="true"] { background-color: var(--primary, #2F75C3); }
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) button[role="switch"][aria-checked="false"] {
   background-color: #E2E2DF;

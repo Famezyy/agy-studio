@@ -3,7 +3,7 @@
  * - Periodically sweeps `auto-compact-requests/` (and reacts to `fs.watch` hints).
  * - Enforces `AUTO_COMPACT_SETTLE_GRACE_MS` + fail-closed `classifyQuietBoundary()`
  *   so mid-turn WAL lag or active background tasks never trigger premature compaction.
- * - Leaves visible foreground chats to `studio/modules/auto-compact.mjs` (draft-safe),
+ * - Leaves visible foreground chats to `desktop/modules/auto-compact.mjs` (draft-safe),
  *   and dispatches background / hidden-window chats via independent `host-tap.mjs` RPC.
  */
 import fs from 'node:fs';
