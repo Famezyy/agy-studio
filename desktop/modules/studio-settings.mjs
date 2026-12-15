@@ -6,16 +6,16 @@
 import {
   setChildren, iconChevronDown16, markOwn, setAttr, setLeafText, appendNode, bindEvent, dropAttr, elementById, findAll,
   findOne, hasAttr, nearest, newElement, pageElement, readAttr, stopEvent, unbindEvent, writeAttr, classSpan,
-  ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AG_I18N_IGNORE, ATTR_ARIA_CURRENT, ATTR_ARIA_EXPANDED,
-  ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID, ATTR_TONE, ATTR_VISIBLE, EVENT_GUIDELINES_UPDATED,
-  SEL_AUTOMATIONS_BUTTON, SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR,
-  SEL_SIDEBAR_NAVIGATION_ITEMS,
+  ATTR_AGY_MAGA_SETTINGS_DOCK, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AG_I18N_IGNORE, ATTR_ARIA_CURRENT,
+  ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID, ATTR_TONE, ATTR_VISIBLE,
+  EVENT_GUIDELINES_UPDATED, SEL_AUTOMATIONS_BUTTON, SEL_AUX_PANE_SPLIT, SEL_BUTTON_TOGGLE_AUX_SIDEBAR,
+  SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR, SEL_SIDEBAR_NAVIGATION_ITEMS,
 } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, asText, hasWindow, isCallable, isFiniteNumber, isString, readText } from '../core/env.mjs';
 import { domSignature, h } from '../../studio/shared/dom-kit.mjs';
 import {
   DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, SIDEBAR_ENTRY_ID, STUDIO_BRAND_NAME, buildDefaultPreviewSelectionMap,
-  computeSettingsDrawerTopInset,
+  computeSettingsDrawerDock, computeSettingsDrawerTopInset,
 } from './settings/constants.mjs';
 import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
@@ -48,7 +48,8 @@ export function createStudioSettingsRuntime({
   if (runtime) runtime.settingsHost = nativeHost;
   let disposed = false, drawerEl = null, drawerOpen = false;
   let restoreOverviewOnClose = false, restoreRouteCid = '';
-  let restoreTimer = 0, openRaf = 0, lastDrawerTopPx = -1;
+  let restoreTimer = 0, openRaf = 0, resizeRaf = 0, lastDrawerTopPx = -1, lastDrawerDockTopPx = -2;
+  let dockRo = null, dockRoTarget = null;
   let lastRoutePath = typeof location === 'object' ? asText(location.pathname) : '';
   const mkHost = () => ({ stack: [{ view: 'l1' }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
   const hosts = { drawer: mkHost(), page: mkHost() };
@@ -169,6 +170,7 @@ export function createStudioSettingsRuntime({
       writeAttr(drawerEl, ATTR_NO_DRAG, '');
       setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel());
       lastDrawerTopPx = -1;
+      lastDrawerDockTopPx = -2;
       appendNode(document.body, drawerEl);
     } else { markOwn(drawerEl); setDrawerAccessibility(drawerEl, !drawerOpen, dialogLabel()); }
     return drawerEl;
@@ -191,14 +193,43 @@ export function createStudioSettingsRuntime({
     el.style?.setProperty?.('--agy-drawer-top', `${topPx}px`);
   }
 
-  const S_OPEN = ATTR_AGY_MAGA_SETTINGS_OPEN;
+  const S_OPEN = ATTR_AGY_MAGA_SETTINGS_OPEN, S_DOCK = ATTR_AGY_MAGA_SETTINGS_DOCK;
   const hasOpen = (e) => Boolean(hasAttr(e, S_OPEN));
   const syncOpen = (on) => {
     const b = document.body, d = document.documentElement;
     on ? writeAttr(b, S_OPEN, '1') : dropAttr(b, S_OPEN);
     if (hasOpen(d)) dropAttr(d, S_OPEN);
   };
-  const clrRaf = () => { if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; } };
+  const syncDock = (on, layout = null) => {
+    const b = document.body;
+    if (!on) {
+      dropAttr(b, S_DOCK);
+      return;
+    }
+    const next = layout || computeSettingsDrawerDock();
+    next.dock ? writeAttr(b, S_DOCK, '1') : dropAttr(b, S_DOCK);
+    if (drawerEl && next.dockTopPx !== lastDrawerDockTopPx) {
+      lastDrawerDockTopPx = next.dockTopPx;
+      if (next.dockTopPx >= 0) drawerEl.style?.setProperty?.('--agy-drawer-dock-top', `${next.dockTopPx}px`);
+      else drawerEl.style?.removeProperty?.('--agy-drawer-dock-top');
+    }
+  };
+  const stopDockResizeObserver = () => {
+    if (dockRo) { try { dockRo.disconnect(); } catch {} dockRo = null; }
+    dockRoTarget = null;
+  };
+  const ensureDockResizeObserver = () => {
+    if (disposed || !drawerOpen || typeof ResizeObserver !== 'function') { stopDockResizeObserver(); return; }
+    const target = pageElement(SEL_AUX_PANE_SPLIT) || pageElement('[data-main-content-body]')?.parentElement || null;
+    if (!target) { stopDockResizeObserver(); return; }
+    if (dockRo && dockRoTarget === target) return;
+    stopDockResizeObserver();
+    try { dockRo = new ResizeObserver(onWinResize); dockRo.observe(target); dockRoTarget = target; } catch { stopDockResizeObserver(); }
+  };
+  const clrRaf = () => {
+    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
+    if (resizeRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
+  };
   function openDrawer(initialView = null, opts = null) {
     if (disposed) return;
     const targetView = isString(initialView) && initialView && initialView !== 'l1' ? initialView : '';
@@ -215,6 +246,7 @@ export function createStudioSettingsRuntime({
     }
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
     const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
+    const dockLayout = computeSettingsDrawerDock();
     const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || elementById(DRAWER_ID));
     const prevActive = document.activeElement;
     hosts.drawer.lastFocus = isCallable(prevActive?.focus) && !drawerEl?.contains?.(prevActive) ? prevActive : null;
@@ -237,6 +269,8 @@ export function createStudioSettingsRuntime({
     const el = ensureDrawerEl();
     setDrawerAccessibility(el, false, dialogLabel());
     applyDrawerTopInset(el, topInset);
+    syncDock(true, dockLayout);
+    ensureDockResizeObserver();
     renderInto(el, 'drawer', false);
     if (!wasExisting && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
       openRaf = requestAnimationFrame(() => {
@@ -262,6 +296,8 @@ export function createStudioSettingsRuntime({
     updateTriggerState();
     fxController.disposeFxPreview();
     clrRaf();
+    stopDockResizeObserver();
+    syncDock(false);
     if (drawerEl) { dropAttr(drawerEl, ATTR_OPEN); setDrawerAccessibility(drawerEl, true, dialogLabel()); }
 
     const finish = () => {
@@ -416,7 +452,25 @@ export function createStudioSettingsRuntime({
       loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', () => renderActiveHost(true), { force: true });
     }
   };
-  if (hasWindow() && isCallable(window.addEventListener)) { bindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated); }
+  const onWinResize = () => {
+    if (disposed || !drawerOpen) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      if (drawerEl) applyDrawerTopInset(drawerEl, computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()));
+      syncDock(true, computeSettingsDrawerDock());
+      return;
+    }
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (disposed || !drawerOpen) return;
+      if (drawerEl) applyDrawerTopInset(drawerEl, computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()));
+      syncDock(true, computeSettingsDrawerDock());
+    });
+  };
+  if (hasWindow() && isCallable(window.addEventListener)) {
+    bindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
+    bindEvent(window, 'resize', onWinResize);
+  }
   bindEvent(document, 'keydown', onDocKeyDown, true);
   bindEvent(document, 'click', onDocClickCapture, true);
   const offPrefsSub = studioPrefs?.subscribe?.(() => {
@@ -432,7 +486,8 @@ export function createStudioSettingsRuntime({
     const navWrap = elementById(NAV_WRAP_ID), activePanel = getActiveEmbeddedPanel();
     const stalePanelRoot = Boolean(mountedPageRoot && (!activePanel || !activePanel.contains(mountedPageRoot) || !mountedPageRoot.isConnected)) || (!activePanel && Boolean(elementById(PANEL_ID)?.querySelector?.(`#${ROOT_ID}`)));
     const drawerTopPx = drawerOpen && drawerEl ? computeSettingsDrawerTopInset(getOvToggleBtn(), getAuxToggleBtn()) : -1;
-    return { curPath, hasSidebarNav, navWrap, activePanel, stalePanelRoot, drawerTopPx };
+    const dockLayout = drawerOpen ? computeSettingsDrawerDock() : null;
+    return { curPath, hasSidebarNav, navWrap, activePanel, stalePanelRoot, drawerTopPx, dockLayout };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -441,6 +496,7 @@ export function createStudioSettingsRuntime({
     if (!plan) return;
     if (plan.curPath !== lastRoutePath) { lastRoutePath = plan.curPath; if (drawerOpen) closeDrawer({ restore: false }); }
     if (drawerOpen && drawerEl && plan.drawerTopPx >= 0) applyDrawerTopInset(drawerEl, plan.drawerTopPx);
+    if (drawerOpen && plan.dockLayout) { syncDock(true, plan.dockLayout); ensureDockResizeObserver(); }
     if (plan.hasSidebarNav) sidebarEntry.sync();
     nativeHost?.reconcileSettingsPanel();
     if (nativeHost?.getSidebarRef() || plan.navWrap || plan.activePanel || plan.stalePanelRoot) syncNativeSettingsHost();
@@ -456,15 +512,19 @@ export function createStudioSettingsRuntime({
     if (restoreTimer) clearTimeout(restoreTimer);
     clrRaf();
     lastDrawerTopPx = -1;
+    lastDrawerDockTopPx = -2;
     if (hosts.drawer.toastTimer) clearTimeout(hosts.drawer.toastTimer);
     if (hosts.page.toastTimer) clearTimeout(hosts.page.toastTimer);
     clearTransientCredentials();
     stopUpdateStatusPolling(state);
     if (hasWindow() && isCallable(window.removeEventListener)) {
       unbindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
+      unbindEvent(window, 'resize', onWinResize);
     }
     unbindEvent(document, 'keydown', onDocKeyDown, true);
     unbindEvent(document, 'click', onDocClickCapture, true);
+    stopDockResizeObserver();
+    syncDock(false);
     syncOpen(false);
     sidebarEntry.dispose();
     const drawer = drawerEl || elementById(DRAWER_ID);

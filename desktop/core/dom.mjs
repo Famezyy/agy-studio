@@ -23,6 +23,7 @@ export const ATTR_AGY_HAS_RATIO = 'data-agy-has-ratio';
 export const ATTR_AGY_HAS_ROW2 = 'data-agy-has-row2';
 export const ATTR_AGY_HAS_SPEED_NUM = 'data-agy-has-speed-num';
 export const ATTR_AGY_MAGA_SETTINGS_OPEN = 'data-agy-maga-settings-open';
+export const ATTR_AGY_MAGA_SETTINGS_DOCK = 'data-agy-maga-settings-dock';
 export const ATTR_AGY_MODEL_WRAP = 'data-agy-model-wrap';
 export const ATTR_AGY_MOTION = 'data-agy-motion';
 export const ATTR_AGY_PERF = 'data-agy-perf';

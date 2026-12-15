@@ -1,5 +1,7 @@
 import { withDomGlobals } from '../helpers/dom.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
@@ -903,5 +905,60 @@ test('Sidebar Studio entry mounts once after Extensions group, omits Overview ge
     const moved = doc.getElementById('agy-studio-sidebar-entry');
     assert.equal(moved?.previousElementSibling, legacyWrap, 'fallback anchors right after plugins wrapper and above conversation list');
     assert.equal(moved?.nextElementSibling, legacyList);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});
+
+test('Settings drawer docks main content card on wide viewports, falls back to overlay when narrow, and un-docks immediately on close', async t => {
+  const hostCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'host-overrides.css'), 'utf8');
+  const roCallbacks = [];
+  let roDisconnected = 0;
+  const prevRo = globalThis.ResizeObserver;
+  class FakeResizeObserver {
+    constructor(cb) { this.cb = cb; roCallbacks.push(cb); }
+    observe() {}
+    disconnect() { roDisconnected += 1; }
+  }
+  globalThis.ResizeObserver = FakeResizeObserver;
+  t.after(() => { if (prevRo === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = prevRo; });
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><head><style>${hostCss}</style></head><body>
+    <div data-testid="aux-pane-split"><div data-main-content-body="true"><div data-testid="overview-panel-host" data-agy-panel-handoff="aux-to-ov-closing" style="--agy-hold-ov-gutter:336px"><div class="flex-1"><main data-testid="conversation-view" data-overview-gutter-reserve="true" style="padding-right:336px"></main></div></div></div></div>
+  </body></html>`);
+  const { doc, window } = env;
+  const split = doc.querySelector('[data-testid="aux-pane-split"]');
+  const mainBody = doc.querySelector('[data-main-content-body]');
+  const host = doc.querySelector('[data-testid="overview-panel-host"]');
+  const conv = doc.querySelector('[data-testid="conversation-view"]');
+  let splitWidth = 1150;
+  split.getBoundingClientRect = () => ({ left: 290, top: 0, right: 290 + splitWidth, bottom: 900, width: splitWidth, height: 900 });
+  mainBody.getBoundingClientRect = () => ({ left: 290, top: 40, right: 290 + splitWidth, bottom: 892, width: splitWidth, height: 852 });
+  host.getBoundingClientRect = () => ({ left: 290, top: 40, right: 290 + splitWidth, bottom: 892, width: splitWidth, height: 852 });
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { motionLevel: 'full', updatedAt: 1 } });
+  const rt = createStudioSettingsRuntime({ studioPrefs });
+  try {
+    rt.openDrawer();
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), '1', 'docks beside main pane when available width >= 920px');
+    assert.equal(drawer.style.getPropertyValue('--agy-drawer-dock-top'), '40px', 'aligns docked drawer top flush with main content card');
+    assert.equal(drawer.style.getPropertyValue('--agy-drawer-top'), '48px', 'preserves standard overlay drawer top inset');
+    assert.equal(window.getComputedStyle(conv).paddingRight, '0px', 'dock padding reset outranks Overview gutter & Aux-to-Overview handoff selectors');
+    assert.equal(roCallbacks.length, 1, 'attaches ResizeObserver while drawer is open');
+
+    // Sidebar-only width change (without window resize) triggers ResizeObserver and falls back to overlay
+    splitWidth = 860;
+    roCallbacks[0]();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), null, 'ResizeObserver drops dock when sidebar expands and workspace shrinks below 920px');
+
+    // Collapsing sidebar (without window resize) re-engages dock
+    splitWidth = 1020;
+    roCallbacks[0]();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), '1', 'ResizeObserver re-docks when sidebar collapses and workspace widens');
+
+    // Closing drawer with motion=full drops dock & disconnects ResizeObserver immediately
+    rt.closeDrawer({ restore: true });
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), null, 'un-docks immediately when close begins');
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), '1', 'keeps transition scope alive until slide-out finishes');
+    assert.ok(roDisconnected >= 1, 'disconnects ResizeObserver on close');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
