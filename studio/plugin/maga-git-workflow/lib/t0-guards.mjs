@@ -627,7 +627,7 @@ const PKILL_VALUES = new Set(['-g', '--pgroup', '-G', '--group', '-s', '--sessio
 function evaluatePkill(tokens, dedicated) {
   let user = false, parent = false, full = false, force = false;
   const patterns = operands(tokens, {
-    terminator: 'rest',
+    terminator: 'literal',
     option(tok, next) {
       if (['-u', '-U', '--uid', '--euid'].includes(tok)) { user = true; return 'value'; }
       if (tok === '-P' || tok === '--parent') {

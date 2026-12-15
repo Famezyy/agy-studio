@@ -34,14 +34,17 @@ export function isComposerEditorEmpty(box = getMainComposerBox()) {
 }
 
 export function getActiveCascadeId() {
-  const m = (window.location.pathname || '').match(/\/c\/([0-9a-f-]+)/i);
-  if (m) return m[1];
-  if (window.__ag_watched_cascade_id) return String(window.__ag_watched_cascade_id);
-  const sel = pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE);
+  if (hasWindow()) {
+    const m = (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i);
+    if (m) return m[1];
+    if (window.__ag_watched_cascade_id) return String(window.__ag_watched_cascade_id);
+  }
+  const sel = hasDocument() ? pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE) : null;
   return (sel && readAttr(sel, ATTR_CASCADE_ID)) || '';
 }
 
 export function getActiveInputBox(anchor) {
+  if (!hasDocument()) return null;
   const selector = SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX;
   const viewBox = el => findOne(nearest(el, SEL_CONVERSATION_VIEW), selector);
   const anchored = nearest(anchor, selector) || viewBox(anchor);
@@ -66,7 +69,8 @@ export function discoverComposerContextFromInputBox(anchor) {
 }
 
 export function isPaneCurrentlyRunning(props = discoverAgentInputProps()) {
-  return typeof props?.isRunning === 'boolean' ? props.isRunning : Boolean(pageElement(SEL_BUTTON_INPUT_CANCEL_BUTTON));
+  if (typeof props?.isRunning === 'boolean') return props.isRunning;
+  return hasDocument() ? Boolean(pageElement(SEL_BUTTON_INPUT_CANCEL_BUTTON)) : false;
 }
 
 export function findComposerSendButton(box, { allowFallback = false } = {}) {

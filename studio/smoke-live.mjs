@@ -145,7 +145,7 @@ export function postGitHubCommitStatus({ slug, sha, context, state, description,
       'api', '-X', 'POST', `repos/${slug}/statuses/${sha}`, '-f', `state=${state}`, '-f',
       `context=${context}`, '-f', `description=${safeDesc}`,
     ],
-    { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] }
+    { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
   );
   try { return JSON.parse(out); } catch { return { ok: true, raw: String(out || '').trim() }; }
 }
@@ -153,7 +153,7 @@ export function postGitHubCommitStatus({ slug, sha, context, state, description,
 function readGitOutput(cwd, args, execFile) {
   try {
     return execFile('git', ['-C', cwd, ...args], {
-      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     }).trim();
   } catch {
     return '';

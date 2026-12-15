@@ -160,8 +160,8 @@ export function validateSourceRoot(root = __dirname) {
   const problems = [];
   for (const rel of ['install.mjs', 'core/daemon.mjs', 'core/runtime.js', 'user/custom.js', 'cli/statusline.mjs']) {
     let targetRel = rel, abs = path.join(root, rel);
-    if (rel === 'user/custom.js' && !fs.existsSync(abs) && fs.existsSync(path.join(root, 'user', 'src', 'entry.mjs'))) {
-      targetRel = 'user/src/entry.mjs';
+    if (rel === 'user/custom.js' && !fs.existsSync(abs) && fs.existsSync(path.join(root, 'desktop', 'entry.mjs'))) {
+      targetRel = 'desktop/entry.mjs';
       abs = path.join(root, targetRel);
     }
     if (!fs.existsSync(abs)) { problems.push(`${rel}: missing`); continue; }
@@ -893,7 +893,7 @@ async function cmdSyncUpgrade(flags) {
       saveState(state);
       const args = [path.join(__dirname, 'install.mjs'), 'sync-upgrade', '--after-pull', ...[...flags].filter((f) => f !== '--after-pull')];
       try {
-        execFileSync(process.execPath, args, { stdio: 'inherit', timeout: 180000 });
+        execFileSync(process.execPath, args, { stdio: 'inherit', timeout: 180000, windowsHide: true });
       } catch (err) {
         process.exitCode = typeof err?.status === 'number' ? err.status : 1;
       }
