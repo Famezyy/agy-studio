@@ -9,9 +9,7 @@ import { createUsageHistory } from '../../../vendor/agy-capsule/usage_history.mj
 import { readConversationUsageRecord } from './usage-reader.mjs';
 
 const HOME = os.homedir();
-const DEFAULT_CONVERSATION_DIRS = [
-  path.join(HOME, '.gemini', 'antigravity', 'conversations'),
-];
+const DEFAULT_CONVERSATION_DIRS = [ path.join(HOME, '.gemini', 'antigravity', 'conversations') ];
 
 let sharedHistory = null;
 let lastResult = null;
@@ -37,9 +35,7 @@ async function runFreshScan(activeId) {
     .read({ activeId })
     .then((data) => {
       const res = {
-        ok: true,
-        generatedAt: Date.now(),
-        days: data.days || [],
+        ok: true, generatedAt: Date.now(), days: data.days || [],
         undated: data.undated || { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
         unread: data.unread || 0,
       };
@@ -74,9 +70,7 @@ function normalizeIdList(rawList, limit = 500) {
 
 async function ensureBaseUsage({ force, activeId }) {
   const now = Date.now();
-  if (!force && !inFlightPromise && lastResult && now - lastScanTs < MIN_RESCAN_MS) {
-    return lastResult;
-  }
+  if (!force && !inFlightPromise && lastResult && now - lastScanTs < MIN_RESCAN_MS) return lastResult;
 
   if (inFlightPromise) {
     const needsFollowUp = force || (activeId && !inFlightActiveIds.has(activeId));
@@ -115,21 +109,15 @@ export async function collectUsageStatsAsync(payload = {}) {
   const customDirs = resolveCustomConversationDirs(payload);
   const history =
     customDirs.length > 0
-      ? createUsageHistory({
-          directories: customDirs,
-          readRequests: readConversationUsageRecord,
-        })
+      ? createUsageHistory({ directories: customDirs, readRequests: readConversationUsageRecord })
       : getHistory();
   const loadBase =
     customDirs.length > 0
       ? async () => {
           const data = await history.read({ activeId });
           return {
-            ok: true,
-            generatedAt: Date.now(),
-            days: data.days || [],
-            undated: data.undated || EMPTY_UNDATED(),
-            unread: data.unread || 0,
+            ok: true, generatedAt: Date.now(), days: data.days || [],
+            undated: data.undated || EMPTY_UNDATED(), unread: data.unread || 0,
           };
         }
       : () => ensureBaseUsage({ force, activeId });
@@ -150,43 +138,25 @@ export async function collectUsageStatsAsync(payload = {}) {
       if (ids.length > 0) hasAnyId = true;
     }
     if (!hasAnyId) {
-      return {
-        ok: true,
-        generatedAt: Date.now(),
-        globalTotalTokens: 0,
-        byProject: emptyByProject,
-      };
+      return { ok: true, generatedAt: Date.now(), globalTotalTokens: 0, byProject: emptyByProject };
     }
     const base = await loadBase();
     const grouped = history.summarizeGroups(sanitized);
-    return {
-      ok: true,
-      generatedAt: base.generatedAt || Date.now(),
-      ...grouped,
-    };
+    return { ok: true, generatedAt: base.generatedAt || Date.now(), ...grouped };
   }
 
   if (Array.isArray(payload?.conversationIds)) {
     const ids = normalizeIdList(payload.conversationIds, 500);
     if (ids.length === 0) {
       return {
-        ok: true,
-        generatedAt: Date.now(),
-        days: [],
-        undated: EMPTY_UNDATED(),
-        unread: 0,
-        conversationCount: 0,
-        globalTotalTokens: 0,
-        byChat: {},
+        ok: true, generatedAt: Date.now(), days: [], undated: EMPTY_UNDATED(), unread: 0,
+        conversationCount: 0, globalTotalTokens: 0, byChat: {},
       };
     }
     const base = await loadBase();
     const filtered = history.summarizeForIds(ids);
     return {
-      ok: true,
-      generatedAt: base.generatedAt || Date.now(),
-      ...filtered,
-      unread: base.unread || 0,
+      ok: true, generatedAt: base.generatedAt || Date.now(), ...filtered, unread: base.unread || 0,
       conversationCount: ids.length,
     };
   }

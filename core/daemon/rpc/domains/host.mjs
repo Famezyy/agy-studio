@@ -13,9 +13,7 @@ import { defineRpc } from '../registry.mjs';
 function isSamePath(a, b, platform = process.platform) {
   if (!a || !b) return false;
   if (normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform)) return true;
-  if (platform === process.platform) {
-    return normalizeRealPath(a) === normalizeRealPath(b);
-  }
+  if (platform === process.platform) return normalizeRealPath(a) === normalizeRealPath(b);
   return false;
 }
 
@@ -62,6 +60,15 @@ export function isRevealPathAuthorized(
   });
 }
 
+function importDestination(root, stem, source, suffix = '') {
+  for (let i = 0; ; i++) {
+    const name = i ? `${stem}-${i}` : stem;
+    const file = path.join(root, name + suffix);
+    if (!fs.existsSync(file)) return { name, file, installed: false };
+    if (isSamePath(file, source)) return { name, file, installed: true };
+  }
+}
+
 async function importLocalSkillNative() {
   const picked = await pickLocalFolderNative();
   if (!picked || !picked.ok || picked.canceled || !picked.folderPath) {
@@ -69,22 +76,12 @@ async function importLocalSkillNative() {
   }
   const srcDir = path.resolve(picked.folderPath);
   const srcSkillMd = path.join(srcDir, 'SKILL.md');
-  if (!fs.existsSync(srcSkillMd)) {
-    return { ok: false, error: 'missing_skill_md' };
-  }
+  if (!fs.existsSync(srcSkillMd)) return { ok: false, error: 'missing_skill_md' };
   const baseName = sanitizeSkillFolderName(path.basename(srcDir));
   if (!baseName) return { ok: false, error: 'invalid_skill_name' };
   fs.mkdirSync(GLOBAL_SKILLS_DIR, { recursive: true });
-  let destName = baseName;
-  let destDir = path.join(GLOBAL_SKILLS_DIR, destName);
-  let idx = 1;
-  while (fs.existsSync(destDir)) {
-    if (isSamePath(destDir, srcDir)) {
-      return { ok: true, canceled: false, alreadyInstalled: true, folderName: destName, dirPath: destDir };
-    }
-    destName = `${baseName}-${idx++}`;
-    destDir = path.join(GLOBAL_SKILLS_DIR, destName);
-  }
+  const { name: destName, file: destDir, installed } = importDestination(GLOBAL_SKILLS_DIR, baseName, srcDir);
+  if (installed) return { ok: true, canceled: false, alreadyInstalled: true, folderName: destName, dirPath: destDir };
   if (!isPathInsideDir(GLOBAL_SKILLS_DIR, destDir)) return { ok: false, error: 'invalid_skill_path' };
   copyPathRecursiveSync(srcDir, destDir);
   return { ok: true, canceled: false, folderName: destName, dirPath: destDir, skillMdPath: path.join(destDir, 'SKILL.md') };
@@ -103,14 +100,7 @@ async function importLocalAgentNative() {
     const absSrc = path.resolve(src);
     const stem = sanitizeSkillFolderName(path.basename(absSrc, path.extname(absSrc)));
     if (!stem) continue;
-    let destName = stem;
-    let destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
-    let idx = 1;
-    while (fs.existsSync(destPath)) {
-      if (isSamePath(destPath, absSrc)) break;
-      destName = `${stem}-${idx++}`;
-      destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
-    }
+    const { name: destName, file: destPath } = importDestination(GLOBAL_AGENTS_DIR, stem, absSrc, '.md');
     if (!isPathInsideDir(GLOBAL_AGENTS_DIR, destPath)) continue;
     if (!isSamePath(destPath, absSrc)) fs.copyFileSync(absSrc, destPath);
     imported.push({ name: destName, filePath: destPath });
@@ -123,11 +113,7 @@ function getSafePluginDocRoots(configDir = path.join(HOME, '.gemini', 'config'))
   const pluginsRoot = path.join(configDir, 'plugins');
   const roots = [];
   let entries = [];
-  try {
-    entries = fs.readdirSync(pluginsRoot, { withFileTypes: true });
-  } catch {
-    return roots;
-  }
+  try { entries = fs.readdirSync(pluginsRoot, { withFileTypes: true }); } catch { return roots; }
   for (const ent of entries) {
     if ((!ent.isDirectory() && !ent.isSymbolicLink()) || ent.name.startsWith('.')) continue;
     for (const sub of ['skills', 'rules', 'agents']) {

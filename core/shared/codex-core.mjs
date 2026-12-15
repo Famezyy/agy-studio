@@ -6,7 +6,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree, resolveCodexSpawnSpec } from './codex-process.mjs';
-import { readJsonSafe } from './fs-atomic.mjs';
+import { jsonlRecords, readJsonSafe } from './fs-atomic.mjs';
 import { resolveCommonGitDir, verifyLinkedWorktree } from './git-paths.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,14 +46,14 @@ function* unquotedTomlIndices(text) {
   }
 }
 
-function stripTomlComment(line) {
+export function stripTomlComment(line) {
   for (const i of unquotedTomlIndices(line)) {
     if (line[i] === '#') return line.slice(0, i);
   }
   return line;
 }
 
-function splitTomlDottedPath(raw) {
+export function splitTomlDottedPath(raw) {
   const parts = [];
   let cur = '';
   let quote = '';
@@ -264,9 +264,7 @@ function inspectUrl(rawUrl) {
     const parsed = new URL(rawUrl);
     const host = parsed.hostname ? parsed.hostname.toLowerCase() : null;
     return { valid: true, host, isOfficial: parsed.protocol === 'https:' && isOfficialOpenAiHost(host) };
-  } catch {
-    return { valid: false, host: null, isOfficial: false };
-  }
+  } catch { return { valid: false, host: null, isOfficial: false }; }
 }
 
 /**
@@ -294,9 +292,7 @@ export function classifyCodexTransport(config, opts = {}) {
   return {
     providerId,
     providerName: providerDef.name || (isDefaultOpenAiProvider ? 'OpenAI' : providerId),
-    baseUrl: effectiveBase,
-    wireApi: providerDef.wire_api || null,
-    host: baseCheck?.host || null,
+    baseUrl: effectiveBase, wireApi: providerDef.wire_api || null, host: baseCheck?.host || null,
     isThirdPartyRelay,
   };
 }
@@ -326,9 +322,7 @@ function canonicalizePath(rawPath, opts = {}) {
 export function canonicalizeMaybeMissingPath(candidateAbs, fsMod = fs, pathMod = path) {
   const realFn = fsMod.realpathSync?.native || fsMod.realpathSync || null;
   if (!realFn) return candidateAbs;
-  try {
-    return realFn(candidateAbs);
-  } catch {
+  try { return realFn(candidateAbs); } catch {
     const suffix = [];
     let cur = candidateAbs;
     while (true) {
@@ -370,7 +364,7 @@ export function loadAllowedRepos(opts = {}) {
   try {
     const prefsPath = pathMod.join(stateDir, 'studio-prefs.json');
     if (fsMod.existsSync(prefsPath)) {
-      const parsed = JSON.parse(fsMod.readFileSync(prefsPath, 'utf8'));
+      const parsed = readJsonSafe(prefsPath, null, fsMod);
       if (Array.isArray(parsed?.codexRelayAllowedRepos)) {
         for (const entry of parsed.codexRelayAllowedRepos) {
           if (typeof entry === 'string' && entry.trim()) rawEntries.push(entry.trim());
@@ -404,16 +398,11 @@ function detectGitRoot(cwd, opts = {}) {
   const execFn = opts.execFileSyncFn || execFileSync;
   try {
     const out = execFn('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     });
     const root = String(out || '').trim();
     return root ? canonicalizePath(root, opts) : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function evaluateRepoAccess(targetCwd, opts = {}) {
@@ -631,18 +620,13 @@ export function probeCodexAuthStatus(opts = {}) {
       method: authExists ? 'auth_file_present' : hasEnvKey ? 'env_var' : 'none',
       summary: authExists
         ? 'Auth file present (CLI status unavailable)'
-        : hasEnvKey
-          ? 'OPENAI_API_KEY environment variable set'
-          : 'Not configured',
+        : hasEnvKey ? 'OPENAI_API_KEY environment variable set' : 'Not configured',
     };
   };
 
   try {
     const statusOptions = {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      env: { ...env, CODEX_HOME: codexHome },
+      encoding: 'utf8', timeout: 3000, windowsHide: true, env: { ...env, CODEX_HOME: codexHome },
       stdio: ['ignore', 'pipe', 'pipe'],
     };
     let rawOut;
@@ -660,8 +644,7 @@ export function probeCodexAuthStatus(opts = {}) {
     const configured = /logged\s+in|api\s+key\s+configured|authenticated/i.test(text);
     if (!configured && !text) return fallbackFromLocal();
     return {
-      configured,
-      method: configured ? 'codex_cli' : 'none',
+      configured, method: configured ? 'codex_cli' : 'none',
       summary: text ? text.split(/\r?\n/)[0].slice(0, 160) : configured ? 'Configured' : 'Not configured',
     };
   } catch (err) {
@@ -686,8 +669,7 @@ function parseRateLimitWindow(win) {
   const winMins = Number(win.windowDurationMins);
   const resets = Number(win.resetsAt);
   return {
-    usedPercent,
-    remainingPct,
+    usedPercent, remainingPct,
     windowDurationMins: Number.isFinite(winMins) ? winMins : null,
     resetsAt: Number.isFinite(resets) ? resets : null,
   };
@@ -695,14 +677,8 @@ function parseRateLimitWindow(win) {
 
 function emptyQuotaResult(reason, extra = {}) {
   return {
-    available: false,
-    reason,
-    accountType: null,
-    planType: null,
-    primary: null,
-    secondary: null,
-    credits: null,
-    ...extra,
+    available: false, reason, accountType: null, planType: null, primary: null,
+    secondary: null, credits: null, ...extra,
   };
 }
 
@@ -711,25 +687,14 @@ function emptyQuotaResult(reason, extra = {}) {
  * Short-circuits immediately when `transport.isThirdPartyRelay === true`.
  */
 export async function probeOfficialCodexQuota({
-  timeoutMs = 10000,
-  transport = null,
-  spawnFn = spawn,
-  env = process.env,
-  codexBin = null,
-  platform = process.platform,
-  fsImpl = fs,
-  fsMod,
-  codexHome,
-  killFn = process.kill,
-  killGraceMs = 200,
-  signal = null,
+  timeoutMs = 10000, transport = null, spawnFn = spawn, env = process.env,
+  codexBin = null, platform = process.platform, fsImpl = fs, fsMod, codexHome,
+  killFn = process.kill, killGraceMs = 200, signal = null,
 } = {}) {
   if (transport?.isThirdPartyRelay === true) {
     return emptyQuotaResult('third_party_relay', { accountType: 'apiKey' });
   }
-  if (signal?.aborted) {
-    return emptyQuotaResult('aborted');
-  }
+  if (signal?.aborted) return emptyQuotaResult('aborted');
 
   const fsUse = fsImpl || fsMod || fs;
   const bin = codexBin || 'codex';
@@ -739,11 +704,8 @@ export async function probeOfficialCodexQuota({
   let child;
   try {
     child = spawnFn(spawnSpec.command, spawnSpec.args, {
-      env: childEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: platform !== 'win32',
-      windowsHide: true,
-      ...spawnSpec.spawnOptsPatch,
+      env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32',
+      windowsHide: true, ...spawnSpec.spawnOptsPatch,
     });
   } catch (err) {
     return emptyQuotaResult(err?.code === 'ENOENT' ? 'binary_missing' : 'probe_error');
@@ -806,13 +768,9 @@ export async function probeOfficialCodexQuota({
         ? { hasCredits: Boolean(creditsRaw.hasCredits), unlimited: Boolean(creditsRaw.unlimited), balance: creditsRaw.balance ?? null }
         : null;
       settle({
-        available: true,
-        reason: 'ok',
-        accountType: acct?.type || 'chatgpt',
-        planType: snap?.planType ?? acct?.planType ?? null,
-        primary: parseRateLimitWindow(snap?.primary),
-        secondary: parseRateLimitWindow(snap?.secondary),
-        credits,
+        available: true, reason: 'ok', accountType: acct?.type || 'chatgpt',
+        planType: snap?.planType ?? acct?.planType ?? null, primary: parseRateLimitWindow(snap?.primary),
+        secondary: parseRateLimitWindow(snap?.secondary), credits,
       });
     };
 
@@ -871,12 +829,18 @@ function readTelemetryTailUtf8(filePath, fsUse) {
         const raw = buf.subarray(0, bytesRead).toString('utf8');
         const nl = raw.indexOf('\n');
         return nl === -1 ? '' : raw.slice(nl + 1);
-      } finally {
-        try { fsUse.closeSync(fd); } catch {}
-      }
+      } finally { try { fsUse.closeSync(fd); } catch {} }
     }
   }
   return fsUse.readFileSync(filePath, 'utf8');
+}
+
+export function emptyCodexTelemetry() {
+  return {
+    ok: true, totalRuns: 0, last7dRuns: 0, reviewRuns: 0, execRuns: 0, resumeRuns: 0,
+    totalEstimatedUsd: 0, last7dEstimatedUsd: 0, todayEstimatedUsd: 0, lastRunAt: null,
+    lastModel: null, lastProvider: null,
+  };
 }
 
 /** Summarize local `codex-telemetry.jsonl` across review/exec/resume runs. */
@@ -885,21 +849,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
   const resolved = resolvePolicyPaths({ stateDir, env, homeDir, platform });
   const telemetryPath = resolved.pathMod.join(resolved.stateDir, 'codex-telemetry.jsonl');
 
-  const empty = {
-    ok: true,
-    totalRuns: 0,
-    last7dRuns: 0,
-    reviewRuns: 0,
-    execRuns: 0,
-    resumeRuns: 0,
-    totalEstimatedUsd: 0,
-    last7dEstimatedUsd: 0,
-    todayEstimatedUsd: 0,
-    lastRunAt: null,
-    lastModel: null,
-    lastProvider: null,
-  };
-
+  const empty = emptyCodexTelemetry();
   try {
     if (!fsUse.existsSync(telemetryPath)) return empty;
     const raw = readTelemetryTailUtf8(telemetryPath, fsUse);
@@ -915,13 +865,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
     let totalUsd = 0, last7dUsd = 0, todayUsd = 0;
     let lastRunMs = -Infinity, lastRunAt = null, lastModel = null, lastProvider = null;
 
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let entry;
-      try { entry = JSON.parse(trimmed); } catch { continue; }
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-
+    for (const entry of jsonlRecords(raw, { trim: true })) {
       totalRuns += 1;
       const kind = typeof entry.kind === 'string' ? entry.kind : 'review';
       if (kind === 'exec') execRuns += 1;
@@ -949,20 +893,9 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
     }
 
     return {
-      ok: true,
-      totalRuns,
-      last7dRuns,
-      reviewRuns,
-      execRuns,
-      resumeRuns,
-      totalEstimatedUsd: roundUsd(totalUsd),
-      last7dEstimatedUsd: roundUsd(last7dUsd),
-      todayEstimatedUsd: roundUsd(todayUsd),
-      lastRunAt,
-      lastModel,
-      lastProvider,
+      ok: true, totalRuns, last7dRuns, reviewRuns, execRuns, resumeRuns,
+      totalEstimatedUsd: roundUsd(totalUsd), last7dEstimatedUsd: roundUsd(last7dUsd),
+      todayEstimatedUsd: roundUsd(todayUsd), lastRunAt, lastModel, lastProvider,
     };
-  } catch {
-    return empty;
-  }
+  } catch { return empty; }
 }

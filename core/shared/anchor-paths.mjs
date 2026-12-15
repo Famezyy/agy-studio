@@ -3,12 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { getSafeCid, sha1Short as hashShort } from './cid.mjs';
 import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from './fs-atomic.mjs';
-import { CASE_INSENSITIVE_FS, findGitRootsNoSpawn } from './git-paths.mjs';
+import { resolveExistingPrefixRealpath, isInsideDir as isInsideDirPath, CASE_INSENSITIVE_FS, findGitRootsNoSpawn } from './git-paths.mjs';
 import { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 import { redactSensitiveText } from './redact.mjs';
 import { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';
 
-export { CASE_INSENSITIVE_FS, getSafeCid, readJsonSafe, redactSensitiveText, renameWithWinRetry };
+export { resolveExistingPrefixRealpath, isInsideDirPath, CASE_INSENSITIVE_FS, getSafeCid, readJsonSafe, redactSensitiveText, renameWithWinRetry };
 export { writeAtomicUtf8 as writeAtomicText, writeJsonAtomic as writeAtomicJson };
 
 export const CHARTER_ID_PREFIXES = Object.freeze({
@@ -26,7 +26,6 @@ export const CHARTER_ID_PREFIXES = Object.freeze({
 });
 
 export const CONSENT_TTL_MS = 30 * 60 * 1000;
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 export function sha1Short(text) {
   return hashShort(text || '', 16);
@@ -234,37 +233,11 @@ export function normalizeLocksSchema(locks) {
   return { lockedFiles, paramLocks, bannedPatterns };
 }
 
-export function resolveExistingPrefixRealpath(targetPath) {
-  let cur = path.resolve(targetPath);
-  const tail = [];
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(path.basename(cur));
-    cur = parent;
-  }
-  let realBase = cur;
-  try {
-    realBase = realpathNative(cur);
-  } catch {}
-  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
-}
-
 export function normalizeRelCompare(absTarget, rootDir) {
   const realT = resolveExistingPrefixRealpath(absTarget);
   const realR = resolveExistingPrefixRealpath(rootDir);
   const rel = path.relative(realR, realT).replace(/\\/g, '/');
   return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
-}
-
-export function isInsideDirPath(absTarget, baseDir) {
-  if (!absTarget || !baseDir) return false;
-  const realT = resolveExistingPrefixRealpath(absTarget);
-  const realB = resolveExistingPrefixRealpath(baseDir);
-  const a = CASE_INSENSITIVE_FS ? realT.toLowerCase() : realT;
-  const b = CASE_INSENSITIVE_FS ? realB.toLowerCase() : realB;
-  const rel = path.relative(b, a);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 export function resolveProjectShellLocksMode(startDir, stateDir) {

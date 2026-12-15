@@ -15,9 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_REPO_SLUG = 'LiWithDream/agy-studio';
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
+  'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
   'github-releases.githubusercontent.com',
 ]);
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -74,9 +72,7 @@ export function writeStatusAtomic(
     fsImpl.writeFileSync(tmp, `${JSON.stringify(statusObj, null, 2)}\n`, 'utf8');
     renameWithRetry(tmp, statusFile, { fsImpl, platform, sleepFn });
   } catch (err) {
-    try {
-      fsImpl.rmSync(tmp, { force: true });
-    } catch {}
+    try { fsImpl.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }
 }
@@ -129,9 +125,7 @@ export function isAllowedDownloadUrl(rawUrl, { initial = false, repoSlug = DEFAU
       if (!u.pathname.startsWith(`/${cleanSlug}/releases/`)) return false;
     }
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function resolveNpmInvocation(nodeBin, platform = process.platform, fsImpl = fs) {
@@ -140,21 +134,12 @@ export function resolveNpmInvocation(nodeBin, platform = process.platform, fsImp
 
   if (platform === 'win32') {
     const winCli = path.win32.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
-    if (fsImpl.existsSync(winCli)) {
-      return { bin: safeNode, prefixArgs: [winCli], shell: false };
-    }
+    if (fsImpl.existsSync(winCli)) return { bin: safeNode, prefixArgs: [winCli], shell: false };
     const npmExe = path.win32.join(nodeDir, 'npm.exe');
-    if (fsImpl.existsSync(npmExe)) {
-      return { bin: npmExe, prefixArgs: [], shell: false };
-    }
+    if (fsImpl.existsSync(npmExe)) return { bin: npmExe, prefixArgs: [], shell: false };
     const npmCmd = path.win32.join(nodeDir, 'npm.cmd');
     const resolvedCmd = fsImpl.existsSync(npmCmd) ? npmCmd : 'npm.cmd';
-    return {
-      bin: 'cmd.exe',
-      prefixArgs: ['/d', '/c', resolvedCmd],
-      cmdTarget: resolvedCmd,
-      shell: false,
-    };
+    return { bin: 'cmd.exe', prefixArgs: ['/d', '/c', resolvedCmd], cmdTarget: resolvedCmd, shell: false };
   }
 
   const posixCliCandidates = [
@@ -162,16 +147,10 @@ export function resolveNpmInvocation(nodeBin, platform = process.platform, fsImp
     path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   ];
   for (const cand of posixCliCandidates) {
-    if (fsImpl.existsSync(cand)) {
-      return { bin: safeNode, prefixArgs: [cand], shell: false };
-    }
+    if (fsImpl.existsSync(cand)) return { bin: safeNode, prefixArgs: [cand], shell: false };
   }
   const siblingNpm = path.join(nodeDir, 'npm');
-  return {
-    bin: fsImpl.existsSync(siblingNpm) ? siblingNpm : 'npm',
-    prefixArgs: [],
-    shell: false,
-  };
+  return { bin: fsImpl.existsSync(siblingNpm) ? siblingNpm : 'npm', prefixArgs: [], shell: false };
 }
 
 export function formatNpmExecSpec(nodeBin, npmArgs = [], { platform = process.platform, fsImpl = fs } = {}) {
@@ -181,16 +160,11 @@ export function formatNpmExecSpec(nodeBin, npmArgs = [], { platform = process.pl
     const quoteCmdArg = (s) => (/[\s&<>()@^|"]/.test(s) ? `"${String(s).replace(/"/g, '')}"` : String(s));
     const inner = [quoteCmdArg(inv.cmdTarget), ...safeArgs.map(quoteCmdArg)].join(' ');
     return {
-      bin: 'cmd.exe',
-      args: ['/d', '/s', '/c', `"${inner}"`],
-      shell: false,
-      windowsVerbatimArguments: true,
+      bin: 'cmd.exe', args: ['/d', '/s', '/c', `"${inner}"`], shell: false, windowsVerbatimArguments: true,
     };
   }
   return {
-    bin: inv.bin,
-    args: [...inv.prefixArgs, ...safeArgs],
-    shell: Boolean(inv.shell),
+    bin: inv.bin, args: [...inv.prefixArgs, ...safeArgs], shell: Boolean(inv.shell),
     windowsVerbatimArguments: false,
   };
 }
@@ -199,17 +173,11 @@ export async function downloadAllowedFile(
   url,
   destPath,
   {
-    fetchImpl = globalThis.fetch,
-    fsImpl = fs,
-    repoSlug = DEFAULT_REPO_SLUG,
-    maxRedirects = 5,
-    timeoutMs = 45000,
-    initial = true,
+    fetchImpl = globalThis.fetch, fsImpl = fs, repoSlug = DEFAULT_REPO_SLUG,
+    maxRedirects = 5, timeoutMs = 45000, initial = true,
   } = {}
 ) {
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('fetch_unavailable');
-  }
+  if (typeof fetchImpl !== 'function') throw new Error('fetch_unavailable');
   let currentUrl = String(url || '').trim();
   if (!isAllowedDownloadUrl(currentUrl, { initial, repoSlug })) {
     throw new Error(`disallowed_download_url: ${currentUrl}`);
@@ -217,9 +185,7 @@ export async function downloadAllowedFile(
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const res = await fetchImpl(currentUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { 'User-Agent': 'agy-studio-updater' },
+      method: 'GET', redirect: 'manual', headers: { 'User-Agent': 'agy-studio-updater' },
       signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
     });
     if (res.status >= 300 && res.status < 400) {
@@ -232,9 +198,7 @@ export async function downloadAllowedFile(
       currentUrl = resolved;
       continue;
     }
-    if (!res.ok) {
-      throw new Error(`download_http_${res.status}: ${currentUrl}`);
-    }
+    if (!res.ok) throw new Error(`download_http_${res.status}: ${currentUrl}`);
     const buf = Buffer.from(await res.arrayBuffer());
     fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
     fsImpl.writeFileSync(destPath, buf);
@@ -275,12 +239,8 @@ function readPidAlive(pidFile, fsImpl, killProbe) {
     try {
       killProbe(pid, 0);
       return { pid, alive: true };
-    } catch {
-      return { pid, alive: false };
-    }
-  } catch {
-    return { pid: 0, alive: false };
-  }
+    } catch { return { pid, alive: false }; }
+  } catch { return { pid: 0, alive: false }; }
 }
 
 function stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe }) {
@@ -296,9 +256,7 @@ function stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe }
     }
     const { pid, alive } = readPidAlive(job.pidFile, fsImpl, killProbe);
     if (alive && pid > 0) {
-      try {
-        killProbe(pid, 'SIGTERM');
-      } catch {}
+      try { killProbe(pid, 'SIGTERM'); } catch {}
     }
     const deadline = Date.now() + 3500;
     while (Date.now() < deadline) {
@@ -321,9 +279,7 @@ function stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe }
     if (job.taskName) {
       try {
         execFileSyncFn('schtasks', ['/End', '/TN', job.taskName], {
-          windowsHide: true,
-          stdio: 'ignore',
-          timeout: 4000,
+          windowsHide: true, stdio: 'ignore', timeout: 4000,
         });
       } catch {}
     }
@@ -334,9 +290,7 @@ function stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe }
     }
     const postWait = readPidAlive(job.pidFile, fsImpl, killProbe);
     if (postWait.alive && postWait.pid > 0) {
-      try {
-        killProbe(postWait.pid);
-      } catch {}
+      try { killProbe(postWait.pid); } catch {}
     }
   }
 }
@@ -370,14 +324,10 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
     if (!(platform === 'win32' && hasNonAsciiPath)) {
       try {
         execFileSyncFn(platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archivePath, '-C', stageParent], {
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: 45000,
+          windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000,
         });
         extracted = true;
-      } catch (tarErr) {
-        if (platform !== 'win32') throw tarErr;
-      }
+      } catch (tarErr) { if (platform !== 'win32') throw tarErr; }
     }
     if (!extracted) {
       fsImpl.rmSync(stageParent, { recursive: true, force: true });
@@ -390,9 +340,7 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
         `[System.IO.Compression.ZipFile]::ExtractToDirectory('${srcExpr}', '${dstExpr}')`,
       ].join('; ');
       execFileSyncFn('powershell', ['-NoProfile', '-Command', psScript], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 60000,
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000,
       });
     }
   } else {
@@ -402,9 +350,7 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
     });
   }
   const root = findExtractedPrebuiltRoot(stageParent, fsImpl);
-  if (!root) {
-    throw new Error('invalid_prebuilt_archive_structure');
-  }
+  if (!root) throw new Error('invalid_prebuilt_archive_structure');
   return root;
 }
 
@@ -412,12 +358,8 @@ function runCliInstall(job, { execFileSyncFn, extraEnv = {} }) {
   const cliScript = path.join(job.repoRoot, 'studio', 'cli.mjs');
   const args = [cliScript, 'install'];
   const out = execFileSyncFn(job.nodeBin, args, {
-    cwd: job.repoRoot,
-    env: { ...process.env, ...extraEnv },
-    windowsHide: true,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 120000,
+    cwd: job.repoRoot, env: { ...process.env, ...extraEnv }, windowsHide: true,
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000,
   });
   return String(out || '').trim();
 }
@@ -425,11 +367,8 @@ function runCliInstall(job, { execFileSyncFn, extraEnv = {} }) {
 function runGit(repoRoot, args, execFileSyncFn, timeout = 45000) {
   return String(
     execFileSyncFn('git', ['-C', repoRoot, ...args], {
-      encoding: 'utf8',
-      windowsHide: true,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout,
+      encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'], timeout,
     }) || ''
   ).trim();
 }
@@ -454,29 +393,14 @@ export async function runUpdateJob(job, deps = {}) {
   const statusFile = job.statusFile || path.join(job.stateDir, 'update-status.json');
   const startedAt = Number(job.startedAt) || nowFn();
   const baseStatus = {
-    schema: 1,
-    jobId: job.jobId,
-    inProgress: true,
-    phase: 'downloading',
-    installMode: job.installMode,
-    fromVersion: job.fromVersion || '',
-    toVersion: job.toVersion || '',
-    targetTag: job.targetTag || '',
-    targetSha: job.targetSha || '',
-    startedAt,
-    updatedAt: startedAt,
-    workerPid: process.pid,
-    error: null,
-    rolledBack: false,
-    logTail: '',
+    schema: 1, jobId: job.jobId, inProgress: true, phase: 'downloading', installMode: job.installMode,
+    fromVersion: job.fromVersion || '', toVersion: job.toVersion || '', targetTag: job.targetTag || '',
+    targetSha: job.targetSha || '', startedAt, updatedAt: startedAt, workerPid: process.pid,
+    error: null, rolledBack: false, logTail: '',
   };
 
   const setPhase = (phase, extra = {}) => {
-    Object.assign(baseStatus, {
-      phase,
-      updatedAt: nowFn(),
-      ...extra,
-    });
+    Object.assign(baseStatus, { phase, updatedAt: nowFn(), ...extra });
     writeStatusAtomic(statusFile, baseStatus, { fsImpl, platform, sleepFn });
   };
 
@@ -500,9 +424,7 @@ export async function runUpdateJob(job, deps = {}) {
 
       setPhase('verifying');
       const expectedSha = parseSha256File(fsImpl.readFileSync(shaPath, 'utf8'), archiveName);
-      if (!expectedSha) {
-        throw new Error('invalid_sha256_manifest');
-      }
+      if (!expectedSha) throw new Error('invalid_sha256_manifest');
       const actualSha = sha256File(archivePath, fsImpl);
       if (actualSha !== expectedSha) {
         throw new Error(`sha256_mismatch: expected ${expectedSha}, got ${actualSha}`);
@@ -526,10 +448,7 @@ export async function runUpdateJob(job, deps = {}) {
 
       setPhase('installing');
       setPhase('restarting');
-      const installOut = runCliInstall(job, {
-        execFileSyncFn,
-        extraEnv: { MAGA_USE_PREBUILT: '1' },
-      });
+      const installOut = runCliInstall(job, { execFileSyncFn, extraEnv: { MAGA_USE_PREBUILT: '1' } });
 
       try {
         fsImpl.rmSync(backupDir, { recursive: true, force: true });
@@ -537,10 +456,7 @@ export async function runUpdateJob(job, deps = {}) {
         fsImpl.rmSync(dlDir, { recursive: true, force: true });
       } catch {}
 
-      setPhase('succeeded', {
-        inProgress: false,
-        logTail: formatLogTail(installOut),
-      });
+      setPhase('succeeded', { inProgress: false, logTail: formatLogTail(installOut) });
       return baseStatus;
     } catch (err) {
       let rolledBack = false;
@@ -564,8 +480,7 @@ export async function runUpdateJob(job, deps = {}) {
         fsImpl.rmSync(dlDir, { recursive: true, force: true });
       } catch {}
       setPhase('failed', {
-        inProgress: false,
-        rolledBack,
+        inProgress: false, rolledBack,
         error: String(err?.stderr || err?.message || err).trim(),
       });
       return baseStatus;
@@ -584,36 +499,24 @@ export async function runUpdateJob(job, deps = {}) {
       prevSha = runGit(job.repoRoot, ['rev-parse', 'HEAD'], execFileSyncFn);
       try {
         prevBranch = runGit(job.repoRoot, ['symbolic-ref', '--short', 'HEAD'], execFileSyncFn);
-      } catch {
-        prevBranch = '';
-      }
+      } catch { prevBranch = ''; }
       const lockPath = path.join(job.repoRoot, 'package-lock.json');
       if (fsImpl.existsSync(lockPath)) {
         prevLockHash = hashLockfileDeps(lockPath, fsImpl);
       }
 
-      if (job.installMode === 'git-stable') {
-        if (!RELEASE_TAG_RE.test(String(job.targetTag || ''))) {
-          throw new Error(`invalid_release_tag: ${job.targetTag}`);
-        }
-        runGit(
-          job.repoRoot,
-          ['fetch', '--prune', 'origin', `refs/tags/${job.targetTag}:refs/tags/${job.targetTag}`],
-          execFileSyncFn
-        );
-        setPhase('applying');
-        stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
-        daemonStopped = true;
-        runGit(job.repoRoot, ['checkout', '--detach', `refs/tags/${job.targetTag}`], execFileSyncFn);
-        checkedOut = true;
-      } else {
-        runGit(job.repoRoot, ['fetch', '--prune', 'origin', 'main'], execFileSyncFn);
-        setPhase('applying');
-        stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
-        daemonStopped = true;
-        runGit(job.repoRoot, ['merge', '--ff-only', 'origin/main'], execFileSyncFn);
-        checkedOut = true;
+      const stable = job.installMode === 'git-stable';
+      if (stable && !RELEASE_TAG_RE.test(String(job.targetTag || ''))) {
+        throw new Error(`invalid_release_tag: ${job.targetTag}`);
       }
+      const tag = stable ? `refs/tags/${job.targetTag}` : '';
+      runGit(job.repoRoot, ['fetch', '--prune', 'origin', stable ? `${tag}:${tag}` : 'main'], execFileSyncFn);
+      setPhase('applying');
+      stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
+      daemonStopped = true;
+      const applyArgs = stable ? ['checkout', '--detach', tag] : ['merge', '--ff-only', 'origin/main'];
+      runGit(job.repoRoot, applyArgs, execFileSyncFn);
+      checkedOut = true;
 
       const nextLockHash = fsImpl.existsSync(lockPath) ? hashLockfileDeps(lockPath, fsImpl) : '';
       const hasEsbuild = fsImpl.existsSync(path.join(job.repoRoot, 'node_modules', 'esbuild'));
@@ -625,13 +528,9 @@ export async function runUpdateJob(job, deps = {}) {
           npmSpec.bin,
           npmSpec.args,
           {
-            cwd: job.repoRoot,
-            windowsHide: true,
-            shell: Boolean(npmSpec.shell),
-            windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments),
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            timeout: 180000,
+            cwd: job.repoRoot, windowsHide: true, shell: Boolean(npmSpec.shell),
+            windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments), encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000,
           }
         );
       }
@@ -641,9 +540,7 @@ export async function runUpdateJob(job, deps = {}) {
       const installOut = runCliInstall(job, { execFileSyncFn });
       const finalSha = runGit(job.repoRoot, ['rev-parse', 'HEAD'], execFileSyncFn);
       setPhase('succeeded', {
-        inProgress: false,
-        targetSha: finalSha || baseStatus.targetSha,
-        logTail: formatLogTail(installOut),
+        inProgress: false, targetSha: finalSha || baseStatus.targetSha, logTail: formatLogTail(installOut),
       });
       return baseStatus;
     } catch (err) {
@@ -665,13 +562,9 @@ export async function runUpdateJob(job, deps = {}) {
             const npmSub = fsImpl.existsSync(lockPath) ? 'ci' : 'install';
             const npmSpec = formatNpmExecSpec(job.nodeBin, [npmSub, '--no-audit', '--no-fund'], { platform, fsImpl });
             execFileSyncFn(npmSpec.bin, npmSpec.args, {
-              cwd: job.repoRoot,
-              windowsHide: true,
-              shell: Boolean(npmSpec.shell),
-              windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments),
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe'],
-              timeout: 180000,
+              cwd: job.repoRoot, windowsHide: true, shell: Boolean(npmSpec.shell),
+              windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments), encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000,
             });
           }
           runCliInstall(job, { execFileSyncFn });
@@ -679,8 +572,7 @@ export async function runUpdateJob(job, deps = {}) {
         } catch {}
       }
       setPhase('failed', {
-        inProgress: false,
-        rolledBack,
+        inProgress: false, rolledBack,
         error: String(err?.stderr || err?.message || err).trim(),
       });
       return baseStatus;
@@ -688,8 +580,7 @@ export async function runUpdateJob(job, deps = {}) {
   }
 
   setPhase('failed', {
-    inProgress: false,
-    rolledBack: false,
+    inProgress: false, rolledBack: false,
     error: `unsupported_install_mode: ${job.installMode}`,
   });
   return baseStatus;
@@ -700,17 +591,11 @@ const isMainModule = (() => {
   const realpathNative = fs.realpathSync.native || fs.realpathSync;
   const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const canon = (p) => {
-    try {
-      return norm(realpathNative(p));
-    } catch {
-      return norm(path.resolve(p));
-    }
+    try { return norm(realpathNative(p)); } catch { return norm(path.resolve(p)); }
   };
   try {
     return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 })();
 
 if (isMainModule) {
@@ -724,14 +609,8 @@ if (isMainModule) {
     if (result?.phase === 'failed') {
       process.exitCode = 1;
     }
-  } catch {
-    process.exitCode = 1;
-  } finally {
-    try {
-      fs.rmSync(jobPath, { force: true });
-    } catch {}
-    try {
-      fs.rmSync(fileURLToPath(import.meta.url), { force: true });
-    } catch {}
+  } catch { process.exitCode = 1; } finally {
+    try { fs.rmSync(jobPath, { force: true }); } catch {}
+    try { fs.rmSync(fileURLToPath(import.meta.url), { force: true }); } catch {}
   }
 }

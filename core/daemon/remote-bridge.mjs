@@ -1,15 +1,14 @@
+import { rpcError } from './rpc/errors.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { DatabaseSync, REPO_ROOT, UUID_RE, runtimeState } from './env.mjs';
+import { DatabaseSync, REPO_ROOT, runtimeState } from './env.mjs';
 import { getActiveConfig } from './prefs-bundle.mjs';
 import {
-  evalOnHost, getConfirmedHostEntries,
-  invokeTapOnHost as invokeTapOnHostShared,
+  evalOnHost, getConfirmedHostEntries, invokeTapOnHost as invokeTapOnHostShared,
   pickPrimaryHostEntry,
-  resolveHostForCascade as resolveHostForCascadeShared,
-  resolvePrimaryHostEntry,
+  resolveHostForCascade as resolveHostForCascadeShared, resolvePrimaryHostEntry,
 } from './host-tap.mjs';
 import { isPathInsideDir } from './projects.mjs';
 import { isWindowsNamedPipe } from '../../remote/shared/fs-paths.mjs';
@@ -26,7 +25,7 @@ import {
 } from './remote/gateway-supervisor.mjs';
 import { REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES, projectSidebarPatch } from '../../remote/shared/protocol.mjs';
 import { handleCodexMcpJobsInterrupt, handleCodexMcpJobsList, handleCodexMcpJobsSteer } from './services/codex-mcp-jobs.mjs';
-import { createConversationHandlers } from './remote/conversation-handlers.mjs';
+import { createConversationHandlers, requireCascadeId } from './remote/conversation-handlers.mjs';
 import {
   getRemoteConversationReceipt, getRemoteDecisionInbox, handleRemoteOpusDismiss, getRemoteResumeState,
 } from './remote/studio-bridge.mjs';
@@ -49,7 +48,6 @@ import { createTapLeaseController as createLease, DEFAULT_TAP_HEALTHY_LEASE_MS, 
 export { DEFAULT_TAP_HEALTHY_LEASE_MS };
 const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.queue.update', 'convo.queue.delete', 'convo.queue.reorder', 'convo.queue.sendNow', 'convo.queue.mergeSend', 'convo.approve', 'convo.cancel', 'convo.compact', 'convo.annotate', 'convo.project.state', 'models.list', 'models.select']);
 
-const rpcError = code => Object.assign(new Error(code), { code });
 let bridgeState = null, bridgeSequence = 0;
 
 async function invokeTapOnHost(entry, method, payload, timeoutMs = 8000) {
@@ -89,10 +87,7 @@ function broadcastTapEvent(kind, data) {
   if (!bridgeState) return;
   const line = `${JSON.stringify({
     event: 'tap',
-    payload: {
-      kind, ts: Date.now(),
-      data
-    }
+    payload: { kind, ts: Date.now(), data }
   })}\n`;
   for (const client of bridgeState.clients.keys()) {
     if (!client.destroyed && client.writable) {
@@ -195,8 +190,7 @@ function attachSnapshotResumeState(snap, cascadeId, status, liveWaiting) {
 }
 
 async function handleConvoSnapshot(params = {}) {
-  const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
+  const cascadeId = requireCascadeId(params);
   const rawBefore = params?.beforeIdx;
   const beforeIdx =
     rawBefore !== undefined && rawBefore !== null && Number.isInteger(Number(rawBefore)) && Number(rawBefore) >= 0 ? Number(rawBefore) : null;
@@ -299,8 +293,7 @@ async function handleConvoSnapshot(params = {}) {
 
 async function handleConvoWatch(client, params = {}) {
   if (!bridgeState) throw new Error('bridge_not_initialized');
-  const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
+  const cascadeId = requireCascadeId(params);
   const watch = Boolean(params?.watch), clientSet = bridgeState.clients.get(client), streams = bridgeState.watchedStreams;
   if (watch) {
     let streamEntry = streams.get(cascadeId);
@@ -491,9 +484,7 @@ async function dispatchUdsRpc(client, req) {
     reply(false, null, 'method_not_supported');
     return;
   }
-  try {
-    reply(true, await handler(params, client), null);
-  } catch (err) { reply(false, null, String(err?.code || err?.message || err || 'rpc_error')); }
+  try { reply(true, await handler(params, client), null); } catch (err) { reply(false, null, String(err?.code || err?.message || err || 'rpc_error')); }
 }
 
 function safeUnlinkSocket(sockPath) {

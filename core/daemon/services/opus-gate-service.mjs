@@ -5,22 +5,17 @@
  * - Builds compact, evidence-first Swarm briefs
  * - Idempotently syncs/removes the native `maga-opus-gate` Antigravity plugin
  */
-import { execFile } from 'node:child_process';
+import { conversationStore } from '../stores/conversation-state.mjs';
+import { SAFE_CID_RE } from '../../shared/cid.mjs';
+import { clampPct, sanitizeInline } from '../../shared/sanitize.mjs';
+import { execFileAsync } from '../stores/process.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  HOME,
-  OPUS_GATE_PROPOSALS_DIR,
-  QUOTA_STATE_FILE,
-  STATE_DIR,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  HOME, OPUS_GATE_PROPOSALS_DIR, QUOTA_STATE_FILE, STATE_DIR, readJsonOrFallback,
+  resolveNow, writeJsonAtomic,
 } from '../env.mjs';
-import {
-  getDatabaseSync,
-  inspectSqliteFiles,
-  withReadOnlySqlite,
-} from '../../shared/sqlite.mjs';
+import { getDatabaseSync, inspectSqliteFiles, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import { checkOpusBudget } from './opus-budget.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from '../../shared/proto-wire.mjs';
@@ -75,9 +70,7 @@ export function isSubagentConversationFromDb(cid, opts = {}) {
         return Boolean(parentId || (rootId && rootId !== safeCid));
       },
       {
-        timeoutMs: 30,
-        platform: opts.platform,
-        forceTempCopy: opts.forceTempCopy,
+        timeoutMs: 30, platform: opts.platform, forceTempCopy: opts.forceTempCopy,
         DatabaseSyncImpl: dbCtor,
       }
     );
@@ -101,17 +94,13 @@ export function isSubagentConversationFromDb(cid, opts = {}) {
   return isChild;
 }
 import {
-  buildPinnedHooksJsonForPlugin,
-  extractPluginHookNodeBin,
-  getPluginTargetDir as resolveManagedPluginTargetDir,
-  isPluginInstalled,
-  syncManagedPlugin,
-  verifyPluginHookNodeRuntime,
+  buildPinnedHooksJsonForPlugin, extractPluginHookNodeBin,
+  getPluginTargetDir as resolveManagedPluginTargetDir, isPluginInstalled,
+  syncManagedPlugin, verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import { loadStudioPrefs } from '../prefs-bundle.mjs';
 import { resolveLocalProjectDir } from '../projects.mjs';
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const MAX_PROPOSAL_FILES = 32;
 const MAX_PROPOSAL_AGE_MS = 24 * 60 * 60 * 1000;
@@ -119,35 +108,15 @@ const MAX_DIFF_SNIPPET_LINES = 250;
 const MAX_DIFF_SNIPPET_CHARS = 12_000;
 const PLUGIN_NAME = 'maga-opus-gate';
 const REQUIRED_PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'hooks/gate-check.mjs',
-  'hooks/lib/git-landing.mjs',
-  'hooks/lib/core.gen.mjs',
-  'hooks/lib/escalation.mjs',
-  'hooks/lib/wait-estimator.mjs',
-  'hooks/lib/fleet-p0.mjs',
-  'hooks/lib/child-budget.mjs',
-  'hooks/lib/quota-probe.mjs',
-  'hooks/lib/proposal-builder.mjs',
-  'hooks/lib/conversation-state.mjs',
-  'hooks/lib/gate-preflight.mjs',
-  'hooks/roles/review-gate.mjs',
-  'hooks/roles/escalation.mjs',
-  'hooks/roles/subagent-wait.mjs',
-  'hooks/roles/swarm-model-guard.mjs',
-  'hooks/roles/plan-license.mjs',
-  'hooks/roles/fleet-guards.mjs',
+  'plugin.json', 'hooks.json', 'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs',
+  'hooks/lib/core.gen.mjs', 'hooks/lib/escalation.mjs', 'hooks/lib/wait-estimator.mjs',
+  'hooks/lib/fleet-p0.mjs', 'hooks/lib/child-budget.mjs', 'hooks/lib/quota-probe.mjs',
+  'hooks/lib/proposal-builder.mjs', 'hooks/lib/conversation-state.mjs', 'hooks/lib/gate-preflight.mjs',
+  'hooks/roles/review-gate.mjs', 'hooks/roles/escalation.mjs', 'hooks/roles/subagent-wait.mjs',
+  'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs',
 ];
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
-
-function clampPct(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  if (!Number.isFinite(n)) return null;
-  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
-}
 
 function cleanSec(val) {
   if (val === null || val === undefined || val === '') return null;
@@ -169,12 +138,7 @@ function sanitizePool(rawPool, includeResets = false) {
 }
 
 function sanitizeInlineText(str, maxLen = 220) {
-  return String(str || '')
-    .replace(/`/g, "'")
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .trim()
-    .slice(0, maxLen);
+  return sanitizeInline(String(str || '').replace(/`/g, "'"), maxLen);
 }
 
 function sanitizePathSafe(str) {
@@ -191,8 +155,7 @@ function sanitizeQuotaState(raw) {
     schema: 1,
     updatedAt: Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : Date.now(),
     tierName: typeof src.tierName === 'string' ? src.tierName.trim().slice(0, 64) : '',
-    claude: sanitizePool(src.claude, true),
-    gemini: sanitizePool(src.gemini, true),
+    claude: sanitizePool(src.claude, true), gemini: sanitizePool(src.gemini, true),
     codex: sanitizePool(src.codex, true),
     codexPlanType: typeof src.codexPlanType === 'string' ? src.codexPlanType.trim().slice(0, 32) : '',
   };
@@ -208,62 +171,20 @@ export function saveQuotaState(payload, opts = {}) {
   const quotaFile = opts.quotaStateFile || QUOTA_STATE_FILE;
   const next = sanitizeQuotaState(payload);
   fs.mkdirSync(path.dirname(quotaFile), { recursive: true });
-  writeAtomicUtf8(quotaFile, `${JSON.stringify(next, null, 2)}\n`);
+  writeJsonAtomic(quotaFile, next);
   return { ok: true, quotaState: next };
 }
 
-function getProposalsDir(opts = {}) {
-  return opts.proposalsDir || OPUS_GATE_PROPOSALS_DIR;
-}
-
-function getProposalFilePath(cid, opts = {}) {
-  const safe = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safe)) return '';
-  return path.join(getProposalsDir(opts), `${path.basename(safe)}.json`);
-}
-
-function pruneProposalsDir(dir) {
-  try {
-    if (!dir || !fs.existsSync(dir)) return;
-    const now = Date.now();
-    const alive = [];
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-      const full = path.join(dir, ent.name);
-      try {
-        const st = fs.statSync(full);
-        if (now - st.mtimeMs > MAX_PROPOSAL_AGE_MS) {
-          fs.rmSync(full, { force: true });
-        } else {
-          alive.push({ full, mtimeMs: st.mtimeMs });
-        }
-      } catch {}
-    }
-    if (alive.length > MAX_PROPOSAL_FILES) {
-      alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      for (const item of alive.slice(0, alive.length - MAX_PROPOSAL_FILES)) {
-        try {
-          fs.rmSync(item.full, { force: true });
-        } catch {}
-      }
-    }
-  } catch {}
-}
+const proposals = conversationStore(
+  (opts) => opts.proposalsDir || OPUS_GATE_PROPOSALS_DIR, MAX_PROPOSAL_AGE_MS, MAX_PROPOSAL_FILES
+);
 
 export function readOpusGateProposal(cid, opts = {}) {
-  const filePath = getProposalFilePath(cid, opts);
-  if (!filePath) return null;
-  const raw = readJsonOrFallback(filePath, null);
-  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  return proposals.read(cid, opts);
 }
 
 export function writeOpusGateProposal(cid, proposal, opts = {}) {
-  const filePath = getProposalFilePath(cid, opts);
-  if (!filePath || !proposal || typeof proposal !== 'object') return false;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  writeAtomicUtf8(filePath, `${JSON.stringify(proposal, null, 2)}\n`);
-  pruneProposalsDir(path.dirname(filePath));
-  return true;
+  return proposals.write(cid, proposal, opts);
 }
 
 function readActiveProposal(cid, opts = {}, now = Date.now()) {
@@ -296,11 +217,8 @@ export function verifyOpusGateHookNodeRuntime(opts = {}) {
 export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
-      pluginName: PLUGIN_NAME,
-      pluginFiles: OPUS_GATE_PLUGIN_FILES,
-      requiredFiles: REQUIRED_PLUGIN_FILES,
-      executableFiles: EXECUTABLE_PLUGIN_FILES,
-      remove,
+      pluginName: PLUGIN_NAME, pluginFiles: OPUS_GATE_PLUGIN_FILES, requiredFiles: REQUIRED_PLUGIN_FILES,
+      executableFiles: EXECUTABLE_PLUGIN_FILES, remove,
     },
     opts
   );
@@ -308,7 +226,7 @@ export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
 
 export function getOpusGateStatus(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const prefs = opts.studioPrefs || loadStudioPrefs(opts);
   const pluginDir = getPluginTargetDir(opts);
   const pluginInstalled = isOpusGatePluginInstalled(opts);
@@ -333,19 +251,12 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer, rawProp);
     proposal = {
       ...rawProp,
-      escalationRung: Number(rawProp.escalationRung || 0),
-      recommendBoost: Boolean(rawProp.recommendBoost),
+      escalationRung: Number(rawProp.escalationRung || 0), recommendBoost: Boolean(rawProp.recommendBoost),
       errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
       errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
-      configuredModel,
-      reviewerModel: live.reviewerModel,
-      effectiveModel: live.reviewerModel,
-      recommendedModelId: live.recommendedModelId,
-      recommendedTier: 'high',
-      workerName: live.workerName,
-      dispatchTool: live.dispatchTool,
-      quotaPool: live.quotaPool,
-      pool5hPct: live.fiveHourPct,
+      configuredModel, reviewerModel: live.reviewerModel, effectiveModel: live.reviewerModel,
+      recommendedModelId: live.recommendedModelId, recommendedTier: 'high', workerName: live.workerName,
+      dispatchTool: live.dispatchTool, quotaPool: live.quotaPool, pool5hPct: live.fiveHourPct,
       poolWeeklyPct: live.weeklyPct,
       claude5hPct: quotaState?.claude?.fiveHourRemainingPct ?? rawProp.claude5hPct ?? null,
       claudeWeeklyPct: quotaState?.claude?.weeklyRemainingPct ?? rawProp.claudeWeeklyPct ?? null,
@@ -353,13 +264,8 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       codex5hPct: quotaState?.codex?.fiveHourRemainingPct ?? rawProp.codex5hPct ?? null,
       codexWeeklyPct: quotaState?.codex?.weeklyRemainingPct ?? rawProp.codexWeeklyPct ?? null,
-      quotaBlocked: live.quotaBlocked,
-      useFallback: false,
-      fallbackAvailable: false,
-      fallbackModel: null,
-      fallbackModelId: '',
-      fallbackWorkerName: '',
-      fallbackFrom: '',
+      quotaBlocked: live.quotaBlocked, useFallback: false, fallbackAvailable: false,
+      fallbackModel: null, fallbackModelId: '', fallbackWorkerName: '', fallbackFrom: '',
     };
   }
   return {
@@ -369,13 +275,8 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     quotaState,
     configuredModel,
     budgetAdvice: {
-      claudeBudget,
-      carbonAvailable: false,
-      useFallback: false,
-      fallbackModel: null,
-      configuredModel,
-      effectiveModel: primaryLive.reviewerModel,
-      quotaBlocked: primaryLive.quotaBlocked,
+      claudeBudget, carbonAvailable: false, useFallback: false, fallbackModel: null,
+      configuredModel, effectiveModel: primaryLive.reviewerModel, quotaBlocked: primaryLive.quotaBlocked,
       recommendedModelId: primaryLive.recommendedModelId,
     },
     proposal,
@@ -384,90 +285,47 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
 
 export function dismissOpusGateProposal(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
+  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
   const cur = readOpusGateProposal(cid, opts);
-  if (!cur) {
-    return { ok: true, cascadeId: cid, matched: false, currentPresent: false };
-  }
+  if (!cur) return { ok: true, cascadeId: cid, matched: false, currentPresent: false };
   const curHash = String(cur.diffHash || '').trim();
   const curTs = Number(cur.ts || 0);
   const expectedHash = typeof payload?.diffHash === 'string' ? payload.diffHash.trim() : '';
   const expectedTs = Number(payload?.ts || 0);
-  const currentActive = cur.dismissed !== true;
-  if (expectedHash) {
-    if (curHash !== expectedHash) {
-      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
-    }
-    if (expectedTs > 0 && curTs > 0 && curTs !== expectedTs) {
-      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
-    }
-  } else if (expectedTs > 0) {
-    if (curTs !== expectedTs) {
-      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
-    }
-  } else if (payload?.strictCas) {
-    if (curHash || curTs > 0) {
-      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
-    }
-  }
+  // A hash alone can match legacy proposals without a timestamp.
+  const mismatch = expectedHash
+    ? curHash !== expectedHash || (expectedTs > 0 && curTs > 0 && curTs !== expectedTs)
+    : expectedTs > 0 ? curTs !== expectedTs : payload?.strictCas && (curHash || curTs > 0);
+  if (mismatch) return { ok: true, cascadeId: cid, matched: false, currentPresent: cur.dismissed !== true };
   writeOpusGateProposal(
     cid,
-    {
-      ...cur,
-      dismissed: true,
-      dismissedDiffHash: curHash || expectedHash || '',
-    },
+    { ...cur, dismissed: true, dismissedDiffHash: curHash || expectedHash || '' },
     opts
   );
   return { ok: true, cascadeId: cid, matched: true };
 }
 
-function execGitBriefAsync(absDir, args) {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['-C', absDir, ...args],
-      {
-        timeout: 1500,
-        maxBuffer: 192 * 1024,
-        windowsHide: true,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-        encoding: 'utf8',
-      },
-      (err, stdout) => resolve(err ? '' : String(stdout || '').trim())
-    );
+async function execGitBriefAsync(absDir, args) {
+  const result = await execFileAsync('git', ['-C', absDir, ...args], 1500, {
+    maxBuffer: 192 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
+  return result.ok ? result.stdout : '';
 }
 
 const REVIEWER_MODELS = Object.freeze({
   opus: Object.freeze({
-    key: 'opus',
-    modelId: 'claude-opus-5-5-high',
-    workerName: 'review-opus',
-    label: 'Claude Opus 5.5 (High)',
-    shortLabel: 'Opus High',
-    pool: 'claude',
+    key: 'opus', modelId: 'claude-opus-5-5-high', workerName: 'review-opus',
+    label: 'Claude Opus 5.5 (High)', shortLabel: 'Opus High', pool: 'claude',
     poolLabel: 'Claude',
   }),
   carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    shortLabel: 'Carbon High',
-    pool: 'gemini',
+    key: 'carbon', modelId: 'gemini-4-carbon-high', workerName: 'review-carbon',
+    label: 'Gemini 4 Carbon (High)', shortLabel: 'Carbon High', pool: 'gemini',
     poolLabel: 'Gemini',
   }),
   codex: Object.freeze({
-    key: 'codex',
-    modelId: 'codex-cli',
-    workerName: 'codex_review',
-    label: 'Codex CLI (Read-Only)',
-    shortLabel: 'Codex',
-    pool: 'codex',
-    poolLabel: 'Codex',
+    key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)',
+    shortLabel: 'Codex', pool: 'codex', poolLabel: 'Codex',
   }),
 });
 
@@ -513,9 +371,7 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   const rawSubtype = typeof opts === 'string' ? opts : opts?.auditSubtype;
   const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
   const codeAudit = (k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype);
-  if (SPLIT_CODEX_KINDS.has(k) || codeAudit) {
-    return opts?.codexAuthored === true ? 'carbon' : 'codex';
-  }
+  if (SPLIT_CODEX_KINDS.has(k) || codeAudit) return opts?.codexAuthored === true ? 'carbon' : 'codex';
   return 'opus';
 }
 
@@ -540,15 +396,10 @@ function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal = null) 
       ? (fiveHourPct !== null && fiveHourPct <= 0) || (weeklyPct !== null && weeklyPct <= 0)
       : (fiveHourPct !== null && fiveHourPct < min5h) || (weeklyPct !== null && weeklyPct < minWeekly);
   return {
-    reviewerModel: spec.key,
-    recommendedModelId: spec.modelId,
-    recommendedTier: 'high',
+    reviewerModel: spec.key, recommendedModelId: spec.modelId, recommendedTier: 'high',
     workerName: spec.workerName,
-    dispatchTool: spec.key === 'codex' ? 'codex_review' : 'swarm',
-    quotaPool: spec.pool,
-    fiveHourPct,
-    weeklyPct,
-    quotaBlocked,
+    dispatchTool: spec.key === 'codex' ? 'codex_review' : 'swarm', quotaPool: spec.pool,
+    fiveHourPct, weeklyPct, quotaBlocked,
   };
 }
 
@@ -572,7 +423,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const rawKind = typeof payload?.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
   const note = sanitizeInlineText(payload?.note || '', 500);
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const prefs = opts.studioPrefs || loadStudioPrefs(opts);
   const quotaState = loadQuotaState(opts);
   const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
@@ -581,9 +432,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const auditSubtype =
     typeof payload?.auditSubtype === 'string' && payload.auditSubtype.trim()
       ? payload.auditSubtype.trim().toLowerCase()
-      : typeof prop?.auditSubtype === 'string'
-        ? prop.auditSubtype.trim().toLowerCase()
-        : '';
+      : typeof prop?.auditSubtype === 'string' ? prop.auditSubtype.trim().toLowerCase() : '';
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
@@ -599,8 +448,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     delete proposalOpts.effectiveModel;
   }
   const selectedModel = resolveCheckpointReviewer(mode, kind, {
-    ...proposalOpts,
-    auditSubtype,
+    ...proposalOpts, auditSubtype,
     codexEscalationRequired: isCodexDeadlock(matchingProp) || isCodexDeadlock(payload),
     overrideModel: payload?.overrideModel || matchingProp?.overrideModel || requested,
     authorOverride: matchingProp?.authorOverride || payload?.authorOverride,
@@ -701,9 +549,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
 
   const scopeLines = [];
   if (absDir) scopeLines.push(`- Active Worktree: \`${sanitizePathSafe(absDir)}\``);
-  scopeLines.push(
-    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`
-  );
+  scopeLines.push(`- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`);
   if (prop?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(prop.reason, 220)}`);
   if (safeHighRisk.length > 0) {
     scopeLines.push(`- High-Risk Files: ${safeHighRisk.map((f) => `\`${f}\``).join(', ')}`);
@@ -778,24 +624,12 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
           .join('\n');
 
   return {
-    ok: true,
-    kind,
-    configuredModel,
-    reviewerModel: spec.key,
-    effectiveModel: spec.key,
-    workerName: spec.workerName,
-    dispatchTool: liveSelected.dispatchTool,
-    quotaPool: spec.pool,
-    recommendedTier,
-    recommendedModelId,
-    quotaBlocked: liveSelected.quotaBlocked,
-    useFallback: false,
-    fallbackModel: null,
-    fallbackFrom: '',
-    antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat },
-    budgetDecision: claudeBudget,
-    quotaState,
-    swarmPrompt,
+    ok: true, kind, configuredModel, reviewerModel: spec.key, effectiveModel: spec.key,
+    workerName: spec.workerName, dispatchTool: liveSelected.dispatchTool, quotaPool: spec.pool,
+    recommendedTier, recommendedModelId, quotaBlocked: liveSelected.quotaBlocked,
+    useFallback: false, fallbackModel: null, fallbackFrom: '',
+    antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat }, budgetDecision: claudeBudget,
+    quotaState, swarmPrompt,
   };
 }
 
@@ -830,9 +664,7 @@ function readSessionVetoGuardrails(cid, opts = {}, maxItems = 3) {
       if (out.length >= maxItems) break;
     }
     return out;
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 /**
@@ -841,7 +673,7 @@ function readSessionVetoGuardrails(cid, opts = {}, maxItems = 3) {
  */
 export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
 
   const absDir =
@@ -894,11 +726,7 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   if (brief.length > 1600) brief = `${brief.slice(0, 1597)}...`;
 
   return {
-    ok: true,
-    cascadeId: cid,
-    brief,
-    errorSig,
-    errorSigCount,
+    ok: true, cascadeId: cid, brief, errorSig, errorSigCount,
     worktreeRoot: absDir ? sanitizePathSafe(absDir) : '',
   };
 }

@@ -2,52 +2,30 @@
  * AGY Studio Remote Control — Desktop Settings RPC Backend
  * Manages config.json, pairing.json, devices.json, diagnostics & immediate gateway reconcile.
  */
-import { execFile } from 'node:child_process';
+import { execFileAsync } from '../stores/process.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import {
-  ALLOWED_TRANSPORT_SET,
-  clearPairing,
-  DEFAULT_REMOTE_CONFIG,
-  getRemotePaths,
-  loadOrCreateGatewayIdentity,
-  loadRemoteConfig,
-  normalizeAndroidBuildConfig,
-  normalizeProxyConfig,
-  proxyBackendUrl,
-  readDeviceLastSeen,
-  readDevices,
-  readJsonSafe,
-  readPairing,
-  saveRemoteConfig,
-  withDevicesLock,
-  withPairingLock,
-  writeDevices,
-  writePairing,
+  ALLOWED_TRANSPORT_SET, clearPairing, DEFAULT_REMOTE_CONFIG, getRemotePaths,
+  loadOrCreateGatewayIdentity, loadRemoteConfig, normalizeAndroidBuildConfig,
+  normalizeProxyConfig, proxyBackendUrl, readDeviceLastSeen, readDevices,
+  readJsonSafe, readPairing, saveRemoteConfig, withDevicesLock, withPairingLock,
+  writeDevices, writePairing,
 } from '../../../remote/gateway/config.mjs';
 import {
-  isPidAlive,
-  isPosixPermsEnforced,
-  readProcessCommandLineAsync,
+  isPidAlive, isPosixPermsEnforced, readProcessCommandLineAsync,
 } from '../../../remote/shared/fs-paths.mjs';
 import {
-  detectLocalLanIps,
-  discoverCloudflaredService,
-  probeCloudflaredReady,
-  readTunnelWatchdogStatus,
+  detectLocalLanIps, discoverCloudflaredService, probeCloudflaredReady, readTunnelWatchdogStatus,
 } from './tunnel-watchdog.mjs';
 
 export { detectLocalLanIps };
 
 export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
-  'remote.status.get',
-  'remote.config.save',
-  'remote.pairing.create',
-  'remote.device.revoke',
-  'remote.deviceRole.update',
-  'remote.diagnostics.run',
+  'remote.status.get', 'remote.config.save', 'remote.pairing.create', 'remote.device.revoke',
+  'remote.deviceRole.update', 'remote.diagnostics.run',
 ]);
 
 const VALID_PAIR_ROLES = new Set(['observe', 'steer']);
@@ -78,14 +56,6 @@ function withConfigSaveQueue(remoteDir, fn) {
   return run;
 }
 
-function execFileAsync(bin, args, timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    execFile(bin, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
-      resolve({ ok: !err, stdout: String(stdout || '').trim() });
-    });
-  });
-}
-
 async function readGatewayRuntimeInfo(remoteDir, opts = {}) {
   const paths = getRemotePaths(remoteDir);
   const pidObj = readJsonSafe(paths.pidFile, null);
@@ -100,20 +70,12 @@ async function readGatewayRuntimeInfo(remoteDir, opts = {}) {
     typeof opts.checkProcessCmd === 'function' ? opts.checkProcessCmd : readProcessCommandLineAsync;
   const cmd = await cmdFn(pid).catch(() => '');
   const matchesGateway = Boolean(cmd && /remote[\\/]+gateway[\\/]+server\.mjs/i.test(cmd));
-  return {
-    running: matchesGateway,
-    pid: matchesGateway ? pid : null,
-    port,
-    startedAt,
-    matchesGateway,
-  };
+  return { running: matchesGateway, pid: matchesGateway ? pid : null, port, startedAt, matchesGateway };
 }
 
 async function probeGatewayHealth(port, cfg, gwInfo, opts = {}) {
   if (!gwInfo.running) return 'stopped';
-  if (typeof opts.fetchHealth === 'function') {
-    return opts.fetchHealth({ port, config: cfg, gwInfo });
-  }
+  if (typeof opts.fetchHealth === 'function') return opts.fetchHealth({ port, config: cfg, gwInfo });
   try {
     const res = await fetch(`${proxyBackendUrl(cfg, port)}/api/health`, {
       method: 'GET',
@@ -124,9 +86,7 @@ async function probeGatewayHealth(port, cfg, gwInfo, opts = {}) {
       return 'edge_auth_required';
     }
     return `http_${res.status}`;
-  } catch {
-    return 'unreachable';
-  }
+  } catch { return 'unreachable'; }
 }
 
 async function defaultCheckBinary(name) {
@@ -156,17 +116,12 @@ async function resolveTunnelInfo(remoteDir, cfg, opts = {}) {
     return {
       probed: false,
       ready: Boolean(watchdog.ready) && watchdog.readyConnections !== 0,
-      reachable: Boolean(watchdog.reachable),
-      status: watchdog.ready ? 200 : null,
-      readyConnections: watchdog.readyConnections ?? null,
-      connectorId: watchdog.connectorId ?? null,
-      error: watchdog.probeError ?? null,
-      service: watchdog.service ?? null,
+      reachable: Boolean(watchdog.reachable), status: watchdog.ready ? 200 : null,
+      readyConnections: watchdog.readyConnections ?? null, connectorId: watchdog.connectorId ?? null,
+      error: watchdog.probeError ?? null, service: watchdog.service ?? null,
       lastRestartAt: watchdog.lastRestartAt ?? null,
-      lastRestartReason: watchdog.lastRestartReason ?? null,
-      lastRestartOk: watchdog.lastRestartOk ?? null,
-      restartsLastHour: watchdog.restartsLastHour ?? 0,
-      updatedAt: watchdog.updatedAt ?? null,
+      lastRestartReason: watchdog.lastRestartReason ?? null, lastRestartOk: watchdog.lastRestartOk ?? null,
+      restartsLastHour: watchdog.restartsLastHour ?? 0, updatedAt: watchdog.updatedAt ?? null,
     };
   }
 
@@ -175,10 +130,8 @@ async function resolveTunnelInfo(remoteDir, cfg, opts = {}) {
       ? await opts.discoverService()
       : (isLiveEnv || opts.launchAgentsDir)
         ? discoverCloudflaredService({
-            platform: opts.platform,
-            launchAgentsDir: opts.launchAgentsDir,
-            env: opts.env,
-          })
+          platform: opts.platform, launchAgentsDir: opts.launchAgentsDir, env: opts.env,
+        })
         : (watchdog?.service || { kind: 'probe-only', protocol: 'auto', edgeIpVersion: 'auto', metricsAddr: '127.0.0.1:20241' });
 
   const readyRes =
@@ -189,17 +142,12 @@ async function resolveTunnelInfo(remoteDir, cfg, opts = {}) {
   return {
     probed: true,
     ready: Boolean(readyRes?.ok) && readyRes?.readyConnections !== 0,
-    reachable: Boolean(readyRes?.reachable),
-    status: readyRes?.status ?? null,
+    reachable: Boolean(readyRes?.reachable), status: readyRes?.status ?? null,
     readyConnections: readyRes?.readyConnections ?? null,
-    connectorId: readyRes?.connectorId ?? watchdog?.connectorId ?? null,
-    error: readyRes?.error ?? null,
-    service,
-    lastRestartAt: watchdog?.lastRestartAt ?? null,
-    lastRestartReason: watchdog?.lastRestartReason ?? null,
-    lastRestartOk: watchdog?.lastRestartOk ?? null,
-    restartsLastHour: watchdog?.restartsLastHour ?? 0,
-    updatedAt: watchdog?.updatedAt ?? null,
+    connectorId: readyRes?.connectorId ?? watchdog?.connectorId ?? null, error: readyRes?.error ?? null,
+    service, lastRestartAt: watchdog?.lastRestartAt ?? null,
+    lastRestartReason: watchdog?.lastRestartReason ?? null, lastRestartOk: watchdog?.lastRestartOk ?? null,
+    restartsLastHour: watchdog?.restartsLastHour ?? 0, updatedAt: watchdog?.updatedAt ?? null,
   };
 }
 
@@ -226,9 +174,7 @@ export function derivePublicBaseUrl(cfg) {
     for (const orig of origins) {
       try {
         const u = new URL(String(orig || '').trim());
-        if (u.protocol === 'https:' && !isLoopbackHost(u.hostname)) {
-          return u.origin;
-        }
+        if (u.protocol === 'https:' && !isLoopbackHost(u.hostname)) return u.origin;
       } catch {}
     }
     const hosts = Array.isArray(config.allowedHosts) ? config.allowedHosts : [];
@@ -265,11 +211,7 @@ function parsePublicUrl(rawUrl) {
   if (/[\s*?]/.test(trimmed) || trimmed === '0.0.0.0') return { ok: false, error: 'invalid_public_url' };
   const candidate = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   let u;
-  try {
-    u = new URL(candidate);
-  } catch {
-    return { ok: false, error: 'invalid_public_url' };
-  }
+  try { u = new URL(candidate); } catch { return { ok: false, error: 'invalid_public_url' }; }
   const hostname = u.hostname.toLowerCase();
   if (!hostname || hostname === '*' || hostname === '0.0.0.0') {
     return { ok: false, error: 'invalid_public_url' };
@@ -278,10 +220,7 @@ function parsePublicUrl(rawUrl) {
     return { ok: false, error: 'public_url_must_be_https' };
   }
   return {
-    ok: true,
-    empty: false,
-    origin: u.origin.toLowerCase(),
-    hostWithPort: u.host.toLowerCase(),
+    ok: true, empty: false, origin: u.origin.toLowerCase(), hostWithPort: u.host.toLowerCase(),
     hostname,
   };
 }
@@ -303,11 +242,7 @@ function readHostAttachmentCount(opts = {}) {
 }
 
 function loadSafeRemoteConfig(remoteDir) {
-  try {
-    return loadRemoteConfig({ remoteDir });
-  } catch {
-    return { ...DEFAULT_REMOTE_CONFIG };
-  }
+  try { return loadRemoteConfig({ remoteDir }); } catch { return { ...DEFAULT_REMOTE_CONFIG }; }
 }
 
 function inspectRemoteConfigAndPermissions(remoteDir, cfg, pwaDistDir, gwInfo, healthStatus) {
@@ -390,12 +325,9 @@ export async function getRemoteControlStatus(opts = {}) {
   const rawDevices = readDevices({ remoteDir });
   const lastSeenMap = readDeviceLastSeen({ remoteDir });
   const devices = rawDevices.map((d) => ({
-    deviceId: d.deviceId,
-    name: String(d.name || d.deviceId.slice(0, 8)),
-    role: String(d.role || 'observe'),
-    createdAt: d.createdAt ?? null,
-    lastSeenAt: lastSeenMap?.[d.deviceId] ?? d.lastSeenAt ?? null,
-    revokedAt: d.revokedAt ?? null,
+    deviceId: d.deviceId, name: String(d.name || d.deviceId.slice(0, 8)),
+    role: String(d.role || 'observe'), createdAt: d.createdAt ?? null,
+    lastSeenAt: lastSeenMap?.[d.deviceId] ?? d.lastSeenAt ?? null, revokedAt: d.revokedAt ?? null,
     turboAcknowledged: Boolean(d.turboAcknowledged),
   }));
 
@@ -412,13 +344,11 @@ export async function getRemoteControlStatus(opts = {}) {
     tunnel,
     config: {
       ...(cfg.proxy ? { proxyListenIp: cfg.proxy.listenIp, proxyPeerIp: cfg.proxy.peerIp, proxyOrigin: cfg.proxy.origin, proxyTokenConfigured: Boolean(cfg.proxy.tokenHash) } : {}),
-      enabled: Boolean(cfg.enabled),
-      port: Number(cfg.port || 18791),
+      enabled: Boolean(cfg.enabled), port: Number(cfg.port || 18791),
       transport: String(cfg.transport || 'loopback'),
       allowedHosts: Array.isArray(cfg.allowedHosts) ? cfg.allowedHosts : [...DEFAULT_REMOTE_CONFIG.allowedHosts],
       allowedOrigins: Array.isArray(cfg.allowedOrigins) ? cfg.allowedOrigins : [],
-      cfAccessTeamDomain: String(cfg.cfAccessTeamDomain || ''),
-      cfAccessAud: cfg.cfAccessAud ?? '',
+      cfAccessTeamDomain: String(cfg.cfAccessTeamDomain || ''), cfAccessAud: cfg.cfAccessAud ?? '',
       tailscaleAllowedUsers: Array.isArray(cfg.tailscaleAllowedUsers) ? cfg.tailscaleAllowedUsers : [],
       allowLocalPairingWithoutEdge: cfg.allowLocalPairingWithoutEdge !== false,
       androidIncludeUaTag: Boolean(cfg.androidBuild?.includeUaTag),
@@ -426,10 +356,7 @@ export async function getRemoteControlStatus(opts = {}) {
     },
     publicBaseUrl: derivePublicBaseUrl(cfg),
     gateway: {
-      running: gwInfo.running,
-      pid: gwInfo.pid,
-      port: effectivePort,
-      startedAt: gwInfo.startedAt,
+      running: gwInfo.running, pid: gwInfo.pid, port: effectivePort, startedAt: gwInfo.startedAt,
       healthStatus,
     },
     hostAttached: hostCount > 0,
@@ -492,9 +419,7 @@ async function saveRemoteControlConfigImpl(payload = {}, opts = {}) {
   if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {
     return { ok: false, error: 'invalid_port' };
   }
-  if (!ALLOWED_TRANSPORT_SET.has(next.transport)) {
-    return { ok: false, error: 'invalid_transport' };
-  }
+  if (!ALLOWED_TRANSPORT_SET.has(next.transport)) return { ok: false, error: 'invalid_transport' };
 
   if (payload.allowedHosts !== undefined) {
     next.allowedHosts = normalizeCsvOrArray(payload.allowedHosts, true);
@@ -526,14 +451,10 @@ async function saveRemoteControlConfigImpl(payload = {}, opts = {}) {
       }
 
       next.proxy = normalizeProxyConfig({
-        origin: payload.publicUrl ?? cur.proxy?.origin,
-        listenIp: effectiveListenIp,
-        peerIp: effectivePeerIp,
-        tokenHash: cur.proxy?.tokenHash,
+        origin: payload.publicUrl ?? cur.proxy?.origin, listenIp: effectiveListenIp,
+        peerIp: effectivePeerIp, tokenHash: cur.proxy?.tokenHash,
       }, payload.proxyToken);
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
+    } catch (err) { return { ok: false, error: err.message }; }
   } else if (Object.prototype.hasOwnProperty.call(payload, 'publicUrl')) {
     const parsed = parsePublicUrl(payload.publicUrl);
     if (!parsed.ok) return { ok: false, error: parsed.error };
@@ -560,9 +481,7 @@ async function saveRemoteControlConfigImpl(payload = {}, opts = {}) {
   if (next.enabled) {
     if (next.transport === 'cloudflare-access') {
       const hasAud = Array.isArray(next.cfAccessAud) ? next.cfAccessAud.length > 0 : Boolean(String(next.cfAccessAud || '').trim());
-      if (!next.cfAccessTeamDomain || !hasAud) {
-        return { ok: false, error: 'missing_cf_access_config' };
-      }
+      if (!next.cfAccessTeamDomain || !hasAud) return { ok: false, error: 'missing_cf_access_config' };
     }
     if (next.transport === 'tailscale-serve' && next.tailscaleAllowedUsers.length === 0) {
       return { ok: false, error: 'missing_tailscale_allowlist' };
@@ -620,9 +539,7 @@ export async function createRemotePairing(payload = {}, opts = {}) {
     }
   }
   const role = typeof payload.role === 'string' ? payload.role.trim() : 'observe';
-  if (!VALID_PAIR_ROLES.has(role)) {
-    return { ok: false, error: 'invalid_role' };
-  }
+  if (!VALID_PAIR_ROLES.has(role)) return { ok: false, error: 'invalid_role' };
   const ttlRaw = payload.ttlSec !== undefined ? Number(payload.ttlSec) : 120;
   if (!Number.isInteger(ttlRaw) || ttlRaw < 30 || ttlRaw > 600) {
     return { ok: false, error: 'invalid_ttl' };
@@ -639,20 +556,12 @@ export async function createRemotePairing(payload = {}, opts = {}) {
   const wrote = await withPairingLock(() => {
     if (pairingEpochByFile.get(epochKey) !== myEpoch) return false;
     writePairing(
-      {
-        code,
-        expiresAt,
-        role,
-        gatewayFingerprint: identity.gatewayFingerprint,
-        createdAt: nowTs,
-      },
+      { code, expiresAt, role, gatewayFingerprint: identity.gatewayFingerprint, createdAt: nowTs },
       { remoteDir }
     );
     return true;
   }, { remoteDir });
-  if (!wrote) {
-    return { ok: false, error: 'pairing_superseded', superseded: true };
-  }
+  if (!wrote) return { ok: false, error: 'pairing_superseded', superseded: true };
 
   const port = gwInfo.port || cfg.port || 18791;
   const localUrl = `http://127.0.0.1:${port}/#pair=${encodeURIComponent(code)}`;
@@ -663,16 +572,21 @@ export async function createRemotePairing(payload = {}, opts = {}) {
       : localUrl;
 
   return {
-    ok: true,
-    code,
-    role,
-    ttlSec: ttlRaw,
-    expiresAt,
-    localUrl: cfg.transport === 'trusted-proxy' ? null : localUrl,
-    pairingUrl,
-    gatewayFingerprint: identity.gatewayFingerprint,
-    gatewayRunning: gwInfo.running,
+    ok: true, code, role, ttlSec: ttlRaw, expiresAt,
+    localUrl: cfg.transport === 'trusted-proxy' ? null : localUrl, pairingUrl,
+    gatewayFingerprint: identity.gatewayFingerprint, gatewayRunning: gwInfo.running,
   };
+}
+
+function mutateDevice(remoteDir, deviceId, update) {
+  return withDevicesLock(() => {
+    const devices = readDevices({ remoteDir });
+    const target = devices.find((d) => d.deviceId === deviceId);
+    if (!target) return { ok: false, error: 'device_not_found' };
+    const result = update(target);
+    if (result.ok) writeDevices(devices, { remoteDir });
+    return result;
+  }, { remoteDir });
 }
 
 export async function revokeRemoteDevice(payload = {}, opts = {}) {
@@ -681,19 +595,11 @@ export async function revokeRemoteDevice(payload = {}, opts = {}) {
   if (!deviceId) return { ok: false, error: 'invalid_device_id' };
 
   const nowTs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const outcome = await withDevicesLock(
-    () => {
-      const devices = readDevices({ remoteDir });
-      const target = devices.find((d) => d.deviceId === deviceId);
-      if (!target) return { found: false };
-      if (!target.revokedAt) target.revokedAt = nowTs;
-      writeDevices(devices, { remoteDir });
-      return { found: true, revokedAt: target.revokedAt };
-    },
-    { remoteDir }
-  );
-
-  if (!outcome.found) return { ok: false, error: 'device_not_found' };
+  const outcome = await mutateDevice(remoteDir, deviceId, (target) => {
+    if (!target.revokedAt) target.revokedAt = nowTs;
+    return { ok: true, revokedAt: target.revokedAt };
+  });
+  if (!outcome.ok) return outcome;
   const status = await getRemoteControlStatus(opts);
   return { ...status, revokedDeviceId: deviceId, revokedAt: outcome.revokedAt };
 }
@@ -705,19 +611,11 @@ export async function updateRemoteDeviceRole(payload = {}, opts = {}) {
   if (!deviceId) return { ok: false, error: 'invalid_device_id' };
   if (!VALID_PAIR_ROLES.has(role)) return { ok: false, error: 'invalid_role' };
 
-  const outcome = await withDevicesLock(
-    () => {
-      const devices = readDevices({ remoteDir });
-      const target = devices.find((d) => d.deviceId === deviceId);
-      if (!target) return { ok: false, error: 'device_not_found' };
-      if (target.revokedAt) return { ok: false, error: 'device_revoked' };
-      target.role = role;
-      writeDevices(devices, { remoteDir });
-      return { ok: true };
-    },
-    { remoteDir }
-  );
-
+  const outcome = await mutateDevice(remoteDir, deviceId, (target) => {
+    if (target.revokedAt) return { ok: false, error: 'device_revoked' };
+    target.role = role;
+    return { ok: true };
+  });
   if (!outcome.ok) return outcome;
   const status = await getRemoteControlStatus(opts);
   return { ...status, updatedDeviceId: deviceId, role };
@@ -742,9 +640,7 @@ export async function runRemoteDiagnostics(opts = {}) {
   const items = [...diag.items];
   if (cfg.transport === 'cloudflare-access' && !cloudflared) {
     items.push({
-      id: 'bin_cf',
-      level: 'warn',
-      code: 'cloudflared_missing',
+      id: 'bin_cf', level: 'warn', code: 'cloudflared_missing',
       message: 'cloudflared CLI not found in PATH (brew install cloudflared)',
     });
   }
@@ -761,30 +657,21 @@ export async function runRemoteDiagnostics(opts = {}) {
     }
     if (tunnel.service?.protocol && tunnel.service.protocol !== 'http2') {
       items.push({
-        id: 'cf_tunnel_quic',
-        level: 'warn',
-        code: 'cloudflared_quic_unstable',
+        id: 'cf_tunnel_quic', level: 'warn', code: 'cloudflared_quic_unstable',
         message: `cloudflared is using "${tunnel.service.protocol}" transport; "--protocol http2" is recommended for macOS sleep/Wi-Fi resilience`,
       });
     }
   }
   if (cfg.transport === 'tailscale-serve' && !tailscale) {
     items.push({
-      id: 'bin_ts',
-      level: 'warn',
-      code: 'tailscale_missing',
-      message: 'tailscale CLI not found in PATH',
+      id: 'bin_ts', level: 'warn', code: 'tailscale_missing', message: 'tailscale CLI not found in PATH',
     });
   }
 
   return {
-    ok: !items.some((x) => x.level === 'error'),
-    items,
+    ok: !items.some((x) => x.level === 'error'), items,
     binaries: { cloudflared: Boolean(cloudflared), tailscale: Boolean(tailscale) },
-    tunnel,
-    healthStatus,
-    gatewayRunning: gwInfo.running,
-    pwaBuilt: diag.pwaBuilt,
+    tunnel, healthStatus, gatewayRunning: gwInfo.running, pwaBuilt: diag.pwaBuilt,
   };
 }
 

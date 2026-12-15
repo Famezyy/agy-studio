@@ -55,9 +55,7 @@ export function readConversationSummaryLiveness(
     return null;
   }
   const hit = summaryLivenessCache.get(sumCacheKey);
-  if (hit && hit.stamp === sumMeta.stamp) {
-    return hit.value;
-  }
+  if (hit && hit.stamp === sumMeta.stamp) return hit.value;
   try {
     const value = withReadOnlyDb(summariesDbPath, (db) => {
       const hasTable = Boolean(
@@ -84,15 +82,12 @@ export function readConversationSummaryLiveness(
       const isRunningStatus = !killed && /RUNNING|BUSY|CANCELING/i.test(statusStr);
       return { killed, notFullyIdle, isRunningStatus };
     }, {
-      meta: sumMeta,
-      tempCopyFallback: 'unc',
+      meta: sumMeta, tempCopyFallback: 'unc',
       ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
     });
     setBounded(summaryLivenessCache, sumCacheKey, { stamp: sumMeta.stamp, value }, MAX_SUMMARY_CACHE);
     return value;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetStepIndices = null) {
@@ -136,9 +131,7 @@ export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetSt
       .join(',');
     const stampSig = `${logCount}:${latestMtimeMs}:${earliestBirthMs}|${targetSig}`;
     return { latestMtimeMs, earliestBirthMs, logCount, byStep, stampSig };
-  } catch {
-    return empty;
-  }
+  } catch { return empty; }
 }
 
 function parseDurationSec(chat, field) {
@@ -152,10 +145,7 @@ function splitModelDisplay(raw) {
   if (!trimmed) return { modelName: '', effort: '' };
   const m = PAREN_TIER_RE.exec(trimmed);
   if (m && m[1].trim()) {
-    return {
-      modelName: m[1].trim(),
-      effort: TIER_LABEL[m[2].toLowerCase()] || m[2],
-    };
+    return { modelName: m[1].trim(), effort: TIER_LABEL[m[2].toLowerCase()] || m[2] };
   }
   return { modelName: trimmed, effort: '' };
 }
@@ -175,9 +165,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
     return { hasData: false, running: false };
   }
   const hit = dbSnapshotCache.get(dbPath);
-  if (hit && hit.stamp === dbMeta.stamp) {
-    return hit.snap;
-  }
+  if (hit && hit.stamp === dbMeta.stamp) return hit.snap;
   const snap = withReadOnlyDb(dbPath, (db) => {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
@@ -229,13 +217,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
 
       if (contextTokens > 0 || totalOut > 0 || rawModel) {
         calls++;
-        latest = {
-          rawModel,
-          contextTokens,
-          totalOut,
-          ttft,
-          streaming,
-        };
+        latest = { rawModel, contextTokens, totalOut, ttft, streaming };
       }
     }
 
@@ -257,23 +239,14 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
     }
 
     return {
-      hasData: true,
-      model: latest.rawModel,
-      modelName,
-      effort,
-      contextTokens: latest.contextTokens,
-      maxContextTokens,
-      pct,
+      hasData: true, model: latest.rawModel, modelName, effort, contextTokens: latest.contextTokens,
+      maxContextTokens, pct,
       tps: Number.isFinite(tps) && tps > 0 ? Math.round(tps * 10) / 10 : null,
       ttft: latest.ttft !== null ? Math.round(latest.ttft * 10) / 10 : null,
-      isHold: !useStream && latest.ttft !== null,
-      calls,
-      running,
-      activeStepIndices,
+      isHold: !useStream && latest.ttft !== null, calls, running, activeStepIndices,
     };
   }, {
-    meta: dbMeta,
-    tempCopyFallback: 'unc',
+    meta: dbMeta, tempCopyFallback: 'unc',
     ...(DatabaseSyncImpl !== undefined ? { DatabaseSyncImpl } : {}),
   });
   setBounded(dbSnapshotCache, dbPath, { stamp: dbMeta.stamp, snap }, MAX_SNAPSHOT_CACHE);
@@ -282,9 +255,7 @@ function readDbSnapshot(dbPath, { meta, DatabaseSyncImpl } = {}) {
 
 export function collectSubagentMetrics(payload = {}, opts = {}) {
   const cascadeId = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
+  if (!UUID_RE.test(cascadeId)) return { ok: false, error: 'invalid_cascade_id' };
   const conversationsDir = opts.conversationsDir || CONVERSATIONS_DIR;
   const brainDir = 'brainDir' in opts ? opts.brainDir : BRAIN_DIR;
   const summariesDbPath = 'summariesDbPath' in opts ? opts.summariesDbPath : SUMMARIES_DB_PATH;
@@ -302,16 +273,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
     dbSnapshotCache.delete(dbPath);
     cache.delete(cacheKey);
     return {
-      ok: true,
-      cascadeId,
-      hasData: false,
-      running: false,
-      llmRunning: false,
-      state: 'done',
-      activeBgCount: 0,
-      silentMs: 0,
-      lastActivityMs: 0,
-      serverNowMs: nowMs,
+      ok: true, cascadeId, hasData: false, running: false, llmRunning: false,
+      state: 'done', activeBgCount: 0, silentMs: 0, lastActivityMs: 0, serverNowMs: nowMs,
       bgTasks: [],
     };
   }
@@ -343,9 +306,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       (cachedVal.state === 'silent' && elapsedSinceCache >= SILENT_CACHE_TTL_MS)
     )
   );
-  if (cached && cached.key === stampKey && !activeExpired) {
-    return cached.value;
-  }
+  if (cached && cached.key === stampKey && !activeExpired) return cached.value;
 
   try {
     const snap = readDbSnapshot(dbPath, { meta: dbMeta, DatabaseSyncImpl });
@@ -377,9 +338,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
     );
     const rawLlmRunning = Boolean((hasNonBgActiveStep || interStepActive) && !summary?.killed);
     const llmSilentMs =
-      rawLlmRunning && lastDbOrWalMtimeMs > 0
-        ? Math.max(0, nowMs - lastDbOrWalMtimeMs)
-        : 0;
+      rawLlmRunning && lastDbOrWalMtimeMs > 0 ? Math.max(0, nowMs - lastDbOrWalMtimeMs) : 0;
     let llmRunning = rawLlmRunning;
     let isLlmSilent = false;
     if (rawLlmRunning && llmSilentMs >= llmSilentThresholdMs) {
@@ -419,17 +378,9 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
         const effectiveStaleMs = Math.min(Math.max(stallThresholdMs, timeoutMs), MAX_EFFECTIVE_STALL_MS);
         const isStale = silentMs >= effectiveStaleMs;
         return {
-          stepIdx: task.stepIdx,
-          kind: task.kind,
-          toolName: task.toolName,
-          detail: task.detail,
-          notificationTimeoutSec: task.notificationTimeoutSec || 0,
-          startedAtMs,
-          lastActivityMs,
-          elapsedMs,
-          silentMs,
-          effectiveStaleMs,
-          isStale,
+          stepIdx: task.stepIdx, kind: task.kind, toolName: task.toolName, detail: task.detail,
+          notificationTimeoutSec: task.notificationTimeoutSec || 0, startedAtMs, lastActivityMs,
+          elapsedMs, silentMs, effectiveStaleMs, isStale,
         };
       });
     }
@@ -440,9 +391,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
         ? 'stale'
         : liveBgTasks.length > 0
           ? 'bg-running'
-          : isLlmSilent
-            ? 'silent'
-            : 'done';
+          : isLlmSilent ? 'silent' : 'done';
     const running = state === 'running' || state === 'bg-running';
     const maxSilentMs = liveBgTasks.length > 0
       ? Math.max(...liveBgTasks.map((t) => t.silentMs))
@@ -451,16 +400,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
 
     const { activeStepIndices: _activeStepIndices, ...publicSnap } = snap;
     const value = {
-      ok: true,
-      cascadeId,
-      ...publicSnap,
-      hasData,
-      running,
-      llmRunning,
-      state,
-      activeBgCount: liveBgTasks.length,
-      silentMs: maxSilentMs,
-      lastActivityMs: lastDbOrWalMtimeMs,
+      ok: true, cascadeId, ...publicSnap, hasData, running, llmRunning, state,
+      activeBgCount: liveBgTasks.length, silentMs: maxSilentMs, lastActivityMs: lastDbOrWalMtimeMs,
       serverNowMs: nowMs,
       ...(hasIgnoredOnlyBg && state === 'done' ? { ignoredBgOnly: true } : {}),
       bgTasks: liveBgTasks,

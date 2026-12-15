@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { HOME, WIN_DAEMON_META_FILE, readJsonOrFallback, writeAtomicUtf8 } from './env.mjs';
+import { HOME, WIN_DAEMON_META_FILE, readJsonOrFallback, writeJsonAtomic } from './env.mjs';
 import {
   canStartCdpBootstrap,
   decideBootstrapAutoRelaunchAction,
@@ -280,7 +280,7 @@ export function startWinCdpBootstrap() {
       if (refreshed.ok) {
         meta = { ...meta, shortcutPath: targetShortcut, shortcutExePath: exePath, updatedAt: Date.now() };
         try {
-          writeAtomicUtf8(WIN_DAEMON_META_FILE, `${JSON.stringify(meta, null, 2)}\n`);
+          writeJsonAtomic(WIN_DAEMON_META_FILE, meta);
         } catch {}
       }
     }

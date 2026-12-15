@@ -6,21 +6,12 @@ import { hasIndexLock, hasInProgressGitOp, invalidateOverviewGitCache } from '..
 import { resolveLocalProjectDir } from '../projects.mjs';
 import { readConversationListFromDisk } from '../remote/disk-fallback.mjs';
 import {
-  CONV_WORKTREES_DIR,
-  SAFE_CID_RE,
-  invalidateWorktreeListCache,
-  isAuthorizedProjectDir,
-  listRepoWorktreesAsync,
-  loadConversationWorktreeMap,
-  removeRepoWorktreeAsync,
+  CONV_WORKTREES_DIR, SAFE_CID_RE, invalidateWorktreeListCache, isAuthorizedProjectDir,
+  listRepoWorktreesAsync, loadConversationWorktreeMap, removeRepoWorktreeAsync,
 } from '../worktrees.mjs';
 import {
-  ACTIVE_CID_TTL_MS,
-  ensureNodeModulesExcludedIfNeededAsync,
-  getProtectedBranchesForRepo,
-  getRealPathPreserveCase,
-  normalizePolicyKey,
-  normalizeRealPath,
+  ACTIVE_CID_TTL_MS, ensureNodeModulesExcludedIfNeededAsync, getProtectedBranchesForRepo,
+  getRealPathPreserveCase, normalizePolicyKey, normalizeRealPath,
 } from '../../shared/git-paths.mjs';
 
 import {
@@ -42,9 +33,7 @@ export async function detectProtectedMainPreCommitHookAsync(mainReal, commonDir,
     if (!fs.existsSync(preCommitPath)) return false;
     const body = fs.readFileSync(preCommitPath, 'utf8').slice(0, 8192);
     return body.includes('MERGE_HEAD') && /\bmain\|master\b|\bmain\b/.test(body);
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function getRepoLockFilePath(commonDir, stateDir = STATE_DIR) {
@@ -75,9 +64,7 @@ function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
+  } catch (err) { return err?.code === 'EPERM'; }
 }
 
 export async function withAsyncFileLock(lockFile, fn, opts = {}) {
@@ -90,11 +77,7 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, payload);
-      } finally {
-        fs.closeSync(fd);
-      }
+      try { fs.writeSync(fd, payload); } finally { fs.closeSync(fd); }
       acquired = true;
       break;
     } catch (err) {
@@ -119,14 +102,10 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
                 if (movedRaw && movedRaw !== raw) {
                   // Another claimant replaced the lock concurrently; restore if still absent
                   if (!fs.existsSync(lockPath)) {
-                    try {
-                      fs.renameSync(staleTmp, lockPath);
-                    } catch {}
+                    try { fs.renameSync(staleTmp, lockPath); } catch {}
                   }
                 }
-              } finally {
-                fs.rmSync(staleTmp, { force: true });
-              }
+              } finally { fs.rmSync(staleTmp, { force: true }); }
             } catch {}
             continue;
           }
@@ -136,9 +115,7 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
     }
   }
   if (!acquired) return { ok: false, error: 'repo_landing_busy' };
-  try {
-    return await fn();
-  } finally {
+  try { return await fn(); } finally {
     try {
       const cur = fs.readFileSync(lockPath, 'utf8');
       if (cur === payload) {
@@ -153,26 +130,14 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
  */
 export async function landWorktreeFromReceipt(
   {
-    repoRoot = '',
-    dirPath = '',
-    worktreePath = '',
-    branch = '',
-    mode = 'merge',
-    commitMessage = '',
-    deleteBranch = true,
-    removeWorktree = true,
-    pushOrigin = false,
-    cid = '',
-    expectedHeadSha = '',
-    activeConversationCids = undefined,
-    force = false,
+    repoRoot = '', dirPath = '', worktreePath = '', branch = '', mode = 'merge',
+    commitMessage = '', deleteBranch = true, removeWorktree = true, pushOrigin = false,
+    cid = '', expectedHeadSha = '', activeConversationCids = undefined, force = false,
   } = {},
   opts = {}
 ) {
   const cleanMode = String(mode || 'merge').trim().toLowerCase();
-  if (cleanMode !== 'squash' && cleanMode !== 'merge') {
-    return { ok: false, error: 'invalid_land_mode' };
-  }
+  if (cleanMode !== 'squash' && cleanMode !== 'merge') return { ok: false, error: 'invalid_land_mode' };
 
   const rawRepo = resolveLocalProjectDir(repoRoot || dirPath);
   const rawWt = resolveLocalProjectDir(worktreePath);
@@ -285,23 +250,18 @@ export async function landWorktreeFromReceipt(
             cur = parentByCid.get(cur) || '';
           }
         }
-      } catch {
-        diskReadFailed = true;
-      }
+      } catch { diskReadFailed = true; }
 
       const activeBoundCids = Array.from(boundCidSet).filter((bc) => activeSet.has(bc));
       if (activeBoundCids.length > 0) {
         return {
-          ok: false,
-          error: 'worktree_conversation_active',
-          activeCids: activeBoundCids,
+          ok: false, error: 'worktree_conversation_active', activeCids: activeBoundCids,
           detail: 'Bound conversation or subagent is still running in this worktree; wait for completion before landing.',
         };
       }
       if ((diskReadFailed || diskDegraded) && !Array.isArray(activeConversationCids) && !force) {
         return {
-          ok: false,
-          error: 'active_state_check_failed',
+          ok: false, error: 'active_state_check_failed',
           detail: 'Unable to verify whether bound conversations are idle before landing.',
         };
       }
@@ -332,9 +292,7 @@ export async function landWorktreeFromReceipt(
       const hasMainGuard = await detectProtectedMainPreCommitHookAsync(mainReal, gitCtx.commonDir, gitExec);
       if (hasMainGuard) {
         return {
-          ok: false,
-          error: 'git_commit_blocked_by_hook',
-          recommendedMode: 'merge',
+          ok: false, error: 'git_commit_blocked_by_hook', recommendedMode: 'merge',
           detail: 'Protected-main pre-commit hook detected; refusing to mutate primary checkout for squash commit. Use merge (--no-ff) instead.',
         };
       }
@@ -367,16 +325,14 @@ export async function landWorktreeFromReceipt(
     if (!mtRes.ok) {
       if (mtRes.code === 1) {
         return {
-          ok: false,
-          error: 'merge_conflict',
+          ok: false, error: 'merge_conflict',
           conflictFiles: parseMergeTreeConflicts(mtRes.stdout, mtRes.stderr),
           detail: mtRes.stderr.trim() || mtRes.stdout.trim().slice(0, 400),
         };
       }
       if (mtRes.code === 129 || /unknown option.*write-tree|usage: git merge-tree/i.test(mtRes.stderr)) {
         return {
-          ok: false,
-          error: 'git_too_old',
+          ok: false, error: 'git_too_old',
           detail: 'Git >= 2.38 is required for non-mutating conflict verification (git merge-tree --write-tree).',
         };
       }
@@ -410,9 +366,7 @@ export async function landWorktreeFromReceipt(
 
     if (cleanMode === 'squash') {
       const sqRes = await gitExec(mainReal, ['merge', '--squash', targetHeadSha], {
-        timeoutMs: landTimeoutMs,
-        maxBuffer: LAND_GIT_MAX_BUFFER,
-        optionalLocks: false,
+        timeoutMs: landTimeoutMs, maxBuffer: LAND_GIT_MAX_BUFFER, optionalLocks: false,
       });
       if (!sqRes.ok) {
         if (!sqRes.timedOut) await rollbackMain();
@@ -425,9 +379,7 @@ export async function landWorktreeFromReceipt(
       }
 
       const commitRes = await gitExec(mainReal, ['commit', '-m', finalMsg], {
-        timeoutMs: landTimeoutMs,
-        maxBuffer: LAND_GIT_MAX_BUFFER,
-        optionalLocks: false,
+        timeoutMs: landTimeoutMs, maxBuffer: LAND_GIT_MAX_BUFFER, optionalLocks: false,
       });
       if (!commitRes.ok) {
         if (!commitRes.timedOut) await rollbackMain();
@@ -437,9 +389,7 @@ export async function landWorktreeFromReceipt(
           ok: false,
           error: commitRes.timedOut
             ? 'git_timeout_check_index_lock'
-            : blockedByMainGuard
-              ? 'git_commit_blocked_by_hook'
-              : 'git_commit_failed',
+            : blockedByMainGuard ? 'git_commit_blocked_by_hook' : 'git_commit_failed',
           ...(blockedByMainGuard ? { recommendedMode: 'merge' } : {}),
           detail: commitRes.stderr.trim() || commitRes.stdout.trim().slice(0, 400),
           indexLocked: hasIndexLock(gitCtx.commonDir),
@@ -447,9 +397,7 @@ export async function landWorktreeFromReceipt(
       }
     } else {
       const mergeRes = await gitExec(mainReal, ['merge', '--no-ff', '-m', finalMsg, targetHeadSha], {
-        timeoutMs: landTimeoutMs,
-        maxBuffer: LAND_GIT_MAX_BUFFER,
-        optionalLocks: false,
+        timeoutMs: landTimeoutMs, maxBuffer: LAND_GIT_MAX_BUFFER, optionalLocks: false,
       });
       if (!mergeRes.ok) {
         if (!mergeRes.timedOut) await rollbackMain();
@@ -470,12 +418,8 @@ export async function landWorktreeFromReceipt(
     if (!SHA40_RE.test(landedSha) || landedSha === mainHeadSha || firstParentSha !== mainHeadSha) {
       const didLand = Boolean(SHA40_RE.test(landedSha) && landedSha !== mainHeadSha);
       return {
-        ok: false,
-        error: 'land_postcondition_failed',
-        landed: didLand,
-        landedSha,
-        ...(didLand ? { landedShortSha: landedSha.slice(0, 7) } : {}),
-        expectedParentSha: mainHeadSha,
+        ok: false, error: 'land_postcondition_failed', landed: didLand, landedSha,
+        ...(didLand ? { landedShortSha: landedSha.slice(0, 7) } : {}), expectedParentSha: mainHeadSha,
         actualParentSha: firstParentSha,
       };
     }
@@ -509,14 +453,9 @@ export async function landWorktreeFromReceipt(
           cleanupWarning = 'worktree_active_in_other_conversation';
         } else {
           const rmRes = await removeRepoWorktreeAsync(mainReal, {
-            worktreePath: targetReal,
-            deleteBranch: false,
-            forceActive: true,
-            callerCid: cleanCid,
-            allowUnregistered: opts.allowUnregistered === true,
-            authorizedDirs: authOpts.authorizedDirs,
-            nativeProjectsDir: authOpts.nativeProjectsDir,
-            convWtDir: authOpts.convWtDir,
+            worktreePath: targetReal, deleteBranch: false, forceActive: true, callerCid: cleanCid,
+            allowUnregistered: opts.allowUnregistered === true, authorizedDirs: authOpts.authorizedDirs,
+            nativeProjectsDir: authOpts.nativeProjectsDir, convWtDir: authOpts.convWtDir,
           });
           if (rmRes.ok) {
             worktreeRemoved = true;
@@ -564,21 +503,10 @@ export async function landWorktreeFromReceipt(
     invalidateOverviewGitCache(targetReal);
 
     return {
-      ok: true,
-      mode: cleanMode,
-      repoRoot: mainReal,
-      worktreePath: targetReal,
-      branch: targetBranch,
-      baseBranch,
-      previousMainSha: mainHeadSha,
-      mergedSha: targetHeadSha,
-      landedSha,
-      landedShortSha: landedSha.slice(0, 7),
-      worktreeRemoved,
-      branchDeleted,
-      pushed,
-      ...(pushError ? { pushError } : {}),
-      ...(cleanupWarning ? { cleanupWarning } : {}),
+      ok: true, mode: cleanMode, repoRoot: mainReal, worktreePath: targetReal,
+      branch: targetBranch, baseBranch, previousMainSha: mainHeadSha, mergedSha: targetHeadSha,
+      landedSha, landedShortSha: landedSha.slice(0, 7), worktreeRemoved, branchDeleted,
+      pushed, ...(pushError ? { pushError } : {}), ...(cleanupWarning ? { cleanupWarning } : {}),
       indexLocked: hasIndexLock(gitCtx.commonDir),
     };
   }, { staleMs: lockStaleMs });

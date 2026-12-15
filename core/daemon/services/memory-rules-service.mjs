@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
-import { readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
+import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
 import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
 import { redactSensitiveText } from '../../shared/redact.mjs';
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
@@ -76,17 +76,6 @@ function resolveMainRepoRoot(rawRepoRoot, cid = '', stateDir = '') {
   } catch { return path.resolve(candidate); }
 }
 const repoKeyOf = (rawPath, cid = '', stateDir = '') => { const r = resolveMainRepoRoot(rawPath, cid, stateDir); return r ? normalizePolicyKey(r) : ''; };
-function readJsonl(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return [];
-  try {
-    const out = [];
-    for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try { const p = JSON.parse(line); if (p && typeof p === 'object' && !Array.isArray(p)) out.push(p); } catch {}
-    }
-    return out;
-  } catch { return []; }
-}
 const writeJsonl = (filePath, records) => { const body = records.map((r) => JSON.stringify(r)).join('\n'); writeAtomicUtf8(filePath, body ? `${body}\n` : ''); };
 const proposalIdOf = (rec, idx = 0) => String(rec?.proposalId || rec?.id || '').trim() || `prop-${sha1Short(`${rec?.cid || ''}|${rec?.target || ''}|${rec?.diff || ''}|${idx}`)}`;
 function normalizeProposal(rec, idx = 0) {

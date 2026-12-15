@@ -69,9 +69,7 @@ export function detectImageMagic(buf) {
     return { ext: 'png', mime: 'image/png' };
   }
   // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { ext: 'jpg', mime: 'image/jpeg' };
-  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
   // WEBP: RIFF....WEBP
   if (
     buf[0] === 0x52 &&
@@ -102,25 +100,16 @@ function extractBase64Body(payload) {
 
 function readCachedImageFile(filePath, cacheKey) {
   let st;
-  try {
-    st = fs.statSync(filePath);
-  } catch {
-    return null;
-  }
+  try { st = fs.statSync(filePath); } catch { return null; }
   if (!st.isFile() || st.size <= 0 || st.size > MAX_WALLPAPER_BYTES) return null;
   const sig = `${filePath}:${st.size}:${Math.floor(st.mtimeMs)}`;
   const cached = dataUrlCache.get(cacheKey);
-  if (cached && cached.sig === sig) {
-    return cached;
-  }
+  if (cached && cached.sig === sig) return cached;
   const buf = fs.readFileSync(filePath);
   const magic = detectImageMagic(buf);
   if (!magic) return null;
   const entry = {
-    sig,
-    ext: magic.ext,
-    mime: magic.mime,
-    bytes: buf.byteLength,
+    sig, ext: magic.ext, mime: magic.mime, bytes: buf.byteLength,
     dataUrl: `data:${magic.mime};base64,${buf.toString('base64')}`,
   };
   setCacheEntry(cacheKey, entry);
@@ -177,31 +166,19 @@ export function getAppearanceWallpaper(payload = {}, opts = {}) {
     const presets = BUILTIN_WALLPAPER_PRESETS.map((meta) => {
       const entry = loadPresetEntry(builtinDir, meta.id);
       return {
-        ...meta,
-        available: Boolean(entry),
-        dataUrl: entry?.dataUrl || '',
-        bytes: entry?.bytes || 0,
+        ...meta, available: Boolean(entry), dataUrl: entry?.dataUrl || '', bytes: entry?.bytes || 0,
       };
     });
     return {
-      ok: true,
-      hasCustom,
-      customDataUrl: customEntry?.dataUrl || '',
-      customMime: customEntry?.mime || '',
-      customBytes: customEntry?.bytes || 0,
-      presets,
+      ok: true, hasCustom, customDataUrl: customEntry?.dataUrl || '', customMime: customEntry?.mime || '',
+      customBytes: customEntry?.bytes || 0, presets,
     };
   }
 
   const rawId = typeof payload?.id === 'string' ? payload.id.trim() : 'none';
   if (!rawId || rawId === 'none') {
     return {
-      ok: true,
-      id: 'none',
-      dataUrl: '',
-      mime: '',
-      bytes: 0,
-      hasCustom,
+      ok: true, id: 'none', dataUrl: '', mime: '', bytes: 0, hasCustom,
       ...(payload?.includeCustom ? { customDataUrl: customEntry?.dataUrl || '' } : {}),
       presets: BUILTIN_WALLPAPER_PRESETS,
     };
@@ -209,44 +186,26 @@ export function getAppearanceWallpaper(payload = {}, opts = {}) {
 
   if (rawId === 'custom') {
     return {
-      ok: true,
-      id: 'custom',
-      found: hasCustom,
-      dataUrl: customEntry?.dataUrl || '',
-      mime: customEntry?.mime || '',
-      bytes: customEntry?.bytes || 0,
-      hasCustom,
+      ok: true, id: 'custom', found: hasCustom, dataUrl: customEntry?.dataUrl || '',
+      mime: customEntry?.mime || '', bytes: customEntry?.bytes || 0, hasCustom,
       presets: BUILTIN_WALLPAPER_PRESETS,
     };
   }
 
-  if (!BUILTIN_ID_SET.has(rawId)) {
-    return { ok: false, error: 'invalid_wallpaper_id' };
-  }
+  if (!BUILTIN_ID_SET.has(rawId)) return { ok: false, error: 'invalid_wallpaper_id' };
 
   const entry = loadPresetEntry(builtinDir, rawId);
-  if (!entry) {
-    return { ok: false, error: 'wallpaper_not_found', id: rawId, found: false, hasCustom };
-  }
+  if (!entry) return { ok: false, error: 'wallpaper_not_found', id: rawId, found: false, hasCustom };
   const presetMeta = BUILTIN_BY_ID.get(rawId);
   return {
-    ok: true,
-    id: rawId,
-    found: true,
-    mode: presetMeta?.mode || 'both',
-    dataUrl: entry.dataUrl,
-    mime: entry.mime,
-    bytes: entry.bytes,
-    hasCustom,
-    presets: BUILTIN_WALLPAPER_PRESETS,
+    ok: true, id: rawId, found: true, mode: presetMeta?.mode || 'both', dataUrl: entry.dataUrl,
+    mime: entry.mime, bytes: entry.bytes, hasCustom, presets: BUILTIN_WALLPAPER_PRESETS,
   };
 }
 
 export async function uploadCustomWallpaper(payload = {}, opts = {}) {
   const extracted = extractBase64Body(payload);
-  if (!extracted.ok) {
-    return { ok: false, error: extracted.error };
-  }
+  if (!extracted.ok) return { ok: false, error: extracted.error };
   const b64 = extracted.base64;
   if (!b64 || b64.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
     return { ok: false, error: 'invalid_base64' };
@@ -257,17 +216,13 @@ export async function uploadCustomWallpaper(payload = {}, opts = {}) {
   }
 
   const buf = Buffer.from(b64, 'base64');
-  if (buf.byteLength === 0) {
-    return { ok: false, error: 'empty_image' };
-  }
+  if (buf.byteLength === 0) return { ok: false, error: 'empty_image' };
   if (buf.byteLength > MAX_WALLPAPER_BYTES) {
     return { ok: false, error: 'image_too_large', maxBytes: MAX_WALLPAPER_BYTES };
   }
 
   const magic = detectImageMagic(buf);
-  if (!magic) {
-    return { ok: false, error: 'unsupported_image_format' };
-  }
+  if (!magic) return { ok: false, error: 'unsupported_image_format' };
 
   const customDir = resolveCustomDir(opts);
   const targetPath = path.join(customDir, `custom.${magic.ext}`);
@@ -277,22 +232,15 @@ export async function uploadCustomWallpaper(payload = {}, opts = {}) {
   for (const ext of CUSTOM_EXTS) {
     if (ext === magic.ext) continue;
     const stalePath = path.join(customDir, `custom.${ext}`);
-    try {
-      fs.rmSync(stalePath, { force: true });
-    } catch {}
+    try { fs.rmSync(stalePath, { force: true }); } catch {}
   }
 
   dataUrlCache.delete(`custom:${customDir}`);
   readCachedImageFile(targetPath, `custom:${customDir}`);
 
   return {
-    ok: true,
-    id: 'custom',
-    ext: magic.ext,
-    mime: magic.mime,
-    bytes: buf.byteLength,
-    updatedAt: Date.now(),
-    hasCustom: true,
+    ok: true, id: 'custom', ext: magic.ext, mime: magic.mime, bytes: buf.byteLength,
+    updatedAt: Date.now(), hasCustom: true,
   };
 }
 
@@ -313,14 +261,8 @@ export async function clearCustomWallpaper(opts = {}) {
 }
 
 export async function handleAppearanceRpc(action, payload = {}, opts = {}) {
-  if (action === 'studio.appearance.get') {
-    return getAppearanceWallpaper(payload, opts);
-  }
-  if (action === 'studio.appearance.upload') {
-    return uploadCustomWallpaper(payload, opts);
-  }
-  if (action === 'studio.appearance.clear') {
-    return clearCustomWallpaper(opts);
-  }
+  if (action === 'studio.appearance.get') return getAppearanceWallpaper(payload, opts);
+  if (action === 'studio.appearance.upload') return uploadCustomWallpaper(payload, opts);
+  if (action === 'studio.appearance.clear') return clearCustomWallpaper(opts);
   return { ok: false, error: 'unknown_action', action };
 }

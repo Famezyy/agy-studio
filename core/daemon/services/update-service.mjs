@@ -7,7 +7,10 @@
  *
  * Security: Desktop-only RPC. Never expose to Remote Gateway.
  */
-import { execFile, spawn } from 'node:child_process';
+import { foldPathCase } from '../../shared/platform-paths.mjs';
+import { readJsonSafe } from '../../shared/fs-atomic.mjs';
+import { spawn } from 'node:child_process';
+import { execFileAsync } from '../stores/process.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,10 +30,7 @@ const STALE_WORKER_MAX_AGE_MS = 10 * 60 * 1000;
 const WORKER_START_GRACE_MS = 3000;
 
 export const STUDIO_UPDATE_RPC_ACTIONS = new Set([
-  'studio.version.get',
-  'studio.update.check',
-  'studio.update.start',
-  'studio.update.get',
+  'studio.version.get', 'studio.update.check', 'studio.update.start', 'studio.update.get',
 ]);
 
 const checkCache = new Map();
@@ -39,28 +39,11 @@ export function clearUpdateCheckCache() {
   checkCache.clear();
 }
 
-function defaultExecFileAsync(bin, args, { cwd, timeout = 5000, env } = {}) {
-  return new Promise((resolve) => {
-    execFile(
-      bin,
-      args,
-      {
-        cwd,
-        timeout,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: env || { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      },
-      (err, stdout, stderr) => {
-        resolve({
-          ok: !err,
-          code: err?.code ?? 0,
-          stdout: String(stdout || '').trim(),
-          stderr: String(stderr || '').trim(),
-        });
-      }
-    );
+async function defaultExecFileAsync(bin, args, { cwd, timeout = 5000, env } = {}) {
+  const { ok, code, stdout, stderr } = await execFileAsync(bin, args, timeout, {
+    cwd, env: env || { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
+  return { ok, code: code ?? 0, stdout, stderr };
 }
 
 function defaultIsPidAlive(pid) {
@@ -69,9 +52,7 @@ function defaultIsPidAlive(pid) {
   try {
     process.kill(num, 0);
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 function normalizePathForCompare(p, platform = process.platform, fsImpl = fs) {
@@ -82,7 +63,7 @@ function normalizePathForCompare(p, platform = process.platform, fsImpl = fs) {
       resolved = fsImpl.realpathSync(resolved);
     }
   } catch {}
-  return platform === 'darwin' || platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return foldPathCase(resolved, platform);
 }
 
 function parseSemverParts(raw) {
@@ -90,10 +71,7 @@ function parseSemverParts(raw) {
   const m = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
   if (!m) return null;
   return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
-    pre: m[4] ? m[4].split('.') : [],
+    major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] ? m[4].split('.') : [],
   };
 }
 
@@ -187,34 +165,15 @@ function resolveCtx(opts = {}) {
     opts.stopSignalFile || (opts.stateDir ? path.join(stateDir, 'daemon-stop.signal') : STOP_SIGNAL_FILE);
   const statusFile = opts.statusFile || path.join(stateDir, 'update-status.json');
   return {
-    repoRoot,
-    stateDir,
-    home,
-    platform,
-    nodeBin,
-    fsImpl,
-    fetchImpl,
-    execFileAsyncImpl,
-    spawnImpl,
-    now,
-    isPidAliveFn,
-    readDeployMetaFn,
-    repoSlug,
-    tmpDir,
-    workerSourcePath,
-    plistPath,
-    taskName,
-    pidFile,
-    stopSignalFile,
-    statusFile,
+    repoRoot, stateDir, home, platform, nodeBin, fsImpl, fetchImpl, execFileAsyncImpl,
+    spawnImpl, now, isPidAliveFn, readDeployMetaFn, repoSlug, tmpDir, workerSourcePath,
+    plistPath, taskName, pidFile, stopSignalFile, statusFile,
   };
 }
 
 async function execGit(repoRoot, args, ctx, timeout = 3000) {
   return ctx.execFileAsyncImpl('git', ['-C', repoRoot, ...args], {
-    cwd: repoRoot,
-    timeout,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    cwd: repoRoot, timeout, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
 }
 
@@ -224,7 +183,7 @@ export async function detectInstallState(opts = {}) {
 
   let version = '0.0.0';
   try {
-    const pkg = JSON.parse(fsImpl.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    const pkg = readJsonSafe(path.join(repoRoot, 'package.json'), null, fsImpl);
     if (pkg?.version) version = String(pkg.version).trim().replace(/^v/i, '');
   } catch {}
 
@@ -306,30 +265,13 @@ export async function detectInstallState(opts = {}) {
   let parentDirWritable = true;
   if (installMode === 'prebuilt') {
     if (typeof fsImpl.accessSync === 'function') {
-      try {
-        fsImpl.accessSync(path.dirname(repoRoot), fs.constants.W_OK);
-      } catch {
-        parentDirWritable = false;
-      }
+      try { fsImpl.accessSync(path.dirname(repoRoot), fs.constants.W_OK); } catch { parentDirWritable = false; }
     }
   }
 
   return {
-    version,
-    platform,
-    repoRoot,
-    hasGit,
-    isPrebuilt,
-    channel,
-    installMode,
-    branch,
-    sha,
-    shortSha,
-    releaseTag,
-    dirty,
-    isLinkedWorktree,
-    aheadCount,
-    splitBrain,
+    version, platform, repoRoot, hasGit, isPrebuilt, channel, installMode, branch,
+    sha, shortSha, releaseTag, dirty, isLinkedWorktree, aheadCount, splitBrain,
     parentDirWritable,
   };
 }
@@ -338,24 +280,16 @@ export function evaluateSelfUpdateEligibility(local, { assetMissing = false } = 
   if (!local || typeof local !== 'object') {
     return { canSelfUpdate: false, blockReason: 'unsupported_install_mode' };
   }
-  if (local.dirty) {
-    return { canSelfUpdate: false, blockReason: 'dirty_worktree' };
-  }
-  if (local.isLinkedWorktree) {
-    return { canSelfUpdate: false, blockReason: 'linked_worktree' };
-  }
-  if (local.channel === 'custom') {
-    return { canSelfUpdate: false, blockReason: 'non_release_branch' };
-  }
+  if (local.dirty) return { canSelfUpdate: false, blockReason: 'dirty_worktree' };
+  if (local.isLinkedWorktree) return { canSelfUpdate: false, blockReason: 'linked_worktree' };
+  if (local.channel === 'custom') return { canSelfUpdate: false, blockReason: 'non_release_branch' };
   if (local.installMode === 'unsupported') {
     return { canSelfUpdate: false, blockReason: 'unsupported_install_mode' };
   }
   if (local.channel === 'edge' && Number(local.aheadCount || 0) > 0) {
     return { canSelfUpdate: false, blockReason: 'local_ahead_commits' };
   }
-  if (local.splitBrain) {
-    return { canSelfUpdate: false, blockReason: 'deploy_mismatch' };
-  }
+  if (local.splitBrain) return { canSelfUpdate: false, blockReason: 'deploy_mismatch' };
   if (local.installMode === 'prebuilt' && local.parentDirWritable === false) {
     return { canSelfUpdate: false, blockReason: 'parent_dir_not_writable' };
   }
@@ -378,20 +312,16 @@ export function buildManualUpdateCommand(local, { repoSlug = DEFAULT_REPO_SLUG }
     return `irm https://raw.githubusercontent.com/${repoSlug}/main/install.ps1 | iex`;
   }
 
-  if (hasGit && repoRoot) {
-    return `cd "${repoRoot}" && bash ./install.sh --channel ${channel}`;
-  }
+  if (hasGit && repoRoot) return `cd "${repoRoot}" && bash ./install.sh --channel ${channel}`;
   return `curl -fsSL https://raw.githubusercontent.com/${repoSlug}/main/install.sh | bash`;
 }
 
 function readUpdateStatusFile(statusFile, fsImpl) {
   try {
     if (!statusFile || !fsImpl.existsSync(statusFile)) return null;
-    const raw = JSON.parse(fsImpl.readFileSync(statusFile, 'utf8'));
+    const raw = readJsonSafe(statusFile, null, fsImpl);
     return raw && typeof raw === 'object' ? raw : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function reconcileStatusWithLocal(status, local, ctx) {
@@ -410,9 +340,7 @@ function reconcileStatusWithLocal(status, local, ctx) {
     (status.installMode !== 'git-edge' && status.toVersion && local?.version === status.toVersion);
 
   const reconciled = {
-    ...status,
-    inProgress: false,
-    phase: reachedTarget ? 'succeeded' : 'failed',
+    ...status, inProgress: false, phase: reachedTarget ? 'succeeded' : 'failed',
     updatedAt: nowMs,
     error: reachedTarget ? null : expired ? 'update_timed_out' : 'worker_exited_unexpectedly',
   };
@@ -452,10 +380,7 @@ async function fetchLatestGithubRelease(ctx, local) {
     try {
       const res = await ctx.fetchImpl(apiUrl, {
         method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'agy-studio-updater',
-        },
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'agy-studio-updater' },
         signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(5000) : undefined,
       });
       if (res.ok) {
@@ -517,24 +442,16 @@ async function fetchLatestGithubRelease(ctx, local) {
     const tagHit = await resolveLatestTagViaGitLsRemote(local, ctx);
     if (tagHit) {
       return {
-        ok: true,
-        source: 'git-ls-remote',
-        latestTag: tagHit.tag,
-        latestVersion: tagHit.version,
+        ok: true, source: 'git-ls-remote', latestTag: tagHit.tag, latestVersion: tagHit.version,
         publishedAt: '',
         releasePageUrl: `https://github.com/${ctx.repoSlug}/releases/tag/${tagHit.tag}`,
-        notes: [],
-        archiveName: '',
-        archiveUrl: '',
-        sha256Url: '',
+        notes: [], archiveName: '', archiveUrl: '', sha256Url: '',
       };
     }
   }
 
   return {
-    ok: false,
-    error: rateLimited ? 'rate_limited' : errorCode,
-    rateLimitResetAt,
+    ok: false, error: rateLimited ? 'rate_limited' : errorCode, rateLimitResetAt,
     message: errorMessage || errorCode,
     releasePageUrl: `https://github.com/${ctx.repoSlug}/releases/latest`,
   };
@@ -552,12 +469,8 @@ export async function getStudioVersionInfo(opts = {}) {
   const lastCheck = cached && ctx.now() - cached.checkedAt < CHECK_CACHE_TTL_MS ? cached.result : null;
 
   return {
-    ok: true,
-    local,
-    eligibility,
-    manualCommand,
-    releasePageUrl: `https://github.com/${ctx.repoSlug}/releases/latest`,
-    status,
+    ok: true, local, eligibility, manualCommand,
+    releasePageUrl: `https://github.com/${ctx.repoSlug}/releases/latest`, status,
     lastCheck,
   };
 }
@@ -571,9 +484,7 @@ export async function checkStudioUpdate(payload = {}, opts = {}) {
 
   if (!force && !opts.disableCache) {
     const hit = checkCache.get(cacheKey);
-    if (hit && ctx.now() - hit.checkedAt < CHECK_CACHE_TTL_MS) {
-      return { ...hit.result, cached: true };
-    }
+    if (hit && ctx.now() - hit.checkedAt < CHECK_CACHE_TTL_MS) return { ...hit.result, cached: true };
   }
 
   const release = await fetchLatestGithubRelease(ctx, local);
@@ -586,8 +497,7 @@ export async function checkStudioUpdate(payload = {}, opts = {}) {
         error: release.ok ? 'git_remote_unreachable' : release.error,
         message: mainLs.stderr || release.message || 'Unable to reach origin/main',
         local,
-        eligibility: evaluateSelfUpdateEligibility(local),
-        manualCommand,
+        eligibility: evaluateSelfUpdateEligibility(local), manualCommand,
         releasePageUrl: release.releasePageUrl || `https://github.com/${ctx.repoSlug}/releases/latest`,
       };
     }
@@ -629,13 +539,10 @@ export async function checkStudioUpdate(payload = {}, opts = {}) {
 
   if (!release.ok) {
     return {
-      ok: false,
-      error: release.error,
-      rateLimitResetAt: release.rateLimitResetAt || null,
-      message: release.message,
+      ok: false, error: release.error,
+      rateLimitResetAt: release.rateLimitResetAt || null, message: release.message,
       local,
-      eligibility: evaluateSelfUpdateEligibility(local),
-      manualCommand,
+      eligibility: evaluateSelfUpdateEligibility(local), manualCommand,
       releasePageUrl: release.releasePageUrl,
     };
   }
@@ -653,17 +560,10 @@ export async function checkStudioUpdate(payload = {}, opts = {}) {
     eligibility,
     manualCommand,
     check: {
-      channel: local.channel,
-      updateAvailable,
-      source: release.source,
-      latestTag: release.latestTag,
-      latestVersion: release.latestVersion,
-      publishedAt: release.publishedAt,
-      notes: release.notes,
-      releasePageUrl: release.releasePageUrl,
-      archiveName: release.archiveName,
-      archiveUrl: release.archiveUrl,
-      sha256Url: release.sha256Url,
+      channel: local.channel, updateAvailable, source: release.source, latestTag: release.latestTag,
+      latestVersion: release.latestVersion, publishedAt: release.publishedAt,
+      notes: release.notes, releasePageUrl: release.releasePageUrl, archiveName: release.archiveName,
+      archiveUrl: release.archiveUrl, sha256Url: release.sha256Url,
     },
   };
   if (!opts.disableCache) checkCache.set(cacheKey, { checkedAt: ctx.now(), result });
@@ -676,24 +576,18 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
 
   const existingRaw = readUpdateStatusFile(ctx.statusFile, ctx.fsImpl);
   const existing = reconcileStatusWithLocal(existingRaw, local, ctx);
-  if (existing?.inProgress) {
-    return { ok: false, error: 'update_in_progress', status: existing };
-  }
+  if (existing?.inProgress) return { ok: false, error: 'update_in_progress', status: existing };
 
   const checkRes = await checkStudioUpdate({ force: Boolean(payload?.forceCheck) }, opts);
-  if (!checkRes.ok) {
-    return checkRes;
-  }
+  if (!checkRes.ok) return checkRes;
   if (!checkRes.check?.updateAvailable) {
     return { ok: false, error: 'already_up_to_date', local: checkRes.local, check: checkRes.check };
   }
   if (!checkRes.eligibility?.canSelfUpdate) {
     return {
       ok: false,
-      error: checkRes.eligibility?.blockReason || 'self_update_blocked',
-      local: checkRes.local,
-      eligibility: checkRes.eligibility,
-      manualCommand: checkRes.manualCommand,
+      error: checkRes.eligibility?.blockReason || 'self_update_blocked', local: checkRes.local,
+      eligibility: checkRes.eligibility, manualCommand: checkRes.manualCommand,
       releasePageUrl: checkRes.check?.releasePageUrl,
     };
   }
@@ -707,54 +601,29 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
   ctx.fsImpl.copyFileSync(ctx.workerSourcePath, workerCopyPath);
 
   const job = {
-    jobId,
-    repoSlug: ctx.repoSlug,
-    repoRoot: ctx.repoRoot,
-    stateDir: ctx.stateDir,
-    platform: ctx.platform,
-    nodeBin: ctx.nodeBin,
-    installMode: checkRes.local.installMode,
+    jobId, repoSlug: ctx.repoSlug, repoRoot: ctx.repoRoot, stateDir: ctx.stateDir,
+    platform: ctx.platform, nodeBin: ctx.nodeBin, installMode: checkRes.local.installMode,
     fromVersion: checkRes.local.version,
     toVersion: checkRes.check.latestVersion || checkRes.local.version,
-    targetTag: checkRes.check.latestTag || '',
-    targetSha: checkRes.check.targetSha || '',
-    archiveUrl: checkRes.check.archiveUrl || '',
-    sha256Url: checkRes.check.sha256Url || '',
-    archiveName: checkRes.check.archiveName || '',
-    plistPath: ctx.plistPath,
-    taskName: ctx.taskName,
-    pidFile: ctx.pidFile,
-    stopSignalFile: ctx.stopSignalFile,
-    statusFile: ctx.statusFile,
-    startedAt: nowMs,
+    targetTag: checkRes.check.latestTag || '', targetSha: checkRes.check.targetSha || '',
+    archiveUrl: checkRes.check.archiveUrl || '', sha256Url: checkRes.check.sha256Url || '',
+    archiveName: checkRes.check.archiveName || '', plistPath: ctx.plistPath,
+    taskName: ctx.taskName, pidFile: ctx.pidFile, stopSignalFile: ctx.stopSignalFile,
+    statusFile: ctx.statusFile, startedAt: nowMs,
   };
 
   ctx.fsImpl.writeFileSync(jobFilePath, `${JSON.stringify(job, null, 2)}\n`, 'utf8');
 
   const initialStatus = {
-    schema: 1,
-    jobId,
-    inProgress: true,
-    phase: 'downloading',
-    installMode: job.installMode,
-    fromVersion: job.fromVersion,
-    toVersion: job.toVersion,
-    targetTag: job.targetTag,
-    targetSha: job.targetSha,
-    startedAt: nowMs,
-    updatedAt: nowMs,
-    workerPid: 0,
-    error: null,
-    rolledBack: false,
-    logTail: '',
+    schema: 1, jobId, inProgress: true, phase: 'downloading', installMode: job.installMode,
+    fromVersion: job.fromVersion, toVersion: job.toVersion, targetTag: job.targetTag,
+    targetSha: job.targetSha, startedAt: nowMs, updatedAt: nowMs, workerPid: 0,
+    error: null, rolledBack: false, logTail: '',
   };
   writeStatusAtomic(ctx.statusFile, initialStatus, { fsImpl: ctx.fsImpl, platform: ctx.platform });
 
   const child = ctx.spawnImpl(ctx.nodeBin, [workerCopyPath, jobFilePath], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    cwd: ctx.tmpDir,
+    detached: true, stdio: 'ignore', windowsHide: true, cwd: ctx.tmpDir,
   });
   child?.unref?.();
 
@@ -765,12 +634,7 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
     } catch {}
   }
 
-  return {
-    ok: true,
-    started: true,
-    jobId,
-    status: initialStatus,
-  };
+  return { ok: true, started: true, jobId, status: initialStatus };
 }
 
 export async function getStudioUpdateStatus(opts = {}) {
@@ -784,14 +648,7 @@ export async function getStudioUpdateStatus(opts = {}) {
   const cached = checkCache.get(cacheKey);
   const lastCheck = cached && ctx.now() - cached.checkedAt < CHECK_CACHE_TTL_MS ? cached.result : null;
 
-  return {
-    ok: true,
-    local,
-    eligibility,
-    manualCommand,
-    status,
-    lastCheck,
-  };
+  return { ok: true, local, eligibility, manualCommand, status, lastCheck };
 }
 
 export async function handleStudioUpdateRpc(action, payload = {}, opts = {}) {

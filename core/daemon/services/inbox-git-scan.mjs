@@ -19,18 +19,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NATIVE_PROJECTS_DIR, readJsonOrFallback } from '../env.mjs';
 import {
-  CONV_WORKTREES_DIR,
-  listRepoWorktreesAsync,
-  loadConversationWorktreeMap,
+  CONV_WORKTREES_DIR, listRepoWorktreesAsync, loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../worktrees.mjs';
 import {
-  getProtectedBranchesForRepo,
-  getRealPathPreserveCase,
-  CASE_INSENSITIVE_FS,
+  getProtectedBranchesForRepo, getRealPathPreserveCase, CASE_INSENSITIVE_FS,
 } from '../../shared/git-paths.mjs';
 import { buildEvidenceReceipt } from './receipt-service.mjs';
-import { sanitizeInline } from './receipt-transcript.mjs';
+import { sanitizeInline } from '../../shared/sanitize.mjs';
 
 export const GIT_SCAN_TTL_MS = 20_000;
 export const MIN_FORCE_SCAN_INTERVAL_MS = 5_000;
@@ -201,9 +197,7 @@ function buildCollisionClusters(rawPairs, valid, { mainReal, repoEntry, now }) {
       const bB = branchLabel(p.b);
       const sortedPairBranches = [bA, bB].sort();
       pairSummaries.push({
-        branches: sortedPairBranches,
-        fileCount: p.overlap.length,
-        hasDirty: Boolean(p.hasDirtyOverlap),
+        branches: sortedPairBranches, fileCount: p.overlap.length, hasDirty: Boolean(p.hasDirtyOverlap),
         hasMergeConflict: Boolean(p.hasMergeConflict),
       });
       for (const f of p.overlap) {
@@ -249,21 +243,12 @@ function buildCollisionClusters(rawPairs, valid, { mainReal, repoEntry, now }) {
       hasDirty && hasMergeConflict ? 'mixed' : hasMergeConflict ? 'merge_conflict' : 'live_dirty';
 
     collisions.push({
-      id,
-      fingerprint,
-      repoRoot: mainReal,
-      project: repoEntry.name,
-      projectId: repoEntry.id,
-      worktreePath: primary.realPath,
-      branch: primary.branch,
-      cid: primary.boundCid || collisionBoundCids[0] || '',
-      boundCids: collisionBoundCids,
-      collisionBranches: sortedBranches,
-      collisionFiles: sortedFiles.slice(0, 64),
-      collisionPairCount: grp.pairs.length,
-      collisionPairs: pairSummaries.slice(0, 8),
-      collisionMode,
-      updatedAt,
+      id, fingerprint, repoRoot: mainReal, project: repoEntry.name, projectId: repoEntry.id,
+      worktreePath: primary.realPath, branch: primary.branch,
+      cid: primary.boundCid || collisionBoundCids[0] || '', boundCids: collisionBoundCids,
+      collisionBranches: sortedBranches, collisionFiles: sortedFiles.slice(0, 64),
+      collisionPairCount: grp.pairs.length, collisionPairs: pairSummaries.slice(0, 8),
+      collisionMode, updatedAt,
     });
   }
 
@@ -274,9 +259,7 @@ function buildCollisionClusters(rawPairs, valid, { mainReal, repoEntry, now }) {
 function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defaultGitLimiter, timeoutMs = 2500 } = {}) {
   return limiter(() =>
     execGit(absDir, ['--no-optional-locks', ...args], {
-      timeoutMs,
-      optionalLocks: true,
-      disableFsMonitor: true,
+      timeoutMs, optionalLocks: true, disableFsMonitor: true,
     })
   );
 }
@@ -293,12 +276,9 @@ function resolveWorktreeActivityMeta(wtReal) {
 
 async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
   const {
-    execGit = execGitStrict,
-    limiter = defaultGitLimiter,
-    listWorktreesFn = listRepoWorktreesAsync,
+    execGit = execGitStrict, limiter = defaultGitLimiter, listWorktreesFn = listRepoWorktreesAsync,
     buildReceiptFn = buildEvidenceReceipt,
-    receiptBudgetRef = { remaining: MAX_LANDABLE_RECEIPTS },
-    convWtDir = CONV_WORKTREES_DIR,
+    receiptBudgetRef = { remaining: MAX_LANDABLE_RECEIPTS }, convWtDir = CONV_WORKTREES_DIR,
     now = Date.now(),
   } = opts;
 
@@ -331,16 +311,13 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
   const protectedBranches = gitCtx?.commonDir ? getProtectedBranchesForRepo(gitCtx.commonDir) : new Set(['main', 'master']);
 
   const linkedWts = activeWts.filter((w) => !w.isMain).slice(0, MAX_WORKTREES_PER_REPO);
-  if (linkedWts.length === 0) {
-    return { collisions: [], landables: [] };
-  }
+  if (linkedWts.length === 0) return { collisions: [], landables: [] };
 
   // Inspect dirty files for main (for main-vs-worktree collision detection) and dirty + committed diff + ahead for linked worktrees
   const inspectTargets = [
     { wt: mainWt, isMain: true, realPath: mainReal },
     ...linkedWts.map((w) => ({
-      wt: w,
-      isMain: false,
+      wt: w, isMain: false,
       realPath: getRealPathPreserveCase(w.realPath || w.path || ''),
     })),
   ];
@@ -391,23 +368,11 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       const actMeta = resolveWorktreeActivityMeta(target.realPath);
 
       return {
-        isMain: target.isMain,
-        wt: target.wt,
-        realPath: target.realPath,
-        headSha,
+        isMain: target.isMain, wt: target.wt, realPath: target.realPath, headSha,
         branch: String(target.wt.branch || (target.wt.detached ? 'detached' : '')),
-        dirtyPaths,
-        dirtySet,
-        dirtyCount: dirtyPaths.length,
-        committedPaths,
-        touchedSet,
-        ahead,
-        statusFailed,
-        diffFailed,
-        boundCids,
-        boundCid: boundCids[0] || '',
-        updatedAt: actMeta.updatedAt,
-        recentWriteMs: actMeta.recentWriteMs,
+        dirtyPaths, dirtySet, dirtyCount: dirtyPaths.length, committedPaths, touchedSet,
+        ahead, statusFailed, diffFailed, boundCids, boundCid: boundCids[0] || '',
+        updatedAt: actMeta.updatedAt, recentWriteMs: actMeta.recentWriteMs,
       };
     })
   );
@@ -466,9 +431,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     }
     if (res.code === 1) {
       const parsed = parseMergeTreeConflictPaths(res.stdout);
-      if (parsed !== null && parsed.length > 0) {
-        return { supported: true, conflicted: parsed };
-      }
+      if (parsed !== null && parsed.length > 0) return { supported: true, conflicted: parsed };
       return { supported: false, conflicted: null };
     }
     // Exit 129 = unknown option (Git < 2.38): disable merge-tree for rest of this scan
@@ -501,40 +464,20 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
   // and in-memory `git merge-tree --write-tree` conflict verification.
   const refinedPairs = await Promise.all(
     candidatePairs.map(async ({ idxA, idxB, a, b, broadOverlap }) => {
-      // Main-vs-linked: main only contributes uncommitted dirty files -> live dirty overlap
-      if (a.isMain || b.isMain) {
-        const overlap = [...broadOverlap].sort();
-        return { idxA, idxB, a, b, overlap, hasDirtyOverlap: true, hasMergeConflict: false };
-      }
+      const dirtyPair = (paths) => paths.length ? {
+        idxA, idxB, a, b, overlap: paths.sort(), hasDirtyOverlap: true, hasMergeConflict: false,
+      } : null;
+      if (a.isMain || b.isMain) return dirtyPair([...broadOverlap]);
 
       const headA = a.headSha;
       const headB = b.headSha;
-
-      // Without both HEAD SHAs, keep only live dirty overlaps
-      if (!headA || !headB) {
-        const dirtyOnly = broadOverlap.filter((f) => a.dirtySet.has(f) || b.dirtySet.has(f)).sort();
-        if (dirtyOnly.length === 0) return null;
-        return { idxA, idxB, a, b, overlap: dirtyOnly, hasDirtyOverlap: true, hasMergeConflict: false };
+      if (headA && headA === headB) {
+        // At the same commit only concurrent dirty edits can collide.
+        return dirtyPair([...a.dirtySet].filter((file) => b.dirtySet.has(file)));
       }
-
-      // Same commit: only concurrent dirty edits on the same file can collide
-      if (headA === headB) {
-        const bothDirty = [];
-        for (const f of a.dirtySet) {
-          if (b.dirtySet.has(f)) bothDirty.push(f);
-        }
-        if (bothDirty.length === 0) return null;
-        bothDirty.sort();
-        return { idxA, idxB, a, b, overlap: bothDirty, hasDirtyOverlap: true, hasMergeConflict: false };
-      }
-
-      const mb = await getMergeBaseAsync(headA, headB);
-      if (!mb) {
-        // Unrelated histories or lookup failure: fail-soft on dirty overlap
-        const dirtyFallback = broadOverlap.filter((f) => a.dirtySet.has(f) || b.dirtySet.has(f)).sort();
-        if (dirtyFallback.length === 0) return null;
-        return { idxA, idxB, a, b, overlap: dirtyFallback, hasDirtyOverlap: true, hasMergeConflict: false };
-      }
+      // Missing HEAD or unrelated histories leave only the live dirty overlap.
+      const mb = headA && headB && await getMergeBaseAsync(headA, headB);
+      if (!mb) return dirtyPair(broadOverlap.filter((file) => a.dirtySet.has(file) || b.dirtySet.has(file)));
 
       // Ancestor/stacked fast-path: if one branch is a direct ancestor of the other AND clean,
       // it has ZERO independent edits relative to its descendant -> no collision!
@@ -546,19 +489,14 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         mb === headB ? Promise.resolve(new Map()) : getDiffRawAsync(mb, headB),
       ]);
 
-      const indepA = new Set(a.dirtySet);
-      if (diffMapA) {
-        for (const p of diffMapA.keys()) indepA.add(p);
-      } else if (mb !== headA) {
-        for (const p of a.committedPaths) indepA.add(p);
-      }
-
-      const indepB = new Set(b.dirtySet);
-      if (diffMapB) {
-        for (const p of diffMapB.keys()) indepB.add(p);
-      } else if (mb !== headB) {
-        for (const p of b.committedPaths) indepB.add(p);
-      }
+      const independentFiles = (item, diff) => {
+        const paths = new Set(item.dirtySet);
+        const changed = diff ? diff.keys() : mb !== item.headSha ? item.committedPaths : [];
+        for (const file of changed) paths.add(file);
+        return paths;
+      };
+      const indepA = independentFiles(a, diffMapA);
+      const indepB = independentFiles(b, diffMapB);
 
       const dirtyOverlap = [];
       const committedOverlap = [];
@@ -593,23 +531,13 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       const finalSet = new Set([...dirtyOverlap, ...verifiedCommitted]);
       if (finalSet.size === 0) return null;
       const overlap = Array.from(finalSet).sort();
-      return {
-        idxA,
-        idxB,
-        a,
-        b,
-        overlap,
-        hasDirtyOverlap: dirtyOverlap.length > 0,
-        hasMergeConflict,
-      };
+      return { idxA, idxB, a, b, overlap, hasDirtyOverlap: dirtyOverlap.length > 0, hasMergeConflict };
     })
   );
 
   // Step 3: Aggregate connected colliding worktrees into minimal per-repo cluster cards
   const collisions = buildCollisionClusters(refinedPairs.filter(Boolean), valid, {
-    mainReal,
-    repoEntry,
-    now,
+    mainReal, repoEntry, now,
   });
 
   // Landable linked worktrees (clean, non-protected, ahead > 0, verified via buildEvidenceReceipt)
@@ -627,29 +555,17 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     try {
       receipt = await limiter(() =>
         buildReceiptFn(
+          { cid: item.boundCid, repoRoot: mainReal, worktreePath: item.realPath },
           {
-            cid: item.boundCid,
-            repoRoot: mainReal,
-            worktreePath: item.realPath,
-          },
-          {
-            allowUnregistered: opts.allowUnregistered === true,
-            authorizedDirs: opts.authorizedDirs,
-            nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
-            convWtDir,
-            conversationsDir: opts.conversationsDir,
-            brainDir: opts.brainDir,
-            stateDir: opts.stateDir,
-            proposalsDir: opts.proposalsDir,
-            pluginDataDir: opts.pluginDataDir,
-            execGit,
+            allowUnregistered: opts.allowUnregistered === true, authorizedDirs: opts.authorizedDirs,
+            nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR, convWtDir,
+            conversationsDir: opts.conversationsDir, brainDir: opts.brainDir, stateDir: opts.stateDir,
+            proposalsDir: opts.proposalsDir, pluginDataDir: opts.pluginDataDir, execGit,
             now,
           }
         )
       );
-    } catch {
-      receipt = null;
-    }
+    } catch { receipt = null; }
 
     if (!receipt?.ok) continue;
     if (!receipt.landEligibility?.canLand) continue;
@@ -663,16 +579,12 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     );
     const receiptSummary = {
       branch: String(receipt.branch || item.branch),
-      baseBranch: String(receipt.baseBranch || baseBranch),
-      headSha: String(receipt.headSha),
+      baseBranch: String(receipt.baseBranch || baseBranch), headSha: String(receipt.headSha),
       headShortSha: String(receipt.headShortSha || receipt.headSha.slice(0, 7)),
-      headCommitTs: Number(receipt.headCommitTs || 0),
-      ahead: Number(receipt.ahead || item.ahead || 0),
-      behind: Number(receipt.behind || 0),
-      dirtyCount: Number(receipt.dirtyCount || 0),
+      headCommitTs: Number(receipt.headCommitTs || 0), ahead: Number(receipt.ahead || item.ahead || 0),
+      behind: Number(receipt.behind || 0), dirtyCount: Number(receipt.dirtyCount || 0),
       filesChanged: Number(receipt.diffStat?.filesChanged || 0),
-      added: Number(receipt.diffStat?.added || 0),
-      deleted: Number(receipt.diffStat?.deleted || 0),
+      added: Number(receipt.diffStat?.added || 0), deleted: Number(receipt.diffStat?.deleted || 0),
       verificationState: String(receipt.verificationState || 'no_tests'),
       editedAfterLastTest: Boolean(receipt.editedAfterLastTest),
       reviewStatus: String(receipt.reviewVerdict?.status || 'none'),
@@ -686,17 +598,10 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     );
 
     landables.push({
-      id,
-      fingerprint,
-      cid: String(receipt.cid || item.boundCid || ''),
-      boundCids: allBoundCids,
-      recentWriteMs: Number(item.recentWriteMs || 0),
-      project: repoEntry.name,
-      projectId: repoEntry.id,
-      repoRoot: mainReal,
-      worktreePath: item.realPath,
-      branch: receiptSummary.branch,
-      receiptSummary,
+      id, fingerprint, cid: String(receipt.cid || item.boundCid || ''), boundCids: allBoundCids,
+      recentWriteMs: Number(item.recentWriteMs || 0), project: repoEntry.name,
+      projectId: repoEntry.id, repoRoot: mainReal, worktreePath: item.realPath,
+      branch: receiptSummary.branch, receiptSummary,
       updatedAt: Number(receipt.headCommitTs || item.updatedAt || 0),
     });
   }
@@ -732,20 +637,14 @@ export async function scanInboxGitLayerAsync(opts = {}) {
   const cached = gitScanCache.get(cacheKey);
   if (cached && cached.signature === signature) {
     const ageMs = now - cached.ts;
-    if (opts.fastOnly === true) {
-      return { ...cached.data, fromCache: true };
-    }
-    if (!force && ttlMs > 0 && ageMs < ttlMs) {
-      return { ...cached.data, fromCache: true };
-    }
+    if (opts.fastOnly === true) return { ...cached.data, fromCache: true };
+    if (!force && ttlMs > 0 && ageMs < ttlMs) return { ...cached.data, fromCache: true };
     if (force && minForceIntervalMs > 0 && ageMs < minForceIntervalMs) {
       return { ...cached.data, fromCache: true };
     }
   }
 
-  if (gitScanInFlight.has(inFlightKey)) {
-    return gitScanInFlight.get(inFlightKey);
-  }
+  if (gitScanInFlight.has(inFlightKey)) return gitScanInFlight.get(inFlightKey);
 
   const convWtMap = loadConversationWorktreeMap({ convWtDir });
   const limiter = opts.limiter || defaultGitLimiter;
@@ -757,13 +656,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
     const failedRepos = [];
     const settled = await Promise.allSettled(
       targetRepos.map((repoEntry) =>
-        scanSingleRepoAsync(repoEntry, convWtMap, {
-          ...opts,
-          limiter,
-          receiptBudgetRef,
-          convWtDir,
-          now,
-        })
+        scanSingleRepoAsync(repoEntry, convWtMap, { ...opts, limiter, receiptBudgetRef, convWtDir, now })
       )
     );
     for (let i = 0; i < settled.length; i += 1) {
@@ -771,8 +664,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
       if (r.status === 'rejected') {
         const error = String(r.reason?.message || r.reason || 'repo_scan_rejected').slice(0, 120);
         failedRepos.push({
-          repoRoot: targetRepos[i]?.dirPath || '',
-          norm: targetRepos[i]?.norm || '',
+          repoRoot: targetRepos[i]?.dirPath || '', norm: targetRepos[i]?.norm || '',
           error,
         });
         continue;
@@ -781,8 +673,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
       if (r.value.scanFailed === true) {
         const error = String(r.value.scanError || 'repo_scan_failed').slice(0, 120);
         failedRepos.push({
-          repoRoot: targetRepos[i]?.dirPath || '',
-          norm: targetRepos[i]?.norm || '',
+          repoRoot: targetRepos[i]?.dirPath || '', norm: targetRepos[i]?.norm || '',
           error,
         });
       }
@@ -790,11 +681,7 @@ export async function scanInboxGitLayerAsync(opts = {}) {
       if (Array.isArray(r.value.landables)) landables.push(...r.value.landables);
     }
     const result = {
-      collisions,
-      landables,
-      scannedAt: now,
-      fromCache: false,
-      scanFailed: failedRepos.length > 0,
+      collisions, landables, scannedAt: now, fromCache: false, scanFailed: failedRepos.length > 0,
       ...(failedRepos.length > 0 ? { failedRepos } : {}),
     };
     if (failedRepos.length === 0) {
@@ -850,12 +737,8 @@ export function loadPrimaryRepoLocks(repoRoot) {
         ? b.applies_to.map((x) => String(x || '').toLowerCase())
         : defaultApplies;
     return {
-      id: String(b?.id || ''),
-      appliesTo,
-      pattern: String(b?.pattern || ''),
-      flags: String(b?.flags || ''),
-      quote: String(b?.quote || b?.message || ''),
-      source: String(b?.source || b?.provenance || ''),
+      id: String(b?.id || ''), appliesTo, pattern: String(b?.pattern || ''), flags: String(b?.flags || ''),
+      quote: String(b?.quote || b?.message || ''), source: String(b?.source || b?.provenance || ''),
     };
   });
 
@@ -911,9 +794,7 @@ export function verifyWaitingStepAgainstLocks(step, repoRoot, { worktreePath = '
       for (const rel of normalizeRelCompare(cand, roots)) {
         if (rel === cmpLock || rel.startsWith(`${cmpLock}/`) || rel.endsWith(`/${cmpLock}`)) {
           return {
-            matched: true,
-            lockType: 'locked_file',
-            label: lockRelRaw,
+            matched: true, lockType: 'locked_file', label: lockRelRaw,
             quote: sanitizeInline(entry.quote || `Locked file '${lockRelRaw}'`, 180),
             source: sanitizeInline(entry.source || '.agents/locks.json', 48),
           };
@@ -938,9 +819,7 @@ export function verifyWaitingStepAgainstLocks(step, repoRoot, { worktreePath = '
           const actual = String(m[1] || '').replace(/^['"]|['"]$/g, '').trim();
           if (actual && actual !== expected) {
             return {
-              matched: true,
-              lockType: 'param_lock',
-              label: `${key}=${actual} (locked: ${expected})`,
+              matched: true, lockType: 'param_lock', label: `${key}=${actual} (locked: ${expected})`,
               quote: sanitizeInline(p.quote || `${key} is locked to ${expected}`, 180),
               source: sanitizeInline(p.source || '.agents/locks.json', 48),
             };
@@ -955,9 +834,7 @@ export function verifyWaitingStepAgainstLocks(step, repoRoot, { worktreePath = '
         const re = new RegExp(b.pattern, b.flags && /^[im]{0,2}$/.test(b.flags) ? b.flags : '');
         if (re.test(commandLine)) {
           return {
-            matched: true,
-            lockType: 'banned_pattern',
-            label: sanitizeInline(b.id || b.pattern, 64),
+            matched: true, lockType: 'banned_pattern', label: sanitizeInline(b.id || b.pattern, 64),
             quote: sanitizeInline(b.quote || 'Matches locked dead-end pattern', 180),
             source: sanitizeInline(b.source || '.agents/locks.json', 48),
           };
@@ -972,9 +849,7 @@ export function verifyWaitingStepAgainstLocks(step, repoRoot, { worktreePath = '
       if (!b.appliesTo.includes('file') || !b.id) continue;
       if (actionText.includes(`'${b.id}'`) || actionText.includes(`"${b.id}"`)) {
         return {
-          matched: true,
-          lockType: 'file_guard',
-          label: sanitizeInline(b.id, 64),
+          matched: true, lockType: 'file_guard', label: sanitizeInline(b.id, 64),
           quote: sanitizeInline(b.quote || 'Matches locked file guard rule', 180),
           source: sanitizeInline(b.source || '.agents/locks.json', 48),
         };

@@ -7,30 +7,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeAtomicUtf8 } from './fs-atomic.mjs';
+import { readJsonSafe, withFileLock, withFileLockAsync, writeAtomicUtf8, writeJsonAtomic } from './fs-atomic.mjs';
 
-export { writeAtomicUtf8 };
+export { withFileLock, withFileLockAsync, writeAtomicUtf8 };
 
 export const WORKTREE_CID_RE = /^[A-Za-z0-9_-]{6,128}$/;
 export const ALLOWED_WORKTREE_TYPES = new Set([
-  'feat',
-  'fix',
-  'perf',
-  'refactor',
-  'docs',
-  'chore',
-  'release',
+  'feat', 'fix', 'perf', 'refactor', 'docs', 'chore', 'release',
 ]);
 export const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
 export const ACTIVE_CID_TTL_MS = 10 * 60 * 1000;
 export const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 export const DEFAULT_PROTECTED_BRANCHES = new Set(['main', 'master']);
 export const LOCAL_GOVERNANCE_ALLOWLIST = Object.freeze([
-  'AGENTS.md',
-  'GEMINI.md',
-  'ENV.md',
-  '.agents/skills',
-  '.agents/rules',
+  'AGENTS.md', 'GEMINI.md', 'ENV.md', '.agents/skills', '.agents/rules',
 ]);
 const LOCAL_GOVERNANCE_MANIFEST_FILE = 'maga-wt-governance.json';
 const MAX_GOVERNANCE_FILE_BYTES = 512 * 1024;
@@ -39,11 +29,31 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 export function getRealPathPreserveCase(p) {
   const resolved = path.resolve(String(p || ''));
-  try {
-    return realpathNative(resolved);
-  } catch {
-    return resolved;
+  try { return realpathNative(resolved); } catch { return resolved; }
+}
+
+export function resolveExistingPrefixRealpath(targetPath) {
+  let cur = path.resolve(targetPath);
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
   }
+  let realBase = cur;
+  try { realBase = realpathNative(cur); } catch {}
+  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
+}
+
+export function isInsideDir(targetPath, baseDir) {
+  if (!targetPath || !baseDir) return false;
+  const resolvedTarget = resolveExistingPrefixRealpath(targetPath);
+  const resolvedBase = resolveExistingPrefixRealpath(baseDir);
+  const a = CASE_INSENSITIVE_FS ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const b = CASE_INSENSITIVE_FS ? resolvedBase.toLowerCase() : resolvedBase;
+  const rel = path.relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 export function normalizeRealPath(p) {
@@ -55,284 +65,19 @@ export function normalizePolicyKey(p) {
   return gitPathKey(getRealPathPreserveCase(p), process.platform);
 }
 
-const LOCK_SLEEP_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
-
-export function withFileLock(targetFile, fn, { maxWaitMs = 400, staleMs = 5000, busyError = 'file_locked' } = {}) {
-  const lockPath = `${targetFile}.lock`;
-  fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-  let acquired = false;
-  let lockError = '';
-  const waitBudgetMs = Math.max(0, Number(maxWaitMs) || 0);
-  const deadline = Date.now() + waitBudgetMs;
-  const maxAttempts = Math.max(40, Math.ceil(waitBudgetMs / 10) + 5);
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') {
-        lockError = `${busyError}_error:${err?.code || 'unknown'}`;
-        break;
-      }
-      try {
-        const st = fs.statSync(lockPath, { throwIfNoEntry: false });
-        if (st && Date.now() - st.mtimeMs > staleMs) {
-          fs.rmSync(lockPath, { force: true });
-          continue;
-        }
-      } catch {}
-      if (Date.now() >= deadline) break;
-      if (LOCK_SLEEP_BUF) {
-        try {
-          Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 10);
-        } catch {}
-      }
-    }
-  }
-  if (!acquired) {
-    return {
-      ok: false,
-      error: lockError || busyError,
-      retryable: !lockError,
-    };
-  }
-  try {
-    return { ok: true, value: fn() };
-  } finally {
-    try {
-      fs.rmSync(lockPath, { force: true });
-    } catch {}
-  }
-}
-
-function sleepLockAsync(ms) {
-  const delay = Math.max(0, Number(ms) || 0);
-  return new Promise((resolve) => setTimeout(resolve, delay));
-}
-
-async function readLockOwnerAsync(resolvedLockPath) {
-  try {
-    const raw = await fs.promises.readFile(resolvedLockPath, 'utf8');
-    const trimmed = raw.trim();
-    if (!trimmed) return { raw: '', token: '', createdAt: 0, pid: 0 };
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          raw: trimmed,
-          token: typeof parsed.token === 'string' ? parsed.token : '',
-          createdAt: Number(parsed.createdAt) || 0,
-          pid: Number(parsed.pid) || 0,
-        };
-      }
-    } catch {}
-    return { raw: trimmed, token: '', createdAt: 0, pid: 0 };
-  } catch (err) {
-    if (err?.code === 'ENOENT') return null;
-    return { raw: '', token: '', createdAt: 0, pid: 0, readError: err };
-  }
-}
-
-async function withEvictGuardAsync(resolvedLockPath, staleMs, fn) {
-  const evictPath = `${resolvedLockPath}.evict`;
-  const evictToken = crypto.randomBytes(8).toString('hex');
-  const evictPayload = `${JSON.stringify({ pid: process.pid, token: evictToken, createdAt: Date.now() })}\n`;
-  let acquired = false;
-  try {
-    const fh = await fs.promises.open(evictPath, 'wx');
-    try {
-      await fh.writeFile(evictPayload, 'utf8');
-    } finally {
-      await fh.close();
-    }
-    acquired = true;
-  } catch (err) {
-    if (err?.code === 'EEXIST') {
-      try {
-        const st = await fs.promises.stat(evictPath);
-        if (Date.now() - st.mtimeMs > Math.max(staleMs, 5000)) {
-          await fs.promises.unlink(evictPath).catch(() => {});
-        }
-      } catch {}
-    }
-    return false;
-  }
-  try {
-    return await fn();
-  } finally {
-    if (acquired) {
-      try {
-        const cur = await readLockOwnerAsync(evictPath);
-        if (cur && cur.token === evictToken) {
-          await fs.promises.unlink(evictPath).catch(() => {});
-        }
-      } catch {}
-    }
-  }
-}
-
-async function tryEvictStaleLockAsync(resolvedLockPath, expectedOwner, staleMs) {
-  return withEvictGuardAsync(resolvedLockPath, staleMs, async () => {
-    let st;
-    try {
-      st = await fs.promises.stat(resolvedLockPath);
-    } catch {
-      return true;
-    }
-    const current = await readLockOwnerAsync(resolvedLockPath);
-    if (!current) return true;
-    if (current.readError) return false;
-    if (current.token !== expectedOwner.token || current.raw !== expectedOwner.raw) {
-      return false;
-    }
-    const birthMs = current.createdAt > 0 ? Math.min(st.mtimeMs, current.createdAt) : st.mtimeMs;
-    if (Date.now() - birthMs <= staleMs) {
-      return false;
-    }
-    try {
-      await fs.promises.unlink(resolvedLockPath);
-      return true;
-    } catch (err) {
-      return err?.code === 'ENOENT';
-    }
-  });
-}
-
-async function releaseOwnedLockAsync(resolvedLockPath, ownerToken, acquiredAtMs, staleMs) {
-  const unlinkIfOwned = async () => {
-    const current = await readLockOwnerAsync(resolvedLockPath);
-    if (!current || current.token !== ownerToken) return false;
-    await fs.promises.unlink(resolvedLockPath).catch(() => {});
-    return true;
-  };
-  try {
-    // Near or past staleMs, serialize release with stale-lock eviction so an expired
-    // holder cannot race between reading ownerToken and unlinking a successor's lock.
-    if (Date.now() - acquiredAtMs >= Math.max(0, staleMs - 250)) {
-      const guarded = await withEvictGuardAsync(resolvedLockPath, staleMs, unlinkIfOwned);
-      if (guarded !== false) return;
-      // Another waiter holds .evict; wait briefly and re-verify before attempting unlink
-      await sleepLockAsync(5);
-      await withEvictGuardAsync(resolvedLockPath, staleMs, unlinkIfOwned);
-      return;
-    }
-    await unlinkIfOwned();
-  } catch {}
-}
-
-export async function withFileLockAsync(
-  lockPath,
-  asyncFn,
-  {
-    maxWaitMs = 400,
-    staleMs = 5000,
-    busyError = 'file_locked',
-    backoffMs = 10,
-    maxBackoffMs = 50,
-    sleepFn = null,
-  } = {}
-) {
-  const rawPath = String(lockPath || '');
-  const resolvedLockPath = rawPath.endsWith('.lock') ? rawPath : `${rawPath}.lock`;
-  await fs.promises.mkdir(path.dirname(resolvedLockPath), { recursive: true });
-  const waitAsync = typeof sleepFn === 'function' ? sleepFn : sleepLockAsync;
-  const waitBudgetMs = Math.max(0, Number(maxWaitMs) || 0);
-  const effectiveStaleMs = Math.max(1, Number(staleMs) || 5000);
-  const baseBackoff = Math.max(1, Number(backoffMs) || 10);
-  const capBackoff = Math.max(baseBackoff, Number(maxBackoffMs) || 50);
-  const deadline = Date.now() + waitBudgetMs;
-
-  const ownerToken = crypto.randomBytes(12).toString('hex');
-  let acquired = false;
-  let acquiredAtMs = 0;
-  let lockError = '';
-  let attempt = 0;
-
-  while (true) {
-    const nowAttempt = Date.now();
-    const ownerPayload = `${JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: nowAttempt })}\n`;
-    try {
-      const fh = await fs.promises.open(resolvedLockPath, 'wx');
-      try {
-        await fh.writeFile(ownerPayload, 'utf8');
-      } catch (writeErr) {
-        await fh.close().catch(() => {});
-        await fs.promises.unlink(resolvedLockPath).catch(() => {});
-        throw writeErr;
-      }
-      await fh.close();
-      acquired = true;
-      acquiredAtMs = nowAttempt;
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') {
-        lockError = `${busyError}_error:${err?.code || 'unknown'}`;
-        break;
-      }
-      let evicted = false;
-      try {
-        const st = await fs.promises.stat(resolvedLockPath);
-        const owner = await readLockOwnerAsync(resolvedLockPath);
-        if (owner === null) {
-          continue;
-        }
-        if (!owner.readError) {
-          const birthMs = owner.createdAt > 0 ? Math.min(st.mtimeMs, owner.createdAt) : st.mtimeMs;
-          if (Date.now() - birthMs > effectiveStaleMs) {
-            evicted = await tryEvictStaleLockAsync(resolvedLockPath, owner, effectiveStaleMs);
-          }
-        }
-      } catch (statErr) {
-        if (statErr?.code === 'ENOENT') continue;
-      }
-      if (evicted) continue;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const delay = Math.min(remaining, Math.min(capBackoff, Math.round(baseBackoff * Math.pow(1.25, Math.min(attempt, 8)))));
-      attempt += 1;
-      await waitAsync(delay);
-    }
-  }
-
-  if (!acquired) {
-    return {
-      ok: false,
-      error: lockError || busyError,
-      retryable: !lockError,
-    };
-  }
-  try {
-    return { ok: true, value: await asyncFn() };
-  } finally {
-    await releaseOwnedLockAsync(resolvedLockPath, ownerToken, acquiredAtMs, effectiveStaleMs);
-  }
-}
-
 export function execGitAsyncWithRaw(absDir, args, timeoutMs = 4000) {
   return new Promise((resolve) => {
     execFile(
       'git',
       ['-C', absDir, ...args],
       {
-        timeout: timeoutMs,
-        maxBuffer: 256 * 1024,
-        encoding: 'utf8',
-        windowsHide: true,
+        timeout: timeoutMs, maxBuffer: 256 * 1024, encoding: 'utf8', windowsHide: true,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       },
       (err, stdout, stderr) => {
         resolve({
-          ok: !err,
-          stdout: String(stdout || ''),
-          stderr: String(stderr || ''),
-          timedOut: Boolean(err?.killed && err?.signal === 'SIGTERM'),
-          errorCode: err?.code ?? null,
+          ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''),
+          timedOut: Boolean(err?.killed && err?.signal === 'SIGTERM'), errorCode: err?.code ?? null,
         });
       }
     );
@@ -350,9 +95,7 @@ export function detectDefaultBranchFromFs(commonDir) {
     const raw = fs.readFileSync(headRefPath, 'utf8').trim();
     const m = raw.match(/^ref:\s*refs\/remotes\/origin\/([^\s\r\n]+)$/);
     return m ? m[1].trim() : '';
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 export async function detectOriginHeadBranchAsync(absDir, commonDir = '') {
@@ -418,9 +161,7 @@ export async function resolveCommonGitDirAsync(dirPath) {
   ) {
     return cached.value;
   }
-  if (commonGitDirInFlight.has(cacheKey)) {
-    return commonGitDirInFlight.get(cacheKey);
-  }
+  if (commonGitDirInFlight.has(cacheKey)) return commonGitDirInFlight.get(cacheKey);
 
   const task = (async () => {
     const res = await execGitAsyncWithRaw(
@@ -437,12 +178,8 @@ export async function resolveCommonGitDirAsync(dirPath) {
     const isLinkedWorktree = normalizePolicyKey(gitDir) !== normalizePolicyKey(commonDir);
     const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
     const value = {
-      topLevel,
-      gitDir,
-      commonDir,
-      commonDirKey: normalizePolicyKey(commonDir),
-      mainRoot,
-      isLinkedWorktree,
+      topLevel, gitDir, commonDir, commonDirKey: normalizePolicyKey(commonDir),
+      mainRoot, isLinkedWorktree,
     };
     if (commonGitDirCache.size >= COMMON_GIT_DIR_CACHE_MAX) {
       const oldestKey = commonGitDirCache.keys().next().value;
@@ -472,17 +209,9 @@ export function parseWorktreeListPorcelainZ(raw, protectedBranches = DEFAULT_PRO
     const isMain = entries.length === 0;
     const isProtected = Boolean(branch && prot.has(branch));
     entries.push({
-      path: cur.path,
-      realPath,
-      head: cur.head || '',
-      branch,
-      isMain,
-      isProtected,
-      detached: Boolean(cur.detached),
-      bare: Boolean(cur.bare),
-      locked: Boolean(cur.locked),
-      lockReason: cur.lockReason || '',
-      prunable: Boolean(cur.prunable),
+      path: cur.path, realPath, head: cur.head || '', branch, isMain, isProtected,
+      detached: Boolean(cur.detached), bare: Boolean(cur.bare), locked: Boolean(cur.locked),
+      lockReason: cur.lockReason || '', prunable: Boolean(cur.prunable),
       prunableReason: cur.prunableReason || '',
     });
     cur = null;
@@ -496,15 +225,8 @@ export function parseWorktreeListPorcelainZ(raw, protectedBranches = DEFAULT_PRO
     if (tok.startsWith('worktree ')) {
       pushCur();
       cur = {
-        path: tok.slice('worktree '.length),
-        head: '',
-        branchRef: '',
-        detached: false,
-        bare: false,
-        locked: false,
-        lockReason: '',
-        prunable: false,
-        prunableReason: '',
+        path: tok.slice('worktree '.length), head: '', branchRef: '', detached: false,
+        bare: false, locked: false, lockReason: '', prunable: false, prunableReason: '',
       };
       continue;
     }
@@ -544,12 +266,8 @@ export async function listRepoWorktreesPorcelainAsync(dirPath, { protectedBranch
   const mainEntry = worktrees.find((w) => w.isMain) || worktrees[0] || null;
   const mainDirPath = mainEntry ? mainEntry.realPath : getRealPathPreserveCase(absDir);
   return {
-    ok: true,
-    mainDirPath,
-    commonDir,
-    commonDirKey: normalizePolicyKey(commonDir),
-    protectedBranches: Array.from(prot),
-    worktrees,
+    ok: true, mainDirPath, commonDir, commonDirKey: normalizePolicyKey(commonDir),
+    protectedBranches: Array.from(prot), worktrees,
   };
 }
 
@@ -560,22 +278,12 @@ export async function ensureNodeModulesExcludedIfNeededAsync(mainReal, targetWor
     targetWorktreeDir &&
     fs.lstatSync(path.join(targetWorktreeDir, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink()
   );
-  if (!hasMainNodeModules && !hasWorktreeNodeModulesSymlink) {
-    return { needed: false };
-  }
+  if (!hasMainNodeModules && !hasWorktreeNodeModulesSymlink) return { needed: false };
 
   const commonRes = await execGitAsyncWithRaw(mainReal, ['rev-parse', '--git-common-dir'], 1000);
   if (commonRes.ok && commonRes.stdout.trim()) {
     const commonDir = path.resolve(mainReal, commonRes.stdout.trim());
-    const excludeFile = path.join(commonDir, 'info', 'exclude');
-    try {
-      const existing = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
-      const hasEntry = existing.split(/\r?\n/).some((line) => line.trim() === '/node_modules');
-      if (!hasEntry) {
-        const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-        writeAtomicUtf8(excludeFile, `${existing}${prefix}/node_modules\n`);
-      }
-    } catch {}
+    ensureExcludeEntries(commonDir, ['/node_modules'], { exact: true });
   }
 
   if (targetWorktreeDir && hasMainNodeModules) {
@@ -614,7 +322,7 @@ async function isPathTrackedInGitAsync(repoDir, relPath) {
   return Boolean(listRes.ok && listRes.stdout.trim());
 }
 
-function ensureExcludeEntries(commonDir, entriesToAdd) {
+function ensureExcludeEntries(commonDir, entriesToAdd, { exact = false } = {}) {
   if (!commonDir) return false;
   if (!Array.isArray(entriesToAdd) || entriesToAdd.length === 0) return true;
   const excludeFile = path.join(commonDir, 'info', 'exclude');
@@ -628,7 +336,8 @@ function ensureExcludeEntries(commonDir, entriesToAdd) {
       const entry = rawEntry.startsWith('/') ? rawEntry : `/${rawEntry}`;
       const bare = entry.slice(1);
       if (bare.startsWith('.agents/') && hasDotAgentsUmbrella) continue;
-      if (lineSet.has(entry) || lineSet.has(bare) || lineSet.has(`${entry}/`) || lineSet.has(`${bare}/`)) continue;
+      if (lineSet.has(entry)) continue;
+      if (!exact && (lineSet.has(bare) || lineSet.has(`${entry}/`) || lineSet.has(`${bare}/`))) continue;
       lineSet.add(entry);
       missing.push(entry);
     }
@@ -637,26 +346,18 @@ function ensureExcludeEntries(commonDir, entriesToAdd) {
       writeAtomicUtf8(excludeFile, `${existing}${prefix}${missing.join('\n')}\n`);
     }
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 function collectSafeGovernanceDirFiles(baseDir, relPrefix, outFiles) {
   let entries = [];
-  try {
-    entries = fs.readdirSync(baseDir, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  try { entries = fs.readdirSync(baseDir, { withFileTypes: true }); } catch { return; }
   for (const ent of entries) {
     if (ent.name === '.DS_Store' || ent.name.endsWith('.tmp') || ent.name.endsWith('.lock')) continue;
     const abs = path.join(baseDir, ent.name);
     const rel = `${relPrefix}/${ent.name}`;
     let lst = null;
-    try {
-      lst = fs.lstatSync(abs, { throwIfNoEntry: false });
-    } catch {}
+    try { lst = fs.lstatSync(abs, { throwIfNoEntry: false }); } catch {}
     if (!lst || lst.isSymbolicLink()) continue;
     if (lst.isDirectory()) {
       collectSafeGovernanceDirFiles(abs, rel, outFiles);
@@ -676,24 +377,18 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
   const resolvedCommon =
     commonDir || (await resolveCommonGitDirAsync(mainReal))?.commonDir || path.join(mainReal, '.git');
 
+  const trackedInEither = async (rel) =>
+    (await isPathTrackedInGitAsync(mainReal, rel)) || (await isPathTrackedInGitAsync(targetWorktreeDir, rel));
   const linkedDirs = [];
   const mainDotAgents = path.join(mainReal, '.agents');
   const mainDotAgentsStat = fs.lstatSync(mainDotAgents, { throwIfNoEntry: false });
   if (!mainDotAgentsStat || (mainDotAgentsStat.isDirectory() && !mainDotAgentsStat.isSymbolicLink())) {
     const linkableRelDirs = [];
     for (const relDir of SHARED_DOT_AGENTS_LINK_DIRS) {
-      if (
-        !(await isPathTrackedInGitAsync(mainReal, relDir)) &&
-        !(await isPathTrackedInGitAsync(targetWorktreeDir, relDir))
-      ) {
-        linkableRelDirs.push(relDir);
-      }
+      if (!(await trackedInEither(relDir))) linkableRelDirs.push(relDir);
     }
     if (linkableRelDirs.length > 0) {
-      const anyDotAgentsTracked =
-        (await isPathTrackedInGitAsync(mainReal, '.agents')) ||
-        (await isPathTrackedInGitAsync(targetWorktreeDir, '.agents'));
-      const excludeToEnsure = anyDotAgentsTracked ? linkableRelDirs : ['.agents/'];
+      const excludeToEnsure = (await trackedInEither('.agents')) ? linkableRelDirs : ['.agents/'];
       if (ensureExcludeEntries(resolvedCommon, excludeToEnsure)) {
         try {
           fs.mkdirSync(mainDotAgents, { recursive: true });
@@ -727,10 +422,7 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     if (!lstat) continue;
 
     // Never touch paths tracked in either primary checkout or worktree branch HEAD
-    if ((await isPathTrackedInGitAsync(mainReal, item)) || (await isPathTrackedInGitAsync(targetWorktreeDir, item))) {
-      continue;
-    }
-
+    if (await trackedInEither(item)) continue;
     const destCheck = path.join(targetWorktreeDir, item);
     if (fs.lstatSync(destCheck, { throwIfNoEntry: false })) continue;
 
@@ -760,13 +452,10 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     }
   }
 
-  if (filesToCopy.length === 0) {
-    return { materialized: [], ...(linkedDirs.length > 0 ? { linkedDirs } : {}) };
-  }
-
-  // Fail closed: never materialize untracked governance files if `.git/info/exclude` cannot be updated
-  if (!ensureExcludeEntries(resolvedCommon, excludeCandidates)) {
-    return { materialized: [], ...(linkedDirs.length > 0 ? { linkedDirs } : {}) };
+  const links = linkedDirs.length ? { linkedDirs } : {};
+  // Fail closed if untracked files cannot be excluded.
+  if (!filesToCopy.length || !ensureExcludeEntries(resolvedCommon, excludeCandidates)) {
+    return { materialized: [], ...links };
   }
 
   const recordedFiles = [];
@@ -784,17 +473,13 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
 
   if (recordedFiles.length > 0) {
     try {
-      writeAtomicUtf8(
-        path.join(wtGitDir, LOCAL_GOVERNANCE_MANIFEST_FILE),
-        `${JSON.stringify({ schema: 1, mainDirPath: mainReal, files: recordedFiles }, null, 2)}\n`
-      );
+      writeJsonAtomic(path.join(wtGitDir, LOCAL_GOVERNANCE_MANIFEST_FILE), {
+        schema: 1, mainDirPath: mainReal, files: recordedFiles,
+      });
     } catch {}
   }
 
-  return {
-    materialized: recordedFiles.map((r) => r.rel),
-    ...(linkedDirs.length > 0 ? { linkedDirs } : {}),
-  };
+  return { materialized: recordedFiles.map((r) => r.rel), ...links };
 }
 
 async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainReal = '') {
@@ -802,21 +487,10 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   const removedSymlinks = [];
   const skippedModified = [];
   const gitDirRes = await execGitAsyncWithRaw(worktreeRealPath, ['rev-parse', '--git-dir'], 1000);
-  if (!gitDirRes.ok || !gitDirRes.stdout.trim()) {
-    return { restore: () => {}, skippedModified };
-  }
+  if (!gitDirRes.ok || !gitDirRes.stdout.trim()) return { restore: () => {}, skippedModified };
   const wtGitDir = path.resolve(worktreeRealPath, gitDirRes.stdout.trim());
   const manifestPath = path.join(wtGitDir, LOCAL_GOVERNANCE_MANIFEST_FILE);
-  const manifest = fs.existsSync(manifestPath)
-    ? (() => {
-        try {
-          return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        } catch {
-          return null;
-        }
-      })()
-    : null;
-
+  const manifest = fs.existsSync(manifestPath) ? readJsonSafe(manifestPath) : null;
   const canonicalMain = mainReal || manifest?.mainDirPath || '';
 
   // Unlink cross-worktree `.agents/{rules,memory}` directory symlinks/junctions without touching `mainReal` files
@@ -833,11 +507,7 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
       linkTarget = path.join(canonicalMain, ...linkRel.split('/'));
     }
     try {
-      try {
-        fs.unlinkSync(linkAbs);
-      } catch {
-        fs.rmdirSync(linkAbs);
-      }
+      try { fs.unlinkSync(linkAbs); } catch { fs.rmdirSync(linkAbs); }
       if (linkTarget) removedSymlinks.push({ linkAbs, linkTarget });
     } catch {}
   }
@@ -908,17 +578,11 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
     if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return;
     const walkEmpty = (dir) => {
       let ents = [];
-      try {
-        ents = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const e of ents) {
         if (e.isDirectory() && !e.isSymbolicLink()) walkEmpty(path.join(dir, e.name));
       }
-      try {
-        if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
-      } catch {}
+      try { if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch {}
     };
     walkEmpty(absDir);
   };
@@ -966,13 +630,8 @@ function validateSafeDirSlug(slug) {
 export async function createRepoWorktreeCore(
   mainEntry,
   {
-    type = 'feat',
-    slug = '',
-    branch = '',
-    baseBranch = '',
-    allowGenericBranch = false,
-    commonDir = '',
-    protectedBranches = null,
+    type = 'feat', slug = '', branch = '', baseBranch = '', allowGenericBranch = false,
+    commonDir = '', protectedBranches = null,
   } = {}
 ) {
   if (!mainEntry || !mainEntry.realPath) return { ok: false, error: 'not_git_repo' };
@@ -993,12 +652,8 @@ export async function createRepoWorktreeCore(
     if (typedMatch && !allowGenericBranch) {
       const wtType = typedMatch[1].toLowerCase();
       const wtSlug = validateSafeDirSlug(typedMatch[2]);
-      if (!ALLOWED_WORKTREE_TYPES.has(wtType)) {
-        return { ok: false, error: 'invalid_worktree_type' };
-      }
-      if (!wtSlug) {
-        return { ok: false, error: 'invalid_worktree_slug' };
-      }
+      if (!ALLOWED_WORKTREE_TYPES.has(wtType)) return { ok: false, error: 'invalid_worktree_type' };
+      if (!wtSlug) return { ok: false, error: 'invalid_worktree_slug' };
       fullBranch = `${wtType}/${wtSlug}`;
       dirSlug = wtSlug;
     } else if (allowGenericBranch) {
@@ -1013,42 +668,28 @@ export async function createRepoWorktreeCore(
         .replace(/^-+|-+$/g, '')
         .slice(0, 48);
       dirSlug = validateSafeDirSlug(normalized);
-      if (!dirSlug) {
-        return { ok: false, error: 'invalid_worktree_slug' };
-      }
+      if (!dirSlug) return { ok: false, error: 'invalid_worktree_slug' };
     } else {
       return { ok: false, error: 'invalid_branch_format' };
     }
   } else {
     const wtType = String(type || 'feat').trim().toLowerCase();
     const wtSlug = validateSafeDirSlug(slug);
-    if (!ALLOWED_WORKTREE_TYPES.has(wtType)) {
-      return { ok: false, error: 'invalid_worktree_type' };
-    }
-    if (!wtSlug) {
-      return { ok: false, error: 'invalid_worktree_slug' };
-    }
+    if (!ALLOWED_WORKTREE_TYPES.has(wtType)) return { ok: false, error: 'invalid_worktree_type' };
+    if (!wtSlug) return { ok: false, error: 'invalid_worktree_slug' };
     fullBranch = `${wtType}/${wtSlug}`;
     dirSlug = wtSlug;
   }
 
-  if (prot.has(fullBranch)) {
-    return { ok: false, error: 'protected_branch_forbidden' };
-  }
+  if (prot.has(fullBranch)) return { ok: false, error: 'protected_branch_forbidden' };
 
   const branchCheck = await execGitAsyncWithRaw(mainReal, ['check-ref-format', '--branch', fullBranch], 1000);
-  if (!branchCheck.ok || !branchCheck.stdout.trim()) {
-    return { ok: false, error: 'invalid_branch_name' };
-  }
+  if (!branchCheck.ok || !branchCheck.stdout.trim()) return { ok: false, error: 'invalid_branch_name' };
 
   const targetBase = String(baseBranch || mainEntry.branch || 'main').trim();
-  if (!targetBase || targetBase.startsWith('-')) {
-    return { ok: false, error: 'invalid_base_branch' };
-  }
+  if (!targetBase || targetBase.startsWith('-')) return { ok: false, error: 'invalid_base_branch' };
   const baseCheck = await execGitAsyncWithRaw(mainReal, ['check-ref-format', '--branch', targetBase], 1000);
-  if (!baseCheck.ok || !baseCheck.stdout.trim()) {
-    return { ok: false, error: 'invalid_base_branch' };
-  }
+  if (!baseCheck.ok || !baseCheck.stdout.trim()) return { ok: false, error: 'invalid_base_branch' };
 
   const wtParent = path.join(path.dirname(mainReal), `${path.basename(mainReal)}-wt`);
   const wtParentLstat = fs.lstatSync(wtParent, { throwIfNoEntry: false });
@@ -1058,18 +699,14 @@ export async function createRepoWorktreeCore(
   fs.mkdirSync(wtParent, { recursive: true });
   const wtParentReal = getRealPathPreserveCase(wtParent);
   if (
-    CASE_INSENSITIVE_FS
-      ? wtParentReal.toLowerCase() !== wtParent.toLowerCase()
-      : wtParentReal !== wtParent
+    CASE_INSENSITIVE_FS ? wtParentReal.toLowerCase() !== wtParent.toLowerCase() : wtParentReal !== wtParent
   ) {
     return { ok: false, error: 'unsafe_worktree_parent' };
   }
 
   const dest = path.join(wtParentReal, dirSlug);
   const existingLstat = fs.lstatSync(dest, { throwIfNoEntry: false });
-  if (existingLstat) {
-    return { ok: false, error: 'worktree_path_exists' };
-  }
+  if (existingLstat) return { ok: false, error: 'worktree_path_exists' };
 
   const addRes = await execGitWithStatusAsync(
     mainReal,
@@ -1078,8 +715,7 @@ export async function createRepoWorktreeCore(
   );
   if (!addRes.ok) {
     return {
-      ok: false,
-      error: 'git_worktree_add_failed',
+      ok: false, error: 'git_worktree_add_failed',
       detail: addRes.stderr.trim() || 'git worktree add failed',
     };
   }
@@ -1089,10 +725,7 @@ export async function createRepoWorktreeCore(
   const govRes = await materializeLocalGovernanceAsync(mainReal, destReal, resolvedCommon);
 
   return {
-    ok: true,
-    worktreePath: destReal,
-    branch: fullBranch,
-    baseBranch: targetBase,
+    ok: true, worktreePath: destReal, branch: fullBranch, baseBranch: targetBase,
     mainDirPath: mainReal,
     ...(govRes.materialized.length > 0 ? { governanceMaterialized: govRes.materialized } : {}),
   };
@@ -1129,14 +762,8 @@ export async function removeRepoWorktreeCore(
   mainEntry,
   worktrees,
   {
-    worktreePath = '',
-    deleteBranch = false,
-    forceActive = false,
-    forceDirty = false,
-    callerCid = '',
-    baseBranch = '',
-    commonDir = '',
-    protectedBranches = null,
+    worktreePath = '', deleteBranch = false, forceActive = false, forceDirty = false,
+    callerCid = '', baseBranch = '', commonDir = '', protectedBranches = null,
     now = Date.now(),
   } = {}
 ) {
@@ -1162,14 +789,10 @@ export async function removeRepoWorktreeCore(
     : [];
   if (!forceActive && activeBounds.length > 0) {
     const canBypass = await checkSelfBoundMergedCleanAsync(mainReal, mainEntry, entry, {
-      callerCid,
-      baseBranch,
-      activeBounds,
+      callerCid, baseBranch, activeBounds,
     });
     ensuredNodeModules = true;
-    if (!canBypass) {
-      return { ok: false, error: 'worktree_active_in_conversation' };
-    }
+    if (!canBypass) return { ok: false, error: 'worktree_active_in_conversation' };
     selfActiveBypass = true;
   }
 
@@ -1180,8 +803,7 @@ export async function removeRepoWorktreeCore(
   if (govCleanup.skippedModified.length > 0) {
     govCleanup.restore();
     return {
-      ok: false,
-      error: 'modified_governance_files',
+      ok: false, error: 'modified_governance_files',
       detail: `Refusing to remove worktree with modified local governance files: ${govCleanup.skippedModified.join(', ')}`,
       modifiedGovernanceFiles: govCleanup.skippedModified,
     };
@@ -1193,11 +815,7 @@ export async function removeRepoWorktreeCore(
   try {
     const nmStat = fs.lstatSync(wtNodeModules, { throwIfNoEntry: false });
     if (nmStat && nmStat.isSymbolicLink()) {
-      try {
-        fs.unlinkSync(wtNodeModules);
-      } catch {
-        fs.rmdirSync(wtNodeModules);
-      }
+      try { fs.unlinkSync(wtNodeModules); } catch { fs.rmdirSync(wtNodeModules); }
       unlinkedNodeModules = true;
     }
   } catch {}
@@ -1214,8 +832,7 @@ export async function removeRepoWorktreeCore(
       } catch {}
     }
     return {
-      ok: false,
-      error: 'git_worktree_remove_failed',
+      ok: false, error: 'git_worktree_remove_failed',
       detail: rmRes.stderr.trim() || 'worktree may be dirty',
       ...(govCleanup.skippedModified.length > 0 ? { modifiedGovernanceFiles: govCleanup.skippedModified } : {}),
     };
@@ -1237,12 +854,8 @@ export async function removeRepoWorktreeCore(
   }
 
   return {
-    ok: true,
-    removedPath: entry.realPath,
-    branch: entry.branch,
-    branchDeleted,
-    ...(selfActiveBypass ? { selfActiveBypass: true } : {}),
-    ...(branchWarning ? { branchWarning } : {}),
+    ok: true, removedPath: entry.realPath, branch: entry.branch, branchDeleted,
+    ...(selfActiveBypass ? { selfActiveBypass: true } : {}), ...(branchWarning ? { branchWarning } : {}),
   };
 }
 
@@ -1271,11 +884,7 @@ export function inspectGitMarkerNoSpawn(startDir, { stopAtHome = false, homeDir 
     if (parent === cur) return { state: 'none', roots: null };
     cur = parent;
   }
-  try {
-    if (fsImpl.statSync(cur).isFile()) cur = pathMod.dirname(cur);
-  } catch {
-    return { state: 'none', roots: null };
-  }
+  try { if (fsImpl.statSync(cur).isFile()) cur = pathMod.dirname(cur); } catch { return { state: 'none', roots: null }; }
 
   const effectiveHome = stopAtHome ? homeDir || os.homedir() : '';
   const homeNorm = effectiveHome ? normalize(effectiveHome) : '';
@@ -1286,62 +895,32 @@ export function inspectGitMarkerNoSpawn(startDir, { stopAtHome = false, homeDir 
   );
 
   for (let depth = 0; depth < maxDepth; depth += 1) {
-    if (enforceHomeBoundary && normalize(cur) === homeNorm) {
-      break;
-    }
+    if (enforceHomeBoundary && normalize(cur) === homeNorm) break;
     const dotGit = pathMod.join(cur, '.git');
     try {
       const st = fsImpl.lstatSync(dotGit, { throwIfNoEntry: false });
       if (st) {
         const topLevel = realpath(cur);
+        let gitDir, commonDir;
+        let mainRoot = topLevel;
         if (st.isDirectory()) {
-          const commonDir = realpath(dotGit);
-          return {
-            state: 'ready',
-            roots: {
-              topLevel,
-              gitDir: commonDir,
-              mainRoot: topLevel,
-              commonDir,
-              commonDirKey: normalize(commonDir),
-              isLinkedWorktree: false,
-            },
-          };
+          gitDir = commonDir = realpath(dotGit);
+        } else {
+          if (!st.isFile()) return { state: 'corrupt', markerPath: dotGit, roots: null };
+          const match = fsImpl.readFileSync(dotGit, 'utf8').trim().match(/^gitdir:\s*(.+)$/im);
+          if (!match) return { state: 'corrupt', markerPath: dotGit, roots: null };
+          gitDir = realpath(pathMod.resolve(topLevel, match[1].trim()));
+          if (!fsImpl.existsSync(gitDir)) return { state: 'corrupt', markerPath: dotGit, roots: null };
+          let relative = '';
+          try { relative = fsImpl.readFileSync(pathMod.join(gitDir, 'commondir'), 'utf8').trim(); } catch {}
+          commonDir = realpath(pathMod.resolve(gitDir, relative || '../..'));
+          if (gitPathKey(pathMod.basename(commonDir), platform) === '.git') mainRoot = pathMod.dirname(commonDir);
         }
-        if (st.isFile()) {
-          const rawPtr = fsImpl.readFileSync(dotGit, 'utf8').trim();
-          const m = rawPtr.match(/^gitdir:\s*(.+)$/im);
-          if (m) {
-            const wtGitDir = realpath(pathMod.resolve(topLevel, m[1].trim()));
-            if (!fsImpl.existsSync(wtGitDir)) {
-              return { state: 'corrupt', markerPath: dotGit, roots: null };
-            }
-            let commonDir = pathMod.resolve(wtGitDir, '..', '..');
-            try {
-              const commonRel = fsImpl.readFileSync(pathMod.join(wtGitDir, 'commondir'), 'utf8').trim();
-              if (commonRel) commonDir = pathMod.resolve(wtGitDir, commonRel);
-            } catch {}
-            const realCommon = realpath(commonDir);
-            const mainRoot = gitPathKey(pathMod.basename(realCommon), platform) === '.git' ? pathMod.dirname(realCommon) : topLevel;
-            return {
-              state: 'ready',
-              roots: {
-                topLevel,
-                gitDir: wtGitDir,
-                mainRoot,
-                commonDir: realCommon,
-                commonDirKey: normalize(realCommon),
-                isLinkedWorktree: normalize(wtGitDir) !== normalize(realCommon),
-              },
-            };
-          }
-          return { state: 'corrupt', markerPath: dotGit, roots: null };
-        }
-        return { state: 'corrupt', markerPath: dotGit, roots: null };
+        const commonDirKey = normalize(commonDir);
+        const isLinkedWorktree = gitDir !== commonDir && normalize(gitDir) !== commonDirKey;
+        return { state: 'ready', roots: { topLevel, gitDir, mainRoot, commonDir, commonDirKey, isLinkedWorktree } };
       }
-    } catch {
-      return { state: 'corrupt', markerPath: dotGit, roots: null };
-    }
+    } catch { return { state: 'corrupt', markerPath: dotGit, roots: null }; }
     const parent = pathMod.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -1380,14 +959,11 @@ export function resolveGitWorktreeRootFromPath(candidatePath) {
       cur = path.dirname(cur);
     }
     cur = realpath(cur);
-  } catch {
-    return null;
-  }
+  } catch { return null; }
   const roots = findGitRootsNoSpawn(cur, { maxDepth: 24 });
   if (!roots) return null;
   return {
-    topLevel: roots.topLevel,
-    mainRoot: roots.mainRoot,
+    topLevel: roots.topLevel, mainRoot: roots.mainRoot,
     isLinkedWorktree: Boolean(roots.topLevel !== roots.mainRoot),
   };
 }
@@ -1410,7 +986,5 @@ export function verifyLinkedWorktree(roots, { fsImpl = fs, platform = process.pl
     const backLink = fsImpl.readFileSync(reverseMarker, 'utf8').trim();
     if (!backLink) return false;
     return key(realpath(pathMod.resolve(gitDir, backLink))) === key(realpath(forwardMarker));
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }

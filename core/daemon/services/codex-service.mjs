@@ -5,40 +5,30 @@
  * - Manages dual-slot `0600` Codex credentials (`oauth` / `api_key`), `config.toml` updates, and `codex login` OAuth flow.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../shared/state-paths.mjs';
-import { classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, readCodexConfig, redactMaskedOutput, summarizeCodexTelemetry } from '../../shared/codex-core.mjs';
+import {
+  classifyCodexTransport, parseCodexConfigToml, probeOfficialCodexQuota, readCodexConfig,
+  redactMaskedOutput, emptyCodexTelemetry, summarizeCodexTelemetry,
+  stripTomlComment as stripLineComment, splitTomlDottedPath as splitDottedParts,
+} from '../../shared/codex-core.mjs';
 import { killProcessTree, resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
-import { readJsonSafe, renameWithWinRetry } from '../../shared/fs-atomic.mjs';
+import { readJsonSafe, writeAtomicUtf8 } from '../../shared/fs-atomic.mjs';
 import { getPluginTargetDir, isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
 import {
-  handleCodexMcpJobsInterrupt,
-  handleCodexMcpJobsList,
-  handleCodexMcpJobsOpenTui,
+  handleCodexMcpJobsInterrupt, handleCodexMcpJobsList, handleCodexMcpJobsOpenTui,
   handleCodexMcpJobsSteer,
 } from './codex-mcp-jobs.mjs';
 
 export const CODEX_PLUGIN_NAME = 'maga-codex';
 
 export const CODEX_PLUGIN_FILES = Object.freeze([
-  'plugin.json',
-  'mcp_config.json',
-  'rules/AGENTS.md',
-  'skills/codex-review/SKILL.md',
-  'skills/codex-exec/SKILL.md',
-  'mcp/codex-mcp-server.mjs',
-  'mcp/lib/codex-policy.mjs',
-  'mcp/lib/codex-review-modes.mjs',
-  'mcp/lib/codex-review-output.mjs',
-  'mcp/lib/codex-runner.mjs',
-  'mcp/lib/codex-sessions.mjs',
-  'mcp/lib/codex-exec.mjs',
-  'mcp/lib/codex-quota.mjs',
-  'mcp/lib/core.gen.mjs',
-  'mcp/lib/review-schema.json',
-  'mcp/lib/analysis-schema.json',
+  'plugin.json', 'mcp_config.json', 'rules/AGENTS.md', 'skills/codex-review/SKILL.md',
+  'skills/codex-exec/SKILL.md', 'mcp/codex-mcp-server.mjs', 'mcp/lib/codex-policy.mjs',
+  'mcp/lib/codex-review-modes.mjs', 'mcp/lib/codex-review-output.mjs', 'mcp/lib/codex-runner.mjs',
+  'mcp/lib/codex-sessions.mjs', 'mcp/lib/codex-exec.mjs', 'mcp/lib/codex-quota.mjs',
+  'mcp/lib/core.gen.mjs', 'mcp/lib/review-schema.json', 'mcp/lib/analysis-schema.json',
   'mcp/lib/exec-schema.json',
 ]);
 
@@ -66,13 +56,8 @@ const homeSaveQueues = new Map();
 let nextQuotaGen = 0;
 
 export const CODEX_ACTIONS = new Set([
-  'codex.plugin.sync',
-  'codex.status',
-  'codex.config.save',
-  'codex.login.start',
-  'codex.mcpJobs.list',
-  'codex.mcpJobs.steer',
-  'codex.mcpJobs.interrupt',
+  'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
+  'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt',
   'codex.mcpJobs.openTui',
 ]);
 
@@ -91,19 +76,7 @@ function invalidateQuotaCacheForHome(codexHome) {
 }
 
 function writeFileAtomicWithMode(filePath, content, mode = 0o600, fsMod = fs, platform = process.platform) {
-  fsMod.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  try {
-    const writeOpts = Buffer.isBuffer(content) ? { mode, flag: 'wx' } : { encoding: 'utf8', mode, flag: 'wx' };
-    fsMod.writeFileSync(tmp, content, writeOpts);
-    if (platform !== 'win32') {
-      try { fsMod.chmodSync?.(tmp, mode); } catch {}
-    }
-    renameWithWinRetry(tmp, filePath, { platform, renameFn: (src, dst) => fsMod.renameSync(src, dst) });
-  } catch (err) {
-    try { fsMod.rmSync?.(tmp, { force: true }); } catch {}
-    throw err;
-  }
+  writeAtomicUtf8(filePath, content, { mode, fsImpl: fsMod, platform, enforceMode: true });
 }
 
 function writeFileAtomic0600(filePath, content, fsMod = fs, platform = process.platform) {
@@ -161,27 +134,7 @@ function validateCodexBaseUrl(rawUrl) {
       return { ok: false, error: 'invalid_base_url' };
     }
     return { ok: true, baseUrl: trimmed };
-  } catch {
-    return { ok: false, error: 'invalid_base_url' };
-  }
-}
-
-function splitLineComment(line) {
-  let quote = '', escaped = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote === '"') {
-      if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quote = '';
-    } else if (quote === "'") {
-      if (ch === "'") quote = '';
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '#') return { code: line.slice(0, i), comment: line.slice(i) };
-  }
-  return { code: line, comment: '' };
-}
-
-function stripLineComment(line) {
-  return splitLineComment(line).code;
+  } catch { return { ok: false, error: 'invalid_base_url' }; }
 }
 
 function parseSimpleTomlString(raw) {
@@ -195,22 +148,6 @@ function parseSimpleTomlString(raw) {
 
 function formatTomlKeyPart(part) {
   return /^[A-Za-z0-9_-]+$/.test(part) ? part : JSON.stringify(part);
-}
-
-function splitDottedParts(raw) {
-  const parts = [];
-  let cur = '', quote = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < raw.length) { cur += raw[++i]; continue; }
-      if (ch === quote) quote = ''; else cur += ch;
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '.') { if (cur.trim()) parts.push(cur.trim()); cur = ''; }
-    else cur += ch;
-  }
-  if (cur.trim()) parts.push(cur.trim());
-  return parts;
 }
 
 function advanceTomlDepth(line, state) {
@@ -373,7 +310,7 @@ function findAssignmentSpan(lines, matchFn) {
       const lhs = cleanLine.slice(0, eq).trim();
       const firstVal = cleanLine.slice(eq + 1).trim();
       const chunks = [firstVal];
-      const comment = splitLineComment(lines[i]).comment;
+      const comment = lines[i].slice(cleanLine.length);
       advanceTomlDepth(lines[i], state);
       while (i + 1 < lines.length && (state.mlQuote || state.depth > 0)) {
         i += 1;
@@ -405,9 +342,7 @@ function patchDottedProviderLines(lines, prefixParts, providerId, baseUrl) {
   const prefixText = prefixParts.map(formatTomlKeyPart).join('.');
   const fullKey = (k) => (prefixText ? `${prefixText}.${k}` : k);
   const managedVals = {
-    base_url: JSON.stringify(baseUrl),
-    wire_api: '"responses"',
-    requires_openai_auth: 'true',
+    base_url: JSON.stringify(baseUrl), wire_api: '"responses"', requires_openai_auth: 'true',
   };
   const seen = new Set();
   const out = [];
@@ -425,7 +360,7 @@ function patchDottedProviderLines(lines, prefixParts, providerId, baseUrl) {
     const keyParts = atTop ? parseTopKeyName(line) : null;
     const matchesPrefix = Boolean(keyParts && keyParts.length > prefixParts.length && prefixParts.every((p, idx) => keyParts[idx] === p));
     const subKey = matchesPrefix && keyParts.length === prefixParts.length + 1 ? keyParts[prefixParts.length] : null;
-    const comment = splitLineComment(line).comment;
+    const comment = line.slice(stripLineComment(line).length);
     advanceTomlDepth(line, state);
 
     if (subKey && MANAGED_PROVIDER_KEYS.has(subKey)) {
@@ -578,15 +513,10 @@ export function buildCodexChannelSummary({ codexHome, config, transport, fsMod =
     : '';
   const authMode = transport?.isThirdPartyRelay || authKind === 'api_key' ? 'api_key' : 'oauth';
   return {
-    authMode,
-    activeAuthKind: authKind,
-    model: config?.model || DEFAULT_CODEX_MODEL,
+    authMode, activeAuthKind: authKind, model: config?.model || DEFAULT_CODEX_MODEL,
     reasoningEffort: config?.model_reasoning_effort || DEFAULT_CODEX_EFFORT,
-    providerId: transport?.providerId || 'openai',
-    baseUrl: transport?.baseUrl || '',
-    savedRelayProviderId,
-    savedRelayBaseUrl,
-    hasOauthCredential: hasOauthSlot,
+    providerId: transport?.providerId || 'openai', baseUrl: transport?.baseUrl || '',
+    savedRelayProviderId, savedRelayBaseUrl, hasOauthCredential: hasOauthSlot,
     hasApiKeyCredential: hasApiKeySlot,
   };
 }
@@ -603,10 +533,7 @@ async function cancelInFlightOAuthLogin(codexHome, opts = {}) {
     let killRes = null;
     if (Number.isInteger(active.child?.pid) && active.child.pid > 0) {
       killRes = await killProcessTree(active.child.pid, {
-        platform,
-        spawnFn: opts.spawnFn,
-        killFn: opts.killFn,
-        killGraceMs: 250,
+        platform, spawnFn: opts.spawnFn, killFn: opts.killFn, killGraceMs: 250,
         child: active.child,
       });
     }
@@ -684,10 +611,8 @@ export async function saveCodexConfig(payload = {}, opts = {}) {
 
     const { config } = readCodexConfig({ fsMod, codexHome, env });
     const existingChannel = buildCodexChannelSummary({
-      codexHome,
-      config,
-      transport: classifyCodexTransport(config, { env }),
-      fsMod,
+      codexHome, config,
+      transport: classifyCodexTransport(config, { env }), fsMod,
     });
     if (authMode === 'api_key' && !providerId) {
       const saved = existingChannel.savedRelayProviderId;
@@ -716,10 +641,9 @@ export async function saveCodexConfig(payload = {}, opts = {}) {
       const hasEnvBase = Boolean(String(env?.OPENAI_BASE_URL || '').trim());
       return hasEnvBase
         ? {
-            ok: false,
-            error: 'env_base_url_override',
-            message: 'Environment variable OPENAI_BASE_URL overrides Codex transport to a third-party endpoint; unset it to use official OpenAI.',
-          }
+          ok: false, error: 'env_base_url_override',
+          message: 'Environment variable OPENAI_BASE_URL overrides Codex transport to a third-party endpoint; unset it to use official OpenAI.',
+        }
         : { ok: false, error: 'relay_override_persisted', message: 'Conflicting third-party relay setting persisted in config.toml.' };
     }
 
@@ -755,8 +679,7 @@ export async function saveCodexConfig(payload = {}, opts = {}) {
     invalidateQuotaCacheForHome(codexHome);
     const status = await probeLocalCodexStatus({ ...opts, codexHome, env, includeQuota: false });
     return {
-      ok: true,
-      status,
+      ok: true, status,
       needsOauthLogin: authMode === 'oauth' && classifyAuthFile(authPath, fsMod) !== 'oauth',
     };
   });
@@ -782,11 +705,8 @@ export async function startCodexOAuthLogin(_payload = {}, opts = {}) {
   let child;
   try {
     child = spawnFn(spawnSpec.command, spawnSpec.args, {
-      env: { ...env, CODEX_HOME: codexHome },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: platform !== 'win32',
-      windowsHide: true,
-      ...spawnSpec.spawnOptsPatch,
+      env: { ...env, CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'pipe'],
+      detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch,
     });
   } catch (err) {
     return { ok: false, error: err?.code === 'ENOENT' ? 'binary_missing' : 'login_spawn_failed' };
@@ -874,11 +794,8 @@ export function isCodexPluginInstalled(opts = {}) {
 export function syncCodexPlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
-      pluginName: CODEX_PLUGIN_NAME,
-      pluginFiles: CODEX_PLUGIN_FILES,
-      requiredFiles: REQUIRED_PLUGIN_FILES,
-      executableFiles: EXECUTABLE_PLUGIN_FILES,
-      remove,
+      pluginName: CODEX_PLUGIN_NAME, pluginFiles: CODEX_PLUGIN_FILES, requiredFiles: REQUIRED_PLUGIN_FILES,
+      executableFiles: EXECUTABLE_PLUGIN_FILES, remove,
     },
     opts
   );
@@ -886,9 +803,7 @@ export function syncCodexPlugin({ remove = false } = {}, opts = {}) {
 
 export function reconcileCodexPlugin(studioPrefs = {}, opts = {}) {
   const syncFn = typeof opts.syncCodexFn === 'function' ? opts.syncCodexFn : syncCodexPlugin;
-  if (studioPrefs?.codexPluginEnabled === true) {
-    return syncFn({ remove: false }, opts);
-  }
+  if (studioPrefs?.codexPluginEnabled === true) return syncFn({ remove: false }, opts);
   const targetDir = getPluginTargetDir(CODEX_PLUGIN_NAME, opts);
   if (isCodexPluginInstalled(opts) || fs.existsSync(targetDir)) {
     const removed = syncFn({ remove: true }, opts);
@@ -904,7 +819,7 @@ function readStudioCodexPrefs(fsMod, opts = {}) {
       opts.studioPrefsFile || (opts.stateDir ? path.join(opts.stateDir, 'studio-prefs.json') : STUDIO_PREFS_FILE);
     try {
       if (fsMod.existsSync(prefsFile)) {
-        prefs = JSON.parse(fsMod.readFileSync(prefsFile, 'utf8'));
+        prefs = readJsonSafe(prefsFile, null, fsMod);
       }
     } catch {}
   }
@@ -947,13 +862,8 @@ async function cachedProbeOfficialCodexQuota(opts = {}) {
   const probePromise = (async () => {
     try {
       const res = await probeFn({
-        timeoutMs: opts.timeoutMs ?? 10000,
-        transport,
-        spawnFn: opts.spawnFn,
-        env,
-        codexBin: opts.codexBin,
-        platform: opts.platform,
-        fsImpl: fsMod,
+        timeoutMs: opts.timeoutMs ?? 10000, transport, spawnFn: opts.spawnFn, env,
+        codexBin: opts.codexBin, platform: opts.platform, fsImpl: fsMod,
       });
       if (res && typeof res === 'object') {
         if (quotaHomeGen.get(homeKey)?.gen === gen && quotaCache.get(tKey)?.gen === gen) {
@@ -984,10 +894,7 @@ export function probeLocalCodexStatus(opts = {}) {
   const runVersion = (bin) =>
     String(
       execFn(bin, ['--version'], {
-        encoding: 'utf8',
-        timeout: 2000,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       }) || ''
     ).trim();
 
@@ -1011,28 +918,15 @@ export function probeLocalCodexStatus(opts = {}) {
   const isThirdPartyRelay = Boolean(transport.isThirdPartyRelay);
   const channel = buildCodexChannelSummary({ codexHome, config, transport, fsMod });
 
-  let telemetry = {
-    ok: true, totalRuns: 0, last7dRuns: 0, reviewRuns: 0, execRuns: 0, resumeRuns: 0,
-    totalEstimatedUsd: 0, last7dEstimatedUsd: 0, todayEstimatedUsd: 0, lastRunAt: null, lastModel: null, lastProvider: null,
-  };
+  let telemetry = emptyCodexTelemetry();
   try {
     const tel = summarizeCodexTelemetry({ stateDir, nowMs: opts.nowMs, fsImpl: fsMod });
     if (tel && typeof tel === 'object') telemetry = tel;
   } catch {}
 
   const base = {
-    ok: true,
-    pluginInstalled,
-    pluginEnabled,
-    execEnabled,
-    codexAvailable,
-    codexVersion,
-    configPresent,
-    provider,
-    isThirdPartyRelay,
-    transport,
-    channel,
-    telemetry,
+    ok: true, pluginInstalled, pluginEnabled, execEnabled, codexAvailable, codexVersion,
+    configPresent, provider, isThirdPartyRelay, transport, channel, telemetry,
   };
   if (opts.includeQuota !== true) return base;
   return cachedProbeOfficialCodexQuota({ ...opts, codexHome, transport }).then((officialQuota) => ({
@@ -1047,14 +941,10 @@ export async function handleCodexRpc(action, payload = {}, opts = {}) {
       return syncCodexPlugin(payload, opts);
     case 'codex.status': {
       const status = await probeLocalCodexStatus({
-        ...opts,
-        includeQuota: Boolean(payload?.includeQuota),
+        ...opts, includeQuota: Boolean(payload?.includeQuota),
         forceRefresh: Boolean(payload?.forceRefresh),
       });
-      return {
-        ...status,
-        pluginDir: getPluginTargetDir(CODEX_PLUGIN_NAME, opts),
-      };
+      return { ...status, pluginDir: getPluginTargetDir(CODEX_PLUGIN_NAME, opts) };
     }
     case 'codex.config.save':
       return saveCodexConfig(payload, opts);

@@ -2,6 +2,7 @@
  * AGY Studio Daemon — Local Authenticated IPC Broker & Control Plane for `maga-codex` MCP Jobs.
  * L2 Daemon module: imports only `node:*`, and `core/shared/*` (never `studio/plugin/**`).
  */
+import { clampNonNegInt } from '../../shared/sanitize.mjs';
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -10,14 +11,12 @@ import path from 'node:path';
 import { HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { isPathWithin } from '../../shared/codex-core.mjs';
 import {
-  MAX_CODEX_IPC_LINE_BYTES,
-  isCodexWindowsNamedPipe,
-  resolveCodexMcpIpcPaths,
+  MAX_CODEX_IPC_LINE_BYTES, isCodexWindowsNamedPipe, resolveCodexMcpIpcPaths,
   verifyCodexIpcToken,
 } from '../../shared/codex-ipc.mjs';
 import { inspectWorktreeLease } from '../../shared/codex-lease.mjs';
 import { resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
-import { renameWithWinRetry } from '../../shared/fs-atomic.mjs';
+import { parseJsonRecord, writeAtomicUtf8 } from '../../shared/fs-atomic.mjs';
 
 export const MAX_BROKER_JOBS = 48;
 export const CONTROL_REPLY_TIMEOUT_MS = 6000;
@@ -30,11 +29,6 @@ const VALID_ENGINES = new Set(['warm_app_server', 'fallback_exec']);
 
 let defaultBroker = null;
 let defaultBrokerInitPromise = null;
-
-function clampNonNegInt(val) {
-  const n = Number(val);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
-}
 
 function normalizeUsage(raw) {
   const u = raw && typeof raw === 'object' ? raw : {};
@@ -54,8 +48,7 @@ function normalizeTouchedFiles(raw) {
     const p = typeof item.path === 'string' ? item.path.trim() : '';
     if (!p) continue;
     out.push({
-      path: p.slice(0, 512),
-      inScope: item.inScope !== false,
+      path: p.slice(0, 512), inScope: item.inScope !== false,
       protectedViolation: Boolean(item.protectedViolation),
     });
   }
@@ -90,50 +83,24 @@ export function normalizeJobSnapshot(raw, forcedInstanceId = '') {
   const canSteer = status === 'running' && engine === 'warm_app_server' && Boolean(turnId);
 
   return {
-    instanceId,
-    jobId,
-    kind,
-    mode,
-    status,
-    engine,
+    instanceId, jobId, kind, mode, status, engine,
     cwd: typeof raw.cwd === 'string' ? raw.cwd.trim().slice(0, 1024) : '',
     branch: typeof raw.branch === 'string' ? raw.branch.trim().slice(0, 256) : '',
     model: typeof raw.model === 'string' ? raw.model.trim().slice(0, 128) : '',
     effort: typeof raw.effort === 'string' ? raw.effort.trim().slice(0, 32) : '',
-    threadId,
-    turnId,
-    ephemeral,
-    startedAt,
-    updatedAt,
-    finishedAt,
-    ownedFiles,
-    touchedFiles,
-    scopeClean,
+    threadId, turnId, ephemeral, startedAt, updatedAt, finishedAt, ownedFiles,
+    touchedFiles, scopeClean,
     liveViolationReason: typeof raw.liveViolationReason === 'string' ? raw.liveViolationReason.trim().slice(0, 160) : '',
     lastCommand: typeof raw.lastCommand === 'string' ? raw.lastCommand.trim().slice(0, 500) : '',
-    commandsCount: clampNonNegInt(raw.commandsCount),
-    steerCount: clampNonNegInt(raw.steerCount),
+    commandsCount: clampNonNegInt(raw.commandsCount), steerCount: clampNonNegInt(raw.steerCount),
     lastSteerText: typeof raw.lastSteerText === 'string' ? raw.lastSteerText.trim().slice(0, 160) : '',
-    usage: normalizeUsage(raw.usage),
-    canSteer,
-    canInterrupt,
+    usage: normalizeUsage(raw.usage), canSteer, canInterrupt,
     canOpenTui: !ephemeral && Boolean(threadId) && !canInterrupt,
   };
 }
 
 function writeTokenAtomic0600(tokenPath, token, fsImpl, platform) {
-  fsImpl.mkdirSync(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
-  const tmp = `${tokenPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  try {
-    fsImpl.writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if (platform !== 'win32') {
-      try { fsImpl.chmodSync?.(tmp, 0o600); } catch {}
-    }
-    renameWithWinRetry(tmp, tokenPath, { platform, renameFn: (src, dst) => fsImpl.renameSync(src, dst) });
-  } catch (err) {
-    try { fsImpl.rmSync?.(tmp, { force: true }); } catch {}
-    throw err;
-  }
+  writeAtomicUtf8(tokenPath, `${token}\n`, { fsImpl, platform, mode: 0o600, dirMode: 0o700, enforceMode: true });
 }
 
 function safeUnlinkSocketFile(sockPath, fsImpl) {
@@ -145,17 +112,13 @@ function safeUnlinkSocketFile(sockPath, fsImpl) {
     } else {
       throw new Error(`refusing_to_unlink_non_socket:${sockPath}`);
     }
-  } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
-  }
+  } catch (err) { if (err?.code !== 'ENOENT') throw err; }
 }
 
 function resolveCanonicalDirMaybe(rawPath, fsImpl, platform) {
   const s = typeof rawPath === 'string' ? rawPath.trim() : '';
   if (!s) return '';
-  if (platform === 'win32' || /^[a-z]:[\\/]/i.test(s)) {
-    return path.win32.resolve(s).replace(/\\+$/, '');
-  }
+  if (platform === 'win32' || /^[a-z]:[\\/]/i.test(s)) return path.win32.resolve(s).replace(/\\+$/, '');
   try {
     if (fsImpl.existsSync(s)) {
       return (fsImpl.realpathSync?.(s) || path.resolve(s)).replace(/\/+$/, '') || '/';
@@ -197,11 +160,7 @@ function defaultLaunchCodexTui({ cwd, threadId, platform = process.platform, env
         ? ['/d', '/k', spec.args[spec.args.length - 1]]
         : ['/d', '/k', spec.command, 'resume', threadId];
       const child = spawn(comSpec, args, {
-        cwd,
-        env,
-        detached: true,
-        windowsHide: false,
-        stdio: 'ignore',
+        cwd, env, detached: true, windowsHide: false, stdio: 'ignore',
         ...(spec.usedCmdShim ? { windowsVerbatimArguments: true } : {}),
       });
       child.unref?.();
@@ -211,8 +170,7 @@ function defaultLaunchCodexTui({ cwd, threadId, platform = process.platform, env
     }
   }
   return Promise.resolve({
-    ok: false,
-    error: 'unsupported_platform',
+    ok: false, error: 'unsupported_platform',
     message: `Interactive terminal launch is unsupported on ${platform}.`,
   });
 }
@@ -246,20 +204,13 @@ export async function openCodexTuiStateless(payload = {}, opts = {}) {
   let lease;
   try {
     lease = inspectWorktreeLease(resolvedCwd, {
-      stateDir,
-      homeDir,
-      locksDir: opts.locksDir,
-      platform,
-      fsImpl,
+      stateDir, homeDir, locksDir: opts.locksDir, platform, fsImpl,
       ...(opts.isPidAlive ? { isPidAlive: opts.isPidAlive } : {}),
     });
-  } catch {
-    lease = { active: false };
-  }
+  } catch { lease = { active: false }; }
   if (lease.active) {
     return {
-      ok: false,
-      error: 'worktree_busy',
+      ok: false, error: 'worktree_busy',
       message: 'Active Codex write lease in worktree; wait or interrupt first.',
       ...(lease.holder ? { holder: lease.holder } : {}),
     };
@@ -267,8 +218,7 @@ export async function openCodexTuiStateless(payload = {}, opts = {}) {
 
   if (typeof opts.isThreadBusy === 'function' && opts.isThreadBusy(threadId)) {
     return {
-      ok: false,
-      error: 'turn_active',
+      ok: false, error: 'turn_active',
       message: 'Codex turn is still running on this thread; wait or interrupt first.',
     };
   }
@@ -286,17 +236,9 @@ export async function openCodexTuiStateless(payload = {}, opts = {}) {
 }
 
 export async function initCodexMcpJobsBroker({
-  stateDir = STATE_DIR,
-  homeDir = HOME,
-  locksDir,
-  env = process.env,
-  platform = process.platform,
-  fsImpl = fs,
-  netImpl = net,
-  maxJobs = MAX_BROKER_JOBS,
-  controlTimeoutMs = CONTROL_REPLY_TIMEOUT_MS,
-  launchTerminalFn = null,
-  isPidAlive = null,
+  stateDir = STATE_DIR, homeDir = HOME, locksDir, env = process.env, platform = process.platform,
+  fsImpl = fs, netImpl = net, maxJobs = MAX_BROKER_JOBS, controlTimeoutMs = CONTROL_REPLY_TIMEOUT_MS,
+  launchTerminalFn = null, isPidAlive = null,
 } = {}) {
   const paths = resolveCodexMcpIpcPaths({ stateDir, homeDir, env, platform });
   const ipcToken = crypto.randomBytes(32).toString('hex');
@@ -350,12 +292,8 @@ export async function initCodexMcpJobsBroker({
     for (const [key, job] of jobsMap.entries()) {
       if (job.instanceId === instanceId && (job.status === 'starting' || job.status === 'running')) {
         jobsMap.set(key, {
-          ...job,
-          status: 'cancelled',
-          canSteer: false,
-          canInterrupt: false,
-          canOpenTui: !job.ephemeral && Boolean(job.threadId),
-          finishedAt: job.finishedAt || nowMs,
+          ...job, status: 'cancelled', canSteer: false, canInterrupt: false,
+          canOpenTui: !job.ephemeral && Boolean(job.threadId), finishedAt: job.finishedAt || nowMs,
           updatedAt: nowMs,
         });
       }
@@ -373,14 +311,8 @@ export async function initCodexMcpJobsBroker({
     let buf = '';
 
     const handleFrame = (line) => {
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        socket.destroy();
-        return;
-      }
-      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      const msg = parseJsonRecord(line);
+      if (!msg) {
         socket.destroy();
         return;
       }
@@ -468,16 +400,10 @@ export async function initCodexMcpJobsBroker({
     if (!targetCwd) return false;
     try {
       return inspectWorktreeLease(targetCwd, {
-        stateDir: paths.stateDir,
-        homeDir,
-        locksDir,
-        platform,
-        fsImpl,
+        stateDir: paths.stateDir, homeDir, locksDir, platform, fsImpl,
         ...(isPidAlive ? { isPidAlive } : {}),
       }).active;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
 
   function list(payload = {}) {
@@ -504,12 +430,7 @@ export async function initCodexMcpJobsBroker({
         }
         canOpenTui = !leaseActive;
       }
-      out.push({
-        ...job,
-        canSteer,
-        canInterrupt,
-        canOpenTui,
-      });
+      out.push({ ...job, canSteer, canInterrupt, canOpenTui });
     }
 
     out.sort((a, b) => {
@@ -527,9 +448,7 @@ export async function initCodexMcpJobsBroker({
     const sock = socketsByInstance.get(instanceId);
     if (!sock || sock.destroyed || !sock.writable) {
       return Promise.resolve({
-        ok: false,
-        code: 'instance_not_connected',
-        message: 'Target MCP worker is not connected.',
+        ok: false, code: 'instance_not_connected', message: 'Target MCP worker is not connected.',
       });
     }
     const reqId = `ctl-${++controlSeq}-${crypto.randomBytes(3).toString('hex')}`;
@@ -550,19 +469,26 @@ export async function initCodexMcpJobsBroker({
     });
   }
 
-  async function steer(payload = {}) {
+  function controlTarget(payload) {
     const instanceId = typeof payload?.instanceId === 'string' ? payload.instanceId.trim() : '';
     const jobId = typeof payload?.jobId === 'string' ? payload.jobId.trim() : '';
-    const expectedTurnId = typeof payload?.expectedTurnId === 'string' ? payload.expectedTurnId.trim() : '';
-    const rawText = typeof payload?.text === 'string' ? payload.text : '';
-    const trimmedText = rawText.trim();
-
     if (!INSTANCE_OR_JOB_ID_RE.test(instanceId)) {
       return { ok: false, error: 'invalid_instance_id', message: 'Missing or invalid instanceId.' };
     }
     if (!INSTANCE_OR_JOB_ID_RE.test(jobId)) {
       return { ok: false, error: 'invalid_job_id', message: 'Missing or invalid jobId.' };
     }
+    return { ok: true, instanceId, jobId };
+  }
+
+  async function steer(payload = {}) {
+    const target = controlTarget(payload);
+    if (!target.ok) return target;
+    const { instanceId, jobId } = target;
+    const expectedTurnId = typeof payload?.expectedTurnId === 'string' ? payload.expectedTurnId.trim() : '';
+    const rawText = typeof payload?.text === 'string' ? payload.text : '';
+    const trimmedText = rawText.trim();
+
     if (!expectedTurnId || expectedTurnId.length > 128) {
       return { ok: false, error: 'invalid_turn_id', message: 'Missing or invalid expectedTurnId.' };
     }
@@ -572,15 +498,11 @@ export async function initCodexMcpJobsBroker({
 
     const job = jobsMap.get(`${instanceId}:${jobId}`) || null;
     const reply = await sendControl(instanceId, {
-      cmd: 'steer',
-      jobId,
+      cmd: 'steer', jobId,
       threadId: (typeof payload?.threadId === 'string' && payload.threadId.trim()) || job?.threadId || null,
-      expectedTurnId,
-      text: trimmedText,
+      expectedTurnId, text: trimmedText,
     });
-    if (reply?.ok === true) {
-      return { ok: true, turnId: reply.turnId || expectedTurnId };
-    }
+    if (reply?.ok === true) return { ok: true, turnId: reply.turnId || expectedTurnId };
     return {
       ok: false,
       error: reply?.code || reply?.error || 'steer_failed',
@@ -590,24 +512,17 @@ export async function initCodexMcpJobsBroker({
   }
 
   async function interrupt(payload = {}) {
-    const instanceId = typeof payload?.instanceId === 'string' ? payload.instanceId.trim() : '';
-    const jobId = typeof payload?.jobId === 'string' ? payload.jobId.trim() : '';
+    const target = controlTarget(payload);
+    if (!target.ok) return target;
+    const { instanceId, jobId } = target;
     const reason =
       typeof payload?.reason === 'string' && payload.reason.trim()
         ? payload.reason.trim().slice(0, 120)
         : 'user_interrupt';
 
-    if (!INSTANCE_OR_JOB_ID_RE.test(instanceId)) {
-      return { ok: false, error: 'invalid_instance_id', message: 'Missing or invalid instanceId.' };
-    }
-    if (!INSTANCE_OR_JOB_ID_RE.test(jobId)) {
-      return { ok: false, error: 'invalid_job_id', message: 'Missing or invalid jobId.' };
-    }
 
     const reply = await sendControl(instanceId, { cmd: 'interrupt', jobId, reason });
-    if (reply?.ok === true) {
-      return { ok: true, jobId, status: reply.status || 'interrupted' };
-    }
+    if (reply?.ok === true) return { ok: true, jobId, status: reply.status || 'interrupted' };
     return {
       ok: false,
       error: reply?.code || reply?.error || 'interrupt_failed',
@@ -626,69 +541,49 @@ export async function initCodexMcpJobsBroker({
 
   function openTui(payload = {}, callOpts = {}) {
     return openCodexTuiStateless(payload, {
-      stateDir: paths.stateDir,
-      homeDir,
-      locksDir,
-      env,
-      platform,
-      fsImpl,
-      isPidAlive,
-      launchTerminalFn: callOpts.launchTerminalFn || launchTerminalFn,
-      isThreadBusy,
+      stateDir: paths.stateDir, homeDir, locksDir, env, platform, fsImpl, isPidAlive,
+      launchTerminalFn: callOpts.launchTerminalFn || launchTerminalFn, isThreadBusy,
     });
+  }
+
+  function disconnectClients() {
+    closed = true;
+    for (const [, pending] of pendingControls.entries()) {
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, code: 'broker_closed', message: 'Broker closed.' });
+    }
+    pendingControls.clear();
+    for (const sock of allSockets) {
+      try { sock.destroy(); } catch {}
+    }
+    allSockets.clear();
+    socketsByInstance.clear();
+  }
+
+  function removeIpcFiles() {
+    try { safeUnlinkSocketFile(paths.sockPath, fsImpl); } catch {}
+    try { fsImpl.rmSync?.(paths.tokenPath, { force: true }); } catch {}
   }
 
   function closeSync() {
     if (closed) return;
-    closed = true;
-    for (const [, pending] of pendingControls.entries()) {
-      clearTimeout(pending.timer);
-      pending.resolve({ ok: false, code: 'broker_closed', message: 'Broker closed.' });
-    }
-    pendingControls.clear();
-    for (const sock of allSockets) {
-      try { sock.destroy(); } catch {}
-    }
-    allSockets.clear();
-    socketsByInstance.clear();
+    disconnectClients();
     try { server.close(); } catch {}
-    try { safeUnlinkSocketFile(paths.sockPath, fsImpl); } catch {}
-    try { fsImpl.rmSync?.(paths.tokenPath, { force: true }); } catch {}
+    removeIpcFiles();
   }
 
   async function close() {
     if (closed) return;
-    closed = true;
-    for (const [, pending] of pendingControls.entries()) {
-      clearTimeout(pending.timer);
-      pending.resolve({ ok: false, code: 'broker_closed', message: 'Broker closed.' });
-    }
-    pendingControls.clear();
-    for (const sock of allSockets) {
-      try { sock.destroy(); } catch {}
-    }
-    allSockets.clear();
-    socketsByInstance.clear();
+    disconnectClients();
     await new Promise((resolve) => {
       try {
         server.close(() => resolve());
-      } catch {
-        resolve();
-      }
+      } catch { resolve(); }
     });
-    try { safeUnlinkSocketFile(paths.sockPath, fsImpl); } catch {}
-    try { fsImpl.rmSync?.(paths.tokenPath, { force: true }); } catch {}
+    removeIpcFiles();
   }
 
-  return {
-    paths,
-    list,
-    steer,
-    interrupt,
-    openTui,
-    close,
-    closeSync,
-  };
+  return { paths, list, steer, interrupt, openTui, close, closeSync };
 }
 
 export async function initDefaultCodexMcpJobsBroker(opts = {}) {

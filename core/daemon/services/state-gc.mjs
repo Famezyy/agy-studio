@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { copyPathRecursiveSync } from '../env.mjs';
-import { readJsonSafe, renameWithWinRetry } from '../../shared/fs-atomic.mjs';
+import { readJsonSafe, renameWithWinRetry, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
 
 const def = (name, kind, owner, schema, status = 'active', removeIn) =>
   Object.freeze(removeIn ? { name, kind, owner, schema, status, removeIn } : { name, kind, owner, schema, status });
@@ -67,9 +67,7 @@ function pathOccupied(targetPath, fsImpl) {
   try {
     fsImpl.lstatSync(targetPath);
     return true;
-  } catch (err) {
-    return err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR';
-  }
+  } catch (err) { return err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR'; }
 }
 
 function resolveArchiveDestination(dayDir, name, ts, fsImpl) {
@@ -89,29 +87,11 @@ function moveEntryReversibly(from, to, fsImpl) {
     renameWithWinRetry(from, to, { renameFn: (src, dst) => fsImpl.renameSync(src, dst) });
   } catch (err) {
     if (err?.code !== 'EXDEV') throw err;
-    try {
-      copyPathRecursiveSync(from, to, { force: false, fsImpl });
-    } catch (copyErr) {
-      try {
-        fsImpl.rmSync(to, { recursive: true, force: true });
-      } catch {}
+    try { copyPathRecursiveSync(from, to, { force: false, fsImpl }); } catch (copyErr) {
+      try { fsImpl.rmSync(to, { recursive: true, force: true }); } catch {}
       throw copyErr;
     }
     fsImpl.rmSync(from, { recursive: true, force: true });
-  }
-}
-
-function writeJsonAtomicWithFs(filePath, obj, fsImpl) {
-  fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  try {
-    fsImpl.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    renameWithWinRetry(tmp, filePath, { renameFn: (src, dst) => fsImpl.renameSync(src, dst) });
-  } catch (err) {
-    try {
-      fsImpl.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
   }
 }
 
@@ -124,22 +104,16 @@ export function runReversibleStartupStateGc({ stateDir, now = Date.now(), fsImpl
   const skipped = [];
   const errors = [];
 
-  if (typeof stateDir !== 'string' || !stateDir.trim()) {
-    return { ok: true, archived, skipped, errors };
-  }
+  if (typeof stateDir !== 'string' || !stateDir.trim()) return { ok: true, archived, skipped, errors };
 
   let rootStat;
-  try {
-    rootStat = fsImpl.statSync(stateDir);
-  } catch (err) {
+  try { rootStat = fsImpl.statSync(stateDir); } catch (err) {
     if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
       errors.push({ name: '.', code: err?.code || 'ERR', message: String(err?.message || err) });
     }
     return { ok: true, archived, skipped, errors };
   }
-  if (!rootStat.isDirectory()) {
-    return { ok: true, archived, skipped, errors };
-  }
+  if (!rootStat.isDirectory()) return { ok: true, archived, skipped, errors };
 
   const ts = now != null && Number.isFinite(Number(now)) ? Math.floor(Number(now)) : Date.now();
   const isoNow = new Date(ts).toISOString();
@@ -151,9 +125,7 @@ export function runReversibleStartupStateGc({ stateDir, now = Date.now(), fsImpl
 
   for (const item of RETIRED_ENTRIES) {
     const from = path.join(stateDir, item.name);
-    try {
-      fsImpl.lstatSync(from);
-    } catch (err) {
+    try { fsImpl.lstatSync(from); } catch (err) {
       if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
         skipped.push(item.name);
       } else {
@@ -185,10 +157,10 @@ export function runReversibleStartupStateGc({ stateDir, now = Date.now(), fsImpl
     try {
       const existing = readJsonSafe(manifestPath, null, fsImpl);
       const prevEntries = Array.isArray(existing?.entries) ? existing.entries : [];
-      writeJsonAtomicWithFs(
+      writeJsonAtomic(
         manifestPath,
         { schema: 1, updatedAt: isoNow, entries: [...prevEntries, ...manifestAdditions] },
-        fsImpl
+        { fsImpl }
       );
     } catch (err) {
       errors.push({ name: 'manifest.json', code: err?.code || 'ERR', message: String(err?.message || err) });

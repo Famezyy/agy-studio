@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../env.mjs';
+import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeJsonAtomic } from '../env.mjs';
 import { getAntigravityAppFingerprint } from '../../install/app-fingerprint.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from '../../../studio/host/contracts.mjs';
 
@@ -44,7 +44,7 @@ function readOptionsObj(optionsFile) {
 
 function writeOptionsObj(optionsFile, next) {
   fs.mkdirSync(path.dirname(optionsFile), { recursive: true });
-  writeAtomicUtf8(optionsFile, `${JSON.stringify(next, null, 2)}\n`);
+  writeJsonAtomic(optionsFile, next);
 }
 
 export function readDaemonControlState(optionsFile = DAEMON_OPTIONS_FILE) {

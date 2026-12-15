@@ -133,17 +133,13 @@ export function estimateNextCronRemainingSec(expr, nowMs = Date.now()) {
         ? true
         : domWild
           ? dowSet.has(dow)
-          : dowWild
-            ? domSet.has(dom)
-            : domSet.has(dom) || dowSet.has(dow);
+          : dowWild ? domSet.has(dom) : domSet.has(dom) || dowSet.has(dow);
     if (!dayMatches) continue;
     for (const h of hours) {
       for (const m of mins) {
         if (dayOffset === 0 && h * 60 + m <= curMinOfDay) continue;
         const candMs = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), h, m, 0, 0).getTime();
-        if (candMs > baseMs) {
-          return Math.max(1, Math.ceil((candMs - baseMs) / 1000));
-        }
+        if (candMs > baseMs) return Math.max(1, Math.ceil((candMs - baseMs) / 1000));
       }
     }
   }
@@ -165,9 +161,7 @@ function readStepCreatedEpochSec(metadataBuf) {
     const tsSub = parseProto(tsRaw);
     const sec = Number(tsSub.get(1) || 0);
     return Number.isFinite(sec) && sec > 0 ? sec : 0;
-  } catch {
-    return 0;
-  }
+  } catch { return 0; }
 }
 
 function escapeRegExpStr(s) {
@@ -182,9 +176,7 @@ function findLatestTaskFireEpochSec(db, hasMetadataCol, cid, stepIdx, sysCache) 
       sysCache.rows = db
         .prepare('SELECT metadata, step_payload FROM steps WHERE step_type = 101 ORDER BY idx DESC LIMIT 40')
         .all();
-    } catch {
-      sysCache.rows = [];
-    }
+    } catch { sysCache.rows = []; }
   }
   if (!sysCache.rows || sysCache.rows.length === 0) return 0;
   const idxNum = Number(stepIdx);
@@ -203,14 +195,8 @@ function findLatestTaskFireEpochSec(db, hasMetadataCol, cid, stepIdx, sysCache) 
 }
 
 export function resolveScheduleRemainingSec({
-  db = null,
-  hasMetadataCol = false,
-  stepIdx = 0,
-  metadata = null,
-  sched = null,
-  cid = '',
-  nowMs = Date.now(),
-  sysCache = { loaded: false, rows: [] },
+  db = null, hasMetadataCol = false, stepIdx = 0, metadata = null, sched = null,
+  cid = '', nowMs = Date.now(), sysCache = { loaded: false, rows: [] },
 } = {}) {
   if (!sched || !(Number(sched.waitSec) > 0)) return 0;
   const waitSec = Number(sched.waitSec);
@@ -252,37 +238,20 @@ export function normalizeScheduleArgs(rawArgs) {
   for (const [k, v] of Object.entries(rawArgs)) {
     lowered[String(k || '').toLowerCase()] = v;
   }
-  const cleanStr = (v) => {
-    if (v === undefined || v === null) return '';
-    let s = String(v).trim();
-    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-      try {
-        s = JSON.parse(s);
-      } catch {
-        s = s.slice(1, -1);
-      }
-    }
-    return String(s || '').trim();
-  };
   const durRaw = lowered.durationseconds;
-  const durNum = Number(cleanStr(durRaw));
+  const durNum = Number(cleanQuotedString(durRaw));
   const durationSeconds = Number.isFinite(durNum) && durNum > 0 ? Math.round(durNum) : 0;
-  const cronExpression = cleanStr(lowered.cronexpression);
-  const timerCondition = cleanStr(lowered.timercondition).toLowerCase();
-  const exactTiming = lowered.exacttiming === true || cleanStr(lowered.exacttiming).toLowerCase() === 'true';
-  const isDaemon = lowered.isdaemon === true || cleanStr(lowered.isdaemon).toLowerCase() === 'true';
-  const promptPreview = sanitizeInlineText(cleanStr(lowered.prompt), 120);
+  const cronExpression = cleanQuotedString(lowered.cronexpression);
+  const timerCondition = cleanQuotedString(lowered.timercondition).toLowerCase();
+  const exactTiming = lowered.exacttiming === true || cleanQuotedString(lowered.exacttiming).toLowerCase() === 'true';
+  const isDaemon = lowered.isdaemon === true || cleanQuotedString(lowered.isdaemon).toLowerCase() === 'true';
+  const promptPreview = sanitizeInlineText(cleanQuotedString(lowered.prompt), 120);
   const cronIntervalSec = cronExpression ? estimateCronIntervalSec(cronExpression) : 0;
   const waitSec = durationSeconds > 0 ? durationSeconds : cronIntervalSec;
   if (waitSec <= 0) return null;
   return {
-    kind: durationSeconds > 0 ? 'timer' : 'cron',
-    waitSec,
-    timerCondition,
-    cronExpression,
-    exactTiming,
-    isDaemon,
-    promptPreview,
+    kind: durationSeconds > 0 ? 'timer' : 'cron', waitSec, timerCondition, cronExpression,
+    exactTiming, isDaemon, promptPreview,
   };
 }
 
@@ -302,9 +271,7 @@ export function parseScheduleStepPayload(buf) {
     let argsObj = null;
     const rawArgsStr = readUtf8(f4.get(3)).trim();
     if (rawArgsStr) {
-      try {
-        argsObj = JSON.parse(rawArgsStr);
-      } catch {}
+      try { argsObj = JSON.parse(rawArgsStr); } catch {}
     }
     if (!argsObj) {
       const fallbackArgs = {};
@@ -321,9 +288,7 @@ export function parseScheduleStepPayload(buf) {
       if (Object.keys(fallbackArgs).length > 0) argsObj = fallbackArgs;
     }
     return normalizeScheduleArgs(argsObj);
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function parseGenMetadataContextRow(data) {
@@ -341,9 +306,7 @@ export function parseGenMetadataContextRow(data) {
     const cacheRead = usage.get(5) || 0;
     const maxCtx = ctxWin.get(4) || 0;
     return { inTok, cacheRead, ctx: inTok + cacheRead, maxCtx };
-  } catch {
-    return { inTok: 0, cacheRead: 0, ctx: 0, maxCtx: 0 };
-  }
+  } catch { return { inTok: 0, cacheRead: 0, ctx: 0, maxCtx: 0 }; }
 }
 
 /**
@@ -361,9 +324,7 @@ export function extractPlannerResponseTextFromStepPayload(stepPayloadBuf) {
     const modified = readUtf8(pr.get(8));
     if (modified) return modified;
     return readUtf8(pr.get(1));
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 function parseArgsJson(rawStr) {
@@ -372,9 +333,7 @@ function parseArgsJson(rawStr) {
   try {
     const parsed = JSON.parse(s);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function extractToolFromSubFields(toolBytes) {
@@ -451,11 +410,7 @@ function cleanQuotedString(v) {
   if (v === undefined || v === null) return '';
   let s = String(v).trim();
   if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      s = JSON.parse(s);
-    } catch {
-      s = s.slice(1, -1);
-    }
+    try { s = JSON.parse(s); } catch { s = s.slice(1, -1); }
   }
   return String(s || '').trim();
 }
@@ -486,9 +441,7 @@ function withStepsTable(cid, opts, requireCols, fn) {
       }
       return fn(db);
     });
-  } catch {
-    return -1;
-  }
+  } catch { return -1; }
 }
 
 /**
@@ -626,11 +579,12 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
       const sysCache = { loaded: false, rows: [] };
       const hasMetadataCol = cols.has('metadata');
 
+      const blocked = (row, reason) => ({
+        quiet: false, reason, blockingStepIdx: row.idx, activeCount, checkpointCount,
+      });
       for (const row of rows) {
         const status = Number(row.status ?? 0);
-        if (status === 8) {
-          return { quiet: false, reason: 'waiting_approval', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
+        if (status === 8) return blocked(row, 'waiting_approval');
         const stepType = Number(row.step_type ?? 0);
         const { toolName, argsObj } = extractToolCallFromStep(row.metadata, row.step_payload);
         const toolLower = String(toolName || '').trim().toLowerCase();
@@ -639,56 +593,34 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
           const rawDaemon = getArgIgnoreCase(argsObj, 'isdaemon');
           const isDaemon = rawDaemon === true || cleanQuotedString(rawDaemon).toLowerCase() === 'true';
           if (isDaemon) continue;
-          return { quiet: false, reason: 'running_command', blockingStepIdx: row.idx, activeCount, checkpointCount };
+          return blocked(row, 'running_command');
         }
 
         if (toolLower === 'schedule') {
           const sched = normalizeScheduleArgs(argsObj);
-          if (!sched) {
-            return { quiet: false, reason: 'active_unknown_step', blockingStepIdx: row.idx, activeCount, checkpointCount };
-          }
+          if (!sched) return blocked(row, 'active_unknown_step');
           if (sched.timerCondition && sched.timerCondition !== 'never') {
-            return { quiet: false, reason: 'conditioned_timer', blockingStepIdx: row.idx, activeCount, checkpointCount };
+            return blocked(row, 'conditioned_timer');
           }
-          if (sched.waitSec < minWaitSec) {
-            return { quiet: false, reason: 'short_timer', blockingStepIdx: row.idx, activeCount, checkpointCount };
-          }
+          if (sched.waitSec < minWaitSec) return blocked(row, 'short_timer');
           const remainingSec = resolveScheduleRemainingSec({
-            db,
-            hasMetadataCol,
-            stepIdx: row.idx,
-            metadata: row.metadata,
-            sched,
-            cid: safeCid,
-            nowMs,
-            sysCache,
+            db, hasMetadataCol, stepIdx: row.idx, metadata: row.metadata, sched, cid: safeCid,
+            nowMs, sysCache,
           });
           const minRem = computeMinEffectiveWaitSec(sched.waitSec, minWaitSec);
           if (remainingSec < minRem) {
-            return {
-              quiet: false,
-              reason: sched.kind === 'cron' ? 'cron_imminent' : 'short_timer',
-              blockingStepIdx: row.idx,
-              activeCount,
-              checkpointCount,
-            };
+            return blocked(row, sched.kind === 'cron' ? 'cron_imminent' : 'short_timer');
           }
           continue;
         }
 
-        if (stepType === 15) {
-          return { quiet: false, reason: 'planner_running', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
+        if (stepType === 15) return blocked(row, 'planner_running');
         if (stepType === 127 || SUBAGENT_BLOCK_TOOLS.has(toolLower)) {
-          return { quiet: false, reason: 'active_subagent', blockingStepIdx: row.idx, activeCount, checkpointCount };
+          return blocked(row, 'active_subagent');
         }
-        if (toolLower === 'ask_question') {
-          return { quiet: false, reason: 'waiting_question', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        if (toolLower === 'exit_plan_mode') {
-          return { quiet: false, reason: 'waiting_plan_approval', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        return { quiet: false, reason: 'active_unknown_step', blockingStepIdx: row.idx, activeCount, checkpointCount };
+        if (toolLower === 'ask_question') return blocked(row, 'waiting_question');
+        if (toolLower === 'exit_plan_mode') return blocked(row, 'waiting_plan_approval');
+        return blocked(row, 'active_unknown_step');
       }
 
       return null;
@@ -714,10 +646,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
         if (!cols.has('conversation_id') || !cols.has('status')) return null;
 
-        const ownSelect = [
-          'status',
-          cols.has('killed') ? 'killed' : '0 AS killed',
-        ].join(', ');
+        const ownSelect = [ 'status', cols.has('killed') ? 'killed' : '0 AS killed' ].join(', ');
         const ownRow = db
           .prepare(`SELECT ${ownSelect} FROM conversation_summaries WHERE conversation_id = ?`)
           .get(safeCid);
@@ -741,10 +670,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
           const runningChildren = Number(childRow?.cnt || 0);
           if (runningChildren > 0) {
             return {
-              quiet: false,
-              reason: 'active_child_conversation',
-              runningChildren,
-              activeCount,
+              quiet: false, reason: 'active_child_conversation', runningChildren, activeCount,
               checkpointCount,
             };
           }

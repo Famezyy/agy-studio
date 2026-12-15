@@ -8,97 +8,54 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  GIT_WORKFLOW_EVENTS_FILE,
-  GIT_WORKFLOW_POLICY_FILE,
-  NATIVE_PROJECTS_DIR,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  GIT_WORKFLOW_EVENTS_FILE, GIT_WORKFLOW_POLICY_FILE, NATIVE_PROJECTS_DIR,
+  readJsonOrFallback, writeJsonAtomic,
 } from '../env.mjs';
 import {
-  buildPinnedHooksJsonForPlugin,
-  extractPluginHookNodeBin,
-  isPluginInstalled,
-  syncManagedPlugin,
-  verifyPluginHookNodeRuntime,
+  buildPinnedHooksJsonForPlugin, extractPluginHookNodeBin, isPluginInstalled,
+  syncManagedPlugin, verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import { resolveLocalProjectDir } from '../projects.mjs';
 import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../worktrees.mjs';
 import {
-  hasValidLocalGuardrail,
-  readWorkflowPolicy,
-  resolveEffectiveProjectPolicy,
+  hasValidLocalGuardrail, readWorkflowPolicy, resolveEffectiveProjectPolicy,
 } from '../../shared/git-workflow-core.mjs';
 import {
-  VALID_WORKFLOW_MODES,
-  findMatchingProjectEntry,
-  resolveProjectGates,
-  resolveProjectMode,
-  sanitizeExcludeList,
-  sanitizeLocalOnlyPaths,
-  sanitizeProjectGates,
+  VALID_WORKFLOW_MODES, findMatchingProjectEntry, resolveProjectGates, resolveProjectMode,
+  sanitizeExcludeList, sanitizeLocalOnlyPaths, sanitizeProjectGates,
 } from '../../shared/repo-profile.mjs';
-import { writeFileAtomicAsync } from '../../shared/fs-atomic.mjs';
+import { writeJsonAtomicAsync } from '../../shared/fs-atomic.mjs';
 import {
-  findGitRootsNoSpawn,
-  inspectGitMarkerNoSpawn,
-  invalidateCommonGitDirCache,
-  normalizePolicyKey,
-  resolveCommonGitDirAsync,
-  withFileLock,
-  withFileLockAsync,
+  findGitRootsNoSpawn, inspectGitMarkerNoSpawn, invalidateCommonGitDirCache,
+  normalizePolicyKey, resolveCommonGitDirAsync, withFileLock, withFileLockAsync,
 } from '../../shared/git-paths.mjs';
 
 const PLUGIN_NAME = 'maga-git-workflow';
 export const GIT_WORKFLOW_PLUGIN_FILES = Object.freeze([
-  'plugin.json',
-  'hooks.json',
-  'rules/AGENTS.md',
-  'skills/git-workflow/SKILL.md',
-  'skills/project-governance/SKILL.md',
-  'hooks/git-guard.mjs',
-  'lib/shell-parser.mjs',
-  'lib/worktree-core.mjs',
-  'lib/repo-profile.mjs',
-  'lib/core.gen.mjs',
-  'lib/secret-scanner.mjs',
-  'lib/t0-guards.mjs',
-  'bin/wt.mjs',
+  'plugin.json', 'hooks.json', 'rules/AGENTS.md', 'skills/git-workflow/SKILL.md',
+  'skills/project-governance/SKILL.md', 'hooks/git-guard.mjs', 'lib/shell-parser.mjs',
+  'lib/worktree-core.mjs', 'lib/repo-profile.mjs', 'lib/core.gen.mjs', 'lib/secret-scanner.mjs',
+  'lib/t0-guards.mjs', 'bin/wt.mjs',
 ]);
 const REQUIRED_PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'hooks/git-guard.mjs',
-  'lib/shell-parser.mjs',
-  'lib/worktree-core.mjs',
-  'lib/repo-profile.mjs',
-  'lib/core.gen.mjs',
-  'lib/secret-scanner.mjs',
-  'lib/t0-guards.mjs',
-  'bin/wt.mjs',
+  'plugin.json', 'hooks.json', 'hooks/git-guard.mjs', 'lib/shell-parser.mjs',
+  'lib/worktree-core.mjs', 'lib/repo-profile.mjs', 'lib/core.gen.mjs', 'lib/secret-scanner.mjs',
+  'lib/t0-guards.mjs', 'bin/wt.mjs',
 ];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs']);
 const LOCK_STALE_MS = 5000;
 
 export const GIT_WORKFLOW_ACTIONS = new Set([
-  'git.policy.get',
-  'git.policy.set',
-  'git.plugin.sync',
-  'git.repo.init',
+  'git.policy.get', 'git.policy.set', 'git.plugin.sync', 'git.repo.init',
 ]);
 
 function withPolicyLock(policyFile, fn, { maxWaitMs = 400 } = {}) {
-  return withFileLock(policyFile, fn, {
-    maxWaitMs,
-    staleMs: LOCK_STALE_MS,
-    busyError: 'policy_locked',
-  });
+  return withFileLock(policyFile, fn, { maxWaitMs, staleMs: LOCK_STALE_MS, busyError: 'policy_locked' });
 }
 
 function withPolicyLockAsync(policyFile, asyncFn, { maxWaitMs = 400 } = {}) {
   return withFileLockAsync(policyFile, asyncFn, {
-    maxWaitMs,
-    staleMs: LOCK_STALE_MS,
-    busyError: 'policy_locked',
+    maxWaitMs, staleMs: LOCK_STALE_MS, busyError: 'policy_locked',
   });
 }
 
@@ -133,10 +90,8 @@ export function verifyGitWorkflowHookNodeRuntime(opts = {}) {
 export function syncGitWorkflowPlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
-      pluginName: PLUGIN_NAME,
-      pluginFiles: GIT_WORKFLOW_PLUGIN_FILES,
-      requiredFiles: REQUIRED_PLUGIN_FILES,
-      executableFiles: EXECUTABLE_PLUGIN_FILES,
+      pluginName: PLUGIN_NAME, pluginFiles: GIT_WORKFLOW_PLUGIN_FILES,
+      requiredFiles: REQUIRED_PLUGIN_FILES, executableFiles: EXECUTABLE_PLUGIN_FILES,
       remove,
     },
     opts
@@ -163,8 +118,7 @@ function normalizeProjectPolicyEntry(key, val) {
   const gates = resolveProjectGates(val, mode);
   const overrideReason = normalizeOverrideReason(val.overrideReason, gates.review);
   return {
-    mode,
-    gates,
+    mode, gates,
     displayRoot: typeof val.displayRoot === 'string' ? val.displayRoot : '',
     commonDir: typeof val.commonDir === 'string' ? val.commonDir : key,
     ...(Array.isArray(val.protectedBranches) ? { protectedBranches: val.protectedBranches.filter(Boolean) } : {}),
@@ -182,7 +136,7 @@ function normalizeOverrideReason(value, review) {
   return (review === 'semi' ? reason.replace(/^evolution:\s*/i, '') : reason).slice(0, 200);
 }
 
-function buildNormalizedPolicyDoc(current, next) {
+function buildNormalizedPolicyDoc(next) {
   const cleanProjects = {};
   for (const [k, v] of Object.entries(next.projects || {})) {
     const normalized = normalizeProjectPolicyEntry(k, v);
@@ -192,17 +146,14 @@ function buildNormalizedPolicyDoc(current, next) {
     schema: 1,
     defaultMode: VALID_WORKFLOW_MODES.includes(next.defaultMode) ? next.defaultMode : 'observe',
     blockForcePushProtected: next.blockForcePushProtected !== false,
-    blockPushTags: next.blockPushTags === true,
-    projects: cleanProjects,
+    blockPushTags: next.blockPushTags === true, projects: cleanProjects,
   };
 }
 
 function clonePolicyForMutation(current) {
   return {
-    schema: 1,
-    defaultMode: current.defaultMode,
-    blockForcePushProtected: current.blockForcePushProtected,
-    blockPushTags: current.blockPushTags,
+    schema: 1, defaultMode: current.defaultMode,
+    blockForcePushProtected: current.blockForcePushProtected, blockPushTags: current.blockPushTags,
     projects: { ...(current.projects || {}) },
   };
 }
@@ -216,8 +167,8 @@ export function saveGitWorkflowPolicyMutation(mutator, opts = {}) {
       const current = loadGitWorkflowPolicy(opts);
       const cloned = clonePolicyForMutation(current);
       const next = mutator(cloned) || cloned;
-      const finalDoc = buildNormalizedPolicyDoc(current, next);
-      writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
+      const finalDoc = buildNormalizedPolicyDoc(next);
+      writeJsonAtomic(policyFile, finalDoc);
       return finalDoc;
     },
     { maxWaitMs }
@@ -233,11 +184,8 @@ export async function saveGitWorkflowPolicyMutationAsync(mutator, opts = {}) {
       const current = loadGitWorkflowPolicy(opts);
       const cloned = clonePolicyForMutation(current);
       const next = (await mutator(cloned)) || cloned;
-      const finalDoc = buildNormalizedPolicyDoc(current, next);
-      await writeFileAtomicAsync(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`, {
-        followSymlink: true,
-        preserveMode: true,
-      });
+      const finalDoc = buildNormalizedPolicyDoc(next);
+      await writeJsonAtomicAsync(policyFile, finalDoc, { followSymlink: true, preserveMode: true });
       return finalDoc;
     },
     { maxWaitMs }
@@ -253,9 +201,7 @@ export function findStalePolicyProjects(policy) {
     const rootExists = Boolean(entry?.displayRoot && fs.existsSync(entry.displayRoot));
     if (!commonExists && !keyExists && !rootExists) {
       stale.push({
-        commonDirKey: key,
-        displayRoot: entry?.displayRoot || key,
-        mode: entry?.mode || 'observe',
+        commonDirKey: key, displayRoot: entry?.displayRoot || key, mode: entry?.mode || 'observe',
       });
     }
   }
@@ -275,13 +221,9 @@ export function readRecentGuardEvents(opts = {}) {
     .slice(-10)
     .reverse()
     .map((ev) => ({
-      ts: Number(ev.ts || 0),
-      cid: String(ev.cid || ''),
-      repo: String(ev.repo || ''),
-      repoName: ev.repo ? path.basename(ev.repo) : '',
-      mode: String(ev.mode || 'observe'),
-      tool: String(ev.tool || ''),
-      reason: String(ev.reason || ''),
+      ts: Number(ev.ts || 0), cid: String(ev.cid || ''), repo: String(ev.repo || ''),
+      repoName: ev.repo ? path.basename(ev.repo) : '', mode: String(ev.mode || 'observe'),
+      tool: String(ev.tool || ''), reason: String(ev.reason || ''),
     }));
   return { denyCount24h, totalStored: all.length, recentEvents };
 }
@@ -300,11 +242,8 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
     return {
       gitState: 'ready',
       mode: localGuardrailActive ? 'worktree-only' : eff.mode,
-      source: localGuardrailActive ? 'local-guardrail' : eff.source,
-      localGuardrailActive,
-      commonDirKey: gitCtx.commonDirKey,
-      mainRoot,
-      gates: resolveProjectGates(eff.entry, eff.mode),
+      source: localGuardrailActive ? 'local-guardrail' : eff.source, localGuardrailActive,
+      commonDirKey: gitCtx.commonDirKey, mainRoot, gates: resolveProjectGates(eff.entry, eff.mode),
     };
   }
 
@@ -312,25 +251,17 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
   const { entry, source } = findMatchingProjectEntry(policy.projects, { mainRoot });
   if (localGuardrailActive) {
     return {
-      gitState: 'ready',
-      mode: 'worktree-only',
-      source: 'local-guardrail',
-      localGuardrailActive,
+      gitState: 'ready', mode: 'worktree-only', source: 'local-guardrail', localGuardrailActive,
       commonDirKey: entry?.commonDir ? normalizePolicyKey(entry.commonDir) : dirKey,
-      mainRoot,
-      gates: resolveProjectGates(entry),
+      mainRoot, gates: resolveProjectGates(entry),
     };
   }
 
   const gitState = fsInspect.state === 'corrupt' || entry ? 'unknown' : 'none';
   return {
-    gitState,
-    mode: entry?.mode || 'observe',
+    gitState, mode: entry?.mode || 'observe',
     source: gitState === 'unknown' && source === 'default' ? 'unknown' : source,
-    localGuardrailActive,
-    dirKey,
-    mainRoot,
-    gates: resolveProjectGates(entry),
+    localGuardrailActive, dirKey, mainRoot, gates: resolveProjectGates(entry),
   };
 }
 
@@ -357,14 +288,11 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
     const gates = resolveProjectGates(eff.entry, eff.mode);
     projectsSummary.push({
       id: gitCtx.commonDirKey,
-      name: path.basename(gitCtx.mainRoot) || gitCtx.mainRoot,
-      dirPath: gitCtx.mainRoot,
+      name: path.basename(gitCtx.mainRoot) || gitCtx.mainRoot, dirPath: gitCtx.mainRoot,
       commonDir: gitCtx.commonDir,
       mode: localGuardrailActive ? 'worktree-only' : eff.mode,
       source: localGuardrailActive ? 'local-guardrail' : eff.source,
-      overrideMode: overrideEntry?.mode || '',
-      gates,
-      remoteKill: gates.remoteKill,
+      overrideMode: overrideEntry?.mode || '', gates, remoteKill: gates.remoteKill,
       localGuardrailActive,
       protectedBranches: Array.from(eff.protectedBranches),
     });
@@ -377,28 +305,18 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
     if (isStale) continue;
     projectsSummary.push({
       id: key,
-      name: path.basename(entry.displayRoot || key) || key,
-      dirPath: entry.displayRoot || key,
-      commonDir: entry.commonDir || key,
-      mode: entry.mode,
-      source: 'project',
-      overrideMode: entry.mode,
-      gates: entry.gates,
-      remoteKill: entry.gates.remoteKill,
+      name: path.basename(entry.displayRoot || key) || key, dirPath: entry.displayRoot || key,
+      commonDir: entry.commonDir || key, mode: entry.mode, source: 'project',
+      overrideMode: entry.mode, gates: entry.gates, remoteKill: entry.gates.remoteKill,
       localGuardrailActive: false,
       protectedBranches: Array.isArray(entry.protectedBranches) ? entry.protectedBranches : ['main', 'master'],
     });
   }
 
   return {
-    ok: true,
-    pluginInstalled,
-    hookNode,
+    ok: true, pluginInstalled, hookNode,
     guardActive: Boolean(pluginInstalled && hookNode?.ok && hookNode?.pinned !== false),
-    policy,
-    projectsSummary,
-    staleProjects,
-    recentEvents: eventsMeta.recentEvents,
+    policy, projectsSummary, staleProjects, recentEvents: eventsMeta.recentEvents,
     denyCount24h: eventsMeta.denyCount24h,
   };
 }
@@ -480,10 +398,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
           const nextGates = { ...gates, ...gatesPatch };
           const overrideReason = typeof payload.overrideReason === 'string' ? payload.overrideReason : prevEntry?.overrideReason;
           draft.projects[gitCtx.commonDirKey] = {
-            ...prevEntry,
-            mode,
-            gates: nextGates,
-            displayRoot: gitCtx.mainRoot,
+            ...prevEntry, mode, gates: nextGates, displayRoot: gitCtx.mainRoot,
             commonDir: gitCtx.commonDir,
             localOnlyPaths: Array.isArray(payload.localOnlyPaths) ? payload.localOnlyPaths : prevEntry?.localOnlyPaths,
             sanitizeExclude: Array.isArray(payload.sanitizeExclude) ? payload.sanitizeExclude : prevEntry?.sanitizeExclude,
@@ -498,11 +413,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
   );
 
   if (!lockRes?.ok) {
-    return {
-      ok: false,
-      error: lockRes?.error || 'policy_locked',
-      retryable: lockRes?.retryable !== false,
-    };
+    return { ok: false, error: lockRes?.error || 'policy_locked', retryable: lockRes?.retryable !== false };
   }
 
   return getGitWorkflowStatus(payload, opts);
@@ -538,21 +449,14 @@ export async function initProjectGit(payload = {}, opts = {}) {
       ? (args) => opts.execGitSync(auth.absProj, args)
       : (args) =>
           execFileSync('git', args, {
-            cwd: auth.absProj,
-            encoding: 'utf8',
-            windowsHide: true,
-            timeout: 5000,
+            cwd: auth.absProj, encoding: 'utf8', windowsHide: true, timeout: 5000,
             stdio: ['ignore', 'pipe', 'pipe'],
           });
 
   const fsInspect = inspectGitMarkerNoSpawn(auth.absProj, { stopAtHome: true, homeDir: opts.homeDir });
-  if (fsInspect.state !== 'none') {
-    return { ok: false, error: 'already_git' };
-  }
+  if (fsInspect.state !== 'none') return { ok: false, error: 'already_git' };
 
-  try {
-    execGit(['init', '-b', 'main']);
-  } catch {
+  try { execGit(['init', '-b', 'main']); } catch {
     try {
       execGit(['init']);
       execGit(['symbolic-ref', 'HEAD', 'refs/heads/main']);
@@ -563,17 +467,13 @@ export async function initProjectGit(payload = {}, opts = {}) {
   invalidateCommonGitDirCache(auth.absProj);
 
   const gitCtx = findGitRootsNoSpawn(auth.absProj, { stopAtHome: true, homeDir: opts.homeDir }) || (await resolveCommonGitDirAsync(auth.absProj));
-  if (!gitCtx) {
-    return { ok: false, error: 'git_init_failed' };
-  }
+  if (!gitCtx) return { ok: false, error: 'git_init_failed' };
 
   let hasCommit = false;
   try {
     execGit(['rev-parse', '--verify', 'HEAD']);
     hasCommit = true;
-  } catch {
-    hasCommit = false;
-  }
+  } catch { hasCommit = false; }
 
   let appliedMode = requestedMode;
   let downgradedFromWorktree = false;
@@ -603,17 +503,11 @@ export async function initProjectGit(payload = {}, opts = {}) {
     },
     { ...opts, allowUnregistered: true }
   );
-  if (!setRes?.ok) {
-    return setRes || { ok: false, error: 'policy_apply_failed' };
-  }
+  if (!setRes?.ok) return setRes || { ok: false, error: 'policy_apply_failed' };
 
   const workflowPolicy = await getProjectWorkflowPolicyBadgeAsync(auth.absProj, opts);
   return {
-    ok: true,
-    initialized: true,
-    appliedMode,
-    downgradedFromWorktree,
-    downgradeReason,
+    ok: true, initialized: true, appliedMode, downgradedFromWorktree, downgradeReason,
     workflowPolicy,
   };
 }

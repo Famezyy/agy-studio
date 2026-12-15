@@ -29,3 +29,17 @@ export function createRpcRegistry(contract = RPC_CONTRACT) {
 }
 
 export const { defineRpc, defineServiceRpc, assertContractParity, resolveRpc } = createRpcRegistry();
+
+// Keep imports at the domain call site so service initialization stays lazy.
+export function defineLazyService(names, load, method, options) {
+  const handle = async (action, payload) => {
+    const service = (await load())[method];
+    return options ? service(action, payload, { ...options }) : service(action, payload);
+  };
+  for (const name of names) defineServiceRpc(name, handle);
+}
+
+export function conversationOptions(caller) {
+  const conversationsDir = caller?.endpoint?.conversationsDir;
+  return conversationsDir ? { conversationsDir } : {};
+}

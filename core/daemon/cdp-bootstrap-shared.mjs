@@ -6,32 +6,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import {
-  HOME,
-  NO_CDP_BOOTSTRAP,
-  RELAUNCH_INTENT_FILE,
-  RUN_ONCE,
-  attachedTargets,
-  readJsonOrFallback,
-  readPort,
-  runtimeState,
-  writeAtomicUtf8,
+  HOME, NO_CDP_BOOTSTRAP, RELAUNCH_INTENT_FILE, RUN_ONCE, attachedTargets,
+  readJsonOrFallback, readPort, runtimeState, writeAtomicUtf8,
 } from './env.mjs';
 import { getActiveConfig, rebuildBundleIfNeeded } from './prefs-bundle.mjs';
 
 export const VALUE_TAKING_PROXY_FLAGS = new Set([
-  '--proxy-server',
-  '--proxy-bypass-list',
-  '--proxy-pac-url',
-  '--host-resolver-rules',
+  '--proxy-server', '--proxy-bypass-list', '--proxy-pac-url', '--host-resolver-rules',
   '--ignore-certificate-errors-spki-list',
 ]);
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function removeFileQuietly(filePath) {
-  try {
-    fs.rmSync(filePath, { force: true });
-  } catch {}
+  try { fs.rmSync(filePath, { force: true }); } catch {}
 }
 
 export function execFileResult(file, args, options) {
@@ -93,11 +81,7 @@ export function hasRecentConversationWalActivity(conversationsDir, withinMs = 15
 }
 
 export function decideBootstrapAutoRelaunchAction({
-  enabled = true,
-  autoRelaunch = true,
-  port = 0,
-  attachedCount = 0,
-  procs = null,
+  enabled = true, autoRelaunch = true, port = 0, attachedCount = 0, procs = null,
 } = {}) {
   if (!enabled) return { action: 'skip_poll', delayMs: 15000, reason: 'disabled' };
   if (attachedCount > 0) return { action: 'skip_poll', delayMs: 15000, reason: 'already_attached' };
@@ -127,18 +111,9 @@ export function decideBootstrapAutoRelaunchAction({
  * checking both lock release and replacement processes across bounded retries.
  */
 export async function waitForCdpRelaunchReady({
-  targetPid,
-  isProcessAlive,
-  listMainProcs,
-  hasLock,
-  onLockFree,
-  onLockTimeout,
-  nowFn = () => Date.now(),
-  sleepFn = sleep,
-  exitTimeoutMs = 8000,
-  lockTimeoutMs = 6000,
-  pollMs = 120,
-  initialSettleMs = 350,
+  targetPid, isProcessAlive, listMainProcs, hasLock, onLockFree, onLockTimeout,
+  nowFn = () => Date.now(), sleepFn = sleep, exitTimeoutMs = 8000, lockTimeoutMs = 6000,
+  pollMs = 120, initialSettleMs = 350,
 }) {
   const exitDeadline = nowFn() + exitTimeoutMs;
   await sleepFn(pollMs);
@@ -172,32 +147,16 @@ function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function startCdpBootstrapLoop({
-  platform,
-  portFile,
-  queryMainProcs,
-  matchIntent,
-  recoverIntent,
-  emptyDelays,
-  activePollDelayMs,
-  wakeRuntimeKey = null,
-  getYoungCandidateDelay,
-  prepareCandidate,
-  stopProcess,
-  onStopFailed,
-  waitAndRelaunch,
-  intentFile = RELAUNCH_INTENT_FILE,
+  platform, portFile, queryMainProcs, matchIntent, recoverIntent, emptyDelays,
+  activePollDelayMs, wakeRuntimeKey = null, getYoungCandidateDelay, prepareCandidate,
+  stopProcess, onStopFailed, waitAndRelaunch, intentFile = RELAUNCH_INTENT_FILE,
   conversationsDir = path.join(HOME, '.gemini', 'antigravity', 'conversations'),
-  currentPlatform = process.platform,
-  nowFn = Date.now,
-  activeConfigFn = getActiveConfig,
-  rebuildBundleFn = rebuildBundleIfNeeded,
-  readPortFn = readPort,
+  currentPlatform = process.platform, nowFn = Date.now, activeConfigFn = getActiveConfig,
+  rebuildBundleFn = rebuildBundleIfNeeded, readPortFn = readPort,
 }) {
   if (!canStartCdpBootstrap(platform, { currentPlatform })) return null;
   const convDir = conversationsDir;
@@ -261,10 +220,8 @@ export function startCdpBootstrapLoop({
     rebuildBundleFn();
     const activeConfig = activeConfigFn();
     const preDecision = decideBootstrapAutoRelaunchAction({
-      enabled: activeConfig.enabled,
-      autoRelaunch: activeConfig.autoRelaunch,
-      port: readPortFn(portFile),
-      attachedCount: attachedTargets.size,
+      enabled: activeConfig.enabled, autoRelaunch: activeConfig.autoRelaunch,
+      port: readPortFn(portFile), attachedCount: attachedTargets.size,
     });
     if (preDecision.action === 'skip_poll') return scheduleNext(preDecision.delayMs);
 
@@ -285,11 +242,8 @@ export function startCdpBootstrapLoop({
         const procs = Array.isArray(rawProcs) ? rawProcs : [];
         nextDelay = computeNextDelay(procs);
         const postDecision = decideBootstrapAutoRelaunchAction({
-          enabled: activeConfig.enabled,
-          autoRelaunch: activeConfig.autoRelaunch,
-          port: readPortFn(portFile),
-          attachedCount: attachedTargets.size,
-          procs,
+          enabled: activeConfig.enabled, autoRelaunch: activeConfig.autoRelaunch,
+          port: readPortFn(portFile), attachedCount: attachedTargets.size, procs,
         });
         if (postDecision.action === 'attach') {
           runtimeState.syncFn?.().catch(() => {});
@@ -345,9 +299,7 @@ export function startCdpBootstrapLoop({
             if (!outcome?.relaunched) {
               console.warn(`[Anti-Claude Daemon] ${failedLabel} for PID ${targetPid} (reason=${outcome?.reason || 'unknown'})`);
             }
-          } finally {
-            removeFileQuietly(intentFile);
-          }
+          } finally { removeFileQuietly(intentFile); }
         };
 
         runtimeState.activeRelaunchPromise = doRelaunch().finally(() => {

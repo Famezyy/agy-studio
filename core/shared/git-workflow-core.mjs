@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CASE_INSENSITIVE_FS, DEFAULT_PROTECTED_BRANCHES, getProtectedBranchesForRepo, getRealPathPreserveCase, normalizePolicyKey } from './git-paths.mjs';
+import { resolveExistingPrefixRealpath, isInsideDir, CASE_INSENSITIVE_FS, DEFAULT_PROTECTED_BRANCHES, getProtectedBranchesForRepo, getRealPathPreserveCase, normalizePolicyKey } from './git-paths.mjs';
 import { VALID_WORKFLOW_MODES, findMatchingProjectEntry, resolveProjectMode, sanitizeExcludeList } from './repo-profile.mjs';
 import { expandHome, parseCommandWrapper, tokenizeSegment } from './shell-parser.mjs';
 
-export { VALID_WORKFLOW_MODES };
+export { VALID_WORKFLOW_MODES, resolveExistingPrefixRealpath, isInsideDir };
 export const PROTECTED_BRANCHES = DEFAULT_PROTECTED_BRANCHES;
 const VALID_MODE_SET = new Set(VALID_WORKFLOW_MODES);
 const ENGINE_MARKER_RE = /studio[\\/]plugin[\\/]maga-git-workflow[\\/]hooks[\\/]git-guard\.mjs|\.githooks[\\/]guard-main-branch\.mjs/;
@@ -22,32 +22,6 @@ export function getDefaultStateDir(explicit) {
 }
 
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-export function resolveExistingPrefixRealpath(targetPath) {
-  let cur = path.resolve(targetPath);
-  const tail = [];
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(path.basename(cur));
-    cur = parent;
-  }
-  let realBase = cur;
-  try {
-    realBase = realpathNative(cur);
-  } catch {}
-  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
-}
-
-export function isInsideDir(targetPath, baseDir) {
-  if (!targetPath || !baseDir) return false;
-  const resolvedTarget = resolveExistingPrefixRealpath(targetPath);
-  const resolvedBase = resolveExistingPrefixRealpath(baseDir);
-  const a = CASE_INSENSITIVE_FS ? resolvedTarget.toLowerCase() : resolvedTarget;
-  const b = CASE_INSENSITIVE_FS ? resolvedBase.toLowerCase() : resolvedBase;
-  const rel = path.relative(b, a);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
 
 export function findNearestGitCandidateDir(dirPath) {
   if (!dirPath || typeof dirPath !== 'string') {

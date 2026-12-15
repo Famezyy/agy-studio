@@ -1,30 +1,13 @@
-import { defineServiceRpc } from '../registry.mjs';
+import { defineLazyService } from '../registry.mjs';
 
-async function handleOpus(action, payload) {
-  const { handleOpusGateRpc } = await import('../../services/opus-gate-service.mjs');
-  return handleOpusGateRpc(action, payload);
-}
-
-for (const name of [
+defineLazyService([
   'opus.quota.save', 'opus.status.get', 'opus.proposal.dismiss', 'opus.handoff.build',
   'opus.boostHandoff.build', 'opus.plugin.sync',
-]) {
-  defineServiceRpc(name, handleOpus);
-}
+], () => import('../../services/opus-gate-service.mjs'), 'handleOpusGateRpc');
 
-defineServiceRpc('fleet.plugin.sync', async (action, payload) => {
-  const { handleFleetRpc } = await import('../../services/fleet-service.mjs');
-  return handleFleetRpc(action, payload);
-});
+defineLazyService(['fleet.plugin.sync'], () => import('../../services/fleet-service.mjs'), 'handleFleetRpc');
 
-async function handleCodex(action, payload) {
-  const { handleCodexRpc } = await import('../../services/codex-service.mjs');
-  return handleCodexRpc(action, payload);
-}
-
-for (const name of [
+defineLazyService([
   'codex.plugin.sync', 'codex.status', 'codex.config.save', 'codex.login.start',
   'codex.mcpJobs.list', 'codex.mcpJobs.steer', 'codex.mcpJobs.interrupt', 'codex.mcpJobs.openTui',
-]) {
-  defineServiceRpc(name, handleCodex);
-}
+], () => import('../../services/codex-service.mjs'), 'handleCodexRpc');

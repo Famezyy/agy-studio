@@ -10,19 +10,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ANTIGRAVITY_BRAIN_DIR,
-  PROJECT_SUGGESTIONS_CACHE_DIR,
-  PROJECT_SUGGESTIONS_CONFIG_FILE,
-  UUID_RE,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  ANTIGRAVITY_BRAIN_DIR, PROJECT_SUGGESTIONS_CACHE_DIR, PROJECT_SUGGESTIONS_CONFIG_FILE,
+  UUID_RE, readJsonOrFallback, writeJsonAtomic,
 } from '../env.mjs';
 import { execGitAsync } from '../git-exec.mjs';
 import { resolveLocalProjectDir } from '../projects.mjs';
 import {
-  CONV_WORKTREES_DIR,
-  listRepoWorktreesAsync,
-  loadConversationWorktreeMap,
+  CONV_WORKTREES_DIR, listRepoWorktreesAsync, loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../worktrees.mjs';
 
@@ -43,9 +37,7 @@ export function buildThinkingConfig(modelName) {
 }
 
 export const PROJECT_SUGGESTIONS_ACTIONS = new Set([
-  'project.suggestionsConfig.get',
-  'project.suggestionsConfig.save',
-  'project.suggestionsConfig.test',
+  'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test',
   'project.suggestions.get',
 ]);
 
@@ -69,9 +61,7 @@ function sanitizeBaseUrl(raw) {
     if (u.protocol !== 'https:' && !isLocalHttp) return DEFAULT_GEMINI_BASE_URL;
     const cleanPath = u.pathname.replace(/\/+$/, '');
     return `${u.origin}${cleanPath}`;
-  } catch {
-    return DEFAULT_GEMINI_BASE_URL;
-  }
+  } catch { return DEFAULT_GEMINI_BASE_URL; }
 }
 
 function maskApiKey(key) {
@@ -81,20 +71,21 @@ function maskApiKey(key) {
   return '••••';
 }
 
-function collapseText(raw, maxLen) {
-  const clean = String(raw || '')
+function cleanBriefText(raw) {
+  return String(raw || '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function collapseText(raw, maxLen) {
+  const clean = cleanBriefText(raw);
   if (!clean) return '';
   return clean.length > maxLen ? `${clean.slice(0, Math.max(0, maxLen - 1))}…` : clean;
 }
 
 function collapseHeadTail(raw, maxLen = 520, headLen = 280, tailLen = 220) {
-  const clean = String(raw || '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const clean = cleanBriefText(raw);
   if (!clean) return '';
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, headLen).trimEnd()} … ${clean.slice(-tailLen).trimStart()}`;
@@ -115,9 +106,7 @@ export function extractMergedBranchesFromCommits(commits) {
     if (!branch || branch === 'main' || branch === 'master') continue;
     if (!map.has(branch)) {
       map.set(branch, {
-        hash: String(cm.hash || '').trim(),
-        subject: subj,
-        relTime: String(cm.relTime || '').trim(),
+        hash: String(cm.hash || '').trim(), subject: subj, relTime: String(cm.relTime || '').trim(),
       });
     }
   }
@@ -149,24 +138,16 @@ export function loadProjectSuggestionsConfig(opts = {}) {
     updatedAt: Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
     autoRefresh: typeof src.autoRefresh === 'boolean' ? src.autoRefresh : true,
-    model: sanitizeModelName(src.model),
-    baseUrl: sanitizeBaseUrl(src.baseUrl),
-    storedApiKey,
-    apiKey,
-    apiKeySource,
+    model: sanitizeModelName(src.model), baseUrl: sanitizeBaseUrl(src.baseUrl),
+    storedApiKey, apiKey, apiKeySource,
   };
 }
 
 export function getPublicProjectSuggestionsConfig(opts = {}) {
   const cfg = loadProjectSuggestionsConfig(opts);
   return {
-    ok: true,
-    enabled: cfg.enabled,
-    autoRefresh: cfg.autoRefresh,
-    model: cfg.model,
-    baseUrl: cfg.baseUrl,
-    hasApiKey: Boolean(cfg.apiKey),
-    apiKeySource: cfg.apiKeySource,
+    ok: true, enabled: cfg.enabled, autoRefresh: cfg.autoRefresh, model: cfg.model,
+    baseUrl: cfg.baseUrl, hasApiKey: Boolean(cfg.apiKey), apiKeySource: cfg.apiKeySource,
     apiKeyMask: maskApiKey(cfg.apiKey),
   };
 }
@@ -184,8 +165,7 @@ export function saveProjectSuggestionsConfig(payload = {}, opts = {}) {
   }
 
   const nextDoc = {
-    schema: 1,
-    updatedAt: Date.now(),
+    schema: 1, updatedAt: Date.now(),
     enabled: typeof src.enabled === 'boolean' ? src.enabled : cur.enabled,
     autoRefresh: typeof src.autoRefresh === 'boolean' ? src.autoRefresh : cur.autoRefresh,
     model: typeof src.model === 'string' && src.model.trim() ? sanitizeModelName(src.model) : cur.model,
@@ -193,21 +173,15 @@ export function saveProjectSuggestionsConfig(payload = {}, opts = {}) {
     apiKey: nextStoredKey,
   };
 
-  writeAtomicUtf8(configFile, `${JSON.stringify(nextDoc, null, 2)}\n`);
-  try {
-    fs.chmodSync(configFile, 0o600);
-  } catch {}
+  writeJsonAtomic(configFile, nextDoc);
+  try { fs.chmodSync(configFile, 0o600); } catch {}
 
   return getPublicProjectSuggestionsConfig(opts);
 }
 
 export function readTranscriptTailSummary(convId, brainDir = ANTIGRAVITY_BRAIN_DIR, tailBytes = TRANSCRIPT_TAIL_BYTES) {
   const out = {
-    size: 0,
-    mtimeMs: 0,
-    lastCreatedAt: '',
-    lastUserText: '',
-    lastModelText: '',
+    size: 0, mtimeMs: 0, lastCreatedAt: '', lastUserText: '', lastModelText: '',
     artifacts: [],
   };
   if (!convId || !UUID_RE.test(convId)) return out;
@@ -278,8 +252,7 @@ export async function collectProjectBriefAsync(
     .filter((c) => c && typeof c.id === 'string' && UUID_RE.test(c.id.trim()))
     .slice(0, MAX_BRIEF_CHATS)
     .map((c) => ({
-      id: c.id.trim(),
-      title: collapseText(c.title || '', 120),
+      id: c.id.trim(), title: collapseText(c.title || '', 120),
       updatedAt: Number(c.updatedAt) > 0 ? Math.floor(Number(c.updatedAt)) : 0,
     }));
 
@@ -313,11 +286,8 @@ export async function collectProjectBriefAsync(
       const dirtyCount = Number(w.git?.changedFiles || 0);
       const ahead = Number(w.ahead || 0);
       const item = {
-        path: realPath,
-        branch: String(w.branch || '').trim(),
-        isMain: Boolean(w.isMain),
-        ahead,
-        dirtyCount,
+        path: realPath, branch: String(w.branch || '').trim(), isMain: Boolean(w.isMain),
+        ahead, dirtyCount,
       };
       if (w.latestCommit && typeof w.latestCommit === 'object') {
         item.latestCommit = {
@@ -361,9 +331,7 @@ export async function collectProjectBriefAsync(
       const [hash = '', subject = '', relTime = ''] = line.split('\x1f');
       if (hash.trim()) {
         wtLatestCommits.set(normalizeRealPath(entry.path), {
-          hash: hash.trim(),
-          subject: collapseText(subject, 100),
-          relTime: relTime.trim(),
+          hash: hash.trim(), subject: collapseText(subject, 100), relTime: relTime.trim(),
         });
       }
     }
@@ -383,9 +351,7 @@ export async function collectProjectBriefAsync(
       if (!hash.trim()) continue;
       const commitTimeSec = Number(ctRaw) > 0 ? Math.floor(Number(ctRaw)) : 0;
       parsedCommits.push({
-        hash: hash.trim(),
-        subject: collapseText(subject, 100),
-        relTime: relTime.trim(),
+        hash: hash.trim(), subject: collapseText(subject, 100), relTime: relTime.trim(),
         commitTimeSec,
       });
       if (parsedCommits.length >= MAX_RECENT_COMMITS) break;
@@ -395,11 +361,10 @@ export async function collectProjectBriefAsync(
   const recentCommits = parsedCommits.length
     ? parsedCommits
     : (Array.isArray(wsStatus?.recentCommits) ? wsStatus.recentCommits : []).slice(0, MAX_RECENT_COMMITS).map((cm) => ({
-        hash: String(cm.hash || '').trim(),
-        subject: collapseText(cm.subject || '', 100),
-        relTime: String(cm.relTime || '').trim(),
-        commitTimeSec: Number(cm.commitTimeSec) > 0 ? Math.floor(Number(cm.commitTimeSec)) : 0,
-      }));
+      hash: String(cm.hash || '').trim(), subject: collapseText(cm.subject || '', 100),
+      relTime: String(cm.relTime || '').trim(),
+      commitTimeSec: Number(cm.commitTimeSec) > 0 ? Math.floor(Number(cm.commitTimeSec)) : 0,
+    }));
 
   let aheadOfUpstream = 0;
   let behindOfUpstream = 0;
@@ -461,17 +426,9 @@ export async function collectProjectBriefAsync(
     }
 
     return {
-      id: c.id,
-      title: c.title,
-      updatedAt: c.updatedAt,
-      lastCreatedAt: tail.lastCreatedAt,
-      branch: rawBranch,
-      branchStatus,
-      mergedCommit,
-      worktreePath: resolvedWtPath,
-      lastUserText: tail.lastUserText,
-      lastModelText: tail.lastModelText,
-      artifacts: tail.artifacts,
+      id: c.id, title: c.title, updatedAt: c.updatedAt, lastCreatedAt: tail.lastCreatedAt,
+      branch: rawBranch, branchStatus, mergedCommit, worktreePath: resolvedWtPath,
+      lastUserText: tail.lastUserText, lastModelText: tail.lastModelText, artifacts: tail.artifacts,
       _sig: [c.id, tail.size, tail.mtimeMs, branchStatus, rawBranch, tail.artifacts.map((a) => `${a.name}:${a.mtimeMs}`)],
     };
   });
@@ -479,13 +436,10 @@ export async function collectProjectBriefAsync(
   const git =
     wsStatus?.git || recentCommits.length > 0
       ? {
-          branch: String(wsStatus?.git?.branch || activeWorktrees.find((w) => w.isMain)?.branch || '').trim(),
-          changedFiles: Number(wsStatus?.git?.changedFiles || 0),
-          aheadOfUpstream,
-          behindOfUpstream,
-          mergedBranches,
-          recentCommits,
-        }
+        branch: String(wsStatus?.git?.branch || activeWorktrees.find((w) => w.isMain)?.branch || '').trim(),
+        changedFiles: Number(wsStatus?.git?.changedFiles || 0), aheadOfUpstream,
+        behindOfUpstream, mergedBranches, recentCommits,
+      }
       : null;
 
   const fpSource = {
@@ -495,24 +449,17 @@ export async function collectProjectBriefAsync(
     chats: conversations.map((c) => c._sig),
     git: git
       ? {
-          branch: git.branch,
-          changedFiles: git.changedFiles,
-          aheadOfUpstream: git.aheadOfUpstream,
-          commits: git.recentCommits.map((cm) => cm.hash),
-        }
+        branch: git.branch, changedFiles: git.changedFiles, aheadOfUpstream: git.aheadOfUpstream,
+        commits: git.recentCommits.map((cm) => cm.hash),
+      }
       : null,
     worktrees: activeWorktrees.map((w) => [w.branch, w.ahead, w.dirtyCount, w.latestCommit?.hash || '']),
   };
   const fingerprint = crypto.createHash('sha256').update(JSON.stringify(fpSource)).digest('hex').slice(0, 20);
 
   return {
-    ok: true,
-    dirPath: absDir,
-    projectName: path.basename(absDir),
-    lang: normLang,
-    fingerprint,
-    activeWorktrees,
-    git,
+    ok: true, dirPath: absDir, projectName: path.basename(absDir), lang: normLang,
+    fingerprint, activeWorktrees, git,
     conversations: conversations.map(({ _sig, ...rest }) => rest),
   };
 }
@@ -528,6 +475,19 @@ function mapGeminiHttpError(status, bodyText) {
   if (status === 404) return 'model_not_found';
   if (status === 400 && /api[_\s]?key/i.test(bodyText || '')) return 'invalid_api_key';
   return `http_${status || 500}`;
+}
+
+async function postGemini(fetchImpl, url, apiKey, signal, body, detailLimit) {
+  const resp = await fetchImpl(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(body), signal,
+  });
+  const rawBody = await resp.text().catch(() => '');
+  if (resp.ok) return { ok: true, rawBody };
+  return {
+    ok: false, error: mapGeminiHttpError(resp.status, rawBody),
+    status: resp.status, detail: rawBody.slice(0, detailLimit),
+  };
 }
 
 function sanitizeSuggestionsOutput(rawList, brief) {
@@ -587,13 +547,7 @@ function sanitizeSuggestionsOutput(rawList, brief) {
     }
 
     out.push({
-      label,
-      reason,
-      prompt,
-      sourceConvId,
-      sourceTitle,
-      branch,
-      worktreePath: matchedWt,
+      label, reason, prompt, sourceConvId, sourceTitle, branch, worktreePath: matchedWt,
       anchorFiles,
     });
     if (out.length >= 3) break;
@@ -618,10 +572,7 @@ const SUGGESTIONS_RESPONSE_SCHEMA = {
           sourceTitle: { type: 'STRING' },
           branch: { type: 'STRING' },
           worktreePath: { type: 'STRING' },
-          anchorFiles: {
-            type: 'ARRAY',
-            items: { type: 'STRING' },
-          },
+          anchorFiles: { type: 'ARRAY', items: { type: 'STRING' } },
         },
       },
     },
@@ -629,13 +580,8 @@ const SUGGESTIONS_RESPONSE_SCHEMA = {
 };
 
 export async function callGeminiSuggestions({
-  brief,
-  apiKey,
-  model = DEFAULT_SUGGESTIONS_MODEL,
-  baseUrl = DEFAULT_GEMINI_BASE_URL,
-  lang = 'en',
-  fetchImpl = globalThis.fetch,
-  timeoutMs = SUGGESTIONS_TIMEOUT_MS,
+  brief, apiKey, model = DEFAULT_SUGGESTIONS_MODEL, baseUrl = DEFAULT_GEMINI_BASE_URL,
+  lang = 'en', fetchImpl = globalThis.fetch, timeoutMs = SUGGESTIONS_TIMEOUT_MS,
 } = {}) {
   if (!apiKey) return { ok: false, error: 'missing_api_key' };
   if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch_unavailable' };
@@ -674,15 +620,9 @@ export async function callGeminiSuggestions({
     git: brief.git,
     activeWorktrees: brief.activeWorktrees,
     recentConversations: (brief.conversations || []).map((c) => ({
-      id: c.id,
-      title: c.title,
-      branch: c.branch,
-      branchStatus: c.branchStatus,
-      mergedCommit: c.mergedCommit,
-      worktreePath: c.worktreePath,
-      lastCreatedAt: c.lastCreatedAt,
-      lastUser: c.lastUserText,
-      lastAssistant: c.lastModelText,
+      id: c.id, title: c.title, branch: c.branch, branchStatus: c.branchStatus,
+      mergedCommit: c.mergedCommit, worktreePath: c.worktreePath, lastCreatedAt: c.lastCreatedAt,
+      lastUser: c.lastUserText, lastAssistant: c.lastModelText,
       artifacts: (c.artifacts || []).map((a) => a.path),
     })),
   };
@@ -693,9 +633,7 @@ export async function callGeminiSuggestions({
 
   const thinkingConfig = buildThinkingConfig(cleanModel);
   const generationConfig = {
-    temperature: 0.25,
-    maxOutputTokens: 4096,
-    responseMimeType: 'application/json',
+    temperature: 0.25, maxOutputTokens: 4096, responseMimeType: 'application/json',
     responseSchema: SUGGESTIONS_RESPONSE_SCHEMA,
   };
   if (thinkingConfig) {
@@ -703,36 +641,16 @@ export async function callGeminiSuggestions({
   }
 
   try {
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(compactInput) }] }],
-        generationConfig,
-      }),
-      signal: controller.signal,
-    });
-
-    const rawBody = await resp.text().catch(() => '');
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error: mapGeminiHttpError(resp.status, rawBody),
-        status: resp.status,
-        detail: rawBody.slice(0, 240),
-      };
-    }
+    const response = await postGemini(fetchImpl, url, apiKey, controller.signal, {
+      systemInstruction: { parts: [{ text: systemText }] },
+      contents: [{ role: 'user', parts: [{ text: JSON.stringify(compactInput) }] }],
+      generationConfig,
+    }, 240);
+    if (!response.ok) return response;
+    const { rawBody } = response;
 
     let parsedResp;
-    try {
-      parsedResp = JSON.parse(rawBody);
-    } catch {
-      return { ok: false, error: 'invalid_json_response' };
-    }
+    try { parsedResp = JSON.parse(rawBody); } catch { return { ok: false, error: 'invalid_json_response' }; }
 
     const candidate = parsedResp?.candidates?.[0];
     const candidateText =
@@ -741,31 +659,17 @@ export async function callGeminiSuggestions({
         .map((p) => p.text)
         .join('') || '';
     let parsedJson;
-    try {
-      parsedJson = JSON.parse(candidateText);
-    } catch {
-      return {
-        ok: false,
-        error: 'invalid_model_json',
-        detail: String(candidate?.finishReason || ''),
-      };
+    try { parsedJson = JSON.parse(candidateText); } catch {
+      return { ok: false, error: 'invalid_model_json', detail: String(candidate?.finishReason || '') };
     }
 
     const suggestions = sanitizeSuggestionsOutput(parsedJson?.suggestions, brief);
-    if (!suggestions.length) {
-      return { ok: false, error: 'empty_suggestions' };
-    }
-    return {
-      ok: true,
-      suggestions,
-      usage: parsedResp?.usageMetadata || null,
-    };
+    if (!suggestions.length) return { ok: false, error: 'empty_suggestions' };
+    return { ok: true, suggestions, usage: parsedResp?.usageMetadata || null };
   } catch (err) {
     if (err && err.name === 'AbortError') return { ok: false, error: 'timeout' };
     return { ok: false, error: 'network_error', detail: String(err?.message || err).slice(0, 200) };
-  } finally {
-    clearTimeout(timer);
-  }
+  } finally { clearTimeout(timer); }
 }
 
 export async function testProjectSuggestionsConfig(payload = {}, opts = {}) {
@@ -787,38 +691,16 @@ export async function testProjectSuggestionsConfig(payload = {}, opts = {}) {
   timer.unref?.();
   const t0 = Date.now();
   try {
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
-        generationConfig: { maxOutputTokens: 16, temperature: 0 },
-      }),
-      signal: controller.signal,
-    });
-    const rawBody = await resp.text().catch(() => '');
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error: mapGeminiHttpError(resp.status, rawBody),
-        status: resp.status,
-        detail: rawBody.slice(0, 200),
-      };
-    }
-    return {
-      ok: true,
-      model,
-      latencyMs: Math.max(1, Date.now() - t0),
-    };
+    const response = await postGemini(fetchImpl, url, apiKey, controller.signal, {
+      contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
+      generationConfig: { maxOutputTokens: 16, temperature: 0 },
+    }, 200);
+    if (!response.ok) return response;
+    return { ok: true, model, latencyMs: Math.max(1, Date.now() - t0) };
   } catch (err) {
     if (err && err.name === 'AbortError') return { ok: false, error: 'timeout' };
     return { ok: false, error: 'network_error', detail: String(err?.message || err).slice(0, 200) };
-  } finally {
-    clearTimeout(timer);
-  }
+  } finally { clearTimeout(timer); }
 }
 
 export async function getProjectSuggestions(
@@ -835,12 +717,10 @@ export async function getProjectSuggestions(
   const cached =
     rawCached && typeof rawCached === 'object' && Array.isArray(rawCached.suggestions)
       ? {
-          fingerprint: String(rawCached.fingerprint || ''),
-          generatedAt: Number(rawCached.generatedAt) || 0,
-          model: String(rawCached.model || cfg.model),
-          lang: String(rawCached.lang || brief.lang),
-          suggestions: rawCached.suggestions,
-        }
+        fingerprint: String(rawCached.fingerprint || ''), generatedAt: Number(rawCached.generatedAt) || 0,
+        model: String(rawCached.model || cfg.model), lang: String(rawCached.lang || brief.lang),
+        suggestions: rawCached.suggestions,
+      }
       : null;
 
   const hasApiKey = Boolean(cfg.apiKey);
@@ -850,38 +730,26 @@ export async function getProjectSuggestions(
   const needsRefresh = Boolean(hasApiKey && cfg.enabled && !cachedMatches);
 
   const baseMeta = {
-    ok: true,
-    hasApiKey,
-    enabled: cfg.enabled,
-    autoRefresh: cfg.autoRefresh,
-    model: cfg.model,
-    fingerprint: brief.fingerprint,
-    cachedFingerprint: cached?.fingerprint || '',
-    generatedAt: cached?.generatedAt || 0,
-    needsRefresh,
+    ok: true, hasApiKey, enabled: cfg.enabled, autoRefresh: cfg.autoRefresh,
+    model: cfg.model, fingerprint: brief.fingerprint, cachedFingerprint: cached?.fingerprint || '',
+    generatedAt: cached?.generatedAt || 0, needsRefresh,
   };
 
   if (cacheOnly) {
     return {
       ...baseMeta,
       status: !hasApiKey ? 'unconfigured' : !cfg.enabled ? 'disabled' : cached?.suggestions?.length ? 'ok' : 'empty',
-      fromCache: Boolean(cached?.suggestions?.length),
-      suggestions: cached?.suggestions || [],
+      fromCache: Boolean(cached?.suggestions?.length), suggestions: cached?.suggestions || [],
     };
   }
 
-  if (!hasApiKey) {
-    return { ...baseMeta, status: 'unconfigured', fromCache: false, suggestions: [] };
-  }
+  if (!hasApiKey) return { ...baseMeta, status: 'unconfigured', fromCache: false, suggestions: [] };
   if (!cfg.enabled && !force) {
     return { ...baseMeta, status: 'disabled', fromCache: false, suggestions: [] };
   }
   if (!force && cachedMatches) {
     return {
-      ...baseMeta,
-      status: 'ok',
-      fromCache: true,
-      suggestions: cached.suggestions,
+      ...baseMeta, status: 'ok', fromCache: true, suggestions: cached.suggestions,
       needsRefresh: false,
     };
   }
@@ -889,8 +757,7 @@ export async function getProjectSuggestions(
     return {
       ...baseMeta,
       status: cached?.suggestions?.length ? 'stale_cache' : 'manual_only',
-      fromCache: Boolean(cached?.suggestions?.length),
-      suggestions: cached?.suggestions || [],
+      fromCache: Boolean(cached?.suggestions?.length), suggestions: cached?.suggestions || [],
     };
   }
 
@@ -898,61 +765,37 @@ export async function getProjectSuggestions(
   const cooldownMs = opts.cooldownMs ?? SUGGESTIONS_COOLDOWN_MS;
   if (!force && cached && cached.generatedAt > 0 && nowFn() - cached.generatedAt < cooldownMs) {
     return {
-      ...baseMeta,
-      status: 'cooldown',
-      cooldown: true,
-      fromCache: Boolean(cached.suggestions.length),
+      ...baseMeta, status: 'cooldown', cooldown: true, fromCache: Boolean(cached.suggestions.length),
       suggestions: cached.suggestions,
     };
   }
 
   const flightKey = `${normalizeRealPath(brief.dirPath)}|${brief.lang}|${cfg.model}`;
-  if (inFlightByDir.has(flightKey)) {
-    return inFlightByDir.get(flightKey);
-  }
+  if (inFlightByDir.has(flightKey)) return inFlightByDir.get(flightKey);
 
   const task = (async () => {
     const res = await callGeminiSuggestions({
-      brief,
-      apiKey: cfg.apiKey,
-      model: cfg.model,
-      baseUrl: cfg.baseUrl,
-      lang: brief.lang,
+      brief, apiKey: cfg.apiKey, model: cfg.model, baseUrl: cfg.baseUrl, lang: brief.lang,
       fetchImpl: opts.fetchImpl || globalThis.fetch,
       timeoutMs: opts.timeoutMs || SUGGESTIONS_TIMEOUT_MS,
     });
     if (!res.ok) {
       return {
-        ...baseMeta,
-        ok: false,
-        status: 'error',
-        error: res.error,
-        detail: res.detail || '',
-        fromCache: Boolean(cached?.suggestions?.length),
-        suggestions: cached?.suggestions || [],
+        ...baseMeta, ok: false, status: 'error', error: res.error, detail: res.detail || '',
+        fromCache: Boolean(cached?.suggestions?.length), suggestions: cached?.suggestions || [],
       };
     }
 
     const generatedAt = nowFn();
     const record = {
-      schema: 1,
-      dirPath: brief.dirPath,
-      fingerprint: brief.fingerprint,
-      lang: brief.lang,
-      model: cfg.model,
-      generatedAt,
-      suggestions: res.suggestions,
+      schema: 1, dirPath: brief.dirPath, fingerprint: brief.fingerprint, lang: brief.lang,
+      model: cfg.model, generatedAt, suggestions: res.suggestions,
     };
-    writeAtomicUtf8(cacheFile, `${JSON.stringify(record, null, 2)}\n`);
+    writeJsonAtomic(cacheFile, record);
 
     return {
-      ...baseMeta,
-      status: 'ok',
-      fromCache: false,
-      needsRefresh: false,
-      cachedFingerprint: brief.fingerprint,
-      generatedAt,
-      suggestions: res.suggestions,
+      ...baseMeta, status: 'ok', fromCache: false, needsRefresh: false,
+      cachedFingerprint: brief.fingerprint, generatedAt, suggestions: res.suggestions,
       usage: res.usage || null,
     };
   })().finally(() => {

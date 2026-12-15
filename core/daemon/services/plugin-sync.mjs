@@ -5,12 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  GLOBAL_PLUGINS_DIR,
-  REPO_ROOT,
-  readJsonOrFallback,
-  writeAtomicUtf8,
-} from '../env.mjs';
+import { GLOBAL_PLUGINS_DIR, REPO_ROOT, readJsonOrFallback, writeAtomicUtf8 } from '../env.mjs';
 import { stableNodePath } from '../../install/paths.mjs';
 
 export function getPluginTargetDir(pluginName, opts = {}) {
@@ -30,17 +25,12 @@ function resolveWinShortPathDefault(rawPath) {
       'cmd.exe',
       ['/d', '/c', `for %I in ("${cleanPath}") do @echo %~sI`],
       {
-        encoding: 'utf8',
-        timeout: 1500,
-        windowsHide: true,
-        windowsVerbatimArguments: true,
+        encoding: 'utf8', timeout: 1500, windowsHide: true, windowsVerbatimArguments: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       }
     ).trim();
     const first = out.split(/\r?\n/)[0]?.trim();
-    if (first && !/[()\s&^%!"]/.test(first) && fs.existsSync(first)) {
-      return first;
-    }
+    if (first && !/[()\s&^%!"]/.test(first) && fs.existsSync(first)) return first;
   } catch {}
   return null;
 }
@@ -60,9 +50,7 @@ export function formatPinnedHookCommand(rawCmd, nodeBin, opts = {}) {
             ? opts.resolveShortPathFn
             : resolveWinShortPathDefault;
       const shortBin = resolver ? resolver(binStr) : null;
-      if (shortBin && !/[()\s&^%!"]/.test(shortBin)) {
-        return `${shortBin} ${m[1]}`;
-      }
+      if (shortBin && !/[()\s&^%!"]/.test(shortBin)) return `${shortBin} ${m[1]}`;
       return `"${binStr.replace(/"/g, '\\"')}" ${m[1]}`;
     }
     return `${binStr} ${m[1]}`;
@@ -165,11 +153,7 @@ export function extractPluginHookNodeBin(pluginName, hooksObj) {
 export function pruneStalePluginFiles(targetDir, expectedRelFiles) {
   const removed = [];
   if (!fs.existsSync(targetDir)) return removed;
-  try {
-    if (fs.lstatSync(targetDir).isSymbolicLink()) return removed;
-  } catch {
-    return removed;
-  }
+  try { if (fs.lstatSync(targetDir).isSymbolicLink()) return removed; } catch { return removed; }
   const expectedSet = new Set(expectedRelFiles.map((rel) => rel.split(path.sep).join('/')));
   const walk = (absDir, relPrefix = '') => {
     const entries = fs.readdirSync(absDir, { withFileTypes: true });
@@ -179,9 +163,7 @@ export function pruneStalePluginFiles(targetDir, expectedRelFiles) {
       const abs = path.join(absDir, ent.name);
       if (ent.isDirectory()) {
         walk(abs, rel);
-        try {
-          if (fs.readdirSync(abs).length === 0) fs.rmdirSync(abs);
-        } catch {}
+        try { if (fs.readdirSync(abs).length === 0) fs.rmdirSync(abs); } catch {}
       } else if (!expectedSet.has(rel)) {
         try {
           fs.rmSync(abs, { force: true });
@@ -190,20 +172,12 @@ export function pruneStalePluginFiles(targetDir, expectedRelFiles) {
       }
     }
   };
-  try {
-    walk(targetDir);
-  } catch {}
+  try { walk(targetDir); } catch {}
   return removed;
 }
 
 export function syncManagedPlugin(
-  {
-    pluginName,
-    pluginFiles,
-    requiredFiles = pluginFiles,
-    executableFiles = new Set(),
-    remove = false,
-  },
+  { pluginName, pluginFiles, requiredFiles = pluginFiles, executableFiles = new Set(), remove = false },
   opts = {}
 ) {
   const srcDir = opts.pluginSrcDir || path.join(REPO_ROOT, 'studio', 'plugin', pluginName);
@@ -212,9 +186,7 @@ export function syncManagedPlugin(
     fs.rmSync(targetDir, { recursive: true, force: true });
     return { ok: true, action: 'removed', pluginDir: targetDir, installed: false };
   }
-  if (!fs.existsSync(srcDir)) {
-    return { ok: false, error: 'missing_plugin_source', srcDir };
-  }
+  if (!fs.existsSync(srcDir)) return { ok: false, error: 'missing_plugin_source', srcDir };
   const mustExist = new Set([
     ...(Array.isArray(requiredFiles) ? requiredFiles : []),
     ...(Array.isArray(pluginFiles) ? pluginFiles.filter((rel) => String(rel).endsWith('.gen.mjs')) : []),
@@ -222,11 +194,7 @@ export function syncManagedPlugin(
   const missing = [...mustExist].filter((rel) => !fs.existsSync(path.join(srcDir, rel)));
   if (missing.length > 0) {
     return {
-      ok: false,
-      error: 'missing_required_plugin_files',
-      pluginName,
-      srcDir,
-      missing,
+      ok: false, error: 'missing_required_plugin_files', pluginName, srcDir, missing,
       installed: isPluginInstalled(pluginName, requiredFiles, opts),
     };
   }
@@ -260,21 +228,14 @@ export function syncManagedPlugin(
     }
     writeAtomicUtf8(to, body);
     if (executableFiles.has(rel)) {
-      try {
-        fs.chmodSync(to, 0o755);
-      } catch {}
+      try { fs.chmodSync(to, 0o755); } catch {}
     }
     copied.push(rel);
   }
   const staleRemoved = pruneStalePluginFiles(targetDir, copied);
   return {
-    ok: true,
-    action: 'synced',
-    pluginDir: targetDir,
-    files: copied,
-    ...(staleRemoved.length > 0 ? { staleRemoved } : {}),
-    nodeBin,
-    pinned,
+    ok: true, action: 'synced', pluginDir: targetDir, files: copied,
+    ...(staleRemoved.length > 0 ? { staleRemoved } : {}), nodeBin, pinned,
     ...(pinError ? { pinError } : {}),
     installed: isPluginInstalled(pluginName, requiredFiles, opts),
   };
@@ -288,11 +249,8 @@ export function verifyPluginHookNodeRuntime(pluginName, { requireSqlite = false 
   try {
     if (!fs.existsSync(nodeBin) && nodeBin !== 'node') {
       return {
-        ok: false,
-        pinned,
-        nodeBin,
-        ...(requireSqlite ? { sqliteSupported: false } : {}),
-        error: 'node_binary_missing',
+        ok: false, pinned, nodeBin,
+        ...(requireSqlite ? { sqliteSupported: false } : {}), error: 'node_binary_missing',
       };
     }
     if (requireSqlite) {
@@ -302,31 +260,20 @@ export function verifyPluginHookNodeRuntime(pluginName, { requireSqlite = false 
         { timeout: 2500, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
       );
       return {
-        ok: true,
-        pinned,
-        nodeBin,
-        sqliteSupported: true,
+        ok: true, pinned, nodeBin, sqliteSupported: true,
         ...(!pinned && hooksObj ? { warning: 'unpinned_node_binary' } : {}),
       };
     }
     const ver = execFileSync(nodeBin, ['--version'], {
-      timeout: 2000,
-      encoding: 'utf8',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
     return {
-      ok: true,
-      pinned,
-      nodeBin,
-      version: ver,
+      ok: true, pinned, nodeBin, version: ver,
       ...(!pinned && hooksObj ? { warning: 'unpinned_node_binary' } : {}),
     };
   } catch (err) {
     return {
-      ok: false,
-      pinned,
-      nodeBin,
+      ok: false, pinned, nodeBin,
       ...(requireSqlite ? { sqliteSupported: false } : {}),
       error: String(err?.message || err).slice(0, 160),
     };
