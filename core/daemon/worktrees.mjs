@@ -3,41 +3,25 @@
  * Delegates pure Git worktree operations to `../shared/git-paths.mjs`
  * while managing daemon authorization, caches, stats gating, and per-conversation bindings.
  */
+import { foldPathCase, resolveRealPathBestEffort } from '../shared/platform-paths.mjs';
+import { readJsonSafe } from '../shared/fs-atomic.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { NATIVE_PROJECTS_DIR, STATE_DIR, readJsonOrFallback, writeJsonAtomic } from './env.mjs';
+import { invalidateOverviewGitCache, readOverviewGitStatusAsync } from './git-exec.mjs';
+import { resolveLocalProjectDir } from './projects.mjs';
 import {
-  NATIVE_PROJECTS_DIR,
-  STATE_DIR,
-  readJsonOrFallback,
-  setBounded,
-  writeAtomicUtf8,
-} from './env.mjs';
-import {
-  execGitAsync,
-  invalidateOverviewGitCache,
-  readOverviewGitStatusAsync,
-} from './git-exec.mjs';
-import {
-  getRegisteredProjectDirs,
-  resolveLocalProjectDir,
-} from './projects.mjs';
-import { resolveCanonicalRpcAction } from '../../studio/shared/rpc-contract.mjs';
-import {
-  ACTIVE_CID_TTL_MS,
-  ALLOWED_WORKTREE_TYPES,
-  WORKTREE_CID_RE as SAFE_CID_RE,
-  SAFE_SLUG_RE,
-  createRepoWorktreeCore,
-  execGitAsyncWithRaw,
-  getProtectedBranchesForRepo,
-  findGitRootsNoSpawn,
-  getRealPathPreserveCase,
-  normalizeRealPath,
-  parseWorktreeListPorcelainZ,
-  removeRepoWorktreeCore,
-  withFileLockAsync,
+  ACTIVE_CID_TTL_MS, ALLOWED_WORKTREE_TYPES, WORKTREE_CID_RE as SAFE_CID_RE,
+  SAFE_SLUG_RE, createRepoWorktreeCore, getRealPathPreserveCase, normalizeRealPath,
+  parseWorktreeListPorcelainZ, removeRepoWorktreeCore, withFileLockAsync,
 } from '../shared/git-paths.mjs';
 
+import {
+  extractNativeProjectFolderUris, fetchBaseWorktreeListAsync, findWorktree,
+  getAuthorizedProjectDirs, invalidateWorktreeListCache, readAheadBehindAsync,
+} from './stores/git-service.mjs';
+
+export { extractNativeProjectFolderUris, getAuthorizedProjectDirs, invalidateWorktreeListCache };
 export const CONV_WORKTREES_DIR = path.join(STATE_DIR, 'conv-worktrees');
 export const PINS_FILE_NAME = 'pins.json';
 export {
@@ -50,12 +34,7 @@ export {
 };
 
 const MAX_HOOK_FILES = 64;
-const WORKTREE_CACHE_TTL_MS = 5000;
 const STATS_CONCURRENCY = 3;
-
-const worktreeListCache = new Map();
-const worktreeListInFlight = new Map();
-const worktreeAheadCache = new Map();
 
 function getPinsFilePath(convWtDir = CONV_WORKTREES_DIR) {
   return path.join(convWtDir, PINS_FILE_NAME);
@@ -64,25 +43,7 @@ function getPinsFilePath(convWtDir = CONV_WORKTREES_DIR) {
 function normalizePathBestEffort(p) {
   const raw = String(p || '').trim();
   if (!raw) return '';
-  const resolved = path.resolve(raw);
-  const realpathNative = fs.realpathSync.native || fs.realpathSync;
-  const ci = process.platform === 'darwin' || process.platform === 'win32';
-  try {
-    const real = realpathNative(resolved);
-    return ci ? real.toLowerCase() : real;
-  } catch {}
-  const suffix = [];
-  let cur = resolved;
-  while (cur && cur !== path.dirname(cur)) {
-    try {
-      const realBase = realpathNative(cur);
-      const joined = suffix.length ? path.join(realBase, ...suffix.reverse()) : realBase;
-      return ci ? joined.toLowerCase() : joined;
-    } catch {}
-    suffix.push(path.basename(cur));
-    cur = path.dirname(cur);
-  }
-  return normalizeRealPath(resolved);
+  return foldPathCase(resolveRealPathBestEffort(raw, fs.realpathSync.native || fs.realpathSync, normalizeRealPath));
 }
 
 function buildTargetNormSet(paths) {
@@ -110,33 +71,23 @@ export async function pruneWorktreeBindingsAsync(
   { convWtDir = CONV_WORKTREES_DIR, fsImpl = fs } = {}
 ) {
   const targetNorms = buildTargetNormSet(removedPaths);
-  if (!convWtDir || targetNorms.size === 0) {
-    return { ok: true, prunedPins: 0, prunedBindings: 0 };
-  }
+  if (!convWtDir || targetNorms.size === 0) return { ok: true, prunedPins: 0, prunedBindings: 0 };
   try {
-    if (!fsImpl.existsSync(convWtDir)) {
-      return { ok: true, prunedPins: 0, prunedBindings: 0 };
-    }
-  } catch {
-    return { ok: true, prunedPins: 0, prunedBindings: 0 };
-  }
+    if (!fsImpl.existsSync(convWtDir)) return { ok: true, prunedPins: 0, prunedBindings: 0 };
+  } catch { return { ok: true, prunedPins: 0, prunedBindings: 0 }; }
 
   let prunedPins = 0;
   let prunedBindings = 0;
   const readJson = (filePath) => {
     if (!fsImpl || fsImpl === fs) return readJsonOrFallback(filePath, null);
     try {
-      return fsImpl.existsSync(filePath) ? JSON.parse(String(fsImpl.readFileSync(filePath, 'utf8') || '')) : null;
-    } catch {
-      return null;
-    }
+      return fsImpl.existsSync(filePath) ? readJsonSafe(filePath, null, fsImpl) : null;
+    } catch { return null; }
   };
 
   const pinsFile = getPinsFilePath(convWtDir);
   let hasPinsFile = false;
-  try {
-    hasPinsFile = Boolean(fsImpl.existsSync(pinsFile));
-  } catch {}
+  try { hasPinsFile = Boolean(fsImpl.existsSync(pinsFile)); } catch {}
   if (hasPinsFile) {
     try {
       await withFileLockAsync(
@@ -154,7 +105,7 @@ export async function pruneWorktreeBindingsAsync(
             }
           }
           if (changed) {
-            writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins: nextPins }, null, 2)}\n`);
+            writeJsonAtomic(pinsFile, { schema: 1, pins: nextPins });
           }
         },
         { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
@@ -184,52 +135,6 @@ export async function pruneWorktreeBindingsAsync(
   return { ok: true, prunedPins, prunedBindings };
 }
 
-export function extractNativeProjectFolderUris(record) {
-  const uris = [];
-  if (!record || typeof record !== 'object') return uris;
-  if (Array.isArray(record.folderUris)) uris.push(...record.folderUris);
-  const resources = Array.isArray(record.projectResources?.resources) ? record.projectResources.resources : [];
-  for (const res of resources) {
-    if (!res || typeof res !== 'object') continue;
-    for (const candidate of [res, res.gitFolder, res.folder, res.workspace]) {
-      if (!candidate || typeof candidate !== 'object') continue;
-      for (const key of ['folderUri', 'workspaceFolderAbsoluteUri', 'uri', 'dirPath', 'path']) {
-        if (typeof candidate[key] === 'string' && candidate[key].trim()) {
-          uris.push(candidate[key].trim());
-        }
-      }
-    }
-  }
-  return uris;
-}
-
-export function getAuthorizedProjectDirs({ nativeProjectsDir = NATIVE_PROJECTS_DIR } = {}) {
-  const byNorm = new Map();
-  const addDir = (raw) => {
-    const resolved = resolveLocalProjectDir(raw);
-    if (!resolved) return;
-    const norm = normalizeRealPath(resolved);
-    if (!byNorm.has(norm)) byNorm.set(norm, getRealPathPreserveCase(resolved));
-  };
-
-  for (const d of getRegisteredProjectDirs()) {
-    addDir(d);
-  }
-
-  try {
-    const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
-    for (const ent of entries) {
-      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
-      const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
-      for (const uri of extractNativeProjectFolderUris(rec)) {
-        addDir(uri);
-      }
-    }
-  } catch {}
-
-  return Array.from(byNorm.values());
-}
-
 export function isAuthorizedProjectDir(absDir, opts = {}) {
   if (!absDir) return false;
   if (Array.isArray(opts.authorizedDirs)) {
@@ -256,20 +161,14 @@ export function loadConversationWorktreeMap({ convWtDir = CONV_WORKTREES_DIR } =
       const filePath = path.join(convWtDir, ent.name);
       const data = readJsonOrFallback(filePath, null);
       let mtimeMs = 0;
-      try {
-        mtimeMs = fs.statSync(filePath).mtimeMs || 0;
-      } catch {}
+      try { mtimeMs = fs.statSync(filePath).mtimeMs || 0; } catch {}
       if (!data || typeof data !== 'object' || typeof data.worktreePath !== 'string' || !data.worktreePath.trim()) {
         continue;
       }
       const updatedAt = Number(data.updatedAt) || Math.floor(mtimeMs) || 0;
       const rec = {
-        cid,
-        worktreePath: data.worktreePath.trim(),
-        branch: String(data.branch || '').trim(),
-        repoRoot: String(data.repoRoot || '').trim(),
-        source: 'hook',
-        updatedAt,
+        cid, worktreePath: data.worktreePath.trim(), branch: String(data.branch || '').trim(),
+        repoRoot: String(data.repoRoot || '').trim(), source: 'hook', updatedAt,
       };
       hooksByCid[cid] = rec;
       entries[cid] = rec;
@@ -281,9 +180,7 @@ export function loadConversationWorktreeMap({ convWtDir = CONV_WORKTREES_DIR } =
     hookFiles.sort((a, b) => a.sortTs - b.sortTs);
     const excess = hookFiles.length - MAX_HOOK_FILES;
     for (let i = 0; i < excess; i += 1) {
-      try {
-        fs.rmSync(hookFiles[i].filePath, { force: true });
-      } catch {}
+      try { fs.rmSync(hookFiles[i].filePath, { force: true }); } catch {}
     }
   }
 
@@ -295,12 +192,8 @@ export function loadConversationWorktreeMap({ convWtDir = CONV_WORKTREES_DIR } =
       continue;
     }
     const rec = {
-      cid,
-      worktreePath: pin.worktreePath.trim(),
-      branch: String(pin.branch || '').trim(),
-      repoRoot: String(pin.repoRoot || '').trim(),
-      source: 'manual',
-      updatedAt: Number(pin.updatedAt) || 0,
+      cid, worktreePath: pin.worktreePath.trim(), branch: String(pin.branch || '').trim(),
+      repoRoot: String(pin.repoRoot || '').trim(), source: 'manual', updatedAt: Number(pin.updatedAt) || 0,
     };
     pinsByCid[cid] = rec;
     entries[cid] = rec;
@@ -323,78 +216,6 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-async function readAheadBehindAsync(wtDir, baseBranch, { force = false } = {}) {
-  if (!wtDir || !baseBranch) return { ahead: 0, behind: 0 };
-  const key = `${normalizeRealPath(wtDir)}::${baseBranch}`;
-  const now = Date.now();
-  const cached = worktreeAheadCache.get(key);
-  if (!force && cached && now - cached.ts < WORKTREE_CACHE_TTL_MS) {
-    return cached.val;
-  }
-  const prevGood = cached?.val || { ahead: 0, behind: 0 };
-  const out = await execGitAsync(wtDir, ['rev-list', '--left-right', '--count', `${baseBranch}...HEAD`], 1000);
-  if (out !== null) {
-    const parts = out.trim().split(/\s+/);
-    const behind = parseInt(parts[0], 10);
-    const ahead = parseInt(parts[1], 10);
-    const val = {
-      ahead: Number.isFinite(ahead) ? ahead : 0,
-      behind: Number.isFinite(behind) ? behind : 0,
-    };
-    setBounded(worktreeAheadCache, key, { ts: Date.now(), val }, 64);
-    return val;
-  }
-  return prevGood;
-}
-
-async function fetchBaseWorktreeListAsync(absDir, { force = false } = {}) {
-  const repoKey = normalizeRealPath(absDir);
-  if (!force) {
-    const cached = worktreeListCache.get(repoKey);
-    if (cached && Date.now() - cached.ts < WORKTREE_CACHE_TTL_MS) {
-      return { entries: cached.entries, gitListFailed: false };
-    }
-  }
-  if (worktreeListInFlight.has(repoKey)) {
-    return worktreeListInFlight.get(repoKey);
-  }
-  const prevGood = worktreeListCache.get(repoKey)?.entries || null;
-
-  const task = (async () => {
-    let entries = [];
-    let gitListFailed = false;
-    const fsGit = findGitRootsNoSpawn(absDir);
-    const out = await execGitAsync(absDir, ['worktree', 'list', '--porcelain', '-z'], 2500);
-    if (out !== null) {
-      const prot = getProtectedBranchesForRepo(fsGit?.commonDir || '');
-      entries = parseWorktreeListPorcelainZ(out, prot);
-      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-    } else {
-      if (fsGit) gitListFailed = true;
-      if (prevGood && prevGood.length > 0) {
-        entries = prevGood;
-        if (!gitListFailed) setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-      } else if (!fsGit) {
-        setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
-      }
-    }
-    return { entries, gitListFailed };
-  })().finally(() => {
-    worktreeListInFlight.delete(repoKey);
-  });
-
-  worktreeListInFlight.set(repoKey, task);
-  return task;
-}
-
-export function invalidateWorktreeListCache(dirPath = '') {
-  if (dirPath) {
-    worktreeListCache.delete(normalizeRealPath(dirPath));
-  } else {
-    worktreeListCache.clear();
-  }
-}
-
 const runningStatsLists = new Map();
 
 export async function listRepoWorktreesAsync(rawDir, options = {}) {
@@ -402,8 +223,8 @@ export async function listRepoWorktreesAsync(rawDir, options = {}) {
   if (!absDir) {
     return { ok: false, error: 'invalid_project_dir', mainDirPath: '', baseBranch: '', worktrees: [] };
   }
-  if (!options.includeStats) return buildWorktreeList(absDir, options);
-  const key = JSON.stringify([absDir, options.convWtDir || CONV_WORKTREES_DIR, Boolean(options.force)]);
+  if (options.force || !options.includeStats) return buildWorktreeList(absDir, options);
+  const key = JSON.stringify([absDir, options.convWtDir || CONV_WORKTREES_DIR]);
   if (runningStatsLists.has(key)) return runningStatsLists.get(key);
   const task = buildWorktreeList(absDir, options).finally(() => runningStatsLists.delete(key));
   runningStatsLists.set(key, task);
@@ -424,10 +245,7 @@ async function buildWorktreeList(absDir, { force = false, includeStats = false, 
     const wtNorm = normalizeRealPath(rec.worktreePath);
     if (!boundByNorm.has(wtNorm)) boundByNorm.set(wtNorm, []);
     boundByNorm.get(wtNorm).push({
-      cid: rec.cid,
-      source: rec.source,
-      updatedAt: rec.updatedAt || 0,
-      branch: rec.branch || '',
+      cid: rec.cid, source: rec.source, updatedAt: rec.updatedAt || 0, branch: rec.branch || '',
     });
   }
 
@@ -441,13 +259,7 @@ async function buildWorktreeList(absDir, { force = false, includeStats = false, 
         ? bound.filter((b) => b.updatedAt > 0 && now - b.updatedAt <= ACTIVE_CID_TTL_MS).map((b) => b.cid)
         : [];
     const collisionCids = recentNonMain.length >= 2 ? recentNonMain : [];
-    return Object.assign({}, entry, {
-      boundCids: bound,
-      collisionCids,
-      git: null,
-      ahead: 0,
-      behind: 0,
-    });
+    return Object.assign({}, entry, { boundCids: bound, collisionCids, git: null, ahead: 0, behind: 0 });
   });
 
   const targetsForStats = enriched.filter((w) => {
@@ -469,10 +281,7 @@ async function buildWorktreeList(absDir, { force = false, includeStats = false, 
   }
 
   return {
-    ok: true,
-    mainDirPath,
-    baseBranch,
-    worktrees: enriched,
+    ok: true, mainDirPath, baseBranch, worktrees: enriched,
     ...(gitListFailed ? { gitListFailed: true } : {}),
   };
 }
@@ -485,14 +294,8 @@ export async function resolveConversationWorktreeAsync(
   const absDir = resolveLocalProjectDir(projectDir);
   if (!absDir) {
     return {
-      ok: false,
-      worktreePath: '',
-      branch: '',
-      isWorktree: false,
-      source: 'default',
-      mainDirPath: '',
-      worktreeCount: 0,
-      collisionCids: [],
+      ok: false, worktreePath: '', branch: '', isWorktree: false, source: 'default',
+      mainDirPath: '', worktreeCount: 0, collisionCids: [],
     };
   }
 
@@ -502,48 +305,37 @@ export async function resolveConversationWorktreeAsync(
   const worktreeCount = listRes.worktrees.length;
 
   const cleanCid = String(cid || '').trim();
-  if (!SAFE_CID_RE.test(cleanCid)) {
-    return {
-      ok: true,
-      worktreePath: mainDirPath,
-      branch: mainEntry?.branch || '',
-      isWorktree: false,
-      source: 'default',
-      mainDirPath,
-      worktreeCount,
-      collisionCids: [],
-    };
-  }
+  const defaultBinding = () => ({
+    ok: true, worktreePath: mainDirPath, branch: mainEntry?.branch || '', isWorktree: false,
+    source: 'default', mainDirPath, worktreeCount, collisionCids: [],
+  });
+  if (!SAFE_CID_RE.test(cleanCid)) return defaultBinding();
 
   const convMap = loadConversationWorktreeMap({ convWtDir });
   for (const rec of [convMap.pinsByCid?.[cleanCid], convMap.hooksByCid?.[cleanCid]]) {
     if (!rec || !rec.worktreePath) continue;
-    const recNorm = normalizeRealPath(rec.worktreePath);
-    const matched = listRes.worktrees.find((w) => !w.prunable && normalizeRealPath(w.realPath) === recNorm);
+    const matched = findWorktree(listRes.worktrees, rec.worktreePath);
     if (matched) {
       return {
-        ok: true,
-        worktreePath: matched.realPath,
+        ok: true, worktreePath: matched.realPath,
         branch: matched.branch || (matched.detached ? 'HEAD' : '') || rec.branch || '',
-        isWorktree: !matched.isMain,
-        source: rec.source,
-        mainDirPath,
-        worktreeCount,
+        isWorktree: !matched.isMain, source: rec.source, mainDirPath, worktreeCount,
         collisionCids: matched.collisionCids.filter((id) => id !== cleanCid),
       };
     }
   }
 
-  return {
-    ok: true,
-    worktreePath: mainDirPath,
-    branch: mainEntry?.branch || '',
-    isWorktree: false,
-    source: 'default',
-    mainDirPath,
-    worktreeCount,
-    collisionCids: [],
-  };
+  return defaultBinding();
+}
+
+function updatePin(pinsFile, cid, binding) {
+  return withFileLockAsync(pinsFile, async () => {
+    const doc = readJsonOrFallback(pinsFile, null);
+    const pins = doc?.pins && typeof doc.pins === 'object' ? { ...doc.pins } : {};
+    if (binding) pins[cid] = { ...binding, updatedAt: Date.now() };
+    else delete pins[cid];
+    writeJsonAtomic(pinsFile, { schema: 1, pins });
+  }, { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' });
 }
 
 export async function setConversationWorktreeBindingAsync(
@@ -553,61 +345,30 @@ export async function setConversationWorktreeBindingAsync(
   { convWtDir = CONV_WORKTREES_DIR } = {}
 ) {
   const cleanCid = String(cid || '').trim();
-  if (!SAFE_CID_RE.test(cleanCid)) {
-    return { ok: false, error: 'invalid_conversation_id' };
-  }
+  if (!SAFE_CID_RE.test(cleanCid)) return { ok: false, error: 'invalid_conversation_id' };
   const absDir = resolveLocalProjectDir(projectDir);
-  if (!absDir) {
-    return { ok: false, error: 'invalid_project_dir' };
-  }
+  if (!absDir) return { ok: false, error: 'invalid_project_dir' };
 
   const pinsFile = getPinsFilePath(convWtDir);
   const rawTarget = String(worktreePath || '').trim();
   if (!rawTarget) {
-    const locked = await withFileLockAsync(
-      pinsFile,
-      async () => {
-        const existingDoc = readJsonOrFallback(pinsFile, null);
-        const pins = existingDoc && typeof existingDoc.pins === 'object' && existingDoc.pins ? { ...existingDoc.pins } : {};
-        delete pins[cleanCid];
-        writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
-      },
-      { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
-    );
+    const locked = await updatePin(pinsFile, cleanCid, null);
     if (!locked.ok) return { ok: false, error: locked.error || 'pins_file_locked' };
     return { ok: true, cid: cleanCid, mode: 'auto', worktreePath: '' };
   }
 
   const listRes = await listRepoWorktreesAsync(absDir, { force: true, convWtDir });
-  const targetNorm = normalizeRealPath(rawTarget);
-  const matched = listRes.worktrees.find((w) => !w.prunable && normalizeRealPath(w.realPath) === targetNorm);
-  if (!matched) {
-    return { ok: false, error: 'worktree_not_found' };
-  }
+  const matched = findWorktree(listRes.worktrees, rawTarget);
+  if (!matched) return { ok: false, error: 'worktree_not_found' };
 
   const resolvedBranch = matched.branch || (matched.detached ? 'HEAD' : '');
   const repoRoot = listRes.mainDirPath || getRealPathPreserveCase(absDir);
-  const locked = await withFileLockAsync(
-    pinsFile,
-    async () => {
-      const existingDoc = readJsonOrFallback(pinsFile, null);
-      const pins = existingDoc && typeof existingDoc.pins === 'object' && existingDoc.pins ? { ...existingDoc.pins } : {};
-      pins[cleanCid] = {
-        worktreePath: matched.realPath,
-        branch: resolvedBranch,
-        repoRoot,
-        updatedAt: Date.now(),
-      };
-      writeAtomicUtf8(pinsFile, `${JSON.stringify({ schema: 1, pins }, null, 2)}\n`);
-    },
-    { maxWaitMs: 1500, staleMs: 5000, busyError: 'pins_file_locked' }
-  );
+  const locked = await updatePin(pinsFile, cleanCid, {
+    worktreePath: matched.realPath, branch: resolvedBranch, repoRoot,
+  });
   if (!locked.ok) return { ok: false, error: locked.error || 'pins_file_locked' };
   return {
-    ok: true,
-    cid: cleanCid,
-    mode: 'manual',
-    worktreePath: matched.realPath,
+    ok: true, cid: cleanCid, mode: 'manual', worktreePath: matched.realPath,
     branch: resolvedBranch,
   };
 }
@@ -615,15 +376,8 @@ export async function setConversationWorktreeBindingAsync(
 export async function createRepoWorktreeAsync(
   projectDir,
   {
-    type = 'feat',
-    slug = '',
-    branch = '',
-    baseBranch = '',
-    cid = '',
-    allowGenericBranch = false,
-    allowUnregistered = false,
-    authorizedDirs = null,
-    nativeProjectsDir = NATIVE_PROJECTS_DIR,
+    type = 'feat', slug = '', branch = '', baseBranch = '', cid = '', allowGenericBranch = false,
+    allowUnregistered = false, authorizedDirs = null, nativeProjectsDir = NATIVE_PROJECTS_DIR,
     convWtDir = CONV_WORKTREES_DIR,
   } = {}
 ) {
@@ -639,11 +393,7 @@ export async function createRepoWorktreeAsync(
   const mainReal = getRealPathPreserveCase(mainEntry.realPath);
 
   const created = await createRepoWorktreeCore(mainEntry, {
-    type,
-    slug,
-    branch,
-    baseBranch,
-    allowGenericBranch,
+    type, slug, branch, baseBranch, allowGenericBranch,
   });
   if (!created.ok) return created;
 
@@ -660,15 +410,9 @@ export async function createRepoWorktreeAsync(
 export async function removeRepoWorktreeAsync(
   projectDir,
   {
-    worktreePath = '',
-    deleteBranch = false,
-    forceActive = false,
-    forceDirty = false,
-    callerCid = '',
-    allowUnregistered = false,
-    authorizedDirs = null,
-    nativeProjectsDir = NATIVE_PROJECTS_DIR,
-    convWtDir = CONV_WORKTREES_DIR,
+    worktreePath = '', deleteBranch = false, forceActive = false, forceDirty = false,
+    callerCid = '', allowUnregistered = false, authorizedDirs = null,
+    nativeProjectsDir = NATIVE_PROJECTS_DIR, convWtDir = CONV_WORKTREES_DIR,
   } = {}
 ) {
   const absProj = resolveLocalProjectDir(projectDir);
@@ -683,12 +427,8 @@ export async function removeRepoWorktreeAsync(
   const mainReal = getRealPathPreserveCase(mainEntry.realPath);
 
   const removed = await removeRepoWorktreeCore(mainEntry, listRes.worktrees, {
-    worktreePath,
-    deleteBranch,
-    forceActive,
-    forceDirty: Boolean(forceDirty),
-    callerCid,
-    baseBranch: listRes.baseBranch || '',
+    worktreePath, deleteBranch, forceActive, forceDirty: Boolean(forceDirty),
+    callerCid, baseBranch: listRes.baseBranch || '',
   });
   if (!removed.ok) return removed;
 
@@ -725,43 +465,33 @@ export async function isAuthorizedWorktreePathAsync(candidateDir, opts = {}) {
 }
 
 export async function handleWorktreeRpc(action, payload = {}, opts = {}) {
-  const canonicalAction = resolveCanonicalRpcAction(action);
-  if (canonicalAction === 'git.worktree.list') {
+  if (action === 'git.worktree.list') {
     return listRepoWorktreesAsync(payload?.dirPath, {
-      force: Boolean(payload?.force),
-      includeStats: Boolean(payload?.includeStats),
+      force: Boolean(payload?.force), includeStats: Boolean(payload?.includeStats),
       activeWorktreePath: typeof payload?.activeWorktreePath === 'string' ? payload.activeWorktreePath : '',
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (canonicalAction === 'git.worktreeBindings.get') {
+  if (action === 'git.worktreeBindings.get') {
     return loadConversationWorktreeMap({ convWtDir: opts.convWtDir || CONV_WORKTREES_DIR });
   }
-  if (canonicalAction === 'git.worktreeBinding.set') {
+  if (action === 'git.worktreeBinding.set') {
     return setConversationWorktreeBindingAsync(payload?.dirPath, payload?.cid, payload?.worktreePath || '', {
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (canonicalAction === 'git.worktree.create') {
+  if (action === 'git.worktree.create') {
     return createRepoWorktreeAsync(payload?.dirPath, {
-      type: payload?.type,
-      slug: payload?.slug,
-      branch: payload?.branch,
-      baseBranch: payload?.baseBranch,
-      cid: payload?.cid,
-      allowUnregistered: false,
-      authorizedDirs: opts.authorizedDirs || null,
+      type: payload?.type, slug: payload?.slug, branch: payload?.branch, baseBranch: payload?.baseBranch,
+      cid: payload?.cid, allowUnregistered: false, authorizedDirs: opts.authorizedDirs || null,
       nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
     });
   }
-  if (canonicalAction === 'git.worktree.remove') {
+  if (action === 'git.worktree.remove') {
     return removeRepoWorktreeAsync(payload?.dirPath, {
-      worktreePath: payload?.worktreePath,
-      deleteBranch: Boolean(payload?.deleteBranch),
-      forceActive: false,
-      callerCid: payload?.cid || '',
-      allowUnregistered: false,
+      worktreePath: payload?.worktreePath, deleteBranch: Boolean(payload?.deleteBranch),
+      forceActive: false, callerCid: payload?.cid || '', allowUnregistered: false,
       authorizedDirs: opts.authorizedDirs || null,
       nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
       convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,

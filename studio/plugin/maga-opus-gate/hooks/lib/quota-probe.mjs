@@ -12,45 +12,27 @@ import { pathToFileURL } from 'node:url';
 import { clampInt, readJsonSafe } from './git-landing.mjs';
 
 let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
+try { const req = createRequire(import.meta.url); ({ DatabaseSync } = req('node:sqlite')); } catch {}
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi',
-  opusGateModel: 'opus',
-  opusGateCarbonFallback: false,
-  opusGateMinQuota5hPct: 20,
-  opusGateMinQuotaWeeklyPct: 15,
-  opusGateMaxAutoPerSession: 2,
+  opusGateMode: 'semi', opusGateModel: 'opus', opusGateCarbonFallback: false, opusGateMinQuota5hPct: 20,
+  opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
-  fleetDelegationEnabled: true,
-  codexPluginEnabled: true,
-  codexExecEnabled: false,
+  fleetDelegationEnabled: true, codexPluginEnabled: true, codexExecEnabled: false,
 });
 const DEFAULT_PREFS = GATE_DEFAULT_PREFS;
 
 const REVIEWER_MODELS = Object.freeze({
   opus: Object.freeze({
-    key: 'opus',
-    modelId: 'claude-opus-5-5-high',
-    workerName: 'review-opus',
-    label: 'Claude Opus 5.5 (High)',
-    pool: 'claude',
+    key: 'opus', modelId: 'claude-opus-5-5-high', workerName: 'review-opus',
+    label: 'Claude Opus 5.5 (High)', pool: 'claude',
   }),
   carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    pool: 'gemini',
+    key: 'carbon', modelId: 'gemini-4-carbon-high', workerName: 'review-carbon',
+    label: 'Gemini 4 Carbon (High)', pool: 'gemini',
   }),
   codex: Object.freeze({
-    key: 'codex',
-    modelId: 'codex-cli',
-    workerName: 'codex_review',
-    label: 'Codex CLI (Read-Only)',
+    key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)',
     pool: 'codex',
   }),
 });
@@ -62,9 +44,7 @@ const CODEX_AUDIT_SUBTYPES = new Set(['diff', 'release', 'code_audit', 'risk']);
 
 export function normalizeReviewerModel(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'codex') return 'codex';
-  if (s === 'split') return 'split';
-  return 'opus';
+  return s === 'codex' || s === 'split' ? s : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {
@@ -86,9 +66,7 @@ export function isUiOnlyRelPaths(relPaths = []) {
 export function resolveEffectiveCheckpointKind(configuredModel, kind = 'review', opts = {}) {
   const normModel = normalizeReviewerModel(configuredModel);
   const normKind = String(kind || 'review').trim().toLowerCase() || 'review';
-  if (normModel === 'split' && normKind === 'risk' && isUiOnlyRelPaths(opts?.changedRelPaths)) {
-    return 'ui-review';
-  }
+  if (normModel === 'split' && normKind === 'risk' && isUiOnlyRelPaths(opts?.changedRelPaths)) return 'ui-review';
   return normKind;
 }
 
@@ -102,9 +80,7 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   if (override) return override;
   const subtype = String(opts?.auditSubtype || '').trim().toLowerCase();
   const codeAudit = (effectiveKind === 'review' || effectiveKind === 'stop') && CODEX_AUDIT_SUBTYPES.has(subtype);
-  if (CODEX_SPLIT_KINDS.has(effectiveKind) || codeAudit) {
-    return opts?.codexAuthored === true ? 'carbon' : 'codex';
-  }
+  if (CODEX_SPLIT_KINDS.has(effectiveKind) || codeAudit) return opts?.codexAuthored === true ? 'carbon' : 'codex';
   return 'opus';
 }
 
@@ -131,28 +107,18 @@ export function writeAtomicJson(filePath, obj) {
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
-    if (process.platform === 'win32') {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-          fs.renameSync(tmp, filePath);
-          break;
-        } catch (err) {
-          const code = err?.code;
-          if ((code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') || attempt === 5) throw err;
-          if (GATE_RETRY_SLEEP_BUF) {
-            try {
-              Atomics.wait(GATE_RETRY_SLEEP_BUF, 0, 0, 20);
-            } catch {}
-          }
+    const attempts = process.platform === 'win32' ? 6 : 1;
+    for (let i = 1; i <= attempts; i++) {
+      try { return void fs.renameSync(tmp, filePath); }
+      catch (err) {
+        if (i === attempts || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw err;
+        if (GATE_RETRY_SLEEP_BUF) {
+          try { Atomics.wait(GATE_RETRY_SLEEP_BUF, 0, 0, 20); } catch {}
         }
       }
-    } else {
-      fs.renameSync(tmp, filePath);
     }
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }
 }
@@ -161,34 +127,22 @@ export function loadPrefs(prefsPath) {
   const raw = readJsonSafe(prefsPath, {}) || {};
   const cpRaw = raw.opusGateCheckpoints && typeof raw.opusGateCheckpoints === 'object' ? raw.opusGateCheckpoints : {};
   let opusGateMode = ['off', 'semi', 'auto'].includes(raw.opusGateMode) ? raw.opusGateMode : DEFAULT_PREFS.opusGateMode;
-  if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') {
-    opusGateMode = 'semi';
-  }
+  if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') opusGateMode = 'semi';
   return {
-    opusGateMode,
-    opusGateModel: normalizeReviewerModel(raw.opusGateModel),
+    opusGateMode, opusGateModel: normalizeReviewerModel(raw.opusGateModel),
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
-    opusGateCheckpoints: {
-      plan: typeof cpRaw.plan === 'boolean' ? cpRaw.plan : true,
-      risk: typeof cpRaw.risk === 'boolean' ? cpRaw.risk : true,
-      debug: typeof cpRaw.debug === 'boolean' ? cpRaw.debug : true,
-      stop: typeof cpRaw.stop === 'boolean' ? cpRaw.stop : true,
-    },
-    fleetDelegationEnabled:
-      typeof raw.fleetDelegationEnabled === 'boolean'
-        ? raw.fleetDelegationEnabled
-        : DEFAULT_PREFS.fleetDelegationEnabled !== false,
-    codexPluginEnabled: raw.codexPluginEnabled !== false,
-    codexExecEnabled: raw.codexExecEnabled === true,
+    opusGateCheckpoints: Object.fromEntries(Object.entries(DEFAULT_PREFS.opusGateCheckpoints)
+      .map(([key, fallback]) => [key, typeof cpRaw[key] === 'boolean' ? cpRaw[key] : fallback])),
+    fleetDelegationEnabled: typeof raw.fleetDelegationEnabled === 'boolean'
+      ? raw.fleetDelegationEnabled : DEFAULT_PREFS.fleetDelegationEnabled !== false,
+    codexPluginEnabled: raw.codexPluginEnabled !== false, codexExecEnabled: raw.codexExecEnabled === true,
   };
 }
 
 export function resolveQuotaSnapshot(quotaPath) {
-  const raw = readJsonSafe(quotaPath, null);
-  const claude = raw?.claude ?? {};
-  const gemini = raw?.gemini ?? {};
+  const raw = readJsonSafe(quotaPath, null), claude = raw?.claude ?? {}, gemini = raw?.gemini ?? {};
   const codex = raw?.codex ?? {};
   const toPct = (v) => {
     if (v === null || v === undefined || v === '') return null;
@@ -200,13 +154,9 @@ export function resolveQuotaSnapshot(quotaPath) {
   return {
     codexPlanType: typeof raw?.codexPlanType === 'string' ? raw.codexPlanType.trim() || null : null,
     updatedAt: Number.isFinite(raw?.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : null,
-    claude5hPct: toPct(claude.fiveHourRemainingPct),
-    claudeWeeklyPct: toPct(claude.weeklyRemainingPct),
-    gemini5hPct: toPct(gemini.fiveHourRemainingPct),
-    geminiWeeklyPct: toPct(gemini.weeklyRemainingPct),
-    codex5hPct: codexFiveHourPct,
-    codexFiveHourPct,
-    codexWeeklyPct,
+    claude5hPct: toPct(claude.fiveHourRemainingPct), claudeWeeklyPct: toPct(claude.weeklyRemainingPct),
+    gemini5hPct: toPct(gemini.fiveHourRemainingPct), geminiWeeklyPct: toPct(gemini.weeklyRemainingPct),
+    codex5hPct: codexFiveHourPct, codexFiveHourPct, codexWeeklyPct,
   };
 }
 
@@ -239,13 +189,9 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
       ? resolveCheckpointReviewer(configuredModel, effectiveKind, { auditSubtype: opts?.auditSubtype })
       : '';
   const authorOverride =
-    baseSplitTarget === 'codex' && targetModel === 'carbon' && codexAuthored
-      ? 'codex_authored'
-      : '';
+    baseSplitTarget === 'codex' && targetModel === 'carbon' && codexAuthored ? 'codex_authored' : '';
   const codexAuthoredFiles =
-    codexAuthored && Array.isArray(opts?.codexAuthoredFiles)
-      ? opts.codexAuthoredFiles.slice(0, 10)
-      : [];
+    codexAuthored && Array.isArray(opts?.codexAuthoredFiles) ? opts.codexAuthoredFiles.slice(0, 10) : [];
   const spec = resolveReviewerSpec(targetModel);
   const dispatchTool = spec.key === 'codex' ? 'codex_review' : 'swarm';
 
@@ -253,29 +199,15 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
     const pool5hPct = quota?.codexFiveHourPct ?? quota?.codex5hPct ?? null;
     const poolWeeklyPct = quota?.codexWeeklyPct ?? null;
     const codexExhausted =
-      (pool5hPct !== null && pool5hPct <= 0) ||
-      (poolWeeklyPct !== null && poolWeeklyPct <= 0);
-    const healthy = !codexExhausted;
-    const quotaBlocked = codexExhausted;
+      (pool5hPct !== null && pool5hPct <= 0) || (poolWeeklyPct !== null && poolWeeklyPct <= 0);
+    const healthy = !codexExhausted, quotaBlocked = codexExhausted;
     const reason = codexExhausted ? 'codex_quota_exhausted' : '';
     return {
-      healthy,
-      quotaBlocked,
-      useFallback: false,
-      ...(reason ? { reason } : {}),
-      configuredModel,
-      effectiveKind,
+      healthy, quotaBlocked, useFallback: false, ...(reason ? { reason } : {}), configuredModel, effectiveKind,
       ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
-      recommendedTier: 'high',
-      reviewerModel: spec.key,
-      effectiveModel: spec.key,
-      recommendedModelId: spec.modelId,
-      workerName: spec.workerName,
-      dispatchTool,
-      label: spec.label,
-      quotaPool: 'codex',
-      pool5hPct,
-      poolWeeklyPct,
+      recommendedTier: 'high', reviewerModel: spec.key, effectiveModel: spec.key,
+      recommendedModelId: spec.modelId, workerName: spec.workerName, dispatchTool, label: spec.label,
+      quotaPool: 'codex', pool5hPct, poolWeeklyPct,
     };
   }
   const pool5hPct = (spec.pool === 'gemini' ? quota?.gemini5hPct : quota?.claude5hPct) ?? null;
@@ -288,43 +220,28 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
     : DEFAULT_PREFS.opusGateMinQuotaWeeklyPct;
   const blocked5h = pool5hPct !== null && pool5hPct < min5h;
   const blockedWeekly = poolWeeklyPct !== null && poolWeeklyPct < minWeekly;
-  const primaryHealthy = !blocked5h && !blockedWeekly;
-  const quotaBlocked = !primaryHealthy;
+  const primaryHealthy = !blocked5h && !blockedWeekly, quotaBlocked = !primaryHealthy;
 
   return {
-    healthy: primaryHealthy,
-    quotaBlocked,
-    useFallback: false,
-    ...(quotaBlocked ? { reason: 'quota_blocked' } : {}),
-    configuredModel,
-    effectiveKind,
+    healthy: primaryHealthy, quotaBlocked, useFallback: false,
+    ...(quotaBlocked ? { reason: 'quota_blocked' } : {}), configuredModel, effectiveKind,
     ...(authorOverride ? { authorOverride } : {}),
     ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
-    recommendedTier: 'high',
-    reviewerModel: spec.key,
-    effectiveModel: spec.key,
-    recommendedModelId: spec.modelId,
-    workerName: spec.workerName,
-    dispatchTool,
-    label: spec.label,
-    quotaPool: spec.pool,
-    pool5hPct,
-    poolWeeklyPct,
+    recommendedTier: 'high', reviewerModel: spec.key, effectiveModel: spec.key,
+    recommendedModelId: spec.modelId, workerName: spec.workerName, dispatchTool, label: spec.label,
+    quotaPool: spec.pool, pool5hPct, poolWeeklyPct,
   };
 }
 
 export function resolvePaths(opts = {}) {
   const stateDir =
-    opts.stateDir ||
-    process.env.ANTI_CLAUDE_STATE_DIR ||
+    opts.stateDir || process.env.ANTI_CLAUDE_STATE_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
   const conversationsDir =
-    opts.conversationsDir ||
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    opts.conversationsDir || process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
   return {
-    stateDir,
-    conversationsDir,
+    stateDir, conversationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     quotaFile: opts.quotaStateFile || path.join(stateDir, 'quota-state.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals'),
@@ -339,28 +256,20 @@ export function resolvePaths(opts = {}) {
 export function withReadOnlySqliteImmutable(dbPath, fn, { timeout = 30 } = {}) {
   if (!DatabaseSync || !dbPath || !fs.existsSync(dbPath)) return undefined;
   const hasSidecar =
-    fs.existsSync(`${dbPath}-wal`) ||
-    fs.existsSync(`${dbPath}-shm`) ||
-    fs.existsSync(`${dbPath}-journal`);
+    fs.existsSync(`${dbPath}-wal`) || fs.existsSync(`${dbPath}-shm`) || fs.existsSync(`${dbPath}-journal`);
   const runOnce = (location) => {
     let db = null;
     try {
       db = new DatabaseSync(location, { readOnly: true, timeout });
       return fn(db);
     } finally {
-      try {
-        db?.close();
-      } catch {}
+      try { db?.close(); } catch {}
     }
   };
   if (!hasSidecar) {
     const immLoc = pathToFileURL(dbPath);
     immLoc.searchParams.set('immutable', '1');
-    try {
-      return runOnce(immLoc);
-    } catch {
-      return runOnce(dbPath);
-    }
+    try { return runOnce(immLoc); } catch { return runOnce(dbPath); }
   }
   return runOnce(dbPath);
 }

@@ -7,12 +7,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDirectEntryExecution } from '../core/daemon/env.mjs';
+import { probeFlags, runProbeCli } from '../core/install/cli-utils.mjs';
 import { captureAntigravityScreenshot, evaluateOnAntigravityPage } from './cdp-probe.mjs';
-
-const __filename = fileURLToPath(import.meta.url);
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-const normExecPath = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
 
 export const FEATURE_PRESETS = Object.freeze({
   overview: Object.freeze(['[data-testid="overview-panel"]']),
@@ -22,8 +19,7 @@ export const FEATURE_PRESETS = Object.freeze({
 });
 
 function dedupeNonEmpty(list) {
-  const seen = new Set();
-  const out = [];
+  const seen = new Set(), out = [];
   for (const item of list || []) {
     const s = String(item || '').trim();
     if (s && !seen.has(s)) { seen.add(s); out.push(s); }
@@ -32,9 +28,7 @@ function dedupeNonEmpty(list) {
 }
 
 function expandSelectorsAndFeatures(rawSelectors = [], rawFeatures = []) {
-  const selectors = [];
-  const features = [];
-  const unknownFeatures = [];
+  const selectors = [], features = [], unknownFeatures = [];
   for (const sel of rawSelectors || []) {
     const s = String(sel || '').trim();
     if (s) selectors.push(s);
@@ -51,25 +45,20 @@ function expandSelectorsAndFeatures(rawSelectors = [], rawFeatures = []) {
 }
 
 const makeEmptySummary = (requestedSelectors = 0) => ({
-  requestedSelectors, matchedSelectors: 0, totalMatches: 0, visibleMatches: 0,
-  truncatedCount: 0, zeroBoxCount: 0, duplicateBlockCount: 0,
+  requestedSelectors, matchedSelectors: 0, totalMatches: 0, visibleMatches: 0, truncatedCount: 0, zeroBoxCount: 0,
+  duplicateBlockCount: 0,
 });
 
 const makeFailureReport = ({ port = 0, requestedSelectors = 0, failures = [], extra = {} } = {}) => ({
-  ok: false, found: false, port: Number(port || 0), url: '', viewport: null,
-  selectors: [], summary: makeEmptySummary(requestedSelectors), failures, ...extra,
+  ok: false, found: false, port: Number(port || 0), url: '', viewport: null, selectors: [],
+  summary: makeEmptySummary(requestedSelectors), failures, ...extra,
 });
 
 export function parseProbeArgs(argv = []) {
   const rawSelectors = [], rawFeatures = [], expectTexts = [], forbidTexts = [];
   let outPath = '', clip = false, failOnTruncation = null, allowTruncation = false, failOnDuplicate = false, timeoutMs = 8000, port = 0;
 
-  const args = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < args.length; i += 1) {
-    const raw = String(args[i] ?? '');
-    const eqIdx = raw.startsWith('--') ? raw.indexOf('=') : -1;
-    const flag = eqIdx > 0 ? raw.slice(0, eqIdx) : raw;
-    const takeValue = () => (eqIdx > 0 ? raw.slice(eqIdx + 1) : i + 1 < args.length ? String(args[++i] ?? '') : '');
+  for (const { flag, takeValue } of probeFlags(argv)) {
 
     if (flag === '--selector') { const v = takeValue().trim(); if (v) rawSelectors.push(v); }
     else if (flag === '--feature') { const v = takeValue().trim(); if (v) rawFeatures.push(v); }
@@ -92,18 +81,11 @@ export function parseProbeArgs(argv = []) {
   const expanded = expandSelectorsAndFeatures(rawSelectors, rawFeatures);
   const resolvedFailOnTruncation = allowTruncation
     ? false
-    : failOnTruncation === null
-      ? expanded.features.length > 0
-      : Boolean(failOnTruncation);
+    : failOnTruncation === null ? expanded.features.length > 0 : Boolean(failOnTruncation);
   return {
-    selectors: expanded.selectors,
-    rawSelectors: dedupeNonEmpty(rawSelectors),
-    features: expanded.features,
-    unknownFeatures: expanded.unknownFeatures,
-    outPath, clip, expectTexts, forbidTexts,
-    failOnTruncation: resolvedFailOnTruncation,
-    allowTruncation,
-    failOnDuplicate, timeoutMs, port,
+    selectors: expanded.selectors, rawSelectors: dedupeNonEmpty(rawSelectors), features: expanded.features,
+    unknownFeatures: expanded.unknownFeatures, outPath, clip, expectTexts, forbidTexts,
+    failOnTruncation: resolvedFailOnTruncation, allowTruncation, failOnDuplicate, timeoutMs, port,
   };
 }
 
@@ -225,19 +207,14 @@ export function buildProbeExpression(selectors = []) {
 }
 
 export function evaluateProbeResult({
-  selectors = [],
-  cdpResult = null,
-  expectTexts = [],
-  forbidTexts = [],
-  failOnTruncation = false,
+  selectors = [], cdpResult = null, expectTexts = [], forbidTexts = [], failOnTruncation = false,
   failOnDuplicate = false,
 } = {}) {
   const reqSelectors = dedupeNonEmpty(selectors);
   if (reqSelectors.length === 0) return makeFailureReport({ port: cdpResult?.port, failures: ['no_selectors_specified'] });
   if (!cdpResult?.ok) {
     return makeFailureReport({
-      port: cdpResult?.port,
-      requestedSelectors: reqSelectors.length,
+      port: cdpResult?.port, requestedSelectors: reqSelectors.length,
       failures: [`cdp_probe_failed(${cdpResult?.error || 'unknown'})`],
     });
   }
@@ -262,8 +239,7 @@ export function evaluateProbeResult({
     summary.totalMatches += matchCount;
 
     for (let idx = 0; idx < matches.length; idx += 1) {
-      const m = matches[idx] || {};
-      const matchIdx = m.index ?? idx;
+      const m = matches[idx] || {}, matchIdx = m.index ?? idx;
       if (m.visible) summary.visibleMatches += 1;
       if (m.zeroBox) summary.zeroBoxCount += 1;
       const truncated = Array.isArray(m.truncatedChildren) ? m.truncatedChildren : [];
@@ -275,8 +251,7 @@ export function evaluateProbeResult({
       if (failOnTruncation) {
         if (m.zeroBox) failures.push(`zero_box(${sel}[${matchIdx}])`);
         if (truncated.length > 0) {
-          const s = truncated[0];
-          const txt = s?.text ? ` "${s.text.slice(0, 32)}"` : '';
+          const s = truncated[0], txt = s?.text ? ` "${s.text.slice(0, 32)}"` : '';
           const dims = Number.isFinite(s?.scrollWidth) && Number.isFinite(s?.clientWidth) ? ` ${s.scrollWidth}px>${s.clientWidth}px` : '';
           failures.push(`truncated_text(${sel}[${matchIdx}]: ${truncated.length}${txt}${dims})`);
         }
@@ -297,16 +272,11 @@ export function evaluateProbeResult({
   }
 
   return {
-    ok: found && failures.length === 0,
-    found,
-    port: Number(cdpResult.port || 0),
-    url: String(val.url || ''),
-    viewport: val.viewport || null,
+    ok: found && failures.length === 0, found, port: Number(cdpResult.port || 0),
+    url: String(val.url || ''), viewport: val.viewport || null,
     visibilityState: String(val.visibilityState || ''),
-    hasFocus: typeof val.hasFocus === 'boolean' ? val.hasFocus : null,
-    selectors: normalizedSelectors,
-    summary,
-    failures,
+    hasFocus: typeof val.hasFocus === 'boolean' ? val.hasFocus : null, selectors: normalizedSelectors,
+    summary, failures,
   };
 }
 
@@ -329,8 +299,7 @@ function computeClipRect(selectorResults, viewport) {
   if (!Number.isFinite(minLeft) || !Number.isFinite(minTop)) return null;
   const pad = 16;
   const vw = Number(viewport?.innerWidth || 0), vh = Number(viewport?.innerHeight || 0);
-  const x = Math.max(0, Math.floor(minLeft - pad));
-  const y = Math.max(0, Math.floor(minTop - pad));
+  const x = Math.max(0, Math.floor(minLeft - pad)), y = Math.max(0, Math.floor(minTop - pad));
   const rightBound = vw > 0 ? Math.min(vw, Math.ceil(maxRight + pad)) : Math.ceil(maxRight + pad);
   const bottomBound = vh > 0 ? Math.min(vh, Math.ceil(maxBottom + pad)) : Math.ceil(maxBottom + pad);
   const width = rightBound - x, height = bottomBound - y;
@@ -353,20 +322,9 @@ function writePngAtomically(targetPath, base64Data) {
 }
 
 export async function runLiveProbe({
-  selectors = [],
-  features = [],
-  unknownFeatures = [],
-  outPath = '',
-  out = '',
-  clip = false,
-  expectTexts = [],
-  forbidTexts = [],
-  failOnTruncation = undefined,
-  allowTruncation = false,
-  failOnDuplicate = false,
-  timeoutMs = 8000,
-  port = 0,
-  evaluateCdpFn = evaluateOnAntigravityPage,
+  selectors = [], features = [], unknownFeatures = [], outPath = '', out = '', clip = false,
+  expectTexts = [], forbidTexts = [], failOnTruncation = undefined, allowTruncation = false,
+  failOnDuplicate = false, timeoutMs = 8000, port = 0, evaluateCdpFn = evaluateOnAntigravityPage,
   captureScreenshotFn = captureAntigravityScreenshot,
 } = {}) {
   const expanded = expandSelectorsAndFeatures(selectors, features);
@@ -374,9 +332,7 @@ export async function runLiveProbe({
   const targetOutPath = String(outPath || out || '').trim();
   const effectiveFailOnTruncation = allowTruncation
     ? false
-    : failOnTruncation === undefined
-      ? expanded.features.length > 0
-      : Boolean(failOnTruncation);
+    : failOnTruncation === undefined ? expanded.features.length > 0 : Boolean(failOnTruncation);
 
   if (allUnknown.length > 0) {
     return makeFailureReport({
@@ -396,8 +352,7 @@ export async function runLiveProbe({
   });
 
   let screenshot = null;
-  const failures = [...evaluated.failures];
-  const warnings = [];
+  const failures = [...evaluated.failures], warnings = [];
   let ok = evaluated.ok;
 
   if (targetOutPath) {
@@ -427,23 +382,4 @@ export async function runLiveProbe({
   return { ...evaluated, ok, features: expanded.features, failures, warnings, screenshot };
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return normExecPath(realpathNative(path.resolve(process.argv[1]))) === normExecPath(realpathNative(__filename));
-  } catch {
-    return false;
-  }
-})();
-
-if (isMain) {
-  try {
-    const report = await runLiveProbe(parseProbeArgs(process.argv.slice(2)));
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(report.ok ? 0 : 1);
-  } catch (err) {
-    console.error('[AGY Studio probe:live]', err?.message || err);
-    process.exit(1);
-  }
-}
+if (isDirectEntryExecution(import.meta.url)) await runProbeCli('live', parseProbeArgs, runLiveProbe);

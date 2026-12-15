@@ -37,9 +37,7 @@ export function createLocalSkill(payload, { skillsDir = GLOBAL_SKILLS_DIR } = {}
   const rawName = String(payload?.name || '').trim();
   const description = String(payload?.description || '').trim();
   const instructions = String(payload?.instructions || '').replace(/\r\n/g, '\n').trim();
-  if (!rawName || !description || !instructions) {
-    return { ok: false, error: 'required_fields_missing' };
-  }
+  if (!rawName || !description || !instructions) return { ok: false, error: 'required_fields_missing' };
   const folderName = sanitizeSkillFolderName(rawName);
   if (!folderName) return { ok: false, error: 'invalid_skill_name' };
   fs.mkdirSync(skillsDir, { recursive: true });
@@ -61,9 +59,7 @@ export function createLocalAgent(payload, { agentsDir = GLOBAL_AGENTS_DIR } = {}
   const rawName = String(payload?.name || '').trim();
   const description = String(payload?.description || '').trim();
   const systemPrompt = String(payload?.systemPrompt || '').replace(/\r\n/g, '\n').trim();
-  if (!rawName || !description || !systemPrompt) {
-    return { ok: false, error: 'required_fields_missing' };
-  }
+  if (!rawName || !description || !systemPrompt) return { ok: false, error: 'required_fields_missing' };
   const fileSlug = sanitizeSkillFolderName(rawName);
   if (!fileSlug) return { ok: false, error: 'invalid_agent_name' };
   if (RESERVED_AGENT_NAMES.has(fileSlug.toLowerCase())) {
@@ -103,13 +99,9 @@ export function createLocalAgent(payload, { agentsDir = GLOBAL_AGENTS_DIR } = {}
 
 const CONNECTOR_DISPLAY_OVERRIDES = {
   'chrome-devtools': 'Chrome devtools',
-  'chrome-devtools_chrome-devtools': 'Chrome devtools',
-  github: 'GitHub',
-  gitlab: 'GitLab',
-  playwright: 'Playwright',
-  perplexity: 'Perplexity',
-  gdrive: 'Google Drive',
-  gcalendar: 'Google Calendar'
+  'chrome-devtools_chrome-devtools': 'Chrome devtools', github: 'GitHub',
+  gitlab: 'GitLab', playwright: 'Playwright', perplexity: 'Perplexity', gdrive: 'Google Drive',
+  gcalendar: 'Google Calendar',
 };
 
 function prettifyConnectorName(rawId) {
@@ -124,11 +116,7 @@ function prettifyConnectorName(rawId) {
 function scanSkillsDirectory(dirPath, source, skillMap) {
   if (!dirPath) return;
   let entries;
-  try {
-    entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  try { entries = fs.readdirSync(dirPath, { withFileTypes: true }); } catch { return; }
   for (const ent of entries) {
     if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
     if (ent.name.startsWith('.')) continue;
@@ -162,15 +150,13 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
   const wtMeta = opts.worktreeMeta || null;
   const effectiveDir = opts.effectiveDir || absDir;
   const workspace = {
-    dirPath: effectiveDir,
-    mainDirPath: absDir,
+    dirPath: effectiveDir, mainDirPath: absDir,
     worktreePath: wtMeta ? wtMeta.worktreePath : effectiveDir,
     isWorktree: Boolean(wtMeta && wtMeta.isWorktree),
-    worktreeSource: wtMeta ? wtMeta.source : 'default',
-    worktreeCount: wtMeta ? wtMeta.worktreeCount : 0,
+    worktreeSource: wtMeta ? wtMeta.source : 'default', worktreeCount: wtMeta ? wtMeta.worktreeCount : 0,
     collisionCids: wtMeta ? wtMeta.collisionCids : [],
     name: absDir ? path.basename(absDir) || absDir : '',
-    git: opts.gitResolved !== undefined ? opts.gitResolved : null
+    git: opts.gitResolved !== undefined ? opts.gitResolved : null,
   };
 
   const rootCfg = readJsonOrFallback(path.join(configDir, 'config.json'), {});
@@ -178,9 +164,7 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
   const enabledPlugins = Object.entries(pluginsCfg)
     .filter(([, cfg]) => !cfg || cfg.enabled !== false)
     .map(([name, cfg]) => ({
-      name,
-      cfg: cfg && typeof cfg === 'object' ? cfg : {},
-      dir: path.join(configDir, 'plugins', name)
+      name, cfg: cfg && typeof cfg === 'object' ? cfg : {}, dir: path.join(configDir, 'plugins', name),
     }))
     .filter((p) => {
       const st = fs.statSync(p.dir, { throwIfNoEntry: false });
@@ -192,22 +176,14 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
   const globalAst = fs.statSync(globalAgentsPath, { throwIfNoEntry: false });
   if (globalAst && globalAst.isFile()) {
     rules.push({
-      label: '~/.gemini/AGENTS.md',
-      path: globalAgentsPath,
-      scope: 'global',
-      bytes: globalAst.size
+      label: '~/.gemini/AGENTS.md', path: globalAgentsPath, scope: 'global', bytes: globalAst.size,
     });
   }
   if (absDir) {
     const projAgentsPath = path.join(absDir, 'AGENTS.md');
     const projAst = fs.statSync(projAgentsPath, { throwIfNoEntry: false });
     if (projAst && projAst.isFile()) {
-      rules.push({
-        label: 'AGENTS.md',
-        path: projAgentsPath,
-        scope: 'project',
-        bytes: projAst.size
-      });
+      rules.push({ label: 'AGENTS.md', path: projAgentsPath, scope: 'project', bytes: projAst.size });
     }
   }
   for (const pl of enabledPlugins) {
@@ -220,12 +196,7 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
       const fp = path.join(rulesDir, file);
       const st = fs.statSync(fp, { throwIfNoEntry: false });
       if (st && st.isFile()) {
-        rules.push({
-          label: `${pl.name}/${file}`,
-          path: fp,
-          scope: 'plugin',
-          bytes: st.size
-        });
+        rules.push({ label: `${pl.name}/${file}`, path: fp, scope: 'plugin', bytes: st.size });
       }
     }
   }
@@ -242,21 +213,13 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
     return r !== 0 ? r : a.name.localeCompare(b.name);
   });
   const userCount = allSkills.filter((s) => s.source === 'user').length;
-  const skills = {
-    total: allSkills.length,
-    userCount,
-    items: allSkills.slice(0, 80)
-  };
+  const skills = { total: allSkills.length, userCount, items: allSkills.slice(0, 80) };
 
   const agentItems = [];
   const seenAgentNames = new Set();
   const collectAgentMd = (dirPath, source) => {
     let entries;
-    try {
-      entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    try { entries = fs.readdirSync(dirPath, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
       if ((!ent.isFile() && !ent.isSymbolicLink()) || !/\.md$/i.test(ent.name)) continue;
       const name = ent.name.replace(/\.md$/i, '');
@@ -303,8 +266,7 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
       connectors.push({
         id: pl.name,
         name: String(plJson.displayName || plJson.name || prettifyConnectorName(pl.name)),
-        kind: 'plugin',
-        configPath: plJsonPath
+        kind: 'plugin', configPath: plJsonPath,
       });
     }
   }

@@ -20,6 +20,7 @@ import {
   resolveLayoutMode,
   syncEngineBadgeEl,
 } from './ui-helpers.mjs';
+import { flushEngineDraft } from './session-engine.mjs';
 import { createIdempotencyKey } from './ws-client.mjs';
 
 const stateMobileHistory = new WeakMap();
@@ -30,27 +31,7 @@ export function resolveAppLayoutMode(state) {
   return resolveLayoutMode(state.layoutPref, w);
 }
 
-export function flushActiveDraft(state, workspaceRefs = null) {
-  if (!state) return false;
-  const inputEl = workspaceRefs?.draftInput || null;
-  const liveVal = inputEl && typeof inputEl.value === 'string' ? inputEl.value : null;
-  if (state.activeEngine === 'codex') {
-    const tid = String(state.codex?.selectedThreadId || '').trim();
-    if (!tid) return false;
-    if (liveVal !== null && state.codex && state.codex.draftText !== liveVal) {
-      state.codex.draftText = liveVal;
-    }
-    saveConversationDraft(`codex:${tid}`, state.codex?.draftText || '');
-    return true;
-  }
-  const cid = String(state.selectedId || '').trim();
-  if (!cid) return false;
-  if (liveVal !== null && state.draftText !== liveVal) {
-    state.draftText = liveVal;
-  }
-  saveConversationDraft(cid, state.draftText || '');
-  return true;
-}
+export const flushActiveDraft = (state, workspaceRefs = null) => flushEngineDraft(state, workspaceRefs);
 
 function syncPaneAriaValues(workspaceRefs, sbRes, ovRes) {
   if (!workspaceRefs) return;

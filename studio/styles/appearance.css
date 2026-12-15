@@ -5,7 +5,6 @@
  * - Adaptive Light / Dark translucent surfaces & contrast scrim
  * - Dual-OS safe: zero backdrop-filter blur on html[data-agy-platform="win32"]
  * - Radius scale & accent token propagation across Studio controls
- * - Zero CSS parent-selector rules; disciplined !important budget
  * ========================================================================== */
 
 /* --- 1. Dedicated Behind-Chrome Wallpaper Layer --- */
@@ -141,16 +140,16 @@ html[data-agy-wallpaper="on"] body.dark,
 html[data-agy-wallpaper="on"] body.theme-dark,
 html[data-agy-wallpaper="on"] body[data-agy-theme],
 html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
-  --background: var(--agy-wp-bg) !important;
-  --content: var(--agy-wp-bg) !important;
-  --sidebar: var(--agy-wp-sidebar) !important;
-  --shell: var(--agy-wp-sidebar) !important;
-  --vscode-sideBar-background: var(--agy-wp-sidebar) !important;
-  --sidebar-secondary: var(--agy-wp-sidebar-secondary) !important;
-  --card: var(--agy-wp-card) !important;
-  --glass: var(--agy-wp-card) !important;
-  --onyx-frame: var(--agy-wp-sidebar) !important;
-  --onyx-raised: var(--agy-wp-card) !important;
+  --background: var(--agy-wp-bg);
+  --content: var(--agy-wp-bg);
+  --sidebar: var(--agy-wp-sidebar);
+  --shell: var(--agy-wp-sidebar);
+  --vscode-sideBar-background: var(--agy-wp-sidebar);
+  --sidebar-secondary: var(--agy-wp-sidebar-secondary);
+  --card: var(--agy-wp-card);
+  --glass: var(--agy-wp-card);
+  --onyx-frame: var(--agy-wp-sidebar);
+  --onyx-raised: var(--agy-wp-card);
   --ag-composer-card-bg: var(--agy-wp-composer);
   --ag-composer-tray-bg: var(--agy-wp-composer);
   --ag-user-bubble: var(--agy-wp-bubble);
@@ -169,17 +168,6 @@ html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data
 /* Topbar strip (sibling of [data-main-content-body]) receives its own non-overlapping single-layer tint */
 html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) [data-main-content-header] {
   background-color: var(--agy-wp-header);
-}
-
-/* Outer sidebar binds directly to --agy-wp-sidebar (immune to host --sidebar: var(--shell-canvas) re-binding) */
-html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar:not([data-has-browser-hole="true"]) {
-  background-color: var(--agy-wp-sidebar) !important;
-}
-
-/* Selected sidebar pill harmonizes with translucent glass instead of flat opaque tape */
-html[data-agy-wallpaper="on"] body[data-agy-theme] :is(.agy-sidebar-row[data-selected="true"], [data-testid="conversation-row-sidebar"][data-selected="true"]) {
-  background-color: var(--agy-wp-row-active) !important;
-  --row-bg: var(--agy-wp-row-active) !important;
 }
 
 /* Translucent Studio Chrome & Sidebar/Overview/Composer/Code Crispness */
@@ -214,7 +202,7 @@ html[data-agy-wallpaper="on"] :is([data-ag-code-wrap="true"], [data-markdown-roo
 }
 
 /* Floating dialogs, menus, popovers, command palettes & tooltips remain crisp and high-opacity (~96%) */
-html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #ag-claude-quota-popover, #ag-live-metrics-tooltip) {
+html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-menu-content], .agy-fastpick, .quick-input-widget, #ag-live-metrics-tooltip) {
   --background: var(--agy-wp-floating);
   --color-background: var(--agy-wp-floating);
   --card: var(--agy-wp-floating);
@@ -246,12 +234,6 @@ html[data-agy-wallpaper="on"]:not([data-agy-platform="win32"]) body:not([data-ha
   -webkit-backdrop-filter: blur(12px) saturate(122%);
 }
 
-/* Neutralize nested .bg-sidebar headers so opacity & blur never stack */
-html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar .bg-sidebar:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) {
-  background-color: transparent !important;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
 html[data-agy-wallpaper="on"] .bg-sidebar .bg-sidebar { backdrop-filter: none; -webkit-backdrop-filter: none; }
 
 /* Explicit Windows GPU parity guard (I13): never apply backdrop-filter blur on win32 */
@@ -264,22 +246,7 @@ html[data-agy-platform="win32"] #agy-maga-settings-drawer {
   -webkit-backdrop-filter: none;
 }
 
-/* --- 3. Accent Propagation Across Host & Studio Controls --- */
-html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark),
-html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark),
-html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"],
-html[data-agy-accent]:not([data-agy-accent="default"]).dark,
-html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"] body,
-html[data-agy-accent]:not([data-agy-accent="default"]) body.dark,
-html[data-agy-accent]:not([data-agy-accent="default"]) body.theme-dark,
-html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme],
-html[data-agy-accent]:not([data-agy-accent="default"]) body[data-agy-theme].dark {
-  --primary: var(--agy-accent) !important;
-  --primary-foreground: var(--agy-accent-fg, #FFFFFF) !important;
-  --link: var(--agy-accent-link, var(--agy-accent)) !important;
-  --editor-selection-background: var(--agy-accent-selection) !important;
-}
-
+/* --- 3. Studio accents. Native controls inherit the bindings in host-overrides.css. --- */
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-drawer,
 html[data-agy-accent]:not([data-agy-accent="default"]) #agy-maga-settings-root {
   --ms-accent: var(--agy-accent);
@@ -313,7 +280,7 @@ html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-bt
 }
 html[data-agy-radius="compact"] #agy-autonomy-pill#agy-autonomy-pill,
 html[data-agy-radius="rounded"] #agy-autonomy-pill#agy-autonomy-pill {
-  border-radius: var(--agy-radius-md) !important;
+  border-radius: var(--agy-radius-md);
 }
 html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-seg-btn, .agy-ms-back) {
   border-radius: var(--agy-radius-sm);
@@ -321,7 +288,7 @@ html:is([data-agy-radius="compact"], [data-agy-radius="rounded"]) :is(.agy-ms-se
 
 html[data-agy-radius="compact"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border),
 html[data-agy-radius="rounded"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer.bg-card-border) {
-  border-radius: var(--agy-radius-2xl) !important;
+  border-radius: var(--agy-radius-2xl);
 }
 
 /* --- 5. Settings Appearance Studio UI (Pure-DOM .agy-ap-* Controls) --- */

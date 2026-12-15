@@ -13,6 +13,11 @@ test('Milestone 1 (W1): maga-codex consolidates warm-core.gen.mjs into a single 
   const warmGenAbs = path.join(REPO, 'studio', 'plugin', 'maga-codex', 'mcp', 'lib', 'warm-core.gen.mjs');
   assert.equal(fs.existsSync(warmGenAbs), false, 'studio/plugin/maga-codex/mcp/lib/warm-core.gen.mjs must be deleted');
 
+  const workflow = HOOK_CORE_MANIFEST['maga-git-workflow'];
+  assert.deepEqual(workflow.map(({ output }) => output), ['lib/core.gen.mjs']);
+  assert.match(readSrc('studio/plugin/maga-git-workflow/lib/core.gen.mjs'), /resolveGitContextDetailed/);
+  assert.match(readSrc('studio/plugin/maga-codex/mcp/lib/core.gen.mjs'), /createCodexAppPool/);
+
   const codexSpecs = HOOK_CORE_MANIFEST['maga-codex'] || [];
   assert.equal(codexSpecs.length, 1, `Expected 1 HOOK_CORE_MANIFEST bundle for maga-codex, got ${codexSpecs.length}`);
   assert.equal(codexSpecs[0]?.output, 'mcp/lib/core.gen.mjs');
@@ -44,9 +49,9 @@ test('Milestone 2 (W1): maga-opus-gate escalation.mjs delegates shell parsing to
 });
 
 test('Milestone 3 (W1): receipt-transcript.mjs reuses core/shared/shell-parser.mjs instead of hand-rolling wrapper stripping', () => {
-  const rel = 'studio/daemon/receipt-transcript.mjs';
+  const rel = 'core/daemon/services/receipt-transcript.mjs';
   const src = readSrc(rel);
-  assert.match(src, /from\s+['"]\.\.\/\.\.\/core\/shared\/shell-parser\.mjs['"]/, `${rel} must import from core/shared/shell-parser.mjs`);
+  assert.match(src, /from\s+['"]\.\.\/\.\.\/shared\/shell-parser\.mjs['"]/, `${rel} must import from core/shared/shell-parser.mjs`);
   assert.doesNotMatch(src, /\bfunction\s+stripLeadingEnvAndWrappers\b/, `${rel} must not define duplicate stripLeadingEnvAndWrappers`);
   assert.doesNotMatch(src, /\bfunction\s+splitShellTokens\b/, `${rel} must not define duplicate splitShellTokens`);
 
@@ -54,21 +59,21 @@ test('Milestone 3 (W1): receipt-transcript.mjs reuses core/shared/shell-parser.m
   assert.ok(lines <= 780, `${rel} must shrink to <= 780 lines after shell-parser reuse (got ${lines})`);
 });
 
-test('Milestone 4 (W1): studio/daemon/lib/proto-wire.mjs re-export shim is deleted and callers import core/shared/proto-wire.mjs directly', () => {
-  const shimAbs = path.join(REPO, 'studio', 'daemon', 'lib', 'proto-wire.mjs');
-  assert.equal(fs.existsSync(shimAbs), false, 'studio/daemon/lib/proto-wire.mjs shim must be deleted');
+test('Milestone 4 (W1): core/daemon/services/lib/proto-wire.mjs re-export shim is deleted and callers import core/shared/proto-wire.mjs directly', () => {
+  const shimAbs = path.join(REPO, 'core', 'daemon', 'services', 'lib', 'proto-wire.mjs');
+  assert.equal(fs.existsSync(shimAbs), false, 'core/daemon/services/lib/proto-wire.mjs shim must be deleted');
 
-  for (const rel of gitLsFiles(['studio/daemon']).filter((f) => f.endsWith('.mjs'))) {
+  for (const rel of gitLsFiles(['--cached', '--others', '--exclude-standard', 'core/daemon/services']).filter((f) => f.endsWith('.mjs'))) {
     assert.doesNotMatch(
       readSrc(rel),
       /from\s+['"]\.\/lib\/proto-wire\.mjs['"]/,
-      `${rel} must import directly from ../../core/shared/proto-wire.mjs`
+      `${rel} must import directly from ../../shared/proto-wire.mjs`
     );
   }
 });
 
 test('Milestone 5 (W2): host-tripwire.mjs is decoupled from 1,443-line install.mjs via a dedicated fingerprint leaf', () => {
-  const tripwireRel = 'studio/daemon/host-tripwire.mjs';
+  const tripwireRel = 'core/daemon/services/host-tripwire.mjs';
   assert.equal(
     readSrc(tripwireRel).includes('install.mjs'),
     false,
@@ -78,7 +83,7 @@ test('Milestone 5 (W2): host-tripwire.mjs is decoupled from 1,443-line install.m
   assert.ok(installLines <= 1400, `install.mjs must shrink to <= 1400 lines after extracting fingerprint leaf (got ${installLines})`);
 });
 
-test('Milestone 6 (W2): break dispatch -> effects -> overview-skills dynamic cycle and ratchet daemonCrossImportEdgeMax <= 82', () => {
+test('Milestone 6 (W2): break dispatch -> effects -> overview-skills dynamic cycle and require zero cross-daemon imports', () => {
   const effectsSrc = readSrc('core/daemon/rpc/effects.mjs');
   const overviewSrc = readSrc('core/daemon/overview-skills.mjs');
   const hasCycle =
@@ -87,10 +92,23 @@ test('Milestone 6 (W2): break dispatch -> effects -> overview-skills dynamic cyc
   assert.equal(hasCycle, false, 'Break the dynamic dispatch -> effects -> overview-skills -> dispatch cycle');
 
   const baseline = JSON.parse(readSrc('test/size-baseline.json'));
-  assert.ok(
-    Number.isInteger(baseline.daemonCrossImportEdgeMax) && baseline.daemonCrossImportEdgeMax <= 82,
-    `Ratchet daemonCrossImportEdgeMax in test/size-baseline.json down to <= 82 (got ${baseline.daemonCrossImportEdgeMax})`
-  );
+  assert.equal(baseline.daemonCrossImportEdgeMax, 0);
+});
+
+test('Daemon readers share Git and transcript stores without reversing the foundation dependency', () => {
+  const stores = {
+    'transcript-store': ['remote/disk-fallback', 'services/receipt-transcript', 'services/project-suggestions'],
+    'git-service': ['git-exec', 'worktrees', 'remote/git-bridge', 'services/inbox-git-scan', 'services/receipt-landing'],
+  };
+  for (const [store, callers] of Object.entries(stores)) {
+    const modulePath = 'stores/' + store + '.mjs';
+    assert.ok(fs.existsSync(path.join(REPO, 'core/daemon', modulePath)));
+    for (const caller of callers) {
+      const source = readSrc('core/daemon/' + caller + '.mjs');
+      assert.ok(source.includes(modulePath), caller + ' must share ' + modulePath);
+      assert.doesNotMatch(source, /function (?:readTranscriptLinesSafe|readTranscriptTailMap|parsePorcelainZPaths|parsePorcelainWithRenames)\b/);
+    }
+  }
 });
 
 test('Milestone 7 (W3): slim maga-opus-gate git-landing.mjs (<=850L) and wait-estimator.mjs (<=880L) via shared helpers', () => {

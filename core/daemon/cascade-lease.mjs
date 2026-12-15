@@ -1,13 +1,13 @@
 /**
  * Persisted Per-Cascade Single-Writer Lease, Monotonic Fence Token & Post-Write Cooldown Registry.
  *
- * Serializes desktop/remote conversation writes, background Auto-Compact runner dispatches,
- * and mission waves across daemon restarts while recovering dead-PID leases fail-closed.
+ * Serializes desktop/remote conversation writes and background Auto-Compact runner
+ * dispatches across daemon restarts while recovering dead-PID leases fail-closed.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { STATE_DIR, readJsonOrFallback, writeAtomicUtf8 } from './env.mjs';
+import { STATE_DIR, readJsonOrFallback, writeJsonAtomic } from './env.mjs';
 import { getSafeCid } from '../shared/cid.mjs';
 
 export const DEFAULT_RECENT_WRITE_COOLDOWN_MS = 3000;
@@ -48,9 +48,7 @@ function resolveStateDir(opts = {}) {
   if (typeof process.env.ANTI_CLAUDE_STATE_DIR === 'string' && process.env.ANTI_CLAUDE_STATE_DIR.trim()) {
     return path.resolve(process.env.ANTI_CLAUDE_STATE_DIR.trim());
   }
-  if (process.env.NODE_TEST_CONTEXT) {
-    return getHermeticTestStateDir();
-  }
+  if (process.env.NODE_TEST_CONTEXT) return getHermeticTestStateDir();
   return STATE_DIR;
 }
 
@@ -86,7 +84,7 @@ function writePersistedLease(cid, record, opts = {}) {
   if (opts?.persist === false) return;
   const filePath = getLeaseFilePath(cid, opts);
   if (!filePath) return;
-  writeAtomicUtf8(filePath, `${JSON.stringify(record, null, 2)}\n`);
+  writeJsonAtomic(filePath, record);
 }
 
 export function defaultIsPidAlive(pid) {
@@ -95,9 +93,7 @@ export function defaultIsPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
+  } catch (err) { return err?.code === 'EPERM'; }
 }
 
 function isLeaseTimeLive(active, queryNow, inMemWallExpiresAt = 0) {
@@ -122,28 +118,20 @@ export function isCascadeWriteActive(cascadeId, nowOrOpts = Date.now(), maybeOpt
   const opts =
     nowOrOpts && typeof nowOrOpts === 'object'
       ? nowOrOpts
-      : maybeOpts && typeof maybeOpts === 'object'
-        ? maybeOpts
-        : {};
+      : maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {};
   const now =
-    typeof nowOrOpts === 'number' && Number.isFinite(nowOrOpts)
-      ? nowOrOpts
-      : resolveNow(opts.now);
+    typeof nowOrOpts === 'number' && Number.isFinite(nowOrOpts) ? nowOrOpts : resolveNow(opts.now);
   const isPidAlive = typeof opts.isPidAlive === 'function' ? opts.isPidAlive : defaultIsPidAlive;
   const key = makeScopeKey(cid, opts);
 
   const entry = activeWriters.get(key);
   if (entry) {
-    if (isActiveRecordLive(entry, now, isPidAlive, entry.wallExpiresAt)) {
-      return true;
-    }
+    if (isActiveRecordLive(entry, now, isPidAlive, entry.wallExpiresAt)) return true;
     activeWriters.delete(key);
   }
 
   const persisted = readPersistedLease(cid, opts);
-  if (persisted?.active && isActiveRecordLive(persisted.active, now, isPidAlive, 0)) {
-    return true;
-  }
+  if (persisted?.active && isActiveRecordLive(persisted.active, now, isPidAlive, 0)) return true;
   return false;
 }
 
@@ -185,13 +173,9 @@ export function markCascadeWritten(cascadeId, nowOrOpts = Date.now(), maybeOpts 
   const opts =
     nowOrOpts && typeof nowOrOpts === 'object'
       ? nowOrOpts
-      : maybeOpts && typeof maybeOpts === 'object'
-        ? maybeOpts
-        : {};
+      : maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {};
   const ts =
-    typeof nowOrOpts === 'number' && Number.isFinite(nowOrOpts)
-      ? nowOrOpts
-      : resolveNow(opts.now);
+    typeof nowOrOpts === 'number' && Number.isFinite(nowOrOpts) ? nowOrOpts : resolveNow(opts.now);
   const key = makeScopeKey(cid, opts);
   recentWrites.delete(key);
   recentWrites.set(key, { ts, wallTs: Date.now() });
@@ -204,9 +188,7 @@ export function markCascadeWritten(cascadeId, nowOrOpts = Date.now(), maybeOpts 
 
 export function acquireCascadeLease(cascadeId, owner, opts = {}) {
   const cid = getSafeCid(cascadeId);
-  if (!cid) {
-    throw Object.assign(new Error('invalid_lock_args'), { code: 'invalid_lock_args' });
-  }
+  if (!cid) throw Object.assign(new Error('invalid_lock_args'), { code: 'invalid_lock_args' });
   const now = resolveNow(opts?.now);
   const staleMs = Number(opts?.staleMs) > 0 ? Number(opts.staleMs) : DEFAULT_LOCK_STALE_MS;
   const isPidAlive = typeof opts?.isPidAlive === 'function' ? opts.isPidAlive : defaultIsPidAlive;
@@ -217,9 +199,7 @@ export function acquireCascadeLease(cascadeId, owner, opts = {}) {
   if (inMem) {
     if (isActiveRecordLive(inMem, now, isPidAlive, inMem.wallExpiresAt)) {
       throw Object.assign(new Error('cascade_write_busy'), {
-        code: 'cascade_write_busy',
-        holder: inMem.owner || '',
-        fenceToken: inMem.fenceToken || 0,
+        code: 'cascade_write_busy', holder: inMem.owner || '', fenceToken: inMem.fenceToken || 0,
       });
     }
     activeWriters.delete(key);
@@ -230,8 +210,7 @@ export function acquireCascadeLease(cascadeId, owner, opts = {}) {
   if (persisted?.active) {
     if (isActiveRecordLive(persisted.active, now, isPidAlive, 0)) {
       throw Object.assign(new Error('cascade_write_busy'), {
-        code: 'cascade_write_busy',
-        holder: persisted.active.owner || '',
+        code: 'cascade_write_busy', holder: persisted.active.owner || '',
         fenceToken: persisted.active.fenceToken || 0,
       });
     }
@@ -244,35 +223,17 @@ export function acquireCascadeLease(cascadeId, owner, opts = {}) {
   const acquiredAt = now;
   const expiresAt = now + staleMs;
   const pid = Number.isInteger(opts?.pid) && opts.pid > 0 ? opts.pid : process.pid;
-  const activeObj = {
-    owner: String(owner || 'write'),
-    pid,
-    acquiredAt,
-    expiresAt,
-    fenceToken,
-  };
+  const activeObj = { owner: String(owner || 'write'), pid, acquiredAt, expiresAt, fenceToken };
   const record = {
-    schema: 1,
-    cid,
-    lastFenceToken: fenceToken,
-    active: activeObj,
+    schema: 1, cid, lastFenceToken: fenceToken, active: activeObj,
     lastReleasedAt: Number(persisted?.lastReleasedAt || 0),
   };
 
   writePersistedLease(cid, record, opts);
   inMemFenceMap.set(key, fenceToken);
-  activeWriters.set(key, {
-    ...activeObj,
-    wallExpiresAt: Date.now() + staleMs,
-  });
+  activeWriters.set(key, { ...activeObj, wallExpiresAt: Date.now() + staleMs });
 
-  return {
-    ok: true,
-    cid,
-    fenceToken,
-    recoveredStale: hadStaleActive,
-    lease: activeObj,
-  };
+  return { ok: true, cid, fenceToken, recoveredStale: hadStaleActive, lease: activeObj };
 }
 
 export function releaseCascadeLease(cascadeId, fenceToken, opts = {}) {
@@ -293,12 +254,9 @@ export function releaseCascadeLease(cascadeId, fenceToken, opts = {}) {
     writePersistedLease(
       cid,
       {
-        ...persisted,
-        schema: 1,
-        cid,
+        ...persisted, schema: 1, cid,
         lastFenceToken: Math.max(fenceToken, Number(persisted.lastFenceToken || 0)),
-        active: null,
-        lastReleasedAt: now,
+        active: null, lastReleasedAt: now,
       },
       opts
     );
@@ -335,9 +293,7 @@ export async function withCascadeWriteLock(cascadeId, owner, fn, opts = {}) {
       markCascadeWritten(cid, resolveNow(opts?.now), opts);
     }
     return res;
-  } finally {
-    releaseCascadeLease(cid, fenceToken, opts);
-  }
+  } finally { releaseCascadeLease(cid, fenceToken, opts); }
 }
 
 export function resetCascadeWriteLocksForTest({ memoryOnly = false } = {}) {

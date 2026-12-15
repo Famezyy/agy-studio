@@ -17,62 +17,33 @@ import { sanitizeExcludeList } from './repo-profile.mjs';
 const MAX_SCAN_FILE_BYTES = 256 * 1024;
 const MAX_UNTRACKED_FILES = 60;
 const LITERAL_STOPWORDS = new Set([
-  'localhost',
-  '127.0.0.1',
-  '0.0.0.0',
-  'example',
-  'example.com',
-  'placeholder',
-  'your_user',
-  'your-user',
-  'your_host',
-  'your-host',
-  'master',
-  'origin',
-  'upstream',
+  'localhost', '127.0.0.1', '0.0.0.0', 'example', 'example.com', 'placeholder', 'your_user', 'your-user',
+  'your_host', 'your-host', 'master', 'origin', 'upstream',
 ]);
 
 const TYPED_SECRET_RULES = Object.freeze([
+  { id: 'private_key_block', label: 'Private key block header', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+  { id: 'pem_keypair_file', label: 'Private keypair filename (.pem)', re: /\bKeyPair-[A-Za-z0-9_.-]+\.pem\b/ },
   {
-    id: 'private_key_block',
-    label: 'Private key block header',
-    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  },
-  {
-    id: 'pem_keypair_file',
-    label: 'Private keypair filename (.pem)',
-    re: /\bKeyPair-[A-Za-z0-9_.-]+\.pem\b/,
-  },
-  {
-    id: 'api_token',
-    label: 'Hardcoded API/cloud secret token',
+    id: 'api_token', label: 'Hardcoded API/cloud secret token',
     re: /\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16})\b/,
   },
   {
-    id: 'private_ipv4',
-    label: 'Private/cluster IPv4 address',
+    id: 'private_ipv4', label: 'Private/cluster IPv4 address',
     re: /(?<![0-9.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.(?:168|158)\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![0-9.])/,
   },
   {
-    id: 'private_cluster_path',
-    label: 'Private cluster/user absolute path',
+    id: 'private_cluster_path', label: 'Private cluster/user absolute path',
     re: /(?:\/VM\/[A-Za-z0-9_.-]+\/[^\s"'`<>]+|\/mnt\/(?:sfs|shared)\/[A-Za-z0-9_.-]+\/[^\s"'`<>]+|\/data1\/[A-Za-z0-9_.-]+\/[^\s"'`<>]+|Users\/%E4%[^\s"'`<>]+)/,
   },
   {
-    id: 'pvc_uuid',
-    label: 'Cluster PVC UUID',
+    id: 'pvc_uuid', label: 'Cluster PVC UUID',
     re: /\bpvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
   },
-  {
-    id: 'crater_job_id',
-    label: 'Cluster Crater job ID',
-    re: /\bsg-[a-z0-9]+-\d{6}-[a-z0-9]{5,}\b/,
-  },
+  { id: 'crater_job_id', label: 'Cluster Crater job ID', re: /\bsg-[a-z0-9]+-\d{6}-[a-z0-9]{5,}\b/ },
 ]);
 
-function gitExecEnv() {
-  return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-}
+function gitExecEnv() { return { ...process.env, GIT_OPTIONAL_LOCKS: '0' }; }
 
 function isValidIpv4Match(matchText) {
   const parts = String(matchText || '').split('.');
@@ -99,14 +70,10 @@ function maskPreview(raw) {
  */
 export function extractExplicitSanitizeLiterals(repoRoots = []) {
   const roots = Array.from(new Set((Array.isArray(repoRoots) ? repoRoots : [repoRoots]).filter(Boolean)));
-  const literals = [];
-  const seen = new Set();
+  const literals = [], seen = new Set();
 
   const addToken = (raw) => {
-    const cleaned = String(raw || '')
-      .trim()
-      .replace(/-->$/, '')
-      .replace(/^[-*]\s*/, '')
+    const cleaned = String(raw || '').trim().replace(/-->$/, '').replace(/^[-*]\s*/, '')
       .replace(/^[`'"]+|[`'"]+$/g, '')
       .trim();
     if (cleaned.length < 5) return;
@@ -131,11 +98,7 @@ export function extractExplicitSanitizeLiterals(repoRoots = []) {
           // Supports plain `SANITIZE_LITERALS: ...`, blockquote/HTML comments `><!-- SANITIZE_LITERALS: ... -->`, and YAML lists.
           const inlineMatch = line.match(/(?:^|[\s>*`!(-])(?:\*\*)?SANITIZE_LITERALS(?:\*\*)?\s*[:=]\s*(.*)$/i);
           if (inlineMatch) {
-            const rhs = inlineMatch[1]
-              .replace(/-->.*$/, '')
-              .trim()
-              .replace(/^\[|\]$/g, '')
-              .trim();
+            const rhs = inlineMatch[1].replace(/-->.*$/, '').trim().replace(/^\[|\]$/g, '').trim();
             if (rhs) {
               for (const part of rhs.split(/[,;\s]+/)) addToken(part);
               inBlock = false;
@@ -224,8 +187,7 @@ export function scanTextForSecrets(text, { literals = [] } = {}) {
 export function scanUnifiedDiffAddedLines(diffText, { literals = [], sanitizeExclude = [] } = {}) {
   const findings = [];
   if (!diffText || typeof diffText !== 'string') return findings;
-  let currentFile = '';
-  let excluded = false;
+  let currentFile = '', excluded = false;
   const seenKeys = new Set();
 
   for (const line of diffText.split(/\r?\n/)) {
@@ -247,8 +209,7 @@ export function scanUnifiedDiffAddedLines(diffText, { literals = [], sanitizeExc
     }
     if (excluded || !currentFile) continue;
     if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    const addedBody = line.slice(1);
-    const hits = scanTextForSecrets(addedBody, { literals });
+    const addedBody = line.slice(1), hits = scanTextForSecrets(addedBody, { literals });
     for (const h of hits) {
       const key = `${currentFile}|${h.ruleId}|${h.preview}`;
       if (seenKeys.has(key)) continue;
@@ -263,126 +224,59 @@ export function scanUnifiedDiffAddedLines(diffText, { literals = [], sanitizeExc
 function runGitDiffText(cwd, args) {
   try {
     const res = spawnSync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8',
-      timeout: 3000,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-      env: gitExecEnv(),
+      encoding: 'utf8', timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: gitExecEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (res.status === 0 || (res.stdout && !res.error)) {
-      return String(res.stdout || '');
-    }
+    if (res.status === 0 || (res.stdout && !res.error)) return String(res.stdout || '');
   } catch {}
   return '';
 }
 
-function parseCommitArgs(subArgs = []) {
-  let hasAllFlag = false;
-  let hasNoVerify = false;
-  const pathspecs = [];
-  let afterDoubleDash = false;
-  const valueFlags = new Set([
-    '-m',
-    '--message',
-    '-F',
-    '--file',
-    '-C',
-    '--reuse-message',
-    '-c',
-    '--reedit-message',
-    '--fixup',
-    '--squash',
-    '--author',
-    '--date',
-    '-t',
-    '--template',
-    '-u',
-    '--untracked-files',
-    '--cleanup',
-    '--trailer',
-    '-S',
-    '--gpg-sign',
-    '--pathspec-from-file',
-  ]);
+const COMMIT_VALUES = new Set([
+  '-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--fixup',
+  '--squash', '--author', '--date', '-t', '--template', '-u', '--untracked-files', '--cleanup',
+  '--trailer', '-S', '--gpg-sign', '--pathspec-from-file',
+]);
 
-  for (let i = 0; i < subArgs.length; i += 1) {
-    const tok = String(subArgs[i] || '');
+function parseCommitArgs(args = []) {
+  const pathspecs = [];
+  let literal = false, hasAllFlag = false, hasNoVerify = false;
+  for (let i = 0; i < args.length; i++) {
+    const tok = String(args[i] || '');
     if (!tok) continue;
-    if (afterDoubleDash) {
-      pathspecs.push(tok);
-      continue;
+    if (literal || !tok.startsWith('-') || tok === '-') pathspecs.push(tok);
+    else if (tok === '--') literal = true;
+    else if (tok === '--no-verify') hasNoVerify = true;
+    else if (tok === '--all') hasAllFlag = true;
+    else if (COMMIT_VALUES.has(tok)) i++;
+    else if (!tok.startsWith('--')) {
+      hasAllFlag ||= tok.includes('a');
+      hasNoVerify ||= tok.includes('n');
+      // The last flag in a short cluster may consume the following argument.
+      if ('mFCctu'.includes(tok.at(-1))) i++;
     }
-    if (tok === '--') {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (tok === '--no-verify') {
-      hasNoVerify = true;
-      continue;
-    }
-    if (tok === '--all') {
-      hasAllFlag = true;
-      continue;
-    }
-    if (valueFlags.has(tok)) {
-      i += 1;
-      continue;
-    }
-    if (tok.startsWith('--')) {
-      continue;
-    }
-    if (tok.startsWith('-') && tok.length > 1) {
-      const shortBody = tok.slice(1);
-      if (shortBody.includes('a')) hasAllFlag = true;
-      if (shortBody.includes('n')) hasNoVerify = true;
-      // If short cluster ends with a flag taking a value (e.g. `-am`, `-nm`), skip next arg.
-      const last = shortBody[shortBody.length - 1];
-      if (['m', 'F', 'C', 'c', 't', 'u'].includes(last)) {
-        i += 1;
-      }
-      continue;
-    }
-    pathspecs.push(tok);
   }
   return { hasAllFlag, hasNoVerify, pathspecs };
 }
 
-function parseAddArgs(subArgs = []) {
-  let addsAll = false;
-  let updatesTracked = false;
+function parseAddArgs(args = []) {
   const files = [];
-  let afterDoubleDash = false;
-  for (let i = 0; i < subArgs.length; i += 1) {
-    const tok = String(subArgs[i] || '');
+  let literal = false, addsAll = false, updatesTracked = false;
+  for (const arg of args) {
+    const tok = String(arg || '');
     if (!tok) continue;
-    if (afterDoubleDash) {
-      if (tok === '.' || tok === './' || tok === ':/') addsAll = true;
-      else files.push(tok);
-      continue;
-    }
-    if (tok === '--') {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (tok === '-A' || tok === '--all' || tok === '--no-ignore-removal') {
-      addsAll = true;
-      continue;
-    }
-    if (tok === '-u' || tok === '--update') {
-      updatesTracked = true;
-      continue;
-    }
-    if (tok.startsWith('-')) continue;
-    if (tok === '.' || tok === './' || tok === ':/') addsAll = true;
+    if (!literal && tok.startsWith('-')) {
+      if (tok === '--') literal = true;
+      if (['-A', '--all', '--no-ignore-removal'].includes(tok)) addsAll = true;
+      if (tok === '-u' || tok === '--update') updatesTracked = true;
+    } else if (['.', './', ':/'].includes(tok)) addsAll = true;
     else files.push(tok);
   }
   return { addsAll, updatesTracked, files };
 }
 
 function scanRelativeFilesOnDisk(topLevel, relFiles, { literals = [], sanitizeExclude = [] } = {}) {
-  const findings = [];
-  const seen = new Set();
+  const findings = [], seen = new Set();
   for (const rawRel of relFiles.slice(0, MAX_UNTRACKED_FILES)) {
     const rel = String(rawRel || '').trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
     if (!rel || isPathSanitizeExcluded(rel, sanitizeExclude)) continue;
@@ -405,9 +299,15 @@ function scanRelativeFilesOnDisk(topLevel, relFiles, { literals = [], sanitizeEx
   return findings;
 }
 
-export function hasCommitNoVerifyFlag(subArgs = []) {
-  return parseCommitArgs(subArgs).hasNoVerify;
+function scanOptions(ctx, sanitizeExclude) {
+  const roots = [ctx.mainRoot, ctx.topLevel].filter(Boolean);
+  return {
+    literals: extractExplicitSanitizeLiterals(roots),
+    sanitizeExclude: sanitizeExcludeList([...sanitizeExclude, ...loadLocksSanitizeExcludes(roots)]),
+  };
 }
+
+export function hasCommitNoVerifyFlag(subArgs = []) { return parseCommitArgs(subArgs).hasNoVerify; }
 
 export function hasPushNoVerifyFlag(subArgs = []) {
   return (Array.isArray(subArgs) ? subArgs : []).some((t) => String(t || '') === '--no-verify');
@@ -419,14 +319,9 @@ export function hasPushNoVerifyFlag(subArgs = []) {
  */
 export function scanGitCommitBoundary(inv, precedingInvocations = [], ctx, { sanitizeExclude = [] } = {}) {
   if (!ctx?.topLevel) return { ok: true, findings: [] };
-  const topLevel = ctx.topLevel;
-  const repoRoots = [ctx.mainRoot, topLevel].filter(Boolean);
-  const literals = extractExplicitSanitizeLiterals(repoRoots);
-  const excludes = sanitizeExcludeList([...sanitizeExclude, ...loadLocksSanitizeExcludes(repoRoots)]);
-
+  const topLevel = ctx.topLevel, options = scanOptions(ctx, sanitizeExclude);
   const { hasAllFlag, pathspecs } = parseCommitArgs(inv.subArgs || []);
-  let inlineAddsAll = false;
-  let inlineUpdatesTracked = false;
+  let inlineAddsAll = false, inlineUpdatesTracked = false;
   const inlineAddedFiles = [];
 
   for (const prev of precedingInvocations) {
@@ -437,37 +332,26 @@ export function scanGitCommitBoundary(inv, precedingInvocations = [], ctx, { san
     inlineAddedFiles.push(...addInfo.files);
   }
 
-  const allFindings = [];
-  const mergeFindings = (list) => {
-    const existing = new Set(allFindings.map((f) => `${f.file}|${f.ruleId}|${f.preview}`));
-    for (const f of list) {
-      const k = `${f.file}|${f.ruleId}|${f.preview}`;
-      if (!existing.has(k)) {
-        existing.add(k);
-        allFindings.push(f);
-      }
+  const unique = new Map();
+  const mergeFindings = list => {
+    for (const hit of list) {
+      const key = `${hit.file}|${hit.ruleId}|${hit.preview}`;
+      if (!unique.has(key)) unique.set(key, hit);
     }
   };
-
-  // 1. Always scan staged index additions (`git diff --cached -U0`).
-  const cachedDiff = runGitDiffText(topLevel, ['diff', '--cached', '-U0', '--no-color']);
-  mergeFindings(scanUnifiedDiffAddedLines(cachedDiff, { literals, sanitizeExclude: excludes }));
-
-  // 2. If `-a`/`--all` or inline `git add -A`/`-u`/`.`, also scan working-tree tracked diff (`git diff HEAD -U0`).
-  if (hasAllFlag || inlineAddsAll || inlineUpdatesTracked) {
-    const headDiff = runGitDiffText(topLevel, ['diff', 'HEAD', '-U0', '--no-color']);
-    mergeFindings(scanUnifiedDiffAddedLines(headDiff, { literals, sanitizeExclude: excludes }));
-  } else if (pathspecs.length > 0) {
-    // 3. Explicit pathspec commit (`git commit file1 file2`) skips index.
-    const pathDiff = runGitDiffText(topLevel, ['diff', 'HEAD', '-U0', '--no-color', '--', ...pathspecs]);
-    mergeFindings(scanUnifiedDiffAddedLines(pathDiff, { literals, sanitizeExclude: excludes }));
-  }
+  const scanDiff = (ref, paths = []) => {
+    const diff = runGitDiffText(topLevel, ['diff', ref, '-U0', '--no-color', ...paths]);
+    mergeFindings(scanUnifiedDiffAddedLines(diff, options));
+  };
+  scanDiff('--cached');
+  if (hasAllFlag || inlineAddsAll || inlineUpdatesTracked) scanDiff('HEAD');
+  else if (pathspecs.length) scanDiff('HEAD', ['--', ...pathspecs]);
 
   // 4. Compound `git add -A && git commit` or `git add <file> && git commit`: scan untracked/named files before staging.
   if (inlineAddsAll) {
     const untrackedRaw = runGitDiffText(topLevel, ['ls-files', '--others', '--exclude-standard']);
     const untracked = untrackedRaw.split(/\r?\n/).filter(Boolean);
-    mergeFindings(scanRelativeFilesOnDisk(topLevel, untracked, { literals, sanitizeExclude: excludes }));
+    mergeFindings(scanRelativeFilesOnDisk(topLevel, untracked, options));
   } else if (inlineAddedFiles.length > 0) {
     const expanded = [];
     for (const rawFile of inlineAddedFiles) {
@@ -485,10 +369,10 @@ export function scanGitCommitBoundary(inv, precedingInvocations = [], ctx, { san
         }
       }
     }
-    mergeFindings(scanRelativeFilesOnDisk(topLevel, expanded, { literals, sanitizeExclude: excludes }));
+    mergeFindings(scanRelativeFilesOnDisk(topLevel, expanded, options));
   }
 
-  return { ok: allFindings.length === 0, findings: allFindings };
+  return { ok: unique.size === 0, findings: [...unique.values()] };
 }
 
 /**
@@ -497,25 +381,18 @@ export function scanGitCommitBoundary(inv, precedingInvocations = [], ctx, { san
  */
 export function scanGitPushBoundary(ctx, { sanitizeExclude = [] } = {}) {
   if (!ctx?.topLevel) return { ok: true, findings: [] };
-  const topLevel = ctx.topLevel;
-  const repoRoots = [ctx.mainRoot, topLevel].filter(Boolean);
-  const literals = extractExplicitSanitizeLiterals(repoRoots);
-  const excludes = sanitizeExcludeList([...sanitizeExclude, ...loadLocksSanitizeExcludes(repoRoots)]);
-
+  const topLevel = ctx.topLevel, options = scanOptions(ctx, sanitizeExclude);
   let diffText = runGitDiffText(topLevel, ['diff', '-U0', '--no-color', '@{u}..HEAD']);
   if (!diffText) {
     // Include explicit positive ref `HEAD` before `--not --remotes` so new branches without upstream still scan!
     diffText = runGitDiffText(topLevel, ['log', '-p', '-U0', '--no-color', 'HEAD', '--not', '--remotes', '-n', '10']);
   }
-  const findings = scanUnifiedDiffAddedLines(diffText, { literals, sanitizeExclude: excludes });
+  const findings = scanUnifiedDiffAddedLines(diffText, options);
   return { ok: findings.length === 0, findings };
 }
 
 export function formatSecretScanDenyReason(actionLabel, findings = []) {
-  const lines = findings
-    .slice(0, 5)
-    .map((f) => `  - ${f.file} [${f.ruleId}: ${f.preview}]`)
-    .join('\n');
+  const lines = findings.slice(0, 5).map((f) => `  - ${f.file} [${f.ruleId}: ${f.preview}]`).join('\n');
   const more = findings.length > 5 ? `\n  ... (+${findings.length - 5} more)` : '';
   return (
     `[AGY Studio Git Secret Guard] Blocked \`git ${actionLabel}\`: detected private credentials or cluster-specific PII in tracked additions:\n` +

@@ -1,29 +1,21 @@
-/**
- * Modular esbuild bundler & deployer for agy-studio.
- * Compiles studio/entry.mjs (ESM) + studio/styles/*.css into bounded blocks inside
- * ~/.gemini/antigravity/anti-claude/user/{custom.js,custom.css,config.json}.
- */
+// One desktop program. Only the stylesheet is composed with a user layer.
+import { Script } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { writeAtomicUtf8 } from '../core/daemon/env.mjs';
-import { syncStudioPrefsConfigSha } from '../core/daemon/prefs-bundle.mjs';
-import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
-import { CAPSULE_LABELS } from './shared/capsule-labels.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from './shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const REPO_ROOT = path.resolve(__dirname, '..');
-const VENDOR_CAPSULE = path.join(REPO_ROOT, 'vendor', 'agy-capsule');
 const STYLES_DIR = path.join(__dirname, 'styles');
-const ENTRY_FILE = path.join(__dirname, 'entry.mjs');
 export const PREBUILT_STUDIO_ENTRY = path.join(__dirname, 'prebuilt', 'studio-entry.js');
-const USER_ENTRY_FILE = path.join(REPO_ROOT, 'user', 'src', 'entry.mjs');
+const DESKTOP_ENTRY_FILE = path.join(REPO_ROOT, 'desktop', 'entry.mjs');
 const REPO_USER_JS = path.join(REPO_ROOT, 'user', 'custom.js');
 const REPO_USER_CSS = path.join(REPO_ROOT, 'user', 'custom.css');
 let _esbuildPromise = null;
@@ -48,11 +40,13 @@ export const STATE_DIR = path.join(HOME, '.gemini', 'antigravity', 'anti-claude'
 export const TARGET_USER_DIR = path.join(STATE_DIR, 'user');
 export const TARGET_CUSTOM_JS = path.join(TARGET_USER_DIR, 'custom.js');
 export const TARGET_CUSTOM_CSS = path.join(TARGET_USER_DIR, 'custom.css');
-export const TARGET_CONFIG_JSON = path.join(TARGET_USER_DIR, 'config.json');
 const STUDIO_PREFS_PATH = path.join(STATE_DIR, 'studio-prefs.json');
 
-export const JS_BEGIN = '/* === BEGIN AGY-STUDIO === */';
-export const JS_END = '/* === END AGY-STUDIO === */';
+// Installer/doctor compatibility: these identify the entire managed file for rollback.
+export const JS_BEGIN = '/* AGY Studio desktop (desktop/entry.mjs) */';
+export const JS_END = '/* End AGY Studio desktop */';
+// The unmodified upstream picker still reads its original host property.
+export const PICKER_HOST_DEFINE = { 'window.__agClaudeUxBridge': 'window.__agyStudio' };
 export const CSS_BEGIN = '/* === BEGIN AGY-STUDIO-CSS === */';
 export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
 export const STUDIO_CSS_SENTINEL = '--ag-studio-css-ready';
@@ -80,6 +74,7 @@ export const STYLE_FILES = [
   'sidebar-projects.css',
   'projects-overview.css',
   'appearance.css',
+  'host-overrides.css',
 ];
 
 const DEFAULT_PREFS = DEFAULT_STUDIO_PREFS;
@@ -107,17 +102,14 @@ function loadUserCapsulePrefs() {
       saved = JSON.parse(readFileSync(STUDIO_PREFS_PATH, 'utf8'));
     }
   } catch {}
-  return {
-    ...sanitizeStudioPrefs(saved, DEFAULT_PREFS),
-    modelEffortPicker: true,
-  };
+  return sanitizeStudioPrefs(saved, DEFAULT_PREFS);
 }
 
 export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = false } = {}) {
   const preferPrebuilt = process.env.MAGA_USE_PREBUILT === '1';
   if (allowPrebuilt && existsSync(REPO_USER_JS)) {
     let esbuildMod = null;
-    if (!preferPrebuilt) {
+    if (!preferPrebuilt && existsSync(DESKTOP_ENTRY_FILE)) {
       try {
         esbuildMod = await loadEsbuild();
       } catch {
@@ -127,114 +119,42 @@ export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = fa
     if (preferPrebuilt || !esbuildMod) {
       const code = readFileSync(REPO_USER_JS, 'utf8');
       if (code.trim()) {
-        new Function('ctx', code);
+        new Script(code);
         return { code, bytes: Buffer.byteLength(code, 'utf8'), prebuilt: true };
       }
     }
   }
 
-  if (!existsSync(USER_ENTRY_FILE)) {
-    throw new Error(`Missing user runtime entry point at ${USER_ENTRY_FILE}`);
-  }
   const esbuild = await loadEsbuild();
   const bundled = await esbuild.build({
-    entryPoints: [USER_ENTRY_FILE],
+    banner: { js: JS_BEGIN },
+    footer: { js: JS_END },
+    define: PICKER_HOST_DEFINE,
+    entryPoints: [DESKTOP_ENTRY_FILE],
     bundle: true,
     write: false,
     format: 'iife',
     platform: 'browser',
     target: ['chrome126'],
     charset: 'utf8',
-    minifyWhitespace: true,
-    minifySyntax: true,
-    minifyIdentifiers: false,
-    keepNames: false,
+    minify: true,
     legalComments: 'none',
   });
   const compiled = (bundled.outputFiles?.[0]?.text || '').trim();
   if (!compiled) {
-    throw new Error('esbuild produced an empty bundle for user/src/entry.mjs');
+    throw new Error('esbuild produced an empty bundle for desktop/entry.mjs');
   }
-  const banner = '/* Anti-Claude — user/custom.js (compiled from user/src/entry.mjs via esbuild; run `npm run build:user`) */';
-  const code = `${banner}\n${compiled}\n`;
-  // Validate standalone script compatibility with core/runtime.js and Chrome Desktop WebView
-  new Function('ctx', code);
+  const code = compiled + '\n';
+  new Script(code);
   if (writeToRepo) {
     writeFileSync(REPO_USER_JS, code, 'utf8');
   }
   return { code, bytes: Buffer.byteLength(code, 'utf8'), prebuilt: false };
 }
 
-export async function compileStudioCoreIife() {
-  const esbuild = await loadEsbuild();
-  const bundled = await esbuild.build({
-    entryPoints: [ENTRY_FILE],
-    bundle: true,
-    write: false,
-    format: 'iife',
-    platform: 'browser',
-    target: ['chrome126'],
-    charset: 'utf8',
-    minifyWhitespace: true,
-    minifySyntax: true,
-    minifyIdentifiers: false,
-    keepNames: false,
-    legalComments: 'none',
-  });
-  const compiledJs = (bundled.outputFiles?.[0]?.text || '').trim();
-  if (!compiledJs) {
-    throw new Error('esbuild produced an empty bundle for studio/entry.mjs');
-  }
-  return compiledJs;
-}
-
 export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
-  const imp = (file) => import(pathToFileURL(path.join(VENDOR_CAPSULE, file)).href);
-  const [{ AGENT_ENTRY_CSS }, { EFFORT_BAR_CSS }] = await Promise.all([
-    imp('agent_entry.mjs'),
-    imp('effort_bar.mjs'),
-  ]);
-
+  const { code: jsBlock } = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt });
   const prefs = loadUserCapsulePrefs();
-  const shadowCss = buildPickerShadowCss({
-    effortBarCss: EFFORT_BAR_CSS,
-    agentEntryCss: AGENT_ENTRY_CSS,
-  });
-
-  let coreIife = '';
-  const preferPrebuilt = process.env.MAGA_USE_PREBUILT === '1';
-  if (allowPrebuilt && existsSync(PREBUILT_STUDIO_ENTRY)) {
-    let canUseEsbuild = !preferPrebuilt;
-    if (canUseEsbuild) {
-      try {
-        await loadEsbuild();
-      } catch {
-        canUseEsbuild = false;
-      }
-    }
-    if (!canUseEsbuild) {
-      coreIife = readFileSync(PREBUILT_STUDIO_ENTRY, 'utf8').trim();
-    }
-  }
-  if (!coreIife) {
-    coreIife = await compileStudioCoreIife();
-  }
-
-  const wrappedJs = [
-    '(function() {',
-    `const __STUDIO_DEFAULT_PREFS__ = ${JSON.stringify(DEFAULT_PREFS)};`,
-    `const __STUDIO_PREFS__ = ${JSON.stringify(prefs)};`,
-    `const __STUDIO_LABELS__ = ${JSON.stringify(CAPSULE_LABELS)};`,
-    `const __PICKER_SHADOW_CSS__ = ${JSON.stringify(shadowCss)};`,
-    coreIife,
-    '})();',
-  ].join('\n');
-
-  const jsBlock = `${JS_BEGIN}\n${wrappedJs}\n${JS_END}\n`;
-
-  // Fail fast if generated JS has any syntax issue before touching live files
-  new Function('ctx', jsBlock);
-
   const combinedCss =
     STYLE_FILES.map((file) => {
       const raw = readFileSync(path.join(STYLES_DIR, file), 'utf8');
@@ -247,75 +167,26 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
   return { jsBlock, cssBlock, prefs };
 }
 
-export function applyStudioBlocksToContent({ baseJs = '', baseCss = '', jsBlock = '', cssBlock = '' } = {}) {
-  let cleanJs = String(baseJs || '');
-  for (let prev = ''; prev !== cleanJs; ) {
-    prev = cleanJs;
-    cleanJs = stripBlock(cleanJs, JS_BEGIN, JS_END);
-  }
+export function applyStudioBlocksToContent({ baseCss = '', jsBlock = '', cssBlock = '' } = {}) {
   let cleanCss = String(baseCss || '');
   for (let prev = ''; prev !== cleanCss; ) {
     prev = cleanCss;
     cleanCss = stripBlock(cleanCss, CSS_BEGIN, CSS_END);
   }
   return {
-    jsText: `${cleanJs.replace(/\s+$/, '')}\n\n${jsBlock}`,
+    jsText: jsBlock,
     cssText: `${cleanCss.replace(/\s+$/, '')}\n\n${cssBlock}`,
   };
 }
 
 export async function composeStudioUserFiles({ repoRoot = REPO_ROOT, allowPrebuilt = true, prebuiltBundle = null } = {}) {
   const resolvedRoot = path.resolve(repoRoot);
-  const userJsPath = path.join(resolvedRoot, 'user', 'custom.js');
   const userCssPath = path.join(resolvedRoot, 'user', 'custom.css');
-  let baseJs = '';
-  if (resolvedRoot === path.resolve(REPO_ROOT) && existsSync(USER_ENTRY_FILE)) {
-    const builtUser = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt });
-    baseJs = builtUser.code;
-  } else if (existsSync(userJsPath)) {
-    baseJs = readFileSync(userJsPath, 'utf8');
-  } else {
-    const builtUser = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt });
-    baseJs = builtUser.code;
-  }
   const baseCss = existsSync(userCssPath) ? readFileSync(userCssPath, 'utf8') : '';
   const studioBundle = prebuiltBundle || (await buildStudioBundle({ allowPrebuilt }));
   const { jsBlock, cssBlock, prefs } = studioBundle;
-  const { jsText, cssText } = applyStudioBlocksToContent({ baseJs, baseCss, jsBlock, cssBlock });
+  const { jsText, cssText } = applyStudioBlocksToContent({ baseCss, jsBlock, cssBlock });
   return { jsText, cssText, jsBlock, cssBlock, prefs };
-}
-
-const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
-
-export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON, studioPrefsFile, stateDir } = {}) {
-  if (!existsSync(configPath)) return;
-  const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
-  cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
-  let dirty = false;
-  if (cfg.modules.claudeUxStepUnfold === undefined) {
-    cfg.modules.claudeUxStepUnfold = DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold;
-    dirty = true;
-  }
-  if (!VALID_CJK_SCALES.has(String(cfg.cjkFontScale ?? '').trim())) {
-    cfg.cjkFontScale = '95';
-    dirty = true;
-  }
-  if (dirty) {
-    writeAtomicUtf8(configPath, JSON.stringify(cfg, null, 2) + '\n');
-    try {
-      const configDir = path.dirname(path.resolve(configPath));
-      const inferredStateDir = stateDir
-        ? path.resolve(stateDir)
-        : path.basename(configDir).toLowerCase() === 'user'
-          ? path.dirname(configDir)
-          : configDir;
-      const resolvedPrefs = studioPrefsFile || path.join(inferredStateDir, 'studio-prefs.json');
-      syncStudioPrefsConfigSha({
-        userConfigFile: configPath,
-        studioPrefsFile: resolvedPrefs,
-      });
-    } catch {}
-  }
 }
 
 function stripAllBlocks(content, beginMarker, endMarker) {
@@ -350,21 +221,13 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     throw new Error(guard.reason);
   }
 
-  const builtUser = await buildUserCustomJs({ writeToRepo: true, allowPrebuilt: true });
   const remotePwa = await buildRemotePwa({ allowPrebuilt: true });
-  const studioBundle = prebuiltBundle || (await buildStudioBundle());
-  const { jsBlock, cssBlock, prefs } = studioBundle;
-  if (prebuiltBundle) {
-    new Function('ctx', jsBlock);
-  }
-
-  const baseJs = existsSync(REPO_USER_JS)
-    ? readFileSync(REPO_USER_JS, 'utf8')
-    : builtUser?.code || readFileSync(TARGET_CUSTOM_JS, 'utf8');
+  const { jsBlock, cssBlock, prefs } = prebuiltBundle || await buildStudioBundle();
+  new Script(jsBlock);
   const baseCss = existsSync(REPO_USER_CSS)
     ? readFileSync(REPO_USER_CSS, 'utf8')
     : readFileSync(TARGET_CUSTOM_CSS, 'utf8');
-  const { jsText, cssText } = applyStudioBlocksToContent({ baseJs, baseCss, jsBlock, cssBlock });
+  const { jsText, cssText } = applyStudioBlocksToContent({ baseCss, jsBlock, cssBlock });
 
   writeAtomicUtf8(TARGET_CUSTOM_JS, jsText);
   writeAtomicUtf8(TARGET_CUSTOM_CSS, cssText);
@@ -398,7 +261,6 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     } catch {}
   }
 
-  syncLiveConfigForStudio();
   const deployedFrom = writeDeployMeta(REPO_ROOT, metaPath, { preview: Boolean(guard.preview) });
 
   return {
@@ -406,7 +268,7 @@ export async function deployStudio({ allowNonMain = false, mode = 'deploy', meta
     action: 'deployed',
     customJsPath: TARGET_CUSTOM_JS,
     customCssPath: TARGET_CUSTOM_CSS,
-    configJsonPath: TARGET_CONFIG_JSON,
+    studioPrefsPath: STUDIO_PREFS_PATH,
     jsBytes: Buffer.byteLength(jsBlock, 'utf8'),
     cssBytes: Buffer.byteLength(cssBlock, 'utf8'),
     remotePwa,
@@ -456,7 +318,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
   const preferPrebuilt = process.env.MAGA_USE_PREBUILT === '1';
   if (allowPrebuilt && prebuiltAssets.every((f) => existsSync(path.join(outDir, f)))) {
     let esbuildMod = null;
-    if (!preferPrebuilt) {
+    if (!preferPrebuilt && existsSync(DESKTOP_ENTRY_FILE)) {
       try {
         esbuildMod = await loadEsbuild();
       } catch {
@@ -466,7 +328,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     if (preferPrebuilt || !esbuildMod) {
       const appCode = readFileSync(path.join(outDir, 'app.js'), 'utf8');
       if (appCode.trim()) {
-        new Function(appCode);
+        new Script(appCode);
         const files = Object.fromEntries(
           prebuiltAssets.map((f) => [f, readFileSync(path.join(outDir, f)).byteLength])
         );
@@ -499,7 +361,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     throw new Error('esbuild produced an empty bundle for remote/pwa/src/app.mjs');
   }
   const jsOut = `/* AGY Studio Remote PWA — compiled from remote/pwa/src/app.mjs */\n${compiledJs}\n`;
-  new Function(jsOut);
+  new Script(jsOut);
 
   if (!existsSync(REMOTE_PWA_CSS)) {
     throw new Error(`Missing remote PWA stylesheet at ${REMOTE_PWA_CSS}`);

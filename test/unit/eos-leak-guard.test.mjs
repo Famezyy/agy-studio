@@ -24,13 +24,13 @@ import {
   evaluateCompactHookEvent,
   readConversationContextSnapshot,
 } from '../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
-import { createEosLeakQuarantine } from '../../user/src/modules/eos-leak-quarantine.mjs';
-import { extractStepRecord } from '../../user/src/modules/remote-tap-helpers.mjs';
-import { renderL3AutoCompact } from '../../studio/modules/settings/views-autonomy.mjs';
-import { renderL2Stream } from '../../studio/modules/settings/views.mjs';
+import { createEosLeakQuarantine } from '../../desktop/modules/eos-leak-quarantine.mjs';
+import { extractStepRecord } from '../../desktop/modules/remote-tap-helpers.mjs';
+import { renderL3AutoCompact } from '../../desktop/modules/settings/views-autonomy.mjs';
+import { renderL2Stream } from '../../desktop/modules/settings/views.mjs';
 import { renderDetailTimeline, renderStepCard } from '../../remote/pwa/src/timeline-view.mjs';
 import { readConversationSnapshotFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
-import { createAutoCompactRuntime } from '../../studio/modules/auto-compact.mjs';
+import { createAutoCompactRuntime } from '../../desktop/modules/auto-compact.mjs';
 
 const REAL_LEAK_SAMPLE = [
   '主干合并、推送、部署与守护进程重启已成功，在线体检已通过，正等待桌面端实时冒烟收尾后清理隔离工作树。',
@@ -623,12 +623,12 @@ test('Auto-compact controller formats distinct Chinese/English tooltips & labels
 
   let currentReq = null;
   dom.window.__agProjectCall = async (action) => {
-    if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
+    if (action === 'compact.status.get') {
       return { ok: true, request: currentReq };
     }
     return { ok: true };
   };
-  dom.window.__agClaudeUxBridge = { detectCompactStatus: () => 'idle' };
+  dom.window.__agyStudio = { detectCompactStatus: () => 'idle' };
 
   const runtime = createAutoCompactRuntime({
     studioPrefs: { get: () => ({ autoCompactMode: 'semi' }), subscribe: () => () => {} },

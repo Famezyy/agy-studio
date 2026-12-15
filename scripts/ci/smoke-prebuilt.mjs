@@ -5,13 +5,13 @@
  * and exercises installer dry-run/plan, CLI install, doctor JSON, rollback & uninstall.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
 import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/install-manifest.mjs';
-import { HOOK_CORE_MANIFEST } from '../../studio/hook-core/manifest.mjs';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { packRelease } from '../../studio/pack-release.mjs';
 import { extractTarGzArchive } from '../../studio/tar-gz.mjs';
 
@@ -29,13 +29,30 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
 });
 
 const GATE_ROLES = [
-  'escalation', 'fleet-guards', 'fleet-nudges', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
+  'escalation', 'fleet-guards', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
 ];
 
+export function assertPrebuiltDaemonAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
+  if (existsSync(path.join(prebuiltRoot, 'studio', 'daemon'))) throw new Error('Unexpected legacy daemon tree');
+  for (const dir of ['core/daemon/services', 'core/daemon/stores']) {
+    for (const name of readdirSync(path.join(sourceRoot, dir))) {
+      if (!name.endsWith('.mjs')) continue;
+      const rel = path.join(dir, name);
+      if (!readFileSync(path.join(prebuiltRoot, rel)).equals(readFileSync(path.join(sourceRoot, rel)))) {
+        throw new Error(`Prebuilt daemon module differs from source: ${rel}`);
+      }
+    }
+  }
+}
+
 export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
-  const bundles = Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) =>
-    specs.map(({ output }) => `studio/plugin/${plugin}/${output}`));
-  if (bundles.length !== 6) throw new Error(`Expected six generated plugin bundles, found ${bundles.length}`);
+  const desktop = readFileSync(path.join(prebuiltRoot, 'user', 'custom.js'), 'utf8');
+  if (!desktop.includes('__agyStudio') || !desktop.includes('studio-settings') ||
+      readFileSync(path.join(prebuiltRoot, 'studio/prebuilt/studio-entry.js'), 'utf8').trim() !== '// Desktop entry is user/custom.js') {
+    throw new Error('Expected one prebuilt desktop bundle');
+  }
+  const bundles = HOOK_CORE_OUTPUTS;
+  if (bundles.length !== 5) throw new Error(`Expected five generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
   for (const rel of [...bundles, ...roles]) {
     const installed = path.join(prebuiltRoot, rel);
@@ -150,6 +167,7 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
     }
 
     const prebuiltRoot = path.join(unpackRoot, `agy-studio-v${packed.version}-${targetPlatform}`);
+    assertPrebuiltDaemonAssets(prebuiltRoot, repoRoot);
     assertPrebuiltPluginAssets(prebuiltRoot, repoRoot);
     const cliPath = path.join(prebuiltRoot, 'studio', 'cli.mjs');
     if (!existsSync(cliPath)) {
@@ -251,7 +269,7 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
       mkdirSync(fakeNodeDir, { recursive: true });
       writeFileSync(path.join(fakeNodeDir, 'npm.cmd'), '@echo off\r\necho NPM_CMD_SPACE_OK\r\n', 'ascii');
       const { formatNpmExecSpec } = await import(
-        pathToFileURL(path.join(prebuiltRoot, 'studio', 'daemon', 'update-worker.mjs')).href
+        pathToFileURL(path.join(prebuiltRoot, 'core', 'daemon', 'services', 'update-worker.mjs')).href
       );
       const spec = formatNpmExecSpec(path.join(fakeNodeDir, 'node.exe'), ['--version'], { platform: 'win32' });
       const npmOut = execFileSync(spec.bin, spec.args, {
@@ -264,7 +282,7 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
         throw new Error(`formatNpmExecSpec spaced+parens npm.cmd smoke failed: ${npmOut}`);
       }
 
-      const workerPath = path.join(prebuiltRoot, 'studio', 'daemon', 'update-worker.mjs');
+      const workerPath = path.join(prebuiltRoot, 'core', 'daemon', 'services', 'update-worker.mjs');
       const lowerWorker = workerPath[0].toLowerCase() + workerPath.slice(1);
       const workerRes = runCmd(process.execPath, [lowerWorker, path.join(unpackRoot, 'missing-job.json')], {
         cwd: prebuiltRoot,

@@ -15,7 +15,7 @@ import {
   splitPipelineStages, splitTopStatements, stripShellWrappers, tokenizeSimpleShell,
 } from './core.gen.mjs';
 export { extractRemoteSubcommands, splitTopStatements, tokenizeSimpleShell } from './core.gen.mjs';
-import { matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
+import { jsonRows, matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
 const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
@@ -26,72 +26,21 @@ const NODE_WARNING_LINE_RE = /^\(node:\d+\)\s+(?:\[[A-Z0-9_]+\]\s+)?(?:Experimen
 const NODE_TRACE_WARNING_LINE_RE = /^\(Use\s+[`']?node\s+--trace-(?:warnings|deprecation)\b/i;
 const RUN_META_LINE_RE = /^(?:Created At:|Completed At:|Command exited with code \d+\.)/i;
 
-const PLAN_EDIT_PATH_RE =
+export const PLAN_EDIT_PATH_RE =
   /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
-const FILE_EDIT_TOOLS_SET = new Set([
-  'edit_file',
-  'write_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
+export const FILE_EDIT_TOOLS_SET = new Set([
+  'edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
 ]);
 
 const BENIGN_READONLY_FAMILIES = new Set([
-  'ls',
-  'dir',
-  'pwd',
-  'echo',
-  'printf',
-  'cat',
-  'head',
-  'tail',
-  'less',
-  'more',
-  'wc',
-  'stat',
-  'du',
-  'df',
-  'which',
-  'where',
-  'command',
-  'type',
-  'find',
-  'fd',
-  'rg',
-  'grep',
-  'ag',
-  'diff',
-  'ps',
-  'pgrep',
-  'nvidia-smi',
-  'npu-smi',
-  'top',
-  'free',
-  'uptime',
-  'uname',
-  'hostname',
-  'date',
-  'env',
-  'printenv',
-  'git status',
-  'git diff',
-  'git log',
-  'git show',
-  'git branch',
-  'git rev-parse',
-  'git ls-files',
+  'ls', 'dir', 'pwd', 'echo', 'printf', 'cat', 'head', 'tail', 'less', 'more', 'wc', 'stat', 'du', 'df',
+  'which', 'where', 'command', 'type', 'find', 'fd', 'rg', 'grep', 'ag', 'diff', 'ps', 'pgrep',
+  'nvidia-smi', 'npu-smi', 'top', 'free', 'uptime', 'uname', 'hostname', 'date', 'env', 'printenv',
+  'git status', 'git diff', 'git log', 'git show', 'git branch', 'git rev-parse', 'git ls-files',
 ]);
 
 const TEST_RUNNER_FAMILIES = new Set([
-  'node --test',
-  'npm test',
-  'pnpm test',
-  'yarn test',
-  'pytest',
-  'cargo test',
-  'go test',
-  'vitest',
-  'jest',
+  'node --test', 'npm test', 'pnpm test', 'yarn test', 'pytest', 'cargo test', 'go test', 'vitest', 'jest',
   'mocha',
 ]);
 
@@ -103,8 +52,7 @@ function extractScriptBasename(tokens, valueFlags, scriptRe) {
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t === '--') {
-      const next = tokens[i + 1] || '';
-      const base = next.split(/[\\/]/).pop().toLowerCase();
+      const next = tokens[i + 1] || '', base = next.split(/[\\/]/).pop().toLowerCase();
       return scriptRe.test(base) ? base : '';
     }
     if (t === '-e' || t === '--eval' || t === '-p' || t === '--print' || t === '-c') return '';
@@ -123,8 +71,7 @@ function normalizeBaseFamily(tokens) {
   let bin = extractBinBase(tokens[0]);
   if (!bin) return '';
   if (/^python3?(?:\.\d+)?$/.test(bin)) bin = 'python';
-  const t1 = (tokens[1] || '').toLowerCase();
-  const t2 = (tokens[2] || '').toLowerCase();
+  const t1 = (tokens[1] || '').toLowerCase(), t2 = (tokens[2] || '').toLowerCase();
   if (bin === 'node') {
     if (tokens.slice(1, 4).some((t) => t === '--test')) return 'node --test';
     const script = extractScriptBasename(tokens, NODE_VALUE_FLAGS, /\.(?:m?js|cjs|mts|ts)$/);
@@ -207,14 +154,11 @@ export function extractCmdFamily(cmdLine, depth = 0, repoPolicy) {
   if (!src) return '';
 
   const statements = splitTopStatements(src);
-  let lastPrimary = '';
-  let firstBenign = '';
-  let setupFallback = '';
+  let lastPrimary = '', firstBenign = '', setupFallback = '';
 
   for (const stmt of statements) {
     const firstStage = splitPipelineStages(stmt)[0] || '';
-    const rawTokens = tokenizeSimpleShell(firstStage);
-    const tokens = stripShellWrappers(rawTokens);
+    const rawTokens = tokenizeSimpleShell(firstStage), tokens = stripShellWrappers(rawTokens);
     if (!tokens.length) continue;
 
     const bin = extractBinBase(tokens[0]);
@@ -280,50 +224,39 @@ function normalizeEditRunFail(raw) {
     pendingFile: String(src.pendingFile || '').slice(0, 220),
     activeFile: String(src.activeFile || '').slice(0, 220),
     runFamily: String(src.runFamily || '').slice(0, 64),
-    count: Math.max(0, Math.floor(Number(src.count) || 0)),
-    firstAt: Number(src.firstAt) || 0,
-    lastAt: Number(src.lastAt) || 0,
-    rung1Injected: Boolean(src.rung1Injected),
+    count: Math.max(0, Math.floor(Number(src.count) || 0)), firstAt: Number(src.firstAt) || 0,
+    lastAt: Number(src.lastAt) || 0, rung1Injected: Boolean(src.rung1Injected),
   };
+}
+
+function recentEpisodes(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.entries(raw)
+    .filter(([k, v]) => k && v && typeof v === 'object' && Number(v.count) > 0)
+    .sort((a, b) => Number(b[1].lastAt || 0) - Number(a[1].lastAt || 0))
+    .slice(0, MAX_TRACKED_SIGNATURES);
 }
 
 export function ensureEscalationState(conv) {
   const src = conv?.escalation && typeof conv.escalation === 'object' ? conv.escalation : {};
-  const rawCounts = src.errorCounts && typeof src.errorCounts === 'object' && !Array.isArray(src.errorCounts)
-    ? src.errorCounts
-    : {};
   const errorCounts = {};
-  const entries = Object.entries(rawCounts)
-    .filter(([k, v]) => k && v && typeof v === 'object' && Number(v.count) > 0)
-    .sort((a, b) => Number(b[1].lastAt || 0) - Number(a[1].lastAt || 0))
-    .slice(0, MAX_TRACKED_SIGNATURES);
-  for (const [k, v] of entries) {
+  for (const [k, v] of recentEpisodes(src.errorCounts)) {
     errorCounts[k] = {
-      sigHash: k,
-      sigLabel: sanitizePromptText(v.sigLabel || '', 160),
+      sigHash: k, sigLabel: sanitizePromptText(v.sigLabel || '', 160),
       cmdFamily: String(v.cmdFamily || '').slice(0, 64),
-      count: Math.max(0, Math.floor(Number(v.count) || 0)),
-      rung1Injected: Boolean(v.rung1Injected),
+      count: Math.max(0, Math.floor(Number(v.count) || 0)), rung1Injected: Boolean(v.rung1Injected),
       rung1AtCount: Math.max(0, Math.floor(Number(v.rung1AtCount) || 0)),
-      rung2Emitted: Boolean(v.rung2Emitted),
-      rung2DiffHash: String(v.rung2DiffHash || ''),
+      rung2Emitted: Boolean(v.rung2Emitted), rung2DiffHash: String(v.rung2DiffHash || ''),
       lastAt: Number(v.lastAt) || 0,
     };
   }
 
-  const rawEpisodes = src.familyEpisodes && typeof src.familyEpisodes === 'object' && !Array.isArray(src.familyEpisodes)
-    ? src.familyEpisodes
-    : {};
   const familyEpisodes = {};
-  for (const [famKey, ep] of Object.entries(rawEpisodes)
-    .filter(([k, v]) => k && v && typeof v === 'object' && Number(v.count) > 0)
-    .sort((a, b) => Number(b[1].lastAt || 0) - Number(a[1].lastAt || 0))
-    .slice(0, MAX_TRACKED_SIGNATURES)) {
+  for (const [famKey, ep] of recentEpisodes(src.familyEpisodes)) {
     familyEpisodes[famKey] = {
       cmdFamily: String(ep.cmdFamily || famKey).slice(0, 64),
       count: Math.max(0, Math.floor(Number(ep.count) || 0)),
-      firstAt: Number(ep.firstAt) || Number(ep.lastAt) || 0,
-      lastAt: Number(ep.lastAt) || 0,
+      firstAt: Number(ep.firstAt) || Number(ep.lastAt) || 0, lastAt: Number(ep.lastAt) || 0,
       rung1Injected: Boolean(ep.rung1Injected),
       lastSigLabel: sanitizePromptText(ep.lastSigLabel || '', 160),
     };
@@ -343,18 +276,13 @@ export function ensureEscalationState(conv) {
         count: Math.max(0, Math.floor(Number(rawMeta.count) || 0)),
         label: sanitizePromptText(rawMeta.label || '', 160),
         cmdFamily: String(rawMeta.cmdFamily || '').slice(0, 64),
-        file: sanitizePromptText(rawMeta.file || '', 160),
+        file: sanitizePromptText(String(rawMeta.file || '').slice(-160), 160),
       }
     : { count: 0, label: '', cmdFamily: '', file: '' };
 
   const escalation = {
-    errorCounts,
-    familyEpisodes,
-    editRunFail: normalizeEditRunFail(src.editRunFail),
-    pendingHintSig,
-    pendingHintKind,
-    pendingHintMeta,
-    lastClearedAt: Number(src.lastClearedAt) || 0,
+    errorCounts, familyEpisodes, editRunFail: normalizeEditRunFail(src.editRunFail), pendingHintSig,
+    pendingHintKind, pendingHintMeta, lastClearedAt: Number(src.lastClearedAt) || 0,
     lastTranscriptStepIdx: Number.isInteger(src.lastTranscriptStepIdx) ? src.lastTranscriptStepIdx : -1,
   };
   if (conv && typeof conv === 'object') conv.escalation = escalation;
@@ -401,18 +329,10 @@ export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = D
   st.errorCounts[sigHash] = prev
     ? { ...prev, sigLabel, cmdFamily: cmdFamily || prev.cmdFamily, count: prev.count + 1, lastAt: now }
     : {
-        sigHash,
-        sigLabel,
-        cmdFamily,
-        count: 1,
-        rung1Injected: false,
-        rung1AtCount: 0,
-        rung2Emitted: false,
-        rung2DiffHash: '',
-        lastAt: now,
+        sigHash, sigLabel, cmdFamily, count: 1, rung1Injected: false, rung1AtCount: 0, rung2Emitted: false,
+        rung2DiffHash: '', lastAt: now,
       };
-  const refreshed = ensureEscalationState(conv);
-  const cur = refreshed.errorCounts[sigHash];
+  const refreshed = ensureEscalationState(conv), cur = refreshed.errorCounts[sigHash];
 
   const erf = refreshed.editRunFail;
   if (erf.pendingFile && !isBenign) {
@@ -528,9 +448,7 @@ export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now(), rep
 }
 
 export function consumePreInvocationEscalationHint(conv) {
-  const esc = ensureEscalationState(conv);
-  const sig = esc.pendingHintSig;
-  const kind = esc.pendingHintKind;
+  const esc = ensureEscalationState(conv), sig = esc.pendingHintSig, kind = esc.pendingHintKind;
   const meta = esc.pendingHintMeta;
   esc.pendingHintSig = '';
   esc.pendingHintKind = '';
@@ -564,7 +482,7 @@ export function consumePreInvocationEscalationHint(conv) {
   if (kind === 'edit_loop' && meta?.file) {
     if (esc.editRunFail.rung1Injected) return null;
     esc.editRunFail.rung1Injected = true;
-    const safeFile = sanitizePromptText(meta.file, 120);
+    const safeFile = sanitizePromptText(meta.file.slice(-120), 120);
     const safeErr = sanitizePromptText(meta.label || 'command failure', 110);
     return {
       injectSteps: [
@@ -621,14 +539,10 @@ export function clearEscalationState(conv, now = Date.now()) {
   conv.consecutiveErrors = 0;
   conv.lastErrorSig = '';
   conv.escalation = {
-    errorCounts: {},
-    familyEpisodes: {},
-    editRunFail: normalizeEditRunFail(null),
-    pendingHintSig: '',
+    errorCounts: {}, familyEpisodes: {}, editRunFail: normalizeEditRunFail(null), pendingHintSig: '',
     pendingHintKind: '',
     pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' },
-    lastClearedAt: now,
-    lastTranscriptStepIdx: prevIdx,
+    lastClearedAt: now, lastTranscriptStepIdx: prevIdx,
   };
 }
 
@@ -644,23 +558,27 @@ function parseTranscriptArgString(raw) {
   return raw;
 }
 
-export function readTranscriptTailUtf8(transcriptPath, fsModule = fs) {
-  const st = fsModule.statSync(transcriptPath);
-  if (st.size <= MAX_TRANSCRIPT_TAIL_BYTES) {
-    return fsModule.readFileSync(transcriptPath, 'utf8');
-  }
-  const offset = st.size - MAX_TRANSCRIPT_TAIL_BYTES;
-  const buf = Buffer.allocUnsafe(MAX_TRANSCRIPT_TAIL_BYTES);
+export function readTranscriptTailUtf8(transcriptPath, fsModule = fs, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES, st = fsModule.statSync(transcriptPath)) {
+  if (st.size <= maxBytes) return fsModule.readFileSync(transcriptPath, 'utf8');
+  const offset = st.size - maxBytes, buf = Buffer.alloc(maxBytes);
   const fd = fsModule.openSync(transcriptPath, 'r');
   try {
-    const bytesRead = fsModule.readSync(fd, buf, 0, MAX_TRANSCRIPT_TAIL_BYTES, offset);
-    const slice = buf.subarray(0, bytesRead);
-    const firstNl = slice.indexOf(0x0a);
+    const bytesRead = fsModule.readSync(fd, buf, 0, maxBytes, offset);
+    const slice = buf.subarray(0, bytesRead), firstNl = slice.indexOf(0x0a);
     return (firstNl >= 0 ? slice.subarray(firstNl + 1) : slice).toString('utf8');
   } finally {
     fsModule.closeSync(fd);
   }
 }
+
+export function transcriptRows(file, fsModule) {
+  if (!file || typeof file !== 'string' || !fsModule.existsSync(file)) return null;
+  try { return [...jsonRows(readTranscriptTailUtf8(file, fsModule).split(/\r?\n/))]; }
+  catch { return null; }
+}
+
+export const rowTools = row => Array.isArray(row.tool_calls) ? row.tool_calls :
+  Array.isArray(row.toolCalls) ? row.toolCalls : [];
 
 export function parseRunCommandOutcome(content) {
   if (typeof content !== 'string' || !content) return null;
@@ -670,8 +588,7 @@ export function parseRunCommandOutcome(content) {
   if (!Number.isFinite(exitCode)) return null;
   if (exitCode === 0) return { exitCode: 0, errText: '' };
 
-  const marker = 'Command output:\n';
-  const markerIdx = content.indexOf(marker);
+  const marker = 'Command output:\n', markerIdx = content.indexOf(marker);
   const body = markerIdx >= 0 ? content.slice(markerIdx + marker.length) : content;
   const errLine = selectPrimaryErrorLine(body, `exit status ${exitCode}`);
   return { exitCode, errText: errLine };
@@ -680,33 +597,11 @@ export function parseRunCommandOutcome(content) {
 export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs, repoPolicy } = {}) {
   ensureEscalationState(conv);
   const empty = { processed: 0, cursorAdvanced: false, rung2Events: [], shouldDismissDebug: false };
-  if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
-    return empty;
-  }
-  let text = '';
-  try {
-    text = readTranscriptTailUtf8(transcriptPath, fsModule);
-  } catch {
-    return empty;
-  }
+  const rows = transcriptRows(transcriptPath, fsModule);
+  if (!rows) return empty;
+  const lastGenericIdx = rows.findLastIndex(row => row.type === 'GENERIC');
 
-  const rows = [];
-  let lastGenericIdx = -1;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    try {
-      const row = JSON.parse(trimmed);
-      if (row && typeof row === 'object') {
-        if (row.type === 'GENERIC') lastGenericIdx = rows.length;
-        rows.push(row);
-      }
-    } catch {}
-  }
-
-  let pendingTools = [];
-  let toolCursor = 0;
-  let processed = 0;
+  let pendingTools = [], toolCursor = 0, processed = 0;
   let cursorAdvanced = false;
   const rung2Events = [];
   let shouldDismissDebug = false;
@@ -714,7 +609,7 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
     if (row.type === 'PLANNER_RESPONSE') {
-      const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+      const tcs = rowTools(row);
       pendingTools = tcs.map((tc) => {
         const name = String(tc?.name || '');
         const rawEditPath = tc?.args?.Path ?? tc?.args?.path ?? tc?.args?.TargetFile ?? tc?.args?.AbsolutePath ?? '';
@@ -742,11 +637,8 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
           if (Number.isFinite(secsNum) && secsNum <= 300) {
             processed += 1;
             recordCommandFailure(conv, {
-              errText: `Background command timed out after ${secsNum}s`,
-              cmdLine: bgCmd,
-              now,
-              episodeOnly: true,
-              repoPolicy,
+              errText: `Background command timed out after ${secsNum}s`, cmdLine: bgCmd, now,
+              episodeOnly: true, repoPolicy,
             });
             shouldDismissDebug = false;
           }
@@ -775,8 +667,7 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
       continue;
     }
 
-    const contentStr = String(row.content || '');
-    const isMetaRunCmd = meta?.name === 'run_command';
+    const contentStr = String(row.content || ''), isMetaRunCmd = meta?.name === 'run_command';
     const isRunCmd = isMetaRunCmd || /Command exited with code \d+\./.test(contentStr);
     if (!isRunCmd) {
       conv.escalation.lastTranscriptStepIdx = stepIdx;

@@ -2,20 +2,12 @@ import { RPC_CONTRACT } from '../../../studio/shared/rpc-contract.mjs';
 
 export function createRpcRegistry(contract = RPC_CONTRACT) {
   const handlers = new Map();
-  const actions = new Map();
 
   function defineRpc(canonicalName, { handler, effects = [] }) {
-    const legacy = Object.hasOwn(contract, canonicalName) ? contract[canonicalName].legacy : [];
-    const names = [canonicalName, ...legacy];
-    const seen = new Set();
-    for (const name of names) {
-      if (seen.has(name) || actions.has(name)) throw new Error(`Duplicate RPC action: ${name}`);
-      seen.add(name);
-    }
+    if (handlers.has(canonicalName)) throw new Error(`Duplicate RPC action: ${canonicalName}`);
     if (typeof handler !== 'function') throw new TypeError(`Missing RPC handler: ${canonicalName}`);
     const entry = Object.freeze({ canonicalName, handler, effects: Object.freeze([...effects]) });
     handlers.set(canonicalName, entry);
-    for (const name of names) actions.set(name, entry);
   }
 
   function assertContractParity() {
@@ -33,7 +25,21 @@ export function createRpcRegistry(contract = RPC_CONTRACT) {
     });
   }
 
-  return { defineRpc, defineServiceRpc, assertContractParity, resolveRpc: (action) => actions.get(action) };
+  return { defineRpc, defineServiceRpc, assertContractParity, resolveRpc: (action) => handlers.get(action) };
 }
 
 export const { defineRpc, defineServiceRpc, assertContractParity, resolveRpc } = createRpcRegistry();
+
+// Keep imports at the domain call site so service initialization stays lazy.
+export function defineLazyService(names, load, method, options) {
+  const handle = async (action, payload) => {
+    const service = (await load())[method];
+    return options ? service(action, payload, { ...options }) : service(action, payload);
+  };
+  for (const name of names) defineServiceRpc(name, handle);
+}
+
+export function conversationOptions(caller) {
+  const conversationsDir = caller?.endpoint?.conversationsDir;
+  return conversationsDir ? { conversationsDir } : {};
+}

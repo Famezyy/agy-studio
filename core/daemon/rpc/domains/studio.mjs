@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { PENDING_HOST_SEED_FILE } from '../../env.mjs';
 import { collectOverviewSnapshotAsync } from '../../overview-catalog.mjs';
 import { loadStudioPrefs, saveStudioPrefsAsync, saveUiPrefsAsync } from '../../prefs-bundle.mjs';
-import { defineRpc, defineServiceRpc } from '../registry.mjs';
+import { defineRpc, defineLazyService } from '../registry.mjs';
 
 defineRpc('studio.uiPrefs.save', { handler: async (payload) => await saveUiPrefsAsync(payload), effects: ['bundle:reinject'] });
 defineRpc('studio.hostSeed.clear', {
@@ -19,39 +19,24 @@ defineRpc('studio.prefs.save', { handler: async (payload) => await saveStudioPre
 defineRpc('studio.overview.get', { handler: (payload) => collectOverviewSnapshotAsync(payload) });
 defineRpc('studio.usage.get', {
   handler: async (payload) => {
-    const { collectUsageStatsAsync } = await import('../../../../studio/daemon/usage-service.mjs');
+    const { collectUsageStatsAsync } = await import('../../services/usage-service.mjs');
     return collectUsageStatsAsync(payload);
   },
 });
 
-async function handleUpdate(action, payload) {
-  const { handleStudioUpdateRpc } = await import('../../../../studio/daemon/update-service.mjs');
-  return handleStudioUpdateRpc(action, payload);
-}
+defineLazyService(
+  ['studio.version.get', 'studio.update.check', 'studio.update.start', 'studio.update.get'],
+  () => import('../../services/update-service.mjs'), 'handleStudioUpdateRpc'
+);
 
-for (const name of ['studio.version.get', 'studio.update.check', 'studio.update.start', 'studio.update.get']) {
-  defineServiceRpc(name, handleUpdate);
-}
+defineLazyService(
+  ['studio.appearance.get', 'studio.appearance.upload', 'studio.appearance.clear'],
+  () => import('../../services/appearance-service.mjs'), 'handleAppearanceRpc'
+);
 
-async function handleAppearance(action, payload) {
-  const { handleAppearanceRpc } = await import('../../../../studio/daemon/appearance-service.mjs');
-  return handleAppearanceRpc(action, payload);
-}
+defineLazyService(['studio.fastIo.sync'], () => import('../../services/fast-io-service.mjs'), 'handleFastIoRpc');
 
-for (const name of ['studio.appearance.get', 'studio.appearance.upload', 'studio.appearance.clear']) {
-  defineServiceRpc(name, handleAppearance);
-}
-
-defineServiceRpc('studio.fastIo.sync', async (action, payload) => {
-  const { handleFastIoRpc } = await import('../../../../studio/daemon/fast-io-service.mjs');
-  return handleFastIoRpc(action, payload);
-});
-
-async function handleGuidelines(action, payload) {
-  const { handleWorkingGuidelinesRpc } = await import('../../../../studio/daemon/memory-rules-service.mjs');
-  return handleWorkingGuidelinesRpc(action, payload);
-}
-
-for (const name of ['studio.guidelines.get', 'studio.guidelines.save', 'studio.guidelines.undo', 'studio.guidelines.dismiss']) {
-  defineServiceRpc(name, handleGuidelines);
-}
+defineLazyService(
+  ['studio.guidelines.get', 'studio.guidelines.save', 'studio.guidelines.undo', 'studio.guidelines.dismiss'],
+  () => import('../../services/memory-rules-service.mjs'), 'handleWorkingGuidelinesRpc'
+);

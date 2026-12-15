@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 export const REPO = fs.realpathSync.native(path.resolve(path.dirname(__filename), '..', '..'));
 
-export function gitLsFiles(patterns = [], { includeDeleted = false } = {}) {
-  const args = ['-C', REPO, 'ls-files', ...(Array.isArray(patterns) ? patterns : [patterns])];
+export function gitLsFiles(patterns = [], { includeDeleted = false, includeUntracked = false } = {}) {
+  const paths = Array.isArray(patterns) ? patterns : [patterns];
+  const flags = includeUntracked ? ['--cached', '--others', '--exclude-standard'] : [];
+  const args = ['-C', REPO, 'ls-files', ...flags, ...paths];
   const out = execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   return out
     .split(/\r?\n/)

@@ -2,7 +2,7 @@
  * AGY Studio Remote Control — Cloudflare Tunnel Resilience Watchdog
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
-import { execFile } from 'node:child_process';
+import { execFileAsync } from '../stores/process.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -157,18 +157,6 @@ export function readTunnelWatchdogStatus(remoteDir = null) {
   return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
 }
 
-function execFileAsync(bin, args, timeoutMs = 10_000) {
-  return new Promise((resolve) => {
-    execFile(bin, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
-      resolve({
-        ok: !err, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim(),
-        ...(err?.code !== undefined ? { code: err.code } : {}),
-        error: err ? (err.message || 'exec_failed') : null,
-      });
-    });
-  });
-}
-
 function isWinServiceStopped(res) {
   const out = String(res?.stdout || '');
   return /\bSTOPPED\b/i.test(out) && !/\bSTOP_PENDING\b/i.test(out);
@@ -184,13 +172,9 @@ function isWinServiceNotStarted(res) {
  * Default OS-specific cloudflared restart handler (launchctl on macOS, sc.exe stop-wait-start on Windows).
  */
 export async function defaultExecRestart({
-  service,
-  platform = process.platform,
-  execFileFn = execFileAsync,
-  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
-  winStopTimeoutMs = 10_000,
-  winStopPollMs = 250,
-  now = Date.now,
+  service, platform = process.platform, execFileFn = execFileAsync,
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), winStopTimeoutMs = 10_000,
+  winStopPollMs = 250, now = Date.now,
 } = {}) {
   const runCmd = async (bin, args) => {
     try {
@@ -260,13 +244,11 @@ export function createTunnelWatchdog({
     connectorId: st.active ? (st.lastProbe?.connectorId ?? null) : null,
     probeError: st.active ? (st.lastProbe?.error ?? null) : null,
     lastProbeAt: st.active ? (st.lastProbeAt || null) : null,
-    consecutiveReadyFailures: st.active ? st.consecutiveReadyFailures : 0,
-    lanIps: st.lastLanIps,
+    consecutiveReadyFailures: st.active ? st.consecutiveReadyFailures : 0, lanIps: st.lastLanIps,
     pendingNetworkChangeAt: st.active ? (st.pendingNetworkChangeAt || null) : null,
     wakeDetectedAt: st.active ? (st.wakeDetectedAt || null) : null,
-    lastRestartAt: st.lastRestartAt || null,
-    lastRestartReason: st.lastRestartReason, lastRestartOk: st.lastRestartOk,
-    lastRestartError: st.lastRestartError,
+    lastRestartAt: st.lastRestartAt || null, lastRestartReason: st.lastRestartReason,
+    lastRestartOk: st.lastRestartOk, lastRestartError: st.lastRestartError,
     restartsLastHour: st.restartHistory.filter((t) => ts - t < HOUR_MS).length,
   });
 

@@ -21,6 +21,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,6 +34,8 @@ const HERMETIC_SCRUB_ENV_KEYS = Object.freeze([
   'ANTIGRAVITY_CSRF_TOKEN',
   'ANTIGRAVITY_CONVERSATION_ID',
   'ANTIGRAVITY_PROJECT_ID',
+  'PLUGIN_DATA',
+  'PLUGIN_ROOT',
 ]);
 
 export const FOUNDATION_PATTERNS = Object.freeze([
@@ -45,6 +48,7 @@ export const FOUNDATION_PATTERNS = Object.freeze([
   /^scripts\/ci\/smoke-prebuilt\.mjs$/,
   /^studio\/build\.mjs$/,
   /^studio\/build-hooks\.mjs$/,
+  /^studio\/hook-core\//,
   /^studio\/install-manifest\.mjs$/,
   /^core\/shared\//,
   /^studio\/shared\//,
@@ -60,8 +64,7 @@ export const HUB_STOP_FILES = new Set([
   'core/daemon/rpc/registry.mjs',
   'core/daemon/remote/studio-bridge.mjs',
   'studio/cli.mjs',
-  'studio/entry.mjs',
-  'user/src/entry.mjs',
+  'desktop/entry.mjs',
   'remote/pwa/src/app.mjs',
   'remote/gateway/server.mjs',
 ]);
@@ -86,12 +89,8 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
     testPattern: /(?:desktop-|dom-kit|ui|studio|sidebar|quota-display|autonomy-profiles)/,
   },
   {
-    match: /^user\/src\//,
-    testPattern: /(?:ui|studio|sidebar|desktop-|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|handoff)/,
-  },
-  {
-    match: /^studio\/(?:core|modules)\//,
-    testPattern: /(?:studio|ui|desktop-|dom-kit|subagent|autonomy|overview|quota-display|sidebar|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|remote-|prefs-and-remote)/,
+    match: /^desktop\//,
+    testPattern: /(?:ui|studio|sidebar|desktop-|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|remote-|prefs-and-remote)/,
   },
   {
     match: /^studio\/plugin\/maga-opus-gate\//,
@@ -198,7 +197,7 @@ export function discoverTestFiles(repoRoot = REPO_ROOT, tier = 'all') {
 }
 
 function collectJsFiles(repoRoot) {
-  const roots = ['core', 'studio', 'remote', 'user/src', 'cli', 'scripts', '.githooks', 'test'];
+  const roots = ['core', 'studio', 'remote', 'desktop', 'cli', 'scripts', '.githooks', 'test'];
   const out = [];
   const walk = (absDir, relPrefix) => {
     if (!fs.existsSync(absDir)) return;
@@ -314,12 +313,9 @@ export function selectBuildTargets(changedFiles = [], { repoRoot = '' } = {}) {
       targets.add('build:hooks');
     }
     if (
-      rel.startsWith('user/src/') ||
-      rel.startsWith('studio/core/') ||
-      rel.startsWith('studio/modules/') ||
+      rel.startsWith('desktop/') ||
       rel.startsWith('studio/styles/') ||
       rel.startsWith('studio/shared/') ||
-      rel === 'studio/entry.mjs' ||
       rel === 'studio/build.mjs' ||
       rel === 'core/runtime.js'
     ) {
@@ -334,8 +330,12 @@ export function selectBuildTargets(changedFiles = [], { repoRoot = '' } = {}) {
     }
   }
   if (repoRoot) {
+    if (fs.existsSync(path.join(repoRoot, 'studio', 'build-hooks.mjs')) &&
+        HOOK_CORE_OUTPUTS.some((rel) => !fs.existsSync(path.join(repoRoot, rel)))) {
+      targets.add('build:hooks');
+    }
     if (
-      fs.existsSync(path.join(repoRoot, 'user', 'src', 'entry.mjs')) &&
+      fs.existsSync(path.join(repoRoot, 'desktop', 'entry.mjs')) &&
       !fs.existsSync(path.join(repoRoot, 'user', 'custom.js'))
     ) {
       targets.add('build:user');
@@ -370,7 +370,7 @@ export function planAffectedTests({ repoRoot = REPO_ROOT, changedFiles = [] } = 
       mode: 'invariants_only',
       escalateReason: null,
       winRequired: false,
-      buildTargets: [],
+      buildTargets: buildTargets.filter((target) => target === 'build:hooks'),
       changedFiles: [],
       invariantFiles,
       matchedFiles: [],
@@ -400,7 +400,7 @@ export function planAffectedTests({ repoRoot = REPO_ROOT, changedFiles = [] } = 
       mode: 'invariants_only',
       escalateReason: null,
       winRequired: false,
-      buildTargets: [],
+      buildTargets: buildTargets.filter((target) => target === 'build:hooks'),
       changedFiles: normalized,
       invariantFiles,
       matchedFiles: [],
@@ -615,7 +615,7 @@ function main() {
     plan = planAffectedTests({ repoRoot: REPO_ROOT, changedFiles });
   } else {
     const testFiles = discoverTestFiles(REPO_ROOT, opts.tier);
-    const buildTargets = opts.tier === 'integration' || opts.tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : [];
+    const buildTargets = opts.tier === 'integration' || opts.tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : ['build:hooks'];
     plan = {
       mode: `tier:${opts.tier}`,
       escalateReason: null,

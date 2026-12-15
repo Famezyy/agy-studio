@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
+import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
 import { sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 
 function setupDomHarness(t, rpcHandler) {
@@ -116,15 +116,12 @@ test('studio-prefs merges rapid back-to-back patches (flat & nested plain object
     assert.deepEqual(sent.hiddenModels, ['model-b'], 'arrays must be replaced by newer value');
     assert.equal(sent.nestedClear, null, 'null must replace prior plain object');
 
-    // Echoed res.prefs must preserve all three slider values in state and localStorage
+    // Echoed res.prefs must preserve all three slider values in state
     const cur = studioPrefs.get();
     assert.equal(cur.appearanceWallpaperOpacity, 55);
     assert.equal(cur.appearanceWallpaperBlur, 12);
     assert.equal(cur.appearanceWallpaperDim, 25);
-    const cached = JSON.parse(harness.dom.window.localStorage.getItem('agy_studio_prefs_cache_v1'));
-    assert.equal(cached.appearanceWallpaperOpacity, 55);
-    assert.equal(cached.appearanceWallpaperBlur, 12);
-    assert.equal(cached.appearanceWallpaperDim, 25);
+    assert.equal(harness.dom.window.localStorage.getItem('agy_studio_prefs_cache_v1'), null);
   } finally {
     harness.cleanup(studioPrefs);
   }
@@ -362,7 +359,7 @@ test('studio-prefs importConfig patches partial standalone JSON without resettin
 test('studio-prefs propagates host-write failures honestly across setHostPref, setStepStreamMode, resetAll and importConfig', async (t) => {
   const harness = setupDomHarness(t, async () => ({ ok: true }));
   let baseStepUnfold = false;
-  harness.dom.window.__agClaudeUxBridge = {
+  harness.dom.window.__agyStudio = {
     getState: () => ({ modules: { claudeUxStepUnfold: baseStepUnfold }, cjkFontScale: '95' }),
     setModule: (k, v) => {
       if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v);

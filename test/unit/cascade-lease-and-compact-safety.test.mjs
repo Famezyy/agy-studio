@@ -16,9 +16,9 @@ const {
   isCompactionCheckpointObserved,
   readAutoCompactRequest,
   writeAutoCompactRequest,
-} = await import('../../studio/daemon/auto-compact-service.mjs');
+} = await import('../../core/daemon/services/auto-compact-service.mjs');
 
-const { sweepAutoCompactRequests } = await import('../../studio/daemon/auto-compact-runner.mjs');
+const { sweepAutoCompactRequests } = await import('../../core/daemon/services/auto-compact-runner.mjs');
 
 async function loadCascadeLeaseMod() {
   return import('../../core/daemon/cascade-lease.mjs');
@@ -54,7 +54,7 @@ test('persisted cascade lease issues monotonic fenceTokens, recovers dead-PID le
   let seenFence1 = 0;
   await withCascadeWriteLock(
     cid,
-    'mission.wave1',
+    'compact.wave1',
     async (ctx) => {
       seenFence1 = ctx?.fenceToken || 0;
       assert.equal(seenFence1, 1);
@@ -80,7 +80,7 @@ test('persisted cascade lease issues monotonic fenceTokens, recovers dead-PID le
   // Live PID check says 999_999_991 is STILL alive -> blocks new writer fail-closed!
   await assert.rejects(
     () =>
-      withCascadeWriteLock(cid, 'mission.after_restart_blocked', async () => {}, {
+      withCascadeWriteLock(cid, 'compact.after_restart_blocked', async () => {}, {
         stateDir: dirs.stateDir,
         now: 2_001_000,
         isPidAlive: (pid) => pid === 999_999_991,
@@ -92,7 +92,7 @@ test('persisted cascade lease issues monotonic fenceTokens, recovers dead-PID le
   let recoveredCtx = null;
   await withCascadeWriteLock(
     cid,
-    'mission.after_kickstart',
+    'compact.after_kickstart',
     async (ctx) => {
       recoveredCtx = ctx;
       assert.equal(leaseMod.validateCascadeFence(cid, 2, { stateDir: dirs.stateDir }), false);
@@ -135,7 +135,7 @@ test('auto-compact-runner serializes through cascade lease and defers when casca
   let compactTapCount = 0;
   await withCascadeWriteLock(
     cid,
-    'mission.dispatch',
+    'compact.dispatch',
     async () => {
       const sweepWhileBusy = await sweepAutoCompactRequests({
         stateDir: dirs.stateDir,
@@ -203,7 +203,7 @@ test('commitAutoCompactRequest distinguishes missing DB snapshots from observed 
   );
   assert.equal(claim.matched, true);
 
-  // Mission-strict commit requires an observed DB checkpoint snapshot and marks missing snapshots 'unknown'
+  // Strict commit requires an observed DB checkpoint snapshot and marks missing snapshots 'unknown'
   const strictCommit = commitAutoCompactRequest(
     { cascadeId: cid, requestId: 'req_nosnap', claimToken: claim.claimToken },
     {

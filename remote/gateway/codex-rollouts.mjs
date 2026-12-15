@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeThreadItem, toMs } from './codex-normalizer.mjs';
+import { cleanAnswers, normalizeThreadItem, toMs } from './codex-normalizer.mjs';
 
 const ROLLOUT_TAIL_WINDOWS = [512 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024];
 function readJsonFileSafe(filePath) {
@@ -9,9 +9,7 @@ function readJsonFileSafe(filePath) {
     if (!st || st.isSymbolicLink() || !st.isFile()) return null;
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function extractRolloutContentText(content) {
@@ -23,30 +21,20 @@ function extractRolloutContentText(content) {
     .join('\n');
 }
 
-function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
-  let text = '';
-  let fd = null;
-  try {
-    fd = fs.openSync(rolloutPath, 'r');
-    const readLen = Math.min(fileSize, tailBytes);
-    const startOffset = Math.max(0, fileSize - readLen);
-    const buf = Buffer.allocUnsafe(readLen);
-    const bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
-    text = buf.subarray(0, bytesRead).toString('utf8');
-    if (startOffset > 0) {
-      const firstNl = text.indexOf('\n');
-      if (firstNl >= 0) text = text.slice(firstNl + 1);
-    }
-  } catch {
-    return [];
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
-    }
+function* records(text) {
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const record = JSON.parse(line);
+      if (record && typeof record === 'object') yield record;
+    } catch {} // Partial final records are expected while the desktop is writing.
   }
+}
 
-  const turnsMap = new Map();
-  const fallbackMessages = [];
+function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
+  let text = readFileTailUtf8(rolloutPath, fileSize, tailBytes);
+  if (fileSize > tailBytes) text = text.slice(text.indexOf('\n') + 1);
+  const turnsMap = new Map(), fallbackMessages = [];
   const ensureTurn = (turnId, tsMs) => {
     const tid = String(turnId || 'rollout-turn-1');
     let t = turnsMap.get(tid);
@@ -56,15 +44,8 @@ function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
     }
     return t;
   };
-
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let rec;
-    try { rec = JSON.parse(trimmed); } catch { continue; }
-    if (!rec || typeof rec !== 'object') continue;
+  for (const rec of records(text)) {
     const tsMs = rec.timestamp ? Date.parse(rec.timestamp) : 0;
-
     if (rec.type === 'event_msg' && rec.payload && typeof rec.payload === 'object') {
       const p = rec.payload;
       if (p.type === 'task_started' && p.turn_id) {
@@ -80,8 +61,7 @@ function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
         const rawQs = p.item.questions ?? p.item.async_questions ?? p.questions ?? p.async_questions ?? null;
         const questions = Array.isArray(rawQs) ? rawQs : null;
         const item = {
-          ...p.item,
-          ...(delivery != null && p.item.delivery == null ? { delivery } : {}),
+          ...p.item, ...(delivery != null && p.item.delivery == null ? { delivery } : {}),
           ...(questions != null && p.item.questions == null ? { questions } : {}),
           ...(p.started_at_ms != null && p.item.startedAtMs == null ? { startedAtMs: p.started_at_ms } : {}),
           ...(p.completed_at_ms != null && p.item.completedAtMs == null ? { completedAtMs: p.completed_at_ms } : {}),
@@ -90,24 +70,16 @@ function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
       }
       continue;
     }
-
     if (rec.type === 'response_item' && rec.payload?.type === 'message') {
       const p = rec.payload;
       if (p.role === 'user' || p.role === 'assistant') {
-        const msgText = extractRolloutContentText(p.content);
-        const delivery = p.delivery ?? p.delivery_mode ?? null;
-        const rawQs = p.questions ?? p.async_questions ?? null;
-        const questions = Array.isArray(rawQs) ? rawQs : null;
+        const msgText = extractRolloutContentText(p.content), delivery = p.delivery ?? p.delivery_mode ?? null;
+        const rawQs = p.questions ?? p.async_questions ?? null, questions = Array.isArray(rawQs) ? rawQs : null;
         if (msgText || (p.role === 'assistant' && questions && questions.length > 0)) {
           fallbackMessages.push({
-            id: p.id || `rollout-${fallbackMessages.length + 1}`,
-            type: p.role === 'user' ? 'userMessage' : 'agentMessage',
-            ...(p.role === 'user'
-              ? { content: [{ type: 'text', text: msgText }] }
-              : {
-                  text: msgText,
-                  phase: p.phase ?? null,
-                  ...(delivery != null ? { delivery } : {}),
+            id: p.id || `rollout-${fallbackMessages.length + 1}`, type: p.role === 'user' ? 'userMessage' : 'agentMessage',
+            ...(p.role === 'user' ? { content: [{ type: 'text', text: msgText }] } : {
+                  text: msgText, phase: p.phase ?? null, ...(delivery != null ? { delivery } : {}),
                   ...(questions ? { questions } : {}),
                 }),
             ...(tsMs ? { startedAtMs: tsMs, completedAtMs: tsMs } : {}),
@@ -116,25 +88,17 @@ function parseRolloutTailWindow(rolloutPath, fileSize, tailBytes) {
       }
     }
   }
-
   const turns = Array.from(turnsMap.values()).filter((t) => t.items.length > 0);
   if (turns.length > 0) return turns;
-  if (fallbackMessages.length > 0) {
-    return [{ id: 'rollout-fallback-1', status: 'completed', items: fallbackMessages }];
-  }
+  if (fallbackMessages.length > 0) return [{ id: 'rollout-fallback-1', status: 'completed', items: fallbackMessages }];
   return [];
 }
 
 function readRolloutTurnsTail(rolloutPath) {
   if (!rolloutPath || typeof rolloutPath !== 'string') return [];
   let st;
-  try {
-    st = fs.lstatSync(rolloutPath, { throwIfNoEntry: false });
-  } catch {
-    return [];
-  }
+  try { st = fs.lstatSync(rolloutPath, { throwIfNoEntry: false }); } catch { return []; }
   if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) return [];
-
   for (const tailBytes of ROLLOUT_TAIL_WINDOWS) {
     const turns = parseRolloutTailWindow(rolloutPath, st.size, tailBytes);
     if (turns.length > 0) return turns;
@@ -143,9 +107,7 @@ function readRolloutTurnsTail(rolloutPath) {
   return [];
 }
 
-function stripVerifiedQuestionOptions(rawQ) {
-  return String(rawQ || '').replace(/(?:\r?\n[^\r\n]+:(?:\s+[^\r\n]*)?)+$/, '').trim();
-}
+function stripVerifiedQuestionOptions(rawQ) { return String(rawQ || '').replace(/(?:\r?\n[^\r\n]+:(?:\s+[^\r\n]*)?)+$/, '').trim(); }
 
 function findRolloutUnderSessions(sessionsDir, threadId) {
   if (!sessionsDir || !threadId) return '';
@@ -176,30 +138,16 @@ function findRolloutUnderSessions(sessionsDir, threadId) {
 
 function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
   let content = '';
-  try {
-    content = fs.readFileSync(rolloutPath, 'utf8');
-  } catch {
-    return [];
-  }
+  try { content = fs.readFileSync(rolloutPath, 'utf8'); } catch { return []; }
   let currentTurnId = '';
-  const lastItemIdByTurn = new Map();
-  const callsById = new Map();
-  const callOrder = [];
-
-  for (const line of content.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let obj;
-    try { obj = JSON.parse(trimmed); } catch { continue; }
-    if (!obj || typeof obj !== 'object') continue;
+  const lastItemIdByTurn = new Map(), callsById = new Map(), callOrder = [];
+  for (const obj of records(content)) {
     const p = obj.payload;
     if (!p || typeof p !== 'object') continue;
-
     if (obj.type === 'turn_context' && p.turn_id) {
       currentTurnId = String(p.turn_id);
       continue;
     }
-
     if (obj.type === 'event_msg') {
       if (p.turn_id) currentTurnId = String(p.turn_id);
       if (p.type === 'item_completed' && p.item?.id) {
@@ -208,7 +156,6 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
       }
       continue;
     }
-
     if (obj.type === 'response_item') {
       if ((p.type === 'message' || p.type === 'reasoning') && p.id && p.role !== 'developer') {
         if (currentTurnId) lastItemIdByTurn.set(currentTurnId, String(p.id));
@@ -224,18 +171,13 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
         const questions = rawQs
           .filter((q) => q && typeof q === 'object')
           .map((q, idx) => ({
-            id: String(q.id || `q_${idx}`),
-            header: String(q.header || ''),
-            question: String(q.question || q.title || q.prompt || q.text || ''),
-            isSecret: Boolean(q.isSecret ?? q.is_secret),
+            id: String(q.id || `q_${idx}`), header: String(q.header || ''),
+            question: String(q.question || q.title || q.prompt || q.text || ''), isSecret: Boolean(q.isSecret ?? q.is_secret),
             answers: [],
           }));
         const turnId = String(p.internal_chat_message_metadata_passthrough?.turn_id || currentTurnId || '');
         const rec = {
-          callId,
-          turnId,
-          questions,
-          afterItemId: turnId ? (lastItemIdByTurn.get(turnId) || '') : '',
+          callId, turnId, questions, afterItemId: turnId ? (lastItemIdByTurn.get(turnId) || '') : '',
           createdAtMs: toMs(p.internal_chat_message_metadata_passthrough?.create_time) || toMs(obj.timestamp) || 0,
           answered: false,
         };
@@ -244,8 +186,7 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
         continue;
       }
       if (p.type === 'function_call_output' && p.call_id) {
-        const callId = String(p.call_id);
-        const rec = callsById.get(callId);
+        const callId = String(p.call_id), rec = callsById.get(callId);
         if (!rec) continue;
         let parsedOut = p.output;
         if (typeof parsedOut === 'string') {
@@ -261,13 +202,8 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
         for (const q of rec.questions) {
           const rawEntry = answersMap[q.id];
           if (rawEntry === undefined) continue;
-          const list = Array.isArray(rawEntry?.answers)
-            ? rawEntry.answers
-            : (Array.isArray(rawEntry) ? rawEntry : [rawEntry]);
-          const clean = list.map((a) => String(a ?? '').trim()).filter(Boolean);
-          if (clean.length > 0) {
-            q.answers = q.isSecret ? clean.map(() => '••••••') : clean;
-          }
+          const answers = cleanAnswers(rawEntry, q.isSecret);
+          if (answers.length) q.answers = answers;
         }
         rec.answered = true;
         const outTs = toMs(p.internal_chat_message_metadata_passthrough?.create_time) || toMs(obj.timestamp);
@@ -276,23 +212,20 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
       }
       continue;
     }
-
     if (obj.type === 'retained_context' && p.type === 'verified_answer' && p.call_id) {
-      const callId = String(p.call_id);
-      const pTurnId = String(p.turn_id || currentTurnId || '');
+      const callId = String(p.call_id), pTurnId = String(p.turn_id || currentTurnId || '');
       const vQs = Array.isArray(p.questions) ? p.questions.filter((q) => q && typeof q === 'object') : [];
       let rec = callsById.get(callId);
       if (rec) {
         if (!rec.turnId && pTurnId) rec.turnId = pTurnId;
         vQs.forEach((vq, idx) => {
           const vqText = stripVerifiedQuestionOptions(vq.question);
-          const rawAns = Array.isArray(vq.answers) ? vq.answers : (vq.answer !== undefined ? [vq.answer] : []);
-          const clean = rawAns.map((a) => String(a ?? '').trim()).filter(Boolean);
+          const clean = cleanAnswers(Array.isArray(vq.answers) ? vq.answers : [vq.answer], vq.isSecret ?? vq.is_secret);
           if (clean.length === 0) return;
           const target = rec.questions.find((q) => q.question && vqText && q.question.trim() === vqText)
             || (vQs.length === rec.questions.length ? rec.questions[idx] : null);
           if (target && (!Array.isArray(target.answers) || target.answers.length === 0)) {
-            target.answers = target.isSecret ? clean.map(() => '••••••') : clean;
+            target.answers = cleanAnswers(clean, target.isSecret);
           }
         });
         if (vQs.length > 0) rec.answered = true;
@@ -303,47 +236,31 @@ function parseRolloutAnsweredQuestions(rolloutPath, threadId) {
       } else if (vQs.length > 0) {
         const synthQuestions = vQs.map((vq, idx) => {
           const vqText = stripVerifiedQuestionOptions(vq.question);
-          const rawAns = Array.isArray(vq.answers) ? vq.answers : (vq.answer !== undefined ? [vq.answer] : []);
-          const clean = rawAns.map((a) => String(a ?? '').trim()).filter(Boolean);
+          const clean = cleanAnswers(Array.isArray(vq.answers) ? vq.answers : [vq.answer], vq.isSecret ?? vq.is_secret);
           return {
-            id: `q_${idx}`,
-            header: '',
-            question: vqText,
-            isSecret: false,
-            answers: clean,
+            id: `q_${idx}`, header: '', question: vqText, isSecret: false, answers: clean,
           };
         });
         rec = {
-          callId,
-          turnId: pTurnId,
-          questions: synthQuestions,
-          afterItemId: pTurnId ? (lastItemIdByTurn.get(pTurnId) || '') : '',
-          createdAtMs: toMs(obj.timestamp) || 0,
-          answered: true,
+          callId, turnId: pTurnId, questions: synthQuestions, afterItemId: pTurnId ? (lastItemIdByTurn.get(pTurnId) || '') : '',
+          createdAtMs: toMs(obj.timestamp) || 0, answered: true,
         };
         callOrder.push(callId);
         callsById.set(callId, rec);
       }
     }
   }
-
   const out = [];
   for (const callId of callOrder) {
     const rec = callsById.get(callId);
     if (!rec || !rec.answered) continue;
-    const hasContent = rec.questions.some(
-      (q) => Boolean(String(q.question || '').trim()) || (Array.isArray(q.answers) && q.answers.length > 0)
-    );
+    const hasContent = rec.questions.some((q) => Boolean(String(q.question || '').trim()) || (Array.isArray(q.answers) && q.answers.length > 0));
     if (!hasContent) continue;
     out.push(
       normalizeThreadItem(
         {
-          id: `qa-${rec.callId}`,
-          type: 'userInputResponse',
-          callId: rec.callId,
-          questions: rec.questions,
-          createdAtMs: rec.createdAtMs,
-          ...(rec.afterItemId ? { afterItemId: rec.afterItemId } : {}),
+          id: `qa-${rec.callId}`, type: 'userInputResponse', callId: rec.callId, questions: rec.questions,
+          createdAtMs: rec.createdAtMs, ...(rec.afterItemId ? { afterItemId: rec.afterItemId } : {}),
         },
         { id: rec.turnId, status: 'completed' },
         threadId
@@ -370,8 +287,7 @@ function readFileTailUtf8(filePath, fileSize, maxBytes) {
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(byteLen);
-    const bytesRead = fs.readSync(fd, buf, 0, byteLen, Math.max(0, fileSize - byteLen));
+    const buf = Buffer.allocUnsafe(byteLen), bytesRead = fs.readSync(fd, buf, 0, byteLen, Math.max(0, fileSize - byteLen));
     return buf.subarray(0, bytesRead).toString('utf8');
   } catch {
     return '';
@@ -389,10 +305,7 @@ function parseRolloutTokenUsageTail(rolloutPath, fileSize) {
     if (!chunk) return null;
     const lines = chunk.split(/\r?\n/);
     const startIdx = fileSize > winBytes ? 1 : 0; // skip potentially truncated first line
-    let lastUsage = null;
-    let totalUsage = null;
-    let ctxWindow = 0;
-
+    let lastUsage = null, totalUsage = null, ctxWindow = 0;
     for (let i = lines.length - 1; i >= startIdx; i -= 1) {
       const line = lines[i];
       if (!line) continue;
@@ -418,12 +331,9 @@ function parseRolloutTokenUsageTail(rolloutPath, fileSize) {
       }
       if (lastUsage && ctxWindow > 0) break;
     }
-
     if (ctxWindow > 0 && (lastUsage || totalUsage)) {
       return {
-        modelContextWindow: ctxWindow,
-        last: lastUsage || totalUsage,
-        total: totalUsage || lastUsage,
+        modelContextWindow: ctxWindow, last: lastUsage || totalUsage, total: totalUsage || lastUsage,
       };
     }
   }

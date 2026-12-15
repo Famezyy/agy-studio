@@ -18,7 +18,6 @@ export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 export const HOME = os.homedir();
 export const GEMINI_DIR = path.join(HOME, '.gemini');
 export const AGY_DIR = path.join(GEMINI_DIR, 'antigravity');
-export const AGENTS_MD = path.join(GEMINI_DIR, 'AGENTS.md');
 export const AGY_CLI_DIR = path.join(GEMINI_DIR, 'antigravity-cli');
 export const AGY_CLI_SETTINGS_JSON = path.join(AGY_CLI_DIR, 'settings.json');
 export const AGY_CLI_STATUSLINE_NAME = 'anti-claude-statusline.mjs';
@@ -29,7 +28,6 @@ export const USER_DIR = path.join(STATE_DIR, 'user');
 export const STATE_FILE = path.join(STATE_DIR, 'install-state.json');
 export const PID_FILE = path.join(STATE_DIR, 'daemon.pid');
 export const PROJECTS_REGISTRY_FILE = path.join(STATE_DIR, 'projects-registry.json');
-export const UI_PREFS_FILE = path.join(STATE_DIR, 'ui-prefs.json');
 export const BACKUP_DIR = path.join(STATE_DIR, 'backup');
 export const BASE_DIR = path.join(STATE_DIR, 'base');
 export const INCOMING_DIR = path.join(STATE_DIR, 'incoming');
@@ -50,37 +48,17 @@ export const AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${AUTO
 export const WIN_STOP_SIGNAL_FILE = path.join(STATE_DIR, 'daemon-stop.signal');
 export const WIN_DAEMON_META_FILE = path.join(STATE_DIR, 'win-daemon-meta.json');
 
-/* Legacy paths (v1, pre-rename claude-ux, and retired upstream theme-patch) — migrated & cleaned up automatically */
-export const LEGACY_V2_STATE_DIR = path.join(AGY_DIR, 'claude-ux');
-export const LEGACY_V2_STATE_FILE = path.join(LEGACY_V2_STATE_DIR, 'install-state.json');
-export const LEGACY_THEME_PATCH_DIR = path.join(AGY_DIR, 'theme-patch');
-export const LEGACY_THEME_USER_DIR = path.join(LEGACY_THEME_PATCH_DIR, 'user');
-export const LEGACY_BACKUP_DIR = path.join(LEGACY_THEME_USER_DIR, '.backup-before-claude-ux');
-export const LEGACY_SYNC_STATE_FILE = path.join(LEGACY_THEME_USER_DIR, '.claude-ux-sync-state.json');
-export const LEGACY_SYNC_LOG_FILE = path.join(LEGACY_THEME_USER_DIR, 'auto-sync.log');
-export const LEGACY_AUTOSYNC_LABEL = 'com.antigravity.claude-ux.autosync';
-export const LEGACY_AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_AUTOSYNC_LABEL}.plist`);
-export const LEGACY_THEME_DAEMON_LABEL = 'com.antigravity.theme';
-export const LEGACY_THEME_DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_THEME_DAEMON_LABEL}.plist`);
-export const LEGACY_DAEMON_WRAPPER_FILE = path.join(AGY_DIR, 'scripts', 'antigravity-font-daemon.mjs');
-export const LEGACY_AG2_SYNC_SCRIPT = path.join(AGY_DIR, 'scripts', 'sync-antigravity-2.mjs');
-
 export const SELF_REPO = 'https://github.com/LiWithDream/agy-studio.git';
-export const FAST_IO_RULE_BEGIN = '<!-- BEGIN agy-fast-io-pruned -->';
-export const RULE_BEGIN = '<!-- BEGIN anti-claude -->';
-export const RULE_END = '<!-- END anti-claude -->';
-export const LEGACY_RULE_BEGIN = '<!-- BEGIN antigravity-claude-ux -->';
-export const LEGACY_RULE_END = '<!-- END antigravity-claude-ux -->';
-export const USER_LAYER_FILES = ['config.json', 'custom.css', 'custom.js', 'i18n.override.json'];
+export const USER_LAYER_FILES = ['custom.css', 'custom.js', 'i18n.override.json'];
 export const STUB_CONTENT = { 'custom.css': '/* user/custom.css */\n', 'custom.js': '/* user/custom.js */\n' };
 
 export const REMOTE_CHECK_INTERVAL_MS = 11 * 3600 * 1000; // < launchd StartInterval (12h)
-export const NO_NETWORK = process.env.ANTI_CLAUDE_NO_NETWORK === '1' || process.env.CLAUDE_UX_NO_NETWORK === '1';
-export const NO_LAUNCHD = process.env.ANTI_CLAUDE_NO_LAUNCHD === '1' || process.env.CLAUDE_UX_NO_LAUNCHD === '1';
-export const NO_CDP = process.env.ANTI_CLAUDE_NO_CDP === '1' || process.env.CLAUDE_UX_NO_CDP === '1';
-export const NO_FONTS = process.env.ANTI_CLAUDE_NO_FONTS === '1' || process.env.CLAUDE_UX_NO_FONTS === '1';
-export const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1' || process.env.CLAUDE_UX_NO_CLI === '1';
-export const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS || process.env.CLAUDE_UX_CDP_TIMEOUT_MS) || 5000;
+export const NO_NETWORK = process.env.ANTI_CLAUDE_NO_NETWORK === '1';
+export const NO_LAUNCHD = process.env.ANTI_CLAUDE_NO_LAUNCHD === '1';
+export const NO_CDP = process.env.ANTI_CLAUDE_NO_CDP === '1';
+export const NO_FONTS = process.env.ANTI_CLAUDE_NO_FONTS === '1';
+export const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1';
+export const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS) || 5000;
 export const STATE_SCHEMA = 2;
 
 export function getUserFontsDir() {
@@ -93,19 +71,11 @@ export function getUserFontsDir() {
 }
 
 export function readTextSafe(p) {
-  try {
-    return fs.readFileSync(p, 'utf8');
-  } catch {
-    return null;
-  }
+  try { return fs.readFileSync(p, 'utf8'); } catch { return null; }
 }
 
 export function readJsonSafe(p, fallback = null) {
-  try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch {
-    return arguments.length >= 2 ? fallback : null;
-  }
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return arguments.length >= 2 ? fallback : null; }
 }
 
 export function readProcessCommandLineSync(pid) {
@@ -129,9 +99,7 @@ export function readProcessCommandLineSync(pid) {
   }
   try {
     return execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-      timeout: 1500,
-      stdio: ['ignore', 'pipe', 'ignore']
+      encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
     return '';
@@ -146,11 +114,7 @@ export function isMatchingDaemonPid(
 ) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0 || num === process.pid) return false;
-  try {
-    killProbe(num, 0);
-  } catch {
-    return false;
-  }
+  try { killProbe(num, 0); } catch { return false; }
   const cmd = String(commandReader(num) || '');
   return Boolean(cmd && pattern.test(cmd));
 }
@@ -159,11 +123,7 @@ export function resolveAtomicWriteTarget(p) {
   try {
     const lst = fs.lstatSync(p);
     if (lst.isSymbolicLink()) {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return path.resolve(path.dirname(p), fs.readlinkSync(p));
-      }
+      try { return fs.realpathSync(p); } catch { return path.resolve(path.dirname(p), fs.readlinkSync(p)); }
     }
   } catch {}
   return p;
@@ -181,33 +141,23 @@ export function writeFileAtomic(p, content) {
   try {
     fs.writeFileSync(tmp, content, prevMode !== null ? { encoding: 'utf8', mode: prevMode } : 'utf8');
     if (prevMode !== null) {
-      try {
-        fs.chmodSync(tmp, prevMode);
-      } catch {}
+      try { fs.chmodSync(tmp, prevMode); } catch {}
     }
     renameWithWinRetry(tmp, target);
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }
 }
 
-export function writeJsonAtomic(p, obj) {
-  writeFileAtomic(p, `${JSON.stringify(obj, null, 2)}\n`);
-}
+export function writeJsonAtomic(p, obj) { writeFileAtomic(p, `${JSON.stringify(obj, null, 2)}\n`); }
 
 export function sha256Text(t) {
   return t === null || t === undefined ? '' : crypto.createHash('sha256').update(t).digest('hex');
 }
 
 export function sha256File(p) {
-  try {
-    return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  } catch {
-    return '';
-  }
+  try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; }
 }
 
 export function xmlEscape(s) {
@@ -217,8 +167,7 @@ export function xmlEscape(s) {
 export function appendSyncLog(msg) {
   try {
     fs.mkdirSync(STATE_DIR, { recursive: true });
-    const line = `[${new Date().toISOString()}] ${msg}`;
-    const prev = readTextSafe(SYNC_LOG_FILE);
+    const line = `[${new Date().toISOString()}] ${msg}`, prev = readTextSafe(SYNC_LOG_FILE);
     const lines = prev ? prev.trim().split('\n').slice(-199) : [];
     lines.push(line);
     writeFileAtomic(SYNC_LOG_FILE, `${lines.join('\n')}\n`);
@@ -227,9 +176,7 @@ export function appendSyncLog(msg) {
 
 export function removeDirIfEmpty(dirPath) {
   try {
-    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
-      fs.rmdirSync(dirPath);
-    }
+    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) fs.rmdirSync(dirPath);
   } catch {}
 }
 
@@ -243,37 +190,28 @@ export function sleepSync(ms) {
   }
 }
 
-export function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
+export function isPlainObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 
 export function deepEqual(a, b) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
+  const ka = Object.keys(a), kb = Object.keys(b);
   if (ka.length !== kb.length) return false;
   return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
 }
 
-export function clone(v) {
-  return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
-}
+export function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
 
 /** Prefer a version-independent node path so `brew upgrade node` does not break LaunchAgents or plugin hooks. */
 export function stableNodePath(
   execPath = process.execPath,
   { platform = process.platform, fsImpl = fs } = {}
 ) {
-  if (platform === 'win32') {
-    return stableWinNodePath(execPath);
-  }
+  if (platform === 'win32') return stableWinNodePath(execPath);
   const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
   let realExec = execPath;
-  try {
-    realExec = fsImpl.realpathSync(execPath);
-  } catch {}
+  try { realExec = fsImpl.realpathSync(execPath); } catch {}
   for (const c of candidates) {
     try {
       if (fsImpl.realpathSync(c) === realExec) return c;

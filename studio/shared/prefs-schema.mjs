@@ -41,16 +41,23 @@ const DEFAULT_UI_MODULES = Object.freeze({
   claudeUxContextRing: true,
   claudeUxProjects: true,
   claudeUxCustomizations: true,
+  metrics: true,
+  composerWaxSeal: false,
+  deadlockHealer: true,
+  coldBootHealer: true,
+  zoomShortcuts: true,
+  customCss: true,
+  customJs: true,
+  claudeUxCollapseAnimation: true,
+  claudeUxRunningTimer: true,
+  claudeUxInlineUndo: true,
+  claudeUxFolderStatus: true,
+  claudeUxRecentSection: false,
+  claudeUxOverviewPanel: true,
 });
 
-export const UI_MODULE_KEYS = Object.freeze([
-  ...Object.keys(DEFAULT_UI_MODULES),
-  'metrics', 'composerWaxSeal', 'deadlockHealer', 'coldBootHealer', 'zoomShortcuts',
-  'customCss', 'customJs', 'claudeUxCollapseAnimation', 'claudeUxRunningTimer',
-  'claudeUxInlineUndo', 'claudeUxFolderStatus', 'claudeUxRecentSection', 'claudeUxOverviewPanel',
-]);
+export const UI_MODULE_KEYS = Object.freeze(Object.keys(DEFAULT_UI_MODULES));
 export const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
-const LEGACY_ORCHESTRATOR_STYLES = new Set(['c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']);
 
 export const APPEARANCE_WALLPAPER_IDS = Object.freeze([
   'none',
@@ -80,6 +87,9 @@ export const APPEARANCE_ACCENT_IDS = Object.freeze([
 ]);
 
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
+  enabled: true,
+  contextLimit: 256000,
+  contextLimitOverride: 0,
   // Models & Thinking
   modelEffortPicker: true,
   showEffortBar: true,
@@ -119,7 +129,6 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Review Gate (Opus High / Codex)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
-  opusGateCarbonFallback: false,
   opusGateMinQuota5hPct: 20,
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
@@ -136,7 +145,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactHighWaterTokens: 0,
   autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-  // Compaction Handoff, Unified Memory/Rules Tree & Deterministic Locks (legacy boolean keys retained for v3 compatibility)
+  // Compaction Handoff, Unified Memory/Rules Tree & Deterministic Locks
   anchorsMode: 'semi',
   conversationMemoryEnabled: true,
   learnFromCorrectionsEnabled: true,
@@ -155,11 +164,9 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   appearanceRadiusScale: 'default',
   appearanceAccent: 'default',
   uiModules: DEFAULT_UI_MODULES,
-  cjkFontScale: null,
+  cjkFontScale: '95',
   uiState: Object.freeze({}),
   installEpoch: '',
-  syncedConfigSha: '',
-  syncedConfigModules: null,
 });
 
 export const STUDIO_PREFS_ENUMS = {
@@ -306,35 +313,11 @@ export function diffAutonomyProfileOverrides(prefs, baseProfileArg = null) {
   return overridden;
 }
 
-export function inferLegacyAutonomyProfile(sanitizedFields) {
-  const hasFleetVerify = STUDIO_PREFS_ENUMS.fleetVerifyMode.has(sanitizedFields?.fleetVerifyMode);
-  for (const candidate of ['guarded', 'solo', 'fleet']) {
-    const candidateFields = hasFleetVerify
-      ? sanitizedFields
-      : { ...sanitizedFields, fleetVerifyMode: AUTONOMY_PROFILE_PRESETS[candidate].fleetVerifyMode };
-    if (diffAutonomyProfileOverrides(candidateFields, candidate).length === 0) {
-      return candidate;
-    }
-  }
-  // Recognize v2.0 persisted Fleet configs (`opusGateMode: 'auto'` + `autoCompactMode: 'auto'` + `highWater: true`)
-  const tr = sanitizeAutoCompactTriggers(sanitizedFields?.autoCompactTriggers, DEFAULT_STUDIO_PREFS);
-  if (
-    sanitizedFields?.opusGateMode === 'auto' &&
-    sanitizedFields?.autoCompactMode === 'auto' &&
-    tr.longTimer &&
-    tr.modelRequest &&
-    tr.highWater
-  ) {
-    return 'fleet';
-  }
-  return 'guarded';
-}
-
 export function resolveAutonomyProfileState(prefs) {
   const src = prefs && typeof prefs === 'object' ? prefs : DEFAULT_STUDIO_PREFS;
   const baseProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
     ? src.autonomyProfile
-    : inferLegacyAutonomyProfile(src);
+    : DEFAULT_STUDIO_PREFS.autonomyProfile;
   const overriddenKeys = diffAutonomyProfileOverrides(src, baseProfile);
   const isCustom = overriddenKeys.length > 0;
   return {
@@ -409,43 +392,6 @@ function sanitizeMetaString(raw, fallback = '') {
   return cleaned.length > 64 ? cleaned.slice(0, 64) : cleaned;
 }
 
-function isPlainObject(v) {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
-function sanitizeSyncedConfigModules(raw, fallback = null) {
-  const candidate = raw !== undefined ? raw : fallback;
-  if (isPlainObject(candidate)) {
-    return pickBooleans(candidate, UI_MODULE_KEYS);
-  }
-  return null;
-}
-
-export function migratePrefsToV3({ studioPrefs, uiPrefs } = {}) {
-  if (studioPrefs?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION) {
-    return { prefs: studioPrefs, report: [] };
-  }
-  const report = ['schema_upgraded'];
-  const next = { ...studioPrefs };
-  if (uiPrefs && typeof uiPrefs === 'object' && !Array.isArray(uiPrefs)) {
-    const legacy = sanitizeUiPrefsPatch({ ...uiPrefs, uiModules: uiPrefs.modules });
-    next.uiModules = { ...next.uiModules, ...legacy.uiModules };
-    next.uiState = { ...next.uiState, ...legacy.uiState };
-    if ('cjkFontScale' in legacy) next.cjkFontScale = legacy.cjkFontScale;
-    next.uiPrefsUpdatedAt = Math.max(prefsTimestamp(next.uiPrefsUpdatedAt), prefsTimestamp(uiPrefs.updatedAt));
-    report.push('ui_prefs_merged');
-    if (uiPrefs.stepUnfoldDefaultMigrated !== true) {
-      next.uiModules.claudeUxStepUnfold = true;
-      report.push('step_unfold_default_applied');
-    }
-  }
-  if (Object.hasOwn(next, 'effortMotion')) report.push('effort_motion_removed');
-  if (LEGACY_ORCHESTRATOR_STYLES.has(next.orchestrator3dStyle)) report.push('orchestrator_style_normalized');
-  return { prefs: sanitizeStudioPrefs(next), report };
-}
-
 export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults && typeof defaults === 'object' ? defaults : DEFAULT_STUDIO_PREFS;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -483,40 +429,19 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const ui = sanitizeUiPrefsPatch(src);
 
   const resumeBannerEnabled = boolOr('resumeBannerEnabled', def.resumeBannerEnabled);
-  let opusGateMode = enumOr('opusGateMode', def.opusGateMode);
+  const opusGateMode = enumOr('opusGateMode', def.opusGateMode);
   const autoCompactMode = enumOr('autoCompactMode', def.autoCompactMode);
   const autoCompactTriggers = sanitizeAutoCompactTriggers(src.autoCompactTriggers, def);
   const anchorsMode = enumOr('anchorsMode', def.anchorsMode ?? 'semi');
-  const hasExplicitFleetVerify = STUDIO_PREFS_ENUMS.fleetVerifyMode.has(src.fleetVerifyMode);
-
-  const autonomyProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
-    ? src.autonomyProfile
-    : inferLegacyAutonomyProfile({
-        resumeBannerEnabled,
-        opusGateMode,
-        autoCompactMode,
-        autoCompactTriggers,
-        anchorsMode,
-        ...(hasExplicitFleetVerify ? { fleetVerifyMode: src.fleetVerifyMode } : {}),
-      });
-
-  // Seed missing `fleetVerifyMode` for legacy persisted prefs from the matched/inferred profile preset
-  const fleetVerifyMode = hasExplicitFleetVerify
-    ? src.fleetVerifyMode
-    : def.fleetVerifyMode && def.fleetVerifyMode !== DEFAULT_STUDIO_PREFS.fleetVerifyMode
-      ? def.fleetVerifyMode
-      : AUTONOMY_PROFILE_PRESETS[autonomyProfile]?.fleetVerifyMode || def.fleetVerifyMode || 'semi';
-
-  // One-time migration for persisted v2.0 `schema: 1` `fleet` configs (`opusGateMode: 'auto'`) -> non-blocking `'semi'`.
-  // Once at `schema: 2`, an explicit user override to `'auto'` under `fleet` is respected and persisted cleanly.
-  const inputSchema = Number(src.schemaVersion ?? src.schema ?? 1);
-  if (inputSchema < 2 && autonomyProfile === 'fleet' && opusGateMode === 'auto') {
-    opusGateMode = 'semi';
-  }
+  const autonomyProfile = enumOr('autonomyProfile', def.autonomyProfile ?? 'guarded');
+  const fleetVerifyMode = enumOr('fleetVerifyMode', AUTONOMY_PROFILE_PRESETS[autonomyProfile]?.fleetVerifyMode ?? 'semi');
 
   return {
     schema: STUDIO_PREFS_SCHEMA_VERSION,
     schemaVersion: STUDIO_PREFS_SCHEMA_VERSION,
+    enabled: boolOr('enabled', def.enabled !== false),
+    contextLimit: Number.isSafeInteger(src.contextLimit) && src.contextLimit > 0 ? src.contextLimit : DEFAULT_STUDIO_PREFS.contextLimit,
+    contextLimitOverride: Number.isSafeInteger(src.contextLimitOverride) && src.contextLimitOverride > 0 ? src.contextLimitOverride : 0,
     updatedAt,
     autonomyProfile,
     modelEffortPicker: boolOr('modelEffortPicker', def.modelEffortPicker),
@@ -533,10 +458,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     codexTheme: enumOr('codexTheme', def.codexTheme),
     effortTicks: enumOr('effortTicks', def.effortTicks),
     orchestratorMode: enumOr('orchestratorMode', def.orchestratorMode),
-    orchestrator3dStyle: LEGACY_ORCHESTRATOR_STYLES.has(src.orchestrator3dStyle)
-      ? 'helix'
-      : enumOr('orchestrator3dStyle', STUDIO_PREFS_ENUMS.orchestrator3dStyle.has(def.orchestrator3dStyle)
-        ? def.orchestrator3dStyle : DEFAULT_STUDIO_PREFS.orchestrator3dStyle),
+    orchestrator3dStyle: enumOr('orchestrator3dStyle', STUDIO_PREFS_ENUMS.orchestrator3dStyle.has(def.orchestrator3dStyle)
+      ? def.orchestrator3dStyle : DEFAULT_STUDIO_PREFS.orchestrator3dStyle),
     orchestratorIcon: enumOr('orchestratorIcon', def.orchestratorIcon),
     hideThinkingProse: boolOr('hideThinkingProse', def.hideThinkingProse),
     collapseToolDetails: boolOr('collapseToolDetails', def.collapseToolDetails),
@@ -556,16 +479,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
       def.sidebarProjectSortCooldownSec ?? 300
     ),
     opusGateMode,
-    opusGateModel:
-      src.opusGateModel === 'carbon'
-        ? 'opus'
-        : enumOr(
-            'opusGateModel',
-            STUDIO_PREFS_ENUMS.opusGateModel.has(def.opusGateModel)
-              ? def.opusGateModel
-              : DEFAULT_STUDIO_PREFS.opusGateModel
-          ),
-    opusGateCarbonFallback: false,
+    opusGateModel: enumOr('opusGateModel', STUDIO_PREFS_ENUMS.opusGateModel.has(def.opusGateModel)
+      ? def.opusGateModel : DEFAULT_STUDIO_PREFS.opusGateModel),
     opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 5, 80, def.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),
@@ -599,11 +514,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     appearanceRadiusScale: enumOr('appearanceRadiusScale', def.appearanceRadiusScale ?? 'default'),
     appearanceAccent: enumOr('appearanceAccent', def.appearanceAccent ?? 'default'),
     uiModules: { ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules },
-    cjkFontScale: ui.cjkFontScale ?? null,
+    cjkFontScale: ui.cjkFontScale ?? DEFAULT_STUDIO_PREFS.cjkFontScale,
     uiState: ui.uiState,
     installEpoch: sanitizeMetaString(src.installEpoch, def.installEpoch ?? ''),
-    syncedConfigSha: sanitizeMetaString(src.syncedConfigSha, def.syncedConfigSha ?? ''),
-    syncedConfigModules: sanitizeSyncedConfigModules(src.syncedConfigModules, def.syncedConfigModules ?? null),
     ...(uiPrefsUpdatedAt > 0 ? { uiPrefsUpdatedAt } : {}),
   };
 }

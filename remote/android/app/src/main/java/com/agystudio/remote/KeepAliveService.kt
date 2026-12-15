@@ -89,33 +89,24 @@ class KeepAliveService : Service() {
         }
 
         fun updateState(context: Context, stateJson: String) {
-            val raw = stateJson.trim()
-            if (raw.isEmpty()) return
-            try {
-                val obj = JSONObject(raw)
-                val runningCount = obj.optInt("runningCount", 0).coerceAtLeast(0)
-                val unreadCount = obj.optInt("unreadCount", 0).coerceAtLeast(0)
-                val waitingCount = obj.optInt("waitingCount", 0).coerceAtLeast(0)
-                val connHint = obj.optString("connHint", "").trim().take(24)
-                val defaultSummary = "进行中 $runningCount · 未读 $unreadCount"
-                val statusText = obj.optString("statusText", "").trim().ifEmpty {
-                    if (connHint.isNotEmpty()) "$defaultSummary · $connHint" else defaultSummary
-                }
-                synchronized(renderLock) {
-                    lastState = KeepAliveState(
-                        statusText = statusText,
-                        connHint = connHint,
-                        runningCount = runningCount,
-                        unreadCount = unreadCount,
-                        waitingCount = waitingCount,
-                        firstRunningId = obj.optString("firstRunningId", "").trim(),
-                        firstUnreadId = obj.optString("firstUnreadId", "").trim(),
-                        firstDefaultId = obj.optString("firstDefaultId", "").trim()
-                    )
-                }
-                notifyIfRunning(context)
-            } catch (_: Exception) {
+            val obj = runCatching { JSONObject(stateJson) }.getOrNull() ?: return
+            updateState(context, obj)
+        }
+
+        internal fun updateState(context: Context, obj: JSONObject) {
+            fun count(key: String) = obj.optInt(key).coerceAtLeast(0)
+            fun text(key: String) = obj.optString(key).trim()
+            val running = count("runningCount")
+            val unread = count("unreadCount")
+            val hint = text("connHint").take(24)
+            val status = text("statusText").ifEmpty {
+                listOf("进行中 $running", "未读 $unread", hint).filter { it.isNotEmpty() }.joinToString(" · ")
             }
+            synchronized(renderLock) {
+                lastState = KeepAliveState(status, hint, running, unread, count("waitingCount"),
+                    text("firstRunningId"), text("firstUnreadId"), text("firstDefaultId"))
+            }
+            notifyIfRunning(context)
         }
 
         private fun notifyIfRunning(context: Context) {
@@ -156,12 +147,8 @@ class KeepAliveService : Service() {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 action = actionName
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (cleanCid.isNotBlank()) {
-                    putExtra(NotificationHelper.EXTRA_CASCADE_ID, cleanCid)
-                }
-                if (resolvedEngine.isNotBlank()) {
-                    putExtra(NotificationHelper.EXTRA_ENGINE, resolvedEngine)
-                }
+                if (cleanCid.isNotBlank()) putExtra(NotificationHelper.EXTRA_CASCADE_ID, cleanCid)
+                if (resolvedEngine.isNotBlank()) putExtra(NotificationHelper.EXTRA_ENGINE, resolvedEngine)
             }
             return PendingIntent.getActivity(
                 context,
@@ -190,37 +177,17 @@ class KeepAliveService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            fun RemoteViews.pill(id: Int, name: String, count: Int, bg: Int, fg: Int, open: PendingIntent) {
+                setTextViewText(id, "$name $count")
+                setInt(id, "setBackgroundResource", if (count > 0) bg else R.drawable.notif_pill_idle)
+                setTextColor(id, ContextCompat.getColor(context, if (count > 0) fg else R.color.notif_pill_idle_fg))
+                setOnClickPendingIntent(id, open)
+            }
             val rv = RemoteViews(context.packageName, R.layout.notif_keepalive_compact).apply {
-                setTextViewText(R.id.notif_pill_running, "进行中 ${state.runningCount}")
-                setInt(
-                    R.id.notif_pill_running,
-                    "setBackgroundResource",
-                    if (state.runningCount > 0) R.drawable.notif_pill_running else R.drawable.notif_pill_idle
-                )
-                setTextColor(
-                    R.id.notif_pill_running,
-                    ContextCompat.getColor(
-                        context,
-                        if (state.runningCount > 0) R.color.notif_pill_running_fg else R.color.notif_pill_idle_fg
-                    )
-                )
-                setOnClickPendingIntent(R.id.notif_pill_running, openRunningPi)
-
-                setTextViewText(R.id.notif_pill_unread, "未读 ${state.unreadCount}")
-                setInt(
-                    R.id.notif_pill_unread,
-                    "setBackgroundResource",
-                    if (state.unreadCount > 0) R.drawable.notif_pill_unread else R.drawable.notif_pill_idle
-                )
-                setTextColor(
-                    R.id.notif_pill_unread,
-                    ContextCompat.getColor(
-                        context,
-                        if (state.unreadCount > 0) R.color.notif_pill_unread_fg else R.color.notif_pill_idle_fg
-                    )
-                )
-                setOnClickPendingIntent(R.id.notif_pill_unread, openUnreadPi)
-
+                pill(R.id.notif_pill_running, "进行中", state.runningCount,
+                    R.drawable.notif_pill_running, R.color.notif_pill_running_fg, openRunningPi)
+                pill(R.id.notif_pill_unread, "未读", state.unreadCount,
+                    R.drawable.notif_pill_unread, R.color.notif_pill_unread_fg, openUnreadPi)
                 setOnClickPendingIntent(R.id.notif_btn_stop, stopPi)
             }
 
@@ -239,9 +206,7 @@ class KeepAliveService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setContentIntent(openDefaultPi)
 
-            if (state.connHint.isNotBlank()) {
-                builder.setSubText(state.connHint)
-            }
+            if (state.connHint.isNotBlank()) builder.setSubText(state.connHint)
             return builder.build()
         }
     }
@@ -250,15 +215,7 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            NativeWsWatcher.stop()
-            ServerPrefs.setKeepAliveEnabled(this, false)
-            synchronized(renderLock) {
-                isRunning = false
-                lastRenderedKey = ""
-            }
-            onStoppedListener?.invoke()
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            stopSelf()
+            stopListening()
             return START_NOT_STICKY
         }
 
@@ -292,7 +249,9 @@ class KeepAliveService : Service() {
         }
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) {
+    override fun onTimeout(startId: Int, fgsType: Int) = stopListening()
+
+    private fun stopListening() {
         synchronized(renderLock) {
             isRunning = false
             lastRenderedKey = ""

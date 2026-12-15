@@ -8,39 +8,26 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isDirectEntryExecution } from '../core/daemon/env.mjs';
 import { evaluateOnAntigravityPage } from './cdp-probe.mjs';
 import { runDoctor } from './cli.mjs';
 import {
-  ALWAYS_ACTIVE_HOOK_PLUGINS,
-  CONDITIONAL_HOOK_PLUGINS,
-  DEFAULT_PULSE_MAX_SKEW_MS,
-  discoverPluginPulseSpecs,
-  inspectPluginPulses,
-  scanPluginDataDir,
+  ALWAYS_ACTIVE_HOOK_PLUGINS, CONDITIONAL_HOOK_PLUGINS, DEFAULT_PULSE_MAX_SKEW_MS, discoverPluginPulseSpecs,
+  inspectPluginPulses, scanPluginDataDir,
 } from './plugin-pulse.mjs';
 
 export {
-  ALWAYS_ACTIVE_HOOK_PLUGINS,
-  CONDITIONAL_HOOK_PLUGINS,
-  DEFAULT_PULSE_MAX_SKEW_MS,
-  discoverPluginPulseSpecs,
-  inspectPluginPulses,
-  scanPluginDataDir,
+  ALWAYS_ACTIVE_HOOK_PLUGINS, CONDITIONAL_HOOK_PLUGINS, DEFAULT_PULSE_MAX_SKEW_MS, discoverPluginPulseSpecs,
+  inspectPluginPulses, scanPluginDataDir,
 };
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-function normExecPath(p) {
-  const s = String(p || '');
-  return process.platform === 'win32' ? s.toLowerCase() : s;
-}
 
 export const SMOKE_CDP_EXPRESSION = `(() => {
-  const observerCount = window.__agyMagaKernel?.getStats?.()?.observerCount ?? null;
-  const isUsingKernel = window.__agClaudeUxKernelHooks?.isUsingKernel?.() ?? null;
+  const observerCount = window.__agyStudio?.kernel?.getStats?.()?.observerCount ?? null;
+  const isUsingKernel = window.__agyStudio?.isUsingKernel?.() ?? null;
   let ownHasCount = 0;
   const styleNodes = document.querySelectorAll(
     'style[data-maga-own], style[id*="maga"], style[id*="agy-"], style[id*="ag-claude"], style[id*="anti-claude"]'
@@ -76,11 +63,7 @@ export function parseGitHubRepoSlug(remoteUrl) {
   if (!s) return null;
   const m = s.match(/^(?:https?:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
   if (!m) return null;
-  return {
-    owner: m[1],
-    repo: m[2],
-    slug: `${m[1]}/${m[2]}`,
-  };
+  return { owner: m[1], repo: m[2], slug: `${m[1]}/${m[2]}` };
 }
 
 export function resolveSmokeContext(platform = process.platform) {
@@ -90,39 +73,27 @@ export function resolveSmokeContext(platform = process.platform) {
 }
 
 export function evaluateLiveSmokeResult({
-  doctorReport = null,
-  cdpResult = null,
-  pluginPulses = null,
-  platform = process.platform,
-  targetSha = '',
+  doctorReport = null, cdpResult = null, pluginPulses = null, platform = process.platform, targetSha = '',
   allowShaMismatch = false,
 } = {}) {
   const deployedSha = String(doctorReport?.deployedFrom?.sha || '').trim();
   const deployedDirty = Boolean(doctorReport?.deployedFrom?.dirty);
   const deployMatchesSha =
-    allowShaMismatch ||
-    !targetSha ||
-    (Boolean(deployedSha) &&
-      deployedSha.toLowerCase() === String(targetSha).trim().toLowerCase() &&
+    allowShaMismatch || !targetSha ||
+    (Boolean(deployedSha) && deployedSha.toLowerCase() === String(targetSha).trim().toLowerCase() &&
       !deployedDirty);
 
   const val = cdpResult?.ok && cdpResult.value && typeof cdpResult.value === 'object' ? cdpResult.value : null;
   const detectedTopBarPx = Number(val?.detectedTopBarPx || 0);
   const winTopBarCssPx = Number(val?.winTopBarCssPx || 0);
-  const winTopBarAligned =
-    platform !== 'win32' || detectedTopBarPx <= 0 || winTopBarCssPx === detectedTopBarPx;
+  const winTopBarAligned = platform !== 'win32' || detectedTopBarPx <= 0 || winTopBarCssPx === detectedTopBarPx;
   const pluginPulsesHealthy = pluginPulses === null || pluginPulses === undefined ? true : Boolean(pluginPulses.ok);
 
   const checks = {
-    doctorOk: Boolean(doctorReport?.ok),
-    cdpReady: doctorReport?.cdpStatus === 'ready',
-    daemonAligned: doctorReport?.daemonAlignedWithDeploy !== false,
-    deployMatchesSha,
-    cdpConnected: Boolean(cdpResult?.ok),
-    observerCount: val?.observerCount === 1,
-    isUsingKernel: val?.isUsingKernel === true,
-    ownHasCount: val?.ownHasCount === 0,
-    winTopBarAligned,
+    doctorOk: Boolean(doctorReport?.ok), cdpReady: doctorReport?.cdpStatus === 'ready',
+    daemonAligned: doctorReport?.daemonAlignedWithDeploy !== false, deployMatchesSha,
+    cdpConnected: Boolean(cdpResult?.ok), observerCount: val?.observerCount === 1,
+    isUsingKernel: val?.isUsingKernel === true, ownHasCount: val?.ownHasCount === 0, winTopBarAligned,
     pluginPulsesHealthy,
   };
 
@@ -163,14 +134,7 @@ export function evaluateLiveSmokeResult({
   return { ok, checks, failures, description };
 }
 
-export function postGitHubCommitStatus({
-  slug,
-  sha,
-  context,
-  state,
-  description,
-  execFile = execFileSync,
-} = {}) {
+export function postGitHubCommitStatus({ slug, sha, context, state, description, execFile = execFileSync } = {}) {
   if (!slug || !sha || !context || !state) {
     throw new Error('Missing required GitHub commit status fields (slug, sha, context, state)');
   }
@@ -178,36 +142,18 @@ export function postGitHubCommitStatus({
   const out = execFile(
     'gh',
     [
-      'api',
-      '-X',
-      'POST',
-      `repos/${slug}/statuses/${sha}`,
-      '-f',
-      `state=${state}`,
-      '-f',
-      `context=${context}`,
-      '-f',
-      `description=${safeDesc}`,
+      'api', '-X', 'POST', `repos/${slug}/statuses/${sha}`, '-f', `state=${state}`, '-f',
+      `context=${context}`, '-f', `description=${safeDesc}`,
     ],
-    {
-      encoding: 'utf8',
-      timeout: 10000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }
+    { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
   );
-  try {
-    return JSON.parse(out);
-  } catch {
-    return { ok: true, raw: String(out || '').trim() };
-  }
+  try { return JSON.parse(out); } catch { return { ok: true, raw: String(out || '').trim() }; }
 }
 
 function readGitOutput(cwd, args, execFile) {
   try {
     return execFile('git', ['-C', cwd, ...args], {
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     }).trim();
   } catch {
     return '';
@@ -215,29 +161,15 @@ function readGitOutput(cwd, args, execFile) {
 }
 
 export async function runLiveSmoke({
-  cwd = REPO_ROOT,
-  platform = process.platform,
-  sha = '',
-  remote = 'origin',
-  noReport = false,
-  dryRun = false,
-  reportFailure = false,
-  allowShaMismatch = false,
-  skipPulse = false,
-  pulseSkewHours = 24,
-  requireFreshSinceDeploy = false,
-  timeoutMs = 5000,
-  doctorFn = runDoctor,
-  evaluateCdpFn = evaluateOnAntigravityPage,
-  inspectPluginPulsesFn = inspectPluginPulses,
-  pluginsDir,
-  pluginDataDir,
-  execFile = execFileSync,
+  cwd = REPO_ROOT, platform = process.platform, sha = '', remote = 'origin', noReport = false,
+  dryRun = false, reportFailure = false, allowShaMismatch = false, skipPulse = false, pulseSkewHours = 24,
+  requireFreshSinceDeploy = false, timeoutMs = 5000, doctorFn = runDoctor,
+  evaluateCdpFn = evaluateOnAntigravityPage, inspectPluginPulsesFn = inspectPluginPulses, pluginsDir,
+  pluginDataDir, execFile = execFileSync,
 } = {}) {
   const targetSha = String(sha || readGitOutput(cwd, ['rev-parse', 'HEAD'], execFile)).trim();
   const remoteUrl = readGitOutput(cwd, ['remote', 'get-url', remote], execFile);
-  const parsedRepo = parseGitHubRepoSlug(remoteUrl);
-  const repoSlug = parsedRepo?.slug || null;
+  const parsedRepo = parseGitHubRepoSlug(remoteUrl), repoSlug = parsedRepo?.slug || null;
   const context = resolveSmokeContext(platform);
 
   const doctorReport = await doctorFn();
@@ -246,34 +178,22 @@ export async function runLiveSmoke({
   const pluginPulses = skipPulse
     ? null
     : await inspectPluginPulsesFn({
-        pluginsDir,
-        pluginDataDir,
-        deployedAt,
-        requireFreshSinceDeploy,
-        maxSkewMs: Math.max(1, Number(pulseSkewHours) || 24) * 3600 * 1000,
-      });
+      pluginsDir, pluginDataDir, deployedAt, requireFreshSinceDeploy,
+      maxSkewMs: Math.max(1, Number(pulseSkewHours) || 24) * 3600 * 1000,
+    });
   const evaluated = evaluateLiveSmokeResult({
-    doctorReport,
-    cdpResult,
-    pluginPulses,
-    platform,
-    targetSha,
-    allowShaMismatch,
+    doctorReport, cdpResult, pluginPulses, platform, targetSha, allowShaMismatch,
   });
 
   const reportPayload =
     repoSlug && targetSha
       ? {
-          slug: repoSlug,
-          sha: targetSha,
-          context,
-          state: evaluated.ok ? 'success' : 'failure',
-          description: evaluated.description,
-        }
+        slug: repoSlug, sha: targetSha, context, state: evaluated.ok ? 'success' : 'failure',
+        description: evaluated.description,
+      }
       : null;
 
-  let reported = false;
-  let reportError = null;
+  let reported = false, reportError = null;
   const shouldPost = Boolean(!noReport && !dryRun && reportPayload && (evaluated.ok || reportFailure));
 
   if (shouldPost) {
@@ -288,23 +208,11 @@ export async function runLiveSmoke({
   }
 
   return {
-    ok: evaluated.ok,
-    platform,
-    context,
-    sha: targetSha || null,
-    repoSlug,
-    checks: evaluated.checks,
-    failures: evaluated.failures,
-    description: evaluated.description,
-    reported,
-    dryRun: Boolean(dryRun),
-    ...(reportError ? { reportError } : {}),
-    reportPayload,
-    cdp: cdpResult,
-    pluginPulses,
+    ok: evaluated.ok, platform, context, sha: targetSha || null, repoSlug, checks: evaluated.checks,
+    failures: evaluated.failures, description: evaluated.description, reported, dryRun: Boolean(dryRun),
+    ...(reportError ? { reportError } : {}), reportPayload, cdp: cdpResult, pluginPulses,
     doctorSummary: {
-      ok: Boolean(doctorReport?.ok),
-      cdpStatus: doctorReport?.cdpStatus || null,
+      ok: Boolean(doctorReport?.ok), cdpStatus: doctorReport?.cdpStatus || null,
       daemonPointsToStudio: doctorReport?.daemonPointsToStudio ?? null,
       daemonAlignedWithDeploy: doctorReport?.daemonAlignedWithDeploy ?? null,
       deployedSha: doctorReport?.deployedFrom?.sha || null,
@@ -315,15 +223,8 @@ export async function runLiveSmoke({
 
 export function parseArgs(argv) {
   const opts = {
-    sha: '',
-    remote: 'origin',
-    noReport: false,
-    dryRun: false,
-    reportFailure: false,
-    allowShaMismatch: false,
-    skipPulse: false,
-    pulseSkewHours: 24,
-    requireFreshSinceDeploy: false,
+    sha: '', remote: 'origin', noReport: false, dryRun: false, reportFailure: false,
+    allowShaMismatch: false, skipPulse: false, pulseSkewHours: 24, requireFreshSinceDeploy: false,
     timeoutMs: 5000,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -343,20 +244,10 @@ export function parseArgs(argv) {
   return opts;
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return normExecPath(realpathNative(path.resolve(process.argv[1]))) === normExecPath(realpathNative(__filename));
-  } catch {
-    return false;
-  }
-})();
-
+const isMain = isDirectEntryExecution(import.meta.url);
 if (isMain) {
   try {
-    const opts = parseArgs(process.argv.slice(2));
-    const report = await runLiveSmoke(opts);
+    const opts = parseArgs(process.argv.slice(2)), report = await runLiveSmoke(opts);
     console.log(JSON.stringify(report, null, 2));
     process.exit(report.ok ? 0 : 1);
   } catch (err) {

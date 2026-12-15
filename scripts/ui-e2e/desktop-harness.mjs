@@ -1,62 +1,36 @@
 /**
  * Isolated Real-Chrome Desktop Injected UI Harness Server (`scripts/ui-e2e/desktop-harness.mjs`).
- * Compiles real `user/src/entry.mjs` + `studio/entry.mjs` + `user/custom.css` + all `studio/styles/*.css`
+ * Compiles real `desktop/entry.mjs` + `user/custom.css` + all `studio/styles/*.css`
  * in memory (zero writes to repo or ~/.gemini) and serves a faithful Antigravity Desktop 2.0 host DOM
  * with stateful deterministic RPC mocks, React Fiber/Redux bindings, Appearance Studio presets,
  * and empty|normal|stress profiles plus URL query flags.
  */
 import fs from 'node:fs';
+import { fixtureProfile, listenLocal, respond, themeLocale, usageHistory } from './harness-common.mjs';
 import http from 'node:http';
 import path from 'node:path';
-import {
-  buildStudioBundle,
-  buildUserCustomJs,
-  CSS_BEGIN,
-  CSS_END,
-  REPO_ROOT,
-  stripBlock,
-} from '../../studio/build.mjs';
+import { buildStudioBundle, CSS_BEGIN, CSS_END, REPO_ROOT, stripBlock } from '../../studio/build.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
 
 const DEFAULT_CID = '11111111-2222-3333-4444-555555555555';
 
 const WALLPAPER_PALETTES = Object.freeze([
-  ['wp-01', '#0f172a', '#312e81', '#ec4899', '#38bdf8'],
-  ['wp-02', '#3b1d36', '#be185d', '#fb923c', '#fde68a'],
-  ['wp-03', '#1c1917', '#44403c', '#b45309', '#fef3c7'],
-  ['wp-04', '#0c4a6e', '#0284c7', '#2dd4bf', '#e0f2fe'],
-  ['wp-05', '#1e1b4b', '#5b21b6', '#c084fc', '#e9d5ff'],
-  ['wp-06', '#064e3b', '#0f766e', '#34d399', '#a7f3d0'],
-  ['wp-07', '#14532d', '#4d7c0f', '#a3e635', '#ecfccb'],
-  ['wp-08', '#450a0a', '#991b1b', '#f87171', '#fee2e2'],
-  ['wp-09', '#090d1f', '#1d4ed8', '#818cf8', '#f472b6'],
-  ['wp-10', '#29170b', '#78350f', '#f59e0b', '#fef08a'],
+  ['wp-01', '#0f172a', '#312e81', '#ec4899', '#38bdf8'], ['wp-02', '#3b1d36', '#be185d', '#fb923c', '#fde68a'],
+  ['wp-03', '#1c1917', '#44403c', '#b45309', '#fef3c7'], ['wp-04', '#0c4a6e', '#0284c7', '#2dd4bf', '#e0f2fe'],
+  ['wp-05', '#1e1b4b', '#5b21b6', '#c084fc', '#e9d5ff'], ['wp-06', '#064e3b', '#0f766e', '#34d399', '#a7f3d0'],
+  ['wp-07', '#14532d', '#4d7c0f', '#a3e635', '#ecfccb'], ['wp-08', '#450a0a', '#991b1b', '#f87171', '#fee2e2'],
+  ['wp-09', '#090d1f', '#1d4ed8', '#818cf8', '#f472b6'], ['wp-10', '#29170b', '#78350f', '#f59e0b', '#fef08a'],
 ]);
 
 function buildSvgWallpaperDataUrl(id, c0, c1, c2, c3) {
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">` +
-    `<defs>` +
-    `<linearGradient id="bg-${id}" x1="0" y1="0" x2="1" y2="1">` +
-    `<stop offset="0%" stop-color="${c0}"/>` +
-    `<stop offset="52%" stop-color="${c1}"/>` +
-    `<stop offset="100%" stop-color="${c2}"/>` +
-    `</linearGradient>` +
-    `<radialGradient id="glow-${id}" cx="75%" cy="28%" r="55%">` +
-    `<stop offset="0%" stop-color="${c3}" stop-opacity="0.72"/>` +
-    `<stop offset="100%" stop-color="${c1}" stop-opacity="0"/>` +
-    `</radialGradient>` +
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800"><defs>` +
+    `<linearGradient id="bg-${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c0}"/><stop offset="52%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient>` +
+    `<radialGradient id="glow-${id}" cx="75%" cy="28%" r="55%"><stop offset="0%" stop-color="${c3}" stop-opacity="0.72"/><stop offset="100%" stop-color="${c1}" stop-opacity="0"/></radialGradient>` +
     `<pattern id="grid-${id}" width="64" height="64" patternUnits="userSpaceOnUse">` +
-    `<path d="M64 0H0V64" fill="none" stroke="${c3}" stroke-opacity="0.16" stroke-width="1"/>` +
-    `</pattern>` +
-    `</defs>` +
-    `<rect width="1280" height="800" fill="url(#bg-${id})"/>` +
-    `<rect width="1280" height="800" fill="url(#glow-${id})"/>` +
-    `<rect width="1280" height="800" fill="url(#grid-${id})"/>` +
-    `<circle cx="260" cy="620" r="240" fill="${c2}" fill-opacity="0.24"/>` +
-    `<circle cx="980" cy="210" r="190" fill="${c3}" fill-opacity="0.22"/>` +
-    `</svg>`;
+    `<path d="M64 0H0V64" fill="none" stroke="${c3}" stroke-opacity="0.16" stroke-width="1"/></pattern></defs>` +
+    `<rect width="1280" height="800" fill="url(#bg-${id})"/><rect width="1280" height="800" fill="url(#glow-${id})"/><rect width="1280" height="800" fill="url(#grid-${id})"/>` +
+    `<circle cx="260" cy="620" r="240" fill="${c2}" fill-opacity="0.24"/><circle cx="980" cy="210" r="190" fill="${c3}" fill-opacity="0.22"/></svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
@@ -65,11 +39,7 @@ const WALLPAPER_PRESET_MAP = Object.freeze(
 );
 
 const LEGACY_RPC_ALIASES = Object.freeze(
-  Object.fromEntries(
-    Object.entries(RPC_CONTRACT).flatMap(([canonical, spec]) =>
-      (spec.legacy || []).map((alias) => [alias, canonical])
-    )
-  )
+  Object.fromEntries(Object.entries(RPC_CONTRACT).flatMap(([canonical, spec]) => (spec.legacy || []).map((alias) => [alias, canonical])))
 );
 
 const VALID_ACCENTS = new Set(['default', 'terracotta', 'indigo', 'emerald', 'rose', 'amber', 'mono']);
@@ -79,10 +49,7 @@ const escHtml = (s) =>
   String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const safeJson = (v) =>
-  JSON.stringify(v)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
+  JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
@@ -101,29 +68,20 @@ function buildUsageDays(profile) {
           ['Gemini 4 Neon Experimental Long Horizon Ultra (XHigh)', 8_420_000],
           ['Claude Opus 5.5 Extended Reasoning Architecture Preview (High)', 6_180_000],
           ['Gemini 4 Hydrogen Deep Research Multimodal Preview (XHigh)', 4_910_000],
-          ['Gemini 4 Carbon High-Throughput Audit Engine (High)', 3_440_000],
-          ['GPT-6.2 Sol Cross-Family Backend Reviewer (High)', 2_380_000],
+          ['Gemini 4 Carbon High-Throughput Audit Engine (High)', 3_440_000], ['GPT-6.2 Sol Cross-Family Backend Reviewer (High)', 2_380_000],
           ['Gemini 4 Argon Fast Synthesis Companion (Medium)', 1_650_000],
         ]
-      : [
-          ['Gemini 4 Neon (High)', 1_850_000],
-          ['Gemini 4 Hydrogen (High)', 920_000],
-          ['Claude Opus 5.5 (High)', 640_000],
-        ];
-  const days = [];
-  for (let ago = 13; ago >= 0; ago -= 1) {
+      : [['Gemini 4 Neon (High)', 1_850_000], ['Gemini 4 Hydrogen (High)', 920_000], ['Claude Opus 5.5 (High)', 640_000]];
+  return usageHistory(14, (ago) => {
     const scale = 0.55 + ((14 - ago) % 5) * 0.16;
     const models = specs.map(([name, base], idx) => {
-      const total = Math.round(base * scale * (1 - idx * 0.04));
-      const cacheRead = Math.round(total * 0.62);
-      const cacheWrite = Math.round(total * 0.11);
-      const uncached = Math.round(total * 0.17);
+      const total = Math.round(base * scale * (1 - idx * 0.04)), cacheRead = Math.round(total * 0.62);
+      const cacheWrite = Math.round(total * 0.11), uncached = Math.round(total * 0.17);
       return { name, requests: Math.max(2, Math.round((14 - idx) * scale * 2)), uncached, cacheRead, cacheWrite, output: Math.max(1200, total - cacheRead - cacheWrite - uncached) };
     });
     const sum = (k) => models.reduce((a, m) => a + m[k], 0);
-    days.push({ date: dayOffset(ago), requests: sum('requests'), uncached: sum('uncached'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite'), output: sum('output'), models });
-  }
-  return days;
+    return { date: dayOffset(ago), requests: sum('requests'), uncached: sum('uncached'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite'), output: sum('output'), models };
+  });
 }
 
 function clampOptInt(raw, min, max, fallback) {
@@ -143,37 +101,15 @@ function resolveWallpaperPref(raw) {
 }
 
 function buildProfileFixture({
-  profile,
-  platform,
-  lang,
-  cid,
-  subagents,
-  overview = true,
-  wallpaper = 'none',
-  accent = 'default',
-  radius = 'default',
-  opacity = 35,
-  blur = 8,
-  dim = 35,
-  browserHole = false,
-  opusGate = '',
-  autoCompact = '',
-  resumeBanner = false,
-  verifyLand = '',
-  mission = '',
-  narrowSplit = false,
-  themeAttr = 'both',
-  ruleProposal = false,
-  memoryNote = false,
+  profile, platform, lang, cid, subagents, overview = true, wallpaper = 'none', accent = 'default', radius = 'default', opacity = 35, blur = 8,
+  dim = 35, browserHole = false, opusGate = '', autoCompact = '', resumeBanner = false, verifyLand = '', narrowSplit = false, themeAttr = 'both',
+  ruleProposal = false, memoryNote = false,
 }) {
-  const isWin = platform === 'win32';
-  const rootPrefix = isWin ? 'C:/Users/tester/Developer' : '/Users/tester/Developer';
-  const nowSec = Math.floor(Date.now() / 1000);
-  const nowMs = Date.now();
+  const isWin = platform === 'win32', rootPrefix = isWin ? 'C:/Users/tester/Developer' : '/Users/tester/Developer';
+  const nowSec = Math.floor(Date.now() / 1000), nowMs = Date.now();
   const primaryDir = `${rootPrefix}/agy-studio-demo`;
   const primaryWt = `${rootPrefix}/agy-studio-wt/feat-parallel-chrome-ui-e2e`;
   const activeBranch = profile === 'stress' ? 'feat/super-long-parallel-chrome-ui-audit-worktree-branch-name-v2' : 'feat/parallel-chrome-ui-e2e';
-
   const projects =
     profile === 'empty'
       ? []
@@ -190,33 +126,25 @@ function buildProfileFixture({
             dirPath: i === 0 ? primaryDir : i % 5 === 4 ? '' : `${rootPrefix}/workspace-long-repo-slug-${i + 1}`,
             remoteUrl: i % 3 === 0 ? `https://github.com/example/long-org-repo-${i + 1}` : '',
           }));
-
-  const worktrees =
-    profile === 'empty'
-      ? []
-      : profile === 'normal'
-        ? [
-            { path: primaryDir, realPath: primaryDir, branch: 'main', isMain: true, isProtected: true, dirtyCount: 0, ahead: 0, collisionCids: [] },
-            { path: primaryWt, realPath: primaryWt, branch: activeBranch, isMain: false, isProtected: false, dirtyCount: 2, ahead: 3, collisionCids: [] },
-            { path: `${rootPrefix}/agy-studio-wt/fix-overview-card`, realPath: `${rootPrefix}/agy-studio-wt/fix-overview-card`, branch: 'fix/overview-card', isMain: false, isProtected: false, dirtyCount: 0, ahead: 1, collisionCids: [] },
-          ]
-        : [
-            { path: primaryDir, realPath: primaryDir, branch: 'main', isMain: true, isProtected: true, dirtyCount: 0, ahead: 0, collisionCids: [] },
-            { path: primaryWt, realPath: primaryWt, branch: activeBranch, isMain: false, isProtected: false, dirtyCount: 5, ahead: 7, collisionCids: ['chat-col-1'] },
-            ...Array.from({ length: 10 }, (_, idx) => {
-              const br = `feat/stress-parallel-worktree-branch-name-overflow-check-${idx + 1}-extra`;
-              const wtP = `${rootPrefix}/agy-studio-wt/${br.replace(/\//g, '-')}`;
-              return { path: wtP, realPath: wtP, branch: br, isMain: false, isProtected: false, dirtyCount: idx % 3, ahead: idx + 1, collisionCids: [] };
-            }),
-          ];
-
+  const worktree = (path, branch, dirtyCount, ahead, collisionCids = []) => ({
+    path, realPath: path, branch, isMain: branch === 'main', isProtected: branch === 'main', dirtyCount, ahead, collisionCids,
+  });
+  const worktrees = profile === 'empty' ? [] : [worktree(primaryDir, 'main', 0, 0)];
+  if (profile === 'normal') {
+    worktrees.push(worktree(primaryWt, activeBranch, 2, 3), worktree(`${rootPrefix}/agy-studio-wt/fix-overview-card`, 'fix/overview-card', 0, 1));
+  } else if (profile === 'stress') {
+    worktrees.push(worktree(primaryWt, activeBranch, 5, 7, ['chat-col-1']));
+    for (let i = 0; i < 10; i++) {
+      const branch = `feat/stress-parallel-worktree-branch-name-overflow-check-${i + 1}-extra`;
+      worktrees.push(worktree(`${rootPrefix}/agy-studio-wt/${branch.replace(/\//g, '-')}`, branch, i % 3, i + 1));
+    }
+  }
   const wantsReviewingSubagent = opusGate === 'reviewing';
   const wantsIdleConversation = Boolean(
-    !subagents &&
-    !wantsReviewingSubagent &&
-    (opusGate === 'pending' || opusGate === 'manual' || autoCompact === 'armed' || autoCompact === 'running' || resumeBanner || verifyLand || Boolean(mission))
+    !subagents && !wantsReviewingSubagent &&
+    (opusGate === 'pending' || opusGate === 'manual' || autoCompact === 'armed' || autoCompact === 'running' || resumeBanner || verifyLand)
   );
-  const baseSubChildren =
+  const subChildren =
     profile === 'empty'
       ? []
       : profile === 'normal'
@@ -226,69 +154,27 @@ function buildProfileFixture({
             { id: 'sub-3', role: 'Verifier (Static)', agentName: 'verifier-static', typeName: 'verifier', title: 'Run invariants check', running: false, killed: false, calls: 4, outTok: 2100, lastModifiedMs: nowMs - 65000 },
           ]
         : Array.from({ length: 8 }, (_, idx) => ({
-            id: `sub-${idx + 1}`,
-            role: idx === 0 ? 'Swarm Worker (Ultra-Long Multimodal Verification Reviewer)' : `Worker ${idx + 1} · 并行视觉回归检查`,
-            agentName: `worker-stress-${idx + 1}`,
-            typeName: idx % 2 === 0 ? 'worker' : 'scout',
-            title: `Parallel Chrome audit pass #${idx + 1} with long title for overflow test`,
-            running: !wantsIdleConversation && idx < 6,
-            bgRunning: !wantsIdleConversation && (idx === 2 || idx === 3),
-            stale: idx === 4,
-            needsAttention: idx === 1,
-            killed: false,
-            calls: 5 + idx * 3,
-            outTok: 3500 * (idx + 1),
-            lastModifiedMs: nowMs - idx * 12000,
+            id: `sub-${idx + 1}`, role: idx === 0 ? 'Swarm Worker (Ultra-Long Multimodal Verification Reviewer)' : `Worker ${idx + 1} · 并行视觉回归检查`,
+            agentName: `worker-stress-${idx + 1}`, typeName: idx % 2 === 0 ? 'worker' : 'scout',
+            title: `Parallel Chrome audit pass #${idx + 1} with long title for overflow test`, running: !wantsIdleConversation && idx < 6,
+            bgRunning: !wantsIdleConversation && (idx === 2 || idx === 3), stale: idx === 4, needsAttention: idx === 1, killed: false,
+            calls: 5 + idx * 3, outTok: 3500 * (idx + 1), lastModifiedMs: nowMs - idx * 12000,
           }));
-
-  const subChildren = wantsReviewingSubagent
-    ? [
-        ...baseSubChildren,
-        {
-          id: 'sub-review-opus',
-          role: 'review-opus',
-          agentName: 'review-opus',
-          typeName: 'reviewer',
-          modelName: 'Claude Opus 5.5 (High)',
-          title: 'Cross-family Opus architecture review',
-          running: true,
-          killed: false,
-          calls: 4,
-          outTok: 3200,
-          lastModifiedMs: nowMs - 4000,
-        },
-      ]
-    : baseSubChildren;
-
-  const stepPlan =
-    profile === 'empty'
-      ? null
-      : {
-          hasLaterUserTurn: false,
-          items:
-            profile === 'stress'
-              ? [
-                  { title: '审计 Overview Usage 暗黑对比度与 284px > 280px 负外边距水平溢出问题', status: 'done' },
-                  { title: '验证 Settings Drawer z-index 层级倒挂与窄视口 3 列卡片挤压情况', status: 'done' },
-                  { title: '检查 Windows perf="lite" 模式下底栏呼吸动画是否彻底停止', status: 'in_progress' },
-                  { title: '验证 Handoff Lineage Bar 与 Step Plan Bar 并排堆叠宽度对齐', status: 'pending' },
-                  { title: '压力测试 15 个超长名称项目与 12 个工作树菜单的视口边界裁剪', status: 'pending' },
-                  { title: '汇总所有真 Chrome 截图与自动化诊断结论', status: 'pending' },
-                ]
-              : [
-                  { title: 'Inspect Desktop host DOM anchors & RPC schemas', status: 'done' },
-                  { title: 'Build in-memory harness server for real bundles', status: 'done' },
-                  { title: 'Run 40 parallel Chrome layout & contrast scenarios', status: 'in_progress' },
-                  { title: 'Inspect screenshots & report verified findings', status: 'pending' },
-                ],
-        };
-
-  const summaries = {};
-  const byProject = {};
-  const sidebarIds = [];
-  const pinnedIds = [];
-  const byParent = {};
-
+  if (wantsReviewingSubagent) subChildren.push({
+    id: 'sub-review-opus', role: 'review-opus', agentName: 'review-opus', typeName: 'reviewer', modelName: 'Claude Opus 5.5 (High)',
+    title: 'Cross-family Opus architecture review', running: true, killed: false, calls: 4, outTok: 3200, lastModifiedMs: nowMs - 4000,
+  });
+  const titles = profile === 'stress' ? [
+    '审计 Overview Usage 暗黑对比度与 284px > 280px 负外边距水平溢出问题', '验证 Settings Drawer z-index 层级倒挂与窄视口 3 列卡片挤压情况',
+    '检查 Windows perf="lite" 模式下底栏呼吸动画是否彻底停止', '验证 Handoff Lineage Bar 与 Step Plan Bar 并排堆叠宽度对齐',
+    '压力测试 15 个超长名称项目与 12 个工作树菜单的视口边界裁剪', '汇总所有真 Chrome 截图与自动化诊断结论',
+  ] : [
+    'Inspect Desktop host DOM anchors & RPC schemas', 'Build in-memory harness server for real bundles',
+    'Run 40 parallel Chrome layout & contrast scenarios', 'Inspect screenshots & report verified findings',
+  ];
+  const items = titles.map((title, i) => ({ title, status: i < 2 ? 'done' : i === 2 ? 'in_progress' : 'pending' }));
+  const stepPlan = profile === 'empty' ? null : { hasLaterUserTurn: false, items };
+  const summaries = {}, byProject = {}, sidebarIds = [], pinnedIds = [], byParent = {};
   if (profile !== 'empty') {
     const primaryUri = `file://${primaryDir.startsWith('/') ? '' : '/'}${primaryDir}`;
     summaries[cid] = {
@@ -301,12 +187,10 @@ function buildProfileFixture({
     };
     sidebarIds.push(cid);
     byProject['proj-1'] = [cid];
-
     for (let i = 0; i < (profile === 'stress' ? 4 : 2); i += 1) {
       const pid = `pin-chat-${i + 1}`;
       summaries[pid] = {
-        summary: profile === 'stress' ? `置顶超长标题对话 #${i + 1} · 验证侧边栏快捷键徽章与操作按钮挤压不溢出` : `Pinned architecture notes #${i + 1}`,
-        projectId: 'proj-1', status: i === 0 && profile === 'stress' ? 2 : 1, notFullyIdle: i === 0 && profile === 'stress',
+        summary: profile === 'stress' ? `置顶超长标题对话 #${i + 1} · 验证侧边栏快捷键徽章与操作按钮挤压不溢出` : `Pinned architecture notes #${i + 1}`, projectId: 'proj-1', status: i === 0 && profile === 'stress' ? 2 : 1, notFullyIdle: i === 0 && profile === 'stress',
         createdTime: { seconds: nowSec - 86400 * (i + 1) }, lastModifiedTime: { seconds: nowSec - 300 * (i + 1) },
         trajectoryMetadata: { projectId: 'proj-1', workspaceUris: [primaryUri] },
         annotations: { title: profile === 'stress' ? `置顶超长对话 #${i + 1} · Architecture & Layout Stress Test` : `Pinned Notes #${i + 1}`, pinned: true },
@@ -314,7 +198,6 @@ function buildProfileFixture({
       pinnedIds.push(pid);
       byProject['proj-1'].push(pid);
     }
-
     const chatsPerProj = profile === 'stress' ? 5 : 2;
     for (let pi = 0; pi < projects.length; pi += 1) {
       const proj = projects[pi];
@@ -327,25 +210,21 @@ function buildProfileFixture({
           projectId: proj.id, status: pi === 1 && ci === 0 ? 2 : 1, notFullyIdle: pi === 1 && ci === 0,
           waitingSteps: pi === 0 && ci === 0 && profile === 'stress' ? [{ kind: 'terminal' }] : [],
           createdTime: { seconds: nowSec - 3600 * (pi + ci + 2) }, lastModifiedTime: { seconds: nowSec - 600 * (pi * 3 + ci + 1) },
-          trajectoryMetadata: { projectId: proj.id, workspaceUris: pUri ? [pUri] : [] },
-          annotations: { markedAsUnread: ci === 1 },
+          trajectoryMetadata: { projectId: proj.id, workspaceUris: pUri ? [pUri] : [] }, annotations: { markedAsUnread: ci === 1 },
         };
         sidebarIds.push(chatId);
         byProject[proj.id].push(chatId);
       }
     }
-
     byParent[cid] = subChildren.map((ch) => ch.id);
     for (const ch of subChildren) {
       summaries[ch.id] = {
         summary: ch.title, parentConversationId: cid, status: ch.running ? 2 : 1, notFullyIdle: Boolean(ch.running), killed: Boolean(ch.killed),
-        waitingSteps: ch.needsAttention ? [{ kind: 'approval' }] : [],
-        createdTime: { seconds: Math.floor(ch.lastModifiedMs / 1000) - 120 }, lastModifiedTime: { seconds: Math.floor(ch.lastModifiedMs / 1000) },
+        waitingSteps: ch.needsAttention ? [{ kind: 'approval' }] : [], createdTime: { seconds: Math.floor(ch.lastModifiedMs / 1000) - 120 }, lastModifiedTime: { seconds: Math.floor(ch.lastModifiedMs / 1000) },
         trajectoryMetadata: { parentConversationId: cid, subagentSpec: { role: ch.role, typeName: ch.typeName } },
         annotations: { title: ch.title },
       };
     }
-
     for (let h = 1; h <= (profile === 'stress' ? 6 : 3); h += 1) {
       summaries[`anc-hop-${h}`] = {
         summary: profile === 'stress' ? `Hop ${h} · 超长交接链路会话标题用于检测 Handoff Lineage Bar 宽度与截断表现` : `Lineage Hop ${h} · Milestone Checkpoint`,
@@ -353,59 +232,11 @@ function buildProfileFixture({
       };
     }
   }
-
   const usageDays = buildUsageDays(profile);
   const globalTotalTokens = usageDays.reduce((a, d) => a + d.uncached + d.cacheRead + d.cacheWrite + d.output, 0);
   const byChat = Object.fromEntries(
     Object.keys(summaries).map((k) => [k, { totalTokens: profile === 'stress' ? 4_280_000 : 1_120_000, requests: profile === 'stress' ? 68 : 19 }])
   );
-
-  const digestData =
-    profile === 'empty'
-      ? { ok: true, enabled: true, snoozed: false, scope: { repoRoot: '', projectId: '', projectName: '' }, scoped: { ruleHealth: [], orphanWorktrees: [], staleChats: [] } }
-      : profile === 'normal'
-        ? {
-            ok: true, enabled: true, snoozed: false,
-            scope: { repoRoot: primaryDir, projectId: 'proj-1', projectName: 'AGY Studio' },
-            scoped: {
-              ruleHealth: [{ fingerprint: 'rot-1', doc: 'AGENTS.md', line: 42, target: 'studio/legacy-hooks.mjs', repoRoot: primaryDir, projectName: 'AGY Studio' }],
-              orphanWorktrees: [{ fingerprint: 'wt-1', repoRoot: primaryDir, worktreePath: `${rootPrefix}/agy-studio-wt/fix-overview-card`, branch: 'fix/overview-card', mergeKind: 'merged' }],
-              staleChats: [
-                { fingerprint: 'chat-1', cid: 'stale-1', title: 'Old CSS token refactor notes', reason: 'stale', ageDays: 18, repoRoot: primaryDir },
-                { fingerprint: 'chat-2', cid: 'stale-2', title: 'Initial CDP smoke probe draft', reason: 'merged', branch: 'fix/overview-card', ageDays: 11, repoRoot: primaryDir },
-              ],
-            },
-            otherWorkspaces: { repoCount: 1, itemCount: 2, repos: [{ projectId: 'proj-2', projectName: 'Multimodal Eval', repoRoot: `${rootPrefix}/mm-eval`, count: 2 }] },
-          }
-        : {
-            ok: true, enabled: true, snoozed: false,
-            scope: { repoRoot: primaryDir, projectId: 'proj-1', projectName: 'AGY Studio Desktop & Remote Control Monorepo' },
-            scoped: {
-              ruleHealth: Array.from({ length: 4 }, (_, i) => ({
-                fingerprint: `rot-stress-${i + 1}`, doc: `docs/architecture/deeply-nested-module-governance-rules-section-${i + 1}.md`, line: 100 + i * 17,
-                target: `studio/modules/retired-legacy-subsystem/very-long-component-filename-check-${i + 1}.mjs`, repoRoot: primaryDir, projectName: 'AGY Studio',
-              })),
-              orphanWorktrees: Array.from({ length: 4 }, (_, i) => ({
-                fingerprint: `wt-stress-${i + 1}`, repoRoot: primaryDir,
-                worktreePath: `${rootPrefix}/agy-studio-wt/merged-super-long-orphan-worktree-slug-${i + 1}`,
-                branch: `feat/merged-super-long-orphan-worktree-branch-for-ellipsis-test-${i + 1}`, mergeKind: 'merged',
-              })),
-              staleChats: Array.from({ length: 4 }, (_, i) => ({
-                fingerprint: `chat-stress-${i + 1}`, cid: `stale-stress-${i + 1}`,
-                title: `已完结超长标题历史对话 #${i + 1} · 端到端并行 Chrome 自动化渲染与暗黑模式对比度回归测试记录 (120-char stress verification)`,
-                reason: i % 2 === 0 ? 'merged' : 'stale', branch: `feat/old-merged-branch-${i + 1}`, ageDays: 14 + i * 7, repoRoot: primaryDir,
-              })),
-            },
-            otherWorkspaces: {
-              repoCount: 3, itemCount: 9,
-              repos: [
-                { projectId: 'proj-2', projectName: 'Multimodal Evaluation Pipeline', repoRoot: `${rootPrefix}/mm-eval`, count: 4 },
-                { projectId: 'proj-3', projectName: 'NeurIPS Paper Writing Workspace', repoRoot: `${rootPrefix}/neurips-paper`, count: 3 },
-                { projectId: 'proj-5', projectName: 'Kernel Benchmark Suite', repoRoot: `${rootPrefix}/workspace-long-repo-slug-5`, count: 2 },
-              ],
-            },
-          };
-
   const ancestors =
     profile === 'empty'
       ? []
@@ -414,127 +245,78 @@ function buildProfileFixture({
           title: profile === 'stress' ? `Hop ${i + 1} · 超长交接链路会话标题用于检测 Handoff Lineage Bar 宽度与截断表现` : `Lineage Hop ${i + 1} · Milestone`,
           hopIndex: i + 1, hops: i + 1, ts: nowMs - (6 - i) * 3_600_000,
         }));
-
   const pendingProposals = ruleProposal
     ? [
         {
-          proposalId: 'prop-e2e-1',
-          cid,
-          target: '.agents/rules/reporting.md',
+          proposalId: 'prop-e2e-1', cid, target: '.agents/rules/reporting.md',
           diff: '+ Keep user-facing report main prose free of file paths and layer codes.',
           why: 'Prevent completion reports from regressing into code-diff ledgers',
         },
       ]
     : [];
-
   const recentNotes =
     profile === 'empty'
       ? []
       : [
           {
-            noteId: 'note-e2e-1',
-            cid,
-            topic: 'host-quirks',
-            relPath: '.agents/memory/host-quirks.md',
-            path: `${primaryDir}/.agents/memory/host-quirks.md`,
-            text: 'Antigravity 2.0 custom rules accept trigger:glob and model_decision.',
+            noteId: 'note-e2e-1', cid, topic: 'host-quirks', relPath: '.agents/memory/host-quirks.md',
+            path: `${primaryDir}/.agents/memory/host-quirks.md`, text: 'Antigravity 2.0 custom rules accept trigger:glob and model_decision.',
           },
         ];
-
   const anchorsStatus =
     profile === 'empty'
       ? { ok: true, compactionCount: 0, repoRoot: '', handoffLineage: { ancestors: [], chain: [] }, pendingProposals: [], recentMemoryNote: null }
       : {
-          ok: true,
-          compactionCount: mission ? 0 : profile === 'stress' ? 4 : 2,
-          repoRoot: primaryDir,
-          activeWorktreeRoot: primaryWt,
-          handoffLineage: { ancestors, chain: [], latestCompactionCountAtHandoff: 0 },
-          pendingProposals,
+          ok: true, compactionCount: profile === 'stress' ? 4 : 2, repoRoot: primaryDir, activeWorktreeRoot: primaryWt,
+          handoffLineage: { ancestors, chain: [], latestCompactionCountAtHandoff: 0 }, pendingProposals,
           recentMemoryNote: memoryNote ? recentNotes[0] : null,
         };
-
   const guidelinesData =
     profile === 'empty'
       ? {
-          ok: true,
-          repoRoot: '',
-          projectName: '',
-          pendingProposals: [],
-          rootAgents: { exists: false, path: '', lineCount: 0 },
-          onDemandRules: [],
-          memory: { exists: false, path: '', topicCount: 0, recentNotes: [] },
-          recentNotes: [],
-          gitProtection: null,
+          ok: true, repoRoot: '', projectName: '', pendingProposals: [], rootAgents: { exists: false, path: '', lineCount: 0 }, onDemandRules: [],
+          memory: { exists: false, path: '', topicCount: 0, recentNotes: [] }, recentNotes: [], gitProtection: null,
           deterministicLocks: { present: false, lockedFilesCount: 0, paramLocksCount: 0, bannedPatternsCount: 0, items: [] },
         }
       : {
-          ok: true,
-          repoRoot: primaryDir,
-          projectName: 'AGY Studio',
-          pendingProposals: ruleProposal ? pendingProposals : [],
+          ok: true, repoRoot: primaryDir, projectName: 'AGY Studio', pendingProposals,
           rootAgents: { exists: true, path: `${primaryDir}/AGENTS.md`, relPath: 'AGENTS.md', lineCount: 48 },
           onDemandRules: [
             {
-              name: 'reporting.md',
-              relPath: '.agents/rules/reporting.md',
-              path: `${primaryDir}/.agents/rules/reporting.md`,
-              trigger: 'model_decision',
-              description: 'Plain-language user delivery reports with trailing provenance block',
+              name: 'reporting.md', relPath: '.agents/rules/reporting.md', path: `${primaryDir}/.agents/rules/reporting.md`,
+              trigger: 'model_decision', description: 'Plain-language user delivery reports with trailing provenance block',
             },
           ],
           memory: {
-            exists: true,
-            path: `${primaryDir}/.agents/memory/MEMORY.md`,
-            relPath: '.agents/memory/MEMORY.md',
-            topicCount: recentNotes.length,
+            exists: true, path: `${primaryDir}/.agents/memory/MEMORY.md`, relPath: '.agents/memory/MEMORY.md', topicCount: recentNotes.length,
             recentNotes,
           },
           recentNotes,
-          gitProtection: {
-            repoRoot: primaryDir,
-            effectiveMode: 'worktree-only',
-            overrideMode: '',
-            localGuardrailActive: true,
-            remoteKill: 'guarded',
-          },
+          gitProtection: { repoRoot: primaryDir, effectiveMode: 'worktree-only', overrideMode: '', localGuardrailActive: true, remoteKill: 'guarded' },
           deterministicLocks: {
-            present: true,
-            locksFile: `${primaryDir}/.agents/locks.json`,
-            lockedFilesCount: 1,
-            paramLocksCount: 1,
-            bannedPatternsCount: 0,
+            present: true, locksFile: `${primaryDir}/.agents/locks.json`, lockedFilesCount: 1, paramLocksCount: 1, bannedPatternsCount: 0,
             items: [
               { kind: 'file', label: 'studio/shared/prefs-schema.mjs', quote: 'Schema v3 freeze' },
               { kind: 'param', label: 'LR=1e-4', quote: 'Frozen baseline LR' },
             ],
           },
         };
-
   let opusProposal =
     profile === 'empty'
       ? null
       : {
           kind: profile === 'stress' ? 'risk' : 'plan',
           reason: profile === 'stress' ? 'High-risk file changes (studio/styles/studio-settings.css, studio/styles/footer-capsules.css)' : 'Plan artifact ready for review',
-          diffHash: `hash-${profile}-1`, ts: nowMs - 30_000, quotaPool: 'claude',
-          pool5hPct: profile === 'stress' ? 12 : 76, poolWeeklyPct: profile === 'stress' ? 14 : 68, quotaBlocked: profile === 'stress',
+          diffHash: `hash-${profile}-1`, ts: nowMs - 30_000, quotaPool: 'claude', pool5hPct: profile === 'stress' ? 12 : 76, poolWeeklyPct: profile === 'stress' ? 14 : 68, quotaBlocked: profile === 'stress',
         };
-  if (opusGate === 'manual' || opusGate === 'off' || (mission && !opusGate)) {
+  if (opusGate === 'manual' || opusGate === 'off') {
     opusProposal = null;
   } else if (opusGate === 'pending') {
     opusProposal = {
-      kind: 'plan',
-      reason: 'Plan artifact ready for cross-family architecture review',
-      diffHash: 'hash-opus-pending-1',
-      ts: nowMs - 15_000,
-      quotaPool: 'claude',
-      pool5hPct: 76,
-      poolWeeklyPct: 68,
-      quotaBlocked: false,
+      kind: 'plan', reason: 'Plan artifact ready for cross-family architecture review', diffHash: 'hash-opus-pending-1', ts: nowMs - 15_000,
+      quotaPool: 'claude', pool5hPct: 76, poolWeeklyPct: 68, quotaBlocked: false,
     };
   }
-
   const opusStatus =
     profile === 'empty' && !opusProposal
       ? { ok: true, quotaState: { claude: { fiveHourRemainingPct: 92, weeklyRemainingPct: 86 }, gemini: { fiveHourRemainingPct: 98, weeklyRemainingPct: 95 } }, proposal: null }
@@ -546,12 +328,11 @@ function buildProfileFixture({
           },
           proposal: opusProposal,
         };
-
   let compactRequest =
     profile === 'empty'
       ? null
       : { id: `cmp-${profile}-1`, kind: profile === 'stress' ? 'high_water' : 'long_timer', ctxPct: profile === 'stress' ? 94 : 62, ctxTokens: profile === 'stress' ? 188_000 : 124_000, waitSec: 420, reason: 'Long background wait while cache is warm', ts: nowMs - 20_000 };
-  if (autoCompact === 'off' || (mission && !autoCompact)) {
+  if (autoCompact === 'off') {
     compactRequest = null;
   } else if (autoCompact === 'armed') {
     compactRequest = { id: 'cmp-armed-1', kind: 'long_timer', ctxPct: 68, ctxTokens: 136_000, waitSec: 600, reason: 'Long background wait while Prompt Cache is hot', ts: nowMs - 10_000 };
@@ -559,124 +340,18 @@ function buildProfileFixture({
     compactRequest = { id: 'cmp-running-1', kind: 'high_water', ctxPct: 86, ctxTokens: 172_000, waitSec: 300, reason: 'Context reached 86% high-water cap', ts: nowMs - 5_000 };
   }
   const compactStatus = { ok: true, request: compactRequest };
-
-  const resumeState = {
-    ok: true,
-    interrupted: Boolean(resumeBanner || (!mission && profile === 'stress')),
-    lastIdx: 12,
-    reason: 'mid_tool',
-  };
-
-  const baseMission = {
-    cid, maxSprints: 4, worktreePath: primaryWt, goal: 'Implement real-time mission supervisor',
-    verifyCommand: 'npm test', ownedFiles: ['studio/daemon/mission-service.mjs'],
-    readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'], queuedSteers: [],
-  };
-  const missionFixture =
-    mission === 'codex'
-      ? {
-          ...baseMission, revision: 2, state: 'RUNNING', engine: 'codex', allowPersistent: true,
-          currentSprint: 2, maxSprintTokens: 200000,
-          liveUsage: { totalTokens: 144000, maxSprintTokens: 200000, pct: 72, softInterrupted: false, hardKilled: false, activeTurnId: 'turn-live-2' },
-          ledger: [{ sprint: 1, status: 'incomplete', passCount: 8, failCount: 1 }],
-        }
-      : mission === 'running'
-        ? {
-            ...baseMission, revision: 1, state: 'RUNNING', engine: 'host', allowPersistent: false,
-            currentSprint: 2, maxSprintTokens: 1500000, goal: 'Burn down integration test regressions',
-            ledger: [{ sprint: 1, status: 'incomplete', passCount: 6, failCount: 2 }],
-          }
-        : mission === 'tripped'
-          ? {
-              cid,
-              revision: 3,
-              state: 'TRIPPED',
-              tripReason: 'out_of_scope_write',
-              engine: 'codex',
-              allowPersistent: false,
-              degradedToBoundedExec: true,
-              currentSprint: 2,
-              maxSprints: 4,
-              maxSprintTokens: 200000,
-              worktreePath: primaryWt,
-              goal: 'Implement real-time mission supervisor',
-              verifyCommand: 'npm test',
-              ownedFiles: ['studio/daemon/mission-service.mjs'],
-              readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
-              queuedSteers: [],
-              liveUsage: {
-                totalTokens: 184000,
-                maxSprintTokens: 200000,
-                pct: 92,
-                softInterrupted: true,
-                hardKilled: false,
-                activeTurnId: '',
-              },
-              ledger: [
-                { sprint: 1, status: 'incomplete', passCount: 8, failCount: 1 },
-                { sprint: 2, status: 'tripped', tripReason: 'out_of_scope_write' },
-              ],
-            }
-          : mission === 'drafted'
-            ? {
-                cid,
-                revision: 1,
-                state: 'DRAFTED',
-                engine: 'codex',
-                allowPersistent: true,
-                currentSprint: 0,
-                maxSprints: 4,
-                maxSprintTokens: 200000,
-                worktreePath: primaryWt,
-                goal: 'Implement real-time mission supervisor',
-                verifyCommand: 'npm test',
-                ownedFiles: ['studio/daemon/mission-service.mjs'],
-                readOnlyTestPaths: ['test/integration/mission-lifecycle.test.mjs'],
-                queuedSteers: [],
-                ledger: [],
-              }
-            : mission === 'proposed' || mission === 'proposed_zero_tests' || mission === 'proposed_already_green'
-              ? {
-                  cid, revision: 1, state: 'PROPOSED', engine: 'codex', allowPersistent: true, autoProvisionWorktree: true,
-                  currentSprint: 0, maxSprints: 4, maxSprintTokens: 200000, worktreePath: primaryDir,
-                  goal: 'Fix calc() to return 42 in isolated worktree', verifyCommand: 'node --test test/feature.test.mjs',
-                  ownedFiles: ['src/feature.mjs'], readOnlyTestPaths: ['test/feature.test.mjs'],
-                  baseline: mission === 'proposed_zero_tests'
-                    ? { tier: 'zero_tests', exitCode: 0, passCount: 0, failCount: 0, totalTests: 0 }
-                    : mission === 'proposed_already_green'
-                      ? { tier: 'already_green', exitCode: 0, passCount: 3, failCount: 0, totalTests: 3 }
-                      : { tier: 'red', exitCode: 1, passCount: 1, failCount: 2, totalTests: 3, failureSignature: 'sig_calc42' },
-                  engineRecommendation: { recommended: 'codex', reasonCode: 'codex_bounded_isolated', reasonText: 'Bounded non-UI scope; Codex runs in auto-provisioned worktree', codexAvailable: true, autoProvisionWorktree: true },
-                  contextPacket: { planSummary: 'Update calc() constant in src/feature.mjs without touching test file.', decisions: ['Keep calc synchronous'], rejectedOptions: ['Async promise API'], constraints: ['Zero new dependencies'], acceptanceCriteria: ['calc() === 42 passes node --test'] },
-                  queuedSteers: [], ledger: [],
-                }
-              : null;
-
+  const resumeState = { ok: true, interrupted: Boolean(resumeBanner || profile === 'stress'), lastIdx: 12, reason: 'mid_tool' };
   const hasVerifyLand = verifyLand === '1' || verifyLand === 'ready' || verifyLand === 'collision';
   const landingStatus = {
-    ok: true,
-    isLinkedWorktree: profile !== 'empty' || hasVerifyLand,
-    repoRoot: primaryDir,
-    worktreePath: primaryWt,
-    branch: activeBranch,
-    baseBranch: 'main',
-    added: profile === 'stress' ? 184 : 42,
-    deleted: profile === 'stress' ? 37 : 9,
-    ahead: profile === 'stress' ? 7 : 3,
-    behind: 0,
-    dirtyCount: 0,
-    filesChanged: profile === 'stress' ? 14 : 5,
-    canLand: verifyLand !== 'collision',
-    verificationState: 'passed',
-    antiCheatAvailable: true,
-    antiCheatPassed: true,
-    headShortSha: 'a1b2c3d',
+    ok: true, isLinkedWorktree: profile !== 'empty' || hasVerifyLand, repoRoot: primaryDir, worktreePath: primaryWt, branch: activeBranch,
+    baseBranch: 'main', added: profile === 'stress' ? 184 : 42, deleted: profile === 'stress' ? 37 : 9, ahead: profile === 'stress' ? 7 : 3,
+    behind: 0, dirtyCount: 0, filesChanged: profile === 'stress' ? 14 : 5, canLand: verifyLand !== 'collision', verificationState: 'passed',
+    antiCheatAvailable: true, antiCheatPassed: true, headShortSha: 'a1b2c3d',
     collisions:
       verifyLand === 'collision' || profile === 'stress'
         ? [{ otherBranch: 'fix/other-parallel-branch', hasMergeConflict: verifyLand === 'collision', files: ['studio/styles/topbar-worktree.css'] }]
         : [],
   };
-
   const quotaGroups =
     profile === 'empty'
       ? []
@@ -685,89 +360,53 @@ function buildProfileFixture({
           { displayName: 'Claude', buckets: [{ displayName: '5h', window: '5h', remainingFraction: profile === 'stress' ? 0.12 : 0.76, resetTime: { seconds: String(nowSec + 7200) } }, { displayName: 'Weekly', window: 'weekly', remainingFraction: profile === 'stress' ? 0.14 : 68 / 100, resetTime: { seconds: String(nowSec + 259200) } }] },
           { displayName: 'GPT (Pro)', source: 'codex', planType: 'Pro', buckets: [{ displayName: '5h', window: '5h', remainingFraction: 0.82, resetTime: { seconds: String(nowSec + 14400) } }, { displayName: 'Weekly', window: 'weekly', remainingFraction: 0.68, resetTime: { seconds: String(nowSec + 432000) } }] },
         ];
-
-  const hasMetrics = profile !== 'empty';
-  const ctxLimit = 200_000;
-  const limitStr = '200k';
+  const hasMetrics = profile !== 'empty', ctxLimit = 200_000, limitStr = '200k';
   const ctxTokens = !hasMetrics ? 0 : profile === 'stress' ? 188_000 : 84_000;
   const cachedTokens = !hasMetrics ? 0 : profile === 'stress' ? 142_000 : 62_000;
-  const uncachedTokens = Math.max(0, ctxTokens - cachedTokens);
-  const remainTokens = Math.max(0, ctxLimit - ctxTokens);
+  const uncachedTokens = Math.max(0, ctxTokens - cachedTokens), remainTokens = Math.max(0, ctxLimit - ctxTokens);
   const ctxPct = !hasMetrics ? 0 : Math.round((ctxTokens / ctxLimit) * 100);
   const ctxTier = ctxPct >= 75 ? 'crit' : ctxPct >= 60 ? 'warn' : 'cool';
   const ctxClass = ctxPct >= 90 ? 'ag-ctx-crit' : ctxPct >= 75 ? 'ag-ctx-warn' : 'ag-ctx-ok';
   const lastCacheRate = ctxTokens > 0 ? Number(((cachedTokens / ctxTokens) * 100).toFixed(1)) : 0;
-  const sessionCacheRate = !hasMetrics ? 0 : profile === 'stress' ? 78.4 : 71.2;
-  const totalThink = !hasMetrics ? 0 : profile === 'stress' ? 48_200 : 12_400;
-  const totalResp = !hasMetrics ? 0 : profile === 'stress' ? 64_800 : 19_600;
+  const value = (normal, stress) => !hasMetrics ? 0 : profile === 'stress' ? stress : normal;
+  const sessionCacheRate = value(71.2, 78.4), totalThink = value(12_400, 48_200), totalResp = value(19_600, 64_800);
   const totalOut = totalThink + totalResp;
   const ctxRatioStr = hasMetrics ? `${Math.round(ctxTokens / 1000)}k / ${limitStr}` : '';
-  const displayTps = !hasMetrics ? 0 : profile === 'stress' ? 18 : 48;
-  const ttft = !hasMetrics ? 0 : profile === 'stress' ? 3.2 : 1.1;
-  const calls = !hasMetrics ? 0 : profile === 'stress' ? 88 : 14;
-  const turns = !hasMetrics ? 0 : profile === 'stress' ? 29 : 6;
-  const childCalls = !hasMetrics ? 0 : profile === 'stress' ? 16 : 3;
-  const compactions = !hasMetrics || mission ? 0 : profile === 'stress' ? 4 : 2;
-
+  const displayTps = value(48, 18), ttft = value(1.1, 3.2);
+  const calls = value(14, 88), turns = value(6, 29), childCalls = value(3, 16), compactions = value(2, 4);
   const metrics = {
     hasData: hasMetrics, cascadeId: cid,
     inlineHtml: hasMetrics ? `<span>${displayTps} tok/s</span><span class="ag-sep">·</span><span>TTFT ${ttft.toFixed(1)}s</span>` : '',
     tooltipHtml: '',
     stats: {
       ctx: ctxTokens, cached: cachedTokens, uncached: uncachedTokens, limit: ctxLimit, window: ctxLimit, limitStr, remain: remainTokens, pct: ctxPct,
-      lastCacheRate, sessionCacheRate, cacheHitRate: lastCacheRate,
-      turns, calls, compactions, totalThink, totalResp, totalOut,
-      childCount: subChildren.length, childCalls, children: subChildren,
+      lastCacheRate, sessionCacheRate, cacheHitRate: lastCacheRate, turns, calls, compactions, totalThink, totalResp, totalOut, childCount: subChildren.length, childCalls, children: subChildren,
     },
     metrics: {
       displayTps, rawStreamTps: displayTps, e2eTps: displayTps, useStream: true, tps: displayTps, ttft, totDur: hasMetrics ? 4.8 : 0, outTok: hasMetrics ? 1850 : 0,
       ctx: ctxTokens, contextTokens: ctxTokens, ctxLimit, maxContextTokens: ctxLimit, window: ctxLimit, ctxLimitStr: limitStr, ctxRatioStr, ctxPct, pct: ctxPct, ctxClass, remainCtx: remainTokens,
-      lastCacheRate, sessionCacheRate, cacheHitRate: lastCacheRate, compactionCount: compactions,
-      turnSteps: hasMetrics ? 3 : 0, turnOut: hasMetrics ? 2400 : 0, turnDur: hasMetrics ? 5.2 : 0,
-      totalThink, totalResp, totalOut, childCount: subChildren.length, childCalls, childOut: hasMetrics ? 6400 : 0,
+      lastCacheRate, sessionCacheRate, cacheHitRate: lastCacheRate, compactionCount: compactions, turnSteps: hasMetrics ? 3 : 0, turnOut: hasMetrics ? 2400 : 0, turnDur: hasMetrics ? 5.2 : 0, totalThink, totalResp, totalOut, childCount: subChildren.length, childCalls, childOut: hasMetrics ? 6400 : 0,
     },
     latestStepPlan: stepPlan,
   };
-
-  const speedText = !hasMetrics ? '' : profile === 'stress' ? '18 tok/s · TTFT 3.2s' : '48 tok/s · TTFT 1.1s';
+  const speedText = hasMetrics ? `${displayTps} tok/s · TTFT ${ttft}s` : '';
   const studioPrefs = {
-    ...DEFAULT_STUDIO_PREFS,
-    appearanceWallpaper: wallpaper,
-    appearanceWallpaperOpacity: opacity,
-    appearanceWallpaperBlur: blur,
-    appearanceWallpaperDim: dim,
-    appearanceAccent: accent,
-    appearanceRadiusScale: radius,
-    opusGateMode: opusGate === 'off' ? 'off' : 'semi',
-    autoCompactMode: autoCompact === 'off' ? 'off' : autoCompact === 'running' ? 'semi' : 'semi',
+    ...DEFAULT_STUDIO_PREFS, appearanceWallpaper: wallpaper, appearanceWallpaperOpacity: opacity, appearanceWallpaperBlur: blur,
+    appearanceWallpaperDim: dim, appearanceAccent: accent, appearanceRadiusScale: radius, opusGateMode: opusGate === 'off' ? 'off' : 'semi',
+    autoCompactMode: autoCompact === 'off' ? 'off' : 'semi',
     fleetVerifyMode: hasVerifyLand ? 'semi' : (opusGate || autoCompact) && !verifyLand ? 'off' : DEFAULT_STUDIO_PREFS.fleetVerifyMode,
     uiModules: {
-      ...DEFAULT_STUDIO_PREFS.uiModules,
-      i18n: lang === 'zh',
-      claudeUxInlineUndo: true,
-      claudeUxFolderStatus: true,
-      claudeUxRecentSection: true,
-      claudeUxOverviewPanel: true,
-      claudeUxContextRing: true,
-      claudeUxProjects: true,
-      claudeUxCustomizations: true,
+      ...DEFAULT_STUDIO_PREFS.uiModules, i18n: lang === 'zh', claudeUxInlineUndo: true, claudeUxFolderStatus: true, claudeUxRecentSection: true,
+      claudeUxOverviewPanel: true, claudeUxContextRing: true, claudeUxProjects: true, claudeUxCustomizations: true,
     },
   };
-
   return {
-    cid, profile, platform, lang, subagents, overview, primaryDir, primaryWt, activeBranch,
-    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, mission, missionFixture, narrowSplit, themeAttr,
-    projects, worktrees, subChildren, summaries, byProject, sidebarIds, pinnedIds, byParent,
-    usageDays, globalTotalTokens, byChat, digestData, anchorsStatus, guidelinesData,
-    opusStatus, compactStatus, resumeState, landingStatus,
-    quotaGroups, metrics, ctxPct, ctxTier, ctxRatioStr, speedText, studioPrefs,
+    cid, profile, platform, lang, subagents, overview, primaryDir, primaryWt, activeBranch, browserHole, opusGate, autoCompact, resumeBanner, verifyLand, narrowSplit, themeAttr, projects, worktrees, subChildren, summaries, byProject, sidebarIds, pinnedIds, byParent, usageDays, globalTotalTokens, byChat, anchorsStatus, guidelinesData, opusStatus, compactStatus, resumeState, landingStatus, quotaGroups, metrics, ctxPct, ctxTier, ctxRatioStr, speedText, studioPrefs,
   };
 }
 
 function buildHostStyles(sidebarW, narrowSplit = false) {
-  const sbW = narrowSplit ? 196 : sidebarW;
-  const ovW = narrowSplit ? 228 : 304;
-  const auxW = narrowSplit ? 196 : 340;
+  const sbW = narrowSplit ? 196 : sidebarW, ovW = narrowSplit ? 228 : 304, auxW = narrowSplit ? 196 : 340;
   const auxMinW = narrowSplit ? 180 : 280;
   return `
   :root{--background:#fff;--foreground:#1c1c1a;--card:#fff;--card-foreground:#1c1c1a;--popover:#fff;--popover-foreground:#1c1c1a;--sidebar:#f9f9f8;--sidebar-foreground:#1c1c1a;--sidebar-secondary:#ecece9;--sidebar-muted:#f2f2ef;--muted:#f4f4f1;--muted-foreground:#6e6d68;--secondary:#f3f3ef;--secondary-foreground:#2e2e2b;--border:rgba(28,28,26,.12);--accent:#f0f0ec;--primary:#2f75c3;--primary-foreground:#fff;--shell-canvas:#f9f9f8;--font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",system-ui,sans-serif;--font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
@@ -841,15 +480,13 @@ try{history.replaceState(null,'','/c/'+encodeURIComponent(F.cid)+(F.subagents?'?
 try{localStorage.clear();if(F.quotaGroups.length)localStorage.setItem('ag_claude_ux_quota_cache_v1',JSON.stringify({tierName:'Ultra',accountKey:'e2e-tester',groups:F.quotaGroups}));}catch{}
 const rpcLog=[];window.__e2eRpcLog=rpcLog;window.__e2eCleanups=[];
 window.__ag_last_metrics=F.metrics;
-window.__ag_ensure_metrics_pill_fn=()=>document.getElementById('ag-live-metrics-pill');
-window.__ag_render_metrics=function(payload){window.__ag_last_metrics=payload;const pill=document.getElementById('ag-live-metrics-pill'),txt=document.getElementById('ag-live-metrics-text');if(!pill)return;if(typeof window.__agyStudioMetricsRenderer==='function'){window.__agyStudioMetricsRenderer(payload,pill,txt,Boolean(payload&&payload.hasData));return;}if(payload&&payload.hasData){pill.style.display='';if(txt&&F.speedText)txt.textContent=F.speedText;}else{pill.style.display='none';}};
 window.__agRequestMetrics=()=>{};
-let prefs=JSON.parse(JSON.stringify(F.studioPrefs));
+let prefs=structuredClone(F.studioPrefs);
 let customWallpaperDataUrl='';
-let opusState=JSON.parse(JSON.stringify(F.opusStatus));
-let compactState=JSON.parse(JSON.stringify(F.compactStatus));
-let anchorsState=JSON.parse(JSON.stringify(F.anchorsStatus));
-let guidelinesState=JSON.parse(JSON.stringify(F.guidelinesData));
+let opusState=structuredClone(F.opusStatus);
+let compactState=structuredClone(F.compactStatus);
+let anchorsState=structuredClone(F.anchorsStatus);
+let guidelinesState=structuredClone(F.guidelinesData);
 let updateJob={inProgress:false};
 let updateLastCheck=null;
 let aiSuggState={enabled:true,autoRefresh:true,model:'gemini-3.8-flash',baseUrl:'https://generativelanguage.googleapis.com',hasApiKey:true,apiKeySource:'config',apiKeyMask:'AIza...fake'};
@@ -885,8 +522,6 @@ let remoteState={
   ]
 };
 let convWorktreeBindings=F.profile==='empty'&&!F.verifyLand?{}:{[F.cid]:{cid:F.cid,repoRoot:F.primaryDir,worktreePath:F.primaryWt,branch:F.activeBranch,source:'manual'}};
-const missionStore=F.missionFixture?{[F.cid]:JSON.parse(JSON.stringify(F.missionFixture))}:{};
-window.__e2eMissionStore=missionStore;
 
 window.ctx={boot:{platform:F.platform},studioPrefs:prefs,modules:{...prefs.uiModules},config:{modules:{...prefs.uiModules},cjkFontScale:'95'},onCleanup(fn){if(typeof fn==='function')window.__e2eCleanups.push(fn);}};
 const ovBtn=document.querySelector('button[data-testid="toggle-overview-panel"]'),ovPanel=document.querySelector('[data-testid="overview-panel"]'),ovHost=document.querySelector('[data-testid="overview-panel-host"]');
@@ -909,21 +544,14 @@ if(ovHost)bind(ovHost,{memoizedProps:{value:{breakpoint:F.overview?'large':'smal
 
 const modelBtn=document.querySelector('button[data-testid="model-selector-trigger"]');
 if(modelBtn){
+  const variants=(name,id,levels)=>levels.map(level=>({label:name+' ('+level+')',modelId:id+'-'+level.toLowerCase()}));
   const modelOptions=[
-    {label:'Gemini 4 Neon (Low)',modelId:'gemini-4-neon-low'},
-    {label:'Gemini 4 Neon (Medium)',modelId:'gemini-4-neon-medium'},
-    {label:'Gemini 4 Neon (High)',modelId:'gemini-4-neon-high'},
-    {label:'Gemini 4 Neon (XHigh)',modelId:'gemini-4-neon-xhigh'},
-    {label:'Claude Opus 5.5 (Medium)',modelId:'claude-opus-5-5-medium'},
-    {label:'Claude Opus 5.5 (High)',modelId:'claude-opus-5-5-high'},
-    {label:'Gemini 4 Carbon (High)',modelId:'gemini-4-carbon-high'},
-    {label:'Gemini 4 Hydrogen (High)',modelId:'gemini-4-hydrogen-high'},
+    ...variants('Gemini 4 Neon','gemini-4-neon',['Low','Medium','High','XHigh']),
+    ...variants('Claude Opus 5.5','claude-opus-5-5',['Medium','High']),
+    ...variants('Gemini 4 Carbon','gemini-4-carbon',['High']),...variants('Gemini 4 Hydrogen','gemini-4-hydrogen',['High'])
   ];
   const modelSelector={
-    placement:'footer',
-    conversationId:F.cid,
-    selectedModel:modelOptions[2],
-    modelOptions,
+    placement:'footer',conversationId:F.cid,selectedModel:modelOptions[2],modelOptions,
     setSelectedModel(opt){
       if(!opt||!opt.label)return;
       const found=modelOptions.find((m)=>m.label===opt.label)||opt;
@@ -935,42 +563,21 @@ if(modelBtn){
 }
 
 const revBtn=document.querySelector('button[data-testid="revert-button"]');
-if(revBtn){let convOnly=false;bind(revBtn,{memoizedProps:{cascadeId:F.cid,userStepIndex:1,items:[{chunk:{case:'text',value:F.lang==='zh'?'请对 AGY Studio 桌面端注入 UI 执行并行真 Chrome 布局、对比度与层级巡检。':'Run a parallel real-Chrome UI audit for layout, contrast, and z-index stacking.'}}],revertState:{canRevert:true,revertPreviewState:{conversationOnlyRevertEnabled:true,get conversationOnly(){return convOnly;},setConversationOnly(v){convOnly=Boolean(v);},revert:async()=>true}}},dependencies:{firstContext:{memoizedValue:{stepHandler:{getRevertPreviews:async()=>[{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/overview-usage.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/studio-settings.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/modules/autonomy-pill.mjs'}],revertToIndex:async()=>true},inputBoxRef:{current:{lexicalRef:{current:{getRootElement:()=>document.querySelector('[data-lexical-editor="true"]')}},getMediaAttachments:()=>[],submit:()=>{}}}},next:null}},return:fiber});}
+if(revBtn){let convOnly=false;bind(revBtn,{memoizedProps:{cascadeId:F.cid,userStepIndex:1,items:[{chunk:{case:'text',value:F.lang==='zh'?'请对 AGY Studio 桌面端注入 UI 执行并行真 Chrome 布局、对比度与层级巡检。':'Run a parallel real-Chrome UI audit for layout, contrast, and z-index stacking.'}}],revertState:{canRevert:true,revertPreviewState:{conversationOnlyRevertEnabled:true,get conversationOnly(){return convOnly;},setConversationOnly(v){convOnly=Boolean(v);},revert:async()=>true}}},dependencies:{firstContext:{memoizedValue:{stepHandler:{getRevertPreviews:async()=>[{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/overview-usage.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/studio-settings.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/desktop/modules/autonomy-pill.mjs'}],revertToIndex:async()=>true},inputBoxRef:{current:{lexicalRef:{current:{getRootElement:()=>document.querySelector('[data-lexical-editor="true"]')}},getMediaAttachments:()=>[],submit:()=>{}}}},next:null}},return:fiber});}
 
-function buildVersionInfo(){
-  return{
-    ok:true,
-    local:{version:'2.6.0',channel:'stable',releaseTag:'v2.6.0',shortSha:'a1b2c3d'},
-    eligibility:{canSelfUpdate:true},
-    releasePageUrl:'https://github.com/LiWithDream/agy-studio/releases/tag/v2.7.0',
-    manualCommand:'curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | sh',
-    status:updateJob,
-    lastCheck:updateLastCheck,
-  };
-}
-
+const versionInfo={
+  ok:true,local:{version:'2.6.0',channel:'stable',releaseTag:'v2.6.0',shortSha:'a1b2c3d'},eligibility:{canSelfUpdate:true},
+  releasePageUrl:'https://github.com/LiWithDream/agy-studio/releases/tag/v2.7.0',
+  manualCommand:'curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | sh',
+};
 window.__agProjectCall=async function(rawAction,payload={}){
   const action=LEGACY[rawAction]||rawAction;rpcLog.push({action,payload,ts:Date.now()});
   switch(action){
     case 'studio.appearance.get':{
-      if(payload?.includeAllPresets){
-        return{
-          ok:true,
-          hasCustom:Boolean(customWallpaperDataUrl),
-          customDataUrl:customWallpaperDataUrl||'',
-          presets:Object.entries(WP_PRESETS).map(([id,dataUrl])=>({id,dataUrl})),
-        };
-      }
-      const id=String(payload?.id||'').trim();
-      if(id==='custom'){
-        return customWallpaperDataUrl
-          ?{ok:true,id:'custom',hasCustom:true,dataUrl:customWallpaperDataUrl}
-          :{ok:false,found:false,hasCustom:false,error:'wallpaper_not_found'};
-      }
-      if(WP_PRESETS[id]){
-        return{ok:true,id,hasCustom:Boolean(customWallpaperDataUrl),dataUrl:WP_PRESETS[id]};
-      }
-      return{ok:false,found:false,hasCustom:Boolean(customWallpaperDataUrl),error:'wallpaper_not_found'};
+      const hasCustom=Boolean(customWallpaperDataUrl);
+      if(payload?.includeAllPresets)return{ok:true,hasCustom,customDataUrl:customWallpaperDataUrl||'',presets:Object.entries(WP_PRESETS).map(([id,dataUrl])=>({id,dataUrl}))};
+      const id=String(payload?.id||'').trim(),dataUrl=id==='custom'?customWallpaperDataUrl:WP_PRESETS[id];
+      return dataUrl?{ok:true,id,hasCustom,dataUrl}:{ok:false,found:false,hasCustom,error:'wallpaper_not_found'};
     }
     case 'studio.appearance.upload':{
       const url=typeof payload?.dataUrl==='string'&&payload.dataUrl?payload.dataUrl:WP_PRESETS['wp-01'];
@@ -982,21 +589,19 @@ window.__agProjectCall=async function(rawAction,payload={}){
       return{ok:true,hasCustom:false};
     }
     case 'studio.usage.get':return{ok:true,generatedAt:new Date().toISOString(),globalTotalTokens:F.globalTotalTokens,days:F.usageDays,undated:{requests:0,uncached:0,cacheRead:0,cacheWrite:0,output:0},byChat:F.byChat,byProject:Object.fromEntries(F.projects.map((p,i)=>[p.id,{totalTokens:Math.max(150000,Math.round(F.globalTotalTokens/(i+2))),requests:24+i*5}]))};
-    case 'maintenance.digest.get':case 'maintenance.digest.refresh':return JSON.parse(JSON.stringify(F.digestData));
-    case 'maintenance.digest.snooze':case 'maintenance.item.dismiss':case 'maintenance.conversations.archive':case 'maintenance.conversations.unarchive':case 'maintenance.worktree.remove':case 'maintenance.receipt.record':return{ok:true};
-    case 'opus.status.get':return JSON.parse(JSON.stringify(opusState));
+    case 'opus.status.get':return structuredClone(opusState);
     case 'opus.proposal.dismiss':opusState={...opusState,proposal:null};return{ok:true,matched:true};
     case 'opus.handoff.build':return{ok:true,swarmPrompt:'/swarm review current worktree diff'};
     case 'opus.boostHandoff.build':return{ok:true,brief:'Investigate persistent test failure in UI E2E scenario.'};
     case 'opus.plugin.sync':case 'opus.quota.save':case 'fleet.plugin.sync':return{ok:true};
-    case 'compact.status.get':return JSON.parse(JSON.stringify(compactState));
+    case 'compact.status.get':return structuredClone(compactState);
     case 'compact.request.claim':return{ok:true,matched:Boolean(compactState.request),claimToken:'e2e-claim-1'};
     case 'compact.request.commit':case 'compact.request.dismiss':compactState={ok:true,request:null};return{ok:true,matched:true};
     case 'compact.request.release':case 'compact.plugin.sync':return{ok:true,matched:true};
-    case 'anchors.status.get':return JSON.parse(JSON.stringify(anchorsState));
+    case 'anchors.status.get':return structuredClone(anchorsState);
     case 'anchors.handoff.create':return{ok:true,mode:'created',handoffPrompt:'# Milestone Handoff',newConversationId:'22222222-3333-4444-5555-666666666666',fallbackTitle:'UI E2E Milestone Continuation'};
     case 'anchors.plugin.sync':case 'anchors.retiredFiles.cleanup':return{ok:true};
-    case 'studio.guidelines.get':return JSON.parse(JSON.stringify(guidelinesState));
+    case 'studio.guidelines.get':return structuredClone(guidelinesState);
     case 'studio.guidelines.save':case 'studio.guidelines.dismiss':{
       const pid=String(payload?.proposalId||'');
       if(pid){
@@ -1015,14 +620,14 @@ window.__agProjectCall=async function(rawAction,payload={}){
       return{ok:true};
     }
     case 'studio.fastIo.sync':return{ok:true,installed:payload?.enabled!==false};
-    case 'conversation.resumeState.get':return JSON.parse(JSON.stringify(F.resumeState));
+    case 'conversation.resumeState.get':return structuredClone(F.resumeState);
     case 'conversation.backgroundTasks.get':return{ok:true,tasks:[]};
     case 'conversation.subagentMetrics.get':{const stale=payload?.cascadeId==='sub-5';return{ok:true,hasData:true,modelName:'Claude Opus 5.5',effort:'High',contextTokens:128000,maxContextTokens:200000,pct:64,tps:38,ttft:1.4,llmRunning:!stale,running:true,activeBgCount:2,state:stale?'stale':'running',bgTasks:[{toolName:'run_command',detail:'npm run test:invariants',elapsedMs:95000,silentMs:stale?240000:12000,effectiveStaleMs:180000,isStale:stale}]};}
-    case 'git.worktreeBindings.get':return{ok:true,entries:JSON.parse(JSON.stringify(convWorktreeBindings))};
+    case 'git.worktreeBindings.get':return{ok:true,entries:structuredClone(convWorktreeBindings)};
     case 'git.worktreeBinding.set':if(payload?.cid)convWorktreeBindings[payload.cid]={...payload};return{ok:true,entries:convWorktreeBindings};
     case 'git.worktree.list':return{ok:true,mainDirPath:F.primaryDir,worktrees:F.worktrees};
-    case 'git.landingStatus.get':return JSON.parse(JSON.stringify(F.landingStatus));
-    case 'git.policy.get':return{ok:true,...JSON.parse(JSON.stringify(gitPolicyState))};
+    case 'git.landingStatus.get':return structuredClone(F.landingStatus);
+    case 'git.policy.get':return{ok:true,...structuredClone(gitPolicyState)};
     case 'git.policy.set':{
       if(payload?.defaultMode)gitPolicyState.policy.defaultMode=payload.defaultMode;
       if(typeof payload?.blockForcePushProtected==='boolean')gitPolicyState.policy.blockForcePushProtected=payload.blockForcePushProtected;
@@ -1037,7 +642,7 @@ window.__agProjectCall=async function(rawAction,payload={}){
         });
       }
       if(payload?.pruneStale)gitPolicyState.staleProjects=[];
-      return{ok:true,...JSON.parse(JSON.stringify(gitPolicyState))};
+      return{ok:true,...structuredClone(gitPolicyState)};
     }
     case 'git.plugin.sync':return{ok:true,guardActive:true};
     case 'project.workspace.read':return{ok:true,dirPath:payload?.dirPath||F.primaryDir,mainDirPath:F.primaryDir,activeWorktreePath:F.primaryWt,branch:F.activeBranch,remoteUrl:'https://github.com/LiWithDream/agy-studio',remoteLabel:'LiWithDream/agy-studio',worktrees:F.worktrees,workflowPolicy:{mode:'protect-main',gitState:'ready',localGuardrailActive:true},git:{branch:F.activeBranch,ahead:3,dirtyCount:2,recentCommits:[{hash:'a1b2c3d',subject:'feat(ui-e2e): add parallel real-Chrome desktop harness',author:'Dev',age:'2h ago'},{hash:'d4e5f6a',subject:'fix(overview): align usage bar legend colors',author:'Dev',age:'1d ago'}]}};
@@ -1073,27 +678,19 @@ window.__agProjectCall=async function(rawAction,payload={}){
       }
       return{ok:true,prefs};
     }
-    case 'studio.version.get':case 'studio.update.get':return buildVersionInfo();
+    case 'studio.version.get':case 'studio.update.get':return {...structuredClone(versionInfo),status:updateJob,lastCheck:updateLastCheck};
     case 'studio.update.check':{
-      updateLastCheck={
-        ok:true,
-        local:{version:'2.6.0',channel:'stable',releaseTag:'v2.6.0',shortSha:'a1b2c3d'},
-        eligibility:{canSelfUpdate:true},
-        releasePageUrl:'https://github.com/LiWithDream/agy-studio/releases/tag/v2.7.0',
-        manualCommand:'curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | sh',
-        check:{
-          updateAvailable:true,channel:'stable',latestVersion:'2.7.0',latestTag:'v2.7.0',
-          releasePageUrl:'https://github.com/LiWithDream/agy-studio/releases/tag/v2.7.0',
-          notes:['Desktop Appearance Studio v2 True Glass','Expanded 40-scenario real-Chrome UI E2E coverage'],
-        },
-      };
-      return JSON.parse(JSON.stringify(updateLastCheck));
+      updateLastCheck={...structuredClone(versionInfo),check:{
+        updateAvailable:true,channel:'stable',latestVersion:'2.7.0',latestTag:'v2.7.0',releasePageUrl:versionInfo.releasePageUrl,
+        notes:['Desktop Appearance Studio v2 True Glass','Expanded 40-scenario real-Chrome UI E2E coverage'],
+      }};
+      return structuredClone(updateLastCheck);
     }
     case 'studio.update.start':{
       updateJob={inProgress:true,phase:'downloading',toVersion:'2.7.0'};
       return{ok:true,started:true,status:updateJob};
     }
-    case 'codex.status':return{ok:true,...JSON.parse(JSON.stringify(codexState))};
+    case 'codex.status':return{ok:true,...structuredClone(codexState)};
     case 'codex.config.save':{
       const ch={...codexState.channel};
       if(payload?.authMode)ch.authMode=payload.authMode;
@@ -1103,18 +700,18 @@ window.__agProjectCall=async function(rawAction,payload={}){
       if(payload?.apiKey)ch.hasApiKeyCredential=true;
       const isRelay=ch.authMode==='api_key'&&Boolean(ch.baseUrl);
       codexState={...codexState,channel:ch,isThirdPartyRelay:isRelay,provider:isRelay?'custom_relay':'openai'};
-      return{ok:true,status:JSON.parse(JSON.stringify(codexState))};
+      return{ok:true,status:structuredClone(codexState)};
     }
-    case 'codex.login.start':return{ok:true,loginUrl:'https://auth.openai.com/e2e-mock-oauth',status:JSON.parse(JSON.stringify(codexState))};
+    case 'codex.login.start':return{ok:true,loginUrl:'https://auth.openai.com/e2e-mock-oauth',status:structuredClone(codexState)};
     case 'codex.plugin.sync':return{ok:true};
-    case 'remote.status.get':return{ok:true,...JSON.parse(JSON.stringify(remoteState))};
+    case 'remote.status.get':return{ok:true,...structuredClone(remoteState)};
     case 'remote.config.save':{
       remoteState={
         ...remoteState,
         config:{...remoteState.config,...(payload&&typeof payload==='object'?payload:{})},
         gateway:{...remoteState.gateway,running:payload?.enabled!==undefined?Boolean(payload.enabled):remoteState.config.enabled,port:Number(payload?.port||remoteState.config.port||18791)},
       };
-      return{ok:true,...JSON.parse(JSON.stringify(remoteState))};
+      return{ok:true,...structuredClone(remoteState)};
     }
     case 'remote.pairing.create':return{
       ok:true,
@@ -1127,102 +724,14 @@ window.__agProjectCall=async function(rawAction,payload={}){
       remoteState.devices=remoteState.devices.filter((d)=>d.deviceId!==payload?.deviceId);
       remoteState.activeDeviceCount=remoteState.devices.length;
       remoteState.revokedDeviceCount=(remoteState.revokedDeviceCount||0)+1;
-      return{ok:true,...JSON.parse(JSON.stringify(remoteState))};
+      return{ok:true,...structuredClone(remoteState)};
     }
     case 'remote.deviceRole.update':{
       remoteState.devices=remoteState.devices.map((d)=>d.deviceId===payload?.deviceId?{...d,role:payload.role}:d);
-      return{ok:true,...JSON.parse(JSON.stringify(remoteState))};
+      return{ok:true,...structuredClone(remoteState)};
     }
     case 'remote.diagnostics.run':return{ok:true,items:[]};
     case 'studio.overview.get':return{ok:true,workspace:{dirPath:F.primaryDir,worktreePath:F.profile==='empty'?F.primaryDir:F.primaryWt,isWorktree:F.profile!=='empty',name:'AGY Studio',git:{branch:F.activeBranch,added:42,deleted:9,changedFiles:2}},rules:[],skills:{total:0,userCount:0,items:[]},agents:{total:0,items:[]},connectors:[]};
-    case 'mission.status.get':{
-      const mCid=String(payload?.cid||F.cid).trim();
-      const rec=missionStore[mCid]||null;
-      return{ok:true,cid:mCid,mission:rec?JSON.parse(JSON.stringify(rec)):null};
-    }
-    case 'mission.contract.propose':{
-      const mCid=String(payload?.cid||F.cid).trim(),prev=missionStore[mCid]||null;
-      if(prev&&['ARMED','RUNNING','RESTING','PAUSED'].includes(prev.state))return{ok:false,code:'mission_already_active',error:'mission_already_active'};
-      const next={...(prev||{}),cid:mCid,revision:(prev?.revision||0)+1,state:'PROPOSED',goal:String(payload?.goal??''),verifyCommand:String(payload?.verifyCommand??''),worktreePath:String(payload?.worktreePath||F.primaryDir||''),ownedFiles:Array.isArray(payload?.ownedFiles)?payload.ownedFiles:[],readOnlyTestPaths:Array.isArray(payload?.readOnlyTestPaths)?payload.readOnlyTestPaths:[],engine:payload?.engine==='host'?'host':'codex',maxSprints:Math.max(1,Math.min(6,Math.round(Number(payload?.maxSprints))||4)),maxSprintTokens:Math.max(10000,Math.min(8000000,Math.round(Number(payload?.maxSprintTokens))||1500000)),baseline:payload?.baseline||{tier:'red',exitCode:1,passCount:0,failCount:1,totalTests:1},contextPacket:payload?.contextPacket||null,currentSprint:0,queuedSteers:[],ledger:[]};
-      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.proposal.dismiss':{
-      const mCid=String(payload?.cid||F.cid).trim(),cur=missionStore[mCid];
-      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      if(payload?.expectedRevision!==undefined&&Number(payload.expectedRevision)!==Number(cur.revision))return{ok:false,code:'revision_mismatch',error:'revision_mismatch'};
-      const next={...cur,revision:(cur.revision||0)+1,state:'DISMISSED'};
-      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.contract.draft':{
-      const mCid=String(payload?.cid||F.cid).trim();
-      const prev=missionStore[mCid]||null;
-      const engine=payload?.engine==='codex'?'codex':'host';
-      const next={
-        ...(prev||{}),
-        cid:mCid,
-        revision:(prev?.revision||0)+1,
-        state:'DRAFTED',
-        goal:String(payload?.goal??prev?.goal??''),
-        verifyCommand:String(payload?.verifyCommand??prev?.verifyCommand??''),
-        worktreePath:String(payload?.worktreePath||prev?.worktreePath||F.primaryWt||''),
-        ownedFiles:Array.isArray(payload?.ownedFiles)?payload.ownedFiles:(prev?.ownedFiles||[]),
-        readOnlyTestPaths:Array.isArray(payload?.readOnlyTestPaths)?payload.readOnlyTestPaths:(prev?.readOnlyTestPaths||[]),
-        maxSprints:Math.max(1,Math.min(6,Math.round(Number(payload?.maxSprints))||4)),
-        engine,
-        allowPersistent:engine==='codex'&&Boolean(payload?.allowPersistent),
-        maxSprintTokens:Math.max(10000,Math.min(8000000,Math.round(Number(payload?.maxSprintTokens))||1500000)),
-        currentSprint:0,
-        tripReason:'',
-        pauseReason:'',
-        queuedSteers:[],
-        ledger:prev?.ledger||[],
-      };
-      missionStore[mCid]=next;
-      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.contract.arm':{
-      const mCid=String(payload?.cid||F.cid).trim(),cur=missionStore[mCid];
-      if(prefs?.autonomyProfile==='solo')return{ok:false,code:'solo_profile_blocked',error:'solo_profile_blocked'};
-      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      if(payload?.expectedRevision!==undefined&&Number(payload.expectedRevision)!==Number(cur.revision))return{ok:false,code:'revision_mismatch',error:'revision_mismatch'};
-      if(cur.baseline?.tier==='zero_tests')return{ok:false,code:'baseline_zero_tests',error:'baseline_zero_tests'};
-      if(cur.baseline?.tier==='already_green'&&payload?.confirmAlreadyGreen!==true)return{ok:false,code:'baseline_already_green',error:'baseline_already_green'};
-      const maxSprints=cur.baseline?.tier==='already_green'?Math.min(Number(cur.maxSprints)||4,2):cur.maxSprints;
-      const next={...cur,maxSprints,revision:(cur.revision||0)+1,state:'ARMED',worktreePath:cur.autoProvisionWorktree?F.primaryWt:cur.worktreePath,tripReason:'',pauseReason:''};
-      missionStore[mCid]=next;return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.control.pause':{
-      const mCid=String(payload?.cid||F.cid).trim();
-      const cur=missionStore[mCid];
-      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      const resume=Boolean(payload?.resume);
-      const next={...cur,revision:(cur.revision||0)+1,state:resume?'RUNNING':'PAUSED',pauseReason:resume?'':'manual_pause'};
-      missionStore[mCid]=next;
-      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.control.kill':{
-      const mCid=String(payload?.cid||F.cid).trim();
-      const cur=missionStore[mCid];
-      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      const next={...cur,revision:(cur.revision||0)+1,state:'KILLED',liveUsage:cur.liveUsage?{...cur.liveUsage,activeTurnId:''}:undefined};
-      missionStore[mCid]=next;
-      return{ok:true,cid:mCid,mission:JSON.parse(JSON.stringify(next))};
-    }
-    case 'mission.control.steer':{
-      const mCid=String(payload?.cid||F.cid).trim();
-      const cur=missionStore[mCid];
-      if(!cur)return{ok:false,code:'mission_not_found',error:'mission_not_found'};
-      const text=String(payload?.text||'').trim();
-      const deliveredLive=Boolean(cur.engine==='codex'&&cur.liveUsage?.activeTurnId);
-      const next={
-        ...cur,
-        revision:(cur.revision||0)+1,
-        queuedSteers:deliveredLive?(cur.queuedSteers||[]):[...(cur.queuedSteers||[]),text],
-        lastSteerText:text,
-      };
-      missionStore[mCid]=next;
-      return{ok:true,cid:mCid,deliveredLive,mission:JSON.parse(JSON.stringify(next))};
-    }
     default:return{ok:true};
   }
 };
@@ -1230,88 +739,45 @@ window.__e2eHarnessView=VIEW;window.__e2eHarnessFixture=F;
 })();`;
 }
 
-function renderHarnessHtml({
-  platform,
-  theme,
-  lang,
-  profile,
-  view,
-  subagents,
-  overview = true,
-  cid,
-  wallpaper = 'none',
-  accent = 'default',
-  radius = 'default',
-  opacity = 35,
-  blur = 8,
-  dim = 35,
-  browserHole = false,
-  opusGate = '',
-  autoCompact = '',
-  resumeBanner = false,
-  verifyLand = '',
-  mission = '',
-  narrowSplit = false,
-  themeAttr = 'both',
-  ruleProposal = false,
-  memoryNote = false,
-}) {
-  const isDark = theme === 'dark';
-  const isWin = platform === 'win32';
-  const f = buildProfileFixture({
-    profile, platform, lang, cid, subagents, overview,
-    wallpaper, accent, radius, opacity, blur, dim,
-    browserHole, opusGate, autoCompact, resumeBanner, verifyLand, mission, narrowSplit, themeAttr,
-    ruleProposal, memoryNote,
-  });
+function renderHarnessHtml(options) {
+  const { platform, theme, lang, profile, view, subagents, overview, browserHole, narrowSplit, themeAttr } = options;
+  const isDark = theme === 'dark', isWin = platform === 'win32', f = buildProfileFixture(options);
+  const localize = (zh, en) => lang === 'zh' ? zh : en;
   const sidebarW = isWin ? 256 : 260;
-
   const pinnedRowsHtml = f.pinnedIds
     .map((pid, idx) => {
       const title = f.summaries[pid]?.annotations?.title || f.summaries[pid]?.summary || pid;
       return `<div data-index="${idx + 1}"><div data-testid="conversation-row-sidebar" data-cascade-id="${escHtml(pid)}" data-pinned="true"${idx === 0 ? ' data-selected="true"' : ''} class="host-sb-row"><a href="/c/${escHtml(pid)}" aria-label="${escHtml(title)}" class="host-sb-link"><div class="flex-col min-w-0 flex-1"><span class="truncate">${escHtml(title)}</span></div></a><span class="agy-row-shortcut-badge">⌘${idx + 1}</span></div></div>`;
     })
     .join('');
-
-  const nativeProjHtml = f.projects
-    .slice(0, 4)
+  const nativeProjHtml = f.projects.slice(0, 4)
     .map((p, idx) => `<div data-index="${10 + idx}" data-sidebar-section-drop-id="${escHtml(p.id)}"><div class="group/header relative"><button type="button" data-testid="project-header" data-project-label="${escHtml(p.name)}" aria-expanded="true" class="flex w-full bg-sidebar host-proj-hdr">${escHtml(p.name)}</button></div></div>`)
     .join('');
-
   const stepPlanHtml = f.metrics.latestStepPlan
     ? `<div data-testid="step-plan"><ul>${f.metrics.latestStepPlan.items.map((it) => `<li data-testid="step-plan-item" data-status="${escHtml(it.status)}">${escHtml(it.title)}</li>`).join('')}</ul></div>`
     : '';
-
-  const subNodesHtml = f.subChildren
-    .slice(0, 5)
+  const subNodesHtml = f.subChildren.slice(0, 5)
     .map((ch) => `<button type="button" data-testid="subagent-node" data-cascade-id="${escHtml(ch.id)}" class="host-sub-node">${escHtml(ch.role || ch.title)}</button>`)
     .join('');
-
   const htmlThemeAttrs =
     isDark
-      ? themeAttr === 'class'
-        ? 'class="dark"'
-        : themeAttr === 'attr'
-          ? 'data-ag-theme-mode="dark"'
-          : 'data-ag-theme-mode="dark" class="dark"'
+      ? themeAttr === 'class' ? 'class="dark"' : themeAttr === 'attr' ? 'data-ag-theme-mode="dark"' : 'data-ag-theme-mode="dark" class="dark"'
       : 'data-ag-theme-mode="light"';
   const bodyThemeClass = isDark && themeAttr !== 'attr' ? 'dark' : '';
   const bodyHoleAttr = browserHole ? ' data-has-browser-hole="true"' : '';
-
   const settingsDialogHtml =
     view === 'settings'
       ? `<div role="dialog" data-split-root="true" class="host-settings-dialog">` +
         `<div data-testid="settings-sidebar">` +
-        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-General" class="host-nav-btn"><span>${lang === 'zh' ? '通用' : 'General'}</span></button></div>` +
-        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-Appearance" class="host-nav-btn bg-sidebar-secondary"><span>${lang === 'zh' ? '外观' : 'Appearance'}</span></button></div>` +
-        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-Models" class="host-nav-btn"><span>${lang === 'zh' ? '模型' : 'Models'}</span></button></div>` +
+        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-General" class="host-nav-btn"><span>${localize('通用', 'General')}</span></button></div>` +
+        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-Appearance" class="host-nav-btn bg-sidebar-secondary"><span>${localize('外观', 'Appearance')}</span></button></div>` +
+        `<div class="relative group/nav-item mx-2"><button type="button" data-testid="settings-nav-item-Models" class="host-nav-btn"><span>${localize('模型', 'Models')}</span></button></div>` +
         `</div>` +
-        `<div class="host-settings-right"><div class="host-settings-right-inner"><div data-testid="native-settings-placeholder"><h3>${lang === 'zh' ? '外观设置' : 'Appearance'}</h3><p>${lang === 'zh' ? '选择左侧 AGY Studio 进入增强设置面板。' : 'Select AGY Studio in the sidebar to open Studio settings.'}</p></div></div></div>` +
+        `<div class="host-settings-right"><div class="host-settings-right-inner"><div data-testid="native-settings-placeholder"><h3>${localize('外观设置', 'Appearance')}</h3><p>${localize('选择左侧 AGY Studio 进入增强设置面板。', 'Select AGY Studio in the sidebar to open Studio settings.')}</p></div></div></div>` +
         `</div>`
       : '';
-
   return `<!DOCTYPE html>
-<html lang="${lang === 'zh' ? 'zh-CN' : 'en'}" ${htmlThemeAttrs} data-ag-ux-lang="${lang}" data-agy-platform="${platform}">
+<html lang="${localize('zh-CN', 'en')}" ${htmlThemeAttrs} data-ag-ux-lang="${lang}" data-agy-platform="${platform}">
 <head>
 <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY Studio Desktop UI Harness (${escHtml(profile)})</title>
@@ -1324,14 +790,14 @@ function renderHarnessHtml({
   <div class="agy-shell host-app-shell${narrowSplit ? ' is-narrow-split' : ''}">
     <div class="host-sb-track"><div class="h-full w-full flex flex-col bg-sidebar host-left-sidebar">
       <div data-testid="sidebar-navigation-items" class="host-nav-group">
-        <button type="button" data-testid="new-conversation-button" class="host-nav-btn">${lang === 'zh' ? '新对话' : 'New chat'}</button>
-        <button type="button" data-testid="automations-button" class="host-nav-btn">${lang === 'zh' ? '自动化' : 'Automations'}</button>
-        <button type="button" data-testid="settings-button" class="host-nav-btn">${lang === 'zh' ? '设置' : 'Settings'}</button>
+        <button type="button" data-testid="new-conversation-button" class="host-nav-btn">${localize('新对话', 'New chat')}</button>
+        <button type="button" data-testid="automations-button" class="host-nav-btn">${localize('自动化', 'Automations')}</button>
+        <button type="button" data-testid="settings-button" class="host-nav-btn">${localize('设置', 'Settings')}</button>
       </div>
       <div class="host-sb-scroll"><div data-testid="conversation-list-sidebar"><div class="host-virtual-list">
-        <div data-index="0" data-testid="section-header" data-title="Pinned" class="bg-sidebar host-sec-hdr"><span data-testid="pinned-section-header">${lang === 'zh' ? '置顶对话' : 'Pinned'}</span></div>
+        <div data-index="0" data-testid="section-header" data-title="Pinned" class="bg-sidebar host-sec-hdr"><span data-testid="pinned-section-header">${localize('置顶对话', 'Pinned')}</span></div>
         ${pinnedRowsHtml}
-        <div data-index="9" data-testid="section-header" data-title="Projects" class="bg-sidebar host-sec-hdr"><span>${lang === 'zh' ? '项目' : 'Projects'}</span><button type="button" data-testid="sidebar-add-project-button">+</button></div>
+        <div data-index="9" data-testid="section-header" data-title="Projects" class="bg-sidebar host-sec-hdr"><span>${localize('项目', 'Projects')}</span><button type="button" data-testid="sidebar-add-project-button">+</button></div>
         ${nativeProjHtml}
       </div></div></div>
     </div></div>
@@ -1342,18 +808,18 @@ function renderHarnessHtml({
           <div class="host-titlebar-left"></div>
           <div data-testid="titlebar-service-announcement-slot"></div>
           <div data-testid="pane-titlebar-toolbar">
-            <button type="button" data-testid="toggle-overview-panel" class="host-tb-btn" aria-pressed="${overview ? 'true' : 'false'}">${lang === 'zh' ? '概览' : 'Overview'}</button>
-            <button type="button" data-testid="toggle-aux-sidebar" class="host-tb-btn" aria-expanded="${subagents ? 'true' : 'false'}">${lang === 'zh' ? '分屏' : 'Aux'}</button>
+            <button type="button" data-testid="toggle-overview-panel" class="host-tb-btn" aria-pressed="${overview ? 'true' : 'false'}">${localize('概览', 'Overview')}</button>
+            <button type="button" data-testid="toggle-aux-sidebar" class="host-tb-btn" aria-expanded="${subagents ? 'true' : 'false'}">${localize('分屏', 'Aux')}</button>
           </div>
         </header>
         <main data-testid="conversation-view">
           <div data-autoscroll-overlay-host="1"><div data-testid="autoscroll-viewport">
             <div data-testid="user-input-step"><div data-testid="user-message-bubble">
-              <div data-testid="user-message-content"><span data-quotable="true">${lang === 'zh' ? '请对 AGY Studio 桌面端注入 UI 执行并行真 Chrome 布局、对比度与层级巡检。' : 'Run a parallel real-Chrome UI audit for layout, contrast, and z-index stacking.'}</span></div>
-              <button type="button" data-testid="revert-button" class="host-revert-btn">${lang === 'zh' ? '撤回编辑' : 'Revert'}</button>
+              <div data-testid="user-message-content"><span data-quotable="true">${localize('请对 AGY Studio 桌面端注入 UI 执行并行真 Chrome 布局、对比度与层级巡检。', 'Run a parallel real-Chrome UI audit for layout, contrast, and z-index stacking.')}</span></div>
+              <button type="button" data-testid="revert-button" class="host-revert-btn">${localize('撤回编辑', 'Revert')}</button>
             </div></div>
             <div data-testid="agent-response">
-              <div data-testid="tool-group-collapsible"><span data-testid="tool-group-elapsed">1.4s</span><span>${lang === 'zh' ? '已检查 20 个样式模块并汇总视觉回归指标。' : 'Audited 20 stylesheets and aggregated visual regression metrics.'}</span></div>
+              <div data-testid="tool-group-collapsible"><span data-testid="tool-group-elapsed">1.4s</span><span>${localize('已检查 20 个样式模块并汇总视觉回归指标。', 'Audited 20 stylesheets and aggregated visual regression metrics.')}</span></div>
               <div data-markdown-root="1"><pre><code>const glassLayer = getComputedStyle(sidebar).backdropFilter;\nassert.strictEqual(nestedSidebar.backdropFilter, 'none');</code></pre></div>
               ${stepPlanHtml}
             </div>
@@ -1372,30 +838,30 @@ function renderHarnessHtml({
                 <div>
                   <button type="button" data-testid="permissions-selector-trigger" class="host-footer-btn">Turbo</button>
                   <button type="button" data-testid="voice-start-button" class="host-footer-btn" aria-label="Voice">Mic</button>
-                  <button type="button" data-testid="input-send-button" class="host-footer-btn" aria-label="Send">${lang === 'zh' ? '发送' : 'Send'}</button>
+                  <button type="button" data-testid="input-send-button" class="host-footer-btn" aria-label="Send">${localize('发送', 'Send')}</button>
                 </div>
               </div>
             </div>
           </div>
         </main>
       </div>
-      ${subagents ? `<aside class="host-aux-pane"><div data-testid="subagent-tab-sidebar">${subNodesHtml}</div><div data-testid="subagent-tab-conversation"><div data-testid="autoscroll-viewport" style="padding:8px;"><div>${lang === 'zh' ? '子代理并行巡检日志输出中…' : 'Subagent worker executing parallel checks…'}</div></div><div data-testid="subagent-tab-composer" data-side-panel-composer="1"><div class="agy-composer-footer"><div><button type="button" class="host-footer-btn" aria-label="Add context">+</button></div><div><button type="button" data-testid="input-send-button" class="host-footer-btn">Send</button></div></div></div></div></aside>` : ''}
+      ${subagents ? `<aside class="host-aux-pane"><div data-testid="subagent-tab-sidebar">${subNodesHtml}</div><div data-testid="subagent-tab-conversation"><div data-testid="autoscroll-viewport" style="padding:8px;"><div>${localize('子代理并行巡检日志输出中…', 'Subagent worker executing parallel checks…')}</div></div><div data-testid="subagent-tab-composer" data-side-panel-composer="1"><div class="agy-composer-footer"><div><button type="button" class="host-footer-btn" aria-label="Add context">+</button></div><div><button type="button" data-testid="input-send-button" class="host-footer-btn">Send</button></div></div></div></div></aside>` : ''}
     </div>
 
     <aside data-testid="overview-panel-host"${overview ? '' : ' style="display:none"'}><div data-testid="overview-panel-host-sibling" class="flex-1 flex flex-col h-full"><div data-testid="overview-panel"${overview ? '' : ' hidden aria-hidden="true"'}>
-      <div class="host-ov-hdr"><span>${lang === 'zh' ? '概览' : 'Overview'}</span><div class="host-ov-hdr-actions"><button type="button" data-testid="overview-panel-customize-trigger" class="host-tb-btn" aria-label="Customize">⋯</button></div></div>
+      <div class="host-ov-hdr"><span>${localize('概览', 'Overview')}</span><div class="host-ov-hdr-actions"><button type="button" data-testid="overview-panel-customize-trigger" class="host-tb-btn" aria-label="Customize">⋯</button></div></div>
       <div class="overflow-y-auto host-ov-scroll"><div class="host-ov-shortcuts">
-        <button type="button" data-testid="overview-panel-row-review" class="host-ov-sc-btn"><span>${lang === 'zh' ? '审查' : 'Review'}</span><span data-testid="overview-panel-row-review-detail"></span></button>
-        <button type="button" data-testid="overview-panel-row-files" class="host-ov-sc-btn">${lang === 'zh' ? '文件' : 'Files'}</button>
+        <button type="button" data-testid="overview-panel-row-review" class="host-ov-sc-btn"><span>${localize('审查', 'Review')}</span><span data-testid="overview-panel-row-review-detail"></span></button>
+        <button type="button" data-testid="overview-panel-row-files" class="host-ov-sc-btn">${localize('文件', 'Files')}</button>
       </div></div>
     </div></div></aside>
   </div>
   ${settingsDialogHtml}
 </div>
 <script>${buildBootstrapScript(f, view)}</script>
-<script src="/bundle/user.js"></script>
-<script src="/bundle/studio.js"></script>
-<script>(function(){if(window.__e2eHarnessView==='projects'){const go=(n=0)=>{if(window.__agClaudeUxBridge?.openProjectById){window.__agClaudeUxBridge.openProjectById(null);return;}if(n<30)setTimeout(()=>go(n+1),30);};setTimeout(()=>go(0),60);}})();</script>
+<script src="/bundle/desktop.js"></script>
+<script>window.__agyStudioDispose = window.__agyStudio?.dispose;</script>
+<script>(function(){if(window.__e2eHarnessView==='projects'){const go=(n=0)=>{if(window.__agyStudio?.openProject){window.__agyStudio.openProject(null);return;}if(n<30)setTimeout(()=>go(n+1),30);};setTimeout(()=>go(0),60);}})();</script>
 </body>
 </html>`;
 }
@@ -1405,81 +871,32 @@ function renderHarnessHtml({
  * @returns {Promise<{ baseUrl: string, close: () => Promise<void> }>}
  */
 export async function startDesktopHarnessServer() {
-  const [{ code: userJs }, { jsBlock: studioJs, cssBlock: studioCss }] = await Promise.all([
-    buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false }),
-    buildStudioBundle({ allowPrebuilt: false }),
-  ]);
+  const { jsBlock: desktopJs, cssBlock: studioCss } = await buildStudioBundle({ allowPrebuilt: false });
   const baseUserCss = stripBlock(fs.readFileSync(path.join(REPO_ROOT, 'user', 'custom.css'), 'utf8'), CSS_BEGIN, CSS_END);
   const combinedCss = `${baseUserCss}\n\n${studioCss}`;
-
   const server = http.createServer((req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const p = reqUrl.pathname;
-    if (p === '/bundle/user.js') {
-      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(userJs);
-      return;
-    }
-    if (p === '/bundle/studio.js') {
-      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(studioJs);
-      return;
-    }
-    if (p === '/bundle/studio.css') {
-      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(combinedCss);
-      return;
-    }
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1'), p = reqUrl.pathname;
+    const js = 'application/javascript; charset=utf-8';
+    if (p === '/bundle/desktop.js') return respond(res, 200, desktopJs, js);
+    if (p === '/bundle/studio.css') return respond(res, 200, combinedCss, 'text/css; charset=utf-8');
     if (p === '/harness' || p === '/') {
-      const sp = reqUrl.searchParams;
-      const accentParam = sp.get('accent') || 'default';
-      const radiusParam = sp.get('radius') || 'default';
-      const themeAttrParam = sp.get('themeAttr') || 'both';
+      const sp = reqUrl.searchParams, accentParam = sp.get('accent') || 'default';
+      const radiusParam = sp.get('radius') || 'default', themeAttrParam = sp.get('themeAttr') || 'both';
       const html = renderHarnessHtml({
-        platform: sp.get('platform') === 'win32' ? 'win32' : 'darwin',
-        theme: sp.get('theme') === 'dark' ? 'dark' : 'light',
-        lang: sp.get('lang') === 'en' ? 'en' : 'zh',
-        profile: sp.get('profile') === 'empty' || sp.get('profile') === 'stress' ? sp.get('profile') : 'normal',
-        view: sp.get('view') === 'projects' || sp.get('view') === 'settings' ? sp.get('view') : 'chat',
-        subagents: sp.get('subagents') === '1',
-        overview: sp.get('overview') !== '0',
-        cid: sp.get('cid') || DEFAULT_CID,
-        wallpaper: resolveWallpaperPref(sp.get('wallpaper')),
-        accent: VALID_ACCENTS.has(accentParam) ? accentParam : 'default',
-        radius: VALID_RADII.has(radiusParam) ? radiusParam : 'default',
-        opacity: clampOptInt(sp.get('opacity'), 0, 100, 35),
-        blur: clampOptInt(sp.get('blur'), 0, 32, 8),
-        dim: clampOptInt(sp.get('dim'), 0, 85, 35),
-        browserHole: sp.get('browserHole') === '1',
-        opusGate: sp.get('opusGate') || '',
-        autoCompact: sp.get('autoCompact') || '',
-        resumeBanner: sp.get('resumeBanner') === '1',
-        verifyLand: sp.get('verifyLand') || '',
-        mission: ['running', 'codex', 'tripped', 'drafted', 'proposed', 'proposed_zero_tests', 'proposed_already_green'].includes(sp.get('mission') || '') ? sp.get('mission') : '',
-        narrowSplit: sp.get('narrowSplit') === '1',
-        themeAttr: themeAttrParam === 'class' || themeAttrParam === 'attr' ? themeAttrParam : 'both',
-        ruleProposal: sp.get('ruleProposal') === '1',
-        memoryNote: sp.get('memoryNote') === '1',
+        platform: sp.get('platform') === 'win32' ? 'win32' : 'darwin', ...themeLocale(sp.get('theme'), sp.get('lang')), profile: fixtureProfile(sp.get('profile')),
+        view: sp.get('view') === 'projects' || sp.get('view') === 'settings' ? sp.get('view') : 'chat', subagents: sp.get('subagents') === '1',
+        overview: sp.get('overview') !== '0', cid: sp.get('cid') || DEFAULT_CID, wallpaper: resolveWallpaperPref(sp.get('wallpaper')),
+        accent: VALID_ACCENTS.has(accentParam) ? accentParam : 'default', radius: VALID_RADII.has(radiusParam) ? radiusParam : 'default',
+        opacity: clampOptInt(sp.get('opacity'), 0, 100, 35), blur: clampOptInt(sp.get('blur'), 0, 32, 8),
+        dim: clampOptInt(sp.get('dim'), 0, 85, 35), browserHole: sp.get('browserHole') === '1', opusGate: sp.get('opusGate') || '',
+        autoCompact: sp.get('autoCompact') || '', resumeBanner: sp.get('resumeBanner') === '1', verifyLand: sp.get('verifyLand') || '',
+        narrowSplit: sp.get('narrowSplit') === '1', themeAttr: themeAttrParam === 'class' || themeAttrParam === 'attr' ? themeAttrParam : 'both',
+        ruleProposal: sp.get('ruleProposal') === '1', memoryNote: sp.get('memoryNote') === '1',
       });
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(html);
-      return;
+      return respond(res, 200, html, 'text/html; charset=utf-8');
     }
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    respond(res, 404, 'Not found');
   });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-
-  const addr = server.address();
-  return {
-    baseUrl: `http://127.0.0.1:${addr.port}`,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
-  };
+  const { baseUrl, close } = await listenLocal(server);
+  return { baseUrl, close };
 }

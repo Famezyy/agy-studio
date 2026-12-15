@@ -54,8 +54,7 @@ function readDoc(file) {
 }
 
 function snapshot(paths, file, text, now) {
-  const dir = path.join(paths.stateDir, 'rule-snapshots');
-  const prefix = path.basename(file) + '-';
+  const dir = path.join(paths.stateDir, 'rule-snapshots'), prefix = path.basename(file) + '-';
   writeAtomicText(path.join(dir, prefix + now + '.md'), text, { mode: 0o600 });
   const backups = fs.readdirSync(dir).filter(name =>
     name.startsWith(prefix) && /^\d+\.md$/.test(name.slice(prefix.length))
@@ -73,9 +72,7 @@ function missingRule(before, after, root, target, mainRoot = root) {
   const removed = before.split(/\r?\n/).filter(line => !retained.has(line) && (whyPin.test(line) || negative.test(line)));
   if (!removed.length) return;
   const siblings = [...new Set([
-    path.join(root, 'AGENTS.md'),
-    path.join(root, 'GEMINI.md'),
-    ...ruleFiles(root, mainRoot),
+    path.join(root, 'AGENTS.md'), path.join(root, 'GEMINI.md'), ...ruleFiles(root, mainRoot),
     ...ruleFiles(mainRoot, mainRoot),
   ])];
   const tree = [
@@ -84,11 +81,9 @@ function missingRule(before, after, root, target, mainRoot = root) {
       .filter(file => (isInsideDirPath(file, root) || isInsideDirPath(file, mainRoot)) && normalizeRelCompare(file, target) !== '')
       .map(readDoc),
   ].join('\n');
-  const normalized = core(tree);
-  const tags = new Set(tree.replace(/<!--|-->/g, ' ').split(/[\s,]+/));
+  const normalized = core(tree), tags = new Set(tree.replace(/<!--|-->/g, ' ').split(/[\s,]+/));
   for (const line of removed) {
-    const why = whyPin.exec(line)?.[1]?.trim();
-    const clause = core(line);
+    const why = whyPin.exec(line)?.[1]?.trim(), clause = core(line);
     if (clause && (!why || clause.length >= 24) && normalized.includes(clause)) continue;
     if (why) {
       const tokens = why.split(/[\s,]+/);
@@ -101,8 +96,7 @@ function missingRule(before, after, root, target, mainRoot = root) {
 }
 
 export function evaluateRuleWhyPinGuard(payload, paths, opts = {}) {
-  const allow = { decision: 'allow' };
-  const file = editTarget(payload);
+  const allow = { decision: 'allow' }, file = editTarget(payload);
   if (!file || !isProtectedRuleDocPath(file)) return allow;
   const before = readDoc(file);
   if (before === null) return allow;
@@ -130,8 +124,7 @@ function patterns(text) {
   const result = [];
   let inList = false;
   for (const line of header.split(/\r?\n/)) {
-    const key = /^(?:globs|paths):\s*(.*)$/.exec(line);
-    const item = inList && /^\s*-\s+(.+)$/.exec(line);
+    const key = /^(?:globs|paths):\s*(.*)$/.exec(line), item = inList && /^\s*-\s+(.+)$/.exec(line);
     inList = Boolean(key || item);
     if (!inList) continue;
     const value = (key || item)[1].replace(/^\[(.*)\]$/, '$1');
@@ -144,8 +137,7 @@ function patterns(text) {
 }
 
 export function collectMatchingPathRuleOnEdit(absTarget, state, paths) {
-  const roots = findGitRootsNoSpawn(path.dirname(absTarget));
-  const root = roots?.topLevel;
+  const roots = findGitRootsNoSpawn(path.dirname(absTarget)), root = roots?.topLevel;
   const mainRoot = roots?.mainRoot || root;
   if (!root || !isInsideDirPath(absTarget, root)) return false;
   const relative = path.relative(root, absTarget).replace(/\\/g, '/');

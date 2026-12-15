@@ -201,7 +201,7 @@
   .rc-ov-kpi,.rc-ov-muted{white-space:nowrap}
   .rc-ov-legend{flex-wrap:wrap;row-gap:3px;column-gap:8px;font-size:10.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
   .rc-ov-proj-item{padding:7px 9px;gap:3px}
-  .rc-viewer-backdrop{background:#00000070;backdrop-filter:blur(3px)}
+  .rc-viewer-backdrop{background:#00000070}
   .rc-viewer-sheet{box-shadow:-12px 0 36px #0000003d}
 }
 

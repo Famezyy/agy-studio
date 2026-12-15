@@ -1,18 +1,10 @@
-/**
- * MAGA Remote Gateway — Pure Normalization Functions for Codex Projects, Threads, Turns, Items & Models
- * Zero third-party dependencies (Node >= 22 built-ins only).
- */
 import os from 'node:os';
 import path from 'node:path';
-export {
-  DEFAULT_CODEX_SNAPSHOT_MAX_BYTES, applyCodexSnapshotByteBudget,
-} from './codex-snapshot-budget.mjs';
-import {
-  normalizeSandboxPolicy, inferPermissionMode,
-} from './codex-policy.mjs';
+export { DEFAULT_CODEX_SNAPSHOT_MAX_BYTES, applyCodexSnapshotByteBudget } from './codex-snapshot-budget.mjs';
+import { normalizeSandboxPolicy, inferPermissionMode, cleanAnswers, answerValues } from './codex-policy.mjs';
 export {
   normalizeSandboxMode, normalizeSandboxPolicy, inferPermissionMode, resolvePermissionSpec,
-  buildInboxRpcResponse,
+  buildInboxRpcResponse, cleanAnswers, answerValues, extractPlanAnswerText, formatAsyncQuestionReply,
 } from './codex-policy.mjs';
 
 export const SENSITIVE_GIT_FILE_RE =
@@ -35,26 +27,21 @@ export function isPinnedSection(sectionOrId, pinnedSectionId = CODEX_PINNED_SECT
   return false;
 }
 
-export function toMs(ts) {
-  if (ts === null || ts === undefined || ts === '') return 0;
-  if (typeof ts === 'number') {
-    if (!Number.isFinite(ts) || ts <= 0) return 0;
-    return ts < 1e12 ? Math.round(ts * 1000) : Math.round(ts);
-  }
-  if (typeof ts === 'string') {
-    const trimmed = ts.trim();
-    if (!trimmed) return 0;
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed);
-      if (!Number.isFinite(n) || n <= 0) return 0;
-      return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+export function parseCodexTime(value) {
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return null;
+    if (!/^\d+(?:\.\d+)?$/.test(text)) {
+      const parsed = Date.parse(text);
+      return Number.isFinite(parsed) ? parsed : null;
     }
-    const parsed = Date.parse(trimmed);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    value = Number(text);
   }
-  return 0;
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.round(value < 1e12 ? value * 1000 : value);
 }
-
+export const toMs = value => Math.max(0, parseCodexTime(value) ?? 0);
+export const toCount = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 export function isUncOrDevicePath(rawPath, { platform = process.platform } = {}) {
   const s = String(rawPath || '').trim();
   if (!s) return false;
@@ -64,15 +51,12 @@ export function isUncOrDevicePath(rawPath, { platform = process.platform } = {})
   if (/^file:\/\//i.test(s)) {
     if (/^file:\/\/\/[\\/]*\\|^file:\/\/localhost[\\/]{2}/i.test(s)) return true;
     try {
-      const u = new URL(s);
-      const host = String(u.hostname || '').trim().toLowerCase();
+      const u = new URL(s), host = String(u.hostname || '').trim().toLowerCase();
       if (host && host !== 'localhost') return true;
       const decodedPath = decodeURIComponent(u.pathname || '');
       if (/^\/\\|^\\/.test(decodedPath)) return true;
       if (/^[\\/]{2}/.test(decodedPath) && platform === 'win32') return true;
-    } catch {
-      return true;
-    }
+    } catch { return true; }
   }
   return false;
 }
@@ -89,12 +73,8 @@ export function normalizePathKey(p) {
   const raw = stripWinExtendedPrefix(p);
   if (!raw) return '';
   let norm = raw.replace(/\\/g, '/').replace(/\/+/g, '/');
-  if (norm.length > 1 && norm.endsWith('/') && !/^[A-Za-z]:\/$/.test(norm)) {
-    norm = norm.slice(0, -1);
-  }
-  if (/^[A-Za-z]:/.test(norm) || process.platform === 'win32') {
-    norm = norm.toLowerCase();
-  }
+  if (norm.length > 1 && norm.endsWith('/') && !/^[A-Za-z]:\/$/.test(norm)) norm = norm.slice(0, -1);
+  if (/^[A-Za-z]:/.test(norm) || process.platform === 'win32') norm = norm.toLowerCase();
   return norm;
 }
 
@@ -116,19 +96,12 @@ export function normalizeProject(raw = {}, position = 0) {
   const createdAtMs = toMs(raw.createdAtMs ?? raw.createdAt);
   const updatedAtMs = toMs(raw.updatedAtMs ?? raw.updatedAt) || createdAtMs;
   const recencyAtMs = toMs(raw.recencyAtMs ?? raw.recencyAt) || updatedAtMs || createdAtMs;
-  const id = String(raw.id || '').trim();
-  const fallbackName = rootPath ? path.basename(rootPath.replace(/[\\/]+$/, '')) : '';
+  const id = String(raw.id || '').trim(), fallbackName = rootPath ? path.basename(rootPath.replace(/[\\/]+$/, '')) : '';
   const name = String(raw.name || '').trim() || fallbackName || id || 'Project';
   return {
-    id,
-    name,
-    rootPath,
-    roots,
-    shortPath: formatShortPath(rootPath),
+    id, name, rootPath, roots, shortPath: formatShortPath(rootPath),
     position: typeof raw.position === 'number' && Number.isFinite(raw.position) ? raw.position : position,
-    metadata: raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {},
-    createdAtMs,
-    updatedAtMs,
+    metadata: raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {}, createdAtMs, updatedAtMs,
     recencyAtMs,
   };
 }
@@ -153,9 +126,7 @@ export function matchProjectByCwd(cwd, projectsById = new Map(), projectPathInde
   for (const entry of projectPathIndex) {
     if (!entry || !entry.key) continue;
     const prefix = entry.key.endsWith('/') ? entry.key : `${entry.key}/`;
-    if (cwdKey === entry.key || cwdKey.startsWith(prefix)) {
-      return (entry.project?.id && projectsById.get(entry.project.id)) || entry.project;
-    }
+    if (cwdKey === entry.key || cwdKey.startsWith(prefix)) return (entry.project?.id && projectsById.get(entry.project.id)) || entry.project;
   }
   return null;
 }
@@ -164,9 +135,7 @@ export function normalizeThreadStatus(rawStatus) {
   if (typeof rawStatus === 'string') {
     const s = rawStatus.trim() || 'idle';
     return {
-      status: s,
-      activeFlags: [],
-      isRunning: s === 'running' || s === 'waitingOnUserInput' || s === 'waitingOnApproval',
+      status: s, activeFlags: [], isRunning: s === 'running' || s === 'waitingOnUserInput' || s === 'waitingOnApproval',
       isWaiting: s === 'waitingOnUserInput' || s === 'waitingOnApproval',
     };
   }
@@ -174,9 +143,7 @@ export function normalizeThreadStatus(rawStatus) {
     const t = String(rawStatus.type || '').trim();
     const activeFlags = Array.isArray(rawStatus.activeFlags) ? rawStatus.activeFlags.map(String) : [];
     if (t === 'active') {
-      const status = activeFlags.includes('waitingOnUserInput')
-        ? 'waitingOnUserInput'
-        : activeFlags.includes('waitingOnApproval')
+      const status = activeFlags.includes('waitingOnUserInput') ? 'waitingOnUserInput' : activeFlags.includes('waitingOnApproval')
           ? 'waitingOnApproval'
           : 'running';
       return { status, activeFlags, isRunning: true, isWaiting: status !== 'running' };
@@ -209,66 +176,33 @@ export function normalizeThread(raw = {}, projectsById = new Map(), projectPathI
   const cwdFolderName = cwd ? path.basename(cwd.replace(/[\\/]+$/, '')) : '';
   const projectName = matchedProject?.name || (extras.isProjectless && !projectId ? '' : (cwdFolderName || projectId || '未归类目录'));
   const st = normalizeThreadStatus(extras.statusOverride ?? raw.status);
-  const activeTurnId = extras.activeTurnId != null && String(extras.activeTurnId).trim()
-    ? String(extras.activeTurnId).trim()
-    : null;
+  const activeTurnId = extras.activeTurnId != null && String(extras.activeTurnId).trim() ? String(extras.activeTurnId).trim() : null;
   const effectiveRunning = Boolean(st.isRunning || activeTurnId);
   const createdAtMs = toMs(raw.createdAtMs ?? raw.createdAt);
   const updatedAtMs = toMs(raw.updatedAtMs ?? raw.updatedAt) || createdAtMs;
   const recencyAtMs = toMs(raw.recencyAtMs ?? raw.recencyAt) || updatedAtMs || createdAtMs;
   const title = String(raw.name || '').trim() || firstLine(raw.preview) || firstLine(raw.title) || 'Codex 会话';
-  const rawStepCount = extras.stepCount ?? raw.stepCount;
-  const stepCount = Number.isFinite(Number(rawStepCount)) ? Math.max(0, Math.floor(Number(rawStepCount))) : 0;
-  const rawTurnCount = extras.turnCount ?? raw.turnCount;
-  const turnCount = Number.isFinite(Number(rawTurnCount)) ? Math.max(0, Math.floor(Number(rawTurnCount))) : 0;
+  const stepCount = toCount(extras.stepCount ?? raw.stepCount), turnCount = toCount(extras.turnCount ?? raw.turnCount);
   const approvalPolicy = extras.approvalPolicy ?? raw.approvalPolicy ?? '';
   const sandboxPolicy = normalizeSandboxPolicy(extras.sandboxPolicy ?? raw.sandboxPolicy ?? extras.sandbox ?? raw.sandbox);
   const rawPermMode = typeof (extras.permissionMode ?? raw.permissionMode) === 'string'
     ? String(extras.permissionMode ?? raw.permissionMode).trim()
     : '';
   const permissionMode = rawPermMode || inferPermissionMode(approvalPolicy, sandboxPolicy || extras.sandbox || raw.sandbox || '');
-
   return {
-    id: String(raw.id || ''),
-    provider: 'codex',
-    title,
-    name: raw.name ?? null,
-    preview: String(raw.preview || ''),
-    cwd,
-    shortPath: formatShortPath(cwd),
-    projectId,
-    projectName,
-    status: effectiveRunning ? 'RUNNING' : st.status,
-    rawStatus: raw.status ?? null,
-    activeFlags: st.activeFlags,
-    isRunning: effectiveRunning,
-    turnActive: effectiveRunning,
-    isWaiting: st.isWaiting,
-    isDesktopActive: Boolean(extras.isDesktopActive ?? raw.isDesktopActive),
-    model: raw.model ?? null,
-    modelProvider: raw.modelProvider || 'openai',
-    reasoningEffort: raw.reasoningEffort ?? null,
-    cliVersion: raw.cliVersion || '',
-    ephemeral: Boolean(raw.ephemeral),
-    archived: Boolean(extras.archived ?? raw.archived),
+    id: String(raw.id || ''), provider: 'codex', title, name: raw.name ?? null, preview: String(raw.preview || ''), cwd,
+    shortPath: formatShortPath(cwd), projectId, projectName, status: effectiveRunning ? 'RUNNING' : st.status,
+    rawStatus: raw.status ?? null, activeFlags: st.activeFlags, isRunning: effectiveRunning, turnActive: effectiveRunning,
+    isWaiting: st.isWaiting, isDesktopActive: Boolean(extras.isDesktopActive ?? raw.isDesktopActive), model: raw.model ?? null,
+    modelProvider: raw.modelProvider || 'openai', reasoningEffort: raw.reasoningEffort ?? null,
+    cliVersion: raw.cliVersion || '', ephemeral: Boolean(raw.ephemeral), archived: Boolean(extras.archived ?? raw.archived),
     pinned: extras.pinned !== undefined ? Boolean(extras.pinned) : isPinnedSection(raw.section),
     unread: !effectiveRunning && !st.isWaiting && Number(extras.pendingCount || 0) === 0 && Boolean(extras.unread ?? raw.unread),
-    pendingCount: Number(extras.pendingCount || 0),
-    blockingCount: Number(extras.blockingCount || 0),
-    queueCount: Number(extras.queueCount || 0),
-    stepCount,
-    turnCount,
-    activeTurnId,
-    createdAtMs,
-    updatedAtMs,
-    recencyAtMs,
-    lastModifiedTime: recencyAtMs || updatedAtMs || createdAtMs,
-    forkedFromId: raw.forkedFromId ?? null,
-    sessionId: raw.sessionId ?? null,
-    source: raw.source ?? null,
-    ...(approvalPolicy ? { approvalPolicy } : {}),
-    ...(sandboxPolicy ? { sandboxPolicy } : {}),
-    ...(permissionMode ? { permissionMode } : {}),
+    pendingCount: Number(extras.pendingCount || 0), blockingCount: Number(extras.blockingCount || 0),
+    queueCount: Number(extras.queueCount || 0), stepCount, turnCount, activeTurnId, createdAtMs, updatedAtMs, recencyAtMs,
+    lastModifiedTime: recencyAtMs || updatedAtMs || createdAtMs, forkedFromId: raw.forkedFromId ?? null,
+    sessionId: raw.sessionId ?? null, source: raw.source ?? null, ...(approvalPolicy ? { approvalPolicy } : {}),
+    ...(sandboxPolicy ? { sandboxPolicy } : {}), ...(permissionMode ? { permissionMode } : {}),
   };
 }
 
@@ -286,13 +220,8 @@ export function normalizeSqlProjectRow(row = {}, rootRows = [], index = 0) {
     .map((p) => ({ path: p }));
   return normalizeProject(
     {
-      id: row.id,
-      name: row.name,
-      metadata,
-      position: row.position,
-      createdAtMs: row.created_at_ms ?? row.createdAtMs,
-      updatedAtMs: row.updated_at_ms ?? row.updatedAtMs,
-      roots,
+      id: row.id, name: row.name, metadata, position: row.position, createdAtMs: row.created_at_ms ?? row.createdAtMs,
+      updatedAtMs: row.updated_at_ms ?? row.updatedAtMs, roots,
     },
     index
   );
@@ -301,24 +230,12 @@ export function normalizeSqlProjectRow(row = {}, rootRows = [], index = 0) {
 export function normalizeSqlThreadRow(row = {}, projectsById = new Map(), projectPathIndex = [], extras = {}) {
   const preview = String(row.preview || row.first_user_message || '').trim();
   const raw = {
-    id: row.id,
-    cwd: row.cwd || '',
-    title: row.title || '',
-    name: row.name ?? null,
-    preview,
-    projectId: row.project_id ?? null,
-    status: { type: 'idle' },
-    model: row.model ?? null,
-    modelProvider: row.model_provider || 'openai',
-    reasoningEffort: row.reasoning_effort ?? null,
-    cliVersion: row.cli_version || '',
-    ephemeral: Boolean(row.ephemeral),
-    archived: Boolean(row.archived),
-    createdAtMs: row.created_at_ms ?? row.created_at,
-    updatedAtMs: row.updated_at_ms ?? row.updated_at,
-    recencyAtMs: row.recency_at_ms ?? row.recency_at,
-    source: row.source || row.originator || row.thread_source || null,
-    gitBranch: row.git_branch ?? null,
+    id: row.id, cwd: row.cwd || '', title: row.title || '', name: row.name ?? null, preview, projectId: row.project_id ?? null,
+    status: { type: 'idle' }, model: row.model ?? null, modelProvider: row.model_provider || 'openai',
+    reasoningEffort: row.reasoning_effort ?? null, cliVersion: row.cli_version || '', ephemeral: Boolean(row.ephemeral),
+    archived: Boolean(row.archived), createdAtMs: row.created_at_ms ?? row.created_at,
+    updatedAtMs: row.updated_at_ms ?? row.updated_at, recencyAtMs: row.recency_at_ms ?? row.recency_at,
+    source: row.source || row.originator || row.thread_source || null, gitBranch: row.git_branch ?? null,
     tokensUsed: row.tokens_used ?? 0,
   };
   return normalizeThread(raw, projectsById, projectPathIndex, {
@@ -343,26 +260,19 @@ export function normalizeSqlTurnRow(turnRow = {}, itemRows = []) {
     if (baseItem.startedAtMs === undefined && (r.started_at_ms ?? r.created_at_ms) != null) {
       baseItem.startedAtMs = r.started_at_ms ?? r.created_at_ms;
     }
-    if (baseItem.completedAtMs === undefined && r.completed_at_ms != null) {
-      baseItem.completedAtMs = r.completed_at_ms;
-    }
+    if (baseItem.completedAtMs === undefined && r.completed_at_ms != null) baseItem.completedAtMs = r.completed_at_ms;
     if (baseItem.type) items.push(baseItem);
   }
   return {
-    id: String(turnRow.turn_id || turnRow.id || ''),
-    status: String(turnRow.status || 'completed'),
+    id: String(turnRow.turn_id || turnRow.id || ''), status: String(turnRow.status || 'completed'),
     startedAt: turnRow.started_at ?? turnRow.startedAt ?? null,
     completedAt: turnRow.completed_at ?? turnRow.completedAt ?? null,
-    durationMs: turnRow.duration_ms ?? turnRow.durationMs ?? null,
-    rootTurnId: turnRow.root_turn_id ?? null,
-    items,
+    durationMs: turnRow.duration_ms ?? turnRow.durationMs ?? null, rootTurnId: turnRow.root_turn_id ?? null, items,
   };
 }
 
-const MAX_INLINE_IMAGE_GEN_CHARS = 450 * 1024;
-const MAX_CMD_OUTPUT_CHARS = 32_768;
-const MAX_FILE_DIFF_CHARS = 49_152;
-const MAX_TOOL_PAYLOAD_CHARS = 32_768;
+const MAX_INLINE_IMAGE_GEN_CHARS = 450 * 1024, MAX_CMD_OUTPUT_CHARS = 32_768;
+const MAX_FILE_DIFF_CHARS = 49_152, MAX_TOOL_PAYLOAD_CHARS = 32_768;
 
 /**
  * Truncate oversized strings preserving head + tail with a clear truncation notice.
@@ -370,8 +280,7 @@ const MAX_TOOL_PAYLOAD_CHARS = 32_768;
 export function truncateLargePayload(str, maxChars = MAX_TOOL_PAYLOAD_CHARS) {
   const s = typeof str === 'string' ? str : String(str ?? '');
   if (!Number.isFinite(maxChars) || maxChars <= 0 || s.length <= maxChars) return s;
-  const headLen = Math.max(1, Math.floor(maxChars * 0.65));
-  const tailLen = Math.max(0, maxChars - headLen);
+  const headLen = Math.max(1, Math.floor(maxChars * 0.65)), tailLen = Math.max(0, maxChars - headLen);
   const truncatedCount = Math.max(1, s.length - headLen - tailLen);
   return `${s.slice(0, headLen)}\n... [truncated ${truncatedCount} chars] ...\n${tailLen > 0 ? s.slice(s.length - tailLen) : ''}`;
 }
@@ -382,9 +291,7 @@ function capToolValue(val, maxChars = MAX_TOOL_PAYLOAD_CHARS) {
   try {
     const json = JSON.stringify(val);
     if (typeof json === 'string' && json.length > maxChars) return truncateLargePayload(json, maxChars);
-  } catch {
-    return truncateLargePayload(String(val), maxChars);
-  }
+  } catch { return truncateLargePayload(String(val), maxChars); }
   return val;
 }
 
@@ -392,30 +299,16 @@ function capContentItems(items, maxChars = MAX_TOOL_PAYLOAD_CHARS) {
   if (!Array.isArray(items) || items.length === 0) return [];
   try {
     const json = JSON.stringify(items);
-    if (typeof json === 'string' && json.length > maxChars) {
-      return [{ type: 'text', text: truncateLargePayload(json, maxChars) }];
-    }
-  } catch {
-    return [{ type: 'text', text: truncateLargePayload(String(items), maxChars) }];
-  }
+    if (typeof json === 'string' && json.length > maxChars) return [{ type: 'text', text: truncateLargePayload(json, maxChars) }];
+  } catch { return [{ type: 'text', text: truncateLargePayload(String(items), maxChars) }]; }
   return items;
 }
 const SNAKE_ITEM_TYPE_MAP = Object.freeze({
-  user_message: 'userMessage',
-  agent_message: 'agentMessage',
-  command_execution: 'commandExecution',
-  file_change: 'fileChange',
-  mcp_tool_call: 'mcpToolCall',
-  dynamic_tool_call: 'dynamicToolCall',
-  web_search: 'webSearch',
-  collab_agent_tool_call: 'collabAgentToolCall',
-  sub_agent_activity: 'subAgentActivity',
-  image_view: 'imageView',
-  image_generation: 'imageGeneration',
-  context_compaction: 'contextCompaction',
-  entered_review_mode: 'enteredReviewMode',
-  exited_review_mode: 'exitedReviewMode',
-  user_input_response: 'userInputResponse',
+  user_message: 'userMessage', agent_message: 'agentMessage', command_execution: 'commandExecution', file_change: 'fileChange',
+  mcp_tool_call: 'mcpToolCall', dynamic_tool_call: 'dynamicToolCall', web_search: 'webSearch',
+  collab_agent_tool_call: 'collabAgentToolCall', sub_agent_activity: 'subAgentActivity', image_view: 'imageView',
+  image_generation: 'imageGeneration', context_compaction: 'contextCompaction', entered_review_mode: 'enteredReviewMode',
+  exited_review_mode: 'exitedReviewMode', user_input_response: 'userInputResponse',
 });
 
 const ASYNC_REPLY_TAG_RE = /<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/i;
@@ -423,8 +316,7 @@ const HB_BLOCK_FENCED_RE = /```(?:xml)?\s*<heartbeat>[\s\S]*?<\/heartbeat>\s*```
 const HB_BLOCK_RE = /<heartbeat>[\s\S]*?<\/heartbeat>/gi;
 
 function unwrapCdata(raw) {
-  const s = String(raw || '').trim();
-  const m = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(s);
+  const s = String(raw || '').trim(), m = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(s);
   return m ? m[1].trim() : s;
 }
 
@@ -439,13 +331,11 @@ export function parseCodexHeartbeatAssistant(rawText) {
   if (unwrapCdata(trimmed) === 'DONT_NOTIFY') {
     return { kind: 'reply', decision: 'DONT_NOTIFY', automationId: '', message: '', visibleText: '' };
   }
-  const blocks = Array.from(trimmed.matchAll(HB_BLOCK_RE));
-  const lastBlock = blocks.length ? blocks[blocks.length - 1][0] : '';
+  const blocks = Array.from(trimmed.matchAll(HB_BLOCK_RE)), lastBlock = blocks.length ? blocks[blocks.length - 1][0] : '';
   if (!lastBlock) return null;
   const decRaw = readXmlTag(lastBlock, 'decision').toUpperCase();
   if (decRaw !== 'NOTIFY' && decRaw !== 'DONT_NOTIFY') return null;
-  const automationId = readXmlTag(lastBlock, 'automation_id');
-  const message = readXmlTag(lastBlock, 'message');
+  const automationId = readXmlTag(lastBlock, 'automation_id'), message = readXmlTag(lastBlock, 'message');
   const visibleText = trimmed.replace(HB_BLOCK_FENCED_RE, '').replace(HB_BLOCK_RE, '').trim();
   return { kind: 'reply', decision: decRaw, automationId, message, visibleText };
 }
@@ -453,15 +343,13 @@ export function parseCodexHeartbeatAssistant(rawText) {
 export function parseCodexHeartbeatTrigger(rawText) {
   const trimmed = String(rawText ?? '').trim();
   if (!trimmed || !/^<heartbeat>/i.test(trimmed) || !/<\/heartbeat>$/i.test(trimmed)) return null;
-  const currentTimeIso = readXmlTag(trimmed, 'current_time_iso');
-  const instructions = readXmlTag(trimmed, 'instructions');
+  const currentTimeIso = readXmlTag(trimmed, 'current_time_iso'), instructions = readXmlTag(trimmed, 'instructions');
   if (!currentTimeIso || !instructions) return null;
   return { kind: 'trigger', automationId: readXmlTag(trimmed, 'automation_id'), currentTimeIso, instructions };
 }
 
 export function formatAsyncQuestionReplyDisplay(rawText) {
-  const s = String(rawText ?? '');
-  const m = ASYNC_REPLY_TAG_RE.exec(s);
+  const s = String(rawText ?? ''), m = ASYNC_REPLY_TAG_RE.exec(s);
   if (!m) return s;
   try {
     const parsed = JSON.parse(m[1]);
@@ -477,26 +365,15 @@ export function formatAsyncQuestionReplyDisplay(rawText) {
 }
 
 export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
-  const turnId = String(turn?.id || item.turnId || item.turn_id || '');
-  const itemId = String(item.id || item.item_id || '');
-  const rawType = String(item.type || 'unknown');
-  const type = SNAKE_ITEM_TYPE_MAP[rawType] || rawType;
+  const turnId = String(turn?.id || item.turnId || item.turn_id || ''), itemId = String(item.id || item.item_id || '');
+  const rawType = String(item.type || 'unknown'), type = SNAKE_ITEM_TYPE_MAP[rawType] || rawType;
   const base = {
-    key: `${turnId}:${itemId}`,
-    threadId: String(threadId || ''),
-    turnId,
-    itemId,
-    type,
-    turnStatus: turn?.status ?? null,
+    key: `${turnId}:${itemId}`, threadId: String(threadId || ''), turnId, itemId, type, turnStatus: turn?.status ?? null,
     startedAtMs: toMs(item.startedAtMs ?? item.started_at_ms) || toMs(turn?.startedAt),
     completedAtMs: toMs(item.completedAtMs ?? item.completed_at_ms) || toMs(turn?.completedAt),
   };
-
   if (type === 'userMessage') {
-    const content = Array.isArray(item.content) ? item.content : [];
-    const texts = [];
-    const images = [];
-    const mentions = [];
+    const content = Array.isArray(item.content) ? item.content : [], texts = [], images = [], mentions = [];
     for (const c of content) {
       if (!c || typeof c !== 'object') continue;
       if (c.type === 'text' && typeof c.text === 'string') texts.push(c.text);
@@ -504,8 +381,7 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
         const cleanPath = stripWinExtendedPrefix(c.path);
         images.push({ type: 'localImage', kind: 'localImage', path: cleanPath, url: '', name: path.win32.basename(cleanPath) || 'image' });
       } else if (c.type === 'image') {
-        const url = String(c.url || '').trim();
-        const imgPath = c.path ? stripWinExtendedPrefix(c.path) : '';
+        const url = String(c.url || '').trim(), imgPath = c.path ? stripWinExtendedPrefix(c.path) : '';
         const name = String(c.name || '').trim()
           || (imgPath ? path.win32.basename(imgPath) : '')
           || (url && !url.startsWith('data:') ? path.basename(url.split('?')[0]) : '')
@@ -516,39 +392,24 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
         }
       } else if (c.type === 'mention' || c.type === 'skill') mentions.push({ type: c.type, name: c.name, path: c.path });
     }
-    const rawUserText = formatAsyncQuestionReplyDisplay(texts.join('\n'));
-    const hbTrigger = parseCodexHeartbeatTrigger(rawUserText);
+    const rawUserText = formatAsyncQuestionReplyDisplay(texts.join('\n')), hbTrigger = parseCodexHeartbeatTrigger(rawUserText);
     return {
-      ...base,
-      role: 'user',
-      clientId: item.clientId ?? null,
-      text: hbTrigger ? hbTrigger.instructions : rawUserText,
-      ...(hbTrigger ? { heartbeat: hbTrigger } : {}),
-      images,
-      mentions,
-      content,
+      ...base, role: 'user', clientId: item.clientId ?? null, text: hbTrigger ? hbTrigger.instructions : rawUserText,
+      ...(hbTrigger ? { heartbeat: hbTrigger } : {}), images, mentions, content,
     };
   }
   if (type === 'agentMessage') {
-    const delivery = item.delivery ?? item.delivery_mode ?? null;
-    const rawQuestions = item.questions ?? item.async_questions ?? null;
+    const delivery = item.delivery ?? item.delivery_mode ?? null, rawQuestions = item.questions ?? item.async_questions ?? null;
     const questions = Array.isArray(rawQuestions) ? rawQuestions : null;
-    const rawText = typeof item.text === 'string'
-      ? item.text
-      : (Array.isArray(item.content)
+    const rawText = typeof item.text === 'string' ? item.text : (Array.isArray(item.content)
         ? item.content.map((c) => (typeof c === 'string' ? c : String(c?.text || c?.output_text || ''))).filter(Boolean).join('\n')
         : '');
     const hbReply = parseCodexHeartbeatAssistant(rawText);
     const text = hbReply ? (hbReply.visibleText || hbReply.message || '') : rawText;
     return {
-      ...base,
-      role: 'assistant',
-      status: item.status || (turn?.status === 'inProgress' ? 'inProgress' : 'completed'),
-      text,
+      ...base, role: 'assistant', status: item.status || (turn?.status === 'inProgress' ? 'inProgress' : 'completed'), text,
       ...(hbReply ? { heartbeat: { kind: 'reply', decision: hbReply.decision, automationId: hbReply.automationId, message: hbReply.message, hasProse: Boolean(hbReply.visibleText) } } : {}),
-      phase: item.phase ?? null,
-      delivery,
-      questions,
+      phase: item.phase ?? null, delivery, questions,
       isAsyncQuestion: delivery === 'async' && Boolean(questions && questions.length > 0),
     };
   }
@@ -560,16 +421,10 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
   }
   if (type === 'commandExecution') {
     return {
-      ...base,
-      role: 'tool',
-      command: String(item.command || ''),
-      cwd: String(item.cwd || ''),
-      status: item.status || 'completed',
-      exitCode: item.exitCode ?? null,
-      durationMs: item.durationMs ?? null,
+      ...base, role: 'tool', command: String(item.command || ''), cwd: String(item.cwd || ''),
+      status: item.status || 'completed', exitCode: item.exitCode ?? null, durationMs: item.durationMs ?? null,
       aggregatedOutput: truncateLargePayload(String(item.aggregatedOutput || ''), MAX_CMD_OUTPUT_CHARS),
-      commandActions: Array.isArray(item.commandActions) ? item.commandActions : [],
-      processId: item.processId ?? null,
+      commandActions: Array.isArray(item.commandActions) ? item.commandActions : [], processId: item.processId ?? null,
     };
   }
   if (type === 'fileChange') {
@@ -583,18 +438,13 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
   }
   if (type === 'dynamicToolCall') {
     return {
-      ...base,
-      role: 'tool',
-      tool: String(item.tool || ''),
-      namespace: item.namespace ?? null,
-      status: item.status || 'completed',
-      arguments: item.arguments ?? null,
+      ...base, role: 'tool', tool: String(item.tool || ''), namespace: item.namespace ?? null,
+      status: item.status || 'completed', arguments: item.arguments ?? null,
       contentItems: Array.isArray(item.contentItems) ? capContentItems(item.contentItems, MAX_TOOL_PAYLOAD_CHARS) : [],
       ...(item.result !== undefined ? { result: capToolValue(item.result, MAX_TOOL_PAYLOAD_CHARS) } : {}),
       ...(item.output !== undefined ? { output: capToolValue(item.output, MAX_TOOL_PAYLOAD_CHARS) } : {}),
       ...(item.error !== undefined ? { error: capToolValue(item.error, MAX_TOOL_PAYLOAD_CHARS) } : {}),
-      success: item.success ?? null,
-      durationMs: item.durationMs ?? null,
+      success: item.success ?? null, durationMs: item.durationMs ?? null,
     };
   }
   if (type === 'webSearch') return { ...base, role: 'tool', query: String(item.query || ''), action: item.action ?? null, results: item.results ?? null };
@@ -616,38 +466,22 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
     const dataUrl = hasInlineData && rawResult.length < MAX_INLINE_IMAGE_GEN_CHARS
       ? (rawResult.startsWith('data:image/') ? rawResult : `data:image/png;base64,${rawResult}`)
       : null;
-    const revisedPrompt = item.revisedPrompt ?? null;
-    const images = [];
+    const revisedPrompt = item.revisedPrompt ?? null, images = [];
     if (savedPath) {
       images.push({
-        path: savedPath,
-        url: '',
-        name: path.win32.basename(savedPath) || 'generated-image.png',
-        kind: 'imageGeneration',
+        path: savedPath, url: '', name: path.win32.basename(savedPath) || 'generated-image.png', kind: 'imageGeneration',
         ...(revisedPrompt ? { revisedPrompt } : {}),
       });
     } else if (hasInlineData) {
       images.push({
-        path: '',
-        url: dataUrl || '',
-        ...(dataUrl ? { dataUrl } : {}),
-        hasInlineData: true,
-        name: item.generationId ? `${item.generationId}.png` : 'generated-image.png',
-        kind: 'imageGeneration',
+        path: '', url: dataUrl || '', ...(dataUrl ? { dataUrl } : {}), hasInlineData: true,
+        name: item.generationId ? `${item.generationId}.png` : 'generated-image.png', kind: 'imageGeneration',
         ...(revisedPrompt ? { revisedPrompt } : {}),
       });
     }
     return {
-      ...base,
-      role: 'tool',
-      status: item.status || 'completed',
-      generationId: item.generationId ?? null,
-      revisedPrompt,
-      savedPath: savedPath || null,
-      hasInlineData,
-      ...(dataUrl ? { dataUrl } : {}),
-      images,
-      failure: item.failure ?? null,
+      ...base, role: 'tool', status: item.status || 'completed', generationId: item.generationId ?? null, revisedPrompt,
+      savedPath: savedPath || null, hasInlineData, ...(dataUrl ? { dataUrl } : {}), images, failure: item.failure ?? null,
       inputImages: Array.isArray(item.inputImages) ? item.inputImages : [],
     };
   }
@@ -663,28 +497,15 @@ export function normalizeThreadItem(item = {}, turn = null, threadId = '') {
       .filter((q) => q && typeof q === 'object')
       .map((q) => {
         const isSecret = Boolean(q.isSecret ?? q.is_secret);
-        const rawAns = Array.isArray(q.answers)
-          ? q.answers
-          : (q.answers !== undefined && q.answers !== null
-              ? [q.answers]
-              : (Array.isArray(q.answer) ? q.answer : (q.answer !== undefined && q.answer !== null ? [q.answer] : [])));
-        const cleanAnswers = rawAns.map((a) => String(a ?? '').trim()).filter(Boolean);
         return {
-          id: String(q.id || ''),
-          header: String(q.header || ''),
+          id: String(q.id || ''), header: String(q.header || ''),
           question: String(q.question || q.title || q.prompt || q.text || ''),
-          answers: isSecret ? cleanAnswers.map(() => '••••••') : cleanAnswers,
+          answers: cleanAnswers(q.answers ?? q.answer, isSecret),
         };
       });
     return {
-      ...base,
-      ...(resolvedItemId ? { key: `${turnId}:${resolvedItemId}`, itemId: resolvedItemId } : {}),
-      type: 'userInputResponse',
-      role: 'assistant',
-      callId,
-      questions,
-      text: '',
-      createdAtMs,
+      ...base, ...(resolvedItemId ? { key: `${turnId}:${resolvedItemId}`, itemId: resolvedItemId } : {}),
+      type: 'userInputResponse', role: 'assistant', callId, questions, text: '', createdAtMs,
       ...(afterItemId ? { afterItemId } : {}),
     };
   }
@@ -698,10 +519,7 @@ export function mergeAnsweredQuestionsIntoSteps(steps = [], qaSteps = []) {
   if (!Array.isArray(steps)) return [];
   const out = steps.slice();
   if (!Array.isArray(qaSteps) || qaSteps.length === 0) return out;
-
-  const turnIdsInSteps = new Set();
-  const seenItemIds = new Set();
-  const seenCallIds = new Set();
+  const turnIdsInSteps = new Set(), seenItemIds = new Set(), seenCallIds = new Set();
   for (const s of out) {
     if (!s || typeof s !== 'object') continue;
     const tid = String(s.turnId || '').trim();
@@ -711,37 +529,28 @@ export function mergeAnsweredQuestionsIntoSteps(steps = [], qaSteps = []) {
     const cid = String(s.callId || '').trim();
     if (cid) seenCallIds.add(cid);
   }
-
   for (const qa of qaSteps) {
     if (!qa || typeof qa !== 'object') continue;
     const qaTurnId = String(qa.turnId || '').trim();
     if (!qaTurnId || !turnIdsInSteps.has(qaTurnId)) continue;
-    const qaCallId = String(qa.callId || '').trim();
-    const qaItemId = String(qa.itemId || (qaCallId ? `qa-${qaCallId}` : '')).trim();
+    const qaCallId = String(qa.callId || '').trim(), qaItemId = String(qa.itemId || (qaCallId ? `qa-${qaCallId}` : '')).trim();
     if ((qaItemId && seenItemIds.has(qaItemId)) || (qaCallId && seenCallIds.has(qaCallId))) continue;
-
     let insertIdx = -1;
     const afterId = String(qa.afterItemId || '').trim();
     if (afterId) {
-      const anchorIdx = out.findIndex(
-        (s) => String(s?.turnId || '').trim() === qaTurnId && String(s?.itemId || '').trim() === afterId
-      );
+      const anchorIdx = out.findIndex((s) => String(s?.turnId || '').trim() === qaTurnId && String(s?.itemId || '').trim() === afterId);
       if (anchorIdx >= 0) {
         insertIdx = anchorIdx + 1;
         while (
-          insertIdx < out.length &&
-          String(out[insertIdx]?.turnId || '').trim() === qaTurnId &&
-          out[insertIdx]?.type === 'userInputResponse' &&
-          String(out[insertIdx]?.afterItemId || '').trim() === afterId
+          insertIdx < out.length && String(out[insertIdx]?.turnId || '').trim() === qaTurnId &&
+          out[insertIdx]?.type === 'userInputResponse' && String(out[insertIdx]?.afterItemId || '').trim() === afterId
         ) {
           insertIdx += 1;
         }
       }
     }
-
     if (insertIdx < 0) {
-      let turnStart = -1;
-      let turnEnd = -1;
+      let turnStart = -1, turnEnd = -1;
       for (let i = 0; i < out.length; i += 1) {
         if (String(out[i]?.turnId || '').trim() === qaTurnId) {
           if (turnStart < 0) turnStart = i;
@@ -764,15 +573,12 @@ export function mergeAnsweredQuestionsIntoSteps(steps = [], qaSteps = []) {
           }
           if (insertIdx < 0) {
             const tail = out[turnEnd];
-            if (tail && (tail.type === 'plan' || tail.isPlan === true || tail.codexKind === 'plan')) {
-              insertIdx = turnEnd;
-            }
+            if (tail && (tail.type === 'plan' || tail.isPlan === true || tail.codexKind === 'plan')) insertIdx = turnEnd;
           }
         }
         if (insertIdx < 0) insertIdx = turnEnd + 1;
       }
     }
-
     if (insertIdx >= 0) {
       out.splice(insertIdx, 0, qa);
       if (qaItemId) seenItemIds.add(qaItemId);
@@ -786,20 +592,15 @@ export function mergeAnsweredQuestionsIntoSteps(steps = [], qaSteps = []) {
  * Build a normalized `userInputResponse` step right after an inbox question response succeeds.
  */
 export function buildAnsweredQaStepFromInbox(entry, built, createdAtMs = 0) {
-  if (!entry || (entry.method !== 'item/tool/requestUserInput' && entry.method !== 'item/tool/requestOptionPicker')) {
-    return null;
-  }
+  if (!entry || (entry.method !== 'item/tool/requestUserInput' && entry.method !== 'item/tool/requestOptionPicker')) return null;
   if (
     entry.method === 'item/tool/requestOptionPicker' &&
     (built?.payload?.action === 'dismiss' || built?.payload?.action === 'skip') &&
     (!Array.isArray(built?.payload?.selectedOptions) || built.payload.selectedOptions.length === 0) &&
     !built?.payload?.freeformAnswer
-  ) {
-    return null;
-  }
+  ) { return null; }
   const callId = String(entry.itemId || entry.requestId || '').trim();
   if (!callId) return null;
-
   const entryQs = Array.isArray(entry.questions) ? entry.questions : [];
   const ansMap = built?.auditMeta?.answers && typeof built.auditMeta.answers === 'object' ? built.auditMeta.answers : null;
   let mappedQs = [];
@@ -808,15 +609,12 @@ export function buildAnsweredQaStepFromInbox(entry, built, createdAtMs = 0) {
       const qid = String(q?.id || '');
       const rawAns = ansMap[qid] ?? ansMap[`q_${idx}`] ?? ansMap[String(idx)]
         ?? (entryQs.length === 1 && Object.keys(ansMap).length === 1 ? Object.values(ansMap)[0] : undefined);
-      const ansArr = Array.isArray(rawAns?.answers) ? rawAns.answers : (Array.isArray(rawAns) ? rawAns : (rawAns != null ? [rawAns] : []));
+      const ansArr = answerValues(rawAns);
       return { ...q, answers: ansArr };
     });
   } else if (ansMap) {
     mappedQs = Object.entries(ansMap).map(([qid, rawAns]) => ({
-      id: qid,
-      header: qid,
-      question: qid,
-      answers: Array.isArray(rawAns?.answers) ? rawAns.answers : (Array.isArray(rawAns) ? rawAns : (rawAns != null ? [rawAns] : [])),
+      id: qid, header: qid, question: qid, answers: answerValues(rawAns),
     }));
   } else if (entry.method === 'item/tool/requestOptionPicker') {
     const sel = Array.isArray(built?.payload?.selectedOptions)
@@ -827,15 +625,8 @@ export function buildAnsweredQaStepFromInbox(entry, built, createdAtMs = 0) {
     const q0 = entryQs[0] || { id: 'option_picker', header: '选项选择', question: String(entry.question || '') };
     mappedQs = [{ ...q0, answers: combined }];
   }
-
   const step = normalizeThreadItem(
-    {
-      id: `qa-${callId}`,
-      type: 'userInputResponse',
-      callId,
-      questions: mappedQs,
-      createdAtMs: toMs(createdAtMs),
-    },
+    { id: `qa-${callId}`, type: 'userInputResponse', callId, questions: mappedQs, createdAtMs: toMs(createdAtMs) },
     { id: String(entry.turnId || ''), status: 'completed' },
     String(entry.threadId || '')
   );
@@ -846,19 +637,12 @@ const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{1
 
 export function normalizeTurnItemsToSteps(turns = [], threadId = '') {
   if (!Array.isArray(turns) || turns.length === 0) return [];
-  const list = turns.filter((t) => t && typeof t === 'object');
-  const first = list[0];
-  const last = list[list.length - 1];
-  const firstMs = toMs(first?.startedAt);
-  const lastMs = toMs(last?.startedAt);
-  const firstId = String(first?.id || '');
-  const lastId = String(last?.id || '');
+  const list = turns.filter((t) => t && typeof t === 'object'), first = list[0];
+  const last = list[list.length - 1], firstMs = toMs(first?.startedAt);
+  const lastMs = toMs(last?.startedAt), firstId = String(first?.id || ''), lastId = String(last?.id || '');
   const sameSecUuidDesc = (firstMs === lastMs || firstMs === 0 || lastMs === 0) && UUID_V7_RE.test(firstId) && UUID_V7_RE.test(lastId) && firstId > lastId;
-  const orderedTurns = list.length >= 2 && ((firstMs > 0 && lastMs > 0 && firstMs > lastMs) || sameSecUuidDesc)
-    ? list.slice().reverse()
-    : list;
-  const steps = [];
-  const seenKeys = new Set();
+  const orderedTurns = list.length >= 2 && ((firstMs > 0 && lastMs > 0 && firstMs > lastMs) || sameSecUuidDesc) ? list.slice().reverse() : list;
+  const steps = [], seenKeys = new Set();
   for (const turn of orderedTurns) {
     for (const item of Array.isArray(turn.items) ? turn.items : []) {
       if (!item || typeof item !== 'object') continue;
@@ -875,26 +659,19 @@ export function normalizeModels(modelListRes = {}, collabModesRes = {}) {
   const models = (Array.isArray(modelListRes?.data) ? modelListRes.data : [])
     .filter((m) => m && typeof m === 'object')
     .map((m) => ({
-      id: String(m.id || m.model || ''),
-      model: String(m.model || m.id || ''),
-      displayName: String(m.displayName || m.model || m.id || ''),
-      description: String(m.description || ''),
-      hidden: Boolean(m.hidden),
-      isDefault: Boolean(m.isDefault),
-      defaultReasoningEffort: m.defaultReasoningEffort ?? null,
+      id: String(m.id || m.model || ''), model: String(m.model || m.id || ''),
+      displayName: String(m.displayName || m.model || m.id || ''), description: String(m.description || ''),
+      hidden: Boolean(m.hidden), isDefault: Boolean(m.isDefault), defaultReasoningEffort: m.defaultReasoningEffort ?? null,
       supportedReasoningEfforts: Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : [],
       inputModalities: Array.isArray(m.inputModalities) ? m.inputModalities : ['text', 'image'],
-      serviceTiers: Array.isArray(m.serviceTiers) ? m.serviceTiers : [],
-      defaultServiceTier: m.defaultServiceTier ?? null,
+      serviceTiers: Array.isArray(m.serviceTiers) ? m.serviceTiers : [], defaultServiceTier: m.defaultServiceTier ?? null,
       upgrade: m.upgrade ?? null,
     }));
   const defaultObj = models.find((m) => !m.hidden && m.isDefault) || models.find((m) => !m.hidden) || models[0] || null;
   const collaborationModes = (Array.isArray(collabModesRes?.data) ? collabModesRes.data : [])
     .filter((c) => c && typeof c === 'object')
     .map((c) => ({
-      name: String(c.name || c.mode || ''),
-      mode: c.mode ?? null,
-      model: c.model ?? null,
+      name: String(c.name || c.mode || ''), mode: c.mode ?? null, model: c.model ?? null,
       reasoningEffort: c.reasoning_effort ?? c.reasoningEffort ?? null,
     }));
   return { models, defaultModel: defaultObj?.model || defaultObj?.id || null, collaborationModes };
@@ -902,42 +679,31 @@ export function normalizeModels(modelListRes = {}, collabModesRes = {}) {
 
 export function buildCollaborationModePayload(rawCollab, { model = '', effort = '', threadState = null, modelCatalog = {} } = {}) {
   if (!rawCollab) return null;
-  const mode = typeof rawCollab === 'string'
-    ? rawCollab.trim().toLowerCase()
-    : String(rawCollab.mode || 'default').trim().toLowerCase();
+  const mode = typeof rawCollab === 'string' ? rawCollab.trim().toLowerCase() : String(rawCollab.mode || 'default').trim().toLowerCase();
   if (mode !== 'plan' && mode !== 'default') return null;
   const masks = Array.isArray(modelCatalog?.collaborationModes) ? modelCatalog.collaborationModes : [];
   const mask = masks.find((m) => m.mode === mode) || null;
   const resolvedModel =
-    (typeof rawCollab === 'object' ? rawCollab.settings?.model : null) ||
-    model ||
-    threadState?.model ||
-    mask?.model ||
-    modelCatalog?.defaultModel ||
-    '';
+    (typeof rawCollab === 'object' ? rawCollab.settings?.model : null) || model ||
+    threadState?.model || mask?.model ||
+    modelCatalog?.defaultModel || '';
   const resolvedEffort =
-    (typeof rawCollab === 'object' ? rawCollab.settings?.reasoning_effort : null) ||
-    effort ||
-    threadState?.reasoningEffort ||
-    mask?.reasoningEffort ||
+    (typeof rawCollab === 'object' ? rawCollab.settings?.reasoning_effort : null) || effort ||
+    threadState?.reasoningEffort || mask?.reasoningEffort ||
     (mode === 'plan' ? 'medium' : null);
   return {
     mode,
     settings: {
-      model: resolvedModel,
-      reasoning_effort: resolvedEffort ?? null,
+      model: resolvedModel, reasoning_effort: resolvedEffort ?? null,
       developer_instructions: (typeof rawCollab === 'object' ? rawCollab.settings?.developer_instructions : null) ?? null,
     },
   };
 }
 
 export function parseGitStatusAndLog(porcelainZ, logOut) {
-  const tokens = porcelainZ ? porcelainZ.split('\0').filter(Boolean) : [];
-  const dirtyFiles = [];
+  const tokens = porcelainZ ? porcelainZ.split('\0').filter(Boolean) : [], dirtyFiles = [];
   for (let i = 0; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    const xy = t.slice(0, 2);
-    const file = t.slice(3).replace(/\\/g, '/');
+    const t = tokens[i], xy = t.slice(0, 2), file = t.slice(3).replace(/\\/g, '/');
     if (xy.startsWith('R') || xy.startsWith('C')) i += 1;
     dirtyFiles.push({ path: file, status: xy.trim() || 'M', sensitive: SENSITIVE_GIT_FILE_RE.test(file) });
   }
@@ -951,8 +717,7 @@ export function parseGitStatusAndLog(porcelainZ, logOut) {
 }
 
 export function validateCreateProjectInput({ name, folderPath, createSubdir = '' } = {}) {
-  const cleanName = String(name || '').replace(/[\r\n\0]+/g, ' ').trim();
-  const rawFolder = String(folderPath || '').trim();
+  const cleanName = String(name || '').replace(/[\r\n\0]+/g, ' ').trim(), rawFolder = String(folderPath || '').trim();
   const rawSub = String(createSubdir || '').trim();
   if (!cleanName || cleanName.length > 80) return { ok: false, error: 'invalid_project_name' };
   if (!rawFolder || rawFolder.includes('\0') || rawFolder.length > 512) return { ok: false, error: 'invalid_folder_path' };
@@ -991,9 +756,7 @@ const SENSITIVE_DL_PATH_RE = /(?:^|\/)\.(?:ssh|aws|gnupg|kube|git)(?:\/|$)|(?:^|
 const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function isRasterImagePath(absPath) {
-  return RASTER_IMAGE_EXT_RE.test(String(absPath || '').trim());
-}
+export function isRasterImagePath(absPath) { return RASTER_IMAGE_EXT_RE.test(String(absPath || '').trim()); }
 
 export function isSensitiveDownloadPath(absPath) {
   if (isUncOrDevicePath(absPath)) return true;
@@ -1044,11 +807,9 @@ function keyMatchesOrInside(baseKey, targetKey) {
 
 export function isBlockedHostDownloadPath(realPath, { codexHome = '', toRealDir = null, realpathFn = null } = {}) {
   if (isUncOrDevicePath(realPath) || isSensitiveDownloadPath(realPath)) return true;
-  const rawKey = normalizePathKey(realPath);
-  const canonKey = resolveCanonicalKey(realPath, realpathFn);
+  const rawKey = normalizePathKey(realPath), canonKey = resolveCanonicalKey(realPath, realpathFn);
   const targetKeys = canonKey && canonKey !== rawKey ? [rawKey, canonKey] : [rawKey];
   if (!rawKey || targetKeys.some((k) => OS_SYSTEM_DIR_RE.test(k))) return true;
-
   if (codexHome) {
     const codexKeys = new Set([
       normalizePathKey(codexHome),
@@ -1059,20 +820,17 @@ export function isBlockedHostDownloadPath(realPath, { codexHome = '', toRealDir 
       if (targetKeys.some((tk) => keyMatchesOrInside(ck, tk))) return true;
     }
   }
-
   const tmpKeys = new Set([
     normalizePathKey(os.tmpdir()),
     resolveCanonicalKey(os.tmpdir(), realpathFn),
     typeof toRealDir === 'function' ? normalizePathKey(toRealDir(os.tmpdir())) : '',
   ].filter(Boolean));
   const insideTmp = [...tmpKeys].some((tk) => targetKeys.some((k) => keyMatchesOrInside(tk, k)));
-
   const homeKeys = new Set([
     normalizePathKey(os.homedir()),
     resolveCanonicalKey(os.homedir(), realpathFn),
     typeof toRealDir === 'function' ? normalizePathKey(toRealDir(os.homedir())) : '',
   ].filter(Boolean));
-
   for (const hk of homeKeys) {
     for (const tk of targetKeys) {
       if (!tk.startsWith(`${hk}/`)) continue;
@@ -1082,12 +840,9 @@ export function isBlockedHostDownloadPath(realPath, { codexHome = '', toRealDir 
       if (top === 'library') return true;
       if (top === 'appdata' && !insideTmp) return true;
       if (
-        top === '.gemini' &&
-        relSegs[1]?.toLowerCase() === 'antigravity' &&
-        relSegs[2]?.toLowerCase() === 'brain' &&
-        UUID_SEG_RE.test(relSegs[3] || '') &&
-        relSegs.length >= 5 &&
-        !relSegs.slice(4).some((seg) => seg.startsWith('.'))
+        top === '.gemini' && relSegs[1]?.toLowerCase() === 'antigravity' &&
+        relSegs[2]?.toLowerCase() === 'brain' && UUID_SEG_RE.test(relSegs[3] || '') &&
+        relSegs.length >= 5 && !relSegs.slice(4).some((seg) => seg.startsWith('.'))
       ) {
         continue;
       }
@@ -1098,10 +853,7 @@ export function isBlockedHostDownloadPath(realPath, { codexHome = '', toRealDir 
 }
 
 export function expandAuthorizedProjectRoots(roots = []) {
-  const out = [];
-  const seen = new Set();
-  const parentCounts = new Map();
-  const homeKey = normalizePathKey(os.homedir());
+  const out = [], seen = new Set(), parentCounts = new Map(), homeKey = normalizePathKey(os.homedir());
   const tmpKey = normalizePathKey(os.tmpdir());
   const add = (dir) => {
     const clean = stripWinExtendedPrefix(dir).trim();
@@ -1135,10 +887,8 @@ export function inferUploadMimeType(fileName, rawMime = '') {
 }
 
 export function findCreatedCodexProject(projects = [], { legacyProjectId = '', appProjectId = '', rootPath = '', name = '' } = {}) {
-  const list = Array.isArray(projects) ? projects : [];
-  const cleanApp = String(appProjectId || '').trim();
-  const cleanLegacy = String(legacyProjectId || '').trim();
-  const targetKey = normalizePathKey(rootPath);
+  const list = Array.isArray(projects) ? projects : [], cleanApp = String(appProjectId || '').trim();
+  const cleanLegacy = String(legacyProjectId || '').trim(), targetKey = normalizePathKey(rootPath);
   const cleanName = String(name || '').trim().toLowerCase();
   if (cleanApp) {
     const byApp = list.find((p) => p && String(p.id || '').trim() === cleanApp);
@@ -1160,17 +910,14 @@ export function findCreatedCodexProject(projects = [], { legacyProjectId = '', a
     });
     if (byRoot) return byRoot;
   }
-  if (cleanName) {
-    return list.find((p) => p && String(p.name || '').trim().toLowerCase() === cleanName) || null;
-  }
+  if (cleanName) return list.find((p) => p && String(p.name || '').trim().toLowerCase() === cleanName) || null;
   return null;
 }
 
 export function buildUploadedFilesSummary(text, uploadedFiles = []) {
   let finalText = String(text || '');
   if (!Array.isArray(uploadedFiles) || uploadedFiles.length === 0) return { finalText, attachments: [] };
-  const attachments = [];
-  const lines = [];
+  const attachments = [], lines = [];
   for (const f of uploadedFiles) {
     const hostPath = String(f?.hostPath || f?.path || '');
     const fileName = String(f?.fileName || f?.name || (hostPath ? path.basename(hostPath) : 'file'));
@@ -1179,64 +926,6 @@ export function buildUploadedFilesSummary(text, uploadedFiles = []) {
   }
   finalText = `${finalText}${finalText ? '\n\n' : ''}[已上传附件]\n${lines.join('\n')}`;
   return { finalText, attachments };
-}
-
-const extractReplyVals = (raw) => {
-  if (raw === null || raw === undefined) return [];
-  const arr = Array.isArray(raw?.answers) ? raw.answers : (Array.isArray(raw) ? raw : [raw]);
-  return arr.map((v) => String(v ?? '').trim()).filter(Boolean);
-};
-
-export function extractPlanAnswerText({ answers, selectedOptions, freeformAnswer } = {}) {
-  if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
-    const keys = [...['plan_action', 'q_0', '0'].filter((k) => Object.prototype.hasOwnProperty.call(answers, k)), ...Object.keys(answers)];
-    for (const key of keys) {
-      const vals = extractReplyVals(answers[key]);
-      if (vals.length > 0) return vals.join('\n');
-    }
-  }
-  const sel = Array.isArray(selectedOptions) ? selectedOptions.map((s) => String(s ?? '').trim()).filter(Boolean).join('\n') : '';
-  return sel || (typeof freeformAnswer === 'string' ? freeformAnswer.trim() : '');
-}
-
-export function formatAsyncQuestionReply(entry, { answers, selectedOptions, freeformAnswer } = {}) {
-  const questions = Array.isArray(entry?.questions) ? entry.questions : [];
-  const pairs = [];
-  const ansObj = answers && typeof answers === 'object' && !Array.isArray(answers) ? answers : null;
-  if (ansObj) {
-    const usedKeys = new Set();
-    questions.forEach((q, idx) => {
-      const key = [q.id, `q_${idx}`, String(idx)].find((k) => k && Object.prototype.hasOwnProperty.call(ansObj, k));
-      if (!key) return;
-      usedKeys.add(key);
-      const vals = extractReplyVals(ansObj[key]);
-      if (vals.length > 0) pairs.push({ qIdx: idx, qText: q.question || q.header || q.id || `问题 ${idx + 1}`, ans: vals.join(', ') });
-    });
-    for (const [k, v] of Object.entries(ansObj)) {
-      if (usedKeys.has(k)) continue;
-      const vals = extractReplyVals(v);
-      if (vals.length > 0) pairs.push({ qIdx: pairs.length, qText: k, ans: vals.join(', ') });
-    }
-  }
-  if (pairs.length === 0) {
-    const parts = [
-      ...(Array.isArray(selectedOptions) ? selectedOptions.map((s) => String(s ?? '').trim()).filter(Boolean) : []),
-      ...(typeof freeformAnswer === 'string' && freeformAnswer.trim() ? [freeformAnswer.trim()] : []),
-    ];
-    if (parts.length === 0) return '';
-    pairs.push({ qIdx: 0, qText: questions[0]?.question || questions[0]?.header || '选择', ans: parts.join(', ') });
-  }
-  const itemId = String(entry?.itemId || '').trim();
-  if (itemId) {
-    const structured = pairs.map((p) => ({
-      questionItemId: JSON.stringify(['request_user_input_async', itemId, p.qIdx]),
-      question: p.qText,
-      answer: p.ans,
-    }));
-    return `<send_user_message_question_reply>\n${JSON.stringify(structured)}\n</send_user_message_question_reply>`;
-  }
-  if (questions.length <= 1 && pairs.length === 1) return pairs[0].ans;
-  return pairs.map((p) => `${p.qText}: ${p.ans}`).join('\n');
 }
 
 const MAX_REF_TEXT_SCAN_CHARS = 65_536;
@@ -1282,8 +971,7 @@ function collectTextPathCandidates(text, outSet, baseCwd = '') {
   }
   TEXT_PATH_CANDIDATE_RE.lastIndex = 0;
   while ((m = TEXT_PATH_CANDIDATE_RE.exec(sample)) !== null) {
-    const hit = m[0];
-    const clean = hit.replace(/[\s]+.*$/, '');
+    const hit = m[0], clean = hit.replace(/[\s]+.*$/, '');
     pushIfPath(hit);
     if (clean !== hit) pushIfPath(clean);
   }
@@ -1291,14 +979,12 @@ function collectTextPathCandidates(text, outSet, baseCwd = '') {
 
 export function extractCodexReferencedFilePaths(itemOrStep, baseCwd = '') {
   if (!itemOrStep || typeof itemOrStep !== 'object') return [];
-  const rawType = String(itemOrStep.type || itemOrStep.codexKind || '').trim();
-  const type = SNAKE_ITEM_TYPE_MAP[rawType] || rawType;
+  const rawType = String(itemOrStep.type || itemOrStep.codexKind || '').trim(), type = SNAKE_ITEM_TYPE_MAP[rawType] || rawType;
   const found = new Set();
   const addDirect = (p) => {
     const norm = normalizeRefPathCandidate(p, baseCwd);
     if (norm) found.add(norm);
   };
-
   if (type === 'imageView' || type === 'view_image') {
     addDirect(itemOrStep.path);
   } else if (type === 'imageGeneration') {
@@ -1320,9 +1006,7 @@ export function extractCodexReferencedFilePaths(itemOrStep, baseCwd = '') {
   if (Array.isArray(itemOrStep.images)) {
     for (const img of itemOrStep.images) if (img?.path || img?.savedPath) addDirect(img.path || img.savedPath);
   }
-
-  const out = [];
-  const seenKeys = new Set();
+  const out = [], seenKeys = new Set();
   for (const p of found) {
     const key = normalizePathKey(p);
     if (!key || seenKeys.has(key)) continue;
@@ -1335,8 +1019,7 @@ export function extractCodexReferencedFilePaths(itemOrStep, baseCwd = '') {
 export function matchReferencedFilePath(refEntries, realPath, realpathFn = null) {
   const realKey = normalizePathKey(realPath);
   if (!realKey) return '';
-  const baseLower = path.basename(realPath).toLowerCase();
-  const scope = isRasterImagePath(realPath) ? 'media' : 'project';
+  const baseLower = path.basename(realPath).toLowerCase(), scope = isRasterImagePath(realPath) ? 'media' : 'project';
   if (refEntries instanceof Map) {
     if (refEntries.has(realKey)) return scope;
     if (typeof realpathFn === 'function') {
@@ -1393,14 +1076,12 @@ export function resolveCodexDownloadScope({
 } = {}) {
   const resolveDir = typeof toRealDir === 'function' ? toRealDir : () => '';
   const homeKey = normalizePathKey(resolveDir(os.homedir()) || os.homedir());
-  const tmpRawKey = normalizePathKey(os.tmpdir());
-  const tmpReal = resolveDir(os.tmpdir());
+  const tmpRawKey = normalizePathKey(os.tmpdir()), tmpReal = resolveDir(os.tmpdir());
   const tmpRealKey = normalizePathKey(tmpReal || os.tmpdir());
   const isTooBroadRoot = (dir) => {
     const k = normalizePathKey(dir);
     return !k || k === homeKey || k === tmpRawKey || k === tmpRealKey || /^[a-z]:\/?$/i.test(k) || k === '/';
   };
-
   const allRoots = [];
   const pushRoot = (r) => {
     if (typeof r !== 'string' || !r.trim()) return;
@@ -1418,7 +1099,6 @@ export function resolveCodexDownloadScope({
       }
     }
   }
-
   for (const rootReal of allRoots) {
     const uploadReal = resolveDir(path.join(rootReal, uploadSubdir));
     if (uploadReal && isPathInsideDir(uploadReal, realPath)) return 'media';
@@ -1430,9 +1110,7 @@ export function resolveCodexDownloadScope({
     if (attReal && isPathInsideDir(attReal, realPath)) return isRasterImagePath(realPath) ? 'media' : 'project';
   }
   const base = path.basename(realPath);
-  if (tmpReal && isPathInsideDir(tmpReal, realPath) && /^codex-clipboard-/i.test(base) && isRasterImagePath(base)) {
-    return 'media';
-  }
+  if (tmpReal && isPathInsideDir(tmpReal, realPath) && /^codex-clipboard-/i.test(base) && isRasterImagePath(base)) return 'media';
   if (codexHome) {
     const wtReal = resolveDir(path.join(codexHome, 'worktrees'));
     if (wtReal && isPathInsideDir(wtReal, realPath) && !isSubpathBlockedInsideRoot(wtReal, realPath)) return 'project';
@@ -1450,8 +1128,6 @@ export function resolveCodexDownloadScope({
       if (diskHit) return diskHit;
     }
   }
-  if (!hostBlocked) {
-    return 'host';
-  }
+  if (!hostBlocked) return 'host';
   return '';
 }

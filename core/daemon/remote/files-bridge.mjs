@@ -3,6 +3,7 @@
  * and File Upload/Download Target Resolver.
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
+import { rpcError } from '../rpc/errors.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,14 +11,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getDownloadLimitBytes } from '../../../remote/shared/protocol.mjs';
 import {
-  ANTIGRAVITY_BRAIN_DIR,
-  HOME,
-  NATIVE_PROJECTS_DIR,
-  UUID_RE,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR, UUID_RE, readJsonOrFallback,
+  writeJsonAtomic,
 } from '../env.mjs';
-import { isPathInsideDir, isSafeProjectDir, isSensitiveSourcePath } from '../projects.mjs';
+import { isPathInsideDir, foldPathCase, resolveRealPathBestEffort as bestEffortRealPath } from '../../shared/platform-paths.mjs';
+import { isSafeProjectDir, isSensitiveSourcePath } from '../projects.mjs';
 import { extractNativeProjectFolderUris, getAuthorizedProjectDirs } from '../worktrees.mjs';
 import { isSensitiveRepoPath } from './git-bridge.mjs';
 
@@ -26,74 +24,36 @@ export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_DIR_ENTRIES = 120;
 
 const SKIP_DIR_NAMES = new Set([
-  '.git',
-  'node_modules',
-  '$recycle.bin',
-  'system volume information',
-  'windows',
-  'program files',
-  'program files (x86)',
-  'programdata',
-  'recovery',
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.kube',
-  '__pycache__',
+  '.git', 'node_modules', '$recycle.bin', 'system volume information', 'windows',
+  'program files', 'program files (x86)', 'programdata', 'recovery', '.ssh',
+  '.aws', '.gnupg', '.kube', '__pycache__',
 ]);
 
 const MIME_BY_EXT = Object.freeze({
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.bmp': 'image/bmp',
-  '.ico': 'image/x-icon',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain; charset=utf-8',
-  '.log': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.markdown': 'text/markdown; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.csv': 'text/csv; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.yaml': 'text/yaml; charset=utf-8',
-  '.yml': 'text/yaml; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.ts': 'text/typescript; charset=utf-8',
-  '.tsx': 'text/typescript; charset=utf-8',
-  '.py': 'text/x-python; charset=utf-8',
-  '.java': 'text/x-java-source; charset=utf-8',
-  '.kt': 'text/plain; charset=utf-8',
-  '.go': 'text/plain; charset=utf-8',
-  '.rs': 'text/plain; charset=utf-8',
-  '.c': 'text/plain; charset=utf-8',
-  '.cpp': 'text/plain; charset=utf-8',
-  '.h': 'text/plain; charset=utf-8',
-  '.sh': 'text/plain; charset=utf-8',
-  '.ps1': 'text/plain; charset=utf-8',
-  '.sql': 'text/plain; charset=utf-8',
-  '.zip': 'application/zip',
-  '.tar': 'application/x-tar',
-  '.gz': 'application/gzip',
-  '.7z': 'application/x-7z-compressed',
-  '.apk': 'application/vnd.android.package-archive',
-  '.doc': 'application/msword',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8', '.markdown': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8', '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8', '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.ts': 'text/typescript; charset=utf-8', '.tsx': 'text/typescript; charset=utf-8',
+  '.py': 'text/x-python; charset=utf-8', '.java': 'text/x-java-source; charset=utf-8',
+  '.kt': 'text/plain; charset=utf-8', '.go': 'text/plain; charset=utf-8',
+  '.rs': 'text/plain; charset=utf-8', '.c': 'text/plain; charset=utf-8',
+  '.cpp': 'text/plain; charset=utf-8', '.h': 'text/plain; charset=utf-8',
+  '.sh': 'text/plain; charset=utf-8', '.ps1': 'text/plain; charset=utf-8',
+  '.sql': 'text/plain; charset=utf-8', '.zip': 'application/zip', '.tar': 'application/x-tar',
+  '.gz': 'application/gzip', '.7z': 'application/x-7z-compressed',
+  '.apk': 'application/vnd.android.package-archive', '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.ppt': 'application/vnd.ms-powerpoint',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4',
-  '.mp4': 'video/mp4',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp4': 'video/mp4',
   '.webm': 'video/webm',
 });
 
@@ -144,9 +104,7 @@ export function isUncOrDevicePath(rawPath, { platform = process.platform } = {})
       const decodedPath = decodeURIComponent(u.pathname || '');
       if (/^\/\\|^\\/.test(decodedPath)) return true;
       if (/^[\\/]{2}/.test(decodedPath) && platform === 'win32') return true;
-    } catch {
-      return true;
-    }
+    } catch { return true; }
   }
   return false;
 }
@@ -163,9 +121,7 @@ export function decodeFileUriOrPath(rawPath) {
         p = p.slice(1);
       }
       return path.resolve(stripWinExtendedDrivePrefix(p));
-    } catch {
-      return '';
-    }
+    } catch { return ''; }
   }
   // Strip optional markdown line range suffix like #L10-L20
   s = stripWinExtendedDrivePrefix(s.replace(/#L\d+(?:-L?\d+)?$/i, '').trim());
@@ -195,13 +151,8 @@ function detectGitDefaultBranch(absDir) {
 }
 
 const BLOCKED_SYSTEM_TOP_DIRS = new Set([
-  '$recycle.bin',
-  'system volume information',
-  'recovery',
-  'windows',
-  'program files',
-  'program files (x86)',
-  'programdata',
+  '$recycle.bin', 'system volume information', 'recovery', 'windows', 'program files',
+  'program files (x86)', 'programdata',
 ]);
 
 export function isBlockedSystemTopDir(absPath) {
@@ -236,45 +187,13 @@ function isBlockedHomeDotPath(absPath, opts = {}) {
 }
 
 const EXTRA_BLOCKED_SYSTEM_PREFIXES = [
-  '/proc',
-  '/sys',
-  '/dev',
-  '/boot',
-  '/root',
-  '/var/log',
-  '/private/var/log',
-  '/var/root',
-  '/private/var/root',
-  '/var/db',
-  '/private/var/db',
-  '/var/run',
-  '/private/var/run',
-  '/var/spool',
-  '/private/var/spool',
-  'C:\\ProgramData',
+  '/proc', '/sys', '/dev', '/boot', '/root', '/var/log', '/private/var/log',
+  '/var/root', '/private/var/root', '/var/db', '/private/var/db', '/var/run',
+  '/private/var/run', '/var/spool', '/private/var/spool', 'C:\\ProgramData',
 ];
 
 function normCmpPath(p) {
-  const resolved = path.resolve(String(p || ''));
-  return process.platform === 'darwin' || process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function bestEffortRealPath(absPath) {
-  const resolved = path.resolve(String(absPath || ''));
-  try {
-    return fs.realpathSync(resolved);
-  } catch {}
-  const suffix = [];
-  let cur = resolved;
-  while (cur && cur !== path.dirname(cur)) {
-    try {
-      const realBase = fs.realpathSync(cur);
-      return suffix.length ? path.join(realBase, ...suffix.reverse()) : realBase;
-    } catch {}
-    suffix.push(path.basename(cur));
-    cur = path.dirname(cur);
-  }
-  return resolved;
+  return foldPathCase(path.resolve(String(p || '')));
 }
 
 export function isBlockedRemoteDir(absDir, opts = {}) {
@@ -282,9 +201,7 @@ export function isBlockedRemoteDir(absDir, opts = {}) {
   if (!cleanDir || isUncOrDevicePath(absDir) || !path.isAbsolute(cleanDir)) return true;
   const resolved = path.resolve(cleanDir);
   const realResolved = bestEffortRealPath(resolved);
-  if (isSensitiveSourcePath(resolved) || isSensitiveSourcePath(realResolved)) {
-    return true;
-  }
+  if (isSensitiveSourcePath(resolved) || isSensitiveSourcePath(realResolved)) return true;
 
   const homeDir = path.resolve(opts.homeDir || HOME || os.homedir());
   const realHome = bestEffortRealPath(homeDir);
@@ -296,11 +213,7 @@ export function isBlockedRemoteDir(absDir, opts = {}) {
     opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
   ];
   for (const h of homeCandidates) {
-    blockedExactOrSubtree.push(
-      path.join(h, '.gemini'),
-      path.join(h, 'Library'),
-      path.join(h, 'AppData')
-    );
+    blockedExactOrSubtree.push(path.join(h, '.gemini'), path.join(h, 'Library'), path.join(h, 'AppData'));
   }
 
   for (const cand of [resolved, realResolved]) {
@@ -309,18 +222,14 @@ export function isBlockedRemoteDir(absDir, opts = {}) {
     for (const blocked of blockedExactOrSubtree) {
       if (!blocked) continue;
       const normBlocked = normCmpPath(blocked);
-      if (normCand === normBlocked || isPathInsideDir(normBlocked, normCand)) {
-        return true;
-      }
+      if (normCand === normBlocked || isPathInsideDir(normBlocked, normCand)) return true;
     }
     // Block any hidden dot-directory inside user HOME (e.g. ~/.config, ~/.docker, ~/.local)
     for (const h of homeCandidates) {
       if (isPathInsideDir(h, cand)) {
         const rel = path.relative(h, cand);
         const segs = rel.split(/[\\/]/).filter(Boolean);
-        if (segs.some((seg) => seg.startsWith('.'))) {
-          return true;
-        }
+        if (segs.some((seg) => seg.startsWith('.'))) return true;
       }
     }
   }
@@ -337,9 +246,7 @@ function isHomeOrAncestorOfHome(absDir, opts = {}) {
   for (const cand of [resolved, realResolved]) {
     const normCand = normCmpPath(cand);
     for (const h of homeCandidates) {
-      if (normCand === normCmpPath(h) || isPathInsideDir(cand, h)) {
-        return true;
-      }
+      if (normCand === normCmpPath(h) || isPathInsideDir(cand, h)) return true;
     }
   }
   return false;
@@ -411,37 +318,23 @@ export function listHostDirectories(params = {}, opts = {}) {
   const targetRaw = rawDir || (roots[0]?.path || homeDir);
 
   if (!targetRaw || targetRaw.includes('\0') || targetRaw.length > 512 || isUncOrDevicePath(targetRaw)) {
-    throw Object.assign(new Error('invalid_dir_path'), { code: 'invalid_dir_path' });
+    throw rpcError('invalid_dir_path');
   }
   const absDir = path.resolve(targetRaw);
-  if (isDirBlockedForBrowse(absDir, opts)) {
-    throw Object.assign(new Error('dir_path_forbidden'), { code: 'dir_path_forbidden' });
-  }
+  if (isDirBlockedForBrowse(absDir, opts)) throw rpcError('dir_path_forbidden');
 
   let st;
-  try {
-    st = fs.lstatSync(absDir);
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      throw Object.assign(new Error('dir_not_found'), { code: 'dir_not_found' });
-    }
-    throw Object.assign(new Error('dir_access_denied'), { code: 'dir_access_denied' });
+  try { st = fs.lstatSync(absDir); } catch (err) {
+    if (err?.code === 'ENOENT') throw rpcError('dir_not_found');
+    throw rpcError('dir_access_denied');
   }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw Object.assign(new Error('dir_not_found'), { code: 'dir_not_found' });
-  }
+  if (st.isSymbolicLink() || !st.isDirectory()) throw rpcError('dir_not_found');
 
   const realDir = fs.realpathSync(absDir);
-  if (isDirBlockedForBrowse(realDir, opts)) {
-    throw Object.assign(new Error('dir_path_forbidden'), { code: 'dir_path_forbidden' });
-  }
+  if (isDirBlockedForBrowse(realDir, opts)) throw rpcError('dir_path_forbidden');
 
   let rawEntries = [];
-  try {
-    rawEntries = fs.readdirSync(realDir, { withFileTypes: true });
-  } catch {
-    throw Object.assign(new Error('dir_access_denied'), { code: 'dir_access_denied' });
-  }
+  try { rawEntries = fs.readdirSync(realDir, { withFileTypes: true }); } catch { throw rpcError('dir_access_denied'); }
 
   const entries = [];
   for (const ent of rawEntries) {
@@ -456,14 +349,8 @@ export function listHostDirectories(params = {}, opts = {}) {
       if (childLst.isSymbolicLink() || !childLst.isDirectory()) continue;
       if (isBlockedRemoteDir(childPath, opts)) continue;
       let isGitRepo = false;
-      try {
-        isGitRepo = fs.existsSync(path.join(childPath, '.git'));
-      } catch {}
-      entries.push({
-        name,
-        path: childPath,
-        isGitRepo,
-      });
+      try { isGitRepo = fs.existsSync(path.join(childPath, '.git')); } catch {}
+      entries.push({ name, path: childPath, isGitRepo });
     } catch {}
   }
 
@@ -476,12 +363,9 @@ export function listHostDirectories(params = {}, opts = {}) {
   const parentPath = parentDir && parentDir !== realDir ? parentDir : '';
 
   return {
-    ok: true,
-    currentPath: realDir,
-    parentPath,
+    ok: true, currentPath: realDir, parentPath,
     canCreateHere: isSafeProjectDir(realDir) && !isForbiddenProjectRoot(realDir, opts),
-    roots,
-    entries,
+    roots, entries,
   };
 }
 
@@ -490,31 +374,19 @@ export function createHostProject(params = {}, opts = {}) {
   const rawFolder = typeof params?.folderPath === 'string' ? params.folderPath.trim() : '';
   const rawSubdir = typeof params?.createSubdir === 'string' ? params.createSubdir.trim() : '';
 
-  if (!rawName || rawName.length > 80) {
-    throw Object.assign(new Error('invalid_project_name'), { code: 'invalid_project_name' });
-  }
+  if (!rawName || rawName.length > 80) throw rpcError('invalid_project_name');
   if (!rawFolder || rawFolder.includes('\0') || rawFolder.length > 512 || isUncOrDevicePath(rawFolder)) {
-    throw Object.assign(new Error('invalid_folder_path'), { code: 'invalid_folder_path' });
+    throw rpcError('invalid_folder_path');
   }
 
   const baseAbs = path.resolve(rawFolder);
-  if (isDirBlockedForBrowse(baseAbs, opts)) {
-    throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
-  }
+  if (isDirBlockedForBrowse(baseAbs, opts)) throw rpcError('folder_path_forbidden');
 
   let baseLst;
-  try {
-    baseLst = fs.lstatSync(baseAbs);
-  } catch {
-    throw Object.assign(new Error('folder_not_found'), { code: 'folder_not_found' });
-  }
-  if (baseLst.isSymbolicLink() || !baseLst.isDirectory()) {
-    throw Object.assign(new Error('folder_not_found'), { code: 'folder_not_found' });
-  }
+  try { baseLst = fs.lstatSync(baseAbs); } catch { throw rpcError('folder_not_found'); }
+  if (baseLst.isSymbolicLink() || !baseLst.isDirectory()) throw rpcError('folder_not_found');
   const baseReal = fs.realpathSync(baseAbs);
-  if (isDirBlockedForBrowse(baseReal, opts)) {
-    throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
-  }
+  if (isDirBlockedForBrowse(baseReal, opts)) throw rpcError('folder_path_forbidden');
 
   let targetDir = baseReal;
   if (rawSubdir) {
@@ -525,17 +397,15 @@ export function createHostProject(params = {}, opts = {}) {
       rawSubdir.startsWith('.') ||
       /[<>:"/\\|?*\x00-\x1f]/.test(rawSubdir)
     ) {
-      throw Object.assign(new Error('invalid_subdir_name'), { code: 'invalid_subdir_name' });
+      throw rpcError('invalid_subdir_name');
     }
     const candidate = path.join(baseReal, rawSubdir);
     if (!isPathInsideDir(baseReal, candidate) || !isSafeProjectDir(candidate) || isForbiddenProjectRoot(candidate, opts)) {
-      throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
+      throw rpcError('folder_path_forbidden');
     }
     try {
       const subSt = fs.lstatSync(candidate);
-      if (subSt.isSymbolicLink() || !subSt.isDirectory()) {
-        throw Object.assign(new Error('subdir_conflict'), { code: 'subdir_conflict' });
-      }
+      if (subSt.isSymbolicLink() || !subSt.isDirectory()) throw rpcError('subdir_conflict');
     } catch (err) {
       if (err?.code === 'ENOENT') {
         fs.mkdirSync(candidate, { recursive: false });
@@ -547,7 +417,7 @@ export function createHostProject(params = {}, opts = {}) {
   }
 
   if (!isSafeProjectDir(targetDir) || isForbiddenProjectRoot(targetDir, opts)) {
-    throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
+    throw rpcError('folder_path_forbidden');
   }
 
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
@@ -563,32 +433,21 @@ export function createHostProject(params = {}, opts = {}) {
     projectResources: {
       resources: [
         {
-          gitFolder: {
-            folderUri,
-            defaultBranch,
-          },
+          gitFolder: { folderUri, defaultBranch },
         },
       ],
     },
-    permissionGrants: {
-      v2Migrated: true,
-    },
+    permissionGrants: { v2Migrated: true },
     settings: {},
     isWorkspaceOnly: false,
   };
 
   const filePath = path.join(nativeProjectsDir, `${id}.json`);
-  writeAtomicUtf8(filePath, `${JSON.stringify(projectRecord, null, 2)}\n`);
+  writeJsonAtomic(filePath, projectRecord);
 
   return {
     ok: true,
-    project: {
-      id,
-      name: rawName,
-      folderPath: targetDir,
-      folderUri,
-      defaultBranch,
-    },
+    project: { id, name: rawName, folderPath: targetDir, folderUri, defaultBranch },
   };
 }
 
@@ -605,11 +464,7 @@ export function readNativeProjectsList(opts = {}) {
       const name = String(rec.name || rec.title || '').trim();
       if (!id || !name) continue;
       const uris = extractNativeProjectFolderUris(rec);
-      out.push({
-        id,
-        name,
-        folderPath: uris[0] ? decodeFileUriOrPath(uris[0]) : '',
-      });
+      out.push({ id, name, folderPath: uris[0] ? decodeFileUriOrPath(uris[0]) : '' });
     }
   } catch {}
   return out;
@@ -663,9 +518,7 @@ function resolveAuthorizedRootForFile(realTarget, cascadeId, opts = {}) {
   for (const pd of projectDirs) {
     try {
       const pdReal = fs.realpathSync(pd);
-      if (isPathInsideDir(pdReal, realTarget)) {
-        return { root: pdReal, scope: 'project' };
-      }
+      if (isPathInsideDir(pdReal, realTarget)) return { root: pdReal, scope: 'project' };
     } catch {}
   }
 
@@ -675,50 +528,30 @@ function resolveAuthorizedRootForFile(realTarget, cascadeId, opts = {}) {
 
 export function resolveDownloadableFile(params = {}, opts = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (cascadeId && !UUID_RE.test(cascadeId)) {
-    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
-  }
+  if (cascadeId && !UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
   const rawPath = typeof params?.filePath === 'string' ? params.filePath.trim() : '';
-  if (!rawPath) {
-    throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
-  }
-  if (isUncOrDevicePath(rawPath)) {
-    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-  }
+  if (!rawPath) throw rpcError('invalid_file_path');
+  if (isUncOrDevicePath(rawPath)) throw rpcError('file_path_forbidden');
 
   let candidateAbs = decodeFileUriOrPath(rawPath);
-  if (!candidateAbs) {
-    throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
-  }
+  if (!candidateAbs) throw rpcError('invalid_file_path');
 
   // If relative path and cascadeId given, resolve inside conversation brain dir
   if (!path.isAbsolute(candidateAbs)) {
-    if (!cascadeId) {
-      throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
-    }
+    if (!cascadeId) throw rpcError('invalid_file_path');
     const brainDir = opts.brainDir || ANTIGRAVITY_BRAIN_DIR;
     candidateAbs = path.resolve(brainDir, cascadeId, candidateAbs);
   }
 
   let lst;
-  try {
-    lst = fs.lstatSync(candidateAbs);
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      throw Object.assign(new Error('file_not_found'), { code: 'file_not_found' });
-    }
-    throw Object.assign(new Error('file_access_denied'), { code: 'file_access_denied' });
+  try { lst = fs.lstatSync(candidateAbs); } catch (err) {
+    if (err?.code === 'ENOENT') throw rpcError('file_not_found');
+    throw rpcError('file_access_denied');
   }
-  if (lst.isSymbolicLink() || !lst.isFile()) {
-    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-  }
+  if (lst.isSymbolicLink() || !lst.isFile()) throw rpcError('file_path_forbidden');
 
   const realTarget = fs.realpathSync(candidateAbs);
-  try {
-    fs.accessSync(realTarget, fs.constants.R_OK);
-  } catch {
-    throw Object.assign(new Error('file_access_denied'), { code: 'file_access_denied' });
-  }
+  try { fs.accessSync(realTarget, fs.constants.R_OK); } catch { throw rpcError('file_access_denied'); }
   const authRoot = resolveAuthorizedRootForFile(realTarget, cascadeId, opts);
   const checkRelPath =
     authRoot.scope === 'host'
@@ -731,72 +564,52 @@ export function resolveDownloadableFile(params = {}, opts = {}) {
       authRoot.scope !== 'brain-peer' &&
       (isBlockedRemoteDir(path.dirname(realTarget), opts) || isBlockedHomeDotPath(realTarget, opts)))
   ) {
-    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
+    throw rpcError('file_path_forbidden');
   }
 
   const maxBytes = Number.isInteger(opts.maxDownloadBytes) && opts.maxDownloadBytes > 0
     ? opts.maxDownloadBytes
     : MAX_DOWNLOAD_BYTES;
-  if (lst.size > maxBytes) {
-    throw Object.assign(new Error('file_too_large'), { code: 'file_too_large' });
-  }
+  if (lst.size > maxBytes) throw rpcError('file_too_large');
 
   const fileName = path.basename(realTarget);
   return {
-    ok: true,
-    absPath: realTarget,
-    fileName,
-    mimeType: inferMimeType(fileName),
-    bytes: lst.size,
-    scope: authRoot.scope,
+    ok: true, absPath: realTarget, fileName, mimeType: inferMimeType(fileName),
+    bytes: lst.size, scope: authRoot.scope,
   };
 }
 
 export function prepareUploadTarget(params = {}, opts = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) {
-    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
-  }
+  if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
   const sizeBytes = Number(params?.sizeBytes);
   const maxBytes = Number.isInteger(opts.maxUploadBytes) && opts.maxUploadBytes > 0
     ? opts.maxUploadBytes
     : MAX_UPLOAD_BYTES;
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxBytes) {
-    throw Object.assign(new Error('invalid_upload_size'), { code: 'invalid_upload_size' });
+    throw rpcError('invalid_upload_size');
   }
 
   const brainDir = opts.brainDir || ANTIGRAVITY_BRAIN_DIR;
   fs.mkdirSync(brainDir, { recursive: true });
   const brainLst = fs.lstatSync(brainDir);
-  if (brainLst.isSymbolicLink() || !brainLst.isDirectory()) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (brainLst.isSymbolicLink() || !brainLst.isDirectory()) throw rpcError('upload_dir_forbidden');
   const brainReal = fs.realpathSync(brainDir);
 
   const convoDir = path.join(brainReal, cascadeId);
-  if (!isPathInsideDir(brainReal, convoDir)) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (!isPathInsideDir(brainReal, convoDir)) throw rpcError('upload_dir_forbidden');
   fs.mkdirSync(convoDir, { recursive: true });
   const convoLst = fs.lstatSync(convoDir);
-  if (convoLst.isSymbolicLink() || !convoLst.isDirectory()) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (convoLst.isSymbolicLink() || !convoLst.isDirectory()) throw rpcError('upload_dir_forbidden');
   const convoReal = fs.realpathSync(convoDir);
-  if (!isPathInsideDir(brainReal, convoReal)) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (!isPathInsideDir(brainReal, convoReal)) throw rpcError('upload_dir_forbidden');
 
   const uploadsDir = path.join(convoReal, 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true });
   const upLst = fs.lstatSync(uploadsDir);
-  if (upLst.isSymbolicLink() || !upLst.isDirectory()) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (upLst.isSymbolicLink() || !upLst.isDirectory()) throw rpcError('upload_dir_forbidden');
   const uploadsReal = fs.realpathSync(uploadsDir);
-  if (!isPathInsideDir(convoReal, uploadsReal)) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (!isPathInsideDir(convoReal, uploadsReal)) throw rpcError('upload_dir_forbidden');
 
   let safeName = sanitizeUploadFileName(params?.fileName);
   let destPath = path.join(uploadsReal, safeName);
@@ -814,18 +627,13 @@ export function prepareUploadTarget(params = {}, opts = {}) {
       }
     }
   }
-  if (!isPathInsideDir(uploadsReal, destPath)) {
-    throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });
-  }
+  if (!isPathInsideDir(uploadsReal, destPath)) throw rpcError('upload_dir_forbidden');
 
   const rawMime = typeof params?.mimeType === 'string' ? params.mimeType.trim().slice(0, 128) : '';
   const mimeType = rawMime && /^[a-z0-9.+-]+\/[a-z0-9.+-]+/i.test(rawMime) ? rawMime : inferMimeType(safeName);
 
   return {
-    ok: true,
-    destPath,
-    fileName: safeName,
-    mimeType,
+    ok: true, destPath, fileName: safeName, mimeType,
     maxBytes: Math.min(maxBytes, Math.ceil(sizeBytes) + 64 * 1024),
   };
 }

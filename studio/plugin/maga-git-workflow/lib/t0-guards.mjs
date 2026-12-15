@@ -14,20 +14,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CASE_INSENSITIVE_FS, writeAtomicUtf8 } from './worktree-core.mjs';
+import { CASE_INSENSITIVE_FS, appendEvent } from './worktree-core.mjs';
 import {
-  ENV_ASSIGNMENT_RE,
-  expandHome,
-  extractCommandSubstitutions,
-  extractInlineShellString,
-  extractSshRemoteCommand,
-  isGitBinary,
-  parseCommandWrapper,
-  resolveDirectoryChange,
-  splitShellSegmentsWithOffsets,
-  stripAndExtractHeredocs,
-  stripUnquotedGroupDelimiters,
-  tokenizeSegment,
+  ENV_ASSIGNMENT_RE, expandHome, extractCommandSubstitutions, extractInlineShellString,
+  extractSshRemoteCommand, isGitBinary, parseCommandWrapper, resolveDirectoryChange,
+  splitShellSegmentsWithOffsets, stripAndExtractHeredocs, stripUnquotedGroupDelimiters, tokenizeSegment,
 } from './shell-parser.mjs';
 
 const MAX_EVAL_DEPTH = 5;
@@ -36,29 +27,24 @@ const FATIGUE_EVENTS_MAX = 200;
 const FATIGUE_WINDOW_MS = 60 * 60 * 1000;
 
 const HTTP_OR_SCRIPT_RUNNERS = new Set([
-  'curl', 'wget', 'http', 'node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl',
-  'sh', 'bash', 'zsh', 'pwsh', 'powershell', 'invoke-restmethod', 'invoke-webrequest', 'irm', 'iwr',
+  'curl', 'wget', 'http', 'node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'sh', 'bash', 'zsh', 'pwsh',
+  'powershell', 'invoke-restmethod', 'invoke-webrequest', 'irm', 'iwr',
 ]);
 
 const DELETE_BINS = new Set(['rm', 'unlink', 'rmdir', 'shred', 'del', 'erase', 'remove-item', 'ri']);
 const DELETE_CONV_RPC_RE = /ConversationService\/DeleteConversation\b/i;
 
 const KUBECTL_KIND_CANON = {
-  all: 'all',
-  pod: 'pod', pods: 'pod', po: 'pod',
-  job: 'job', jobs: 'job',
-  pytorchjob: 'pytorchjob', pytorchjobs: 'pytorchjob',
-  vcjob: 'vcjob', vcjobs: 'vcjob',
-  deployment: 'deployment', deployments: 'deployment', deploy: 'deployment',
-  statefulset: 'statefulset', statefulsets: 'statefulset', sts: 'statefulset',
-  namespace: 'namespace', namespaces: 'namespace', ns: 'namespace',
-  pvc: 'pvc', pvcs: 'pvc', persistentvolumeclaim: 'pvc', persistentvolumeclaims: 'pvc',
+  all: 'all', pod: 'pod', pods: 'pod', po: 'pod', job: 'job', jobs: 'job', pytorchjob: 'pytorchjob',
+  pytorchjobs: 'pytorchjob', vcjob: 'vcjob', vcjobs: 'vcjob', deployment: 'deployment', deployments: 'deployment',
+  deploy: 'deployment', statefulset: 'statefulset', statefulsets: 'statefulset', sts: 'statefulset',
+  namespace: 'namespace', namespaces: 'namespace', ns: 'namespace', pvc: 'pvc', pvcs: 'pvc',
+  persistentvolumeclaim: 'pvc', persistentvolumeclaims: 'pvc',
 };
 const KUBECTL_VALUE_FLAGS = new Set([
-  '-n', '--namespace', '--context', '--cluster', '--kubeconfig', '--server', '-s',
-  '--user', '-o', '--output', '--grace-period', '--timeout', '--request-timeout',
-  '--as', '--as-group', '--as-uid', '--token', '--username', '--password',
-  '--client-certificate', '--client-key', '--certificate-authority', '--tls-server-name',
+  '-n', '--namespace', '--context', '--cluster', '--kubeconfig', '--server', '-s', '--user', '-o', '--output',
+  '--grace-period', '--timeout', '--request-timeout', '--as', '--as-group', '--as-uid', '--token', '--username',
+  '--password', '--client-certificate', '--client-key', '--certificate-authority', '--tls-server-name',
 ]);
 const KUBECTL_BULK_VALUE_FLAGS = new Set(['-f', '--filename', '-k', '--kustomize', '-l', '--selector', '--field-selector']);
 const KUBECTL_DRY_RUN_VAL_RE = /^(?:none|server|client|true|false)$/i;
@@ -79,20 +65,19 @@ const DEDICATED_FUSER_DEV_RE = /^\/dev\/(?:davinci|nvidia|dri\/|kfd)/i;
 const DEDICATED_FUSER_PORT_RE = /^\d{1,5}\/(?:tcp|udp)$/i;
 const DEDICATED_FUSER_PLAIN_PORT_RE = /^\d{1,5}$/;
 const RSYNC_VALUE_FLAGS = new Set([
-  '-e', '--rsh', '-f', '--filter', '-T', '--temp-dir', '--exclude', '--include',
-  '--exclude-from', '--include-from', '--files-from', '--log-file', '--log-file-format',
-  '--out-format', '--bwlimit', '--chmod', '--chown', '--compare-dest', '--copy-dest',
-  '--link-dest', '--port', '--timeout', '--contimeout', '--address', '--iconv',
-  '--modify-window', '--max-size', '--min-size', '--partial-dir', '--backup-dir', '--suffix',
+  '-e', '--rsh', '-f', '--filter', '-T', '--temp-dir', '--exclude', '--include', '--exclude-from',
+  '--include-from', '--files-from', '--log-file', '--log-file-format', '--out-format', '--bwlimit', '--chmod',
+  '--chown', '--compare-dest', '--copy-dest', '--link-dest', '--port', '--timeout', '--contimeout', '--address',
+  '--iconv', '--modify-window', '--max-size', '--min-size', '--partial-dir', '--backup-dir', '--suffix',
 ]);
 const DISPOSABLE_ANCESTOR_NAMES = new Set([
-  'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
-  '.ruff_cache', '.cache', '.tox', '.eggs', '.ipynb_checkpoints',
-  'tmp', '.tmp', '_tmp', 'temp', '.temp', '_temp', 'scratch', '.scratch', '_scratch',
+  'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.cache', '.tox',
+  '.eggs', '.ipynb_checkpoints', 'tmp', '.tmp', '_tmp', 'temp', '.temp', '_temp', 'scratch', '.scratch',
+  '_scratch',
 ]);
 const DISPOSABLE_EXACT_NAMES = new Set([
-  ...DISPOSABLE_ANCESTOR_NAMES,
-  'dist', 'build', 'target', '.next', '.nuxt', '.turbo', '.parcel-cache', 'coverage', 'htmlcov',
+  ...DISPOSABLE_ANCESTOR_NAMES, 'dist', 'build', 'target', '.next', '.nuxt', '.turbo', '.parcel-cache',
+  'coverage', 'htmlcov',
 ]);
 const DISPOSABLE_TEMP_PREFIX_RE = /^[._]?(?:tmp|temp|scratch)[._-]/i;
 const DISPOSABLE_TEMP_SUFFIX_RE = /[._-](?:tmp|temp|scratch)$/i;
@@ -117,14 +102,11 @@ function normPathCmp(p) {
 
 function normPosixCmp(p) {
   const raw = String(p || '').replace(/\\/g, '/');
-  if (!raw) return '';
-  if (raw.startsWith('/')) return path.posix.normalize(raw);
-  return path.posix.normalize(raw);
+  return raw ? path.posix.normalize(raw) : '';
 }
 
 function isUnderDir(targetAbs, baseAbs) {
-  const a = normPathCmp(targetAbs);
-  const b = normPathCmp(baseAbs);
+  const a = normPathCmp(targetAbs), b = normPathCmp(baseAbs);
   return a === b || a.startsWith(`${b}/`);
 }
 
@@ -134,27 +116,15 @@ function resolveAgRoot(opts = {}) {
   return path.join(os.homedir(), '.gemini', 'antigravity');
 }
 
-function isDisposableBasename(base) {
-  if (!base) return false;
-  const low = base.toLowerCase();
-  if (DISPOSABLE_EXACT_NAMES.has(low)) return true;
-  return (
-    DISPOSABLE_TEMP_PREFIX_RE.test(base) ||
-    DISPOSABLE_TEMP_SUFFIX_RE.test(base) ||
-    DISPOSABLE_BUILD_SUFFIX_RE.test(base)
-  );
-}
-
-function isDisposableAncestorSegment(seg) {
-  if (!seg) return false;
-  const low = seg.toLowerCase();
-  if (DISPOSABLE_ANCESTOR_NAMES.has(low)) return true;
-  return DISPOSABLE_TEMP_PREFIX_RE.test(seg) || DISPOSABLE_TEMP_SUFFIX_RE.test(seg);
+function isDisposableName(name, exact = false) {
+  if (!name) return false;
+  const names = exact ? DISPOSABLE_EXACT_NAMES : DISPOSABLE_ANCESTOR_NAMES;
+  return names.has(name.toLowerCase()) || DISPOSABLE_TEMP_PREFIX_RE.test(name) ||
+    DISPOSABLE_TEMP_SUFFIX_RE.test(name) || (exact && DISPOSABLE_BUILD_SUFFIX_RE.test(name));
 }
 
 function collectRootPrefixes(dirs) {
-  const realpath = fs.realpathSync.native || fs.realpathSync;
-  const set = new Set();
+  const realpath = fs.realpathSync.native || fs.realpathSync, set = new Set();
   for (const d of dirs) {
     if (!d) continue;
     const norm = normPathCmp(d).replace(/\/+$/, '');
@@ -170,45 +140,24 @@ function collectRootPrefixes(dirs) {
 function isSafeDisposableRmPath(resolvedPath, { isRemote = false, ownBrainDir = '' } = {}) {
   const cmp = isRemote ? normPosixCmp(resolvedPath) : normPathCmp(resolvedPath);
   const low = cmp.toLowerCase();
-  if (!isRemote && ownBrainDir && isUnderDir(resolvedPath, path.join(ownBrainDir, 'scratch'))) {
-    return true;
-  }
+  const inTemp = ['/tmp/', '/private/tmp/', '/var/tmp/', '/dev/shm/'].some(dir => low.startsWith(dir));
+  if (!isRemote && ownBrainDir && isUnderDir(resolvedPath, path.join(ownBrainDir, 'scratch'))) return true;
   const cleanTrimmed = cmp.replace(/\/+$/, '');
   let segSource = cleanTrimmed;
   if (!isRemote) {
     const homePrefixes = collectRootPrefixes([os.homedir()]);
     const tmpPrefixes = collectRootPrefixes([os.tmpdir()]);
-    if (homePrefixes.includes(cleanTrimmed) || tmpPrefixes.includes(cleanTrimmed)) {
-      return false;
-    }
+    if (homePrefixes.includes(cleanTrimmed) || tmpPrefixes.includes(cleanTrimmed)) return false;
     const underHome = homePrefixes.some((p) => cleanTrimmed.startsWith(`${p}/`));
-    if (
-      !underHome &&
-      (low.startsWith('/tmp/') ||
-        low.startsWith('/private/tmp/') ||
-        low.startsWith('/var/tmp/') ||
-        low.startsWith('/dev/shm/'))
-    ) {
-      return true;
-    }
-    const rootPrefix = [...homePrefixes, ...tmpPrefixes]
-      .sort((a, b) => b.length - a.length)
+    if (!underHome && inTemp) return true;
+    const rootPrefix = [...homePrefixes, ...tmpPrefixes].sort((a, b) => b.length - a.length)
       .find((p) => cleanTrimmed.startsWith(`${p}/`));
-    if (rootPrefix) {
-      segSource = cleanTrimmed.slice(rootPrefix.length + 1);
-    }
-  } else if (
-    low.startsWith('/tmp/') ||
-    low.startsWith('/private/tmp/') ||
-    low.startsWith('/var/tmp/') ||
-    low.startsWith('/dev/shm/')
-  ) {
-    return true;
-  }
+    if (rootPrefix) segSource = cleanTrimmed.slice(rootPrefix.length + 1);
+  } else if (inTemp) return true;
   const base = path.posix.basename(cleanTrimmed);
-  if (isDisposableBasename(base)) return true;
+  if (isDisposableName(base, true)) return true;
   const segs = segSource.split('/').filter(Boolean);
-  if (segs.some(isDisposableAncestorSegment)) return true;
+  if (segs.some(seg => isDisposableName(seg))) return true;
   if (!isRemote && /-wt\/[^/]+$/i.test(cleanTrimmed)) return true;
   return false;
 }
@@ -237,8 +186,7 @@ function isCatastrophicClusterMount(absPosixLower) {
 }
 
 function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false } = {}) {
-  const raw = String(rawTarget || '').trim();
-  const cmp = normPathCmp(absPath).replace(/\/+$/, '') || '/';
+  const raw = String(rawTarget || '').trim(), cmp = normPathCmp(absPath).replace(/\/+$/, '') || '/';
   const cmpLow = cmp.toLowerCase();
   const homeCmp = (normPathCmp(os.homedir()).replace(/\/+$/, '') || '/').toLowerCase();
 
@@ -247,16 +195,8 @@ function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false
   }
   if (/^[a-z]:\/?$/i.test(cmp)) return true;
   if (cmpLow === `${homeCmp}/.ssh` || cmpLow.startsWith(`${homeCmp}/.ssh/`)) return true;
-  if (
-    cmpLow === `${homeCmp}/.gemini` ||
-    cmpLow === `${homeCmp}/.gemini/antigravity` ||
-    cmpLow === `${homeCmp}/.gemini/config` ||
-    cmpLow === `${homeCmp}/library` ||
-    cmpLow === `${homeCmp}/documents` ||
-    cmpLow === `${homeCmp}/desktop`
-  ) {
-    return true;
-  }
+  const protectedDirs = ['.gemini', '.gemini/antigravity', '.gemini/config', 'library', 'documents', 'desktop'];
+  if (protectedDirs.some(dir => cmpLow === homeCmp + '/' + dir)) return true;
   if (cmpLow === `${homeCmp}/developer` || cmpLow.startsWith(`${homeCmp}/developer/`)) {
     const relDev = cmpLow.slice(`${homeCmp}/developer`.length).replace(/^\/+/, '');
     if (!relDev || !relDev.includes('/')) return true;
@@ -277,17 +217,7 @@ function isHighValueRemoteRmTarget(rawTarget, resolvedRemote, { allowWeightFiles
   const clean = normPosixCmp(resolvedRemote || raw).replace(/\/+$/, '') || (raw.startsWith('/') ? '/' : '');
   const low = clean.toLowerCase();
 
-  if (
-    raw === '/' ||
-    raw === '~' ||
-    raw === '~/' ||
-    raw === '$HOME' ||
-    raw === '${HOME}' ||
-    clean === '/' ||
-    clean === '~'
-  ) {
-    return true;
-  }
+  if (['/', '~', '~/', '$HOME', '${HOME}'].includes(raw) || clean === '/' || clean === '~') return true;
   if (low.startsWith('/')) {
     const segs = low.split('/').filter(Boolean);
     if (segs.length === 0) return true;
@@ -301,16 +231,12 @@ function isHighValueRemoteRmTarget(rawTarget, resolvedRemote, { allowWeightFiles
 
 function stripTrailingGlob(rawTarget, currentDir, isRemote) {
   const s = String(rawTarget || '').trim();
-  if (s === '*' || s === '**') {
-    return { normalizedRaw: s, useCwd: true };
-  }
+  if (s === '*' || s === '**') return { normalizedRaw: s, useCwd: true };
   if (/\/\*+(?:\.\*)?$/.test(s)) {
     const stripped = s.replace(/\/\*+(?:\.\*)?$/, '');
     return { normalizedRaw: stripped || '/', useCwd: false };
   }
-  if (isRemote && s === '.') {
-    return { normalizedRaw: currentDir || '.', useCwd: Boolean(currentDir) };
-  }
+  if (isRemote && s === '.') return { normalizedRaw: currentDir || '.', useCwd: Boolean(currentDir) };
   return { normalizedRaw: s, useCwd: false };
 }
 
@@ -328,100 +254,51 @@ function resolveRemoteTargetPath(rawTarget, remoteCwd) {
     const joined = path.posix.normalize(base ? `${base}/${s}` : s);
     return joined === '.' ? '~' : `~/${joined.replace(/^\/+/, '')}`;
   }
-  if (remoteCwd && remoteCwd.startsWith('/')) {
-    return path.posix.resolve(remoteCwd, s);
-  }
+  if (remoteCwd && remoteCwd.startsWith('/')) return path.posix.resolve(remoteCwd, s);
   return path.posix.normalize(s);
 }
 
-function parseRmTargets(cmdTokens, bin, currentDir, { isRemote = false, mktempVars = new Set() } = {}) {
-  let recursive = false;
-  let force = false;
-  const targets = [];
-  let afterDD = false;
+function expandUnknownAsEmpty(token) {
+  return token.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (full, braced, bare) => (braced || bare) === 'HOME' ? full : '');
+}
 
-  const pushTarget = (rawTok) => {
-    const raw = String(rawTok || '').trim();
-    if (!raw) return;
-
-    // 1. Check mktemp-derived variables (`$TMPV`, `${TMPV}`, `${TMPV}/sub`)
-    const mkMatch = raw.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(?:\/|$)/);
-    if (mkMatch && mktempVars.has(mkMatch[1])) {
-      targets.push({ raw, resolved: raw, disposable: true, bareUnresolved: false });
-      return;
-    }
-
-    // 2. Bare unresolved `$VAR` with no slash -> allow (`"$BASE_CACHE"`, `"$out_path"`, `"$SMK"`)
-    if (BARE_UNRESOLVED_VAR_RE.test(raw)) {
-      targets.push({ raw, resolved: raw, disposable: false, bareUnresolved: true });
-      return;
-    }
-
-    // 3. Unresolved `$VAR` mixed with slashes (`"$X"/*`, `$X/`, `${X}/foo`, `"$X/$Y"`):
-    //    simulate empty expansion for unresolved vars (while preserving `$HOME`).
-    let evalToken = raw;
-    if (UNRESOLVED_VAR_REF_RE.test(evalToken)) {
-      evalToken = evalToken.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, b, bare) => {
-        const name = b || bare;
-        return name === 'HOME' ? full : '';
-      });
-      if (!evalToken) {
-        targets.push({ raw, resolved: '', disposable: false, bareUnresolved: true });
-        return;
-      }
-      if (!evalToken.includes('/') && !isRemote) {
-        targets.push({ raw, resolved: evalToken, disposable: false, bareUnresolved: true });
-        return;
-      }
-    }
-
-    const { normalizedRaw, useCwd } = stripTrailingGlob(evalToken, currentDir, isRemote);
-    if (isRemote) {
-      const resolved = useCwd ? currentDir || '.' : resolveRemoteTargetPath(normalizedRaw, currentDir);
-      targets.push({ raw, resolved, disposable: false, bareUnresolved: false });
-    } else {
-      const resolved = useCwd ? currentDir : path.resolve(currentDir, expandHome(normalizedRaw));
-      targets.push({ raw, resolved, disposable: false, bareUnresolved: false });
-    }
-  };
-
-  for (let i = 1; i < cmdTokens.length; i += 1) {
-    const tok = String(cmdTokens[i] || '');
-    if (!tok) continue;
-
-    if (!afterDD) {
-      if (STANDALONE_REDIR_OP_RE.test(tok)) {
-        i += 1;
-        continue;
-      }
-      if (INLINE_REDIR_TOKEN_RE.test(tok)) {
-        continue;
-      }
-      if (tok === '--') {
-        afterDD = true;
-        continue;
-      }
-      if (bin === 'remove-item' || bin === 'ri') {
-        if (/^-recurse$/i.test(tok)) {
-          recursive = true;
-          continue;
-        }
-        if (/^-force$/i.test(tok)) {
-          force = true;
-          continue;
-        }
-        if (tok.startsWith('-')) continue;
+function parseRmTargets(tokens, bin, currentDir, { isRemote, mktempVars }) {
+  let recursive = false, force = false;
+  const powershell = bin === 'remove-item' || bin === 'ri';
+  const args = operands(tokens, {
+    terminator: 'rest',
+    option(tok) {
+      if (powershell) {
+        recursive ||= /^-recurse$/i.test(tok);
+        force ||= /^-force$/i.test(tok);
       } else if (tok.startsWith('--')) {
-        if (tok === '--recursive') recursive = true;
-        else if (tok === '--force') force = true;
-        continue;
-      } else if (tok.startsWith('-') && tok.length > 1) {
-        if (/[rR]/.test(tok)) recursive = true;
-        if (/f/.test(tok)) force = true;
-        continue;
+        recursive ||= tok === '--recursive';
+        force ||= tok === '--force';
+      } else if (tok === '-') return 'target';
+      else {
+        recursive ||= /[rR]/.test(tok);
+        force ||= tok.includes('f');
       }
+    },
+  });
+  const targets = [];
+  for (const token of args) {
+    const raw = String(token || '').trim();
+    if (!raw || BARE_UNRESOLVED_VAR_RE.test(raw)) continue;
+    const variable = raw.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(?:\/|$)/);
+    if (variable && mktempVars.has(variable[1])) continue;
+    // Simulate empty expansion when unresolved variables are mixed with path components.
+    let expanded = raw;
+    if (UNRESOLVED_VAR_REF_RE.test(raw)) {
+      expanded = expandUnknownAsEmpty(raw);
+      if (!expanded || (!isRemote && !expanded.includes('/'))) continue;
     }
-    pushTarget(tok);
+    const { normalizedRaw, useCwd } = stripTrailingGlob(expanded, currentDir, isRemote);
+    const resolved = isRemote
+      ? (useCwd ? currentDir || '.' : resolveRemoteTargetPath(normalizedRaw, currentDir))
+      : (useCwd ? currentDir : path.resolve(currentDir, expandHome(normalizedRaw)));
+    targets.push({ raw, resolved });
   }
   return { recursive, force, targets };
 }
@@ -465,15 +342,9 @@ function extractGitSubcommandAndArgs(cmdTokens) {
   let i = 1;
   while (i < cmdTokens.length) {
     const tok = String(cmdTokens[i] || '');
-    if (tok === '--') {
-      i += 1;
-      break;
-    }
+    if (tok === '--') { i += 1; break; }
     if (!tok.startsWith('-') || tok === '-') break;
-    if (valueFlags.has(tok) && i + 1 < cmdTokens.length) {
-      i += 2;
-      continue;
-    }
+    if (valueFlags.has(tok) && i + 1 < cmdTokens.length) { i += 2; continue; }
     i += 1;
   }
   const subcommand = String(cmdTokens[i] || '').toLowerCase();
@@ -481,117 +352,55 @@ function extractGitSubcommandAndArgs(cmdTokens) {
   return { subcommand, subArgs };
 }
 
-function hasBalancedOuterParens(s) {
-  if (!s.startsWith('(') || !s.endsWith(')')) return false;
-  let depth = 0;
-  let inBracket = false;
+// Ignore escaped metacharacters and bracket expressions (including []...] and [^]...]).
+function* patternOperators(raw) {
   let bracketStart = -1;
-  let escaped = false;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (inBracket) {
-      if (ch === ']') {
-        const afterOpen = i === bracketStart + 1 || (s[bracketStart + 1] === '^' && i === bracketStart + 2);
-        if (!afterOpen) inBracket = false;
-      }
-      continue;
-    }
-    if (ch === '[') {
-      inBracket = true;
-      bracketStart = i;
-      continue;
-    }
-    if (ch === '(') {
-      depth += 1;
-    } else if (ch === ')') {
-      depth -= 1;
-      if (depth === 0) return i === s.length - 1;
-    }
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\') { i++; continue; }
+    if (bracketStart >= 0) {
+      const first = bracketStart + (raw[bracketStart + 1] === '^' ? 2 : 1);
+      if (ch === ']' && i > first) bracketStart = -1;
+    } else if (ch === '[') bracketStart = i;
+    else if ('()|'.includes(ch)) yield i;
+  }
+}
+
+function hasBalancedOuterParens(raw) {
+  if (!raw.startsWith('(') || !raw.endsWith(')')) return false;
+  let depth = 0;
+  for (const i of patternOperators(raw)) {
+    if (raw[i] === '(') depth++;
+    if (raw[i] === ')' && --depth === 0) return i === raw.length - 1;
   }
   return false;
 }
 
 function splitTopLevelAlternation(pattern, depth = 0) {
   const raw = String(pattern || '').trim();
-  if (!raw) return [''];
-  if (depth >= 3) return [raw];
+  if (!raw || depth >= 3) return [raw];
   const branches = [];
-  let buf = '';
-  let parenDepth = 0;
-  let inBracket = false;
-  let bracketStart = -1;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (escaped) {
-      buf += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\') {
-      buf += ch;
-      escaped = true;
-      continue;
-    }
-    if (inBracket) {
-      buf += ch;
-      if (ch === ']') {
-        const afterOpen = i === bracketStart + 1 || (raw[bracketStart + 1] === '^' && i === bracketStart + 2);
-        if (!afterOpen) inBracket = false;
-      }
-      continue;
-    }
-    if (ch === '[') {
-      inBracket = true;
-      bracketStart = i;
-      buf += ch;
-      continue;
-    }
-    if (ch === '(') {
-      parenDepth += 1;
-      buf += ch;
-      continue;
-    }
-    if (ch === ')') {
-      if (parenDepth > 0) parenDepth -= 1;
-      buf += ch;
-      continue;
-    }
-    if (ch === '|' && parenDepth === 0) {
-      branches.push(buf);
-      buf = '';
-      continue;
-    }
-    buf += ch;
-  }
-  branches.push(buf);
-  if (branches.length === 1) {
-    const stripped = branches[0].trim().replace(/^(?:\^|\\b|\\<)+/, '').replace(/(?:\$|\\b|\\>)+$/, '');
-    if (hasBalancedOuterParens(stripped)) {
-      return splitTopLevelAlternation(stripped.slice(1, -1), depth + 1);
+  let start = 0, parens = 0;
+  for (const i of patternOperators(raw)) {
+    if (raw[i] === '(') parens++;
+    else if (raw[i] === ')') parens = Math.max(0, parens - 1);
+    else if (!parens) {
+      branches.push(raw.slice(start, i));
+      start = i + 1;
     }
   }
-  return branches;
+  if (!start) {
+    const stripped = stripOuterPkillAnchors(raw);
+    if (hasBalancedOuterParens(stripped)) return splitTopLevelAlternation(stripped.slice(1, -1), depth + 1);
+  }
+  return [...branches, raw.slice(start)];
 }
 
 function stripOuterPkillAnchors(branch) {
-  return String(branch || '')
-    .trim()
-    .replace(/^(?:\^|\\b|\\<)+/, '')
-    .replace(/(?:\$|\\b|\\>)+$/, '');
+  return String(branch || '').trim().replace(/^(?:\^|\\b|\\<)+/, '').replace(/(?:\$|\\b|\\>)+$/, '');
 }
 
-function replaceSingleCharBrackets(s) {
-  return String(s || '').replace(/\[([^\^\[\]\\])\]/g, '$1');
-}
+function replaceSingleCharBrackets(s) { return String(s || '').replace(/\[([^\^\[\]\\])\]/g, '$1'); }
 
 function normalizePkillBranch(branch) {
   return replaceSingleCharBrackets(stripOuterPkillAnchors(branch)).replace(/\\([./\-_:])/g, '$1');
@@ -599,9 +408,7 @@ function normalizePkillBranch(branch) {
 
 function getLiteralDiscriminatorLength(branch) {
   const noAnchors = replaceSingleCharBrackets(stripOuterPkillAnchors(branch));
-  const stripped = noAnchors
-    .replace(/\\[sSwWdD][+*?]?/g, '')
-    .replace(/\.\*|\.\+|\.\?/g, '')
+  const stripped = noAnchors.replace(/\\[sSwWdD][+*?]?/g, '').replace(/\.\*|\.\+|\.\?/g, '')
     .replace(/\[[^\]]*\][+*?]?/g, '')
     .replace(/\{\d+(?:,\d*)?\}/g, '')
     .replace(/[+*?^$|()\\]/g, '')
@@ -610,8 +417,7 @@ function getLiteralDiscriminatorLength(branch) {
 }
 
 function extractNonTrivialFragments(normalizedBranch) {
-  return normalizedBranch
-    .split(/(?:\.\*|\.\+|\.\?|\\s[+*?]?|\\S[+*?]?|\s+)+/)
+  return normalizedBranch.split(/(?:\.\*|\.\+|\.\?|\\s[+*?]?|\\S[+*?]?|\s+)+/)
     .map((frag) => frag.replace(/^[\^()|]+|[\$()|]+$/g, '').trim())
     .filter((frag) => frag.length >= 3 && !SHORT_FLAG_FRAGMENT_RE.test(frag));
 }
@@ -638,14 +444,11 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
   const subs = [];
   if (!commandLine || typeof commandLine !== 'string') return subs;
   const isWin = platform === 'win32';
-  let inSingle = false;
-  let inDouble = false;
+  let inSingle = false, inDouble = false;
 
   const pushSub = (raw, offset) => {
     const text = String(raw || '').trim();
-    if (text && subs.length < MAX_SUB_EXTRACT) {
-      subs.push({ text, offset });
-    }
+    if (text && subs.length < MAX_SUB_EXTRACT) subs.push({ text, offset });
   };
 
   for (let i = 0; i < commandLine.length; i += 1) {
@@ -665,24 +468,14 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
       i += 1;
       continue;
     }
-    if (!inDouble && ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = !inDouble;
-      continue;
-    }
+    if (!inDouble && ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = !inDouble; continue; }
 
     const isDollarParen = ch === '$' && commandLine[i + 1] === '(';
     const isProcSub = !inDouble && (ch === '<' || ch === '>') && commandLine[i + 1] === '(';
     if (isDollarParen || isProcSub) {
-      let arithValid = isDollarParen && commandLine[i + 2] === '(';
-      let depth = 1;
-      let j = i + 2;
-      let sInS = false;
-      let sInD = false;
-      let sEsc = false;
+      let arithValid = isDollarParen && commandLine[i + 2] === '(', depth = 1, j = i + 2;
+      let sInS = false, sInD = false, sEsc = false;
       while (j < commandLine.length && depth > 0) {
         const c = commandLine[j];
         if (sEsc) {
@@ -719,10 +512,7 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
         }
         j += 1;
       }
-      if (depth !== 0 || sInS || sInD || sEsc) {
-        pushSub(commandLine.slice(i + 2), i);
-        break;
-      }
+      if (depth !== 0 || sInS || sInD || sEsc) { pushSub(commandLine.slice(i + 2), i); break; }
       const inner = commandLine.slice(i + 2, j - 1);
       if (arithValid) {
         if (inner.includes('$(') || inner.includes('`')) {
@@ -738,9 +528,7 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
     }
 
     if (ch === '`') {
-      let j = i + 1;
-      let inner = '';
-      let closed = false;
+      let j = i + 1, inner = '', closed = false;
       while (j < commandLine.length) {
         const c = commandLine[j];
         if (!isWin && c === '\\') {
@@ -751,10 +539,7 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
             continue;
           }
         }
-        if (c === '`') {
-          closed = true;
-          break;
-        }
+        if (c === '`') { closed = true; break; }
         inner += c;
         j += 1;
       }
@@ -767,376 +552,157 @@ function extractExecutableSubstitutions(commandLine, platform = process.platform
   return subs;
 }
 
-function evaluateKubectlKill(cmdTokens) {
-  const positional = [];
-  let hasBulkOrFile = false;
-  let afterDD = false;
-  for (let i = 1; i < cmdTokens.length; i += 1) {
-    const tok = String(cmdTokens[i] || '');
-    if (!tok) continue;
-    if (STANDALONE_REDIR_OP_RE.test(tok)) { i += 1; continue; }
-    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-    if (!afterDD) {
-      if (tok === '--') { afterDD = true; continue; }
-      if (
-        tok === '-A' || tok === '--all-namespaces' || /^--all-namespaces=(?:true|1)$/i.test(tok) ||
-        tok === '--all' || /^--all=(?:true|1)$/i.test(tok)
-      ) {
-        hasBulkOrFile = true;
-        continue;
-      }
-      if (KUBECTL_BULK_VALUE_FLAGS.has(tok)) {
-        hasBulkOrFile = true;
-        if (i + 1 < cmdTokens.length) i += 1;
-        continue;
-      }
-      if (
-        tok.startsWith('--filename=') || tok.startsWith('--kustomize=') ||
-        tok.startsWith('--selector=') || tok.startsWith('--field-selector=') ||
-        (tok.startsWith('-f') && tok.length > 2) ||
-        (tok.startsWith('-k') && tok.length > 2) ||
-        (tok.startsWith('-l') && tok.length > 2)
-      ) {
-        hasBulkOrFile = true;
-        continue;
-      }
-      if (tok === '--dry-run' && i + 1 < cmdTokens.length && KUBECTL_DRY_RUN_VAL_RE.test(String(cmdTokens[i + 1] || ''))) {
-        i += 1;
-        continue;
-      }
-      if (tok === '--cascade' && i + 1 < cmdTokens.length && KUBECTL_CASCADE_VAL_RE.test(String(cmdTokens[i + 1] || ''))) {
-        i += 1;
-        continue;
-      }
-      if (KUBECTL_VALUE_FLAGS.has(tok)) {
-        if (i + 1 < cmdTokens.length) i += 1;
-        continue;
-      }
-      if (tok.startsWith('-')) {
-        if (!tok.startsWith('--') && !tok.startsWith('-n') && !tok.startsWith('-s') && !tok.startsWith('-o') && tok.includes('A')) {
-          hasBulkOrFile = true;
-        }
-        continue;
-      }
-    }
-    positional.push(tok.toLowerCase());
-  }
-  if ((positional[0] || '') !== 'delete') return null;
-
-  const operands = positional.slice(1);
-  let matchedKind = '';
-  if (operands.length > 0) {
-    const first = operands[0];
-    const firstKindSpec = first.includes('/') ? first.slice(0, first.indexOf('/')) : first;
-    const firstHit = firstKindSpec
-      .split(',')
-      .map((k) => k.trim())
-      .find((k) => Boolean(KUBECTL_KIND_CANON[k]));
-    if (firstHit) {
-      matchedKind = firstHit;
-    } else {
-      for (const op of operands.slice(1)) {
-        const sIdx = op.indexOf('/');
-        if (sIdx <= 0) continue;
-        const kind = op.slice(0, sIdx).trim();
-        if (KUBECTL_KIND_CANON[kind]) {
-          matchedKind = kind;
-          break;
-        }
-      }
-    }
-  }
-  const hitByFileOrBulk = !matchedKind && hasBulkOrFile && operands.length === 0;
-  if (!matchedKind && !hitByFileOrBulk) return null;
-
-  return {
-    ruleId: 't0_cluster_kill',
-    decision: 'force_ask',
-    reason: `[AGY Studio T0 Safety Guard] \`kubectl delete ${matchedKind || 'resources'}\` will terminate live cluster resources. Confirm target before approving.`,
-  };
+function ask(reason, ruleId = 't0_cluster_kill') {
+  return { ruleId, decision: 'force_ask', reason: '[AGY Studio T0 Safety Guard] ' + reason };
 }
 
-function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded' } = {}) {
-  const isDedicated = remoteKillMode === 'dedicated';
-
-  if (bin === 'kill') {
-    const targets = [];
-    let afterDD = false;
-    let consumedSignal = false;
-    let signalSpec = '';
-    for (let i = 1; i < cmdTokens.length; i += 1) {
-      const tok = String(cmdTokens[i] || '');
-      if (!tok) continue;
-      if (STANDALONE_REDIR_OP_RE.test(tok)) {
-        i += 1;
-        continue;
-      }
-      if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-      if (afterDD) {
-        targets.push(tok);
-        continue;
-      }
-      if (tok === '--') {
-        afterDD = true;
-        continue;
-      }
-      if ((tok === '-s' || tok === '--signal') && i + 1 < cmdTokens.length) {
-        consumedSignal = true;
-        signalSpec = String(cmdTokens[i + 1] || '');
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith('--signal=')) {
-        consumedSignal = true;
-        signalSpec = tok.slice('--signal='.length);
-        continue;
-      }
-      if (
-        !consumedSignal &&
-        tok.startsWith('-') &&
-        (i + 1 < cmdTokens.length || inPipeline) &&
-        /^-(?:[A-Za-z]+|\d+)$/.test(tok)
-      ) {
-        consumedSignal = true;
-        signalSpec = tok.slice(1);
-        continue;
-      }
-      targets.push(tok);
+// Consume values from the original stream. A flag operand can itself look like a redirect.
+function operands(tokens, { values, option, terminator = 'literal', keepEmpty = false } = {}) {
+  const args = [];
+  let literal = false;
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = String(tokens[i] || '');
+    if (!tok && !keepEmpty) continue;
+    if (STANDALONE_REDIR_OP_RE.test(tok)) { i++; continue; }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+    if (tok === '--' && (!literal || terminator === 'repeat')) {
+      if (terminator === 'rest') return args.concat(tokens.slice(i + 1));
+      if (terminator !== 'ignore') literal = true;
+      continue;
     }
-    if (SAFE_SIGNAL_ZERO_RE.test(signalSpec.trim())) {
-      return null;
-    }
-    if (targets.some((t) => CATASTROPHIC_KILL_TARGET_RE.test(String(t || '').trim()))) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Remote \`kill\` targeting broadcast or system PID (${targets.join(' ')}) may affect critical processes. Confirm before approving.`,
-      };
-    }
-    if (isDedicated) {
-      return null;
-    }
-    if (inPipeline) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Piped remote \`kill\` command (dynamic PID list) may terminate co-tenant processes. Verify target before approving.`,
-      };
-    }
-    const hasUnsafeTarget = targets.some((t) => {
-      const trimmed = String(t || '').trim();
-      return EXPLICIT_NUMERIC_PGID_RE.test(trimmed) || !POSITIVE_INT_RE.test(trimmed);
-    });
-    if (hasUnsafeTarget) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Remote \`kill\` with non-literal or process-group PID (${targets.join(' ')}) may hit shared jobs. Confirm before approving.`,
-      };
-    }
-    return null;
+    if (!literal && tok.startsWith('-')) {
+      const action = option?.(tok, String(tokens[i + 1] || ''), i + 1 < tokens.length);
+      if (action === 'value' || values?.has(tok)) i++;
+      else if (action === 'target') args.push(tok);
+    } else args.push(tok);
   }
+  return args;
+}
 
-  if (bin === 'pkill') {
-    const valueFlags = new Set(['-P', '--parent', '-u', '--euid', '-U', '--uid', '-g', '--pgroup', '-G', '--group', '-s', '--session', '-t', '--terminal', '-F', '--pidfile', '--signal']);
-    let hasUserFlag = false;
-    let hasParentDigitsOnly = false;
-    let hasFullFlag = false;
-    let hasForceNine = false;
-    const patterns = [];
+const optionalKubectlValues = new Map([['--dry-run', KUBECTL_DRY_RUN_VAL_RE], ['--cascade', KUBECTL_CASCADE_VAL_RE]]);
+function evaluateKubectlKill(tokens) {
+  let bulk = false;
+  const [verb, ...args] = operands(tokens, {
+    values: KUBECTL_VALUE_FLAGS,
+    option(tok, next) {
+      if (KUBECTL_BULK_VALUE_FLAGS.has(tok)) { bulk = true; return 'value'; }
+      if (optionalKubectlValues.get(tok)?.test(next)) return 'value';
+      if (['-A', '--all-namespaces', '--all'].includes(tok) || /^--all(?:-namespaces)?=(?:true|1)$/i.test(tok) ||
+          /^--(?:filename|kustomize|selector|field-selector)=/.test(tok) || (/^-[fkl]/.test(tok) && tok.length > 2) ||
+          (!/^-[\-nso]/.test(tok) && tok.includes('A'))) bulk = true;
+    },
+  }).map(tok => tok.toLowerCase());
+  if (verb !== 'delete') return null;
+  const kinds = (args[0] || '').split('/')[0].split(',');
+  for (const arg of args.slice(1)) if (arg.indexOf('/') > 0) kinds.push(arg.split('/')[0]);
+  const matchedKind = kinds.map(k => k.trim()).find(k => KUBECTL_KIND_CANON[k]);
+  if (!matchedKind && !(bulk && !args.length)) return null;
+  return ask(`\`kubectl delete ${matchedKind || 'resources'}\` will terminate live cluster resources. Confirm target before approving.`);
+}
 
-    for (let i = 1; i < cmdTokens.length; i += 1) {
-      const tok = String(cmdTokens[i] || '');
-      if (!tok) continue;
-      if (STANDALONE_REDIR_OP_RE.test(tok)) {
-        i += 1;
-        continue;
-      }
-      if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-      if (tok === '--') {
-        patterns.push(...cmdTokens.slice(i + 1));
-        break;
-      }
-      if (tok === '-u' || tok === '-U' || tok === '--uid' || tok === '--euid') {
-        hasUserFlag = true;
-        i += 1;
-        continue;
-      }
-      if (tok === '-P' || tok === '--parent') {
-        const val = String(cmdTokens[i + 1] || '');
-        if (POSITIVE_INT_LIST_RE.test(val)) hasParentDigitsOnly = true;
-        i += 1;
-        continue;
-      }
-      if (valueFlags.has(tok)) {
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith('-')) {
-        if (/f/.test(tok) || tok === '--full') hasFullFlag = true;
-        if (/9|KILL/i.test(tok)) hasForceNine = true;
-        continue;
-      }
-      patterns.push(tok);
-    }
-
-    if (hasUserFlag) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] User-scoped remote \`pkill -u\` may terminate unrelated sessions. Confirm before approving.`,
-      };
-    }
-    if (hasParentDigitsOnly && patterns.length === 0 && !hasFullFlag) {
-      return null;
-    }
-    if (patterns.some((p) => isCatastrophicPkillPattern(p)) || (hasForceNine && patterns.length === 0)) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Broad or system-level remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may terminate critical processes. Verify host and pattern before approving.`,
-      };
-    }
-    if (!isDedicated && patterns.some((p) => isBroadPkillPattern(p))) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Broad remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may kill co-tenant compute. Verify host and pattern before approving.`,
-      };
-    }
-    return null;
+function evaluateKill(tokens, dedicated, inPipeline) {
+  let signal;
+  const targets = operands(tokens, {
+    option(tok, next, hasNext) {
+      if ((tok === '-s' || tok === '--signal') && hasNext) { signal = next; return 'value'; }
+      if (tok.startsWith('--signal=')) signal = tok.slice('--signal='.length);
+      else if (signal === undefined && (hasNext || inPipeline) && /^-(?:[A-Za-z]+|\d+)$/.test(tok)) signal = tok.slice(1);
+      else return 'target';
+    },
+  });
+  if (SAFE_SIGNAL_ZERO_RE.test(signal?.trim() || '')) return null;
+  const pids = targets.map(t => t.trim());
+  if (pids.some(t => CATASTROPHIC_KILL_TARGET_RE.test(t))) {
+    return ask(`Remote \`kill\` targeting broadcast or system PID (${targets.join(' ')}) may affect critical processes. Confirm before approving.`);
   }
-
-  if (bin === 'killall') {
-    let hasUser = false;
-    const targets = [];
-    for (let i = 1; i < cmdTokens.length; i += 1) {
-      const tok = String(cmdTokens[i] || '');
-      if (STANDALONE_REDIR_OP_RE.test(tok)) {
-        i += 1;
-        continue;
-      }
-      if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-      if (tok === '-u' || tok === '--user') {
-        hasUser = true;
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith('-')) continue;
-      targets.push(tok);
-    }
-    if (hasUser || targets.some((p) => isCatastrophicPkillPattern(p))) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Broad or system-level remote \`killall\` (${targets.join(' ') || '-u'}) may terminate critical processes. Confirm before approving.`,
-      };
-    }
-    if (!isDedicated && targets.some((p) => isBroadPkillPattern(p))) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Broad remote \`killall\` (${targets.join(' ') || '-u'}) may kill co-tenant jobs. Confirm before approving.`,
-      };
-    }
-    return null;
-  }
-
-  if (bin === 'fuser') {
-    const hasKill = cmdTokens.slice(1).some((t) => t === '--kill' || /^-[a-zA-Z]*k/.test(t));
-    if (hasKill) {
-      if (isDedicated) {
-        const targets = [];
-        let afterDD = false;
-        let namespace = '';
-        for (let i = 1; i < cmdTokens.length; i += 1) {
-          const tok = String(cmdTokens[i] || '');
-          if (!tok) continue;
-          if (STANDALONE_REDIR_OP_RE.test(tok)) {
-            i += 1;
-            continue;
-          }
-          if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-          if (tok === '--') {
-            afterDD = true;
-            continue;
-          }
-          if (!afterDD) {
-            if ((tok === '-n' || tok === '--namespace') && i + 1 < cmdTokens.length) {
-              namespace = String(cmdTokens[i + 1] || '').toLowerCase();
-              i += 1;
-              continue;
-            }
-            if (tok.startsWith('--namespace=')) {
-              namespace = tok.slice('--namespace='.length).toLowerCase();
-              continue;
-            }
-            if (tok.startsWith('-')) continue;
-          }
-          targets.push(tok);
-        }
-        const isNetNs = namespace === 'tcp' || namespace === 'udp';
-        if (
-          targets.length > 0 &&
-          targets.every(
-            (t) =>
-              DEDICATED_FUSER_DEV_RE.test(t) ||
-              DEDICATED_FUSER_PORT_RE.test(t) ||
-              (isNetNs && DEDICATED_FUSER_PLAIN_PORT_RE.test(t))
-          )
-        ) {
-          return null;
-        }
-      }
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Remote \`fuser -k\` will forcefully kill processes holding the target resource. Confirm before approving.`,
-      };
-    }
+  if (dedicated) return null;
+  if (inPipeline) return ask(`Piped remote \`kill\` command (dynamic PID list) may terminate co-tenant processes. Verify target before approving.`);
+  if (pids.some(t => EXPLICIT_NUMERIC_PGID_RE.test(t) || !POSITIVE_INT_RE.test(t))) {
+    return ask(`Remote \`kill\` with non-literal or process-group PID (${targets.join(' ')}) may hit shared jobs. Confirm before approving.`);
   }
   return null;
 }
 
+const PKILL_VALUES = new Set(['-g', '--pgroup', '-G', '--group', '-s', '--session', '-t', '--terminal', '-F', '--pidfile', '--signal']);
+function evaluatePkill(tokens, dedicated) {
+  let user = false, parent = false, full = false, force = false;
+  const patterns = operands(tokens, {
+    terminator: 'literal',
+    option(tok, next) {
+      if (['-u', '-U', '--uid', '--euid'].includes(tok)) { user = true; return 'value'; }
+      if (tok === '-P' || tok === '--parent') {
+        parent ||= POSITIVE_INT_LIST_RE.test(next);
+        return 'value';
+      }
+      if (PKILL_VALUES.has(tok)) return 'value';
+      full ||= tok.includes('f') || tok === '--full';
+      force ||= /9|KILL/i.test(tok);
+    },
+  });
+  if (user) return ask(`User-scoped remote \`pkill -u\` may terminate unrelated sessions. Confirm before approving.`);
+  if (parent && !patterns.length && !full) return null;
+  if (patterns.some(isCatastrophicPkillPattern) || (force && !patterns.length)) {
+    return ask(`Broad or system-level remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may terminate critical processes. Verify host and pattern before approving.`);
+  }
+  if (!dedicated && patterns.some(isBroadPkillPattern)) {
+    return ask(`Broad remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may kill co-tenant compute. Verify host and pattern before approving.`);
+  }
+  return null;
+}
+
+function evaluateKillall(tokens, dedicated) {
+  let user = false;
+  const targets = operands(tokens, {
+    terminator: 'ignore', keepEmpty: true,
+    option(tok) {
+      if (tok !== '-u' && tok !== '--user') return;
+      user = true;
+      return 'value';
+    },
+  });
+  if (user || targets.some(isCatastrophicPkillPattern)) {
+    return ask(`Broad or system-level remote \`killall\` (${targets.join(' ') || '-u'}) may terminate critical processes. Confirm before approving.`);
+  }
+  if (!dedicated && targets.some(isBroadPkillPattern)) {
+    return ask(`Broad remote \`killall\` (${targets.join(' ') || '-u'}) may kill co-tenant jobs. Confirm before approving.`);
+  }
+  return null;
+}
+
+function evaluateFuser(tokens, dedicated) {
+  if (!tokens.slice(1).some(t => t === '--kill' || /^-[a-zA-Z]*k/.test(t))) return null;
+  if (dedicated) {
+    let namespace = '';
+    const targets = operands(tokens, {
+      terminator: 'repeat',
+      option(tok, next, hasNext) {
+        if ((tok === '-n' || tok === '--namespace') && hasNext) {
+          namespace = next.toLowerCase();
+          return 'value';
+        }
+        if (tok.startsWith('--namespace=')) namespace = tok.slice('--namespace='.length).toLowerCase();
+      },
+    });
+    const net = namespace === 'tcp' || namespace === 'udp';
+    if (targets.length && targets.every(t => DEDICATED_FUSER_DEV_RE.test(t) || DEDICATED_FUSER_PORT_RE.test(t) || (net && DEDICATED_FUSER_PLAIN_PORT_RE.test(t)))) return null;
+  }
+  return ask(`Remote \`fuser -k\` will forcefully kill processes holding the target resource. Confirm before approving.`);
+}
+
+const remoteKillers = new Map([
+  ['kill', evaluateKill], ['pkill', evaluatePkill], ['killall', evaluateKillall], ['fuser', evaluateFuser],
+]);
+
 function extractRsyncDestTarget(cmdTokens, currentDir) {
-  const positionals = [];
-  let afterDD = false;
-  for (let i = 1; i < cmdTokens.length; i += 1) {
-    const tok = String(cmdTokens[i] || '');
-    if (!tok) continue;
-    if (STANDALONE_REDIR_OP_RE.test(tok)) {
-      i += 1;
-      continue;
-    }
-    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
-    if (!afterDD) {
-      if (tok === '--') {
-        afterDD = true;
-        continue;
-      }
-      if (RSYNC_VALUE_FLAGS.has(tok) && i + 1 < cmdTokens.length) {
-        i += 1;
-        continue;
-      }
-      if (tok.startsWith('-')) continue;
-    }
-    positionals.push(tok);
-  }
-  if (positionals.length === 0) {
-    return { rawDest: '', destPath: '', resolvedDest: '', unresolvedToRoot: false };
-  }
-  const rawDest = positionals[positionals.length - 1];
-  const hostMatch = rawDest.match(/^[^/:\s]+:(.*)$/);
+  const positionals = operands(cmdTokens, { values: RSYNC_VALUE_FLAGS });
+  if (positionals.length === 0) return { rawDest: '', destPath: '', resolvedDest: '', unresolvedToRoot: false };
+  const rawDest = positionals[positionals.length - 1], hostMatch = rawDest.match(/^[^/:\s]+:(.*)$/);
   const destPath = hostMatch ? hostMatch[1] || '~' : rawDest;
-  let evalDest = destPath;
-  let unresolvedToRoot = false;
+  let evalDest = destPath, unresolvedToRoot = false;
   if (BARE_UNRESOLVED_VAR_RE.test(destPath) && destPath !== '$HOME' && destPath !== '${HOME}') {
     unresolvedToRoot = true;
   } else if (UNRESOLVED_VAR_REF_RE.test(destPath)) {
-    evalDest = destPath.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, b, bare) => {
-      const name = b || bare;
-      return name === 'HOME' ? full : '';
-    });
+    evalDest = expandUnknownAsEmpty(destPath);
     if (!evalDest || evalDest === '/') unresolvedToRoot = true;
   }
   const { normalizedRaw, useCwd } = stripTrailingGlob(evalDest, currentDir, true);
@@ -1152,21 +718,18 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
   // Extract executable shell substitutions ($(...), $((...)), backticks, <(...), >(...)) with offsets
   const execSubs = extractExecutableSubstitutions(parsed.sanitizedCommand, platform);
 
-  const agRoot = resolveAgRoot(opts);
-  const convDir = path.join(agRoot, 'conversations');
-  const brainDir = path.join(agRoot, 'brain');
-  const ownCid = String(payload?.conversationId || '').trim();
+  const agRoot = resolveAgRoot(opts), convDir = path.join(agRoot, 'conversations');
+  const brainDir = path.join(agRoot, 'brain'), ownCid = String(payload?.conversationId || '').trim();
   const ownBrainDir = ownCid ? path.join(brainDir, path.basename(ownCid)) : '';
 
-  const remoteKillMode = opts?.remoteKillMode === 'dedicated' ? 'dedicated' : 'guarded';
-  const isDedicated = remoteKillMode === 'dedicated';
+  const isDedicated = opts?.remoteKillMode === 'dedicated';
   const segments = splitShellSegmentsWithOffsets(parsed.sanitizedCommand, platform);
-  const shellVars = new Map();
-  const mktempVars = new Set();
+  const shellVars = new Map(), mktempVars = new Set();
   const initialDir = isRemote ? '' : path.resolve(expandHome(initialCwd) || process.cwd());
-  let currentDir = initialDir;
-  let prevDir = currentDir;
+  let currentDir = initialDir, prevDir = currentDir;
   const segDirs = [];
+  const nestedGuard = (text, dir, remote = isRemote) =>
+    evaluateScopedScript(text, dir, payload, opts, { isRemote: remote, depth: depth + 1 });
 
   for (const seg of segments) {
     segDirs.push({ start: seg.start, end: seg.end, dir: currentDir });
@@ -1200,8 +763,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     const dirChange = isRemote
       ? resolveRemoteDirectoryChange(cmdTokens, currentDir, prevDir)
       : resolveDirectoryChange(cmdTokens, currentDir, prevDir, {
-          platform,
-          expandTarget: (raw) => expandHome(raw),
+          platform, expandTarget: (raw) => expandHome(raw),
         });
     if (dirChange) {
       if (!inPipeline) {
@@ -1214,7 +776,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (depth < MAX_EVAL_DEPTH) {
       const inlineShell = extractInlineShellString(cmdTokens, platform);
       if (inlineShell) {
-        const nested = evaluateScopedScript(inlineShell, currentDir, payload, opts, { isRemote, depth: depth + 1 });
+        const nested = nestedGuard(inlineShell, currentDir);
         if (nested) return nested;
       }
     }
@@ -1225,64 +787,33 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (!isRemote && HTTP_OR_SCRIPT_RUNNERS.has(bin) && DELETE_CONV_RPC_RE.test(cleaned)) {
       const count = countMentionedConversationIds(commandLine);
       const countLabel = count > 1 ? ` (${count} conversations detected)` : '';
-      return {
-        ruleId: 't0_delete_conversation',
-        decision: 'force_ask',
-        reason:
-          `[AGY Studio T0 Safety Guard] Permanent \`DeleteConversation\` call${countLabel} cannot be undone. ` +
-          `If the user only asked to "clean up" chats, DENY this call and use reversible archive (\`UpdateConversation\` with \`archived: true\`) instead. Approve only for explicit permanent deletion.`,
-      };
+      return ask(`Permanent \`DeleteConversation\` call${countLabel} cannot be undone. ` +
+          `If the user only asked to "clean up" chats, DENY this call and use reversible archive (\`UpdateConversation\` with \`archived: true\`) instead. Approve only for explicit permanent deletion.`, 't0_delete_conversation');
     }
 
     // 2. Physical deletion (`rm -rf` / `shred`) — local catastrophic roots or remote catastrophic roots
     if (DELETE_BINS.has(bin)) {
       const { recursive, force, targets } = parseRmTargets(cmdTokens, bin, currentDir, { isRemote, mktempVars });
       for (const t of targets) {
-        if (!isRemote) {
-          if (
-            !t.bareUnresolved &&
-            !t.disposable &&
-            (isUnderDir(t.resolved, convDir) ||
-              (isUnderDir(t.resolved, brainDir) && (!ownBrainDir || !isUnderDir(t.resolved, ownBrainDir))))
-          ) {
-            return {
-              ruleId: 't0_delete_conversation',
-              decision: 'force_ask',
-              reason:
-                `[AGY Studio T0 Safety Guard] Deleting Antigravity conversation storage (${t.raw}) is irreversible. ` +
-                `Prefer archiving conversations via \`UpdateConversation\` unless permanent deletion was explicitly requested.`,
-            };
-          }
+        const inOtherBrain = !isRemote && isUnderDir(t.resolved, brainDir) &&
+          (!ownBrainDir || !isUnderDir(t.resolved, ownBrainDir));
+        if (!isRemote && (isUnderDir(t.resolved, convDir) || inOtherBrain)) {
+          return ask(`Deleting Antigravity conversation storage (${t.raw}) is irreversible. ` +
+            `Prefer archiving conversations via \`UpdateConversation\` unless permanent deletion was explicitly requested.`, 't0_delete_conversation');
         }
-        if ((recursive && force) || bin === 'shred') {
-          if (t.disposable || t.bareUnresolved) continue;
-          if (isSafeDisposableRmPath(t.resolved, { isRemote, ownBrainDir })) continue;
-          if (isRemote) {
-            if (isHighValueRemoteRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })) {
-              return {
-                ruleId: 't0_cluster_kill',
-                decision: 'force_ask',
-                reason: `[AGY Studio T0 Safety Guard] Destructive remote recursive delete on high-value path '${t.raw}'. Verify host and target before approving.`,
-              };
-            }
-          } else if (isHighValueLocalRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })) {
-            return {
-              ruleId: 't0_destructive_rm',
-              decision: 'force_ask',
-              reason: `[AGY Studio T0 Safety Guard] Irreversible recursive delete on high-value path '${t.raw}'. Verify target before approving.`,
-            };
-          }
-        }
+        if (!(recursive && force) && bin !== 'shred') continue;
+        if (isSafeDisposableRmPath(t.resolved, { isRemote, ownBrainDir })) continue;
+        const highValue = isRemote ? isHighValueRemoteRmTarget : isHighValueLocalRmTarget;
+        if (!highValue(t.raw, t.resolved, { allowWeightFiles: isDedicated })) continue;
+        return isRemote
+          ? ask(`Destructive remote recursive delete on high-value path '${t.raw}'. Verify host and target before approving.`)
+          : ask(`Irreversible recursive delete on high-value path '${t.raw}'. Verify target before approving.`, 't0_destructive_rm');
       }
     }
 
     // 3. Direct cluster job killers (`scancel`, `qdel`, `kubectl delete pod/job/...`)
     if (bin === 'scancel' || bin === 'qdel') {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`,
-      };
+      return ask(`Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`);
     }
     if (bin === 'kubectl') {
       const kHit = evaluateKubectlKill(cmdTokens);
@@ -1291,7 +822,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
     // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
     if (isRemote) {
-      const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode });
+      const killHit = remoteKillers.get(bin)?.(cmdTokens, isDedicated, inPipeline);
       if (killHit) return killHit;
 
       if (bin === 'rsync' && cmdTokens.slice(1).some((t) => /^--delete(?:-[a-z-]+)?$/i.test(t))) {
@@ -1299,16 +830,10 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
         const disposableDest = Boolean(resolvedDest && isSafeDisposableRmPath(resolvedDest, { isRemote: true }));
         if (!disposableDest) {
           const isUnsafeDest =
-            !destPath ||
-            destPath === '.' ||
-            unresolvedToRoot ||
+            !destPath || destPath === '.' || unresolvedToRoot ||
             isHighValueRemoteRmTarget(destPath, resolvedDest, { allowWeightFiles: true });
           if (!isDedicated || isUnsafeDest) {
-            return {
-              ruleId: 't0_cluster_kill',
-              decision: 'force_ask',
-              reason: `[AGY Studio T0 Safety Guard] Remote \`rsync --delete\` removes destination files not present in source. Verify target before approving.`,
-            };
+            return ask(`Remote \`rsync --delete\` removes destination files not present in source. Verify target before approving.`);
           }
         }
       }
@@ -1318,47 +843,26 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
         if (subcommand === 'reset' && subArgs.includes('--hard')) {
           const refs = subArgs.filter((a) => !a.startsWith('-'));
           if (!refs.some((r) => SAFE_RESET_REF_RE.test(r))) {
-            return {
-              ruleId: 't0_cluster_kill',
-              decision: 'force_ask',
-              reason: `[AGY Studio T0 Safety Guard] Remote \`git reset --hard\` (non-upstream sync) discards uncommitted changes. Confirm before approving.`,
-            };
+            return ask(`Remote \`git reset --hard\` (non-upstream sync) discards uncommitted changes. Confirm before approving.`);
           }
         }
         if (subcommand === 'clean') {
-          let hasF = false;
-          let hasD = false;
+          let hasF = false, hasD = false, literal = false;
           const pathspecs = [];
-          let afterDD = false;
-          for (const a of subArgs) {
-            if (afterDD) {
-              pathspecs.push(a);
-              continue;
+          for (const arg of subArgs) {
+            if (literal || !arg.startsWith('-')) pathspecs.push(arg);
+            else if (arg === '--') literal = true;
+            else if (arg.startsWith('--')) hasF ||= arg === '--force';
+            else {
+              hasF ||= arg.includes('f');
+              hasD ||= arg.includes('d');
             }
-            if (a === '--') {
-              afterDD = true;
-              continue;
-            }
-            if (a.startsWith('--')) {
-              if (a === '--force') hasF = true;
-              continue;
-            }
-            if (a.startsWith('-')) {
-              if (/f/.test(a)) hasF = true;
-              if (/d/.test(a)) hasD = true;
-              continue;
-            }
-            pathspecs.push(a);
           }
           if (hasF && hasD) {
             const allDisposable =
-              pathspecs.length > 0 && pathspecs.every((p) => isDisposableBasename(path.posix.basename(p.replace(/\/+$/, ''))));
+              pathspecs.length > 0 && pathspecs.every((p) => isDisposableName(path.posix.basename(p.replace(/\/+$/, '')), true));
             if (!allDisposable) {
-              return {
-                ruleId: 't0_cluster_kill',
-                decision: 'force_ask',
-                reason: `[AGY Studio T0 Safety Guard] Remote \`git clean -fd\` removes untracked files irreversibly. Confirm before approving.`,
-              };
+              return ask(`Remote \`git clean -fd\` removes untracked files irreversibly. Confirm before approving.`);
             }
           }
         }
@@ -1369,7 +873,7 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
     if (bin === 'ssh' && depth < MAX_EVAL_DEPTH) {
       const inlineRemote = extractSshRemoteCommand(cmdTokens, platform);
       if (inlineRemote) {
-        const sshHit = evaluateScopedScript(inlineRemote, '', payload, opts, { isRemote: true, depth: depth + 1 });
+        const sshHit = nestedGuard(inlineRemote, '', true);
         if (sshHit) return sshHit;
       }
     }
@@ -1386,17 +890,14 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
       return matchedDir;
     };
     for (const sub of execSubs) {
-      const subHit = evaluateScopedScript(sub.text, resolveDirForOffset(sub.offset), payload, opts, {
-        isRemote,
-        depth: depth + 1,
-      });
+      const subHit = nestedGuard(sub.text, resolveDirForOffset(sub.offset));
       if (subHit) return subHit;
     }
   }
 
   // Evaluate command substitutions extracted from unquoted file-write heredocs in current scope
   for (const sub of parsed.inlineSubstitutions) {
-    const subHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote, depth: depth + 1 });
+    const subHit = nestedGuard(sub, currentDir);
     if (subHit) return subHit;
   }
 
@@ -1404,11 +905,11 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
   for (const sshEntry of parsed.sshBodies) {
     if (!isRemote && !sshEntry.quoted) {
       for (const sub of extractCommandSubstitutions(sshEntry.body, platform)) {
-        const subsHit = evaluateScopedScript(sub, currentDir, payload, opts, { isRemote: false, depth: depth + 1 });
+        const subsHit = nestedGuard(sub, currentDir);
         if (subsHit) return subsHit;
       }
     }
-    const remoteHit = evaluateScopedScript(sshEntry.body, '', payload, opts, { isRemote: true, depth: depth + 1 });
+    const remoteHit = nestedGuard(sshEntry.body, '', true);
     if (remoteHit) return remoteHit;
   }
 
@@ -1429,24 +930,13 @@ export function recordForceAskTelemetry(event = {}, { stateDir = '' } = {}) {
       stateDir || process.env.ANTI_CLAUDE_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
     );
     const file = path.join(dir, 'guard-fatigue-events.json');
-    let events = [];
-    try {
-      if (fs.existsSync(file)) {
-        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (Array.isArray(parsed?.events)) events = parsed.events;
-      }
-    } catch {}
     const now = Number(event.ts) > 0 ? Number(event.ts) : Date.now();
     const cid = String(event.cid || '').slice(0, 64);
     const entry = {
-      ts: now,
-      cid,
-      ruleId: String(event.ruleId || 'force_ask').slice(0, 64),
-      tool: String(event.tool || '').slice(0, 32),
-      repo: String(event.repo || '').slice(0, 120),
+      ts: now, cid, ruleId: String(event.ruleId || 'force_ask').slice(0, 64),
+      tool: String(event.tool || '').slice(0, 32), repo: String(event.repo || '').slice(0, 120),
     };
-    const next = [...events, entry].slice(-FATIGUE_EVENTS_MAX);
-    writeAtomicUtf8(file, `${JSON.stringify({ schema: 1, updatedAt: now, events: next }, null, 2)}\n`);
+    const next = appendEvent(file, entry, FATIGUE_EVENTS_MAX, { updatedAt: now });
     const cutoff = now - FATIGUE_WINDOW_MS;
     const count1h = cid ? next.filter((e) => e.cid === cid && Number(e.ts || 0) >= cutoff).length : 0;
     return { ok: true, count1h, fatigueAlert: count1h > 1 };

@@ -12,31 +12,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  clampInt,
-  computeMinEffectiveWaitSec,
-  extractPlannerResponseTextFromStepPayload,
-  findHallucinatedSystemTailIndex,
-  getDatabaseSync,
-  getSafeCid,
-  parseGenMetadataContextRow,
-  parseProtoFieldsLast as parseProto,
-  parseScheduleStepPayload,
-  readJsonSafe,
-  readUtf8,
-  resolveScheduleRemainingSec,
-  sanitizeInlineText,
-  sha1Short,
-  withReadOnlyDb,
+  clampInt, computeMinEffectiveWaitSec, extractPlannerResponseTextFromStepPayload,
+  findHallucinatedSystemTailIndex, getDatabaseSync, getSafeCid, parseGenMetadataContextRow,
+  parseProtoFieldsLast as parseProto, parseScheduleStepPayload, readJsonSafe, readUtf8,
+  resolveScheduleRemainingSec, sanitizeInlineText, sha1Short, withReadOnlyDb,
   writeJsonAtomic as writeAtomicJson,
 } from './core.gen.mjs';
 
 export {
-  computeMinEffectiveWaitSec,
-  estimateCronIntervalSec,
-  estimateNextCronRemainingSec,
-  normalizeScheduleArgs,
-  parseScheduleStepPayload,
-  resolveScheduleRemainingSec,
+  computeMinEffectiveWaitSec, estimateCronIntervalSec, estimateNextCronRemainingSec, normalizeScheduleArgs,
+  parseScheduleStepPayload, resolveScheduleRemainingSec,
 } from './core.gen.mjs';
 
 const REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -58,11 +43,7 @@ function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}
   for (let attempt = 0; attempt < 25; attempt++) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, `${process.pid}:${now}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
+      try { fs.writeSync(fd, `${process.pid}:${now}\n`); } finally { fs.closeSync(fd); }
       acquired = true;
       break;
     } catch (err) {
@@ -76,9 +57,7 @@ function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}
       } catch {}
       if (Date.now() >= deadline) break;
       if (SLEEP_BUF) {
-        try {
-          Atomics.wait(SLEEP_BUF, 0, 0, 8);
-        } catch {}
+        try { Atomics.wait(SLEEP_BUF, 0, 0, 8); } catch {}
       }
     }
   }
@@ -86,39 +65,22 @@ function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}
     return fn();
   } finally {
     if (acquired) {
-      try {
-        fs.rmSync(lockPath, { force: true });
-      } catch {}
+      try { fs.rmSync(lockPath, { force: true }); } catch {}
     }
   }
 }
 
 export const DEFAULT_PREFS = {
-  autoCompactMode: 'semi',
-  autoCompactThresholdPct: 50,
-  autoCompactMinWaitSec: 300,
-  autoCompactHighWaterPct: 0,
-  autoCompactHighWaterTokens: 0,
-  autoCompactEosLeakGuard: true,
+  autoCompactMode: 'semi', autoCompactThresholdPct: 50, autoCompactMinWaitSec: 300,
+  autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0, autoCompactEosLeakGuard: true,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
 };
 
-function sanitizeHighWaterPct(val, fallback) {
-  if (val === null || val === undefined || val === '') return fallback;
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  const rounded = Math.round(n);
-  if (rounded <= 0) return 0;
-  return Math.max(65, Math.min(95, rounded));
-}
-
-function sanitizeHighWaterTokens(val, fallback) {
-  if (val === null || val === undefined || val === '') return fallback;
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  const rounded = Math.round(n);
-  if (rounded <= 0) return 0;
-  return Math.max(120000, Math.min(800000, rounded));
+function highWater(value, fallback, min, max) {
+  if (value == null || value === '') return fallback;
+  const rounded = Math.round(Number(value));
+  if (!Number.isFinite(rounded)) return fallback;
+  return rounded <= 0 ? 0 : Math.max(min, Math.min(max, rounded));
 }
 
 function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_MS, pruneNow = Date.now() } = {}) {
@@ -140,9 +102,7 @@ function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_M
     if (alive.length > maxFiles) {
       alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
       for (const item of alive.slice(0, alive.length - maxFiles)) {
-        try {
-          fs.rmSync(item.full, { force: true });
-        } catch {}
+        try { fs.rmSync(item.full, { force: true }); } catch {}
       }
     }
   } catch {}
@@ -150,16 +110,13 @@ function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_M
 
 function resolvePaths(opts = {}) {
   const stateDir =
-    opts.stateDir ||
-    process.env.ANTI_CLAUDE_STATE_DIR ||
+    opts.stateDir || process.env.ANTI_CLAUDE_STATE_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
   const conversationsDir =
-    opts.conversationsDir ||
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    opts.conversationsDir || process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
   return {
-    stateDir,
-    conversationsDir,
+    stateDir, conversationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     requestsDir: opts.requestsDir || path.join(stateDir, 'auto-compact-requests'),
@@ -174,18 +131,10 @@ function loadPrefs(prefsFile) {
     autoCompactMode: ['off', 'semi', 'auto'].includes(raw.autoCompactMode)
       ? raw.autoCompactMode
       : DEFAULT_PREFS.autoCompactMode,
-    autoCompactThresholdPct: clampInt(
-      raw.autoCompactThresholdPct,
-      25,
-      85,
-      DEFAULT_PREFS.autoCompactThresholdPct
-    ),
+    autoCompactThresholdPct: clampInt(raw.autoCompactThresholdPct, 25, 85, DEFAULT_PREFS.autoCompactThresholdPct),
     autoCompactMinWaitSec: clampInt(raw.autoCompactMinWaitSec, 60, 3600, DEFAULT_PREFS.autoCompactMinWaitSec),
-    autoCompactHighWaterPct: sanitizeHighWaterPct(raw.autoCompactHighWaterPct, DEFAULT_PREFS.autoCompactHighWaterPct),
-    autoCompactHighWaterTokens: sanitizeHighWaterTokens(
-      raw.autoCompactHighWaterTokens,
-      DEFAULT_PREFS.autoCompactHighWaterTokens
-    ),
+    autoCompactHighWaterPct: highWater(raw.autoCompactHighWaterPct, DEFAULT_PREFS.autoCompactHighWaterPct, 65, 95),
+    autoCompactHighWaterTokens: highWater(raw.autoCompactHighWaterTokens, DEFAULT_PREFS.autoCompactHighWaterTokens, 120000, 800000),
     autoCompactEosLeakGuard:
       typeof raw.autoCompactEosLeakGuard === 'boolean'
         ? raw.autoCompactEosLeakGuard
@@ -200,10 +149,7 @@ function loadPrefs(prefsFile) {
 
 function defaultConvState() {
   return {
-    lastRequestedGenIdx: 0,
-    lastRequestedAt: 0,
-    autoCount: 0,
-    pendingModelRequest: null,
+    lastRequestedGenIdx: 0, lastRequestedAt: 0, autoCount: 0, pendingModelRequest: null,
     eosLeakPoisonedCpCount: -1,
   };
 }
@@ -248,12 +194,9 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       try {
         const trajRow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
         if (trajRow?.data) {
-          const meta = parseProto(trajRow.data);
-          const parentId = readUtf8(meta.get(5)).trim();
+          const meta = parseProto(trajRow.data), parentId = readUtf8(meta.get(5)).trim();
           const rootId = readUtf8(meta.get(6)).trim();
-          if (parentId || (rootId && rootId !== safeCid)) {
-            return { isChild: true, alreadyCompacted: false };
-          }
+          if (parentId || (rootId && rootId !== safeCid)) return { isChild: true, alreadyCompacted: false };
         }
       } catch {}
 
@@ -274,18 +217,13 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       const lastStepIdx = Number(stepStat?.lastStepIdx ?? -1);
       if (lastValidCpIdx !== null && lastValidCpIdx > lastPlannerIdx) {
         return {
-          isChild: false,
-          alreadyCompacted: true,
-          lastCpIdx: lastValidCpIdx,
-          lastPlannerIdx,
-          checkpointCount,
-          lastStepIdx,
+          isChild: false, alreadyCompacted: true, lastCpIdx: lastValidCpIdx, lastPlannerIdx,
+          checkpointCount, lastStepIdx,
         };
       }
 
       // 3. Active ticking `schedule` steps (`status > 0 && status < 3`, no boundary filter so recurring crons stay eligible)
-      let activeTimer = null;
-      let minScheduleRemainingSec = Infinity;
+      let activeTimer = null, minScheduleRemainingSec = Infinity;
       try {
         const stepCols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
         const hasMetadataCol = stepCols.has('metadata');
@@ -301,18 +239,10 @@ export function readConversationContextSnapshot(cid, opts = {}) {
           if (!parsed) continue;
           if (parsed.timerCondition && parsed.timerCondition !== 'never') continue;
           const remainingSec = resolveScheduleRemainingSec({
-            db,
-            hasMetadataCol,
-            stepIdx: row.idx,
-            metadata: row.metadata,
-            sched: parsed,
-            cid: safeCid,
-            nowMs,
+            db, hasMetadataCol, stepIdx: row.idx, metadata: row.metadata, sched: parsed, cid: safeCid, nowMs,
             sysCache,
           });
-          if (remainingSec < minScheduleRemainingSec) {
-            minScheduleRemainingSec = remainingSec;
-          }
+          if (remainingSec < minScheduleRemainingSec) minScheduleRemainingSec = remainingSec;
           if (!activeTimer || parsed.waitSec > activeTimer.waitSec) {
             activeTimer = { stepIdx: row.idx, ...parsed, remainingSec };
           }
@@ -324,10 +254,7 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       let matchedGen = null;
       for (const row of genRows) {
         const parsed = parseGenMetadataContextRow(row.data);
-        if (parsed.ctx > 0) {
-          matchedGen = { idx: row.idx, ...parsed };
-          break;
-        }
+        if (parsed.ctx > 0) { matchedGen = { idx: row.idx, ...parsed }; break; }
       }
       if (!matchedGen) return null;
 
@@ -336,12 +263,10 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       const ctxPct = limit > 0 ? Math.round((matchedGen.ctx / limit) * 100) : 0;
 
       // 5. EOS role-crossover leak check on latest PLANNER_RESPONSE (fail-soft if step_payload column missing)
-      let eosLeakDetected = false;
-      let eosLeakLines = 0;
+      let eosLeakDetected = false, eosLeakLines = 0;
       if (Number(lastPlannerIdx) >= 0) {
         try {
-          const plannerRow = db
-            .prepare('SELECT step_payload FROM steps WHERE idx = ? LIMIT 1')
+          const plannerRow = db.prepare('SELECT step_payload FROM steps WHERE idx = ? LIMIT 1')
             .get(Number(lastPlannerIdx));
           const plannerText = extractPlannerResponseTextFromStepPayload(plannerRow?.step_payload);
           if (plannerText) {
@@ -353,17 +278,8 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       }
 
       return {
-        isChild: false,
-        alreadyCompacted: false,
-        ctx: matchedGen.ctx,
-        limit,
-        ctxPct,
-        lastGenIdx: matchedGen.idx,
-        checkpointCount,
-        lastStepIdx,
-        activeTimer,
-        eosLeakDetected,
-        eosLeakLines,
+        isChild: false, alreadyCompacted: false, ctx: matchedGen.ctx, limit, ctxPct, lastGenIdx: matchedGen.idx,
+        checkpointCount, lastStepIdx, activeTimer, eosLeakDetected, eosLeakLines,
         ...(Number.isFinite(minScheduleRemainingSec) ? { minScheduleRemainingSec } : {}),
       };
     }, { timeoutMs: 30 });
@@ -405,9 +321,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       conv.eosLeakPoisonedCpCount = -1;
       convDirty = true;
     }
-    if (convDirty) {
-      persistConvState(convFile, conv, pluginDataDir, now);
-    }
+    if (convDirty) persistConvState(convFile, conv, pluginDataDir, now);
     return {};
   }
 
@@ -431,9 +345,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         conv.eosLeakPoisonedCpCount = curCpCount;
         convDirty = true;
       }
-      if (convDirty) {
-        persistConvState(convFile, conv, pluginDataDir, now);
-      }
+      if (convDirty) persistConvState(convFile, conv, pluginDataDir, now);
 
       const isEosLeakActive = Boolean(
         prefs.autoCompactEosLeakGuard !== false &&
@@ -441,96 +353,33 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       );
 
       const existingReq = readJsonSafe(reqFile, null);
-      const hasActiveLease = Boolean(
-        existingReq &&
-          existingReq.consumed !== true &&
-          existingReq.dismissed !== true &&
-          Number(existingReq.claimExpiresAt || 0) > now
-      );
-      if (hasActiveLease) {
-        return {};
-      }
-
+      const open = existingReq && existingReq.consumed !== true && existingReq.dismissed !== true;
+      if (open && Number(existingReq.claimExpiresAt || 0) > now) return {};
       const ledgerAutoCount = Number(existingReq?.autoCount || 0);
       const ledgerLastCommittedAt = Number(existingReq?.lastCommittedAt || 0);
       const ledgerBackoffUntil = Number(existingReq?.backoffUntil || 0);
       const ledgerLastCommittedGenIdx = Number(existingReq?.lastCommittedGenIdx || 0);
-
-      if (ledgerBackoffUntil > now) {
-        return {};
-      }
-
+      if (ledgerBackoffUntil > now) return {};
       const lastGenIdx = Number(ctxSnap.lastGenIdx || 0);
-      if (lastGenIdx > 0 && lastGenIdx === ledgerLastCommittedGenIdx) {
-        return {};
+      if (lastGenIdx > 0 && lastGenIdx === ledgerLastCommittedGenIdx) return {};
+
+      const fresh = (ts, ttl) => Number(ts) > 0 && now - Number(ts) < ttl;
+      const pendingReq = fresh(conv.pendingModelRequest?.ts, MODEL_REQUEST_TTL_MS) ? conv.pendingModelRequest : null;
+      const modelRequest = prefs.autoCompactTriggers.modelRequest && pendingReq;
+      const active = open && fresh(existingReq.ts, REQUEST_TTL_MS);
+      const gen = Number(existingReq?.genIdx || 0);
+      const newLeak = isEosLeakActive && existingReq?.kind !== 'eos_leak';
+      const upgrade = existingReq?.kind !== 'model_request' && (modelRequest || newLeak);
+      if (lastGenIdx > 0 && lastGenIdx === gen) {
+        if (active && !upgrade) return {};
+        if (existingReq?.dismissed === true && fresh(existingReq.dismissedAt, REQUEST_TTL_MS) && !modelRequest && !(newLeak && ctxSnap.eosLeakDetected === true)) return {};
       }
+      const isRefreshingActiveReq = Boolean(active && (lastGenIdx > gen || upgrade));
+      if (!isRefreshingActiveReq && (ledgerAutoCount >= MAX_AUTO_PER_SESSION || fresh(ledgerLastCommittedAt, COOLDOWN_MS))) return {};
 
-      const pendingReq =
-        conv.pendingModelRequest &&
-        Number(conv.pendingModelRequest.ts || 0) > 0 &&
-        now - Number(conv.pendingModelRequest.ts) < MODEL_REQUEST_TTL_MS
-          ? conv.pendingModelRequest
-          : null;
+      let kind = '', reason = '', waitSec = 0;
 
-      const hasActiveExisting = Boolean(
-        existingReq &&
-          existingReq.consumed !== true &&
-          existingReq.dismissed !== true &&
-          Number(existingReq.ts || 0) > 0 &&
-          now - Number(existingReq.ts) < REQUEST_TTL_MS
-      );
-
-      const canUpgradeActiveForModel = Boolean(
-        prefs.autoCompactTriggers.modelRequest && pendingReq && existingReq?.kind !== 'model_request'
-      );
-      const canUpgradeActiveForEos = Boolean(
-        isEosLeakActive && existingReq?.kind !== 'model_request' && existingReq?.kind !== 'eos_leak'
-      );
-
-      if (
-        hasActiveExisting &&
-        lastGenIdx > 0 &&
-        lastGenIdx === Number(existingReq.genIdx || 0) &&
-        !canUpgradeActiveForModel &&
-        !canUpgradeActiveForEos
-      ) {
-        return {};
-      }
-
-      const canOverrideDismissForModel = Boolean(prefs.autoCompactTriggers.modelRequest && pendingReq);
-      const canOverrideDismissForEos = Boolean(
-        isEosLeakActive && ctxSnap.eosLeakDetected === true && existingReq?.kind !== 'eos_leak'
-      );
-
-      if (
-        existingReq?.dismissed === true &&
-        lastGenIdx > 0 &&
-        lastGenIdx === Number(existingReq.genIdx || 0) &&
-        Number(existingReq.dismissedAt || 0) > 0 &&
-        now - Number(existingReq.dismissedAt) < REQUEST_TTL_MS &&
-        !canOverrideDismissForModel &&
-        !canOverrideDismissForEos
-      ) {
-        return {};
-      }
-
-      const isRefreshingActiveReq = Boolean(
-        hasActiveExisting &&
-          (lastGenIdx > Number(existingReq.genIdx || 0) || canUpgradeActiveForModel || canUpgradeActiveForEos)
-      );
-
-      if (!isRefreshingActiveReq && ledgerAutoCount >= MAX_AUTO_PER_SESSION) {
-        return {};
-      }
-      if (!isRefreshingActiveReq && ledgerLastCommittedAt > 0 && now - ledgerLastCommittedAt < COOLDOWN_MS) {
-        return {};
-      }
-
-      let kind = '';
-      let reason = '';
-      let waitSec = 0;
-
-      if (prefs.autoCompactTriggers.modelRequest && pendingReq) {
+      if (modelRequest) {
         kind = 'model_request';
         reason = sanitizeInlineText(pendingReq.reason || 'Agent requested end-of-turn compaction', 180);
       } else if (isEosLeakActive) {
@@ -542,8 +391,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
             : `Detected hallucinated system-message tail at ${ctxSnap.ctxPct}% context`
           : `Uncompacted context epoch after prior hallucinated system-message leak (${ctxSnap.ctxPct}% context)`;
       } else if (
-        prefs.autoCompactTriggers.longTimer &&
-        ctxSnap.activeTimer &&
+        prefs.autoCompactTriggers.longTimer && ctxSnap.activeTimer &&
         ctxSnap.activeTimer.waitSec >= prefs.autoCompactMinWaitSec &&
         ctxSnap.ctxPct >= prefs.autoCompactThresholdPct
       ) {
@@ -566,8 +414,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         }
       }
       if (!kind && prefs.autoCompactTriggers.highWater) {
-        const hitPct =
-          prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
+        const hitPct = prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
         const hitTokens =
           prefs.autoCompactHighWaterTokens >= 120000 &&
           Number(ctxSnap.ctx || 0) >= prefs.autoCompactHighWaterTokens;
@@ -588,37 +435,20 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       }
 
       const reqObj = {
-        schema: 2,
-        schemaVersion: 2,
-        id: sha1Short(`${cid}:${kind}:${lastGenIdx}:${now}`, 16),
-        cid,
-        kind,
-        mode: prefs.autoCompactMode,
-        reason,
-        ctxPct: Number(ctxSnap.ctxPct || 0),
-        ctxTokens: Number(ctxSnap.ctx || 0),
-        limitTokens: Number(ctxSnap.limit || 256000),
-        waitSec,
-        genIdx: lastGenIdx,
-        lastStepIdx: Number(ctxSnap.lastStepIdx ?? -1),
-        preCommitCpCount: Number(ctxSnap.checkpointCount || 0),
-        autoCount: ledgerAutoCount,
-        lastCommittedAt: ledgerLastCommittedAt,
-        lastCommittedGenIdx: ledgerLastCommittedGenIdx,
-        backoffUntil: ledgerBackoffUntil,
-        blockedReason: '',
-        ts: now,
-        consumed: false,
-        dismissed: false,
+        schema: 2, schemaVersion: 2, id: sha1Short(`${cid}:${kind}:${lastGenIdx}:${now}`, 16), cid, kind,
+        mode: prefs.autoCompactMode, reason, ctxPct: Number(ctxSnap.ctxPct || 0),
+        ctxTokens: Number(ctxSnap.ctx || 0), limitTokens: Number(ctxSnap.limit || 256000), waitSec,
+        genIdx: lastGenIdx, lastStepIdx: Number(ctxSnap.lastStepIdx ?? -1),
+        preCommitCpCount: Number(ctxSnap.checkpointCount || 0), autoCount: ledgerAutoCount,
+        lastCommittedAt: ledgerLastCommittedAt, lastCommittedGenIdx: ledgerLastCommittedGenIdx,
+        backoffUntil: ledgerBackoffUntil, blockedReason: '', ts: now, consumed: false, dismissed: false,
       };
 
       writeAtomicJson(reqFile, reqObj);
       pruneDirFiles(requestsDir, { maxFiles: MAX_DIR_FILES, pruneNow: now });
 
       conv.lastRequestedGenIdx = lastGenIdx;
-      if (conv.pendingModelRequest) {
-        conv.pendingModelRequest = null;
-      }
+      if (conv.pendingModelRequest) conv.pendingModelRequest = null;
       persistConvState(convFile, conv, pluginDataDir, now);
       return {};
     },
@@ -631,15 +461,12 @@ export function requestAutoCompact(params = {}, opts = {}) {
   const prefs = loadPrefs(prefsFile);
   if (prefs.autoCompactMode === 'off' || !prefs.autoCompactTriggers.modelRequest) {
     return {
-      ok: true,
-      action: 'skipped',
+      ok: true, action: 'skipped',
       reason: prefs.autoCompactMode === 'off' ? 'mode_off' : 'model_request_disabled',
     };
   }
   const cid = getSafeCid(params.cid);
-  if (!cid) {
-    return { ok: false, error: 'invalid_cid' };
-  }
+  if (!cid) return { ok: false, error: 'invalid_cid' };
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const { convFile, conv } = loadConvState(pluginDataDir, cid);
   const reason = sanitizeInlineText(params.reason || 'Model requested end-of-turn compaction', 180);
@@ -652,11 +479,7 @@ export function requestAutoCompact(params = {}, opts = {}) {
       ? Math.ceil((COOLDOWN_MS - (now - lastCommittedAt)) / 1000)
       : 0;
   return {
-    ok: true,
-    action: 'queued',
-    cid,
-    mode: prefs.autoCompactMode,
-    reason,
+    ok: true, action: 'queued', cid, mode: prefs.autoCompactMode, reason,
     ...(cooldownRemainingSec > 0 ? { cooldownRemainingSec } : {}),
   };
 }
@@ -667,12 +490,8 @@ export function clearCompactState(params = {}, opts = {}) {
   if (!cid) return { ok: false, error: 'invalid_cid' };
   const reqFile = path.join(requestsDir, `${cid}.json`);
   const convFile = path.join(pluginDataDir, `${cid}.json`);
-  try {
-    fs.rmSync(reqFile, { force: true });
-  } catch {}
-  try {
-    fs.rmSync(convFile, { force: true });
-  } catch {}
+  try { fs.rmSync(reqFile, { force: true }); } catch {}
+  try { fs.rmSync(convFile, { force: true }); } catch {}
   return { ok: true, cid };
 }
 
@@ -683,8 +502,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) continue;
-    const key = a.slice(2);
-    const next = argv[i + 1];
+    const key = a.slice(2), next = argv[i + 1];
     if (next !== undefined && !next.startsWith('--')) {
       out[key] = next;
       i += 1;
@@ -700,11 +518,7 @@ const isMain = (() => {
   const realpathNative = fs.realpathSync.native || fs.realpathSync;
   const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const canon = (p) => {
-    try {
-      return norm(realpathNative(p));
-    } catch {
-      return norm(path.resolve(p));
-    }
+    try { return norm(realpathNative(p)); } catch { return norm(path.resolve(p)); }
   };
   try {
     return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
@@ -723,11 +537,7 @@ if (isMain) {
       let raw = '';
       for await (const chunk of process.stdin) raw += chunk;
       let payload = null;
-      try {
-        payload = raw.trim() ? JSON.parse(raw) : null;
-      } catch {
-        payload = null;
-      }
+      try { payload = raw.trim() ? JSON.parse(raw) : null; } catch { payload = null; }
       const out = payload ? evaluateCompactHookEvent(payload) : {};
       process.stdout.write(`${JSON.stringify(out)}\n`);
     }

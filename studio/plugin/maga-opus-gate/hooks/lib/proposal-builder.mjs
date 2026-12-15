@@ -8,28 +8,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  computeWorktreeRepoFingerprint,
-  isHighRiskPath,
-  loadReviewGateConfig,
-  findGitRootSync,
-  getGitCommonDirNoSpawn,
-  normFsPathKey,
-  normalizeRelPath,
-  pruneDirFiles,
-  readJsonSafe,
-  realpathSafe,
-  sanitizePathDisplay,
-  sanitizePromptText,
-  sha1Short,
+  jsonRows, computeWorktreeRepoFingerprint, isHighRiskPath, loadReviewGateConfig, findGitRootSync,
+  getGitCommonDirNoSpawn, normFsPathKey, normalizeRelPath, pruneDirFiles, readJsonSafe, realpathSafe,
+  sanitizePathDisplay, sanitizePromptText, sha1Short,
 } from './git-landing.mjs';
-import { clearEscalationState } from './escalation.mjs';
+import { clearEscalationState, readTranscriptTailUtf8 } from './escalation.mjs';
 import { writeAtomicJson } from './quota-probe.mjs';
 
 function clearTouchLog(touchLogFile) {
   if (!touchLogFile) return;
-  try {
-    fs.rmSync(touchLogFile, { force: true });
-  } catch {}
+  try { fs.rmSync(touchLogFile, { force: true }); } catch {}
 }
 
 export function getProposalPath(proposalsDir, cid) {
@@ -44,9 +32,7 @@ export function writeProposalFile(proposalsDir, cid, proposalObj, pruneOpts = {}
 
 export function removeProposalFile(proposalsDir, cid) {
   if (!cid || !proposalsDir) return;
-  try {
-    fs.rmSync(getProposalPath(proposalsDir, cid), { force: true });
-  } catch {}
+  try { fs.rmSync(getProposalPath(proposalsDir, cid), { force: true }); } catch {}
 }
 
 export function publishProposal(proposalsDir, cid, opts) {
@@ -59,9 +45,7 @@ export function dismissProposalIfActive(proposalsDir, cid, predicate) {
   if (!cur || cur.dismissed === true) return false;
   if (typeof predicate === 'function' && !predicate(cur)) return false;
   writeProposalFile(proposalsDir, cid, {
-    ...cur,
-    dismissed: true,
-    dismissedDiffHash: cur.diffHash || cur.dismissedDiffHash || '',
+    ...cur, dismissed: true, dismissedDiffHash: cur.diffHash || cur.dismissedDiffHash || '',
   });
   return true;
 }
@@ -84,8 +68,7 @@ export function computeAttributionHash(attr) {
 }
 
 export function computeAttribution(conv, git, { injectedSummary = false } = {}) {
-  const root = git.gitRoot || '';
-  const repoPolicy = loadReviewGateConfig(root);
+  const root = git.gitRoot || '', repoPolicy = loadReviewGateConfig(root);
   if (Array.isArray(git.changedAbsFiles)) {
     const gitMap = new Map(
       git.changedAbsFiles.map((p) => {
@@ -103,16 +86,13 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
       if (rawRel) changedRelMap.set(rawRel.split(path.sep).join('/'), rAbs);
     }
 
-    const attributedAbs = [];
-    const attributedRel = [];
-    const highRiskRel = [];
+    const attributedAbs = [], attributedRel = [], highRiskRel = [];
     const seenRel = new Set();
     let stopLines = 0;
 
     for (const rawAbs of conv.touchedAbsFiles) {
       const abs = realpathSafe(rawAbs);
-      let matchedAbs = gitMap.get(normFsPathKey(abs)) || '';
-      let rel = '';
+      let matchedAbs = gitMap.get(normFsPathKey(abs)) || '', rel = '';
       if (matchedAbs) {
         rel = sanitizePathDisplay(
           (git.changedRelByAbs && (git.changedRelByAbs[rawAbs] || git.changedRelByAbs[matchedAbs])) ||
@@ -136,16 +116,9 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
       attributedAbs.push(matchedAbs);
       attributedRel.push(rel);
       stopLines += Number(git.perFileLines?.[matchedAbs] || git.perFileLines?.[abs] || 0);
-      if (isHighRiskPath(rel, repoPolicy) && !highRiskRel.includes(rel)) {
-        highRiskRel.push(rel);
-      }
+      if (isHighRiskPath(rel, repoPolicy) && !highRiskRel.includes(rel)) highRiskRel.push(rel);
     }
-    return {
-      stopFiles: attributedAbs.length,
-      stopLines,
-      highRiskRel,
-      attributedRel,
-    };
+    return { stopFiles: attributedAbs.length, stopLines, highRiskRel, attributedRel };
   }
 
   // Legacy injected unit-test summary fallback without changedAbsFiles:
@@ -159,39 +132,18 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
   const gitHigh = Array.isArray(git.gitHighRisk) ? git.gitHighRisk.map((p) => sanitizePathDisplay(p)) : [];
   const highRiskSet = new Set([...touchedRel.filter((p) => isHighRiskPath(p, repoPolicy)), ...gitHigh]);
   return {
-    stopFiles: Number(git.changedFiles || 0),
-    stopLines: Number(git.changedLines || 0),
-    highRiskRel: Array.from(highRiskSet).slice(0, 12),
-    attributedRel: touchedRel,
+    stopFiles: Number(git.changedFiles || 0), stopLines: Number(git.changedLines || 0),
+    highRiskRel: Array.from(highRiskSet).slice(0, 12), attributedRel: touchedRel,
   };
 }
 
 export function buildProposalRecord({
-  kind,
-  source = 'hook',
-  reason,
-  diffHash = '',
-  changedFiles = 0,
-  changedLines = 0,
-  highRiskFiles = [],
-  planFiles = [],
-  worktreeRoot = '',
-  escalationRung = 0,
-  recommendBoost = false,
-  errorSig = '',
-  errorSigCount = 0,
-  conv,
-  quota,
-  quotaPolicy,
-  now,
+  kind, source = 'hook', reason, diffHash = '', changedFiles = 0, changedLines = 0, highRiskFiles = [],
+  planFiles = [], worktreeRoot = '', escalationRung = 0, recommendBoost = false, errorSig = '',
+  errorSigCount = 0, conv, quota, quotaPolicy, now,
 }) {
   return {
-    kind,
-    source,
-    reason: sanitizePromptText(reason, 220),
-    diffHash,
-    changedFiles,
-    changedLines,
+    kind, source, reason: sanitizePromptText(reason, 220), diffHash, changedFiles, changedLines,
     highRiskFiles: highRiskFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
     planFiles: planFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
     worktreeRoot: worktreeRoot ? sanitizePathDisplay(worktreeRoot) : '',
@@ -201,12 +153,9 @@ export function buildProposalRecord({
     reviewerModel: quotaPolicy.reviewerModel,
     configuredModel: quotaPolicy.configuredModel || quotaPolicy.reviewerModel,
     effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
-    recommendedModelId: quotaPolicy.recommendedModelId,
-    workerName: quotaPolicy.workerName,
-    quotaPool: quotaPolicy.quotaPool,
-    pool5hPct: quotaPolicy.pool5hPct,
-    poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-    recommendedTier: 'high',
+    recommendedModelId: quotaPolicy.recommendedModelId, workerName: quotaPolicy.workerName,
+    quotaPool: quotaPolicy.quotaPool, pool5hPct: quotaPolicy.pool5hPct,
+    poolWeeklyPct: quotaPolicy.poolWeeklyPct, recommendedTier: 'high',
     quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
     ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
@@ -217,17 +166,10 @@ export function buildProposalRecord({
     ...(Number(conv?.consecutiveCodexRevises || 0) >= 2
       ? { consecutiveCodexRevises: Number(conv.consecutiveCodexRevises) }
       : {}),
-    downgradedTo: null,
-    useFallback: false,
-    fallbackModel: null,
-    claude5hPct: quota.claude5hPct,
-    claudeWeeklyPct: quota.claudeWeeklyPct,
-    gemini5hPct: quota.gemini5hPct,
-    geminiWeeklyPct: quota.geminiWeeklyPct,
-    codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
-    codexWeeklyPct: quota.codexWeeklyPct ?? null,
-    ts: now,
-    dismissed: false,
+    downgradedTo: null, useFallback: false, fallbackModel: null, claude5hPct: quota.claude5hPct,
+    claudeWeeklyPct: quota.claudeWeeklyPct, gemini5hPct: quota.gemini5hPct,
+    geminiWeeklyPct: quota.geminiWeeklyPct, codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
+    codexWeeklyPct: quota.codexWeeklyPct ?? null, ts: now, dismissed: false,
   };
 }
 
@@ -252,9 +194,7 @@ export function didCodexReviewFail(payload) {
   for (const raw of candidates) {
     if (!raw) continue;
     if (typeof raw === 'object') {
-      if (raw.ok === false || raw.isError === true || (typeof raw.error === 'string' && raw.error.trim())) {
-        return true;
-      }
+      if (raw.ok === false || raw.isError === true || (typeof raw.error === 'string' && raw.error.trim())) return true;
       continue;
     }
     if (typeof raw === 'string') {
@@ -296,12 +236,10 @@ function extractCodexErrorPayload(payload) {
   for (const raw of candidates) {
     const obj = parseStructuredJson(raw);
     if (!obj) continue;
-    const err = String(obj.error || '').trim();
-    const code = String(obj.code || '').trim();
+    const err = String(obj.error || '').trim(), code = String(obj.code || '').trim();
     const escalate = String(obj.escalate || '').trim();
     if (
-      err === 'codex_resume_budget_exceeded' ||
-      code === 'codex_resume_budget_exceeded' ||
+      err === 'codex_resume_budget_exceeded' || code === 'codex_resume_budget_exceeded' ||
       escalate === 'review-opus'
     ) {
       return obj;
@@ -355,27 +293,31 @@ function markCodexReceiptConsumed(conv, jobId) {
   }
 }
 
+function recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source }) {
+  const duplicate = jobId && Array.isArray(conv?.consumedCodexReceiptIds) && conv.consumedCodexReceiptIds.includes(jobId);
+  if (jobId) markCodexReceiptConsumed(conv, jobId);
+  const revise = mode === 'code_review' && (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
+  let outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
+  if (conv && typeof conv === 'object') {
+    conv.lastVerdict = verdict;
+    conv.lastReviewerModel = 'codex';
+    if (approved) {
+      conv.consecutiveCodexRevises = 0;
+      conv.lastCodexReviseRoot = '';
+      conv.codexEscalationRequired = false;
+    } else if (revise && !duplicate && recordNonOpusRevise(conv, gitRoot)) outcome = 'escalate_opus';
+    conv.lastReviewOutcome = outcome;
+  }
+  const escalation = outcome === 'escalate_opus' ? { escalate: 'review-opus', consecutiveRevises: conv.consecutiveCodexRevises } : {};
+  return { outcome, ...escalation, verdict, mode, blockingCount, ...(jobId ? { jobId } : {}), approved, source };
+}
+
 function readTailLines(filePath, maxLines = CODEX_RECEIPT_TAIL_LINES, maxBytes = CODEX_RECEIPT_TAIL_MAX_BYTES) {
   if (!filePath || !fs.existsSync(filePath)) return [];
   try {
     const st = fs.statSync(filePath);
     if (!st.isFile() || st.size === 0) return [];
-    let raw = '';
-    if (st.size <= maxBytes) {
-      raw = fs.readFileSync(filePath, 'utf8');
-    } else {
-      const fd = fs.openSync(filePath, 'r');
-      try {
-        const buf = Buffer.alloc(maxBytes);
-        const start = Math.max(0, st.size - maxBytes);
-        const n = fs.readSync(fd, buf, 0, maxBytes, start);
-        raw = buf.subarray(0, n).toString('utf8');
-        const nl = raw.indexOf('\n');
-        if (nl !== -1) raw = raw.slice(nl + 1);
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
+    const raw = readTranscriptTailUtf8(filePath, fs, maxBytes, st);
     return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-maxLines);
   } catch {
     return [];
@@ -415,72 +357,21 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     const mode = rawMode === 'analysis' || verdict === 'ALIGN' || verdict === 'CHALLENGE' ? 'analysis' : 'code_review';
     const blockingCount = countBlockingFindings(structured);
     const approved = mode !== 'analysis' ? (verdict === 'APPROVE' && blockingCount === 0) : verdict === 'ALIGN';
-    let outcome = approved ? 'approved' : verdict === 'HOLD' ? 'held' : 'needs_revision';
     const jobId = String(structured.job_id || structured.jobId || '').trim();
-    const duplicate = jobId && Array.isArray(conv?.consumedCodexReceiptIds) && conv.consumedCodexReceiptIds.includes(jobId);
-    if (jobId) markCodexReceiptConsumed(conv, jobId);
-    const isCodeReviewRevise =
-      mode === 'code_review' &&
-      !approved &&
-      verdict !== 'HOLD' &&
-      (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
-    if (conv && typeof conv === 'object') {
-      conv.lastVerdict = verdict;
-      conv.lastReviewerModel = 'codex';
-      if (approved) {
-        conv.consecutiveCodexRevises = 0;
-        conv.lastCodexReviseRoot = '';
-        conv.codexEscalationRequired = false;
-      } else if (isCodeReviewRevise && !duplicate && recordNonOpusRevise(conv, gitRoot)) {
-        outcome = 'escalate_opus';
-      }
-      conv.lastReviewOutcome = outcome;
-    }
-    if (outcome === 'escalate_opus') {
-      return {
-        outcome: 'escalate_opus',
-        escalate: 'review-opus',
-        consecutiveRevises: conv.consecutiveCodexRevises,
-        verdict,
-        mode,
-        blockingCount,
-        ...(jobId ? { jobId } : {}),
-        approved: false,
-        source: 'toolResult',
-      };
-    }
-    return {
-      outcome,
-      verdict,
-      mode,
-      blockingCount,
-      ...(jobId ? { jobId } : {}),
-      approved,
-      source: 'toolResult',
-    };
+    return recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source: 'toolResult' });
   }
 
   const tsNow = Number(now) > 0 ? Number(now) : Date.now();
   const targetRoot = gitRoot || findGitRootSync(payload?.cwd || '') || payload?.cwd || '';
-  if (!stateDir || !targetRoot) {
-    return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
-  }
+  if (!stateDir || !targetRoot) return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
   const lines = readTailLines(path.join(stateDir, 'codex-review-receipts.jsonl'));
-  if (!lines.length) {
-    return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
-  }
+  if (!lines.length) return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
   const canonTarget = normFsPathKey(realpathSafe(targetRoot));
   const consumed = new Set(Array.isArray(conv?.consumedCodexReceiptIds) ? conv.consumedCodexReceiptIds : []);
   let currentRepoFp = null;
 
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    let r = null;
-    try {
-      r = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+  for (const r of jsonRows(lines.reverse())) {
+    if (Array.isArray(r)) continue;
     const jobId = String(r.job_id || r.jobId || '').trim();
     if (!jobId || consumed.has(jobId)) continue;
     const rTs = Number(r.ts);
@@ -508,11 +399,8 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
             content_fingerprint:
               typeof opts?.worktreeFingerprint === 'string'
                 ? opts.worktreeFingerprint
-                : typeof opts?.contentFingerprint === 'string'
-                  ? opts.contentFingerprint
-                  : '',
-            head_sha: hasInjectedHead ? opts.headSha : '',
-            injected: true,
+                : typeof opts?.contentFingerprint === 'string' ? opts.contentFingerprint : '',
+            head_sha: hasInjectedHead ? opts.headSha : '', injected: true,
           };
         } else {
           currentRepoFp = { ...computeWorktreeRepoFingerprint(targetRoot), injected: false };
@@ -521,9 +409,7 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
       if (receiptFp && (!currentRepoFp.content_fingerprint || receiptFp !== currentRepoFp.content_fingerprint)) {
         continue;
       }
-      if (receiptHeadSha && currentRepoFp.head_sha && receiptHeadSha !== currentRepoFp.head_sha) {
-        continue;
-      }
+      if (receiptHeadSha && currentRepoFp.head_sha && receiptHeadSha !== currentRepoFp.head_sha) continue;
     }
 
     if (r.ok === false || (typeof r.error === 'string' && r.error.trim())) {
@@ -546,48 +432,9 @@ export function evaluateCodexCompletion({ payload = null, stateDir = '', gitRoot
     const verdict = String(r.verdict || '').trim().toUpperCase();
     const blockingCount = countBlockingFindings(r);
 
-    if (mode === 'code_review' && verdict === 'APPROVE' && blockingCount === 0) {
-      markCodexReceiptConsumed(conv, jobId);
-      if (conv && typeof conv === 'object') {
-        conv.lastVerdict = 'APPROVE';
-        conv.lastReviewerModel = 'codex';
-        conv.lastReviewOutcome = 'approved';
-        conv.consecutiveCodexRevises = 0;
-        conv.lastCodexReviseRoot = '';
-        conv.codexEscalationRequired = false;
-      }
-      return { outcome: 'approved', verdict: 'APPROVE', mode, blockingCount: 0, jobId, approved: true, source: 'receipt' };
-    }
-
-    if (verdict === 'REVISE' || verdict === 'HOLD' || verdict === 'CHALLENGE' || (verdict === 'APPROVE' && blockingCount > 0)) {
-      markCodexReceiptConsumed(conv, jobId);
-      let outcome = verdict === 'HOLD' ? 'held' : 'needs_revision';
-      const isCodeReviewRevise =
-        mode === 'code_review' &&
-        verdict !== 'HOLD' &&
-        (verdict === 'REVISE' || (verdict === 'APPROVE' && blockingCount > 0));
-      if (conv && typeof conv === 'object') {
-        conv.lastVerdict = verdict;
-        conv.lastReviewerModel = 'codex';
-        if (isCodeReviewRevise && recordNonOpusRevise(conv, gitRoot)) {
-          outcome = 'escalate_opus';
-        }
-        conv.lastReviewOutcome = outcome;
-      }
-      if (outcome === 'escalate_opus') {
-        return {
-          outcome: 'escalate_opus',
-          escalate: 'review-opus',
-          consecutiveRevises: conv.consecutiveCodexRevises,
-          verdict,
-          mode,
-          blockingCount,
-          jobId,
-          approved: false,
-          source: 'receipt',
-        };
-      }
-      return { outcome, verdict, mode, blockingCount, jobId, approved: false, source: 'receipt' };
+    const approved = mode === 'code_review' && verdict === 'APPROVE' && blockingCount === 0;
+    if (approved || ['REVISE', 'HOLD', 'CHALLENGE'].includes(verdict) || (verdict === 'APPROVE' && blockingCount > 0)) {
+      return recordVerdict(conv, gitRoot, { verdict, mode, blockingCount, jobId, approved, source: 'receipt' });
     }
   }
   return { outcome: 'unknown', verdict: '', approved: false, source: 'none' };
@@ -606,8 +453,7 @@ function relPathMatchesOwnedEntry(normChanged, rawOwned, platform = process.plat
   const raw = String(rawOwned || '').trim().replace(/\\/g, '/');
   if (!raw) return false;
   if (raw === '.' || raw === './') return true;
-  const isDirPrefix = raw.endsWith('/');
-  const normOwned = normRepoRelPath(raw, platform);
+  const isDirPrefix = raw.endsWith('/'), normOwned = normRepoRelPath(raw, platform);
   if (!normOwned) return false;
   if (isDirPrefix) {
     const prefix = normOwned.endsWith('/') ? normOwned : `${normOwned}/`;
@@ -631,8 +477,7 @@ function recentMergeTokens(gitRoot) {
 function transferredFileHash(gitRoot, relPath) {
   try {
     if (relPath.split('/').includes('..') || path.isAbsolute(relPath)) return '';
-    const file = path.join(gitRoot, relPath);
-    const st = fs.lstatSync(file);
+    const file = path.join(gitRoot, relPath), st = fs.lstatSync(file);
     if (!st.isFile() || st.size > 2 * 1024 * 1024) return '';
     const rel = path.relative(realpathSafe(gitRoot), fs.realpathSync(file));
     if (path.isAbsolute(rel) || rel.startsWith(`..${path.sep}`)) return '';
@@ -644,19 +489,14 @@ function transferredFileHash(gitRoot, relPath) {
 
 /** Cross-worktree attribution requires a shared repository and a merge or exact file transfer. */
 export function detectCodexAuthoredOverlap({
-  stateDir = '',
-  gitRoot = '',
-  changedRelPaths = [],
-  now = Date.now(),
-  ttlMs = CODEX_AUTHORSHIP_TTL_MS,
+  stateDir = '', gitRoot = '', changedRelPaths = [], now = Date.now(), ttlMs = CODEX_AUTHORSHIP_TTL_MS,
   platform = process.platform,
 } = {}) {
   const empty = { matched: false, matchedFiles: [], jobIds: [] };
   if (!stateDir || !gitRoot || !Array.isArray(changedRelPaths) || changedRelPaths.length === 0) return empty;
   const normalizedInputs = [];
   for (const raw of changedRelPaths) {
-    const clean = sanitizePathDisplay(raw);
-    const norm = normRepoRelPath(clean, platform);
+    const clean = sanitizePathDisplay(raw), norm = normRepoRelPath(clean, platform);
     if (norm) normalizedInputs.push({ display: clean, norm });
   }
   if (normalizedInputs.length === 0) return empty;
@@ -676,20 +516,11 @@ export function detectCodexAuthoredOverlap({
   };
   const canonTarget = canonDirKey(gitRoot);
   let targetCommonDir, mergeTokens;
-  const targetHashes = new Map();
-  const matchedFiles = [];
-  const seenFiles = new Set();
-  const jobIds = [];
-  const seenJobs = new Set();
+  const targetHashes = new Map(), matchedFiles = [], seenFiles = new Set();
+  const jobIds = [], seenJobs = new Set();
 
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    let rec = null;
-    try {
-      rec = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+  for (const rec of jsonRows(lines.reverse())) {
+    if (Array.isArray(rec)) continue;
     const kind = String(rec.kind || '').trim().toLowerCase();
     if (kind !== 'exec' && kind !== 'resume') continue;
 
@@ -788,17 +619,13 @@ export function extractCodexExecTouchedAbsFiles(payload) {
   } else if (!didCodexReviewFail(payload)) {
     const owned = Array.isArray(structured?.owned_files)
       ? structured.owned_files
-      : Array.isArray(args.owned_files)
-        ? args.owned_files
-        : [];
+      : Array.isArray(args.owned_files) ? args.owned_files : [];
     rels = owned.filter((p) => {
       const s = String(p || '').trim().replace(/\\/g, '/');
       return Boolean(s) && s !== '.' && s !== './' && !s.endsWith('/');
     });
   }
-  const absOut = [];
-  const seen = new Set();
-  const baseResolved = path.resolve(baseDir);
+  const absOut = [], seen = new Set(), baseResolved = path.resolve(baseDir);
   for (const rawRel of rels) {
     const clean = String(rawRel || '').trim();
     if (!clean) continue;
@@ -842,9 +669,7 @@ export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginD
     conv.lastAuditedStopLines = Math.max(conv.lastAuditedStopLines, attr.stopLines);
     conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
     conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
-    if (attr.stopFiles > 0) {
-      conv.lastAuditedLandingHash = computeAttributionHash(attr);
-    }
+    if (attr.stopFiles > 0) conv.lastAuditedLandingHash = computeAttributionHash(attr);
   }
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }

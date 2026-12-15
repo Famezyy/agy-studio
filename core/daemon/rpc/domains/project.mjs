@@ -9,7 +9,7 @@ import {
   saveProjectContext,
   saveProjectScheduledTask,
 } from '../../projects.mjs';
-import { defineRpc, defineServiceRpc } from '../registry.mjs';
+import { defineRpc, defineLazyService } from '../registry.mjs';
 
 function listContexts(payload) {
   const paths = Array.isArray(payload.paths) ? payload.paths.slice(0, 80) : [];
@@ -45,11 +45,7 @@ defineRpc('project.workspace.read', {
 defineRpc('project.task.save', { handler: (payload) => saveProjectScheduledTask(payload) });
 defineRpc('project.task.delete', { handler: (payload) => deleteProjectScheduledTask(payload) });
 
-async function handleSuggestions(action, payload) {
-  const { handleProjectSuggestionsRpc } = await import('../../../../studio/daemon/project-suggestions.mjs');
-  return handleProjectSuggestionsRpc(action, payload, { readWorkspaceStatus: readProjectWorkspaceStatusAsync });
-}
-
-for (const name of ['project.suggestions.get', 'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test']) {
-  defineServiceRpc(name, handleSuggestions);
-}
+defineLazyService(
+  ['project.suggestions.get', 'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test'],
+  () => import('../../services/project-suggestions.mjs'), 'handleProjectSuggestionsRpc', { readWorkspaceStatus: readProjectWorkspaceStatusAsync }
+);

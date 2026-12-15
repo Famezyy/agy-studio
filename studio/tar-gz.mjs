@@ -9,14 +9,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
+  chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -26,8 +19,7 @@ const BLOCK_SIZE = 512;
 const ZERO_BLOCK = Buffer.alloc(BLOCK_SIZE);
 
 function formatOctal(num, width) {
-  const safe = Math.max(0, Math.floor(Number(num) || 0));
-  const str = safe.toString(8);
+  const safe = Math.max(0, Math.floor(Number(num) || 0)), str = safe.toString(8);
   const padded = str.length >= width ? str.slice(-width) : str.padStart(width, '0');
   return `${padded}\0`;
 }
@@ -59,8 +51,7 @@ function toAsciiFallback(str, maxBytes) {
 }
 
 function formatPaxRecord(key, value) {
-  const rest = ` ${key}=${value}\n`;
-  const restBytes = Buffer.byteLength(rest, 'utf8');
+  const rest = ` ${key}=${value}\n`, restBytes = Buffer.byteLength(rest, 'utf8');
   let len = restBytes + 1;
   while (String(len).length + restBytes !== len) {
     len = String(len).length + restBytes;
@@ -78,9 +69,7 @@ function buildUstarHeader({ name, mode = 0o644, size = 0, mtimeSec = 0, typeflag
   hdr.write(formatOctal(mtimeSec, 11), 136, 12, 'ascii');
   hdr.fill(0x20, 148, 156);
   hdr[156] = String(typeflag).charCodeAt(0);
-  if (linkname) {
-    hdr.write(toAsciiFallback(linkname, 100), 157, 100, 'ascii');
-  }
+  if (linkname) hdr.write(toAsciiFallback(linkname, 100), 157, 100, 'ascii');
   hdr.write('ustar\0', 257, 6, 'ascii');
   hdr.write('00', 263, 2, 'ascii');
   hdr.write('0000000\0', 329, 8, 'ascii');
@@ -108,11 +97,8 @@ function parsePaxRecords(buf) {
     const len = parseInt(buf.subarray(pos, sp).toString('ascii'), 10);
     if (!Number.isFinite(len) || len <= 0 || pos + len > buf.length) break;
     const rec = buf.subarray(sp + 1, pos + len).toString('utf8');
-    const clean = rec.endsWith('\n') ? rec.slice(0, -1) : rec;
-    const eq = clean.indexOf('=');
-    if (eq > 0) {
-      out[clean.slice(0, eq)] = clean.slice(eq + 1);
-    }
+    const clean = rec.endsWith('\n') ? rec.slice(0, -1) : rec, eq = clean.indexOf('=');
+    if (eq > 0) out[clean.slice(0, eq)] = clean.slice(eq + 1);
     pos += len;
   }
   return out;
@@ -127,27 +113,20 @@ function isZeroBlock(buf, offset) {
 
 function parseTarBuffer(tarBuf) {
   const entries = [];
-  let offset = 0;
-  let pendingPax = null;
-  let pendingGnuName = null;
+  let offset = 0, pendingPax = null, pendingGnuName = null;
   let pendingGnuLink = null;
 
   while (offset + BLOCK_SIZE <= tarBuf.length) {
     if (isZeroBlock(tarBuf, offset)) {
-      if (offset + BLOCK_SIZE * 2 <= tarBuf.length && isZeroBlock(tarBuf, offset + BLOCK_SIZE)) {
-        break;
-      }
+      if (offset + BLOCK_SIZE * 2 <= tarBuf.length && isZeroBlock(tarBuf, offset + BLOCK_SIZE)) break;
       offset += BLOCK_SIZE;
       continue;
     }
 
-    const hdr = tarBuf.subarray(offset, offset + BLOCK_SIZE);
-    const rawName = readAsciiZ(hdr, 0, 100);
-    const mode = parseOctal(hdr, 100, 108);
-    const headerSize = parseOctal(hdr, 124, 136);
+    const hdr = tarBuf.subarray(offset, offset + BLOCK_SIZE), rawName = readAsciiZ(hdr, 0, 100);
+    const mode = parseOctal(hdr, 100, 108), headerSize = parseOctal(hdr, 124, 136);
     const typeChar = hdr[156] === 0 ? '0' : String.fromCharCode(hdr[156]);
-    const rawLink = readAsciiZ(hdr, 157, 257);
-    const prefix = readAsciiZ(hdr, 345, 500);
+    const rawLink = readAsciiZ(hdr, 157, 257), prefix = readAsciiZ(hdr, 345, 500);
 
     const effectiveSize =
       pendingPax && pendingPax.size !== undefined && typeChar !== 'x' && typeChar !== 'g'
@@ -159,13 +138,8 @@ function parseTarBuffer(tarBuf) {
     const paddedSize = Math.ceil(effectiveSize / BLOCK_SIZE) * BLOCK_SIZE;
     offset = dataStart + paddedSize;
 
-    if (typeChar === 'x') {
-      pendingPax = parsePaxRecords(payload);
-      continue;
-    }
-    if (typeChar === 'g') {
-      continue;
-    }
+    if (typeChar === 'x') { pendingPax = parsePaxRecords(payload); continue; }
+    if (typeChar === 'g') continue;
     if (typeChar === 'L') {
       pendingGnuName = payload.toString('utf8').replace(/\0+$/, '');
       continue;
@@ -183,14 +157,7 @@ function parseTarBuffer(tarBuf) {
     pendingGnuLink = null;
 
     if (!entryName) continue;
-    entries.push({
-      name: entryName,
-      type: typeChar,
-      mode,
-      size: effectiveSize,
-      linkname: linkName,
-      data: payload,
-    });
+    entries.push({ name: entryName, type: typeChar, mode, size: effectiveSize, linkname: linkName, data: payload });
   }
 
   return entries;
@@ -198,8 +165,7 @@ function parseTarBuffer(tarBuf) {
 
 export function writeTarGzPure(stageParent, rootName, archivePath) {
   const rootDisk = path.join(stageParent, rootName);
-  const rootTar = String(rootName).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  const chunks = [];
+  const rootTar = String(rootName).replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''), chunks = [];
   let paxSeq = 0;
 
   const pushEntry = ({ tarPath, typeflag, mode, mtimeSec, data = Buffer.alloc(0), linkname = '' }) => {
@@ -213,34 +179,18 @@ export function writeTarGzPure(stageParent, rootName, archivePath) {
       paxSeq += 1;
       chunks.push(
         buildUstarHeader({
-          name: `PaxHeaders/${paxSeq}`,
-          mode: 0o644,
-          size: paxPayload.length,
-          mtimeSec,
-          typeflag: 'x',
+          name: `PaxHeaders/${paxSeq}`, mode: 0o644, size: paxPayload.length, mtimeSec, typeflag: 'x',
         })
       );
       chunks.push(padToBlock(paxPayload));
     }
 
-    chunks.push(
-      buildUstarHeader({
-        name: tarPath,
-        mode,
-        size: data.length,
-        mtimeSec,
-        typeflag,
-        linkname,
-      })
-    );
-    if (data.length > 0) {
-      chunks.push(padToBlock(data));
-    }
+    chunks.push(buildUstarHeader({ name: tarPath, mode, size: data.length, mtimeSec, typeflag, linkname }));
+    if (data.length > 0) chunks.push(padToBlock(data));
   };
 
   const walk = (diskPath, tarPath) => {
-    const st = lstatSync(diskPath);
-    const mtimeSec = Math.floor((st.mtimeMs || Date.now()) / 1000);
+    const st = lstatSync(diskPath), mtimeSec = Math.floor((st.mtimeMs || Date.now()) / 1000);
 
     if (st.isSymbolicLink()) {
       const target = readlinkSync(diskPath);
@@ -268,8 +218,7 @@ export function writeTarGzPure(stageParent, rootName, archivePath) {
   walk(rootDisk, rootTar);
   chunks.push(ZERO_BLOCK, ZERO_BLOCK);
 
-  const tarBuf = Buffer.concat(chunks);
-  const gzBuf = gzipSync(tarBuf, { level: 6 });
+  const tarBuf = Buffer.concat(chunks), gzBuf = gzipSync(tarBuf, { level: 6 });
   mkdirSync(path.dirname(archivePath), { recursive: true });
   writeFileSync(archivePath, gzBuf);
 }
@@ -282,16 +231,12 @@ export function listTarGzEntriesPure(archivePath) {
 export function extractTarGzPure(archivePath, destDir) {
   const destAbs = path.resolve(destDir);
   mkdirSync(destAbs, { recursive: true });
-  const tarBuf = gunzipSync(readFileSync(archivePath));
-  const entries = parseTarBuffer(tarBuf);
+  const tarBuf = gunzipSync(readFileSync(archivePath)), entries = parseTarBuffer(tarBuf);
 
   for (const ent of entries) {
     const cleanRel = ent.name.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!cleanRel || /^[A-Za-z]:/.test(cleanRel)) {
-      throw new Error(`Unsafe tar entry path: ${ent.name}`);
-    }
-    const target = path.resolve(destAbs, cleanRel);
-    const relCheck = path.relative(destAbs, target);
+    if (!cleanRel || /^[A-Za-z]:/.test(cleanRel)) throw new Error(`Unsafe tar entry path: ${ent.name}`);
+    const target = path.resolve(destAbs, cleanRel), relCheck = path.relative(destAbs, target);
     if (relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
       throw new Error(`Tar path traversal blocked: ${ent.name}`);
     }
@@ -312,38 +257,24 @@ export function extractTarGzPure(archivePath, destDir) {
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, ent.data);
       if (process.platform !== 'win32' && (ent.mode & 0o111) !== 0) {
-        try {
-          chmodSync(target, ent.mode & 0o777);
-        } catch {}
+        try { chmodSync(target, ent.mode & 0o777); } catch {}
       }
     }
   }
 }
 
 export function createTarGzArchive(stageParent, rootName, archivePath, { platform = process.platform } = {}) {
-  if (platform === 'win32') {
-    writeTarGzPure(stageParent, rootName, archivePath);
-    return;
-  }
-  execFileSync('tar', ['-czf', archivePath, '-C', stageParent, rootName], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  if (platform === 'win32') { writeTarGzPure(stageParent, rootName, archivePath); return; }
+  execFileSync('tar', ['-czf', archivePath, '-C', stageParent, rootName], { stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 export function listTarGzEntries(archivePath, { platform = process.platform } = {}) {
-  if (platform === 'win32') {
-    return listTarGzEntriesPure(archivePath);
-  }
+  if (platform === 'win32') return listTarGzEntriesPure(archivePath);
   const out = execFileSync('tar', ['-tzf', archivePath], { encoding: 'utf8' });
   return out.split(/\r?\n/).filter(Boolean);
 }
 
 export function extractTarGzArchive(archivePath, destDir, { platform = process.platform } = {}) {
-  if (platform === 'win32') {
-    extractTarGzPure(archivePath, destDir);
-    return;
-  }
-  execFileSync('tar', ['-xzf', archivePath, '-C', destDir], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  if (platform === 'win32') { extractTarGzPure(archivePath, destDir); return; }
+  execFileSync('tar', ['-xzf', archivePath, '-C', destDir], { stdio: ['ignore', 'pipe', 'pipe'] });
 }

@@ -8,8 +8,6 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -21,7 +19,6 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -33,11 +30,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -46,6 +40,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,8 +49,6 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
@@ -81,14 +74,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
-    private lateinit var errorOverlay: LinearLayout
-    private lateinit var errorCard: LinearLayout
-    private lateinit var errorSpinner: ProgressBar
-    private lateinit var errorTitleText: TextView
-    private lateinit var errorDetailText: TextView
-    private lateinit var errorHostText: TextView
-    private lateinit var errorRetryBtn: Button
-    private lateinit var errorSwitchBtn: Button
+    private lateinit var errorOverlay: RecoveryOverlay
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPhotoUri: Uri? = null
@@ -102,13 +88,6 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var pendingFocusCascadeId: String? = null
     private var pendingFocusEngine: String? = null
     private var pendingLaunchUrl: String? = null
-    private var autoRetryCountdown = 0
-    private var autoRetryAttempts = 0
-    private var autoRetryTitle = ""
-    private var autoRetryReason = ""
-    private var autoRetryRunnable: Runnable? = null
-    @Volatile
-    private var healthProbeInFlight = false
     private var lastInsetsJson: String? = null
     private var lastNetworkJson: String? = null
     private var lastNetworkOnline: Boolean = true
@@ -125,9 +104,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val brightnessController by lazy {
         BrightnessController(this, rootContainer) {
-            if (webReady && isTrustedServerOrigin(extractOrigin(webView.url))) {
-                webView.evaluateJavascript("window.dispatchEvent(new Event('agy:brightnesschange'));", null)
-            }
+            if (webReady && trustedPage()) webView.evaluateJavascript("window.dispatchEvent(new Event('agy:brightnesschange'));", null)
         }
     }
     private var pendingNetworkDispatch: Runnable? = null
@@ -136,17 +113,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         get() = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            scheduleNetworkStateSync()
-        }
-
-        override fun onLost(network: Network) {
-            scheduleNetworkStateSync()
-        }
-
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            scheduleNetworkStateSync()
-        }
+        override fun onAvailable(network: Network) = scheduleNetworkStateSync()
+        override fun onLost(network: Network) = scheduleNetworkStateSync()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = scheduleNetworkStateSync()
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -157,24 +126,13 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         fileUploadCallback = null
         pendingCameraPhotoUri = null
         if (callback == null) return@registerForActivityResult
-        if (result.resultCode != RESULT_OK) {
-            callback.onReceiveValue(null)
-            return@registerForActivityResult
-        }
         val data = result.data
-        val uris = mutableListOf<Uri>()
-        data?.clipData?.let { clip ->
-            for (i in 0 until clip.itemCount) {
-                clip.getItemAt(i)?.uri?.let { uris.add(it) }
-            }
+        val clip = data?.clipData
+        val uris = if (result.resultCode != RESULT_OK) emptyList() else {
+            val selected = clip?.let { (0 until it.itemCount).mapNotNull { i -> it.getItemAt(i).uri } }
+            selected.orEmpty().ifEmpty { listOfNotNull(data?.data ?: cameraUri) }
         }
-        if (uris.isEmpty()) {
-            data?.data?.let { uris.add(it) }
-        }
-        if (uris.isEmpty() && cameraUri != null) {
-            uris.add(cameraUri)
-        }
-        callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        callback.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -191,7 +149,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         KeepAliveService.onStoppedListener = {
             runOnUiThread {
                 Toast.makeText(this, "已停止后台常驻监听", Toast.LENGTH_SHORT).show()
-                if (webReady && isTrustedServerOrigin(extractOrigin(webView.url))) {
+                if (webReady && trustedPage()) {
                     webView.evaluateJavascript(
                         "window.__agyNativeKeepAliveChanged && window.__agyNativeKeepAliveChanged(false);",
                         null
@@ -200,9 +158,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             }
         }
         if (ServerPrefs.isKeepAliveEnabled(this)) {
-            if (!KeepAliveService.start(this, "正在恢复后台连接…")) {
-                ServerPrefs.setKeepAliveEnabled(this, false)
-            }
+            if (!KeepAliveService.start(this, "正在恢复后台连接…")) ServerPrefs.setKeepAliveEnabled(this, false)
         }
         buildContentView()
         configureWebView(webView)
@@ -254,58 +210,24 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private fun applyThemeSurfaceColors() {
         val colors = currentSurfaceColors()
         val bgColor = colors.bgColorInt()
-        val fgColor = colors.fgColorInt()
-        val accentColor = colors.accentColorInt()
-        val secondaryColor = runCatching { Color.parseColor(colors.textSecondary) }.getOrDefault(fgColor)
-        val density = resources.displayMetrics.density
-        val isDark = isNightMode()
-        val borderColor = if (isDark) Color.argb(38, 255, 255, 255) else Color.argb(28, 15, 14, 19)
-
         rootContainer.setBackgroundColor(bgColor)
         webView.setBackgroundColor(bgColor)
-        errorOverlay.setBackgroundColor(bgColor)
-        errorCard.background = GradientDrawable().apply {
-            cornerRadius = 24f * density
-            setColor(colors.swatchSurfaceInt())
-            setStroke((1 * density).toInt().coerceAtLeast(1), borderColor)
-        }
-        errorSpinner.indeterminateTintList = ColorStateList.valueOf(accentColor)
-        errorTitleText.setTextColor(fgColor)
-        errorDetailText.setTextColor(secondaryColor)
-        errorHostText.setTextColor(secondaryColor)
-        errorRetryBtn.background = GradientDrawable().apply {
-            cornerRadius = 14f * density
-            setColor(accentColor)
-        }
-        errorRetryBtn.setTextColor(Color.WHITE)
-        errorSwitchBtn.background = GradientDrawable().apply {
-            cornerRadius = 14f * density
-            setColor(if (isDark) Color.argb(24, 255, 255, 255) else Color.argb(14, 15, 14, 19))
-            setStroke((1 * density).toInt().coerceAtLeast(1), borderColor)
-        }
-        errorSwitchBtn.setTextColor(fgColor)
-        progressBar.progressTintList = ColorStateList.valueOf(accentColor)
+        errorOverlay.theme(colors, isNightMode())
+        progressBar.progressTintList = ColorStateList.valueOf(colors.accentColorInt())
     }
 
-    private fun pushTapFixToWeb() {
-        if (!isTrustedServerOrigin(extractOrigin(webView.url))) return
-        val script = AppTheme.webTapFixScript()
-        webView.post {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-            webView.evaluateJavascript(script, null)
-        }
+    private fun trustedPage() = isTrustedServerOrigin(extractOrigin(webView.url))
+
+    private fun postScript(script: String) {
+        if (!trustedPage()) return
+        webView.post { if (trustedPage()) webView.evaluateJavascript(script, null) }
     }
+
+    private fun pushTapFixToWeb() = postScript(AppTheme.webTapFixScript())
 
     private fun pushThemeToWeb() {
-        if (!isTrustedServerOrigin(extractOrigin(webView.url))) return
         val mode = ServerPrefs.getThemeMode(this)
-        val palette = ServerPrefs.getThemePalette(this)
-        val night = AppTheme.isNight(this, mode)
-        val script = AppTheme.webThemeScript(night = night, paletteId = palette, mode = mode)
-        webView.post {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-            webView.evaluateJavascript(script, null)
-        }
+        postScript(AppTheme.webThemeScript(AppTheme.isNight(this, mode), ServerPrefs.getThemePalette(this), mode))
     }
 
     private fun syncLauncherIconNow() {
@@ -322,145 +244,30 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         syncSystemBarIconAppearance()
         applyThemeSurfaceColors()
         brightnessController.updateThemeDark(isNightMode())
-        if (pushToWeb) {
-            pushThemeToWeb()
-        }
+        if (pushToWeb) pushThemeToWeb()
         pendingLauncherIconSync = true
     }
 
-    private fun createConfiguredWebViewInstance(): WebView {
-        val bgColor = currentSurfaceColors().bgColorInt()
-        return WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(bgColor)
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
+    private fun createConfiguredWebViewInstance() = WebView(this).apply {
+        layoutParams = FrameLayout.LayoutParams(-1, -1)
+        setBackgroundColor(currentSurfaceColors().bgColorInt())
+        overScrollMode = View.OVER_SCROLL_NEVER
     }
 
     private fun buildContentView() {
-        val colors = currentSurfaceColors()
-        val bgColor = colors.bgColorInt()
-        val fgColor = colors.fgColorInt()
-
-        rootContainer = FrameLayout(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(bgColor)
-        }
-
+        rootContainer = FrameLayout(this)
         webView = createConfiguredWebViewInstance()
-
-        val density = resources.displayMetrics.density
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                (3 * density).toInt()
-            ).apply {
-                gravity = Gravity.TOP
-            }
+            layoutParams = FrameLayout.LayoutParams(-1, (3 * resources.displayMetrics.density).toInt(), Gravity.TOP)
             max = 100
-            progressTintList = ColorStateList.valueOf(colors.accentColorInt())
             visibility = View.GONE
         }
-
-        errorSpinner = ProgressBar(this).apply {
-            isIndeterminate = true
-            layoutParams = LinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (14 * density).toInt()
-            }
+        errorOverlay = RecoveryOverlay(this, ioExecutor, ::openNativeSettingsDialog) { keep ->
+            loadCurrentServer(clearCache = false, keepOverlayUntilLoaded = keep)
         }
-
-        errorTitleText = TextView(this).apply {
-            text = "服务正在部署或重启中"
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, (8 * density).toInt())
-        }
-
-        errorDetailText = TextView(this).apply {
-            text = "正在自动重连，无需退出 App…"
-            textSize = 13.5f
-            gravity = Gravity.CENTER
-            setLineSpacing(4 * density, 1f)
-            setPadding(0, 0, 0, (8 * density).toInt())
-        }
-
-        errorHostText = TextView(this).apply {
-            text = ""
-            textSize = 11.5f
-            gravity = Gravity.CENTER
-            maxLines = 1
-            setPadding(0, 0, 0, (18 * density).toInt())
-        }
-
-        errorRetryBtn = Button(this).apply {
-            text = "立即重试"
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            isAllCaps = false
-            stateListAnimator = null
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (46 * density).toInt()
-            ).apply {
-                bottomMargin = (10 * density).toInt()
-            }
-            setOnClickListener { probeHealthAndReload(manual = true) }
-        }
-
-        errorSwitchBtn = Button(this).apply {
-            text = "切换服务器地址"
-            textSize = 13.5f
-            isAllCaps = false
-            stateListAnimator = null
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (42 * density).toInt()
-            )
-            setOnClickListener { openNativeSettingsDialog() }
-        }
-
-        errorCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            val cardPadH = (22 * density).toInt()
-            val cardPadV = (24 * density).toInt()
-            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
-            val maxCardWidth = minOf((resources.displayMetrics.widthPixels - (44 * density).toInt()).coerceAtLeast((260 * density).toInt()), (360 * density).toInt())
-            layoutParams = LinearLayout.LayoutParams(maxCardWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
-            addView(errorSpinner)
-            addView(errorTitleText)
-            addView(errorDetailText)
-            addView(errorHostText)
-            addView(errorRetryBtn)
-            addView(errorSwitchBtn)
-        }
-
-        errorOverlay = LinearLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding((22 * density).toInt(), (40 * density).toInt(), (22 * density).toInt(), (40 * density).toInt())
-            setBackgroundColor(bgColor)
-            isClickable = true
-            isFocusable = true
-            visibility = View.GONE
-            addView(errorCard)
-        }
-
         rootContainer.addView(webView)
         rootContainer.addView(progressBar)
-        rootContainer.addView(errorOverlay)
+        rootContainer.addView(errorOverlay, -1, -1)
         applyThemeSurfaceColors()
         setContentView(rootContainer)
     }
@@ -469,10 +276,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         val oldWebView = webView
         val oldIndex = rootContainer.indexOfChild(oldWebView).coerceAtLeast(0)
         rootContainer.removeView(oldWebView)
-        try {
-            oldWebView.destroy()
-        } catch (_: Exception) {
-        }
+        runCatching { oldWebView.destroy() }
         pageLoadedOnce = false
         webReady = false
         webView = createConfiguredWebViewInstance()
@@ -520,6 +324,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             userAgentString = listOf(userAgentString.replace("; wv)", ")").replace("Version/4.0 ", ""), BuildConfig.REMOTE_UA_TAG)
                 .filter { it.isNotBlank() }.joinToString(" ")
             cachedUserAgent = userAgentString
+            errorOverlay.userAgent = userAgentString
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(targetWebView.settings, emptySet())
@@ -547,32 +352,15 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 fileUploadCallback = filePathCallback
                 return try {
                     val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }.orEmpty()
-                    val captureOnly = fileChooserParams?.isCaptureEnabled == true
-                    val imageOnly = acceptTypes.isNotEmpty() && acceptTypes.all { it.startsWith("image/", ignoreCase = true) }
-                    if (captureOnly) {
-                        val camIntent = createCameraCaptureIntent()
-                        if (camIntent != null) {
-                            filePickerLauncher.launch(camIntent)
-                            return true
-                        }
+                    val camera = if (fileChooserParams?.isCaptureEnabled == true) createCameraCaptureIntent() else null
+                    val images = acceptTypes.isNotEmpty() && acceptTypes.all { it.startsWith("image/", true) }
+                    val picker = Intent(if (images) Intent.ACTION_GET_CONTENT else Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = if (images) acceptTypes.singleOrNull() ?: "image/*" else "*/*"
+                        if (images && acceptTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
-                    val targetIntent = if (imageOnly) {
-                        Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = if (acceptTypes.size == 1) acceptTypes[0] else "image/*"
-                            if (acceptTypes.size > 1) {
-                                putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
-                            }
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        }
-                    } else {
-                        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        }
-                    }
-                    filePickerLauncher.launch(targetIntent)
+                    filePickerLauncher.launch(camera ?: picker)
                     true
                 } catch (_: Exception) {
                     fileUploadCallback = null
@@ -595,9 +383,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 val scheme = uri.scheme?.lowercase() ?: return false
                 if (scheme != "http" && scheme != "https") {
                     // Block intent:// jumps back to Chrome during OAuth unless explicitly non-browser scheme
-                    if (scheme == "intent" || scheme == "googlechrome" || scheme == "android-app") {
-                        return true
-                    }
+                    if (scheme == "intent" || scheme == "googlechrome" || scheme == "android-app") return true
                     openExternally(uri)
                     return true
                 }
@@ -630,9 +416,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 if (!isTrustedServerOrigin(origin)) {
                     webReady = false
                     val host = url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-                    if (isAccessHost(host)) {
-                        authRedirectActive = true
-                    }
+                    if (isAccessHost(host)) authRedirectActive = true
                 }
             }
 
@@ -640,9 +424,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 val origin = extractOrigin(url)
                 currentMainFrameOrigin = origin
-                if (!isTrustedServerOrigin(origin)) {
-                    webReady = false
-                }
+                if (!isTrustedServerOrigin(origin)) webReady = false
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -658,25 +440,17 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 val titleText = view?.title.orEmpty()
                 if (!mainFrameErrorShown && isTrustedServerOrigin(origin) && isGatewayErrorTitle(titleText)) {
                     mainFrameErrorShown = true
-                    startAutoRetry("服务正在部署或重启中", "检测到网关暂时不可用，通常几秒内自动恢复")
+                    errorOverlay.showError("服务正在部署或重启中", "检测到网关暂时不可用，通常几秒内自动恢复")
                     return
                 }
-                if (!mainFrameErrorShown) {
-                    autoRetryAttempts = 0
-                    cancelAutoRetry()
-                    errorOverlay.visibility = View.GONE
-                }
+                if (!mainFrameErrorShown) errorOverlay.cancel(recovered = true)
                 CookieManager.getInstance().flush()
                 pushLastInsetsToWeb()
                 if (!mainFrameErrorShown && isTrustedServerOrigin(origin)) {
                     pushTapFixToWeb()
-                    if (ServerPrefs.hasExplicitTheme(this@MainActivity)) {
-                        pushThemeToWeb()
-                    }
+                    if (ServerPrefs.hasExplicitTheme(this@MainActivity)) pushThemeToWeb()
                 }
-                if (!mainFrameErrorShown && webReady && isTrustedServerOrigin(origin)) {
-                    flushPendingDispatches()
-                }
+                if (!mainFrameErrorShown && webReady && isTrustedServerOrigin(origin)) flushPendingDispatches()
             }
 
             override fun onReceivedError(
@@ -687,7 +461,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 if (request?.isForMainFrame == true) {
                     mainFrameErrorShown = true
                     val desc = error?.description?.toString().orEmpty()
-                    startAutoRetry("网络连接暂时中断", if (desc.isNotBlank()) "错误：$desc" else "等待网络恢复后自动重连")
+                    errorOverlay.showError("网络连接暂时中断", if (desc.isNotBlank()) "错误：$desc" else "等待网络恢复后自动重连")
                 }
             }
 
@@ -699,10 +473,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 super.onReceivedHttpError(view, request, errorResponse)
                 val code = errorResponse?.statusCode ?: return
                 if (request?.isForMainFrame == true &&
-                    code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)
+                    code in RecoveryOverlay.gatewayErrors
                 ) {
                     mainFrameErrorShown = true
-                    startAutoRetry("服务正在部署或重启中", "网关暂时不可用 (HTTP $code)，通常几秒内自动恢复")
+                    errorOverlay.showError("服务正在部署或重启中", "网关暂时不可用 (HTTP $code)，通常几秒内自动恢复")
                 }
             }
 
@@ -815,16 +589,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         val cm = connectivityManager ?: return Pair(true, "unknown")
         val active = cm.activeNetwork ?: return Pair(false, "none")
         val caps = cm.getNetworkCapabilities(active) ?: return Pair(false, "none")
-        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        if (!hasInternet) return Pair(false, "none")
-        val base = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-            else -> "other"
-        }
-        val transport = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "$base+vpn" else base
-        return Pair(true, transport)
+        val transport = NativeWsWatcher.transportLabel(caps)
+        return (transport != "none") to transport
     }
 
     private fun syncNetworkStateNow(pushToWeb: Boolean) {
@@ -838,28 +604,18 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }.toString()
         lastNetworkJson = payload
 
-        if (!isInForeground && online && changed) {
-            NativeWsWatcher.notifyNetworkAvailable()
-        }
+        if (!isInForeground && online && changed) NativeWsWatcher.notifyNetworkAvailable()
         if (online && errorOverlay.visibility == View.VISIBLE) {
-            probeHealthAndReload(manual = false)
+            errorOverlay.probe()
             return
         }
-        if (pushToWeb && changed) {
-            pushLastNetworkToWeb()
-        }
+        if (pushToWeb && changed) pushLastNetworkToWeb()
     }
 
     private fun pushLastNetworkToWeb() {
         val json = lastNetworkJson ?: return
         if (!webReady || !isTrustedServerOrigin()) return
-        webView.post {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-            webView.evaluateJavascript(
-                "window.__agyNativeNetworkChange && window.__agyNativeNetworkChange($json);",
-                null
-            )
-        }
+        postScript("window.__agyNativeNetworkChange && window.__agyNativeNetworkChange($json);")
     }
 
     private fun bindWindowInsets() {
@@ -978,26 +734,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             pendingFocusEngine = resolvedEngine.ifBlank { null }
         }
 
-        val action = intent.action
-        val sharedUris = mutableListOf<Uri>()
-        if (action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            }
-            if (single != null) sharedUris.add(single)
-        } else if (action == Intent.ACTION_SEND_MULTIPLE && intent.type?.startsWith("image/") == true) {
-            val multi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-            }
-            if (!multi.isNullOrEmpty()) sharedUris.addAll(multi)
+        if (intent.type?.startsWith("image/") != true) return
+        val sharedUris = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> emptyList()
         }
-
         if (sharedUris.isNotEmpty()) {
             ioExecutor.execute {
                 val json = ShareMediaHelper.encodeUrisToJson(applicationContext, sharedUris)
@@ -1012,7 +754,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     private fun flushPendingDispatches() {
-        if (!webReady || !isTrustedServerOrigin(extractOrigin(webView.url))) return
+        if (!webReady || !trustedPage()) return
         val cid = pendingFocusCascadeId
         val eng = pendingFocusEngine
         if (!cid.isNullOrEmpty() || !eng.isNullOrEmpty()) {
@@ -1020,24 +762,11 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             pendingFocusEngine = null
             val quotedCid = JSONObject.quote(cid.orEmpty())
             val quotedEngine = JSONObject.quote(eng.orEmpty())
-            webView.post {
-                if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-                webView.evaluateJavascript(
-                    "window.__agyFocusConversation && window.__agyFocusConversation($quotedCid, $quotedEngine);",
-                    null
-                )
-            }
+            postScript("window.__agyFocusConversation && window.__agyFocusConversation($quotedCid, $quotedEngine);")
         }
-        val mediaJson = pendingSharedMediaJson
-        if (!mediaJson.isNullOrEmpty()) {
+        pendingSharedMediaJson?.let {
             pendingSharedMediaJson = null
-            webView.post {
-                if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-                webView.evaluateJavascript(
-                    "window.__agyReceiveSharedMedia && window.__agyReceiveSharedMedia($mediaJson);",
-                    null
-                )
-            }
+            postScript("window.__agyReceiveSharedMedia && window.__agyReceiveSharedMedia($it);")
         }
     }
 
@@ -1050,124 +779,13 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             t.contains("bad gateway")
     }
 
-    private fun cancelAutoRetry() {
-        autoRetryRunnable?.let { rootContainer.removeCallbacks(it) }
-        autoRetryRunnable = null
-        autoRetryCountdown = 0
-    }
-
-    private fun startAutoRetry(title: String, reason: String) {
-        autoRetryTitle = title
-        autoRetryReason = reason
-        errorTitleText.text = title
-        errorHostText.text = ServerPrefs.getServerUrl(this)
-        errorRetryBtn.isEnabled = true
-        errorOverlay.visibility = View.VISIBLE
-        scheduleAutoRetryCountdown()
-    }
-
-    private fun scheduleAutoRetryCountdown() {
-        cancelAutoRetry()
-        autoRetryCountdown = 3
-        val tick = object : Runnable {
-            override fun run() {
-                if (isFinishing || isDestroyed || !mainFrameErrorShown) {
-                    cancelAutoRetry()
-                    return
-                }
-                if (healthProbeInFlight) return
-                if (autoRetryCountdown <= 0) {
-                    probeHealthAndReload(manual = false)
-                    return
-                }
-                val suffix = if (autoRetryAttempts > 0) "（已重试 $autoRetryAttempts 次）" else ""
-                errorDetailText.text = "$autoRetryReason\n$autoRetryCountdown 秒后自动检测恢复$suffix"
-                autoRetryCountdown -= 1
-                rootContainer.postDelayed(this, 1000L)
-            }
-        }
-        autoRetryRunnable = tick
-        tick.run()
-    }
-
-    private fun probeHealthAndReload(manual: Boolean) {
-        if (isFinishing || isDestroyed || healthProbeInFlight) return
-        cancelAutoRetry()
-        healthProbeInFlight = true
-        autoRetryAttempts += 1
-        val attemptNum = autoRetryAttempts
-        val serverUrl = ServerPrefs.getServerUrl(this).trim().removeSuffix("/")
-        errorHostText.text = serverUrl
-        errorRetryBtn.isEnabled = false
-        errorDetailText.text = "$autoRetryReason\n正在检测服务状态（第 $attemptNum 次）…"
-        val ua = cachedUserAgent
-        val cookie = runCatching { CookieManager.getInstance().getCookie(serverUrl) }.getOrNull().orEmpty()
-
-        ioExecutor.execute {
-            var ready = false
-            var authRedirect = false
-            var lastCode = 0
-            try {
-                val conn = (URL("$serverUrl/api/health").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = false
-                    connectTimeout = 4_000
-                    readTimeout = 4_000
-                    useCaches = false
-                    setRequestProperty("Cache-Control", "no-store")
-                    if (ua.isNotBlank()) setRequestProperty("User-Agent", ua)
-                    if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
-                }
-                try {
-                    lastCode = conn.responseCode
-                    val ct = conn.contentType.orEmpty().lowercase()
-                    ready = lastCode in 200..299 && !ct.contains("text/html")
-                    authRedirect = !ready && (
-                        lastCode in setOf(301, 302, 303, 307, 308) ||
-                            ((lastCode == 401 || lastCode == 403) && ct.contains("text/html"))
-                        )
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (_: Exception) {
-                lastCode = 0
-            }
-
-            runOnUiThread {
-                healthProbeInFlight = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                errorRetryBtn.isEnabled = true
-                if (ready) {
-                    errorDetailText.text = "服务已恢复，正在进入…"
-                    loadCurrentServer(clearCache = false, keepOverlayUntilLoaded = true)
-                } else if (authRedirect) {
-                    loadCurrentServer(clearCache = false, keepOverlayUntilLoaded = false)
-                } else {
-                    if (lastCode in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)) {
-                        autoRetryReason = "网关暂时不可用 (HTTP $lastCode)，通常几秒内自动恢复"
-                    } else if (manual) {
-                        autoRetryReason = "服务尚未恢复，继续等待自动重连"
-                    }
-                    mainFrameErrorShown = true
-                    errorOverlay.visibility = View.VISIBLE
-                    scheduleAutoRetryCountdown()
-                }
-            }
-        }
-    }
-
     private fun loadCurrentServer(clearCache: Boolean, keepOverlayUntilLoaded: Boolean = false) {
-        cancelAutoRetry()
+        errorOverlay.cancel(hide = !keepOverlayUntilLoaded)
         mainFrameErrorShown = false
-        if (!keepOverlayUntilLoaded) {
-            errorOverlay.visibility = View.GONE
-        }
         currentMainFrameOrigin = ""
         authRedirectActive = false
         webReady = false
-        if (clearCache) {
-            webView.clearCache(true)
-        }
+        if (clearCache) webView.clearCache(true)
         val targetUrl = pendingLaunchUrl?.takeIf { it.isNotBlank() } ?: ServerPrefs.getServerUrl(this)
         pendingLaunchUrl = null
         webView.loadUrl(targetUrl)
@@ -1196,15 +814,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         syncNetworkStateNow(pushToWeb = true)
         AppUpdater.resumePendingInstall(this)
         val now = System.currentTimeMillis()
-        if (webReady && isTrustedServerOrigin(extractOrigin(webView.url)) && now - lastResumeDispatchMs > 600L) {
+        if (webReady && trustedPage() && now - lastResumeDispatchMs > 600L) {
             lastResumeDispatchMs = now
-            webView.post {
-                if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
-                webView.evaluateJavascript(
-                    "window.__agyNativeResume && window.__agyNativeResume();",
-                    null
-                )
-            }
+            postScript("window.__agyNativeResume && window.__agyNativeResume();")
         }
     }
 
@@ -1232,7 +844,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
 
     override fun onDestroy() {
         brightnessController.onDestroy()
-        cancelAutoRetry()
+        errorOverlay.cancel()
         KeepAliveService.onStoppedListener = null
         AppUpdater.onActivityDestroyed(this)
         unregisterNetworkMonitor()
@@ -1253,32 +865,18 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         )
     }
 
-    override fun onOpenSettings() {
+    private fun trustedUi(action: () -> Unit) {
         if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            openNativeSettingsDialog()
-        }
+        runOnUiThread { if (!isFinishing && !isDestroyed && trustedPage()) action() }
     }
 
-    override fun onNotify(
-        title: String,
-        body: String,
-        tag: String,
-        category: String,
-        cascadeId: String,
-        engine: String
-    ) {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            if (!NotificationHelper.hasNotificationPermission(this)) {
-                requestPostNotificationPermission()
-                return@runOnUiThread
-            }
-            NotificationHelper.showNotification(this, title, body, tag, category, cascadeId, engine)
+    override fun onOpenSettings() = trustedUi { openNativeSettingsDialog() }
+
+    override fun onNotify(title: String, body: String, tag: String, category: String, cascadeId: String, engine: String) =
+        trustedUi {
+            if (!NotificationHelper.hasNotificationPermission(this)) requestPostNotificationPermission()
+            else NotificationHelper.showNotification(this, title, body, tag, category, cascadeId, engine)
         }
-    }
 
     override fun onVibrate(timings: LongArray) {
         if (!isTrustedServerOrigin()) return
@@ -1286,34 +884,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     private fun requestPostNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(this)) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(this)) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    override fun onRequestNotificationPermission() {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            requestPostNotificationPermission()
-        }
-    }
-
-    override fun onReloadPage(clearCache: Boolean) {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            loadCurrentServer(clearCache = clearCache)
-        }
-    }
-
-    override fun onSetAppTheme(mode: String, palette: String) {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            applyAppTheme(mode, palette, pushToWeb = false)
-        }
-    }
+    override fun onRequestNotificationPermission() = trustedUi { requestPostNotificationPermission() }
+    override fun onReloadPage(clearCache: Boolean) = trustedUi { loadCurrentServer(clearCache) }
+    override fun onSetAppTheme(mode: String, palette: String) = trustedUi { applyAppTheme(mode, palette, false) }
 
     override fun onGetAppTheme(): String {
         if (!isTrustedServerOrigin()) return ""
@@ -1327,7 +903,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     override fun onSetAppBrightness(mode: String, delta: Int, fixed: Int, darkOnly: Boolean, isDark: Boolean) {
         if (!isTrustedServerOrigin()) return
         runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
+            if (!trustedPage()) return@runOnUiThread
             brightnessController.updateConfig(mode, delta, fixed, darkOnly, isDark)
         }
     }
@@ -1346,16 +922,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             pushLastInsetsToWeb()
             pushLastNetworkToWeb()
             pushTapFixToWeb()
-            if (ServerPrefs.hasExplicitTheme(this)) {
-                pushThemeToWeb()
-            }
+            if (ServerPrefs.hasExplicitTheme(this)) pushThemeToWeb()
             flushPendingDispatches()
             if (!hasAutoCheckedUpdate) {
                 hasAutoCheckedUpdate = true
                 mainHandler.postDelayed({
-                    if (!isFinishing && !isDestroyed && isTrustedServerOrigin(extractOrigin(webView.url))) {
-                        AppUpdater.checkForUpdate(this, silent = true)
-                    }
+                    if (!isFinishing && !isDestroyed && trustedPage()) AppUpdater.checkForUpdate(this, silent = true)
                 }, 3500L)
             }
         }
@@ -1416,18 +988,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         if (raw.isEmpty()) return
         try {
             val obj = JSONObject(raw)
-            if (obj.has("deviceId")) {
-                ServerPrefs.setDeviceId(this, obj.optString("deviceId", ""))
-            }
-            if (obj.has("alertsEnabled")) {
-                ServerPrefs.setAlertsEnabled(this, obj.optBoolean("alertsEnabled", true))
-            }
-            if (obj.has("alertIncludeProject")) {
-                ServerPrefs.setAlertIncludeProject(this, obj.optBoolean("alertIncludeProject", true))
-            }
-            if (obj.optBoolean("bound", false) && KeepAliveService.isRunning) {
-                NativeWsWatcher.kickReconnect()
-            }
+            if (obj.has("deviceId")) ServerPrefs.setDeviceId(this, obj.optString("deviceId", ""))
+            if (obj.has("alertsEnabled")) ServerPrefs.setAlertsEnabled(this, obj.optBoolean("alertsEnabled", true))
+            if (obj.has("alertIncludeProject")) ServerPrefs.setAlertIncludeProject(this, obj.optBoolean("alertIncludeProject", true))
+            if (obj.optBoolean("bound", false) && KeepAliveService.isRunning) NativeWsWatcher.kickReconnect()
         } catch (_: Exception) {
         }
     }
@@ -1437,22 +1001,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         NativeWsWatcher.markRead(cascadeId)
     }
 
-    override fun onCheckForUpdate(silent: Boolean) {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
-            AppUpdater.checkForUpdate(this, silent)
-        }
-    }
-
-    override fun onOpenDownloads() {
-        if (!isTrustedServerOrigin()) return
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed && isTrustedServerOrigin(extractOrigin(webView.url))) {
-                DownloadsDialog.show(this)
-            }
-        }
-    }
+    override fun onCheckForUpdate(silent: Boolean) = trustedUi { AppUpdater.checkForUpdate(this, silent) }
+    override fun onOpenDownloads() = trustedUi { DownloadsDialog.show(this) }
 
     override fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean {
         if (!isTrustedServerOrigin()) return false

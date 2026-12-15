@@ -14,7 +14,7 @@ assertContractParity();
 
 export function createRpcDispatcher({ resolve = resolveRpc, runEffects = runRpcEffects } = {}) {
   return async function dispatchRpc({ reqId, action, payload }, callerEntry = null) {
-    const entry = resolve(action);
+    const entry = typeof action === 'string' ? resolve(action) : undefined;
     if (!entry) {
       return { reqId, result: { ok: false, error: 'unknown_action', action } };
     }

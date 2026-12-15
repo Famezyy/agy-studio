@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { build, transformSync } from 'esbuild';
+import { STYLE_FILES, composeStudioUserFiles, stripCssComments } from '../../studio/build.mjs';
+import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { buildHookCore } from '../../studio/build-hooks.mjs';
 import * as protocol from '../../remote/shared/protocol.mjs';
-import { STATE_REGISTRY } from '../../studio/daemon/state-gc.mjs';
+import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
 import {
   COMPAT_SHIMS,
   RPC_CONTRACT,
-  RPC_LEGACY_ALIAS_REMOVE_IN,
 } from '../../studio/shared/rpc-contract.mjs';
-import { RUNTIME_HOOK_KEYS } from '../../user/src/core/runtime-ctx.mjs';
 import { REPO, gitLsFiles, readSrc } from '../helpers/repo.mjs';
 
 const baseline = JSON.parse(readSrc('test/size-baseline.json'));
@@ -20,14 +20,19 @@ const protocolPath = 'remote/shared/protocol.mjs';
 const prefsPath = 'studio/shared/prefs-schema.mjs';
 const contractModules = new Set([protocolPath, prefsPath, 'studio/shared/rpc-contract.mjs']);
 const tracked = gitLsFiles();
-const runtimeSources = gitLsFiles(['--cached', '--others', '--exclude-standard', 'core', 'studio', 'user/src', 'remote'])
+const runtimeSources = gitLsFiles(['--cached', '--others', '--exclude-standard', 'core', 'studio', 'desktop', 'remote'])
   .filter((file) => /\.[cm]?js$/.test(file) && existsSync(path.join(REPO, file)))
   .sort();
-const pluginFiles = tracked.filter((file) => file.startsWith(pluginRoot));
+// Direct node --test invocations can start with a clean source checkout.
+if (HOOK_CORE_OUTPUTS.some((rel) => !existsSync(path.join(REPO, rel)))) await buildHookCore();
+const pluginFiles = [...new Set([
+  ...gitLsFiles(['--cached', '--others', '--exclude-standard', pluginRoot]),
+  ...HOOK_CORE_OUTPUTS,
+])];
 const pluginModules = pluginFiles.filter((file) => file.endsWith('.mjs'));
 const appSources = runtimeSources.filter((file) => !file.startsWith(pluginRoot));
-const daemonSource = /^(?:core|studio)\/daemon\//;
-const browserSource = /^(?:user\/src|studio\/(?:core|modules)|remote\/pwa\/src)\//;
+const daemonSource = /^core\/daemon\//;
+const browserSource = /^(?:desktop|remote\/pwa\/src)\//;
 const htmlApi = /(?:\?\.|\.)\s*(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\[\s*"(?:innerHTML|outerHTML|insertAdjacentHTML)"\s*\]|\bdocument\s*(?:\?\.|\.)\s*write\b|\bdocument\s*(?:\?\.)?\[\s*"write"\s*\]/g;
 const normalizedSources = new Map();
 
@@ -102,14 +107,19 @@ test('Law 1: application code cannot import installed plugin code', async () => 
     !target?.startsWith(pluginRoot) && !/(?:^|\/)studio\/plugin\/|\.\.\/plugin\//.test(specifier));
 });
 
-test('Law 2: plugins stay self-contained and every tracked generated bundle is fresh and LF-normalized', async () => {
+test('Law 2: plugins stay self-contained and every manifest bundle is fresh and LF-normalized', async () => {
   assertImportRules((await imports()).filter(({ file }) => file.startsWith(pluginRoot)), ({ file, specifier, target }) => {
     const plugin = file.split('/')[2];
     return specifier.startsWith('node:') || target?.startsWith(`${pluginRoot}${plugin}/`);
   });
   const built = await buildHookCore({ check: true });
-  const generated = pluginFiles.filter((file) => file.endsWith('.gen.mjs'));
-  assert.deepEqual(built.sort(), generated.sort());
+  const generated = readdirSync(path.join(REPO, pluginRoot), { recursive: true })
+    .filter((file) => file.endsWith('.gen.mjs'))
+    .map((file) => pluginRoot + file.split(path.sep).join('/'));
+  assert.equal(built.length, 5);
+  assert.deepEqual(built, HOOK_CORE_OUTPUTS);
+  assert.deepEqual(generated.sort(), [...HOOK_CORE_OUTPUTS].sort());
+  assert.deepEqual(tracked.filter((file) => file.endsWith('.gen.mjs')), [], 'Hook bundles must remain untracked');
   for (const file of generated) assert.doesNotMatch(readSrc(file), /\r/, file);
 });
 
@@ -127,7 +137,7 @@ test('Law 3: all tracked plugin content stays domain-neutral', () => {
 });
 
 test('Law 4: protocol, preference, RPC bridge and transcript definitions stay canonical', () => {
-  const definitionRoots = /^(?:core|studio|user\/src|remote\/(?:gateway|pwa\/src|shared))\//;
+  const definitionRoots = /^(?:core|studio|desktop|remote\/(?:gateway|pwa\/src|shared))\//;
   const names = {
     MAX_MEDIA_ITEMS: protocolPath,
     SILENT_RESUME_SENTINEL: protocolPath,
@@ -170,23 +180,23 @@ test('Law 4: Android wire literals match the shared protocol', () => {
   // Android's UA tag is supplied by the build configuration and is not a wire constant.
 });
 
-test('Law 5: Pure-DOM, legacy HTML access and runtime hook budgets', () => {
-  const pureDom = runtimeSources.filter((file) => /^(?:studio\/modules\/|studio\/shared\/dom-kit\.mjs$|remote\/pwa\/src\/)/.test(file));
+test('Law 5: unified desktop and PWA use Pure-DOM without a runtime hook registry', () => {
+  const pureDom = runtimeSources.filter((file) => browserSource.test(file) ||
+    ['desktop/entry.mjs', 'core/runtime.js', 'studio/shared/dom-kit.mjs'].includes(file));
   const htmlAccesses = (file) => {
     const code = normalizedCode(file);
     // Preserve a quoted property used in bracket notation while ignoring HTML text strings.
     const masked = withoutStringContents(code, (_, index) => /\[ *$/.test(code.slice(Math.max(0, index - 8), index)));
     return [...masked.matchAll(htmlApi)].map((match) => masked.slice(match.index + match[0].length).trimStart());
   };
-  for (const file of pureDom) assert.equal(htmlAccesses(file).length, 0, file);
-  // Legacy modules may read HTML. Ratchet only mutations and API calls.
-  const sinkSuffix = /^(?:\?\.\s*\(|\(|(?:\+|&&|\|\||\?\?)?=(?!=|>))/;
-  const legacySinks = runtimeSources.filter((file) => file.startsWith('user/src/'))
-    .reduce((total, file) => total + htmlAccesses(file).filter((suffix) => sinkSuffix.test(suffix)).length, 0);
-  assert.ok(legacySinks <= baseline.userInnerHtmlMax, `User HTML sinks ${legacySinks} > ${baseline.userInnerHtmlMax}`);
-  assert.ok(baseline.runtimeHooksMax <= 79, 'Runtime hook baseline may not exceed 79');
-  assert.ok(RUNTIME_HOOK_KEYS.length <= baseline.runtimeHooksMax,
-    `Runtime hook keys ${RUNTIME_HOOK_KEYS.length} > ${baseline.runtimeHooksMax}`);
+  assert.equal(baseline.userInnerHtmlMax, 0);
+  assert.equal(baseline.runtimeHooksMax, 0);
+  for (const file of pureDom) {
+    assert.equal(htmlAccesses(file).length, 0, file);
+    if (file.startsWith('desktop/')) assert.doesNotMatch(normalizedCode(file), /\bnew\s+Function\s*\(|!\s*important/i, file);
+    assert.doesNotMatch(normalizedCode(file), /\b(?:RUNTIME_HOOK_KEYS|__agClaudeUxBridge|__agClaudeUxKernelHooks)\b|\brt\??\.hooks\b/, file);
+  }
+  assert.doesNotMatch(normalizedCode('core/runtime.js'), /\b(?:Function|eval)\s*\(/);
 });
 
 test('Law 6: dependency direction and thin gate orchestrator', async () => {
@@ -200,21 +210,65 @@ test('Law 6: dependency direction and thin gate orchestrator', async () => {
   assert.ok(countLines(gate) <= 250, `${gate} must stay at or below 250 lines`);
 });
 
-test('Law 7: use z-index tokens and keep desktop !important declarations within budget', () => {
-  const desktopStyles = [...gitLsFiles(['studio/styles/*.css']), 'user/custom.css'];
-  const cssCode = (file) => readSrc(file).replace(/\/\*[\s\S]*?\*\//g, '');
+test('Law 7: use z-index tokens and confine desktop !important to tagged host overrides', () => {
+  const overrides = 'studio/styles/host-overrides.css';
+  // Include newly authored styles even before they reach the Git index.
+  const studioStyles = readdirSync(path.join(REPO, 'studio/styles'))
+    .filter((file) => file.endsWith('.css'))
+    .map((file) => 'studio/styles/' + file);
+  assert.equal(STYLE_FILES.at(-1), path.basename(overrides));
+  assert.ok(studioStyles.includes(overrides));
+  const important = /!\s*important\b/gi;
   const validZValue =
     /^(?:auto|inherit|initial|unset|revert|-\d+|[+]?[0-5]|var\(\s*--agy-z-[a-z0-9-]+(?:\s*,\s*(?:[+-]?\d+|var\(\s*--agy-z-[a-z0-9-]+\s*\)))?\s*\))$/i;
-  for (const file of [...desktopStyles, 'core/base.css']) {
+  let studioBytes = 0;
+  for (const file of ['core/base.css', 'user/custom.css', ...studioStyles]) {
+    const source = readSrc(file);
+    if (file.startsWith('studio/styles/')) studioBytes += Buffer.byteLength(source);
+    assert.doesNotMatch(source, /:has\(|100dvh/i, file);
+    const css = stripCssComments(source);
+    if (file !== overrides) {
+      assert.doesNotMatch(css, important, file + ' must use normal cascade priority');
+    }
     if (file === 'studio/styles/00-tokens.css') continue;
-    const declarations = cssCode(file).matchAll(/(?:^|[;{])\s*z-index\s*:\s*([^;}!]+?)(?:\s*!\s*important)?\s*(?=[;}]|$)/gi);
+    const declarations = css.matchAll(/(?:^|[;{])\s*z-index\s*:\s*([^;}!]+?)(?:\s*!\s*important)?\s*(?=[;}]|$)/gi);
     for (const [, rawValue] of declarations) {
       const value = rawValue.trim();
       assert.match(value, validZValue, `${file}: disallowed z-index '${value}' (use 0-5 or var(--agy-z-*))`);
     }
   }
-  const count = desktopStyles.reduce((total, file) => total + [...cssCode(file).matchAll(/!\s*important\b/gi)].length, 0);
-  assert.ok(count <= baseline.cssImportantMax, `Desktop !important declarations ${count} > ${baseline.cssImportantMax}`);
+  assert.ok(studioBytes <= baseline.bundleBytesMax['studio/styles/*.css'], studioBytes + ' studio CSS bytes');
+
+  // Preserve only standalone reason comments. A tag cannot carry over a closing brace.
+  const tag = /^\/\* host: (?:tailwind-important|jetbox|inline) \*\/$/;
+  const rules = readSrc(overrides).replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g,
+    (token) => tag.test(token) ? token : ' ');
+  const count = (stripCssComments(rules).match(important) ?? []).length;
+  assert.ok(count <= baseline.cssImportantMax, count + ' host overrides exceed ' + baseline.cssImportantMax);
+  let tagged = 0;
+  for (const [, header, body] of rules.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const declarations = (stripCssComments(body).match(important) ?? []).length;
+    if (!declarations) continue;
+    assert.ok(header.trimStart().startsWith('/* host: '), 'Missing host reason before ' + header.trim());
+    tagged += declarations;
+  }
+  assert.equal(tagged, count, 'Every important declaration must belong to a tagged rule');
+});
+
+test('Law 7: composed desktop CSS retains tooltip states and host surfaces before the readiness marker', async () => {
+  const { cssText } = await composeStudioUserFiles();
+  const start = cssText.indexOf('/* --- studio/styles/host-overrides.css --- */');
+  const ready = cssText.indexOf('--ag-studio-css-ready: 1;');
+  assert.ok(start > 0 && ready > start);
+  const controls = cssText.slice(0, start);
+  const host = cssText.slice(start, ready);
+  assert.match(controls, /#ag-live-metrics-tooltip\[data-ag-ux-tt="1"\]:not\(\[data-visible="1"\]\)\s*\{[^}]*opacity: 0;[^}]*visibility: hidden;/);
+  assert.match(controls, /#ag-live-metrics-tooltip\[data-ag-ux-tt="1"\]\[data-visible="1"\]\s*\{[^}]*opacity: 1;[^}]*visibility: visible;/);
+  assert.match(controls, /html\[data-agy-perf="lite"\] \.ag-run-bg-dot::after\s*\{[^}]*animation: none;/);
+  assert.match(host, /body:not\(\[data-has-browser-hole="true"\]\):not\(\[data-has-drawer-browser-hole="true"\]\)\s*\{[^}]*background-color: var\(--background\) !important;/);
+  assert.match(host, /html\[data-agy-accent\][^{]*\{[^}]*--primary-foreground: var\(--agy-accent-fg, #FFFFFF\) !important;/);
+  assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\)\s*\{[^}]*background-color: var\(--agy-wp-sidebar\) !important;/);
+  assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar \.bg-sidebar[^{]*\{[^}]*background-color: transparent !important;[^}]*backdrop-filter: none;/);
 });
 
 test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle events', () => {
@@ -261,20 +315,16 @@ test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle event
   }
 });
 
-test('Wave 0 caps cross-daemon imports and legacy user source files and lines', () => {
-  const isCore = (file) => file === 'core/daemon.mjs' || file.startsWith('core/daemon/');
-  const isStudio = (file) => file.startsWith('studio/daemon/');
-  let edges = 0;
-  for (const file of appSources) {
-    if (!isCore(file) && !isStudio(file)) continue;
-    const crosses = isCore(file) ? isStudio : isCore;
-    for (const [, specifier] of normalizedCode(file).matchAll(/\b(?:from\s+|import\s*\(\s*)"(\.{1,2}\/[^"]+)"/g)) {
-      if (crosses(relativeTarget(file, specifier))) edges++;
-    }
+test('One daemon tree, one desktop tree and zero legacy imports', async () => {
+  assert.equal(existsSync(path.join(REPO, 'studio', 'daemon')), false);
+  assert.equal(baseline.daemonCrossImportEdgeMax, 0);
+  for (const old of ['user/src', 'studio/core', 'studio/modules', 'studio/entry.mjs']) {
+    assert.equal(existsSync(path.join(REPO, old)), false, old);
   }
+  const legacy = (file) => /^(?:studio\/(?:daemon|core|modules)\/|studio\/entry\.mjs$|user\/src\/)/.test(file ?? '');
+  assertImportRules(await imports(), ({ file, target }) => !legacy(file) && !legacy(target));
   const files = repoFiles(['user/src/'], /\.mjs$/);
   const lines = files.reduce((total, file) => total + countLines(file), 0);
-  assert.ok(edges <= baseline.daemonCrossImportEdgeMax, edges + ' cross-daemon imports exceed budget');
   assert.ok(files.length <= baseline.legacyUserSrcFilesMax, files.length + ' legacy user files exceed budget');
   assert.ok(lines <= baseline.legacyUserSrcLinesMax, lines + ' legacy user lines exceed budget');
 });
@@ -282,7 +332,7 @@ test('Wave 0 caps cross-daemon imports and legacy user source files and lines', 
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));
-  for (const file of tracked.filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
+  for (const file of [...new Set([...tracked, ...runtimeSources])].filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
     const lines = countLines(file);
     if (exceptions.has(file)) {
       assert.ok(lines >= 1500, `Remove the line exception for ${file}`);
@@ -326,14 +376,9 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     );
   }
 
-  const hasLegacyRpcAliases = Object.values(RPC_CONTRACT).some(
-    (spec) => Array.isArray(spec?.legacy) && spec.legacy.length > 0
-  );
-  if (hasLegacyRpcAliases) {
-    parseTuple(RPC_LEGACY_ALIAS_REMOVE_IN, strictRe, 'RPC_LEGACY_ALIAS_REMOVE_IN');
-    const rpcShim = COMPAT_SHIMS.find((s) => s.id === 'rpc-legacy-boundary-aliases');
-    assert.ok(rpcShim, 'RPC_CONTRACT contains legacy aliases without a tracked rpc-legacy-boundary-aliases COMPAT_SHIMS entry');
-    assert.equal(rpcShim.removeIn, RPC_LEGACY_ALIAS_REMOVE_IN, 'rpc-legacy-boundary-aliases removeIn must match RPC_LEGACY_ALIAS_REMOVE_IN');
+  assert.deepEqual(COMPAT_SHIMS, []);
+  for (const [name, spec] of Object.entries(RPC_CONTRACT)) {
+    assert.deepEqual(Object.keys(spec), ['timeoutMs'], name);
   }
 
   assert.ok(Array.isArray(STATE_REGISTRY), 'STATE_REGISTRY must be an array');
@@ -342,7 +387,7 @@ test('Compat-Expiry Invariant: every compatibility shim declares a future SemVer
     const removeTuple = parseTuple(entry.removeIn, strictRe, `STATE_REGISTRY[${entry.name}].removeIn`);
     assert.ok(
       compareTuple(removeTuple, currentTuple) > 0,
-      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in studio/daemon/state-gc.mjs (${entry.owner}).`
+      `Transitional STATE_REGISTRY entry '${entry.name}' expired (removeIn=${entry.removeIn} <= package.json=${pkgVersion}). Retire or remove it in core/daemon/services/state-gc.mjs (${entry.owner}).`
     );
   }
 });
@@ -390,4 +435,26 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
     [],
     `test/unit/ files must stay pure in-memory (move child_process/http/net/packRelease tests to test/integration/): ${impureUnits.join(', ')}`
   );
+});
+
+test('AC-W0-3: the unified desktop stays within the reduced source and delivery budgets', async () => {
+  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax === 0);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax === 0);
+  const desktop = runtimeSources.filter(file => file.startsWith('desktop/'));
+  assert.ok(desktop.includes('desktop/entry.mjs'));
+  const lines = desktop.map(file => {
+    const count = countLines(file);
+    assert.ok(count < 1000, file + ' exceeds the desktop module budget');
+    return count;
+  });
+  assert.ok(lines.reduce((sum, n) => sum + n, 0) <= 35000);
+  const cap = baseline.bundleBytesMax['user/custom.js'];
+  assert.ok(Number.isInteger(cap) && cap < 1_160_000);
+  assert.equal(baseline.bundleBytesMax['studio-entry IIFE'], undefined);
+
+  const { buildUserCustomJs } = await import('../../studio/build.mjs');
+  const built = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
+  assert.ok(built.bytes > 100000 && built.bytes <= cap, 'Unified desktop bytes: ' + built.bytes);
+  assert.ok(built.code.includes('window.__agyStudio=Object.freeze('));
+  assert.equal(/__agClaudeUxBridge|__agClaudeUxKernelHooks|RUNTIME_HOOK_KEYS|new\s+Function\s*\(/.test(built.code), false);
 });

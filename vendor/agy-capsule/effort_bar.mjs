@@ -1722,6 +1722,3 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
     },
   };
 }
-
-// Static settings thumbnail uses the same track geometry and Neon nebula palette, without a frame loop.
-export const EFFORT_TRACK_MARKUP = '<div class="ces-inline" data-energy="1" style="--ces-energy:1"><div class="ces-track" style="--ces-fill:calc(100% - 14px);--ces-fill-bg:linear-gradient(90deg,#3d0d26,#7a193f,#a82c52,#bd534a)"><div class="ces-fill" style="width:var(--ces-fill);background:var(--ces-fill-bg)"><span class="pv-nebula" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div><div class="ces-knob"></div></div></div>';

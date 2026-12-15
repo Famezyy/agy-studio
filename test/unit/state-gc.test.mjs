@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { getAnchorsStatus } from '../../studio/daemon/memory-rules-service.mjs';
-import { STATE_REGISTRY, runReversibleStartupStateGc } from '../../studio/daemon/state-gc.mjs';
+import { getAnchorsStatus } from '../../core/daemon/services/memory-rules-service.mjs';
+import { STATE_REGISTRY, runReversibleStartupStateGc } from '../../core/daemon/services/state-gc.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FIXED_NOW = Date.parse('2026-12-11T02:30:00.000Z');
@@ -52,8 +52,8 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
   assert.equal(byName.get('rule-proposals.jsonl')?.status, 'active');
   assert.equal(byName.get('memory-journal.jsonl')?.status, 'active');
   assert.equal(byName.get('rule-snapshots')?.status, 'active');
-  assert.equal(byName.get('ui-prefs.json')?.status, 'active');
-  assert.equal(byName.get('ui-prefs.json')?.removeIn, '2.7.0');
+  assert.equal(byName.has('ui-prefs.json'), false);
+  assert.equal(byName.get('studio-prefs.json')?.status, 'active');
   for (const retiredName of [
     'opus-gate-state.json',
     'lineage-charter',
@@ -73,7 +73,7 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
 
 test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leaving all active entries untouched', () => {
   withTempStateDir((stateDir) => {
-    // Seed every active entry from STATE_REGISTRY (lineage-v4/, ui-prefs.json, handoff-lineage.json, base/, local-saves/, receipt-locks/, etc.)
+    // Seed every active entry from STATE_REGISTRY (studio-prefs.json, base/, local-saves/, receipt-locks/, etc.)
     const activeEntries = STATE_REGISTRY.filter((e) => e.status === 'active');
     for (const item of activeEntries) {
       const target = path.join(stateDir, item.name);
@@ -304,7 +304,7 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     fs.writeFileSync(path.join(stateDir, 'learn-packs', 'pack-1.json'), '{"schema":1}', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'working-guidelines-prefs.json'), '{"alwaysFollow":[]}', 'utf8');
 
-    // Seed active entries (rule-proposals.jsonl, memory-journal.jsonl, rule-snapshots/, ui-prefs.json, base/, local-saves/, receipt-locks/)
+    // Seed active entries (rule-proposals.jsonl, memory-journal.jsonl, rule-snapshots/, base/, local-saves/, receipt-locks/)
     fs.writeFileSync(path.join(stateDir, 'ui-prefs.json'), '{"legacyUi":true}', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'base', 'keep.txt'), 'base-ok', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'local-saves', 'keep.txt'), 'saves-ok', 'utf8');

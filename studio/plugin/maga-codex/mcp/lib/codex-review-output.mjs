@@ -1,7 +1,8 @@
 /**
  * Codex Output Helpers — Failure Classification, Redacted Sidecar Reports & Pruning.
- * Pure Node built-ins + sibling ./codex-policy.mjs only (I5 standalone plugin invariant).
+ * Pure Node built-ins and sibling modules only (I5 standalone plugin invariant).
  */
+import { removeFileQuiet, writePrivateFile } from './codex-sessions.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,9 +31,7 @@ export function classifyCodexExecFailure(stderr = '', jsonlErrors = []) {
     .map((e) => redactMaskedOutput(String(e || '')))
     .filter(Boolean);
   const combined = [redactedStderr, ...errList].filter(Boolean).join('\n');
-  if (!QUOTA_EXHAUSTED_RE.test(combined)) {
-    return { error: 'codex_exec_failed' };
-  }
+  if (!QUOTA_EXHAUSTED_RE.test(combined)) return { error: 'codex_exec_failed' };
   let retryHint = null;
   for (const chunk of [redactedStderr, ...errList]) {
     if (!chunk) continue;
@@ -55,9 +54,7 @@ export function buildCodexExitFailure(stderrBuf = '', jsonlErrors = [], exitInfo
   return {
     error: cls.error,
     extra: {
-      exit_code: exitInfo.code ?? null,
-      signal: exitInfo.signal ?? null,
-      stderr_excerpt: stderrExcerpt,
+      exit_code: exitInfo.code ?? null, signal: exitInfo.signal ?? null, stderr_excerpt: stderrExcerpt,
       ...(cls.retry_hint ? { retry_hint: cls.retry_hint } : {}),
       ...(errExcerpt ? { error_excerpt: errExcerpt } : {}),
     },
@@ -91,8 +88,7 @@ export function isFocusFileSymlink(rawResolved, canonicalCwd, fsMod = fs, pathMo
 export function validateFocusFiles(files, cwd, opts = {}) {
   if (files === undefined || files === null) return { ok: true, files: [] };
   if (!Array.isArray(files)) return { ok: false, error: 'file_outside_cwd', path: String(files) };
-  const fsMod = opts.fsMod || fs;
-  const platform = opts.platform || process.platform;
+  const fsMod = opts.fsMod || fs, platform = opts.platform || process.platform;
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const canonicalCwd = canonicalizeMaybeMissingPath(pathMod.resolve(cwd), fsMod, pathMod);
   if (!canonicalCwd) return { ok: false, error: 'file_outside_cwd', path: String(cwd) };
@@ -107,10 +103,7 @@ export function validateFocusFiles(files, cwd, opts = {}) {
     if (!canonicalFile || !isPathWithin(canonicalFile, canonicalCwd, platform)) {
       if (isFocusFileSymlink(rawResolved, canonicalCwd, fsMod, pathMod, platform)) {
         return {
-          ok: false,
-          error: 'file_outside_cwd',
-          path: rawEntry,
-          is_symlink: true,
+          ok: false, error: 'file_outside_cwd', path: rawEntry, is_symlink: true,
           hint: `Focus file '${trimmed}' is a symlink pointing outside cwd. Omit it from 'files' and retry.`,
         };
       }
@@ -122,47 +115,17 @@ export function validateFocusFiles(files, cwd, opts = {}) {
   return { ok: true, files: normalized };
 }
 
-function removeFileQuiet(filePath, fsMod) {
-  try {
-    if (typeof fsMod.rmSync === 'function') fsMod.rmSync(filePath, { force: true });
-    else if (typeof fsMod.unlinkSync === 'function') fsMod.unlinkSync(filePath);
-  } catch {}
-}
-
-function writeReportAtomic0600(filePath, content, fsMod, pathMod, platform) {
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  try {
-    fsMod.mkdirSync(pathMod.dirname(filePath), { recursive: true });
-    fsMod.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if (platform !== 'win32' && typeof fsMod.chmodSync === 'function') {
-      try { fsMod.chmodSync(tmpPath, 0o600); } catch {}
-    }
-    if (typeof fsMod.renameSync === 'function') {
-      fsMod.renameSync(tmpPath, filePath);
-    } else {
-      fsMod.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
-      removeFileQuiet(tmpPath, fsMod);
-    }
-    return true;
-  } catch {
-    removeFileQuiet(tmpPath, fsMod);
-    return false;
-  }
-}
-
 function pruneReviewReportsDir(reportsDir, { maxFiles = REVIEW_REPORT_MAX_FILES, maxAgeMs = REVIEW_REPORT_MAX_AGE_MS, nowMs = Date.now(), keepPath = '', fsMod = fs, pathMod = path } = {}) {
   try {
     if (!reportsDir || typeof fsMod.existsSync !== 'function' || !fsMod.existsSync(reportsDir)) return;
-    const rawEntries = fsMod.readdirSync(reportsDir, { withFileTypes: true });
-    const alive = [];
+    const rawEntries = fsMod.readdirSync(reportsDir, { withFileTypes: true }), alive = [];
     for (const ent of rawEntries) {
       const name = typeof ent === 'string' ? ent : ent?.name;
       if (!name || !name.endsWith('.json') || name.includes('.tmp-')) continue;
       if (typeof ent === 'object' && typeof ent.isFile === 'function' && !ent.isFile()) continue;
       const full = pathMod.join(reportsDir, name);
       try {
-        const st = fsMod.statSync(full);
-        const mtime = Number.isFinite(st?.mtimeMs) ? st.mtimeMs : nowMs;
+        const st = fsMod.statSync(full), mtime = Number.isFinite(st?.mtimeMs) ? st.mtimeMs : nowMs;
         if (full !== keepPath && nowMs - mtime > maxAgeMs) {
           removeFileQuiet(full, fsMod);
         } else {
@@ -192,8 +155,7 @@ export function trimFieldText(value, limit = FIELD_TRUNC_LIMIT) {
 }
 
 function resolveReviewReportsDir(opts = {}) {
-  const policyPaths = resolvePolicyPaths(opts);
-  const pathMod = policyPaths.pathMod || path;
+  const policyPaths = resolvePolicyPaths(opts), pathMod = policyPaths.pathMod || path;
   const platform = policyPaths.platform || opts.platform || process.platform;
   const env = opts.env || process.env;
   const pluginDataDir = opts.pluginDataDir || policyPaths.pluginDataDir || env.PLUGIN_DATA || pathMod.join(policyPaths.stateDir, 'plugins', 'maga-codex');
@@ -210,15 +172,14 @@ export function writeRedactedReport(result, opts = {}, prefix = '') {
   const fullReportPath = pathMod.join(reportsDir, `${safeJobId}.json`);
 
   const redactedFullJson = redactMaskedOutput(JSON.stringify(result, null, 2));
-  const wroteReport = writeReportAtomic0600(fullReportPath, `${redactedFullJson}\n`, fsMod, pathMod, platform);
-  if (!wroteReport) return null;
+  try {
+    fsMod.mkdirSync(pathMod.dirname(fullReportPath), { recursive: true });
+    writePrivateFile(fullReportPath, `${redactedFullJson}\n`, fsMod, platform);
+  } catch { return null; }
   pruneReviewReportsDir(reportsDir, {
     maxFiles: Number.isFinite(opts.maxReportFiles) ? opts.maxReportFiles : REVIEW_REPORT_MAX_FILES,
     maxAgeMs: Number.isFinite(opts.maxReportAgeMs) ? opts.maxReportAgeMs : REVIEW_REPORT_MAX_AGE_MS,
-    nowMs,
-    keepPath: fullReportPath,
-    fsMod,
-    pathMod,
+    nowMs, keepPath: fullReportPath, fsMod, pathMod,
   });
   return fullReportPath;
 }
@@ -241,6 +202,7 @@ export function compactReviewResult(result, opts = {}) {
   if (!fullReportPath) return result;
 
   const trimmed = { ...result };
+  const tooLong = () => JSON.stringify(trimmed).length > maxInlineChars;
   let omittedCount = 0;
   if (rawFindings) {
     const sorted = [...rawFindings].sort((a, b) => (SEVERITY_RANK[a?.severity] ?? 3) - (SEVERITY_RANK[b?.severity] ?? 3));
@@ -261,14 +223,14 @@ export function compactReviewResult(result, opts = {}) {
   if (Array.isArray(result.recommendations)) {
     trimmed.recommendations = result.recommendations.map((r) => trimFieldText(r, FIELD_TRUNC_LIMIT));
   }
-  if (Array.isArray(result.open_risks) && JSON.stringify(trimmed).length > maxInlineChars) {
+  if (Array.isArray(result.open_risks) && tooLong()) {
     trimmed.open_risks = result.open_risks.map((r) => trimFieldText(r, FIELD_TRUNC_LIMIT));
   }
-  if (typeof trimmed.summary === 'string' && trimmed.summary.length > 1000 && JSON.stringify(trimmed).length > maxInlineChars) {
+  if (typeof trimmed.summary === 'string' && trimmed.summary.length > 1000 && tooLong()) {
     trimmed.summary = trimFieldText(trimmed.summary, Math.max(400, maxInlineChars - 1200));
   }
   if (Array.isArray(trimmed.findings)) {
-    while (trimmed.findings.length > 0 && !isBlockingFinding(trimmed.findings[trimmed.findings.length - 1]) && JSON.stringify(trimmed).length > maxInlineChars) {
+    while (trimmed.findings.length > 0 && !isBlockingFinding(trimmed.findings.at(-1)) && tooLong()) {
       trimmed.findings.pop();
       omittedCount += 1;
     }

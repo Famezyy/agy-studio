@@ -1,21 +1,13 @@
 #!/usr/bin/env node
 /**
  * Release Packager for AGY Studio (`agy-studio`).
- * Pre-compiles browser bundles (`user/custom.js` + `studio/prebuilt/studio-entry.js`)
+ * Pre-compiles the desktop bundle in user/custom.js
  * and emits zero-`npm-install` Release archives (`.tar.gz` for macOS, `.zip` for Windows)
  * + SHA-256 checksums under `dist/`.
  */
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,54 +15,28 @@ import { copyPathRecursiveSync, isDirectEntryExecution } from '../core/daemon/en
 import { createTarGzArchive } from './tar-gz.mjs';
 import { buildHookCore } from './build-hooks.mjs';
 import {
-  PREBUILT_STUDIO_ENTRY,
-  REMOTE_PWA_DIST,
-  REPO_ROOT,
-  buildRemotePwa,
-  buildUserCustomJs,
-  compileStudioCoreIife,
+  PREBUILT_STUDIO_ENTRY, REMOTE_PWA_DIST, REPO_ROOT, buildRemotePwa, buildUserCustomJs,
 } from './build.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
 
 const INCLUDE_FILES = [
-  'package.json',
-  'LICENSE',
-  'README.md',
-  'README.zh-CN.md',
-  'INSTALL.md',
-  'CHANGELOG.md',
-  'install.mjs',
-  'install.sh',
-  'uninstall.sh',
-  'install.ps1',
-  'uninstall.ps1',
+  'package.json', 'LICENSE', 'README.md', 'README.zh-CN.md', 'INSTALL.md', 'CHANGELOG.md', 'install.mjs',
+  'install.sh', 'uninstall.sh', 'install.ps1', 'uninstall.ps1',
 ];
 
-const INCLUDE_DIRS = [
-  'core',
-  'cli',
-  'assets',
-  'vendor',
-  'studio',
-  'user',
-  'remote',
-];
+const INCLUDE_DIRS = ['core', 'cli', 'assets', 'vendor', 'studio', 'user', 'remote'];
 
 function parseCliOpts(argv) {
-  let outDir = DIST_DIR;
-  let versionOverride = '';
-  let platform = 'macos';
+  let outDir = DIST_DIR, versionOverride = '', platform = 'macos';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--out-dir' && argv[i + 1]) {
       outDir = path.resolve(argv[++i]);
     } else if (a === '--version' && argv[i + 1]) {
       versionOverride = argv[++i].replace(/^v/, '').trim();
-    } else if (a === '--platform' && argv[i + 1]) {
-      platform = String(argv[++i]).trim().toLowerCase();
-    }
+    } else if (a === '--platform' && argv[i + 1]) platform = String(argv[++i]).trim().toLowerCase();
   }
   return { outDir, versionOverride, platform };
 }
@@ -80,24 +46,18 @@ function createZipArchive(stageParent, rootName, archivePath) {
     const srcExpr = path.join(stageParent, rootName).replace(/'/g, "''");
     const dstExpr = archivePath.replace(/'/g, "''");
     const psScript = [
-      "$ErrorActionPreference = 'Stop'",
-      'Add-Type -AssemblyName System.IO.Compression',
-      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-      `$dst = '${dstExpr}'`,
+      "$ErrorActionPreference = 'Stop'", 'Add-Type -AssemblyName System.IO.Compression',
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem', `$dst = '${dstExpr}'`,
       'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
       `[System.IO.Compression.ZipFile]::CreateFromDirectory('${srcExpr}', $dst, [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
     ].join('; ');
     execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
     return;
   }
   try {
-    execFileSync('zip', ['-rq', archivePath, rootName], {
-      cwd: stageParent,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    execFileSync('zip', ['-rq', archivePath, rootName], { cwd: stageParent, stdio: ['ignore', 'pipe', 'pipe'] });
     return;
   } catch (err) {
     if (process.platform === 'darwin') {
@@ -110,20 +70,17 @@ function createZipArchive(stageParent, rootName, archivePath) {
   }
 }
 
-function stagePackageTree(stageRoot) {
+function stagePackageTree(stageRoot, hookBundles) {
   mkdirSync(stageRoot, { recursive: true });
   const normCmp = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const skipBuiltPaths = new Set([
-    normCmp(path.dirname(PREBUILT_STUDIO_ENTRY)),
-    normCmp(REMOTE_PWA_DIST),
-    normCmp(path.join(REPO_ROOT, 'user', 'custom.js')),
+    normCmp(path.dirname(PREBUILT_STUDIO_ENTRY)), normCmp(REMOTE_PWA_DIST),
+    normCmp(path.join(REPO_ROOT, 'studio', 'daemon')), normCmp(path.join(REPO_ROOT, 'user', 'custom.js')),
   ]);
 
   for (const rel of INCLUDE_FILES) {
     const src = path.join(REPO_ROOT, rel);
-    if (existsSync(src)) {
-      copyPathRecursiveSync(src, path.join(stageRoot, rel));
-    }
+    if (existsSync(src)) copyPathRecursiveSync(src, path.join(stageRoot, rel));
   }
 
   for (const dir of INCLUDE_DIRS) {
@@ -131,17 +88,13 @@ function stagePackageTree(stageRoot) {
     if (existsSync(src)) {
       copyPathRecursiveSync(src, path.join(stageRoot, dir), {
         filter: (srcPath) => {
-          if (skipBuiltPaths.has(normCmp(srcPath))) {
-            return false;
-          }
+          if (skipBuiltPaths.has(normCmp(srcPath)) || srcPath.endsWith('.gen.mjs')) return false;
           const base = path.basename(srcPath);
           if (base === '.DS_Store' || base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.lock') || base.startsWith('.env')) {
             return false;
           }
           if (
-            base === '.gradle' ||
-            base === 'local.properties' ||
-            base === 'android-latest.json' ||
+            base === '.gradle' || base === 'local.properties' || base === 'android-latest.json' ||
             base === 'AGY-Studio-Remote.apk' ||
             base === 'android-release.jks' ||
             base.endsWith('.apk') ||
@@ -151,13 +104,9 @@ function stagePackageTree(stageRoot) {
           ) {
             return false;
           }
-          if (base === 'build' && srcPath.includes(`${path.sep}remote${path.sep}android${path.sep}`)) {
-            return false;
-          }
+          if (base === 'build' && srcPath.includes(`${path.sep}remote${path.sep}android${path.sep}`)) return false;
           if (
-            base === 'studio-prefs.json' ||
-            base === 'project-suggestions-config.json' ||
-            base === 'gateway.pid' ||
+            base === 'studio-prefs.json' || base === 'project-suggestions-config.json' || base === 'gateway.pid' ||
             base === 'bridge.sock' ||
             base === 'audit.jsonl' ||
             base === 'pairing.json' ||
@@ -171,6 +120,17 @@ function stagePackageTree(stageRoot) {
         },
       });
     }
+  }
+
+  for (const rel of ['services/update-worker.mjs', 'stores/git-service.mjs', 'stores/transcript-store.mjs']) {
+    if (!existsSync(path.join(stageRoot, 'core', 'daemon', rel))) throw new Error(`Missing daemon module: ${rel}`);
+  }
+
+  // Only ship declared outputs, even if a prior build left other bundles behind.
+  for (const rel of hookBundles) {
+    const destination = path.join(stageRoot, rel);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyPathRecursiveSync(path.join(REPO_ROOT, rel), destination);
   }
 
   const installAgentDoc = path.join(REPO_ROOT, 'docs', 'INSTALL_AGENT.md');
@@ -195,10 +155,7 @@ export function extractChangelogNotes(markdown, version) {
 }
 
 export async function packRelease({
-  outDir = DIST_DIR,
-  stageDir = tmpdir(),
-  versionOverride = '',
-  platform = 'macos',
+  outDir = DIST_DIR, stageDir = tmpdir(), versionOverride = '', platform = 'macos',
 } = {}) {
   const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const version = versionOverride || String(pkg.version || '0.0.0').trim();
@@ -210,17 +167,14 @@ export async function packRelease({
     }
   }
 
-  // Hook bundles are tracked so both source and prebuilt installs can sync them without a build.
-  await buildHookCore({ check: true });
+  const hookBundles = await buildHookCore();
 
   // Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
-  //    and concurrent tests / pack runs never mutate tracked or gitignored repo outputs.
+  //    and concurrent tests / pack runs never overwrite browser build outputs.
   const userBundle = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
-  const studioIife = await compileStudioCoreIife();
   mkdirSync(stageDir, { recursive: true });
   const remoteStageDir = mkdtempSync(path.join(stageDir, 'maga-remote-stage-'));
-  const remoteDistTemp = path.join(remoteStageDir, 'dist');
-  const artifacts = [];
+  const remoteDistTemp = path.join(remoteStageDir, 'dist'), artifacts = [];
 
   try {
     await buildRemotePwa({ outDir: remoteDistTemp, allowPrebuilt: false });
@@ -229,20 +183,20 @@ export async function packRelease({
     for (const target of targets) {
       const rootName = `agy-studio-v${version}-${target}`;
       const archiveName = target === 'windows' ? `${rootName}.zip` : `${rootName}.tar.gz`;
-      const archivePath = path.join(outDir, archiveName);
-      const shaPath = `${archivePath}.sha256`;
+      const archivePath = path.join(outDir, archiveName), shaPath = `${archivePath}.sha256`;
 
       const stageParent = mkdtempSync(path.join(stageDir, 'maga-release-'));
       const stageRoot = path.join(stageParent, rootName);
 
       try {
-        stagePackageTree(stageRoot);
+        stagePackageTree(stageRoot, hookBundles);
         mkdirSync(path.join(stageRoot, 'user'), { recursive: true });
         writeFileSync(path.join(stageRoot, 'user', 'custom.js'), userBundle.code, 'utf8');
         copyPathRecursiveSync(remoteDistTemp, path.join(stageRoot, 'remote', 'pwa', 'dist'));
         const prebuiltEntry = path.join(stageRoot, 'studio', 'prebuilt', 'studio-entry.js');
         mkdirSync(path.dirname(prebuiltEntry), { recursive: true });
-        writeFileSync(prebuiltEntry, `${studioIife}\n`, 'utf8');
+        // Presence signals a dependency-free release to the CLI and update worker.
+        writeFileSync(prebuiltEntry, '// Desktop entry is user/custom.js\n', 'utf8');
 
         if (target === 'windows') {
           createZipArchive(stageParent, rootName, archivePath);
@@ -255,10 +209,7 @@ export async function packRelease({
         writeFileSync(shaPath, `${sha256}  ${archiveName}\n`, 'utf8');
 
         artifacts.push({
-          platform: target,
-          archive: archivePath,
-          sha256File: shaPath,
-          sha256,
+          platform: target, archive: archivePath, sha256File: shaPath, sha256,
           bytes: statSync(archivePath).size,
         });
       } finally {
@@ -271,21 +222,14 @@ export async function packRelease({
 
   const primary = artifacts[0];
   return {
-    ok: true,
-    version,
-    platform: requested,
-    archive: primary.archive,
-    sha256File: primary.sha256File,
-    sha256: primary.sha256,
-    bytes: primary.bytes,
-    artifacts,
+    ok: true, version, platform: requested, archive: primary.archive, sha256File: primary.sha256File,
+    sha256: primary.sha256, bytes: primary.bytes, artifacts,
   };
 }
 
 const isMain = isDirectEntryExecution(import.meta.url);
 
 if (isMain) {
-  const opts = parseCliOpts(process.argv.slice(2));
-  const result = await packRelease(opts);
+  const opts = parseCliOpts(process.argv.slice(2)), result = await packRelease(opts);
   console.log(JSON.stringify(result, null, 2));
 }

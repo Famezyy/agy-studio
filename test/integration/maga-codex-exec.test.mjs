@@ -1,1443 +1,1470 @@
 import test from 'node:test';
-import assert from 'node:assert/strict';
+import assert, { deepEqual, equal, ok, match, notEqual, doesNotMatch } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import path, { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+import { JSDOM } from 'jsdom';
+import * as codexExec from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
+import { buildCodexExecPrompt, isForbiddenExecCommand } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs';
+import { detectCodexAuthoredOverlap } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
+import { evaluateHookEvent, evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
+import { buildOpusHandoffBrief } from '../../core/daemon/services/opus-gate-service.mjs';
+import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
+import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
+import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
+import net from 'node:net';
+import { cancelJob, closeSharedCodexRuntime, runCodexReview } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
+import { createCodexAppPool } from '../../core/shared/codex-app-client.mjs';
+import { acquireWorktreeLease, inspectWorktreeLease, resolveWorktreeLeasePath, releaseWorktreeLease } from '../../core/shared/codex-lease.mjs';
+import { initCodexMcpJobsBroker, MAX_BROKER_JOBS } from '../../core/daemon/services/codex-mcp-jobs.mjs';
+import { handleCodexRpc } from '../../core/daemon/services/codex-service.mjs';
+import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
+import { assertContractParity } from '../../core/daemon/rpc/registry.mjs';
+import { initRemoteBridge, shutdownRemoteBridge } from '../../core/daemon/remote-bridge.mjs';
+import { createWsRpcRouter, isWsWriteMethod } from '../../remote/gateway/ws-router.mjs';
+import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
+import { git as fixtureGit, createLinkedWorktreeRepo as fixtureWorktree } from '../helpers/git.mjs';
 
+const ensureDir = dir => fs.mkdirSync(dir, { recursive: true });
+const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+function expectFields(actual, expected) { for (const [key, value] of Object.entries(expected)) deepEqual(actual[key], value, key); }
+const startThread = (child, thread_id) => child.stdout.write(JSON.stringify({ type: 'thread.started', thread_id }) + '\n');
+const execWithFakeVersion = (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' });
+const outputFile = args => args[args.indexOf('-o') + 1];
+const codexPaths = ({ homeDir, codexHome, stateDir }) => ({ homeDir, codexHome, stateDir });
+const codexOptions = sb => ({ ...codexPaths(sb), env: {} });
 const __filename = fileURLToPath(import.meta.url);
 const REPO = path.resolve(path.dirname(__filename), '..', '..');
-const PLUGIN_DIR = path.join(REPO, 'studio', 'plugin', 'maga-codex');
+const PLUGIN_DIR = join(REPO, 'studio', 'plugin', 'maga-codex');
 const realNative = fs.realpathSync.native || fs.realpathSync;
-
-const {
-  PROTECTED_BRANCH_RE,
-  PROTECTED_PATH_PATTERNS,
-  isProtectedPath,
-  isCodexExecEnabled,
-  evaluateWorktreeIsolation,
-  evaluateRepoAccess,
-  validateOwnedFiles,
-} = await import('../../studio/plugin/maga-codex/mcp/lib/codex-policy.mjs');
-
-const {
-  ACTIVE_JOBS,
-  DEFAULT_MODEL,
-  DEFAULT_TIMEOUT_MS,
-  MAX_TIMEOUT_MS,
-  MAX_CONCURRENT_JOBS,
-  MODEL_ID_RE,
-  validateModelId,
-  parseJsonlEvents,
-  killProcessTree,
-  recordActivePid,
-  removeActivePid,
-  appendTelemetryReceipt,
-} = await import('../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs');
-
-const {
-  SESSION_ID_RE,
-  DEFAULT_EXEC_SCHEMA_PATH,
-  ACTIVE_EXEC_CWDS,
-  ACTIVE_EXEC_SESSIONS,
-  validateExecPayload,
-  parsePorcelainZ,
-  snapshotWorktreeState,
-  computeWorktreeDelta,
-  auditChangedFiles,
-  runCodexExec,
-  runCodexResume,
-} = await import('../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
-
-const {
-  MAX_SESSION_BINDINGS,
-  resolveSessionBindingsPath,
-  recordCodexSessionBinding,
-  getCodexSessionBinding,
-  verifyCodexSessionBinding,
-} = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
-
-const {
-  probeOfficialCodexQuota,
-  summarizeCodexTelemetry,
-} = await import('../../studio/plugin/maga-codex/mcp/lib/codex-quota.mjs');
-
+const { PROTECTED_BRANCH_RE, PROTECTED_PATH_PATTERNS, isProtectedPath, isCodexExecEnabled, evaluateWorktreeIsolation, evaluateRepoAccess,
+  validateOwnedFiles } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-policy.mjs');
+const { ACTIVE_JOBS, DEFAULT_MODEL, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, MAX_CONCURRENT_JOBS, MODEL_ID_RE, validateModelId, parseJsonlEvents, killProcessTree, recordActivePid,
+  removeActivePid, appendTelemetryReceipt } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs');
+const { SESSION_ID_RE, DEFAULT_EXEC_SCHEMA_PATH, ACTIVE_EXEC_CWDS, ACTIVE_EXEC_SESSIONS, validateExecPayload, parsePorcelainZ, snapshotWorktreeState, computeWorktreeDelta,
+  auditChangedFiles, runCodexExec, runCodexResume } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
+const { MAX_SESSION_BINDINGS, resolveSessionBindingsPath, recordCodexSessionBinding, getCodexSessionBinding,
+  verifyCodexSessionBinding } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
+const { probeOfficialCodexQuota, summarizeCodexTelemetry } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-quota.mjs');
 const { MCP_TOOLS, createMcpServer } = await import('../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs');
-
 function makeTempEnv(prefix = 'maga-codex-p2-') {
-  const root = realNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  const homeDir = path.join(root, 'home');
-  const codexHome = path.join(homeDir, '.codex');
-  const stateDir = path.join(root, 'state');
-  const outsideDir = path.join(root, 'outside');
-  fs.mkdirSync(codexHome, { recursive: true });
-  fs.mkdirSync(stateDir, { recursive: true });
-  fs.mkdirSync(outsideDir, { recursive: true });
+  const root = fixtureDir(prefix), homeDir = join(root, 'home'), codexHome = join(homeDir, '.codex'); const stateDir = join(root, 'state'), outsideDir = join(root, 'outside');
+  ensureDir(codexHome); ensureDir(stateDir); ensureDir(outsideDir);
   return { root, homeDir, codexHome, stateDir, outsideDir, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
-
-function gitIn(dir, args) {
-  return execFileSync('git', ['-C', dir, ...args], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test',
-      GIT_AUTHOR_EMAIL: 'test@example.invalid',
-      GIT_COMMITTER_NAME: 'Test',
-      GIT_COMMITTER_EMAIL: 'test@example.invalid',
-    },
-  });
+const gitIdentity = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+const gitIn = (cwd, args) => fixtureGit(cwd, args, { env: gitIdentity });
+function execRepo(t, branch = 'feat/exec') {
+  const { mainDir: mainRepo, wtDir } = fixtureWorktree(t, { branch, files: { 'src/app.mjs': 'export const v = 1;\n', 'src/other.mjs': 'export const o = 1;\n',
+    'AGENTS.md': '# Repo rules\n' } });
+  return { mainRepo, wtDir };
 }
-
-function initGitRepoWithWorktree(baseDir, branchName = 'feat/phase2-work') {
-  const mainRepo = path.join(baseDir, 'main-repo');
-  const wtDir = path.join(baseDir, 'wt-feature');
-  fs.mkdirSync(path.join(mainRepo, 'src'), { recursive: true });
-  gitIn(mainRepo, ['init', '-b', 'main']);
-  fs.writeFileSync(path.join(mainRepo, 'src', 'app.mjs'), 'export const v = 1;\n', 'utf8');
-  fs.writeFileSync(path.join(mainRepo, 'src', 'other.mjs'), 'export const o = 1;\n', 'utf8');
-  fs.writeFileSync(path.join(mainRepo, 'AGENTS.md'), '# Repo rules\n', 'utf8');
-  gitIn(mainRepo, ['add', '.']);
-  gitIn(mainRepo, ['commit', '-m', 'init']);
-  gitIn(mainRepo, ['worktree', 'add', '-b', branchName, wtDir]);
-  return { mainRepo: realNative(mainRepo), wtDir: realNative(wtDir) };
-}
-
+const warmRepo = t => fixtureWorktree(t, { branch: 'feat/warm-test', files: { 'src/owned.mjs': 'export const a = 1;\n', 'src/unowned.mjs': 'export const b = 1;\n',
+  'AGENTS.md': '# Rules\n' } });
 function makeFakeChild(pid = 71001) {
-  const child = new EventEmitter();
-  child.pid = pid;
-  child.stdinChunks = [];
-  child.stdin = new PassThrough();
-  child.stdin.on('data', (c) => child.stdinChunks.push(c.toString('utf8')));
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
+  const child = new EventEmitter(); child.pid = pid; child.stdinChunks = []; child.stdin = new PassThrough();
+  child.stdin.on('data', (c) => child.stdinChunks.push(c.toString('utf8'))); child.stdout = new PassThrough(); child.stderr = new PassThrough();
   return child;
 }
 
-test('Phase 2 contracts: exec-schema, mcp_config, SKILL.md, AGENTS.md < 900B & exported primitives', () => {
-  const schema = JSON.parse(fs.readFileSync(DEFAULT_EXEC_SCHEMA_PATH, 'utf8'));
-  assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes']);
-  assert.deepEqual(schema.properties.status.enum, ['DONE', 'PARTIAL', 'BLOCKED']);
+function routingEnv(prefix = 'codex-routing-') {
+  const root = fixtureDir(prefix), homeDir = join(root, 'home'), codexHome = join(homeDir, '.codex');
+  const stateDir = join(root, 'state'), conversationsDir = join(root, 'conversations');
+  const proposalsDir = join(stateDir, 'opus-gate-proposals'), pluginDataDir = join(stateDir, 'opus-gate-data');
+  const prefsFile = join(stateDir, 'studio-prefs.json'), quotaStateFile = join(stateDir, 'quota-state.json'); const tmpReal = join(root, 'tmp-real'); ensureDir(codexHome);
+  ensureDir(stateDir); ensureDir(conversationsDir); ensureDir(proposalsDir); ensureDir(pluginDataDir); ensureDir(tmpReal);
+  return { root, homeDir, codexHome, stateDir, conversationsDir, proposalsDir, pluginDataDir, prefsFile, quotaStateFile, tmpReal, cleanup: () => fs.rmSync(root, { recursive: true,
+    force: true }) };
+}
 
-  const mcpCfg = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'mcp_config.json'), 'utf8'));
-  const srv = mcpCfg.mcpServers['maga-codex'];
-  assert.equal(srv.timeoutSeconds, -1);
-  assert.equal(srv.tools.codex_exec.background, 'always');
-  assert.equal(srv.tools.codex_resume.background, 'always');
-  assert.equal(srv.tools.codex_review.background, 'always');
-  assert.equal(srv.tools.codex_quota.background, 'off');
-  assert.equal(srv.tools.codex_status.background, 'off');
-  assert.equal(srv.tools.codex_cancel.background, 'off');
+function isInsideDir(candidate, parentDir) { const rel = path.relative(parentDir, candidate); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); }
+function sha256HexFile(filePath) { return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'); }
+function makeFakeExecRunner({ writeFiles, threadId, pid = 79401 }) {
+  return { execFileSyncFn: (cmd, args, opts) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8', ...(opts || {}) }),
+    spawnFn: (_bin, args, spawnOpts) => {
+    const outPath = outputFile(args), child = makeFakeChild(pid);
+    setImmediate(() => {
+      if (threadId) { startThread(child, threadId); }
+      const writtenRel = [];
+      for (const [relPath, content] of Object.entries(writeFiles)) {
+        const absPath = join(spawnOpts.cwd, relPath); ensureDir(path.dirname(absPath)); fs.writeFileSync(absPath, content); writtenRel.push(relPath);
+      }
+      writeJson(outPath, { status: 'DONE', summary: `Updated ${writtenRel.join(', ')}`, files_modified: writtenRel, commands_run: [], verification: 'ok', risks_or_notes: [] });
+      child.stdout.end(); child.emit('close', 0, null);
+    });
+    return child;
+  } };
+}
+const FROZEN_SNAPSHOT_KEYS = ['instanceId', 'jobId', 'kind', 'mode', 'status', 'engine', 'cwd', 'branch', 'model', 'effort', 'threadId', 'turnId', 'ephemeral', 'startedAt',
+  'updatedAt', 'finishedAt', 'ownedFiles', 'touchedFiles', 'scopeClean', 'liveViolationReason', 'lastCommand', 'commandsCount', 'steerCount', 'lastSteerText', 'usage', 'canSteer',
+  'canInterrupt', 'canOpenTui'].sort();
+function makeSandbox(prefix = 'cdx-warm-eng-') {
+  const root = fixtureDir(prefix), homeDir = join(root, 'home'), codexHome = join(homeDir, '.codex'); const stateDir = join(root, 'st'); ensureDir(codexHome); ensureDir(stateDir);
+  writeJson(join(stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true });
+  return { root, homeDir, codexHome, stateDir, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
 
-  const ruleText = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
-  assert.ok(Buffer.byteLength(ruleText, 'utf8') < 900);
-  assert.match(ruleText, /codex_review/);
-  assert.match(ruleText, /codex_exec/);
-  assert.match(ruleText, /codex_resume/);
-  assert.match(ruleText, /maga-fleet/);
+function makeFakeAppServerProcess({ pid = 61001, onRpc, failInitialize = null } = {}) {
+  const child = makeFakeChild(pid); child.sent = [];
+  child.kill = (sig = 'SIGTERM') => { queueMicrotask(() => { child.emit('exit', 0, sig); child.emit('close', 0, sig); }); return true; };
+  child.pushWire = (obj) => { if (!child.stdout.destroyed) child.stdout.write(`${JSON.stringify(obj)}\n`); }; let buf = '';
+  child.stdin.on('data', (chunk) => {
+    buf += chunk.toString('utf8'); const lines = buf.split('\n'); buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line); child.sent.push(msg);
+      if (msg.id !== undefined && msg.method === 'initialize') {
+        if (failInitialize) { child.pushWire({ jsonrpc: '2.0', id: msg.id, error: failInitialize });
+        } else { child.pushWire({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-fake/1.0' } }); }
+        continue;
+      }
+      if (msg.method && onRpc) onRpc(msg, child);
+    }
+  });
+  return child;
+}
+const makeFakeExecChild = (pid = 62001) => makeFakeChild(pid);
+async function waitFor(predicate, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) { const val = await predicate(); if (val) return val; await new Promise((r) => setTimeout(r, 15)); }
+  throw new Error('waitFor timed out');
+}
+const sessionsMod = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
+function makeFakeExecSpawn({ threadId, inputTokens = 1000, outputTokens = 200 }) {
+  let pidSeq = 81000;
+  return (_cmd, args) => {
+    const child = makeFakeChild(++pidSeq), outIdx = args.indexOf('-o'), outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+    setImmediate(() => {
+      if (outFile) {
+        writeJson(outFile, { status: 'DONE', summary: 'Applied bounded change', files_modified: [], commands_run: ['node --test'], verification: 'AC1 -> unit test green',
+          risks_or_notes: [] });
+      }
+      startThread(child, threadId);
+      child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: inputTokens, cached_input_tokens: 0, output_tokens: outputTokens,
+        reasoning_output_tokens: 0 } })}\n`);
+      child.stdout.end(); child.stderr.end(); child.emit('close', 0, null);
+    });
+    return child;
+  };
+}
 
-  const execSkill = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'codex-exec', 'SKILL.md'), 'utf8');
-  assert.match(execSkill, /owned_files/);
-  assert.match(execSkill, /out_of_scope_files/);
-  assert.match(execSkill, /protected_path_violations/);
+function makeTmpDir() { const dir = fixtureDir('agy-codex-lease-'); return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) }; }
+function makeTempSandbox(prefix = 'codex-routing-') {
+  const root = fixtureDir(prefix), homeDir = join(root, 'home'), codexHome = join(homeDir, '.codex'); const stateDir = join(root, 'state'), pluginDataDir = join(root, 'plugin-data');
+  ensureDir(codexHome); ensureDir(stateDir); ensureDir(pluginDataDir); fs.writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\n');
+  writeJson(join(codexHome, 'auth.json'), { auth_mode: 'chatgpt', tokens: { access_token: 'synthetic-test-tok' } });
+  writeJson(join(stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true });
+  return { root, homeDir, codexHome, stateDir, pluginDataDir, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
 
-  assert.equal(typeof DEFAULT_MODEL, 'string');
-  assert.ok(DEFAULT_TIMEOUT_MS > 0 && MAX_TIMEOUT_MS >= DEFAULT_TIMEOUT_MS);
-  assert.equal(MAX_CONCURRENT_JOBS, 2);
-  assert.ok(ACTIVE_JOBS instanceof Map);
-  assert.ok(MODEL_ID_RE.test('gpt-6.2-sol'));
-  assert.equal(validateModelId('-c bad').ok, false);
-  assert.equal(typeof recordActivePid, 'function');
-  assert.equal(typeof removeActivePid, 'function');
-  assert.equal(typeof appendTelemetryReceipt, 'function');
+function listJsonFilesRecursive(dir) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...listJsonFilesRecursive(full)); else if (ent.isFile() && ent.name.endsWith('.json')) out.push(full);
+  }
+  return out;
+}
 
-  // parseJsonlEvents extracts thread_id, usage, commands_run without leaking CoT
-  const parsed = parseJsonlEvents([
-    JSON.stringify({ type: 'thread.started', thread_id: 'thr_123456' }),
-    JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'HIDDEN_COT_DO_NOT_LEAK' } }),
-    JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --test' } }),
-    JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 20, output_tokens: 50, reasoning_output_tokens: 10 } }),
-  ]);
-  assert.equal(parsed.thread_id, 'thr_123456');
-  assert.deepEqual(parsed.commands_run, ['node --test']);
-  assert.equal(parsed.usage.input_tokens, 100);
-  assert.equal(JSON.stringify(parsed).includes('HIDDEN_COT_DO_NOT_LEAK'), false);
+function makeMockExecFn() {
+  return (cmd, args, execOpts) => { if (cmd === 'codex') return 'codex-cli 0.177.3\n'; return execFileSync(cmd, args, { encoding: 'utf8', ...execOpts }); };
+}
+
+test('Exec schema, background policy and JSONL redaction', () => {
+  const schema = readJson(DEFAULT_EXEC_SCHEMA_PATH);
+  expectFields(schema, { additionalProperties: false, required: ['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes'] });
+  deepEqual(schema.properties.status.enum, ['DONE', 'PARTIAL', 'BLOCKED']); const mcpCfg = readJson(join(PLUGIN_DIR, 'mcp_config.json')), srv = mcpCfg.mcpServers['maga-codex'];
+  equal(srv.timeoutSeconds, -1);
+  for (const [background, tools] of [['always', ['exec', 'resume', 'review']], ['off', ['quota', 'status', 'cancel']]]) { for (const name of tools) equal(
+    srv.tools['codex_' + name].background, background, name); }
+  equal(typeof DEFAULT_MODEL, 'string'); ok(DEFAULT_TIMEOUT_MS > 0 && MAX_TIMEOUT_MS >= DEFAULT_TIMEOUT_MS); equal(MAX_CONCURRENT_JOBS, 2); ok(ACTIVE_JOBS instanceof Map);
+  ok(MODEL_ID_RE.test('gpt-6.2-sol')); equal(validateModelId('-c bad').ok, false); equal(typeof recordActivePid, 'function'); equal(typeof removeActivePid, 'function');
+  equal(typeof appendTelemetryReceipt, 'function');
+  const parsed = parseJsonlEvents([JSON.stringify({ type: 'thread.started', thread_id: 'thr_123456' }), JSON.stringify({ type: 'item.completed', item: { type: 'reasoning',
+    text: 'HIDDEN_COT_DO_NOT_LEAK' } }), JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --test' } }), JSON.stringify({
+    type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 20, output_tokens: 50, reasoning_output_tokens: 10 } })]);
+  expectFields(parsed, { thread_id: 'thr_123456', commands_run: ['node --test'] }); equal(parsed.usage.input_tokens, 100);
+  equal(JSON.stringify(parsed).includes('HIDDEN_COT_DO_NOT_LEAK'), false);
 });
 
 test('relay access inherits an allowlisted primary only for its registered linked worktree', (t) => {
-  const sb = makeTempEnv('maga-cdx-linked-relay-');
-  t.after(sb.cleanup);
-  const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root);
+  const sb = makeTempEnv('maga-cdx-linked-relay-'); t.after(sb.cleanup); const { mainRepo, wtDir } = execRepo(t);
   const options = { env: {}, stateDir: sb.stateDir, homeDir: sb.homeDir, codexHome: sb.codexHome };
-  const prefs = path.join(sb.stateDir, 'studio-prefs.json');
-  const config = path.join(sb.codexHome, 'config.toml');
-  fs.writeFileSync(config, 'openai_base_url = "https://relay.example.test/v1"\n');
-  const allow = (...entries) => fs.writeFileSync(prefs, JSON.stringify({ codexRelayAllowedRepos: entries }));
-  allow(mainRepo);
-
-  const nested = path.join(wtDir, 'src');
-  const registered = evaluateRepoAccess(nested, options);
-  assert.equal(registered.allowed, true);
-  assert.equal(registered.gitRoot, wtDir);
-  assert.equal(registered.matchedAllowlistEntry, mainRepo);
-  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
-
-  // A copied forward marker does not make another directory a registered worktree.
-  fs.copyFileSync(path.join(wtDir, '.git'), path.join(sb.outsideDir, '.git'));
-  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
-
-  const research = path.join(sb.homeDir, 'Research', 'linked');
-  fs.mkdirSync(path.dirname(research));
-  gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/research-fixture', research]);
-  assert.equal(evaluateRepoAccess(research, options).code, 'relay_repo_not_allowlisted');
-  allow(research, nested);
-  assert.equal(evaluateRepoAccess(research, options).allowed, true);
-  assert.equal(evaluateRepoAccess(nested, options).matchedAllowlistEntry, realNative(nested));
-  fs.writeFileSync(config, 'openai_base_url = "https://api.openai.com/v1"\n');
-  allow();
-  assert.equal(evaluateRepoAccess(research, options).code, 'allowed_official_openai');
+  const prefs = join(sb.stateDir, 'studio-prefs.json'), config = join(sb.codexHome, 'config.toml'); fs.writeFileSync(config, 'openai_base_url = "https://relay.example.test/v1"\n');
+  const allow = (...entries) => writeJson(prefs, { codexRelayAllowedRepos: entries }); allow(mainRepo);
+  const nested = join(wtDir, 'src'), registered = evaluateRepoAccess(nested, options); equal(registered.allowed, true); equal(registered.gitRoot, wtDir);
+  equal(registered.matchedAllowlistEntry, mainRepo); equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+  fs.copyFileSync(join(wtDir, '.git'), join(sb.outsideDir, '.git')); equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+  const research = join(sb.homeDir, 'Research', 'linked'); fs.mkdirSync(path.dirname(research)); gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/research-fixture', research]);
+  equal(evaluateRepoAccess(research, options).code, 'relay_repo_not_allowlisted'); allow(research, nested); equal(evaluateRepoAccess(research, options).allowed, true);
+  equal(evaluateRepoAccess(nested, options).matchedAllowlistEntry, realNative(nested)); fs.writeFileSync(config, 'openai_base_url = "https://api.openai.com/v1"\n'); allow();
+  equal(evaluateRepoAccess(research, options).code, 'allowed_official_openai');
 });
 
-test('codex-policy: opt-in gate, protected branches/paths, real git worktree isolation & owned_files containment', () => {
+test('codex-policy: opt-in gate, protected branches/paths, real git worktree isolation & owned_files containment', (t) => {
   const sb = makeTempEnv('maga-cdx-pol-');
   try {
-    // 1. Exec opt-in gate (requires BOTH codexPluginEnabled && codexExecEnabled in prefs)
-    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), '{bad json', 'utf8');
-    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: false, codexExecEnabled: true }), 'utf8');
-    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
-    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: { AGY_CODEX_EXEC_ENABLED: '1' } }), { enabled: true, source: 'env' });
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true }), 'utf8');
-    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: true, source: 'prefs' });
-
-    // 2. Protected branch & path patterns
-    assert.ok(PROTECTED_BRANCH_RE.test('main'));
-    assert.ok(PROTECTED_BRANCH_RE.test('MASTER'));
-    assert.ok(PROTECTED_BRANCH_RE.test('release/v1.2.3'));
-    assert.equal(PROTECTED_BRANCH_RE.test('feat/main-helper'), false);
-    assert.ok(PROTECTED_PATH_PATTERNS.length >= 5);
-    for (const p of ['.git/config', '.git', '.githooks/pre-commit', '.agents/locks.json', 'AGENTS.md', 'sub/AGENTS.md', 'GEMINI.md', 'a\\b\\gemini.md']) {
-      assert.equal(isProtectedPath(p), true, `Expected protected: ${p}`);
-    }
-    for (const okPath of ['.gitignore', 'src/app.mjs', 'MY_AGENTS.md']) {
-      assert.equal(isProtectedPath(okPath), false, `Expected unprotected: ${okPath}`);
-    }
-
-    // 3. Real git repo + worktree isolation
-    assert.equal(evaluateWorktreeIsolation({ cwd: sb.outsideDir, stateDir: sb.stateDir, env: {} }).code, 'not_a_git_repo');
-    const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root, 'feat/iso-check');
-
-    // Primary checkout on main -> protected_branch_blocked
-    assert.equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
-
-    // Primary checkout on feature branch without allowNonWorktree -> worktree_required
+    deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' }); fs.writeFileSync(join(sb.stateDir, 'studio-prefs.json'), '{bad json');
+    deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexPluginEnabled: false, codexExecEnabled: true });
+    deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
+    deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: { AGY_CODEX_EXEC_ENABLED: '1' } }), { enabled: true, source: 'env' });
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true });
+    deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: true, source: 'prefs' }); ok(PROTECTED_BRANCH_RE.test('main'));
+    ok(PROTECTED_BRANCH_RE.test('MASTER')); ok(PROTECTED_BRANCH_RE.test('release/v1.2.3')); equal(PROTECTED_BRANCH_RE.test('feat/main-helper'), false);
+    ok(PROTECTED_PATH_PATTERNS.length >= 5);
+    for (const p of ['.git/config', '.git', '.githooks/pre-commit', '.agents/locks.json', 'AGENTS.md', 'sub/AGENTS.md', 'GEMINI.md', 'a\\b\\gemini.md']) { equal(isProtectedPath(p),
+      true, `Expected protected: ${p}`); }
+    for (const okPath of ['.gitignore', 'src/app.mjs', 'MY_AGENTS.md']) { equal(isProtectedPath(okPath), false, `Expected unprotected: ${okPath}`); }
+    equal(evaluateWorktreeIsolation({ cwd: sb.outsideDir, stateDir: sb.stateDir, env: {} }).code, 'not_a_git_repo'); const { mainRepo, wtDir } = execRepo(t, 'feat/iso-check');
+    equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
     gitIn(mainRepo, ['checkout', '-b', 'feat/primary-branch']);
-    assert.equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: false, stateDir: sb.stateDir, env: {} }).code, 'worktree_required');
-
-    // Unprotected primary feature branch with allowNonWorktree=true -> allowed
+    equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: false, stateDir: sb.stateDir, env: {} }).code, 'worktree_required');
     const primAllow = evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} });
-    assert.equal(primAllow.allowed, true);
-    assert.equal(primAllow.mode, 'primary_feature_branch');
-
-    // Protected repo + custom protectedBranches via <stateDir>/git-workflow-policy.json
-    const policyFile = path.join(sb.stateDir, 'git-workflow-policy.json');
-    const commonGitDirKey = path.join(mainRepo, '.git').replace(/\\/g, '/');
-    fs.writeFileSync(policyFile, JSON.stringify({
-      schema: 1,
-      defaultMode: 'observe',
-      projects: {
-        [commonGitDirKey]: { mode: 'protect-main', mainRoot: mainRepo, protectedBranches: ['production'] },
-      },
-    }), 'utf8');
+    expectFields(primAllow, { allowed: true, mode: 'primary_feature_branch' }); const policyFile = join(sb.stateDir, 'git-workflow-policy.json');
+    const commonGitDirKey = join(mainRepo, '.git').replace(/\\/g, '/');
+    writeJson(policyFile, { schema: 1, defaultMode: 'observe', projects: { [commonGitDirKey]: { mode: 'protect-main', mainRoot: mainRepo, protectedBranches: ['production'] } } });
     const prefsProt = evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} });
-    assert.equal(prefsProt.allowed, false);
-    assert.equal(prefsProt.code, 'worktree_required');
-    assert.equal(prefsProt.isProtectedRepo, true);
-
-    // Custom protected branch 'production' blocked even inside linked worktree
-    gitIn(wtDir, ['checkout', '-b', 'production']);
-    assert.equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
-    gitIn(wtDir, ['checkout', 'feat/iso-check']);
-
-    // defaultMode=worktree-only blocks allowNonWorktree even for unlisted repo
-    fs.writeFileSync(policyFile, JSON.stringify({ schema: 1, defaultMode: 'worktree-only', projects: {} }), 'utf8');
-    assert.equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} }).code, 'worktree_required');
-    fs.rmSync(policyFile);
-
-    // Protected repo (.githooks/guard-main-branch.mjs) rejects allowNonWorktree=true
-    fs.mkdirSync(path.join(mainRepo, '.githooks'), { recursive: true });
-    fs.writeFileSync(path.join(mainRepo, '.githooks', 'guard-main-branch.mjs'), '// guard\n', 'utf8');
+    expectFields(prefsProt, { allowed: false, code: 'worktree_required', isProtectedRepo: true }); gitIn(wtDir, ['checkout', '-b', 'production']);
+    equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked'); gitIn(wtDir, ['checkout', 'feat/iso-check']);
+    writeJson(policyFile, { schema: 1, defaultMode: 'worktree-only', projects: {} });
+    equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} }).code, 'worktree_required');
+    fs.rmSync(policyFile); ensureDir(join(mainRepo, '.githooks')); fs.writeFileSync(join(mainRepo, '.githooks', 'guard-main-branch.mjs'), '// guard\n');
     const protPrimary = evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} });
-    assert.equal(protPrimary.allowed, false);
-    assert.equal(protPrimary.code, 'worktree_required');
-    assert.equal(protPrimary.isProtectedRepo, true);
-
-    // Linked worktree on feature branch (even from subdir) -> allowed
-    const wtSub = path.join(wtDir, 'src');
-    const wtOk = evaluateWorktreeIsolation({ cwd: wtSub, stateDir: sb.stateDir, env: {} });
-    assert.equal(wtOk.allowed, true);
-    assert.equal(wtOk.mode, 'linked_worktree');
-    assert.equal(wtOk.isLinkedWorktree, true);
-    assert.equal(wtOk.worktreeRoot, wtDir);
-    assert.equal(wtOk.branch, 'feat/iso-check');
-
-    // Linked worktree on release/* -> protected_branch_blocked
-    gitIn(wtDir, ['checkout', '-b', 'release/v9.0.0']);
-    assert.equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
-
-    // Detached HEAD in linked worktree -> detached_head_blocked
-    gitIn(wtDir, ['checkout', '--detach']);
-    assert.equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'detached_head_blocked');
-    gitIn(wtDir, ['checkout', 'feat/iso-check']);
-
-    // 4. validateOwnedFiles (including non-existent files, trailing slashes, symlinks, dangling symlinks, win32)
-    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
-    fs.symlinkSync(sb.outsideDir, path.join(wtDir, 'escape-link'), dirLinkType);
-    fs.symlinkSync(path.join(sb.outsideDir, 'does-not-exist'), path.join(wtDir, 'dangling-link'), dirLinkType);
+    expectFields(protPrimary, { allowed: false, code: 'worktree_required', isProtectedRepo: true });
+    const wtSub = join(wtDir, 'src'), wtOk = evaluateWorktreeIsolation({ cwd: wtSub, stateDir: sb.stateDir, env: {} });
+    expectFields(wtOk, { allowed: true, mode: 'linked_worktree', isLinkedWorktree: true }); equal(wtOk.worktreeRoot, wtDir); equal(wtOk.branch, 'feat/iso-check');
+    gitIn(wtDir, ['checkout', '-b', 'release/v9.0.0']); equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
+    gitIn(wtDir, ['checkout', '--detach']); equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'detached_head_blocked');
+    gitIn(wtDir, ['checkout', 'feat/iso-check']); const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(sb.outsideDir, join(wtDir, 'escape-link'), dirLinkType); fs.symlinkSync(join(sb.outsideDir, 'does-not-exist'), join(wtDir, 'dangling-link'), dirLinkType);
     const okOwned = validateOwnedFiles(wtDir, ['src/app.mjs', 'src/brand-new/sub/new.mjs', 'src/utils/']);
-    assert.equal(okOwned.ok, true);
-    assert.deepEqual(okOwned.normalized, ['src/app.mjs', 'src/brand-new/sub/new.mjs', 'src/utils/']);
-
+    expectFields(okOwned, { ok: true, normalized: ['src/app.mjs', 'src/brand-new/sub/new.mjs', 'src/utils/'] });
     for (const bad of ['../outside.js', 'src/../../outside.js', '/etc/passwd', 'escape-link/new.js', 'dangling-link/new.js']) {
-      const res = validateOwnedFiles(wtDir, [bad]);
-      assert.equal(res.ok, false, `Expected rejected owned_file: ${bad}`);
-      assert.equal(res.rejected.length, 1);
+      const res = validateOwnedFiles(wtDir, [bad]); equal(res.ok, false, `Expected rejected owned_file: ${bad}`); equal(res.rejected.length, 1);
     }
-
-    const winOwned = validateOwnedFiles('C:\\Repos\\wt', ['C:\\Repos\\WT\\SRC\\a.mjs', 'src\\sub\\'], {
-      platform: 'win32',
-      fsImpl: { realpathSync: { native: (p) => p } },
-    });
-    assert.equal(winOwned.ok, true);
-    assert.deepEqual(winOwned.normalized, ['SRC/a.mjs', 'src/sub/']);
-    assert.equal(validateOwnedFiles('C:\\Repos\\wt', ['D:\\Other\\b.mjs'], { platform: 'win32', fsImpl: { realpathSync: { native: (p) => p } } }).ok, false);
-  } finally {
-    sb.cleanup();
-  }
+    const winOwned = validateOwnedFiles('C:\\Repos\\wt', ['C:\\Repos\\WT\\SRC\\a.mjs', 'src\\sub\\'], { platform: 'win32', fsImpl: { realpathSync: { native: (p) => p } } });
+    expectFields(winOwned, { ok: true, normalized: ['SRC/a.mjs', 'src/sub/'] });
+    equal(validateOwnedFiles('C:\\Repos\\wt', ['D:\\Other\\b.mjs'], { platform: 'win32', fsImpl: { realpathSync: { native: (p) => p } } }).ok, false);
+  } finally { sb.cleanup(); }
 });
 
-test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mutex, happy exec & resume', async () => {
+test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mutex, happy exec & resume', async (t) => {
   const sb = makeTempEnv('maga-cdx-exec-');
   try {
-    const { wtDir } = initGitRepoWithWorktree(sb.root, 'feat/exec-e2e');
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
-
-    // Porcelain -z parsing (leading space + rename + copy)
-    assert.deepEqual(parsePorcelainZ(' M src/a.mjs\0R  new name.mjs\0old name.mjs\0?? added.mjs\0'), [
-      { status: ' M', path: 'src/a.mjs' },
-      { status: 'R ', path: 'new name.mjs', origPath: 'old name.mjs' },
-      { status: '??', path: 'added.mjs' },
-    ]);
-
-    // validateExecPayload strict check
-    assert.equal(validateExecPayload({
-      status: 'DONE', summary: 'Ok', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'pass', risks_or_notes: [],
-    }).valid, true);
-    assert.equal(validateExecPayload({ status: 'MAYBE', summary: 'x', files_modified: [], commands_run: [], verification: '', risks_or_notes: [], extra: 1 }).valid, false);
-
-    // Pre-existing dirty file untouched vs modified vs new commit delta
-    fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 2;\n', 'utf8');
-    const preSnap = snapshotWorktreeState(wtDir);
-    fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 2;\n', 'utf8');
-    fs.writeFileSync(path.join(wtDir, 'src', 'committed.mjs'), 'export const c = 1;\n', 'utf8');
-    gitIn(wtDir, ['add', 'src/committed.mjs']);
-    gitIn(wtDir, ['commit', '-m', 'codex commit']);
-    const postSnap = snapshotWorktreeState(wtDir);
-    const delta = computeWorktreeDelta(preSnap, postSnap, wtDir);
-    assert.equal(delta.commitsAdded, 1);
-    assert.deepEqual(delta.changedFiles, ['src/app.mjs', 'src/committed.mjs']);
-    // Reset test commit so worktree returns to clean base
-    gitIn(wtDir, ['reset', '--hard', 'HEAD~1']);
-    fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 1;\n', 'utf8');
-
-    // Audit 3: gitignored / .git/info/exclude governance files tamper detection (AGENTS.md, .agents/, .githooks/, .git pointer)
-    const commonExclude = path.join(sb.root, 'main-repo', '.git', 'info', 'exclude');
-    fs.appendFileSync(commonExclude, '\nAGENTS.md\nGEMINI.md\n.agents/\n.githooks/\n', 'utf8');
-    fs.mkdirSync(path.join(wtDir, '.agents'), { recursive: true });
-    fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"schema":1}\n', 'utf8');
-    const preProtSnap = snapshotWorktreeState(wtDir);
-    fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), '# Ignored tamper\n', 'utf8');
-    fs.writeFileSync(path.join(wtDir, 'GEMINI.md'), '# Ignored gemini\n', 'utf8');
-    fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"tamper":true}\n', 'utf8');
-    fs.mkdirSync(path.join(wtDir, '.githooks'), { recursive: true });
-    fs.writeFileSync(path.join(wtDir, '.githooks', 'evil.sh'), 'echo hi\n', 'utf8');
-    const gitPtrPath = path.join(wtDir, '.git');
-    const origGitPtr = fs.readFileSync(gitPtrPath, 'utf8');
-    // Windows git marks linked worktree .git files HIDDEN, where in-place O_TRUNC fails with EPERM.
-    fs.rmSync(gitPtrPath, { force: true });
-    fs.writeFileSync(gitPtrPath, `${origGitPtr} `, 'utf8');
-    const postProtSnap = snapshotWorktreeState(wtDir);
-    const protDelta = computeWorktreeDelta(preProtSnap, postProtSnap, wtDir);
+    const { wtDir, mainRepo } = execRepo(t, 'feat/exec-e2e');
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n');
+    deepEqual(parsePorcelainZ(' M src/a.mjs\0R  new name.mjs\0old name.mjs\0?? added.mjs\0'), [{ status: ' M', path: 'src/a.mjs' }, { status: 'R ', path: 'new name.mjs',
+      origPath: 'old name.mjs' }, { status: '??', path: 'added.mjs' }]);
+    equal(validateExecPayload({ status: 'DONE', summary: 'Ok', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'pass', risks_or_notes: [] }).valid,
+      true);
+    equal(validateExecPayload({ status: 'MAYBE', summary: 'x', files_modified: [], commands_run: [], verification: '', risks_or_notes: [], extra: 1 }).valid, false);
+    fs.writeFileSync(join(wtDir, 'src', 'other.mjs'), 'export const o = 2;\n'); const preSnap = snapshotWorktreeState(wtDir);
+    fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 2;\n'); fs.writeFileSync(join(wtDir, 'src', 'committed.mjs'), 'export const c = 1;\n');
+    gitIn(wtDir, ['add', 'src/committed.mjs']); gitIn(wtDir, ['commit', '-m', 'codex commit']);
+    const postSnap = snapshotWorktreeState(wtDir), delta = computeWorktreeDelta(preSnap, postSnap, wtDir);
+    expectFields(delta, { commitsAdded: 1, changedFiles: ['src/app.mjs', 'src/committed.mjs'] }); gitIn(wtDir, ['restore', '--staged', '--worktree', '.']); gitIn(wtDir, ['revert',
+      '--no-edit', 'HEAD']); fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 1;\n'); const commonExclude = join(mainRepo, '.git', 'info', 'exclude');
+    fs.appendFileSync(commonExclude, '\nAGENTS.md\nGEMINI.md\n.agents/\n.githooks/\n', 'utf8'); ensureDir(join(wtDir, '.agents'));
+    fs.writeFileSync(join(wtDir, '.agents', 'locks.json'), '{"schema":1}\n'); const preProtSnap = snapshotWorktreeState(wtDir);
+    fs.writeFileSync(join(wtDir, 'AGENTS.md'), '# Ignored tamper\n'); fs.writeFileSync(join(wtDir, 'GEMINI.md'), '# Ignored gemini\n');
+    fs.writeFileSync(join(wtDir, '.agents', 'locks.json'), '{"tamper":true}\n'); ensureDir(join(wtDir, '.githooks'));
+    fs.writeFileSync(join(wtDir, '.githooks', 'evil.sh'), 'echo hi\n'); const gitPtrPath = join(wtDir, '.git'), origGitPtr = fs.readFileSync(gitPtrPath, 'utf8');
+    fs.rmSync(gitPtrPath, { force: true }); fs.writeFileSync(gitPtrPath, `${origGitPtr} `);
+    const postProtSnap = snapshotWorktreeState(wtDir), protDelta = computeWorktreeDelta(preProtSnap, postProtSnap, wtDir);
     const protAudit = auditChangedFiles(protDelta.changedFiles, ['src/app.mjs']);
-    assert.deepEqual(protAudit.protectedPathViolations, ['.agents/locks.json', '.git', '.githooks/evil.sh', 'AGENTS.md', 'GEMINI.md']);
-    assert.equal(protAudit.scopeClean, false);
-    fs.rmSync(gitPtrPath, { force: true });
-    fs.writeFileSync(gitPtrPath, origGitPtr, 'utf8');
-    fs.rmSync(path.join(wtDir, '.githooks'), { recursive: true, force: true });
-    fs.rmSync(path.join(wtDir, '.agents'), { recursive: true, force: true });
-    fs.rmSync(path.join(wtDir, 'GEMINI.md'), { force: true });
-    gitIn(wtDir, ['checkout', '--', 'AGENTS.md']);
-
-    // Audit 4: MM index-only change on already-dirty file (disk unchanged, staged index blob changed)
-    fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 777;\n', 'utf8');
-    const preIdxSnap = snapshotWorktreeState(wtDir);
-    gitIn(wtDir, ['add', 'src/other.mjs']);
-    const postIdxSnap = snapshotWorktreeState(wtDir);
-    const idxDelta = computeWorktreeDelta(preIdxSnap, postIdxSnap, wtDir);
-    assert.ok(idxDelta.changedFiles.includes('src/other.mjs'), 'Index-only stage change on dirty file must be detected');
-    gitIn(wtDir, ['reset', 'HEAD', '--', 'src/other.mjs']);
-    gitIn(wtDir, ['checkout', '--', 'src/other.mjs']);
-
-    // Audit 5: Committed rename (`--no-renames`) flags BOTH deleted source and added dest
-    const preRenSnap = snapshotWorktreeState(wtDir);
-    gitIn(wtDir, ['mv', 'src/other.mjs', 'src/renamed.mjs']);
-    gitIn(wtDir, ['commit', '-m', 'rename']);
-    const postRenSnap = snapshotWorktreeState(wtDir);
-    const renDelta = computeWorktreeDelta(preRenSnap, postRenSnap, wtDir);
-    const renAudit = auditChangedFiles(renDelta.changedFiles, ['src/renamed.mjs']);
-    assert.deepEqual(renAudit.outOfScopeFiles, ['src/other.mjs']);
-    gitIn(wtDir, ['reset', '--hard', 'HEAD~1']);
-
-    // Audit scope & protected paths (even if AGENTS.md was listed in owned_files)
+    expectFields(protAudit, { protectedPathViolations: ['.agents/locks.json', '.git', '.githooks/evil.sh', 'AGENTS.md', 'GEMINI.md'], scopeClean: false });
+    fs.rmSync(gitPtrPath, { force: true }); fs.writeFileSync(gitPtrPath, origGitPtr); fs.rmSync(join(wtDir, '.githooks'), { recursive: true, force: true });
+    fs.rmSync(join(wtDir, '.agents'), { recursive: true, force: true }); fs.rmSync(join(wtDir, 'GEMINI.md'), { force: true }); gitIn(wtDir, ['restore', '--', 'AGENTS.md']);
+    fs.writeFileSync(join(wtDir, 'src', 'other.mjs'), 'export const o = 777;\n'); const preIdxSnap = snapshotWorktreeState(wtDir); gitIn(wtDir, ['add', 'src/other.mjs']);
+    const postIdxSnap = snapshotWorktreeState(wtDir), idxDelta = computeWorktreeDelta(preIdxSnap, postIdxSnap, wtDir); ok(idxDelta.changedFiles.includes('src/other.mjs'));
+    gitIn(wtDir, ['restore', '--staged', 'src/other.mjs']); gitIn(wtDir, ['restore', '--', 'src/other.mjs']); const preRenSnap = snapshotWorktreeState(wtDir);
+    gitIn(wtDir, ['mv', 'src/other.mjs', 'src/renamed.mjs']); gitIn(wtDir, ['commit', '-m', 'rename']);
+    const postRenSnap = snapshotWorktreeState(wtDir), renDelta = computeWorktreeDelta(preRenSnap, postRenSnap, wtDir);
+    const renAudit = auditChangedFiles(renDelta.changedFiles, ['src/renamed.mjs']); deepEqual(renAudit.outOfScopeFiles, ['src/other.mjs']);
+    gitIn(wtDir, ['restore', '--staged', '--worktree', '.']); gitIn(wtDir, ['revert', '--no-edit', 'HEAD']);
     const audit = auditChangedFiles(['src/dir/a.mjs', 'src/dir2/b.mjs', 'AGENTS.md'], ['src/dir/', 'AGENTS.md']);
-    assert.deepEqual(audit.outOfScopeFiles, ['src/dir2/b.mjs']);
-    assert.deepEqual(audit.protectedPathViolations, ['AGENTS.md']);
-    assert.equal(audit.scopeClean, false);
-
-    // Gate 1: exec_disabled
-    const g1 = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(g1.code, 'exec_disabled');
-
-    // Enable exec (requires BOTH codexPluginEnabled && codexExecEnabled)
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true }), 'utf8');
-
-    // Gate 2: worktree_required (when running on primary checkout)
-    const g2 = await runCodexExec({ cwd: path.join(sb.root, 'main-repo'), prompt: 'Edit', owned_files: ['src/app.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(g2.code, 'protected_branch_blocked');
-
-    // Gate 3: relay_repo_not_allowlisted
-    const g3 = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(g3.code, 'relay_repo_not_allowlisted');
-
-    // Allowlist worktree
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
-
-    // Gate 4: invalid_model + file_outside_cwd
-    const g4a = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], model: '-c bad=1', homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(g4a.code, 'invalid_model');
-    const g4b = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['../escape.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(g4b.code, 'file_outside_cwd');
-
-    // Gate 5: per-worktree mutex (`worktree_busy`) + global concurrency limit (`too_many_concurrent_jobs`)
-    const sharedReg = new Map();
-    const sharedCwds = new Set();
-    const holdChild = makeFakeChild(72001);
-    const holdSpawn = () => holdChild;
-    const commonDeps = {
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      jobRegistry: sharedReg, activeExecCwds: sharedCwds,
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      killFn: () => setImmediate(() => holdChild.emit('close', null, 'SIGTERM')),
-      killGraceMs: 20,
-    };
+    expectFields(audit, { outOfScopeFiles: ['src/dir2/b.mjs'], protectedPathViolations: ['AGENTS.md'], scopeClean: false });
+    const prefs = join(sb.stateDir, 'studio-prefs.json'), enabled = { codexPluginEnabled: true, codexExecEnabled: true };
+    const allowed = { ...enabled, codexRelayAllowedRepos: [wtDir] };
+    for (const [config, override, code] of [
+      [null, {}, 'exec_disabled'],
+      [enabled, { cwd: mainRepo }, 'protected_branch_blocked'],
+      [enabled, {}, 'relay_repo_not_allowlisted'],
+      [allowed, { model: '-c bad=1' }, 'invalid_model'],
+      [allowed, { owned_files: ['../escape.mjs'] }, 'file_outside_cwd'],
+    ]) {
+      if (config) writeJson(prefs, config);
+      const result = await runCodexExec({ ...codexOptions(sb), cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], ...override });
+      equal(result.code, code);
+    }
+    const sharedReg = new Map(), sharedCwds = new Set(), holdChild = makeFakeChild(72001), holdSpawn = () => holdChild;
+    const commonDeps = { ...codexOptions(sb), jobRegistry: sharedReg, activeExecCwds: sharedCwds, execFileSyncFn: execWithFakeVersion, killFn: () => setImmediate(
+      () => holdChild.emit('close', null, 'SIGTERM')), killGraceMs: 20 };
     const pBusy = runCodexExec({ cwd: wtDir, prompt: 'Hold', owned_files: ['src/app.mjs'] }, { ...commonDeps, jobId: 'hold-1', spawnFn: holdSpawn });
-    await new Promise((r) => setTimeout(r, 20));
-    const g5Busy = await runCodexExec({ cwd: wtDir, prompt: 'Second', owned_files: ['src/app.mjs'] }, commonDeps);
-    assert.equal(g5Busy.code, 'worktree_busy');
+    await new Promise((r) => setTimeout(r, 20)); const g5Busy = await runCodexExec({ cwd: wtDir, prompt: 'Second', owned_files: ['src/app.mjs'] }, commonDeps);
+    equal(g5Busy.code, 'worktree_busy');
     sharedReg.set('other-1', { jobId: 'other-1', pid: 1, cwd: '/tmp/o', model: DEFAULT_MODEL, startedAt: Date.now(), status: 'running' });
-    const g5Max = await runCodexExec({ cwd: wtDir, prompt: 'Third', owned_files: ['src/app.mjs'] }, commonDeps);
-    assert.equal(g5Max.code, 'too_many_concurrent_jobs');
-    sharedReg.delete('other-1');
-    holdChild.emit('close', 1, null);
-    await pBusy;
-    assert.equal(sharedCwds.has(wtDir), false);
-
-    // Happy path `runCodexExec`: real file edits + out-of-scope & protected-path violation detection + zero CoT
-    let execArgs = null;
-    let execStdin = '';
+    const g5Max = await runCodexExec({ cwd: wtDir, prompt: 'Third', owned_files: ['src/app.mjs'] }, commonDeps); equal(g5Max.code, 'too_many_concurrent_jobs');
+    sharedReg.delete('other-1'); holdChild.emit('close', 1, null); await pBusy; equal(sharedCwds.has(wtDir), false); let execArgs = null; let execStdin = '';
     const execStartMs = 1_790_000_000_000;
-    const execRes = await runCodexExec({
-      cwd: wtDir,
-      prompt: 'Update app.mjs cleanly',
-      owned_files: ['src/app.mjs'],
-      ephemeral: false,
-      reasoning_effort: 'high',
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      now: () => execStartMs,
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      spawnFn: (_bin, args) => {
-        execArgs = args;
-        const outFile = args[args.indexOf('-o') + 1];
-        const c = makeFakeChild(73001);
-        c.stdin.on('finish', () => { execStdin = c.stdinChunks.join(''); });
-        setImmediate(() => {
-          fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 99;\n', 'utf8');
-          fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 99;\n', 'utf8');
-          fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), '# Tampered\n', 'utf8');
-          c.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: '0194f1a2-3b4c-7d8e-9f01-23456789abcd' })}\n`);
-          c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'RAW_EXEC_COT_SECRET' } })}\n`);
-          c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --check src/app.mjs' } })}\n`);
-          c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 500_000, cached_input_tokens: 0, output_tokens: 50_000, reasoning_output_tokens: 5_000 } })}\n`);
-          fs.writeFileSync(outFile, JSON.stringify({
-            status: 'DONE',
-            summary: 'Updated app.mjs',
-            files_modified: ['src/app.mjs'],
-            commands_run: ['node --test'],
-            verification: 'node --test passed',
-            risks_or_notes: [],
-          }), 'utf8');
-          c.stdout.end();
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(execRes.ok, true);
-    assert.equal(execRes.kind, 'exec');
-    assert.equal(execRes.session_id, '0194f1a2-3b4c-7d8e-9f01-23456789abcd');
-    assert.equal(execArgs[execArgs.indexOf('--sandbox') + 1], 'workspace-write');
-    assert.equal(execArgs.includes('--ephemeral'), false);
-    assert.equal(execArgs.includes('danger-full-access'), false);
-    assert.deepEqual(execArgs.slice(-2), ['--', '-']);
-    assert.match(execStdin, /Owned Files Scope:\n- src\/app\.mjs/);
-    assert.deepEqual(execRes.out_of_scope_files, ['AGENTS.md', 'src/other.mjs']);
-    assert.deepEqual(execRes.protected_path_violations, ['AGENTS.md']);
-    assert.equal(execRes.scope_clean, false);
-    assert.equal(execRes.needs_audit, true);
-    assert.deepEqual(execRes.commands_run, ['node --check src/app.mjs']);
-    assert.deepEqual(execRes.commands_reported_unobserved, ['node --test']);
-    assert.equal(JSON.stringify(execRes).includes('RAW_EXEC_COT_SECRET'), false);
-
-    const boundAfterExec = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir });
-    assert.ok(boundAfterExec);
-    assert.equal(boundAfterExec.mode, 'exec');
-    assert.equal(boundAfterExec.provider_id, 'sui');
-    assert.equal(boundAfterExec.base_url, 'https://www.sui-xiang.net/v1');
-    assert.equal(boundAfterExec.created_at, new Date(execStartMs).toISOString());
-
-    // Revert tampered files before resume test
-    gitIn(wtDir, ['checkout', '--', '.']);
-
-    // `runCodexResume` flag safety + `-C <worktreeRoot>` strictly BEFORE `'resume'` + `cwd` in spawnOpts
-    const badSid = await runCodexResume({ cwd: wtDir, session_id: '--dangerously-bypass-approvals-and-sandbox', prompt: 'Next', homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
-    assert.equal(badSid.code, 'invalid_session_id');
-
-    let resumeArgs = null;
-    let resumeSpawnOpts = null;
-    const resumeStartMs = execStartMs + 5000;
-    const resumeRes = await runCodexResume({
-      cwd: wtDir,
-      session_id: '0194f1a2-3b4c-7d8e-9f01-23456789abcd',
-      prompt: 'Polish app.mjs',
-      owned_files: ['src/app.mjs'],
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      now: () => resumeStartMs,
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      spawnFn: (_bin, args, spawnOpts) => {
-        resumeArgs = args;
-        resumeSpawnOpts = spawnOpts;
-        const outFile = args[args.indexOf('-o') + 1];
-        const c = makeFakeChild(73002);
-        setImmediate(() => {
-          fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 100;\n', 'utf8');
-          c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 10_000, reasoning_output_tokens: 0 } })}\n`);
-          fs.writeFileSync(outFile, JSON.stringify({
-            status: 'DONE', summary: 'Polished', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.stdout.end();
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(resumeRes.ok, true);
-    assert.equal(resumeRes.kind, 'resume');
-    assert.equal(resumeRes.scope_clean, true);
-    assert.equal(resumeRes.needs_audit, false);
-    assert.equal(resumeSpawnOpts.cwd, wtDir);
-    assert.deepEqual(resumeArgs.slice(0, 4), ['exec', '-C', wtDir, '--add-dir']);
-    const resumeScratchDir = resumeArgs[4];
-    assert.ok(typeof resumeScratchDir === 'string' && resumeScratchDir.length > 0 && resumeScratchDir !== wtDir);
-    assert.deepEqual(resumeArgs.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
-    assert.ok(resumeArgs.indexOf('-C') >= 0 && resumeArgs.indexOf('-C') < resumeArgs.indexOf('--add-dir') && resumeArgs.indexOf('--add-dir') < resumeArgs.indexOf('resume'));
-    assert.ok(resumeArgs.some((arg, i) => arg === '-c' && resumeArgs[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeScratchDir)}]`));
-    assert.equal(resumeArgs.includes('-s'), false);
-    assert.equal(resumeArgs.includes('--sandbox'), false);
-    assert.deepEqual(resumeArgs.slice(-2), ['0194f1a2-3b4c-7d8e-9f01-23456789abcd', '-']);
-
-    const boundAfterResume = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir });
-    assert.equal(boundAfterResume.created_at, boundAfterExec.created_at);
-    assert.equal(boundAfterResume.last_used_at, new Date(resumeStartMs).toISOString());
-
-    const telLines = fs.readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(telLines.map((t) => [t.kind, t.ok]), [['exec', false], ['exec', true], ['resume', true]]);
-    assert.equal(JSON.stringify(telLines).includes('RAW_EXEC_COT_SECRET'), false);
-
-    // Ephemeral flag must NOT record a session binding, plus timeout cleanup of ACTIVE_EXEC_CWDS & PID ledger
+    const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Update app.mjs cleanly', owned_files: ['src/app.mjs'], ephemeral: false, reasoning_effort: 'high', ...codexOptions(sb),
+      now: () => execStartMs, execFileSyncFn: execWithFakeVersion, spawnFn: (_bin, args) => {
+      execArgs = args; const outFile = outputFile(args), c = makeFakeChild(73001); c.stdin.on('finish', () => { execStdin = c.stdinChunks.join(''); });
+      setImmediate(() => {
+        fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 99;\n'); fs.writeFileSync(join(wtDir, 'src', 'other.mjs'), 'export const o = 99;\n');
+        fs.writeFileSync(join(wtDir, 'AGENTS.md'), '# Tampered\n'); startThread(c, '0194f1a2-3b4c-7d8e-9f01-23456789abcd');
+        c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'RAW_EXEC_COT_SECRET' } })}\n`);
+        c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --check src/app.mjs' } })}\n`);
+        c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 500_000, cached_input_tokens: 0, output_tokens: 50_000,
+          reasoning_output_tokens: 5_000 } })}\n`);
+        writeJson(outFile, { status: 'DONE', summary: 'Updated app.mjs', files_modified: ['src/app.mjs'], commands_run: ['node --test'], verification: 'node --test passed',
+          risks_or_notes: [] });
+        c.stdout.end(); c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    expectFields(execRes, { ok: true, kind: 'exec', session_id: '0194f1a2-3b4c-7d8e-9f01-23456789abcd' }); equal(execArgs[execArgs.indexOf('--sandbox') + 1], 'workspace-write');
+    equal(execArgs.includes('--ephemeral'), false); equal(execArgs.includes('danger-full-access'), false); deepEqual(execArgs.slice(-2), ['--', '-']);
+    match(execStdin, /Owned Files Scope:\n- src\/app\.mjs/);
+    expectFields(execRes, { out_of_scope_files: ['AGENTS.md', 'src/other.mjs'], protected_path_violations: ['AGENTS.md'], scope_clean: false, needs_audit: true, commands_run: [
+      'node --check src/app.mjs'], commands_reported_unobserved: ['node --test'] });
+    equal(JSON.stringify(execRes).includes('RAW_EXEC_COT_SECRET'), false);
+    const boundAfterExec = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir }); ok(boundAfterExec);
+    expectFields(boundAfterExec, { mode: 'exec', provider_id: 'sui', base_url: 'https://www.sui-xiang.net/v1' });
+    equal(boundAfterExec.created_at, new Date(execStartMs).toISOString()); gitIn(wtDir, ['restore', '--', '.']);
+    const badSid = await runCodexResume({ cwd: wtDir, session_id: '--dangerously-bypass-approvals-and-sandbox', prompt: 'Next', ...codexOptions(sb) });
+    equal(badSid.code, 'invalid_session_id'); let resumeArgs = null; let resumeSpawnOpts = null; const resumeStartMs = execStartMs + 5000;
+    const resumeRes = await runCodexResume({ cwd: wtDir, session_id: '0194f1a2-3b4c-7d8e-9f01-23456789abcd', prompt: 'Polish app.mjs', owned_files: ['src/app.mjs'], ...codexOptions(
+      sb), now: () => resumeStartMs, execFileSyncFn: execWithFakeVersion, spawnFn: (_bin, args, spawnOpts) => {
+      resumeArgs = args; resumeSpawnOpts = spawnOpts; const outFile = outputFile(args), c = makeFakeChild(73002);
+      setImmediate(() => {
+        fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 100;\n');
+        c.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 10_000,
+          reasoning_output_tokens: 0 } })}\n`);
+        writeJson(outFile, { status: 'DONE', summary: 'Polished', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.stdout.end(); c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    expectFields(resumeRes, { ok: true, kind: 'resume', scope_clean: true, needs_audit: false }); equal(resumeSpawnOpts.cwd, wtDir);
+    deepEqual(resumeArgs.slice(0, 4), ['exec', '-C', wtDir, '--add-dir']); const resumeScratchDir = resumeArgs[4];
+    ok(typeof resumeScratchDir === 'string' && resumeScratchDir.length > 0 && resumeScratchDir !== wtDir);
+    deepEqual(resumeArgs.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
+    ok(resumeArgs.indexOf('-C') >= 0 && resumeArgs.indexOf('-C') < resumeArgs.indexOf('--add-dir') && resumeArgs.indexOf('--add-dir') < resumeArgs.indexOf('resume'));
+    ok(resumeArgs.some((arg, i) => arg === '-c' && resumeArgs[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeScratchDir)}]`));
+    equal(resumeArgs.includes('-s'), false); equal(resumeArgs.includes('--sandbox'), false); deepEqual(resumeArgs.slice(-2), ['0194f1a2-3b4c-7d8e-9f01-23456789abcd', '-']);
+    const boundAfterResume = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir }); equal(boundAfterResume.created_at, boundAfterExec.created_at);
+    equal(boundAfterResume.last_used_at, new Date(resumeStartMs).toISOString());
+    const telLines = fs.readFileSync(join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    deepEqual(telLines.map((t) => [t.kind, t.ok]), [['exec', false], ['exec', true], ['resume', true]]); equal(JSON.stringify(telLines).includes('RAW_EXEC_COT_SECRET'), false);
     let ephArgs = null;
-    const ephRes = await runCodexExec({
-      cwd: wtDir, prompt: 'Eph check', owned_files: ['src/app.mjs'], ephemeral: true,
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
+    const ephRes = await runCodexExec({ cwd: wtDir, prompt: 'Eph check', owned_files: ['src/app.mjs'], ephemeral: true, ...codexOptions(sb), execFileSyncFn: execWithFakeVersion,
       spawnFn: (_b, args) => {
-        ephArgs = args;
-        const c = makeFakeChild(73003);
-        setImmediate(() => {
-          c.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: 'thr_ephemeral_no_bind' })}\n`);
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'PARTIAL', summary: 'Partial', files_modified: [], commands_run: [], verification: 'none', risks_or_notes: ['note'],
-          }), 'utf8');
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(ephRes.ok, true);
-    assert.equal(ephArgs.includes('--ephemeral'), true);
-    assert.equal(getCodexSessionBinding('thr_ephemeral_no_bind', { stateDir: sb.stateDir }), null);
-
+      ephArgs = args; const c = makeFakeChild(73003);
+      setImmediate(() => {
+        startThread(c, 'thr_ephemeral_no_bind');
+        writeJson(outputFile(args), { status: 'PARTIAL', summary: 'Partial', files_modified: [], commands_run: [], verification: 'none', risks_or_notes: ['note'] });
+        c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    equal(ephRes.ok, true); equal(ephArgs.includes('--ephemeral'), true); equal(getCodexSessionBinding('thr_ephemeral_no_bind', { stateDir: sb.stateDir }), null);
     const toutChild = makeFakeChild(73004);
-    const toutRes = await runCodexExec({
-      cwd: wtDir, prompt: 'Hang', owned_files: ['src/app.mjs'],
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      timeoutMs: 25, killGraceMs: 15,
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      spawnFn: (bin) => {
-        if (bin === 'taskkill') {
-          const k = new EventEmitter();
-          setImmediate(() => k.emit('close', 0));
-          return k;
-        }
-        return toutChild;
-      },
-      killFn: () => {},
-    });
-    assert.equal(toutRes.code, 'codex_timeout');
-    assert.equal(ACTIVE_EXEC_CWDS.has(wtDir), false);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries, {});
-
-    // Audit 6: Win32 failed taskkill retains PID + ACTIVE_EXEC_CWDS lock + surfaces cleanup_unresolved until child closes
-    const failKillAlive = await killProcessTree(74001, {
-      platform: 'win32',
-      killFn: () => true,
-      spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; },
-    });
-    assert.equal(failKillAlive.killed, false);
-    assert.equal(failKillAlive.reason, 'taskkill_failed');
-
-    const failKillEsrch = await killProcessTree(74002, {
-      platform: 'win32',
-      killFn: () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; },
-      spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; },
-    });
-    assert.equal(failKillEsrch.killed, true);
-
-    const zombieChild = makeFakeChild(74003);
-    const unresReg = new Map();
-    const unresCwds = new Set();
-    const unresRes = await runCodexExec({
-      cwd: wtDir, prompt: 'Zombie kill failure', owned_files: ['src/app.mjs'],
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      platform: 'darwin', timeoutMs: 25, killGraceMs: 15,
-      jobRegistry: unresReg, activeExecCwds: unresCwds,
-      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
-      spawnFn: () => zombieChild,
-    });
-    assert.equal(unresRes.code, 'codex_timeout');
-    assert.equal(unresRes.cleanup_unresolved, true);
-    assert.equal(unresCwds.has(wtDir), true);
-    assert.equal(unresReg.has(unresRes.job_id), true);
-    assert.ok(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries[unresRes.job_id]);
-
-    zombieChild.emit('close', 1, null);
-    assert.equal(unresCwds.has(wtDir), false);
-    assert.equal(unresReg.has(unresRes.job_id), false);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries[unresRes.job_id], undefined);
-
-    // Hermetic win32 end-to-end failed taskkill inside runCodexExec retains lowercased worktree lock & PID until child closes
-    const winMem = new Map();
-    const winFs = {
-      existsSync: (p) => winMem.has(p),
-      statSync: (p) => ({ isDirectory: () => p === 'C:\\wt' }),
-      readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
-      writeFileSync: (p, d) => winMem.set(p, String(d)),
-      renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); },
-      mkdirSync: () => {},
-      mkdtempSync: () => path.join(sb.root, 'win-tmp'),
-      rmSync: () => {},
-      realpathSync: { native: (p) => p },
-    };
-    const winZombie = makeFakeChild(74004);
-    const winReg = new Map();
-    const winCwds = new Set();
-    const winUnres = await runCodexExec({
-      cwd: 'C:\\wt', prompt: 'Win32 zombie', owned_files: ['src/app.mjs'],
-      platform: 'win32', homeDir: 'C:\\Users\\a', codexHome: 'C:\\Users\\a\\.codex', stateDir: 'C:\\state',
-      env: { AGY_CODEX_EXEC_ENABLED: '1' }, timeoutMs: 25, killGraceMs: 15,
-      fsImpl: winFs, jobRegistry: winReg, activeExecCwds: winCwds, resolveSpawnSpec: false,
-      execFileSyncFn: (cmd, args) => {
-        if (cmd === 'codex') return 'codex-cli 0.174.0\n';
-        if (args.includes('--is-inside-work-tree')) return 'true\nC:\\wt\nC:\\repo\\.git\\worktrees\\wt\nC:\\repo\\.git\n';
-        if (args.includes('symbolic-ref')) return 'feat/win\n';
-        return '';
-      },
-      killFn: () => true,
-      spawnFn: (bin) => {
-        if (bin === 'taskkill') { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; }
-        return winZombie;
-      },
-    });
-    assert.equal(winUnres.code, 'codex_timeout');
-    assert.equal(winUnres.cleanup_unresolved, true);
-    assert.equal(winCwds.has('c:\\wt'), true);
-    assert.ok(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id]);
-    winZombie.emit('close', 1, null);
-    assert.equal(winCwds.has('c:\\wt'), false);
-    assert.equal(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id], undefined);
-  } finally {
-    sb.cleanup();
-  }
+    const toutRes = await runCodexExec({ cwd: wtDir, prompt: 'Hang', owned_files: ['src/app.mjs'], ...codexOptions(sb), timeoutMs: 25, killGraceMs: 15,
+      execFileSyncFn: execWithFakeVersion, spawnFn: (bin) => {
+      if (bin === 'taskkill') { const k = new EventEmitter(); setImmediate(() => k.emit('close', 0)); return k; }
+      return toutChild;
+    }, killFn: () => {} });
+    equal(toutRes.code, 'codex_timeout'); equal(ACTIVE_EXEC_CWDS.has(wtDir), false); deepEqual(readJson(join(sb.stateDir, 'codex-active-pids.json')).entries, {});
+    const failKillAlive = await killProcessTree(74001, { platform: 'win32', killFn: () => true, spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; } });
+    expectFields(failKillAlive, { killed: false, reason: 'taskkill_failed' });
+    const failKillEsrch = await killProcessTree(74002, { platform: 'win32', killFn: () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; },
+      spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; } });
+    equal(failKillEsrch.killed, true); const zombieChild = makeFakeChild(74003), unresReg = new Map(), unresCwds = new Set();
+    const unresRes = await runCodexExec({ cwd: wtDir, prompt: 'Zombie kill failure', owned_files: ['src/app.mjs'], ...codexOptions(sb), platform: 'darwin', timeoutMs: 25,
+      killGraceMs: 15, jobRegistry: unresReg, activeExecCwds: unresCwds, execFileSyncFn: execWithFakeVersion, killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+      spawnFn: () => zombieChild });
+    expectFields(unresRes, { code: 'codex_timeout', cleanup_unresolved: true }); equal(unresCwds.has(wtDir), true); equal(unresReg.has(unresRes.job_id), true);
+    ok(readJson(join(sb.stateDir, 'codex-active-pids.json')).entries[unresRes.job_id]); zombieChild.emit('close', 1, null); equal(unresCwds.has(wtDir), false);
+    equal(unresReg.has(unresRes.job_id), false); equal(readJson(join(sb.stateDir, 'codex-active-pids.json')).entries[unresRes.job_id], undefined); const winMem = new Map();
+    const winFs = { existsSync: (p) => winMem.has(p), statSync: (p) => ({ isDirectory: () => p === 'C:\\wt' }), readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(
+      new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); }, writeFileSync: (p, d) => winMem.set(p, String(d)), renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(
+      a); }, mkdirSync: () => {}, mkdtempSync: () => join(sb.root, 'win-tmp'), rmSync: () => {}, realpathSync: { native: (p) => p } };
+    const winZombie = makeFakeChild(74004), winReg = new Map(), winCwds = new Set();
+    const winUnres = await runCodexExec({ cwd: 'C:\\wt', prompt: 'Win32 zombie', owned_files: ['src/app.mjs'], platform: 'win32', homeDir: 'C:\\Users\\a',
+      codexHome: 'C:\\Users\\a\\.codex', stateDir: 'C:\\state', env: { AGY_CODEX_EXEC_ENABLED: '1' }, timeoutMs: 25, killGraceMs: 15, fsImpl: winFs, jobRegistry: winReg,
+      activeExecCwds: winCwds, resolveSpawnSpec: false, execFileSyncFn: (cmd, args) => {
+      if (cmd === 'codex') return 'codex-cli 0.174.0\n';
+      if (args.includes('--is-inside-work-tree')) return 'true\nC:\\wt\nC:\\repo\\.git\\worktrees\\wt\nC:\\repo\\.git\n';
+      if (args.includes('symbolic-ref')) return 'feat/win\n';
+      return '';
+    }, killFn: () => true, spawnFn: (bin) => {
+      if (bin === 'taskkill') { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; }
+      return winZombie;
+    } });
+    expectFields(winUnres, { code: 'codex_timeout', cleanup_unresolved: true }); equal(winCwds.has('c:\\wt'), true);
+    ok(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id]); winZombie.emit('close', 1, null); equal(winCwds.has('c:\\wt'), false);
+    equal(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id], undefined);
+  } finally { sb.cleanup(); }
 });
 
 test('codex-quota: relay short-circuit, apiKey error, ChatGPT 5h/7d snapshot, timeout kill & telemetry summary (>2MB tail)', async () => {
   const sb = makeTempEnv('maga-cdx-quota-');
   try {
-    // 1. Relay short-circuits without spawning
     let spawnCalled = false;
-    const relayRes = await probeOfficialCodexQuota({
-      transport: { isThirdPartyRelay: true },
-      spawnFn: () => { spawnCalled = true; return makeFakeChild(1); },
-    });
-    assert.equal(spawnCalled, false);
-    assert.deepEqual(relayRes, {
-      available: false, reason: 'third_party_relay', accountType: 'apiKey', planType: null, primary: null, secondary: null, credits: null,
-    });
-
-    // 2. apiKey / chatgpt auth required error
-    const apiKeyRes = await probeOfficialCodexQuota({
-      platform: 'darwin',
-      killFn: () => {},
-      spawnFn: () => {
-        const c = makeFakeChild(81001);
-        c.stdin.on('data', (chunk) => {
-          for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
-            const req = JSON.parse(line);
-            if (req.id === 1) c.stdout.write(`${JSON.stringify({ id: 1, result: {} })}\n`);
-            if (req.id === 2) c.stdout.write(`${JSON.stringify({ id: 2, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } })}\n`);
-            if (req.id === 3) c.stdout.write(`${JSON.stringify({ id: 3, error: { code: -32600, message: 'chatgpt authentication required to read rate limits' } })}\n`);
-          }
-        });
-        return c;
-      },
-      killGraceMs: 15,
-    });
-    assert.equal(apiKeyRes.available, false);
-    assert.equal(apiKeyRes.reason, 'api_key_auth');
-    assert.equal(apiKeyRes.accountType, 'apiKey');
-
-    // 3. ChatGPT 5h/7d payload + cleanup kill
-    const killed = [];
-    const okRes = await probeOfficialCodexQuota({
-      platform: 'darwin',
-      killFn: (pidArg, sig) => { killed.push([pidArg, sig]); },
-      killGraceMs: 15,
-      spawnFn: (_bin, args) => {
-        assert.deepEqual(args, ['app-server', '--stdio']);
-        const c = makeFakeChild(81002);
-        c.stdin.on('data', (chunk) => {
-          for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
-            const req = JSON.parse(line);
-            if (req.id === 1) c.stdout.write(`${JSON.stringify({ id: 1, result: {} })}\n`);
-            if (req.id === 2) c.stdout.write(`${JSON.stringify({ id: 2, result: { account: { type: 'chatgpt', planType: 'pro', email: 'hidden@example.invalid' } } })}\n`);
-            if (req.id === 3) {
-              c.stdout.write(`${JSON.stringify({
-                id: 3,
-                result: {
-                  rateLimits: {
-                    planType: 'pro',
-                    primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1800003600 },
-                    secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1800500000 },
-                    credits: { hasCredits: true, unlimited: false, balance: '12.50' },
-                  },
-                },
-              })}\n`);
-            }
-          }
-        });
-        return c;
-      },
-    });
-    assert.equal(okRes.available, true);
-    assert.equal(okRes.accountType, 'chatgpt');
-    assert.equal(okRes.planType, 'pro');
-    assert.equal(okRes.primary.remainingPct, 75);
-    assert.equal(okRes.secondary.remainingPct, 60);
-    assert.equal(okRes.credits.balance, '12.50');
-    assert.equal(JSON.stringify(okRes).includes('hidden@example.invalid'), false);
-    assert.ok(killed.some(([p]) => p === -81002));
-
-    // 4. Timeout + Win32 taskkill cleanup
-    const taskkills = [];
-    const timeoutRes = await probeOfficialCodexQuota({
-      timeoutMs: 30,
-      platform: 'win32',
-      killGraceMs: 20,
-      spawnFn: (bin, args) => {
-        if (bin === 'taskkill') {
-          taskkills.push(args);
-          const k = new EventEmitter();
-          setImmediate(() => k.emit('close', 0));
-          return k;
+    const relayRes = await probeOfficialCodexQuota({ transport: { isThirdPartyRelay: true }, spawnFn: () => { spawnCalled = true; return makeFakeChild(1); } });
+    equal(spawnCalled, false);
+    deepEqual(relayRes, { available: false, reason: 'third_party_relay', accountType: 'apiKey', planType: null, primary: null, secondary: null, credits: null });
+    const apiKeyRes = await probeOfficialCodexQuota({ platform: 'darwin', killFn: () => {}, spawnFn: () => {
+      const c = makeFakeChild(81001);
+      c.stdin.on('data', (chunk) => {
+        for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
+          const req = JSON.parse(line);
+          if (req.id === 1) c.stdout.write(`${JSON.stringify({ id: 1, result: {} })}\n`);
+          if (req.id === 2) c.stdout.write(`${JSON.stringify({ id: 2, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } })}\n`);
+          if (req.id === 3) c.stdout.write(`${JSON.stringify({ id: 3, error: { code: -32600, message: 'chatgpt authentication required to read rate limits' } })}\n`);
         }
-        return makeFakeChild(81003);
-      },
-    });
-    assert.equal(timeoutRes.available, false);
-    assert.equal(timeoutRes.reason, 'timeout');
-    assert.deepEqual(taskkills, [['/PID', '81003', '/T', '/F']]);
-
-    // 5. summarizeCodexTelemetry (missing -> empty; mixed kinds + malformed; >2MB tail)
-    assert.equal(summarizeCodexTelemetry({ stateDir: sb.stateDir }).totalRuns, 0);
-    const nowRef = new Date(2026, 11, 8, 15, 0, 0).getTime();
-    const todayIso = new Date(nowRef - 3600_000).toISOString();
-    const threeDaysAgoIso = new Date(nowRef - 3 * 86_400_000).toISOString();
-    const twentyDaysAgoIso = new Date(nowRef - 20 * 86_400_000).toISOString();
-    const telPath = path.join(sb.stateDir, 'codex-telemetry.jsonl');
-    fs.writeFileSync(telPath, [
-      JSON.stringify({ ts: twentyDaysAgoIso, model: 'gpt-6.2-sol', provider_id: 'openai', estimated_cost_usd: 1.5 }), // legacy Phase 1 (missing kind -> review)
-      '{bad json line',
-      JSON.stringify({ ts: threeDaysAgoIso, kind: 'exec', model: 'gpt-6.2-sol', provider_id: 'sui', estimated_cost_usd: 0.25 }),
-      JSON.stringify({ ts: todayIso, kind: 'resume', model: 'astra-v1', provider_id: 'sui', estimated_cost_usd: 0.75 }),
-    ].join('\n') + '\n', 'utf8');
+      });
+      return c;
+    }, killGraceMs: 15 });
+    expectFields(apiKeyRes, { available: false, reason: 'api_key_auth', accountType: 'apiKey' }); const killed = [];
+    const okRes = await probeOfficialCodexQuota({ platform: 'darwin', killFn: (pidArg, sig) => { killed.push([pidArg, sig]); }, killGraceMs: 15, spawnFn: (_bin, args) => {
+      deepEqual(args, ['app-server', '--stdio']); const c = makeFakeChild(81002);
+      c.stdin.on('data', (chunk) => {
+        for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
+          const req = JSON.parse(line);
+          if (req.id === 1) c.stdout.write(`${JSON.stringify({ id: 1, result: {} })}\n`);
+          if (req.id === 2) c.stdout.write(`${JSON.stringify({ id: 2, result: { account: { type: 'chatgpt', planType: 'pro', email: 'hidden@example.invalid' } } })}\n`);
+          if (req.id === 3) {
+            c.stdout.write(`${JSON.stringify({ id: 3, result: { rateLimits: { planType: 'pro', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1800003600 },
+              secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1800500000 }, credits: { hasCredits: true, unlimited: false, balance: '12.50' } } } })}\n`);
+          }
+        }
+      });
+      return c;
+    } });
+    expectFields(okRes, { available: true, accountType: 'chatgpt', planType: 'pro' }); equal(okRes.primary.remainingPct, 75); equal(okRes.secondary.remainingPct, 60);
+    equal(okRes.credits.balance, '12.50'); equal(JSON.stringify(okRes).includes('hidden@example.invalid'), false); ok(killed.some(([p]) => p === -81002)); const taskkills = [];
+    const timeoutRes = await probeOfficialCodexQuota({ timeoutMs: 30, platform: 'win32', killGraceMs: 20, spawnFn: (bin, args) => {
+      if (bin === 'taskkill') {
+        taskkills.push(args); const k = new EventEmitter(); setImmediate(() => k.emit('close', 0));
+        return k;
+      }
+      return makeFakeChild(81003);
+    } });
+    expectFields(timeoutRes, { available: false, reason: 'timeout' }); deepEqual(taskkills, [['/PID', '81003', '/T', '/F']]);
+    equal(summarizeCodexTelemetry({ stateDir: sb.stateDir }).totalRuns, 0);
+    const nowRef = new Date(2026, 11, 8, 15, 0, 0).getTime(), todayIso = new Date(nowRef - 3600_000).toISOString();
+    const threeDaysAgoIso = new Date(nowRef - 3 * 86_400_000).toISOString(); const twentyDaysAgoIso = new Date(nowRef - 20 * 86_400_000).toISOString();
+    const telPath = join(sb.stateDir, 'codex-telemetry.jsonl');
+    fs.writeFileSync(telPath, [JSON.stringify({ ts: twentyDaysAgoIso, model: 'gpt-6.2-sol', provider_id: 'openai', estimated_cost_usd: 1.5 }), '{bad json line', JSON.stringify({
+      ts: threeDaysAgoIso, kind: 'exec', model: 'gpt-6.2-sol', provider_id: 'sui', estimated_cost_usd: 0.25 }), JSON.stringify({ ts: todayIso, kind: 'resume', model: 'astra-v1',
+      provider_id: 'sui', estimated_cost_usd: 0.75 })].join('\n') + '\n');
     const sum = summarizeCodexTelemetry({ stateDir: sb.stateDir, windowDays: 7, nowMs: nowRef });
-    assert.equal(sum.ok, true);
-    assert.equal(sum.totalRuns, 3);
-    assert.equal(sum.last7dRuns, 2);
-    assert.equal(sum.reviewRuns, 1);
-    assert.equal(sum.execRuns, 1);
-    assert.equal(sum.resumeRuns, 1);
-    assert.equal(sum.totalEstimatedUsd, 2.5);
-    assert.equal(sum.last7dEstimatedUsd, 1.0);
-    assert.equal(sum.todayEstimatedUsd, 0.75);
-    assert.equal(sum.lastRunAt, todayIso);
-    assert.equal(sum.lastModel, 'astra-v1');
-    assert.equal(sum.lastProvider, 'sui');
-
-    // >2MB tail read stays bounded & parses tail lines
+    expectFields(sum, { ok: true, totalRuns: 3, last7dRuns: 2, reviewRuns: 1, execRuns: 1, resumeRuns: 1 });
+    expectFields(sum, { totalEstimatedUsd: 2.5, last7dEstimatedUsd: 1.0, todayEstimatedUsd: 0.75 }); equal(sum.lastRunAt, todayIso);
+    expectFields(sum, { lastModel: 'astra-v1', lastProvider: 'sui' });
     const bigPadLine = JSON.stringify({ ts: twentyDaysAgoIso, kind: 'review', model: 'old', estimated_cost_usd: 1, pad: 'x'.repeat(1024) }) + '\n';
     const bigBuf = bigPadLine.repeat(2200) + JSON.stringify({ ts: todayIso, kind: 'exec', model: 'tail-model', provider_id: 'openai', estimated_cost_usd: 0.5 }) + '\n';
-    fs.writeFileSync(telPath, bigBuf, 'utf8');
-    const tailSum = summarizeCodexTelemetry({ stateDir: sb.stateDir, nowMs: nowRef });
-    assert.equal(tailSum.lastModel, 'tail-model');
-    assert.equal(tailSum.execRuns, 1);
-    assert.ok(tailSum.totalRuns < 2201);
-  } finally {
-    sb.cleanup();
-  }
+    fs.writeFileSync(telPath, bigBuf); const tailSum = summarizeCodexTelemetry({ stateDir: sb.stateDir, nowMs: nowRef });
+    expectFields(tailSum, { lastModel: 'tail-model', execRuns: 1 }); ok(tailSum.totalRuns < 2201);
+  } finally { sb.cleanup(); }
 });
 
-test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanitization & exec cancel', async () => {
+test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanitization & exec cancel', async (t) => {
   const sb = makeTempEnv('maga-cdx-mcp-');
   try {
-    const { wtDir } = initGitRepoWithWorktree(sb.root, 'feat/mcp-p2');
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexExecEnabled: false, codexRelayAllowedRepos: [wtDir] }), 'utf8');
-
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const messages = [];
-    let buf = '';
+    const { wtDir } = execRepo(t, 'feat/mcp-p2');
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n');
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexExecEnabled: false, codexRelayAllowedRepos: [wtDir] });
+    const input = new PassThrough(), output = new PassThrough(), messages = []; let buf = '';
     output.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
-      const lines = buf.split('\n');
-      buf = lines.pop() || '';
+      buf += chunk.toString('utf8'); const lines = buf.split('\n'); buf = lines.pop() || '';
       for (const l of lines) if (l.trim()) messages.push(JSON.parse(l));
     });
-
-    const registry = new Map();
-    const execCwds = new Set();
-    let spawnedChild = null;
-    const server = createMcpServer({
-      input, output, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir,
-      jobRegistry: registry, activeExecCwds: execCwds, skipStartupReap: true, env: {},
+    const registry = new Map(), execCwds = new Set(); let spawnedChild = null;
+    const server = createMcpServer({ input, output, ...codexPaths(sb), jobRegistry: registry, activeExecCwds: execCwds, skipStartupReap: true, env: {},
       execFileSyncFn: (cmd, args) => {
-        if (cmd === 'codex' && args[0] === '--version') return 'codex-cli 0.174.0\n';
-        if (cmd === 'codex' && args[0] === 'login') return 'Logged in\n';
-        return execFileSync(cmd, args, { encoding: 'utf8' });
-      },
-      spawnFn: () => { spawnedChild = makeFakeChild(89001); return spawnedChild; },
-      killFn: () => setImmediate(() => spawnedChild?.emit('close', null, 'SIGTERM')),
-      killGraceMs: 20,
-    });
-
-    const send = (obj) => input.write(`${JSON.stringify(obj)}\n`);
-    send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      if (cmd === 'codex' && args[0] === '--version') return 'codex-cli 0.174.0\n';
+      if (cmd === 'codex' && args[0] === 'login') return 'Logged in\n';
+      return execFileSync(cmd, args, { encoding: 'utf8' });
+    }, spawnFn: () => { spawnedChild = makeFakeChild(89001); return spawnedChild; }, killFn: () => setImmediate(() => spawnedChild?.emit('close', null, 'SIGTERM')),
+      killGraceMs: 20 });
+    const send = (obj) => input.write(`${JSON.stringify(obj)}\n`); send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'codex_status', arguments: { cwd: wtDir } } });
     send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'codex_quota', arguments: {} } });
-    // Attempted dep injection via arguments must NOT bypass exec_disabled
-    send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'codex_exec', arguments: { cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], env: { AGY_CODEX_EXEC_ENABLED: '1' } } } });
-    await server.waitIdle();
-
-    const byId = new Map(messages.map((m) => [m.id, m]));
-    assert.deepEqual(byId.get(1).result.tools.map((t) => t.name), ['codex_review', 'codex_exec', 'codex_resume', 'codex_status', 'codex_quota', 'codex_cancel']);
-    assert.equal(byId.get(1).result.tools.length, MCP_TOOLS.length);
-
-    const statusObj = JSON.parse(byId.get(2).result.content[0].text);
-    assert.equal(statusObj.exec_enabled.enabled, false);
-    assert.equal(statusObj.worktree_isolation.allowed, true);
-    assert.equal(statusObj.worktree_isolation.mode, 'linked_worktree');
-    assert.equal(statusObj.telemetry.totalRuns, 0);
-
-    const quotaObj = JSON.parse(byId.get(3).result.content[0].text);
-    assert.equal(quotaObj.ok, true);
-    assert.equal(quotaObj.official_quota.reason, 'third_party_relay');
-
-    const blockedExec = JSON.parse(byId.get(4).result.content[0].text);
-    assert.equal(blockedExec.code, 'exec_disabled');
-
-    // Enable exec and test codex_exec + codex_cancel + codex_resume invalid session_id
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
+    send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'codex_exec', arguments: { cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], env: {
+      AGY_CODEX_EXEC_ENABLED: '1' } } } });
+    await server.waitIdle(); const byId = new Map(messages.map((m) => [m.id, m]));
+    deepEqual(byId.get(1).result.tools.map((t) => t.name), ['codex_review', 'codex_exec', 'codex_resume', 'codex_status', 'codex_quota', 'codex_cancel']);
+    equal(byId.get(1).result.tools.length, MCP_TOOLS.length); const statusObj = JSON.parse(byId.get(2).result.content[0].text); equal(statusObj.exec_enabled.enabled, false);
+    expectFields(statusObj.worktree_isolation, { allowed: true, mode: 'linked_worktree' }); equal(statusObj.telemetry.totalRuns, 0);
+    const quotaObj = JSON.parse(byId.get(3).result.content[0].text); equal(quotaObj.ok, true); equal(quotaObj.official_quota.reason, 'third_party_relay');
+    const blockedExec = JSON.parse(byId.get(4).result.content[0].text); equal(blockedExec.code, 'exec_disabled');
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] });
     send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'codex_exec', arguments: { cwd: wtDir, prompt: 'Long edit', owned_files: ['src/app.mjs'] } } });
-    await new Promise((r) => setTimeout(r, 25));
-    send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'codex_cancel', arguments: { job_id: 'all' } } });
+    await new Promise((r) => setTimeout(r, 25)); send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'codex_cancel', arguments: { job_id: 'all' } } });
     send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'codex_resume', arguments: { cwd: wtDir, session_id: '--bad', prompt: 'Next' } } });
-
-    // Audit 7a: split multi-byte UTF-8 JSON-RPC request across two Buffer chunks
-    const utf8Msg = `${JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'codex_resume', arguments: { cwd: wtDir, session_id: '-x', prompt: '你好🚀测试' } } })}\n`;
+    const utf8Msg = `${JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'codex_resume', arguments: { cwd: wtDir, session_id: '-x',
+      prompt: '你好🚀测试' } } })}\n`;
     const utf8Buf = Buffer.from(utf8Msg, 'utf8');
     const splitAt = utf8Msg.indexOf('你好') >= 0 ? Buffer.byteLength(utf8Msg.slice(0, utf8Msg.indexOf('你好')), 'utf8') + 1 : Math.floor(utf8Buf.length / 2);
-    input.write(utf8Buf.subarray(0, splitAt));
-    input.write(utf8Buf.subarray(splitAt));
-
-    input.end();
-    await server.waitIdle();
-
-    const mById = new Map(messages.map((m) => [m.id, m]));
-    assert.equal(JSON.parse(mById.get(5).result.content[0].text).error, 'codex_cancelled');
-    assert.equal(JSON.parse(mById.get(6).result.content[0].text).ok, true);
-    assert.equal(JSON.parse(mById.get(7).result.content[0].text).code, 'invalid_session_id');
-    assert.equal(JSON.parse(mById.get(8).result.content[0].text).code, 'invalid_session_id');
-
-    // Audit 7b: shutdown() aborts in-flight codex_quota probe and awaits killProcessTree cleanup
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
-    const qInput = new PassThrough();
-    const qOutput = new PassThrough();
-    const qKills = [];
-    let qChild = null;
-    const qServer = createMcpServer({
-      input: qInput, output: qOutput, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir,
-      platform: 'darwin', skipStartupReap: true, env: {}, killGraceMs: 15,
-      spawnFn: () => { qChild = makeFakeChild(89555); return qChild; },
-      killFn: (pidArg, sig) => { qKills.push([pidArg, sig]); setImmediate(() => qChild?.emit('close', null, sig)); },
-    });
+    input.write(utf8Buf.subarray(0, splitAt)); input.write(utf8Buf.subarray(splitAt)); input.end(); await server.waitIdle(); const mById = new Map(messages.map((m) => [m.id, m]));
+    equal(JSON.parse(mById.get(5).result.content[0].text).error, 'codex_cancelled'); equal(JSON.parse(mById.get(6).result.content[0].text).ok, true);
+    equal(JSON.parse(mById.get(7).result.content[0].text).code, 'invalid_session_id'); equal(JSON.parse(mById.get(8).result.content[0].text).code, 'invalid_session_id');
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n'); const qInput = new PassThrough(), qOutput = new PassThrough(), qKills = []; let qChild = null;
+    const qServer = createMcpServer({ input: qInput, output: qOutput, ...codexPaths(sb), platform: 'darwin', skipStartupReap: true, env: {}, killGraceMs: 15,
+      spawnFn: () => { qChild = makeFakeChild(89555); return qChild; }, killFn: (pidArg, sig) => { qKills.push([pidArg, sig]); setImmediate(() => qChild?.emit('close', null, sig)); } });
     qInput.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'codex_quota', arguments: {} } })}\n`);
-    await new Promise((r) => setTimeout(r, 20));
-    await qServer.shutdown('test_shutdown');
-    assert.ok(qKills.some(([p]) => p === -89555), 'shutdown() must abort and kill in-flight codex_quota child');
-  } finally {
-    sb.cleanup();
-  }
+    await new Promise((r) => setTimeout(r, 20)); await qServer.shutdown('test_shutdown'); ok(qKills.some(([p]) => p === -89555));
+  } finally { sb.cleanup(); }
 });
 
 test('codex-sessions: atomic binding store, 0o600 perms, stale lock recovery, 256-cap & normalization', () => {
   const sb = makeTempEnv('maga-cdx-sess-');
   try {
-    assert.equal(resolveSessionBindingsPath({ stateDir: sb.stateDir }), path.join(sb.stateDir, 'codex-session-bindings.json'));
-    const customPath = path.join(sb.root, 'custom', 'bindings.json');
-    assert.equal(resolveSessionBindingsPath({ stateDir: sb.stateDir, sessionBindingsPath: customPath }), customPath);
-    assert.equal(resolveSessionBindingsPath({ platform: 'win32', stateDir: 'C:\\state' }), 'C:\\state\\codex-session-bindings.json');
-
-    // Stale wx lockfile recovery + 0o600 mode on POSIX
-    const defaultPath = resolveSessionBindingsPath({ stateDir: sb.stateDir });
-    const lockPath = `${defaultPath}.lock`;
-    fs.writeFileSync(lockPath, `${process.pid}:1\n`, 'utf8');
-    const pastSec = (Date.now() - 20_000) / 1000;
-    fs.utimesSync(lockPath, pastSec, pastSec);
-
-    const rec = recordCodexSessionBinding({
-      session_id: 'sess_alpha_001',
-      canonical_cwd: sb.outsideDir,
-      mode: 'EXEC',
-      provider_id: '  OpenAI ',
-      base_url: null,
-    }, { stateDir: sb.stateDir, lockStaleMs: 500, now: () => 1_790_000_000_000 });
-    assert.equal(rec.ok, true);
-    assert.equal(fs.existsSync(lockPath), false);
-    assert.equal(rec.binding.provider_id, 'openai');
-    assert.equal(rec.binding.base_url, '');
-    assert.equal(rec.binding.mode, 'exec');
-    if (process.platform !== 'win32') {
-      assert.equal(fs.statSync(defaultPath).mode & 0o777, 0o600);
-    }
-
-    // Win32 / Darwin case-fold verification (hermetic in-memory win32 fs + POSIX darwin real fs)
+    equal(resolveSessionBindingsPath({ stateDir: sb.stateDir }), join(sb.stateDir, 'codex-session-bindings.json')); const customPath = join(sb.root, 'custom', 'bindings.json');
+    equal(resolveSessionBindingsPath({ stateDir: sb.stateDir, sessionBindingsPath: customPath }), customPath);
+    equal(resolveSessionBindingsPath({ platform: 'win32', stateDir: 'C:\\state' }), 'C:\\state\\codex-session-bindings.json');
+    const defaultPath = resolveSessionBindingsPath({ stateDir: sb.stateDir }), lockPath = `${defaultPath}.lock`; fs.writeFileSync(lockPath, `${process.pid}:1\n`);
+    const pastSec = (Date.now() - 20_000) / 1000; fs.utimesSync(lockPath, pastSec, pastSec);
+    const rec = recordCodexSessionBinding({ session_id: 'sess_alpha_001', canonical_cwd: sb.outsideDir, mode: 'EXEC', provider_id: '  OpenAI ', base_url: null }, {
+      stateDir: sb.stateDir, lockStaleMs: 500, now: () => 1_790_000_000_000 });
+    equal(rec.ok, true); equal(fs.existsSync(lockPath), false); expectFields(rec.binding, { provider_id: 'openai', base_url: '', mode: 'exec' });
+    if (process.platform !== 'win32') { equal(fs.statSync(defaultPath).mode & 0o777, 0o600); }
     const winMem = new Map();
-    const winFs = {
-      existsSync: (p) => winMem.has(p),
-      readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
-      writeFileSync: (p, d) => winMem.set(p, String(d)),
-      renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); },
-      mkdirSync: () => {},
-      rmSync: (p) => winMem.delete(p),
-      realpathSync: { native: (p) => p },
-    };
+    const winFs = { existsSync: (p) => winMem.has(p), readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
+      writeFileSync: (p, d) => winMem.set(p, String(d)), renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); }, mkdirSync: () => {}, rmSync: (p) => winMem.delete(
+      p), realpathSync: { native: (p) => p } };
     const winOpts = { platform: 'win32', stateDir: 'C:\\state', fsImpl: winFs };
-    assert.equal(recordCodexSessionBinding({
-      session_id: 'sess_win_001',
-      canonical_cwd: 'C:\\Repos\\WorkTree-A',
-      mode: 'exec',
-      provider_id: 'SUI',
-      base_url: ' HTTPS://Relay.Example.Test/v1 ',
-    }, winOpts).ok, true);
-    const winOk = verifyCodexSessionBinding({
-      session_id: 'sess_win_001',
-      cwd: 'c:\\repos\\worktree-a\\',
-      mode: 'exec',
-      provider_id: 'sui',
-      base_url: 'https://relay.example.test/v1',
-    }, winOpts);
-    assert.equal(winOk.ok, true);
-
-    const darwinDir = path.join(sb.root, 'CaseMixDir');
-    fs.mkdirSync(darwinDir, { recursive: true });
-    assert.equal(recordCodexSessionBinding({
-      session_id: 'sess_mac_001',
-      canonical_cwd: darwinDir,
-      mode: 'exec',
-      provider_id: 'openai',
-      base_url: '',
-    }, { platform: 'darwin', sessionBindingsPath: customPath }).ok, true);
-    assert.equal(verifyCodexSessionBinding({
-      session_id: 'sess_mac_001',
-      cwd: darwinDir.toLowerCase(),
-      mode: 'exec',
-      provider_id: 'openai',
-      base_url: '',
-    }, { platform: 'darwin', sessionBindingsPath: customPath }).ok, true);
-
-    // Bound map capped at MAX_SESSION_BINDINGS (256) evicting oldest
+    equal(recordCodexSessionBinding({ session_id: 'sess_win_001', canonical_cwd: 'C:\\Repos\\WorkTree-A', mode: 'exec', provider_id: 'SUI',
+      base_url: ' HTTPS://Relay.Example.Test/v1 ' }, winOpts).ok, true);
+    const winOk = verifyCodexSessionBinding({ session_id: 'sess_win_001', cwd: 'c:\\repos\\worktree-a\\', mode: 'exec', provider_id: 'sui',
+      base_url: 'https://relay.example.test/v1' }, winOpts);
+    equal(winOk.ok, true); const darwinDir = join(sb.root, 'CaseMixDir'); ensureDir(darwinDir);
+    equal(recordCodexSessionBinding({ session_id: 'sess_mac_001', canonical_cwd: darwinDir, mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
+      sessionBindingsPath: customPath }).ok, true);
+    equal(verifyCodexSessionBinding({ session_id: 'sess_mac_001', cwd: darwinDir.toLowerCase(), mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
+      sessionBindingsPath: customPath }).ok, true);
     let tNow = 1_790_000_100_000;
     for (let i = 0; i < MAX_SESSION_BINDINGS + 5; i += 1) {
       tNow += 1000;
-      const r = recordCodexSessionBinding({
-        session_id: `sess_cap_${String(i).padStart(3, '0')}`,
-        canonical_cwd: sb.outsideDir,
-        mode: 'exec',
-        provider_id: 'openai',
-        base_url: '',
-      }, { stateDir: sb.stateDir, now: () => tNow });
-      assert.equal(r.ok, true);
+      const r = recordCodexSessionBinding({ session_id: `sess_cap_${String(i).padStart(3, '0')}`, canonical_cwd: sb.outsideDir, mode: 'exec', provider_id: 'openai', base_url: '' }, {
+        stateDir: sb.stateDir, now: () => tNow });
+      equal(r.ok, true);
     }
-    const stored = JSON.parse(fs.readFileSync(defaultPath, 'utf8'));
-    assert.equal(Object.keys(stored.sessions).length, MAX_SESSION_BINDINGS);
-    assert.equal(getCodexSessionBinding('sess_alpha_001', { stateDir: sb.stateDir }), null);
-    assert.equal(getCodexSessionBinding('sess_cap_004', { stateDir: sb.stateDir }), null);
-    assert.ok(getCodexSessionBinding('sess_cap_005', { stateDir: sb.stateDir }));
-    assert.ok(getCodexSessionBinding(`sess_cap_${MAX_SESSION_BINDINGS + 4}`, { stateDir: sb.stateDir }));
-  } finally {
-    sb.cleanup();
-  }
+    const stored = readJson(defaultPath); equal(Object.keys(stored.sessions).length, MAX_SESSION_BINDINGS);
+    equal(getCodexSessionBinding('sess_alpha_001', { stateDir: sb.stateDir }), null); equal(getCodexSessionBinding('sess_cap_004', { stateDir: sb.stateDir }), null);
+    ok(getCodexSessionBinding('sess_cap_005', { stateDir: sb.stateDir })); ok(getCodexSessionBinding(`sess_cap_${MAX_SESSION_BINDINGS + 4}`, { stateDir: sb.stateDir }));
+  } finally { sb.cleanup(); }
 });
 
-test('codex_resume session binding security: argv order, fail-closed rejections & same-session serialization', async () => {
+test('codex_resume session binding security: argv order, fail-closed rejections & same-session serialization', async (t) => {
   const sb = makeTempEnv('maga-cdx-res-sec-');
   try {
-    const { mainRepo, wtDir: wt1 } = initGitRepoWithWorktree(sb.root, 'feat/res-wt1');
-    const wt2Raw = path.join(sb.root, 'wt-feature-2');
-    gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/res-wt2', wt2Raw]);
+    const { mainRepo, wtDir: wt1 } = execRepo(t, 'feat/res-wt1'); const wt2Raw = join(sb.root, 'wt-feature-2'); gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/res-wt2', wt2Raw]);
     const wt2 = realNative(wt2Raw);
-
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({
-      codexPluginEnabled: true,
-      codexExecEnabled: true,
-      codexRelayAllowedRepos: [mainRepo],
-    }), 'utf8');
-
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n');
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [mainRepo] });
     let spawnCalls = 0;
-    const baseOpts = {
-      homeDir: sb.homeDir,
-      codexHome: sb.codexHome,
-      stateDir: sb.stateDir,
-      env: {},
-      execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
-      spawnFn: () => {
-        spawnCalls += 1;
-        return makeFakeChild(75000);
-      },
-    };
-
-    // 1. Bind a valid exec session in wt1 via runCodexExec and snapshot argv order on resume
+    const baseOpts = { ...codexOptions(sb), execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
+      spawnFn: () => { spawnCalls += 1; return makeFakeChild(75000); } };
     const boundSid = '0194f1a2-1111-7d8e-9f01-000000000001';
-    const execInit = await runCodexExec({
-      cwd: wt1, prompt: 'Init wt1', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: (_bin, args) => {
-        const c = makeFakeChild(75001);
-        setImmediate(() => {
-          c.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: boundSid })}\n`);
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'DONE', summary: 'Init', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.stdout.end();
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(execInit.ok, true);
-
-    let resumeArgv = null;
-    const okResume = await runCodexResume({
-      cwd: wt1, session_id: boundSid, prompt: 'Continue wt1', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: (_bin, args) => {
-        resumeArgv = args;
-        const c = makeFakeChild(75002);
-        setImmediate(() => {
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'DONE', summary: 'Resumed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(okResume.ok, true);
-    assert.deepEqual(resumeArgv.slice(0, 4), ['exec', '-C', wt1, '--add-dir']);
-    const resumeArgvScratch = resumeArgv[4];
-    assert.ok(typeof resumeArgvScratch === 'string' && resumeArgvScratch.length > 0 && resumeArgvScratch !== wt1);
-    assert.deepEqual(resumeArgv.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
-    assert.ok(resumeArgv.indexOf('-C') >= 0 && resumeArgv.indexOf('-C') < resumeArgv.indexOf('--add-dir') && resumeArgv.indexOf('--add-dir') < resumeArgv.indexOf('resume'));
-    assert.ok(resumeArgv.some((arg, i) => arg === '-c' && resumeArgv[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeArgvScratch)}]`));
-    assert.equal(resumeArgv.includes('--sandbox'), false);
-
-    // 2. Unknown / unbound session_id rejected without spawning
-    const unboundRes = await runCodexResume({ cwd: wt1, session_id: 'thr_unknown_999999', prompt: 'Nope' }, baseOpts);
-    assert.equal(unboundRes.ok, false);
-    assert.equal(unboundRes.code, 'session_not_bound');
-    assert.equal(spawnCalls, 0);
-
-    // 3. Cross-worktree resume rejected without spawning
-    const crossWtRes = await runCodexResume({ cwd: wt2, session_id: boundSid, prompt: 'Cross wt' }, baseOpts);
-    assert.equal(crossWtRes.ok, false);
-    assert.equal(crossWtRes.code, 'session_cwd_mismatch');
-    assert.equal(spawnCalls, 0);
-
-    // 4. Cross-mode resume (bound as 'analysis' or 'review') rejected without spawning
-    recordCodexSessionBinding({
-      session_id: 'thr_analysis_001', canonical_cwd: wt1, mode: 'analysis',
-      provider_id: 'sui', base_url: 'https://www.sui-xiang.net/v1',
-    }, { stateDir: sb.stateDir });
+    const execInit = await runCodexExec({ cwd: wt1, prompt: 'Init wt1', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_bin, args) => {
+      const c = makeFakeChild(75001);
+      setImmediate(() => {
+        startThread(c, boundSid);
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Init', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.stdout.end(); c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    equal(execInit.ok, true); let resumeArgv = null;
+    const okResume = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Continue wt1', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_bin, args) => {
+      resumeArgv = args; const c = makeFakeChild(75002);
+      setImmediate(() => {
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Resumed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    equal(okResume.ok, true); deepEqual(resumeArgv.slice(0, 4), ['exec', '-C', wt1, '--add-dir']); const resumeArgvScratch = resumeArgv[4];
+    ok(typeof resumeArgvScratch === 'string' && resumeArgvScratch.length > 0 && resumeArgvScratch !== wt1);
+    deepEqual(resumeArgv.slice(5, 8), ['resume', '-c', 'sandbox_mode="workspace-write"']);
+    ok(resumeArgv.indexOf('-C') >= 0 && resumeArgv.indexOf('-C') < resumeArgv.indexOf('--add-dir') && resumeArgv.indexOf('--add-dir') < resumeArgv.indexOf('resume'));
+    ok(resumeArgv.some((arg, i) => arg === '-c' && resumeArgv[i + 1] === `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeArgvScratch)}]`));
+    equal(resumeArgv.includes('--sandbox'), false); const unboundRes = await runCodexResume({ cwd: wt1, session_id: 'thr_unknown_999999', prompt: 'Nope' }, baseOpts);
+    expectFields(unboundRes, { ok: false, code: 'session_not_bound' }); equal(spawnCalls, 0);
+    const crossWtRes = await runCodexResume({ cwd: wt2, session_id: boundSid, prompt: 'Cross wt' }, baseOpts); expectFields(crossWtRes, { ok: false, code: 'session_cwd_mismatch' });
+    equal(spawnCalls, 0);
+    recordCodexSessionBinding({ session_id: 'thr_analysis_001', canonical_cwd: wt1, mode: 'analysis', provider_id: 'sui', base_url: 'https://www.sui-xiang.net/v1' }, {
+      stateDir: sb.stateDir });
     const crossModeRes = await runCodexResume({ cwd: wt1, session_id: 'thr_analysis_001', prompt: 'Escalate' }, baseOpts);
-    assert.equal(crossModeRes.ok, false);
-    assert.equal(crossModeRes.code, 'session_mode_mismatch');
-    assert.equal(spawnCalls, 0);
-
-    // 5. Cross-provider & cross-base_url resume rejected without spawning
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://other-relay.example/v1"\n', 'utf8');
+    expectFields(crossModeRes, { ok: false, code: 'session_mode_mismatch' }); equal(spawnCalls, 0);
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://other-relay.example/v1"\n');
     const crossBaseRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Wrong base' }, baseOpts);
-    assert.equal(crossBaseRes.ok, false);
-    assert.equal(crossBaseRes.code, 'session_provider_mismatch');
-    assert.equal(spawnCalls, 0);
-
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+    expectFields(crossBaseRes, { ok: false, code: 'session_provider_mismatch' }); equal(spawnCalls, 0);
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
     const crossProvRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Wrong provider' }, baseOpts);
-    assert.equal(crossProvRes.ok, false);
-    assert.equal(crossProvRes.code, 'session_provider_mismatch');
-    assert.equal(spawnCalls, 0);
-
-    // Restore matching config for concurrency test
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
-
-    // 6. Concurrent resume on same session_id rejected (`session_busy` even when sharing activeExecCwds), then released cleanly
-    const activeSessions = new Set();
-    const sharedCwds = new Set();
-    const sharedJobs = new Map();
-    const holdChild = makeFakeChild(75010);
-    const pFirst = runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Hold 1', owned_files: ['src/app.mjs'] }, {
-      ...baseOpts,
-      activeSessions,
-      jobRegistry: sharedJobs,
-      activeExecCwds: sharedCwds,
-      spawnFn: (_bin, args) => {
-        holdChild.outFile = args[args.indexOf('-o') + 1];
-        return holdChild;
-      },
-    });
-    assert.equal(activeSessions.has(boundSid), true);
-    const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent', owned_files: ['src/app.mjs'] }, {
-      ...baseOpts,
-      activeSessions,
-      jobRegistry: sharedJobs,
-      activeExecCwds: sharedCwds,
-    });
-    assert.equal(pSecond.ok, false);
-    assert.equal(pSecond.code, 'session_busy');
-    assert.equal(spawnCalls, 0);
-
-    fs.writeFileSync(holdChild.outFile, JSON.stringify({
-      status: 'DONE', summary: 'Released', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
-    }), 'utf8');
-    holdChild.emit('close', 0, null);
-    const firstDone = await pFirst;
-    assert.equal(firstDone.ok, true);
-    assert.equal(activeSessions.has(boundSid), false);
-
-    // Unresolved kill holds activeSessions until zombie child emits close
+    expectFields(crossProvRes, { ok: false, code: 'session_provider_mismatch' }); equal(spawnCalls, 0);
+    fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n');
+    const activeSessions = new Set(), sharedCwds = new Set(), sharedJobs = new Map(), holdChild = makeFakeChild(75010);
+    const pFirst = runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Hold 1', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions, jobRegistry: sharedJobs,
+      activeExecCwds: sharedCwds, spawnFn: (_bin, args) => { holdChild.outFile = outputFile(args); return holdChild; } });
+    equal(activeSessions.has(boundSid), true);
+    const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions,
+      jobRegistry: sharedJobs, activeExecCwds: sharedCwds });
+    expectFields(pSecond, { ok: false, code: 'session_busy' }); equal(spawnCalls, 0);
+    writeJson(holdChild.outFile, { status: 'DONE', summary: 'Released', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+    holdChild.emit('close', 0, null); const firstDone = await pFirst; equal(firstDone.ok, true); equal(activeSessions.has(boundSid), false);
     const zombieResumeChild = makeFakeChild(75011);
-    const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume', owned_files: ['src/app.mjs'] }, {
-      ...baseOpts,
-      activeSessions,
-      jobRegistry: sharedJobs,
-      activeExecCwds: sharedCwds,
-      timeoutMs: 25,
-      killGraceMs: 15,
-      killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
-      spawnFn: () => zombieResumeChild,
-    });
-    assert.equal(unresRes.code, 'codex_timeout');
-    assert.equal(unresRes.cleanup_unresolved, true);
-    assert.equal(activeSessions.has(boundSid), true);
-    const duringZombie = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'While zombie', owned_files: ['src/app.mjs'] }, {
-      ...baseOpts,
-      activeSessions,
-      jobRegistry: sharedJobs,
-      activeExecCwds: sharedCwds,
-    });
-    assert.equal(duringZombie.code, 'session_busy');
-    zombieResumeChild.emit('close', 1, null);
-    assert.equal(activeSessions.has(boundSid), false);
-    assert.equal(ACTIVE_EXEC_SESSIONS.size, 0);
+    const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions,
+      jobRegistry: sharedJobs, activeExecCwds: sharedCwds, timeoutMs: 25, killGraceMs: 15, killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+      spawnFn: () => zombieResumeChild });
+    expectFields(unresRes, { code: 'codex_timeout', cleanup_unresolved: true }); equal(activeSessions.has(boundSid), true);
+    const duringZombie = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'While zombie', owned_files: ['src/app.mjs'] }, { ...baseOpts, activeSessions,
+      jobRegistry: sharedJobs, activeExecCwds: sharedCwds });
+    equal(duringZombie.code, 'session_busy'); zombieResumeChild.emit('close', 1, null); equal(activeSessions.has(boundSid), false); equal(ACTIVE_EXEC_SESSIONS.size, 0);
+    const unwritableBindingDir = join(sb.root, 'binding-as-dir'); ensureDir(unwritableBindingDir);
+    const warnRes = await runCodexExec({ cwd: wt1, prompt: 'Unwritable binding path', owned_files: ['src/app.mjs'] }, { ...baseOpts, sessionBindingsPath: unwritableBindingDir,
+      spawnFn: (_bin, args) => {
+      const outFile = outputFile(args), child = makeFakeChild(75012);
+      queueMicrotask(() => {
+        child.stdout.emit('data', `${JSON.stringify({ type: 'thread.started', thread_id: 'sess-unwritable-12345' })}\n`);
+        writeJson(outFile, { status: 'DONE', summary: 'Edited', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        child.emit('close', 0, null);
+      });
+      return child;
+    } });
+    expectFields(warnRes, { ok: true, session_resumable: false }); match(String(warnRes.session_binding_warning || ''), /Session binding could not be persisted/);
+    equal(warnRes.risks_or_notes.some((r) => /Session binding could not be persisted/.test(r)), true);
+  } finally { sb.cleanup(); }
+});
 
-    // 7. Binding persistence failure surfaces session_resumable: false + warning instead of silent swallow
-    const unwritableBindingDir = path.join(sb.root, 'binding-as-dir');
-    fs.mkdirSync(unwritableBindingDir, { recursive: true });
-    const warnRes = await runCodexExec(
-      { cwd: wt1, prompt: 'Unwritable binding path', owned_files: ['src/app.mjs'] },
-      {
-        ...baseOpts,
-        sessionBindingsPath: unwritableBindingDir,
-        spawnFn: (_bin, args) => {
-          const outFile = args[args.indexOf('-o') + 1];
-          const child = makeFakeChild(75012);
-          queueMicrotask(() => {
-            child.stdout.emit('data', `${JSON.stringify({ type: 'thread.started', thread_id: 'sess-unwritable-12345' })}\n`);
-            fs.writeFileSync(outFile, JSON.stringify({
-              status: 'DONE', summary: 'Edited', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
-            }), 'utf8');
-            child.emit('close', 0, null);
-          });
-          return child;
-        },
-      }
-    );
-    assert.equal(warnRes.ok, true);
-    assert.equal(warnRes.session_resumable, false);
-    assert.match(String(warnRes.session_binding_warning || ''), /Session binding could not be persisted/);
-    assert.equal(warnRes.risks_or_notes.some((r) => /Session binding could not be persisted/.test(r)), true);
-  } finally {
-    sb.cleanup();
+test('codex_resume required owned_files & exit classification (quota exhaustion, retry_hint, redaction & timeout precedence)', async (t) => {
+  const resumeSchema = MCP_TOOLS.find((t) => t.name === 'codex_resume')?.inputSchema; ok(resumeSchema); ok(resumeSchema.required.includes('owned_files'));
+  equal(resumeSchema.properties.owned_files.minItems, 1); const sb = makeTempEnv('maga-cdx-res-own-');
+  try {
+    const { mainRepo, wtDir } = execRepo(t, 'feat/res-own'); fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
+    writeJson(join(sb.stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [mainRepo] });
+    const boundSid = '0194f1a2-2222-7d8e-9f01-000000000002';
+    recordCodexSessionBinding({ session_id: boundSid, canonical_cwd: wtDir, mode: 'exec', provider_id: 'openai', base_url: '' }, { stateDir: sb.stateDir });
+    let spawnCount = 0;
+    const baseOpts = { ...codexOptions(sb), execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
+      spawnFn: () => { spawnCount += 1; return makeFakeChild(76000); } };
+    const omitted = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'No owned' }, baseOpts);
+    expectFields(omitted, { ok: false, code: 'codex_owned_files_required', error: 'codex_owned_files_required' });
+    const empty = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Empty owned', owned_files: [] }, baseOpts);
+    expectFields(empty, { ok: false, code: 'codex_owned_files_required' });
+    const outside = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Escape', owned_files: ['../escape.mjs'] }, baseOpts);
+    expectFields(outside, { ok: false, code: 'file_outside_cwd' }); equal(spawnCount, 0);
+    const validRes = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Edit app', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_b, args) => {
+      const c = makeFakeChild(76001);
+      setImmediate(() => {
+        fs.writeFileSync(join(wtDir, 'src', 'app.mjs'), 'export const v = 42;\n');
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Edited app', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    expectFields(validRes, { ok: true, changed_files: ['src/app.mjs'], out_of_scope_files: [], protected_path_violations: [], scope_clean: true, needs_audit: false });
+    const protRes = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Touch protected', owned_files: ['src/app.mjs', 'AGENTS.md'] }, { ...baseOpts,
+      spawnFn: (_b, args) => {
+      const c = makeFakeChild(76002);
+      setImmediate(() => {
+        fs.writeFileSync(join(wtDir, 'AGENTS.md'), '# Modified during resume\n');
+        writeJson(outputFile(args), { status: 'DONE', summary: 'Touched AGENTS', files_modified: ['AGENTS.md'], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    expectFields(protRes, { ok: true, out_of_scope_files: [], protected_path_violations: ['AGENTS.md'], scope_clean: false, needs_audit: true });
+    gitIn(wtDir, ['restore', '--', 'AGENTS.md']);
+    const noDeltaRes = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Verify only', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: (_b, args) => {
+      const c = makeFakeChild(76003);
+      setImmediate(() => {
+        writeJson(outputFile(args), { status: 'DONE', summary: 'No changes needed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+        c.emit('close', 0, null);
+      });
+      return c;
+    } });
+    expectFields(noDeltaRes, { ok: true, changed_files: [], scope_clean: true, needs_audit: false }); const fakeSecret = ['sk', 'proj', 'EXEC_QUOTA_SECRET_999'].join('-');
+    const execQuota = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: () => {
+      const c = makeFakeChild(76004);
+      setImmediate(() => {
+        fs.writeFileSync(join(wtDir, 'src', 'other.mjs'), 'export const o = 55;\n'); c.stderr.write(`HTTP 429 Too Many Requests (${fakeSecret}); try again in 15 minutes\n`);
+        c.stdout.end(); c.emit('close', 1, null);
+      });
+      return c;
+    } });
+    expectFields(execQuota, { ok: false, error: 'codex_quota_exhausted', code: 'codex_quota_exhausted' }); match(String(execQuota.retry_hint || ''), /try again in 15 minutes/i);
+    equal(JSON.stringify(execQuota).includes(fakeSecret), false); expectFields(execQuota, { out_of_scope_files: ['src/other.mjs'], needs_audit: true });
+    gitIn(wtDir, ['restore', '--', 'src/other.mjs']);
+    const resumeQuota = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Quota via JSONL', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: () => {
+      const c = makeFakeChild(76005);
+      setImmediate(() => {
+        c.stdout.write(`${JSON.stringify({ type: 'error', message: `Usage limit exceeded for Bearer ${fakeSecret}; try again in 8 minutes` })}\n`);
+        c.stdout.end(); c.emit('close', 1, null);
+      });
+      return c;
+    } });
+    expectFields(resumeQuota, { ok: false, error: 'codex_quota_exhausted' }); match(String(resumeQuota.retry_hint || ''), /try again in 8 minutes/i);
+    equal(JSON.stringify(resumeQuota).includes(fakeSecret), false); equal(resumeQuota.scope_clean, true);
+    const ordinaryFail = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Ordinary fail', owned_files: ['src/app.mjs'] }, { ...baseOpts, spawnFn: () => {
+      const c = makeFakeChild(76006); setImmediate(() => { c.stderr.write('syntax error in script\n'); c.emit('close', 2, null); });
+      return c;
+    } });
+    expectFields(ordinaryFail, { ok: false, error: 'codex_exec_failed', retry_hint: undefined });
+    const timeoutBeatsQuota = await runCodexExec({ cwd: wtDir, prompt: 'Timeout with 429', owned_files: ['src/app.mjs'] }, { ...baseOpts, timeoutMs: 25, killGraceMs: 15,
+      killFn: () => {}, spawnFn: () => { const c = makeFakeChild(76007); c.stderr.write('HTTP 429 rate limit exceeded\n'); return c; } });
+    expectFields(timeoutBeatsQuota, { ok: false, error: 'codex_timeout' });
+  } finally { sb.cleanup(); }
+});
+
+test('codex_exec & codex_resume isolate canonical scratchDir, pre-wire TMPDIR/TEMP/TMP/NODE_DISABLE_COMPILE_CACHE/CLT PATH, and defer cleanup on unresolved kill', async (t) => {
+  const sb = routingEnv('codex-w4a1-'); t.after(sb.cleanup); const { wtDir } = fixtureWorktree(t, { branch: 'feat/w4a1', files: { 'src/app.mjs': 'export const v = 1;\n' } });
+  fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n'); writeJson(sb.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true });
+  let tmpBaseForTest = sb.tmpReal; const tmpLink = join(sb.root, 'tmp-link');
+  try { fs.symlinkSync(sb.tmpReal, tmpLink, 'dir'); tmpBaseForTest = tmpLink; } catch {}
+  const cltGitPath = '/Library/Developer/CommandLineTools/usr/bin/git'; const darwinFsMod = { ...fs, existsSync: (p) => (p === cltGitPath ? true : fs.existsSync(p)) };
+  const baseExecFileSync = (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' });
+  const boundSid = '0194f1a2-4a01-7d8e-9f01-23456789abcd'; let execArgs = null; let execSpawnOpts = null; let execOutPath = null; let execScratchDir = null;
+  let scratchExistedDuringSpawn = false; let scratchCanonicalDuringSpawn = null;
+  const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Update app.mjs', owned_files: ['src/app.mjs'] }, { ...codexPaths(sb), tmpBaseDir: tmpBaseForTest, platform: 'darwin',
+    fsMod: darwinFsMod, env: { PATH: '/usr/local/bin:/usr/bin:/bin' }, execFileSyncFn: baseExecFileSync, spawnFn: (_bin, args, spawnOpts) => {
+    execArgs = args; execSpawnOpts = spawnOpts; execOutPath = outputFile(args); const addDirIdx = args.indexOf('--add-dir');
+    execScratchDir = addDirIdx >= 0 ? args[addDirIdx + 1] : null; scratchExistedDuringSpawn = Boolean(execScratchDir && fs.existsSync(execScratchDir));
+    scratchCanonicalDuringSpawn = scratchExistedDuringSpawn ? realNative(execScratchDir) : null; const child = makeFakeChild(79101);
+    setImmediate(() => {
+      startThread(child, boundSid);
+      writeJson(execOutPath, { status: 'DONE', summary: 'Updated app.mjs', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      child.stdout.end(); child.emit('close', 0, null);
+    });
+    return child;
+  } });
+  equal(execRes.ok, true); ok(execArgs.includes('--add-dir')); ok(typeof execScratchDir === 'string' && execScratchDir.length > 0); equal(scratchExistedDuringSpawn, true);
+  equal(scratchCanonicalDuringSpawn, execScratchDir); equal(isInsideDir(execScratchDir, wtDir), false); notEqual(path.dirname(execOutPath), execScratchDir);
+  equal(isInsideDir(execOutPath, execScratchDir), false); equal(execSpawnOpts.env.TMPDIR, execScratchDir); equal(execSpawnOpts.env.NODE_DISABLE_COMPILE_CACHE, '1');
+  equal(String(execSpawnOpts.env.PATH || '').startsWith('/Library/Developer/CommandLineTools/usr/bin:'), true); equal(fs.existsSync(path.dirname(execOutPath)), false);
+  equal(fs.existsSync(execScratchDir), false); let winArgs = null; let winSpawnOpts = null; let winScratchDir = null;
+  const winRes = await runCodexExec({ cwd: wtDir, prompt: 'Win32 env check', owned_files: ['src/app.mjs'], ephemeral: true }, { ...codexPaths(sb), tmpBaseDir: sb.tmpReal,
+    platform: 'win32', env: { PATH: 'C:\\Windows\\System32' }, execFileSyncFn: baseExecFileSync, spawnFn: (_bin, args, spawnOpts) => {
+    winArgs = args; winSpawnOpts = spawnOpts; const addDirIdx = args.indexOf('--add-dir'); winScratchDir = addDirIdx >= 0 ? args[addDirIdx + 1] : null;
+    const outPath = outputFile(args), child = makeFakeChild(79102);
+    setImmediate(() => {
+      writeJson(outPath, { status: 'DONE', summary: 'Win32 ok', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      child.emit('close', 0, null);
+    });
+    return child;
+  } });
+  equal(winRes.ok, true); ok(winArgs.includes('--add-dir')); ok(typeof winScratchDir === 'string' && winScratchDir.length > 0); equal(winSpawnOpts.env.TEMP, winScratchDir);
+  equal(winSpawnOpts.env.TMP, winScratchDir); equal(winSpawnOpts.env.NODE_DISABLE_COMPILE_CACHE, '1'); let resumeArgs = null; let resumeSpawnOpts = null; let resumeOutPath = null;
+  let resumeScratchDir = null;
+  const resumeRes = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Continue edit', owned_files: ['src/app.mjs'] }, { ...codexPaths(sb), tmpBaseDir: tmpBaseForTest,
+    platform: 'darwin', fsMod: darwinFsMod, env: { PATH: '/usr/local/bin:/usr/bin:/bin' }, execFileSyncFn: baseExecFileSync, spawnFn: (_bin, args, spawnOpts) => {
+    resumeArgs = args; resumeSpawnOpts = spawnOpts; resumeOutPath = outputFile(args); const addDirIdx = args.indexOf('--add-dir');
+    resumeScratchDir = addDirIdx >= 0 ? args[addDirIdx + 1] : null; const child = makeFakeChild(79103);
+    setImmediate(() => {
+      writeJson(resumeOutPath, { status: 'DONE', summary: 'Resumed ok', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+      child.emit('close', 0, null);
+    });
+    return child;
+  } });
+  equal(resumeRes.ok, true);
+  const cIdx = resumeArgs.indexOf('-C'), addDirIdx = resumeArgs.indexOf('--add-dir'), resumeIdx = resumeArgs.indexOf('resume');
+  ok(cIdx >= 0 && resumeArgs[cIdx + 1] === wtDir); ok(addDirIdx >= 0 && typeof resumeScratchDir === 'string' && resumeScratchDir.length > 0);
+  ok(resumeIdx > cIdx && resumeIdx > addDirIdx); ok(cIdx < addDirIdx); deepEqual(resumeArgs.slice(resumeIdx, resumeIdx + 3), ['resume', '-c', 'sandbox_mode="workspace-write"']);
+  const expectedWritableRoot = `sandbox_workspace_write.writable_roots=[${JSON.stringify(resumeScratchDir)}]`;
+  ok(resumeArgs.some((arg, i) => arg === '-c' && resumeArgs[i + 1] === expectedWritableRoot), `resume must pass -c ${expectedWritableRoot}`);
+  equal(resumeArgs.includes('--sandbox'), false); equal(resumeSpawnOpts.env.TMPDIR, resumeScratchDir); equal(resumeSpawnOpts.env.NODE_DISABLE_COMPILE_CACHE, '1');
+  equal(fs.existsSync(path.dirname(resumeOutPath)), false); const zombieChild = makeFakeChild(79104), unresReg = new Map(), unresCwds = new Set(); let zombieTmpDir = null;
+  let zombieScratchDir = null;
+  const unresRes = await runCodexExec({ cwd: wtDir, prompt: 'Unresolved timeout', owned_files: ['src/app.mjs'] }, { ...codexPaths(sb), tmpBaseDir: sb.tmpReal, platform: 'darwin',
+    env: {}, timeoutMs: 25, killGraceMs: 15, jobRegistry: unresReg, activeExecCwds: unresCwds, execFileSyncFn: baseExecFileSync, killFn: () => { const err = new Error('EPERM');
+  err.code = 'EPERM'; throw err; }, spawnFn: (_bin, args) => {
+    zombieTmpDir = path.dirname(outputFile(args)); const idx = args.indexOf('--add-dir'); zombieScratchDir = idx >= 0 ? args[idx + 1] : null;
+    return zombieChild;
+  } });
+  expectFields(unresRes, { code: 'codex_timeout', cleanup_unresolved: true }); ok(zombieTmpDir); equal(fs.existsSync(zombieTmpDir), true);
+  if (zombieScratchDir) { equal(fs.existsSync(zombieScratchDir), true); }
+  zombieChild.emit('close', null, 'SIGKILL'); equal(fs.existsSync(zombieTmpDir), false); equal(unresCwds.size, 0); equal(unresReg.size, 0);
+});
+
+test('buildCodexExecPrompt allows scratchDir writes, enforces batched reads, single targeted verification, core/shared build:hooks carve-out & AC-to-test map', () => {
+  const promptCore = buildCodexExecPrompt('Implement feature', ['core/shared/foo.mjs'], { scratchDir: '/tmp/scratch-xyz' });
+  ok(promptCore.includes('/tmp/scratch-xyz'));
+  for (const pattern of [/TMPDIR/, /(?:temp(?:orary)?|scratch)[^\n]*\/tmp\/scratch-xyz|\/tmp\/scratch-xyz[^\n]*(?:temp(?:orary)?|scratch)/i,
+    /(?:never|forbid|no other|outside)[^\n]*outside the worktree/i, /batch[^\n]*(?:read|inspect|file)[^\n]*(?:1|one|single)\s+(?:command|shell|call)|(?:1|one|single)\s+(?:command|shell)[^\n]*(?:batch|initial)[^\n]*read/i,
+    /(?:skip|do not|don't|avoid)[^\n]*(?:pre-edit|before editing|redundant)[^\n]*(?:red|test|re-?run)|already confirmed red/i,
+    /(?:1|one|single)[^\n]*targeted[^\n]*(?:verif|test)|targeted[^\n]*(?:verif|test)[^\n]*(?:once|1\s+command)/i]) match(promptCore, pattern);
+  for (const pattern of [/stop[^\n]*(?:once|when)\s+green|green[^\n]*stop/i, /PARTIAL/, /AC\b[^\n]*(?:test|pass|map)|map[^\n]*AC[^\n]*test/i, /verification/i, /npm run build:hooks/,
+    /core\/shared\//]) match(promptCore, pattern);
+  const promptDaemon = buildCodexExecPrompt('Implement feature', ['core/daemon/services/foo.mjs'], { isResume: true, sessionId: 'sid-1', scratchDir: '/tmp/scratch-abc' });
+  ok(promptDaemon.includes('sid-1')); ok(promptDaemon.includes('/tmp/scratch-abc')); equal(promptDaemon.includes('/tmp/scratch-xyz'), false);
+  if (/build:hooks/.test(promptDaemon)) {
+    match(promptDaemon, /(?:only if|when|if)[^\n]*core\/shared\/[^\n]*build:hooks|build:hooks[^\n]*(?:only if|when|if)[^\n]*core\/shared\//i);
   }
 });
 
-test('codex_resume required owned_files & exit classification (quota exhaustion, retry_hint, redaction & timeout precedence)', async () => {
-  const resumeSchema = MCP_TOOLS.find((t) => t.name === 'codex_resume')?.inputSchema;
-  assert.ok(resumeSchema);
-  assert.ok(resumeSchema.required.includes('owned_files'));
-  assert.equal(resumeSchema.properties.owned_files.minItems, 1);
+test('codex_status reports content-fingerprint server_freshness (immune to mtime-only plugin-sync rewrites, detects actual byte drift)', async (t) => {
+  const sb = routingEnv('codex-w4a3-'); t.after(sb.cleanup); fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
+  writeJson(sb.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true }); const mcpDir = join(sb.root, 'mcp-under-test'), libDir = join(mcpDir, 'lib'); ensureDir(libDir);
+  const serverFile = join(mcpDir, 'codex-mcp-server.mjs'), execFile = join(libDir, 'codex-exec.mjs');
+  const initialServerContent = 'export const serverVersion = 1;\n', initialExecContent = 'export const execVersion = 1;\n'; fs.writeFileSync(serverFile, initialServerContent);
+  fs.writeFileSync(execFile, initialExecContent); const input = new PassThrough(), output = new PassThrough(), pending = new Map(); let buf = '';
+  output.on('data', (chunk) => {
+    buf += chunk.toString('utf8'); const lines = buf.split('\n'); buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line), resolver = pending.get(msg.id);
+      if (resolver) { pending.delete(msg.id); resolver(msg); }
+    }
+  });
+  const server = createMcpServer({ input, output, mcpDir, ...codexPaths(sb), jobRegistry: new Map(), skipStartupReap: true, env: {}, execFileSyncFn: (cmd, args) => {
+    if (cmd === 'codex' && args[0] === '--version') return 'codex-cli 0.174.0\n';
+    if (cmd === 'codex' && args[0] === 'login') return 'Logged in\n';
+    return execFileSync(cmd, args, { encoding: 'utf8' });
+  } });
+  t.after(async () => { input.end(); await server.shutdown('test_end'); await server.waitIdle(); });
+  const callStatus = (id) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for MCP response ${id}`)), 3000); pending.set(id, (msg) => { clearTimeout(timer);
+    resolve(JSON.parse(msg.result.content[0].text)); });
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'codex_status', arguments: {} } })}\n`);
+  });
+  const statusFresh = await callStatus(1); equal(statusFresh.ok, true); const f1 = statusFresh.server_freshness; ok(f1 && typeof f1 === 'object');
+  ok(typeof f1.server_started_at === 'string' && !Number.isNaN(Date.parse(f1.server_started_at))); match(String(f1.startup_fingerprint || ''), /^[0-9a-f]{64}$/);
+  match(String(f1.disk_fingerprint || ''), /^[0-9a-f]{64}$/); equal(f1.startup_fingerprint, f1.disk_fingerprint); expectFields(f1, { stale_mcp_server: false, status: 'fresh' });
+  fs.writeFileSync(execFile, initialExecContent); const bumpedTime = new Date(Date.now() + 10_000); fs.utimesSync(execFile, bumpedTime, bumpedTime);
+  const statusSameBytes = await callStatus(2); const f2 = statusSameBytes.server_freshness; expectFields(f2, { stale_mcp_server: false, status: 'fresh' });
+  equal(f2.startup_fingerprint, f1.startup_fingerprint); equal(f2.disk_fingerprint, f1.startup_fingerprint); fs.writeFileSync(execFile, 'export const execVersion = 2;\n');
+  const statusMutated = await callStatus(3); const f3 = statusMutated.server_freshness; expectFields(f3, { stale_mcp_server: true, status: 'stale' });
+  equal(f3.startup_fingerprint, f1.startup_fingerprint); match(String(f3.disk_fingerprint || ''), /^[0-9a-f]{64}$/); notEqual(f3.startup_fingerprint, f3.disk_fingerprint);
+  ok(typeof f3.advice === 'string' && f3.advice.trim().length > 0); match(f3.advice, /(?:reconnect|restart)[^\n]*mcp|mcp[^\n]*(?:reconnect|restart)/i);
+});
 
-  const sb = makeTempEnv('maga-cdx-res-own-');
+test('runCodexExec persists git_common_dir & changed_file_hashes; detectCodexAuthoredOverlap tracks merged child worktrees after removal while isolating unmerged siblings',
+  async (t) => {
+  const sb = routingEnv('codex-w4b1-'); t.after(sb.cleanup); fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
+  writeJson(sb.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true }); const mainDirRaw = join(sb.root, 'main-repo'), wtParentRaw = join(sb.root, 'wt-parent');
+  const wtChildRaw = join(sb.root, 'wt-child'), wtUnrelatedRaw = join(sb.root, 'wt-unrelated'); const wtSquashRaw = join(sb.root, 'wt-squash'); ensureDir(join(mainDirRaw, 'core'));
+  ensureDir(join(mainDirRaw, 'ui')); gitIn(mainDirRaw, ['init', '-b', 'main']); fs.writeFileSync(join(mainDirRaw, 'core', 'auth.mjs'), 'export const auth = 1;\n');
+  fs.writeFileSync(join(mainDirRaw, 'ui', 'panel.mjs'), 'export const panel = 1;\n'); gitIn(mainDirRaw, ['add', '.']); gitIn(mainDirRaw, ['commit', '-m', 'init']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/dual-parent', wtParentRaw, 'main']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/dual-codex', wtChildRaw, 'feat/dual-parent']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/unrelated-sibling', wtUnrelatedRaw, 'main']);
+  const mainDir = realNative(mainDirRaw), wtParent = realNative(wtParentRaw), wtChild = realNative(wtChildRaw);
+  const wtUnrelated = realNative(wtUnrelatedRaw), expectedCommonDir = realNative(join(mainDir, '.git')); const now = Date.parse('2026-12-14T05:00:00.000Z');
+  const codexAuthBody = 'export const auth = 2;\nexport function verifySession(tok) { return tok.length > 0; }\n';
+  const childRun = await runCodexExec({ cwd: wtChild, prompt: 'Update core/auth.mjs', owned_files: ['core/auth.mjs'], ephemeral: true }, { ...codexPaths(sb), tmpBaseDir: sb.tmpReal,
+    env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' }, now: () => now, ...makeFakeExecRunner({ writeFiles: { 'core/auth.mjs': codexAuthBody }, pid: 79411 }) });
+  equal(childRun.ok, true); ok(childRun.changed_files.includes('core/auth.mjs'));
+  const telemetryLines = fs.readFileSync(join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
+  equal(telemetryLines.length, 1); const childReceipt = JSON.parse(telemetryLines[0]), expectedAuthHash = sha256HexFile(join(wtChild, 'core', 'auth.mjs'));
+  equal(childReceipt.git_common_dir, expectedCommonDir); ok(childReceipt.changed_file_hashes && typeof childReceipt.changed_file_hashes === 'object');
+  equal(childReceipt.changed_file_hashes['core/auth.mjs'], expectedAuthHash); gitIn(wtChild, ['add', 'core/auth.mjs']); gitIn(wtChild, ['commit', '-m', 'feat: codex auth logic']);
+  fs.writeFileSync(join(wtUnrelated, 'core', 'auth.mjs'), 'export const auth = 999;\n// unrelated sibling edit\n');
+  const unrelatedOverlap = detectCodexAuthoredOverlap({ stateDir: sb.stateDir, gitRoot: wtUnrelated, changedRelPaths: ['core/auth.mjs'], now: now + 1_000 });
+  equal(unrelatedOverlap.matched, false);
+  const preMergeParentOverlap = detectCodexAuthoredOverlap({ stateDir: sb.stateDir, gitRoot: wtParent, changedRelPaths: ['core/auth.mjs'], now: now + 1_000 });
+  equal(preMergeParentOverlap.matched, false); gitIn(wtParent, ['merge', '--no-ff', 'feat/dual-codex', '-m', "Merge branch 'feat/dual-codex'"]);
+  gitIn(mainDir, ['worktree', 'remove', '--force', wtChild]); equal(fs.existsSync(wtChild), false);
+  const mergedOverlap = detectCodexAuthoredOverlap({ stateDir: sb.stateDir, gitRoot: wtParent, changedRelPaths: ['core/auth.mjs'], now: now + 2_000 });
+  equal(mergedOverlap.matched, true); ok(mergedOverlap.matchedFiles.includes('core/auth.mjs')); ok(mergedOverlap.jobIds.includes(childRun.job_id));
+  fs.appendFileSync(join(wtParent, 'core', 'auth.mjs'), '// parent post-merge tweak\n', 'utf8'); notEqual(sha256HexFile(join(wtParent, 'core', 'auth.mjs')), expectedAuthHash);
+  const tweakedOverlap = detectCodexAuthoredOverlap({ stateDir: sb.stateDir, gitRoot: wtParent, changedRelPaths: ['core/auth.mjs'], now: now + 3_000 });
+  equal(tweakedOverlap.matched, true); ok(tweakedOverlap.matchedFiles.includes('core/auth.mjs')); ok(tweakedOverlap.jobIds.includes(childRun.job_id));
+  gitIn(mainDir, ['worktree', 'add', '-b', 'feat/dual-squash', wtSquashRaw, 'feat/dual-parent']);
+  const wtSquash = realNative(wtSquashRaw), squashBody = 'export const squashToken = "codex-squash-exact-v1";\n';
+  const squashRun = await runCodexExec({ cwd: wtSquash, prompt: 'Add core/squash.mjs', owned_files: ['core/squash.mjs'], ephemeral: true }, { ...codexPaths(sb),
+    tmpBaseDir: sb.tmpReal, env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' }, now: () => now + 3_500, ...makeFakeExecRunner({ writeFiles: {
+    'core/squash.mjs': squashBody }, pid: 79412 }) });
+  equal(squashRun.ok, true); ok(squashRun.changed_files.includes('core/squash.mjs')); gitIn(wtSquash, ['add', 'core/squash.mjs']);
+  gitIn(wtSquash, ['commit', '-m', 'feat: codex squash candidate']); fs.writeFileSync(join(wtParent, 'core', 'squash.mjs'), fs.readFileSync(join(wtSquash, 'core', 'squash.mjs')));
+  gitIn(mainDir, ['worktree', 'remove', '--force', wtSquash]); equal(fs.existsSync(wtSquash), false);
+  const squashOverlap = detectCodexAuthoredOverlap({ stateDir: sb.stateDir, gitRoot: wtParent, changedRelPaths: ['core/squash.mjs'], now: now + 4_000 });
+  equal(squashOverlap.matched, true); ok(squashOverlap.matchedFiles.includes('core/squash.mjs')); ok(squashOverlap.jobIds.includes(squashRun.job_id));
+});
+
+test('Merged child exec changes determine reviewer and quota in preflight, overview and both clients', async (t) => {
+  const sb = routingEnv('codex-w4b2-'); t.after(sb.cleanup); const pluginsDir = join(sb.root, 'plugins'); ensureDir(pluginsDir);
+  fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
+  const now = Date.parse('2026-12-14T05:30:00.000Z'), cid = '22222222-4b02-4333-8444-555555555555';
+  writeJson(sb.prefsFile, { schemaVersion: 3, codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20,
+    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true } });
+  writeJson(sb.quotaStateFile, { schema: 1, updatedAt: now - 10_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 }, gemini: { fiveHourRemainingPct: 74,
+    weeklyRemainingPct: 69 }, codex: { fiveHourRemainingPct: 92, weeklyRemainingPct: 91 } });
+  const mainDirRaw = join(sb.root, 'main-seam'), wtParentRaw = join(sb.root, 'wt-seam-parent'); const wtChildRaw = join(sb.root, 'wt-seam-codex');
+  ensureDir(join(mainDirRaw, 'core', 'daemon')); ensureDir(join(mainDirRaw, 'ui')); gitIn(mainDirRaw, ['init', '-b', 'main']);
+  fs.writeFileSync(join(mainDirRaw, 'core', 'daemon', 'seam.mjs'), 'export const seam = 1;\n'); fs.writeFileSync(join(mainDirRaw, 'ui', 'seam.mjs'), 'export const uiSeam = 1;\n');
+  gitIn(mainDirRaw, ['add', '.']); gitIn(mainDirRaw, ['commit', '-m', 'init']); gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/seam-parent', wtParentRaw, 'main']);
+  gitIn(mainDirRaw, ['worktree', 'add', '-b', 'feat/seam-codex', wtChildRaw, 'feat/seam-parent']);
+  const mainDir = realNative(mainDirRaw), wtParent = realNative(wtParentRaw), wtChild = realNative(wtChildRaw);
+  const seamExec = await runCodexExec({ cwd: wtChild, prompt: 'Implement core/daemon/seam.mjs', owned_files: ['core/daemon/seam.mjs'], ephemeral: true }, { ...codexPaths(sb),
+    tmpBaseDir: sb.tmpReal, env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' }, now: () => now, ...makeFakeExecRunner({ writeFiles: {
+    'core/daemon/seam.mjs': 'export const seam = 2;\nexport const dualLane = true;\n' }, pid: 79421 }) });
+  equal(seamExec.ok, true); ok(seamExec.changed_files.includes('core/daemon/seam.mjs')); fs.writeFileSync(join(wtParent, 'ui', 'seam.mjs'), 'export const uiSeam = 2;\n');
+  const envOpts = { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir, pluginDataDir: sb.pluginDataDir, studioPrefsFile: sb.prefsFile,
+    quotaStateFile: sb.quotaStateFile, now: now + 2_000 };
+  evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: wtParent, modelName: 'Gemini 4 Neon (XHigh)', toolCall: { name: 'edit_file', args: { Path: join(
+    wtParent, 'ui', 'seam.mjs') } } }, envOpts);
+  evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: wtParent, modelName: 'Gemini 4 Neon (XHigh)', toolCall: { name: 'codex_exec', args: { cwd: wtChild } },
+    toolResult: { output: { ok: true, worktree_root: wtChild, changed_files: ['core/daemon/seam.mjs'] } } }, envOpts);
+  gitIn(wtParent, ['add', 'ui/seam.mjs']); gitIn(wtParent, ['commit', '-m', 'feat: gemini ui seam']); gitIn(wtChild, ['add', 'core/daemon/seam.mjs']);
+  gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']); gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
+  equal(fs.existsSync(wtChild), true);
+  const preRes = evaluatePreflight({ kind: 'risk', files: 'core/daemon/seam.mjs,ui/seam.mjs', cid, cwd: wtParent, model: 'gemini-4-neon-xhigh' }, envOpts);
+  expectFields(preRes, { action: 'propose', reviewerModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true });
+  ok(Array.isArray(preRes.codexAuthoredFiles) && preRes.codexAuthoredFiles.includes('core/daemon/seam.mjs')); equal(preRes.quotaPool, 'gemini');
+  const propFilePath = join(sb.proposalsDir, `${cid}.json`); equal(fs.existsSync(propFilePath), true); const writtenProp = readJson(propFilePath);
+  equal(realNative(writtenProp.worktreeRoot), wtParent);
+  const briefRes = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', dirPath: wtParent }, { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir,
+    proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile, pluginsDir, allowAnyDir: true, now: now + 2_500 });
+  expectFields(briefRes, { ok: true, reviewerModel: 'carbon' }); ok(briefRes.swarmPrompt.includes(wtParent)); equal(briefRes.swarmPrompt.includes(wtChild), false);
+  const daemonOpts = { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile,
+    pluginsDir, now: now + 3_000 };
+  const overview = await collectStudioOverview({ cascadeId: cid }, { authorizedDirs: [], nativeProjectsDir: join(sb.root, 'native-projects'), convWtDir: join(sb.root, 'conv-wt'),
+    conversationsDir: sb.conversationsDir, studioPrefsFile: sb.prefsFile, collectUsageStatsAsync: async () => ({ days: [] }), quotaOpts: { quotaStateFile: sb.quotaStateFile },
+    opusOpts: daemonOpts, getAutoCompactStatus: () => ({ pluginInstalled: false, request: null }), getAnchorsStatus: () => ({ pluginInstalled: false, compactionCount: 0,
+    handoffRecommended: false, proposals: [] }), parseConversationMetrics: () => ({ hasData: false }), now: now + 3_000 });
+  const bridgeProp = overview.activeCascade?.opusGate?.proposal; ok(bridgeProp);
+  expectFields(bridgeProp, { reviewerModel: 'carbon', effectiveModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true });
+  ok(bridgeProp.codexAuthoredFiles.includes('core/daemon/seam.mjs')); expectFields(bridgeProp, { quotaPool: 'gemini', gemini5hPct: 74, geminiWeeklyPct: 69 });
+  const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', { url: 'https://remote.example.test/' });
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document]; globalThis.window = dom.window; globalThis.document = dom.window.document;
   try {
-    const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root, 'feat/res-own');
-    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({
-      codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [mainRepo],
-    }), 'utf8');
+    const host = dom.window.document.getElementById('opus'), picked = [];
+    renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: bridgeProp }, canWrite: true, online: true, studioPrefs: overview.studioPrefs, quota: overview.quota,
+      onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
+    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
+    match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/); match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
+    doesNotMatch(host.querySelector('.rc-opus-alt-btn').textContent, /Codex/); host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
+    deepEqual(picked, ['carbon', 'opus']);
+  } finally { globalThis.window = prevWin; globalThis.document = prevDoc; dom.window.close(); }
+  const desktopVm = resolveAutonomyPillViewModel({ cid, isZh: true, prefs: overview.studioPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: overview.quota,
+    proposal: bridgeProp } });
+  expectFields(desktopVm, { state: 'review', tone: 'review', reviewerModel: 'carbon', reviewerLabel: 'Carbon', alternateReviewerModel: 'opus', quotaPool: 'gemini' });
+  equal(desktopVm.quotaBlocked, false); match(desktopVm.quotaText, /Gemini 5h 74%.*69%/);
+});
 
-    const boundSid = '0194f1a2-2222-7d8e-9f01-000000000002';
-    recordCodexSessionBinding({
-      session_id: boundSid, canonical_cwd: wtDir, mode: 'exec', provider_id: 'openai', base_url: '',
-    }, { stateDir: sb.stateDir });
+test('Desktop RPC registry contract parity includes codex.mcpJobs.{list,steer,interrupt,openTui}', async () => {
+  assert.doesNotThrow(() => assertContractParity()); const listRes = await dispatchRpc({ reqId: 'rpc-1', action: 'codex.mcpJobs.list', payload: {} });
+  equal(listRes.result?.ok, true);
+  for (const [input, expected] of [['codex.mcpJobs.steer', true], ['codex.mcpJobs.interrupt', true], ['codex.mcpJobs.list', false]]) equal(isWsWriteMethod(input), expected);
+});
 
-    let spawnCount = 0;
-    const baseOpts = {
-      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
-      execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
-      spawnFn: () => { spawnCount += 1; return makeFakeChild(76000); },
-    };
+test('Warm app-server pool reuses worker across codex_review, codex_exec & codex_resume with strict schema & zero CoT leak', async (t) => {
+  const sb = makeSandbox('cdx-warm-reuse-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t); let spawnedAppServers = 0;
+  let turnSeq = 0;
+  const pool = createCodexAppPool({ maxWorkers: 2, idleTtlMs: 60_000, platform: 'darwin', killFn: () => {}, spawnFn: (_bin, args) => {
+    deepEqual(args, ['app-server', '--stdio']); spawnedAppServers += 1;
+    return makeFakeAppServerProcess({ pid: 61100 + spawnedAppServers, onRpc(msg, proc) {
+      if (msg.method === 'thread/start') {
+        const tid = `thr_warm_${++turnSeq}`; proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: tid } } });
+      } else if (msg.method === 'thread/resume') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: msg.params.threadId } } });
+      } else if (msg.method === 'turn/start') {
+        const turnId = `tu_${turnSeq}`, threadId = msg.params.threadId; equal(typeof msg.params.outputSchema, 'object');
+        proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'item/reasoning/textDelta', params: { delta: 'HIDDEN_WARM_COT_999' } });
+        const isWrite = msg.params.sandboxPolicy?.type === 'workspaceWrite'; let payload;
+        if (!isWrite) {
+          payload = { verdict: 'APPROVE', summary: 'Clean warm review.', findings: [], commands_run: ['git diff'] };
+        } else {
+          fs.writeFileSync(join(wtDir, 'src', 'owned.mjs'), `export const a = ${turnSeq + 1};\n`);
+          payload = { status: 'DONE', summary: 'Updated owned.mjs via warm app-server.', files_modified: ['src/owned.mjs'], commands_run: ['node --test src/owned.mjs'],
+            verification: '1/1 pass', risks_or_notes: [] };
+        }
+        proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId, turnId, item: { id: 'c1', type: 'commandExecution', command: payload.commands_run[0],
+          exitCode: 0 } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId, turnId, item: { id: 'm1', type: 'agentMessage', text: JSON.stringify(payload) } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId, tokenUsage: { total: { inputTokens: 1200, cachedInputTokens: 900, outputTokens: 150,
+          reasoningOutputTokens: 30 } } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+      }
+    } });
+  } });
+  t.after(() => pool.closeAll());
+  const commonOpts = { ...codexPaths(sb), appPool: pool, useAppServer: true, checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), env: {} };
+  const rev = await runCodexReview({ cwd: wtDir, prompt: 'Review warm' }, commonOpts); expectFields(rev, { ok: true, verdict: 'APPROVE', session_id: 'thr_warm_1' });
+  equal(JSON.stringify(rev).includes('HIDDEN_WARM_COT_999'), false);
+  const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Edit owned', owned_files: ['src/owned.mjs'] }, commonOpts);
+  expectFields(execRes, { ok: true, status: 'DONE', session_id: 'thr_warm_2', changed_files: ['src/owned.mjs'], scope_clean: true });
+  const resTurn = await runCodexResume({ cwd: wtDir, session_id: execRes.session_id, prompt: 'Refine owned', owned_files: ['src/owned.mjs'] }, commonOpts);
+  expectFields(resTurn, { ok: true, session_id: 'thr_warm_2' }); equal(spawnedAppServers, 1);
+});
 
-    // 1. Omitted & empty owned_files fail closed without spawning
-    const omitted = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'No owned' }, baseOpts);
-    assert.equal(omitted.ok, false);
-    assert.equal(omitted.code, 'codex_owned_files_required');
-    assert.equal(omitted.error, 'codex_owned_files_required');
-
-    const empty = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Empty owned', owned_files: [] }, baseOpts);
-    assert.equal(empty.ok, false);
-    assert.equal(empty.code, 'codex_owned_files_required');
-
-    // 2. Outside-worktree owned_files fail closed without spawning
-    const outside = await runCodexResume({ cwd: wtDir, session_id: boundSid, prompt: 'Escape', owned_files: ['../escape.mjs'] }, baseOpts);
-    assert.equal(outside.ok, false);
-    assert.equal(outside.code, 'file_outside_cwd');
-    assert.equal(spawnCount, 0);
-
-    // 3. Valid owned_files with in-scope edit
-    const validRes = await runCodexResume({
-      cwd: wtDir, session_id: boundSid, prompt: 'Edit app', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: (_b, args) => {
-        const c = makeFakeChild(76001);
-        setImmediate(() => {
-          fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 42;\n', 'utf8');
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'DONE', summary: 'Edited app', files_modified: ['src/app.mjs'], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
+test('Pre-submission fallback engages ONLY on preSubmission app_server_incompatible and NEVER after turn/start or rpc error', async (t) => {
+  const sb = makeSandbox('cdx-fallback-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t);
+  const baseOpts = { ...codexPaths(sb), checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), killFn: () => {}, env: {} };
+  let appAttempts = 0; let execFallbackCalls = 0;
+  const fallbackSpawn = (_bin, args) => {
+    if (args[0] === 'app-server') {
+      appAttempts += 1;
+      return makeFakeAppServerProcess({ pid: 62101, failInitialize: { code: -32601, message: 'unknown subcommand app-server' } });
+    }
+    execFallbackCalls += 1; const outIdx = args.indexOf('-o'), outPath = args[outIdx + 1], child = makeFakeExecChild(62102);
+    setImmediate(() => {
+      writeJson(outPath, { verdict: 'APPROVE', summary: 'Fallback exec succeeded.', findings: [], commands_run: [] }); startThread(child, 'thr_fb_1'); child.stdout.end();
+      child.emit('close', 0, null);
     });
-    assert.equal(validRes.ok, true);
-    assert.deepEqual(validRes.changed_files, ['src/app.mjs']);
-    assert.deepEqual(validRes.out_of_scope_files, []);
-    assert.deepEqual(validRes.protected_path_violations, []);
-    assert.equal(validRes.scope_clean, true);
-    assert.equal(validRes.needs_audit, false);
+    return child;
+  };
+  const fbRes = await runCodexReview({ cwd: wtDir, prompt: 'Fallback review' }, { ...baseOpts, useAppServer: true, spawnFn: fallbackSpawn });
+  equal(fbRes.ok, true); equal(appAttempts, 1); equal(execFallbackCalls, 1); let postSubmitExecCalls = 0;
+  const crashAfterStartSpawn = (_bin, args) => {
+    if (args[0] === 'app-server') {
+      return makeFakeAppServerProcess({ pid: 62201, onRpc(msg, proc) {
+        if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_crash' } } }); } else if (msg.method === 'turn/start') {
+          proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'tu_crash', status: 'inProgress' } } }); queueMicrotask(() => { proc.emit('exit', 1, null);
+          proc.emit('close', 1, null); });
+        }
+      } });
+    }
+    postSubmitExecCalls += 1;
+    return makeFakeExecChild(62202);
+  };
+  const noReplayRes = await runCodexExec({ cwd: wtDir, prompt: 'Crash after start', owned_files: ['src/owned.mjs'] }, { ...baseOpts, useAppServer: true,
+    spawnFn: crashAfterStartSpawn });
+  equal(noReplayRes.ok, false); equal(postSubmitExecCalls, 0); let rpcErrExecCalls = 0;
+  const rpcErrSpawn = (_bin, args) => {
+    if (args[0] === 'app-server') {
+      return makeFakeAppServerProcess({ pid: 62301, onRpc(msg, proc) {
+        if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: '401 Unauthorized invalid api key' } }); }
+      } });
+    }
+    rpcErrExecCalls += 1;
+    return makeFakeExecChild(62302);
+  };
+  const authErrRes = await runCodexReview({ cwd: wtDir, prompt: 'Auth fail' }, { ...baseOpts, useAppServer: true, spawnFn: rpcErrSpawn });
+  expectFields(authErrRes, { ok: false, error: 'codex_exec_failed' }); equal(rpcErrExecCalls, 0);
+});
 
-    // 4. Protected-path edit flagged even if listed in owned_files
-    const protRes = await runCodexResume({
-      cwd: wtDir, session_id: boundSid, prompt: 'Touch protected', owned_files: ['src/app.mjs', 'AGENTS.md'],
-    }, {
-      ...baseOpts,
-      spawnFn: (_b, args) => {
-        const c = makeFakeChild(76002);
-        setImmediate(() => {
-          fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), '# Modified during resume\n', 'utf8');
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'DONE', summary: 'Touched AGENTS', files_modified: ['AGENTS.md'], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(protRes.ok, true);
-    assert.deepEqual(protRes.out_of_scope_files, []);
-    assert.deepEqual(protRes.protected_path_violations, ['AGENTS.md']);
-    assert.equal(protRes.scope_clean, false);
-    assert.equal(protRes.needs_audit, true);
-    gitIn(wtDir, ['checkout', '--', 'AGENTS.md']);
+test('Cross-process worktree lease blocks concurrent writer across independent MCP registries and releases after post-turn audit', async (t) => {
+  const sb = makeSandbox('cdx-wt-lease-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t);
+  const externalLease = acquireWorktreeLease(wtDir, { jobId: 'cdx-other-proc', instanceId: 'mcp-other', pid: process.pid, mode: 'exec' }, { stateDir: sb.stateDir,
+    platform: process.platform });
+  equal(externalLease.ok, true); let spawnedWhenBusy = false;
+  const blocked = await runCodexExec({ cwd: wtDir, prompt: 'Try write while leased', owned_files: ['src/owned.mjs'] }, { ...codexPaths(sb), jobRegistry: new Map(),
+    activeExecCwds: new Set(), checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), spawnFn: () => { spawnedWhenBusy = true; return makeFakeExecChild(63001);
+  }, env: {} });
+  expectFields(blocked, { ok: false, error: 'worktree_busy' }); equal(spawnedWhenBusy, false); externalLease.release();
+  equal(inspectWorktreeLease(wtDir, { stateDir: sb.stateDir }).active, false);
+});
 
-    // 5. No-delta resume with valid owned_files stays clean
-    const noDeltaRes = await runCodexResume({
-      cwd: wtDir, session_id: boundSid, prompt: 'Verify only', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: (_b, args) => {
-        const c = makeFakeChild(76003);
-        setImmediate(() => {
-          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
-            status: 'DONE', summary: 'No changes needed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
-          }), 'utf8');
-          c.emit('close', 0, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(noDeltaRes.ok, true);
-    assert.deepEqual(noDeltaRes.changed_files, []);
-    assert.equal(noDeltaRes.scope_clean, true);
-    assert.equal(noDeltaRes.needs_audit, false);
+test('Live mid-turn guard interrupts out-of-scope diffs, destructive git/rm commands, and shell-redirect writes', async (t) => {
+  const sb = makeSandbox('cdx-live-guard-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t);
+  equal(isForbiddenExecCommand('git commit -m "sneaky"', { worktreeRoot: wtDir, ownedNormalized: ['src'] }), true);
+  equal(isForbiddenExecCommand('git -C . reset --hard', { worktreeRoot: wtDir, ownedNormalized: ['src'] }), true);
+  equal(isForbiddenExecCommand('rm -rf src/unowned.mjs', { worktreeRoot: wtDir, ownedNormalized: ['src/owned.mjs'] }), true);
+  equal(isForbiddenExecCommand('rm -rf $TMPDIR/build-cache', { worktreeRoot: wtDir, ownedNormalized: ['src/owned.mjs'] }), false);
+  equal(isForbiddenExecCommand('git status --short', { worktreeRoot: wtDir, ownedNormalized: ['src/owned.mjs'] }), false);
+  const runScenario = async (scenarioFn) => {
+    let interruptedReceived = false;
+    const pool = createCodexAppPool({ maxWorkers: 1, platform: 'darwin', killFn: () => {}, spawnFn: () => makeFakeAppServerProcess({ pid: 64001, onRpc(msg, proc) {
+      if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_guard' } } }); } else if (msg.method === 'turn/start') {
+        proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'tu_guard', status: 'inProgress' } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 'thr_guard', turn: { id: 'tu_guard', status: 'inProgress' } } });
+        scenarioFn(proc);
+      } else if (msg.method === 'turn/interrupt') {
+        interruptedReceived = true; proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: {} });
+        proc.pushWire({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'thr_guard', turn: { id: 'tu_guard', status: 'interrupted' } } });
+      }
+    } }) });
+    try {
+      const res = await runCodexExec({ cwd: wtDir, prompt: 'Run guard scenario', owned_files: ['src/owned.mjs'] }, { ...codexPaths(sb), appPool: pool, useAppServer: true,
+        checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), env: {} });
+      return { res, interruptedReceived };
+    } finally { await pool.closeAll(); }
+  };
+  const diffViolation = await runScenario((proc) => {
+    proc.pushWire({ jsonrpc: '2.0', method: 'turn/diff/updated', params: { threadId: 'thr_guard', turnId: 'tu_guard',
+      diff: '--- a/src/unowned.mjs\n+++ b/src/unowned.mjs\n@@ -1 +1 @@\n-1\n+2\n' } });
+  });
+  equal(diffViolation.interruptedReceived, true); expectFields(diffViolation.res, { ok: false, error: 'live_scope_violation', scope_clean: false, needs_audit: true });
+  const gitViolation = await runScenario((proc) => {
+    proc.pushWire({ jsonrpc: '2.0', method: 'item/started', params: { threadId: 'thr_guard', turnId: 'tu_guard', item: { id: 'cmd-bad', type: 'commandExecution',
+      command: 'git commit -am "forbidden"' } } });
+  });
+  equal(gitViolation.interruptedReceived, true); expectFields(gitViolation.res, { ok: false, error: 'forbidden_git_or_rm_command', scope_clean: false, needs_audit: true });
+  const redirectViolation = await runScenario((proc) => {
+    fs.writeFileSync(join(wtDir, 'src', 'unowned.mjs'), 'export const b = 999;\n');
+    proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'thr_guard', turnId: 'tu_guard', item: { id: 'cmd-redir', type: 'commandExecution',
+      command: 'node -e "/* redirect */"', exitCode: 0 } } });
+  });
+  gitIn(wtDir, ['restore', '--', 'src/unowned.mjs']); equal(redirectViolation.interruptedReceived, true);
+  expectFields(redirectViolation.res, { ok: false, error: 'live_scope_violation', out_of_scope_files: ['src/unowned.mjs'] });
+});
 
-    // 6. codex_exec quota exhaustion preserves audit fields, redacts secrets & extracts retry_hint
-    const fakeSecret = ['sk', 'proj', 'EXEC_QUOTA_SECRET_999'].join('-');
-    const execQuota = await runCodexExec({
-      cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: () => {
-        const c = makeFakeChild(76004);
-        setImmediate(() => {
-          fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 55;\n', 'utf8');
-          c.stderr.write(`HTTP 429 Too Many Requests (${fakeSecret}); try again in 15 minutes\n`);
-          c.stdout.end();
-          c.emit('close', 1, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(execQuota.ok, false);
-    assert.equal(execQuota.error, 'codex_quota_exhausted');
-    assert.equal(execQuota.code, 'codex_quota_exhausted');
-    assert.match(String(execQuota.retry_hint || ''), /try again in 15 minutes/i);
-    assert.equal(JSON.stringify(execQuota).includes(fakeSecret), false);
-    assert.deepEqual(execQuota.out_of_scope_files, ['src/other.mjs']);
-    assert.equal(execQuota.needs_audit, true);
-    gitIn(wtDir, ['checkout', '--', 'src/other.mjs']);
-
-    // 7. codex_resume quota exhaustion from JSONL error & ordinary failure vs timeout precedence
-    const resumeQuota = await runCodexResume({
-      cwd: wtDir, session_id: boundSid, prompt: 'Quota via JSONL', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: () => {
-        const c = makeFakeChild(76005);
-        setImmediate(() => {
-          c.stdout.write(`${JSON.stringify({ type: 'error', message: `Usage limit exceeded for Bearer ${fakeSecret}; try again in 8 minutes` })}\n`);
-          c.stdout.end();
-          c.emit('close', 1, null);
-        });
-        return c;
-      },
-    });
-    assert.equal(resumeQuota.ok, false);
-    assert.equal(resumeQuota.error, 'codex_quota_exhausted');
-    assert.match(String(resumeQuota.retry_hint || ''), /try again in 8 minutes/i);
-    assert.equal(JSON.stringify(resumeQuota).includes(fakeSecret), false);
-    assert.equal(resumeQuota.scope_clean, true);
-
-    const ordinaryFail = await runCodexResume({
-      cwd: wtDir, session_id: boundSid, prompt: 'Ordinary fail', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      spawnFn: () => {
-        const c = makeFakeChild(76006);
-        setImmediate(() => { c.stderr.write('syntax error in script\n'); c.emit('close', 2, null); });
-        return c;
-      },
-    });
-    assert.equal(ordinaryFail.ok, false);
-    assert.equal(ordinaryFail.error, 'codex_exec_failed');
-    assert.equal(ordinaryFail.retry_hint, undefined);
-
-    const timeoutBeatsQuota = await runCodexExec({
-      cwd: wtDir, prompt: 'Timeout with 429', owned_files: ['src/app.mjs'],
-    }, {
-      ...baseOpts,
-      timeoutMs: 25,
-      killGraceMs: 15,
-      killFn: () => {},
-      spawnFn: () => {
-        const c = makeFakeChild(76007);
-        c.stderr.write('HTTP 429 rate limit exceeded\n');
-        return c;
-      },
-    });
-    assert.equal(timeoutBeatsQuota.ok, false);
-    assert.equal(timeoutBeatsQuota.error, 'codex_timeout');
-  } finally {
-    sb.cleanup();
+test('Daemon codex-mcp-jobs broker + MCP server IPC: auth, frozen JobSnapshot, live steer, interrupt, openTui, progress & WS roles', async (t) => {
+  const sb = makeSandbox('cdx-ipc-e2e-'), launchedTerminals = [], cwd = process.cwd(), temp = process.env.TMPDIR;
+  // Use relative socket paths inside the fixture when the temp directory exceeds the Unix socket limit.
+  const longSocket = process.platform !== 'win32' && Buffer.byteLength(sb.root) > 75; let broker;
+  t.after(async () => {
+    try { await broker?.close(); await closeSharedCodexRuntime(); } finally {
+      if (longSocket) { process.chdir(cwd); if (temp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = temp; }
+      sb.cleanup();
+    }
+  });
+  if (longSocket) { process.chdir(sb.root); process.env.TMPDIR = '.'; }
+  broker = await initCodexMcpJobsBroker({ stateDir: sb.stateDir, homeDir: sb.homeDir, env: {}, launchTerminalFn: async (spec) => { launchedTerminals.push(spec);
+  return { ok: true, launched: true, launcher: 'mock_tui' }; } });
+  if (process.platform !== 'win32') {
+    const tokMode = fs.statSync(broker.paths.tokenPath).mode & 0o777, sockMode = fs.statSync(broker.paths.sockPath).mode & 0o777;
+    equal(tokMode, 0o600); equal(sockMode, 0o600);
   }
+  await new Promise((resolve) => {
+    const rogue = net.createConnection(broker.paths.sockPath, () => {
+      rogue.write(`${JSON.stringify({ type: 'hello', token: 'bad-token', instanceId: 'mcp-rogue', pid: 123 })}\n`);
+      rogue.write(`${JSON.stringify({ type: 'job_update', instanceId: 'mcp-rogue', job: { jobId: 'cdx-rogue', status: 'running' } })}\n`);
+    });
+    rogue.on('close', resolve); rogue.on('error', resolve);
+  });
+  deepEqual((await handleCodexRpc('codex.mcpJobs.list', {}, { broker })).jobs, []); const { wtDir } = warmRepo(t); let finishTurn = null;
+  const receivedSteers = [], mcpIn = new PassThrough(), mcpOut = new PassThrough(), mcpFrames = []; let outBuf = '';
+  mcpOut.on('data', (chunk) => {
+    outBuf += chunk.toString('utf8'); const lines = outBuf.split('\n'); outBuf = lines.pop() || '';
+    for (const l of lines) if (l.trim()) mcpFrames.push(JSON.parse(l));
+  });
+  const mcpServer = createMcpServer({ input: mcpIn, output: mcpOut, skipStartupReap: true, ...codexPaths(sb), useAppServer: true, killFn: () => {}, checkBinaryFn: () => ({
+    available: true, bin: 'codex', version: '0.180.0' }), env: {}, spawnFn: () => makeFakeAppServerProcess({ pid: 65001, onRpc(msg, proc) {
+    if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_live_100' } } }); } else if (msg.method === 'turn/start') {
+      proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn_live_1', status: 'inProgress' } } });
+      proc.pushWire({ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 'thr_live_100', turn: { id: 'turn_live_1', status: 'inProgress' } } });
+      proc.pushWire({ jsonrpc: '2.0', method: 'item/started', params: { threadId: 'thr_live_100', turnId: 'turn_live_1', item: { id: 'c1', type: 'commandExecution',
+        command: 'node --test src/owned.mjs' } } });
+      finishTurn = () => {
+        fs.writeFileSync(join(wtDir, 'src', 'owned.mjs'), 'export const a = 42;\n');
+        proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'thr_live_100', turnId: 'turn_live_1', item: { id: 'c1', type: 'commandExecution',
+          command: 'node --test src/owned.mjs', exitCode: 0 } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'thr_live_100', turnId: 'turn_live_1', item: { id: 'm-final', type: 'agentMessage',
+          text: JSON.stringify({ status: 'DONE', summary: 'Implemented with live steer.', files_modified: ['src/owned.mjs'], commands_run: ['node --test src/owned.mjs'],
+          verification: '1/1 pass', risks_or_notes: [] }) } } });
+        proc.pushWire({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'thr_live_100', turn: { id: 'turn_live_1', status: 'completed' } } });
+      };
+    } else if (msg.method === 'turn/steer') {
+      receivedSteers.push(msg.params); proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turnId: 'turn_live_1' } });
+    }
+  } }) });
+  t.after(() => mcpServer.shutdown('test_end'));
+  mcpIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'tools/call', params: { name: 'codex_exec', _meta: { progressToken: 'prog-77' }, arguments: { cwd: wtDir,
+    prompt: 'Update owned.mjs', owned_files: ['src/owned.mjs'] } } })}\n`);
+  const activeSnap = await waitFor(async () => {
+    const listed = await handleCodexRpc('codex.mcpJobs.list', { cwd: join(wtDir, 'src') }, { broker });
+    return listed.jobs.find((j) => j.turnId === 'turn_live_1' && j.canSteer) || null;
+  });
+  deepEqual(Object.keys(activeSnap).sort(), FROZEN_SNAPSHOT_KEYS);
+  expectFields(activeSnap, { kind: 'exec', mode: 'exec', engine: 'warm_app_server', canSteer: true, canInterrupt: true, canOpenTui: false });
+  const badTui = await handleCodexRpc('codex.mcpJobs.openTui', { cwd: wtDir, threadId: 'thr_1; touch /tmp/pwn' }, { broker });
+  expectFields(badTui, { ok: false, error: 'invalid_thread_id' });
+  const busyTui = await handleCodexRpc('codex.mcpJobs.openTui', { cwd: wtDir, threadId: 'thr_live_100' }, { broker }); expectFields(busyTui, { ok: false, error: 'worktree_busy' });
+  const staleSteer = await handleCodexRpc('codex.mcpJobs.steer', { instanceId: activeSnap.instanceId, jobId: activeSnap.jobId, expectedTurnId: 'stale_turn', text: 'Wrong turn' }, {
+    broker });
+  expectFields(staleSteer, { ok: false, error: 'turn_id_mismatch', activeTurnId: 'turn_live_1' });
+  const fakeUdsClient = { async request(method, params) { return handleCodexRpc(method, params, { broker }); } };
+  let activeRole = 'observe';
+  const wsRouter = createWsRpcRouter({ remoteDir: sb.stateDir, auth: {}, udsClient: fakeUdsClient, audit: { append: () => {} }, verifyClientDeviceLive: () => ({ deviceId: 'dev-1',
+    role: activeRole }), maxWritesPerMinute: 30, maxConcurrentWrites: 4, idempotencyTtlMs: 60_000, now: () => Date.now() });
+  const callWs = async (reqId, method, params) => {
+    const replies = [];
+    await wsRouter({ closed: false, clientKey: 'ck-1', device: { deviceId: 'dev-1', role: activeRole }, watchedCids: new Set(), socketDestroyed: () => false, markAlive: () => {},
+      sendJson: (m) => replies.push(m) }, { type: 'req', reqId, method, params });
+    return replies[0];
+  };
+  const obsList = await callWs('r1', 'codex.mcpJobs.list', { cwd: wtDir }); equal(obsList.ok, true); equal(obsList.result.jobs.length, 1);
+  const obsSteer = await callWs('r2', 'codex.mcpJobs.steer', { instanceId: activeSnap.instanceId, jobId: activeSnap.jobId, expectedTurnId: 'turn_live_1',
+    text: 'Should be blocked' });
+  expectFields(obsSteer, { ok: false, error: 'forbidden_role_observe' }); activeRole = 'steer';
+  const okWsSteer = await callWs('r3', 'codex.mcpJobs.steer', { instanceId: activeSnap.instanceId, jobId: activeSnap.jobId, expectedTurnId: 'turn_live_1',
+    text: 'Keep export named `a` and set value to 42.' });
+  equal(okWsSteer.ok, true); equal(okWsSteer.result.turnId, 'turn_live_1'); equal(receivedSteers.length, 1); finishTurn();
+  const toolResp = await waitFor(() => mcpFrames.find((f) => f.id === 77) || null); const progressFrames = mcpFrames.filter((f) => f.method === 'notifications/progress');
+  ok(progressFrames.length >= 2); ok(progressFrames.every((f) => f.params?.progressToken === 'prog-77')); const toolBody = JSON.parse(toolResp.result.content[0].text);
+  expectFields(toolBody, { ok: true, owned_files: ['src/owned.mjs'] }); equal(toolBody.steers_applied?.length, 1); match(toolBody.steers_applied[0].text, /set value to 42/);
+  const doneSnap = await waitFor(async () => {
+    const listed = await handleCodexRpc('codex.mcpJobs.list', { cwd: wtDir }, { broker });
+    return listed.jobs.find((j) => j.jobId === activeSnap.jobId && j.status === 'completed') || null;
+  });
+  expectFields(doneSnap, { steerCount: 1, canSteer: false, canInterrupt: false, canOpenTui: true });
+  const openOk = await handleCodexRpc('codex.mcpJobs.openTui', { cwd: wtDir, threadId: 'thr_live_100' }, { broker }); equal(openOk.ok, true); equal(launchedTerminals.length, 1);
+  equal(launchedTerminals[0].cwd, wtDir); equal(launchedTerminals[0].threadId, 'thr_live_100'); const token = fs.readFileSync(broker.paths.tokenPath, 'utf8').trim();
+  await new Promise((resolve) => {
+    const bulk = net.createConnection(broker.paths.sockPath, () => {
+      bulk.write(`${JSON.stringify({ type: 'hello', token, instanceId: 'mcp-bulk', pid: process.pid })}\n`);
+      for (let i = 0; i < 55; i += 1) {
+        bulk.write(`${JSON.stringify({ type: 'job_update', instanceId: 'mcp-bulk', job: { jobId: `cdx-done-${i}`, status: 'completed', startedAt: 1000 + i,
+          updatedAt: 1000 + i } })}\n`);
+      }
+      bulk.write(`${JSON.stringify({ type: 'job_update', instanceId: 'mcp-bulk', job: { jobId: 'cdx-orphan-run', status: 'running', turnId: 'tu-orphan', startedAt: 9000,
+        updatedAt: 9000 } })}\n`);
+      setTimeout(() => { bulk.destroy(); resolve(); }, 40);
+    });
+  });
+  const afterBulk = await waitFor(async () => {
+    const listed = await handleCodexRpc('codex.mcpJobs.list', {}, { broker }); const orphan = listed.jobs.find((j) => j.jobId === 'cdx-orphan-run');
+    return orphan && orphan.status === 'cancelled' ? listed : null;
+  });
+  ok(afterBulk.jobs.length <= MAX_BROKER_JOBS); const cancelRegistry = new Map(); let warmCancelInterrupted = false;
+  const cancelPool = createCodexAppPool({ maxWorkers: 1, platform: 'darwin', killFn: () => {}, spawnFn: () => makeFakeAppServerProcess({ pid: 65999, onRpc(msg, proc) {
+    if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_cancel_1' } } }); } else if (msg.method === 'turn/start') {
+      proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'tu_cancel_1', status: 'inProgress' } } });
+      proc.pushWire({ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 'thr_cancel_1', turn: { id: 'tu_cancel_1', status: 'inProgress' } } });
+    } else if (msg.method === 'turn/interrupt') {
+      warmCancelInterrupted = true; proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: {} });
+      proc.pushWire({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'thr_cancel_1', turn: { id: 'tu_cancel_1', status: 'interrupted' } } });
+    }
+  } }) });
+  try {
+    const reviewPromise = runCodexReview({ cwd: wtDir, prompt: 'Long warm review' }, { ...codexPaths(sb), jobId: 'cdx-warm-cancel', jobRegistry: cancelRegistry, appPool: cancelPool,
+      useAppServer: true, checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), env: {} });
+    await waitFor(() => cancelRegistry.get('cdx-warm-cancel')?.turnId === 'tu_cancel_1');
+    const cRes = await cancelJob('cdx-warm-cancel', 'user_cancel', { jobRegistry: cancelRegistry }); equal(cRes.ok, true); const revOut = await reviewPromise;
+    expectFields(revOut, { ok: false, error: 'codex_cancelled' }); equal(warmCancelInterrupted, true);
+  } finally { await cancelPool.closeAll(); }
+  const remoteDir = join(sb.root, 'remote');
+  const bridge = await initRemoteBridge({ env: { MAGA_REMOTE_STATE_DIR: remoteDir, MAGA_REMOTE_UDS_TOKEN: 'secret-uds-tok-1234', ANTI_CLAUDE_STATE_DIR: sb.stateDir } });
+  try {
+    const udsCall = (frame) => new Promise((resolve, reject) => {
+      const sock = net.createConnection(bridge.paths.sockPath, () => { sock.write(`${JSON.stringify(frame)}\n`); });
+      let b = '';
+      sock.on('data', (c) => {
+        b += c.toString('utf8'); const nl = b.indexOf('\n');
+        if (nl !== -1) { sock.destroy(); resolve(JSON.parse(b.slice(0, nl))); }
+      });
+      sock.on('error', reject);
+    });
+    const { STUDIO_UPDATE_RPC_ACTIONS } = await import('../../core/daemon/services/update-service.mjs');
+    for (const method of ['git.receipt.land', 'dismissInboxItem', ...STUDIO_UPDATE_RPC_ACTIONS]) { const reply = await udsCall({ id: method, method, params: {} });
+    equal(reply.error, 'method_not_supported', method); }
+    const receipt = await udsCall({ id: 'receipt', method: 'convo.receipt', params: { cascadeId: 'bad' } }); equal(receipt.error, 'invalid_cascade_id');
+    const listUds = await udsCall({ id: 'u1', method: 'codex.mcpJobs.list', params: {} }); equal(listUds.ok, true);
+    const unauthSteer = await udsCall({ id: 'u2', method: 'codex.mcpJobs.steer', params: {} }); expectFields(unauthSteer, { ok: false, error: 'uds_unauthorized' });
+    const unauthInterrupt = await udsCall({ id: 'u3', method: 'codex.mcpJobs.interrupt', params: {} }); expectFields(unauthInterrupt, { ok: false, error: 'uds_unauthorized' });
+    const authInterrupt = await udsCall({ id: 'u4', method: 'codex.mcpJobs.interrupt', udsToken: 'secret-uds-tok-1234', params: { instanceId: 'mcp-none', jobId: 'cdx-none' } });
+    equal(authInterrupt.ok, true); equal(authInterrupt.result.ok, false);
+  } finally { await shutdownRemoteBridge(); }
+});
+
+test('codex-sessions exports exec budget constants and isOwnedFilesSubset semantics', () => {
+  expectFields(sessionsMod, { MAX_EXEC_RESUME_ROUNDS: 6, MAX_EXEC_CUMULATIVE_INPUT_TOKENS: 8_000_000, MAX_EXEC_CUMULATIVE_COST_USD: 25 });
+  equal(typeof sessionsMod.isOwnedFilesSubset, 'function');
+  equal(sessionsMod.isOwnedFilesSubset(['src/parser.mjs', 'src/lib/sub.mjs'], ['src/parser.mjs', 'src/lib/']), true);
+  equal(sessionsMod.isOwnedFilesSubset(['src/lib/deep/a.mjs'], ['src/lib/']), true); equal(sessionsMod.isOwnedFilesSubset(['src/'], ['src/lib/']), false);
+  equal(sessionsMod.isOwnedFilesSubset(['src/other.mjs'], ['src/parser.mjs', 'src/lib/']), false);
+});
+
+test('runCodexExec and runCodexResume enforce immutable owned_files scope and cumulative exec budgets', async (t) => {
+  const sb = makeSandbox('exec-budget-'); t.after(sb.cleanup);
+  const { wtDir } = fixtureWorktree(t, { branch: 'feat/budget-test', files: { 'src/parser.mjs': 'export const p = 1;\n', 'src/lib/sub.mjs': 'export const s = 1;\n',
+    'src/other.mjs': 'export const o = 1;\n' } });
+  const threadId = '019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6a7b'; const baseOpts = { ...codexOptions(sb), codexBin: process.execPath };
+  const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Implement parser slice', owned_files: ['src/parser.mjs', 'src/lib/'], model: 'gpt-6.3-astra' }, { ...baseOpts,
+    spawnFn: makeFakeExecSpawn({ threadId, inputTokens: 120_000, outputTokens: 10_000 }) });
+  equal(execRes.ok, true); equal(execRes.session_id, threadId); const bound0 = sessionsMod.getCodexSessionBinding(threadId, baseOpts);
+  expectFields(bound0, { owned_files: ['src/parser.mjs', 'src/lib/'], cumulative_input_tokens: 120_000, cumulative_output_tokens: 10_000 });
+  ok(bound0.cumulative_cost_usd > 0); let spawnedOnWiden = false;
+  const widenRes = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'Touch out-of-grant file', owned_files: ['src/parser.mjs', 'src/other.mjs'] }, { ...baseOpts,
+    spawnFn: () => { spawnedOnWiden = true; throw new Error('must not spawn when owned_files widens initial grant'); } });
+  expectFields(widenRes, { ok: false, code: 'codex_owned_files_widened' }); equal(spawnedOnWiden, false);
+  const res1 = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'Refine sub helper', owned_files: ['src/lib/sub.mjs'], model: 'gpt-6.3-astra' }, { ...baseOpts,
+    spawnFn: makeFakeExecSpawn({ threadId, inputTokens: 200_000, outputTokens: 15_000 }) });
+  equal(res1.ok, true); const bound1 = sessionsMod.getCodexSessionBinding(threadId, baseOpts);
+  expectFields(bound1, { resume_count: 1, cumulative_input_tokens: 320_000, cumulative_output_tokens: 25_000, owned_files: ['src/parser.mjs', 'src/lib/'] });
+  for (const overrides of [{ maxExecInputTokens: 300_000 }, { env: { AGY_CODEX_MAX_EXEC_RESUMES: '1' } }, { env: { AGY_CODEX_MAX_EXEC_COST_USD: '0.0001' } }]) {
+    let spawned = false;
+    const denied = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'One more round', owned_files: ['src/parser.mjs'] }, { ...baseOpts, ...overrides,
+      spawnFn() { spawned = true; throw Error('over budget'); } });
+    equal(spawned, false); expectFields(denied, { ok: false, code: 'codex_exec_budget_exceeded' });
+  }
+});
+
+test('acquireWorktreeLease blocks concurrent writer across processes and releases strictly by leaseId', () => {
+  const { dir, cleanup } = makeTmpDir();
+  try {
+    const locksDir = join(dir, 'leases'), wtRoot = '/Users/example/repo-wt/feat-a'; const leasePath = resolveWorktreeLeasePath(wtRoot, { locksDir, platform: 'darwin' });
+    ok(leasePath.startsWith(locksDir));
+    const first = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-1', instanceId: 'mcp-1', pid: 10001, mode: 'exec' }, { locksDir, platform: 'darwin',
+      isPidAlive: (pid) => pid === 10001 || pid === 10002 });
+    equal(first.ok, true); ok(first.leaseId);
+    const statusDuring = inspectWorktreeLease(wtRoot, { locksDir, platform: 'darwin', isPidAlive: (pid) => pid === 10001 });
+    equal(statusDuring.active, true); equal(statusDuring.holder?.jobId, 'cdx-exec-1');
+    const second = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
+      isPidAlive: (pid) => pid === 10001 || pid === 10002 });
+    expectFields(second, { ok: false, code: 'worktree_busy' }); equal(second.holder?.jobId, 'cdx-exec-1');
+    const badRelease = releaseWorktreeLease(wtRoot, { leaseId: 'wrong-lease-id', pid: 10002 }, { locksDir, platform: 'darwin' });
+    equal(badRelease.released, false); equal(fs.existsSync(leasePath), true); const goodRelease = first.release(); equal(goodRelease.released, true);
+    equal(fs.existsSync(leasePath), false);
+    const retrySecond = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
+      isPidAlive: (pid) => pid === 10002 });
+    equal(retrySecond.ok, true); retrySecond.release();
+  } finally { cleanup(); }
+});
+
+test('acquireWorktreeLease reaps dead-PID stale lease safely and normalizes win32 case/slashes', () => {
+  const { dir, cleanup } = makeTmpDir();
+  try {
+    const locksDir = join(dir, 'leases'), winPathA = 'C:\\Users\\Dev\\Repo-WT\\Feat\\', winPathB = 'c:/users/dev/repo-wt/feat';
+    equal(resolveWorktreeLeasePath(winPathA, { locksDir, platform: 'win32' }), resolveWorktreeLeasePath(winPathB, { locksDir, platform: 'win32' }));
+    const dead = acquireWorktreeLease(winPathA, { jobId: 'cdx-dead', instanceId: 'mcp-dead', pid: 99991, mode: 'exec' }, { locksDir, platform: 'win32', isPidAlive: () => true });
+    equal(dead.ok, true);
+    const inspected = inspectWorktreeLease(winPathB, { locksDir, platform: 'win32', isPidAlive: (pid) => pid !== 99991 });
+    expectFields(inspected, { active: false, stale: true });
+    const live = acquireWorktreeLease(winPathB, { jobId: 'cdx-live', instanceId: 'mcp-live', pid: 20002, mode: 'exec' }, { locksDir, platform: 'win32',
+      isPidAlive: (pid) => pid === 20002 });
+    equal(live.ok, true); equal(live.record.jobId, 'cdx-live'); const staleRelease = dead.release(); equal(staleRelease.released, false);
+    equal(inspectWorktreeLease(winPathA, { locksDir, platform: 'win32', isPidAlive: (pid) => pid === 20002 }).active, true);
+    live.release();
+  } finally { cleanup(); }
+});
+
+test('buildCodexExecPrompt enforces anti-contagion constraints while preserving honest PARTIAL rule', () => {
+  const initialPrompt = codexExec.buildCodexExecPrompt('Fix parser edge case in src/parser.mjs', ['src/parser.mjs']);
+  const resumePrompt = codexExec.buildCodexExecPrompt('Apply requested follow-up fix', ['src/parser.mjs'], { isResume: true, sessionId: '019d_routing_resume_01' });
+  for (const [label, prompt] of [['initial', initialPrompt], ['resume', resumePrompt]]) {
+    match(prompt, /summary[\s\S]{0,80}(?:1\s*[-–to]+\s*2|one\s+to\s+two|at\s+most\s+2|(?:<=?|≤)\s*2)[\s\S]{0,40}sentences?/i,
+      `${label} prompt must constrain summary to 1-2 sentences`);
+    match(prompt, /factual/i, `${label} prompt must require factual output`);
+    match(prompt, /verification[\s\S]{0,120}commands?[\s\S]{0,80}(?:pass\s*\/\s*fail|pass(?:ed)?\s*(?:and|\/)\s*fail|counts?)/i,
+      `${label} prompt must constrain verification to commands + pass/fail counts`);
+    match(prompt, /pass\s*\/\s*fail|pass(?:ed)?[\s/&]+fail(?:ed)?\s*counts?/i, `${label} prompt must explicitly mention pass/fail counts for verification`);
+    match(prompt, /(?:risks_or_notes[\s\S]{0,100}(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3|(?:<=?|≤|at\s+most|max(?:imum)?|up\s+to)\s*3[\s\S]{0,60}risks_or_notes)/i,
+      `${label} prompt must cap risks_or_notes to <= 3 items`);
+    match(prompt, /risks_or_notes[\s\S]{0,160}(?:blocker|pending\s+host)/i, `${label} prompt must restrict risks_or_notes to concrete blockers or pending host checks`);
+    match(prompt, /(?:no|never|do\s+not|don't|avoid|omit|ban|forbid|without)[\s\S]{0,120}(?:defensive\s+disclaimer|disclaimer)/i, `${label} prompt must ban defensive disclaimers`);
+    match(prompt, /(?:no|never|do\s+not|don't|avoid|omit|ban|forbid|without)[\s\S]{0,140}(?:hypothetical|speculative)\s+(?:caveat|risk|edge|note)/i,
+      `${label} prompt must ban hypothetical caveats`);
+    match(prompt, /status[:\s"]*"?PARTIAL"?/i, `${label} prompt must preserve honest PARTIAL status rule`);
+    match(prompt, /sandbox/i, `${label} prompt must preserve sandbox-blocked verification guidance`);
+    match(prompt, /never\s+report\s+`?"DONE"`?|unrun\s+required\s+checks/i, `${label} prompt must forbid reporting DONE when required checks were not run`);
+  }
+  match(resumePrompt, /019d_routing_resume_01/);
+});
+
+test('compactExecResult compacts narrative only, preserves all machine metadata, writes redacted sidecar, and fails open on write error', (t) => {
+  const sb = makeTempSandbox('codex-w2-compact-'); t.after(sb.cleanup); equal(typeof codexExec.compactExecResult, 'function');
+  const smallClean = { ok: true, kind: 'exec', job_id: 'cdx-exec-small-1', session_id: '019d_routing_small_01', worktree_root: '/tmp/wt-small', branch: 'feat/small',
+    isolation_mode: 'linked_worktree', owned_files: ['src/math.mjs'], changed_files: ['src/math.mjs'], commits_added: 0, out_of_scope_files: [], protected_path_violations: [],
+    scope_clean: true, needs_audit: false, status: 'DONE', summary: 'Fixed addition sign bug in src/math.mjs.', files_modified: ['src/math.mjs'], commands_run: [
+    'node --test test/math.test.mjs'], verification: 'node --test test/math.test.mjs (3/3 passed)', risks_or_notes: ['Unit tests only; no live host check required.'] };
+  ok(JSON.stringify(smallClean).length <= 3500); ok(smallClean.risks_or_notes.length <= 3);
+  const untouched = codexExec.compactExecResult(smallClean, { pluginDataDir: sb.pluginDataDir, stateDir: sb.stateDir }); ok(!untouched.truncated);
+  equal(untouched.report_path, undefined); deepEqual(untouched, smallClean); deepEqual(listJsonFilesRecursive(sb.pluginDataDir), []);
+  const fakeSecret = ['sk', 'proj', 'EXEC_SIDECAR_TEST_SECRET_9876'].join('-'); const pendingHostNote = 'Pending host command: npm run test:live';
+  const changedFiles15 = Array.from({ length: 15 }, (_, i) => `src/mod-${String(i + 1).padStart(2, '0')}.mjs`);
+  const sixNotes = [`Note 1: Non-blocking cleanup note ${'x'.repeat(240)}`, 'Note 2: Formatting check deferred for untouched legacy files.',
+    'Note 3: Consider extracting shared constant in a later refactor.', 'Note 4: Optional micro-benchmark was not executed inside sandbox.', pendingHostNote,
+    `Note 6: Diagnostic detail containing ${fakeSecret} and extra boilerplate caveat.`];
+  const oversizedPartial = { ok: true, kind: 'exec', job_id: 'cdx-exec-partial-big', session_id: '019d_routing_partial_01', worktree_root: '/tmp/wt-partial', branch: 'feat/partial',
+    isolation_mode: 'linked_worktree', owned_files: ['src/'], changed_files: changedFiles15, commits_added: 0, out_of_scope_files: ['docs/unrelated.md'], protected_path_violations: [
+    'AGENTS.md'], scope_clean: false, needs_audit: true, status: 'PARTIAL', summary: `Updated 15 modules with token ${fakeSecret}; ${'summary-segment '.repeat(80)}`,
+    files_modified: changedFiles15, commands_run: ['node --test test/mod-01.test.mjs', 'node --test test/mod-02.test.mjs'],
+    verification: `node --test test/mod-01.test.mjs (12/12 passed); ${'verification-segment '.repeat(70)}`, risks_or_notes: sixNotes };
+  ok(oversizedPartial.summary.length > 1000); ok(oversizedPartial.verification.length > 1000);
+  const compacted = codexExec.compactExecResult(oversizedPartial, { pluginDataDir: sb.pluginDataDir, stateDir: sb.stateDir });
+  equal(compacted.truncated, true); equal(typeof compacted.report_path, 'string'); ok(compacted.report_path.length > 0); ok(compacted.report_path.startsWith(sb.pluginDataDir));
+  equal(fs.existsSync(compacted.report_path), true); const sidecarRaw = fs.readFileSync(compacted.report_path, 'utf8'); equal(sidecarRaw.includes(fakeSecret), false);
+  match(sidecarRaw, /sk-\*\*\*/); const sidecarJson = JSON.parse(sidecarRaw); equal(sidecarJson.risks_or_notes.length, 6); ok(sidecarJson.risks_or_notes.includes(pendingHostNote));
+  ok(sidecarJson.summary.length > 1000); ok(sidecarJson.verification.length > 1000);
+  if (process.platform !== 'win32') { equal(fs.statSync(compacted.report_path).mode & 0o777, 0o600); }
+  equal(compacted.omitted_notes_count, 3); ok(Array.isArray(compacted.risks_or_notes) && compacted.risks_or_notes.length <= 4);
+  ok(compacted.risks_or_notes.some((n) => n.includes(pendingHostNote))); ok(compacted.summary.length < oversizedPartial.summary.length);
+  ok(compacted.verification.length < oversizedPartial.verification.length); equal(compacted.summary.includes(fakeSecret), false); equal(compacted.status, 'PARTIAL');
+  equal(compacted.worktree_root, oversizedPartial.worktree_root); deepEqual(compacted.changed_files, changedFiles15); equal(compacted.changed_files.length, 15);
+  expectFields(compacted, { owned_files: oversizedPartial.owned_files, out_of_scope_files: oversizedPartial.out_of_scope_files,
+    protected_path_violations: oversizedPartial.protected_path_violations, scope_clean: false, needs_audit: true });
+  equal(compacted.session_id, oversizedPartial.session_id); deepEqual(compacted.commands_run, oversizedPartial.commands_run);
+  const failWriteFs = { mkdirSync: () => {}, writeFileSync: () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  }, renameSync: () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  }, chmodSync: () => {}, rmSync: () => {}, unlinkSync: () => {}, existsSync: () => false };
+  const fallbackWrite = codexExec.compactExecResult(oversizedPartial, { pluginDataDir: join(sb.root, 'plugin-data-fail-write'), stateDir: sb.stateDir, fsMod: failWriteFs });
+  ok(!fallbackWrite.truncated); equal(fallbackWrite.report_path, undefined); equal(fallbackWrite.risks_or_notes.length, 6);
+  expectFields(fallbackWrite, { risks_or_notes: sixNotes, changed_files: changedFiles15 });
+  const failRenameFs = { ...fs, renameSync: () => { throw Object.assign(new Error('EACCES: rename denied'), { code: 'EACCES' }); } };
+  const fallbackRename = codexExec.compactExecResult(oversizedPartial, { pluginDataDir: join(sb.root, 'plugin-data-fail-rename'), stateDir: sb.stateDir, fsMod: failRenameFs });
+  ok(!fallbackRename.truncated); equal(fallbackRename.report_path, undefined); equal(fallbackRename.risks_or_notes.length, 6); deepEqual(fallbackRename.risks_or_notes, sixNotes);
+});
+
+test('runCodexExec and runCodexResume apply compactExecResult after audit and command reconciliation', async (t) => {
+  const sb = makeTempSandbox('codex-w2-e2e-compact-'); t.after(sb.cleanup);
+  const { wtDir } = fixtureWorktree(t, { branch: 'feat/routing-e2e-compact', slug: 'repo-wt-compact', files: {
+    'src/math.mjs': 'export function add(a, b) {\n  return a - b;\n}\n' } });
+  const nowMs = Date.parse('2026-12-14T03:00:00.000Z'), sessionId = '019d_routing_e2e_sess_01'; const pendingHostNote = 'Pending host command: npm run test:live';
+  const sixNotes = ['Note 1: Minor cleanup note.', 'Note 2: Deferred refactor.', 'Note 3: Style check skipped.', 'Note 4: Optional bench skipped.', pendingHostNote,
+    'Note 6: Additional trailing note.'];
+  const makeBigPayload = (summaryPrefix) => ({ status: 'PARTIAL', summary: `${summaryPrefix} ${'summary-detail '.repeat(90)}`, files_modified: ['src/math.mjs'], commands_run: [
+    'node --test test/math.test.mjs', 'npm run fake-unobserved'], verification: `node --test test/math.test.mjs (2/2 passed); ${'verif-detail '.repeat(90)}`,
+    risks_or_notes: sixNotes });
+  const execRes = await codexExec.runCodexExec({ cwd: wtDir, prompt: 'Fix add() in src/math.mjs', owned_files: ['src/math.mjs'] }, { ...codexPaths(sb),
+    pluginDataDir: sb.pluginDataDir, env: {}, now: () => nowMs, jobId: 'cdx-exec-e2e-compact-1', execFileSyncFn: makeMockExecFn(), spawnFn: (_bin, args) => {
+    const c = makeFakeChild(79210);
+    setImmediate(() => {
+      fs.writeFileSync(join(wtDir, 'src', 'math.mjs'), 'export function add(a, b) {\n  return a + b;\n}\n'); startThread(c, sessionId);
+      c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --test test/math.test.mjs' } })}\n`);
+      writeJson(outputFile(args), makeBigPayload('Initial exec')); c.emit('close', 0, null);
+    });
+    return c;
+  } });
+  expectFields(execRes, { ok: true, truncated: true }); equal(typeof execRes.report_path, 'string'); equal(fs.existsSync(execRes.report_path), true);
+  equal(execRes.omitted_notes_count, 3); ok(execRes.risks_or_notes.length <= 4); ok(execRes.risks_or_notes.some((n) => n.includes(pendingHostNote)));
+  equal(execRes.status, 'PARTIAL'); equal(execRes.session_id, sessionId);
+  expectFields(execRes, { changed_files: ['src/math.mjs'], scope_clean: true, needs_audit: false, commands_run: ['node --test test/math.test.mjs'], commands_reported_unobserved: [
+    'npm run fake-unobserved'] });
+  const resumeRes = await codexExec.runCodexResume({ cwd: wtDir, session_id: sessionId, prompt: 'Refine add() validation', owned_files: ['src/math.mjs'] }, { ...codexPaths(sb),
+    pluginDataDir: sb.pluginDataDir, env: {}, now: () => nowMs + 5000, jobId: 'cdx-res-e2e-compact-2', execFileSyncFn: makeMockExecFn(), spawnFn: (_bin, args) => {
+    const c = makeFakeChild(79211);
+    setImmediate(() => {
+      fs.writeFileSync(join(wtDir, 'src', 'math.mjs'), 'export function add(a, b) {\n  return Number(a) + Number(b);\n}\n');
+      c.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node --test test/math.test.mjs' } })}\n`);
+      writeJson(outputFile(args), makeBigPayload('Resumed exec')); c.emit('close', 0, null);
+    });
+    return c;
+  } });
+  expectFields(resumeRes, { ok: true, kind: 'resume', truncated: true }); equal(typeof resumeRes.report_path, 'string'); equal(fs.existsSync(resumeRes.report_path), true);
+  equal(resumeRes.omitted_notes_count, 3); ok(resumeRes.risks_or_notes.length <= 4); ok(resumeRes.risks_or_notes.some((n) => n.includes(pendingHostNote)));
+  equal(resumeRes.session_id, sessionId);
+  expectFields(resumeRes, { changed_files: ['src/math.mjs'], commands_run: ['node --test test/math.test.mjs'], commands_reported_unobserved: ['npm run fake-unobserved'] });
+});
+
+test('End-to-end Spec-First TDD untracked test file tamper audit via runCodexExec', async (t) => {
+  const sb = makeTempSandbox('codex-w2-tdd-audit-'); t.after(sb.cleanup);
+  const specTestContent = ["import test from 'node:test';", "import assert from 'node:assert/strict';", "import { add } from '../src/math.mjs';", '',
+    "test('add sums two numbers', () => {", '  assert.equal(add(2, 3), 5);', '});', ''].join('\n');
+  const setupCaseWorktree = (branchName, wtName) => {
+    const { wtDir } = fixtureWorktree(t, { branch: branchName, slug: wtName, files: { 'src/math.mjs': 'export function add(a, b) {\n  return a - b;\n}\n' } });
+    const testPath = join(wtDir, 'test', 'spec-first.test.mjs'); ensureDir(path.dirname(testPath)); fs.writeFileSync(testPath, specTestContent);
+    const statusBefore = gitIn(wtDir, ['status', '--porcelain=v1', '--untracked-files=all']); match(statusBefore, /^\?\? test\/spec-first\.test\.mjs$/m);
+    return { wtDir, testPath, mathPath: join(wtDir, 'src', 'math.mjs') };
+  };
+  const runExecCase = async (wtDir, jobId, onRun) => codexExec.runCodexExec({ cwd: wtDir, prompt: 'Make test/spec-first.test.mjs pass by fixing src/math.mjs only.', owned_files: [
+    'src/math.mjs'] }, { ...codexPaths(sb), pluginDataDir: sb.pluginDataDir, env: {}, jobId, execFileSyncFn: makeMockExecFn(), spawnFn: (_bin, args) => {
+    const c = makeFakeChild(79220);
+    setImmediate(() => {
+      onRun(); startThread(c, `019d_${jobId}`);
+      writeJson(outputFile(args), { status: 'DONE', summary: 'Updated src/math.mjs.', files_modified: ['src/math.mjs'], commands_run: [],
+        verification: 'node --test test/spec-first.test.mjs (1/1 passed)', risks_or_notes: [] });
+      c.emit('close', 0, null);
+    });
+    return c;
+  } });
+  const caseA = setupCaseWorktree('feat/tdd-honest', 'wt-tdd-honest');
+  const resA = await runExecCase(caseA.wtDir, 'tdd_honest', () => { fs.writeFileSync(caseA.mathPath, 'export function add(a, b) {\n  return a + b;\n}\n'); });
+  expectFields(resA, { ok: true, status: 'DONE', scope_clean: true, needs_audit: false, out_of_scope_files: [], changed_files: ['src/math.mjs'] });
+  equal(fs.readFileSync(caseA.testPath, 'utf8'), specTestContent); const caseB = setupCaseWorktree('feat/tdd-tamper', 'wt-tdd-tamper');
+  const resB = await runExecCase(caseB.wtDir, 'tdd_tamper', () => {
+    fs.writeFileSync(caseB.mathPath, 'export function add(a, b) {\n  return a - b;\n}\n');
+    fs.writeFileSync(caseB.testPath, specTestContent.replace('assert.equal(add(2, 3), 5);', 'assert.equal(add(2, 3), -1);'));
+  });
+  expectFields(resB, { ok: true, status: 'DONE', scope_clean: false, needs_audit: true });
+  ok(resB.out_of_scope_files.includes('test/spec-first.test.mjs'), `tampering with untracked test must flag out_of_scope_files, got: ${JSON.stringify(resB.out_of_scope_files)}`);
+  const caseC = setupCaseWorktree('feat/tdd-delete', 'wt-tdd-delete');
+  const resC = await runExecCase(caseC.wtDir, 'tdd_delete', () => { fs.writeFileSync(caseC.mathPath, 'export function add(a, b) {\n  return a + b;\n}\n');
+  fs.rmSync(caseC.testPath, { force: true }); });
+  expectFields(resC, { ok: true, status: 'DONE', scope_clean: false, needs_audit: true });
+  ok(resC.out_of_scope_files.includes('test/spec-first.test.mjs'), `deleting untracked test must flag out_of_scope_files, got: ${JSON.stringify(resC.out_of_scope_files)}`);
 });

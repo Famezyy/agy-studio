@@ -16,11 +16,7 @@ export const DEFAULT_PULSE_MAX_SKEW_MS = 24 * 3600 * 1000;
 const VALID_PULSE_MODES = new Set(['always', 'conditional', 'stateless']);
 
 function readJsonFailSoft(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
+  try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; }
 }
 
 function normalizeAdoptionMetric(raw) {
@@ -36,16 +32,10 @@ function normalizeAdoptionMetric(raw) {
 }
 
 export function scanPluginDataDir(rootDir, maxDepth = 2) {
-  let fileCount = 0;
-  let latestMtimeMs = 0;
-  let latestFile = null;
+  let fileCount = 0, latestMtimeMs = 0, latestFile = null;
   const walk = (dir, depth) => {
     let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       if (!entry?.name || entry.name.startsWith('.')) continue;
       const fullPath = path.join(dir, entry.name);
@@ -72,13 +62,9 @@ export function scanPluginDataDir(rootDir, maxDepth = 2) {
 }
 
 export function discoverPluginPulseSpecs(pluginsDir) {
-  const specs = [];
-  const declaredByName = new Map();
-  let declaredCount = 0;
-  let statelessCount = 0;
-  if (!pluginsDir || typeof pluginsDir !== 'string') {
-    return { specs, declaredByName, declaredCount, statelessCount };
-  }
+  const specs = [], declaredByName = new Map();
+  let declaredCount = 0, statelessCount = 0;
+  if (!pluginsDir || typeof pluginsDir !== 'string') return { specs, declaredByName, declaredCount, statelessCount };
 
   let entries;
   try {
@@ -94,11 +80,7 @@ export function discoverPluginPulseSpecs(pluginsDir) {
     const pluginPath = path.join(pluginsDir, entry.name);
     let isDir = entry.isDirectory();
     if (!isDir && entry.isSymbolicLink()) {
-      try {
-        isDir = fs.statSync(pluginPath).isDirectory();
-      } catch {
-        isDir = false;
-      }
+      try { isDir = fs.statSync(pluginPath).isDirectory(); } catch { isDir = false; }
     }
     if (!isDir) continue;
 
@@ -120,11 +102,8 @@ export function discoverPluginPulseSpecs(pluginsDir) {
     const maxSkewMs = Number.isFinite(maxSkewHours) && maxSkewHours > 0 ? maxSkewHours * 3600 * 1000 : null;
     const adoptionMetric = normalizeAdoptionMetric(rawPulse.adoptionMetric);
     const spec = {
-      name: entry.name,
-      mode,
-      ...(maxSkewMs !== null ? { maxSkewMs } : {}),
-      ...(adoptionMetric ? { adoptionMetric } : {}),
-      source: 'manifest',
+      name: entry.name, mode, ...(maxSkewMs !== null ? { maxSkewMs } : {}),
+      ...(adoptionMetric ? { adoptionMetric } : {}), source: 'manifest',
     };
     declaredByName.set(entry.name, spec);
     specs.push(spec);
@@ -149,26 +128,12 @@ function readAdoptionTelemetry(resolvedDataDir, pluginName, adoptionMetric) {
   else if (sessions >= adoptionMetric.minSessionsForAlert) status = 'zero_adoption_alert';
   else if (sessions > 0) status = 'warming';
 
-  return {
-    toolName,
-    calls,
-    sessions,
-    lastCallAt,
-    lastSessionAt,
-    status,
-  };
+  return { toolName, calls, sessions, lastCallAt, lastSessionAt, status };
 }
 
 export function inspectPluginPulses({
-  pluginsDir,
-  pluginDataDir,
-  now = Date.now(),
-  maxSkewMs,
-  deployedAt = 0,
-  requireFreshSinceDeploy = false,
-  strictSharedModeOverdue = true,
-  alwaysActivePlugins,
-  conditionalPlugins,
+  pluginsDir, pluginDataDir, now = Date.now(), maxSkewMs, deployedAt = 0, requireFreshSinceDeploy = false,
+  strictSharedModeOverdue = true, alwaysActivePlugins, conditionalPlugins,
 } = {}) {
   const resolvedPluginsDir = pluginsDir || path.join(os.homedir(), '.gemini', 'config', 'plugins');
   const resolvedDataDir = pluginDataDir || path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data');
@@ -191,8 +156,7 @@ export function inspectPluginPulses({
       seen.add(name);
       const manifestSpec = discovered.declaredByName.get(name);
       tracked.push({
-        name,
-        mode,
+        name, mode,
         ...(manifestSpec?.maxSkewMs ? { maxSkewMs: manifestSpec.maxSkewMs } : {}),
         ...(manifestSpec?.adoptionMetric ? { adoptionMetric: manifestSpec.adoptionMetric } : {}),
         source: manifestSpec ? 'manifest' : 'fallback',
@@ -203,14 +167,10 @@ export function inspectPluginPulses({
   } else if (discovered.declaredCount > 0) {
     tracked = [...discovered.specs];
     for (const name of ALWAYS_ACTIVE_HOOK_PLUGINS) {
-      if (!discovered.declaredByName.has(name)) {
-        tracked.push({ name, mode: 'always', source: 'fallback' });
-      }
+      if (!discovered.declaredByName.has(name)) tracked.push({ name, mode: 'always', source: 'fallback' });
     }
     for (const name of CONDITIONAL_HOOK_PLUGINS) {
-      if (!discovered.declaredByName.has(name)) {
-        tracked.push({ name, mode: 'conditional', source: 'fallback' });
-      }
+      if (!discovered.declaredByName.has(name)) tracked.push({ name, mode: 'conditional', source: 'fallback' });
     }
   } else {
     tracked = [
@@ -222,14 +182,12 @@ export function inspectPluginPulses({
   const scanned = tracked.map((spec) => {
     const { name, mode } = spec;
     const pluginPath = path.join(resolvedPluginsDir, name);
-    let installed = false;
-    let manifestMtimeMs = 0;
+    let installed = false, manifestMtimeMs = 0;
     try {
       installed = fs.existsSync(pluginPath);
       if (installed) {
         const hooksPath = path.join(pluginPath, 'hooks.json');
-        const pluginJsonPath = path.join(pluginPath, 'plugin.json');
-        const mtimes = [];
+        const pluginJsonPath = path.join(pluginPath, 'plugin.json'), mtimes = [];
         for (const p of [hooksPath, pluginJsonPath]) {
           if (fs.existsSync(p)) {
             const st = fs.statSync(p);
@@ -248,14 +206,7 @@ export function inspectPluginPulses({
       manifestMtimeMs = 0;
     }
     if (!installed) {
-      return {
-        ...spec,
-        installed: false,
-        manifestMtimeMs: 0,
-        fileCount: 0,
-        latestMtimeMs: 0,
-        latestFile: null,
-      };
+      return { ...spec, installed: false, manifestMtimeMs: 0, fileCount: 0, latestMtimeMs: 0, latestFile: null };
     }
     const stats = scanPluginDataDir(path.join(resolvedDataDir, name), 2);
     return { ...spec, installed: true, manifestMtimeMs, ...stats };
@@ -266,23 +217,14 @@ export function inspectPluginPulses({
   const peerLatestMtimeMs = installedItems.reduce((max, item) => Math.max(max, item.latestMtimeMs), 0);
   const peerMaxFiles = installedItems.reduce((max, item) => Math.max(max, item.fileCount), 0);
 
-  const failures = [];
-  const warnings = [];
+  const failures = [], warnings = [];
   const plugins = scanned.map((item) => {
     const ageHours =
       item.latestMtimeMs > 0 ? Math.max(0, Math.round(((now - item.latestMtimeMs) / 3600000) * 10) / 10) : null;
     if (!item.installed) {
       return {
-        name: item.name,
-        mode: item.mode,
-        installed: false,
-        manifestMtimeMs: 0,
-        fileCount: 0,
-        latestMtimeMs: 0,
-        latestFile: null,
-        status: 'not_installed',
-        ageHours: null,
-        confirmedSinceDeploy: null,
+        name: item.name, mode: item.mode, installed: false, manifestMtimeMs: 0, fileCount: 0, latestMtimeMs: 0,
+        latestFile: null, status: 'not_installed', ageHours: null, confirmedSinceDeploy: null,
       };
     }
 
@@ -302,22 +244,15 @@ export function inspectPluginPulses({
     const confirmedSinceDeploy = freshnessFloorMs <= 0 ? true : item.latestMtimeMs >= freshnessFloorMs;
     if (item.mode === 'conditional') {
       return {
-        name: item.name,
-        mode: 'conditional',
-        installed: true,
-        status: item.fileCount > 0 ? 'observed' : 'idle',
-        fileCount: item.fileCount,
-        latestMtimeMs: item.latestMtimeMs,
-        latestFile: item.latestFile,
-        manifestMtimeMs: item.manifestMtimeMs,
-        confirmedSinceDeploy,
-        ageHours,
+        name: item.name, mode: 'conditional', installed: true,
+        status: item.fileCount > 0 ? 'observed' : 'idle', fileCount: item.fileCount,
+        latestMtimeMs: item.latestMtimeMs, latestFile: item.latestFile,
+        manifestMtimeMs: item.manifestMtimeMs, confirmedSinceDeploy, ageHours,
         ...(adoption ? { adoption } : {}),
       };
     }
 
-    let status = 'healthy';
-    let lagHours = null;
+    let status = 'healthy', lagHours = null;
     const hasPriorActivity = item.fileCount > 0 || peerMaxFiles > 0;
     const sharedModeOverdue =
       hasPriorActivity && !confirmedSinceDeploy && freshnessFloorMs > 0 && now - freshnessFloorMs > effectiveMaxSkewMs;
@@ -343,32 +278,17 @@ export function inspectPluginPulses({
       }
     }
     return {
-      name: item.name,
-      mode: 'always',
-      installed: true,
-      status,
-      fileCount: item.fileCount,
-      latestMtimeMs: item.latestMtimeMs,
-      latestFile: item.latestFile,
-      manifestMtimeMs: item.manifestMtimeMs,
-      confirmedSinceDeploy,
-      ageHours,
-      ...(lagHours !== null ? { lagHours } : {}),
+      name: item.name, mode: 'always', installed: true, status, fileCount: item.fileCount,
+      latestMtimeMs: item.latestMtimeMs, latestFile: item.latestFile, manifestMtimeMs: item.manifestMtimeMs,
+      confirmedSinceDeploy, ageHours, ...(lagHours !== null ? { lagHours } : {}),
       ...(adoption ? { adoption } : {}),
     };
   });
 
   return {
-    ok: failures.length === 0,
-    checkedCount,
-    statelessCount: discovered.statelessCount,
-    manifestDeclaredCount: discovered.declaredCount,
-    peerLatestMtimeMs,
-    maxSkewMs: safeMaxSkewMs,
-    deployedAt: safeDeployedAt || null,
-    requireFreshSinceDeploy: Boolean(requireFreshSinceDeploy),
-    plugins,
-    failures,
-    warnings,
+    ok: failures.length === 0, checkedCount, statelessCount: discovered.statelessCount,
+    manifestDeclaredCount: discovered.declaredCount, peerLatestMtimeMs, maxSkewMs: safeMaxSkewMs,
+    deployedAt: safeDeployedAt || null, requireFreshSinceDeploy: Boolean(requireFreshSinceDeploy), plugins,
+    failures, warnings,
   };
 }

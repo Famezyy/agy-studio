@@ -2,20 +2,14 @@
  * Windows Service, Start-Menu Shortcut, App Fingerprint, Proxy & Cooperative Daemon Lifecycle.
  * Pure Node built-ins; cross-platform unit-testable via dependency injection.
  */
+import { readJsonSafe } from '../shared/fs-atomic.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  HOME,
-  PID_FILE,
-  REPO_ROOT,
-  STATE_DIR,
-  STOP_SIGNAL_FILE,
-  USER_DIR,
-  WIN_DAEMON_META_FILE,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  HOME, PID_FILE, REPO_ROOT, STATE_DIR, STOP_SIGNAL_FILE, USER_DIR, WIN_DAEMON_META_FILE,
+  readJsonOrFallback, writeAtomicUtf8,
 } from './env.mjs';
 import { isOwnDaemonProcess, requestCooperativeStop } from './pid.mjs';
 
@@ -100,13 +94,9 @@ export function stableWinNodePath(execPath = process.execPath, { env = process.e
   }
 
   let realExec = execPath;
-  try {
-    realExec = realpathSync(execPath);
-  } catch {}
+  try { realExec = realpathSync(execPath); } catch {}
 
-  if (normalizeComparePath(execPath).includes('/fnm_multishells/')) {
-    return realExec || execPath;
-  }
+  if (normalizeComparePath(execPath).includes('/fnm_multishells/')) return realExec || execPath;
 
   for (const c of candidates) {
     try {
@@ -252,18 +242,11 @@ export function parseWinStartupVbs(vbsText) {
 export function getCurrentWinUserId(env = process.env) {
   if (env.USERDOMAIN && env.USERNAME) return `${env.USERDOMAIN}\\${env.USERNAME}`;
   if (env.USERNAME) return env.USERNAME;
-  try {
-    return os.userInfo().username || '';
-  } catch {
-    return '';
-  }
+  try { return os.userInfo().username || ''; } catch { return ''; }
 }
 
 export function buildWinScheduledTaskXml({
-  nodePath,
-  daemonScript,
-  userDir,
-  userId = '',
+  nodePath, daemonScript, userDir, userId = '',
   conhostPath = '%SystemRoot%\\System32\\conhost.exe',
 }) {
   const userTag = userId ? `\n      <UserId>${xmlEscape(userId)}</UserId>` : '';
@@ -345,27 +328,17 @@ function readPidFileSafe(pidFile, { fsImpl = fs, existsSyncFn = (p) => fsImpl.ex
     const raw = fsImpl.readFileSync(pidFile, 'utf8');
     const parsed = parseInt(String(raw || '').trim(), 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function stopWinDaemonGracefully({
-  pidFile = PID_FILE,
-  stopFile = STOP_SIGNAL_FILE,
-  timeoutMs = 7000,
-  noKill = false,
-  isMatchingPidFn = isOwnDaemonProcess,
-  killFn = process.kill,
-  sleepFn = sleepSync,
-  nowFn = Date.now,
-  fsImpl = fs,
+  pidFile = PID_FILE, stopFile = STOP_SIGNAL_FILE, timeoutMs = 7000, noKill = false,
+  isMatchingPidFn = isOwnDaemonProcess, killFn = process.kill, sleepFn = sleepSync,
+  nowFn = Date.now, fsImpl = fs,
 } = {}) {
   let stopped = false;
   let hadPidFile = false;
-  try {
-    hadPidFile = Boolean(fsImpl.existsSync(pidFile));
-  } catch {}
+  try { hadPidFile = Boolean(fsImpl.existsSync(pidFile)); } catch {}
   if (hadPidFile) {
     const pid = readPidFileSafe(pidFile, { fsImpl, existsSyncFn: () => true });
     if (pid > 0 && isMatchingPidFn(pid)) {
@@ -381,27 +354,22 @@ export function stopWinDaemonGracefully({
           sleepFn(150);
         }
         if (isMatchingPidFn(pid)) {
-          try {
-            killFn(pid, 'SIGTERM');
-          } catch {}
+          try { killFn(pid, 'SIGTERM'); } catch {}
         }
       }
     }
-    try {
-      fsImpl.rmSync(pidFile, { force: true });
-    } catch {}
+    try { fsImpl.rmSync(pidFile, { force: true }); } catch {}
   }
-  try {
-    fsImpl.rmSync(stopFile, { force: true });
-  } catch {}
+  try { fsImpl.rmSync(stopFile, { force: true }); } catch {}
   return { stopped };
 }
 
+function runScheduledTask(exec, args, timeout, stdio = 'pipe') {
+  return exec('schtasks', args, { windowsHide: true, timeout, stdio });
+}
+
 export function ensureWinStudioShortcut({
-  exePath,
-  shortcutPath = getWinShortcutPath(),
-  enabled = true,
-  execFileSyncFn = execFileSync,
+  exePath, shortcutPath = getWinShortcutPath(), enabled = true, execFileSyncFn = execFileSync,
   fsImpl = fs,
 } = {}) {
   if (!enabled || !exePath) return { ok: false, skipped: 'disabled_or_missing_exe' };
@@ -442,23 +410,12 @@ export function removeWinStudioShortcut({ shortcutPath = getWinShortcutPath(), f
 
 export function ensureWinCoreDaemon({
   nodePath = stableWinNodePath(),
-  daemonScript = path.join(REPO_ROOT, 'core', 'daemon.mjs'),
-  userDir = USER_DIR,
-  stateDir = STATE_DIR,
-  pidFile = PID_FILE,
-  stopFile = STOP_SIGNAL_FILE,
-  metaFile = WIN_DAEMON_META_FILE,
-  taskName = WIN_TASK_NAME,
-  vbsPath = getWinStartupVbsPath(),
-  shortcutPath = getWinShortcutPath(),
-  createShortcut = true,
-  noLaunchd = false,
-  spawnDetachedFn = () => null,
-  isMatchingPidFn = isOwnDaemonProcess,
-  execFileSyncFn = execFileSync,
-  sleepFn = sleepSync,
-  waitPidTimeoutMs = 3000,
-  fsImpl = fs,
+  daemonScript = path.join(REPO_ROOT, 'core', 'daemon.mjs'), userDir = USER_DIR,
+  stateDir = STATE_DIR, pidFile = PID_FILE, stopFile = STOP_SIGNAL_FILE, metaFile = WIN_DAEMON_META_FILE,
+  taskName = WIN_TASK_NAME, vbsPath = getWinStartupVbsPath(), shortcutPath = getWinShortcutPath(),
+  createShortcut = true, noLaunchd = false, spawnDetachedFn = () => null,
+  isMatchingPidFn = isOwnDaemonProcess, execFileSyncFn = execFileSync, sleepFn = sleepSync,
+  waitPidTimeoutMs = 3000, fsImpl = fs,
 } = {}) {
   if (noLaunchd) return { ok: true, skipped: 'launchd_disabled' };
   assertSafeHostFsPath(stateDir, fsImpl);
@@ -476,18 +433,12 @@ export function ensureWinCoreDaemon({
 
   try {
     fsImpl.writeFileSync(tmpXml, encodeUtf16LeWithBom(xml));
-    execFileSyncFn('schtasks', ['/Create', '/F', '/TN', taskName, '/XML', tmpXml], {
-      windowsHide: true,
-      timeout: 8000,
-      stdio: 'pipe',
-    });
+    runScheduledTask(execFileSyncFn, ['/Create', '/F', '/TN', taskName, '/XML', tmpXml], 8000);
   } catch (err) {
     mode = 'vbs';
     schtasksErr = String(err?.stderr || err?.message || err).trim();
   } finally {
-    try {
-      fsImpl.rmSync(tmpXml, { force: true });
-    } catch {}
+    try { fsImpl.rmSync(tmpXml, { force: true }); } catch {}
   }
 
   let pid = null;
@@ -497,21 +448,13 @@ export function ensureWinCoreDaemon({
     } catch {}
     // Ensure a lingering Running task instance does not swallow /Run under IgnoreNew policy.
     try {
-      execFileSyncFn('schtasks', ['/End', '/TN', taskName], {
-        windowsHide: true,
-        timeout: 4000,
-        stdio: 'pipe',
-      });
+      runScheduledTask(execFileSyncFn, ['/End', '/TN', taskName], 4000);
       sleepFn(200);
     } catch {}
 
     let runOk = false;
     try {
-      execFileSyncFn('schtasks', ['/Run', '/TN', taskName], {
-        windowsHide: true,
-        timeout: 6000,
-        stdio: 'pipe',
-      });
+      runScheduledTask(execFileSyncFn, ['/Run', '/TN', taskName], 6000);
       runOk = true;
     } catch {}
 
@@ -536,9 +479,7 @@ export function ensureWinCoreDaemon({
     }
   } else {
     const vbs = buildWinStartupVbs(nodePath, daemonScript, userDir);
-    try {
-      writeTextViaFs(vbsPath, vbs, fsImpl);
-    } catch {}
+    try { writeTextViaFs(vbsPath, vbs, fsImpl); } catch {}
     pid = spawnDetachedFn(nodePath);
   }
 
@@ -554,12 +495,7 @@ export function ensureWinCoreDaemon({
   }
 
   const meta = {
-    schema: 1,
-    mode,
-    taskName,
-    vbsPath,
-    nodePath,
-    scriptPath: daemonScript,
+    schema: 1, mode, taskName, vbsPath, nodePath, scriptPath: daemonScript,
     userDir,
     daemonRepoDir: dirnameSameStyle(dirnameSameStyle(daemonScript)),
     ...(shortcutRes?.ok ? { shortcutPath, shortcutExePath: shortcutRes.exePath } : {}),
@@ -570,25 +506,16 @@ export function ensureWinCoreDaemon({
   } catch {}
 
   return {
-    ok: true,
-    mode,
+    ok: true, mode,
     ...(mode === 'schtasks' ? { taskName } : { startupVbs: vbsPath, schtasksNote: schtasksErr || undefined }),
-    node: nodePath,
-    ...(pid ? { pid } : {}),
-    ...(shortcutRes?.ok ? { shortcutPath } : {}),
+    node: nodePath, ...(pid ? { pid } : {}), ...(shortcutRes?.ok ? { shortcutPath } : {}),
   };
 }
 
 export function disableWinCoreDaemon({
-  pidFile = PID_FILE,
-  stopFile = STOP_SIGNAL_FILE,
-  metaFile = WIN_DAEMON_META_FILE,
-  taskName = WIN_TASK_NAME,
-  vbsPath = getWinStartupVbsPath(),
-  shortcutPath = getWinShortcutPath(),
-  noLaunchd = false,
-  isMatchingPidFn = isOwnDaemonProcess,
-  execFileSyncFn = execFileSync,
+  pidFile = PID_FILE, stopFile = STOP_SIGNAL_FILE, metaFile = WIN_DAEMON_META_FILE,
+  taskName = WIN_TASK_NAME, vbsPath = getWinStartupVbsPath(), shortcutPath = getWinShortcutPath(),
+  noLaunchd = false, isMatchingPidFn = isOwnDaemonProcess, execFileSyncFn = execFileSync,
   fsImpl = fs,
 } = {}) {
   const stopRes = stopWinDaemonGracefully({ pidFile, stopFile, noKill: noLaunchd, isMatchingPidFn, fsImpl });
@@ -596,10 +523,10 @@ export function disableWinCoreDaemon({
 
   if (!noLaunchd) {
     try {
-      execFileSyncFn('schtasks', ['/End', '/TN', taskName], { windowsHide: true, timeout: 4000, stdio: 'ignore' });
+      runScheduledTask(execFileSyncFn, ['/End', '/TN', taskName], 4000, 'ignore');
     } catch {}
     try {
-      execFileSyncFn('schtasks', ['/Delete', '/F', '/TN', taskName], { windowsHide: true, timeout: 5000, stdio: 'ignore' });
+      runScheduledTask(execFileSyncFn, ['/Delete', '/F', '/TN', taskName], 5000, 'ignore');
       stopped = true;
     } catch {}
   }
@@ -612,22 +539,15 @@ export function disableWinCoreDaemon({
   }
   removeWinStudioShortcut({ shortcutPath, fsImpl });
   if (fsImpl.existsSync(metaFile)) {
-    try {
-      fsImpl.rmSync(metaFile, { force: true });
-    } catch {}
+    try { fsImpl.rmSync(metaFile, { force: true }); } catch {}
   }
   return { stopped };
 }
 
 export function inspectWinCoreDaemon({
-  pidFile = PID_FILE,
-  metaFile = WIN_DAEMON_META_FILE,
-  taskName = WIN_TASK_NAME,
-  vbsPath = getWinStartupVbsPath(),
-  isMatchingPidFn = isOwnDaemonProcess,
-  execFileSyncFn = execFileSync,
-  fsImpl = fs,
-  existsSyncFn = (p) => fsImpl.existsSync(p),
+  pidFile = PID_FILE, metaFile = WIN_DAEMON_META_FILE, taskName = WIN_TASK_NAME,
+  vbsPath = getWinStartupVbsPath(), isMatchingPidFn = isOwnDaemonProcess,
+  execFileSyncFn = execFileSync, fsImpl = fs, existsSyncFn = (p) => fsImpl.existsSync(p),
 } = {}) {
   let pidAlive = false;
   const pid = readPidFileSafe(pidFile, { fsImpl, existsSyncFn });
@@ -641,10 +561,7 @@ export function inspectWinCoreDaemon({
 
   try {
     const xmlOut = execFileSyncFn('schtasks', ['/Query', '/TN', taskName, '/XML'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 4000,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8', windowsHide: true, timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'],
     });
     if (xmlOut && /<Task\b/i.test(xmlOut)) {
       installed = true;
@@ -662,14 +579,8 @@ export function inspectWinCoreDaemon({
   }
 
   // schtasks /Query /XML outputs in the active Windows OEM codepage; non-ASCII usernames can arrive with \uFFFD.
-  let meta = null;
-  if (fsImpl === fs) {
-    meta = readJsonOrFallback(metaFile, null);
-  } else if (existsSyncFn(metaFile)) {
-    try {
-      meta = JSON.parse(fsImpl.readFileSync(metaFile, 'utf8'));
-    } catch {}
-  }
+  const meta = fsImpl === fs ? readJsonOrFallback(metaFile, null)
+    : existsSyncFn(metaFile) ? readJsonSafe(metaFile, null, fsImpl) : null;
   const pickValidPath = (raw, metaVal) => {
     if (!metaVal) return raw;
     if (!raw || raw.includes('\uFFFD')) return metaVal;
@@ -688,28 +599,17 @@ export function inspectWinCoreDaemon({
   const daemonRepoDir = scriptPath ? dirnameSameStyle(dirnameSameStyle(scriptPath)) : null;
 
   return {
-    installed,
-    mode,
-    running: pidAlive,
-    pid,
-    taskName: mode === 'schtasks' ? taskName : null,
-    startupVbs: existsSyncFn(vbsPath) ? vbsPath : null,
-    nodePath,
-    nodeExists: Boolean(nodePath && existsSyncFn(nodePath)),
-    scriptPath,
-    scriptExists: Boolean(scriptPath && existsSyncFn(scriptPath)),
-    daemonRepoDir,
+    installed, mode, running: pidAlive, pid, taskName: mode === 'schtasks' ? taskName : null,
+    startupVbs: existsSyncFn(vbsPath) ? vbsPath : null, nodePath,
+    nodeExists: Boolean(nodePath && existsSyncFn(nodePath)), scriptPath,
+    scriptExists: Boolean(scriptPath && existsSyncFn(scriptPath)), daemonRepoDir,
   };
 }
 
 export function parseWinInternetSettingsReg(regOutput) {
   const out = {
-    httpEnabled: false,
-    httpsEnabled: false,
-    socksEnabled: false,
-    pacEnabled: false,
-    proxyServer: null,
-    pacUrl: null,
+    httpEnabled: false, httpsEnabled: false, socksEnabled: false, pacEnabled: false,
+    proxyServer: null, pacUrl: null,
   };
   let proxyEnable = false;
   for (const line of String(regOutput || '').split(/\r?\n/)) {
@@ -748,9 +648,7 @@ export function collectWinProxyDiagnostics({ execFileSyncFn = execFileSync } = {
       { encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     return parseWinInternetSettingsReg(res);
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function runWindowsCimCreate(commandLine, workingDir, { spawnSyncFn = spawnSync } = {}) {

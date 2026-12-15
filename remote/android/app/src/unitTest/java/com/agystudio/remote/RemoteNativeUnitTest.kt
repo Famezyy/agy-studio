@@ -169,6 +169,7 @@ class RemoteNativeUnitTest {
                     put("id", "cid-wait")
                     put("title", "Approval Needed")
                     put("status", "WAIT")
+                    put("waitingSteps", JSONArray().put(JSONObject().put("stepIndex", 0)))
                 })
                 put(JSONObject().apply {
                     put("id", "cid-run")
@@ -183,11 +184,11 @@ class RemoteNativeUnitTest {
         assertEquals(10L, getWatcherField("lastSeq"))
         assertEquals(true, getWatcherField("seeded"))
 
-        val convos = getWatcherField("conversations") as Map<*, *>
-        assertEquals(2, convos.size)
-        val waitRec = convos["cid-wait"]!!
-        val waitTurnActive = waitRec.javaClass.getMethod("getTurnActive").invoke(waitRec) as Boolean
-        assertFalse("WAIT status without turnActive must not set turnActive=true", waitTurnActive)
+        val state = getWatcherField("alerts") as NativeWsWatcher.NotificationState
+        val initial = state.snapshot("")
+        assertEquals("WAIT must not inflate running count", 1, initial.getInt("runningCount"))
+        assertEquals("cid-run", initial.getString("firstRunningId"))
+        assertEquals("cid-wait", initial.getString("firstPendingId"))
 
         // Incremental "deltas" replay envelope with "items" advances lastSeq and returns true
         val deltasJson = JSONObject().apply {
@@ -208,8 +209,8 @@ class RemoteNativeUnitTest {
         assertTrue(invokeHandleServerMessage(fakeCtx, out, deltasJson))
         assertEquals("ep-1", getWatcherField("lastEpoch"))
         assertEquals(15L, getWatcherField("lastSeq"))
-        assertEquals(1, convos.size)
-        assertFalse(convos.containsKey("cid-wait"))
+        assertEquals(1, state.snapshot("").getInt("runningCount"))
+        assertEquals("", state.snapshot("").getString("firstPendingId"))
 
         // Single "delta" advances lastSeq further
         val singleDelta = JSONObject().apply {
@@ -258,6 +259,58 @@ class RemoteNativeUnitTest {
         assertFalse(invokeHandleServerMessage(fakeCtx, out, overflowWelcome))
         assertEquals(0L, getWatcherField("lastSeq"))
         assertEquals("", getWatcherField("lastEpoch"))
+    }
+
+    @Test
+    fun projectedActions_seedSilentlyDeduplicateAcrossEnginesAndSuppressSubagents() {
+        val state = NativeWsWatcher.NotificationState()
+        fun item(engine: String, id: String) = JSONObject().put("engine", engine).put("cid", "shared").put("id", id)
+        val agy = item("agy", "one")
+        val codex = item("codex", "one")
+        val hidden = item("codex", "hidden").put("isSubagent", true)
+        fun projection(vararg items: JSONObject) = JSONObject().put("runningCount", 0).put("pendingItems", JSONArray(items.toList()))
+        assertTrue(state.consume(projection(agy), "welcome", null, seed = true).waiting.isEmpty())
+        val next = projection(agy, codex, hidden, codex)
+        assertEquals(listOf(codex), state.consume(next, "codex_inbox", null).waiting)
+        assertTrue(state.consume(next, "summaries", null).waiting.isEmpty())
+        val done = item("codex", "turn").put("kind", "completed")
+        val complete = projection().put("completedItems", JSONArray().put(hidden).put(done))
+        assertEquals(listOf(done), state.consume(complete, "codex_turn", null).finished)
+        assertTrue(state.consume(complete, "codex_turn", null).finished.isEmpty())
+        val resumed = state.consume(projection(agy, codex), "summaries", null)
+        assertEquals(listOf(agy, codex), resumed.waiting)
+        assertTrue(resumed.cancel.contains("codex:shared"))
+    }
+
+    @Test
+    fun projectedKeepAlive_usesServerCountsTargetsAndLocalReadState() {
+        val state = NativeWsWatcher.NotificationState()
+        val summary = JSONObject().put("pendingItems", JSONArray()).put("waitingCount", 4)
+            .put("runningCount", 2).put("unreadCount", 1).put("unreadIds", JSONArray().put("codex:t"))
+            .put("firstRunningId", "a").put("firstPendingId", "q").put("keepAliveText", "服务器状态")
+        state.consume(summary, "welcome", JSONObject().put("conversations", JSONArray()), seed = true)
+        KeepAliveService.updateState(fakeCtx, state.snapshot("重连中"))
+        val status = KeepAliveService.lastState
+        assertEquals("服务器状态 · 重连中", status.statusText)
+        assertEquals(2, status.runningCount)
+        assertEquals(4, status.waitingCount)
+        assertEquals("a", status.firstRunningId)
+        assertEquals("codex:t", status.firstUnreadId)
+        state.markRead("codex:t")
+        assertEquals(0, state.snapshot("").getInt("unreadCount"))
+    }
+
+    @Test
+    fun legacySummary_usesLatestActionsAndTurnFallback() {
+        val state = NativeWsWatcher.NotificationState()
+        val turn = JSONObject().put("threadId", "t").put("phase", "started")
+        state.consume(null, "codex_turn", turn)
+        assertEquals("codex:t", state.snapshot("").getString("firstRunningId"))
+        val latest = JSONArray().put(JSONObject().put("engine", "agy").put("cid", "c").put("id", "hash"))
+        val old = JSONObject().put("waiting", 1).put("latest", latest)
+        assertEquals(1, state.consume(old, "summaries", null).waiting.size)
+        assertTrue(state.consume(old, "summaries", null).waiting.isEmpty())
+        assertEquals(1, state.consume(null, "codex_turn", turn.put("phase", "completed")).finished.size)
     }
 
     @Test

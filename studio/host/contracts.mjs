@@ -8,7 +8,7 @@
  *   - `hand_encoded_wire` : Connect HTTP+JSON / Protobuf wire surfaces (never probed via live writes)
  *   - `sqlite_schema`     : Read-only local SQLite tables & step payload invariants
  *
- * IMPORTANT: Keep this module out of `user/src/` so it never bloats the live `user/custom.js` bundle.
+ * IMPORTANT: Keep this module out of `desktop/` so it never bloats the live `user/custom.js` bundle.
  */
 
 export const HOST_CONTRACT_TIERS = Object.freeze([
@@ -62,7 +62,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'critical',
     selector: '#antigravity\\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"]',
-    modulePaths: ['studio/core/dom.mjs', 'user/src/entry.mjs'],
+    modulePaths: ['desktop/core/dom.mjs', 'desktop/entry.mjs'],
     fallbackBehavior: 'Composer capsules and model/effort picker stay unmounted without blanking host chat.',
   },
   {
@@ -70,7 +70,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="conversation-list-sidebar"], .bg-sidebar',
-    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/sidebar-recents.mjs', 'user/src/modules/sidebar/hide-native-projects.mjs'],
+    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/sidebar-recents.mjs', 'desktop/modules/sidebar/hide-native-projects.mjs'],
     fallbackBehavior: 'Projects overlay & Unified Recents fall back to stock Antigravity sidebar.',
   },
   {
@@ -78,7 +78,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: 'button[data-testid="toggle-overview-panel"], [data-testid="overview-panel-host"]',
-    modulePaths: ['user/src/modules/overview-panel.mjs', 'studio/modules/studio-settings.mjs'],
+    modulePaths: ['desktop/modules/overview-panel.mjs', 'desktop/modules/studio-settings.mjs'],
     fallbackBehavior: 'Settings drawer falls back to viewport top inset; Overview extensions stay dormant.',
   },
   {
@@ -86,7 +86,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: 'button[data-testid="toggle-aux-sidebar"]',
-    modulePaths: ['studio/modules/subagent/panel-handoff.mjs', 'studio/modules/studio-settings.mjs'],
+    modulePaths: ['desktop/modules/subagent/panel-handoff.mjs', 'desktop/modules/studio-settings.mjs'],
     fallbackBehavior: 'Aux-to-Overview handoff animation skips gracefully.',
   },
   {
@@ -94,7 +94,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="automations-button"], [data-testid="project-header"], #ag-claude-projects-nav-btn',
-    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/projects/index.mjs', 'user/src/modules/projects/detail-view.mjs'],
+    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/projects/index.mjs', 'desktop/modules/projects/detail-view.mjs'],
     fallbackBehavior: 'Left sidebar geometry resolver falls back to bounding-box heuristic.',
   },
 
@@ -104,7 +104,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_fiber_store',
     criticality: 'critical',
     probeKey: 'hasReactFiber',
-    modulePaths: ['user/src/core/model-api.mjs', 'user/src/modules/projects/native-store.mjs'],
+    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs'],
     fallbackBehavior: 'Model picker and native project store fall back to passive DOM observation.',
   },
   {
@@ -112,7 +112,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_fiber_store',
     criticality: 'degradable',
     probeKey: 'hasReduxStore',
-    modulePaths: ['user/src/core/model-api.mjs', 'user/src/modules/projects/native-store.mjs'],
+    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs'],
     fallbackBehavior: 'Scheduled-task model list and Redux project creation degrade to DOM fallback.',
   },
   {
@@ -120,7 +120,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_fiber_store',
     criticality: 'degradable',
     probeKey: 'hasNewConvoResourceSelector',
-    modulePaths: ['user/src/modules/projects/handoff-launch.mjs', 'user/src/modules/projects/index.mjs'],
+    modulePaths: ['desktop/modules/projects/handoff-launch.mjs', 'desktop/modules/projects/index.mjs'],
     fallbackBehavior: 'Non-project handoffs fall back to clipboard copy instead of risking wrong-project submission.',
   },
 
@@ -132,7 +132,7 @@ export const HOST_CONTRACTS = Object.freeze([
     writePolicy: 'never_probed_live',
     precondition: 'Redux store or model selector fiber action present with matching model enum/tier.',
     postcondition: 'Read back active model ID and effort tier within 1 tick; abort without blind retry on mismatch.',
-    modulePaths: ['user/src/core/model-api.mjs', 'vendor/agy-capsule/model_picker.mjs'],
+    modulePaths: ['desktop/core/model-api.mjs', 'vendor/agy-capsule/model_picker.mjs'],
     fallbackBehavior: 'Leaves native host model selector active.',
   },
   {
@@ -142,7 +142,7 @@ export const HOST_CONTRACTS = Object.freeze([
     writePolicy: 'never_probed_live',
     precondition: 'Redux dispatch available and dragged row carries valid conversationId.',
     postcondition: 'layout/setDragOverChatCascadeId cleared on dragend/drop.',
-    modulePaths: ['user/src/modules/sidebar-recents.mjs'],
+    modulePaths: ['desktop/modules/sidebar-recents.mjs'],
     fallbackBehavior: 'Falls back to native HTML5 drag-and-drop payload.',
   },
   {
@@ -152,7 +152,7 @@ export const HOST_CONTRACTS = Object.freeze([
     writePolicy: 'never_probed_live',
     precondition: 'Composer idle, verified newConvoResourceSelector scope (projectId or exact local folder), and non-empty handoffPrompt.',
     postcondition: 'Verify new conversation ID via trajectorySummaries beforeIds diff or /c/<newCid> route within 4s; mark uncertain without auto-retry on timeout.',
-    modulePaths: ['user/src/modules/projects/handoff-launch.mjs', 'user/src/modules/projects/index.mjs'],
+    modulePaths: ['desktop/modules/projects/handoff-launch.mjs', 'desktop/modules/projects/index.mjs'],
     fallbackBehavior: 'Rolls back pre-submit failures with draft restoration and copies handoffPrompt to clipboard.',
   },
 
@@ -165,7 +165,7 @@ export const HOST_CONTRACTS = Object.freeze([
     wireSpec: 'POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/{ListConversations,GetConversation,CreateConversation,UpdateConversation} with Connect-Protocol-Version: 1 & x-antigravity-csrf-token.',
     precondition: 'Valid ANTIGRAVITY_LS_ADDRESS & ANTIGRAVITY_CSRF_TOKEN; explicit user click for CreateConversation.',
     postcondition: 'HTTP 200 JSON containing conversation.id matching UUID/CID pattern; never auto-retry on 4xx/5xx.',
-    modulePaths: ['studio/daemon/memory-rules-service.mjs'],
+    modulePaths: ['core/daemon/services/memory-rules-service.mjs'],
     fallbackBehavior: 'Displays copyable handoff prompt if Connect endpoint is unavailable.',
   },
   {
@@ -176,7 +176,7 @@ export const HOST_CONTRACTS = Object.freeze([
     wireSpec: 'SlashCommandScopeItem chunk encoding for Remote /compact and slash invocations.',
     precondition: 'Active conversation idle or accepting user turn; cascade-lock held.',
     postcondition: 'Verify new step or compaction checkpoint appears; release cascade-lock on timeout.',
-    modulePaths: ['user/src/modules/remote-tap.mjs', 'user/src/modules/remote-tap-helpers.mjs'],
+    modulePaths: ['desktop/modules/remote-tap.mjs', 'desktop/modules/remote-tap-helpers.mjs'],
     fallbackBehavior: 'Returns structured RPC error to Remote PWA without corrupting composer.',
   },
   {
@@ -187,7 +187,7 @@ export const HOST_CONTRACTS = Object.freeze([
     wireSpec: 'Remote convo.approve with PermissionScope.ONCE and waitingStepHash CAS.',
     precondition: 'Operator role verified + live waitingStepHash matches client CAS token.',
     postcondition: 'Step transitions out of waiting state; audit log entry recorded.',
-    modulePaths: ['core/daemon/remote-bridge.mjs', 'user/src/modules/remote-tap.mjs'],
+    modulePaths: ['core/daemon/remote-bridge.mjs', 'desktop/modules/remote-tap.mjs'],
     fallbackBehavior: 'Fails closed (rejects approval) on any hash mismatch or missing step.',
   },
 
@@ -206,8 +206,8 @@ export const HOST_CONTRACTS = Object.freeze([
     ],
     modulePaths: [
       'studio/plugin/maga-auto-compact/hooks/compact-check.mjs',
-      'studio/daemon/usage-service.mjs',
-      'studio/daemon/bg-task-status.mjs',
+      'core/daemon/services/usage-service.mjs',
+      'core/daemon/services/bg-task-status.mjs',
     ],
     fallbackBehavior: 'Opens strictly readOnly; returns 0/empty metrics on schema drift without throwing.',
   },

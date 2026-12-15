@@ -8,11 +8,6 @@ import {
   resolveProjectShellLocksMode, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
 import {
-  evaluateMissionPreInvocationReanchor,
-  evaluateMissionPreToolUseWriteFence,
-  recordMissionStopObservation,
-} from './lib/mission-guard.mjs';
-import {
   appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, singleLine, transcriptStats,
 } from './lib/reanchor.mjs';
 import { CANONICAL_FILE_EDIT_TOOLS, collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
@@ -27,12 +22,6 @@ const allow = { decision: 'allow' };
 const delegated = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'schedule']);
 const cwdOf = (payload, args) => args.Cwd || args.cwd || payload.cwd || process.cwd();
 const pathsFor = opts => resolveAnchorPaths({ ...opts, studioPrefsFile: opts.studioPrefsFile || opts.prefsFile });
-const isChildPayload = (cid, payload) => {
-  const parent = String(payload?.parentConversationId || payload?.parent_conversation_id || '').trim();
-  return payload?.isSubagent === true || Boolean(parent && parent !== cid);
-};
-const hasMissionFile = (paths, cid, payload) =>
-  Boolean(cid && !isChildPayload(cid, payload) && fs.existsSync(path.join(paths.stateDir, 'missions', `${cid}.json`)));
 
 function discussionGate(payload, paths, cid, state, stateFile, now) {
   const gate = state.pendingDiscussionGate;
@@ -58,9 +47,9 @@ function ask(entry, detail, fallback, label = 'Lock') {
   return { decision: 'force_ask', reason: `[AGY Studio ${label} Guard] ${detail}${source}: "${quote}"${reopen}` };
 }
 
-function fileLocks(target, state, now) {
+function* matchingFileLocks(target) {
   const loaded = findFastUpwardLocks(path.dirname(target));
-  if (!loaded) return allow;
+  if (!loaded) return;
   const relatives = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot]
     .filter(root => root && isInsideDirPath(target, root)).map(root => normalizeRelCompare(target, root));
   for (const entry of normalizeLocksSchema(loaded.locks).lockedFiles) {
@@ -68,6 +57,12 @@ function fileLocks(target, state, now) {
     const raw = entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     const key = CASE_INSENSITIVE_FS ? raw.toLowerCase() : raw;
     if (!key || !relatives.some(rel => rel === key || rel.startsWith(key + '/'))) continue;
+    yield { entry, raw, key };
+  }
+}
+
+function fileLocks(target, state, now) {
+  for (const { entry, raw, key } of matchingFileLocks(target)) {
     if (hasValidLockedFileConsent(state, 'lockedFile:' + key, now)) continue;
     return ask(entry, `File '${raw}' is locked`, 'Locked by repository .agents/locks.json');
   }
@@ -76,16 +71,8 @@ function fileLocks(target, state, now) {
 
 function recordLockedFileConsent(target, state, paths, now) {
   if (!isDeterministicLocksEnabled(paths.prefsFile)) return false;
-  const loaded = findFastUpwardLocks(path.dirname(target));
-  if (!loaded) return false;
-  const relatives = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot]
-    .filter(root => root && isInsideDirPath(target, root)).map(root => normalizeRelCompare(target, root));
   let recorded = false;
-  for (const entry of normalizeLocksSchema(loaded.locks).lockedFiles) {
-    if (typeof entry?.path !== 'string') continue;
-    const raw = entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const key = CASE_INSENSITIVE_FS ? raw.toLowerCase() : raw;
-    if (!key || !relatives.some(rel => rel === key || rel.startsWith(key + '/'))) continue;
+  for (const { key } of matchingFileLocks(target)) {
     (state.approvedLocks ??= {})['lockedFile:' + key] = now;
     recorded = true;
   }
@@ -98,8 +85,7 @@ function shellLocks(cwd, cmd, paths) {
   const locks = normalizeLocksSchema(loaded.locks);
   for (const entry of locks.paramLocks) {
     if (!entry || !matchesShellScope(entry.scope, cmd)) continue;
-    const key = String(entry.key ?? '').trim();
-    const expected = String(entry.expected ?? '').trim();
+    const key = String(entry.key ?? '').trim(), expected = String(entry.expected ?? '').trim();
     if (!expected || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(key)) continue;
     const flag = key.toLowerCase().replace(/_/g, '-');
     const assignments = [
@@ -135,12 +121,7 @@ function evaluateDeterministicLocks(payload, paths, cid, opts) {
 }
 
 export function evaluateLocksPreToolUse(payload, opts = {}) {
-  const paths = pathsFor(opts);
-  const cid = getSafeCid(payload?.conversationId);
-  if (hasMissionFile(paths, cid, payload)) {
-    const mFence = evaluateMissionPreToolUseWriteFence(cid, payload, paths);
-    if (mFence) return mFence;
-  }
+  const paths = pathsFor(opts), cid = getSafeCid(payload?.conversationId);
   return evaluateDeterministicLocks(payload, paths, cid, opts);
 }
 
@@ -151,8 +132,7 @@ function parsed(value) {
 
 function toolIdentity(payload) {
   const { name, args = {} } = payload.toolCall || {};
-  const wrapped = name === 'call_mcp_tool';
-  const raw = wrapped ? args.ToolName : name;
+  const wrapped = name === 'call_mcp_tool', raw = wrapped ? args.ToolName : name;
   const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|rule_propose)$/.exec(raw);
   if (!match) return null;
   return { name: match[1], args: wrapped ? parsed(args.Arguments ?? args.ToolArguments ?? args.ToolArgs ?? args.args) : args };
@@ -166,19 +146,16 @@ function appendJournal(paths, file, entry) {
 function saveNote(paths, state, entry) {
   if (Number(state.memoryNoteCount || 0) >= 3) return;
   const { repoRoot, topic, cid, createdAt, noteId, relPath } = entry;
-  const card = path.join(repoRoot, relPath);
-  const index = path.join(path.dirname(card), 'MEMORY.md');
+  const card = path.join(repoRoot, relPath), index = path.join(path.dirname(card), 'MEMORY.md');
   // Never follow a repository link into an unrelated directory or a protected document.
   for (const file of [path.join(repoRoot, '.agents'), path.dirname(card), card, index]) {
     if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return;
   }
   const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const lines = read(index).split(/\r?\n/).filter(Boolean);
-  const link = `- [${topic}](${relPath})`;
+  const lines = read(index).split(/\r?\n/).filter(Boolean), link = `- [${topic}](${relPath})`;
   const entries = lines.filter(line => line !== link);
   entries.push(link);
-  const date = new Date(createdAt).toISOString().slice(0, 10);
-  const text = singleLine(entry.text);
+  const date = new Date(createdAt).toISOString().slice(0, 10), text = singleLine(entry.text);
   const bullet = `- [${date}] ${text} <!-- note:${noteId} cid:${cid.slice(0, 8)} -->\n`;
   // On case-insensitive volumes the "memory" card and the index share one file.
   if (topic === 'memory' && !fs.existsSync(index)) writeAtomicText(index, '');
@@ -195,8 +172,7 @@ function saveNote(paths, state, entry) {
 }
 
 function postTool(payload, paths, cid, state, now) {
-  const result = payload.toolResult;
-  const output = parsed(result?.output ?? result);
+  const result = payload.toolResult, output = parsed(result?.output ?? result);
   if (result?.isError || result?.error || result?.success === false || output?.isError || output?.ok === false) return;
   const target = editTarget(payload);
   if (target) {
@@ -211,10 +187,7 @@ function postTool(payload, paths, cid, state, now) {
   let record;
   try { record = validateCall(tool.name, tool.args && Object.keys(tool.args).length ? tool.args : returned); } catch { return; }
   const cwd = cwdOf(payload, payload.toolCall.args || {});
-  if (tool.name === 'anchor') {
-    appendSessionAnchor(paths, cid, cwd, { ...record, now });
-    return;
-  }
+  if (tool.name === 'anchor') { appendSessionAnchor(paths, cid, cwd, { ...record, now }); return; }
   const repoRoot = findGitRootsNoSpawn(cwd)?.mainRoot || cwd;
   const { ok, ...fields } = record;
   const entry = { ...fields, cid, repoRoot, createdAt: now };
@@ -226,17 +199,10 @@ function postTool(payload, paths, cid, state, now) {
 }
 
 export function evaluateHookEvent(payload, opts = {}) {
-  const event = payload?.hookEventName;
-  const paths = pathsFor(opts);
-  const cid = getSafeCid(payload?.conversationId);
-  const now = opts.now ?? Date.now();
+  const event = payload?.hookEventName, paths = pathsFor(opts);
+  const cid = getSafeCid(payload?.conversationId), now = opts.now ?? Date.now();
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
-  const missionActive = hasMissionFile(paths, cid, payload);
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
-    if (missionActive) {
-      const mFence = evaluateMissionPreToolUseWriteFence(cid, payload, paths);
-      if (mFence) return mFence;
-    }
     const denied = discussionGate(payload, paths, cid, state, stateFile, now);
     if (denied) return denied;
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
@@ -249,15 +215,13 @@ export function evaluateHookEvent(payload, opts = {}) {
   if (event === 'PostToolUse') {
     if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
   } else if (event === 'PreInvocation') {
-    const mReanchor = missionActive ? evaluateMissionPreInvocationReanchor(cid, paths, state, opts) : {};
     const { step, nudge } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
-    const injectSteps = [mReanchor.step, step, nudge].filter(Boolean);
+    const injectSteps = [step, nudge].filter(Boolean);
     for (const text of state.pendingPathRuleInjections || []) injectSteps.push(messageStep(text));
     delete state.pendingPathRuleInjections;
     writeAtomicJson(stateFile, state);
     if (injectSteps.length) return { injectSteps };
   } else if (event === 'Stop') {
-    if (missionActive) recordMissionStopObservation(cid, payload, paths, opts);
     const { checkpoints } = transcriptStats(cid, payload, paths);
     if (checkpoints > state.transcriptCheckpoints) {
       state.transcriptCheckpoints = checkpoints;
@@ -268,8 +232,7 @@ export function evaluateHookEvent(payload, opts = {}) {
 }
 
 export function runAnchorGuardCli(opts = {}) {
-  let raw = '';
-  let result;
+  let raw = '', result;
   try {
     raw = fs.readFileSync(0, 'utf8');
     result = evaluateHookEvent(JSON.parse(raw), opts);
@@ -279,8 +242,6 @@ export function runAnchorGuardCli(opts = {}) {
   process.stdout.write(JSON.stringify(result) + '\n');
 }
 
-export async function runAnchorGuardCliAsync(opts = {}) {
-  return runAnchorGuardCli(opts);
-}
+export async function runAnchorGuardCliAsync(opts = {}) { return runAnchorGuardCli(opts); }
 
 if (isDirectEntryExecution(import.meta.url)) await runAnchorGuardCliAsync();

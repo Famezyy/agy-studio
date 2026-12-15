@@ -10,29 +10,21 @@
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
   "oversizeRatchet": {},
-  "cssImportantMax": 2500,
+  "cssImportantMax": 154,
   "userInnerHtmlMax": 0,
-  "runtimeHooksMax": 70,
-  "daemonCrossImportEdgeMax": 80,
-  "legacyUserSrcLinesMax": 28241,
-  "legacyUserSrcFilesMax": 38,
+  "runtimeHooksMax": 0,
+  "daemonCrossImportEdgeMax": 0,
+  "legacyUserSrcLinesMax": 0,
+  "legacyUserSrcFilesMax": 0,
   "bundleBytesMax": {
-    "studio-entry IIFE": 843000,
-    "studio/styles/*.css": 481000,
-    "user/custom.js": 890000,
-    "remote/pwa/dist/app.js": 688000,
+    "studio/styles/*.css": 430000,
+    "user/custom.js": 1151000,
+    "remote/pwa/dist/app.js": 655000,
     "remote/pwa/dist/styles.css": 190000
   },
   "authoredMjsLineExceptions": {
-    "test/integration/auto-compact.test.mjs": 1904,
-    "test/integration/opus-gate.test.mjs": 3563,
-    "test/unit/remote-liquid-glass.test.mjs": 1606,
-    "test/unit/remote-mobile-ux.test.mjs": 1628,
-    "test/integration/remote.test.mjs": 2521,
-    "test/integration/studio.test.mjs": 6553,
-    "test/unit/ui.test.mjs": 1816,
     "test/integration/windows.test.mjs": 1726,
-    "vendor/agy-capsule/effort_bar.mjs": 1727,
+    "vendor/agy-capsule/effort_bar.mjs": 1724,
     "vendor/agy-capsule/effort_upstream.mjs": 2590,
     "vendor/agy-capsule/motion_themes.mjs": 1599
   }

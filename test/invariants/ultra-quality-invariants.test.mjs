@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { OWN_HOST_IDS } from '../../studio/core/dom.mjs';
+import { OWN_HOST_IDS } from '../../desktop/core/dom.mjs';
 import { evaluateHookPayloadDetailed } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
 import { evaluateLocksPreToolUse } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { evaluateHookEvent } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
@@ -23,7 +23,7 @@ const CANONICAL_FILE_EDIT_TOOLS = [
 ];
 
 function gitLsFiles(patternArgs = []) {
-  const out = execFileSync('git', ['-C', REPO, 'ls-files', ...patternArgs], {
+  const out = execFileSync('git', ['-C', REPO, 'ls-files', '--cached', '--others', '--exclude-standard', ...patternArgs], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -182,8 +182,8 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
   }
 
   // 4. Zero untrusted payload.(lsAddress|csrfToken) reads in daemon handlers
-  const daemonFiles = gitLsFiles(['*.mjs']).filter(
-    (f) => f === 'core/daemon.mjs' || f.startsWith('core/daemon/') || f.startsWith('studio/daemon/')
+  const daemonFiles = gitLsFiles(['*.mjs'], { includeUntracked: true }).filter(
+    (f) => f === 'core/daemon.mjs' || f.startsWith('core/daemon/')
   );
   assert.ok(daemonFiles.length >= 15);
   for (const rel of daemonFiles) {
@@ -197,11 +197,11 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
 });
 
 test('INV-02: auto-discovered process.argv[1] CLIs, no URL.pathname / unbound fsImpl, EOL parity, and PowerShell safety', () => {
-  const trackedJs = gitLsFiles(['*.mjs', '*.js']).filter(
+  const trackedJs = gitLsFiles(['*.mjs', '*.js'], { includeUntracked: true }).filter(
     (f) => !f.startsWith('test/') && !f.startsWith('vendor/') && f !== 'user/custom.js'
   );
 
-  const allJsForUrlCheck = gitLsFiles(['*.mjs', '*.js']).filter(
+  const allJsForUrlCheck = gitLsFiles(['*.mjs', '*.js'], { includeUntracked: true }).filter(
     (f) => !f.startsWith('vendor/') && f !== 'user/custom.js'
   );
   for (const rel of allJsForUrlCheck) {
@@ -267,6 +267,7 @@ test('INV-02: auto-discovered process.argv[1] CLIs, no URL.pathname / unbound fs
     'core/**/*.mjs',
     'core/**/*.js',
     'studio/**/*.mjs',
+    'desktop/**/*.mjs',
     'remote/**/*.mjs',
     'install.mjs',
     'install.sh',
@@ -274,7 +275,7 @@ test('INV-02: auto-discovered process.argv[1] CLIs, no URL.pathname / unbound fs
     'uninstall.sh',
     'uninstall.ps1',
     '.github/workflows/*.yml',
-  ]);
+  ], { includeUntracked: true });
   for (const rel of scriptAndWorkflowFiles) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     assert.equal(
@@ -292,8 +293,8 @@ test('INV-02: auto-discovered process.argv[1] CLIs, no URL.pathname / unbound fs
   }
 });
 
-test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HOST_IDS coverage & .append(&&) ban', () => {
-  const tracked = gitLsFiles(['*.mjs']).filter((f) => /^(?:core|studio|user\/src|remote)\//.test(f));
+test('INV-05: repo-wide acyclic ESM graph across core/studio/desktop/remote, OWN_HOST_IDS coverage & .append(&&) ban', () => {
+  const tracked = gitLsFiles(['*.mjs'], { includeUntracked: true }).filter((f) => /^(?:core|studio|desktop|remote)\//.test(f));
   const trackedSet = new Set(tracked);
   const graph = new Map();
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"](\.[^'"]+\.mjs)['"]/g;
@@ -328,9 +329,9 @@ test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HO
   assert.deepEqual(cycles, [], `static ESM import cycle(s) detected: ${JSON.stringify(cycles)}`);
 
   // Ban .append(... && ...) short-circuit boolean coercion in Pure-DOM modules (paren-balanced, excluding ternary ? :)
-  const allTrackedMjs = gitLsFiles(['*.mjs']);
+  const allTrackedMjs = gitLsFiles(['*.mjs'], { includeUntracked: true });
   const uiFiles = allTrackedMjs.filter(
-    (f) => f.startsWith('studio/modules/') || f.startsWith('user/src/') || f.startsWith('remote/pwa/src/')
+    (f) => f.startsWith('desktop/') || f.startsWith('remote/pwa/src/')
   );
   assert.ok(uiFiles.length >= 20);
   const stripJsComments = (srcText) => {
@@ -406,8 +407,8 @@ test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HO
     }
   }
 
-  // Verify every top-level agy-* UI host ID constant assigned in studio/modules/*.mjs (excluding <style> head tags) is in OWN_HOST_IDS
-  const studioModFiles = allTrackedMjs.filter((f) => /^studio\/modules\/[^/]+\.mjs$/.test(f));
+  // Verify every top-level agy-* UI host ID constant assigned in desktop/modules/*.mjs (excluding <style> head tags) is in OWN_HOST_IDS
+  const studioModFiles = allTrackedMjs.filter((f) => /^desktop\/.+\.mjs$/.test(f));
   for (const rel of studioModFiles) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     const idDefs = [...src.matchAll(/\b(HOST_ID|MODAL_ID|DRAWER_ID|ROOT_ID|TRIGGER_ID|CARD_ID|MENU_ID|PILL_ID|TOOLTIP_ID|MAIN_PILL_ID|[A-Z0-9_]+_ID)\s*=\s*['"](agy-[a-z0-9-]+)['"]/g)];
@@ -415,14 +416,14 @@ test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HO
       if (hit[1].endsWith('STYLE_ID')) continue;
       assert.ok(
         OWN_HOST_IDS.has(hit[2]),
-        `${rel} defines host id '${hit[2]}' missing from studio/core/dom.mjs OWN_HOST_IDS`
+        `${rel} defines host id '${hit[2]}' missing from desktop/core/dom.mjs OWN_HOST_IDS`
       );
     }
   }
 });
 
 test('INV-06 + INV-04: Remote strict CSSOM (zero inline style:) and SQLite -wal/-shm + finally close discipline', () => {
-  const allTrackedMjs = gitLsFiles(['*.mjs']);
+  const allTrackedMjs = gitLsFiles(['*.mjs'], { includeUntracked: true });
   const pwaFiles = allTrackedMjs.filter((f) => f.startsWith('remote/pwa/src/'));
   assert.ok(pwaFiles.length >= 5);
   for (const rel of pwaFiles) {
@@ -435,7 +436,7 @@ test('INV-06 + INV-04: Remote strict CSSOM (zero inline style:) and SQLite -wal/
   }
 
   const sqliteProdFiles = allTrackedMjs.filter(
-    (f) => (f.startsWith('core/') || f.startsWith('studio/')) && !f.startsWith('test/')
+    (f) => (f.startsWith('core/') || f.startsWith('studio/') || f.startsWith('desktop/')) && !f.startsWith('test/')
   );
   assert.ok(sqliteProdFiles.length >= 40);
   for (const rel of sqliteProdFiles) {
@@ -504,7 +505,7 @@ test('INV-08: Android static security, manifest placeholder hygiene, scheme-esca
 
 test('INV-09: Hermetic LS isolation — no || env fallback on lsAddress/csrfToken, npm test & coverage strip live LS creds, and handoff tests never hit live LS', () => {
   // 1. Production modules must honor explicit empty-string opts.lsAddress / opts.csrfToken (never `opts.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS`)
-  const prodFiles = gitLsFiles(['*.mjs']).filter((f) => f.startsWith('core/') || f.startsWith('studio/'));
+  const prodFiles = gitLsFiles(['*.mjs'], { includeUntracked: true }).filter((f) => f.startsWith('core/') || f.startsWith('studio/') || f.startsWith('desktop/'));
   for (const rel of prodFiles) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     assert.equal(
@@ -577,4 +578,18 @@ test('INV-09: Hermetic LS isolation — no || env fallback on lsAddress/csrfToke
       idx = i + 1;
     }
   }
+});
+
+test('Desktop entry owns one frozen handle and one MagaKernel mutation observer', () => {
+  const files = gitLsFiles(['desktop'], { includeUntracked: true })
+    .filter((file) => file.endsWith('.mjs'));
+  const source = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+  const owners = (pattern) => files.flatMap((file) => [...source(file).matchAll(pattern)].map(() => file));
+  assert.deepEqual(owners(/new\s+MutationObserver\s*\(/g), ['desktop/core/kernel.mjs']);
+  assert.deepEqual(owners(/=\s*createMagaKernel\s*\(/g), ['desktop/entry.mjs']);
+  assert.deepEqual(owners(/window\.__agyStudio\s*=\s*Object\.freeze\(/g), ['desktop/entry.mjs']);
+  assert.match(source('desktop/entry.mjs'), /from '\.\/core\/kernel\.mjs'/);
+  assert.match(source('desktop/entry.mjs'), /from '\.\/modules\/studio-settings\.mjs'/);
+  assert.doesNotMatch(source('studio/build.mjs'), /compileStudioCoreIife|BEGIN AGY-STUDIO-JS/);
+  assert.doesNotMatch(source('core/runtime.js'), /\bnew\s+Function\b/);
 });

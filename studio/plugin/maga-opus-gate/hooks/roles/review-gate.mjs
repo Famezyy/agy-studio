@@ -1,45 +1,45 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveAbsPath, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
-import { getActiveRung2Escalation } from '../lib/escalation.mjs';
+import { getActiveRung2Escalation, FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS, PLAN_EDIT_PATH_RE as PLAN_PATH_RE } from '../lib/escalation.mjs';
 import { detectDiscussPendingMarker } from '../lib/conversation-state.mjs';
 import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
 
-const PLAN_PATH_RE =
-  /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
-const FILE_EDIT_TOOLS = new Set([
-  'edit_file',
-  'write_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-]);
+function resolveMcpName(toolName, args) {
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  if (name !== 'call_mcp_tool') return name;
+  const wrapped = args?.ToolName || args?.tool_name || args?.name;
+  return typeof wrapped === 'string' ? wrapped.trim() : '';
+}
+
+export function isCodexWriteDelegationTool(toolName, args) {
+  return /(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(resolveMcpName(toolName, args));
+}
 
 function shouldSuppressVersionOnlyPackageJson(attr, gitRoot, repoPolicy, opts, diffOpts = {}) {
-  if (attr.highRiskRel.length !== 1 || attr.stopFiles !== 1 || attr.stopLines <= 0 || attr.stopLines > 5) {
-    return false;
-  }
+  if (attr.highRiskRel.length !== 1 || attr.stopFiles !== 1 || attr.stopLines <= 0 || attr.stopLines > 5) return false;
   const targetRel = attr.highRiskRel[0];
   if (path.basename(targetRel) !== 'package.json') return false;
   const hasInjectedDiff = typeof opts?.packageJsonDiff === 'string';
   if (opts?.gitSummary && !hasInjectedDiff) return false;
   return isVersionOnlyPackageJsonDiff(gitRoot, targetRel, {
-    ...diffOpts,
-    repoPolicy,
-    ...(hasInjectedDiff ? { diffText: opts.packageJsonDiff } : {}),
+    ...diffOpts, repoPolicy, ...(hasInjectedDiff ? { diffText: opts.packageJsonDiff } : {}),
   });
 }
 
 export function evaluate(event, ctx) {
   const { payload, toolName, args, opts, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, stateDir, cid, quota, now } = ctx;
+  const persist = () => persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+  const finish = () => {
+    if (hadLog) persist();
+    return null;
+  };
+  const publish = fields => publishProposal(proposalsDir, cid, { source: 'hook', conv, quota, now, ...fields });
   if (event === 'PreToolUse') {
     if (toolName === 'exit_plan_mode') return null;
-    if (!opusReviewEnabled) {
-      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      return null;
-    }
+    if (!opusReviewEnabled) return finish();
 
     if (FILE_EDIT_TOOLS.has(toolName)) {
       const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
@@ -47,21 +47,16 @@ export function evaluate(event, ctx) {
       const isPlanTarget = Boolean(args.ArtifactMetadata?.RequestFeedback) || (absPath ? PLAN_PATH_RE.test(absPath) : false);
       if (!prefs.opusGateCheckpoints.plan || !conv.pendingPlanHash) {
         if (!isPlanTarget) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
+        return finish();
       }
-      if (isPlanTarget) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
-      }
+      if (isPlanTarget) return finish();
       // PreToolUse NEVER blocks coding after a plan write with `decision: 'deny'` in ANY mode.
       // Surface the non-blocking dock pill once if unacknowledged, then allow execution seamlessly.
       const planHash = conv.pendingPlanHash;
       const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
       const planQp = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
       if (
-        prefs.opusGateMode === 'auto' &&
-        !isSelfOrHigherModel(planQp.reviewerModel, payload.modelName) &&
+        prefs.opusGateMode === 'auto' && !isSelfOrHigherModel(planQp.reviewerModel, payload.modelName) &&
         conv.lastAuditedPlanHash !== planHash &&
         conv.acknowledgedPlanHash !== planHash &&
         !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
@@ -72,28 +67,24 @@ export function evaluate(event, ctx) {
           .filter(Boolean)
           .slice(-5);
         const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
-        publishProposal(proposalsDir, cid, {
-          kind: 'plan', source: 'hook',
+        publish({
+          kind: 'plan',
           reason: `Plan artifact ready for optional review (${sanitizePromptText(planNames, 120)})`,
-          diffHash: planHash, changedFiles: conv.touchedAbsFiles.length,
-          planFiles: planDisplayList, worktreeRoot: effectiveGitRoot,
-          conv, quota, quotaPolicy: planQp, now,
+          diffHash: planHash, changedFiles: conv.touchedAbsFiles.length, planFiles: planDisplayList,
+          worktreeRoot: effectiveGitRoot, quotaPolicy: planQp,
         });
       } else {
         dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
       }
       conv.acknowledgedPlanHash = planHash;
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      persist();
       return null;
     }
 
     if (toolName === 'run_command') {
       const commandLine = String(args.CommandLine || args.command || '');
       const landing = detectLandingAction(commandLine, payload.cwd || '', process.platform, ctx.repoPolicy);
-      if (!landing) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
-      }
+      if (!landing) return finish();
       // PreToolUse NEVER blocks reversible local `git merge`, `git push`, or `deploy` with `deny` in ANY mode.
       // In `auto` mode, optionally publish a non-blocking dock suggestion pill for unreviewed high-risk diffs.
       if (prefs.opusGateMode === 'auto' && (conv.touchedAbsFiles.length > 0 || opts.gitSummary)) {
@@ -101,26 +92,20 @@ export function evaluate(event, ctx) {
         const git =
           opts.gitSummary ||
           inspectGitSummary(effectiveGitRoot, {
-            includeBranchDiff: true,
-            mergeRepoDir: landing.repoDir,
-            mergeSourceRef: landing.sourceRef,
+            includeBranchDiff: true, mergeRepoDir: landing.repoDir, mergeSourceRef: landing.sourceRef,
             includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
           });
         if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
         const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
         const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
-          includeBranchDiff: true,
-          mergeRepoDir: landing.repoDir,
-          mergeSourceRef: landing.sourceRef,
+          includeBranchDiff: true, mergeRepoDir: landing.repoDir, mergeSourceRef: landing.sourceRef,
           includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
         });
         const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && !suppressPkgBump;
         const landingHash = riskHit ? computeAttributionHash(attr) : '';
         const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
         if (
-          riskHit &&
-          conv.lastAuditedLandingHash !== landingHash &&
-          conv.acknowledgedLandingHash !== landingHash &&
+          riskHit && conv.lastAuditedLandingHash !== landingHash && conv.acknowledgedLandingHash !== landingHash &&
           !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
         ) {
           const changedRelPaths = attr.attributedRel.length ? attr.attributedRel : attr.highRiskRel;
@@ -130,9 +115,7 @@ export function evaluate(event, ctx) {
               : { matched: false, matchedFiles: [], jobIds: [] };
           const landingCodexLoopEscalate = prefs.opusGateModel === 'split' && isCodexDeadlock(conv);
           const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
-            kind: 'risk',
-            changedRelPaths,
-            currentModelName: payload.modelName,
+            kind: 'risk', changedRelPaths, currentModelName: payload.modelName,
             codexAuthored: landingCodexOverlap.matched,
             codexAuthoredFiles: landingCodexOverlap.matchedFiles,
             ...(landingCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
@@ -142,52 +125,38 @@ export function evaluate(event, ctx) {
             const authorNote =
               quotaPolicy.authorOverride === 'codex_authored'
                 ? '; Codex-authored -> Carbon'
-                : landingCodexLoopEscalate && effKind !== 'ui-review'
-                  ? '; Codex loop -> Opus'
-                  : '';
+                : landingCodexLoopEscalate && effKind !== 'ui-review' ? '; Codex loop -> Opus' : '';
             const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')}${authorNote})`;
-            publishProposal(proposalsDir, cid, {
-              kind: effKind, source: 'hook', reason, diffHash: landingHash,
-              changedFiles: attr.stopFiles, changedLines: attr.stopLines,
-              highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
-              conv, quota, quotaPolicy, now,
+            publish({
+              kind: effKind, reason, diffHash: landingHash, changedFiles: attr.stopFiles,
+              changedLines: attr.stopLines, highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
+              quotaPolicy,
             });
             conv.acknowledgedLandingHash = landingHash;
-            persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+            persist();
             return null;
           }
         }
       }
       dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'ui-review' || p.kind === 'stop');
-      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      return null;
+      return finish();
     }
 
-    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return null;
+    return finish();
   }
   if (event === 'PostToolUse') {
     if (toolName === 'swarm') {
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
-      if (errText) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
-      }
+      if (errText) return finish();
       const action = String(args.action || '').trim().toLowerCase();
-      if (!opusReviewEnabled) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
-      }
+      if (!opusReviewEnabled) return finish();
       const name = String(args.name || '').trim();
       const isReviewName = /(?:^|[-_])(?:opus|review)(?:[-_]|$)/i.test(name);
       const isReviewAdd = action === 'add' && isReviewName;
       const isReviewKill =
         action === 'kill' && ((Boolean(conv.activeReviewWorker) && conv.activeReviewWorker === name) || isReviewName);
 
-      if (!isReviewAdd && !isReviewKill) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return null;
-      }
+      if (!isReviewAdd && !isReviewKill) return finish();
 
       if (isReviewAdd) {
         conv.activeReviewWorker = name;
@@ -200,13 +169,13 @@ export function evaluate(event, ctx) {
         conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
         conv.planGateDeniedEpoch = conv.execEpoch;
         removeProposalFile(proposalsDir, cid);
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        persist();
         return null;
       }
 
       // Killing a review worker ONLY clears active tracking; it NEVER advances audit baselines.
       conv.activeReviewWorker = '';
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      persist();
       return null;
     }
 
@@ -219,23 +188,20 @@ export function evaluate(event, ctx) {
         const candidateName = directTarget || (mentionMatch ? mentionMatch[1] : '');
         const targetFamily = /^(?:review[-_])?carbon(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
           ? 'carbon'
-          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(candidateName)
-            ? 'opus'
-            : '';
+          : /^(?:review[-_])?opus(?:[-_][a-z0-9_-]+)?$/i.test(candidateName) ? 'opus' : '';
         if (targetFamily) {
           conv.activeReviewWorker = candidateName;
           conv.lastReviewerModel = targetFamily;
           conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
-          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          persist();
           return null;
         }
       }
-      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      return null;
+      return finish();
     }
 
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-    const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
+    const mcpName = resolveMcpName(toolName, mcpArgs);
     if (/(?:^|[_:/.-])codex_review$/i.test(mcpName)) {
       if (opusReviewEnabled) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
@@ -253,21 +219,17 @@ export function evaluate(event, ctx) {
             conv.lastSuggestedRiskHash = '';
             conv.acknowledgedLandingHash = '';
           }
-          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          persist();
           return {
             systemMessage:
               '[MAGA Review Gate · Escalate] Codex review reached the convergence cap (>=2 consecutive REVISE or resume budget exhausted). Stop band-aid patching, keep P2s in backlog, and escalate the concise file:line delta to `review-opus` (Claude Opus 5.5) to decide architecture redesign vs. downgrade/approve.',
           };
-        } else if (codexRes.source !== 'none' || hadLog) {
-          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        }
-      } else if (hadLog) {
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      }
+        } else if (codexRes.source !== 'none' || hadLog) persist();
+      } else return finish();
       return null;
     }
 
-    if (/(?:^|[_:/.-])codex_(?:exec|resume)$/i.test(mcpName)) {
+    if (isCodexWriteDelegationTool(mcpName)) {
       const absFiles = extractCodexExecTouchedAbsFiles(payload);
       if (absFiles.length > 0) {
         fs.mkdirSync(pluginDataDir, { recursive: true });
@@ -275,9 +237,7 @@ export function evaluate(event, ctx) {
           JSON.stringify({ abs, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '' })
         );
         fs.appendFileSync(touchLogFile, `${lines.join('\n')}\n`, 'utf8');
-      } else if (hadLog) {
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      }
+      } else return finish();
       return null;
     }
 
@@ -290,10 +250,7 @@ export function evaluate(event, ctx) {
 
       const planBody = isPlan
         ? String(
-            args.Content ??
-              args.CodeContent ??
-              args.Replacement ??
-              args.ReplacementContent ??
+            args.Content ?? args.CodeContent ?? args.Replacement ?? args.ReplacementContent ??
               (Array.isArray(args.ReplacementChunks) ? JSON.stringify(args.ReplacementChunks) : '')
           ).slice(0, 4000)
         : '';
@@ -318,10 +275,10 @@ export function evaluate(event, ctx) {
                 ...(dispPlan ? [dispPlan] : []),
               ])
             ).slice(-5);
-            publishProposal(proposalsDir, cid, {
-              kind: 'plan', source: 'hook', reason: planReason, diffHash: planHash,
+            publish({
+              kind: 'plan', reason: planReason, diffHash: planHash,
               changedFiles: conv.touchedAbsFiles.length, planFiles: planList, worktreeRoot: gitRoot,
-              conv, quota, quotaPolicy: qp, now,
+              quotaPolicy: qp,
             });
             suggestedPlanHash = planHash;
           }
@@ -339,13 +296,9 @@ export function evaluate(event, ctx) {
   }
   if (event === 'Stop') {
     if (!opusReviewEnabled) return null;
-    if (payload.terminationReason !== 'NO_TOOL_CALL' || payload.continuationActive === true) {
-      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-      return null;
-    }
+    if (payload.terminationReason !== 'NO_TOOL_CALL' || payload.continuationActive === true) return finish();
 
-    let justPausedLanding = false;
-    let justPausedPlan = false;
+    let justPausedLanding = false, justPausedPlan = false;
     if (conv.blockingLandingHash) {
       conv.acknowledgedLandingHash = conv.blockingLandingHash;
       conv.blockingLandingHash = '';
@@ -354,14 +307,10 @@ export function evaluate(event, ctx) {
     if (conv.blockingPlanHash) {
       conv.acknowledgedPlanHash = conv.blockingPlanHash;
       conv.blockingPlanHash = '';
-      if (prefs.opusGateMode === 'semi') {
-        conv.lastSuggestedPlanHash = conv.acknowledgedPlanHash;
-      }
+      if (prefs.opusGateMode === 'semi') conv.lastSuggestedPlanHash = conv.acknowledgedPlanHash;
       justPausedPlan = true;
     }
-    if (conv.pendingPlanHash) {
-      conv.acknowledgedPlanHash = conv.pendingPlanHash;
-    }
+    if (conv.pendingPlanHash) conv.acknowledgedPlanHash = conv.pendingPlanHash;
 
     const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
     const git = opts.gitSummary || inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true });
@@ -382,7 +331,7 @@ export function evaluate(event, ctx) {
         conv.lastSuggestedRiskHash = '';
         conv.acknowledgedLandingHash = '';
       }
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      persist();
     }
 
     if (justPausedLanding || justPausedPlan) {
@@ -391,14 +340,13 @@ export function evaluate(event, ctx) {
         conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
         conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
       }
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      persist();
       return null;
     }
 
     const discussMarker = prefs.opusGateCheckpoints.plan ? detectDiscussPendingMarker(stateDir, cid, conv) : null;
     const pendingPlanActive = Boolean(
-      conv.pendingPlanHash &&
-      conv.pendingPlanHash !== conv.lastAuditedPlanHash &&
+      conv.pendingPlanHash && conv.pendingPlanHash !== conv.lastAuditedPlanHash &&
       conv.pendingPlanHash !== conv.lastDispatchedPlanHash
     );
     let discussApplied = false;
@@ -412,13 +360,10 @@ export function evaluate(event, ctx) {
     const existingSemiPlan =
       prefs.opusGateMode === 'semi' ? readJsonSafe(getProposalPath(proposalsDir, cid), null) : null;
     const planEligible =
-      prefs.opusGateCheckpoints.plan &&
-      planPending &&
-      ((prefs.opusGateMode === 'auto' &&
-        conv.lastAuditedPlanHash !== conv.pendingPlanHash &&
+      prefs.opusGateCheckpoints.plan && planPending &&
+      ((prefs.opusGateMode === 'auto' && conv.lastAuditedPlanHash !== conv.pendingPlanHash &&
         conv.lastDispatchedPlanHash !== conv.pendingPlanHash) ||
-        (prefs.opusGateMode === 'semi' &&
-          conv.lastSuggestedPlanHash !== conv.pendingPlanHash &&
+        (prefs.opusGateMode === 'semi' && conv.lastSuggestedPlanHash !== conv.pendingPlanHash &&
           existingSemiPlan?.diffHash !== conv.pendingPlanHash));
 
     const suppressPkgBump = shouldSuppressVersionOnlyPackageJson(attr, effectiveGitRoot, ctx.repoPolicy, opts, {
@@ -446,9 +391,7 @@ export function evaluate(event, ctx) {
     const candidates = [];
     if (debugNotDismissed) {
       const qp = evaluateQuotaPolicy(prefs, quota, {
-        kind: 'debug',
-        currentModelName: payload.modelName,
-        codexAuthored: stopCodexOverlap.matched,
+        kind: 'debug', currentModelName: payload.modelName, codexAuthored: stopCodexOverlap.matched,
         codexAuthoredFiles: stopCodexOverlap.matchedFiles,
         ...(stopCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
       });
@@ -456,9 +399,7 @@ export function evaluate(event, ctx) {
         const authorNote =
           qp.authorOverride === 'codex_authored'
             ? '; Codex-authored -> Carbon'
-            : stopCodexLoopEscalate
-              ? '; Codex loop -> Opus'
-              : '';
+            : stopCodexLoopEscalate ? '; Codex loop -> Opus' : '';
         candidates.push({
           kind: 'debug',
           reason: `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)}${authorNote})`,
@@ -471,18 +412,14 @@ export function evaluate(event, ctx) {
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
         candidates.push({
           kind: 'plan',
-          reason: conv.pendingPlanReason || 'Plan artifact ready for review',
-          quotaPolicy: qp,
+          reason: conv.pendingPlanReason || 'Plan artifact ready for review', quotaPolicy: qp,
         });
       }
     }
     if (riskEligible) {
       const qp = evaluateQuotaPolicy(prefs, quota, {
-        kind: 'risk',
-        changedRelPaths: riskChangedRel,
-        currentModelName: payload.modelName,
-        codexAuthored: stopCodexOverlap.matched,
-        codexAuthoredFiles: stopCodexOverlap.matchedFiles,
+        kind: 'risk', changedRelPaths: riskChangedRel, currentModelName: payload.modelName,
+        codexAuthored: stopCodexOverlap.matched, codexAuthoredFiles: stopCodexOverlap.matchedFiles,
         ...(stopCodexLoopEscalate ? { overrideModel: 'opus' } : {}),
       });
       if (!isSelfOrHigherModel(qp.reviewerModel, payload.modelName)) {
@@ -490,9 +427,7 @@ export function evaluate(event, ctx) {
         const authorNote =
           qp.authorOverride === 'codex_authored'
             ? '; Codex-authored -> Carbon'
-            : stopCodexLoopEscalate && effKind !== 'ui-review'
-              ? '; Codex loop -> Opus'
-              : '';
+            : stopCodexLoopEscalate && effKind !== 'ui-review' ? '; Codex loop -> Opus' : '';
         candidates.push({
           kind: effKind,
           reason:
@@ -503,9 +438,7 @@ export function evaluate(event, ctx) {
         });
       }
     }
-    const chosen = candidates[0] || null;
-    const kind = chosen?.kind || '';
-    const reason = chosen?.reason || '';
+    const chosen = candidates[0] || null, kind = chosen?.kind || '', reason = chosen?.reason || '';
     const quotaPolicy = chosen?.quotaPolicy || null;
 
     if (!kind) {
@@ -516,14 +449,12 @@ export function evaluate(event, ctx) {
         if (p.kind === 'plan') return !hadLog;
         return false;
       });
-      if (hadLog || discussApplied) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      if (hadLog || discussApplied) persist();
       return null;
     }
 
     const canAutoContinue =
-      prefs.opusGateMode === 'auto' &&
-      quotaPolicy.healthy &&
-      conv.autoCalls < prefs.opusGateMaxAutoPerSession;
+      prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
 
     const planDisplayList = conv.planFiles
       .map((p) => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
@@ -539,7 +470,7 @@ export function evaluate(event, ctx) {
         conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
         conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
       }
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      persist();
       removeProposalFile(proposalsDir, cid);
 
       const safeReason = sanitizePromptText(reason, 200);
@@ -566,13 +497,12 @@ export function evaluate(event, ctx) {
 
     const landingHash = attr.stopFiles > 0 ? computeAttributionHash(attr) : '';
     const diffHash = kind === 'plan' ? conv.pendingPlanHash : kind === 'debug' ? (rung2Debug?.rung2DiffHash || '') : landingHash || riskHash || git.diffHash || '';
-    publishProposal(proposalsDir, cid, {
-      kind, source: 'hook', reason, diffHash,
-      changedFiles: attr.stopFiles, changedLines: attr.stopLines,
-      highRiskFiles: attr.highRiskRel, planFiles: kind === 'plan' ? planDisplayList : [],
-      worktreeRoot: effectiveGitRoot,
+    publish({
+      kind, reason, diffHash, changedFiles: attr.stopFiles, changedLines: attr.stopLines,
+      highRiskFiles: attr.highRiskRel,
+      planFiles: kind === 'plan' ? planDisplayList : [], worktreeRoot: effectiveGitRoot,
       ...(kind === 'debug' && rung2Debug ? { escalationRung: 2, recommendBoost: true, errorSig: rung2Debug.sigLabel, errorSigCount: rung2Debug.count } : {}),
-      conv, quota, quotaPolicy, now,
+      quotaPolicy,
     });
 
     if (kind === 'plan') {
@@ -583,7 +513,7 @@ export function evaluate(event, ctx) {
       conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
       if (landingHash) conv.acknowledgedLandingHash = landingHash;
     }
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    persist();
     return null;
   }
 

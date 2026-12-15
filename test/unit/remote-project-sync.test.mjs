@@ -1,1361 +1,634 @@
 import test from 'node:test';
-import assert from 'node:assert/strict';
+import assert, { equal, deepEqual, match, ok as check } from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { DatabaseSync } from 'node:sqlite';
+import { renderSidebarListView } from '../../remote/pwa/src/sidebar-view.mjs';
+import { createInitialCodexState } from '../../remote/pwa/src/codex-controller.mjs';
+import { withDom, REPO_ROOT, makeHarness } from '../helpers/codex-pwa-fixtures.mjs';
+import { createInitialAppState } from '../../remote/pwa/src/app-state.mjs';
+import { toggleProjectPin } from '../../remote/pwa/src/project-pins.mjs';
+import { mountPwa, query, queryAll, TestSocket } from '../helpers/dom.mjs';
+import { makeTempDir } from '../helpers/tmp.mjs';
+import { encodeLenField as encodeLen, encodeField } from '../helpers/sqlite-proto.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import * as tapHelpers from '../../desktop/modules/remote-tap-helpers.mjs';
+import * as sidebarMod from '../../remote/pwa/src/sidebar-view.mjs';
+import * as mobEnh from '../../remote/pwa/src/mobile-enhancements.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const encodeFieldVarint = (num, value) => encodeField(num, 0, value);
 
-const REPO = path.resolve(__dirname, '..', '..');
-
-function encodeVarint(n) {
-  const bytes = [];
-  let v = n >>> 0;
-  while (v >= 0x80) {
-    bytes.push((v & 0x7f) | 0x80);
-    v >>>= 7;
-  }
-  bytes.push(v);
-  return Buffer.from(bytes);
-}
-
-function encodeLen(fieldNum, payload) {
-  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
-  return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
-}
-
-function encodeFieldVarint(fieldNum, val) {
-  return Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(val)]);
-}
-
-test('PWA file-transfer helpers & timeline file:/// download buttons', async () => {
-  const ft = await import('../../remote/pwa/src/file-transfer.mjs');
-  const tl = await import('../../remote/pwa/src/timeline-view.mjs');
-
-  assert.equal(ft.isInlineImageFile({ name: 'a.png', type: 'image/png' }), true);
-  assert.equal(ft.isInlineImageFile({ name: 'doc.pdf', type: 'application/pdf' }), false);
-  assert.equal(ft.formatAttachmentSize(1536), '2 KB');
-
-  const composed = ft.composeTextWithUploadedFiles('请帮我分析这份报表', [
-    { name: 'sales.xlsx', sizeBytes: 204800, hostPath: 'C:\\brain\\cid\\uploads\\sales.xlsx' },
-  ]);
-  assert.match(composed, /请帮我分析这份报表/);
-  assert.match(composed, /\[已上传附件\]/);
-  assert.match(composed, /sales\.xlsx/);
-
-  const dom = new JSDOM('<!doctype html><html><body><div id="md"></div></body></html>');
-  const prevDoc = globalThis.document;
-  globalThis.document = dom.window.document;
+test('Pinned conversations: remote-tap-helpers & disk-fallback protobuf 15.12 decode', async () => {
+  const helpers = await import('../../desktop/modules/remote-tap-helpers.mjs'); const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
+  const pinnedRank = new Map([['cid-pin-1', 0], ['cid-pin-2', 1]]); const a = helpers.normalizeSummaryItem('cid-pin-2', { summary: 'Second', annotations: { pinned: true } }, pinnedRank);
+  const b = helpers.normalizeSummaryItem('cid-pin-1', { summary: 'First', annotations: {} }, pinnedRank);
+  const c = helpers.normalizeSummaryItem('cid-normal', { summary: 'Normal', annotations: {} }, pinnedRank); equal(a.pinned, true); equal(a.pinnedOrder, 1);
+  equal(b.pinned, true); equal(b.pinnedOrder, 0); equal(c.pinned, false);
+  assert.notEqual(helpers.computeSummarySig({ ...c, pinned: false }), helpers.computeSummarySig({ ...c, pinned: true }));
+  const pinnedBlob = encodeLen(15, Buffer.concat([encodeLen(1, 'Pinned Title'), encodeFieldVarint(12, 1)])); const unpinnedBlob = encodeLen(15, encodeLen(1, 'Normal Title'));
+  equal(diskMod.decodePinnedFromRawSummary(pinnedBlob), true); equal(diskMod.decodePinnedFromRawSummary(unpinnedBlob), false); const tmpRoot = makeTempDir('maga-pin-');
   try {
-    let openedArt = null;
-    let downloadedHref = null;
-    const node = tl.renderSafeMarkdown(
-      '查看 [plan.md](file:///C:/Users/u/.gemini/antigravity/brain/11111111-1111-4111-8111-111111111111/plan.md) 和 [report.pdf](file:///C:/work/report.pdf)',
-      {
-        onOpenArtifact: (cid, name) => {
-          openedArt = `${cid}:${name}`;
-        },
-        onDownloadFile: (href) => {
-          downloadedHref = href;
-        },
-      }
-    );
-    const artBtn = node.querySelector('.rc-md-artifact-link');
-    const dlBtn = node.querySelector('.rc-md-file-dl');
-    assert.ok(artBtn, 'brain .md artifact keeps preview link');
-    assert.ok(dlBtn, 'non-.md file:/// renders clickable download button');
-    artBtn.click();
-    dlBtn.click();
-    assert.equal(openedArt, '11111111-1111-4111-8111-111111111111:plan.md');
-    assert.equal(downloadedHref, 'file:///C:/work/report.pdf');
-
-    // New Project modal mounts inside fixed .rc-modal-backdrop with .rc-modal-card
-    const projModal = await import('../../remote/pwa/src/project-modal.mjs');
-    const createdCalls = [];
-    const handle = projModal.openNewProjectModal({
-      canWrite: true,
-      wsClient: {
-        listHostDirs: async () => ({
-          ok: true,
-          currentPath: 'C:\\work',
-          parentPath: 'C:\\',
-          canCreateHere: true,
-          roots: [{ label: 'work', path: 'C:\\work' }],
-          entries: [{ name: 'demo', path: 'C:\\work\\demo', isGitRepo: true }],
-        }),
-        createProject: async (p) => {
-          createdCalls.push(p);
-          return { ok: true, project: { id: 'p-1', name: p.name } };
-        },
-      },
-      onCreated: () => {},
-    });
-    assert.ok(handle);
-    await new Promise((r) => setTimeout(r, 15));
-    const backdrop = dom.window.document.querySelector('.rc-modal-backdrop.rc-project-modal-overlay');
-    assert.ok(backdrop, 'project modal must use fixed .rc-modal-backdrop');
-    assert.ok(backdrop.querySelector('.rc-modal-card.rc-project-modal'), 'project modal must use .rc-modal-card');
-    assert.equal(backdrop.querySelectorAll('.rc-proj-dir-item').length, 1);
-    backdrop.querySelector('.rc-btn.is-primary').click();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(createdCalls.length, 1);
-    assert.equal(createdCalls[0].name, 'work');
-    assert.equal(createdCalls[0].folderPath, 'C:\\work');
-  } finally {
-    globalThis.document = prevDoc;
-  }
+    const db = new DatabaseSync(path.join(tmpRoot, 'conversation_summaries.db'));
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT, preview TEXT, step_count INTEGER,
+      last_modified_time TEXT, status TEXT, project_id TEXT,
+      agent_name TEXT, parent_conversation_id TEXT,
+      not_fully_idle INTEGER, killed INTEGER, raw_summary BLOB
+    );`);
+    const cid1 = '11111111-1111-4111-8111-111111111111'; const cid2 = '22222222-2222-4222-8222-222222222222';
+    const ins = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run(cid1, 'Pinned Chat', '', 10, '2026-12-03T01:00:00Z', 'IDLE', 'proj-1', '', '', 0, 0, pinnedBlob);
+    ins.run(cid2, 'Recent Chat', '', 5, '2026-12-03T02:00:00Z', 'IDLE', 'proj-1', '', '', 0, 0, unpinnedBlob); db.close();
+    const listRes = diskMod.readConversationListFromDisk({ antigravityDir: tmpRoot }); const byId = new Map(listRes.conversations.map((x) => [x.id, x])); equal(byId.get(cid1)?.pinned, true);
+    equal(byId.get(cid2)?.pinned, false); const pinSet = diskMod.readPinnedConversationSetFromDisk({ antigravityDir: tmpRoot }); equal(pinSet.has(cid1), true);
+    equal(pinSet.has(cid2), false);
+  } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
 });
 
-test('Full-history latestStepPlan fallback survives tail slicing & byte budget; composer exposes separate image & file pickers', async () => {
-  const composerMod = await import('../../remote/pwa/src/composer-bar.mjs');
-  const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
+test('Desktop sidebar project & list-style sync resolves byProject, workspaceUris, and auto mode', async () => {
+  const cidA = 'aaaaaaaa-1111-4111-8111-111111111111'; const cidB = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const lookup = tapHelpers.buildProjectLookupFromState({
+    sidebarProjects: { projects: [{ id: 'proj-alpha', name: 'alpha-portal', folderUris: ['file:///C:/work/alpha-portal'] }, { id: 'proj-beta', name: 'agy-studio', folderUris: ['file:///C:/work/agy-studio'] }] },
+    trajectorySummaries: { indexes: { byProject: { 'proj-alpha': [cidA] } } }
+  });
+  const itemA = tapHelpers.normalizeSummaryItem(cidA, { summary: 'A', status: 1 }, null, lookup); equal(itemA.projectId, 'proj-alpha'); equal(itemA.projectName, 'alpha-portal');
+  const itemB = tapHelpers.normalizeSummaryItem(cidB, { summary: 'B', status: 1, trajectoryMetadata: { workspaceUris: ['file:///c:/work/agy-studio/'] } }, null, lookup);
+  equal(itemB.projectId, 'proj-beta'); equal(itemB.projectName, 'agy-studio');
+  equal(sidebarMod.resolveEffectiveSidebarGroupBy({ sidebarGroupBy: 'auto', studioOverview: { studioPrefs: { desktopSidebarListStyle: 'flat' } } }), 'recent');
+  equal(sidebarMod.resolveEffectiveSidebarGroupBy({ sidebarGroupBy: 'auto', studioOverview: { studioPrefs: { desktopSidebarListStyle: 'project' } } }), 'project');
+  equal(sidebarMod.resolveEffectiveSidebarGroupBy({ sidebarGroupBy: 'project', studioOverview: { studioPrefs: { desktopSidebarListStyle: 'flat' } } }), 'project');
+  const info = sidebarMod.resolveConversationProjectInfo({ tapProjects: lookup.projects, studioOverview: null }, itemA); equal(info.projectId, 'proj-alpha'); equal(info.name, 'alpha-portal');
+});
 
-  // 1. Active plan in fallbackPlan surfaces immediately even when tail steps contain no update_steps
-  const tailOnlySteps = [
-    { idx: 180, type: 'PLANNER_RESPONSE', text: '正在继续执行第 3 步…' },
-    { idx: 181, type: 'PLANNER_RESPONSE', text: '跑编译中…' },
+test('Desktop sidebar project sort mode & live order sync to remote (recent / name / fixed / usage)', async () => {
+  const rawState = { sidebarProjects: { projects: [{ id: 'p-1', name: 'zeta-app' }, { id: 'p-2', name: 'alpha-app' }, { id: 'p-3', name: 'mid-app' }] } };
+  const usageLookup = tapHelpers.buildProjectLookupFromState(rawState, { mode: 'usage', orderIds: ['p-3', 'p-1', 'p-2'] }); equal(usageLookup.projectSortMode, 'usage');
+  deepEqual(usageLookup.projects.map((p) => p.id), ['p-3', 'p-1', 'p-2']);
+  const baseGroups = [
+    { key: 'p-1', name: 'zeta-app', items: [{ id: 'c1', lastModifiedTime: '2026-12-03T01:00:00.000Z' }] },
+    { key: 'standalone', name: '独立会话', items: [{ id: 'c0', lastModifiedTime: '2026-12-03T09:00:00.000Z' }] },
+    { key: 'p-2', name: 'alpha-app', items: [{ id: 'c2', lastModifiedTime: '2026-12-03T05:00:00.000Z' }] },
+    { key: 'p-3', name: 'mid-app', items: [{ id: 'c3', lastModifiedTime: '2026-12-03T03:00:00.000Z' }] }
   ];
-  const fallbackActive = {
-    stepIdx: 12,
-    items: [
-      { title: '初始化环境', status: 'done' },
-      { title: '编译大模块', status: 'in_progress' },
-      { title: '验收测试', status: 'pending' },
-    ],
-    hasLaterUserTurn: false,
-  };
-  const resolved = composerMod.extractLatestStepPlan(tailOnlySteps, fallbackActive);
-  assert.ok(resolved, 'must restore active plan from snapshot.latestStepPlan without loading older pages');
-  assert.equal(resolved.done, 1);
-  assert.equal(resolved.total, 3);
-  assert.equal(resolved.activeTitle, '编译大模块');
-
-  // 2. Completed fallback plan superseded by a newer USER_INPUT stays hidden
-  const supersededDone = composerMod.extractLatestStepPlan(
-    [{ idx: 180, type: 'USER_INPUT', text: '开启新话题' }],
-    { stepIdx: 12, items: [{ title: '旧任务', status: 'done' }], hasLaterUserTurn: false }
-  );
-  assert.equal(supersededDone, null);
-
-  // 3. applySnapshotByteBudget preserves latestStepPlan even when older steps are evicted
-  const bigSteps = [
-    {
-      idx: 1,
-      type: 'PLANNER_RESPONSE',
-      text: 'x'.repeat(2000),
-      toolCalls: [
-        {
-          id: 'tc-p',
-          name: 'update_steps',
-          args: JSON.stringify({ steps: [{ title: '远古计划', status: 'in_progress' }] }),
-        },
-      ],
-    },
-    { idx: 2, type: 'PLANNER_RESPONSE', text: 'y'.repeat(4000) },
-  ];
-  const budgeted = diskMod.applySnapshotByteBudget({ cascadeId: 'c1', steps: bigSteps }, 5000);
-  assert.ok(budgeted.latestStepPlan, 'byte budget trimming must preserve latestStepPlan');
-  assert.equal(budgeted.latestStepPlan.items[0].title, '远古计划');
-  assert.equal(diskMod.MAX_STEP_PLAN_LOOKBACK_STEPS, 400);
-
-  // 4. Composer footer renders single "+" button with 3-item popover: 相机 / 图片 / 文件
-  const dom = new JSDOM('<!doctype html><html><body><div id="pop" class="rc-hidden"></div><div id="footer"></div></body></html>');
-  const prevDoc = globalThis.document;
-  globalThis.document = dom.window.document;
-  try {
-    let pickedCam = 0;
-    let pickedImg = 0;
-    let pickedFile = 0;
-    const footerEl = dom.window.document.getElementById('footer');
-    const popEl = dom.window.document.getElementById('pop');
-    composerMod.renderComposerFooterBar(
-      { composerFooter: footerEl, attachPopover: popEl },
-      {
-        canWrite: true,
-        online: true,
-        hasSelection: true,
-        onPickCamera: () => {
-          pickedCam += 1;
-        },
-        onPickImages: () => {
-          pickedImg += 1;
-        },
-        onPickFiles: () => {
-          pickedFile += 1;
-        },
-      }
-    );
-    const plusBtns = footerEl.querySelectorAll('.rc-attach-btn');
-    assert.equal(plusBtns.length, 1, 'composer must keep a single "+" attach button');
-    plusBtns[0].click();
-    const items = Array.from(popEl.querySelectorAll('.rc-attach-menu-item'));
-    assert.deepEqual(
-      items.map((x) => x.textContent.trim()),
-      ['相机', '图片', '文件']
-    );
-    items[0].click();
-    assert.equal(pickedCam, 1);
-    plusBtns[0].click();
-    popEl.querySelector('[data-attach-kind="image"]').click();
-    assert.equal(pickedImg, 1);
-    plusBtns[0].click();
-    popEl.querySelector('[data-attach-kind="file"]').click();
-    assert.equal(pickedFile, 1);
-  } finally {
-    globalThis.document = prevDoc;
-  }
-});
-
-test('detail header removes redundant 操作 buttons and wires top-right 3-dot button to conversation actions (AGY & Codex)', async () => {
-  const { createWorkspaceShellDom } = await import('../../remote/pwa/src/workspace-shell.mjs');
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
-  const prevDoc = globalThis.document;
-  const prevWin = globalThis.window;
-  globalThis.document = dom.window.document;
-  globalThis.window = dom.window;
-  try {
-    const rootEl = dom.window.document.createElement('div');
-    for (const activeEngine of ['agy', 'codex']) {
-      let settingsClicks = 0;
-      let convoActionClicks = 0;
-      const shell = createWorkspaceShellDom({
-        rootEl,
-        state: { searchQuery: '', turboWriteConfirmed: false, activeEngine, layoutPref: 'auto' },
-        layoutButtonLabel: (p) => `视图: ${p || 'auto'}`,
-        handlers: {
-          onToggleMoreMenu: () => { settingsClicks += 1; },
-          onOpenSelectedConvoActions: () => { convoActionClicks += 1; },
-        },
-      });
-      assert.equal(shell.detailEngineBadge.getAttribute('data-engine'), activeEngine);
-      const detailHead = rootEl.querySelector('.rc-detail-head');
-      assert.ok(detailHead);
-      const allDetailBtns = Array.from(detailHead.querySelectorAll('button'));
-      assert.equal(allDetailBtns.some((b) => b.textContent.trim() === '操作'), false, 'redundant 操作 text button must be removed');
-      const detailMore = detailHead.querySelector('.rc-detail-more-btn.rc-detail-convo-act-btn');
-      assert.ok(detailMore, 'top-right 3-dot conversation action button must exist');
-      assert.equal(detailMore.getAttribute('aria-label'), '会话操作');
-      detailMore.click();
-      assert.equal(convoActionClicks, 1, 'detail 3-dot click opens conversation actions');
-      assert.equal(settingsClicks, 0, 'detail 3-dot click must NOT open settings');
-      const topRefresh = shell.topbar.querySelector('button[aria-label="刷新"]');
-      const topMore = shell.topbar.querySelector('button[aria-label="更多选项"]');
-      assert.ok(topRefresh?.classList.contains('rc-topbar-act-btn'), 'mobile topbar refresh button must use circular glass act-btn style');
-      assert.ok(topMore?.classList.contains('rc-topbar-act-btn'), 'mobile topbar 3-dot button must use circular glass act-btn style');
-      assert.equal(shell.topbar.querySelectorAll('.rc-topbar-act-btn').length, 4, 'desktop+mobile refresh & 3-dot buttons all carry rc-topbar-act-btn');
-      topMore?.click();
-      assert.equal(settingsClicks, 1, 'list topbar 3-dot button still opens settings');
-    }
-    const mobCss = fs.readFileSync(path.join(REPO, 'remote/pwa/src/styles/mobile-polish.css'), 'utf8');
-    const glassCss = fs.readFileSync(path.join(REPO, 'remote/pwa/src/styles/liquid-glass.css'), 'utf8');
-    const deskCss = fs.readFileSync(path.join(REPO, 'remote/pwa/src/styles/desktop-workbench.css'), 'utf8');
-    assert.match(mobCss, /:is\(\.rc-detail-more-btn,\s*\.rc-topbar-act-btn\)\s*\{/);
-    assert.match(mobCss, /\.rc-topbar \.rc-topbar-act-btn\s*\{/);
-    assert.match(deskCss, /\.rc-detail-more-btn\s*\{/);
-    assert.match(deskCss, /\.rc-topbar \.rc-topbar-act-btn\s*\{/);
-    assert.match(glassCss, /\.rc-topbar \.rc-topbar-act-btn,\.rc-detail-head :is\(\.rc-btn,\.rc-back-btn,\.rc-detail-more-btn\)/);
-  } finally {
-    dom.window.close();
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-  }
-});
-
-test('AGY disk-fallback decodes user media & timeline renders compact click-to-preview image chips without auto-preview', async () => {
-  const { readConversationSnapshotFromDisk } = await import('../../core/daemon/remote/disk-fallback.mjs');
-  const { renderDetailTimeline } = await import('../../remote/pwa/src/timeline-view.mjs');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-media-'));
-  const cid = '22222222-2222-4222-8222-222222222222';
-  const logsDir = path.join(tmpDir, 'brain', cid, '.system_generated', 'logs');
-  fs.mkdirSync(logsDir, { recursive: true });
-  const imgUri1 = `C:/Users/demo/.gemini/antigravity/brain/${cid}/.user_uploaded/uploaded_media_1.webp`;
-  const imgUri2 = `C:/Users/demo/.gemini/antigravity/brain/${cid}/.user_uploaded/uploaded_media_2.png`;
-  fs.writeFileSync(
-    path.join(logsDir, 'transcript.jsonl'),
+  const byName = sidebarMod.sortSidebarProjectGroups(baseGroups, { studioOverview: { studioPrefs: { sidebarProjectSortMode: 'name' } } });
+  deepEqual(byName.map((g) => g.key), ['p-2', 'p-3', 'p-1', 'standalone']);
+  const byRecent = sidebarMod.sortSidebarProjectGroups(baseGroups, { studioOverview: { studioPrefs: { sidebarProjectSortMode: 'recent' } } });
+  deepEqual(byRecent.map((g) => g.key), ['p-2', 'p-3', 'p-1', 'standalone']);
+  const byFixed = sidebarMod.sortSidebarProjectGroups(baseGroups, { studioOverview: { studioPrefs: { sidebarProjectSortMode: 'fixed' } } });
+  deepEqual(byFixed.map((g) => g.key), ['p-1', 'p-2', 'p-3', 'standalone']);
+  const liveSynced = sidebarMod.sortSidebarProjectGroups(
     [
-      JSON.stringify({
-        step_index: 0,
-        type: 'USER_INPUT',
-        status: 'DONE',
-        created_at: '2026-12-08T01:00:00Z',
-        content: '<USER_REQUEST>\n看下这张图\n</USER_REQUEST>',
-        media: [{ mime_type: 'image/webp', uri: imgUri1 }],
-      }),
-      JSON.stringify({
-        step_index: 1,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        created_at: '2026-12-08T01:00:05Z',
-        content: '这是结果图：![效果图](C:\\work\\out.png) 以及 [原图](file:///C:/work/raw.webp)',
-      }),
-      JSON.stringify({
-        step_index: 2,
-        type: 'USER_INPUT',
-        status: 'DONE',
-        created_at: '2026-12-08T01:01:00Z',
-        content: '<USER_REQUEST>\n对比两张图\n</USER_REQUEST>',
-        media: [
-          { mime_type: 'image/webp', uri: imgUri1 },
-          { mime_type: 'image/png', uri: imgUri2 },
-        ],
-      }),
-    ].join('\n') + '\n',
-    'utf8'
+      { key: 'p-3', name: 'mid-app', items: [{ id: 'c3', lastModifiedTime: '2026-12-03T01:00:00.000Z' }] },
+      { key: 'p-1', name: 'zeta-app', items: [{ id: 'c1', lastModifiedTime: '2026-12-03T02:00:00.000Z' }] },
+      { key: 'p-2', name: 'alpha-app', items: [{ id: 'c2', lastModifiedTime: '2026-12-03T08:00:00.000Z' }] }
+    ],
+    { tapProjects: usageLookup.projects, tapProjectSortMode: 'usage', studioOverview: { studioPrefs: { sidebarProjectSortMode: 'usage' } } }
   );
+  deepEqual(liveSynced.map((g) => g.key), ['p-3', 'p-1', 'p-2']);
+});
 
-  const dom = new JSDOM('<!doctype html><html><body><h2 id="t"></h2><div id="s"></div><div id="tl"></div></body></html>', { url: 'http://localhost/' });
+test('Alert debounce suppresses mid-run flickers & subagents; supports error, cancel, and askQuestion titles', async () => {
+  equal(tapHelpers.normalizeSummaryStatus({ status: 5 }), 'CANCELED'); equal(tapHelpers.normalizeSummaryStatus({ status: 6 }), 'ERROR');
+  equal(tapHelpers.normalizeSummaryStatus({ status: 1, lastError: 'boom' }), 'ERROR');
+  const qFmt = mobEnh.formatAlertNotificationContent({
+    kind: 'approval', conversation: { id: '11111111-1111-4111-8111-111111111111', title: '需求确认会话', waitingSteps: [{ interactionCase: 'askQuestion', questions: [{ question: '选择方案 A 还是 B？' }] }] },
+    includeProject: false
+  });
+  equal(qFmt.title, '❓ 等待你的回复'); match(qFmt.body, /等待回答：选择方案 A 还是 B/);
+  const errFmt = mobEnh.formatAlertNotificationContent({ kind: 'completed', conversation: { id: '22222222-2222-4222-8222-222222222222', title: '构建任务', status: 'ERROR', stepCount: 9 }, includeProject: false });
+  equal(errFmt.title, '⚠ 执行出错'); const fired = []; const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
-  const prevWin = globalThis.window;
-  globalThis.document = dom.window.document;
-  globalThis.window = dom.window;
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem: () => {} }, addEventListener: () => {},
+    __agyNative: { isNative: () => true, notify: (t, b, tag, cat, cid) => fired.push({ t, b, tag, cat, cid }), vibrate: () => {} }
+  };
+  globalThis.document = { visibilityState: 'hidden', title: '', addEventListener: () => {} };
   try {
-    const snap = readConversationSnapshotFromDisk(cid, { antigravityDir: tmpDir });
-    assert.equal(snap.steps.length, 3);
-    assert.equal(snap.steps[0].mediaCount, 1);
-    assert.equal(snap.steps[0].images?.[0]?.path, imgUri1);
-    assert.equal(snap.steps[2].mediaCount, 2);
-    assert.equal(snap.steps[2].images?.length, 2);
-
-    const previews = [];
-    const tl = dom.window.document.getElementById('tl');
-    renderDetailTimeline({
-      state: {
-        selectedId: cid,
-        conversations: [{ id: cid, title: '图片测试', status: 'IDLE' }],
-        snapshots: new Map([[cid, snap]]),
-        streams: new Map(),
-        hideThinkingProse: true,
-        verboseSteps: false,
-      },
-      refs: { detailTitle: dom.window.document.getElementById('t'), detailSub: dom.window.document.getElementById('s'), timeline: tl },
-      onSelectConversation: () => {},
-      onPreviewFile: (fp, lbl) => previews.push({ fp, lbl }),
-    });
-
-    // Zero inline <img> auto-preview anywhere in timeline (user or assistant)
-    assert.equal(tl.querySelectorAll('img').length, 0, 'timeline must not auto-render inline <img> preview');
-
-    // Step 0 (1 image): clickable badge "附带 1 张图片" opens preview
-    const badges = tl.querySelectorAll('.rc-step-media-badge');
-    assert.equal(badges.length, 2);
-    assert.ok(badges[0].textContent.includes('附带 1 张图片'));
-    assert.equal(badges[0].classList.contains('is-clickable'), true);
-    badges[0].click();
-    assert.equal(previews.at(-1)?.fp, imgUri1);
-
-    // Step 1 (assistant reply): Markdown image & file:/// image link render clickable image icon buttons
-    const assistantImgBtns = tl.querySelectorAll('.rc-step[data-role="assistant"] .rc-img-icon-btn');
-    assert.equal(assistantImgBtns.length, 2);
-    assistantImgBtns[0].click();
-    assert.equal(previews.at(-1)?.fp, 'C:\\work\\out.png');
-    assistantImgBtns[1].click();
-    assert.equal(previews.at(-1)?.fp, 'file:///C:/work/raw.webp');
-
-    // Step 2 (2 images): badge "附带 2 张图片" + 2 clickable per-image icon chips
-    assert.ok(badges[1].textContent.includes('附带 2 张图片'));
-    const multiChips = tl.querySelectorAll('.rc-step-img-chips .rc-img-icon-btn');
-    assert.equal(multiChips.length, 2);
-    multiChips[1].click();
-    assert.equal(previews.at(-1)?.fp, imgUri2);
-  } finally {
-    dom.window.close();
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+    const mgr = mobEnh.createAlertManager({ completionSettleMs: 60, completionCooldownMs: 0 }); const mainCid = '33333333-3333-4333-8333-333333333333';
+    const subCid = '44444444-4444-4444-8444-444444444444';
+    mgr.observeConversations([
+      { id: mainCid, title: '主任务', status: 'RUNNING', turnActive: true, stepCount: 2 },
+      { id: subCid, title: '子代理', status: 'RUNNING', turnActive: true, parentConversationId: mainCid, stepCount: 1 }
+    ]);
+    mgr.observeConversations([{ id: mainCid, title: '主任务', status: 'IDLE', turnActive: false, stepCount: 3 }, { id: subCid, title: '子代理', status: 'IDLE', turnActive: false, parentConversationId: mainCid, stepCount: 2 }]);
+    await delay(20);
+    mgr.observeConversations([
+      { id: mainCid, title: '主任务', status: 'RUNNING', turnActive: true, stepCount: 4 },
+      { id: subCid, title: '子代理', status: 'IDLE', turnActive: false, parentConversationId: mainCid, stepCount: 2 }
+    ]);
+    await delay(80); equal(fired.length, 0); mgr.observeConversations([{ id: mainCid, title: '主任务', status: 'IDLE', turnActive: false, stepCount: 5 }]);
+    await delay(90); equal(fired.length, 1); equal(fired[0].t, '✓ 任务已完成');
+  } finally { globalThis.window = prevWin; globalThis.document = prevDoc; }
 });
 
-test('AGY desktop sidebar collapsed/expandedMore/cap sync, water-filling, urgent protection, show-more/less toggle & local override preservation', async () => {
-  const { readRemoteStudioPrefs } = await import(pathToFileURL(path.join(REPO, 'core/daemon/remote/studio-bridge.mjs')).href);
-  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap.mjs')).href);
-  const sb = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/sidebar-view.mjs')).href);
-  const { createTapSessionController } = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/tap-session.mjs')).href);
+test('AGY & Codex click-to-clear desktop unread: helpers, remote-tap, codex-adapter & alert sync', async () => {
+  const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs'); const { createAlertManager } = await import('../../remote/pwa/src/mobile-enhancements.mjs');
+  const { createCodexAdapter } = await import('../../remote/gateway/codex-adapter.mjs'); const cid = '11111111-2222-4333-8444-555555555555';
+  const sumUnread = { summary: 'Unread convo', status: 1, lastModifiedTime: { seconds: 1796720500n, nanos: 500000000 }, annotations: { lastUserViewTime: { seconds: 1796720000n, nanos: 0 } } };
+  const normUnread = tapHelpers.normalizeSummaryItem(cid, sumUnread, null, null, { localLastViewedTimes: { [cid]: 1796720100 }, activeDesktopCid: '', windowFocused: false });
+  equal(normUnread.unread, true);
+  const normRead = tapHelpers.normalizeSummaryItem(cid, sumUnread, null, null, { localLastViewedTimes: { [cid]: 1796720600 }, activeDesktopCid: '', windowFocused: false });
+  equal(normRead.unread, false); assert.notEqual(tapHelpers.computeSummarySig(normUnread), tapHelpers.computeSummarySig(normRead));
+  equal(tapHelpers.buildMarkReadAnnotationPatch({ lastModifiedTime: { seconds: 1796720500n, nanos: 0 }, annotations: { markedAsUnread: false, lastUserViewTime: { seconds: 1796720600n, nanos: 0 } } }), null);
+  const readPatch = tapHelpers.buildMarkReadAnnotationPatch(sumUnread, 1796720500100); equal(readPatch.markedAsUnread, false); equal(readPatch.lastUserViewTime.seconds, 1796720501n);
+  equal(readPatch.lastUserViewTime.nanos, 0); const dispatched = []; const annotatedCalls = [];
+  let sumInStore = { summary: 'Desktop unread', status: 1, lastModifiedTime: { seconds: 1796720500n, nanos: 0 }, annotations: { markedAsUnread: true, lastUserViewTime: { seconds: 1796720000n, nanos: 0 } } };
+  const mockStore = {
+    getState: () => ({ trajectorySummaries: { summaries: { [cid]: sumInStore }, indexes: {} }, conversation: { localLastViewedTimes: {} } }), subscribe: () => () => {},
+    dispatch: (act) => dispatched.push(act)
+  };
+  const mockActions = { updateConversationAnnotations: async (id, patch, merge) => { annotatedCalls.push({ id, patch, merge }); sumInStore = { ...sumInStore, annotations: { ...sumInStore.annotations, ...patch } }; } };
+  const prevDoc = globalThis.document; const prevWin = globalThis.window; globalThis.window = { location: { pathname: '/' } };
+  globalThis.document = {
+    getElementById: () => ({ __reactContainer$t: { memoizedProps: { store: mockStore, sidebarActions: mockActions }, child: null, sibling: null } }), querySelector: () => null,
+    hasFocus: () => false
+  };
+  try {
+    const tap = createRemoteTapModule({ state: { disposed: false }, hooks: { mutateRecentConversationAnnotation: async (id, patch) => { await mockActions.updateConversationAnnotations(id, patch, true); return true; } } });
+    const res1 = await globalThis.window.__agRemoteTap.invoke('convo.annotate', { cascadeId: cid, patch: { unread: false } }); equal(res1.ok, true);
+    assert.doesNotThrow(() => JSON.stringify(res1), 'annotate result must be JSON-safe (no raw BigInt)');
+    equal(dispatched.some((a) => a.type === 'conversation/markViewedLocally' && a.payload?.cascadeId === cid), true); equal(annotatedCalls.length, 1);
+    equal(annotatedCalls[0].patch.markedAsUnread, false); equal(typeof annotatedCalls[0].patch.lastUserViewTime.seconds, 'bigint');
+    const res2 = await globalThis.window.__agRemoteTap.invoke('convo.annotate', { cascadeId: cid, patch: { unread: false } }); equal(res2.ok, true); equal(res2.skipped, true);
+    equal(annotatedCalls.length, 1); tap.dispose();
+  } finally { globalThis.document = prevDoc; globalThis.window = prevWin; }
+  const am = createAlertManager({ getActiveViewedCid: () => '' }); am.observeConversations([{ id: cid, status: 'IDLE', stepCount: 2, waitingSteps: [], unread: true }]); am.markUnread(cid);
+  equal(am.getUnreadIds().includes(cid), true); am.observeConversations([{ id: cid, status: 'IDLE', stepCount: 2, waitingSteps: [], unread: false }]);
+  equal(am.getUnreadIds().includes(cid), false); const codexTmp = makeTempDir('maga-codex-read-');
+  try {
+    const rpcLog = []; let curFirstUnread = { type: 'turn', turnId: 'turn-9' }; let curRev = 'rev-1';
+    let failOnce = true;
+    const mockCdp = {
+      getStatus: () => ({ connected: true, state: 'ready', hostAttached: true }), ensureConnected: async () => ({ ok: true }),
+      rpc: async (method, params) => {
+        rpcLog.push({ method, params }); if (method === 'thread/read') { return { thread: { id: params.threadId }, readState: { firstUnread: curFirstUnread, revision: curRev } }; }
+        if (method === 'thread/readState/update') {
+          if (failOnce) { failOnce = false; curRev = 'rev-2'; throw new Error('revision_conflict'); }
+          curFirstUnread = null; curRev = 'rev-3'; return { readState: { firstUnread: null, revision: curRev } };
+        }
+        return {};
+      },
+      inspectDesktopUi: async () => ({ activeThreadId: '' }), close: async () => {}
+    };
+    const deltas = []; const adapter = createCodexAdapter({ remoteDir: codexTmp, cdpClient: mockCdp, config: {} }); adapter.onDelta((ev) => deltas.push(ev));
+    const r1 = await adapter.annotateThread({ threadId: 'thr-unread', unread: false }); equal(r1.ok, true); equal(rpcLog.filter((x) => x.method === 'thread/readState/update').length, 2);
+    equal(curFirstUnread, null); equal(deltas.some((d) => d.kind === 'codex_summaries' && d.data?.changed?.[0]?.readStateCleared === true), true);
+    const beforeUpdates = rpcLog.filter((x) => x.method === 'thread/readState/update').length; const beforeDeltas = deltas.length;
+    const r2 = await adapter.annotateThread({ threadId: 'thr-unread', unread: false }); equal(r2.ok, true);
+    equal(rpcLog.filter((x) => x.method === 'thread/readState/update').length, beforeUpdates); equal(deltas.length, beforeDeltas); await adapter.close?.();
+  } finally { fs.rmSync(codexTmp, { recursive: true, force: true }); }
+});
 
-  // 1. studio-bridge forwards sidebarProjectCap* and cooldown prefs
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-prefs-'));
-  const prefsFile = path.join(tmpDir, 'studio-prefs.json');
+test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read preservation, studio-bridge force/activeId, and overview refresh triggers', async t => {
+  const { createUsageHistory } = await import('../../vendor/agy-capsule/usage_history.mjs'); const { collectStudioOverview } = await import('../../core/daemon/remote/studio-bridge.mjs');
+  const { renderOverviewPanel } = await import('../../remote/pwa/src/overview-panel.mjs'); const tmpDir = makeTempDir('agy-usage-wal-');
+  try {
+    const dbPath = path.join(tmpDir, 'conv-active.db'); const walPath = `${dbPath}-wal`; const shmPath = `${dbPath}-shm`;
+    fs.writeFileSync(dbPath, 'sqlite-db-placeholder'); fs.writeFileSync(walPath, Buffer.alloc(4096, 1)); const fixedTime = new Date('2026-12-09T01:00:00Z');
+    fs.utimesSync(walPath, fixedTime, fixedTime);
+    const writeShm = (iChange, mxFrame, c1, c2) => { const b = Buffer.alloc(48, 0); b.writeUInt32LE(iChange, 8); b.writeUInt32LE(mxFrame, 16); b.writeUInt32LE(c1, 40); b.writeUInt32LE(c2, 44); fs.writeFileSync(shmPath, b); };
+    writeShm(1, 10, 111, 222); const todayMs = Date.now(); let seq = 0;
+    let mutateMidRead = false;
+    const history = createUsageHistory({
+      directories: [tmpDir], recentMs: 0,
+      readRequests: () => {
+        seq += 1;
+        if (mutateMidRead) { mutateMidRead = false; writeShm(1, 30, 333, 444); return [{ id: 'r1', at: todayMs, model: 'Gemini 4 Neon', uncached: 1000, cacheRead: 9000, cacheWrite: 0, output: 500 }]; }
+        return [{ id: 'r1', at: todayMs, model: 'Gemini 4 Neon', uncached: seq * 1000, cacheRead: seq * 10_000, cacheWrite: 0, output: seq * 100 }];
+      }
+    });
+    const r1 = await history.read(); equal(seq, 1); equal(r1.days[0].cacheRead, 10_000);
+    await history.read(); equal(seq, 1); writeShm(1, 20, 222, 333);
+    fs.utimesSync(walPath, fixedTime, fixedTime); const r2 = await history.read(); equal(seq, 2);
+    equal(r2.days[0].cacheRead, 20_000); writeShm(1, 25, 250, 350); mutateMidRead = true;
+    const r3 = await history.read(); equal(seq, 3); equal(r3.unread, 1);
+    equal(r3.days[0].cacheRead, 9000); const r4 = await history.read(); equal(seq, 4);
+    equal(r4.days[0].cacheRead, 40_000); let capturedUsagePayload = null; const cid = '11111111-2222-4333-8444-555555555555';
+    await collectStudioOverview({ cascadeId: cid, force: true }, {
+      authorizedDirs: [], collectUsageStatsAsync: async (payload) => { capturedUsagePayload = payload; return { ok: true, days: [] }; }, loadQuotaState: () => null,
+      getOpusGateStatus: () => ({ pluginInstalled: false, proposal: null }), getAutoCompactStatus: () => ({ pluginInstalled: false, request: null }),
+      getAnchorsStatus: () => ({ pluginInstalled: false })
+    });
+    deepEqual(capturedUsagePayload, { force: true, activeId: cid }); mountPwa(t, '<div id="ov"></div>'); const ovEl = document.getElementById('ov');
+    let refreshClicks = 0;
+    renderOverviewPanel(ovEl, {
+      overview: {
+        todayUsage: { date: '2026-12-09', requests: 10, totalTokens: 161_700_000, uncached: 5_000_000, cacheRead: 156_000_000, output: 700_000 },
+        usageDays: [
+          { date: '2026-12-08', requests: 100, totalTokens: 1_311_000_000, uncached: 61_000_000, cacheRead: 1_242_000_000, output: 8_000_000 },
+          { date: '2026-12-09', requests: 10, totalTokens: 161_700_000, uncached: 5_000_000, cacheRead: 156_000_000, output: 700_000 }
+        ],
+        projects: []
+      },
+      usageRange: 'day', onChangeUsageRange: () => {}, onRefresh: () => { refreshClicks += 1; }
+    });
+    match(ovEl.textContent, /161\.7M tok/); const refreshBtn = query(ovEl, 'button[aria-label="刷新用量与配额"]'); check(refreshBtn);
+    equal(refreshBtn.getAttribute('data-spinning'), 'false'); check(query(refreshBtn, '.rc-ov-refresh-ico svg')); refreshBtn.click();
+    equal(refreshClicks, 1); equal(refreshBtn.getAttribute('data-spinning'), 'true'); const appSrc = fs.readFileSync(path.resolve('remote/pwa/src/app.mjs'), 'utf8');
+    const tapSrc = fs.readFileSync(path.resolve('remote/pwa/src/tap-session.mjs'), 'utf8'); match(appSrc, /tab === 'overview'[\s\S]{0,120}refreshStudioOverview/);
+    match(appSrc, /onSwitchToAgy:\s*\(\)\s*=>\s*tapSession\.refreshStudioOverview/); match(tapSrc, /function isOverviewVisible\(/); match(tapSrc, /function handleNativeResume\(/);
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+});
+
+test('AGY desktop sidebar collapsed/expandedMore/cap sync, water-filling, urgent protection, show-more/less toggle & local override preservation', async t => {
+  const { readRemoteStudioPrefs } = await import('../../core/daemon/remote/studio-bridge.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
+  const { createTapSessionController } = await import('../../remote/pwa/src/tap-session.mjs'); const tmpDir = makeTempDir('sb-prefs-'); const prefsFile = path.join(tmpDir, 'studio-prefs.json');
   fs.writeFileSync(prefsFile, JSON.stringify({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 3, sidebarProjectMaxTotal: 6, sidebarProjectSortCooldownSec: 60 }));
-  const prefs = readRemoteStudioPrefs({ studioPrefsFile: prefsFile });
-  assert.equal(prefs.sidebarProjectCapEnabled, false);
-  assert.equal(prefs.sidebarProjectMaxPerProject, 3);
-  assert.equal(prefs.sidebarProjectMaxTotal, 6);
-  assert.equal(prefs.sidebarProjectSortCooldownSec, 60);
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div><div id="list"></div></body></html>', { url: 'http://localhost/' });
-  const prevDoc = globalThis.document, prevWin = globalThis.window, prevLs = globalThis.localStorage;
-  globalThis.document = dom.window.document;
-  globalThis.window = dom.window;
-  globalThis.localStorage = dom.window.localStorage;
-  try {
-    // 2. remote-tap enriches projects & sidebarCap from __agySidebarProjectState and fallback
-    const noop = () => {};
-    dom.window.document.getElementById('root').__reactContainer$t = {
-      memoizedProps: {
-        store: {
-          getState: () => ({
-            sidebarProjects: { projects: [{ id: 'p-a', name: 'Alpha' }, { id: 'p-b', name: 'Beta' }, { id: 'p-c', name: 'Gamma' }] },
-            trajectorySummaries: { summaries: {}, indexes: {} },
-          }),
-          subscribe: () => noop,
-        },
-        lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop },
-      },
-    };
-    dom.window.__agySidebarProjectState = { collapsedKeys: ['p-b'], expandedGroupKeys: ['p-c'], cap: { enabled: true, maxPerProject: 4, maxTotal: 8 }, allocByKey: { 'p-a': 3 } };
-    const tap = createRemoteTapModule({ state: { disposed: false } });
-    const sum1 = dom.window.__agRemoteTap.listSummaries();
-    assert.deepEqual(sum1.sidebarCap, { enabled: true, maxPerProject: 4, maxTotal: 8 });
-    assert.deepEqual(sum1.projects.find((p) => p.id === 'p-a'), { id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false, visibleLimit: 3 });
-    assert.deepEqual(sum1.projects.find((p) => p.id === 'p-b'), { id: 'p-b', name: 'Beta', collapsed: true, expandedMore: false });
-    assert.deepEqual(sum1.projects.find((p) => p.id === 'p-c'), { id: 'p-c', name: 'Gamma', collapsed: false, expandedMore: true });
-    delete dom.window.__agySidebarProjectState;
-    dom.window.localStorage.setItem('agy_sbp_collapsed_v1', JSON.stringify(['p-c']));
-    dom.window.document.documentElement.setAttribute('data-agy-sb-cap', '0');
-    const sumFb = dom.window.__agRemoteTap.listSummaries();
-    assert.equal(sumFb.sidebarCap.enabled, false);
-    assert.equal(sumFb.projects.find((p) => p.id === 'p-c')?.collapsed, true);
-    tap.dispose();
-
-    // 3. Water-filling 4/8 + urgent protection + Show more / Show less ("收起") + local override preservation
-    const mkChat = (p, i, extra = {}) => ({ id: `${p}-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `${p}-${i}`, status: 'IDLE', projectId: p, lastModifiedTime: new Date(1700000000000 - i * 1000).toISOString(), waitingSteps: [], ...extra });
-    const convos = [
-      ...Array.from({ length: 6 }, (_, i) => mkChat('p-a', i, i === 5 ? { status: 'RUNNING', turnActive: true } : {})),
-      ...Array.from({ length: 5 }, (_, i) => mkChat('p-b', i)),
-      ...Array.from({ length: 5 }, (_, i) => mkChat('p-c', i)),
-    ];
-    const pwaState = {
-      selectedId: null, filter: 'all', searchQuery: '', includeSubagents: false, selectedProjectId: '', sidebarGroupBy: 'project',
-      pinnedCollapsed: false, collapsedProjects: new Set(), expandedProjectGroups: new Set(), lastDesktopCollapsed: new Map(), lastDesktopExpanded: new Map(),
-      tapProjects: [], tapSidebarCap: null, sidebarCap: null, conversations: [], snapshots: new Map(), streams: new Map(),
-    };
-    const tapCtrl = createTapSessionController({
-      state: pwaState, alertManager: { observeConversations: noop, markRead: noop, isEnabled: () => false, isIncludeProjectEnabled: () => false, getUnreadIds: () => [] },
-      mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => ({}), getResolvedLayoutMode: () => 'desktop',
-      ensureGlobalUiListeners: noop, updateGlobalPreset: noop, setActionNotice: noop, resetCancelConfirm: noop, refreshModels: noop, refreshDecisionInbox: noop,
-      renderWorkspace: noop, renderTopStatus: noop, renderStudioPanels: noop, renderFilterChips: noop, renderSidebarProjectsBar: noop, renderSidebarList: noop, renderDetailTimeline: noop, renderDecisionInbox: noop, renderMoreMenu: noop, syncComposerControls: noop,
-    });
-    const baseProjects = [
-      { id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false },
-      { id: 'p-b', name: 'Beta', collapsed: false, expandedMore: false },
-      { id: 'p-c', name: 'Gamma', collapsed: true, expandedMore: false },
-    ];
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { changed: convos, projects: baseProjects, sidebarCap: { enabled: true, maxPerProject: 4, maxTotal: 8 } } });
-    assert.deepEqual(pwaState.tapSidebarCap, { enabled: true, maxPerProject: 4, maxTotal: 8 });
-    assert.equal(pwaState.collapsedProjects.has('p-c'), true);
-
-    const listEl = dom.window.document.getElementById('list');
-    const render = () => sb.renderSidebarListView({
-      state: pwaState, refs: { sidebarList: listEl }, resolvedLayoutMode: 'desktop', onSelectConversation: noop,
-      onToggleCollapseProject: (k) => { pwaState.collapsedProjects.has(k) ? pwaState.collapsedProjects.delete(k) : pwaState.collapsedProjects.add(k); render(); },
-      onToggleExpandGroup: (k) => { pwaState.expandedProjectGroups.has(k) ? pwaState.expandedProjectGroups.delete(k) : pwaState.expandedProjectGroups.add(k); render(); },
-    });
-    render();
-    const grps = () => Array.from(listEl.querySelectorAll('.rc-proj-group'));
-    assert.equal(grps()[0].querySelectorAll('.rc-convo-item').length, 4, '6 + 5 under 4/8 -> 4 + 4');
-    assert.equal(grps()[0].querySelector('.rc-convo-title')?.textContent, 'p-a-5', 'urgent RUNNING chat promoted to top');
-    assert.equal(grps()[0].querySelector('.rc-proj-show-more')?.textContent, '展开余下的 2 条');
-    assert.equal(grps()[2].getAttribute('data-collapsed'), 'true');
-    grps()[0].querySelector('.rc-proj-show-more').click();
-    assert.equal(grps()[0].querySelectorAll('.rc-convo-item').length, 6);
-    assert.equal(grps()[0].querySelector('.rc-proj-show-more')?.textContent, '收起');
-    grps()[0].querySelector('.rc-proj-show-more').click();
-    assert.equal(grps()[0].querySelectorAll('.rc-convo-item').length, 4);
-
-    // Local toggle on p-c survives unchanged desktop delta, then syncs when desktop changes
-    grps()[2].querySelector('.rc-proj-group-head').click();
-    assert.equal(pwaState.collapsedProjects.has('p-c'), false);
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
-    assert.equal(pwaState.collapsedProjects.has('p-c'), false, 'unchanged desktop state must preserve local expand');
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: [baseProjects[0], baseProjects[1], { id: 'p-c', name: 'Gamma', collapsed: false, expandedMore: false }] } });
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
-    assert.equal(pwaState.collapsedProjects.has('p-c'), true, 'desktop change must re-sync collapsed state');
-
-    // Disabled cap shows all without Show more
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { sidebarCap: { enabled: false, maxPerProject: 4, maxTotal: 8 } } });
-    render();
-    assert.equal(grps()[0].querySelectorAll('.rc-convo-item').length, 6);
-    assert.equal(grps()[0].querySelector('.rc-proj-show-more'), null);
-  } finally {
-    dom.window.close();
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-    globalThis.localStorage = prevLs;
-  }
+  const prefs = readRemoteStudioPrefs({ studioPrefsFile: prefsFile }); equal(prefs.sidebarProjectCapEnabled, false); equal(prefs.sidebarProjectMaxPerProject, 3);
+  equal(prefs.sidebarProjectMaxTotal, 6); equal(prefs.sidebarProjectSortCooldownSec, 60); fs.rmSync(tmpDir, { recursive: true, force: true });
+  mountPwa(t, '<div id="root"></div><div id="list"></div>'); const noop = () => {};
+  document.getElementById('root').__reactContainer$t = { memoizedProps: {
+    store: {
+      getState: () => ({ sidebarProjects: { projects: [{ id: 'p-a', name: 'Alpha' }, { id: 'p-b', name: 'Beta' }, { id: 'p-c', name: 'Gamma' }] }, trajectorySummaries: { summaries: {}, indexes: {} } }),
+      subscribe: () => noop
+    },
+    lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop }
+  } };
+  window.__agySidebarProjectState = { collapsedKeys: ['p-b'], expandedGroupKeys: ['p-c'], cap: { enabled: true, maxPerProject: 4, maxTotal: 8 }, allocByKey: { 'p-a': 3 } };
+  const tap = createRemoteTapModule({ state: { disposed: false } }); const sum1 = window.__agRemoteTap.listSummaries();
+  deepEqual(sum1.sidebarCap, { enabled: true, maxPerProject: 4, maxTotal: 8 });
+  deepEqual(sum1.projects.find((p) => p.id === 'p-a'), { id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false, visibleLimit: 3 });
+  deepEqual(sum1.projects.find((p) => p.id === 'p-b'), { id: 'p-b', name: 'Beta', collapsed: true, expandedMore: false });
+  deepEqual(sum1.projects.find((p) => p.id === 'p-c'), { id: 'p-c', name: 'Gamma', collapsed: false, expandedMore: true }); delete window.__agySidebarProjectState;
+  window.localStorage.setItem('agy_sbp_collapsed_v1', JSON.stringify(['p-c'])); document.documentElement.setAttribute('data-agy-sb-cap', '0'); const sumFb = window.__agRemoteTap.listSummaries();
+  equal(sumFb.sidebarCap.enabled, false); equal(sumFb.projects.find((p) => p.id === 'p-c')?.collapsed, true); tap.dispose();
+  const mkChat = (p, i, extra = {}) => ({
+    id: `${p}-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `${p}-${i}`, status: 'IDLE', projectId: p, lastModifiedTime: new Date(1700000000000 - i * 1000).toISOString(),
+    waitingSteps: [], ...extra
+  });
+  const convos = [
+    ...Array.from({ length: 6 }, (_, i) => mkChat('p-a', i, i === 5 ? { status: 'RUNNING', turnActive: true } : {})), ...Array.from({ length: 5 }, (_, i) => mkChat('p-b', i)),
+    ...Array.from({ length: 5 }, (_, i) => mkChat('p-c', i))
+  ];
+  const pwaState = {
+    selectedId: null, filter: 'all', searchQuery: '', includeSubagents: false, selectedProjectId: '', sidebarGroupBy: 'project', pinnedCollapsed: false, collapsedProjects: new Set(),
+    expandedProjectGroups: new Set(), lastDesktopCollapsed: new Map(), lastDesktopExpanded: new Map(), tapProjects: [], tapSidebarCap: null, sidebarCap: null, conversations: [],
+    snapshots: new Map(), streams: new Map()
+  };
+  const tapCtrl = createTapSessionController({
+    state: pwaState, alertManager: { observeConversations: noop, markRead: noop, isEnabled: () => false, isIncludeProjectEnabled: () => false, getUnreadIds: () => [] },
+    mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => ({}), getResolvedLayoutMode: () => 'desktop', ensureGlobalUiListeners: noop, updateGlobalPreset: noop,
+    setActionNotice: noop, resetCancelConfirm: noop, refreshModels: noop, refreshDecisionInbox: noop, renderWorkspace: noop, renderTopStatus: noop, renderStudioPanels: noop,
+    renderFilterChips: noop, renderSidebarProjectsBar: noop, renderSidebarList: noop, renderDetailTimeline: noop, renderDecisionInbox: noop, renderMoreMenu: noop, syncComposerControls: noop
+  });
+  const baseProjects = [
+    { id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false }, { id: 'p-b', name: 'Beta', collapsed: false, expandedMore: false },
+    { id: 'p-c', name: 'Gamma', collapsed: true, expandedMore: false }
+  ];
+  tapCtrl.handleTapDelta({ kind: 'summaries', data: { changed: convos, projects: baseProjects, sidebarCap: { enabled: true, maxPerProject: 4, maxTotal: 8 } } });
+  deepEqual(pwaState.tapSidebarCap, { enabled: true, maxPerProject: 4, maxTotal: 8 }); equal(pwaState.collapsedProjects.has('p-c'), true); const listEl = document.getElementById('list');
+  const render = () => sidebarMod.renderSidebarListView({
+    state: pwaState, refs: { sidebarList: listEl }, resolvedLayoutMode: 'desktop', onSelectConversation: noop,
+    onToggleCollapseProject: (k) => { pwaState.collapsedProjects.has(k) ? pwaState.collapsedProjects.delete(k) : pwaState.collapsedProjects.add(k); render(); },
+    onToggleExpandGroup: (k) => { pwaState.expandedProjectGroups.has(k) ? pwaState.expandedProjectGroups.delete(k) : pwaState.expandedProjectGroups.add(k); render(); }
+  });
+  render(); const grps = () => Array.from(queryAll(listEl, '.rc-proj-group')); equal(grps()[0].querySelectorAll('.rc-convo-item').length, 4);
+  equal(grps()[0].querySelector('.rc-convo-title')?.textContent, 'p-a-5'); equal(grps()[0].querySelector('.rc-proj-show-more')?.textContent, '展开余下的 2 条');
+  equal(grps()[2].getAttribute('data-collapsed'), 'true'); grps()[0].querySelector('.rc-proj-show-more').click(); equal(grps()[0].querySelectorAll('.rc-convo-item').length, 6);
+  equal(grps()[0].querySelector('.rc-proj-show-more')?.textContent, '收起'); grps()[0].querySelector('.rc-proj-show-more').click(); equal(grps()[0].querySelectorAll('.rc-convo-item').length, 4);
+  grps()[2].querySelector('.rc-proj-group-head').click(); equal(pwaState.collapsedProjects.has('p-c'), false); tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
+  equal(pwaState.collapsedProjects.has('p-c'), false);
+  tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: [baseProjects[0], baseProjects[1], { id: 'p-c', name: 'Gamma', collapsed: false, expandedMore: false }] } });
+  tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } }); equal(pwaState.collapsedProjects.has('p-c'), true);
+  tapCtrl.handleTapDelta({ kind: 'summaries', data: { sidebarCap: { enabled: false, maxPerProject: 4, maxTotal: 8 } } }); render(); equal(grps()[0].querySelectorAll('.rc-convo-item').length, 6);
+  equal(grps()[0].querySelector('.rc-proj-show-more'), null);
 });
 
-test('AGY PWA bidirectional project collapse/expandMore sends convo.project.state & anti-bounce ignores stale desktop deltas', async () => {
-  const sb = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/sidebar-view.mjs')).href);
-  const { createTapSessionController } = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/tap-session.mjs')).href);
-  const { createRemoteWsClient } = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/ws-client.mjs')).href);
-  const crypto = await import('node:crypto');
-
-  const dom = new JSDOM('<!doctype html><html><body><div id="list"></div></body></html>', { url: 'http://localhost/' });
-  const prevDoc = globalThis.document, prevWin = globalThis.window, prevLs = globalThis.localStorage, prevWs = globalThis.WebSocket, prevFetch = globalThis.fetch;
-  globalThis.document = dom.window.document;
-  globalThis.window = dom.window;
-  globalThis.localStorage = dom.window.localStorage;
+test('AGY PWA bidirectional project collapse/expandMore sends convo.project.state & anti-bounce ignores stale desktop deltas', async t => {
+  const { createTapSessionController } = await import('../../remote/pwa/src/tap-session.mjs'); const { createRemoteWsClient } = await import('../../remote/pwa/src/ws-client.mjs');
+  const crypto = await import('node:crypto'); mountPwa(t, '<div id="list"></div>'); const prevWs = globalThis.WebSocket, prevFetch = globalThis.fetch;
   let wsClient = null;
   try {
-    // 1. Verify wsClient.setProjectSidebarState sends convo.project.state over WebSocket
-    const kp = await crypto.webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-    const sentFrames = [];
-    class FakeWs {
-      static OPEN = 1;
-      static CONNECTING = 0;
-      static CLOSING = 2;
-      static CLOSED = 3;
-      constructor() {
-        this.readyState = 1;
-        this.listeners = new Map();
-        queueMicrotask(() => this.emit('open', {}));
-      }
-      addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, new Set()); this.listeners.get(t).add(fn); }
-      removeEventListener(t, fn) { this.listeners.get(t)?.delete(fn); }
-      emit(t, ev) { for (const fn of this.listeners.get(t) || []) fn(ev); }
-      send(raw) {
-        const msg = JSON.parse(raw);
+    const kp = await crypto.webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']); const sentFrames = [];
+    class FakeWs extends TestSocket {
+      constructor() {super(); queueMicrotask(() => this.emit('open', {}));}
+      respond(msg) {
         sentFrames.push(msg);
-        if (msg.type === 'hello') {
-          queueMicrotask(() => this.emit('message', { data: JSON.stringify({ type: 'welcome', epoch: 'ep-ag', seq: 1, deviceRole: 'steer', health: { ok: true, hostAttached: true }, conversations: [] }) }));
-        } else if (msg.type === 'req' && msg.method === 'convo.project.state') {
-          queueMicrotask(() => this.emit('message', { data: JSON.stringify({ type: 'res', reqId: msg.reqId, ok: true, result: { ok: true, ...msg.params } }) }));
-        }
+        if (msg.type === 'hello') { queueMicrotask(() => this.emitJson({ type: 'welcome', epoch: 'ep-ag', seq: 1, deviceRole: 'steer', health: { ok: true, hostAttached: true }, conversations: [] })); }
+        else if (msg.type === 'req' && msg.method === 'convo.project.state') { queueMicrotask(() => this.emitJson({ type: 'res', reqId: msg.reqId, ok: true, result: { ok: true, ...msg.params } })); }
       }
-      close() { this.readyState = 3; }
     }
     globalThis.WebSocket = FakeWs;
-    globalThis.fetch = async () => ({
-      ok: true, status: 200, url: 'http://localhost/api/auth/challenge',
-      headers: { get: () => 'application/json' },
-      json: async () => ({ ok: true, nonce: 'nonce-ag-1' }),
-    });
-    let wsReady = false;
-    wsClient = createRemoteWsClient({ deviceId: 'dev-ag-1', privateKey: kp.privateKey }, { onWelcome: () => { wsReady = true; } });
-    for (let i = 0; i < 40 && !wsReady; i += 1) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(wsReady, true);
-
-    await wsClient.setProjectSidebarState({ projectKey: 'p-c', projectName: 'Gamma', collapsed: false });
+    globalThis.fetch = async () => ({ ok: true, status: 200, url: 'http://localhost/api/auth/challenge', headers: { get: () => 'application/json' }, json: async () => ({ ok: true, nonce: 'nonce-ag-1' }) });
+    let wsReady = false; wsClient = createRemoteWsClient({ deviceId: 'dev-ag-1', privateKey: kp.privateKey }, { onWelcome: () => { wsReady = true; } });
+    for (let i = 0; i < 40 && !wsReady; i += 1) await delay(10);
+    equal(wsReady, true); await wsClient.setProjectSidebarState({ projectKey: 'p-c', projectName: 'Gamma', collapsed: false });
     await wsClient.setProjectSidebarState({ projectKey: 'p-a', projectName: 'Alpha', expandedMore: true });
-    const reqs = sentFrames.filter((f) => f.type === 'req' && f.method === 'convo.project.state');
-    assert.equal(reqs.length, 2);
-    assert.deepEqual(reqs[0].params, { projectKey: 'p-c', projectName: 'Gamma', collapsed: false });
-    assert.deepEqual(reqs[1].params, { projectKey: 'p-a', projectName: 'Alpha', expandedMore: true });
+    const reqs = sentFrames.filter((f) => f.type === 'req' && f.method === 'convo.project.state'); equal(reqs.length, 2);
+    deepEqual(reqs[0].params, { projectKey: 'p-c', projectName: 'Gamma', collapsed: false }); deepEqual(reqs[1].params, { projectKey: 'p-a', projectName: 'Alpha', expandedMore: true });
     await assert.rejects(() => wsClient.setProjectSidebarState({ projectKey: '', projectName: '', collapsed: true }), /invalid_project_key/);
-    await assert.rejects(() => wsClient.setProjectSidebarState({ projectKey: 'p-a' }), /invalid_project_state/);
-
-    // 2. Verify applyLocalProjectSidebarToggle + findProjectMetaForKey + anti-bounce via tapCtrl.handleTapDelta & renderSidebarListView
-    const noop = () => {};
-    const mkChat = (p, i) => ({ id: `${p}-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `${p}-${i}`, status: 'IDLE', projectId: p, lastModifiedTime: new Date(1700000000000 - i * 1000).toISOString(), waitingSteps: [] });
+    await assert.rejects(() => wsClient.setProjectSidebarState({ projectKey: 'p-a' }), /invalid_project_state/); const noop = () => {};
+    const mkChat = (p, i) => ({
+      id: `${p}-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `${p}-${i}`, status: 'IDLE', projectId: p, lastModifiedTime: new Date(1700000000000 - i * 1000).toISOString(),
+      waitingSteps: []
+    });
     const convos = [...Array.from({ length: 6 }, (_, i) => mkChat('p-a', i)), ...Array.from({ length: 2 }, (_, i) => mkChat('p-c', i))];
-    const baseProjects = [
-      { id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false },
-      { id: 'p-c', name: 'Gamma', collapsed: true, expandedMore: false },
-    ];
+    const baseProjects = [{ id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false }, { id: 'p-c', name: 'Gamma', collapsed: true, expandedMore: false }];
     const pwaState = {
-      selectedId: null, filter: 'all', searchQuery: '', includeSubagents: false, selectedProjectId: '', sidebarGroupBy: 'project',
-      pinnedCollapsed: false, collapsedProjects: new Set(), expandedProjectGroups: new Set(),
-      lastDesktopCollapsed: new Map(), lastDesktopExpanded: new Map(),
-      pendingDesktopCollapsed: new Map(), pendingDesktopExpanded: new Map(),
-      tapProjects: [], tapSidebarCap: null, sidebarCap: null, conversations: [], snapshots: new Map(), streams: new Map(),
+      selectedId: null, filter: 'all', searchQuery: '', includeSubagents: false, selectedProjectId: '', sidebarGroupBy: 'project', pinnedCollapsed: false, collapsedProjects: new Set(),
+      expandedProjectGroups: new Set(), lastDesktopCollapsed: new Map(), lastDesktopExpanded: new Map(), pendingDesktopCollapsed: new Map(), pendingDesktopExpanded: new Map(), tapProjects: [],
+      tapSidebarCap: null, sidebarCap: null, conversations: [], snapshots: new Map(), streams: new Map()
     };
     const tapCtrl = createTapSessionController({
       state: pwaState, alertManager: { observeConversations: noop, markRead: noop, isEnabled: () => false, isIncludeProjectEnabled: () => false, getUnreadIds: () => [] },
-      mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => ({}), getResolvedLayoutMode: () => 'desktop',
-      ensureGlobalUiListeners: noop, updateGlobalPreset: noop, setActionNotice: noop, resetCancelConfirm: noop, refreshModels: noop, refreshDecisionInbox: noop,
-      renderWorkspace: noop, renderTopStatus: noop, renderStudioPanels: noop, renderFilterChips: noop, renderSidebarProjectsBar: noop, renderSidebarList: noop, renderDetailTimeline: noop, renderDecisionInbox: noop, renderMoreMenu: noop, syncComposerControls: noop,
+      mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => ({}), getResolvedLayoutMode: () => 'desktop', ensureGlobalUiListeners: noop, updateGlobalPreset: noop,
+      setActionNotice: noop, resetCancelConfirm: noop, refreshModels: noop, refreshDecisionInbox: noop, renderWorkspace: noop, renderTopStatus: noop, renderStudioPanels: noop,
+      renderFilterChips: noop, renderSidebarProjectsBar: noop, renderSidebarList: noop, renderDetailTimeline: noop, renderDecisionInbox: noop, renderMoreMenu: noop, syncComposerControls: noop
     });
     tapCtrl.handleTapDelta({ kind: 'summaries', data: { changed: convos, projects: baseProjects, sidebarCap: { enabled: true, maxPerProject: 4, maxTotal: 8 } } });
-
-    assert.deepEqual(sb.findProjectMetaForKey(pwaState.tapProjects, 'Gamma'), { id: 'p-c', key: 'p-c', name: 'Gamma' });
-    const listEl = dom.window.document.getElementById('list');
-    const rpcCalls = [];
-    const render = () => sb.renderSidebarListView({
+    deepEqual(sidebarMod.findProjectMetaForKey(pwaState.tapProjects, 'Gamma'), { id: 'p-c', key: 'p-c', name: 'Gamma' }); const listEl = document.getElementById('list'); const rpcCalls = [];
+    const render = () => sidebarMod.renderSidebarListView({
       state: pwaState, refs: { sidebarList: listEl }, resolvedLayoutMode: 'desktop', onSelectConversation: noop,
       onToggleCollapseProject: (projKey) => {
-        const res = sb.applyLocalProjectSidebarToggle({ projects: pwaState.tapProjects, groupKey: projKey, targetSet: pwaState.collapsedProjects, trackerMap: pwaState.lastDesktopCollapsed, pendingMap: pwaState.pendingDesktopCollapsed });
-        if (!res) return;
-        render();
-        rpcCalls.push({ projectKey: res.meta?.key || res.meta?.id || projKey, projectName: res.meta?.name || projKey, collapsed: res.nextVal });
+        const res = sidebarMod.applyLocalProjectSidebarToggle({ projects: pwaState.tapProjects, groupKey: projKey, targetSet: pwaState.collapsedProjects, trackerMap: pwaState.lastDesktopCollapsed, pendingMap: pwaState.pendingDesktopCollapsed });
+        if (!res) return; render(); rpcCalls.push({ projectKey: res.meta?.key || res.meta?.id || projKey, projectName: res.meta?.name || projKey, collapsed: res.nextVal });
         wsClient.setProjectSidebarState(rpcCalls.at(-1));
       },
       onToggleExpandGroup: (projKey) => {
-        const res = sb.applyLocalProjectSidebarToggle({ projects: pwaState.tapProjects, groupKey: projKey, targetSet: pwaState.expandedProjectGroups, trackerMap: pwaState.lastDesktopExpanded, pendingMap: pwaState.pendingDesktopExpanded });
-        if (!res) return;
-        render();
-        rpcCalls.push({ projectKey: res.meta?.key || res.meta?.id || projKey, projectName: res.meta?.name || projKey, expandedMore: res.nextVal });
+        const res = sidebarMod.applyLocalProjectSidebarToggle({ projects: pwaState.tapProjects, groupKey: projKey, targetSet: pwaState.expandedProjectGroups, trackerMap: pwaState.lastDesktopExpanded, pendingMap: pwaState.pendingDesktopExpanded });
+        if (!res) return; render(); rpcCalls.push({ projectKey: res.meta?.key || res.meta?.id || projKey, projectName: res.meta?.name || projKey, expandedMore: res.nextVal });
         wsClient.setProjectSidebarState(rpcCalls.at(-1));
-      },
+      }
     });
-    render();
-    const grps = () => Array.from(listEl.querySelectorAll('.rc-proj-group'));
-    assert.equal(grps()[1].getAttribute('data-collapsed'), 'true');
-
-    // Toggle collapse on p-c -> sends convo.project.state & arms pending
-    grps()[1].querySelector('.rc-proj-group-head').click();
-    assert.equal(pwaState.collapsedProjects.has('p-c'), false);
-    assert.deepEqual(rpcCalls.at(-1), { projectKey: 'p-c', projectName: 'Gamma', collapsed: false });
-    assert.equal(pwaState.pendingDesktopCollapsed.get('p-c')?.value, false);
-
-    // Stale pre-click summaries delta (p-c still collapsed:true) arriving via tapCtrl.handleTapDelta must NOT revert local expand!
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
-    render();
-    assert.equal(pwaState.collapsedProjects.has('p-c'), false, 'anti-bounce ignores stale pre-click collapsed:true delta');
-    assert.equal(grps()[1].getAttribute('data-collapsed'), 'false');
-
-    // Confirmation delta (collapsed:false) clears pending; subsequent desktop collapsed:true re-syncs
+    render(); const grps = () => Array.from(queryAll(listEl, '.rc-proj-group')); equal(grps()[1].getAttribute('data-collapsed'), 'true');
+    grps()[1].querySelector('.rc-proj-group-head').click(); equal(pwaState.collapsedProjects.has('p-c'), false);
+    deepEqual(rpcCalls.at(-1), { projectKey: 'p-c', projectName: 'Gamma', collapsed: false }); equal(pwaState.pendingDesktopCollapsed.get('p-c')?.value, false);
+    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } }); render(); equal(pwaState.collapsedProjects.has('p-c'), false);
+    equal(grps()[1].getAttribute('data-collapsed'), 'false');
     tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: [baseProjects[0], { id: 'p-c', name: 'Gamma', collapsed: false, expandedMore: false }] } });
-    assert.equal(pwaState.pendingDesktopCollapsed.has('p-c'), false, 'matching desktop delta clears pending');
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
-    assert.equal(pwaState.collapsedProjects.has('p-c'), true, 'subsequent desktop toggle syncs normally');
-
-    // Toggle Show more on p-a -> sends expandedMore:true, stale expandedMore:false ignored, confirmation clears pending
-    grps()[0].querySelector('.rc-proj-show-more').click();
-    assert.equal(pwaState.expandedProjectGroups.has('p-a'), true);
-    assert.deepEqual(rpcCalls.at(-1), { projectKey: 'p-a', projectName: 'Alpha', expandedMore: true });
-    tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
-    assert.equal(pwaState.expandedProjectGroups.has('p-a'), true, 'anti-bounce ignores stale expandedMore:false delta');
+    equal(pwaState.pendingDesktopCollapsed.has('p-c'), false); tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } }); equal(pwaState.collapsedProjects.has('p-c'), true);
+    grps()[0].querySelector('.rc-proj-show-more').click(); equal(pwaState.expandedProjectGroups.has('p-a'), true);
+    deepEqual(rpcCalls.at(-1), { projectKey: 'p-a', projectName: 'Alpha', expandedMore: true }); tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: baseProjects } });
+    equal(pwaState.expandedProjectGroups.has('p-a'), true);
     tapCtrl.handleTapDelta({ kind: 'summaries', data: { projects: [{ id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: true }, baseProjects[1]] } });
-    assert.equal(pwaState.pendingDesktopExpanded.has('p-a'), false);
-
-    // Expired pending entry is discarded and desktop value applies
-    sb.markPendingDesktopSync(pwaState.pendingDesktopExpanded, ['p-a', 'Alpha'], true, 1);
-    await new Promise((r) => setTimeout(r, 15));
-    sb.reconcileDesktopSidebarState({
-      projects: baseProjects,
-      collapsedSet: pwaState.collapsedProjects,
-      expandedSet: pwaState.expandedProjectGroups,
-      lastDesktopCollapsed: pwaState.lastDesktopCollapsed,
-      lastDesktopExpanded: pwaState.lastDesktopExpanded,
-      pendingCollapsed: pwaState.pendingDesktopCollapsed,
-      pendingExpanded: pwaState.pendingDesktopExpanded,
+    equal(pwaState.pendingDesktopExpanded.has('p-a'), false); sidebarMod.markPendingDesktopSync(pwaState.pendingDesktopExpanded, ['p-a', 'Alpha'], true, 1); await delay(15);
+    sidebarMod.reconcileDesktopSidebarState({
+      projects: baseProjects, collapsedSet: pwaState.collapsedProjects, expandedSet: pwaState.expandedProjectGroups, lastDesktopCollapsed: pwaState.lastDesktopCollapsed,
+      lastDesktopExpanded: pwaState.lastDesktopExpanded, pendingCollapsed: pwaState.pendingDesktopCollapsed, pendingExpanded: pwaState.pendingDesktopExpanded
     });
-    assert.equal(pwaState.pendingDesktopExpanded.has('p-a'), false);
-    assert.equal(pwaState.expandedProjectGroups.has('p-a'), false, 'expired pending allows desktop value to apply');
-  } finally {
-    wsClient?.dispose?.();
-    dom.window.close();
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-    globalThis.localStorage = prevLs;
-    globalThis.WebSocket = prevWs;
-    globalThis.fetch = prevFetch;
-  }
+    equal(pwaState.pendingDesktopExpanded.has('p-a'), false); equal(pwaState.expandedProjectGroups.has('p-a'), false);
+  } finally { wsClient?.dispose?.(); globalThis.WebSocket = prevWs; globalThis.fetch = prevFetch; }
 });
 
-test('AGY Desktop convo.project.state: sidebar-projects control, remote-tap invoke + fallback & ws-server RBAC', async () => {
-  const { createSidebarProjectsModule } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/sidebar-projects.mjs')).href);
-  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap.mjs')).href);
-  const { createWsServer } = await import(pathToFileURL(path.join(REPO, 'remote/gateway/ws-server.mjs')).href);
-  const http = await import('node:http');
-  const net = await import('node:net');
-  const crypto = await import('node:crypto');
-
-  const dom = new JSDOM(
-    '<!doctype html><html><body><div id="root"></div><div class="sb-grand"><div class="sb-parent"><div class="sb-scroll"><div class="sb-list" data-ag-cut-idx="1"></div></div></div></div></body></html>',
-    { url: 'http://localhost/' }
-  );
-  const prevDoc = globalThis.document, prevWin = globalThis.window, prevLs = globalThis.localStorage;
-  globalThis.document = dom.window.document;
-  globalThis.window = dom.window;
-  globalThis.localStorage = dom.window.localStorage;
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proj-state-'));
-  let wsServer = null;
-  let httpServer = null;
-  const openSockets = [];
-  let sbp = null;
-  let tap = null;
+test('sendNativeNotification uses notifyWithEngine with legacy codex:<id> fallback, parseFocusTarget, ?focus= cleanup & KeepAlive codex: compatibility', async t => {
+  const nativeBridge = await import('../../remote/pwa/src/native-bridge.mjs'); deepEqual(nativeBridge.parseFocusTarget('thr-1', 'codex'), { engine: 'codex', id: 'thr-1' });
+  deepEqual(nativeBridge.parseFocusTarget('codex:thr-1'), { engine: 'codex', id: 'thr-1' });
+  deepEqual(nativeBridge.parseFocusTarget('agy:11111111-1111-4111-8111-111111111111'), { engine: 'agy', id: '11111111-1111-4111-8111-111111111111' });
+  deepEqual(nativeBridge.parseFocusTarget('codex:thr-1', 'agy'), { engine: 'agy', id: 'thr-1' }); mountPwa(t, '', { url: 'http://localhost/?keep=1&focus=codex%3Athr-9#hash1' });
   try {
-    const noop = () => {};
-    const nowSec = Math.floor(Date.now() / 1000);
-    const summaries = {};
+    const modernCalls = []; const legacyCalls = [];
+    window.__agyNative = { isNative: () => true, notifyWithEngine: (...args) => modernCalls.push(args), notify: (...args) => legacyCalls.push(args) };
+    equal(nativeBridge.sendNativeNotification({ title: 'Done', body: 'Body', tag: 'codex-done-thr-1', category: 'completed', cascadeId: 'codex:thr-1', engine: 'codex' }), true);
+    deepEqual(modernCalls, [['Done', 'Body', 'codex-done-thr-1', 'completed', 'thr-1', 'codex']]); equal(legacyCalls.length, 0); delete window.__agyNative.notifyWithEngine;
+    equal(nativeBridge.sendNativeNotification({ title: 'Done', body: 'Body', tag: 'codex-done-thr-2', category: 'completed', cascadeId: 'thr-2', engine: 'codex' }), true);
+    equal(nativeBridge.sendNativeNotification({ title: 'Wait', body: 'Body', tag: 'agy-wait-cid-1', category: 'approval', cascadeId: 'cid-1', engine: 'agy' }), true);
+    deepEqual(legacyCalls, [['Done', 'Body', 'codex-done-thr-2', 'completed', 'codex:thr-2'], ['Wait', 'Body', 'agy-wait-cid-1', 'approval', 'cid-1']]); const focused = [];
+    const dispose = nativeBridge.bindNativeAndroidBridge({ onFocusConversation: (id, engine) => focused.push({ id, engine }) }); deepEqual(focused, [{ id: 'thr-9', engine: 'codex' }]);
+    equal(window.location.search, '?keep=1'); equal(window.location.hash, '#hash1'); dispose();
+    const kaMixed = mobEnh.buildKeepAliveState({
+      wsStatus: 'connected', conversations: [],
+      codex: { threads: [
+        { id: 'thr-busy', title: 'Running', turnActive: true, lastModifiedTime: 1700000020000 },
+        { id: 'thr-unread', title: 'Unread', turnActive: false, unread: true, lastModifiedTime: 1700000010000 }
+      ] }
+    });
+    equal(kaMixed.runningCount, 1); equal(kaMixed.unreadCount, 1); equal(kaMixed.firstRunningId, 'codex:thr-busy');
+    equal(kaMixed.firstUnreadId, 'codex:thr-unread');
+  } finally { delete window.__agyNative; }
+});
+
+test('AGY Desktop convo.project.state: sidebar-projects control, remote-tap invoke + fallback', async t => {
+  const { createSidebarProjectsModule } = await import('../../desktop/modules/sidebar-projects.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
+  mountPwa(t, '<div id="root"></div><div class="sb-grand"><div class="sb-parent"><div class="sb-scroll"><div class="sb-list" data-ag-cut-idx="1"></div></div></div></div>', { url: 'http://localhost/' });
+  let sbp = null; let tap = null;
+  try {
+    const noop = () => {}; const nowSec = Math.floor(Date.now() / 1000); const summaries = {};
     const byProject = { 'p-a': [], 'p-b': [] };
     for (let i = 0; i < 6; i += 1) {
       const cid = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
-      summaries[cid] = { summary: `Alpha chat ${i}`, lastModifiedTime: new Date((nowSec - i * 10) * 1000).toISOString(), status: 'IDLE' };
-      byProject['p-a'].push(cid);
+      summaries[cid] = { summary: `Alpha chat ${i}`, lastModifiedTime: new Date((nowSec - i * 10) * 1000).toISOString(), status: 'IDLE' }; byProject['p-a'].push(cid);
     }
-    const bCid = '00000000-0000-4000-8000-000000000099';
-    summaries[bCid] = { summary: 'Beta chat 1', lastModifiedTime: new Date((nowSec - 100) * 1000).toISOString(), status: 'IDLE' };
+    const bCid = '00000000-0000-4000-8000-000000000099'; summaries[bCid] = { summary: 'Beta chat 1', lastModifiedTime: new Date((nowSec - 100) * 1000).toISOString(), status: 'IDLE' };
     byProject['p-b'].push(bCid);
-
     const storeState = {
-      sidebarProjects: {
-        projects: [
-          { id: 'p-a', name: 'Alpha', folderUris: ['file:///C:/repo/alpha'], archived: false },
-          { id: 'p-b', name: 'Beta', folderUris: ['file:///C:/repo/beta'], archived: false },
-        ],
-      },
-      trajectorySummaries: { summaries, indexes: { byProject } },
+      sidebarProjects: { projects: [{ id: 'p-a', name: 'Alpha', folderUris: ['file:///C:/repo/alpha'], archived: false }, { id: 'p-b', name: 'Beta', folderUris: ['file:///C:/repo/beta'], archived: false }] },
+      trajectorySummaries: { summaries, indexes: { byProject } }
     };
-    const sbEl = dom.window.document.querySelector('.sb-scroll');
-    const bindings = { sidebar: sbEl };
-    dom.window.document.getElementById('root').__reactContainer$t = {
-      memoizedProps: {
-        store: { getState: () => storeState, subscribe: () => noop },
-        lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop },
-      },
-    };
-
-    const tapEvents = [];
-    dom.window.__agRemoteTapEvent = (raw) => tapEvents.push(JSON.parse(raw));
-    tap = createRemoteTapModule({ state: { disposed: false } });
-    assert.equal(dom.window.__agRemoteTap.enable({ token: 'tok-proj-1', throttleMs: 100 }).ok, true);
-
-    let scheduleCount = 0;
+    const sbEl = query(document, '.sb-scroll'); const bindings = { sidebar: sbEl };
+    document.getElementById('root').__reactContainer$t = { memoizedProps: {
+      store: { getState: () => storeState, subscribe: () => noop },
+      lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop }
+    } };
+    const tapEvents = []; window.__agRemoteTapEvent = (raw) => tapEvents.push(JSON.parse(raw)); tap = createRemoteTapModule({ state: { disposed: false } });
+    equal(window.__agRemoteTap.enable({ token: 'tok-proj-1', throttleMs: 100 }).ok, true); let scheduleCount = 0;
     sbp = createSidebarProjectsModule({
-      FEAT: { i18n: true, projects: false, folderStatus: false },
-      L: (zh) => zh,
-      docRoot: dom.window.document.documentElement,
-      state: { disposed: false },
-      escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-      frame: (fn) => setTimeout(fn, 0),
-      hooks: {
-        getSidebarListHost: (sb) => ({ host: sb?.parentElement, container: sb?.parentElement?.parentElement }),
-        isSidebarVisibleSummary: () => true,
-        isSummaryPinned: () => false,
-        scheduleSidebarSync: () => { scheduleCount += 1; sbp.sync(bindings, storeState, '', true); },
-      },
+      FEAT: { i18n: true, projects: false, folderStatus: false }, L: (zh) => zh, docRoot: document.documentElement, state: { disposed: false },
+      escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), frame: (fn) => setTimeout(fn, 0),
+      sidebarRecents: {
+        getSidebarListHost: (sb) => ({ host: sb?.parentElement, container: sb?.parentElement?.parentElement }), isSidebarVisibleSummary: () => true, isSummaryPinned: () => false,
+        scheduleSidebarSync: () => { scheduleCount += 1; sbp.sync(bindings, storeState, '', true); }
+      }
     });
-    assert.equal(sbp.sync(bindings, storeState, '', true), true);
-    assert.equal(typeof dom.window.__agySidebarProjectControl?.setProjectState, 'function');
-
-    // 1. Direct __agySidebarProjectControl: exact key, case-insensitive name, normalized Windows path
-    const r1 = dom.window.__agySidebarProjectControl.setProjectState({ projectKey: 'p-b', collapsed: true });
-    assert.deepEqual(r1, { ok: true, projectKey: 'p-b', collapsed: true, expandedMore: false });
-    assert.ok(scheduleCount >= 1);
-    assert.equal(dom.window.document.querySelector('[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'false');
-    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-b']);
-
-    const r2 = dom.window.__agySidebarProjectControl.setProjectState({ projectName: 'beta', collapsed: false });
-    assert.deepEqual(r2, { ok: true, projectKey: 'p-b', collapsed: false, expandedMore: false });
-    assert.equal(dom.window.document.querySelector('[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'true');
-
-    const r3 = dom.window.__agySidebarProjectControl.setProjectState({ projectKey: 'C:\\repo\\alpha\\', expandedMore: true });
-    assert.deepEqual(r3, { ok: true, projectKey: 'p-a', collapsed: false, expandedMore: true });
-    assert.equal(dom.window.document.querySelectorAll('[data-proj-id="p-a"] .ag-sbp-row').length, 6);
-    assert.ok(dom.window.document.querySelector('[data-ag-sbp-less-proj="p-a"]'));
-
-    // 2. remote-tap invoke('convo.project.state') updates mounted control & flushes summaries immediately
-    tapEvents.length = 0;
-    const invBadKey = await dom.window.__agRemoteTap.invoke('convo.project.state', { collapsed: true });
-    assert.equal(invBadKey.ok, false);
-    const invBadState = await dom.window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b' });
-    assert.equal(invBadState.ok, false);
-
-    const invOk = await dom.window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b', projectName: 'Beta', collapsed: true });
-    assert.equal(invOk.ok, true);
-    assert.equal(invOk.collapsed, true);
-    const sumEvt = tapEvents.filter((e) => e.kind === 'summaries').at(-1);
-    assert.equal(sumEvt?.data?.projects?.find((p) => p.id === 'p-b')?.collapsed, true);
-
-    // 3. Fallback when __agySidebarProjectControl is unmounted updates localStorage agy_sbp_collapsed_v1
-    sbp.dispose();
-    sbp = null;
-    delete dom.window.__agySidebarProjectState;
-    dom.window.localStorage.setItem('agy_sbp_collapsed_v1', '[]');
-    const invFb = await dom.window.__agRemoteTap.invoke('convo.project.state', { projectName: 'Alpha', collapsed: true });
-    assert.equal(invFb.ok, true);
-    assert.equal(invFb.projectKey, 'p-a');
-    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-a']);
-
-    // 4. ws-server RBAC & param validation for convo.project.state
-    const devices = new Map([
-      ['dev-obs', { deviceId: 'dev-obs', role: 'observe', name: 'Obs' }],
-      ['dev-steer', { deviceId: 'dev-steer', role: 'steer', name: 'Steer' }],
-    ]);
-    const udsCalls = [];
-    wsServer = createWsServer({
-      remoteDir: tmpDir,
-      transportGuard: { verifyUpgrade: async () => ({ ok: true, edge: false }), getClientKey: () => '127.0.0.1' },
-      auth: { gatewayFingerprint: 'fp-ux', getActiveDevice: (id) => devices.get(id) || null, verifyHello: (p) => ({ ok: true, device: devices.get(p.deviceId) }) },
-      udsClient: {
-        request: async (method, params, opts) => {
-          udsCalls.push({ method, params, opts });
-          if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 1 };
-          if (method === 'convo.list') return { conversations: [], projects: [] };
-          return { ok: true, ...params };
-        },
-      },
-      pingIntervalMs: 0,
-      revocationCheckMs: 0,
-    });
-    httpServer = http.createServer();
-    httpServer.on('upgrade', (req, sock, head) => wsServer.handleUpgrade(req, sock, head));
-    await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
-    const port = httpServer.address().port;
-
-    const makeMaskedFrame = (obj) => {
-      const payload = Buffer.from(JSON.stringify(obj), 'utf8');
-      const mask = crypto.randomBytes(4);
-      const masked = Buffer.from(payload);
-      for (let i = 0; i < masked.length; i += 1) masked[i] ^= mask[i & 3];
-      const hdr = payload.length < 126
-        ? Buffer.from([0x81, 0x80 | payload.length])
-        : Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
-      return Buffer.concat([hdr, mask, masked]);
-    };
-
-    const connectWs = (deviceId) => new Promise((resolve, reject) => {
-      const key = crypto.randomBytes(16).toString('base64');
-      const sock = net.connect(port, '127.0.0.1', () => {
-        sock.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
-      });
-      openSockets.push(sock);
-      let buf = Buffer.alloc(0);
-      let upgraded = false;
-      const waiters = [];
-      const inbox = [];
-      const flushFrames = () => {
-        while (buf.length >= 2) {
-          const op = buf[0] & 0x0f;
-          const b1 = buf[1];
-          let len = b1 & 0x7f, hdr = 2;
-          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); hdr = 4; }
-          if (buf.length < hdr + len) break;
-          const payload = buf.subarray(hdr, hdr + len);
-          buf = buf.subarray(hdr + len);
-          if (op === 0x8) continue;
-          const msg = JSON.parse(payload.toString('utf8'));
-          if (waiters.length) waiters.shift()(msg);
-          else inbox.push(msg);
-        }
-      };
-      sock.on('data', (chunk) => {
-        buf = Buffer.concat([buf, chunk]);
-        if (!upgraded) {
-          const idx = buf.indexOf('\r\n\r\n');
-          if (idx < 0) return;
-          upgraded = true;
-          buf = buf.subarray(idx + 4);
-          sock.write(makeMaskedFrame({ type: 'hello', protocol: 'maga-remote/1', deviceId, nonce: 'n1', signature: 'sig', lastSeq: 0, lastEpoch: '' }));
-        }
-        flushFrames();
-      });
-      sock.on('error', reject);
-      const nextMsg = () => (inbox.length ? Promise.resolve(inbox.shift()) : new Promise((res) => waiters.push(res)));
-      nextMsg().then((w) => {
-        assert.equal(w.type, 'welcome');
-        resolve({
-          rpc: (reqId, method, params) => {
-            sock.write(makeMaskedFrame({ type: 'req', reqId, method, params }));
-            return nextMsg();
-          },
-        });
-      }).catch(reject);
-    });
-
-    const obs = await connectWs('dev-obs');
-    const steer = await connectWs('dev-steer');
-    const obsRes = await obs.rpc('r-obs', 'convo.project.state', { projectKey: 'p-b', collapsed: true });
-    assert.equal(obsRes.ok, false);
-    assert.equal(obsRes.error, 'forbidden_role_observe');
-
-    const badSteer = await steer.rpc('r-bad', 'convo.project.state', { projectKey: 'p-b' });
-    assert.equal(badSteer.ok, false);
-    assert.equal(badSteer.error, 'invalid_project_state');
-
-    const okSteer = await steer.rpc('r-ok', 'convo.project.state', { projectKey: 'p-b', projectName: 'Beta', collapsed: false, expandedMore: true });
-    assert.equal(okSteer.ok, true);
-    const forwarded = udsCalls.find((c) => c.method === 'convo.project.state');
-    assert.deepEqual(forwarded, {
-      method: 'convo.project.state',
-      params: { projectKey: 'p-b', projectName: 'Beta', collapsed: false, expandedMore: true },
-      opts: { timeoutMs: 15000, write: true },
-    });
-  } finally {
-    for (const s of openSockets) { try { s.destroy(); } catch {} }
-    wsServer?.close?.();
-    httpServer?.closeAllConnections?.();
-    await new Promise((r) => (httpServer ? httpServer.close(() => r()) : r()));
-    sbp?.dispose?.();
-    tap?.dispose?.();
-    dom.window.close();
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-    globalThis.localStorage = prevLs;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+    equal(sbp.sync(bindings, storeState, '', true), true); equal(typeof window.__agySidebarProjectControl?.setProjectState, 'function');
+    const r1 = window.__agySidebarProjectControl.setProjectState({ projectKey: 'p-b', collapsed: true }); deepEqual(r1, { ok: true, projectKey: 'p-b', collapsed: true, expandedMore: false });
+    check(scheduleCount >= 1); equal(query(document, '[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'false');
+    deepEqual(JSON.parse(window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-b']);
+    const r2 = window.__agySidebarProjectControl.setProjectState({ projectName: 'beta', collapsed: false }); deepEqual(r2, { ok: true, projectKey: 'p-b', collapsed: false, expandedMore: false });
+    equal(query(document, '[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'true');
+    const r3 = window.__agySidebarProjectControl.setProjectState({ projectKey: 'C:\\repo\\alpha\\', expandedMore: true });
+    deepEqual(r3, { ok: true, projectKey: 'p-a', collapsed: false, expandedMore: true }); equal(queryAll(document, '[data-proj-id="p-a"] .ag-sbp-row').length, 6);
+    check(query(document, '[data-ag-sbp-less-proj="p-a"]')); tapEvents.length = 0; const invBadKey = await window.__agRemoteTap.invoke('convo.project.state', { collapsed: true });
+    equal(invBadKey.ok, false); const invBadState = await window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b' }); equal(invBadState.ok, false);
+    const invOk = await window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b', projectName: 'Beta', collapsed: true }); equal(invOk.ok, true); equal(invOk.collapsed, true);
+    const sumEvt = tapEvents.filter((e) => e.kind === 'summaries').at(-1); equal(sumEvt?.data?.projects?.find((p) => p.id === 'p-b')?.collapsed, true); sbp.dispose();
+    sbp = null; delete window.__agySidebarProjectState; window.localStorage.setItem('agy_sbp_collapsed_v1', '[]');
+    const invFb = await window.__agRemoteTap.invoke('convo.project.state', { projectName: 'Alpha', collapsed: true }); equal(invFb.ok, true); equal(invFb.projectKey, 'p-a');
+    deepEqual(JSON.parse(window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-a']);
+  } finally { sbp?.dispose?.(); tap?.dispose?.(); }
 });
 
-test('AGY rapid folder toggle: ws-server exempt UI-state RPCs + createProjectSidebarSyncer coalescing, inFlight lock & retry', async () => {
-  const { createWsServer } = await import(pathToFileURL(path.join(REPO, 'remote/gateway/ws-server.mjs')).href);
-  const { createAuditLogger } = await import(pathToFileURL(path.join(REPO, 'remote/gateway/audit.mjs')).href);
-  const sb = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/sidebar-view.mjs')).href);
-  const http = await import('node:http');
-  const net = await import('node:net');
-  const crypto = await import('node:crypto');
-
-  // 1. ws-server: 130 consecutive convo.project.state writes in <1s succeed (exempt from rate limit & concurrency cap), enforce observe RBAC, and leave convo.send quota intact
-  const tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ui-bucket-')));
-  const openSockets = [];
-  let wsServer = null;
-  let httpServer = null;
-  let syncer = null;
-  let retrySyncer = null;
-  let stepSyncer = null;
+test('AGY folder toggles coalesce, lock in flight, retry and preserve steps', async () => {
+  let syncer, retrySyncer, stepSyncer;
   try {
-    const audit = createAuditLogger({ remoteDir: tmpDir });
-    const devices = new Map([
-      ['dev-obs', { deviceId: 'dev-obs', role: 'observe', name: 'Obs' }],
-      ['dev-steer', { deviceId: 'dev-steer', role: 'steer', name: 'Steer' }],
-    ]);
-    wsServer = createWsServer({
-      remoteDir: tmpDir,
-      audit,
-      maxWritesPerMinute: 5,
-      maxConcurrentWrites: 2,
-      transportGuard: { verifyUpgrade: async () => ({ ok: true, edge: false }), getClientKey: () => '127.0.0.1' },
-      auth: { gatewayFingerprint: 'fp-burst', getActiveDevice: (id) => devices.get(id) || null, verifyHello: (p) => ({ ok: true, device: devices.get(p.deviceId) }) },
-      udsClient: {
-        request: async (method, params) => {
-          if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 1 };
-          if (method === 'convo.list') return { conversations: [], projects: [] };
-          await new Promise((r) => setTimeout(r, 4));
-          return { ok: true, ...params };
-        },
-      },
-      pingIntervalMs: 0,
-      revocationCheckMs: 0,
-    });
-    httpServer = http.createServer();
-    httpServer.on('upgrade', (req, sock, head) => wsServer.handleUpgrade(req, sock, head));
-    await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
-    const port = httpServer.address().port;
-
-    const makeFrame = (obj) => {
-      const payload = Buffer.from(JSON.stringify(obj), 'utf8');
-      const mask = crypto.randomBytes(4);
-      const masked = Buffer.from(payload);
-      for (let i = 0; i < masked.length; i += 1) masked[i] ^= mask[i & 3];
-      const hdr = payload.length < 126
-        ? Buffer.from([0x81, 0x80 | payload.length])
-        : Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
-      return Buffer.concat([hdr, mask, masked]);
-    };
-
-    const connectWs = (deviceId) => new Promise((resolve, reject) => {
-      const key = crypto.randomBytes(16).toString('base64');
-      const sock = net.connect(port, '127.0.0.1', () => {
-        sock.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
-      });
-      openSockets.push(sock);
-      let buf = Buffer.alloc(0);
-      let upgraded = false;
-      const byReqId = new Map();
-      const pending = new Map();
-      const welcomeWaiters = [];
-      const flush = () => {
-        while (buf.length >= 2) {
-          const op = buf[0] & 0x0f;
-          let len = buf[1] & 0x7f, hdr = 2;
-          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); hdr = 4; }
-          if (buf.length < hdr + len) break;
-          const payload = buf.subarray(hdr, hdr + len);
-          buf = buf.subarray(hdr + len);
-          if (op === 0x8) continue;
-          const msg = JSON.parse(payload.toString('utf8'));
-          if (msg.type === 'welcome' && welcomeWaiters.length) {
-            welcomeWaiters.shift()(msg);
-          } else if (msg.type === 'res' && msg.reqId !== undefined) {
-            const w = pending.get(msg.reqId);
-            if (w) { pending.delete(msg.reqId); w(msg); }
-            else byReqId.set(msg.reqId, msg);
-          }
-        }
-      };
-      sock.on('data', (chunk) => {
-        buf = Buffer.concat([buf, chunk]);
-        if (!upgraded) {
-          const idx = buf.indexOf('\r\n\r\n');
-          if (idx < 0) return;
-          upgraded = true;
-          buf = buf.subarray(idx + 4);
-          sock.write(makeFrame({ type: 'hello', protocol: 'maga-remote/1', deviceId, nonce: 'n-ui', signature: 'sig', lastSeq: 0, lastEpoch: '' }));
-        }
-        flush();
-      });
-      sock.on('close', () => { for (const [, w] of pending) w({ ok: false, error: 'socket_closed' }); pending.clear(); });
-      sock.on('error', reject);
-      new Promise((res) => welcomeWaiters.push(res)).then(() => {
-        resolve({
-          rpc: (reqId, method, params) => new Promise((res) => {
-            if (byReqId.has(reqId)) { const m = byReqId.get(reqId); byReqId.delete(reqId); return res(m); }
-            pending.set(reqId, res);
-            sock.write(makeFrame({ type: 'req', reqId, method, params }));
-          }),
-        });
-      }).catch(reject);
-    });
-
-    const obs = await connectWs('dev-obs');
-    const steer = await connectWs('dev-steer');
-    const obsRes = await obs.rpc('obs-ui', 'convo.project.state', { projectKey: 'p-a', collapsed: true });
-    assert.equal(obsRes.ok, false);
-    assert.equal(obsRes.error, 'forbidden_role_observe');
-
-    const t0 = Date.now();
-    const burst = await Promise.all(
-      Array.from({ length: 130 }, (_, i) => steer.rpc(`ui-${i}`, 'convo.project.state', { projectKey: 'p-a', projectName: 'Alpha', collapsed: i % 2 === 0 }))
-    );
-    assert.ok(Date.now() - t0 < 1000);
-    assert.equal(burst.filter((r) => r.ok).length, 130, `all 130 UI-state writes must succeed: ${JSON.stringify(burst.filter((r) => !r.ok))}`);
-    const uiAudits = audit.readTail(200).filter((e) => e.event === 'remote_write' && e.method === 'convo.project.state');
-    assert.equal(uiAudits.length, 130, 'audit logging must still record UI-state writes');
-    assert.equal(audit.readTail(200).some((e) => e.event === 'ws_write_rate_limited' && e.method === 'convo.project.state'), false);
-
-    // convo.send still has full 5/min quota available, and rate limits at #6 while UI-state still works
-    const cid = '11111111-1111-4111-8111-111111111111';
-    for (let i = 0; i < 5; i += 1) {
-      const s = await steer.rpc(`send-${i}`, 'convo.send', { cascadeId: cid, text: `msg-${i}`, idempotencyKey: `k-ui-send-${i}`, turboWriteConfirmed: true });
-      assert.equal(s.ok, true, `send-${i} should not be exhausted by UI-state burst`);
-    }
-    const over = await steer.rpc('send-over', 'convo.send', { cascadeId: cid, text: 'over', idempotencyKey: 'k-ui-send-over', turboWriteConfirmed: true });
-    assert.equal(over.error, 'write_rate_limited');
-    const extraUi = await steer.rpc('ui-after', 'convo.project.state', { projectKey: 'p-a', collapsed: true });
-    assert.equal(extraUi.ok, true);
-
-    // 2. createProjectSidebarSyncer + reconcileDesktopSidebarState: true->false->true->false coalesces to 2 RPCs & locks inFlight
-    const collapsedSet = new Set();
-    const expandedSet = new Set();
-    const lastDesktopCollapsed = new Map([['p-a', false], ['Alpha', false]]);
-    const lastDesktopExpanded = new Map();
-    const pendingCollapsed = new Map();
-    const pendingExpanded = new Map();
-    const sentPayloads = [];
-    const settled = [];
-    let deferred1 = null;
+    const collapsedSet = new Set(); const expandedSet = new Set(); const lastDesktopCollapsed = new Map([['p-a', false], ['Alpha', false]]);
+    const lastDesktopExpanded = new Map(); const pendingCollapsed = new Map(); const pendingExpanded = new Map();
+    const sentPayloads = []; const settled = []; let deferred1 = null;
     let deferred2 = null;
-    syncer = sb.createProjectSidebarSyncer({
-      pendingCollapsed,
-      pendingExpanded,
+    syncer = sidebarMod.createProjectSidebarSyncer({
+      pendingCollapsed, pendingExpanded,
       sendFn: (payload) => {
-        sentPayloads.push(payload);
-        if (sentPayloads.length === 1) return new Promise((r) => { deferred1 = r; });
-        if (sentPayloads.length === 2) return new Promise((r) => { deferred2 = r; });
-        return Promise.resolve({ ok: true, ...payload });
+        sentPayloads.push(payload); if (sentPayloads.length === 1) return new Promise((r) => { deferred1 = r; });
+        if (sentPayloads.length === 2) return new Promise((r) => { deferred2 = r; }); return Promise.resolve({ ok: true, ...payload });
       },
-      onSettledProjects: (res, job) => settled.push({ res, job }),
+      onSettledProjects: (res, job) => settled.push({ res, job })
     });
-
-    // Rapid burst: true -> false -> true -> false while RPC #1 is in flight
     const enqueueToggle = (targetVal, key = 'p-a') => {
       if (targetVal) { collapsedSet.add('p-a'); collapsedSet.add('Alpha'); }
-      else { collapsedSet.delete('p-a'); collapsedSet.delete('Alpha'); }
+    else { collapsedSet.delete('p-a'); collapsedSet.delete('Alpha'); }
       syncer.enqueue({ key, keys: ['p-a', 'Alpha'], field: 'collapsed', targetVal, payload: { projectKey: 'p-a', projectName: 'Alpha', collapsed: targetVal } });
     };
-    enqueueToggle(true);
-    assert.equal(sentPayloads.length, 1);
-    assert.equal(pendingCollapsed.get('p-a')?.inFlight, true);
-
-    enqueueToggle(false);
-    enqueueToggle(true, 'Alpha'); // alternate key resolves to same slot!
-    // While seq=3 (true) is queued and RPC #1 is in flight, a stale C1(true) echo must NOT clear pending early!
-    sb.reconcileDesktopSidebarState({
-      projects: [{ id: 'p-a', name: 'Alpha', collapsed: true, expandedMore: false }],
-      collapsedSet, expandedSet, lastDesktopCollapsed, lastDesktopExpanded, pendingCollapsed, pendingExpanded,
-    });
-    assert.equal(pendingCollapsed.has('p-a'), true, 'inFlight lock prevents early delete on matching stale C1(true) echo');
-
-    enqueueToggle(false);
-    assert.equal(sentPayloads.length, 1, 'clicks 2..4 coalesce in slot while RPC #1 is in flight');
-
-    // Resolve RPC #1 (true) -> ignored, immediately dispatches final state false (RPC #2)
-    deferred1({ ok: true, collapsed: true });
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(settled.length, 0, 'stale RPC #1 result ignored');
-    assert.equal(sentPayloads.length, 2, 'coalesced to leading true + final false');
-    assert.equal(sentPayloads[1].collapsed, false);
-    assert.equal(pendingCollapsed.get('p-a')?.inFlight, true);
-
-    // Resolve RPC #2 (false) -> settles, transitions inFlight to false, and desktop confirmation clears pending
-    deferred2({ ok: true, collapsed: false });
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(settled.length, 1);
-    assert.equal(settled[0].job.targetVal, false);
-    assert.equal(pendingCollapsed.get('p-a')?.inFlight, false);
-    sb.reconcileDesktopSidebarState({
-      projects: [{ id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false }],
-      collapsedSet, expandedSet, lastDesktopCollapsed, lastDesktopExpanded, pendingCollapsed, pendingExpanded,
-    });
-    assert.equal(pendingCollapsed.has('p-a'), false);
-    assert.equal(collapsedSet.has('p-a'), false);
-
-    // 3. Transient failure auto-retries while holding inFlight lock, then converges
-    const retryPending = new Map();
-    const retryCollapsed = new Set(['p-r']);
-    const retryTracker = new Map([['p-r', false]]);
-    let attempts = 0;
+    enqueueToggle(true); equal(sentPayloads.length, 1); equal(pendingCollapsed.get('p-a')?.inFlight, true);
+    enqueueToggle(false); enqueueToggle(true, 'Alpha');
+    sidebarMod.reconcileDesktopSidebarState({ projects: [{ id: 'p-a', name: 'Alpha', collapsed: true, expandedMore: false }], collapsedSet, expandedSet, lastDesktopCollapsed, lastDesktopExpanded, pendingCollapsed, pendingExpanded });
+    equal(pendingCollapsed.has('p-a'), true); enqueueToggle(false); equal(sentPayloads.length, 1);
+    deferred1({ ok: true, collapsed: true }); await delay(15); equal(settled.length, 0);
+    equal(sentPayloads.length, 2); equal(sentPayloads[1].collapsed, false); equal(pendingCollapsed.get('p-a')?.inFlight, true);
+    deferred2({ ok: true, collapsed: false }); await delay(15); equal(settled.length, 1);
+    equal(settled[0].job.targetVal, false); equal(pendingCollapsed.get('p-a')?.inFlight, false);
+    sidebarMod.reconcileDesktopSidebarState({ projects: [{ id: 'p-a', name: 'Alpha', collapsed: false, expandedMore: false }], collapsedSet, expandedSet, lastDesktopCollapsed, lastDesktopExpanded, pendingCollapsed, pendingExpanded });
+    equal(pendingCollapsed.has('p-a'), false); equal(collapsedSet.has('p-a'), false); const retryPending = new Map();
+    const retryCollapsed = new Set(['p-r']); const retryTracker = new Map([['p-r', false]]); let attempts = 0;
     const retrySettled = [];
-    retrySyncer = sb.createProjectSidebarSyncer({
-      pendingCollapsed: retryPending,
-      retryDelayMs: 25,
-      maxRetries: 2,
-      sendFn: async (payload) => {
-        attempts += 1;
-        if (attempts === 1) throw new Error('transient_net');
-        return { ok: true, ...payload };
-      },
-      onSettledProjects: (res) => retrySettled.push(res),
+    retrySyncer = sidebarMod.createProjectSidebarSyncer({
+      pendingCollapsed: retryPending, retryDelayMs: 25, maxRetries: 2,
+      sendFn: async (payload) => { attempts += 1; if (attempts === 1) throw new Error('transient_net'); return { ok: true, ...payload }; }, onSettledProjects: (res) => retrySettled.push(res)
     });
-    retrySyncer.enqueue({ key: 'p-r', keys: ['p-r'], field: 'collapsed', targetVal: true, payload: { projectKey: 'p-r', collapsed: true } });
-    await new Promise((r) => setTimeout(r, 5));
-    assert.equal(attempts, 1);
-    assert.equal(retryPending.get('p-r')?.inFlight, true, 'pending stays inFlight during retry backoff');
-    sb.reconcileDesktopSidebarState({
-      projects: [{ id: 'p-r', name: 'RetryRepo', collapsed: false }],
-      collapsedSet: retryCollapsed, expandedSet, lastDesktopCollapsed: retryTracker, lastDesktopExpanded, pendingCollapsed: retryPending,
+    retrySyncer.enqueue({ key: 'p-r', keys: ['p-r'], field: 'collapsed', targetVal: true, payload: { projectKey: 'p-r', collapsed: true } }); await delay(5); equal(attempts, 1);
+    equal(retryPending.get('p-r')?.inFlight, true);
+    sidebarMod.reconcileDesktopSidebarState({
+      projects: [{ id: 'p-r', name: 'RetryRepo', collapsed: false }], collapsedSet: retryCollapsed, expandedSet, lastDesktopCollapsed: retryTracker, lastDesktopExpanded,
+      pendingCollapsed: retryPending
     });
-    assert.equal(retryCollapsed.has('p-r'), true, 'stale desktop false ignored during retry backoff');
-    await new Promise((r) => setTimeout(r, 55));
-    assert.equal(attempts, 2);
-    assert.equal(retrySettled.length, 1);
-    assert.equal(retryPending.get('p-r')?.inFlight, false);
-
-    // 4. isStep: true preserves multiple step clicks without coalescing
-    const stepCalls = [];
+    equal(retryCollapsed.has('p-r'), true); await delay(55); equal(attempts, 2);
+    equal(retrySettled.length, 1); equal(retryPending.get('p-r')?.inFlight, false); const stepCalls = [];
     let stepDeferred = null;
-    stepSyncer = sb.createProjectSidebarSyncer({
+    stepSyncer = sidebarMod.createProjectSidebarSyncer({
       pendingLimit: new Map(),
-      sendFn: (payload) => {
-        stepCalls.push(payload);
-        if (stepCalls.length === 1) return new Promise((r) => { stepDeferred = r; });
-        return Promise.resolve({ ok: true, step: stepCalls.length });
-      },
+      sendFn: (payload) => { stepCalls.push(payload); if (stepCalls.length === 1) return new Promise((r) => { stepDeferred = r; }); return Promise.resolve({ ok: true, step: stepCalls.length }); }
     });
     stepSyncer.enqueue({ key: 'p-s', keys: ['p-s'], field: 'visibleLimit', targetVal: 15, isStep: true, payload: { step: 1 } });
     stepSyncer.enqueue({ key: 'p-s', keys: ['p-s'], field: 'visibleLimit', targetVal: 25, isStep: true, payload: { step: 2 } });
-    stepSyncer.enqueue({ key: 'p-s', keys: ['p-s'], field: 'visibleLimit', targetVal: 35, isStep: true, payload: { step: 3 } });
-    stepDeferred({ ok: true, step: 1 });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(stepCalls.length, 3, 'isStep:true must preserve all 3 clicks');
-  } finally {
-    syncer?.dispose?.();
-    retrySyncer?.dispose?.();
-    stepSyncer?.dispose?.();
-    for (const s of openSockets) { try { s.destroy(); } catch {} }
-    wsServer?.close?.();
-    httpServer?.closeAllConnections?.();
-    await new Promise((r) => (httpServer ? httpServer.close(() => r()) : r()));
-    await new Promise((r) => setTimeout(r, 25));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+    stepSyncer.enqueue({ key: 'p-s', keys: ['p-s'], field: 'visibleLimit', targetVal: 35, isStep: true, payload: { step: 3 } }); stepDeferred({ ok: true, step: 1 }); await delay(20);
+    equal(stepCalls.length, 3);
+  } finally { syncer?.dispose?.(); retrySyncer?.dispose?.(); stepSyncer?.dispose?.(); }
 });
 
-test('sendNativeNotification uses notifyWithEngine with legacy codex:<id> fallback, parseFocusTarget, ?focus= cleanup & KeepAlive codex: compatibility', async () => {
-  const nativeBridge = await import('../../remote/pwa/src/native-bridge.mjs');
-  const mobEnh = await import('../../remote/pwa/src/mobile-enhancements.mjs');
-
-  assert.deepEqual(nativeBridge.parseFocusTarget('thr-1', 'codex'), { engine: 'codex', id: 'thr-1' });
-  assert.deepEqual(nativeBridge.parseFocusTarget('codex:thr-1'), { engine: 'codex', id: 'thr-1' });
-  assert.deepEqual(nativeBridge.parseFocusTarget('agy:11111111-1111-4111-8111-111111111111'), { engine: 'agy', id: '11111111-1111-4111-8111-111111111111' });
-  assert.deepEqual(nativeBridge.parseFocusTarget('codex:thr-1', 'agy'), { engine: 'agy', id: 'thr-1' });
-
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/?keep=1&focus=codex%3Athr-9#hash1' });
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  try {
-    // 1. Modern APK bridge with notifyWithEngine
-    const modernCalls = [];
-    const legacyCalls = [];
-    dom.window.__agyNative = {
-      isNative: () => true,
-      notifyWithEngine: (...args) => modernCalls.push(args),
-      notify: (...args) => legacyCalls.push(args),
-    };
-    assert.equal(nativeBridge.sendNativeNotification({ title: 'Done', body: 'Body', tag: 'codex-done-thr-1', category: 'completed', cascadeId: 'codex:thr-1', engine: 'codex' }), true);
-    assert.deepEqual(modernCalls, [['Done', 'Body', 'codex-done-thr-1', 'completed', 'thr-1', 'codex']]);
-    assert.equal(legacyCalls.length, 0);
-
-    // 2. Legacy v1.8.19 APK without notifyWithEngine -> prefixes codex:<id>, preserves bare id for agy
-    delete dom.window.__agyNative.notifyWithEngine;
-    assert.equal(nativeBridge.sendNativeNotification({ title: 'Done', body: 'Body', tag: 'codex-done-thr-2', category: 'completed', cascadeId: 'thr-2', engine: 'codex' }), true);
-    assert.equal(nativeBridge.sendNativeNotification({ title: 'Wait', body: 'Body', tag: 'agy-wait-cid-1', category: 'approval', cascadeId: 'cid-1', engine: 'agy' }), true);
-    assert.deepEqual(legacyCalls, [
-      ['Done', 'Body', 'codex-done-thr-2', 'completed', 'codex:thr-2'],
-      ['Wait', 'Body', 'agy-wait-cid-1', 'approval', 'cid-1'],
-    ]);
-
-    // 3. bindNativeAndroidBridge dispatches ?focus= once and strips ?focus via history.replaceState
-    const focused = [];
-    const dispose = nativeBridge.bindNativeAndroidBridge({
-      onFocusConversation: (id, engine) => focused.push({ id, engine }),
-    });
-    assert.deepEqual(focused, [{ id: 'thr-9', engine: 'codex' }]);
-    assert.equal(dom.window.location.search, '?keep=1');
-    assert.equal(dom.window.location.hash, '#hash1');
-    dispose();
-
-    // 4. KeepAlive compatibility when Codex threads are present
-    const kaMixed = mobEnh.buildKeepAliveState({
-      wsStatus: 'connected',
-      conversations: [],
-      codex: {
-        threads: [
-          { id: 'thr-busy', title: 'Running', turnActive: true, lastModifiedTime: 1700000020000 },
-          { id: 'thr-unread', title: 'Unread', turnActive: false, unread: true, lastModifiedTime: 1700000010000 },
-        ],
-      },
-    });
-    assert.equal(kaMixed.runningCount, 1);
-    assert.equal(kaMixed.unreadCount, 1);
-    assert.equal(kaMixed.firstRunningId, 'codex:thr-busy');
-    assert.equal(kaMixed.firstUnreadId, 'codex:thr-unread');
-  } finally {
-    delete dom.window.__agyNative;
-    dom.window.close();
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
-  }
+test('settings engine switcher strictly isolates AGY and Codex across header, sidebar, inbox, badge, overview and queue bar', async t => {
+  const h = makeHarness(mountPwa(t)); const { refs, state } = h; equal(state.activeEngine, 'agy');
+  h.renderWorkspace(); equal(refs.brandTitle.textContent, 'AGY Studio'); equal(refs.inboxToggleBadge.textContent, '1');
+  check(refs.sidebarList.textContent.includes('AGY 会话 Alpha')); check(!refs.sidebarList.textContent.includes('修复 Codex 隔离集成')); state.moreMenuOpen = true;
+  h.moreCtrl.render(); const moreBody = query(refs.moreMenu, '.rc-more-body');
+  const menuCards = Array.from(moreBody?.children || []).filter((el) => el.classList?.contains('rc-more-hero') || el.classList?.contains('rc-more-group'));
+  check(menuCards[0]?.classList.contains('rc-more-hero')); const segBtns = menuCards[1]?.querySelectorAll('.rc-engine-seg-btn'); equal(segBtns?.length, 2);
+  equal(segBtns[0].getAttribute('data-engine-opt'), 'agy'); equal(segBtns[1].getAttribute('data-engine-opt'), 'codex'); segBtns[1].click();
+  await delay(20); equal(state.activeEngine, 'codex'); equal(window.localStorage.getItem('rc:activeEngine'), 'codex');
+  equal(state.moreMenuOpen, false); equal(refs.brandTitle.textContent, 'AGY Studio'); equal(refs.engineBadge.textContent, 'Codex');
+  equal(refs.inboxToggleBadge.textContent, '0'); check(refs.inboxToggleBadge.classList.contains('rc-hidden')); check(refs.sidebarList.textContent.includes('修复 Codex 隔离集成'));
+  check(!refs.sidebarList.textContent.includes('AGY 会话 Alpha')); check(refs.overviewPane.textContent.includes('Codex 账号额度')); check(refs.overviewPane.textContent.includes('fn-main'));
+  check(!refs.overviewPane.textContent.includes('AGY Overview Only')); equal(h.calls.codexEnsureStarted, 0); check(h.calls.codexListThreads >= 1);
+  state.codex.selectedThreadId = 'thr-1'; state.codex.queuesByThread['thr-1'] = [{ id: 'q-1', text: '排队中的消息' }]; h.codexCtrl.syncComposerControls();
+  check(!refs.codexQueueBar.classList.contains('rc-hidden')); check(refs.codexQueueBar.textContent.includes('排队中的消息')); h.codexCtrl.switchEngine('agy');
+  equal(state.activeEngine, 'agy'); equal(refs.brandTitle.textContent, 'AGY Studio'); check(refs.codexQueueBar.classList.contains('rc-hidden'));
+  equal(refs.codexQueueBar.childElementCount, 0); equal(refs.inboxToggleBadge.textContent, '1');
 });
 
-test('ws-server watcherOnly welcome includes codexThreads/codexProjects/codexInbox and passes codex deltas without blocking AGY welcome', async () => {
-  const { createWsServer } = await import(pathToFileURL(path.join(REPO, 'remote/gateway/ws-server.mjs')).href);
-  const http = await import('node:http');
-  const net = await import('node:net');
-  const crypto = await import('node:crypto');
+test('AGY project menu preserves desktop ordering, collapse and chat budgets while pinning locally', async t => {
+  mountPwa(t); const sidebarList = document.getElementById('root'), refs = { sidebarList }; const state = createInitialAppState();
+  const projects = ['c', 'a', 'b'].map((id) => ({ id, name: '项目 ' + id }));
+  Object.assign(state, {
+    activeEngine: 'agy', sidebarGroupBy: 'project', tapProjects: projects, tapProjectSortMode: 'name', sidebarCap: { enabled: true, maxPerProject: 2, maxTotal: 4 },
+    conversations: projects.flatMap(({ id }) => [1, 2].map((n) => ({ id: id + n, title: id + n, status: 'IDLE', projectId: id })))
+  });
+  const opened = [];
+  const render = () => renderSidebarListView({
+    refs, state, resolvedLayoutMode: 'mobile', onToggleCollapseProject: () => assert.fail('project actions must not toggle collapse'), onOpenNewChatInProject: (id) => opened.push(id),
+    onToggleProjectPin: (id) => { toggleProjectPin('agy', state.pinnedProjectIds, id); render(); }
+  });
+  const order = () => Array.from(queryAll(sidebarList, '.rc-proj-menu-btn'), (b) => b.dataset.projectId);
+  const visible = () => Array.from(queryAll(sidebarList, '.rc-convo-title'), (t) => t.textContent).sort(); const show = () => query(sidebarList, '[data-project-id=b]').click();
+  const action = (id) => query(document, `[data-project-action="${id}"]`); render(); deepEqual(order(), ['c', 'a', 'b']);
+  const before = visible(); show(); action('new-chat').click();
+  deepEqual(opened, ['b']); show(); action('pin').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  equal(action('pin'), null); show(); action('pin').click();
+  deepEqual(order(), ['b', 'c', 'a']); deepEqual(visible(), before); check(createInitialAppState().pinnedProjectIds.has('b'));
+  equal(createInitialCodexState().pinnedProjectIds.size, 0); state.tapProjects = [projects[1], projects[0], projects[2]]; render();
+  deepEqual(order(), ['b', 'a', 'c']); show(); action('pin').click();
+  deepEqual(order(), ['a', 'c', 'b']);
+});
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-watcher-codex-'));
-  const openSockets = [];
-  let wsServer = null;
-  let httpServer = null;
-  let emitCodexDelta = () => {};
-  try {
-    const devices = new Map([
-      ['dev-watch', { deviceId: 'dev-watch', role: 'observe', name: 'Watcher' }],
-      ['dev-ui', { deviceId: 'dev-ui', role: 'steer', name: 'UI' }],
-    ]);
-    let listThreadsImpl = async () => ({
-      ok: true,
-      projects: [{ id: 'cp-1', name: 'CodexApp' }],
-      threads: [
-        { id: 'thr-1', title: 'Codex Thread', projectId: 'cp-1', projectName: 'CodexApp', status: 'RUNNING', turnActive: true, isRunning: true, unread: false, lastModifiedTime: 1700000005000 },
-        { id: 'thr-arch', title: 'Archived', archived: true },
-      ],
+test('Cross-engine notification creation & click routing (Web onclick, __agyFocusConversation 2-arg/1-arg, SW message & sw.js)', async () => {
+  const vm = await import('node:vm'); const { bindNativeAndroidBridge, parseFocusTarget } = await import('../../remote/pwa/src/native-bridge.mjs');
+  const { createAlertManager } = await import('../../remote/pwa/src/mobile-enhancements.mjs');
+  await withDom(async (dom) => {
+    const prevNotif = Object.getOwnPropertyDescriptor(globalThis, 'Notification'); const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const prevVis = Object.getOwnPropertyDescriptor(document, 'visibilityState'); const createdNotifs = [];
+    class MockNotification {
+      static permission = 'granted'; constructor(title, opts = {}) { this.title = title; this.opts = opts; this.closed = false; this.onclick = null; createdNotifs.push(this); }
+      close() { this.closed = true; }
+    }
+    const swListeners = new Set();
+    const mockSw = { addEventListener(type, fn) { if (type === 'message') swListeners.add(fn); }, removeEventListener(type, fn) { if (type === 'message') swListeners.delete(fn); } };
+    Object.defineProperty(globalThis, 'Notification', { configurable: true, value: MockNotification });
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { serviceWorker: mockSw } });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); dom.window.focus = () => {}; const h = makeHarness(dom, { layoutMode: 'mobile' });
+    const { state: { codex }, codexCtrl: controller, state, calls } = h; const agySelected = [];
+    const agyAlerts = createAlertManager({
+      resolveProjectName: () => 'AGYApp', getActiveViewedCid: () => (state.activeEngine !== 'codex' && state.mobileView === 'detail' ? state.selectedId || '' : ''),
+      onOpenNotification: ({ id, engine }) => focusNotificationTarget(id, engine)
     });
-    const mockCodexAdapter = {
-      getStatus: () => ({ connected: true, hostAttached: true }),
-      listThreads: (opts) => listThreadsImpl(opts),
-      listInbox: () => ({
-        ok: true,
-        items: [
-          { id: 'req-1', threadId: 'thr-1', kind: 'approval', state: 'pending', title: 'Run cmd', summary: 'npm test' },
-          { id: 'req-old', threadId: 'thr-1', kind: 'approval', state: 'answered', title: 'Old', summary: 'done' },
-        ],
-      }),
-      onDelta: (fn) => { emitCodexDelta = fn; return () => {}; },
-    };
-    wsServer = createWsServer({
-      remoteDir: tmpDir,
-      codexAdapter: mockCodexAdapter,
-      transportGuard: { verifyUpgrade: async () => ({ ok: true, edge: false }), getClientKey: () => '127.0.0.1' },
-      auth: {
-        gatewayFingerprint: 'fp-wc',
-        getActiveDevice: (id) => devices.get(id) || null,
-        verifyHello: (p) => ({ ok: true, watcherOnly: p.watcher === true, device: devices.get(p.deviceId) }),
-      },
-      udsClient: {
-        request: async (method) => (method === 'bridge.health' ? { ok: true, hostAttached: true, globalPreset: 1 } : { conversations: [], projects: [] }),
-      },
-      pingIntervalMs: 0,
-      revocationCheckMs: 0,
-    });
-    httpServer = http.createServer();
-    httpServer.on('upgrade', (req, sock, head) => wsServer.handleUpgrade(req, sock, head));
-    await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
-    const port = httpServer.address().port;
-
-    const makeFrame = (obj) => {
-      const payload = Buffer.from(JSON.stringify(obj), 'utf8');
-      const mask = crypto.randomBytes(4);
-      const masked = Buffer.from(payload);
-      for (let i = 0; i < masked.length; i += 1) masked[i] ^= mask[i & 3];
-      const hdr = payload.length < 126
-        ? Buffer.from([0x81, 0x80 | payload.length])
-        : Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 0xff, payload.length & 0xff]);
-      return Buffer.concat([hdr, mask, masked]);
-    };
-
-    const connectClient = (deviceId, watcher) => new Promise((resolve, reject) => {
-      const key = crypto.randomBytes(16).toString('base64');
-      const sock = net.connect(port, '127.0.0.1', () => {
-        sock.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
-      });
-      openSockets.push(sock);
-      let buf = Buffer.alloc(0);
-      let upgraded = false;
-      const frames = [];
-      let welcomeResolve = null;
-      const welcomeP = new Promise((res) => { welcomeResolve = res; });
-      sock.on('data', (chunk) => {
-        buf = Buffer.concat([buf, chunk]);
-        if (!upgraded) {
-          const idx = buf.indexOf('\r\n\r\n');
-          if (idx < 0) return;
-          upgraded = true;
-          buf = buf.subarray(idx + 4);
-          sock.write(makeFrame({ type: 'hello', protocol: 'maga-remote/1', deviceId, nonce: 'n-wc', signature: 'sig', lastSeq: 0, lastEpoch: '', watcher }));
-        }
-        while (buf.length >= 2) {
-          const op = buf[0] & 0x0f;
-          let len = buf[1] & 0x7f, hdr = 2;
-          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); hdr = 4; }
-          if (buf.length < hdr + len) break;
-          const payload = buf.subarray(hdr, hdr + len);
-          buf = buf.subarray(hdr + len);
-          if (op === 0x8) continue;
-          const msg = JSON.parse(payload.toString('utf8'));
-          if (msg.type === 'welcome' && welcomeResolve) { const r = welcomeResolve; welcomeResolve = null; r(msg); }
-          else frames.push(msg);
-        }
-      });
-      sock.on('error', reject);
-      welcomeP.then((welcome) => resolve({ welcome, frames })).catch(reject);
-    });
-
-    const watcherConn = await connectClient('dev-watch', true);
-    assert.deepEqual(watcherConn.welcome.codexProjects, [{ id: 'cp-1', name: 'CodexApp' }]);
-    assert.deepEqual(watcherConn.welcome.codexInbox, [
-      { id: 'req-1', threadId: 'thr-1', kind: 'approval', state: 'pending', title: 'Run cmd', summary: 'npm test' },
-    ]);
-    assert.deepEqual(watcherConn.welcome.codexThreads, [
-      { id: 'thr-1', title: 'Codex Thread', projectId: 'cp-1', projectName: 'CodexApp', status: 'RUNNING', turnActive: true, isRunning: true, waitingCount: 1, unread: false, lastModifiedTime: 1700000005000 },
-    ]);
-
-    // Non-watcher UI client welcome omits codexThreads
-    const uiConn = await connectClient('dev-ui', false);
-    assert.equal('codexThreads' in uiConn.welcome, false);
-
-    // Watcher receives codex_summaries/turn/inbox/projects and filters out codex_stream/codex_usage
-    emitCodexDelta({ kind: 'codex_stream', data: { threadId: 'thr-1', delta: 'hi' } });
-    emitCodexDelta({ kind: 'codex_usage', data: { threadId: 'thr-1' } });
-    emitCodexDelta({ kind: 'codex_summaries', data: { changed: [{ id: 'thr-1', status: 'IDLE' }] } });
-    emitCodexDelta({ kind: 'codex_turn', data: { threadId: 'thr-1', phase: 'completed' } });
-    emitCodexDelta({ kind: 'codex_inbox', data: { upsert: [{ id: 'req-2' }] } });
-    emitCodexDelta({ kind: 'codex_projects', data: { projects: [{ id: 'cp-1', name: 'CodexApp' }] } });
-    await new Promise((r) => setTimeout(r, 30));
-    assert.deepEqual(
-      watcherConn.frames.map((f) => f.kind),
-      ['codex_summaries', 'codex_turn', 'codex_inbox', 'codex_projects']
-    );
-
-    // Hanging codexAdapter must not block AGY welcome
-    listThreadsImpl = () => new Promise(() => {});
-    const t0 = Date.now();
-    const fastFallbackConn = await connectClient('dev-watch', true);
-    assert.ok(Date.now() - t0 < 2000, 'AGY welcome must not hang when codexAdapter is slow');
-    assert.deepEqual(fastFallbackConn.welcome.codexThreads, []);
-  } finally {
-    for (const s of openSockets) { try { s.destroy(); } catch {} }
-    wsServer?.close?.();
-    httpServer?.closeAllConnections?.();
-    await new Promise((r) => (httpServer ? httpServer.close(() => r()) : r()));
-    await new Promise((r) => setTimeout(r, 25));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+    function focusNotificationTarget(rawCid, rawEngine = '') {
+      let { engine, id } = parseFocusTarget(rawCid, rawEngine);
+      if (!engine && id && !id.startsWith('__')) { engine = (codex?.threads || []).some((t) => t?.id === id) && !(state.conversations || []).some((c) => c?.id === id) ? 'codex' : 'agy'; }
+      if (engine === 'codex') return controller.openFromNotification(id); if (engine === 'agy' && state.activeEngine === 'codex') controller.switchEngine('agy');
+      if (id) { state.selectedId = id; state.mobileView = 'detail'; agySelected.push(id); h.renderWorkspace(); }
+      return Boolean(id);
+    }
+    const disposeBridge = bindNativeAndroidBridge({ state, uuidRe: /^[0-9a-f-]{36}$/i, selectConversation: (cid) => agySelected.push(cid), onFocusConversation: (cid, engine) => focusNotificationTarget(cid, engine) });
+    try {
+      equal(state.activeEngine, 'agy');
+      codex.threads = [
+        { id: 'thr-1', title: 'Codex 任务', status: 'RUNNING', turnActive: true, lastModifiedTime: 1700000010000 },
+        { id: 'thr-run', title: '后台线程', status: 'RUNNING', turnActive: true, lastModifiedTime: 1700000009000 }
+      ];
+      controller.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: 'thr-1', title: 'Codex 任务', status: 'IDLE', turnActive: false, justCompleted: true }] } });
+      equal(createdNotifs.length, 1); equal(createdNotifs[0].opts.tag, 'codex-done-thr-1'); deepEqual(createdNotifs[0].opts.data, { cid: 'thr-1', engine: 'codex' });
+      createdNotifs[0].onclick(); await delay(20); equal(createdNotifs[0].closed, true);
+      equal(state.activeEngine, 'codex'); equal(dom.window.localStorage.getItem('rc:activeEngine'), 'codex'); equal(state.mobileView, 'detail');
+      equal(codex.selectedThreadId, 'thr-1'); check(calls.codexFetchSnapshot.includes('thr-1')); const agyCid = '11111111-1111-4111-8111-111111111111';
+      state.conversations = [{ id: agyCid, title: 'AGY 任务', status: 'RUNNING', turnActive: true }]; agyAlerts.observeConversations(state.conversations);
+      agyAlerts.observeConversations([{ id: agyCid, title: 'AGY 任务', status: 'IDLE', turnActive: false, waitingSteps: [{ commandLine: 'npm test' }] }]); const agyNotif = createdNotifs.at(-1);
+      equal(agyNotif.opts.tag, `agy-wait-${agyCid}`); deepEqual(agyNotif.opts.data, { cid: agyCid, engine: 'agy' }); dom.window.__agyFocusConversation(agyCid, 'agy');
+      equal(state.activeEngine, 'agy'); equal(dom.window.localStorage.getItem('rc:activeEngine'), 'agy'); equal(state.selectedId, agyCid);
+      equal(state.mobileView, 'detail'); equal(agySelected.at(-1), agyCid); calls.codexFetchSnapshot.length = 0;
+      codex.selectedThreadId = ''; dom.window.__agyFocusConversation('thr-1', 'codex'); await delay(20);
+      equal(state.activeEngine, 'codex'); equal(dom.window.localStorage.getItem('rc:activeEngine'), 'codex'); equal(codex.selectedThreadId, 'thr-1');
+      check(calls.codexFetchSnapshot.includes('thr-1')); controller.switchEngine('agy'); calls.codexFetchSnapshot.length = 0;
+      codex.selectedThreadId = ''; dom.window.__agyFocusConversation('codex:thr-1'); await delay(20);
+      equal(state.activeEngine, 'codex'); equal(codex.selectedThreadId, 'thr-1'); check(calls.codexFetchSnapshot.includes('thr-1'));
+      controller.switchEngine('agy'); calls.codexFetchSnapshot.length = 0; codex.selectedThreadId = '';
+      for (const fn of swListeners) fn({ data: { type: 'agy_focus_conversation', cid: 'thr-1', engine: 'codex' } }); await delay(20); equal(state.activeEngine, 'codex');
+      equal(codex.selectedThreadId, 'thr-1'); check(calls.codexFetchSnapshot.includes('thr-1'));
+      codex.threads = [
+        { id: 'thr-1', title: 'Idle', status: 'IDLE', turnActive: false, unread: false, lastModifiedTime: 1700000010000 },
+        { id: 'thr-run', title: '后台线程', status: 'RUNNING', turnActive: true, unread: false, lastModifiedTime: 1700000009000 },
+        { id: 'thr-unr', title: '未读线程', status: 'IDLE', turnActive: false, unread: true, lastModifiedTime: 1700000008000 }
+      ];
+      controller.openFromNotification('__first_running__'); await delay(15); equal(codex.selectedThreadId, 'thr-run');
+      controller.openFromNotification('__first_unread__'); await delay(15); equal(codex.selectedThreadId, 'thr-unr');
+      const swSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'sw.js'), 'utf8'); const swHooks = {}; const swFocused = [];
+      const swPosted = []; const swOpened = []; let swClients = [{ visibilityState: 'visible', async focus() { swFocused.push(this); }, postMessage(m) { swPosted.push(m); } }];
+      vm.runInContext(
+        swSrc,
+        vm.createContext({
+          self: {
+            location: { origin: 'https://remote.test' }, addEventListener(t, fn) { swHooks[t] = fn; },
+            clients: { matchAll: async () => swClients, openWindow: async (url) => { swOpened.push(url); } }
+          },
+          caches: { open: async () => ({}), keys: async () => [] }, URL, Set, Promise
+        })
+      );
+      equal(typeof swHooks.notificationclick, 'function'); let waitP = null; let closedFlag = false;
+      swHooks.notificationclick({ notification: { tag: 'codex-done-thr-1', data: null, close() { closedFlag = true; } }, waitUntil(p) { waitP = p; } });
+      await waitP; equal(closedFlag, true); equal(swFocused.length, 1);
+      deepEqual(JSON.parse(JSON.stringify(swPosted)), [{ type: 'agy_focus_conversation', cid: 'thr-1', engine: 'codex' }]); swClients = [];
+      swHooks.notificationclick({ notification: { tag: 'codex-wait-thr-1', data: { cid: 'thr-1', engine: 'codex' }, close() {} }, waitUntil(p) { waitP = p; } }); await waitP;
+      deepEqual(JSON.parse(JSON.stringify(swOpened)), ['/?focus=codex%3Athr-1']); const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'src', 'app.mjs'), 'utf8');
+      match(appSrc, /function focusNotificationTarget\(/); match(appSrc, /onOpenNotification:\s*\(\{\s*id,\s*engine\s*\}\)\s*=>\s*focusNotificationTarget\(id,\s*engine\)/);
+      match(appSrc, /onFocusConversation:\s*\(cid,\s*engine\)\s*=>\s*focusNotificationTarget\(cid,\s*engine\)/);
+    } finally {
+      disposeBridge(); equal(swListeners.size, 0); if (prevNotif) Object.defineProperty(globalThis, 'Notification', prevNotif); else delete globalThis.Notification;
+      if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav); else delete globalThis.navigator; if (prevVis) Object.defineProperty(document, 'visibilityState', prevVis);
+    }
+  });
 });

@@ -1,6 +1,6 @@
 /**
  * Pure JSDOM unit tests for slim Handoff & Memory Sync UI contracts:
- * Lexical prompt injection, slim anchors-pill (handoff execution, agy:continue-in-new-chat,
+ * Lexical prompt injection, slim anchors-pill (handoff execution, direct handoff,
  * openHandoffTarget, dismiss), direct-click Autonomy Pill handoff/handed_off states,
  * quota-popover handoff button, and memory-sync.mjs.
  */
@@ -14,7 +14,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 test('setComposerText handles 40 KB multi-line prompt injection without truncation', async () => {
   const { JSDOM } = await import('jsdom');
   const { createInlineUndoModule } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'user', 'src', 'modules', 'inline-undo.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'inline-undo.mjs')).href
   );
   const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>');
   const prevDoc = globalThis.document;
@@ -69,13 +69,13 @@ test('setComposerText handles 40 KB multi-line prompt injection without truncati
   }
 });
 
-test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/handed_off, dismiss, agy:continue-in-new-chat & async rename', async () => {
+test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/handed_off, dismiss, direct handoff & async rename', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
   );
   const { createAutonomyPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'autonomy-pill.mjs')).href
   );
 
   const dom = new JSDOM(
@@ -107,8 +107,8 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
 
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return statusOverride;
-      if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
+      if (action === 'anchors.status.get') return statusOverride;
+      if (action === 'anchors.handoff.create') {
         const lineage = {
           directChildren: [{ toCid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now() }],
           chain: [{ cid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now(), hops: 1 }],
@@ -134,7 +134,7 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       return { ok: true };
     };
 
-    dom.window.__agClaudeUxBridge = {
+    dom.window.__agyStudio = {
       resolveActiveConversationContext: (cid) => ({
         cid,
         projectId: 'proj-1',
@@ -222,14 +222,14 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       pill.querySelector('.agy-auto-main').click();
       assert.deepEqual(opened, ['conv-new-2']);
 
-      // 5. Custom event `agy:continue-in-new-chat` triggers executeHandoff for target cid
+      // 5. Callback `direct handoff` triggers executeHandoff for target cid
       const createCountBefore = rpcCalls.filter((c) => c.action === 'anchors.handoff.create').length;
-      dom.window.dispatchEvent(new dom.window.CustomEvent('agy:continue-in-new-chat', { detail: { cid: 'conv-old-1' } }));
+      await anchorsRt.executeHandoff({ cid: 'conv-old-1' });
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(
         rpcCalls.filter((c) => c.action === 'anchors.handoff.create').length,
         createCountBefore + 1,
-        'agy:continue-in-new-chat event dispatches executeHandoff'
+        'direct handoff event dispatches executeHandoff'
       );
     } finally {
       autonomyRt.dispose();
@@ -245,10 +245,10 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
   }
 });
 
-test('quota-popover renders [data-ag-qp-handoff] and dispatches agy:continue-in-new-chat with active cid', async () => {
+test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff with active cid', async () => {
   const { JSDOM } = await import('jsdom');
   const { createQuotaPopoverController } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'user', 'src', 'modules', 'quota-popover.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'quota-popover.mjs')).href
   );
 
   const dom = new JSDOM(
@@ -291,7 +291,7 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches agy:continue-in-
     });
 
     const dispatched = [];
-    dom.window.addEventListener('agy:continue-in-new-chat', (ev) => dispatched.push(ev.detail));
+    rt.anchors = { executeHandoff: (args) => dispatched.push(args) };
 
     ctl.openQuotaPopover();
     const pop = dom.window.document.getElementById('ag-claude-quota-popover');
@@ -317,7 +317,7 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches agy:continue-in-
 test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversationMemoryEnabled is true, renders #agy-rule-proposal-bar apply/diff/undo chips, and stops when both are off', async (t) => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime, RULE_PROPOSAL_BAR_ID } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
   );
   const dom = new JSDOM(
     '<!doctype html><html data-ag-ux-lang="en"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></div></body></html>',

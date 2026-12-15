@@ -1,6 +1,6 @@
 /**
  * Shared 16x16 Stroke-Based SVG Icon Registry for AGY Studio Autonomy Profiles & Dock States.
- * Matches the visual grammar of sidebar status icons (`user/src/modules/sidebar-status.mjs`):
+ * Matches the visual grammar of sidebar status icons (`desktop/modules/sidebar-status.mjs`):
  * crisp `viewBox="0 0 16 16"`, `stroke="currentColor"`, `stroke-linecap="round"`, `stroke-linejoin="round"`.
  * - Pure DOM helper (`createAutonomyIconSvg` / `renderAutonomyIconInto`) using `createElementNS` for runtime capsules & popovers.
  * - Static HTML helper (`getAutonomyIconSvgHtml`) for Settings template views.

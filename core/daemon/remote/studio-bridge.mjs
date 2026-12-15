@@ -4,55 +4,35 @@
  * - Sanitized Studio Overview aggregator (Projects, Worktrees, Quota, Today Usage, Opus Gate & Auto-Compact)
  * - Safe Opus Gate proposal dismissal
  */
+import { rpcError } from '../rpc/errors.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
+import { formatShortPath } from '../../shared/platform-paths.mjs';
 import path from 'node:path';
 import { HOME, NATIVE_PROJECTS_DIR, UUID_RE, readJsonOrFallback } from '../env.mjs';
-import { getActiveConfig, loadStudioPrefs } from '../prefs-bundle.mjs';
+import { loadStudioPrefs } from '../prefs-bundle.mjs';
 import { parseConversationMetrics } from '../metrics-db.mjs';
 import {
-  extractNativeProjectFolderUris,
-  getAuthorizedProjectDirs,
-  listRepoWorktreesAsync,
-  loadConversationWorktreeMap,
-  normalizeRealPath,
+  extractNativeProjectFolderUris, getAuthorizedProjectDirs, listRepoWorktreesAsync,
+  loadConversationWorktreeMap, normalizeRealPath,
 } from '../worktrees.mjs';
-import { collectResumeState } from '../../../studio/daemon/resume-detector.mjs';
+import { collectResumeState } from '../services/resume-detector.mjs';
 import {
-  dismissOpusGateProposal,
-  getOpusGateStatus,
-  loadQuotaState,
-  normalizeConcreteReviewerModel,
-} from '../../../studio/daemon/opus-gate-service.mjs';
-import { getAutoCompactStatus } from '../../../studio/daemon/auto-compact-service.mjs';
-import { getAnchorsStatus } from '../../../studio/daemon/memory-rules-service.mjs';
+  dismissOpusGateProposal, getOpusGateStatus, loadQuotaState, normalizeConcreteReviewerModel,
+} from '../services/opus-gate-service.mjs';
+import { getAutoCompactStatus } from '../services/auto-compact-service.mjs';
+import { getAnchorsStatus } from '../services/memory-rules-service.mjs';
 import {
-  buildEvidenceReceipt,
-  formatReceiptMarkdown,
-  sanitizeReceiptForRemote,
-} from '../../../studio/daemon/receipt-service.mjs';
-import {
-  buildDecisionInbox,
-  sanitizeInboxForRemote,
-} from '../../../studio/daemon/inbox-service.mjs';
-import { collectUsageStatsAsync } from '../../../studio/daemon/usage-service.mjs';
+  buildEvidenceReceipt, formatReceiptMarkdown, sanitizeReceiptForRemote,
+} from '../services/receipt-service.mjs';
+import { buildDecisionInbox, sanitizeInboxForRemote } from '../services/inbox-service.mjs';
+import { collectUsageStatsAsync } from '../services/usage-service.mjs';
 import { isCascadeWriteActiveOrRecent } from './cascade-lock.mjs';
 
 export { SILENT_RESUME_PROMPT, SILENT_RESUME_SENTINEL } from '../../../remote/shared/protocol.mjs';
 
 const MAX_OVERVIEW_PROJECTS = 12;
 const PROPOSAL_ID_RE = /^[A-Za-z0-9._:-]{4,128}$/;
-
-function formatShortPath(absPath) {
-  const s = String(absPath || '').trim();
-  if (!s) return '';
-  const home = os.homedir();
-  if (home && (s === home || s.startsWith(`${home}${path.sep}`))) {
-    return s === home ? '~' : `~${s.slice(home.length)}`;
-  }
-  return s;
-}
 
 function decodeFolderPath(raw) {
   const s = String(raw || '').trim();
@@ -62,9 +42,7 @@ function decodeFolderPath(raw) {
       let p = decodeURIComponent(new URL(s).pathname);
       if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
       return p;
-    } catch {
-      return '';
-    }
+    } catch { return ''; }
   }
   return s;
 }
@@ -112,11 +90,8 @@ function formatUsageBucket(bucket, fallbackDate = '') {
   const cacheWrite = Number(bucket?.cacheWrite || 0);
   const output = Number(bucket?.output || 0);
   return {
-    date: String(bucket?.date || fallbackDate),
-    requests: Number(bucket?.requests || 0),
-    totalTokens: uncached + cacheRead + cacheWrite + output,
-    uncached,
-    cacheRead,
+    date: String(bucket?.date || fallbackDate), requests: Number(bucket?.requests || 0),
+    totalTokens: uncached + cacheRead + cacheWrite + output, uncached, cacheRead,
     output,
   };
 }
@@ -132,15 +107,10 @@ export function getRemoteResumeState(
   { liveBusy = false, liveWaiting = false, conversationsDir, now } = {}
 ) {
   const cid = typeof cascadeId === 'string' ? cascadeId.trim() : '';
-  if (!UUID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id', interrupted: false };
-  }
+  if (!UUID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id', interrupted: false };
   if (liveBusy || liveWaiting || isCascadeWriteActiveOrRecent(cid, now ? { now } : undefined)) {
     return {
-      ok: true,
-      cascadeId: cid,
-      interrupted: false,
-      active: true,
+      ok: true, cascadeId: cid, interrupted: false, active: true,
       reason: liveWaiting ? 'waiting_user' : liveBusy ? 'running' : 'remote_write_active',
       lastIdx: -1,
     };
@@ -150,12 +120,9 @@ export function getRemoteResumeState(
     conversationsDir ? { conversationsDir } : undefined
   );
   return {
-    ok: Boolean(res?.ok),
-    cascadeId: cid,
-    interrupted: Boolean(res?.interrupted),
+    ok: Boolean(res?.ok), cascadeId: cid, interrupted: Boolean(res?.interrupted),
     reason: String(res?.reason || 'done'),
-    lastIdx: Number.isInteger(res?.lastIdx) ? res.lastIdx : -1,
-    active: Boolean(res?.active),
+    lastIdx: Number.isInteger(res?.lastIdx) ? res.lastIdx : -1, active: Boolean(res?.active),
     ...(res?.error ? { error: String(res.error) } : {}),
   };
 }
@@ -169,46 +136,24 @@ function sanitizeCodexAuthoredFiles(files) {
 
 function sanitizeQuotaSnapshot(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const pickPool = (pool, includeResets = false) => {
-    const src = pool && typeof pool === 'object' ? pool : {};
-    return {
-      fiveHourRemainingPct:
-        typeof src.fiveHourRemainingPct === 'number' && Number.isFinite(src.fiveHourRemainingPct)
-          ? src.fiveHourRemainingPct
-          : null,
-      weeklyRemainingPct:
-        typeof src.weeklyRemainingPct === 'number' && Number.isFinite(src.weeklyRemainingPct)
-          ? src.weeklyRemainingPct
-          : null,
-      ...(includeResets
-        ? {
-            fiveHourResetSec:
-              typeof src.fiveHourResetSec === 'number' && Number.isFinite(src.fiveHourResetSec)
-                ? src.fiveHourResetSec
-                : null,
-            weeklyResetSec:
-              typeof src.weeklyResetSec === 'number' && Number.isFinite(src.weeklyResetSec)
-                ? src.weeklyResetSec
-                : null,
-          }
-        : {}),
-    };
-  };
-  const codex = pickPool(raw.codex, true);
+  const finite = (value) => Number.isFinite(value) ? value : null;
+  const pickPool = (pool) => ({
+    fiveHourRemainingPct: finite(pool?.fiveHourRemainingPct),
+    weeklyRemainingPct: finite(pool?.weeklyRemainingPct), fiveHourResetSec: finite(pool?.fiveHourResetSec),
+    weeklyResetSec: finite(pool?.weeklyResetSec),
+  });
+  const codex = pickPool(raw.codex);
   const hasCodex = codex.fiveHourRemainingPct !== null || codex.weeklyRemainingPct !== null;
   const codexPlanType = typeof raw.codexPlanType === 'string' ? raw.codexPlanType.trim().slice(0, 32) : '';
   return {
     tierName: typeof raw.tierName === 'string' ? raw.tierName.slice(0, 64) : '',
-    updatedAt: Number(raw.updatedAt || 0),
-    claude: pickPool(raw.claude, true),
-    gemini: pickPool(raw.gemini, true),
+    updatedAt: Number(raw.updatedAt || 0), claude: pickPool(raw.claude), gemini: pickPool(raw.gemini),
     ...(hasCodex ? { codex, codexPlanType } : {}),
   };
 }
 
 export function readRemoteStudioPrefs(opts = {}) {
-  const p = loadStudioPrefs({ ...opts, migrate: false });
-  const sidebarModules = opts.studioPrefsFile ? p.uiModules : getActiveConfig().modules;
+  const p = loadStudioPrefs(opts);
   return {
     customizeModelList: Boolean(p.customizeModelList),
     hiddenModels: Array.isArray(p.hiddenModels) ? p.hiddenModels.slice(0, 64) : [],
@@ -234,8 +179,7 @@ export function readRemoteStudioPrefs(opts = {}) {
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
     opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
-    desktopSidebarListStyle: (sidebarModules.claudeUxHideSidebarProjects ?? p.uiModules.claudeUxHideSidebarProjects)
-      ? 'flat' : 'project',
+    desktopSidebarListStyle: p.uiModules.claudeUxHideSidebarProjects ? 'flat' : 'project',
     sidebarProjectCapEnabled: p.sidebarProjectCapEnabled !== false,
     sidebarProjectMaxPerProject: Number(p.sidebarProjectMaxPerProject ?? 4),
     sidebarProjectMaxTotal: Number(p.sidebarProjectMaxTotal ?? 8),
@@ -300,10 +244,7 @@ export async function collectStudioOverview(params = {}, opts = {}) {
           liveWorktreeByNorm.set(wtNorm, { branch: wtBranch, name: wtName, isMain: Boolean(w.isMain) });
         }
         return {
-          name: wtName,
-          branch: wtBranch,
-          isMain: Boolean(w.isMain),
-          shortPath: formatShortPath(wtReal),
+          name: wtName, branch: wtBranch, isMain: Boolean(w.isMain), shortPath: formatShortPath(wtReal),
         };
       });
     if (wtRes?.ok && worktrees.length > 0 && normDir) {
@@ -311,12 +252,8 @@ export async function collectStudioOverview(params = {}, opts = {}) {
     }
 
     projects.push({
-      id: projId,
-      name: projName,
-      rootPath: dirPath,
-      shortPath: formatShortPath(dirPath),
-      isGitRepo: Boolean(wtRes?.ok && worktrees.length > 0),
-      worktreeCount: worktrees.length,
+      id: projId, name: projName, rootPath: dirPath, shortPath: formatShortPath(dirPath),
+      isGitRepo: Boolean(wtRes?.ok && worktrees.length > 0), worktreeCount: worktrees.length,
       worktrees,
     });
   }
@@ -335,8 +272,7 @@ export async function collectStudioOverview(params = {}, opts = {}) {
     const branch = repoScanned ? (liveWt ? liveWt.branch : '') : String(rec.branch || '');
     const worktreeName = repoScanned ? (liveWt ? liveWt.name : '') : wtPath ? path.basename(wtPath) : '';
     worktreeByCid[cid] = {
-      branch,
-      worktreeName,
+      branch, worktreeName,
       repoName: repoMeta?.name || (rec.repoRoot ? path.basename(rec.repoRoot) : ''),
       projectId: repoMeta?.id || '',
     };
@@ -406,11 +342,10 @@ export async function collectStudioOverview(params = {}, opts = {}) {
       enabled: Boolean(acRaw?.pluginInstalled),
       pending: rawReq
         ? {
-            requestId: String(rawReq.id || rawReq.requestId || ''),
-            reason: String(rawReq.reason || '').slice(0, 120),
-            ctxPct: Number(rawReq.ctxPct || 0),
-            createdAt: Number(rawReq.ts || 0),
-          }
+          requestId: String(rawReq.id || rawReq.requestId || ''),
+          reason: String(rawReq.reason || '').slice(0, 120), ctxPct: Number(rawReq.ctxPct || 0),
+          createdAt: Number(rawReq.ts || 0),
+        }
         : null,
     };
 
@@ -425,11 +360,10 @@ export async function collectStudioOverview(params = {}, opts = {}) {
       pendingCount: Array.isArray(ancRaw?.proposals) ? ancRaw.proposals.length : 0,
       proposals: Array.isArray(ancRaw?.proposals)
         ? ancRaw.proposals.map((p) => ({
-            id: String(p.id || p.proposalId || ''),
-            verbatimQuote: String(p.verbatimQuote || p.why || p.diff || '').slice(0, 280),
-            stepIndex: Number(p.stepIndex || 0),
-            ts: Number(p.ts || p.createdAt || 0),
-          }))
+          id: String(p.id || p.proposalId || ''),
+          verbatimQuote: String(p.verbatimQuote || p.why || p.diff || '').slice(0, 280),
+          stepIndex: Number(p.stepIndex || 0), ts: Number(p.ts || p.createdAt || 0),
+        }))
         : [],
       tokenBudget: ancRaw?.tokenBudget || { usedTokens: 0, maxTokens: 400 },
     };
@@ -441,56 +375,32 @@ export async function collectStudioOverview(params = {}, opts = {}) {
       if (mRes?.hasData && mRes.metrics) {
         const m = mRes.metrics;
         metrics = {
-          ctxPct: Number(m.ctxPct || 0),
-          ctxRatioStr: String(m.ctxRatioStr || ''),
-          ctx: Number(m.ctx || 0),
-          ctxLimit: Number(m.ctxLimit || 0),
-          ctxLimitStr: String(m.ctxLimitStr || ''),
-          ctxClass: String(m.ctxClass || 'ag-ctx-ok'),
-          displayTps: Number(m.displayTps || 0),
-          useStream: Boolean(m.useStream),
-          ttft: Number(m.ttft || 0),
-          totDur: Number(m.totDur || 0),
-          outTok: Number(m.outTok || 0),
+          ctxPct: Number(m.ctxPct || 0), ctxRatioStr: String(m.ctxRatioStr || ''),
+          ctx: Number(m.ctx || 0), ctxLimit: Number(m.ctxLimit || 0),
+          ctxLimitStr: String(m.ctxLimitStr || ''), ctxClass: String(m.ctxClass || 'ag-ctx-ok'),
+          displayTps: Number(m.displayTps || 0), useStream: Boolean(m.useStream),
+          ttft: Number(m.ttft || 0), totDur: Number(m.totDur || 0), outTok: Number(m.outTok || 0),
           lastCacheRate: Number(m.lastCacheRate || 0),
-          sessionCacheRate: Number(m.sessionCacheRate || 0),
-          turns: Number(mRes.stats?.turns || 0),
+          sessionCacheRate: Number(m.sessionCacheRate || 0), turns: Number(mRes.stats?.turns || 0),
           calls: Number(mRes.stats?.calls || 0),
         };
       }
     } catch {}
 
-    activeCascade = {
-      cascadeId,
-      opusGate,
-      autoCompact,
-      anchors,
-      ...(metrics ? { metrics } : {}),
-    };
+    activeCascade = { cascadeId, opusGate, autoCompact, anchors, ...(metrics ? { metrics } : {}) };
   }
 
   return {
-    ok: true,
-    generatedAt: nowMs,
-    projects,
-    worktreeByCid,
-    quota,
-    todayUsage,
-    usageDays,
-    studioPrefs: readRemoteStudioPrefs(opts),
-    ...(activeCascade ? { activeCascade } : {}),
+    ok: true, generatedAt: nowMs, projects, worktreeByCid, quota, todayUsage,
+    usageDays, studioPrefs: readRemoteStudioPrefs(opts), ...(activeCascade ? { activeCascade } : {}),
   };
 }
 
 export function handleRemoteOpusDismiss(params = {}, opts = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) {
-    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
-  }
+  if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
   const proposalId = typeof params?.proposalId === 'string' ? params.proposalId.trim() : '';
-  if (!PROPOSAL_ID_RE.test(proposalId)) {
-    throw Object.assign(new Error('invalid_proposal_id'), { code: 'invalid_proposal_id' });
-  }
+  if (!PROPOSAL_ID_RE.test(proposalId)) throw rpcError('invalid_proposal_id');
 
   let diffHash = '';
   let ts = Number(params?.ts || 0);
@@ -512,25 +422,16 @@ export function handleRemoteOpusDismiss(params = {}, opts = {}) {
     const code = String(res?.error || 'dismiss_failed');
     throw Object.assign(new Error(code), { code });
   }
-  return {
-    ok: true,
-    cascadeId,
-    proposalId,
-    matched: Boolean(res.matched),
-  };
+  return { ok: true, cascadeId, proposalId, matched: Boolean(res.matched) };
 }
 
 const REMOTE_PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export async function getRemoteConversationReceipt(params = {}, opts = {}) {
   const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
-  if (!UUID_RE.test(cascadeId)) {
-    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
-  }
+  if (!UUID_RE.test(cascadeId)) throw rpcError('invalid_cascade_id');
   const projectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
-  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) {
-    throw Object.assign(new Error('invalid_project_id'), { code: 'invalid_project_id' });
-  }
+  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) throw rpcError('invalid_project_id');
 
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
   const authorizedDirs = Array.isArray(opts.authorizedDirs)
@@ -550,13 +451,9 @@ export async function getRemoteConversationReceipt(params = {}, opts = {}) {
   }
 
   const rawReceipt = await (opts.buildEvidenceReceipt || buildEvidenceReceipt)(
+    { cid: cascadeId, ...(resolvedRepoRoot ? { repoRoot: resolvedRepoRoot } : {}) },
     {
-      cid: cascadeId,
-      ...(resolvedRepoRoot ? { repoRoot: resolvedRepoRoot } : {}),
-    },
-    {
-      authorizedDirs,
-      nativeProjectsDir,
+      authorizedDirs, nativeProjectsDir,
       ...(opts.convWtDir ? { convWtDir: opts.convWtDir } : {}),
       ...(opts.brainDir ? { brainDir: opts.brainDir } : {}),
       ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
@@ -574,17 +471,12 @@ export async function getRemoteConversationReceipt(params = {}, opts = {}) {
   const sanitized = sanitizeReceiptForRemote(rawReceipt, opts.homeDir ? { homeDir: opts.homeDir } : {});
   const lang = typeof params?.lang === 'string' && /^en/i.test(params.lang.trim()) ? 'en' : 'zh';
   const markdown = formatReceiptMarkdown(sanitized, { lang });
-  return {
-    ...sanitized,
-    markdown,
-  };
+  return { ...sanitized, markdown };
 }
 
 export async function getRemoteDecisionInbox(params = {}, opts = {}) {
   const projectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
-  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) {
-    throw Object.assign(new Error('invalid_project_id'), { code: 'invalid_project_id' });
-  }
+  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) throw rpcError('invalid_project_id');
 
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
   const authorizedDirs = Array.isArray(opts.authorizedDirs)
@@ -607,8 +499,7 @@ export async function getRemoteDecisionInbox(params = {}, opts = {}) {
       ...(liveConversations ? { liveConversations } : {}),
     },
     {
-      authorizedDirs,
-      nativeProjectsDir,
+      authorizedDirs, nativeProjectsDir,
       ...(opts.convWtDir ? { convWtDir: opts.convWtDir } : {}),
       ...(opts.brainDir ? { brainDir: opts.brainDir } : {}),
       ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),

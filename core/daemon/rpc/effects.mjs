@@ -10,11 +10,11 @@ export function createRpcEffects({
   invalidateWorkspace = invalidateProjectWorkspaceCache,
   invalidateWorktrees = invalidateWorktreeListCache,
   invalidateInboxGit = async (repoRoot) => {
-    const { invalidateInboxGitCache } = await import('../../../studio/daemon/inbox-git-scan.mjs');
+    const { invalidateInboxGitCache } = await import('../services/inbox-git-scan.mjs');
     invalidateInboxGitCache(repoRoot);
   },
   invalidateVerifyLand = async (repoRoot) => {
-    const { invalidateVerifyLandCache } = await import('../../../studio/daemon/verify-land-service.mjs');
+    const { invalidateVerifyLandCache } = await import('../services/verify-land-service.mjs');
     invalidateVerifyLandCache(repoRoot);
   },
 } = {}) {

@@ -1,887 +1,292 @@
 import path from 'node:path';
-import { getDownloadLimitBytes, isTurboPreset, REMOTE_WRITE_ACTIONS } from '../shared/protocol.mjs';
-import { CODEX_ID_RE, createCodexRpcHandler, isCodexMethod } from './codex-rpc-handler.mjs';
-import { MAX_TICKETS_PER_DEVICE, readJsonSafe, writeJsonAtomic } from './config.mjs';
-import { READ_METHODS, READ_PASSTHROUGH_SPECS, UUID_RE, validateAndBuildWriteSpec } from './ws-rpc-specs.mjs';
+import { isTurboPreset, REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES } from '../shared/protocol.mjs';
+import {
+  CODEX_ID_RE, CODEX_SPECS, ROLE_RANK, failure, success, forbidden, subscribeCodex, validateCodexParams, invokeCodex,
+} from './codex-rpc-handler.mjs';
+import { readJsonSafe, writeJsonAtomic } from './config.mjs';
+import { issueFileTicket } from './file-transfer.mjs';
+import { withNotifications } from './notifications.mjs';
+import { READ_PASSTHROUGH_SPECS, UUID_RE, validateAndBuildWriteSpec, trim, sha256Hex } from './ws-rpc-specs.mjs';
 
-const MAX_IDEMPOTENCY_ENTRIES = 2048;
-export const ROLE_RANK = Object.freeze({ observe: 0, steer: 1, admin: 2 });
+export { ROLE_RANK };
 export const UI_STATE_WRITE_METHODS = new Set(['convo.project.state', 'codex.project.state']);
-const CODEX_MCP_JOB_WRITE_METHODS = new Set(['codex.mcpJobs.steer', 'codex.mcpJobs.interrupt']);
-export const WRITE_METHODS = new Set([
-  ...Array.from(REMOTE_WRITE_ACTIONS).filter((m) => m !== 'file.prepareUpload'),
-  'convo.project.state',
-  ...CODEX_MCP_JOB_WRITE_METHODS,
-]);
+export const WRITE_METHODS = new Set([...REMOTE_WRITE_ACTIONS, ...MCP_JOB_WRITES]);
+WRITE_METHODS.delete('file.prepareUpload');
+export const isWsWriteMethod = method => WRITE_METHODS.has(method) || CODEX_SPECS.get(method)?.write === true;
 
-// Upload preparation is internal. Clients obtain upload access through file.uploadTicket.
-export function isWsWriteMethod(method) {
-  return WRITE_METHODS.has(method);
+const turbo = new Set(['convo.create', 'convo.send', 'convo.resume', 'convo.queue.update', 'convo.queue.sendNow', 'convo.queue.mergeSend']);
+const timeouts = { 'convo.create': 20000, 'convo.send': 20000, 'convo.resume': 20000,
+  'convo.approve': 18000, 'models.select': 12000, 'opus.dismiss': 10000 };
+const durableErrors = new Set(['outcome_unknown', 'waiting_step_mismatch', 'unsupported_interaction_case', 'resume_state_changed']);
+const ambiguous = /outcome_unknown|timeout|uds_|deadline_exceeded|target[_ ]closed|socket[_ ]closed|websocket[_ ]closed|host[_ ]disconnected/i;
+
+function buildJob(method, p) {
+  const instanceId = trim(p.instanceId), jobId = trim(p.jobId);
+  if (!CODEX_ID_RE.test(instanceId)) return failure('invalid_instance_id');
+  if (!CODEX_ID_RE.test(jobId)) return failure('invalid_job_id');
+  const rpcParams = { instanceId, jobId };
+  if (method === 'codex.mcpJobs.steer') {
+    const expectedTurnId = trim(p.expectedTurnId);
+    if (!expectedTurnId || expectedTurnId.length > 128) return failure('invalid_turn_id');
+    if (!trim(p.text) || p.text.length > 4000) return failure('invalid_steer_text');
+    Object.assign(rpcParams, { expectedTurnId, text: p.text.trim() });
+    if (CODEX_ID_RE.test(trim(p.threadId))) rpcParams.threadId = p.threadId.trim();
+  } else if (trim(p.reason)) rpcParams.reason = trim(p.reason).slice(0, 120);
+  return { rpcParams, auditMeta: { instanceId, jobId } };
 }
 
-function isAmbiguousWriteError(errCode) {
-  if (!errCode || errCode === 'uds_unauthorized') return false;
-  return (
-    errCode === 'outcome_unknown' ||
-    errCode === 'uds_timeout' ||
-    errCode === 'uds_disconnected' ||
-    errCode === 'uds_not_connected' ||
-    errCode === 'uds_closed' ||
-    errCode === 'uds_error' ||
-    errCode === 'cdp_timeout' ||
-    errCode === 'eval_timeout' ||
-    /timeout|uds_|deadline_exceeded|target[_ ]closed|socket[_ ]closed|websocket[_ ]closed|host[_ ]disconnected/i.test(errCode)
-  );
+export function dropWatch(client, counts, cid) {
+  if (client.watchedCids.delete(cid)) {
+    const left = (counts.get(cid) || 1) - 1;
+    if (left) counts.set(cid, left);
+    else counts.delete(cid);
+  }
+  return !counts.has(cid);
 }
 
 export function createWsRpcRouter({
-  remoteDir, auth, udsClient, inboxHistory = null, codexAdapter = null, audit, fileTickets, companionBridge, watchRefCounts,
-  verifyClientDeviceLive, broadcastDelta = null, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now,
+  remoteDir, auth, udsClient, inboxHistory, codexAdapter, audit, fileTickets, companionBridge, watchRefCounts,
+  verifyClientDeviceLive, broadcastDelta, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now = Date.now,
 }) {
-  const writeIdempotencyFile = path.join(remoteDir, 'write-idempotency.json');
-  const inFlightWritesByDevice = new Map();
-  const writeTimestampsByDevice = new Map();
-  const lastRateLimitAuditByDevice = new Map();
-  const idempotencyInFlight = new Map();
-  const idempotencyCache = new Map();
-
-  function pruneIdempotencyCache() {
+  const file = path.join(remoteDir, 'write-idempotency.json');
+  const cache = new Map(Object.entries(readJsonSafe(file, null)?.entries || {}));
+  const pending = new Map(), counts = new Map(), timestamps = new Map(), lastAudit = new Map();
+  function prune() {
     const ts = now();
-    for (const [k, entry] of idempotencyCache.entries()) {
-      if (!entry || typeof entry !== 'object' || ts >= Number(entry.expiresAt || 0)) {
-        idempotencyCache.delete(k);
-      }
-    }
-    while (idempotencyCache.size > MAX_IDEMPOTENCY_ENTRIES) {
-      const oldest = idempotencyCache.keys().next().value;
-      if (oldest === undefined) break;
-      idempotencyCache.delete(oldest);
-    }
+    for (const [key, entry] of cache) if (!(ts < Number(entry?.expiresAt))) cache.delete(key);
+    while (cache.size > 2048) cache.delete(cache.keys().next().value);
   }
-
-  function loadIdempotencyCache() {
-    const saved = readJsonSafe(writeIdempotencyFile, null);
-    const entries = saved && typeof saved === 'object' && saved.entries && typeof saved.entries === 'object' ? saved.entries : null;
-    if (!entries) return;
-    const ts = now();
-    for (const [k, entry] of Object.entries(entries)) {
-      if (entry && typeof entry === 'object' && ts < Number(entry.expiresAt || 0)) {
-        idempotencyCache.set(k, entry);
+  prune();
+  function rate({ deviceId, method, clientKey }) {
+    if (UI_STATE_WRITE_METHODS.has(method)) return;
+    const ts = now(), recent = (timestamps.get(deviceId) || []).filter(t => t > ts - 60000);
+    timestamps.set(deviceId, recent);
+    if (recent.length >= maxWritesPerMinute) {
+      if (ts - (lastAudit.get(deviceId) || 0) >= 15000) {
+        lastAudit.set(deviceId, ts);
+        audit?.append('ws_write_rate_limited', { deviceId, method, clientKey });
       }
+      return failure('write_rate_limited');
     }
-    pruneIdempotencyCache();
+    recent.push(ts);
   }
-
-  function persistIdempotencyCache() {
-    pruneIdempotencyCache();
+  async function execute(spec, ctx, built) {
+    const { method, deviceId, role, client } = ctx;
+    const { rpcParams, auditMeta } = built;
+    let out, originalError;
     try {
-      writeJsonAtomic(writeIdempotencyFile, { entries: Object.fromEntries(idempotencyCache.entries()) }, { mode: 0o600, dirMode: 0o700 });
-    } catch {}
-  }
-
-  loadIdempotencyCache();
-
-  function checkAndRecordWriteRate(deviceId, method = '') {
-    if (UI_STATE_WRITE_METHODS.has(method)) return true;
-    const ts = now();
-    const cutoff = ts - 60_000;
-    const prev = (writeTimestampsByDevice.get(deviceId) || []).filter((t) => t > cutoff);
-    if (prev.length >= maxWritesPerMinute) {
-      writeTimestampsByDevice.set(deviceId, prev);
-      return false;
+      if (spec.turbo) {
+        const health = await udsClient.request('bridge.health', {}, { timeoutMs: 2000 }).catch(() => null);
+        const live = verifyClientDeviceLive(client);
+        if (!live) return failure('device_revoked');
+        if (forbidden(live.role, 'steer')) return failure('forbidden_role_observe');
+        if (isTurboPreset(health?.globalPreset) && rpcParams.turboWriteConfirmed !== true) {
+          audit?.append('ws_send_rejected_turbo', { deviceId, cascadeId: built.cascadeId, method, globalPreset: health?.globalPreset ?? null });
+          return failure('turbo_write_confirmation_required');
+        }
+      }
+      if (spec.codex) out = await invokeCodex(codexAdapter, spec, built.params);
+      else if (spec.run) out = await spec.run(ctx);
+      else {
+        const options = { timeoutMs: spec.timeoutMs, ...(spec.write ? { write: true } : {}) };
+        const result = await udsClient.request(method, rpcParams || built.params, options);
+        out = spec.job && result?.ok === false ? {
+          ...failure(result.error || 'codex_error'),
+          ...(result.activeTurnId !== undefined ? { activeTurnId: result.activeTurnId } : {}),
+          ...(result.message ? { detail: String(result.message).slice(0, 240) } : {}),
+        } : success(result);
+      }
+      if (out?.ok) {
+        const { result } = out;
+        if (method === 'convo.approve' && result?.ok === true) inboxHistory?.agyAnswer(rpcParams);
+        if (method === 'studio.inbox') inboxHistory?.agySnapshot(result, built.params.projectId);
+        if (method === 'codex.inbox.list') inboxHistory?.codex(result?.items);
+        if (result?.source === 'cdp' && method === 'convo.list') inboxHistory?.agyConversations(result.conversations);
+        if (result?.source === 'cdp' && method === 'convo.snapshot')
+          inboxHistory?.agyConversations([{ id: trim(ctx.params.cascadeId), waitingSteps: result.waitingSteps }]);
+        out.result = withNotifications(method, result, codexAdapter?.isInternalThread);
+      }
+    } catch (err) {
+      const code = String(err?.code || err?.message || 'uds_error');
+      if (spec.udsWrite && !spec.job && code !== 'uds_unauthorized' && ambiguous.test(code)) originalError = code;
+      out = failure(originalError ? 'outcome_unknown' : code);
     }
-    prev.push(ts);
-    writeTimestampsByDevice.set(deviceId, prev);
-    return true;
-  }
-
-  function auditRateLimitedWrite(deviceId, method, clientKey) {
-    const ts = now();
-    const lastAt = lastRateLimitAuditByDevice.get(deviceId) || 0;
-    if (ts - lastAt >= 15_000) {
-      lastRateLimitAuditByDevice.set(deviceId, ts);
-      audit?.append('ws_write_rate_limited', { deviceId, method, clientKey });
-    }
-  }
-
-  const codexRpcHandler = codexAdapter
-    ? createCodexRpcHandler({
-        codexAdapter,
-        roleRank: ROLE_RANK,
-        checkWriteGuard: (client, method, _params, dev) => {
-          if (checkAndRecordWriteRate(dev?.deviceId, method)) return { ok: true };
-          auditRateLimitedWrite(dev?.deviceId, method, client?.clientKey);
-          return { ok: false, error: 'write_rate_limited' };
-        },
-        recordAudit: (ev, meta) => audit?.append(ev, meta),
-        broadcastDelta,
-      })
-    : null;
-
-  async function handleWriteRpc(client, reqId, method, params, liveDevice) {
-    const deviceId = liveDevice.deviceId;
-    const role = String(liveDevice.role || 'observe');
-    if ((ROLE_RANK[role] ?? 0) < ROLE_RANK.steer) {
-      if (!checkAndRecordWriteRate(deviceId, method)) {
-        auditRateLimitedWrite(deviceId, method, client.clientKey);
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-        }
-        return;
-      }
-      audit?.append('ws_write_forbidden_role', {
-        deviceId,
-        role,
-        method,
-        clientKey: client.clientKey,
-      });
-      if (!client.closed) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
-      }
-      return;
-    }
-
-    const spec = validateAndBuildWriteSpec(method, params);
-    if (!spec.ok) {
-      if (!checkAndRecordWriteRate(deviceId, method)) {
-        auditRateLimitedWrite(deviceId, method, client.clientKey);
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-        }
-        return;
-      }
-      if (!client.closed) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: spec.error });
-      }
-      return;
-    }
-
-    const cacheKey = spec.idempotencyKey ? `${deviceId}:${method}:${spec.idempotencyKey}` : '';
-    if (cacheKey) {
-      pruneIdempotencyCache();
-      const cached = idempotencyCache.get(cacheKey);
-      if (cached && now() < Number(cached.expiresAt || 0)) {
-        if (!cached.payloadHash || cached.payloadHash !== spec.payloadHash) {
-          if (!client.closed) {
-            client.sendJson({ type: 'res', reqId, ok: false, error: 'idempotency_key_conflict' });
-          }
-          return;
-        }
-        if (!client.closed) {
-          client.sendJson({
-            type: 'res',
-            reqId,
-            ok: Boolean(cached.ok),
-            ...(cached.ok ? { result: cached.result } : { error: cached.error }),
-            replayed: true,
-          });
-        }
-        return;
-      }
-      const existingFlight = idempotencyInFlight.get(cacheKey);
-      if (existingFlight) {
-        if (existingFlight.payloadHash !== spec.payloadHash) {
-          if (!client.closed) {
-            client.sendJson({ type: 'res', reqId, ok: false, error: 'idempotency_key_conflict' });
-          }
-          return;
-        }
-        const outcome = await existingFlight.promise;
-        if (!client.closed) {
-          client.sendJson({
-            type: 'res',
-            reqId,
-            ok: Boolean(outcome.ok),
-            ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
-            replayed: true,
-          });
-        }
-        return;
-      }
-    }
-
-    const isUi = UI_STATE_WRITE_METHODS.has(method);
-    if (!isUi) {
-      const currentInFlight = inFlightWritesByDevice.get(deviceId) || 0;
-      if (currentInFlight >= maxConcurrentWrites) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_concurrent_writes' });
-        }
-        return;
-      }
-
-      if (!checkAndRecordWriteRate(deviceId, method)) {
-        auditRateLimitedWrite(deviceId, method, client.clientKey);
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-        }
-        return;
-      }
-
-      // Synchronously reserve concurrency slot and in-flight key BEFORE any await
-      inFlightWritesByDevice.set(deviceId, currentInFlight + 1);
-    }
-    const execPromise = (async () => {
-      try {
-        if (
-          method === 'convo.create' ||
-          method === 'convo.send' ||
-          method === 'convo.resume' ||
-          method === 'convo.queue.update' ||
-          method === 'convo.queue.sendNow' ||
-          method === 'convo.queue.mergeSend'
-        ) {
-          const health = await udsClient.request('bridge.health', {}, { timeoutMs: 2000 }).catch(() => null);
-          const stillLive = verifyClientDeviceLive(client);
-          if (!stillLive) {
-            return { ok: false, error: 'device_revoked' };
-          }
-          if ((ROLE_RANK[String(stillLive.role || 'observe')] ?? 0) < ROLE_RANK.steer) {
-            return { ok: false, error: 'forbidden_role_observe' };
-          }
-          if (!health || isTurboPreset(health.globalPreset)) {
-            if (spec.rpcParams.turboWriteConfirmed !== true) {
-              audit?.append('ws_send_rejected_turbo', {
-                deviceId,
-                cascadeId: spec.cascadeId,
-                method,
-                globalPreset: health?.globalPreset ?? null,
-              });
-              return { ok: false, error: 'turbo_write_confirmation_required' };
-            }
-          }
-        }
-
-        const timeoutMs =
-          method === 'convo.create' || method === 'convo.send' || method === 'convo.resume'
-            ? 20_000
-            : method === 'convo.approve'
-              ? 18_000
-              : method === 'models.select'
-                ? 12_000
-                : method === 'opus.dismiss'
-                  ? 10_000
-                  : 15_000;
-        const result = await udsClient.request(method, spec.rpcParams, { timeoutMs, write: true });
-        if (method === 'convo.approve' && result?.ok === true) inboxHistory?.agyAnswer(spec.rpcParams);
-        audit?.append('remote_write', {
-          deviceId,
-          role,
-          method,
-          ...spec.auditMeta,
-          ok: true,
-        });
-        const outcome = { ok: true, result };
-        if (cacheKey) {
-          idempotencyCache.set(cacheKey, {
-            ...outcome,
-            payloadHash: spec.payloadHash,
-            createdAt: now(),
-            expiresAt: now() + idempotencyTtlMs,
-          });
-          persistIdempotencyCache();
-        }
-        return outcome;
-      } catch (err) {
-        const errCode = String(err?.code || err?.message || 'uds_error');
-        if (isAmbiguousWriteError(errCode)) {
-          audit?.append('remote_write', {
-            deviceId,
-            role,
-            method,
-            ...spec.auditMeta,
-            ok: false,
-            error: 'outcome_unknown',
-            originalError: errCode,
-          });
-          const outcome = { ok: false, error: 'outcome_unknown' };
-          if (cacheKey) {
-            idempotencyCache.set(cacheKey, {
-              ...outcome,
-              payloadHash: spec.payloadHash,
-              createdAt: now(),
-              expiresAt: now() + idempotencyTtlMs,
-            });
-            persistIdempotencyCache();
-          }
-          return outcome;
-        }
-
-        audit?.append('remote_write', {
-          deviceId,
-          role,
-          method,
-          ...spec.auditMeta,
-          ok: false,
-          error: errCode,
-        });
-        const outcome = { ok: false, error: errCode };
-        const deterministicFailure =
-          errCode === 'waiting_step_mismatch' ||
-          errCode === 'unsupported_interaction_case' ||
-          errCode === 'resume_state_changed';
-        if (cacheKey && deterministicFailure) {
-          idempotencyCache.set(cacheKey, {
-            ...outcome,
-            payloadHash: spec.payloadHash,
-            createdAt: now(),
-            expiresAt: now() + idempotencyTtlMs,
-          });
-          persistIdempotencyCache();
-        }
-        return outcome;
-      }
-    })().finally(() => {
-      if (!isUi) {
-        const cur = inFlightWritesByDevice.get(deviceId) || 1;
-        if (cur <= 1) inFlightWritesByDevice.delete(deviceId);
-        else inFlightWritesByDevice.set(deviceId, cur - 1);
-      }
-      if (cacheKey) idempotencyInFlight.delete(cacheKey);
+    if (spec.write) audit?.append(spec.codex ? 'codex_write' : 'remote_write', {
+      deviceId, role, method, ...auditMeta, ...(out.ok ? { ok: true } : out), ...(originalError ? { originalError } : {}),
     });
-
-    if (cacheKey) {
-      idempotencyInFlight.set(cacheKey, { promise: execPromise, payloadHash: spec.payloadHash });
+    return out;
+  }
+  async function dispatch(ctx) {
+    const { method, deviceId, role, params, clientKey } = ctx;
+    const spec = registry.get(method);
+    if (!spec) {
+      audit?.append('ws_forbidden_method', { deviceId, method, clientKey });
+      return failure('method_not_supported');
     }
-
-    const outcome = await execPromise;
-    if (!client.closed) {
-      client.sendJson({
-        type: 'res',
-        reqId,
-        ok: Boolean(outcome.ok),
-        ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
-      });
+    if (spec.codex && !codexAdapter) return failure('codex_disabled');
+    if (spec.ticket && !fileTickets) return failure('file_transfer_unavailable');
+    const denied = forbidden(role, spec.minRole);
+    if (denied) {
+      if (spec.udsWrite) {
+        const limited = rate(ctx);
+        if (limited) return limited;
+        audit?.append('ws_write_forbidden_role', { deviceId, role, method, clientKey });
+      }
+      if (spec.codex) audit?.append('codex_rpc_forbidden', { deviceId, role, method });
+      return denied;
+    }
+    const built = spec.build?.(params) || {};
+    if (built.error) return (spec.write && !spec.job && rate(ctx)) || failure(built.error);
+    const key = built.idempotencyKey && deviceId + ':' + method + ':' + built.idempotencyKey;
+    const { payloadHash } = built;
+    if (key) {
+      prune();
+      const entry = cache.get(key) || pending.get(key);
+      if (entry) {
+        if (!entry.payloadHash || entry.payloadHash !== payloadHash) return failure('idempotency_key_conflict');
+        const out = entry.promise ? await entry.promise : entry;
+        return { ...(out.ok ? success(out.result) : failure(out.error)), replayed: true };
+      }
+    }
+    const reserve = spec.write && !UI_STATE_WRITE_METHODS.has(method), count = counts.get(deviceId) || 0;
+    if (reserve && count >= maxConcurrentWrites) return failure('too_many_concurrent_writes');
+    if (spec.write || spec.upload) {
+      const limited = rate(ctx);
+      if (limited) return limited;
+    }
+    // Reserve both slots synchronously before the first health check or adapter call.
+    if (reserve) counts.set(deviceId, count + 1);
+    const promise = Promise.resolve().then(() => execute(spec, ctx, built));
+    if (key) pending.set(key, { promise, payloadHash });
+    try {
+      const out = await promise;
+      if (key && (out.ok || durableErrors.has(out.error))) {
+        cache.set(key, { ...out, payloadHash, createdAt: now(), expiresAt: now() + idempotencyTtlMs });
+        prune();
+        try { writeJsonAtomic(file, { entries: Object.fromEntries(cache) }, { mode: 0o600, dirMode: 0o700 }); } catch {}
+      }
+      return out;
+    } finally {
+      if (key) pending.delete(key);
+      if (reserve) {
+        const left = counts.get(deviceId) - 1;
+        if (left) counts.set(deviceId, left);
+        else counts.delete(deviceId);
+      }
     }
   }
-
-  async function handleAuthenticatedMessage(client, msg) {
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
-      client.sendJson({ type: 'error', error: 'invalid_message_json' });
+  async function watch({ client, params }) {
+    const cascadeId = trim(params.cascadeId);
+    if (!UUID_RE.test(cascadeId) || typeof params.watch !== 'boolean') return failure('invalid_watch_params');
+    const request = watch => udsClient.request('convo.watch', { cascadeId, watch });
+    if (!params.watch) return success(dropWatch(client, watchRefCounts, cascadeId)
+      ? await request(false) : { ok: true, watching: false, activeStreams: [...watchRefCounts.keys()] });
+    if (client.closed || client.socketDestroyed()) return;
+    const result = await request(true);
+    if (client.closed || client.socketDestroyed()) {
+      if (!watchRefCounts.has(cascadeId)) request(false).catch(() => {});
       return;
     }
-
-    if (msg.type === 'ping') {
+    if (!client.watchedCids.has(cascadeId)) {
+      client.watchedCids.add(cascadeId);
+      watchRefCounts.set(cascadeId, (watchRefCounts.get(cascadeId) || 0) + 1);
+    }
+    return success(result);
+  }
+  function history(ctx) {
+    const { params, client, role, method, deviceId } = ctx;
+    const { engine, projectId = '', before = null } = params;
+    if (!inboxHistory) return failure('inbox_history_unavailable');
+    if (!['agy', 'codex'].includes(engine) || typeof projectId !== 'string' || projectId.length > 128 ||
+        (engine === 'codex' && projectId) || (before !== null && (!Number.isSafeInteger(before?.handledAt) ||
+          typeof before.id !== 'string' || !/^[a-f0-9]{64}$/.test(before.id)))) return failure('invalid_history_scope');
+    const denied = forbidden(role, 'steer');
+    try {
+      if (method === 'inbox.history.clear') {
+        if (denied) return denied;
+        if (params.confirm !== true || before) return failure('confirmation_required');
+        const limited = rate(ctx);
+        if (limited) return limited;
+        inboxHistory.clear(engine, projectId);
+        audit?.append('inbox_history_cleared', { deviceId, engine, projectScoped: Boolean(projectId) });
+      }
+      const result = inboxHistory.page(engine, { projectId, before });
+      (client.historyEngines ??= new Set()).add(engine);
+      if (denied) for (const item of result.items) item.outcome = '';
+      return success(result);
+    } catch { return failure('inbox_history_unavailable'); }
+  }
+  const read = fn => ({ run: async ({ params }) => success(await fn(params)) });
+  const conversation = (optional, fn) => ({ run: async ({ params }) => {
+    const cascadeId = trim(params.cascadeId);
+    if ((!optional || cascadeId) && !UUID_RE.test(cascadeId)) return failure('invalid_cascade_id');
+    return success(await fn(cascadeId ? { cascadeId } : {}, params));
+  } });
+  const ticket = upload => ({ ticket: true, upload, minRole: upload ? 'steer' : 'observe',
+    run: ctx => issueFileTicket(ctx, { fileTickets, codexAdapter, udsClient, upload }) });
+  const registry = new Map(Object.entries({
+    ...READ_PASSTHROUGH_SPECS,
+    'inbox.history.list': { run: history }, 'inbox.history.clear': { run: history },
+    'file.uploadTicket': ticket(true), 'file.downloadTicket': ticket(false),
+    'watcher.bind': { run: async ({ deviceId, params }) => {
+      if (typeof auth.bindWatcherKey !== 'function') return failure('watcher_bind_unsupported');
+      const res = await auth.bindWatcherKey(deviceId, params.publicKeyJwk);
+      return res?.ok ? success({ bound: true }) : failure(res?.error || 'watcher_bind_failed');
+    } },
+    'codex.mcpJobs.list': { timeoutMs: 5000, build: p => {
+      const cwd = trim(p.cwd);
+      return cwd.length > 512 || cwd.includes('\0') ? failure('invalid_cwd') : { params: cwd ? { cwd } : {} };
+    } },
+    'convo.watch': { run: watch },
+    'convo.list': read(p => udsClient.request('convo.list', { includeSubagents: Boolean(p.includeSubagents) })),
+    'convo.snapshot': conversation(false, (args, { beforeIdx, limit }) => {
+      if (Number.isInteger(beforeIdx) && beforeIdx >= 0) args.beforeIdx = beforeIdx;
+      if (Number.isInteger(limit) && limit >= 10 && limit <= 200) args.limit = limit;
+      return udsClient.request('convo.snapshot', args);
+    }),
+    'convo.resumeState': conversation(false, args => udsClient.request('convo.resumeState', args, { timeoutMs: 6500 })),
+    'studio.overview': conversation(true, (args, p) => udsClient.request('studio.overview',
+      { ...args, ...(p.force ? { force: true } : {}) }, { timeoutMs: 8500 })),
+    'models.list': conversation(true, args => udsClient.request('models.list', args, { timeoutMs: 6500 })),
+  }));
+  for (const method of WRITE_METHODS) {
+    const job = MCP_JOB_WRITES.has(method);
+    registry.set(method, { write: true, udsWrite: true, minRole: 'steer', job, turbo: turbo.has(method),
+      timeoutMs: job ? 8000 : timeouts[method] || 15000,
+      build: p => job ? buildJob(method, p) : validateAndBuildWriteSpec(method, p) });
+  }
+  for (const [method, spec] of CODEX_SPECS) {
+    registry.set(method, { ...spec, codex: true, build(p) {
+      const built = validateCodexParams(method, p);
+      if (built.params?.idempotencyKey) {
+        built.idempotencyKey = built.params.idempotencyKey;
+        built.payloadHash = sha256Hex(JSON.stringify(built.params));
+      }
+      return built;
+    } });
+  }
+  async function handle(client, msg) {
+    const invalid = error => client.sendJson({ type: 'error', error });
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return invalid('invalid_message_json');
+    if (msg.type === 'ping' || msg.type === 'pong') {
       client.markAlive();
-      client.sendJson({ type: 'pong', ts: typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : now() });
+      if (msg.type === 'ping') client.sendJson({ type: 'pong', ts: Number.isFinite(msg.ts) ? msg.ts : now() });
       return;
     }
-
-    if (msg.type === 'pong') {
-      client.markAlive();
-      return;
-    }
-
-    // Re-check both revocation and live role demotion before processing any RPC request
-    const liveDevice = verifyClientDeviceLive(client);
-    if (!liveDevice) {
-      return;
-    }
-
-    if (msg.type === 'companion.res' && companionBridge && client.companionCapable) {
-      companionBridge.handleClientResponse(client, msg);
-      return;
-    }
-
-    if (msg.type !== 'req') {
-      client.sendJson({ type: 'error', error: 'unsupported_message_type' });
-      return;
-    }
-
-    const reqId = msg.reqId;
-    if (reqId === undefined || reqId === null || (typeof reqId !== 'string' && typeof reqId !== 'number')) {
-      client.sendJson({ type: 'error', error: 'missing_req_id' });
-      return;
-    }
-
-    const method = typeof msg.method === 'string' ? msg.method.trim() : '';
+    const device = verifyClientDeviceLive(client);
+    if (!device) return;
+    if (msg.type === 'companion.res' && companionBridge && client.companionCapable)
+      return companionBridge.handleClientResponse(client, msg);
+    if (msg.type !== 'req') return invalid('unsupported_message_type');
+    const { reqId } = msg;
+    if (!['string', 'number'].includes(typeof reqId)) return invalid('missing_req_id');
     const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
-
-    if (client.watcherOnly) {
-      client.sendJson({ type: 'res', reqId, ok: false, error: 'watcher_read_only' });
-      return;
-    }
-
-    if (method === 'inbox.history.list' || method === 'inbox.history.clear') {
-      const { engine, projectId = '', before = null } = params;
-      const reject = (error) => client.sendJson({ type: 'res', reqId, ok: false, error });
-      if (!inboxHistory) return reject('inbox_history_unavailable');
-      if (!['agy', 'codex'].includes(engine) || typeof projectId !== 'string' || projectId.length > 128 ||
-          (engine === 'codex' && projectId) || (before !== null && (!Number.isSafeInteger(before?.handledAt) ||
-            typeof before.id !== 'string' || !/^[a-f0-9]{64}$/.test(before.id)))) return reject('invalid_history_scope');
-      const writable = (ROLE_RANK[liveDevice.role] ?? 0) >= ROLE_RANK.steer;
-      try {
-        if (method === 'inbox.history.clear') {
-          if (!writable) return reject('forbidden_role_observe');
-          if (params.confirm !== true || before) return reject('confirmation_required');
-          if (!checkAndRecordWriteRate(liveDevice.deviceId, method)) return reject('write_rate_limited');
-          inboxHistory.clear(engine, projectId);
-          audit?.append('inbox_history_cleared', { deviceId: liveDevice.deviceId, engine, projectScoped: Boolean(projectId) });
-        }
-        const result = inboxHistory.page(engine, { projectId, before });
-        (client.historyEngines ??= new Set()).add(engine);
-        if (!writable) for (const item of result.items) item.outcome = '';
-        client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch { return reject('inbox_history_unavailable'); }
-      return;
-    }
-
-    if (method === 'watcher.bind') {
-      if (typeof auth.bindWatcherKey !== 'function') {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'watcher_bind_unsupported' });
-        return;
-      }
-      const bindRes = await auth.bindWatcherKey(liveDevice.deviceId, params.publicKeyJwk);
-      client.sendJson({
-        type: 'res',
-        reqId,
-        ok: Boolean(bindRes?.ok),
-        ...(bindRes?.ok ? { result: { bound: true } } : { error: bindRes?.error || 'watcher_bind_failed' }),
-      });
-      return;
-    }
-
-    if (method === 'codex.mcpJobs.list') {
-      const rawCwd = typeof params.cwd === 'string' ? params.cwd.trim() : '';
-      if (rawCwd && (rawCwd.length > 512 || rawCwd.includes('\0'))) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cwd' });
-        return;
-      }
-      try {
-        const result = await udsClient.request('codex.mcpJobs.list', rawCwd ? { cwd: rawCwd } : {}, { timeoutMs: 5000 });
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (CODEX_MCP_JOB_WRITE_METHODS.has(method)) {
-      const deviceId = liveDevice.deviceId;
-      const role = String(liveDevice.role || 'observe');
-      if ((ROLE_RANK[role] ?? 0) < ROLE_RANK.steer) {
-        if (!checkAndRecordWriteRate(deviceId, method)) {
-          auditRateLimitedWrite(deviceId, method, client.clientKey);
-          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-          return;
-        }
-        audit?.append('ws_write_forbidden_role', { deviceId, role, method, clientKey: client.clientKey });
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
-        return;
-      }
-      const instanceId = typeof params.instanceId === 'string' ? params.instanceId.trim() : '';
-      const jobId = typeof params.jobId === 'string' ? params.jobId.trim() : '';
-      if (!CODEX_ID_RE.test(instanceId) || !CODEX_ID_RE.test(jobId)) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: !CODEX_ID_RE.test(instanceId) ? 'invalid_instance_id' : 'invalid_job_id' });
-        }
-        return;
-      }
-      const rpcParams = { instanceId, jobId };
-      if (method === 'codex.mcpJobs.steer') {
-        const expectedTurnId = typeof params.expectedTurnId === 'string' ? params.expectedTurnId.trim() : '';
-        const text = typeof params.text === 'string' ? params.text : '';
-        if (!expectedTurnId || expectedTurnId.length > 128) {
-          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_turn_id' });
-          return;
-        }
-        if (!text.trim() || text.length > 4000) {
-          if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_steer_text' });
-          return;
-        }
-        rpcParams.expectedTurnId = expectedTurnId;
-        rpcParams.text = text.trim();
-        if (typeof params.threadId === 'string' && CODEX_ID_RE.test(params.threadId.trim())) {
-          rpcParams.threadId = params.threadId.trim();
-        }
-      } else if (typeof params.reason === 'string' && params.reason.trim()) {
-        rpcParams.reason = params.reason.trim().slice(0, 120);
-      }
-      const currentInFlight = inFlightWritesByDevice.get(deviceId) || 0;
-      if (currentInFlight >= maxConcurrentWrites) {
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_concurrent_writes' });
-        return;
-      }
-      if (!checkAndRecordWriteRate(deviceId, method)) {
-        auditRateLimitedWrite(deviceId, method, client.clientKey);
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-        return;
-      }
-      inFlightWritesByDevice.set(deviceId, currentInFlight + 1);
-      try {
-        const result = await udsClient.request(method, rpcParams, { timeoutMs: 8000, write: true });
-        const ok = result?.ok !== false;
-        audit?.append('remote_write', {
-          deviceId,
-          role,
-          method,
-          instanceId,
-          jobId,
-          ok,
-          ...(!ok && result?.error ? { error: result.error } : {}),
-        });
-        if (!client.closed) {
-          client.sendJson(
-            ok
-              ? { type: 'res', reqId, ok: true, result }
-              : {
-                  type: 'res',
-                  reqId,
-                  ok: false,
-                  error: result?.error || 'codex_error',
-                  ...(result?.activeTurnId !== undefined ? { activeTurnId: result.activeTurnId } : {}),
-                  ...(result?.message ? { detail: String(result.message).slice(0, 240) } : {}),
-                },
-          );
-        }
-      } catch (err) {
-        const errCode = String(err?.code || err?.message || 'uds_error');
-        audit?.append('remote_write', { deviceId, role, method, instanceId, jobId, ok: false, error: errCode });
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: errCode });
-      } finally {
-        const cur = inFlightWritesByDevice.get(deviceId) || 1;
-        if (cur <= 1) inFlightWritesByDevice.delete(deviceId);
-        else inFlightWritesByDevice.set(deviceId, cur - 1);
-      }
-      return;
-    }
-
-    if (isCodexMethod(method)) {
-      if (!codexRpcHandler) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'codex_disabled' });
-        return;
-      }
-      const out = await codexRpcHandler.handle(method, params, { client, device: liveDevice });
-      if (out?.ok && method === 'codex.inbox.list') inboxHistory?.codex(out.result?.items);
-      if (!client.closed) {
-        client.sendJson({
-          type: 'res',
-          reqId,
-          ok: Boolean(out?.ok),
-          ...(out?.ok
-            ? { result: out.result }
-            : { error: out?.error || 'codex_error', ...(out?.detail !== undefined ? { detail: out.detail } : {}) }),
-        });
-      }
-      return;
-    }
-
-    if (isWsWriteMethod(method)) {
-      await handleWriteRpc(client, reqId, method, params, liveDevice);
-      return;
-    }
-
-    if (!READ_METHODS.has(method)) {
-      audit?.append('ws_forbidden_method', {
-        deviceId: client.device?.deviceId,
-        method,
-        clientKey: client.clientKey,
-      });
-      client.sendJson({
-        type: 'res',
-        reqId,
-        ok: false,
-        error: 'method_not_supported',
-      });
-      return;
-    }
-
-    const readSpec = READ_PASSTHROUGH_SPECS[method];
-    if (readSpec) {
-      if (readSpec.minRole && (ROLE_RANK[liveDevice.role] ?? 0) < (ROLE_RANK[readSpec.minRole] ?? 0)) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
-        return;
-      }
-      const built = readSpec.build(params);
-      if (built.error) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: built.error });
-        return;
-      }
-      try {
-        const result = await udsClient.request(method, built.params, { timeoutMs: readSpec.timeoutMs });
-        if (method === 'studio.inbox') inboxHistory?.agySnapshot(result, built.params?.projectId);
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'file.downloadTicket' || method === 'file.uploadTicket') {
-      if (!fileTickets) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'file_transfer_unavailable' });
-        return;
-      }
-      const isUpload = method === 'file.uploadTicket';
-      if (isUpload) {
-        if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
-          return;
-        }
-        if (!checkAndRecordWriteRate(liveDevice.deviceId, method)) {
-          auditRateLimitedWrite(liveDevice.deviceId, method, client.clientKey);
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
-          return;
-        }
-      }
-      if (typeof fileTickets.countForDevice === 'function' && fileTickets.countForDevice(liveDevice.deviceId) >= MAX_TICKETS_PER_DEVICE) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
-        return;
-      }
-      const isCodexFile = params.provider === 'codex';
-      const cid = typeof params.cascadeId === 'string'
-        ? params.cascadeId.trim()
-        : (typeof params.threadId === 'string' ? params.threadId.trim() : '');
-      if (isCodexFile) {
-        if (!codexAdapter) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'codex_disabled' });
-          return;
-        }
-        if ((isUpload && !CODEX_ID_RE.test(cid)) || (cid && !CODEX_ID_RE.test(cid))) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_thread_id' });
-          return;
-        }
-      } else if ((isUpload && !UUID_RE.test(cid)) || (cid && !UUID_RE.test(cid))) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
-        return;
-      }
-      try {
-        if (isUpload) {
-          const fileName = typeof params.fileName === 'string' ? params.fileName.trim().slice(0, 180) : '';
-          const mimeType = typeof params.mimeType === 'string' ? params.mimeType.trim().slice(0, 128) : '';
-          const sizeBytes = Number(params.sizeBytes);
-          const prep = isCodexFile
-            ? await codexAdapter.prepareUploadPath({ threadId: cid, fileName, mimeType, sizeBytes })
-            : await udsClient.request(
-                'file.prepareUpload',
-                { cascadeId: cid, fileName, mimeType, sizeBytes },
-                { timeoutMs: 6500, write: true }
-              );
-          const ticket = fileTickets.issue('upload', { ...prep, deviceId: liveDevice.deviceId }, 120_000);
-          if (!ticket) {
-            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
-            return;
-          }
-          if (!client.closed) {
-            client.sendJson({
-              type: 'res',
-              reqId,
-              ok: true,
-              result: { ok: true, ticket, url: `/api/files/upload?ticket=${encodeURIComponent(ticket)}`, fileName: prep.fileName, mimeType: prep.mimeType, maxBytes: prep.maxBytes },
-            });
-          }
-        } else {
-          const filePath = typeof params.filePath === 'string' ? params.filePath.trim() : '';
-          if (!filePath || filePath.length > 1024 || filePath.includes('\0')) {
-            client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_file_path' });
-            return;
-          }
-          const inline = Boolean(params.inline);
-          const resolved = isCodexFile
-            ? await codexAdapter.resolveDownloadPath({ threadId: cid, filePath, role: liveDevice.role, inline })
-            : await udsClient.request('file.resolveDownload', { ...(cid ? { cascadeId: cid } : {}), filePath }, { timeoutMs: 6500 });
-          if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer && resolved?.scope !== 'brain' && resolved?.scope !== 'media') {
-            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
-            return;
-          }
-          const provider = isCodexFile ? 'codex' : 'agy';
-          const maxBytes = getDownloadLimitBytes(provider, inline);
-          if (resolved.bytes > maxBytes) {
-            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'file_too_large' });
-            return;
-          }
-          const ticket = fileTickets.issue('download', { ...resolved, provider, inline, maxBytes, deviceId: liveDevice.deviceId }, 60_000);
-          if (!ticket) {
-            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
-            return;
-          }
-          if (!client.closed) {
-            client.sendJson({
-              type: 'res',
-              reqId,
-              ok: true,
-              result: { ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}${inline ? '&inline=1' : ''}`, fileName: resolved.fileName, mimeType: resolved.mimeType, bytes: resolved.bytes },
-            });
-          }
-        }
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'convo.list') {
-      try {
-        const result = await udsClient.request('convo.list', {
-          includeSubagents: Boolean(params.includeSubagents),
-        });
-        if (result?.source === 'cdp') inboxHistory?.agyConversations(result.conversations);
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'convo.snapshot') {
-      const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if (!UUID_RE.test(cascadeId)) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
-        return;
-      }
-      const reqParams = { cascadeId };
-      if (Number.isInteger(params.beforeIdx) && params.beforeIdx >= 0) {
-        reqParams.beforeIdx = params.beforeIdx;
-      }
-      if (Number.isInteger(params.limit) && params.limit >= 10 && params.limit <= 200) {
-        reqParams.limit = params.limit;
-      }
-      try {
-        const result = await udsClient.request('convo.snapshot', reqParams);
-        if (result?.source === 'cdp') inboxHistory?.agyConversations([{ id: cascadeId, waitingSteps: result.waitingSteps }]);
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'convo.resumeState') {
-      const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if (!UUID_RE.test(cascadeId)) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
-        return;
-      }
-      try {
-        const result = await udsClient.request('convo.resumeState', { cascadeId }, { timeoutMs: 6500 });
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'studio.overview') {
-      const rawCid = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if (rawCid && !UUID_RE.test(rawCid)) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
-        return;
-      }
-      try {
-        const result = await udsClient.request(
-          'studio.overview',
-          { ...(rawCid ? { cascadeId: rawCid } : {}), ...(params.force ? { force: true } : {}) },
-          { timeoutMs: 8500 }
-        );
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'models.list') {
-      const rawCid = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if (rawCid && !UUID_RE.test(rawCid)) {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
-        return;
-      }
-      try {
-        const result = await udsClient.request(
-          'models.list',
-          rawCid ? { cascadeId: rawCid } : {},
-          { timeoutMs: 6500 }
-        );
-        if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-      } catch (err) {
-        if (!client.closed) {
-          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-        }
-      }
-      return;
-    }
-
-    if (method === 'convo.watch') {
-      const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-      if (!UUID_RE.test(cascadeId) || typeof params.watch !== 'boolean') {
-        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_watch_params' });
-        return;
-      }
-
-      if (params.watch) {
-        if (client.closed || client.socketDestroyed()) return;
-        try {
-          const result = await udsClient.request('convo.watch', { cascadeId, watch: true });
-          // Guard disconnect during async UDS request to prevent orphaned watch on daemon
-          if (client.closed || client.socketDestroyed()) {
-            if ((watchRefCounts.get(cascadeId) || 0) === 0) {
-              udsClient.request('convo.watch', { cascadeId, watch: false }).catch(() => {});
-            }
-            return;
-          }
-          if (!client.watchedCids.has(cascadeId)) {
-            client.watchedCids.add(cascadeId);
-            watchRefCounts.set(cascadeId, (watchRefCounts.get(cascadeId) || 0) + 1);
-          }
-          client.sendJson({ type: 'res', reqId, ok: true, result });
-        } catch (err) {
-          if (!client.closed) {
-            client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-          }
-        }
-      } else {
-        const hadWatch = client.watchedCids.delete(cascadeId);
-        let shouldForwardUnwatch = false;
-        if (hadWatch) {
-          const nextCount = (watchRefCounts.get(cascadeId) || 1) - 1;
-          if (nextCount <= 0) {
-            watchRefCounts.delete(cascadeId);
-            shouldForwardUnwatch = true;
-          } else {
-            watchRefCounts.set(cascadeId, nextCount);
-          }
-        } else if (!watchRefCounts.has(cascadeId)) {
-          shouldForwardUnwatch = true;
-        }
-
-        if (shouldForwardUnwatch) {
-          try {
-            const result = await udsClient.request('convo.watch', { cascadeId, watch: false });
-            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
-          } catch (err) {
-            if (!client.closed) {
-              client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
-            }
-          }
-        } else {
-          client.sendJson({
-            type: 'res',
-            reqId,
-            ok: true,
-            result: { ok: true, watching: false, activeStreams: watchRefCounts.size },
-          });
-        }
-      }
-    }
+    const out = client.watcherOnly ? failure('watcher_read_only') : await dispatch({
+      client, deviceId: device.deviceId, role: String(device.role || 'observe'), clientKey: client.clientKey,
+      method: trim(msg.method), params,
+    });
+    if (out && !client.closed) client.sendJson({ type: 'res', reqId, ...out });
   }
-
-  handleAuthenticatedMessage.close = () => {
-    codexRpcHandler?.close?.();
-  };
-
-  return handleAuthenticatedMessage;
+  handle.close = subscribeCodex(codexAdapter, broadcastDelta);
+  return handle;
 }

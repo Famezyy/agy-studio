@@ -20,9 +20,8 @@ import {
 } from './codex-sessions.mjs';
 import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, classifyCodexExecFailure, compactReviewResult, validateFocusFiles } from './codex-review-output.mjs';
 import {
-  defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec,
-  computeCodexConfigFingerprint, createCodexAppPool, createCodexMcpIpcClient,
-  normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
+  defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec, computeCodexConfigFingerprint,
+  createCodexAppPool, createCodexMcpIpcClient, normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
 } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
@@ -64,12 +63,14 @@ export function buildJobSnapshot(job, instanceId = '') {
   const u = job.usage || {};
   return {
     instanceId: instanceId || job.instanceId || `mcp-${process.pid}`, jobId: job.jobId,
-    kind: job.kind || 'review', mode: job.mode || 'code_review', status, engine,
-    cwd: job.cwd || '', branch: job.branch || '', model: job.model || '', effort: job.effort || DEFAULT_REASONING_EFFORT,
-    threadId, turnId, ephemeral, startedAt: job.startedAt, updatedAt: job.updatedAt || job.startedAt, finishedAt: job.finishedAt ?? null,
+    kind: job.kind || 'review', mode: job.mode || 'code_review', status, engine, cwd: job.cwd || '',
+    branch: job.branch || '', model: job.model || '', effort: job.effort || DEFAULT_REASONING_EFFORT,
+    threadId, turnId, ephemeral, startedAt: job.startedAt, updatedAt: job.updatedAt || job.startedAt,
+    finishedAt: job.finishedAt ?? null,
     ownedFiles: Array.isArray(job.ownedFiles) ? [...job.ownedFiles] : [], touchedFiles, scopeClean,
     liveViolationReason: job.liveViolationReason || '', lastCommand: job.lastCommand || '',
-    commandsCount: job.commandsCount || 0, steerCount: job.steerCount || 0, lastSteerText: job.lastSteerText || '',
+    commandsCount: job.commandsCount || 0, steerCount: job.steerCount || 0,
+    lastSteerText: job.lastSteerText || '',
     usage: { input_tokens: Number(u.input_tokens) || 0, cached_input_tokens: Number(u.cached_input_tokens) || 0, output_tokens: Number(u.output_tokens) || 0, reasoning_output_tokens: Number(u.reasoning_output_tokens) || 0 },
     canSteer, canInterrupt, canOpenTui: !ephemeral && Boolean(threadId) && !canInterrupt,
   };
@@ -98,7 +99,8 @@ export async function dispatchControlCommandToJobs(msg, registry = LIVE_CONTROL_
 export function createManagedIpcClient(opts = {}) {
   const fsUse = opts.fsImpl || opts.fsMod || fs, registry = opts.jobRegistry || LIVE_CONTROL_JOBS;
   const client = createCodexMcpIpcClient({
-    instanceId: opts.instanceId, fsImpl: fsUse, netImpl: opts.netImpl, stateDir: opts.stateDir, homeDir: opts.homeDir,
+    instanceId: opts.instanceId, fsImpl: fsUse, netImpl: opts.netImpl, stateDir: opts.stateDir,
+    homeDir: opts.homeDir,
     env: opts.env || process.env, platform: opts.platform || process.platform,
     onControlCommand: (msg) => dispatchControlCommandToJobs(msg, registry),
   });
@@ -152,8 +154,10 @@ export async function closeSharedCodexRuntime() {
 export function registerLiveControlJob(job, ipcClient, nowFn = Date.now) {
   job.instanceId = ipcClient?.instanceId || job.instanceId || `mcp-${process.pid}`;
   Object.assign(job, {
-    steersApplied: job.steersApplied || [], steerCount: job.steerCount || 0, lastSteerText: job.lastSteerText || '',
-    commandsCount: job.commandsCount || 0, lastCommand: job.lastCommand || '', touchedFiles: job.touchedFiles || [],
+    steersApplied: job.steersApplied || [], steerCount: job.steerCount || 0,
+    lastSteerText: job.lastSteerText || '',
+    commandsCount: job.commandsCount || 0, lastCommand: job.lastCommand || '',
+    touchedFiles: job.touchedFiles || [],
     ownedFiles: job.ownedFiles || [], liveViolationReason: job.liveViolationReason || '',
     usage: job.usage || { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 },
   });
@@ -421,8 +425,10 @@ export function listActiveJobs(registry = defaultActiveJobs, nowFn = Date.now) {
 export function triggerJobKill(job, opts = {}) {
   if (!job.killPromise) {
     job.killPromise = killProcessTree(job.pid, {
-      platform: job.platform || opts.platform || process.platform, killFn: job.killFn || opts.killFn || process.kill,
-      spawnFn: job.spawnFn || opts.spawnFn || spawn, killGraceMs: opts.killGraceMs ?? job.killGraceMs, child: job.child,
+      platform: job.platform || opts.platform || process.platform,
+      killFn: job.killFn || opts.killFn || process.kill,
+      spawnFn: job.spawnFn || opts.spawnFn || spawn, killGraceMs: opts.killGraceMs ?? job.killGraceMs,
+      child: job.child,
     }).then((res) => { if (typeof job.onAfterKill === 'function') job.onAfterKill(res); return res; });
   }
   return job.killPromise;
@@ -443,24 +449,93 @@ export async function killAllActiveJobs(reason = 'shutdown', opts = {}) {
   return { ok: true, count: results.length, killed: results };
 }
 
-function validateReviewJsonObject(parsed, mode = DEFAULT_REVIEW_MODE) {
-  const v = validateReviewModePayload(mode, parsed);
+function validateOutput(raw, validate) {
+  const v = validate(JSON.parse(raw));
   return v.valid ? { ok: true, value: v.value } : { ok: false, details: v.errors };
 }
-function readAndValidateOutputFile(outPath, fsMod, mode = DEFAULT_REVIEW_MODE) {
+
+export function readAndValidateOutputFile(outPath, fsMod, validate) {
   if (!fsMod.existsSync(outPath)) return { ok: false, details: ['Codex exited 0 without writing -o result.json'] };
-  try { return validateReviewJsonObject(JSON.parse(fsMod.readFileSync(outPath, 'utf8')), mode); }
+  try { return validateOutput(fsMod.readFileSync(outPath, 'utf8'), validate); }
   catch (err) { return { ok: false, details: [`Malformed JSON in result file: ${err?.message || err}`] }; }
 }
-function parseAndValidateWarmReviewText(rawText, mode = DEFAULT_REVIEW_MODE) {
+
+export function parseAndValidateWarmText(rawText, validate) {
   const trimmed = String(rawText || '').trim();
   if (!trimmed) return { ok: false, details: ['Codex warm turn completed without final JSON output'] };
-  try { return validateReviewJsonObject(JSON.parse(trimmed), mode); }
+  try { return validateOutput(trimmed, validate); }
   catch (err) { return { ok: false, details: [`Malformed JSON in warm turn output: ${err?.message || err}`] }; }
 }
+
 export function appendTelemetryReceipt(entry, opts = {}) {
   const fsMod = opts.fsMod || opts.fsImpl || fs, { stateDir, pathMod } = resolvePolicyPaths(opts);
   try { fsMod.mkdirSync(stateDir, { recursive: true }); fsMod.appendFileSync(pathMod.join(stateDir, 'codex-telemetry.jsonl'), `${JSON.stringify(entry)}\n`, 'utf8'); } catch {}
+}
+
+// Reviews may release on exit. Writes retain the lease until stdio closes and the final audit runs.
+export async function runFallbackProcess(job, spawnSpec, childEnv, fullPrompt, timeoutMs, opts, state, watchExit = false) {
+  const { jobId, platform, startedAt, spawnFn } = job;
+  let spawnError = null, timedOut = false, stderrBuf = '';
+  const jsonlAcc = createJsonlAccumulator();
+  let stdoutLineBuf = '';
+  const exitInfo = await new Promise((resolve) => {
+    let settled = false, timeoutHandle = null, postKillTimer = null;
+    const done = (info) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (postKillTimer) clearTimeout(postKillTimer);
+      resolve(info);
+    };
+    let child;
+    try {
+      child = spawnFn(spawnSpec.command, spawnSpec.args, {
+        cwd: job.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'],
+        detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch,
+      });
+    } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
+    job.child = child;
+    job.pid = Number.isInteger(child?.pid) ? child.pid : null;
+    if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt, platform }, opts);
+    job.onAfterKill = (killRes) => {
+      if (killRes?.killed === false && !state.closed) state.unresolved = true;
+      if (settled || postKillTimer) return;
+      postKillTimer = setTimeout(() => {
+        try { child?.stdout?.destroy?.(); } catch {}
+        try { child?.stderr?.destroy?.(); } catch {}
+        done({ code: null, signal: 'SIGKILL' });
+      }, 15);
+    };
+    if (child.stdin) {
+      child.stdin.on?.('error', () => {});
+      try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {}
+    }
+    child.stdout?.on?.('data', (chunk) => {
+      stdoutLineBuf += String(chunk);
+      const parts = stdoutLineBuf.split(/\r?\n/);
+      stdoutLineBuf = parts.pop() || '';
+      for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
+      if (jsonlAcc.thread_id) job.threadId = jsonlAcc.thread_id;
+      job.commandsCount = jsonlAcc.commands_run.length;
+      if (jsonlAcc.commands_run.length) job.lastCommand = jsonlAcc.commands_run[jsonlAcc.commands_run.length - 1];
+      job.publishSnapshot();
+    });
+    child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
+    child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
+    if (watchExit) child.once?.('exit', () => { state.closed = true; });
+    child.once?.('close', (code, signal) => {
+      state.closed = true;
+      if (stdoutLineBuf) consumeJsonlEvent(stdoutLineBuf, jsonlAcc);
+      done({ code, signal });
+    });
+    timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      job.cancelReason = job.cancelReason || 'timeout';
+      job.status = 'timed_out';
+      void triggerJobKill(job, opts);
+    }, timeoutMs);
+  });
+  return { exitInfo, spawnError, timedOut, stderrBuf, parsedEvents: finalizeJsonlAccumulator(jsonlAcc) };
 }
 
 export async function runCodexReview(params = {}, opts = {}) {
@@ -473,6 +548,7 @@ export async function runCodexReview(params = {}, opts = {}) {
   const modeCheck = normalizeReviewMode(params.mode);
   if (!modeCheck.ok) return { ok: false, error: 'invalid_review_mode', code: 'invalid_review_mode', mode: modeCheck.mode, message: `Invalid Codex review mode '${modeCheck.mode}'. Expected 'code_review' or 'analysis'.` };
   const reviewMode = modeCheck.mode;
+  const validateReview = parsed => validateReviewModePayload(reviewMode, parsed);
 
   let sessionId = null;
   if (params.session_id !== undefined && params.session_id !== null) {
@@ -489,7 +565,9 @@ export async function runCodexReview(params = {}, opts = {}) {
   const filesCheck = validateFocusFiles(params.files, access.cwd, opts);
   if (!filesCheck.ok) {
     return {
-      ok: false, error: filesCheck.error, path: filesCheck.path, ...(filesCheck.is_symlink ? { is_symlink: true } : {}), ...(filesCheck.hint ? { hint: filesCheck.hint } : {}),
+      ok: false, error: filesCheck.error, path: filesCheck.path,
+      ...(filesCheck.is_symlink ? { is_symlink: true } : {}),
+      ...(filesCheck.hint ? { hint: filesCheck.hint } : {}),
       message: filesCheck.hint ? `Focus file resolves outside cwd: ${filesCheck.path}. ${filesCheck.hint}` : `Focus file resolves outside cwd: ${filesCheck.path}`,
     };
   }
@@ -523,12 +601,16 @@ export async function runCodexReview(params = {}, opts = {}) {
   const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files, { mode: reviewMode, isResume, sessionId });
   const tryWarm = shouldUseWarmAppServer(opts), { appPool, ipcClient } = resolveSharedCodexRuntime({ ...opts, fsMod, maxConcurrentJobs: maxConcurrent });
 
-  let tmpDir = null, spawnError = null, timedOut = false, childExited = false, cleanupUnresolved = false, activeChild = null;
+  let tmpDir = null, spawnError = null, timedOut = false;
+  const processState = {};
   if (isResume) activeSessions.add(sessionId);
   const job = {
-    jobId, pid: null, cwd: access.cwd, branch: '', kind: reviewMode === 'analysis' ? 'analysis' : 'review', mode: reviewMode,
-    engine: tryWarm ? 'warm_app_server' : 'fallback_exec', model, effort, threadId: sessionId || null, turnId: null, ephemeral: isEphemeral,
-    startedAt, updatedAt: startedAt, finishedAt: null, status: 'running', snapshotStatus: 'starting', cancelReason: null, interruptReason: null,
+    jobId, pid: null, cwd: access.cwd, branch: '', kind: reviewMode === 'analysis' ? 'analysis' : 'review',
+    mode: reviewMode,
+    engine: tryWarm ? 'warm_app_server' : 'fallback_exec', model, effort, threadId: sessionId || null,
+    turnId: null, ephemeral: isEphemeral,
+    startedAt, updatedAt: startedAt, finishedAt: null, status: 'running', snapshotStatus: 'starting',
+    cancelReason: null, interruptReason: null,
     killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: opts.killGraceMs, onAfterKill: null,
   };
   registry.set(jobId, job);
@@ -548,7 +630,7 @@ export async function runCodexReview(params = {}, opts = {}) {
         parsedEvents = { thread_id: warmOut.threadId, usage: warmOut.usage, commands_run: warmOut.commands_run, error_messages: warmOut.error_messages };
         if (warmOut.timedOut) timedOut = true;
         else if (!warmOut.ok && !job.cancelReason && !warmOut.interrupted && !job.interruptReason) exitInfo = { code: 1, signal: null };
-        else if (warmOut.ok) checked = parseAndValidateWarmReviewText(warmOut.finalText, reviewMode);
+        else if (warmOut.ok) checked = parseAndValidateWarmText(warmOut.finalText, validateReview);
       } catch (err) {
         if (!isPreSubmissionIncompatible(err)) {
           ranWarm = true;
@@ -572,41 +654,12 @@ export async function runCodexReview(params = {}, opts = {}) {
       }
       const spawnSpec = !opts.spawnFn || opts.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, opts) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
       const childEnv = opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : { ...env };
-      const jsonlAcc = createJsonlAccumulator();
-      let stdoutLineBuf = '', stderrBuf = '';
-
-      exitInfo = await new Promise((resolve) => {
-        let settled = false, timeoutHandle = null, postKillTimer = null;
-        const done = (info) => { if (!settled) { settled = true; if (timeoutHandle) clearTimeout(timeoutHandle); if (postKillTimer) clearTimeout(postKillTimer); resolve(info); } };
-        let child;
-        try { child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: access.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch }); }
-        catch (err) { spawnError = err; return done({ code: null, signal: null }); }
-        activeChild = child; job.child = child; job.pid = Number.isInteger(child?.pid) ? child.pid : null;
-        if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt, platform }, opts);
-        job.onAfterKill = (killRes) => {
-          if (killRes?.killed === false && !childExited) cleanupUnresolved = true;
-          if (!settled && !postKillTimer) postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
-        };
-        if (child.stdin) { child.stdin.on?.('error', () => {}); try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {} }
-        child.stdout?.on?.('data', (chunk) => {
-          stdoutLineBuf += String(chunk);
-          const parts = stdoutLineBuf.split(/\r?\n/);
-          stdoutLineBuf = parts.pop() || '';
-          for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
-          if (jsonlAcc.thread_id) job.threadId = jsonlAcc.thread_id;
-          job.commandsCount = jsonlAcc.commands_run.length;
-          if (jsonlAcc.commands_run.length) job.lastCommand = jsonlAcc.commands_run[jsonlAcc.commands_run.length - 1];
-          job.publishSnapshot();
-        });
-        child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
-        child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-        child.once?.('exit', () => { childExited = true; });
-        child.once?.('close', (code, signal) => { childExited = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
-        timeoutHandle = setTimeout(() => { timedOut = true; job.cancelReason = job.cancelReason || 'timeout'; job.status = 'timed_out'; void triggerJobKill(job, opts); }, timeoutMs);
-      });
-      parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
+      let stderrBuf;
+      ({ exitInfo, spawnError, timedOut, parsedEvents, stderrBuf } = await runFallbackProcess(
+        job, spawnSpec, childEnv, fullPrompt, timeoutMs, opts, processState, true
+      ));
       parsedEvents._stderr = stderrBuf;
-      if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) checked = readAndValidateOutputFile(outPath, fsMod, reviewMode);
+      if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) checked = readAndValidateOutputFile(outPath, fsMod, validateReview);
     }
 
     const { usage } = parsedEvents;
@@ -615,9 +668,13 @@ export async function runCodexReview(params = {}, opts = {}) {
     if (resolvedSessionId) job.threadId = resolvedSessionId;
 
     const wallMs = Math.max(0, nowFn() - startedAt), estimatedCostUsd = estimateCodexCostUsd(model, usage);
-    const gitStat = collectGitStat(access.cwd, opts), unresolvedNow = Boolean(cleanupUnresolved && !childExited), steersApplied = job.steersApplied;
+    const gitStat = collectGitStat(access.cwd, opts), unresolvedNow = Boolean(processState.unresolved && !processState.closed), steersApplied = job.steersApplied;
     const sessionMeta = { mode: reviewMode, ...(resolvedSessionId ? { session_id: resolvedSessionId } : {}), ...(steersApplied.length ? { steers_applied: steersApplied } : {}) };
-    const fail = (error, extra = {}) => ({ ok: false, error, job_id: jobId, ...sessionMeta, commands_run: parsedEvents.commands_run, wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat, ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra });
+    const fail = (error, extra = {}) => ({
+      ok: false, error, job_id: jobId, ...sessionMeta, commands_run: parsedEvents.commands_run,
+      wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat,
+      ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra,
+    });
 
     let result;
     if (spawnError) result = fail(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
@@ -649,13 +706,15 @@ export async function runCodexReview(params = {}, opts = {}) {
       appendReviewReceipt({ job_id: jobId, canonical_cwd: repoFp.canonical_cwd || access.cwd, head_sha: repoFp.head_sha, content_fingerprint: repoFp.content_fingerprint, mode: reviewMode, verdict: checked.value.verdict, findings_count: findingsCount, blocking_count: blockingCount, ts: nowFn() }, { ...opts, fsMod, platform });
       const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
       result = {
-        ok: true, job_id: jobId, ...sessionMeta, model, reasoning_effort: effort, ...checked.value, commands_run: cmdLedger.commands_run,
+        ok: true, job_id: jobId, ...sessionMeta, model, reasoning_effort: effort, ...checked.value,
+        commands_run: cmdLedger.commands_run,
         ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
         ...(sessionUsageWarning ? { session_usage_warning: sessionUsageWarning } : {}),
         ...(verdictWarnings.length > 0 ? { verdict_warnings: verdictWarnings } : {}),
         ...(cmdLedger.commands_reported_unobserved.length > 0 ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved } : {}),
         ...(sessionBindingWarning && reviewMode === 'analysis' ? { open_risks: [...checked.value.open_risks, sessionBindingWarning] } : {}),
-        git_stat: gitStat, usage, estimated_cost_usd: estimatedCostUsd, wall_ms: wallMs, transport: access.transport,
+        git_stat: gitStat, usage, estimated_cost_usd: estimatedCostUsd, wall_ms: wallMs,
+        transport: access.transport,
       };
     }
 
@@ -663,10 +722,14 @@ export async function runCodexReview(params = {}, opts = {}) {
     job.snapshotStatus = timedOut ? 'timed_out' : job.cancelReason ? 'cancelled' : job.interruptReason ? 'interrupted' : result.ok ? 'completed' : 'failed';
     job.publishSnapshot();
     appendTelemetryReceipt({
-      ts: new Date(nowFn()).toISOString(), kind: reviewMode === 'analysis' ? 'analysis' : 'review', mode: reviewMode,
-      resumed: isResume, job_id: jobId, session_id: resolvedSessionId, engine: job.engine, ok: result.ok, error: result.ok ? null : result.error,
-      cwd: access.cwd, model, reasoning_effort: effort, provider_id: access.transport.providerId, is_third_party_relay: access.transport.isThirdPartyRelay,
-      verdict: result.ok ? result.verdict : null, wall_ms: result.wall_ms, usage: result.usage, estimated_cost_usd: result.estimated_cost_usd,
+      ts: new Date(nowFn()).toISOString(), kind: reviewMode === 'analysis' ? 'analysis' : 'review',
+      mode: reviewMode,
+      resumed: isResume, job_id: jobId, session_id: resolvedSessionId, engine: job.engine, ok: result.ok,
+      error: result.ok ? null : result.error,
+      cwd: access.cwd, model, reasoning_effort: effort, provider_id: access.transport.providerId,
+      is_third_party_relay: access.transport.isThirdPartyRelay,
+      verdict: result.ok ? result.verdict : null, wall_ms: result.wall_ms, usage: result.usage,
+      estimated_cost_usd: result.estimated_cost_usd,
       ...(reviewMode === 'analysis' ? { evidence_count: result.ok ? result.verified_evidence.length : 0 } : { findings_count: result.ok ? result.findings.length : 0 }),
       ...(steersApplied.length ? { steer_count: steersApplied.length, steers_applied: steersApplied } : {}),
     }, opts);
@@ -674,15 +737,15 @@ export async function runCodexReview(params = {}, opts = {}) {
     return result;
   } finally {
     unregisterLiveControlJob(jobId);
-    if (cleanupUnresolved && !childExited && activeChild) {
+    if (processState.unresolved && !processState.closed && job.child) {
       job.status = 'cleanup_unresolved';
       let lateCleaned = false;
       const lateClean = () => {
         if (!lateCleaned) { lateCleaned = true; if (isResume) activeSessions.delete(sessionId); registry.delete(jobId); removeActivePid(jobId, opts); }
       };
-      activeChild.once?.('exit', lateClean);
-      activeChild.once?.('close', lateClean);
-      if (childExited) lateClean();
+      job.child.once?.('exit', lateClean);
+      job.child.once?.('close', lateClean);
+      if (processState.closed) lateClean();
     } else {
       if (isResume) activeSessions.delete(sessionId);
       registry.delete(jobId);

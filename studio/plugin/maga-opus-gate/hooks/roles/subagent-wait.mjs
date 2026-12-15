@@ -1,5 +1,5 @@
 import { evaluateChildBudget } from '../lib/child-budget.mjs';
-import { checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../lib/fleet-nudges.mjs';
+import { checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../lib/fleet-p0.mjs';
 import { checkCreateConversationGuard } from './fleet-guards.mjs';
 
 export const MAX_CHILD_SEND_MESSAGE_CHARS = 6144;
@@ -29,8 +29,7 @@ export function evaluate(event, ctx) {
         const lowerRecip = recipient.toLowerCase();
         const lowerParent = parentId.toLowerCase();
         if (
-          recipient &&
-          lowerRecip !== lowerParent &&
+          recipient && lowerRecip !== lowerParent &&
           (lowerRecip === 'parent' || !UUID_RE.test(recipient) || lowerRecip.slice(0, 8) === lowerParent.slice(0, 8))
         ) {
           const safeRecipient = recipient.replace(/[\r\n\t]+/g, ' ').slice(0, 128);

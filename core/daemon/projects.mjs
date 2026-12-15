@@ -1,59 +1,23 @@
 /**
  * 4.5 Local Zero-Config Project Context Bridge, Scheduled Sidecars & Native Pickers
  */
+import { isPathInsideDir, normalizePathForCompare, resolveRealPathBestEffort } from '../shared/platform-paths.mjs';
+export { isPathInsideDir, normalizePathForCompare };
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+export {
+  openExternalUrl, revealLocalPath, pickLocalFilesNative, pickLocalFolderNative,
+  buildWinFilePickerPsScript, buildWinFolderPickerPsScript,
+} from './native-dialogs.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  GLOBAL_AGENTS_DIR,
-  GLOBAL_SKILLS_DIR,
-  HOME,
-  INLINE_TEXT_EXTS,
-  MAX_INLINE_FILE_BYTES,
-  MAX_INLINE_TOTAL_BYTES,
-  PROJECTS_REGISTRY_FILE,
-  PROJECT_FILES_REL,
-  PROJECT_META_REL,
-  PROJECT_RULE_BEGIN,
-  PROJECT_RULE_END,
-  SIDECARS_DIR,
-  STATE_DIR,
-  readJsonOrFallback,
-  readTextOrEmpty,
-  writeAtomicUtf8
+  GLOBAL_AGENTS_DIR, GLOBAL_SKILLS_DIR, HOME, INLINE_TEXT_EXTS, MAX_INLINE_FILE_BYTES,
+  MAX_INLINE_TOTAL_BYTES, PROJECTS_REGISTRY_FILE, PROJECT_FILES_REL, PROJECT_META_REL,
+  PROJECT_RULE_BEGIN, PROJECT_RULE_END, SIDECARS_DIR, STATE_DIR, readJsonOrFallback,
+  readTextOrEmpty, writeAtomicUtf8, writeJsonAtomic,
 } from './env.mjs';
 import { withFileLock } from '../shared/git-paths.mjs';
-
-export function normalizePathForCompare(p, platform = process.platform) {
-  const raw = String(p || '');
-  if (!raw) return '';
-  const resolved =
-    platform === 'win32' && process.platform !== 'win32'
-      ? path.win32.resolve(raw)
-      : path.resolve(raw);
-  return platform === 'darwin' || platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function resolveRealPathBestEffort(absPath) {
-  const resolved = path.resolve(String(absPath || ''));
-  try {
-    return fs.realpathSync(resolved);
-  } catch {}
-  /* Walk up until an existing ancestor is found, then join the remaining suffix */
-  const suffix = [];
-  let cur = resolved;
-  while (cur && cur !== path.dirname(cur)) {
-    try {
-      const realBase = fs.realpathSync(cur);
-      return suffix.length ? path.join(realBase, ...suffix.reverse()) : realBase;
-    } catch {}
-    suffix.push(path.basename(cur));
-    cur = path.dirname(cur);
-  }
-  return resolved;
-}
 
 function getBlockedSystemPrefixes() {
   const resolvedHome = path.resolve(HOME);
@@ -90,15 +54,6 @@ function getBlockedSystemPrefixes() {
     );
   }
   return prefixes;
-}
-
-export function isPathInsideDir(parentDir, targetPath, { platform = process.platform } = {}) {
-  const pathMod = platform === 'win32' && process.platform !== 'win32' ? path.win32 : path;
-  const rel = pathMod.relative(
-    normalizePathForCompare(parentDir, platform),
-    normalizePathForCompare(targetPath, platform)
-  );
-  return Boolean(rel && !rel.startsWith('..') && !pathMod.isAbsolute(rel));
 }
 
 export function isSensitiveSourcePath(absPath) {
@@ -178,7 +133,7 @@ export function recordManagedProjectDir(
         }
         const nextDirs = Array.from(byNorm.values());
         if (nextDirs.length > 0) {
-          writeAtomicUtf8(registryFile, `${JSON.stringify({ schema: 1, dirs: nextDirs }, null, 2)}\n`);
+          writeJsonAtomic(registryFile, { schema: 1, dirs: nextDirs });
         } else if (fs.existsSync(registryFile)) {
           fs.rmSync(registryFile, { force: true });
         }
@@ -204,9 +159,7 @@ export function resolveLocalProjectDir(rawDir) {
     try {
       p = decodeURIComponent(new URL(p).pathname);
       if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
   const abs = path.resolve(p);
   if (!isSafeProjectDir(abs)) return null;
@@ -214,9 +167,7 @@ export function resolveLocalProjectDir(rawDir) {
     const st = fs.statSync(abs, { throwIfNoEntry: false });
     if (!st || !st.isDirectory()) return null;
     return abs;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function formatHumanBytes(bytes) {
@@ -280,11 +231,7 @@ function splitAgentsMdDocument(agentsText, rawMeta) {
 }
 
 function toFileUriSafe(absPath) {
-  try {
-    return pathToFileURL(path.resolve(absPath)).href;
-  } catch {
-    return `file://${encodeURI(String(absPath || ''))}`;
-  }
+  try { return pathToFileURL(path.resolve(absPath)).href; } catch { return `file://${encodeURI(String(absPath || ''))}`; }
 }
 
 function fromFileUriSafe(uri) {
@@ -292,17 +239,13 @@ function fromFileUriSafe(uri) {
   try {
     if (uri.startsWith('file://')) return path.resolve(fileURLToPath(uri));
     return path.resolve(uri);
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 function getHostTimeZone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-  } catch {
-    return 'Asia/Shanghai';
-  }
+  } catch { return 'Asia/Shanghai'; }
 }
 
 function slugifySidecarId(rawName, dirPath) {
@@ -332,12 +275,8 @@ function buildScheduleCronExpr(task) {
     const hMin = Math.min(59, Math.max(0, Number.isFinite(Number(task?.minute)) ? Number(task.minute) : 0));
     return `CRON_TZ=${tz} ${hMin} * * * *`;
   }
-  if (freq === 'daily') {
-    return `CRON_TZ=${tz} ${min} ${hour} * * *`;
-  }
-  if (freq === 'weekdays') {
-    return `CRON_TZ=${tz} ${min} ${hour} * * 1-5`;
-  }
+  if (freq === 'daily') return `CRON_TZ=${tz} ${min} ${hour} * * *`;
+  if (freq === 'weekdays') return `CRON_TZ=${tz} ${min} ${hour} * * 1-5`;
   if (freq === 'weekly') {
     const dow = Math.min(6, Math.max(0, Number.isFinite(Number(task?.dayOfWeek)) ? Number(task.dayOfWeek) : 1));
     return `CRON_TZ=${tz} ${min} ${hour} * * ${dow}`;
@@ -426,23 +365,15 @@ function readProjectScheduledTasks(dirPath, rawMeta, extraFolders = []) {
       }
     }
     tasks.push({
-      id: String(t.id || sidecarId || `task-${tasks.length + 1}`),
-      name: String(t.name),
-      description: String(t.description || ''),
-      instructions: String(t.instructions || ''),
-      folderPath: resolveLocalProjectDir(t.folderPath) || dirPath,
-      model: String(t.model || ''),
-      frequency: String(t.frequency || 'manual'),
-      time: String(t.time || '09:00'),
+      id: String(t.id || sidecarId || `task-${tasks.length + 1}`), name: String(t.name),
+      description: String(t.description || ''), instructions: String(t.instructions || ''),
+      folderPath: resolveLocalProjectDir(t.folderPath) || dirPath, model: String(t.model || ''),
+      frequency: String(t.frequency || 'manual'), time: String(t.time || '09:00'),
       dayOfWeek: Number.isFinite(Number(t.dayOfWeek)) ? Number(t.dayOfWeek) : 1,
       minute: Number.isFinite(Number(t.minute)) ? Number(t.minute) : 0,
       customCron: String(t.customCron || ''),
-      timezone: String(t.timezone || getHostTimeZone()),
-      cron: String(t.cron || ''),
-      sidecarId,
-      syncedSidecar,
-      externalSidecar: false,
-      updatedAt: Number(t.updatedAt || 0)
+      timezone: String(t.timezone || getHostTimeZone()), cron: String(t.cron || ''),
+      sidecarId, syncedSidecar, externalSidecar: false, updatedAt: Number(t.updatedAt || 0),
     });
   }
 
@@ -462,27 +393,14 @@ function readProjectScheduledTasks(dirPath, rawMeta, extraFolders = []) {
         const modelArg = sc.args.find((a) => typeof a === 'string' && a.startsWith('--model='));
         const model = modelArg ? modelArg.slice('--model='.length) : '';
         let updatedAt = 0;
-        try {
-          updatedAt = Math.floor(fs.statSync(scPath).mtimeMs);
-        } catch {}
+        try { updatedAt = Math.floor(fs.statSync(scPath).mtimeMs); } catch {}
         tasks.push({
-          id: `sidecar:${entry.name}`,
-          name: String(sc.display_name || entry.name),
-          description: String(sc.description || ''),
-          instructions,
-          folderPath: matchedDir,
-          model,
-          frequency: parsed.frequency,
-          time: parsed.time,
-          dayOfWeek: parsed.dayOfWeek,
-          minute: parsed.minute,
-          customCron: parsed.customCron,
-          timezone: parsed.timezone,
-          cron: String(sc.args[0] || ''),
-          sidecarId: entry.name,
-          syncedSidecar: true,
-          externalSidecar: true,
-          updatedAt
+          id: `sidecar:${entry.name}`, name: String(sc.display_name || entry.name),
+          description: String(sc.description || ''), instructions, folderPath: matchedDir,
+          model, frequency: parsed.frequency, time: parsed.time, dayOfWeek: parsed.dayOfWeek,
+          minute: parsed.minute, customCron: parsed.customCron, timezone: parsed.timezone,
+          cron: String(sc.args[0] || ''), sidecarId: entry.name, syncedSidecar: true,
+          externalSidecar: true, updatedAt,
         });
       }
     }
@@ -557,41 +475,9 @@ export function normalizeGitRemoteUrl(raw) {
     const label =
       trimmed && (hostLower === 'github.com' || hostLower === 'gitlab.com' || hostLower === 'bitbucket.org')
         ? trimmed
-        : trimmed
-          ? `${u.host}/${trimmed}`
-          : u.host;
+        : trimmed ? `${u.host}/${trimmed}` : u.host;
     return { url: href, label };
-  } catch {
-    return null;
-  }
-}
-
-export function openExternalUrl(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (!s || /[\r\n\0]/.test(s)) return { ok: false, error: 'invalid_url' };
-  let parsed;
-  try {
-    parsed = new URL(s);
-  } catch {
-    return { ok: false, error: 'invalid_url' };
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { ok: false, error: 'unsupported_protocol' };
-  }
-  if (!parsed.hostname || /^https?:\/\/\//i.test(s)) {
-    return { ok: false, error: 'invalid_url' };
-  }
-  const href = parsed.href;
-  if (process.platform === 'darwin') {
-    execFile('open', [href], () => {});
-    return { ok: true, url: href };
-  }
-  if (process.platform === 'win32') {
-    execFile('rundll32.exe', ['url.dll,FileProtocolHandler', href], { windowsHide: true }, () => {});
-    return { ok: true, url: href };
-  }
-  execFile('xdg-open', [href], () => {});
-  return { ok: true, url: href };
+  } catch { return null; }
 }
 
 export function readProjectContext(rawDir) {
@@ -618,14 +504,9 @@ export function readProjectContext(rawDir) {
     const canInline = isInlineCandidate(name, st.size) && inlineBytesUsed + st.size <= MAX_INLINE_TOTAL_BYTES;
     if (canInline) inlineBytesUsed += st.size;
     files.push({
-      name,
-      relPath: item.relPath.replace(/\\/g, '/'),
-      absPath,
-      size: st.size,
-      sizeText: formatHumanBytes(st.size),
-      mtimeMs: Math.floor(st.mtimeMs),
-      managedCopy: Boolean(item.managedCopy),
-      inlined: canInline
+      name, relPath: item.relPath.replace(/\\/g, '/'), absPath, size: st.size,
+      sizeText: formatHumanBytes(st.size), mtimeMs: Math.floor(st.mtimeMs),
+      managedCopy: Boolean(item.managedCopy), inlined: canInline,
     });
   }
 
@@ -658,19 +539,9 @@ export function readProjectContext(rawDir) {
   const quickGit = readQuickGitMeta(dirPath);
 
   return {
-    ok: true,
-    dirPath,
-    instructions,
-    files,
-    extraFolders,
-    scheduledTasks,
-    hasAgentsMd,
-    hasOtherAgentsMd: false,
-    lastModifiedMs,
-    dirMtimeMs,
-    gitBranch: quickGit.gitBranch,
-    remoteUrl: quickGit.remoteUrl,
-    remoteLabel: quickGit.remoteLabel
+    ok: true, dirPath, instructions, files, extraFolders, scheduledTasks, hasAgentsMd,
+    hasOtherAgentsMd: false, lastModifiedMs, dirMtimeMs, gitBranch: quickGit.gitBranch,
+    remoteUrl: quickGit.remoteUrl, remoteLabel: quickGit.remoteLabel,
   };
 }
 
@@ -684,9 +555,7 @@ function summarizeFolderEntries(absDir) {
     const shown = entries.slice(0, 15).map((n) => `\`${n}\``);
     const suffix = entries.length > 15 ? `, +${entries.length - 15} more` : '';
     return `${entries.length} items: ${shown.join(', ')}${suffix}`;
-  } catch {
-    return 'read on demand';
-  }
+  } catch { return 'read on demand'; }
 }
 
 function buildManagedAgentsBlock(files, extraFolders = []) {
@@ -791,9 +660,7 @@ export function saveProjectContext(payload, { registryFile = PROJECTS_REGISTRY_F
         fs.mkdirSync(filesDir, { recursive: true });
         finalAbs = uniqueDestPath(filesDir, path.basename(srcAbs));
         fs.copyFileSync(realSrc, finalAbs);
-        try {
-          fs.chmodSync(finalAbs, 0o644);
-        } catch {}
+        try { fs.chmodSync(finalAbs, 0o644); } catch {}
         managedCopy = true;
       } else {
         managedCopy = isPathInsideDir(filesDir, srcAbs);
@@ -825,18 +692,14 @@ export function saveProjectContext(payload, { registryFile = PROJECTS_REGISTRY_F
       if (keptManagedRelPaths.has(relNorm)) continue;
       const oldAbs = path.resolve(dirPath, relNorm);
       if (isPathInsideDir(filesDir, oldAbs)) {
-        try {
-          fs.rmSync(oldAbs, { force: true });
-        } catch {}
+        try { fs.rmSync(oldAbs, { force: true }); } catch {}
       }
     }
   }
 
   const rawExtraFolders = Array.isArray(payload?.extraFolders)
     ? payload.extraFolders
-    : Array.isArray(prevMeta?.extraFolders)
-      ? prevMeta.extraFolders
-      : [];
+    : Array.isArray(prevMeta?.extraFolders) ? prevMeta.extraFolders : [];
   const nextExtraFolders = [];
   const seenExtraFolders = new Set([normalizePathForCompare(dirPath)]);
   for (const rf of rawExtraFolders) {
@@ -874,20 +737,11 @@ export function saveProjectContext(payload, { registryFile = PROJECTS_REGISTRY_F
     nextFiles.length > 0 || nextExtraFolders.length > 0 || preservedTasks.length > 0
   );
   if (hasManagedData) {
-    writeAtomicUtf8(
-      metaPath,
-      `${JSON.stringify(
-        {
-          schema: 2,
-          updatedAt: Date.now(),
-          files: nextFiles.map((f) => ({ name: f.name, relPath: f.relPath, managedCopy: f.managedCopy })),
-          extraFolders: nextExtraFolders,
-          scheduledTasks: preservedTasks
-        },
-        null,
-        2
-      )}\n`
-    );
+    writeJsonAtomic(metaPath, {
+      schema: 2, updatedAt: Date.now(),
+      files: nextFiles.map(({ name, relPath, managedCopy }) => ({ name, relPath, managedCopy })),
+      extraFolders: nextExtraFolders, scheduledTasks: preservedTasks,
+    });
     recordManagedProjectDir(dirPath, true, registryFile);
   } else {
     try {
@@ -902,6 +756,13 @@ export function saveProjectContext(payload, { registryFile = PROJECTS_REGISTRY_F
   return readProjectContext(dirPath);
 }
 
+function removeOwnedSidecar(scDir, sidecarId, projectDirs, dirPath) {
+  const record = readJsonOrFallback(path.join(scDir, 'sidecar.json'), null);
+  if (!sidecarBelongsToProject(record, sidecarId, projectDirs, dirPath)) return false;
+  try { fs.rmSync(scDir, { recursive: true, force: true }); } catch {}
+  return true;
+}
+
 export function saveProjectScheduledTask(
   payload,
   { sidecarsDir = SIDECARS_DIR, registryFile = sidecarsDir === SIDECARS_DIR ? PROJECTS_REGISTRY_FILE : null } = {}
@@ -914,9 +775,7 @@ export function saveProjectScheduledTask(
   const name = String(rawTask.name || '').trim();
   const description = String(rawTask.description || '').trim();
   const instructions = String(rawTask.instructions || '').replace(/\r\n/g, '\n').trim();
-  if (!name || !description || !instructions) {
-    return { ok: false, error: 'required_fields_missing' };
-  }
+  if (!name || !description || !instructions) return { ok: false, error: 'required_fields_missing' };
 
   const folderPath = resolveLocalProjectDir(rawTask.folderPath) || dirPath;
   const model = String(rawTask.model || '').trim();
@@ -945,13 +804,9 @@ export function saveProjectScheduledTask(
     if (sidecarId && /^[a-z0-9._-]+$/i.test(sidecarId)) {
       const scDir = path.join(sidecarsDir, sidecarId);
       if (isPathInsideDir(sidecarsDir, scDir) && fs.existsSync(scDir)) {
-        const existingSc = readJsonOrFallback(path.join(scDir, 'sidecar.json'), null);
-        if (!sidecarBelongsToProject(existingSc, sidecarId, projectDirs, dirPath)) {
+        if (!removeOwnedSidecar(scDir, sidecarId, projectDirs, dirPath)) {
           return { ok: false, error: 'sidecar_not_in_project' };
         }
-        try {
-          fs.rmSync(scDir, { recursive: true, force: true });
-        } catch {}
       }
     }
     sidecarId = '';
@@ -1019,26 +874,13 @@ export function saveProjectScheduledTask(
         workspace_uris: nextWorkspaceUris
       }
     };
-    writeAtomicUtf8(path.join(scDir, 'sidecar.json'), `${JSON.stringify(nextSidecar, null, 2)}\n`);
+    writeJsonAtomic(path.join(scDir, 'sidecar.json'), nextSidecar);
   }
 
   const savedId = editId && !editId.startsWith('sidecar:') ? editId : sidecarId || `task-${Date.now().toString(36)}`;
   const taskRecord = {
-    id: savedId,
-    name,
-    description,
-    instructions,
-    folderPath,
-    model,
-    frequency,
-    time,
-    dayOfWeek,
-    minute,
-    customCron,
-    timezone,
-    cron,
-    sidecarId,
-    updatedAt: Date.now()
+    id: savedId, name, description, instructions, folderPath, model, frequency,
+    time, dayOfWeek, minute, customCron, timezone, cron, sidecarId, updatedAt: Date.now(),
   };
 
   if (existingIdx !== -1) prevTasks[existingIdx] = taskRecord;
@@ -1046,14 +888,13 @@ export function saveProjectScheduledTask(
 
   const nextSchema = Number(prevMeta.schema) >= 2 ? 2 : prevMeta.instructions ? 1 : 2;
   const metaPayload = {
-    schema: nextSchema,
-    updatedAt: Date.now(),
+    schema: nextSchema, updatedAt: Date.now(),
     ...(nextSchema < 2 && typeof prevMeta.instructions === 'string' ? { instructions: prevMeta.instructions } : {}),
     files: Array.isArray(prevMeta.files) ? prevMeta.files : [],
     extraFolders: Array.isArray(prevMeta.extraFolders) ? prevMeta.extraFolders : [],
-    scheduledTasks: prevTasks
+    scheduledTasks: prevTasks,
   };
-  writeAtomicUtf8(metaPath, `${JSON.stringify(metaPayload, null, 2)}\n`);
+  writeJsonAtomic(metaPath, metaPayload);
   recordManagedProjectDir(dirPath, true, registryFile);
 
   const ctx = readProjectContext(dirPath);
@@ -1083,13 +924,9 @@ export function deleteProjectScheduledTask(
     const scDir = path.join(sidecarsDir, sidecarId);
     if (!isPathInsideDir(sidecarsDir, scDir)) return { ok: false, error: 'invalid_sidecar_id' };
     if (fs.existsSync(scDir)) {
-      const existingSc = readJsonOrFallback(path.join(scDir, 'sidecar.json'), null);
-      if (!sidecarBelongsToProject(existingSc, sidecarId, projectDirs, dirPath)) {
+      if (!removeOwnedSidecar(scDir, sidecarId, projectDirs, dirPath)) {
         return { ok: false, error: 'sidecar_not_in_project' };
       }
-      try {
-        fs.rmSync(scDir, { recursive: true, force: true });
-      } catch {}
     } else if (!target) {
       return { ok: false, error: 'sidecar_not_found' };
     }
@@ -1105,19 +942,7 @@ export function deleteProjectScheduledTask(
       (Array.isArray(prevMeta.extraFolders) && prevMeta.extraFolders.length > 0) ||
       nextTasks.length > 0;
     if (hasAnything) {
-      writeAtomicUtf8(
-        metaPath,
-        `${JSON.stringify(
-          {
-            ...prevMeta,
-            schema: prevSchema,
-            updatedAt: Date.now(),
-            scheduledTasks: nextTasks
-          },
-          null,
-          2
-        )}\n`
-      );
+      writeJsonAtomic(metaPath, { ...prevMeta, schema: prevSchema, updatedAt: Date.now(), scheduledTasks: nextTasks });
     } else {
       try {
         fs.rmSync(metaPath, { force: true });
@@ -1130,149 +955,4 @@ export function deleteProjectScheduledTask(
   }
 
   return readProjectContext(dirPath);
-}
-
-function buildWinOwnedDialogPsScript(dialogInit, okExpr) {
-  return [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    'Add-Type -AssemblyName System.Windows.Forms',
-    '$owner = New-Object System.Windows.Forms.Form',
-    '$owner.TopMost = $true',
-    '$owner.ShowInTaskbar = $false',
-    '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
-    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
-    '$owner.Opacity = 0',
-    '$owner.Width = 1',
-    '$owner.Height = 1',
-    ...dialogInit,
-    `try { $owner.Show(); $owner.Activate(); if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { ${okExpr} } } finally { $dlg.Dispose(); $owner.Dispose() }`
-  ].join('; ');
-}
-
-export function buildWinFilePickerPsScript() {
-  return buildWinOwnedDialogPsScript(
-    ['$dlg = New-Object System.Windows.Forms.OpenFileDialog', '$dlg.Multiselect = $true'],
-    '$dlg.FileNames -join "`n"'
-  );
-}
-
-export function buildWinFolderPickerPsScript() {
-  return buildWinOwnedDialogPsScript(
-    ['$dlg = New-Object System.Windows.Forms.FolderBrowserDialog'],
-    '$dlg.SelectedPath'
-  );
-}
-
-export function pickLocalFilesNative() {
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      const script = [
-        'activate',
-        'set fs to choose file with prompt "选择要添加到项目上下文的参考文件" with multiple selections allowed',
-        'set out to ""',
-        'repeat with f in fs',
-        'set out to out & POSIX path of f & linefeed',
-        'end repeat',
-        'return out'
-      ];
-      const args = [];
-      for (const line of script) args.push('-e', line);
-      execFile('osascript', args, { timeout: 120000 }, (err, stdout, stderr) => {
-        if (err) {
-          const msg = `${err.message || ''}\n${stderr || ''}`;
-          if (/User canceled|-128/i.test(msg)) {
-            return resolve({ ok: true, canceled: true, paths: [] });
-          }
-          console.error('[Anti-Claude Daemon] pickLocalFilesNative failed:', msg.trim());
-          return resolve({ ok: false, error: msg.trim() || 'pick_files_failed', paths: [] });
-        }
-        if (!stdout) return resolve({ ok: true, canceled: true, paths: [] });
-        const paths = String(stdout)
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter((s) => s && fs.existsSync(s));
-        resolve({ ok: true, canceled: paths.length === 0, paths });
-      });
-      return;
-    }
-    if (process.platform === 'win32') {
-      const ps = buildWinFilePickerPsScript();
-      execFile(
-        'powershell',
-        ['-NoProfile', '-STA', '-Command', ps],
-        { timeout: 120000, windowsHide: true, encoding: 'utf8' },
-        (err, stdout) => {
-          if (err || !stdout) return resolve({ ok: true, canceled: true, paths: [] });
-          const paths = String(stdout)
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter((s) => s && fs.existsSync(s));
-          resolve({ ok: true, canceled: paths.length === 0, paths });
-        }
-      );
-      return;
-    }
-    resolve({ ok: false, error: 'unsupported_platform', paths: [] });
-  });
-}
-
-export function pickLocalFolderNative() {
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      execFile(
-        'osascript',
-        ['-e', 'activate', '-e', 'POSIX path of (choose folder with prompt "选择要加入本项目的本地文件夹")'],
-        { timeout: 120000 },
-        (err, stdout, stderr) => {
-          if (err) {
-            const msg = `${err.message || ''}\n${stderr || ''}`;
-            if (/User canceled|-128/i.test(msg)) {
-              return resolve({ ok: true, canceled: true, folderPath: '' });
-            }
-            console.error('[Anti-Claude Daemon] pickLocalFolderNative failed:', msg.trim());
-            return resolve({ ok: false, error: msg.trim() || 'pick_folder_failed', folderPath: '' });
-          }
-          if (!stdout) return resolve({ ok: true, canceled: true, folderPath: '' });
-          const folderPath = String(stdout).trim().replace(/\/+$/, '');
-          if (!folderPath || !fs.existsSync(folderPath)) return resolve({ ok: true, canceled: true, folderPath: '' });
-          resolve({ ok: true, canceled: false, folderPath, name: path.basename(folderPath) || folderPath });
-        }
-      );
-      return;
-    }
-    if (process.platform === 'win32') {
-      const ps = buildWinFolderPickerPsScript();
-      execFile(
-        'powershell',
-        ['-NoProfile', '-STA', '-Command', ps],
-        { timeout: 120000, windowsHide: true, encoding: 'utf8' },
-        (err, stdout) => {
-          if (err || !stdout) return resolve({ ok: true, canceled: true, folderPath: '' });
-          const folderPath = String(stdout).trim();
-          if (!folderPath || !fs.existsSync(folderPath)) return resolve({ ok: true, canceled: true, folderPath: '' });
-          resolve({ ok: true, canceled: false, folderPath, name: path.basename(folderPath) || folderPath });
-        }
-      );
-      return;
-    }
-    resolve({ ok: false, error: 'unsupported_platform', folderPath: '' });
-  });
-}
-
-export function revealLocalPath(rawPath, { openFolderContents = false } = {}) {
-  if (!rawPath || typeof rawPath !== 'string') return { ok: false, error: 'missing_path' };
-  const abs = path.resolve(rawPath);
-  const st = fs.statSync(abs, { throwIfNoEntry: false });
-  if (!st) return { ok: false, error: 'not_found' };
-  const openInside = openFolderContents && st.isDirectory();
-  if (process.platform === 'darwin') {
-    execFile('open', openInside ? [abs] : ['-R', abs], () => {});
-    return { ok: true };
-  }
-  if (process.platform === 'win32') {
-    execFile('explorer', openInside ? [abs] : [`/select,${abs}`], { windowsHide: true }, () => {});
-    return { ok: true };
-  }
-  execFile('xdg-open', [openInside ? abs : path.dirname(abs)], () => {});
-  return { ok: true };
 }

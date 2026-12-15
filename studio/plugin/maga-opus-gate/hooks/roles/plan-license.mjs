@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPlanDelegationOverwrite } from '../lib/fleet-nudges.mjs';
+import { buildPlanDelegationOverwrite } from '../lib/fleet-p0.mjs';
 import { isComplexPlanText, readJsonSafe, resolveEffectiveGitRoot, sanitizePathDisplay, sha1Short } from '../lib/git-landing.mjs';
 import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
@@ -29,8 +29,7 @@ export function evaluate(event, ctx) {
   }
   const planHash = sha1Short(`exit_plan_mode:${rawPlan.slice(0, 8000)}`);
   if (
-    conv.planGateDeniedEpoch === conv.execEpoch ||
-    conv.lastAuditedPlanHash === planHash ||
+    conv.planGateDeniedEpoch === conv.execEpoch || conv.lastAuditedPlanHash === planHash ||
     conv.acknowledgedPlanHash === planHash
   ) {
     const effCalls = conv.planGateDeniedEpoch === conv.execEpoch ? 0 : conv.exitPlanCalls;
@@ -58,9 +57,7 @@ export function evaluate(event, ctx) {
     fs.writeFileSync(candidatePath, rawPlan, 'utf8');
     planFilePath = candidatePath;
     conv.lastPlanFile = planFilePath;
-    if (!conv.planFiles.includes(planFilePath)) {
-      conv.planFiles = conv.planFiles.concat(planFilePath).slice(-10);
-    }
+    if (!conv.planFiles.includes(planFilePath)) conv.planFiles = conv.planFiles.concat(planFilePath).slice(-10);
   } catch {}
 
   if (prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
@@ -91,9 +88,7 @@ export function evaluate(event, ctx) {
   conv.exitPlanCalls += 1;
   conv.pendingPlanHash = planHash;
   conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
-  if (prefs.opusGateMode === 'auto') {
-    conv.acknowledgedPlanHash = planHash;
-  }
+  if (prefs.opusGateMode === 'auto') conv.acknowledgedPlanHash = planHash;
   const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
   if (
     conv.lastSuggestedPlanHash !== planHash &&
@@ -101,10 +96,10 @@ export function evaluate(event, ctx) {
   ) {
     const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
     publishProposal(proposalsDir, cid, {
-      kind: 'plan', source: 'hook', reason: 'Plan finalized via exit_plan_mode',
-      diffHash: planHash, changedFiles: conv.touchedAbsFiles.length,
-      planFiles: planFilePath ? [planFilePath] : [], worktreeRoot: effectiveGitRoot,
-      conv, quota, quotaPolicy, now,
+      kind: 'plan', source: 'hook', reason: 'Plan finalized via exit_plan_mode', diffHash: planHash,
+      changedFiles: conv.touchedAbsFiles.length,
+      planFiles: planFilePath ? [planFilePath] : [], worktreeRoot: effectiveGitRoot, conv, quota, quotaPolicy,
+      now,
     });
     conv.lastSuggestedPlanHash = planHash;
   }
