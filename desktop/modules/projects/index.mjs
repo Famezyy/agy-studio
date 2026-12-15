@@ -176,7 +176,7 @@ export function createProjectsModule(rt, modelApi) {
   }
 
   function onProjectsGlobalKeyDown(e) {
-    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+    if (e.defaultPrevented || e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
     /* Let sidebar inline rename, recent row menu, model/quota popovers handle Escape first */
     if (
       (nearest(e.target, '[data-ag-recent-rename-input], [data-ag-sbp-rename-input]')) || elementById(UI_AG_RECENT_ROW_MENU) ||

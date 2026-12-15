@@ -5,7 +5,7 @@ import { findAll, findOne, rectOf, SEL_BG_SIDEBAR, SEL_OVERVIEW_PANEL_HOST } fro
 import { asText, hasDocument, hasWindow, isString, isRecord } from '../../core/env.mjs';
 import { svgEl } from '../../../studio/shared/dom-kit.mjs';
 
-export const TRIGGER_ID = 'agy-maga-settings-trigger';
+export const SIDEBAR_ENTRY_ID = 'agy-studio-sidebar-entry';
 export const DRAWER_ID = 'agy-maga-settings-drawer';
 export const ROOT_ID = 'agy-maga-settings-root';
 export const NAV_WRAP_ID = 'ag-claude-ux-settings-nav';
@@ -51,14 +51,15 @@ const strokeIcon16 = (size, strokeWidth, d, doc, className) =>
     [pathShape(d)], doc
   );
 
-export function createGearIcon(doc) {
+export function createStudioSidebarIcon(doc) {
   return buildStrokeSvg(
-    { viewBox: '0 0 24 24', 'stroke-width': '1.8' },
+    { width: '16', height: '16', viewBox: VIEWBOX_16, 'stroke-width': '1.35' },
     [
-      pathShape(
-        'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'
-      ),
-      circleShape('12', '12', '3'),
+      circleShape('8', '8', '1.9', true),
+      pathShape('M3.24 5.25A5.5 5.5 0 0 1 11.68 3.91'),
+      circleShape('11.7', '3.9', '1.15', true),
+      pathShape('M12.76 10.75A5.5 5.5 0 0 1 4.32 12.09'),
+      circleShape('4.3', '12.1', '1.15', true),
     ],
     doc
   );

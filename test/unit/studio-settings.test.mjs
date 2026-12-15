@@ -835,3 +835,73 @@ test('Delayed codex.status started on embedded page re-renders active drawer and
     assert.equal(drawer.querySelector('[data-ms-codex-refresh]')?.disabled, false, 'drawer Refresh must re-enable automatically when page-started codex.status resolves');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
+
+test('Sidebar Studio entry mounts once after Extensions group, omits Overview gear, toggles drawer & restores focus', async t => {
+  const emptyEnv = withDom(t, '<!doctype html><html data-ag-ux-lang="en"><body><div data-testid="overview-panel"><div><button type="button" data-testid="overview-panel-customize-trigger">C</button></div></div></body></html>');
+  const { studioPrefs: emptyPrefs, rt: emptyRt } = settingsRuntime();
+  try {
+    emptyRt.sync();
+    assert.equal(emptyEnv.doc.getElementById('agy-studio-sidebar-entry'), null, 'does not mount when sidebar nav anchor is absent');
+    assert.equal(emptyEnv.doc.getElementById('agy-maga-settings-trigger'), null, 'retired overview gear never mounts');
+  } finally { emptyRt.dispose(); emptyPrefs.dispose(); }
+
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body>
+    <aside class="bg-sidebar"><div data-testid="sidebar-navigation-items" class="flex flex-col gap-1">
+      <a data-testid="new-conversation-button" href="/">New</a>
+      <button type="button" data-testid="automations-button" class="agy-button bg-sidebar-secondary hover:bg-sidebar-muted">Automations</button>
+      <div class="group"><a data-testid="plugins-button" href="/customizations">Plugins</a></div>
+      <div data-testid="plugin-global-item">Native UI Plugin</div>
+    </div></aside>
+    <div data-testid="overview-panel"><div><button type="button" data-testid="overview-panel-customize-trigger">C</button></div></div>
+  </body></html>`);
+  const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
+  try {
+    rt.sync(); rt.sync();
+    const entries = doc.querySelectorAll('#agy-studio-sidebar-entry');
+    assert.equal(entries.length, 1, 'double reconcile must remain strictly idempotent');
+    const btn = entries[0];
+    const navList = doc.querySelector('[data-testid="sidebar-navigation-items"]');
+    assert.equal(navList.lastElementChild, btn, 'mounts after entire Extensions group including expanded plugin items');
+    assert.equal(btn.getAttribute('data-maga-own'), '1');
+    assert.equal(btn.getAttribute('data-ag-i18n-ignore'), '1');
+    assert.equal(btn.classList.contains('bg-sidebar-secondary'), false, 'strips transient active class copied from automations button');
+    assert.equal(btn.querySelector('.agy-studio-nav-label')?.textContent, 'AGY Studio');
+    assert.equal(doc.getElementById('agy-maga-settings-trigger'), null, 'overview gear stays removed');
+
+    btn.focus(); btn.click();
+    assert.equal(rt.isDrawerOpen(), true);
+    assert.equal(btn.getAttribute('data-active'), 'true');
+    assert.equal(btn.getAttribute('aria-expanded'), 'true');
+    // Host dynamically inserts another native plugin item while button is focused -> repositioning preserves focus
+    const extraPlugin = doc.createElement('div'); extraPlugin.setAttribute('data-testid', 'plugin-global-item-2');
+    navList.appendChild(extraPlugin);
+    rt.sync();
+    assert.equal(navList.lastElementChild, btn, 're-anchors after dynamically added native plugin item');
+    assert.equal(doc.activeElement, btn, 'repositioning preserves focus on the sidebar button');
+    // Second document capture Escape listener (like Projects overlay) must see e.defaultPrevented = true
+    let downstreamEscapePrevented = false;
+    const onLaterEscape = (ev) => { if (ev.key === 'Escape') downstreamEscapePrevented = ev.defaultPrevented; };
+    doc.addEventListener('keydown', onLaterEscape, true);
+    const drawerClose = doc.querySelector('#agy-maga-settings-drawer [data-ms-action="close-drawer"]');
+    assert.ok(drawerClose); drawerClose.focus();
+    escapeFrom(drawerClose);
+    doc.removeEventListener('keydown', onLaterEscape, true);
+    assert.equal(downstreamEscapePrevented, true, 'Escape consumed by drawer marks defaultPrevented for underlying views');
+    assert.equal(rt.isDrawerOpen(), false);
+    assert.equal(btn.getAttribute('data-active'), 'false');
+    assert.equal(btn.getAttribute('aria-expanded'), 'false');
+    assert.equal(doc.activeElement, btn, 'Escape closes drawer and returns focus to sidebar entry');
+
+    // Fallback when [data-testid="sidebar-navigation-items"] is absent: insert directly after wrapped plugins link
+    const legacy = doc.createElement('div');
+    const legacyAuto = doc.createElement('button'); legacyAuto.setAttribute('data-testid', 'automations-button'); legacyAuto.className = 'agy-button';
+    const legacyWrap = doc.createElement('div'); const legacyLink = doc.createElement('a'); legacyLink.setAttribute('href', '/customizations'); legacyWrap.appendChild(legacyLink);
+    const legacyList = doc.createElement('div'); legacyList.setAttribute('data-testid', 'conversation-list-sidebar');
+    legacy.append(legacyAuto, legacyWrap, legacyList);
+    navList.parentElement.replaceWith(legacy);
+    rt.sync();
+    const moved = doc.getElementById('agy-studio-sidebar-entry');
+    assert.equal(moved?.previousElementSibling, legacyWrap, 'fallback anchors right after plugins wrapper and above conversation list');
+    assert.equal(moved?.nextElementSibling, legacyList);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});

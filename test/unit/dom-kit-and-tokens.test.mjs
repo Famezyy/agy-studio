@@ -227,6 +227,7 @@ test('Pure-DOM Subagent Pills & Menu render SVG icons, counters & XSS-safe names
 
 test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with Shadow preview & zero innerHTML', async t => {
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="en"><body>
+    <aside class="bg-sidebar"><div data-testid="sidebar-navigation-items"><button type="button" data-testid="automations-button" class="agy-button">Automations</button><div class="group"><a data-testid="plugins-button" href="/customizations">Plugins</a></div></div></aside>
     <div data-testid="overview-panel"><div><button type="button" data-testid="overview-panel-customize-trigger">C</button></div></div> </body></html>`, { url: 'http://127.0.0.1/c/conv-settings' });
   withDomGlobals(t, { window: dom.window }); t.after(() => dom.window.close());
   const doc = dom.window.document;
@@ -248,7 +249,8 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
     mountOrchestratorSwitch: () => ({ element: doc.createElement('div'), setState() {}, setOpen() {}, dispose() {} })
   });
   rt.sync();
-  const trigger = doc.getElementById('agy-maga-settings-trigger');
+  assert.equal(doc.getElementById('agy-maga-settings-trigger'), null, 'retired overview gear trigger must not mount');
+  const trigger = doc.getElementById('agy-studio-sidebar-entry');
   assert.ok(trigger);
   assert.equal(trigger.querySelector('svg')?.namespaceURI, SVG_NS);
   rt.openDrawer();

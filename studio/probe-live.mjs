@@ -15,7 +15,7 @@ export const FEATURE_PRESETS = Object.freeze({
   overview: Object.freeze(['[data-testid="overview-panel"]']),
   subagents: Object.freeze(['#agy-main-subagent-pill, #agy-subagent-menu[data-open="1"], [data-agy-sub-pill]']),
   autonomy: Object.freeze(['#agy-autonomy-pill']),
-  topbar: Object.freeze(['#agy-conv-project-bar, #agy-maga-settings-trigger']),
+  topbar: Object.freeze(['#agy-conv-project-bar, #agy-studio-sidebar-entry']),
 });
 
 function dedupeNonEmpty(list) {

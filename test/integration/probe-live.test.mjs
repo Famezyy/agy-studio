@@ -45,7 +45,7 @@ test('parseProbeArgs and FEATURE_PRESETS expand real live DOM selectors cleanly'
     for (const s of sels) ok(typeof s === 'string' && s.trim().length > 0);
   }
   deepEqual([...FEATURE_PRESETS.autonomy], ['#agy-autonomy-pill']); deepEqual([...FEATURE_PRESETS.overview], ['[data-testid="overview-panel"]']);
-  deepEqual([...FEATURE_PRESETS.topbar], ['#agy-conv-project-bar, #agy-maga-settings-trigger']);
+  deepEqual([...FEATURE_PRESETS.topbar], ['#agy-conv-project-bar, #agy-studio-sidebar-entry']);
   const presetDefault = parseProbeArgs(['--feature', 'overview']); expectFields(presetDefault, { failOnTruncation: true, allowTruncation: false });
   const presetAllowed = parseProbeArgs(['--feature', 'overview', '--allow-truncation']);
   expectFields(presetAllowed, { failOnTruncation: false, allowTruncation: true });
