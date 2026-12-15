@@ -481,6 +481,23 @@ test('detectLandingAction identifies git merge/push/deploy while ignoring safe a
   equal(detectLandingAction('git commit -m "handle git merge && npm run deploy"', REPO), null);
   equal(detectLandingAction("git commit -F - <<'EOF'\nfeat: handle\ngit merge edge\nEOF", REPO), null);
   equal(detectLandingAction('grep -rn "npm run deploy" test/', REPO), null); equal(detectLandingAction('npm test', REPO), null);
+  // POSIX backslash-newline continuations (LF & CRLF) must still detect landing commands without breaking quoted/heredoc/dry-run negatives.
+  deepEqual(detectLandingAction('cd /tmp/repo-c && \\\ngit push origin main && \\\nnpm run smoke:live', REPO, 'darwin'), {
+    action: 'push', repoDir: path.resolve('/tmp/repo-c'), sourceRef: '', label: 'git push',
+  });
+  deepEqual(detectLandingAction('cd /tmp/repo-c && \\\r\ngit push origin main', REPO, 'darwin'), {
+    action: 'push', repoDir: path.resolve('/tmp/repo-c'), sourceRef: '', label: 'git push',
+  });
+  deepEqual(detectLandingAction('cd /tmp/repo-c && \\\ngit merge --no-ff feat/a', REPO, 'darwin'), {
+    action: 'merge', repoDir: path.resolve('/tmp/repo-c'), sourceRef: 'feat/a', label: 'git merge',
+  });
+  deepEqual(detectLandingAction('cd /tmp/repo-c && \\\nnpm run deploy', REPO, 'darwin'), {
+    action: 'deploy', repoDir: path.resolve('/tmp/repo-c'), sourceRef: '', label: 'npm run deploy',
+  });
+  deepEqual(detectLandingAction('git \\\npush origin main', REPO, 'darwin'), { action: 'push', repoDir: REPO, sourceRef: '', label: 'git push' });
+  equal(detectLandingAction('echo "cd /tmp && \\\ngit push origin main"', REPO, 'darwin'), null);
+  equal(detectLandingAction('git \\\npush --dry-run origin main', REPO, 'darwin'), null);
+  equal(detectLandingAction("cat <<'EOF'\ncd /tmp && \\\ngit push origin main\nEOF", REPO, 'darwin'), null);
 });
 
 test('Repo review gate config adds high-risk paths and recognizes custom deploy commands', (t) => {

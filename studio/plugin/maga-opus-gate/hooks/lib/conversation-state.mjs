@@ -27,8 +27,9 @@ function defaultConvState() {
     },
     childWakeups: {},
     fleetNudge: {
-      lastTurnKey: '', lastSeenTurnKey: '', lastEmitStep: -1, lastCtxEpoch: '',
-      epochKey: '', lastSeenEpochKey: '', epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
+      lastTurnKey: '', lastSeenTurnKey: '', lastPhaseKey: '', lastSeenPhaseKey: '',
+      lastEmitStep: -1, lastCtxEpoch: '', epochKey: '', lastSeenEpochKey: '',
+      turnEmits: 0, epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
     },
   };
 }
@@ -57,10 +58,13 @@ export function loadConvState(pluginDataDir, cid) {
   conv.fleetNudge = {
     lastTurnKey: typeof fn.lastTurnKey === 'string' ? fn.lastTurnKey : '',
     lastSeenTurnKey: typeof fn.lastSeenTurnKey === 'string' ? fn.lastSeenTurnKey : '',
+    lastPhaseKey: typeof fn.lastPhaseKey === 'string' ? fn.lastPhaseKey : '',
+    lastSeenPhaseKey: typeof fn.lastSeenPhaseKey === 'string' ? fn.lastSeenPhaseKey : '',
     lastEmitStep: Number.isInteger(fn.lastEmitStep) && fn.lastEmitStep >= 0 ? fn.lastEmitStep : -1,
     lastCtxEpoch: typeof fn.lastCtxEpoch === 'string' ? fn.lastCtxEpoch : '',
     epochKey: typeof fn.epochKey === 'string' ? fn.epochKey : '',
     lastSeenEpochKey: typeof fn.lastSeenEpochKey === 'string' ? fn.lastSeenEpochKey : '',
+    turnEmits: Number.isFinite(fn.turnEmits) && fn.turnEmits >= 0 ? Math.floor(fn.turnEmits) : 0,
     epochEmits: Number.isFinite(fn.epochEmits) && fn.epochEmits >= 0 ? Math.floor(fn.epochEmits) : 0,
     totalEmits: Number.isFinite(fn.totalEmits) && fn.totalEmits >= 0 ? Math.floor(fn.totalEmits) : 0,
     codexWriteTurnKey: typeof fn.codexWriteTurnKey === 'string' ? fn.codexWriteTurnKey : '',
