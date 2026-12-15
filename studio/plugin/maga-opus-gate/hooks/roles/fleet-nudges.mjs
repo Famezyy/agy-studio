@@ -315,8 +315,8 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
 
   const phaseBoundaryRow = Math.max(lastCpRow, lastUserRow, lastReceiptRow);
   let exploreSteps = 0, exploreBroken = false;
-  let editTurns = 0, mixedEditCmdTurns = 0;
-  let failedCmds = 0, latestCmdExitKnown = false, lastCmdSucceeded = false;
+  let mixedEditCmdTurns = 0, earliestEditRow = -1;
+  let failedCmds = 0, latestFailRow = -1, latestCmdExitKnown = false, lastCmdSucceeded = false;
   const exploreFiles = new Set(), editedFiles = new Set();
   const phasePlannerRows = [];
 
@@ -327,6 +327,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       const head = extractCmdStatusHead(r.content);
       if (head && CMD_NONZERO_RE.test(head)) {
         failedCmds += 1;
+        if (latestFailRow < 0) latestFailRow = i;
         if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = false; }
       } else if (head && CMD_ZERO_RE.test(head)) {
         if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = true; }
@@ -362,7 +363,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         hasOther = true;
       }
     }
-    if (hasEdit) editTurns += 1;
+    if (hasEdit) earliestEditRow = i;
     if (hasEdit && hasDiagCmd) mixedEditCmdTurns += 1;
     if (hasEdit || hasOther || (hasParentOp && !hasExplore)) {
       exploreBroken = true;
@@ -381,7 +382,8 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       message = `[MAGA Fleet · Parallel Workers] Edited ${total} files serially across ${clusters.length} independent areas (${summary}). After scope approval, fan out remaining disjoint slices to 2–3 parallel \`worker\` subagents via \`invoke_subagent\` (non-overlapping owned files).`;
     }
   }
-  if (!message && ((failedCmds >= FIX_LOOP_MIN_FAILS && editTurns >= 1 && !lastCmdSucceeded) || mixedEditCmdTurns >= FIX_LOOP_MIN_MIXED_TURNS)) {
+  const hasFailAfterEdit = earliestEditRow >= 0 && latestFailRow > earliestEditRow;
+  if (!message && ((failedCmds >= FIX_LOOP_MIN_FAILS && hasFailAfterEdit && !lastCmdSucceeded) || mixedEditCmdTurns >= FIX_LOOP_MIN_MIXED_TURNS)) {
     kind = 'fix-loop';
     const detail = failedCmds >= FIX_LOOP_MIN_FAILS
       ? `${failedCmds} failed command/CI runs after inline edits in this phase`

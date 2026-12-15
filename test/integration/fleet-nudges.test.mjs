@@ -267,6 +267,19 @@ test('fix-loop fires on 2nd failed command/CI run after edits, ignores backgroun
     planner(6, [{ name: 'read_file', args: { Path: '/repo/c.mjs' } }]),
   ];
   equal(evaluateFleetNudge(mkConv(), readTestFile, { cwd }), null);
+
+  // Two non-zero searches BEFORE the first edit (no failed run after edit) must NOT trigger fix-loop or consume the phase nudge.
+  const twoFailsBeforeFirstEdit = [
+    { step_index: 1, type: 'USER_INPUT', content: 'search and fix' },
+    planner(2, [{ name: 'run_command', args: { CommandLine: 'rg nonexistent src/' } }]),
+    cmdResult(3, 1, ''),
+    planner(4, [{ name: 'run_command', args: { CommandLine: 'rg also_missing src/' } }]),
+    cmdResult(5, 1, ''),
+    planner(6, [{ name: 'edit_file', args: { Path: '/repo/src/a.mjs' } }]),
+  ];
+  const preEditConv = mkConv();
+  equal(evaluateFleetNudge(preEditConv, twoFailsBeforeFirstEdit, { cwd }), null);
+  equal(preEditConv.fleetNudge.totalEmits, 0);
 });
 
 test('context-offload bounds to current phase, excludes landing/watch/launchctl/smoke:live ops, and respects 5-planner cooldown', () => {
