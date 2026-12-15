@@ -3,6 +3,24 @@ import { isFaviconUrl } from './harness-common.mjs';
 const DEFAULT_LIGHT_BG = Object.freeze({ r: 255, g: 255, b: 255, a: 1 });
 const DEFAULT_DARK_BG = Object.freeze({ r: 15, g: 14, b: 19, a: 1 });
 const COMPOSER_SELECTOR_RE = /(?:#antigravity\\{0,2}\.agentSidePanelInputBox(?=$|[\s.#:[\]>+~])|\[id=["']antigravity\.agentSidePanelInputBox["']\]|\.surface-composer(?=$|[\s.#:[\]>+~]))/;
+// Visible sidebar status icon keyframes intentionally preserved under Win32 perf="lite" (test/integration/windows.test.mjs).
+// Non-sidebar pulses (agySpbDot, agySpeedBreathe, agProjPulse) and outer halo ripples (agRunBgRipple, agyDotHalo, agyCtxCritRing) remain strictly banned.
+const DEFAULT_ALLOWED_LITE_ANIMATIONS = Object.freeze([
+  'agLiteStatusPulse',
+  'agOrbitSpin',
+  'agRunBotFloat',
+  'agRunBotBlink',
+  'agRunBotAntenna',
+  'agRunClockSweep',
+  'agRunTermCursor',
+  'agRunTermPrompt',
+  'agRunBgCore',
+  'agPendBellRing',
+  'agPendLockShackle',
+  'agPendTermPrompt',
+  'agPendTermCursor',
+  'nativeSpin',
+]);
 
 const clamp = (val, min, max) => {
   const n = Number(val);
@@ -270,9 +288,9 @@ export function evaluateAuditSnapshot(snapshot = {}, options = {}) {
       push('low_contrast', contrastSev, `Low contrast (${rounded}:1 < ${required}:1) on ${sel || 'text'} (${fgKey} on ${bgKey}): "${String(sample?.text || '').slice(0, 50)}"`, sel, { ratio: rounded, required, isLarge, fontSizePx, fontWeight, fg: fgKey, bg: bgKey, text: String(sample?.text || '').slice(0, 80) });
     }
   }
-  // 10. Win32 lite-mode infinite animation leak (agLiteStatusPulse is the intentional opacity-only lite pulse)
+  // 10. Win32 lite-mode infinite animation leak (allows only explicitly-preserved visible sidebar status icon keyframes)
   if (checkWin32LiteAnimations) {
-    const allowedLiteAnims = new Set(Array.isArray(options?.allowedLiteAnimations) ? options.allowedLiteAnimations : ['agLiteStatusPulse']);
+    const allowedLiteAnims = new Set(Array.isArray(options?.allowedLiteAnimations) ? options.allowedLiteAnimations : DEFAULT_ALLOWED_LITE_ANIMATIONS);
     for (const anim of snap.infiniteAnimations || []) {
       const animName = String(anim?.animationName || 'unknown');
       if (allowedLiteAnims.has(animName)) continue;

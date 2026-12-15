@@ -368,3 +368,7 @@
   display: inline-flex; align-items: center; justify-content: center; width: 14px;
   height: 14px; flex-shrink: 0;
 }
+html:is([data-agy-perf="lite"], [data-agy-motion="off"]) #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  #ag-claude-projects-view .ag-proj-card-status[data-kind="pending"] .ag-proj-status-dot { animation: none; }
+}

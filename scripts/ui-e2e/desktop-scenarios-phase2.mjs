@@ -277,6 +277,12 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream"]', '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]', 5000, false);
         await sleep(160);
+        // High-water limit controls are intentionally hidden until highWater switch is toggled ON
+        const hwWasOff = await page.eval('document.querySelector("#agy-maga-settings-drawer [data-ms-kind=\\"ac-trigger\\"][data-ms-key=\\"highWater\\"]")?.getAttribute("aria-checked") === "false"');
+        if (hwWasOff) {
+          await clickFor(page, '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"][data-ms-key="highWater"]', '#agy-maga-settings-drawer [data-ms-seg-key="autoCompactHighWaterTokens"]', 5000, false);
+          await sleep(120);
+        }
         const acInfo = await page.evalFn(() => ({
           triggerSwitches: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]').length,
           modeBtns: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="autoCompactMode"]').length,
