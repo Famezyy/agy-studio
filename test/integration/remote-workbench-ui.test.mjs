@@ -58,7 +58,7 @@ test('Gateway model selection, image attachments, slash encoding and overview me
   lockMod.resetCascadeWriteLocksForTest(); const tmpRoot = makeTempDir('maga-rem-footerv2-'); const remoteDir = path.join(tmpRoot, 'remote');
   const stateDir = path.join(tmpRoot, 'state'); const convDir = path.join(tmpRoot, 'conversations'); const sockPath = configMod.resolveSockPath(tmpRoot);
   const bootToken = 'footer-v2-boot-token-0123456789abc'; const bridgeMod = await import('../../core/daemon/remote-bridge.mjs');
-  const { attachedTargets } = await import('../../core/daemon/env.mjs'); const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs');
+  const { attachedTargets } = await import('../../core/daemon/env.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
   const prevTargets = Array.from(attachedTargets.entries()); const openSockets = []; let gw = null;
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://127.0.0.1:60000/c/11111111-1111-4111-8111-111111111111' });

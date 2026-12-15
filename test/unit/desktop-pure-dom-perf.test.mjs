@@ -14,8 +14,8 @@ function setupDom(t, { window }) {
 
 test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-host render safely via Pure-DOM', async t => {
   const [{ createInlineUndoModule }, { createProjectMentionsMedia }, { createCustomizationsModule }, { createSettingsHostModule }, { strokeSvg }] = await Promise.all([
-    import('../../user/src/modules/inline-undo.mjs'), import('../../user/src/modules/projects/mentions-media.mjs'),
-    import('../../user/src/modules/customizations.mjs'), import('../../studio/modules/studio-settings.mjs'), import('../../user/src/core/dom-svg.mjs')
+    import('../../desktop/modules/inline-undo.mjs'), import('../../desktop/modules/projects/mentions-media.mjs'),
+    import('../../desktop/modules/customizations.mjs'), import('../../desktop/modules/studio-settings.mjs'), import('../../desktop/core/dom.mjs')
   ]);
   const dom = new JSDOM(`<!doctype html><html><body> <!-- inline-undo fixture -->
     <div id="iu-bubble"><img src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="att"/></div>
@@ -111,7 +111,7 @@ test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-h
 });
 
 test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips prose/code & cleans up on dispose()', async t => {
-  const { createI18nModule } = await import('../../user/src/modules/i18n.mjs');
+  const { createI18nModule } = await import('../../desktop/modules/i18n.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="ui-host"><button id="b0">Settings</button></div> <div class="prose"><span id="prose-s">Settings</span></div>
     <pre><code id="code-s">Settings</code></pre> <div data-ag-i18n-ignore="1"><span id="ign-s">Settings</span></div> </body></html>`, { url: 'http://127.0.0.1/c/i18n-batch-1' });
   setupDom(t, dom);
@@ -132,7 +132,7 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
       later: cb => { const id = nextTimerId++; pendingTimers.set(id, cb); return id; },
       cancelLater: id => { cancelledTimers.push(id); pendingTimers.delete(id); }
     });
-    const { createMagaKernel } = await import('../../studio/core/kernel.mjs');
+    const { createMagaKernel } = await import('../../desktop/core/kernel.mjs');
     const kernel = createMagaKernel({ onMutations: i18n.handleMutations });
     kernel.start(); i18n.applyUiI18nState(true);
     assert.equal(legacyDisconnected, 1, 'legacy observer disconnected on enable');
@@ -176,8 +176,8 @@ test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips
   } finally { Date.now = origDateNow; }
 });
 
-test('desktop perf: studio/core/dom.mjs disposes and cleanly rebinds window resize listener for isRowFlexParent', async t => {
-  const { isRowFlexParent, disposeRowFlexCache } = await import('../../studio/core/dom.mjs');
+test('desktop perf: desktop/core/dom.mjs disposes and cleanly rebinds window resize listener for isRowFlexParent', async t => {
+  const { isRowFlexParent, disposeRowFlexCache } = await import('../../desktop/core/dom.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="row"></div></body></html>', { url: 'http://127.0.0.1/' });
   setupDom(t, dom);
   try {
@@ -208,7 +208,7 @@ test('desktop perf: studio/core/dom.mjs disposes and cleanly rebinds window resi
 });
 
 test('desktop perf: step-stream.mjs dirty-turn fast-path caches settled turns while preserving active turn protection', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="pane"> <div id="turns"></div> <div id="antigravity.agentSidePanelInputBox">
     <button type="button" data-testid="input-cancel-button">Stop</button> </div> </div> </body></html>`, { url: 'http://127.0.0.1/c/step-stream-fastpath-1' });
   setupDom(t, dom);
@@ -291,7 +291,7 @@ test('desktop perf: step-stream.mjs dirty-turn fast-path caches settled turns wh
 });
 
 test('desktop perf: step-stream.mjs split-pane tail, nested step-index tools, ephemeral-tool-status panel & streaming wrapper-div code block caches', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="split-root"> <div id="pane-left" data-testid="conversation-view">
     <div data-testid="autoscroll-viewport" id="vp-left"></div> <div id="antigravity.agentSidePanelInputBox">
     <button type="button" data-testid="input-cancel-button">Stop Left</button> </div> </div> <div id="pane-right" data-testid="conversation-view">

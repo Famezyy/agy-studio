@@ -6,14 +6,14 @@ import os from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { shortenEffortBadge, shortenModelName } from '../../studio/modules/capsule-picker.mjs';
-import { createFooterUnifiedRuntime } from '../../studio/modules/footer-unified.mjs';
-import { clampOverlayScrollbar, createScrollbarClampRuntime } from '../../studio/modules/scrollbar-clamp.mjs';
-import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
-import { OWN_ATTR, setAttr, setLeafText } from '../../studio/core/dom.mjs';
-import { createDomFlagsFeature } from '../../studio/core/dom-flags.mjs';
-import { createMagaKernel } from '../../studio/core/kernel.mjs';
-import { renderSpeedSlots } from '../../studio/core/metrics-bus.mjs';
+import { shortenEffortBadge, shortenModelName } from '../../desktop/modules/capsule-picker.mjs';
+import { createFooterUnifiedRuntime } from '../../desktop/modules/footer-unified.mjs';
+import { clampOverlayScrollbar, createScrollbarClampRuntime } from '../../desktop/modules/scrollbar-clamp.mjs';
+import { createSubagentFooterRuntime } from '../../desktop/modules/subagent-footer.mjs';
+import { OWN_ATTR, setAttr, setLeafText } from '../../desktop/core/dom.mjs';
+import { createDomFlagsFeature } from '../../desktop/core/dom-flags.mjs';
+import { createMagaKernel } from '../../desktop/core/kernel.mjs';
+import { renderSpeedSlots } from '../../desktop/core/metrics-bus.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 
@@ -614,7 +614,7 @@ test('scrollbar-clamp clamps thumb geometry, overscroll bounds, pointerover/Resi
 });
 
 test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigData changes', async () => {
-  const { createModelApi } = await import('../../user/src/core/model-api.mjs');
+  const { createModelApi } = await import('../../desktop/core/model-api.mjs');
   const dom = new JSDOM(`<!doctype html><html><body>
       <button data-testid="model-selector-trigger">Gemini 4 Neon (High)</button>
       <button id="ag-pd-model-btn" data-ag-pd-model-trigger="true">Gemini 4 Neon High</button>
@@ -657,7 +657,7 @@ test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigDa
 });
 
 test('conv-topbar.mjs handles malformed percent-encoding in /c/%E0%A4%A without throwing', async () => {
-  const { createConvProjectTopbar } = await import('../../user/src/modules/projects/conv-topbar.mjs');
+  const { createConvProjectTopbar } = await import('../../desktop/modules/projects/conv-topbar.mjs');
   const dom = new JSDOM(`<!doctype html><html><body>
       <div class="@container/titlebar">
         <div></div>
@@ -771,7 +771,7 @@ test('MetricsBus tracks data-agy-has-speed-num, hides unused short slot, and hid
 });
 
 test('subagent pills handle empty states', async () => {
-  const { renderSubCtxPill, renderSubSpeedPill } = await import('../../studio/modules/subagent/pills.mjs');
+  const { renderSubCtxPill, renderSubSpeedPill } = await import('../../desktop/modules/subagent/pills.mjs');
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/c/conv-sub-1' });
   const doc = dom.window.document, keys = ['document', 'window', 'location'];
   const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); globalThis.document = doc; globalThis.window = dom.window;
@@ -882,7 +882,7 @@ test('footer-unified re-adopts #ag-live-metrics-pill from any direct sibling und
 });
 
 test('UI: renderSubTaskPill, speed pill llmRunning isolation, parent subagent-node highlight/restore', async () => {
-  const { fmtElapsed, renderSubSpeedPill, renderSubTaskPill } = await import('../../studio/modules/subagent/pills.mjs');
+  const { fmtElapsed, renderSubSpeedPill, renderSubTaskPill } = await import('../../desktop/modules/subagent/pills.mjs');
   equal(fmtElapsed(45_000), '0:45'); equal(fmtElapsed(3665_000), '1:01:05');
   const dom = new JSDOM(`<!doctype html><html><body>
       <div data-testid="subagent-tab-composer">
@@ -955,7 +955,7 @@ test('UI: renderSubTaskPill, speed pill llmRunning isolation, parent subagent-no
 });
 
 test('step-stream: running tool group exemption, data-maga-user-collapsed lock & subagent-tab-composer running orbit', async () => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body>
       <div id="main-pane">
         <div id="antigravity.agentSidePanelInputBox"></div>

@@ -13,7 +13,7 @@ import { invalidateWorktreeListCache, listRepoWorktreesAsync } from '../../core/
 import { resolveCommonGitDirAsync } from '../../core/shared/git-paths.mjs';
 import { getTopbarVerifyLandStatus, handleVerifyLandRpc, invalidateVerifyLandCache, resetVerifyLandCache } from '../../core/daemon/services/verify-land-service.mjs';
 import { getRemoteConversationReceipt } from '../../core/daemon/remote/studio-bridge.mjs';
-import { OWN_HOST_IDS } from '../../studio/core/dom.mjs';
+import { OWN_HOST_IDS } from '../../desktop/core/dom.mjs';
 import { createInitialViewerState, renderViewerDrawer } from '../../remote/pwa/src/viewer-drawer.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 import { git as fixtureGit } from '../helpers/git.mjs';

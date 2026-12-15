@@ -10,7 +10,7 @@ import { JSDOM } from 'jsdom';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const wdMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'tunnel-watchdog.mjs')).href);
 const rpcMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'settings-rpc.mjs')).href);
-const remViewMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'remote-view.mjs')).href);
+const remViewMod = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'remote-view.mjs')).href);
 const gwConfigMod = await import(pathToFileURL(path.join(REPO, 'remote', 'gateway', 'config.mjs')).href);
 
 function makePlist({ label, args = [], extraXml = '' }) {

@@ -124,7 +124,7 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
   const convDir = path.join(tmpRoot, 'conversations'), bootToken = 'phase2-boot-token-0123456789abcd';
   const bridgeMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs')).href);
   const { attachedTargets } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'env.mjs')).href);
-  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'remote-tap.mjs')).href);
+  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'remote-tap.mjs')).href);
   const prevTargets = Array.from(attachedTargets.entries()), openSockets = []; let gw = null; const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://127.0.0.1:60000/c/dddddddd-dddd-4ddd-8ddd-ddddddddddd4' });
   const keys = ['window', 'document'], prevGlobals = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); let tap = null;

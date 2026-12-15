@@ -49,8 +49,8 @@ function makePlannerToolPayloadBlob(name, argsObj) {
 
 test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and stepPlanDockEnabled', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
-  const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-  const { renderL2Stream } = await import('../../studio/modules/settings/views.mjs');
+  const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+  const { renderL2Stream } = await import('../../desktop/modules/settings/views.mjs');
   assert.equal(DEFAULT_STUDIO_PREFS.collapseToolDetails, true);
   assert.equal(DEFAULT_STUDIO_PREFS.stepPlanDockEnabled, true);
   const offPrefs = sanitizeStudioPrefs({ collapseToolDetails: false, stepPlanDockEnabled: false });
@@ -68,7 +68,7 @@ test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and
 });
 
 test('step-stream auto-collapses running tool-group-collapsible without ghost flash while honoring user clicks & WAITING approvals', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="antigravity.agentSidePanelInputBox"></div> <div data-testid="agent-response"> <div class="relative" id="tg-wrap">
     <button type="button" id="tg-btn" data-testid="tool-group-collapsible" aria-expanded="true">正在运行检查</button> <div id="tg-panel"><div>tool step 1</div></div> </div> </div>
     </body></html>`, { url: 'http://127.0.0.1/' });
@@ -173,7 +173,7 @@ test('parseConversationMetrics extracts latestStepPlan from SQLite (step_type 13
 });
 
 test('step-plan-bar deduplicates inline step-plan, docks as single-line monochrome top-eave drawer, toggles, dismisses, and isolates per conversation', async t => {
-  const { STEP_PLAN_BAR_ID, buildStepPlanSummary, createStepPlanBarRuntime } = await import('../../studio/modules/step-plan-bar.mjs');
+  const { STEP_PLAN_BAR_ID, buildStepPlanSummary, createStepPlanBarRuntime } = await import('../../desktop/modules/step-plan-bar.mjs');
   assert.equal(buildStepPlanSummary({ stepIdx: 5, items: [{ title: 'Done step', status: 'done' }], hasLaterUserTurn: true }), null);
   const cid1 = '11111111-aaaa-4111-8111-111111111111'; const cid2 = '22222222-bbbb-4222-8222-222222222222';
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh"><body> <div data-testid="conversation-view"> <div data-testid="autoscroll-viewport">

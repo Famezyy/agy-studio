@@ -17,9 +17,9 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(TEST_DIR, '..', '..');
 const workerMod = await import('../../core/daemon/services/update-worker.mjs');
 const serviceMod = await import('../../core/daemon/services/update-service.mjs');
-const updateViewMod = await import('../../studio/modules/settings/update-view.mjs');
-const updateEventsMod = await import('../../studio/modules/settings/update-events.mjs');
-const viewsMod = await import('../../studio/modules/settings/views.mjs');
+const updateViewMod = await import('../../desktop/modules/settings/update-view.mjs');
+const updateEventsMod = await import('../../desktop/modules/settings/update-events.mjs');
+const viewsMod = await import('../../desktop/modules/settings/views.mjs');
 const { createTarGzArchive, extractTarGzArchive } = await import('../../studio/tar-gz.mjs');
 function execTarCompat(bin, args, opts) {
   if (process.platform === 'win32' && bin === 'tar' && args?.[0] === '-xzf' && args?.[2] === '-C') { extractTarGzArchive(args[1], args[3]); return ''; }

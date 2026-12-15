@@ -118,7 +118,7 @@ test('selectBuildTargets and parseCliArgs handle Windows backslashes and selecti
   assert.deepEqual(selectBuildTargets(['test\\unit\\foo.test.mjs']), []);
   assert.deepEqual(selectBuildTargets(['remote\\pwa\\src\\app.mjs']), ['build:remote']);
   assert.deepEqual(selectBuildTargets(['studio/plugin/maga-codex/hooks.json']), ['build:hooks']);
-  assert.deepEqual(selectBuildTargets(['user/src/entry.mjs']), ['build:user']);
+  assert.deepEqual(selectBuildTargets(['desktop/entry.mjs']), ['build:user']);
 
   const parsed = parseCliArgs(['--changed', '--base', 'origin/main', '--files', 'a.mjs, b.mjs', '--dry-run', '--json', '--skip-build']);
   assert.deepEqual(parsed, {
@@ -134,9 +134,9 @@ test('selectBuildTargets and parseCliArgs handle Windows backslashes and selecti
   // Missing gitignored build outputs are auto-scheduled on fresh checkouts/CI runners
   const freshRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tr-fresh-')));
   try {
-    fs.mkdirSync(path.join(freshRoot, 'user', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(freshRoot, 'desktop'), { recursive: true });
     fs.mkdirSync(path.join(freshRoot, 'remote', 'pwa', 'src'), { recursive: true });
-    fs.writeFileSync(path.join(freshRoot, 'user', 'src', 'entry.mjs'), '', 'utf8');
+    fs.writeFileSync(path.join(freshRoot, 'desktop', 'entry.mjs'), '', 'utf8');
     fs.writeFileSync(path.join(freshRoot, 'remote', 'pwa', 'src', 'app.mjs'), '', 'utf8');
     assert.deepEqual(selectBuildTargets(['test/unit/ui.test.mjs'], { repoRoot: freshRoot }), ['build:user', 'build:remote']);
   } finally {

@@ -12,7 +12,7 @@ import { readConversationSnapshotFromDisk } from '../../core/daemon/remote/disk-
 import { filterSummariesDeltaForWatcher, inflateWsPayload, seedWatcherConvoSigs } from '../../remote/gateway/ws-codec.mjs';
 import { createWsServer } from '../../remote/gateway/ws-server.mjs';
 import { buildTimelineLoadingSkeleton, hasBackgroundTasks, mergeSummariesDelta, reconcilePreservedOlderSteps } from '../../remote/pwa/src/ui-helpers.mjs';
-import { computeSummarySig } from '../../user/src/modules/remote-tap-helpers.mjs';
+import { computeSummarySig } from '../../desktop/modules/remote-tap-helpers.mjs';
 import { waitFor } from '../helpers/wait.mjs';
 import { mountTimeline, query, queryAll, TestSocket } from '../helpers/dom.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
@@ -96,7 +96,7 @@ async function createMemoryWsSession(wsServer, { deflate = false } = {}) {
   };
 }
 
-const tapMod = await import('../../user/src/modules/remote-tap.mjs');
+const tapMod = await import('../../desktop/modules/remote-tap.mjs');
 
 const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
 

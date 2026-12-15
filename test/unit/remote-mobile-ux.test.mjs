@@ -77,7 +77,7 @@ test('Timeline view merges tool calls, renders expandable live tasks panel, pres
 });
 
 test('Stop button timing: background-only tasks do not mark foreground turn active', async () => {
-  const tapHelpers = await import('../../user/src/modules/remote-tap-helpers.mjs'); const uiHelpers = await import('../../remote/pwa/src/ui-helpers.mjs');
+  const tapHelpers = await import('../../desktop/modules/remote-tap-helpers.mjs'); const uiHelpers = await import('../../remote/pwa/src/ui-helpers.mjs');
   const bgOnly = tapHelpers.normalizeSummaryItem('11111111-1111-4111-8111-111111111111', { summary: 'Bg daemon convo', status: 1, notFullyIdle: true, hasRunningSubagents: true, stepCount: 40 });
   equal(bgOnly.status, 'IDLE'); equal(bgOnly.turnActive, false); equal(bgOnly.backgroundRunning, true);
   equal(uiHelpers.isConversationTurnActive(bgOnly), false); equal(uiHelpers.hasBackgroundTasks(bgOnly), true);

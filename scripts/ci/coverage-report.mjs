@@ -16,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = fs.realpathSync.native(path.resolve(path.dirname(__filename), '..', '..'));
 
 export function collectLineCoverageFromDir({ covDir, repoRoot = REPO_ROOT }) {
-  const trackedSrc = execFileSync('git', ['-C', repoRoot, 'ls-files', 'core', 'studio', 'user/src', 'remote'], {
+  const trackedSrc = execFileSync('git', ['-C', repoRoot, 'ls-files', '--cached', '--others', '--exclude-standard', 'core', 'studio', 'desktop', 'remote'], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   })

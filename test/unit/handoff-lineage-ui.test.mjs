@@ -14,7 +14,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 test('setComposerText handles 40 KB multi-line prompt injection without truncation', async () => {
   const { JSDOM } = await import('jsdom');
   const { createInlineUndoModule } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'user', 'src', 'modules', 'inline-undo.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'inline-undo.mjs')).href
   );
   const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>');
   const prevDoc = globalThis.document;
@@ -72,10 +72,10 @@ test('setComposerText handles 40 KB multi-line prompt injection without truncati
 test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/handed_off, dismiss, direct handoff & async rename', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
   );
   const { createAutonomyPillRuntime } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'autonomy-pill.mjs')).href
   );
 
   const dom = new JSDOM(
@@ -248,7 +248,7 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
 test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff with active cid', async () => {
   const { JSDOM } = await import('jsdom');
   const { createQuotaPopoverController } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'user', 'src', 'modules', 'quota-popover.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'quota-popover.mjs')).href
   );
 
   const dom = new JSDOM(
@@ -317,7 +317,7 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff w
 test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversationMemoryEnabled is true, renders #agy-rule-proposal-bar apply/diff/undo chips, and stops when both are off', async (t) => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime, RULE_PROPOSAL_BAR_ID } = await import(
-    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+    pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
   );
   const dom = new JSDOM(
     '<!doctype html><html data-ag-ux-lang="en"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div></div></body></html>',

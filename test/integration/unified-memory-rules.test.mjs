@@ -239,7 +239,7 @@ test('AC5: wt:new creates cross-worktree .agents/{rules,memory} symlinks/junctio
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: mainRepo }); fs.writeFileSync(join(mainRepo, 'README.md'), '# Main Repo\n');
     execFileSync('git', ['add', 'README.md'], { cwd: mainRepo }); execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: mainRepo });
     const mainRulesDir = join(mainRepo, '.agents', 'rules'), mainMemDir = join(mainRepo, '.agents', 'memory'); ensureDir(mainRulesDir); ensureDir(mainMemDir);
-    fs.writeFileSync(join(mainRulesDir, 'ui.md'), '---\ntrigger: glob\nglobs: ["studio/modules/**"]\n---\n- Pure DOM only.\n');
+    fs.writeFileSync(join(mainRulesDir, 'ui.md'), '---\ntrigger: glob\nglobs: ["desktop/modules/**"]\n---\n- Pure DOM only.\n');
     fs.writeFileSync(join(mainMemDir, 'MEMORY.md'), '- [gotchas](.agents/memory/gotchas.md)\n');
     fs.writeFileSync(join(mainMemDir, 'gotchas.md'), '- [2026-12-14] Keep symlinks untracked.\n');
     const created = await createRepoWorktreeAsync(mainRepo, { type: 'feat', slug: 'shared-rule-tree', allowUnregistered: true, convWtDir });

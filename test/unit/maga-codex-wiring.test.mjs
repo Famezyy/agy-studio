@@ -25,11 +25,11 @@ const { readRemoteStudioPrefs } = await import('../../core/daemon/remote/studio-
 const { evaluateQuotaPolicy, isSelfOrHigherModel, loadPrefs, resolveReviewerSpec } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs');
 const { evaluateHookEvent, evaluatePreflight } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../../core/daemon/services/opus-gate-service.mjs');
-const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../../studio/modules/settings/events.mjs');
-const { renderL1, renderL2Models, renderL3Codex, renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
-const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import('../../studio/modules/opus-gate-pill.mjs');
-const { createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../studio/modules/autonomy-pill.mjs');
+const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../../desktop/modules/settings/events.mjs');
+const { renderL1, renderL2Models, renderL3Codex, renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
+const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import('../../desktop/modules/opus-gate-pill.mjs');
+const { createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../desktop/modules/autonomy-pill.mjs');
 
 function makeTempWorkspace(t, prefix = 'codex-wiring-') {
   const root = makeTempDir(prefix, t); const stateDir = path.join(root, 'state'); const pluginsDir = path.join(root, 'plugins'); const srcPluginDir = path.join(root, 'src-maga-codex');

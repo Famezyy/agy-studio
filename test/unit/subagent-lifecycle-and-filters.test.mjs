@@ -11,19 +11,19 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { makeTempDir } from '../helpers/tmp.mjs';
 import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
-import { createMagaKernel } from '../../studio/core/kernel.mjs';
+import { createMagaKernel } from '../../desktop/core/kernel.mjs';
 import { resetBackgroundTaskStatusCache } from '../../core/daemon/services/bg-task-status.mjs';
 import { buildDecisionInbox } from '../../core/daemon/services/inbox-service.mjs';
 import { getOpusGateStatus, isSubagentConversationFromDb } from '../../core/daemon/services/opus-gate-service.mjs';
 import { DEFAULT_LLM_SILENT_MS, INTER_STEP_GRACE_MS, SILENT_CACHE_TTL_MS, collectSubagentMetrics, resetSubagentMetricsCache } from '../../core/daemon/services/subagent-metrics.mjs';
-import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
-import { buildSubagentMenu, renderSubSpeedPill, renderSubTaskPill } from '../../studio/modules/subagent/pills.mjs';
-import { collectEnrichedChildren, resetReduxStoreCache, computeLiveTaskState, createSubagentLifecycleStore, getSubagentDisplayMeta, isSubagentChildActive } from '../../studio/modules/subagent/state.mjs';
+import { createSubagentFooterRuntime } from '../../desktop/modules/subagent-footer.mjs';
+import { buildSubagentMenu, renderSubSpeedPill, renderSubTaskPill } from '../../desktop/modules/subagent/pills.mjs';
+import { collectEnrichedChildren, resetReduxStoreCache, computeLiveTaskState, createSubagentLifecycleStore, getSubagentDisplayMeta, isSubagentChildActive } from '../../desktop/modules/subagent/state.mjs';
 import { evaluateHookEvent as evaluateAnchorHookEvent, evaluateLocksPreToolUse } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { evaluateHookEvent, resolveChildContext, evaluatePreflight, isChildConversation as isGateChild } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { loadPrefs } from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
-import { createStepStreamModule } from '../../user/src/modules/step-stream.mjs';
+import { createStepStreamModule } from '../../desktop/modules/step-stream.mjs';
 
 function makeTempDirs(prefix = 'maga-fleet-', t = null) {
   const root = makeTempDir(prefix, t); const stateDir = path.join(root, 'state'); const pluginsDir = path.join(root, 'plugins');

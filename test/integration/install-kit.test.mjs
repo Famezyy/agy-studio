@@ -337,7 +337,7 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
 });
 
 test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async (t) => {
-  const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
+  const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
   const hostState = { verboseConversationSteps: true, orchestratorModel: 9999 }, calls = [];
   const fakePrefStore = { getState: () => ({ getPrefValue: (k) => hostState[k], setPrefValue: async (k, v) => { hostState[k] = v; calls.push([k, v]); } }) };
   const fakeEl = { __reactFiber$seed: { return: null, dependencies: { firstContext: { memoizedValue: fakePrefStore, next: null } } } };
@@ -809,8 +809,8 @@ test('direct install.mjs deploys full Studio JS+CSS, sync-upgrade --overwrite-lo
 });
 
 test('config CLI writes only studio-prefs.json, fresh boot ignores browser caches and purge clears them', async () => {
-  const { createCustomRuntime } = await import('../../user/src/core/runtime-ctx.mjs');
-  const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
+  const { createCustomRuntime } = await import('../../desktop/core/runtime-ctx.mjs');
+  const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
   const h = makeSandboxHome();
   try {
     ensureDir(h.userDir);

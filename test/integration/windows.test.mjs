@@ -900,7 +900,7 @@ test('shell-parser resolveDirectoryChange handles cd /d, Set-Location -Path, sl 
 
 test('projects chrome-geometry pure helpers distinguish Windows top menu bar and track sliver vs macOS layout', async () => {
   const { isTopMenuBarRect, isTopMenuBarAnchorRect, computeProjectsOverlayMetrics } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'chrome-geometry.mjs')).href
+    pathToFileURL(path.join(REPO, 'desktop', 'modules', 'projects', 'chrome-geometry.mjs')).href
   );
 
   // Win32 full-width top menu bar (.bg-sidebar) vs left sidebar
@@ -1023,10 +1023,10 @@ function buildDomFromChromeFixture(fixture, { JSDOM, includeAnchors = true, trac
 test('dual-OS Chrome DOM geometry fixtures pass privacy hygiene and end-to-end JSDOM layout regression checks', async () => {
   const { JSDOM } = await import('jsdom');
   const geom = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'chrome-geometry.mjs')).href
+    pathToFileURL(path.join(REPO, 'desktop', 'modules', 'projects', 'chrome-geometry.mjs')).href
   );
   const { computeSettingsDrawerTopInset } = await import(
-    pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'constants.mjs')).href
+    pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'constants.mjs')).href
   );
 
   const darwinPath = path.join(REPO, 'test', 'fixtures', 'darwin', 'chrome-layout.json');
@@ -1270,7 +1270,7 @@ test('copyPathRecursiveSync copies nested non-ASCII/space dirs, honors force/fil
   }
 
   // Static repo-wide guard: zero fs.cpSync / cpSync / fs.promises.cp in production modules
-  const tracked = execFileSync('git', ['-C', REPO, 'ls-files'], { encoding: 'utf8' })
+  const tracked = execFileSync('git', ['-C', REPO, 'ls-files', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' })
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((rel) => rel && !rel.startsWith('test/') && /\.(?:mjs|js|cjs)$/.test(rel) && fs.existsSync(path.join(REPO, rel)));
@@ -1561,7 +1561,7 @@ test('studio/tar-gz.mjs pure-Node ustar+PAX round-trips under non-ASCII paths an
 
 test('Windows perf lite mode keeps visible sidebar status icons animating while stopping motion-off, hidden containers, outer halos, and win32 backdrop blurs', async () => {
   const { JSDOM } = await import('jsdom');
-  const entrySrc = fs.readFileSync(path.join(REPO, 'studio', 'entry.mjs'), 'utf8');
+  const entrySrc = fs.readFileSync(path.join(REPO, 'desktop', 'entry.mjs'), 'utf8');
   const sidebarProjCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
   const sidebarRecentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
   const pickersTasksCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-pickers-tasks.css'), 'utf8');
@@ -1619,7 +1619,7 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
 
 test('syncWinTopBarCssVar avoids redundant style mutations when value is unchanged', async () => {
   const { syncWinTopBarCssVar } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'chrome-geometry.mjs')).href
+    pathToFileURL(path.join(REPO, 'desktop', 'modules', 'projects', 'chrome-geometry.mjs')).href
   );
   let setCalls = 0;
   let removeCalls = 0;
@@ -1653,7 +1653,7 @@ test('syncWinTopBarCssVar avoids redundant style mutations when value is unchang
 
 test('native-store decodeFileUriToPath memoizes and collectNativeProjects matches single-pass index across Windows & POSIX paths', async () => {
   const { createProjectNativeStore } = await import(
-    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'native-store.mjs')).href
+    pathToFileURL(path.join(REPO, 'desktop', 'modules', 'projects', 'native-store.mjs')).href
   );
   const storeState = {
     sidebarProjects: {

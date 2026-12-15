@@ -17,11 +17,11 @@ import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/h
 import { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel as daemonNormalizeReviewerModel, resolveCheckpointReviewer as daemonResolveCheckpointReviewer } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOpusGateBanner, buildOpusReviewPrompt, isReviewPoolBlocked, resolveConcreteReviewModel } from '../../remote/pwa/src/studio-panel.mjs';
-import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy/viewmodel.mjs';
+import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
 import * as quotaProbe from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel, resolveCheckpointReviewer as hookResolveCheckpointReviewer, resolveCheckpointReviewer } from '../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs';
 import { createOpusGateActions } from '../../remote/pwa/src/mobile-sheets.mjs';
-import { REVIEWER_META as DESKTOP_REVIEWER_META, computeReviewerPoolState, normalizeConcreteReviewerModel as desktopNormalizeConcreteReviewerModel, normalizeReviewerModel as desktopNormalizeReviewerModel, resolveAlternateReviewerModel, resolveProposalReviewerModel } from '../../studio/modules/opus-gate-pill.mjs';
+import { REVIEWER_META as DESKTOP_REVIEWER_META, computeReviewerPoolState, normalizeConcreteReviewerModel as desktopNormalizeConcreteReviewerModel, normalizeReviewerModel as desktopNormalizeReviewerModel, resolveAlternateReviewerModel, resolveProposalReviewerModel } from '../../desktop/modules/opus-gate-pill.mjs';
 import { writeFakeCodexBin } from '../helpers/codex-fake.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 import { git as fixtureGit, createLinkedWorktreeRepo as fixtureWorktree } from '../helpers/git.mjs';
@@ -1153,10 +1153,10 @@ test('detectCodexAuthoredOverlap matches exact/dir-prefix paths, enforces TTL/wo
     const stateDir2 = join(tmp, 'state2'); ensureDir(stateDir2);
     fs.writeFileSync(join(stateDir2, 'codex-telemetry.jsonl'), `${[{ ts: '2026-12-13T05:00:00.000Z', kind: 'exec', job_id: 'stale', ok: true, cwd: wtA, owned_files: ['a.mjs'],
       changed_files: ['a.mjs'] }, { ts: '2026-12-13T11:50:00.000Z', kind: 'exec', job_id: 'fail0', ok: false, cwd: wtA, changed_files_count: 0, owned_files: ['b.mjs'],
-      changed_files: [] }, { ts: '2026-12-13T11:55:00.000Z', kind: 'exec', job_id: 'win', ok: true, cwd: 'C:\\Repo\\Wt', changed_files_count: 1, owned_files: ['Studio\\Core\\'],
-      changed_files: ['Studio\\Core\\Auth.mjs'] }].map((e) => JSON.stringify(e)).join('\n')}\n`);
+      changed_files: [] }, { ts: '2026-12-13T11:55:00.000Z', kind: 'exec', job_id: 'win', ok: true, cwd: 'C:\\Repo\\Wt', changed_files_count: 1, owned_files: ['Desktop\\Core\\'],
+      changed_files: ['Desktop\\Core\\Auth.mjs'] }].map((e) => JSON.stringify(e)).join('\n')}\n`);
     equal(detectCodexAuthoredOverlap({ stateDir: stateDir2, gitRoot: wtA, changedRelPaths: ['a.mjs', 'b.mjs'], now }).matched, false);
-    const winHit = detectCodexAuthoredOverlap({ stateDir: stateDir2, gitRoot: 'c:\\repo\\wt\\', changedRelPaths: ['studio/core/auth.mjs'], now, platform: 'win32' });
+    const winHit = detectCodexAuthoredOverlap({ stateDir: stateDir2, gitRoot: 'c:\\repo\\wt\\', changedRelPaths: ['desktop/core/auth.mjs'], now, platform: 'win32' });
     expectFields(winHit, { matched: true, jobIds: ['win'] });
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

@@ -18,9 +18,9 @@ import {
   desktopRpc,
   getRpcTimeoutMs,
 } from '../../studio/shared/rpc-client.mjs';
-import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
-import { renderL2Models, renderL3ModelsTheme } from '../../studio/modules/settings/views.mjs';
-import { createCustomRuntime } from '../../user/src/core/runtime-ctx.mjs';
+import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
+import { renderL2Models, renderL3ModelsTheme } from '../../desktop/modules/settings/views.mjs';
+import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -301,7 +301,7 @@ test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestra
         assert.equal(studioPrefs.get().motionLevel, 'off');
 
         // 4. autonomy-pill.mjs has zero effortMotion references
-        const autonomySrc = fs.readFileSync(path.join(REPO, 'studio', 'modules', 'autonomy-pill.mjs'), 'utf8');
+        const autonomySrc = fs.readFileSync(path.join(REPO, 'desktop', 'modules', 'autonomy-pill.mjs'), 'utf8');
         assert.equal(/\beffortMotion\b/.test(autonomySrc), false);
       } finally {
         studioPrefs.dispose();

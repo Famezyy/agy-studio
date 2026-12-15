@@ -19,7 +19,7 @@ const HERMETIC_STATE = fixtureDir('maga-auto-compact-test-');
 process.env.ANTI_CLAUDE_STATE_DIR = HERMETIC_STATE;
 process.on('exit', () => { try { fs.rmSync(HERMETIC_STATE, { recursive: true, force: true }); } catch {} });
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
-const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
+const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
 const { AUTO_COMPACT_REQUEST_TTL_MS, AUTO_COMPACT_LEASE_TTL_MS, AUTO_COMPACT_SETTLE_GRACE_MS, AUTO_COMPACT_VERIFY_TIMEOUT_MS, AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS,
   syncAutoCompactPlugin, isAutoCompactPluginInstalled, extractHookNodeBin, getAutoCompactStatus, claimAutoCompactRequest, commitAutoCompactRequest,
   releaseAutoCompactRequest, dismissAutoCompactRequest, writeAutoCompactRequest, readAutoCompactRequest, withRequestLock, verifyInstalledHookNodeRuntime,
@@ -28,11 +28,11 @@ const { AUTO_COMPACT_REQUEST_TTL_MS, AUTO_COMPACT_LEASE_TTL_MS, AUTO_COMPACT_SET
 const { AUTO_COMPACT_FG_FALLBACK_MS, createAutoCompactRunner, sweepAutoCompactRequests } = await import('../../core/daemon/services/auto-compact-runner.mjs');
 const { attachedTargets } = await import('../../core/daemon/env.mjs');
 const { inspectCascadeHostPresence } = await import('../../core/daemon/host-tap.mjs');
-const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs');
+const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
 const { estimateCronIntervalSec, estimateNextCronRemainingSec, parseScheduleStepPayload, readConversationContextSnapshot, evaluateCompactHookEvent,
   requestAutoCompact, clearCompactState } = await import('../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs');
-const { createAutoCompactRuntime } = await import('../../studio/modules/auto-compact.mjs');
-const { createAutonomyPillRuntime } = await import('../../studio/modules/autonomy-pill.mjs');
+const { createAutoCompactRuntime } = await import('../../desktop/modules/auto-compact.mjs');
+const { createAutonomyPillRuntime } = await import('../../desktop/modules/autonomy-pill.mjs');
 const { buildStudioBundle, buildUserCustomJs } = await import('../../studio/build.mjs');
 const pbVarint = (field, value) => encodeField(field, 0, value);
 function encodeScheduleStepPayload(toolName, argsObj) {

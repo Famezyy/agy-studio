@@ -196,7 +196,7 @@ test('deploy-meta provenance, single-desktop deploy guard & standalone studio/wt
 
 test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Sidebar Recents', async () => {
   const { buildUserCustomJs } = await import('../../studio/build.mjs');
-  const { createProjectsModule } = await import('../../user/src/modules/projects/index.mjs');
+  const { createProjectsModule } = await import('../../desktop/modules/projects/index.mjs');
   const built = await buildUserCustomJs({ writeToRepo: false }); ok(built && built.bytes > 0);
   const customCss = readDesktopCssSources();
   const recentBranchCssMatch = customCss.match(/#ag-claude-recent-section\s+\.ag-recent-branch\s*\{[^}]*\}/s);
@@ -506,7 +506,7 @@ test('normalizeNumstatPath preserves directory prefixes and openExternalUrl reje
   const { normalizeNumstatPath } = await import('../../core/daemon/overview-skills.mjs');
   const { openExternalUrl } = await import('../../core/daemon/projects.mjs');
   for (const [input, expected] of [['src/{a.js => b.js}', 'src/b.js'], ['src/{ => sub}/a.js', 'src/sub/a.js'], ['src/{sub => }/a.js', 'src/a.js'], [
-    '{old => new}/index.mjs', 'new/index.mjs'], ['old/x.js => new/x.js', 'new/x.js'], ['studio/core/dom.mjs', 'studio/core/dom.mjs']]) equal(normalizeNumstatPath(
+    '{old => new}/index.mjs', 'new/index.mjs'], ['old/x.js => new/x.js', 'new/x.js'], ['desktop/core/dom.mjs', 'desktop/core/dom.mjs']]) equal(normalizeNumstatPath(
     input), expected);
   equal(openExternalUrl('javascript:alert(1)').ok, false); equal(openExternalUrl('file:///etc/passwd').ok, false);
   equal(openExternalUrl('http:///missing-host').ok, false); equal(openExternalUrl('').ok, false);
