@@ -71,19 +71,11 @@ export function getUserFontsDir() {
 }
 
 export function readTextSafe(p) {
-  try {
-    return fs.readFileSync(p, 'utf8');
-  } catch {
-    return null;
-  }
+  try { return fs.readFileSync(p, 'utf8'); } catch { return null; }
 }
 
 export function readJsonSafe(p, fallback = null) {
-  try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch {
-    return arguments.length >= 2 ? fallback : null;
-  }
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return arguments.length >= 2 ? fallback : null; }
 }
 
 export function readProcessCommandLineSync(pid) {
@@ -107,9 +99,7 @@ export function readProcessCommandLineSync(pid) {
   }
   try {
     return execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-      timeout: 1500,
-      stdio: ['ignore', 'pipe', 'ignore']
+      encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
     return '';
@@ -124,11 +114,7 @@ export function isMatchingDaemonPid(
 ) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0 || num === process.pid) return false;
-  try {
-    killProbe(num, 0);
-  } catch {
-    return false;
-  }
+  try { killProbe(num, 0); } catch { return false; }
   const cmd = String(commandReader(num) || '');
   return Boolean(cmd && pattern.test(cmd));
 }
@@ -137,11 +123,7 @@ export function resolveAtomicWriteTarget(p) {
   try {
     const lst = fs.lstatSync(p);
     if (lst.isSymbolicLink()) {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return path.resolve(path.dirname(p), fs.readlinkSync(p));
-      }
+      try { return fs.realpathSync(p); } catch { return path.resolve(path.dirname(p), fs.readlinkSync(p)); }
     }
   } catch {}
   return p;
@@ -159,33 +141,23 @@ export function writeFileAtomic(p, content) {
   try {
     fs.writeFileSync(tmp, content, prevMode !== null ? { encoding: 'utf8', mode: prevMode } : 'utf8');
     if (prevMode !== null) {
-      try {
-        fs.chmodSync(tmp, prevMode);
-      } catch {}
+      try { fs.chmodSync(tmp, prevMode); } catch {}
     }
     renameWithWinRetry(tmp, target);
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }
 }
 
-export function writeJsonAtomic(p, obj) {
-  writeFileAtomic(p, `${JSON.stringify(obj, null, 2)}\n`);
-}
+export function writeJsonAtomic(p, obj) { writeFileAtomic(p, `${JSON.stringify(obj, null, 2)}\n`); }
 
 export function sha256Text(t) {
   return t === null || t === undefined ? '' : crypto.createHash('sha256').update(t).digest('hex');
 }
 
 export function sha256File(p) {
-  try {
-    return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  } catch {
-    return '';
-  }
+  try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; }
 }
 
 export function xmlEscape(s) {
@@ -195,8 +167,7 @@ export function xmlEscape(s) {
 export function appendSyncLog(msg) {
   try {
     fs.mkdirSync(STATE_DIR, { recursive: true });
-    const line = `[${new Date().toISOString()}] ${msg}`;
-    const prev = readTextSafe(SYNC_LOG_FILE);
+    const line = `[${new Date().toISOString()}] ${msg}`, prev = readTextSafe(SYNC_LOG_FILE);
     const lines = prev ? prev.trim().split('\n').slice(-199) : [];
     lines.push(line);
     writeFileAtomic(SYNC_LOG_FILE, `${lines.join('\n')}\n`);
@@ -205,9 +176,7 @@ export function appendSyncLog(msg) {
 
 export function removeDirIfEmpty(dirPath) {
   try {
-    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
-      fs.rmdirSync(dirPath);
-    }
+    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) fs.rmdirSync(dirPath);
   } catch {}
 }
 
@@ -221,37 +190,28 @@ export function sleepSync(ms) {
   }
 }
 
-export function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
+export function isPlainObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 
 export function deepEqual(a, b) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
+  const ka = Object.keys(a), kb = Object.keys(b);
   if (ka.length !== kb.length) return false;
   return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
 }
 
-export function clone(v) {
-  return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
-}
+export function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
 
 /** Prefer a version-independent node path so `brew upgrade node` does not break LaunchAgents or plugin hooks. */
 export function stableNodePath(
   execPath = process.execPath,
   { platform = process.platform, fsImpl = fs } = {}
 ) {
-  if (platform === 'win32') {
-    return stableWinNodePath(execPath);
-  }
+  if (platform === 'win32') return stableWinNodePath(execPath);
   const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
   let realExec = execPath;
-  try {
-    realExec = fsImpl.realpathSync(execPath);
-  } catch {}
+  try { realExec = fsImpl.realpathSync(execPath); } catch {}
   for (const c of candidates) {
     try {
       if (fsImpl.realpathSync(c) === realExec) return c;

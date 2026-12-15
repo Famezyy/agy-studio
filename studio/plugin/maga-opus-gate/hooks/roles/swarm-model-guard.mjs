@@ -2,9 +2,7 @@ const SWARM_NAME_MODEL_FAMILY_RE = /^(?:review-)?(opus|carbon)(?!-gate\b)(?:$|[-
 const SWARM_BRIEF_MODEL_FAMILY_RE =
   /(?:^|\n)\s*(?:role|persona|reviewer|身份|角色)?\s*[:：]?\s*(?:(?:你是\s*|you\s+are\s+)\*{0,2}(claude\s*opus|gemini\s*4\s*carbon)|[^\n.]{0,40}\(\s*`?(claude-opus-\d|gemini-4-carbon)[^)\n]*`?\s*\))/im;
 
-function normalizeSwarmModelToken(raw) {
-  return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+function normalizeSwarmModelToken(raw) { return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
 
 function detectSwarmModelFamily(norm) {
   if (!norm) return '';
@@ -25,8 +23,7 @@ export function evaluateSwarmModelDecl(args = {}, { parentModelName = '', fleetA
   // Allow explicit non-empty model switches via `action: 'model'` (e.g. quota-exhaustion fallback).
   if (action === 'model' && String(safeArgs.model || '').trim()) return { decision: 'allow' };
 
-  const name = String(safeArgs.name || '').trim();
-  const nameMatch = SWARM_NAME_MODEL_FAMILY_RE.exec(name);
+  const name = String(safeArgs.name || '').trim(), nameMatch = SWARM_NAME_MODEL_FAMILY_RE.exec(name);
   let expected = nameMatch ? nameMatch[1].toLowerCase() : '';
   if (!expected) {
     const briefHead = String(safeArgs.brief || '').slice(0, 250);
@@ -38,8 +35,7 @@ export function evaluateSwarmModelDecl(args = {}, { parentModelName = '', fleetA
   }
   if (!expected) {
     if (
-      action === 'add' &&
-      !String(safeArgs.model || '').trim() &&
+      action === 'add' && !String(safeArgs.model || '').trim() &&
       (fleetActive || /carbon|opus/i.test(String(parentModelName || '')))
     ) {
       const defaultModel = /^(?:verifier|audit|auditor|checker)(?:$|[-_\d])/i.test(name)
@@ -92,8 +88,7 @@ function extractSwarmOutputModel(payload) {
 }
 
 function inspectSwarmAddModelMismatch(payload, args) {
-  const reqNorm = normalizeSwarmModelToken(args?.model);
-  const reqFamily = detectSwarmModelFamily(reqNorm);
+  const reqNorm = normalizeSwarmModelToken(args?.model), reqFamily = detectSwarmModelFamily(reqNorm);
   if (!reqFamily) return null;
   const actualModel = extractSwarmOutputModel(payload);
   if (!actualModel) return null;

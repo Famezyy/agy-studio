@@ -11,57 +11,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  evaluateRepoAccess,
-  evaluateWorktreeIsolation,
-  isCodexExecEnabled,
-  isProtectedPath,
-  readCodexConfig,
-  redactMaskedOutput,
-  resolvePolicyPaths,
-  validateOwnedFiles,
+  evaluateRepoAccess, evaluateWorktreeIsolation, isCodexExecEnabled, isProtectedPath, readCodexConfig,
+  redactMaskedOutput, resolvePolicyPaths, validateOwnedFiles,
 } from './codex-policy.mjs';
 import {
-  ACTIVE_JOBS,
-  DEFAULT_MODEL,
-  DEFAULT_REASONING_EFFORT,
-  MAX_CONCURRENT_JOBS,
-  PROVIDER_ID_RE,
-  VALID_EFFORTS,
-  appendTelemetryReceipt,
-  collectGitStat,
-  consumeJsonlEvent,
-  createJsonlAccumulator,
-  estimateCodexCostUsd,
-  finalizeJsonlAccumulator,
-  isPreSubmissionIncompatible,
-  probeCodexBinary,
-  reconcileObservedCommands,
-  recordActivePid,
-  registerLiveControlJob,
-  removeActivePid,
-  resolveCodexSpawnSpec,
-  resolveEffectiveTimeoutMs,
-  resolveSharedCodexRuntime,
-  runWarmCodexTurn,
-  sanitizeEffortToken,
-  shouldUseWarmAppServer,
-  triggerJobKill,
-  unregisterLiveControlJob,
-  validateModelId,
+  ACTIVE_JOBS, DEFAULT_MODEL, DEFAULT_REASONING_EFFORT, MAX_CONCURRENT_JOBS, PROVIDER_ID_RE, VALID_EFFORTS,
+  appendTelemetryReceipt, collectGitStat, estimateCodexCostUsd, isPreSubmissionIncompatible,
+  parseAndValidateWarmText, readAndValidateOutputFile,
+  probeCodexBinary, reconcileObservedCommands, runFallbackProcess, registerLiveControlJob, removeActivePid,
+  resolveCodexSpawnSpec, resolveEffectiveTimeoutMs, resolveSharedCodexRuntime, runWarmCodexTurn,
+  sanitizeEffortToken, shouldUseWarmAppServer, unregisterLiveControlJob, validateModelId,
 } from './codex-runner.mjs';
 import { acquireWorktreeLease } from './core.gen.mjs';
 
 import {
-  MAX_INLINE_REVIEW_CHARS,
-  buildCodexExitFailure,
-  trimFieldText,
-  writeRedactedReport,
+  MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, trimFieldText, writeRedactedReport,
 } from './codex-review-output.mjs';
 import {
-  SESSION_ID_RE,
-  recordCodexSessionBinding,
-  touchCodexSessionBinding,
-  verifyCodexSessionBinding,
+  SESSION_ID_RE, recordCodexSessionBinding, touchCodexSessionBinding, verifyCodexSessionBinding,
 } from './codex-sessions.mjs';
 
 export { SESSION_ID_RE };
@@ -101,8 +68,7 @@ export function validateExecPayload(payload) {
   return {
     valid: true,
     value: {
-      status: payload.status,
-      summary: payload.summary.trim(),
+      status: payload.status, summary: payload.summary.trim(),
       files_modified: payload.files_modified.map((s) => s.trim()).filter(Boolean),
       commands_run: payload.commands_run.map((s) => s.trim()).filter(Boolean),
       verification: payload.verification.trim(),
@@ -115,13 +81,11 @@ export function validateExecPayload(payload) {
 export function parsePorcelainZ(stdout) {
   const raw = String(stdout || '');
   if (!raw) return [];
-  const tokens = raw.split('\0');
-  const entries = [];
+  const tokens = raw.split('\0'), entries = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const rec = tokens[i];
     if (!rec || rec.length < 4) continue;
-    const status = rec.slice(0, 2);
-    const filePath = normRelPath(rec.slice(3));
+    const status = rec.slice(0, 2), filePath = normRelPath(rec.slice(3));
     if (!filePath) continue;
     const hasRenameOrCopy = status[0] === 'R' || status[0] === 'C' || status[1] === 'R' || status[1] === 'C';
     if (hasRenameOrCopy && i + 1 < tokens.length) {
@@ -138,8 +102,7 @@ export function parsePorcelainZ(stdout) {
 function fingerprintWorktreeFile(worktreeRoot, relPath, fsMod) {
   if (!worktreeRoot || !relPath || typeof fsMod?.lstatSync !== 'function') return null;
   try {
-    const abs = path.join(worktreeRoot, relPath);
-    const st = fsMod.lstatSync(abs);
+    const abs = path.join(worktreeRoot, relPath), st = fsMod.lstatSync(abs);
     if (st.isSymbolicLink()) return `SYM:${typeof fsMod.readlinkSync === 'function' ? fsMod.readlinkSync(abs) : ''}`;
     if (st.isDirectory()) return 'DIR';
     if (st.isFile() && st.size <= 2 * 1024 * 1024 && typeof fsMod.readFileSync === 'function') {
@@ -168,8 +131,7 @@ function buildSnapshotMap(worktreeRoot, entries, fsMod) {
   for (const ent of entries) {
     const add = (p, statusLabel) => {
       if (!p) return;
-      const prev = map.get(p);
-      const fp = fingerprintWorktreeFile(worktreeRoot, p, fsMod);
+      const prev = map.get(p), fp = fingerprintWorktreeFile(worktreeRoot, p, fsMod);
       if (prev) {
         prev.statuses.push(statusLabel);
         if (fp) prev.fingerprint = fp;
@@ -235,8 +197,7 @@ function snapshotProtectedFiles(worktreeRoot, fsMod) {
 }
 
 function parseIndexStageZ(stdout) {
-  const map = new Map();
-  const raw = String(stdout || '');
+  const map = new Map(), raw = String(stdout || '');
   if (!raw) return map;
   for (const rec of raw.split('\0')) {
     if (!rec) continue;
@@ -271,11 +232,8 @@ export function snapshotWorktreeState(worktreeRoot, { execFileSyncFn = execFileS
   } catch {}
   const entries = parsePorcelainZ(porcelain);
   return {
-    head,
-    entries,
-    byPath: buildSnapshotMap(worktreeRoot, entries, fsUse),
-    indexMap: parseIndexStageZ(stageOut),
-    protectedFiles: snapshotProtectedFiles(worktreeRoot, fsUse),
+    head, entries, byPath: buildSnapshotMap(worktreeRoot, entries, fsUse),
+    indexMap: parseIndexStageZ(stageOut), protectedFiles: snapshotProtectedFiles(worktreeRoot, fsUse),
   };
 }
 
@@ -307,8 +265,7 @@ export function computeWorktreeDelta(preSnap, postSnap, worktreeRoot, { execFile
   diffStringMaps(preSnap?.protectedFiles, postSnap?.protectedFiles, changedSet);
 
   let commitsAdded = 0;
-  const preHead = preSnap?.head || null;
-  const postHead = postSnap?.head || null;
+  const preHead = preSnap?.head || null, postHead = postSnap?.head || null;
   const gitOpts = { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
 
   if (postHead && preHead !== postHead) {
@@ -334,8 +291,7 @@ export function computeWorktreeDelta(preSnap, postSnap, worktreeRoot, { execFile
   }
 
   return {
-    changedFiles: [...changedSet].sort(),
-    commitsAdded,
+    changedFiles: [...changedSet].sort(), commitsAdded,
     gitStat: collectGitStat(worktreeRoot, { execFileSyncFn }),
   };
 }
@@ -354,19 +310,16 @@ export function auditChangedFiles(changedFiles = [], ownedFiles = [], { platform
     });
   };
 
-  const outSet = new Set();
-  const protSet = new Set();
+  const outSet = new Set(), protSet = new Set();
   for (const raw of Array.isArray(changedFiles) ? changedFiles : []) {
     const fileRel = normRelPath(raw);
     if (!fileRel) continue;
     if (isProtectedPath(fileRel)) protSet.add(fileRel);
     if (!isOwned(fileRel)) outSet.add(fileRel);
   }
-  const outOfScopeFiles = [...outSet].sort();
-  const protectedPathViolations = [...protSet].sort();
+  const outOfScopeFiles = [...outSet].sort(), protectedPathViolations = [...protSet].sort();
   return {
-    outOfScopeFiles,
-    protectedPathViolations,
+    outOfScopeFiles, protectedPathViolations,
     scopeClean: outOfScopeFiles.length === 0 && protectedPathViolations.length === 0,
   };
 }
@@ -378,9 +331,7 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     isResume
       ? `You are resuming bounded coding session '${sessionId}' inside an isolated Git worktree.`
       : 'You are executing a bounded coding task inside an isolated Git worktree.',
-    '',
-    'Mandatory Boundaries:',
-    '- Edit/create ONLY files inside the Owned Files Scope below.',
+    '', 'Mandatory Boundaries:', '- Edit/create ONLY files inside the Owned Files Scope below.',
     '- NEVER modify `.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, or `GEMINI.md` (root or nested).',
     '- NEVER run `git push` or `git reset --hard`.',
     scratchDir
@@ -395,12 +346,7 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     '- Keep `summary` to 1-2 plain factual sentences. In `verification`, list exact commands and pass/fail counts, and map each AC to its passing test.',
     `- Limit \`risks_or_notes\` to at most ${MAX_INLINE_NOTES} concrete blockers or pending host-run commands. Label each pending check "Pending host command" and include the exact command for the parent to run.`,
     '- Omit defensive disclaimers, hedging prose and hypothetical caveats.',
-    '',
-    'Owned Files Scope:',
-    ...scopeList,
-    '',
-    'Task Instructions:',
-    cleanPrompt,
+    '', 'Owned Files Scope:', ...scopeList, '', 'Task Instructions:', cleanPrompt,
   ].join('\n');
 }
 
@@ -413,8 +359,7 @@ export function compactExecResult(result, opts = {}) {
   const reportPath = writeRedactedReport(result, opts, 'exec-');
   if (!reportPath) return result;
 
-  const pending = [];
-  const other = [];
+  const pending = [], other = [];
   for (const note of notes) {
     if (PENDING_CHECK_RE.test(note)) pending.push(redactMaskedOutput(note));
     else other.push(note);
@@ -426,13 +371,10 @@ export function compactExecResult(result, opts = {}) {
   }
   const keptOther = other.slice(0, MAX_INLINE_NOTES - pending.length);
   return {
-    ...result,
-    summary: trimFieldText(result.summary, 500),
+    ...result, summary: trimFieldText(result.summary, 500),
     verification: trimFieldText(result.verification, 900),
     risks_or_notes: [...pending, ...keptOther.map((note) => trimFieldText(note))],
-    omitted_notes_count: other.length - keptOther.length,
-    truncated: true,
-    report_path: reportPath,
+    omitted_notes_count: other.length - keptOther.length, truncated: true, report_path: reportPath,
   };
 }
 
@@ -442,27 +384,6 @@ function splitParamsAndOpts(params = {}, opts = {}) {
     if (!TOOL_PARAM_KEYS.has(k) && v !== undefined) paramDeps[k] = v;
   }
   return { ...paramDeps, ...opts };
-}
-
-function readExecOutputFile(outPath, fsMod) {
-  if (!fsMod.existsSync(outPath)) return { ok: false, details: ['Codex exited 0 without writing -o result.json'] };
-  try {
-    const v = validateExecPayload(JSON.parse(fsMod.readFileSync(outPath, 'utf8')));
-    return v.valid ? { ok: true, value: v.value } : { ok: false, details: v.errors };
-  } catch (err) {
-    return { ok: false, details: [`Malformed JSON in result file: ${err?.message || err}`] };
-  }
-}
-
-function parseAndValidateWarmExecText(rawText) {
-  const trimmed = String(rawText || '').trim();
-  if (!trimmed) return { ok: false, details: ['Codex warm turn completed without final JSON output'] };
-  try {
-    const v = validateExecPayload(JSON.parse(trimmed));
-    return v.valid ? { ok: true, value: v.value } : { ok: false, details: v.errors };
-  } catch (err) {
-    return { ok: false, details: [`Malformed JSON in warm turn output: ${err?.message || err}`] };
-  }
 }
 
 const FORBIDDEN_GIT_SUBCOMMANDS = new Set(['commit', 'reset', 'checkout', 'stash', 'push', 'clean']);
@@ -495,8 +416,7 @@ function classifyLiveTouchedPath(rawPath, worktreeRoot, ownedNormalized, platfor
   if (!cleanRel) return null;
   const audited = auditChangedFiles([cleanRel], ownedNormalized, { platform });
   return {
-    path: cleanRel,
-    inScope: audited.outOfScopeFiles.length === 0,
+    path: cleanRel, inScope: audited.outOfScopeFiles.length === 0,
     protectedViolation: audited.protectedPathViolations.length > 0,
   };
 }
@@ -557,14 +477,10 @@ export function isForbiddenExecCommand(rawCommand, { worktreeRoot, scratchDir = 
 }
 
 async function executeCodexWriteJob(mode, params = {}, opts = {}) {
-  const isResume = mode === 'resume';
-  const merged = splitParamsAndOpts(params, opts);
-  const fsMod = merged.fsImpl || merged.fsMod || fs;
-  const spawnFn = merged.spawnFn || spawn;
-  const killFn = merged.killFn || process.kill;
-  const execFn = merged.execFileSyncFn || execFileSync;
-  const nowFn = merged.now || Date.now;
-  const env = merged.env || process.env;
+  const isResume = mode === 'resume', merged = splitParamsAndOpts(params, opts);
+  const fsMod = merged.fsImpl || merged.fsMod || fs, spawnFn = merged.spawnFn || spawn;
+  const killFn = merged.killFn || process.kill, execFn = merged.execFileSyncFn || execFileSync;
+  const nowFn = merged.now || Date.now, env = merged.env || process.env;
   const platform = merged.platform || process.platform;
   // An injected Windows child can run against a POSIX host filesystem.
   // Keep policy, prefs and PID paths native to that filesystem.
@@ -598,9 +514,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
   // Gate 2: Linked-worktree & branch isolation
   const wt = evaluateWorktreeIsolation({ ...merged, cwd: params.cwd, allowNonWorktree: params.allow_non_worktree === true, execFileSyncFn: execFn, fsImpl: fsMod });
-  if (!wt.allowed) {
-    return failGate(wt.code, wt.reason, { worktree_isolation: wt });
-  }
+  if (!wt.allowed) return failGate(wt.code, wt.reason, { worktree_isolation: wt });
 
   // Gate 3: Relay repository allowlist on worktreeRoot AND cwd if distinct
   const accessRoot = evaluateRepoAccess(wt.worktreeRoot, { ...merged, fsMod, execFileSyncFn: execFn });
@@ -629,15 +543,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   // Gate 4.5: Fail-closed server-owned session binding check + same-session serialization
   if (isResume) {
     const bindingCheck = verifyCodexSessionBinding({
-      session_id: sessionId,
-      canonical_cwd: wt.worktreeRoot,
-      mode: 'exec',
-      provider_id: accessRoot.transport?.providerId || '',
-      base_url: accessRoot.transport?.baseUrl || '',
+      session_id: sessionId, canonical_cwd: wt.worktreeRoot, mode: 'exec',
+      provider_id: accessRoot.transport?.providerId || '', base_url: accessRoot.transport?.baseUrl || '',
     }, { ...merged, fsMod, candidateOwnedFiles: ownedCheck.normalized, enforceExecBudget: true });
-    if (!bindingCheck.ok) {
-      return failGate(bindingCheck.code, bindingCheck.message, { session_id: sessionId });
-    }
+    if (!bindingCheck.ok) return failGate(bindingCheck.code, bindingCheck.message, { session_id: sessionId });
     if (activeSessions.has(sessionId)) {
       return failGate('session_busy', `Codex session '${sessionId}' is already active.`, { session_id: sessionId });
     }
@@ -666,8 +575,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const effort = VALID_EFFORTS.has(rawEffort) ? rawEffort : DEFAULT_REASONING_EFFORT;
   const timeoutMs = resolveEffectiveTimeoutMs(params.timeout_sec, merged);
   const jobId = merged.jobId || `cdx-${isResume ? 'res' : 'exec'}-${crypto.randomBytes(5).toString('hex')}`;
-  const startedAt = nowFn();
-  const isEphemeral = !isResume && params.ephemeral === true;
+  const startedAt = nowFn(), isEphemeral = !isResume && params.ephemeral === true;
   const tryWarm = shouldUseWarmAppServer(merged);
   const resolvedStateDir = merged.stateDir || resolvePolicyPaths({ ...merged, fsMod }).stateDir;
   const { appPool, ipcClient } = resolveSharedCodexRuntime({ ...merged, stateDir: resolvedStateDir, fsMod, maxConcurrentJobs: maxConcurrent });
@@ -675,25 +583,18 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const lease = acquireWorktreeLease(
     wt.worktreeRoot,
     {
-      jobId,
-      instanceId: ipcClient?.instanceId || null,
-      pid: merged.serverPid ?? process.pid,
+      jobId, instanceId: ipcClient?.instanceId || null, pid: merged.serverPid ?? process.pid,
       mode: isResume ? 'resume' : 'exec',
     },
     {
-      stateDir: resolvedStateDir,
-      homeDir: merged.homeDir,
-      locksDir: merged.locksDir,
-      env,
-      platform: merged.platform,
-      fsImpl: fsMod,
+      stateDir: resolvedStateDir, homeDir: merged.homeDir, locksDir: merged.locksDir, env,
+      platform: merged.platform, fsImpl: fsMod,
       ...(merged.isPidAliveFn ? { isPidAlive: merged.isPidAliveFn } : {}),
     },
   );
   if (!lease.ok) {
     return failGate('worktree_busy', `Another Codex write job is already active in worktree: ${wt.worktreeRoot}`, {
-      worktree_root: wt.worktreeRoot,
-      ...(lease.holder ? { lease_holder: lease.holder } : {}),
+      worktree_root: wt.worktreeRoot, ...(lease.holder ? { lease_holder: lease.holder } : {}),
     });
   }
   let leaseReleased = false;
@@ -707,42 +608,20 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   if (isResume) activeSessions.add(sessionId);
   execCwds.add(cwdKey);
   const job = {
-    jobId,
-    pid: null,
-    cwd: wt.worktreeRoot,
-    branch: wt.branch || '',
-    kind: isResume ? 'resume' : 'exec',
-    mode: 'exec',
-    engine: tryWarm ? 'warm_app_server' : 'fallback_exec',
-    model,
-    effort,
-    threadId: sessionId || null,
-    turnId: null,
-    ephemeral: isEphemeral,
-    ownedFiles: [...ownedCheck.normalized],
-    touchedFiles: [],
-    scopeClean: true,
-    liveViolationReason: '',
-    startedAt,
-    updatedAt: startedAt,
-    finishedAt: null,
-    status: 'running',
-    snapshotStatus: 'starting',
-    cancelReason: null,
-    interruptReason: null,
-    killPromise: null,
-    child: null,
-    platform,
-    killFn,
-    spawnFn,
-    killGraceMs: merged.killGraceMs,
+    jobId, pid: null, cwd: wt.worktreeRoot, branch: wt.branch || '', kind: isResume ? 'resume' : 'exec',
+    mode: 'exec', engine: tryWarm ? 'warm_app_server' : 'fallback_exec', model, effort,
+    threadId: sessionId || null, turnId: null, ephemeral: isEphemeral,
+    ownedFiles: [...ownedCheck.normalized], touchedFiles: [], scopeClean: true, liveViolationReason: '',
+    startedAt, updatedAt: startedAt, finishedAt: null, status: 'running', snapshotStatus: 'starting',
+    cancelReason: null, interruptReason: null,
+    killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: merged.killGraceMs,
     onAfterKill: null,
   };
   registry.set(jobId, job);
   registerLiveControlJob(job, ipcClient, nowFn);
 
-  const touchedMap = new Map();
-  let spawnError = null, timedOut = false, childClosed = false, cleanupUnresolved = false, activeChild = null, warmInterrupted = false;
+  const processState = {}, touchedMap = new Map();
+  let spawnError = null, timedOut = false, warmInterrupted = false;
 
   const recordLiveTouchedPaths = (rawPaths, getHandle = null) => {
     let changed = false;
@@ -788,31 +667,18 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       try { outputSchema = JSON.parse(fsMod.readFileSync(schemaPath, 'utf8')); } catch {}
       try {
         const warmOut = await runWarmCodexTurn({
-          job,
-          pool: appPool,
-          opts: { ...merged, stateDir: resolvedStateDir, fsMod },
-          nowFn,
+          job, pool: appPool, opts: { ...merged, stateDir: resolvedStateDir, fsMod }, nowFn,
           onProgress: merged.onProgress,
           turnSpec: {
-            cwd: wt.worktreeRoot,
-            resumeThreadId: isResume ? sessionId : null,
-            ephemeral: isEphemeral,
-            model,
-            effort,
-            providerId: providerId || null,
-            baseUrl: accessRoot.transport?.baseUrl || '',
-            sandbox: 'workspace-write',
-            writableRoots: [wt.worktreeRoot, scratchDir],
-            prompt: fullPrompt,
-            outputSchema,
-            timeoutMs,
+            cwd: wt.worktreeRoot, resumeThreadId: isResume ? sessionId : null, ephemeral: isEphemeral,
+            model, effort, providerId: providerId || null, baseUrl: accessRoot.transport?.baseUrl || '',
+            sandbox: 'workspace-write', writableRoots: [wt.worktreeRoot, scratchDir], prompt: fullPrompt,
+            outputSchema, timeoutMs,
           },
           onEventExtra: (ev, getHandle) => {
             if (ev.method === 'item/started' && ev.itemType === 'commandExecution' && ev.command) {
               if (!job.liveViolationReason && isForbiddenExecCommand(ev.command, {
-                worktreeRoot: wt.worktreeRoot,
-                scratchDir,
-                ownedNormalized: ownedCheck.normalized,
+                worktreeRoot: wt.worktreeRoot, scratchDir, ownedNormalized: ownedCheck.normalized,
                 platform: merged.platform,
               })) {
                 job.liveViolationReason = 'forbidden_git_or_rm_command';
@@ -835,24 +701,18 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
         warmInterrupted = Boolean(warmOut.interrupted);
         if (warmOut.diffPaths?.length) recordLiveTouchedPaths(warmOut.diffPaths, null);
         parsedEvents = {
-          thread_id: warmOut.threadId,
-          usage: warmOut.usage,
-          commands_run: warmOut.commands_run,
+          thread_id: warmOut.threadId, usage: warmOut.usage, commands_run: warmOut.commands_run,
           error_messages: warmOut.error_messages,
         };
         if (warmOut.timedOut) timedOut = true;
         else if (!warmOut.ok && !job.cancelReason && !job.liveViolationReason && !warmOut.interrupted && !job.interruptReason) {
           exitInfo = { code: 1, signal: null };
-        } else if (warmOut.ok) {
-          checked = parseAndValidateWarmExecText(warmOut.finalText);
-        }
+        } else if (warmOut.ok) checked = parseAndValidateWarmText(warmOut.finalText, validateExecPayload);
       } catch (err) {
         if (!isPreSubmissionIncompatible(err)) {
           ranWarm = true;
           parsedEvents = {
-            thread_id: job.threadId,
-            usage: job.usage,
-            commands_run: [],
+            thread_id: job.threadId, usage: job.usage, commands_run: [],
             error_messages: [redactMaskedOutput(String(err?.message || err)).slice(0, 500)],
           };
           exitInfo = { code: 1, signal: null };
@@ -866,8 +726,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       job.publishSnapshot();
 
       const rawArgs = isResume
-        ? ['exec', '-C', wt.worktreeRoot, '--add-dir', scratchDir, 'resume',
-           '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(scratchDir)}]`,
+        ? ['exec', '-C', wt.worktreeRoot, '--add-dir', scratchDir, 'resume', '-c',
+           'sandbox_mode="workspace-write"', '-c',
+           `sandbox_workspace_write.writable_roots=[${JSON.stringify(scratchDir)}]`,
            '-c', 'approval_policy="never"']
         : ['exec', '--sandbox', 'workspace-write', '--add-dir', scratchDir, '-c', 'approval_policy="never"'];
       if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
@@ -889,54 +750,11 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
         childEnv.PATH = childEnv.PATH ? `${cltBin}:${childEnv.PATH}` : cltBin;
       }
 
-      const jsonlAcc = createJsonlAccumulator();
-      let stdoutLineBuf = '';
-      exitInfo = await new Promise((resolve) => {
-        let settled = false, timeoutHandle = null, postKillTimer = null;
-        const done = (info) => {
-          if (settled) return;
-          settled = true;
-          if (timeoutHandle) clearTimeout(timeoutHandle);
-          if (postKillTimer) clearTimeout(postKillTimer);
-          resolve(info);
-        };
-        let child;
-        try {
-          child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: wt.worktreeRoot, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
-        } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
-        activeChild = child;
-        job.child = child;
-        job.pid = Number.isInteger(child?.pid) ? child.pid : null;
-        if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: merged.serverPid ?? process.pid, startedAt, platform }, { ...merged, fsMod });
-        job.onAfterKill = (killRes) => {
-          if (killRes?.killed === false && !childClosed) cleanupUnresolved = true;
-          if (settled || postKillTimer) return;
-          postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
-        };
-        if (child.stdin) { child.stdin.on?.('error', () => {}); try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {} }
-        child.stdout?.on?.('data', (chunk) => {
-          stdoutLineBuf += String(chunk);
-          const parts = stdoutLineBuf.split(/\r?\n/);
-          stdoutLineBuf = parts.pop() || '';
-          for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
-          if (jsonlAcc.thread_id) job.threadId = jsonlAcc.thread_id;
-          job.commandsCount = jsonlAcc.commands_run.length;
-          if (jsonlAcc.commands_run.length) job.lastCommand = jsonlAcc.commands_run[jsonlAcc.commands_run.length - 1];
-          job.publishSnapshot();
-        });
-        child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
-        child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-        child.once?.('close', (code, signal) => { childClosed = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
-        timeoutHandle = setTimeout(() => {
-          timedOut = true;
-          job.cancelReason = job.cancelReason || 'timeout';
-          job.status = 'timed_out';
-          void triggerJobKill(job, { ...merged, fsMod });
-        }, timeoutMs);
-      });
-      parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
+      ({ exitInfo, spawnError, timedOut, parsedEvents, stderrBuf } = await runFallbackProcess(
+        job, spawnSpec, childEnv, fullPrompt, timeoutMs, { ...merged, fsMod }, processState
+      ));
       if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) {
-        checked = readExecOutputFile(outPath, fsMod);
+        checked = readAndValidateOutputFile(outPath, fsMod, validateExecPayload);
       }
     }
 
@@ -959,11 +777,8 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (!isResume && params.ephemeral !== true && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id)) {
       try {
         const bindRes = recordCodexSessionBinding({
-          session_id: parsedEvents.thread_id,
-          canonical_cwd: wt.worktreeRoot,
-          mode: 'exec',
-          provider_id: accessRoot.transport.providerId || '',
-          base_url: accessRoot.transport.baseUrl || '',
+          session_id: parsedEvents.thread_id, canonical_cwd: wt.worktreeRoot, mode: 'exec',
+          provider_id: accessRoot.transport.providerId || '', base_url: accessRoot.transport.baseUrl || '',
           owned_files: ownedCheck.normalized,
           cumulative_input_tokens: parsedEvents.usage?.input_tokens || 0,
           cumulative_output_tokens: parsedEvents.usage?.output_tokens || 0,
@@ -978,11 +793,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     } else if (isResume && !spawnError) {
       try {
         touchCodexSessionBinding(sessionId, {
-          ...merged, fsMod, now: nowFn,
-          incrementResume: true,
+          ...merged, fsMod, now: nowFn, incrementResume: true,
           addInputTokens: parsedEvents.usage?.input_tokens || 0,
-          addOutputTokens: parsedEvents.usage?.output_tokens || 0,
-          addCostUsd: estimatedCostUsd,
+          addOutputTokens: parsedEvents.usage?.output_tokens || 0, addCostUsd: estimatedCostUsd,
         });
       } catch {}
     }
@@ -990,39 +803,23 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const hasLiveViolation = Boolean(job.liveViolationReason);
     const needsAudit = hasLiveViolation || audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
     const scopeClean = !hasLiveViolation && audit.scopeClean;
-    const unresolvedNow = Boolean(cleanupUnresolved && !childClosed);
+    const unresolvedNow = Boolean(processState.unresolved && !processState.closed);
     const steersApplied = job.steersApplied;
 
     const basePost = {
-      kind: isResume ? 'resume' : 'exec',
-      job_id: jobId,
-      session_id: resolvedSessionId,
+      kind: isResume ? 'resume' : 'exec', job_id: jobId, session_id: resolvedSessionId,
       ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
-      ...(steersApplied.length ? { steers_applied: steersApplied } : {}),
-      worktree_root: wt.worktreeRoot,
-      branch: wt.branch,
-      isolation_mode: wt.mode,
-      owned_files: ownedCheck.normalized,
-      changed_files: delta.changedFiles,
-      commits_added: delta.commitsAdded,
-      out_of_scope_files: audit.outOfScopeFiles,
-      protected_path_violations: audit.protectedPathViolations,
-      scope_clean: scopeClean,
-      needs_audit: needsAudit,
-      git_stat: delta.gitStat,
-      usage: parsedEvents.usage,
-      estimated_cost_usd: estimatedCostUsd,
-      wall_ms: wallMs,
+      ...(steersApplied.length ? { steers_applied: steersApplied } : {}), worktree_root: wt.worktreeRoot,
+      branch: wt.branch, isolation_mode: wt.mode, owned_files: ownedCheck.normalized,
+      changed_files: delta.changedFiles, commits_added: delta.commitsAdded,
+      out_of_scope_files: audit.outOfScopeFiles, protected_path_violations: audit.protectedPathViolations,
+      scope_clean: scopeClean, needs_audit: needsAudit, git_stat: delta.gitStat, usage: parsedEvents.usage,
+      estimated_cost_usd: estimatedCostUsd, wall_ms: wallMs,
     };
 
     const failRun = (error, extra = {}) => ({
-      ok: false,
-      error,
-      code: error,
-      ...basePost,
-      commands_run: parsedEvents.commands_run,
-      ...(unresolvedNow ? { cleanup_unresolved: true } : {}),
-      ...extra,
+      ok: false, error, code: error, ...basePost, commands_run: parsedEvents.commands_run,
+      ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra,
     });
 
     let result;
@@ -1031,9 +828,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     else if (job.cancelReason) result = failRun(job.cancelReason === 'mcp_disconnect' ? 'codex_aborted' : 'codex_cancelled', { reason: job.cancelReason });
     else if (hasLiveViolation) {
       result = failRun(job.liveViolationReason, {
-        live_violation_reason: job.liveViolationReason,
-        scope_clean: false,
-        needs_audit: true,
+        live_violation_reason: job.liveViolationReason, scope_clean: false, needs_audit: true,
         message: `Codex ${mode} interrupted by live guard (${job.liveViolationReason}).`,
       });
     } else if (job.interruptReason || warmInterrupted) {
@@ -1046,13 +841,8 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     } else {
       const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
       result = {
-        ok: true,
-        ...basePost,
-        model,
-        reasoning_effort: effort,
-        status: checked.value.status,
-        summary: checked.value.summary,
-        files_modified: checked.value.files_modified,
+        ok: true, ...basePost, model, reasoning_effort: effort, status: checked.value.status,
+        summary: checked.value.summary, files_modified: checked.value.files_modified,
         commands_run: cmdLedger.commands_run,
         ...(cmdLedger.commands_reported_unobserved.length > 0
           ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
@@ -1073,14 +863,11 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
         ? 'cancelled'
         : hasLiveViolation || job.interruptReason || warmInterrupted
           ? 'interrupted'
-          : result.ok
-            ? 'completed'
-            : 'failed';
+          : result.ok ? 'completed' : 'failed';
     job.publishSnapshot();
 
     const gitCommonDir = resolveGitCommonDir(wt.worktreeRoot, execFn, fsMod);
-    const changedFiles = delta.changedFiles.slice(0, 64);
-    const changedFileHashes = Object.create(null);
+    const changedFiles = delta.changedFiles.slice(0, 64), changedFileHashes = Object.create(null);
     for (const relPath of changedFiles) {
       // Committed files may already be clean and absent from the porcelain snapshot.
       let fp = postSnap.byPath.get(relPath)?.fingerprint;
@@ -1088,32 +875,20 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       if (fp?.startsWith('SHA:')) changedFileHashes[relPath] = fp.slice(4);
     }
     appendTelemetryReceipt({
-      ts: new Date(nowFn()).toISOString(),
-      kind: isResume ? 'resume' : 'exec',
-      job_id: jobId,
-      session_id: resolvedSessionId,
-      engine: job.engine,
-      ok: result.ok,
-      error: result.ok ? null : result.error,
-      status: result.ok ? result.status : null,
-      cwd: wt.worktreeRoot,
-      branch: wt.branch,
-      model,
-      reasoning_effort: effort,
+      ts: new Date(nowFn()).toISOString(), kind: isResume ? 'resume' : 'exec', job_id: jobId,
+      session_id: resolvedSessionId, engine: job.engine, ok: result.ok,
+      error: result.ok ? null : result.error, status: result.ok ? result.status : null,
+      cwd: wt.worktreeRoot, branch: wt.branch, model, reasoning_effort: effort,
       provider_id: accessRoot.transport.providerId,
       is_third_party_relay: accessRoot.transport.isThirdPartyRelay,
-      changed_files_count: delta.changedFiles.length,
-      owned_files: ownedCheck.normalized.slice(0, 64),
-      changed_files: changedFiles,
-      ...(gitCommonDir ? { git_common_dir: gitCommonDir } : {}),
+      changed_files_count: delta.changedFiles.length, owned_files: ownedCheck.normalized.slice(0, 64),
+      changed_files: changedFiles, ...(gitCommonDir ? { git_common_dir: gitCommonDir } : {}),
       ...(Object.keys(changedFileHashes).length ? { changed_file_hashes: changedFileHashes } : {}),
       ...(steersApplied.length ? { steer_count: steersApplied.length, steers_applied: steersApplied } : {}),
       ...(hasLiveViolation ? { live_violation_reason: job.liveViolationReason } : {}),
       out_of_scope_count: audit.outOfScopeFiles.length,
       protected_path_violations_count: audit.protectedPathViolations.length,
-      needs_audit: needsAudit,
-      wall_ms: wallMs,
-      usage: parsedEvents.usage,
+      needs_audit: needsAudit, wall_ms: wallMs, usage: parsedEvents.usage,
       estimated_cost_usd: estimatedCostUsd,
     }, { ...merged, fsMod });
 
@@ -1130,19 +905,15 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
         try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
       }
     };
-    if (cleanupUnresolved && !childClosed && activeChild) {
+    if (processState.unresolved && !processState.closed && job.child) {
       job.status = 'cleanup_unresolved';
-      activeChild.once('close', lateClean);
+      job.child.once('close', lateClean);
     } else {
       lateClean();
     }
   }
 }
 
-export function runCodexExec(params = {}, opts = {}) {
-  return executeCodexWriteJob('exec', params, opts);
-}
+export function runCodexExec(params = {}, opts = {}) { return executeCodexWriteJob('exec', params, opts); }
 
-export function runCodexResume(params = {}, opts = {}) {
-  return executeCodexWriteJob('resume', params, opts);
-}
+export function runCodexResume(params = {}, opts = {}) { return executeCodexWriteJob('resume', params, opts); }

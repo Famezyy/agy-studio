@@ -10,27 +10,14 @@ import {
 export { WAIT_ENV_ASSIGN_RE, extractBinBase, scanBalancedDollarParen };
 export const MAX_SUBAGENT_WAIT_SEC = 120;
 const EXEC_HEREDOC_BINS = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ssh',
-  'python',
-  'python3',
-  'node',
-  'perl',
-  'ruby',
-  'eval',
-  'source',
+  'sh', 'bash', 'zsh', 'dash', 'ssh', 'python', 'python3', 'node', 'perl', 'ruby', 'eval', 'source',
 ]);
 const DATA_HEREDOC_BINS = new Set(['cat', 'tee']);
 const WAIT_SHELL_PREFIX_WORDS = new Set(['if', 'then', 'elif', 'else', 'fi', '!', 'time', 'coproc']);
 const WAIT_SLEEP_ARG_RE = /^(\d+(?:\.\d+)?)([smhd]?)$/i;
 const UNBOUNDED_WHILE_COND_RE = /^(?:true|:|1|\[\s*1\s*\]|\[\[\s*1\s*\]\]|test\s+1)$/i;
 
-function stripLeadingWrappersForWait(tokens) {
-  return stripShellWrappers(tokens, { forWait: true });
-}
+function stripLeadingWrappersForWait(tokens) { return stripShellWrappers(tokens, { forWait: true }); }
 
 function isDataOnlyHeredocHeader(line, heredocOffset) {
   const stmts = splitShellSegmentsWithOffsets(line, 'linux', 'statements');
@@ -49,9 +36,7 @@ function isDataOnlyHeredocHeader(line, heredocOffset) {
     const nextTokens = stripLeadingWrappersForWait(tokenizeSimpleShell(stages[i].text));
     if (!nextTokens.length) continue;
     const nextBin = extractBinBase(nextTokens[0]);
-    if (EXEC_HEREDOC_BINS.has(nextBin) || /^python3?(?:\.\d+)?$/.test(nextBin)) {
-      return false;
-    }
+    if (EXEC_HEREDOC_BINS.has(nextBin) || /^python3?(?:\.\d+)?$/.test(nextBin)) return false;
   }
   return true;
 }
@@ -59,23 +44,18 @@ function isDataOnlyHeredocHeader(line, heredocOffset) {
 function stripDataOnlyHeredocs(src, depth = 0) {
   const text = String(src || '');
   if (!text.includes('<<') || depth > 3) return text;
-  const lines = text.split(/\r?\n/);
-  const out = [];
-  const pending = [];
+  const lines = text.split(/\r?\n/), out = [], pending = [];
 
   for (const line of lines) {
     if (pending.length > 0) {
-      const cur = pending[0];
-      const check = cur.stripTabs ? line.replace(/^\t+/, '') : line;
+      const cur = pending[0], check = cur.stripTabs ? line.replace(/^\t+/, '') : line;
       if (check === cur.delim) {
         pending.shift();
         if (!cur.dropBody && cur.bodyLines.length > 0) {
           const body = stripDataOnlyHeredocs(cur.bodyLines.join('\n'), depth + 1);
           out.push(cur.isBg ? `(\n${body}\n) &` : body);
         }
-      } else if (!cur.dropBody) {
-        cur.bodyLines.push(line);
-      }
+      } else if (!cur.dropBody) cur.bodyLines.push(line);
       continue;
     }
 
@@ -106,59 +86,33 @@ function stripDataOnlyHeredocs(src, depth = 0) {
   return out.join('\n');
 }
 
+const WAIT_GROUPS = { '(': 'lparen', ')': 'rparen', '{': 'lbrace', '}': 'rbrace' };
 function lexShellForWait(src) {
-  const tokens = [];
-  const len = src.length;
+  const tokens = [], len = src.length;
   let i = 0;
 
   while (i < len) {
     const ch = src[i];
-    if (ch === ' ' || ch === '\t') {
-      i += 1;
-      continue;
-    }
-    if (ch === '\r' || ch === '\n') {
-      tokens.push({ type: 'sep', value: '\n', raw: ch });
-      i += 1;
-      continue;
-    }
+    if (ch === ' ' || ch === '\t') { i += 1; continue; }
     if (ch === '#') {
-      while (i < len && src[i] !== '\n') i += 1;
+      while (i < len && src[i] !== '\n') i++;
       continue;
     }
-    if (ch === ';') {
-      if (src[i + 1] === ';') i += 1;
-      tokens.push({ type: 'sep', value: ';', raw: ';' });
-      i += 1;
-      continue;
-    }
-    if ((ch === '&' || ch === '|') && src[i + 1] === ch) {
-      tokens.push({ type: 'sep', value: ch + ch, raw: ch + ch });
-      i += 2;
-      continue;
-    }
-    if (ch === '|') {
-      const step = src[i + 1] === '&' ? 2 : 1;
-      tokens.push({ type: 'sep', value: '|', raw: src.slice(i, i + step) });
-      i += step;
-      continue;
-    }
-    if (ch === '&' && src[i + 1] !== '>') {
-      tokens.push({ type: 'sep', value: '&', raw: '&' });
-      i += 1;
+    if ('\r\n;|'.includes(ch) || (ch === '&' && src[i + 1] !== '>')) {
+      const pair = src.slice(i, i + 2);
+      const width = [';;', '&&', '||', '|&'].includes(pair) ? 2 : 1;
+      const value = ch === '\r' ? '\n' : pair === '&&' || pair === '||' ? pair : ch;
+      tokens.push({ type: 'sep', value, raw: ch === ';' ? ch : src.slice(i, i + width) });
+      i += width;
       continue;
     }
     if (ch === '(' && src[i + 1] === '(') {
       const start = i;
-      let j = i + 2;
-      let pDepth = 0;
+      let j = i + 2, pDepth = 0;
       while (j < len) {
         if (src[j] === '(') pDepth += 1;
         else if (src[j] === ')') {
-          if (pDepth === 0 && src[j + 1] === ')') {
-            j += 2;
-            break;
-          }
+          if (pDepth === 0 && src[j + 1] === ')') { j += 2; break; }
           if (pDepth > 0) pDepth -= 1;
         }
         j += 1;
@@ -168,24 +122,12 @@ function lexShellForWait(src) {
       i = j;
       continue;
     }
-    if (ch === '(') {
-      tokens.push({ type: 'lparen', value: '(', raw: '(' });
-      i += 1;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ type: 'rparen', value: ')', raw: ')' });
-      i += 1;
-      continue;
-    }
-    if (ch === '{' && (i + 1 >= len || /[\s\r\n;]/.test(src[i + 1]))) {
-      tokens.push({ type: 'lbrace', value: '{', raw: '{' });
-      i += 1;
-      continue;
-    }
-    if (ch === '}' && (i + 1 >= len || /[\s\r\n;&|)><]/.test(src[i + 1]))) {
-      tokens.push({ type: 'rbrace', value: '}', raw: '}' });
-      i += 1;
+    const group = ch === '(' || ch === ')' ||
+      (ch === '{' && (i + 1 >= len || /[\s\r\n;]/.test(src[i + 1]))) ||
+      (ch === '}' && (i + 1 >= len || /[\s\r\n;&|)><]/.test(src[i + 1])));
+    if (group) {
+      tokens.push({ type: WAIT_GROUPS[ch], value: ch, raw: ch });
+      i++;
       continue;
     }
 
@@ -200,21 +142,18 @@ function lexShellForWait(src) {
         if (prev !== '$' && prev !== '<' && prev !== '>' && prev !== '=') break;
       }
       if (c === '&') {
-        const prev = i > 0 ? src[i - 1] : '';
-        const next = src[i + 1] || '';
+        const prev = i > 0 ? src[i - 1] : '', next = src[i + 1] || '';
         const isRedirAmp = prev === '>' || prev === '<' || (i === wordStart && next === '>');
         if (!isRedirAmp) break;
       }
       if (c === '$' && src[i + 1] === '(') {
-        const end = scanBalancedDollarParen(src, i);
-        const sub = src.slice(i, end);
+        const end = scanBalancedDollarParen(src, i), sub = src.slice(i, end);
         value += sub;
         i = end;
         continue;
       }
       if (c === '\\' && src[i + 1] === '$' && src[i + 2] === '(') {
-        const end = scanBalancedDollarParen(src, i + 1);
-        const sub = src.slice(i + 1, end);
+        const end = scanBalancedDollarParen(src, i + 1), sub = src.slice(i + 1, end);
         value += sub;
         i = end;
         continue;
@@ -284,8 +223,7 @@ function extractExecutableSubstitutions(raw) {
   const s = String(raw || '');
   if (!s.includes('$(') && !s.includes('`')) return [];
   const subs = [];
-  let i = 0;
-  let quote = '';
+  let i = 0, quote = '';
   while (i < s.length) {
     const ch = s[i];
     if (quote === "'") {
@@ -293,10 +231,7 @@ function extractExecutableSubstitutions(raw) {
       i += 1;
       continue;
     }
-    if (ch === '\\' && i + 1 < s.length) {
-      i += 2;
-      continue;
-    }
+    if (ch === '\\' && i + 1 < s.length) { i += 2; continue; }
     if (ch === "'" && !quote) {
       quote = "'";
       i += 1;
@@ -335,9 +270,7 @@ function consumeTrailingRedirsAndCheckBg(tokens, state) {
   while (state.idx < tokens.length && tokens[state.idx].type === 'word' && WAIT_REDIR_TOKEN_RE.test(tokens[state.idx].raw)) {
     const opOnly = WAIT_REDIR_OP_ONLY_RE.test(tokens[state.idx].raw);
     state.idx += 1;
-    if (opOnly && state.idx < tokens.length && tokens[state.idx].type === 'word') {
-      state.idx += 1;
-    }
+    if (opOnly && state.idx < tokens.length && tokens[state.idx].type === 'word') state.idx += 1;
   }
   if (state.idx < tokens.length && tokens[state.idx].type === 'sep' && tokens[state.idx].value === '&') {
     state.idx += 1;
@@ -352,14 +285,11 @@ function computeForLoopMultiplier(headerTokens) {
     const expr = headerTokens[0].value;
     const condMatch = /^\(\(([^;]*);[^;<]*(<=|<)\s*(\d+)[^;]*;([^)]*)\)\)$/.exec(expr);
     if (condMatch) {
-      const initMatch = /=\s*(\d+)/.exec(condMatch[1]);
-      const op = condMatch[2];
-      const limit = Number(condMatch[3]);
-      const stepMatch = /\+=\s*(\d+)/.exec(condMatch[4]);
+      const initMatch = /=\s*(\d+)/.exec(condMatch[1]), op = condMatch[2];
+      const limit = Number(condMatch[3]), stepMatch = /\+=\s*(\d+)/.exec(condMatch[4]);
       const step = stepMatch ? Math.max(1, Number(stepMatch[1])) : 1;
       if (initMatch) {
-        const start = Number(initMatch[1]);
-        const end = op === '<' ? limit - 1 : limit;
+        const start = Number(initMatch[1]), end = op === '<' ? limit - 1 : limit;
         if (end >= start) return Math.max(1, Math.floor((end - start) / step) + 1);
       }
       return Math.max(1, op === '<' ? limit : limit + 1);
@@ -391,10 +321,8 @@ function computeForLoopMultiplier(headerTokens) {
     }
     const braceMatch = /\{(\d+)\.\.(\d+)(?:\.\.(\d+))?\}/.exec(t.raw);
     if (braceMatch) {
-      const start = Number(braceMatch[1]);
-      const end = Number(braceMatch[2]);
-      const step = Math.max(1, Number(braceMatch[3] || 1));
-      const span = Math.abs(end - start);
+      const start = Number(braceMatch[1]), end = Number(braceMatch[2]);
+      const step = Math.max(1, Number(braceMatch[3] || 1)), span = Math.abs(end - start);
       totalItems += Math.floor(span / step) + 1;
       continue;
     }
@@ -434,9 +362,7 @@ function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
           for (const job of scope.bgJobs) {
             if (job.pidVar === varRef) job.pidVar = '';
           }
-          if (scope.bgJobs.length > 0) {
-            scope.bgJobs[scope.bgJobs.length - 1].pidVar = varRef;
-          }
+          if (scope.bgJobs.length > 0) scope.bgJobs[scope.bgJobs.length - 1].pidVar = varRef;
         }
       }
     }
@@ -446,8 +372,7 @@ function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
   if (!bin) return substSec;
 
   if (scope && bin === 'kill') {
-    let isZeroProbe = false;
-    let hasRealSig = false;
+    let isZeroProbe = false, hasRealSig = false;
     const targets = [];
     for (let i = 1; i < words.length; i += 1) {
       const w = words[i].value;
@@ -455,20 +380,14 @@ function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
         for (let j = i + 1; j < words.length; j += 1) targets.push(normalizePidRef(words[j].value));
         break;
       }
-      if (w === '-0' || /^-(?:SIGNULL|NULL)$/i.test(w)) {
-        isZeroProbe = true;
-        continue;
-      }
+      if (w === '-0' || /^-(?:SIGNULL|NULL)$/i.test(w)) { isZeroProbe = true; continue; }
       if ((w === '-s' || w === '--signal') && i + 1 < words.length) {
         const sig = words[++i].value;
         if (/^(?:0|SIGNULL|NULL)$/i.test(sig)) isZeroProbe = true;
         else hasRealSig = true;
         continue;
       }
-      if (w.startsWith('-')) {
-        hasRealSig = true;
-        continue;
-      }
+      if (w.startsWith('-')) { hasRealSig = true; continue; }
       targets.push(normalizePidRef(w));
     }
     if (!(isZeroProbe && !hasRealSig)) {
@@ -528,8 +447,7 @@ function evaluateSimpleCommandTokens(cmdTokens, depth, scope = null) {
       if (arg === '--') continue;
       const m = WAIT_SLEEP_ARG_RE.exec(arg);
       if (!m) continue;
-      const n = Number(m[1]);
-      const unit = (m[2] || 's').toLowerCase();
+      const n = Number(m[1]), unit = (m[2] || 's').toLowerCase();
       const mult = unit === 'h' ? 3600 : unit === 'm' ? 60 : unit === 'd' ? 86400 : 1;
       if (Number.isFinite(n) && n > 0) sec += n * mult;
     }
@@ -583,66 +501,30 @@ function commitWaitScope(target, child) {
   target.killedTargets = child.killedTargets;
 }
 
-function parseForLoop(tokens, state, depth, scope) {
-  state.idx += 1; // consume 'for'
-  const header = [];
-  let foundDo = false;
-  let atCmdPos = false;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  while (state.idx < tokens.length) {
-    const t = tokens[state.idx];
-    if (t.type === 'lparen') {
-      parenDepth += 1;
-      atCmdPos = true;
-      header.push(t);
-      state.idx += 1;
-      continue;
+// Only unquoted keywords at command position and outside groups end the header.
+function loopHeader(tokens, state, conditional) {
+  const start = ++state.idx;
+  let atCommand = conditional, parens = 0, braces = 0;
+  for (; state.idx < tokens.length; state.idx++) {
+    const { type, value, quoted } = tokens[state.idx];
+    if (type === 'lparen') parens++;
+    if (type === 'lbrace') braces++;
+    if (type === 'rparen' && --parens < 0) break;
+    if (type === 'rbrace' && --braces < 0) break;
+    if (!parens && !braces && atCommand && type === 'word' && !quoted) {
+      if (value === 'do') return tokens.slice(start, state.idx++);
+      if (value === 'done') break;
+      if (conditional && (WAIT_SHELL_PREFIX_WORDS.has(value) || WAIT_ENV_ASSIGN_RE.test(value))) continue;
     }
-    if (t.type === 'rparen') {
-      if (parenDepth === 0) break;
-      parenDepth -= 1;
-      atCmdPos = false;
-      header.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'lbrace') {
-      braceDepth += 1;
-      atCmdPos = true;
-      header.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'rbrace') {
-      if (braceDepth === 0) break;
-      braceDepth -= 1;
-      atCmdPos = false;
-      header.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'sep') {
-      atCmdPos = true;
-      header.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (parenDepth === 0 && braceDepth === 0 && atCmdPos && t.type === 'word' && !t.quoted) {
-      if (t.value === 'do') {
-        foundDo = true;
-        state.idx += 1;
-        break;
-      }
-      if (t.value === 'done') break;
-    }
-    atCmdPos = false;
-    header.push(t);
-    state.idx += 1;
+    atCommand = type === 'sep' || type === 'lparen' || type === 'lbrace';
   }
-  if (!foundDo) return 0;
-  const mult = computeForLoopMultiplier(header);
-  const bodyStartIdx = state.idx;
+  return null;
+}
+
+function parseForLoop(tokens, state, depth, scope) {
+  const header = loopHeader(tokens, state, false);
+  if (!header) return 0;
+  const mult = computeForLoopMultiplier(header), bodyStartIdx = state.idx;
   let bodyScope = cloneWaitScope(scope);
   let body = parseWaitBlock(tokens, state, 'done', depth, bodyScope);
   const isBg = body.closed ? consumeTrailingRedirsAndCheckBg(tokens, state) : false;
@@ -655,17 +537,13 @@ function parseForLoop(tokens, state, depth, scope) {
   const evalForLoopSec = () => {
     if (!body.closed) return body.sec;
     const touchesJobs =
-      bodyScope.bgJobs.length > 0 ||
-      bodyScope.killedTargets.size > 0 ||
+      bodyScope.bgJobs.length > 0 || bodyScope.killedTargets.size > 0 ||
       (!isBg && Boolean(scope && (scope.bgJobs.length > 0 || scope.killedTargets.size > 0)));
     if (mult <= 1 || !touchesJobs) return body.sec > 0 ? body.sec * mult : 0;
     const simLimit = Math.min(mult, 4);
-    let totalSec = body.sec;
-    let lastIterSec = body.sec;
-    let lastAddedJobs = [];
+    let totalSec = body.sec, lastIterSec = body.sec, lastAddedJobs = [];
     for (let iter = 2; iter <= simLimit; iter += 1) {
-      const preLen = bodyScope.bgJobs.length;
-      const iterState = { idx: bodyStartIdx };
+      const preLen = bodyScope.bgJobs.length, iterState = { idx: bodyStartIdx };
       const iterRes = parseWaitBlock(tokens, iterState, 'done', depth, bodyScope);
       lastIterSec = iterRes.sec;
       totalSec += lastIterSec;
@@ -689,70 +567,8 @@ function parseForLoop(tokens, state, depth, scope) {
 }
 
 function parseWhileLoop(tokens, state, depth, scope) {
-  const kw = tokens[state.idx].value;
-  state.idx += 1;
-  const condTokens = [];
-  let foundDo = false;
-  let atCmdPos = true;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  while (state.idx < tokens.length) {
-    const t = tokens[state.idx];
-    if (t.type === 'lparen') {
-      parenDepth += 1;
-      atCmdPos = true;
-      condTokens.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'rparen') {
-      if (parenDepth === 0) break;
-      parenDepth -= 1;
-      atCmdPos = false;
-      condTokens.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'lbrace') {
-      braceDepth += 1;
-      atCmdPos = true;
-      condTokens.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'rbrace') {
-      if (braceDepth === 0) break;
-      braceDepth -= 1;
-      atCmdPos = false;
-      condTokens.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (t.type === 'sep') {
-      atCmdPos = true;
-      condTokens.push(t);
-      state.idx += 1;
-      continue;
-    }
-    if (parenDepth === 0 && braceDepth === 0 && atCmdPos && t.type === 'word' && !t.quoted) {
-      if (t.value === 'do') {
-        foundDo = true;
-        state.idx += 1;
-        break;
-      }
-      if (t.value === 'done') break;
-      if (WAIT_SHELL_PREFIX_WORDS.has(t.value) || WAIT_ENV_ASSIGN_RE.test(t.value)) {
-        condTokens.push(t);
-        state.idx += 1;
-        continue;
-      }
-    }
-    atCmdPos = false;
-    condTokens.push(t);
-    state.idx += 1;
-  }
-  if (!foundDo) return 0;
-
+  const kw = tokens[state.idx].value, condTokens = loopHeader(tokens, state, true);
+  if (!condTokens) return 0;
   const bodyStartIdx = state.idx;
   let loopScope = cloneWaitScope(scope);
   let condSleepSec = parseWaitBlock(condTokens, { idx: 0 }, null, depth, loopScope).sec;
@@ -764,19 +580,14 @@ function parseWhileLoop(tokens, state, depth, scope) {
 
   let body = parseWaitBlock(tokens, state, 'done', depth, loopScope);
   const isBg = body.closed ? consumeTrailingRedirsAndCheckBg(tokens, state) : false;
-  if (isBg) {
-    if (scope && scope.bgJobs.length > 0) {
-      loopScope = cloneWaitScope(null);
-      condSleepSec = parseWaitBlock(condTokens, { idx: 0 }, null, depth, loopScope).sec;
-      body = parseWaitBlock(tokens, { idx: bodyStartIdx }, 'done', depth, loopScope);
-    }
-    const unbounded = isUnbounded(condSleepSec);
-    const sec = !body.closed ? condSleepSec + body.sec : unbounded && (body.sec > 0 || condSleepSec > 0) ? Infinity : condSleepSec + body.sec;
-    if (scope) scope.bgJobs.push({ sec, pidVar: '', killed: false });
-    return 0;
+  if (isBg && scope?.bgJobs.length) {
+    loopScope = cloneWaitScope(null);
+    condSleepSec = parseWaitBlock(condTokens, { idx: 0 }, null, depth, loopScope).sec;
+    body = parseWaitBlock(tokens, { idx: bodyStartIdx }, 'done', depth, loopScope);
   }
-  const unbounded = isUnbounded(condSleepSec);
-  const sec = !body.closed ? condSleepSec + body.sec : unbounded && (body.sec > 0 || condSleepSec > 0) ? Infinity : condSleepSec + body.sec;
+  const unbounded = body.closed && isUnbounded(condSleepSec) && (body.sec > 0 || condSleepSec > 0);
+  const sec = unbounded ? Infinity : condSleepSec + body.sec;
+  if (isBg) { scope?.bgJobs.push({ sec, pidVar: '', killed: false }); return 0; }
   commitWaitScope(scope, loopScope);
   return sec;
 }
@@ -786,10 +597,7 @@ function parseWaitBlock(tokens, state, stopOn, depth, scopeArg = null) {
   const scope = scopeArg || { bgJobs: [], killedTargets: new Set() };
   while (state.idx < tokens.length) {
     const tok = tokens[state.idx];
-    if (tok.type === 'sep') {
-      state.idx += 1;
-      continue;
-    }
+    if (tok.type === 'sep') { state.idx += 1; continue; }
     if (stopOn === 'rparen' && tok.type === 'rparen') {
       state.idx += 1;
       return { sec: total, closed: true };
@@ -852,12 +660,9 @@ function parseWaitBlock(tokens, state, stopOn, depth, scopeArg = null) {
 
 function estimateShellWaitSeconds(cmdLine, depth = 0) {
   if (!cmdLine || depth > 4) return 0;
-  const cleaned = stripDataOnlyHeredocs(cmdLine);
-  const tokens = lexShellForWait(cleaned);
+  const cleaned = stripDataOnlyHeredocs(cmdLine), tokens = lexShellForWait(cleaned);
   if (!tokens.length) return 0;
   return parseWaitBlock(tokens, { idx: 0 }, null, depth).sec;
 }
 
-export function estimateWaitCommandSeconds(cmdLine) {
-  return estimateShellWaitSeconds(String(cmdLine || ''), 0);
-}
+export function estimateWaitCommandSeconds(cmdLine) { return estimateShellWaitSeconds(String(cmdLine || ''), 0); }

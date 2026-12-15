@@ -24,8 +24,7 @@ export function normalizeChildWakeups(raw) {
     const key = path.basename(String(k || '').trim());
     if (!SAFE_CID_KEY_RE.test(key)) continue;
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
-    const count = Number(v.count);
-    const updatedAt = Number(v.updatedAt);
+    const count = Number(v.count), updatedAt = Number(v.updatedAt);
     entries.push([
       key,
       {
@@ -35,9 +34,7 @@ export function normalizeChildWakeups(raw) {
       },
     ]);
   }
-  if (entries.length > MAX_CHILD_WAKEUPS) {
-    entries.sort((a, b) => a[1].updatedAt - b[1].updatedAt);
-  }
+  if (entries.length > MAX_CHILD_WAKEUPS) entries.sort((a, b) => a[1].updatedAt - b[1].updatedAt);
   return Object.fromEntries(entries.slice(-MAX_CHILD_WAKEUPS));
 }
 
@@ -48,9 +45,7 @@ export function setChildWakeupEntry(state, cid, entry) {
   }
   state.childWakeups[cid] = entry;
   const keys = Object.keys(state.childWakeups);
-  if (keys.length > MAX_CHILD_WAKEUPS) {
-    state.childWakeups = normalizeChildWakeups(state.childWakeups);
-  }
+  if (keys.length > MAX_CHILD_WAKEUPS) state.childWakeups = normalizeChildWakeups(state.childWakeups);
 }
 
 function codexDelegationHint(prefs, quota, now) {
@@ -64,8 +59,7 @@ function codexDelegationHint(prefs, quota, now) {
  * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
  */
 export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now } = {}) {
-  const text = typeof rawPlan === 'string' ? rawPlan : '';
-  const trimmed = text.trim();
+  const text = typeof rawPlan === 'string' ? rawPlan : '', trimmed = text.trim();
   if (!trimmed || PLAN_MENTIONS_DELEGATION_RE.test(trimmed)) return null;
 
   const isMultiStep = (trimmed.match(/(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\S/g) || []).length >= 2;
@@ -80,9 +74,7 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
 
   let suffix =
     '\n\n---\nExecution license: `invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
-  if (hasOffloadSignal) {
-    suffix += '\nOffload hint: prefer `runner`/`scout`.';
-  }
+  if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
   suffix += hint;
   if (showLane) {
     suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
@@ -91,15 +83,11 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
 }
 
 function isKillSignalZeroProbe(tokens) {
-  let hasZero = false;
-  let hasNonZeroSig = false;
+  let hasZero = false, hasNonZeroSig = false;
   for (let i = 1; i < tokens.length; i += 1) {
     const t = String(tokens[i] || '');
     if (t === '--') break;
-    if (t === '-0' || /^-(?:SIGNULL|NULL)$/i.test(t)) {
-      hasZero = true;
-      continue;
-    }
+    if (t === '-0' || /^-(?:SIGNULL|NULL)$/i.test(t)) { hasZero = true; continue; }
     if ((t === '-s' || t === '--signal') && i + 1 < tokens.length) {
       const sig = String(tokens[i + 1] || '');
       if (/^(?:0|SIGNULL|NULL)$/i.test(sig)) hasZero = true;
@@ -113,16 +101,11 @@ function isKillSignalZeroProbe(tokens) {
 }
 
 function isDestructiveRemoteRm(tokens) {
-  let recursive = false;
-  let force = false;
-  let afterDoubleDash = false;
+  let recursive = false, force = false, afterDoubleDash = false;
   const targets = [];
   for (let i = 1; i < tokens.length; i += 1) {
     const t = String(tokens[i] || '');
-    if (!afterDoubleDash && t === '--') {
-      afterDoubleDash = true;
-      continue;
-    }
+    if (!afterDoubleDash && t === '--') { afterDoubleDash = true; continue; }
     if (!afterDoubleDash && t.startsWith('-')) {
       if (t === '--recursive') recursive = true;
       else if (t === '--force') force = true;
@@ -147,8 +130,7 @@ function isRemoteSubcommandHazardous({ bin, tokens }, repoPolicy) {
   if (bin === 'find') return tokens.slice(1).includes('-delete');
   if (bin === 'docker-compose') return (tokens[1] || '').toLowerCase() === 'down';
   if (bin === 'docker') {
-    const t1 = (tokens[1] || '').toLowerCase();
-    const t2 = (tokens[2] || '').toLowerCase();
+    const t1 = (tokens[1] || '').toLowerCase(), t2 = (tokens[2] || '').toLowerCase();
     if (DOCKER_DESTRUCTIVE_VERBS.has(t1)) return true;
     if (t1 === 'container' && DOCKER_DESTRUCTIVE_VERBS.has(t2)) return true;
     if (t1 === 'compose' && t2 === 'down') return true;
@@ -182,9 +164,7 @@ export function checkSubagentClusterGuard(toolName, args, repoPolicy) {
  */
 export function checkSubagentRunCommandWaitGuard(toolName, args) {
   if (toolName !== 'run_command') return null;
-  if (args?.IsDaemon === true || String(args?.IsDaemon || '').toLowerCase() === 'true') {
-    return null;
-  }
+  if (args?.IsDaemon === true || String(args?.IsDaemon || '').toLowerCase() === 'true') return null;
   const cmdLine = String(args?.CommandLine || args?.command || '').trim();
   if (!cmdLine) return null;
   if (estimateWaitCommandSeconds(cmdLine) > MAX_SUBAGENT_WAIT_SEC) {

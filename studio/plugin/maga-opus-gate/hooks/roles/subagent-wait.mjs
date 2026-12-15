@@ -29,8 +29,7 @@ export function evaluate(event, ctx) {
         const lowerRecip = recipient.toLowerCase();
         const lowerParent = parentId.toLowerCase();
         if (
-          recipient &&
-          lowerRecip !== lowerParent &&
+          recipient && lowerRecip !== lowerParent &&
           (lowerRecip === 'parent' || !UUID_RE.test(recipient) || lowerRecip.slice(0, 8) === lowerParent.slice(0, 8))
         ) {
           const safeRecipient = recipient.replace(/[\r\n\t]+/g, ' ').slice(0, 128);

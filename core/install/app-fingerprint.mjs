@@ -14,12 +14,10 @@ export function getAntigravityAppFingerprint() {
     let version = 'unknown';
     try {
       version = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore']
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']
       }).trim();
     } catch {}
-    let asarSig = 'missing';
-    let changedAtMs = 0;
+    let asarSig = 'missing', changedAtMs = 0;
     try {
       const st = fs.statSync(asar);
       changedAtMs = Math.max(st.mtimeMs, st.ctimeMs);
@@ -27,9 +25,7 @@ export function getAntigravityAppFingerprint() {
     } catch {}
     return { version, asarSig, changedAtMs, sig: `${version}|${asarSig}` };
   }
-  if (process.platform === 'win32') {
-    return getWinAntigravityFingerprint({ home: HOME });
-  }
+  if (process.platform === 'win32') return getWinAntigravityFingerprint({ home: HOME });
   return { version: 'unknown', asarSig: 'unknown', changedAtMs: 0, sig: process.platform };
 }
 
@@ -39,9 +35,7 @@ export function getAntigravityAppFingerprint() {
 export function isAntigravityDesktopExe(exePath, { existsSync = fs.existsSync, env = process.env } = {}) {
   if (!exePath || typeof exePath !== 'string') return false;
   const override = env.AGY_APP_EXE || env.ANTI_CLAUDE_APP_EXE || '';
-  if (override && normalizeComparePath(override) === normalizeComparePath(exePath)) {
-    return true;
-  }
+  if (override && normalizeComparePath(override) === normalizeComparePath(exePath)) return true;
   const dir = dirnameSameStyle(exePath);
   if (!dir || dir === exePath) return false;
   if (existsSync(joinSameStyle(dir, 'resources', 'app', 'product.json'))) return false;
@@ -61,13 +55,9 @@ function compareSquirrelVersionDesc(a, b) {
 }
 
 export function findWinAntigravityDesktopExe({
-  home = HOME,
-  env = process.env,
-  existsSync = fs.existsSync,
-  readdirSync = fs.readdirSync,
+  home = HOME, env = process.env, existsSync = fs.existsSync, readdirSync = fs.readdirSync,
 } = {}) {
-  const candidates = [];
-  const override = env.AGY_APP_EXE || env.ANTI_CLAUDE_APP_EXE || '';
+  const candidates = [], override = env.AGY_APP_EXE || env.ANTI_CLAUDE_APP_EXE || '';
   if (override) candidates.push(override);
 
   const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
@@ -102,9 +92,7 @@ export function findWinAntigravityDesktopExe({
   for (const cand of candidates) {
     if (!cand) continue;
     try {
-      if (existsSync(cand) && isAntigravityDesktopExe(cand, { existsSync, env })) {
-        return cand;
-      }
+      if (existsSync(cand) && isAntigravityDesktopExe(cand, { existsSync, env })) return cand;
     } catch {}
   }
   return null;
@@ -119,20 +107,16 @@ export function readVersionFromAsar(asarPath, { existsSync = fs.existsSync, read
     const hdr = Buffer.alloc(16);
     if (fs.readSync(fd, hdr, 0, 16, 0) < 16) return null;
     if (hdr.readUInt32LE(0) !== 4) return null;
-    const headerPickleSize = hdr.readUInt32LE(4);
-    const headerJsonLen = hdr.readUInt32LE(12);
+    const headerPickleSize = hdr.readUInt32LE(4), headerJsonLen = hdr.readUInt32LE(12);
     if (
-      headerPickleSize < 8 ||
-      headerJsonLen <= 0 ||
-      headerJsonLen > 32 * 1024 * 1024 ||
+      headerPickleSize < 8 || headerJsonLen <= 0 || headerJsonLen > 32 * 1024 * 1024 ||
       headerJsonLen > headerPickleSize
     ) {
       return null;
     }
     const jsonBuf = Buffer.alloc(headerJsonLen);
     if (fs.readSync(fd, jsonBuf, 0, headerJsonLen, 16) < headerJsonLen) return null;
-    const idx = JSON.parse(jsonBuf.toString('utf8'));
-    const pkg = idx?.files?.['package.json'];
+    const idx = JSON.parse(jsonBuf.toString('utf8')), pkg = idx?.files?.['package.json'];
     if (!pkg || typeof pkg !== 'object') return null;
 
     if (pkg.unpacked === true) {
@@ -143,8 +127,7 @@ export function readVersionFromAsar(asarPath, { existsSync = fs.existsSync, read
       return ver || null;
     }
 
-    const pkgOffset = Number(pkg.offset);
-    const pkgSize = Number(pkg.size);
+    const pkgOffset = Number(pkg.offset), pkgSize = Number(pkg.size);
     if (!Number.isFinite(pkgOffset) || pkgOffset < 0 || !Number.isFinite(pkgSize) || pkgSize <= 0 || pkgSize > 256 * 1024) {
       return null;
     }
@@ -157,25 +140,19 @@ export function readVersionFromAsar(asarPath, { existsSync = fs.existsSync, read
     return null;
   } finally {
     if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
+      try { fs.closeSync(fd); } catch {}
     }
   }
 }
 
 export function getWinAntigravityFingerprint(opts = {}) {
-  const existsSync = opts.existsSync || fs.existsSync;
-  const statSync = opts.statSync || fs.statSync;
+  const existsSync = opts.existsSync || fs.existsSync, statSync = opts.statSync || fs.statSync;
   const readFileSync = opts.readFileSync || fs.readFileSync;
   const exePath = findWinAntigravityDesktopExe(opts);
-  if (!exePath) {
-    return { version: 'unknown', asarSig: 'missing', changedAtMs: 0, sig: 'win32', exePath: null };
-  }
+  if (!exePath) return { version: 'unknown', asarSig: 'missing', changedAtMs: 0, sig: 'win32', exePath: null };
   const appDir = dirnameSameStyle(exePath);
   const asarPath = joinSameStyle(appDir, 'resources', 'app.asar');
-  let asarSig = 'missing';
-  let changedAtMs = 0;
+  let asarSig = 'missing', changedAtMs = 0;
   try {
     const st = statSync(asarPath);
     changedAtMs = Math.max(st.mtimeMs || 0, st.ctimeMs || 0);
@@ -201,11 +178,5 @@ export function getWinAntigravityFingerprint(opts = {}) {
     const asarVer = readVersionFromAsar(asarPath, { existsSync, readFileSync });
     if (asarVer) version = asarVer;
   }
-  return {
-    version,
-    asarSig,
-    changedAtMs,
-    sig: `${version}|${asarSig}`,
-    exePath,
-  };
+  return { version, asarSig, changedAtMs, sig: `${version}|${asarSig}`, exePath };
 }

@@ -7,40 +7,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  disableWinCoreDaemon,
-  ensureWinCoreDaemon,
-  getWinShortcutPath,
-  getWinStartupVbsPath,
-  inspectWinCoreDaemon,
+  disableWinCoreDaemon, ensureWinCoreDaemon, getWinShortcutPath, getWinStartupVbsPath, inspectWinCoreDaemon,
 } from '../daemon/win-service.mjs';
 import {
-  AUTOSYNC_LABEL,
-  AUTOSYNC_PLIST,
-  CORE_DAEMON_SCRIPT,
-  DAEMON_LABEL,
-  DAEMON_LOG_FILE,
-  DAEMON_PLIST,
-  HOME,
-  LAUNCHD_LOG_FILE,
-  NO_LAUNCHD,
-  PID_FILE,
-  REPO_ROOT,
-  STATE_DIR,
-  USER_DIR,
-  WIN_DAEMON_META_FILE,
-  WIN_STOP_SIGNAL_FILE,
-  isMatchingDaemonPid,
-  readJsonSafe,
-  readTextSafe,
-  sleepSync,
-  stableNodePath,
-  writeFileAtomic,
-  xmlEscape,
+  AUTOSYNC_LABEL, AUTOSYNC_PLIST, CORE_DAEMON_SCRIPT, DAEMON_LABEL, DAEMON_LOG_FILE, DAEMON_PLIST, HOME,
+  LAUNCHD_LOG_FILE, NO_LAUNCHD, PID_FILE, REPO_ROOT, STATE_DIR, USER_DIR, WIN_DAEMON_META_FILE,
+  WIN_STOP_SIGNAL_FILE, isMatchingDaemonPid, readJsonSafe, readTextSafe, sleepSync, stableNodePath,
+  writeFileAtomic, xmlEscape,
 } from './paths.mjs';
 
 function xmlUnescape(s) {
-  return String(s ?? '')
-    .replace(/&apos;/g, "'")
+  return String(s ?? '').replace(/&apos;/g, "'")
     .replace(/&quot;/g, '"')
     .replace(/&gt;/g, '>')
     .replace(/&lt;/g, '<')
@@ -48,11 +25,7 @@ function xmlUnescape(s) {
 }
 
 function escapeSystemdExecArg(s) {
-  return String(s ?? '')
-    .replace(/[\r\n]/g, '')
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/%/g, '%%')
+  return String(s ?? '').replace(/[\r\n]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')
     .replace(/\$/g, '$$$$');
 }
 
@@ -65,8 +38,7 @@ function parseStrictPid(raw) {
 
 function isPathInsideTmp(targetPath, tmpDir = os.tmpdir()) {
   try {
-    const tmpRoot = fs.realpathSync(tmpDir);
-    const realTarget = fs.realpathSync(targetPath);
+    const tmpRoot = fs.realpathSync(tmpDir), realTarget = fs.realpathSync(targetPath);
     const prefix = tmpRoot.endsWith(path.sep) ? tmpRoot : `${tmpRoot}${path.sep}`;
     return realTarget === tmpRoot || realTarget.startsWith(prefix);
   } catch {
@@ -74,9 +46,7 @@ function isPathInsideTmp(targetPath, tmpDir = os.tmpdir()) {
   }
 }
 
-export function getWinStartupVbsFile(home = HOME, env = process.env) {
-  return getWinStartupVbsPath(home, env);
-}
+export function getWinStartupVbsFile(home = HOME, env = process.env) { return getWinStartupVbsPath(home, env); }
 
 export function getLinuxSystemdUnitPath(home = HOME) {
   return path.join(home, '.config', 'systemd', 'user', 'anti-claude-daemon.service');
@@ -86,8 +56,7 @@ export function waitForActiveRelaunchWindow(
   maxWaitMs = 5000,
   { stateDir = STATE_DIR, nowFn = Date.now, sleepFn = sleepSync } = {}
 ) {
-  const intentFile = path.join(stateDir, 'relaunch-intent.json');
-  const deadline = nowFn() + maxWaitMs;
+  const intentFile = path.join(stateDir, 'relaunch-intent.json'), deadline = nowFn() + maxWaitMs;
   while (nowFn() < deadline) {
     const intent = readJsonSafe(intentFile, null);
     if (!intent || typeof intent.startedAt !== 'number' || !Number.isFinite(intent.startedAt) || nowFn() - intent.startedAt > 15000) {
@@ -101,8 +70,7 @@ export function spawnDetachedDaemon(
   nodePath,
   { daemonLogFile = DAEMON_LOG_FILE, daemonScript = CORE_DAEMON_SCRIPT, userDir = USER_DIR, spawnFn = spawn } = {}
 ) {
-  let logFd = null;
-  let stdio = 'ignore';
+  let logFd = null, stdio = 'ignore';
   try {
     fs.mkdirSync(path.dirname(daemonLogFile), { recursive: true });
     logFd = fs.openSync(daemonLogFile, 'a');
@@ -110,55 +78,63 @@ export function spawnDetachedDaemon(
   } catch {}
   try {
     const child = spawnFn(nodePath, [daemonScript, '--user-dir', userDir], {
-      detached: true,
-      windowsHide: true,
-      stdio
+      detached: true, windowsHide: true, stdio,
     });
     child.on?.('error', () => {});
     child.unref?.();
     return child.pid;
   } finally {
     if (logFd !== null) {
-      try {
-        fs.closeSync(logFd);
-      } catch {}
+      try { fs.closeSync(logFd); } catch {}
     }
   }
 }
 
+function launchAgentPlist(label, logFile, args, settings) {
+  const [nodePath] = args;
+  const envPath = Array.from(
+    new Set(['/opt/homebrew/bin', '/usr/local/bin', path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+  ).join(':');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xmlEscape(label)}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args.map(arg => `    <string>${xmlEscape(arg)}</string>`).join('\n')}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${xmlEscape(envPath)}</string>
+  </dict>
+${settings}
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(logFile)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(logFile)}</string>
+</dict>
+</plist>
+`;
+}
+
 export function ensureCoreDaemon({
-  createShortcut = true,
-  platform = process.platform,
-  noLaunchd = NO_LAUNCHD,
-  home = HOME,
-  env = process.env,
-  repoRoot = REPO_ROOT,
-  tmpDir = os.tmpdir(),
-  stateDir = STATE_DIR,
-  userDir = USER_DIR,
-  pidFile = PID_FILE,
-  daemonPlist = DAEMON_PLIST,
-  daemonLabel = DAEMON_LABEL,
-  daemonScript = CORE_DAEMON_SCRIPT,
-  daemonLogFile = DAEMON_LOG_FILE,
-  winStopFile = WIN_STOP_SIGNAL_FILE,
-  winMetaFile = WIN_DAEMON_META_FILE,
-  nodePathOverride = null,
-  execFileSyncFn = execFileSync,
-  spawnDetachedFn = null,
-  sleepFn = sleepSync,
-  nowFn = Date.now,
-  uidOverride = null,
-  ensureWinCoreDaemonFn = ensureWinCoreDaemon,
-  isMatchingPidFn = isMatchingDaemonPid,
+  createShortcut = true, platform = process.platform, noLaunchd = NO_LAUNCHD, home = HOME,
+  env = process.env, repoRoot = REPO_ROOT, tmpDir = os.tmpdir(), stateDir = STATE_DIR, userDir = USER_DIR,
+  pidFile = PID_FILE, daemonPlist = DAEMON_PLIST, daemonLabel = DAEMON_LABEL,
+  daemonScript = CORE_DAEMON_SCRIPT, daemonLogFile = DAEMON_LOG_FILE, winStopFile = WIN_STOP_SIGNAL_FILE,
+  winMetaFile = WIN_DAEMON_META_FILE, nodePathOverride = null, execFileSyncFn = execFileSync,
+  spawnDetachedFn = null, sleepFn = sleepSync, nowFn = Date.now, uidOverride = null,
+  ensureWinCoreDaemonFn = ensureWinCoreDaemon, isMatchingPidFn = isMatchingDaemonPid,
 } = {}) {
   if (noLaunchd) return { ok: true, skipped: 'launchd_disabled' };
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(userDir, { recursive: true });
   const nodePath = nodePathOverride || stableNodePath();
   const spawnDaemon =
-    spawnDetachedFn ||
-    ((np) => spawnDetachedDaemon(np, { daemonLogFile, daemonScript, userDir }));
+    spawnDetachedFn || ((np) => spawnDetachedDaemon(np, { daemonLogFile, daemonScript, userDir }));
 
   if (platform === 'darwin') {
     if (isPathInsideTmp(repoRoot, tmpDir)) {
@@ -166,40 +142,12 @@ export function ensureCoreDaemon({
       return { ok: true, mode: 'detached_temp', pid };
     }
     fs.mkdirSync(path.dirname(daemonPlist), { recursive: true });
-    const envPath = Array.from(
-      new Set(['/opt/homebrew/bin', '/usr/local/bin', path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
-    ).join(':');
-    const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${xmlEscape(daemonLabel)}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEscape(nodePath)}</string>
-    <string>${xmlEscape(daemonScript)}</string>
-    <string>--user-dir</string>
-    <string>${xmlEscape(userDir)}</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${xmlEscape(envPath)}</string>
-  </dict>
-  <key>RunAtLoad</key>
+    const plistXml = launchAgentPlist(daemonLabel, daemonLogFile, [nodePath, daemonScript, '--user-dir', userDir], `  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>5</integer>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(daemonLogFile)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(daemonLogFile)}</string>
-</dict>
-</plist>
-`;
+  <integer>5</integer>`);
     writeFileAtomic(daemonPlist, plistXml);
     waitForActiveRelaunchWindow(5000, { stateDir, nowFn, sleepFn });
     const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
@@ -224,9 +172,7 @@ export function ensureCoreDaemon({
         }
       }
     }
-    try {
-      execFileSyncFn('launchctl', ['enable', serviceTarget], { stdio: 'ignore', timeout: 2000 });
-    } catch {}
+    try { execFileSyncFn('launchctl', ['enable', serviceTarget], { stdio: 'ignore', timeout: 2000 }); } catch {}
     let bootErr = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -252,13 +198,8 @@ export function ensureCoreDaemon({
       const pid = spawnDaemon(nodePath);
       if (pid) {
         return {
-          ok: true,
-          label: daemonLabel,
-          plist: daemonPlist,
-          node: nodePath,
-          pid,
-          fallbackDetached: true,
-          launchctlNote: String(bootErr?.stderr || bootErr?.message).trim()
+          ok: true, label: daemonLabel, plist: daemonPlist, node: nodePath, pid, fallbackDetached: true,
+          launchctlNote: String(bootErr?.stderr || bootErr?.message).trim(),
         };
       }
       return { ok: false, reason: `launchctl_bootstrap_failed: ${String(bootErr?.stderr || bootErr?.message).trim()}`, plist: daemonPlist };
@@ -269,18 +210,9 @@ export function ensureCoreDaemon({
 
   if (platform === 'win32') {
     return ensureWinCoreDaemonFn({
-      nodePath,
-      daemonScript,
-      userDir,
-      stateDir,
-      pidFile,
-      stopFile: winStopFile,
-      metaFile: winMetaFile,
+      nodePath, daemonScript, userDir, stateDir, pidFile, stopFile: winStopFile, metaFile: winMetaFile,
       vbsPath: getWinStartupVbsFile(home, env),
-      shortcutPath: getWinShortcutPath(home, env),
-      createShortcut,
-      noLaunchd,
-      spawnDetachedFn: spawnDaemon,
+      shortcutPath: getWinShortcutPath(home, env), createShortcut, noLaunchd, spawnDetachedFn: spawnDaemon,
       isMatchingPidFn,
     });
   }
@@ -300,29 +232,15 @@ export function ensureCoreDaemon({
 }
 
 export function disableCoreDaemon({
-  platform = process.platform,
-  noLaunchd = NO_LAUNCHD,
-  home = HOME,
-  env = process.env,
-  pidFile = PID_FILE,
-  daemonPlist = DAEMON_PLIST,
-  winStopFile = WIN_STOP_SIGNAL_FILE,
-  winMetaFile = WIN_DAEMON_META_FILE,
-  execFileSyncFn = execFileSync,
-  killFn = process.kill,
-  uidOverride = null,
-  disableWinCoreDaemonFn = disableWinCoreDaemon,
-  isMatchingPidFn = isMatchingDaemonPid,
+  platform = process.platform, noLaunchd = NO_LAUNCHD, home = HOME, env = process.env, pidFile = PID_FILE,
+  daemonPlist = DAEMON_PLIST, winStopFile = WIN_STOP_SIGNAL_FILE, winMetaFile = WIN_DAEMON_META_FILE,
+  execFileSyncFn = execFileSync, killFn = process.kill, uidOverride = null,
+  disableWinCoreDaemonFn = disableWinCoreDaemon, isMatchingPidFn = isMatchingDaemonPid,
 } = {}) {
   if (platform === 'win32') {
     return disableWinCoreDaemonFn({
-      pidFile,
-      stopFile: winStopFile,
-      metaFile: winMetaFile,
-      vbsPath: getWinStartupVbsFile(home, env),
-      shortcutPath: getWinShortcutPath(home, env),
-      noLaunchd,
-      isMatchingPidFn,
+      pidFile, stopFile: winStopFile, metaFile: winMetaFile, vbsPath: getWinStartupVbsFile(home, env),
+      shortcutPath: getWinShortcutPath(home, env), noLaunchd, isMatchingPidFn,
     });
   }
   let stopped = false;
@@ -330,9 +248,7 @@ export function disableCoreDaemon({
     if (fs.existsSync(daemonPlist)) {
       if (!noLaunchd) {
         const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
-        try {
-          execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, daemonPlist], { stdio: 'ignore' });
-        } catch {}
+        try { execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, daemonPlist], { stdio: 'ignore' }); } catch {}
       }
       fs.rmSync(daemonPlist, { force: true });
       stopped = true;
@@ -353,9 +269,7 @@ export function disableCoreDaemon({
   if (fs.existsSync(pidFile)) {
     const pid = parseStrictPid(readTextSafe(pidFile));
     if (pid > 0 && !noLaunchd && isMatchingPidFn(pid)) {
-      try {
-        killFn(pid, 'SIGTERM');
-      } catch {}
+      try { killFn(pid, 'SIGTERM'); } catch {}
     }
     fs.rmSync(pidFile, { force: true });
     stopped = true;
@@ -364,26 +278,16 @@ export function disableCoreDaemon({
 }
 
 export function inspectCoreDaemon({
-  platform = process.platform,
-  home = HOME,
-  env = process.env,
-  pidFile = PID_FILE,
-  daemonPlist = DAEMON_PLIST,
-  daemonLabel = DAEMON_LABEL,
-  winMetaFile = WIN_DAEMON_META_FILE,
-  inspectWinCoreDaemonFn = inspectWinCoreDaemon,
-  isMatchingPidFn = isMatchingDaemonPid,
+  platform = process.platform, home = HOME, env = process.env, pidFile = PID_FILE,
+  daemonPlist = DAEMON_PLIST, daemonLabel = DAEMON_LABEL, winMetaFile = WIN_DAEMON_META_FILE,
+  inspectWinCoreDaemonFn = inspectWinCoreDaemon, isMatchingPidFn = isMatchingDaemonPid,
 } = {}) {
   if (platform === 'win32') {
     return inspectWinCoreDaemonFn({
-      pidFile,
-      metaFile: winMetaFile,
-      vbsPath: getWinStartupVbsFile(home, env),
-      isMatchingPidFn,
+      pidFile, metaFile: winMetaFile, vbsPath: getWinStartupVbsFile(home, env), isMatchingPidFn,
     });
   }
-  let pidAlive = false;
-  let pid = null;
+  let pidAlive = false, pid = null;
   if (fs.existsSync(pidFile)) {
     const parsed = parseStrictPid(readTextSafe(pidFile));
     if (parsed > 0) {
@@ -395,17 +299,11 @@ export function inspectCoreDaemon({
     const xml = fs.existsSync(daemonPlist) ? readTextSafe(daemonPlist) : null;
     if (!xml) return { installed: false, running: pidAlive, pid };
     const m = xml.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>\s*<string>([^<]+)<\/string>/);
-    const nodePath = m ? xmlUnescape(m[1]) : null;
-    const scriptPath = m ? xmlUnescape(m[2]) : null;
+    const nodePath = m ? xmlUnescape(m[1]) : null, scriptPath = m ? xmlUnescape(m[2]) : null;
     return {
-      installed: true,
-      running: pidAlive,
-      pid,
-      label: daemonLabel,
-      nodePath,
-      nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
-      scriptPath,
-      scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath))
+      installed: true, running: pidAlive, pid, label: daemonLabel, nodePath,
+      nodeExists: Boolean(nodePath && fs.existsSync(nodePath)), scriptPath,
+      scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath)),
     };
   }
   const unitPath = getLinuxSystemdUnitPath(home);
@@ -413,16 +311,9 @@ export function inspectCoreDaemon({
 }
 
 export function enableMacAutoUpdateAgent({
-  platform = process.platform,
-  noLaunchd = NO_LAUNCHD,
-  repoRoot = REPO_ROOT,
-  tmpDir = os.tmpdir(),
-  stateDir = STATE_DIR,
-  autosyncPlist = AUTOSYNC_PLIST,
-  autosyncLabel = AUTOSYNC_LABEL,
-  launchdLogFile = LAUNCHD_LOG_FILE,
-  nodePathOverride = null,
-  execFileSyncFn = execFileSync,
+  platform = process.platform, noLaunchd = NO_LAUNCHD, repoRoot = REPO_ROOT, tmpDir = os.tmpdir(),
+  stateDir = STATE_DIR, autosyncPlist = AUTOSYNC_PLIST, autosyncLabel = AUTOSYNC_LABEL,
+  launchdLogFile = LAUNCHD_LOG_FILE, nodePathOverride = null, execFileSyncFn = execFileSync,
   uidOverride = null,
 } = {}) {
   if (platform !== 'darwin') return { ok: false, reason: 'macos_launchd_only' };
@@ -433,27 +324,7 @@ export function enableMacAutoUpdateAgent({
   fs.mkdirSync(path.dirname(autosyncPlist), { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
   const nodePath = nodePathOverride || stableNodePath();
-  const envPath = Array.from(
-    new Set(['/opt/homebrew/bin', '/usr/local/bin', path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
-  ).join(':');
-  const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${xmlEscape(autosyncLabel)}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEscape(nodePath)}</string>
-    <string>${xmlEscape(path.join(repoRoot, 'install.mjs'))}</string>
-    <string>sync-upgrade</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${xmlEscape(envPath)}</string>
-  </dict>
-  <key>WatchPaths</key>
+  const plistXml = launchAgentPlist(autosyncLabel, launchdLogFile, [nodePath, path.join(repoRoot, 'install.mjs'), 'sync-upgrade'], `  <key>WatchPaths</key>
   <array>
     <string>/Applications/Antigravity.app/Contents/Info.plist</string>
     <string>/Applications/Antigravity.app/Contents/Resources/app.asar</string>
@@ -463,22 +334,11 @@ export function enableMacAutoUpdateAgent({
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>RunAtLoad</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(launchdLogFile)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(launchdLogFile)}</string>
-</dict>
-</plist>
-`;
+  <false/>`);
   writeFileAtomic(autosyncPlist, plistXml);
   const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
-  try {
-    execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' });
-  } catch {}
-  try {
-    execFileSyncFn('launchctl', ['enable', `gui/${uid}/${autosyncLabel}`], { stdio: 'ignore' });
-  } catch {}
+  try { execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' }); } catch {}
+  try { execFileSyncFn('launchctl', ['enable', `gui/${uid}/${autosyncLabel}`], { stdio: 'ignore' }); } catch {}
   try {
     execFileSyncFn('launchctl', ['bootstrap', `gui/${uid}`, autosyncPlist], { stdio: 'pipe' });
   } catch (err) {
@@ -488,39 +348,27 @@ export function enableMacAutoUpdateAgent({
 }
 
 export function disableMacAutoUpdateAgent({
-  platform = process.platform,
-  noLaunchd = NO_LAUNCHD,
-  autosyncPlist = AUTOSYNC_PLIST,
-  autosyncLabel = AUTOSYNC_LABEL,
-  execFileSyncFn = execFileSync,
-  uidOverride = null,
+  platform = process.platform, noLaunchd = NO_LAUNCHD, autosyncPlist = AUTOSYNC_PLIST,
+  autosyncLabel = AUTOSYNC_LABEL, execFileSyncFn = execFileSync, uidOverride = null,
 } = {}) {
   if (platform !== 'darwin') return { removed: false };
   const uid = uidOverride ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
   if (!fs.existsSync(autosyncPlist)) return { removed: false };
   if (!noLaunchd) {
-    try {
-      execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' });
-    } catch {}
+    try { execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, autosyncPlist], { stdio: 'ignore' }); } catch {}
   }
   fs.rmSync(autosyncPlist, { force: true });
   return { removed: true, label: autosyncLabel };
 }
 
-export function inspectAutoUpdateAgent({
-  autosyncPlist = AUTOSYNC_PLIST,
-} = {}) {
+export function inspectAutoUpdateAgent({ autosyncPlist = AUTOSYNC_PLIST } = {}) {
   const xml = readTextSafe(autosyncPlist);
   if (!xml) return { installed: false };
   const m = xml.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>\s*<string>([^<]+)<\/string>/);
-  const nodePath = m ? xmlUnescape(m[1]) : null;
-  const scriptPath = m ? xmlUnescape(m[2]) : null;
+  const nodePath = m ? xmlUnescape(m[1]) : null, scriptPath = m ? xmlUnescape(m[2]) : null;
   return {
-    installed: true,
-    nodePath,
-    nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
+    installed: true, nodePath, nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
     nodeVersionPinned: Boolean(nodePath && /\/Cellar\/|\/\.nvm\/versions\//.test(nodePath)),
-    scriptPath,
-    scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath))
+    scriptPath, scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath))
   };
 }

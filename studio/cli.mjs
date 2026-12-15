@@ -13,66 +13,40 @@
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
+import { flagValue, printJson } from '../core/install/cli-utils.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  CSS_BEGIN,
-  CSS_END,
-  JS_BEGIN,
-  JS_END,
-  PREBUILT_STUDIO_ENTRY,
-  REPO_ROOT,
-  STUDIO_CSS_SENTINEL,
-  TARGET_CUSTOM_CSS,
-  TARGET_CUSTOM_JS,
-  buildRemotePwa,
-  buildStudioBundle,
-  buildUserCustomJs,
-  deployStudio,
+  CSS_BEGIN, CSS_END, JS_BEGIN, JS_END, PREBUILT_STUDIO_ENTRY, REPO_ROOT, STUDIO_CSS_SENTINEL,
+  TARGET_CUSTOM_CSS, TARGET_CUSTOM_JS, buildRemotePwa, buildStudioBundle, buildUserCustomJs, deployStudio,
   rollbackStudio,
 } from './build.mjs';
 import {
-  DAEMON_OPTIONS_FILE,
-  PENDING_HOST_SEED_FILE,
-  QUOTA_STATE_FILE,
-  STATE_DIR,
-  discoverEndpoints,
-  isDirectEntryExecution,
-  writeAtomicUtf8,
+  DAEMON_OPTIONS_FILE, PENDING_HOST_SEED_FILE, QUOTA_STATE_FILE, STATE_DIR, discoverEndpoints,
+  isDirectEntryExecution, writeAtomicUtf8,
 } from '../core/daemon/env.mjs';
 import { HOOK_CORE_OUTPUTS } from './hook-core/manifest.mjs';
 import { collectUsageStatsAsync } from '../core/daemon/services/usage-service.mjs';
 import {
-  isFastIoPluginInstalled,
-  reconcileFastIoRules,
-  resolveInstallFastIoAction,
+  isFastIoPluginInstalled, reconcileFastIoRules, resolveInstallFastIoAction,
 } from '../core/daemon/services/fast-io-service.mjs';
 import { buildInstallPlan, formatInstallPlanText } from './install-manifest.mjs';
 import {
-  isOpusGatePluginInstalled,
-  syncOpusGatePlugin,
-  verifyOpusGateHookNodeRuntime,
+  isOpusGatePluginInstalled, syncOpusGatePlugin, verifyOpusGateHookNodeRuntime,
 } from '../core/daemon/services/opus-gate-service.mjs';
 import {
-  isAutoCompactPluginInstalled,
-  syncAutoCompactPlugin,
-  verifyInstalledHookNodeRuntime,
+  isAutoCompactPluginInstalled, syncAutoCompactPlugin, verifyInstalledHookNodeRuntime,
   verifyLiveScheduleStepDecoder,
 } from '../core/daemon/services/auto-compact-service.mjs';
 import {
-  findStalePolicyProjects,
-  isGitWorkflowPluginInstalled,
-  loadGitWorkflowPolicy,
-  syncGitWorkflowPlugin,
+  findStalePolicyProjects, isGitWorkflowPluginInstalled, loadGitWorkflowPolicy, syncGitWorkflowPlugin,
   verifyGitWorkflowHookNodeRuntime,
 } from '../core/daemon/services/git-workflow-service.mjs';
 import {
-  isAnchorsPluginInstalled,
-  syncAnchorsPlugin,
-  verifyAnchorsHookNodeRuntime,
+  isAnchorsPluginInstalled, syncAnchorsPlugin, verifyAnchorsHookNodeRuntime,
 } from '../core/daemon/services/memory-rules-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from '../core/daemon/services/fleet-service.mjs';
 import { isCodexPluginInstalled, probeLocalCodexStatus, reconcileCodexPlugin, syncCodexPlugin } from '../core/daemon/services/codex-service.mjs';
@@ -94,11 +68,7 @@ const DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', 'com.antigravity
 
 function readJsonSafe(filePath) {
   if (!existsSync(filePath)) return null;
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return null;
-  }
+  try { return JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
 }
 
 function readFleetDelegationEnabled() {
@@ -106,12 +76,15 @@ function readFleetDelegationEnabled() {
   return prefs?.fleetDelegationEnabled !== false;
 }
 
-function getArgValue(args, flag) {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && idx + 1 < args.length) return args[idx + 1];
-  const prefix = `${flag}=`;
-  const hit = args.find((a) => typeof a === 'string' && a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : '';
+function reconcileManagedPlugins({ remove = false, preview = false, prefs } = {}) {
+  const apply = fn => preview ? { ok: true, skipped: true, reason: 'preview_deploy' } : fn();
+  const sync = fn => apply(() => remove ? fn({ remove: true }) : fn());
+  return {
+    opusGatePlugin: sync(syncOpusGatePlugin), autoCompactPlugin: sync(syncAutoCompactPlugin),
+    gitWorkflowPlugin: sync(syncGitWorkflowPlugin), anchorsPlugin: sync(syncAnchorsPlugin),
+    fleetPlugin: apply(() => syncFleetPlugin({ remove: remove || !readFleetDelegationEnabled() })),
+    codexPlugin: apply(() => remove ? syncCodexPlugin({ remove: true }) : reconcileCodexPlugin(prefs ?? loadStudioPrefs())),
+  };
 }
 
 async function seedFreshInstallCollapsedSteps() {
@@ -127,9 +100,7 @@ async function seedFreshInstallCollapsedSteps() {
     }
   } catch {}
   if (cdpApplied) {
-    try {
-      rmSync(PENDING_HOST_SEED_FILE, { force: true });
-    } catch {}
+    try { rmSync(PENDING_HOST_SEED_FILE, { force: true }); } catch {}
     return { applied: 'live_cdp' };
   }
   writeAtomicUtf8(
@@ -139,9 +110,7 @@ async function seedFreshInstallCollapsedSteps() {
   return { applied: 'pending_first_attach' };
 }
 
-function readAutoRelaunchEnabled() {
-  return readJsonSafe(DAEMON_OPTIONS_FILE)?.autoRelaunch !== false;
-}
+function readAutoRelaunchEnabled() { return readJsonSafe(DAEMON_OPTIONS_FILE)?.autoRelaunch !== false; }
 
 function persistAutoRelaunchPreference(autoRelaunch) {
   const current = readJsonSafe(DAEMON_OPTIONS_FILE);
@@ -183,20 +152,15 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
   if (noShortcut) args.push('--no-shortcut');
   execFileSync(process.execPath, args, { stdio: 'inherit', cwd: REPO_ROOT, windowsHide: true });
 
-  if (autoRelaunchMode === false || autoRelaunchMode === true) {
-    persistAutoRelaunchPreference(autoRelaunchMode);
-  }
-  if (isFreshInstall) {
-    await seedFreshInstallCollapsedSteps();
-  }
+  if (autoRelaunchMode === false || autoRelaunchMode === true) persistAutoRelaunchPreference(autoRelaunchMode);
+  if (isFreshInstall) await seedFreshInstallCollapsedSteps();
   return { prebuiltBundle };
 }
 
 function sameNormalizedPath(aPath, bPath) {
   if (!aPath || !bPath) return false;
   try {
-    const realpathNative = realpathSync.native || realpathSync;
-    const a = realpathNative(aPath);
+    const realpathNative = realpathSync.native || realpathSync, a = realpathNative(aPath);
     const b = realpathNative(bPath);
     return process.platform === 'darwin' || process.platform === 'win32'
       ? a.toLowerCase() === b.toLowerCase()
@@ -228,19 +192,12 @@ export function collectLiveHubDiagnostics(
   const empty = { liveHubs: [], staleHubs: [], dualHubConflict: false, warning: null };
   if (!daemonDir || !existsSync(daemonDir)) return empty;
   let files = [];
-  try {
-    files = readdirSync(daemonDir).filter((f) => /^hub_.*\.json$/i.test(f)).sort();
-  } catch {
-    return empty;
-  }
-  const liveHubs = [];
-  const staleHubs = [];
+  try { files = readdirSync(daemonDir).filter((f) => /^hub_.*\.json$/i.test(f)).sort(); } catch { return empty; }
+  const liveHubs = [], staleHubs = [];
   for (const file of files) {
-    const parsed = readJsonSafe(path.join(daemonDir, file));
-    const pid = Number(parsed?.pid || 0);
+    const parsed = readJsonSafe(path.join(daemonDir, file)), pid = Number(parsed?.pid || 0);
     const entry = {
-      file,
-      pid: Number.isInteger(pid) && pid > 0 ? pid : 0,
+      file, pid: Number.isInteger(pid) && pid > 0 ? pid : 0,
       httpPort: Number(parsed?.httpPort || 0) || null,
       lsVersion: typeof parsed?.lsVersion === 'string' ? parsed.lsVersion : null,
     };
@@ -262,9 +219,7 @@ export async function runDoctor(opts = {}) {
   if (!baseDoctor) {
     try {
       const out = execFileSync(process.execPath, [path.join(REPO_ROOT, 'install.mjs'), 'doctor'], {
-        encoding: 'utf8',
-        cwd: REPO_ROOT,
-        windowsHide: true,
+        encoding: 'utf8', cwd: REPO_ROOT, windowsHide: true,
       });
       baseDoctor = JSON.parse(out);
     } catch (err) {
@@ -273,8 +228,7 @@ export async function runDoctor(opts = {}) {
   }
 
   const expectedDaemonScript = path.join(REPO_ROOT, 'core', 'daemon.mjs');
-  let pointsToStudio = false;
-  let daemonRepoDir = null;
+  let pointsToStudio = false, daemonRepoDir = null;
 
   if (typeof opts.pointsToStudio === 'boolean') {
     pointsToStudio = opts.pointsToStudio;
@@ -310,27 +264,19 @@ export async function runDoctor(opts = {}) {
 
   const rawEffectiveConfig = opts.effectiveConfig ?? inspectEffectiveConfig();
   const effectiveModules = rawEffectiveConfig?.effectiveModules || rawEffectiveConfig?.modules || {};
-  const effectiveConfig = {
-    ...rawEffectiveConfig,
-    effectiveModules,
-    modules: effectiveModules,
-  };
+  const effectiveConfig = { ...rawEffectiveConfig, effectiveModules, modules: effectiveModules };
   const daemonRunning =
     typeof opts.daemonRunning === 'boolean'
       ? opts.daemonRunning
       : Boolean(baseDoctor?.coreEngine?.daemon?.running);
 
-  const agyCfg = readJsonSafe(AGY_CONFIG_JSON);
-  const autoRelaunchEnabled = readAutoRelaunchEnabled();
-  const fastIoPluginInstalled = isFastIoPluginInstalled();
-  const studioPrefs = loadStudioPrefs();
+  const agyCfg = readJsonSafe(AGY_CONFIG_JSON), autoRelaunchEnabled = readAutoRelaunchEnabled();
+  const fastIoPluginInstalled = isFastIoPluginInstalled(), studioPrefs = loadStudioPrefs();
   let codexStatus = probeLocalCodexStatus({ studioPrefs });
   if (codexStatus.codexAvailable || codexStatus.isThirdPartyRelay) {
     try {
       codexStatus = await probeLocalCodexStatus({
-        studioPrefs,
-        includeQuota: true,
-        timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 10000,
+        studioPrefs, includeQuota: true, timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 10000,
       });
     } catch {}
   }
@@ -340,16 +286,14 @@ export async function runDoctor(opts = {}) {
   const pluginPulses =
     opts.pluginPulses ??
     inspectPluginPulses({
-      deployedAt: Number(deployMeta.meta?.deployedAt || 0),
-      requireFreshSinceDeploy: false,
+      deployedAt: Number(deployMeta.meta?.deployedAt || 0), requireFreshSinceDeploy: false,
       strictSharedModeOverdue: false,
     });
   const acceptanceCfg = loadAcceptanceConfig(REPO_ROOT);
   const acceptanceProbes = Array.isArray(acceptanceCfg?.probes) ? acceptanceCfg.probes : [];
   const acceptanceConfig = {
     present: Boolean(acceptanceCfg?.present),
-    path: acceptanceCfg?.present ? '.agents/acceptance.json' : null,
-    probeCount: acceptanceProbes.length,
+    path: acceptanceCfg?.present ? '.agents/acceptance.json' : null, probeCount: acceptanceProbes.length,
     probeIds: acceptanceProbes.map((p) => p?.id).filter(Boolean),
     ...(acceptanceCfg?.error ? { error: acceptanceCfg.error } : {}),
   };
@@ -358,8 +302,7 @@ export async function runDoctor(opts = {}) {
   const installedHostVersion = baseDoctor?.antigravityAppVersion || 'unknown';
   const hostBaseline = {
     minVerified: VERIFIED_HOST_BASELINES.minVerifiedVersion,
-    latestVerified: VERIFIED_HOST_BASELINES.latestVerifiedVersion,
-    installed: installedHostVersion,
+    latestVerified: VERIFIED_HOST_BASELINES.latestVerifiedVersion, installed: installedHostVersion,
     aboveBaseline: isHostVersionAboveBaseline(installedHostVersion),
     lastVerifiedHostCheck: controlState.lastVerifiedHostCheck,
   };
@@ -386,9 +329,7 @@ export async function runDoctor(opts = {}) {
   let daemonAlignedWithDeploy =
     typeof opts.daemonAlignedWithDeploy === 'boolean' ? opts.daemonAlignedWithDeploy : true;
   if (
-    typeof opts.daemonAlignedWithDeploy !== 'boolean' &&
-    daemonRepoDir &&
-    deployMeta.present &&
+    typeof opts.daemonAlignedWithDeploy !== 'boolean' && daemonRepoDir && deployMeta.present &&
     deployMeta.meta?.worktreePath
   ) {
     daemonAlignedWithDeploy = sameNormalizedPath(deployMeta.meta.worktreePath, daemonRepoDir);
@@ -396,9 +337,7 @@ export async function runDoctor(opts = {}) {
   const daemonLabel =
     process.platform === 'darwin'
       ? 'LaunchAgent daemon'
-      : process.platform === 'win32'
-        ? 'Windows daemon'
-        : 'systemd daemon';
+      : process.platform === 'win32' ? 'Windows daemon' : 'systemd daemon';
   const daemonSplitBrainWarning =
     !daemonAlignedWithDeploy && deployMeta.meta
       ? `UI/daemon split-brain: live bundle deployed from '${deployMeta.meta.branch || 'unknown'}' (${deployMeta.meta.worktreePath}), while ${daemonLabel} runs core/daemon.mjs from '${daemonRepoDir}'.`
@@ -431,12 +370,8 @@ export async function runDoctor(opts = {}) {
       `Incomplete Studio bundle (${missingParts.join(' and ')}). Run "node studio/cli.mjs install" to restore complete UI styles and scripts.`
     );
   }
-  if (controlState.paused) {
-    issues.push(pausedHint);
-  }
-  if (controlState.safeMode?.active) {
-    issues.push(safeModeHint);
-  }
+  if (controlState.paused) issues.push(pausedHint);
+  if (controlState.safeMode?.active) issues.push(safeModeHint);
   if (effectiveConfig.configEnabled === false || (!effectiveConfig.enabled && !controlState.paused && !controlState.safeMode?.active)) {
     issues.push(
       'AGY Studio is disabled in studio-prefs.json (enabled: false). Run "node studio/cli.mjs config set enabled true" to re-enable.'
@@ -473,18 +408,10 @@ export async function runDoctor(opts = {}) {
   if (!pluginPulses.ok) {
     issues.push('Managed plugin pulse check failed. Run "node studio/cli.mjs install" to re-sync managed plugins.');
   }
-  if (!devToolsPortPresent) {
-    issues.push(restartHint);
-  }
+  if (!devToolsPortPresent) issues.push(restartHint);
 
   const installOk = Boolean(
-    baseDoctorOk &&
-    pointsToStudio &&
-    daemonRunning &&
-    hasJsMarker &&
-    hasCssMarker &&
-    hasCssSentinel &&
-    usage?.ok &&
+    baseDoctorOk && pointsToStudio && daemonRunning && hasJsMarker && hasCssMarker && hasCssSentinel && usage?.ok &&
     remoteControl.ok &&
     pluginPulses.ok &&
     effectiveConfig.enabled &&
@@ -492,10 +419,7 @@ export async function runDoctor(opts = {}) {
     effectiveModules.customJs !== false
   );
   const liveAttached = Boolean(
-    devToolsPortPresent &&
-    !controlState.paused &&
-    !controlState.safeMode?.active &&
-    effectiveConfig.enabled
+    devToolsPortPresent && !controlState.paused && !controlState.safeMode?.active && effectiveConfig.enabled
   );
   const status = controlState.paused
     ? 'paused'
@@ -505,31 +429,15 @@ export async function runDoctor(opts = {}) {
         ? 'failed'
         : !daemonAlignedWithDeploy || hubDiagnostics.dualHubConflict
           ? 'degraded'
-          : !devToolsPortPresent
-            ? 'needs_restart'
-            : 'ok';
+          : !devToolsPortPresent ? 'needs_restart' : 'ok';
   const ok = status === 'ok';
 
   return {
-    ok,
-    status,
-    installOk,
-    liveAttached,
-    effectiveConfig,
-    issues,
-    paused: controlState.paused,
-    ...(pausedHint ? { pausedHint } : {}),
-    safeMode: controlState.safeMode,
-    ...(safeModeHint ? { safeModeHint } : {}),
-    hostBaseline,
-    cdpStatus,
-    restartRequired,
-    ...(restartHint ? { restartHint } : {}),
-    repoRoot: REPO_ROOT,
-    daemonRepoDir,
-    daemonAlignedWithDeploy,
-    ...(daemonSplitBrainWarning ? { daemonSplitBrainWarning } : {}),
-    deployedFrom: deployMeta.meta,
+    ok, status, installOk, liveAttached, effectiveConfig, issues, paused: controlState.paused,
+    ...(pausedHint ? { pausedHint } : {}), safeMode: controlState.safeMode,
+    ...(safeModeHint ? { safeModeHint } : {}), hostBaseline, cdpStatus, restartRequired,
+    ...(restartHint ? { restartHint } : {}), repoRoot: REPO_ROOT, daemonRepoDir, daemonAlignedWithDeploy,
+    ...(daemonSplitBrainWarning ? { daemonSplitBrainWarning } : {}), deployedFrom: deployMeta.meta,
     ...(deployMeta.nonMainWarning ? { deployedFromWarning: deployMeta.nonMainWarning } : {}),
     daemonPointsToStudio: pointsToStudio,
     ...(baseDoctor?.antigravityAppExe ? { antigravityAppExe: baseDoctor.antigravityAppExe } : {}),
@@ -538,10 +446,8 @@ export async function runDoctor(opts = {}) {
     remoteControl,
     verboseConversationSteps: agyCfg?.userSettings?.verboseConversationSteps ?? null,
     orchestratorModel: agyCfg?.userSettings?.orchestratorModel ?? null,
-    autoRelaunchEnabled,
-    fastIoRulesEnabled: studioPrefs?.fastIoRulesEnabled !== false,
-    fastIoRuleInstalled: fastIoPluginInstalled,
-    fastIoPluginInstalled,
+    autoRelaunchEnabled, fastIoRulesEnabled: studioPrefs?.fastIoRulesEnabled !== false,
+    fastIoRuleInstalled: fastIoPluginInstalled, fastIoPluginInstalled,
     opusGatePluginInstalled: isOpusGatePluginInstalled(),
     opusGateHookNode: verifyOpusGateHookNodeRuntime(),
     opusGateQuotaStatePresent: existsSync(QUOTA_STATE_FILE),
@@ -550,16 +456,11 @@ export async function runDoctor(opts = {}) {
     autoCompactDecoder: verifyLiveScheduleStepDecoder(),
     gitWorkflowPluginInstalled: isGitWorkflowPluginInstalled(),
     gitWorkflowHookNode: verifyGitWorkflowHookNodeRuntime(),
-    anchorsPluginInstalled: isAnchorsPluginInstalled(),
-    anchorsHookNode: verifyAnchorsHookNodeRuntime(),
-    pluginPulses,
-    acceptanceConfig,
-    fleetDelegationEnabled: readFleetDelegationEnabled(),
-    fleetPluginInstalled: isFleetPluginInstalled(),
-    codexPluginInstalled,
+    anchorsPluginInstalled: isAnchorsPluginInstalled(), anchorsHookNode: verifyAnchorsHookNodeRuntime(),
+    pluginPulses, acceptanceConfig, fleetDelegationEnabled: readFleetDelegationEnabled(),
+    fleetPluginInstalled: isFleetPluginInstalled(), codexPluginInstalled,
     codexPlugin: {
-      installed: codexPluginInstalled,
-      enabled: Boolean(studioPrefs?.codexPluginEnabled),
+      installed: codexPluginInstalled, enabled: Boolean(studioPrefs?.codexPluginEnabled),
       execEnabled: Boolean(codexStatus.execEnabled ?? studioPrefs?.codexExecEnabled),
       codexAvailable: Boolean(codexStatus.codexAvailable),
       ...(codexStatus.codexVersion ? { codexVersion: codexStatus.codexVersion } : {}),
@@ -587,12 +488,9 @@ export async function runDoctor(opts = {}) {
         : { available: false, reason: codexStatus.codexAvailable ? 'unavailable' : 'codex_unavailable' },
     },
     gitWorkflowStaleProjects: findStalePolicyProjects(loadGitWorkflowPolicy()),
-    hubDiagnostics,
-    proxyDiagnostics: collectProxyDiagnostics(),
+    hubDiagnostics, proxyDiagnostics: collectProxyDiagnostics(),
     usageSummary: {
-      daysCount: usage.days.length,
-      unread: usage.unread,
-      latestDay: usage.days.at(-1)?.date || null,
+      daysCount: usage.days.length, unread: usage.unread, latestDay: usage.days.at(-1)?.date || null,
     },
     baseDoctor,
   };
@@ -604,14 +502,12 @@ function collectProxyDiagnostics() {
     const v = process.env[k];
     return typeof v === 'string' && v.trim().length > 0;
   });
-  let systemProxy = null;
-  let hint = null;
+  let systemProxy = null, hint = null;
   if (process.platform === 'darwin') {
     try {
       const raw = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1500 });
       systemProxy = {
-        httpEnabled: /\bHTTPEnable\s*:\s*1\b/.test(raw),
-        httpsEnabled: /\bHTTPSEnable\s*:\s*1\b/.test(raw),
+        httpEnabled: /\bHTTPEnable\s*:\s*1\b/.test(raw), httpsEnabled: /\bHTTPSEnable\s*:\s*1\b/.test(raw),
         socksEnabled: /\bSOCKSEnable\s*:\s*1\b/.test(raw),
         pacEnabled: /\bProxyAutoConfigEnable\s*:\s*1\b/.test(raw),
       };
@@ -639,51 +535,38 @@ const isMainModule = isDirectEntryExecution(import.meta.url);
 if (isMainModule) {
   const [cmd = 'deploy', ...cliArgs] = process.argv.slice(2);
   const allowNonMainDeploy =
-    cliArgs.includes('--preview') ||
-    cliArgs.includes('--force') ||
-    process.env.MAGA_DEPLOY_ALLOW_NON_MAIN === '1';
+    cliArgs.includes('--preview') || cliArgs.includes('--force') || process.env.MAGA_DEPLOY_ALLOW_NON_MAIN === '1';
   const skipRulesSync = cliArgs.includes('--no-rules');
   const enableRulesSync = cliArgs.includes('--with-rules');
   const skipShortcut = cliArgs.includes('--no-shortcut');
   const autoRelaunchMode = cliArgs.includes('--no-auto-relaunch')
     ? false
-    : cliArgs.includes('--auto-relaunch')
-      ? true
-      : null;
+    : cliArgs.includes('--auto-relaunch') ? true : null;
 
   try {
     if (cmd === 'plan') {
       const plan = buildInstallPlan({
-        platform: getArgValue(cliArgs, '--platform') || process.platform,
-        installDir: getArgValue(cliArgs, '--dir') || REPO_ROOT,
-        channel: getArgValue(cliArgs, '--channel') || 'stable',
-        mode: getArgValue(cliArgs, '--mode') || 'source',
-        withRules: enableRulesSync,
-        noRules: skipRulesSync,
-        noAutoRelaunch: cliArgs.includes('--no-auto-relaunch'),
+        platform: flagValue(cliArgs, '--platform', true) || process.platform,
+        installDir: flagValue(cliArgs, '--dir', true) || REPO_ROOT,
+        channel: flagValue(cliArgs, '--channel', true) || 'stable',
+        mode: flagValue(cliArgs, '--mode', true) || 'source', withRules: enableRulesSync,
+        noRules: skipRulesSync, noAutoRelaunch: cliArgs.includes('--no-auto-relaunch'),
         noShortcut: skipShortcut,
       });
       if (cliArgs.includes('--json')) {
-        console.log(JSON.stringify(plan, null, 2));
+        printJson(plan);
       } else {
         process.stdout.write(formatInstallPlanText(plan));
       }
     } else if (cmd === 'install') {
       const installGuard = evaluateDeployGuard(REPO_ROOT, { allowNonMain: allowNonMainDeploy, mode: 'install' });
-      if (!installGuard.allowed) {
-        throw new Error(installGuard.reason);
-      }
+      if (!installGuard.allowed) throw new Error(installGuard.reason);
       const { prebuiltBundle } = await runAntiClaudeInstall({ noShortcut: skipShortcut, autoRelaunchMode });
       const deployRes = await deployStudio({ allowNonMain: allowNonMainDeploy, mode: 'install', prebuiltBundle });
-      if (readDaemonControlState().paused === true) {
-        setPausedState(false);
-      }
+      if (readDaemonControlState().paused === true) setPausedState(false);
       const studioPrefsPath = path.join(STATE_DIR, 'studio-prefs.json');
       const fastIoInstallAction = resolveInstallFastIoAction({
-        skipRulesSync,
-        enableRulesSync,
-        stateDir: STATE_DIR,
-        studioPrefsPath,
+        skipRulesSync, enableRulesSync, stateDir: STATE_DIR, studioPrefsPath,
       });
       if (fastIoInstallAction.shouldPersist && typeof fastIoInstallAction.persistValue === 'boolean') {
         const saveRes = await saveStudioPrefsAsync(
@@ -696,18 +579,12 @@ if (isMainModule) {
           );
         }
       }
-      const rulesRes = reconcileFastIoRules({
-        mode: fastIoInstallAction.mode,
-        studioPrefsPath,
+      const rulesRes = reconcileFastIoRules({ mode: fastIoInstallAction.mode, studioPrefsPath });
+      const plugins = reconcileManagedPlugins();
+      printJson({
+        ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes,
+        autoRelaunchEnabled: readAutoRelaunchEnabled(), ...plugins,
       });
-      const pluginRes = syncOpusGatePlugin();
-      const compactPluginRes = syncAutoCompactPlugin();
-      const gitWorkflowPluginRes = syncGitWorkflowPlugin();
-      const anchorsPluginRes = syncAnchorsPlugin();
-      const fleetPluginRes = syncFleetPlugin({ remove: !readFleetDelegationEnabled() });
-      const studioPrefs = loadStudioPrefs();
-      const codexPluginRes = reconcileCodexPlugin(studioPrefs);
-      console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
       await prepareHookBundles();
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
@@ -717,55 +594,27 @@ if (isMainModule) {
       const fastIoPluginRes = shouldSyncPlugins
         ? reconcileFastIoRules({ mode: 'auto', studioPrefsPath })
         : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const opusGatePluginRes = shouldSyncPlugins
-        ? syncOpusGatePlugin()
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const compactPluginRes = shouldSyncPlugins
-        ? syncAutoCompactPlugin()
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const gitWorkflowPluginRes = shouldSyncPlugins
-        ? syncGitWorkflowPlugin()
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const anchorsPluginRes = shouldSyncPlugins
-        ? syncAnchorsPlugin()
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const fleetPluginRes = shouldSyncPlugins
-        ? syncFleetPlugin({ remove: !readFleetDelegationEnabled() })
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      const codexPluginRes = shouldSyncPlugins
-        ? reconcileCodexPlugin(studioPrefs)
-        : { ok: true, skipped: true, reason: 'preview_deploy' };
-      console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
+      const plugins = reconcileManagedPlugins({ preview: !shouldSyncPlugins, prefs: studioPrefs });
+      printJson({ ...res, fastIoPlugin: fastIoPluginRes, ...plugins });
     } else if (cmd === 'doctor') {
       const report = await runDoctor();
-      console.log(JSON.stringify(report, null, 2));
+      printJson(report);
       process.exit(report.ok ? 0 : 1);
     } else if (cmd === 'config') {
       const res = await handleConfigCommand(cliArgs);
-      console.log(JSON.stringify(res, null, 2));
-      if (res && res.ok === false) {
-        process.exit(1);
-      }
+      printJson(res);
+      if (res && res.ok === false) process.exit(1);
     } else if (cmd === 'rollback') {
       const rollbackRes = rollbackStudio();
-      try {
-        rmSync(PENDING_HOST_SEED_FILE, { force: true });
-      } catch {}
+      try { rmSync(PENDING_HOST_SEED_FILE, { force: true }); } catch {}
       const rulesRes = reconcileFastIoRules({ mode: 'disable' });
-      const pluginRes = syncOpusGatePlugin({ remove: true });
-      const compactPluginRes = syncAutoCompactPlugin({ remove: true });
-      const gitWorkflowPluginRes = syncGitWorkflowPlugin({ remove: true });
-      const anchorsPluginRes = syncAnchorsPlugin({ remove: true });
-      const fleetPluginRes = syncFleetPlugin({ remove: true });
-      const codexPluginRes = syncCodexPlugin({ remove: true });
-      console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
+      printJson({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, ...reconcileManagedPlugins({ remove: true }) });
     } else if (cmd === 'off') {
       const res = setPausedState(true);
       console.log(
         JSON.stringify(
           {
-            ...res,
-            command: 'off',
+            ...res, command: 'off',
             note: 'AGY Studio UI injection paused without uninstalling. Run `node studio/cli.mjs on` to resume.',
           },
           null,
@@ -780,35 +629,21 @@ if (isMainModule) {
         if (fp?.version && fp.version !== 'unknown') overrideHostVersion = fp.version;
       } catch {}
       const res = setPausedState(false, { clearSafeMode: true, overrideHostVersion });
-      console.log(
-        JSON.stringify(
-          {
-            ...res,
-            command: 'on',
-            note: 'AGY Studio resumed.',
-          },
-          null,
-          2
-        )
-      );
+      printJson({ ...res, command: 'on', note: 'AGY Studio resumed.' });
     } else if (cmd === 'safe-mode') {
       const sub = cliArgs[0] || 'status';
       if (sub === 'status') {
-        console.log(JSON.stringify({ ok: true, command: 'safe-mode', ...readDaemonControlState() }, null, 2));
+        printJson({ ok: true, command: 'safe-mode', ...readDaemonControlState() });
       } else if (sub === 'off') {
-        console.log(JSON.stringify({ ...setSafeModeState(null), command: 'safe-mode', sub: 'off' }, null, 2));
+        printJson({ ...setSafeModeState(null), command: 'safe-mode', sub: 'off' });
       } else if (sub === 'on') {
         console.log(
           JSON.stringify(
             {
               ...setSafeModeState({
-                active: true,
-                reason: 'manual_safe_mode',
-                hostVersion: 'manual',
-                failedContracts: [],
+                active: true, reason: 'manual_safe_mode', hostVersion: 'manual', failedContracts: [],
               }),
-              command: 'safe-mode',
-              sub: 'on',
+              command: 'safe-mode', sub: 'on',
             },
             null,
             2
@@ -820,7 +655,7 @@ if (isMainModule) {
       }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
-      console.log(JSON.stringify(res, null, 2));
+      printJson(res);
     } else {
       console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | remote`);
       process.exit(1);

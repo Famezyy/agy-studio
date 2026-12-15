@@ -1,6 +1,7 @@
 /**
  * AGY Studio Remote Control CLI — remote subcommands & doctor diagnostics.
  */
+import { flagValue as parseFlagValue } from '../core/install/cli-utils.mjs';
 import crypto from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -8,19 +9,12 @@ import { REMOTE_PWA_DIST } from './build.mjs';
 import { ALLOWED_TRANSPORT_SET, normalizeProxyConfig, proxyBackendUrl } from '../remote/gateway/config.mjs';
 import { PID_FILE as DAEMON_PID_FILE, STATE_DIR } from '../core/daemon/env.mjs';
 import {
-  discoverCloudflaredService,
-  probeCloudflaredReady,
-  readTunnelWatchdogStatus,
+  discoverCloudflaredService, probeCloudflaredReady, readTunnelWatchdogStatus,
 } from '../core/daemon/remote/tunnel-watchdog.mjs';
 import { WIN_TASK_NAME, getWinStartupVbsPath, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import {
-  getRemotePaths,
-  isPidAlive,
-  isPosixPermsEnforced,
-  readJsonSafe,
-  readProcessCommandLineSync,
-  withDevicesLock,
-  writeJsonAtomic,
+  getRemotePaths, isPidAlive, isPosixPermsEnforced, readJsonSafe, readProcessCommandLineSync,
+  withDevicesLock, writeJsonAtomic,
 } from '../remote/shared/fs-paths.mjs';
 
 const REMOTE_PATHS = getRemotePaths(null, null, {
@@ -36,37 +30,17 @@ const REMOTE_PID_FILE = REMOTE_PATHS.pidFile;
 
 const VALID_ROLES = new Set(['observe', 'steer', 'admin']);
 const DEFAULT_REMOTE_CONFIG = {
-  enabled: false,
-  port: 18791,
-  transport: 'loopback',
-  allowedHosts: ['127.0.0.1', 'localhost'],
-  allowedOrigins: [],
-  cfAccessTeamDomain: '',
-  cfAccessAud: '',
-  tailscaleAllowedUsers: [],
+  enabled: false, port: 18791, transport: 'loopback', allowedHosts: ['127.0.0.1', 'localhost'],
+  allowedOrigins: [], cfAccessTeamDomain: '', cfAccessAud: '', tailscaleAllowedUsers: [],
   allowLocalPairingWithoutEdge: true,
 };
 
-function writeSecretJson(filePath, obj) {
-  writeJsonAtomic(filePath, obj, { mode: 0o600, dirMode: 0o700 });
-}
-
-function parseFlagValue(args, flag) {
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i];
-    if (tok === flag && i + 1 < args.length) return args[i + 1];
-    if (tok.startsWith(`${flag}=`)) return tok.slice(flag.length + 1);
-  }
-  return null;
-}
+function writeSecretJson(filePath, obj) { writeJsonAtomic(filePath, obj, { mode: 0o600, dirMode: 0o700 }); }
 
 function parseCsvFlag(args, flag) {
   const raw = parseFlagValue(args, flag);
   if (raw === null) return null;
-  return raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return raw.split(',').map(s => s.trim()).filter(Boolean);
 }
 
 function readGatewayPidInfo() {
@@ -79,9 +53,7 @@ function readGatewayPidInfo() {
   } catch {
     return { present: false, pid: null, port: null, startedAt: null, alive: false, matchesGateway: false };
   }
-  let pid = null;
-  let port = null;
-  let startedAt = null;
+  let pid = null, port = null, startedAt = null;
   if (raw.startsWith('{')) {
     try {
       const parsed = JSON.parse(raw);
@@ -104,9 +76,7 @@ function readGatewayPidInfo() {
 
 function readRemoteConfig() {
   const saved = readJsonSafe(REMOTE_CONFIG_FILE);
-  if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-    return { ...DEFAULT_REMOTE_CONFIG, ...saved };
-  }
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) return { ...DEFAULT_REMOTE_CONFIG, ...saved };
   return { ...DEFAULT_REMOTE_CONFIG };
 }
 
@@ -115,9 +85,7 @@ function readGatewayFingerprintFromIdentity(identity) {
   if (typeof identity.gatewayFingerprint === 'string' && identity.gatewayFingerprint.trim()) {
     return identity.gatewayFingerprint.trim();
   }
-  if (typeof identity.fingerprint === 'string' && identity.fingerprint.trim()) {
-    return identity.fingerprint.trim();
-  }
+  if (typeof identity.fingerprint === 'string' && identity.fingerprint.trim()) return identity.fingerprint.trim();
   return '';
 }
 
@@ -133,9 +101,7 @@ function ensureGatewayIdentity() {
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
   const identity = {
     gatewayFingerprint: existingFp || crypto.createHash('sha256').update(spkiDer).digest('hex'),
-    publicKeyJwk,
-    privateKeyJwk,
-    createdAt: existing?.createdAt || Date.now(),
+    publicKeyJwk, privateKeyJwk, createdAt: existing?.createdAt || Date.now(),
   };
   writeSecretJson(REMOTE_IDENTITY_FILE, identity);
   return identity;
@@ -153,9 +119,7 @@ function isDaemonRunning() {
   }
 }
 
-function sleepMs(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+function sleepMs(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
 export function collectRemoteControlDiagnostics() {
   const cfgExists = existsSync(REMOTE_CONFIG_FILE);
@@ -163,20 +127,17 @@ export function collectRemoteControlDiagnostics() {
   const cfg = rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)
     ? { ...DEFAULT_REMOTE_CONFIG, ...rawCfg }
     : { ...DEFAULT_REMOTE_CONFIG };
-  const pidInfo = readGatewayPidInfo();
-  const devicesDoc = readJsonSafe(REMOTE_DEVICES_FILE);
+  const pidInfo = readGatewayPidInfo(), devicesDoc = readJsonSafe(REMOTE_DEVICES_FILE);
   const devices = Array.isArray(devicesDoc?.devices) ? devicesDoc.devices : [];
   const activeDevices = devices.filter((d) => !d?.revokedAt);
   const pwaBuilt =
-    existsSync(path.join(REMOTE_PWA_DIST, 'index.html')) &&
-    existsSync(path.join(REMOTE_PWA_DIST, 'app.js'));
+    existsSync(path.join(REMOTE_PWA_DIST, 'index.html')) && existsSync(path.join(REMOTE_PWA_DIST, 'app.js'));
 
   const dangerousIssues = [];
   const bindHost = String(rawCfg?.bindHost || rawCfg?.host || rawCfg?.listenHost || rawCfg?.hostname || '127.0.0.1').trim();
   if (bindHost !== '127.0.0.1') {
     dangerousIssues.push({
-      level: 'error',
-      code: 'non_loopback_bind',
+      level: 'error', code: 'non_loopback_bind',
       message: `Remote gateway bindHost must strictly be 127.0.0.1, found "${bindHost}"`,
     });
   }
@@ -184,32 +145,26 @@ export function collectRemoteControlDiagnostics() {
   const transport = String(cfg.transport || 'loopback');
   if (!ALLOWED_TRANSPORT_SET.has(transport)) {
     dangerousIssues.push({
-      level: 'error',
-      code: 'invalid_transport',
+      level: 'error', code: 'invalid_transport',
       message: `Unknown or unsupported remote transport "${transport}"`,
     });
   }
 
   if (Array.isArray(cfg.allowedHosts) && cfg.allowedHosts.some((h) => h === '*' || h === '0.0.0.0')) {
     dangerousIssues.push({
-      level: 'error',
-      code: 'wildcard_allowed_host',
-      message: 'allowedHosts contains wildcard or 0.0.0.0',
+      level: 'error', code: 'wildcard_allowed_host', message: 'allowedHosts contains wildcard or 0.0.0.0',
     });
   }
   if (Array.isArray(cfg.allowedOrigins) && cfg.allowedOrigins.some((o) => o === '*')) {
     dangerousIssues.push({
-      level: 'error',
-      code: 'wildcard_allowed_origin',
-      message: 'allowedOrigins contains wildcard "*"',
+      level: 'error', code: 'wildcard_allowed_origin', message: 'allowedOrigins contains wildcard "*"',
     });
   }
 
   const sev = cfg.enabled ? 'error' : 'warn';
   if (transport === 'tailscale-serve' && (!Array.isArray(cfg.tailscaleAllowedUsers) || cfg.tailscaleAllowedUsers.length === 0)) {
     dangerousIssues.push({
-      level: sev,
-      code: 'missing_tailscale_allowlist',
+      level: sev, code: 'missing_tailscale_allowlist',
       message: 'tailscale-serve transport has empty tailscaleAllowedUsers allowlist (fail-closed will deny requests)',
     });
   }
@@ -222,33 +177,28 @@ export function collectRemoteControlDiagnostics() {
   }
   if (transport === 'cloudflare-access' && (!String(cfg.cfAccessTeamDomain || '').trim() || !String(cfg.cfAccessAud || '').trim())) {
     dangerousIssues.push({
-      level: sev,
-      code: 'missing_cf_access_config',
+      level: sev, code: 'missing_cf_access_config',
       message: 'cloudflare-access transport requires cfAccessTeamDomain and cfAccessAud',
     });
   }
   if (cfg.enabled && !pwaBuilt) {
     dangerousIssues.push({
-      level: 'warn',
-      code: 'remote_pwa_not_built',
+      level: 'warn', code: 'remote_pwa_not_built',
       message: 'Remote PWA dist bundle is missing; run "npm run build:remote"',
     });
   }
 
   if (isPosixPermsEnforced()) {
     for (const [label, targetPath, expectedMask] of [
-      ['remote_dir', REMOTE_DIR, 0o077],
-      ['config.json', REMOTE_CONFIG_FILE, 0o077],
-      ['devices.json', REMOTE_DEVICES_FILE, 0o077],
-      ['pairing.json', REMOTE_PAIRING_FILE, 0o077],
+      ['remote_dir', REMOTE_DIR, 0o077], ['config.json', REMOTE_CONFIG_FILE, 0o077],
+      ['devices.json', REMOTE_DEVICES_FILE, 0o077], ['pairing.json', REMOTE_PAIRING_FILE, 0o077],
     ]) {
       if (!existsSync(targetPath)) continue;
       try {
         const mode = lstatSync(targetPath).mode & 0o777;
         if ((mode & expectedMask) !== 0) {
           dangerousIssues.push({
-            level: 'warn',
-            code: 'permissive_file_permissions',
+            level: 'warn', code: 'permissive_file_permissions',
             message: `${label} has overly permissive mode 0o${mode.toString(8)}`,
           });
         }
@@ -258,18 +208,10 @@ export function collectRemoteControlDiagnostics() {
 
   return {
     ok: dangerousIssues.filter((x) => x.level === 'error').length === 0,
-    stateDir: REMOTE_DIR,
-    configured: cfgExists,
-    enabled: Boolean(cfg.enabled),
-    transport,
-    port: Number(cfg.port || 18791),
-    bindHost,
-    gatewayRunning: pidInfo.alive,
-    gatewayPid: pidInfo.alive ? pidInfo.pid : null,
-    pwaBuilt,
-    deviceCount: devices.length,
-    activeDeviceCount: activeDevices.length,
-    dangerousIssues,
+    stateDir: REMOTE_DIR, configured: cfgExists, enabled: Boolean(cfg.enabled), transport,
+    port: Number(cfg.port || 18791), bindHost, gatewayRunning: pidInfo.alive,
+    gatewayPid: pidInfo.alive ? pidInfo.pid : null, pwaBuilt, deviceCount: devices.length,
+    activeDeviceCount: activeDevices.length, dangerousIssues,
   };
 }
 
@@ -282,11 +224,9 @@ export async function handleRemoteCommand(subArgs) {
       usage: [
         'node studio/cli.mjs remote on [--port <p>] [--transport <loopback|tailscale-serve|cloudflare-access|trusted-proxy>] [--allow-hosts <h1,h2>] [--allow-origins <o1,o2>] [--tailscale-users <u1,u2>] [--cf-team-domain <domain>] [--cf-aud <aud>]',
         'trusted-proxy: --public-url <https://domain:port> --proxy-listen-ip <local-ip> --proxy-peer-ip <proxy-ip> (set AGY_REMOTE_PROXY_TOKEN on first use)',
-        'node studio/cli.mjs remote off',
-        'node studio/cli.mjs remote status',
+        'node studio/cli.mjs remote off', 'node studio/cli.mjs remote status',
         'node studio/cli.mjs remote pair [--role <observe|steer|admin>] [--ttl <sec>]',
-        'node studio/cli.mjs remote devices',
-        'node studio/cli.mjs remote revoke <deviceId>',
+        'node studio/cli.mjs remote devices', 'node studio/cli.mjs remote revoke <deviceId>',
       ],
     };
   }
@@ -298,8 +238,7 @@ export async function handleRemoteCommand(subArgs) {
     const allowOriginsRaw = parseCsvFlag(rest, '--allow-origins');
     const tailscaleUsersRaw = parseCsvFlag(rest, '--tailscale-users');
     const cfTeamDomainRaw = parseFlagValue(rest, '--cf-team-domain');
-    const cfAudRaw = parseFlagValue(rest, '--cf-aud');
-    const nextCfg = readRemoteConfig();
+    const cfAudRaw = parseFlagValue(rest, '--cf-aud'), nextCfg = readRemoteConfig();
     delete nextCfg.cfMtlsAllowedFingerprints;
 
     if (portRaw !== null) {
@@ -322,20 +261,14 @@ export async function handleRemoteCommand(subArgs) {
       nextCfg.allowedHosts = allowHostsRaw.length > 0 ? allowHostsRaw.map((h) => h.toLowerCase()) : ['127.0.0.1', 'localhost'];
     }
     if (allowOriginsRaw !== null) {
-      if (allowOriginsRaw.some((o) => o === '*')) {
-        throw new Error('Invalid --allow-origins: wildcard "*" is forbidden');
-      }
+      if (allowOriginsRaw.some((o) => o === '*')) throw new Error('Invalid --allow-origins: wildcard "*" is forbidden');
       nextCfg.allowedOrigins = allowOriginsRaw;
     }
-    if (tailscaleUsersRaw !== null) {
-      nextCfg.tailscaleAllowedUsers = tailscaleUsersRaw.map((u) => u.toLowerCase());
-    }
+    if (tailscaleUsersRaw !== null) nextCfg.tailscaleAllowedUsers = tailscaleUsersRaw.map((u) => u.toLowerCase());
     if (cfTeamDomainRaw !== null) {
       nextCfg.cfAccessTeamDomain = cfTeamDomainRaw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
     }
-    if (cfAudRaw !== null) {
-      nextCfg.cfAccessAud = cfAudRaw.trim();
-    }
+    if (cfAudRaw !== null) nextCfg.cfAccessAud = cfAudRaw.trim();
 
     if (nextCfg.transport === 'tailscale-serve' && (!Array.isArray(nextCfg.tailscaleAllowedUsers) || nextCfg.tailscaleAllowedUsers.length === 0)) {
       throw new Error('tailscale-serve transport requires --tailscale-users <user1,user2> (fail-closed)');
@@ -357,16 +290,12 @@ export async function handleRemoteCommand(subArgs) {
     nextCfg.enabled = true;
     writeSecretJson(REMOTE_CONFIG_FILE, nextCfg);
 
-    const daemonRunning = isDaemonRunning();
-    const diag = collectRemoteControlDiagnostics();
-    const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-    const hints = [];
+    const daemonRunning = isDaemonRunning(), diag = collectRemoteControlDiagnostics();
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 501, hints = [];
     if (!daemonRunning) {
       if (process.platform === 'win32') {
         let winDiag = null;
-        try {
-          winDiag = inspectWinCoreDaemon();
-        } catch {}
+        try { winDiag = inspectWinCoreDaemon(); } catch {}
         if (winDiag?.mode === 'vbs' || (!winDiag?.installed && existsSync(getWinStartupVbsPath()))) {
           const vbs = winDiag?.startupVbs || getWinStartupVbsPath();
           hints.push(`Daemon is not running; start with: wscript "${vbs}" (or re-run powershell -ExecutionPolicy Bypass -File .\\install.ps1)`);
@@ -380,18 +309,11 @@ export async function handleRemoteCommand(subArgs) {
         hints.push('Daemon is not running; start with: systemctl --user restart anti-claude-daemon.service');
       }
     }
-    if (!diag.pwaBuilt) {
-      hints.push('Remote PWA dist is missing; run: npm run build:remote');
-    }
+    if (!diag.pwaBuilt) hints.push('Remote PWA dist is missing; run: npm run build:remote');
 
     return {
-      ok: true,
-      command: 'remote on',
-      configPath: REMOTE_CONFIG_FILE,
-      config: nextCfg,
-      daemonRunning,
-      pwaBuilt: diag.pwaBuilt,
-      warnings: diag.dangerousIssues,
+      ok: true, command: 'remote on', configPath: REMOTE_CONFIG_FILE, config: nextCfg, daemonRunning,
+      pwaBuilt: diag.pwaBuilt, warnings: diag.dangerousIssues,
       hint: hints.join(' | ') || 'Remote Control enabled; daemon will supervise gateway startup.',
     };
   }
@@ -402,23 +324,17 @@ export async function handleRemoteCommand(subArgs) {
     writeSecretJson(REMOTE_CONFIG_FILE, nextCfg);
 
     const pidInfo = readGatewayPidInfo();
-    let signalSent = false;
-    let stopped = false;
+    let signalSent = false, stopped = false;
     if (pidInfo.alive && pidInfo.pid) {
       try {
         process.kill(pidInfo.pid, 'SIGTERM');
         signalSent = true;
         for (let i = 0; i < 15; i += 1) {
           await sleepMs(100);
-          if (!isPidAlive(pidInfo.pid)) {
-            stopped = true;
-            break;
-          }
+          if (!isPidAlive(pidInfo.pid)) { stopped = true; break; }
         }
         if (stopped && existsSync(REMOTE_PID_FILE)) {
-          try {
-            rmSync(REMOTE_PID_FILE, { force: true });
-          } catch {}
+          try { rmSync(REMOTE_PID_FILE, { force: true }); } catch {}
         }
       } catch (err) {
         throw new Error(`Failed to SIGTERM gateway pid ${pidInfo.pid}: ${err?.message || err}`);
@@ -426,33 +342,24 @@ export async function handleRemoteCommand(subArgs) {
     }
 
     return {
-      ok: true,
-      command: 'remote off',
-      configPath: REMOTE_CONFIG_FILE,
-      enabled: false,
-      pid: pidInfo.pid,
-      signalSent,
-      stopped,
+      ok: true, command: 'remote off', configPath: REMOTE_CONFIG_FILE, enabled: false, pid: pidInfo.pid,
+      signalSent, stopped,
     };
   }
 
   if (sub === 'status') {
-    const cfg = readRemoteConfig();
-    const pidInfo = readGatewayPidInfo();
+    const cfg = readRemoteConfig(), pidInfo = readGatewayPidInfo();
     const identity = readJsonSafe(REMOTE_IDENTITY_FILE);
     const devicesDoc = readJsonSafe(REMOTE_DEVICES_FILE);
     const devices = Array.isArray(devicesDoc?.devices) ? devicesDoc.devices : [];
     const port = pidInfo.port || cfg.port || 18791;
 
-    let healthStatus = pidInfo.alive ? 'checking' : 'stopped';
-    let health = null;
-    let note = null;
+    let healthStatus = pidInfo.alive ? 'checking' : 'stopped', health = null, note = null;
 
     if (pidInfo.alive) {
       try {
         const res = await fetch(`${proxyBackendUrl(cfg, port)}/api/health`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(2000),
+          method: 'GET', signal: AbortSignal.timeout(2000),
         });
         if (res.ok) {
           health = await res.json().catch(() => null);
@@ -483,38 +390,25 @@ export async function handleRemoteCommand(subArgs) {
           reachable: readyRes ? Boolean(readyRes.reachable) : Boolean(watchdog?.reachable),
           readyConnections: readyRes ? readyRes.readyConnections : (watchdog?.readyConnections ?? null),
           connectorId: readyRes?.connectorId ?? watchdog?.connectorId ?? null,
-          protocol: service?.protocol ?? null,
-          edgeIpVersion: service?.edgeIpVersion ?? null,
-          kind: service?.kind ?? null,
-          label: service?.label ?? service?.serviceName ?? null,
-          metricsAddr: service?.metricsAddr ?? null,
-          lastRestartAt: watchdog?.lastRestartAt ?? null,
+          protocol: service?.protocol ?? null, edgeIpVersion: service?.edgeIpVersion ?? null,
+          kind: service?.kind ?? null, label: service?.label ?? service?.serviceName ?? null,
+          metricsAddr: service?.metricsAddr ?? null, lastRestartAt: watchdog?.lastRestartAt ?? null,
           lastRestartReason: watchdog?.lastRestartReason ?? null,
-          lastRestartOk: watchdog?.lastRestartOk ?? null,
-          restartsLastHour: watchdog?.restartsLastHour ?? 0,
+          lastRestartOk: watchdog?.lastRestartOk ?? null, restartsLastHour: watchdog?.restartsLastHour ?? 0,
         };
       }
     }
 
     return {
-      ok: true,
-      command: 'remote status',
-      stateDir: REMOTE_DIR,
-      configExists: existsSync(REMOTE_CONFIG_FILE),
-      config: cfg,
+      ok: true, command: 'remote status', stateDir: REMOTE_DIR,
+      configExists: existsSync(REMOTE_CONFIG_FILE), config: cfg,
       gateway: {
-        running: pidInfo.alive,
-        pid: pidInfo.alive ? pidInfo.pid : null,
-        startedAt: pidInfo.startedAt,
-        port,
-        healthStatus,
-        health,
-        note,
+        running: pidInfo.alive, pid: pidInfo.alive ? pidInfo.pid : null, startedAt: pidInfo.startedAt,
+        port, healthStatus, health, note,
       },
       ...(tunnel ? { tunnel } : {}),
       gatewayFingerprint: readGatewayFingerprintFromIdentity(identity) || null,
-      deviceCount: devices.length,
-      activeDeviceCount: devices.filter((d) => !d?.revokedAt).length,
+      deviceCount: devices.length, activeDeviceCount: devices.filter((d) => !d?.revokedAt).length,
       diagnostics: collectRemoteControlDiagnostics(),
     };
   }
@@ -534,33 +428,21 @@ export async function handleRemoteCommand(subArgs) {
       ttlSec = n;
     }
 
-    const cfg = readRemoteConfig();
-    const pidInfo = readGatewayPidInfo();
-    const port = pidInfo.port || cfg.port || 18791;
-    const identity = ensureGatewayIdentity();
-    const code = crypto.randomBytes(8).toString('hex').toUpperCase();
-    const now = Date.now();
+    const cfg = readRemoteConfig(), pidInfo = readGatewayPidInfo();
+    const port = pidInfo.port || cfg.port || 18791, identity = ensureGatewayIdentity();
+    const code = crypto.randomBytes(8).toString('hex').toUpperCase(), now = Date.now();
     const pairing = {
-      code,
-      expiresAt: now + ttlSec * 1000,
-      role: roleRaw,
-      gatewayFingerprint: identity.gatewayFingerprint,
+      code, expiresAt: now + ttlSec * 1000, role: roleRaw, gatewayFingerprint: identity.gatewayFingerprint,
       createdAt: now,
     };
     writeSecretJson(REMOTE_PAIRING_FILE, pairing);
 
     return {
-      ok: true,
-      command: 'remote pair',
-      code,
-      role: roleRaw,
-      ttlSec,
-      expiresAt: pairing.expiresAt,
+      ok: true, command: 'remote pair', code, role: roleRaw, ttlSec, expiresAt: pairing.expiresAt,
       gatewayFingerprint: identity.gatewayFingerprint,
       localUrl: cfg.transport === 'trusted-proxy' ? null : `http://127.0.0.1:${port}/#pair=${encodeURIComponent(code)}`,
       ...(cfg.transport === 'trusted-proxy' ? { pairingUrl: `${cfg.proxy.origin}/#pair=${encodeURIComponent(code)}` } : {}),
-      pairingFile: REMOTE_PAIRING_FILE,
-      gatewayRunning: pidInfo.alive,
+      pairingFile: REMOTE_PAIRING_FILE, gatewayRunning: pidInfo.alive,
       hint: pidInfo.alive
         ? `Open ${cfg.transport === 'trusted-proxy' ? 'pairingUrl' : 'localUrl'} (or enter code ${code} manually) within ${ttlSec}s.`
         : `Code saved (valid ${ttlSec}s). Gateway is not running; run "node studio/cli.mjs remote on" and ensure daemon is active.`,
@@ -568,52 +450,33 @@ export async function handleRemoteCommand(subArgs) {
   }
 
   if (sub === 'devices') {
-    const doc = readJsonSafe(REMOTE_DEVICES_FILE);
-    const lastSeenMap = readJsonSafe(REMOTE_LAST_SEEN_FILE);
+    const doc = readJsonSafe(REMOTE_DEVICES_FILE), lastSeenMap = readJsonSafe(REMOTE_LAST_SEEN_FILE);
     const devices = (Array.isArray(doc?.devices) ? doc.devices : []).map((d) => ({
-      deviceId: d.deviceId,
-      name: d.name || '',
-      role: d.role || 'observe',
-      createdAt: d.createdAt ?? null,
+      deviceId: d.deviceId, name: d.name || '', role: d.role || 'observe', createdAt: d.createdAt ?? null,
       lastSeenAt: lastSeenMap?.[d.deviceId] ?? d.lastSeenAt ?? null,
-      revokedAt: d.revokedAt ?? null,
-      turboAcknowledged: Boolean(d.turboAcknowledged),
+      revokedAt: d.revokedAt ?? null, turboAcknowledged: Boolean(d.turboAcknowledged),
     }));
     return {
-      ok: true,
-      command: 'remote devices',
-      devicesFile: REMOTE_DEVICES_FILE,
-      total: devices.length,
+      ok: true, command: 'remote devices', devicesFile: REMOTE_DEVICES_FILE, total: devices.length,
       active: devices.filter((d) => !d.revokedAt).length,
-      revoked: devices.filter((d) => Boolean(d.revokedAt)).length,
-      devices,
+      revoked: devices.filter((d) => Boolean(d.revokedAt)).length, devices,
     };
   }
 
   if (sub === 'revoke') {
     const targetId = (rest.find((tok) => !tok.startsWith('-')) || '').trim();
-    if (!targetId) {
-      throw new Error('Usage: node studio/cli.mjs remote revoke <deviceId>');
-    }
+    if (!targetId) throw new Error('Usage: node studio/cli.mjs remote revoke <deviceId>');
     const result = await withDevicesLock(
       () => {
         const doc = readJsonSafe(REMOTE_DEVICES_FILE);
         const devices = Array.isArray(doc?.devices) ? doc.devices : [];
         const target = devices.find((d) => d && d.deviceId === targetId);
-        if (!target) {
-          throw new Error(`Device not found: ${targetId}`);
-        }
-        if (!target.revokedAt) {
-          target.revokedAt = Date.now();
-        }
+        if (!target) throw new Error(`Device not found: ${targetId}`);
+        if (!target.revokedAt) target.revokedAt = Date.now();
         writeSecretJson(REMOTE_DEVICES_FILE, { ...(doc && typeof doc === 'object' ? doc : {}), devices });
         return {
-          ok: true,
-          command: 'remote revoke',
-          deviceId: target.deviceId,
-          name: target.name || '',
-          revokedAt: target.revokedAt,
-          message: '已吊销，网关将踢下线',
+          ok: true, command: 'remote revoke', deviceId: target.deviceId, name: target.name || '',
+          revokedAt: target.revokedAt, message: '已吊销，网关将踢下线',
         };
       },
       { remoteDir: REMOTE_DIR }

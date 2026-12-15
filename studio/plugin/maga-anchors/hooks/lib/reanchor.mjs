@@ -18,8 +18,7 @@ function parseAnchors(markdown) {
 
 export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, now = Date.now() }) {
   if (!getSafeCid(cid) || !priority.includes(kind)) return;
-  const roots = findGitRootsNoSpawn(rawCwd || '');
-  const root = roots?.commonDir || roots?.mainRoot;
+  const roots = findGitRootsNoSpawn(rawCwd || ''), root = roots?.commonDir || roots?.mainRoot;
   const normalized = root && path.normalize(root).replace(/\\/g, '/');
   const repoHash = root ? sha1Short(CASE_INSENSITIVE_FS ? normalized.toLowerCase() : normalized, 12).slice(0, 12) : 'none';
   const file = sessionFile(paths, cid);
@@ -29,14 +28,13 @@ export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, 
     writeAtomicText(file, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- id:${anchorId} ts:${now} -->\n`);
   }
 
-  const metric = path.join(paths.pluginDataDir, '_adoption.json');
-  const old = readJsonSafe(metric, {});
+  const metric = path.join(paths.pluginDataDir, '_adoption.json'), old = readJsonSafe(metric, {});
   const sessionIds = Array.isArray(old?.sessionIds) ? old.sessionIds : [];
   const fresh = !sessionIds.includes(cid);
   if (fresh) sessionIds.push(cid);
   writeAtomicJson(metric, {
-    calls: (Number(old?.calls) || 0) + 1, sessions: sessionIds.length, sessionIds,
-    lastCallAt: now, lastSessionAt: fresh ? now : old.lastSessionAt, toolName: 'anchor',
+    calls: (Number(old?.calls) || 0) + 1, sessions: sessionIds.length, sessionIds, lastCallAt: now,
+    lastSessionAt: fresh ? now : old.lastSessionAt, toolName: 'anchor',
   });
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   writeAtomicJson(stateFile, state);
@@ -114,8 +112,7 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   }
   const file = sessionFile(paths, cid);
   if (!fs.existsSync(file)) return result;
-  const markdown = fs.readFileSync(file, 'utf8');
-  const anchors = parseAnchors(markdown);
+  const markdown = fs.readFileSync(file, 'utf8'), anchors = parseAnchors(markdown);
   if (result.dirty && anchors.length) {
     let text = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
     anchors.sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind));
