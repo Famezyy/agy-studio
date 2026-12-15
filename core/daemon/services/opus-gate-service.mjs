@@ -113,7 +113,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/fleet-p0.mjs', 'hooks/lib/child-budget.mjs', 'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs', 'hooks/lib/conversation-state.mjs', 'hooks/lib/gate-preflight.mjs',
   'hooks/roles/review-gate.mjs', 'hooks/roles/escalation.mjs', 'hooks/roles/subagent-wait.mjs',
-  'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs',
+  'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs', 'hooks/roles/fleet-nudges.mjs',
 ];
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);

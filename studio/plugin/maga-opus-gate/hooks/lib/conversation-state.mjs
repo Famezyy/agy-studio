@@ -26,6 +26,10 @@ function defaultConvState() {
       lastTranscriptStepIdx: -1,
     },
     childWakeups: {},
+    fleetNudge: {
+      lastTurnKey: '', lastSeenTurnKey: '', lastEmitStep: -1, lastCtxEpoch: '',
+      epochKey: '', lastSeenEpochKey: '', epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
+    },
   };
 }
 
@@ -49,6 +53,18 @@ export function loadConvState(pluginDataDir, cid) {
   conv.codexEscalationRequired = conv.codexEscalationRequired === true;
   ensureEscalationState(conv);
   conv.childWakeups = normalizeChildWakeups(conv.childWakeups);
+  const fn = conv.fleetNudge && typeof conv.fleetNudge === 'object' ? conv.fleetNudge : {};
+  conv.fleetNudge = {
+    lastTurnKey: typeof fn.lastTurnKey === 'string' ? fn.lastTurnKey : '',
+    lastSeenTurnKey: typeof fn.lastSeenTurnKey === 'string' ? fn.lastSeenTurnKey : '',
+    lastEmitStep: Number.isInteger(fn.lastEmitStep) && fn.lastEmitStep >= 0 ? fn.lastEmitStep : -1,
+    lastCtxEpoch: typeof fn.lastCtxEpoch === 'string' ? fn.lastCtxEpoch : '',
+    epochKey: typeof fn.epochKey === 'string' ? fn.epochKey : '',
+    lastSeenEpochKey: typeof fn.lastSeenEpochKey === 'string' ? fn.lastSeenEpochKey : '',
+    epochEmits: Number.isFinite(fn.epochEmits) && fn.epochEmits >= 0 ? Math.floor(fn.epochEmits) : 0,
+    totalEmits: Number.isFinite(fn.totalEmits) && fn.totalEmits >= 0 ? Math.floor(fn.totalEmits) : 0,
+    codexWriteTurnKey: typeof fn.codexWriteTurnKey === 'string' ? fn.codexWriteTurnKey : '',
+  };
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }

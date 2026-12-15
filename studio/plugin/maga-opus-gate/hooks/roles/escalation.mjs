@@ -46,6 +46,7 @@ export function evaluate(event, ctx) {
   if (event === 'PreInvocation') {
     if (!fleetActive && basePrefs.opusGateCheckpoints.debug === false) return null;
     const sync = syncTranscriptEscalation(ctx);
+    ctx.transcriptRows = sync.rows;
     const allowDebugHint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false;
     let clearedPendingHint = false;
     if (
@@ -67,6 +68,7 @@ export function evaluate(event, ctx) {
   }
   if (event === 'Stop' && !opusReviewEnabled) {
     const sync = syncTranscriptEscalation(ctx);
+    ctx.transcriptRows = sync.rows;
     if (sync.processed || sync.cursorAdvanced || hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     return null;
   }

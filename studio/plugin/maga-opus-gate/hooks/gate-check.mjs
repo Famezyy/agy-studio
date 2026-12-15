@@ -19,6 +19,7 @@ const modCache = new Map();
 const MODULES = {
   'review-gate': ['./roles/review-gate.mjs', () => import('./roles/review-gate.mjs')],
   'fleet-guards': ['./roles/fleet-guards.mjs', () => import('./roles/fleet-guards.mjs')],
+  'fleet-nudges': ['./roles/fleet-nudges.mjs', () => import('./roles/fleet-nudges.mjs')],
   escalation: ['./roles/escalation.mjs', () => import('./roles/escalation.mjs')],
   'subagent-wait': ['./roles/subagent-wait.mjs', () => import('./roles/subagent-wait.mjs')],
   'swarm-model-guard': ['./roles/swarm-model-guard.mjs', () => import('./roles/swarm-model-guard.mjs')],
@@ -97,8 +98,8 @@ function decisionRank(result) {
       ['overwrite', 'inject', 'continue'].includes(result.decision)) return 2;
   return 1;
 }
-function selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive) {
-  if (event === 'PreInvocation') return ['escalation'];
+function selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive, hasTranscript = false) {
+  if (event === 'PreInvocation') return fleetActive && hasTranscript ? ['escalation', 'fleet-nudges'] : ['escalation'];
   if (event === 'Stop') return opusReviewEnabled ? ['review-gate'] : ['escalation'];
   if (event === 'PreToolUse') {
     if (lowerTool === 'exit_plan_mode') return ['plan-license'];
@@ -141,7 +142,7 @@ function prepareDispatch(payload, opts) {
     const roles = event === 'PreToolUse' && lowerTool === 'run_command' ? ['fleet-guards'] : event === 'PostToolUse' && lowerTool === 'swarm' ? ['swarm-model-guard'] : [];
     return roles.length ? { event, fallback, ctx, roles } : { done: true, result: fallback };
   }
-  const roles = selectParentRoles(event, lowerTool, opusReviewEnabled, ctx.fleetActive);
+  const roles = selectParentRoles(event, lowerTool, opusReviewEnabled, ctx.fleetActive, Boolean(payload.transcriptPath));
   if (!roles.length) return { done: true, result: fallback };
   return { event, fallback, ctx, roles, loadState: { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } };
 }
