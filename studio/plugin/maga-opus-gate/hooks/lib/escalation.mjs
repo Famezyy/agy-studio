@@ -596,7 +596,7 @@ export function parseRunCommandOutcome(content) {
 
 export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs, repoPolicy } = {}) {
   ensureEscalationState(conv);
-  const empty = { processed: 0, cursorAdvanced: false, rung2Events: [], shouldDismissDebug: false };
+  const empty = { processed: 0, cursorAdvanced: false, rung2Events: [], shouldDismissDebug: false, rows: null };
   const rows = transcriptRows(transcriptPath, fsModule);
   if (!rows) return empty;
   const lastGenericIdx = rows.findLastIndex(row => row.type === 'GENERIC');
@@ -693,5 +693,5 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
   }
 
   const activeRung2 = rung2Events.filter((e) => Boolean(conv.escalation?.errorCounts?.[e.sigHash]?.rung2Emitted));
-  return { processed, cursorAdvanced, rung2Events: activeRung2, shouldDismissDebug };
+  return { processed, cursorAdvanced, rung2Events: activeRung2, shouldDismissDebug, rows };
 }

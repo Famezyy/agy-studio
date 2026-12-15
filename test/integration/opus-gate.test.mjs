@@ -126,7 +126,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const synced = syncOpusGatePlugin({}, { pluginsDir: dirs.pluginsDir }); expectFields(synced, { ok: true, installed: true });
     ok(synced.files.includes('plugin.json')); ok(synced.files.includes('hooks.json')); ok(synced.files.includes('rules/AGENTS.md'));
     ok(synced.files.includes('skills/opus-gate/SKILL.md')); ok(synced.files.includes('hooks/gate-check.mjs'));
-    for (const role of ['review-gate', 'fleet-guards', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) { ok(synced.files.includes(
+    for (const role of ['review-gate', 'fleet-guards', 'fleet-nudges', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) { ok(synced.files.includes(
       `hooks/roles/${role}.mjs`)); }
     ok(synced.files.includes('hooks/lib/git-landing.mjs')); ok(synced.files.includes('hooks/lib/escalation.mjs'));
     ok(synced.files.includes('hooks/lib/fleet-p0.mjs')); equal(isOpusGatePluginInstalled({ pluginsDir: dirs.pluginsDir }), true);
