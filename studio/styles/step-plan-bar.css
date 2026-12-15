@@ -193,16 +193,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   }
 }
 html[data-agy-motion="off"] #agy-step-plan-bar#agy-step-plan-bar,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dot-1,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dot-2,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dot-3,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dot-4,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-chev,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-progress-fill,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-head,
-html[data-agy-window-hidden="1"] #agy-step-plan-bar .agy-spb-dot-1,
-html[data-agy-window-hidden="1"] #agy-step-plan-bar .agy-spb-dot-2,
-html[data-agy-window-hidden="1"] #agy-step-plan-bar .agy-spb-dot-3,
-html[data-agy-window-hidden="1"] #agy-step-plan-bar .agy-spb-dot-4 {
+html[data-agy-motion="off"] #agy-step-plan-bar :is(.agy-spb-dot-1, .agy-spb-dot-2, .agy-spb-dot-3, .agy-spb-dot-4, .agy-spb-chev, .agy-spb-progress-fill, .agy-spb-head),
+html:is([data-agy-window-hidden="1"], [data-agy-perf="lite"]) #agy-step-plan-bar :is(.agy-spb-dot-1, .agy-spb-dot-2, .agy-spb-dot-3, .agy-spb-dot-4) {
   animation: none; transition: none;
 }

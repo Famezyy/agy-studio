@@ -34,7 +34,7 @@ test('00-tokens.css defines canonical --agy-{category}-{name} tokens and strictl
   const zMap = new Map(Array.from(tokensCss.matchAll(/(--agy-z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/g), ([, key, value]) => [key, Number(value)]));
   const layers = {
     'projects-pickers-tasks': [20, 65], 'projects-detail-composer': [30, 60], 'projects-grid-modal': [42, 2147483640],
-    'studio-settings': [9500], 'codex-live-capsule': [9500], 'quota-popover': [9999], 'topbar-worktree': [99999, 2147482600],
+    'studio-settings': [99992], 'codex-live-capsule': [9500], 'quota-popover': [9999], 'topbar-worktree': [99999, 2147482600],
     'sidebar-projects': [2147482900], 'sidebar-recents-settings': [2147483640], 'footer-capsules': [2147483646],
     'overview-usage': [2147483647], 'user/custom': [9500], 'core/base': [2147483647]
   };

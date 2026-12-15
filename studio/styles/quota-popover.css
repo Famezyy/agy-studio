@@ -148,6 +148,7 @@ html[data-agy-wallpaper="on"] #ag-claude-quota-popover {
 #ag-claude-quota-popover .ag-qp-fill[data-compacting="true"] {
   animation: agCtxCompactingPulse 1.2s ease-in-out infinite;
 }
+html:is([data-agy-perf="lite"], [data-agy-motion="off"]) #ag-claude-quota-popover .ag-qp-fill[data-compacting="true"] { animation: none; }
 #ag-claude-quota-popover .ag-qp-empty { padding: 6px 0; font-size: 12.5px; color: #787774; text-align: center; }
 #ag-claude-quota-popover .ag-qp-title-group,
 #ag-claude-quota-popover .ag-qp-row > .ag-qp-title {

@@ -46,7 +46,7 @@
 #agy-maga-settings-drawer {
   contain: layout style; position: fixed;
   top: var(--agy-drawer-top, calc(var(--ag-win-top-bar, 0px) + 48px)); right: 10px; bottom: 10px;
-  width: min(444px, calc(100vw - 24px)); z-index: var(--agy-z-popover); display: flex;
+  width: min(444px, calc(100vw - 24px)); z-index: var(--agy-z-overlay); display: flex;
   flex-direction: column; border-radius: 13px; overflow: hidden;
   font-family: var(--font-sans, "Google Sans Flex", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif);
   -webkit-font-smoothing: antialiased; opacity: 0; transform: translate3d(20px, 0, 0) scale(0.985);

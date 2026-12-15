@@ -76,6 +76,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring[data-compact-state="compacting"] .ag-ctx-ring-arc {
   stroke: var(--agy-accent, #2F75C3); animation: agCtxCompactingPulse 1.2s ease-in-out infinite;
 }
+html:is([data-agy-perf="lite"], [data-agy-motion="off"]) #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring[data-compact-state="compacting"] .ag-ctx-ring-arc { animation: none; }
 
 /* 3.12 原地撤回重编消息（Inline Undo & Edit — 浅灰/暖炭圆角内联编辑卡） */
 .ag-claude-inline-hidden { display: none; }
