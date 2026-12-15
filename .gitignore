@@ -26,6 +26,13 @@ docs-site/node_modules/
 docs-site/.vitepress/cache/
 docs-site/.vitepress/dist/
 docs-site/public/images/
+# Local private agent state (keep tracked universal domain rules public)
+/.agents/*
+!/.agents/rules/
+/.agents/rules/*
+!/.agents/rules/ui-pure-dom.md
+!/.agents/rules/windows-and-host-safety.md
+!/.agents/rules/plugin-isolation.md
 
 
 

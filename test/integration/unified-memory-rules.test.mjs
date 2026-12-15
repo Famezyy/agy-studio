@@ -417,3 +417,175 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
       stateDir, pluginDataDir, now: 1_001_000 + 31 * 60 * 1000 }).decision, 'force_ask');
   } finally { fs.rmSync(ssclRepo, { recursive: true, force: true }); fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
+
+test('saveWorkingGuideline blocks direct apply onto Git-tracked rule targets while permitting untracked local rules', async (t) => {
+  const env = makeTempEnv();
+  const { dir: repo, git: runGit } = policyRepo(t);
+  const cid = '5a11b22c-3344-4556-8778-99aabbcc1122';
+  const svcOpts = {
+    homeDir: join(env.root, 'home'),
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+    now: Date.parse('2026-12-15T03:00:00.000Z'),
+  };
+  const hookOpts = {
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+    now: svcOpts.now,
+  };
+  try {
+    ensureDir(join(repo, '.agents', 'rules'));
+    fs.writeFileSync(join(repo, 'AGENTS.md'), '# Tracked Root\n', 'utf8');
+    fs.writeFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), '# Tracked UI Rule\n', 'utf8');
+    runGit('add', 'AGENTS.md', '.agents/rules/ui-pure-dom.md');
+    runGit('commit', '-m', 'track root and domain rules');
+
+    for (const target of ['AGENTS.md', '.agents/rules/ui-pure-dom.md']) {
+      const propOut = await handleToolCall('rule_propose', { target, diff: '- Do not dirty tracked main.', why: 'test tracked guard' });
+      const parsed = JSON.parse(propOut.content[0].text);
+      evaluateHookEvent({
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: repo,
+        toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args: { target, diff: '- Do not dirty tracked main.', why: 'test tracked guard' } },
+        toolResult: { output: propOut.content[0].text },
+      }, hookOpts);
+      const res = await handleWorkingGuidelinesRpc('studio.guidelines.save', { proposalId: parsed.proposalId, cascadeId: cid, repoRoot: repo }, svcOpts);
+      equal(res.ok, false, `expected tracked target '${target}' to be rejected`);
+      equal(res.error, 'tracked_rule_target_forbidden');
+    }
+
+    equal(fs.readFileSync(join(repo, 'AGENTS.md'), 'utf8'), '# Tracked Root\n');
+    equal(fs.readFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
+    equal(runGit('status', '--porcelain').trim(), '');
+    const statusAfterReject = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, svcOpts);
+    equal(statusAfterReject.pendingProposals.length, 2, 'rejected tracked proposals must remain pending');
+
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      const mixedCaseRes = await handleWorkingGuidelinesRpc('studio.guidelines.save', {
+        target: '.agents/rules/UI-Pure-Dom.md',
+        diff: '- Must not bypass tracked guard via case mismatch.',
+        why: 'case-insensitive fs guard',
+        cascadeId: cid,
+        repoRoot: repo,
+      }, svcOpts);
+      equal(mixedCaseRes.ok, false, 'case-mismatched tracked target must be rejected on case-insensitive filesystems');
+      equal(mixedCaseRes.error, 'tracked_rule_target_forbidden');
+      equal(fs.readFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
+    }
+
+    const localTarget = '.agents/rules/local-notes.md';
+    const localProp = await handleToolCall('rule_propose', { target: localTarget, diff: '- Keep personal workflow notes local.', why: 'local workflow' });
+    const parsedLocal = JSON.parse(localProp.content[0].text);
+    evaluateHookEvent({
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: repo,
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args: { target: localTarget, diff: '- Keep personal workflow notes local.', why: 'local workflow' } },
+      toolResult: { output: localProp.content[0].text },
+    }, hookOpts);
+    const localRes = await handleWorkingGuidelinesRpc('studio.guidelines.save', { proposalId: parsedLocal.proposalId, cascadeId: cid, repoRoot: repo }, svcOpts);
+    expectFields(localRes, { ok: true, status: 'applied', target: localTarget });
+    match(fs.readFileSync(join(repo, '.agents', 'rules', 'local-notes.md'), 'utf8'), /Keep personal workflow notes local/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('memory_note deduplicates MEMORY.md by canonical topic/path preserving descriptions, and undo removes only exact topic links', async () => {
+  const env = makeTempEnv();
+  const cid = '5a11b22c-3344-4556-8778-99aabbcc3344';
+  const hookOpts = {
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+    now: Date.parse('2026-12-15T03:05:00.000Z'),
+  };
+  const svcOpts = { ...hookOpts, homeDir: join(env.root, 'home') };
+  try {
+    const memDir = join(env.repoRoot, '.agents', 'memory');
+    const indexPath = join(memDir, 'MEMORY.md');
+    ensureDir(memDir);
+    fs.writeFileSync(indexPath, [
+      '- [host-quirks](.agents/memory/host-quirks.md) — Antigravity 2.40.0 quirks',
+      '- [build-cache](.agents/memory/build-cache.md) — Build cache guide',
+      '- [host-quirks](.agents/memory/host-quirks.md)',
+    ].join('\n') + '\n', 'utf8');
+
+    const note1 = await handleToolCall('memory_note', { topic: 'host-quirks', text: 'Verified fresh quirk note.' });
+    evaluateHookEvent({
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: env.repoRoot,
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'host-quirks', text: 'Verified fresh quirk note.' } },
+      toolResult: { output: note1.content[0].text },
+    }, hookOpts);
+
+    const after1 = fs.readFileSync(indexPath, 'utf8').trim().split('\n');
+    const hostLines = after1.filter((l) => l.includes('host-quirks.md'));
+    equal(hostLines.length, 1, `expected single deduplicated host-quirks line, got: ${JSON.stringify(after1)}`);
+    match(hostLines[0], /Antigravity 2\.40\.0 quirks/);
+
+    const note2 = await handleToolCall('memory_note', { topic: 'cache', text: 'Short cache note.' });
+    const parsed2 = JSON.parse(note2.content[0].text);
+    evaluateHookEvent({
+      hookEventName: 'PostToolUse',
+      conversationId: cid,
+      cwd: env.repoRoot,
+      toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note', args: { topic: 'cache', text: 'Short cache note.' } },
+      toolResult: { output: note2.content[0].text },
+    }, hookOpts);
+
+    const undoRes = await handleWorkingGuidelinesRpc('studio.guidelines.undo', { noteId: parsed2.noteId, repoRoot: env.repoRoot }, svcOpts);
+    expectFields(undoRes, { ok: true, kind: 'memory_note', undone: true });
+    const afterUndo = fs.readFileSync(indexPath, 'utf8');
+    doesNotMatch(afterUndo, /\(\.agents\/memory\/cache\.md\)/);
+    match(afterUndo, /\(\.agents\/memory\/build-cache\.md\)/, 'undo of cache must not remove build-cache.md');
+    match(afterUndo, /Antigravity 2\.40\.0 quirks/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('Why-Pin guard in a linked worktree evaluates branch-effective rules without letting stale main copies mask removals', (t) => {
+  const env = makeTempEnv();
+  const { dir: repo, git: runGit } = policyRepo(t);
+  const wtDir = join(env.root, 'wt-whypin');
+  const cid = '5a11b22c-3344-4556-8778-99aabbcc5566';
+  const hookOpts = {
+    antigravityDir: env.antigravityDir,
+    stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir,
+    brainDir: env.brainDir,
+    prefsFile: env.prefsFile,
+  };
+  try {
+    ensureDir(join(repo, '.agents', 'rules'));
+    const pinned = '- Never bypass Pure-DOM ratchet. <!-- why: 2026-12-08 pure-dom-branch-pin -->\n';
+    fs.writeFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), `# UI Rules\n${pinned}`, 'utf8');
+    runGit('add', '.agents/rules/ui-pure-dom.md');
+    runGit('commit', '-m', 'track ui rule with why-pin');
+    runGit('worktree', 'add', '-b', 'feat/whypin-check', wtDir, 'main');
+
+    const wtRulePath = join(wtDir, '.agents', 'rules', 'ui-pure-dom.md');
+    const res = evaluateHookEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: cid,
+      cwd: wtDir,
+      toolCall: { name: 'write_file', args: { Path: wtRulePath, Content: '# UI Rules\n- Relaxed.\n' } },
+    }, hookOpts);
+    equal(res.decision, 'force_ask', 'deleting a pinned rule in a linked worktree must trigger force_ask despite unchanged main copy');
+    match(res.reason, /pure-dom-branch-pin|2026-12-08/);
+  } finally {
+    try { runGit('worktree', 'remove', '--force', wtDir); } catch {}
+    env.cleanup();
+  }
+});

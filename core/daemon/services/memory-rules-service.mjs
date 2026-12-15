@@ -2,13 +2,14 @@
  * Unified Daemon Memory, Session Anchors, Milestone Handoff & 3-Layer Rules Service
  * (`core/daemon/services/memory-rules-service.mjs` — pure L2 daemon, zero `studio/plugin/**` imports).
  */
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
 import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
-import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
+import { getRealPathPreserveCase, normalizePolicyKey, normTrackedKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
 import { redactSensitiveText } from '../../shared/redact.mjs';
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
@@ -349,6 +350,20 @@ export function saveWorkingGuideline(payload = {}, opts = {}) {
   if (!mainRoot || !fs.existsSync(mainRoot)) return { ok: false, error: 'missing_repo_root' };
 
   const targetAbs = path.join(mainRoot, ...target.split('/'));
+  try {
+    const args = ['-C', mainRoot, 'ls-files', '-z', '--', 'AGENTS.md', 'GEMINI.md', '.agents/rules'];
+    const output = execFileSync('git', args, {
+      windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500,
+    });
+    const tracked = new Set(output.split('\0').filter(Boolean).map(normTrackedKey));
+    if (tracked.has(normTrackedKey(target))) {
+      return { ok: false, error: 'tracked_rule_target_forbidden', target, repoRoot: mainRoot };
+    }
+  } catch {
+    if (fs.existsSync(path.join(mainRoot, '.git'))) {
+      return { ok: false, error: 'governance_index_unavailable', target, repoRoot: mainRoot };
+    }
+  }
   if (fs.lstatSync(targetAbs, { throwIfNoEntry: false })?.isSymbolicLink()) return { ok: false, error: 'symlink_target_forbidden' };
   const proposalId = reqId || `prop-${sha1Short(`${nowMs}|${target}|${rawDiff}`)}`;
   const snapFile = path.join(paths.snapshotsDir, `${proposalId.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
@@ -405,7 +420,11 @@ export function undoWorkingGuideline(payload = {}, opts = {}) {
           fs.rmSync(topicAbs, { force: true });
           const indexAbs = path.join(memDir, 'MEMORY.md');
           if (fs.existsSync(indexAbs)) {
-            const idxLines = fs.readFileSync(indexAbs, 'utf8').split(/\r?\n/).filter((l) => !l.includes(`${topic}.md`) && !l.includes(`note:${noteId}`));
+            const name = `${topic.toLowerCase()}.md`;
+            const idxLines = fs.readFileSync(indexAbs, 'utf8').split(/\r?\n/).filter(line => {
+              const lower = line.toLowerCase();
+              return !lower.includes(`](.agents/memory/${name})`) && !lower.includes(`](${name})`) && !line.includes(`note:${noteId}`);
+            });
             writeAtomicUtf8(indexAbs, `${idxLines.join('\n').trimEnd()}\n`);
           }
         } else writeAtomicUtf8(topicAbs, `${filtered.join('\n').trimEnd()}\n`);

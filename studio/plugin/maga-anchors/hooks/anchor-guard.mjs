@@ -153,8 +153,19 @@ function saveNote(paths, state, entry) {
   }
   const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const lines = read(index).split(/\r?\n/).filter(Boolean), link = `- [${topic}](${relPath})`;
-  const entries = lines.filter(line => line !== link);
-  entries.push(link);
+  const destination = `](${relPath.toLowerCase()})`;
+  let preferred = link, longestDescription = 0;
+  const entries = lines.filter(line => {
+    const pos = line.toLowerCase().indexOf(destination);
+    if (pos < 0) return true;
+    const length = line.slice(pos + destination.length).trim().length;
+    if (length > longestDescription) {
+      preferred = line;
+      longestDescription = length;
+    }
+    return false;
+  });
+  entries.push(preferred);
   const date = new Date(createdAt).toISOString().slice(0, 10), text = singleLine(entry.text);
   const bullet = `- [${date}] ${text} <!-- note:${noteId} cid:${cid.slice(0, 8)} -->\n`;
   // On case-insensitive volumes the "memory" card and the index share one file.

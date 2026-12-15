@@ -71,15 +71,21 @@ function missingRule(before, after, root, target, mainRoot = root) {
   const retained = new Set(after.split(/\r?\n/));
   const removed = before.split(/\r?\n/).filter(line => !retained.has(line) && (whyPin.test(line) || negative.test(line)));
   if (!removed.length) return;
-  const siblings = [...new Set([
-    path.join(root, 'AGENTS.md'), path.join(root, 'GEMINI.md'), ...ruleFiles(root, mainRoot),
-    ...ruleFiles(mainRoot, mainRoot),
-  ])];
+  const siblings = [];
+  const seen = new Set();
+  for (const base of new Set([root, mainRoot])) {
+    const docs = [path.join(base, 'AGENTS.md'), path.join(base, 'GEMINI.md'), ...ruleFiles(base, mainRoot)];
+    for (const file of docs) {
+      const rel = path.relative(base, file);
+      if (seen.has(rel) || normalizeRelCompare(path.join(root, rel), target) === '') continue;
+      if (!fs.existsSync(file)) continue;
+      seen.add(rel);
+      if (isInsideDirPath(file, base) || isInsideDirPath(file, mainRoot)) siblings.push(file);
+    }
+  }
   const tree = [
     after,
-    ...siblings
-      .filter(file => (isInsideDirPath(file, root) || isInsideDirPath(file, mainRoot)) && normalizeRelCompare(file, target) !== '')
-      .map(readDoc),
+    ...siblings.map(readDoc),
   ].join('\n');
   const normalized = core(tree), tags = new Set(tree.replace(/<!--|-->/g, ' ').split(/[\s,]+/));
   for (const line of removed) {
