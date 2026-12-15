@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.text.format.Formatter
@@ -49,14 +48,11 @@ internal class DownloadsDialog private constructor(private val context: Context)
     private var files: List<AppDownloads.Saved> = emptyList()
     private var loadFailed = false
     private var loading = true
-    private val listener: () -> Unit = { refresh() }
+    private val listener = ::refresh
 
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density + 0.5f).toInt()
     private fun params(w: Int = -1, h: Int = -2, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
-    private fun box(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
+    private fun box(color: Int, radius: Int) = roundedBox(color, dp(radius))
     private fun ripple(color: Int, radius: Int) = RippleDrawable(
         ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, 45)), box(color, radius), box(Color.WHITE, radius)
     )
@@ -142,12 +138,11 @@ internal class DownloadsDialog private constructor(private val context: Context)
     private fun render() {
         val current = AppDownloads.current()
         val active = current.filter { it.error == null }
-        val names = listOf("全部", "下载中", "已完成")
-        val counts = listOf(current.size + files.size, active.size, files.size)
-        for (i in names.indices) {
+        val counts = listOf("全部" to current.size + files.size, "下载中" to active.size, "已完成" to files.size)
+        counts.forEachIndexed { i, (name, count) ->
             val chosen = selected == i
             val tab = tabs.getChildAt(i) as TextView
-            tab.text = if (counts[i] == 0) names[i] else "${names[i]} ${counts[i]}"
+            tab.text = if (count == 0) name else "$name $count"
             tab.textSize = 12.5f
             tab.isSelected = chosen
             tab.setTextColor(if (chosen) Color.parseColor(theme.accentFg) else secondary)
@@ -160,18 +155,16 @@ internal class DownloadsDialog private constructor(private val context: Context)
             selected == 2 -> "暂无已完成的下载"
             else -> "还没有下载文件\n在会话中点击下载，文件会显示在这里"
         }
-        adapter.pending = when (selected) { 1 -> active; 2 -> emptyList(); else -> current }
-        adapter.completed = if (selected == 1) emptyList() else files
+        adapter.rows = when (selected) { 1 -> active; 2 -> files; else -> current + files }
         adapter.notifyDataSetChanged()
         list.removeCallbacks(tick)
         if (active.isNotEmpty() && selected != 2) list.postDelayed(tick, 450)
     }
 
     private inner class FilesAdapter : BaseAdapter() {
-        var pending: List<AppDownloads.Task> = emptyList()
-        var completed: List<AppDownloads.Saved> = emptyList()
-        override fun getCount() = pending.size + completed.size
-        override fun getItem(position: Int): Any = pending.getOrNull(position) ?: completed[position - pending.size]
+        var rows: List<Any> = emptyList()
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, recycled: View?, parent: ViewGroup): View =
             (recycled as? FileRow ?: FileRow()).apply { bind(getItem(position)) }
@@ -220,7 +213,6 @@ internal class DownloadsDialog private constructor(private val context: Context)
                 info.text = context.getString(R.string.download_details, size(file.bytes), date.format(Date(file.time)))
                 progress.visibility = GONE
                 action.text = "打开"
-                action.contentDescription = "打开 $name"
                 action.setOnClickListener { launch(file, false) }
                 setOnClickListener { launch(file, false) }
                 more.contentDescription = "更多操作 · $name"
@@ -229,10 +221,10 @@ internal class DownloadsDialog private constructor(private val context: Context)
                 setOnClickListener(null)
                 isClickable = false
                 action.text = if (transfer.error == null) "取消" else "移除"
-                action.contentDescription = "${action.text} $name"
                 action.setOnClickListener { AppDownloads.cancel(transfer) }
                 updateProgress()
             }
+            action.contentDescription = "${action.text} $name"
         }
 
         fun updateProgress() {

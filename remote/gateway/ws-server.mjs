@@ -9,7 +9,7 @@ import {
   filterSummariesDeltaForWatcher, inflateWsPayload, seedWatcherConvoSigs, writeHttpRejection,
 } from './ws-codec.mjs';
 
-import { buildNotificationProjection } from './notifications.mjs';
+import { buildNotificationProjection, createNotificationProjection } from './notifications.mjs';
 export { buildNotificationProjection };
 import { createWsRpcRouter, dropWatch, ROLE_RANK, UI_STATE_WRITE_METHODS, WRITE_METHODS } from './ws-router.mjs';
 import { createInboxHistory } from './inbox-history.mjs';
@@ -49,6 +49,15 @@ export function createWsServer({
   const epoch = crypto.randomBytes(8).toString('hex'), paths = getRemotePaths(remoteDir);
   let seq = 0;
   const ring = [], authenticatedClients = new Set(), allConnections = new Set(), watchRefCounts = new Map();
+  // Checkpoints contain compact metadata only. Rebuild a reconnecting socket at
+  // its signed cursor before applying the replay, including unchanged sessions.
+  const checkpoints = new Map();
+  function checkpoint(client, cursor) {
+    const key = client.projectionKey;
+    checkpoints.delete(key);
+    if (checkpoints.size >= 32) checkpoints.delete(checkpoints.keys().next().value);
+    checkpoints.set(key, { cursor, view: client.notifications.fork() });
+  }
   let tapActive = false, tapDeactivateTimer = null, closed = false, lastDevicesSig = '';
   const inboxHistory = createInboxHistory({
     remoteDir: paths.remoteDir, now, audit,
@@ -82,6 +91,7 @@ export function createWsServer({
   function projectFrame(client, frame) {
     if (client.watcherOnly) {
       if (skipWatcherEvent(frame.kind)) return;
+      if (frame.kind === 'codex_turn' && codexAdapter?.isInternalThread?.(frame.data?.threadId)) return;
       frame = filterCodexWatcherFrame(frame, codexAdapter?.isInternalThread);
       if (frame.kind === 'summaries' && client.watcherConvoSigs) {
         const data = filterSummariesDeltaForWatcher(frame.data, client.watcherConvoSigs);
@@ -89,23 +99,26 @@ export function createWsServer({
         frame = { ...frame, data };
       }
     }
-    if (frame.kind !== 'summaries' && frame.kind !== 'codex_inbox') return frame;
-    return { ...frame, notificationSummary: buildNotificationProjection(frame.data || {}) };
+    const notificationSummary = client.notifications.apply(frame);
+    if (frame.seq && frame.seq - (checkpoints.get(client.projectionKey)?.cursor || 0) >= Math.max(1, maxRingSize / 2)) {
+      checkpoint(client, frame.seq);
+    }
+    return notificationSummary ? { ...frame, notificationSummary } : frame;
   }
   function deliverFrameToClient(client, frame) {
     if (client.closed) return;
-    const outFrame = projectFrame(client, frame);
-    if (!outFrame) return;
+    if (client.watcherOnly && skipWatcherEvent(frame.kind)) return;
     if (client.bufferingWelcome) {
       if (client.welcomeBuffer.length < maxWelcomeBufferSize) {
-        client.welcomeBuffer.push(outFrame);
+        client.welcomeBuffer.push(frame);
       } else {
         client.welcomeBufferOverflow = true;
         client.welcomeBufferDropped = (client.welcomeBufferDropped || 0) + 1;
       }
       return;
     }
-    client.sendJson(outFrame);
+    const outFrame = projectFrame(client, frame);
+    if (outFrame) client.sendJson(outFrame);
   }
   function recordAndBroadcastTap(payload) {
     if (closed || !payload || typeof payload !== 'object') return;
@@ -247,7 +260,7 @@ export function createWsServer({
     if (overflowed) return;
     for (const frame of buffered) {
       if (client.closed) break;
-      if (transient.has(frame.kind) || frame.seq > seq0) client.sendJson(frame);
+      if (transient.has(frame.kind) || frame.seq > seq0) deliverFrameToClient(client, frame);
     }
   }
   async function sendInitialSync(client, { lastSeq, lastEpoch }) {
@@ -269,7 +282,17 @@ export function createWsServer({
       if (!client.closed) send(overflow ? { overflow: true, resyncRequired: true, droppedFrames } : {});
       flushWelcomeBuffer(client, seq0, overflow);
     }
+    client.projectionKey = JSON.stringify([client.device?.deviceId, client.watcherOnly]);
+    client.notifications = createNotificationProjection(codexAdapter?.isInternalThread);
     if (canReplay) {
+      const saved = checkpoints.get(client.projectionKey);
+      const usable = saved && saved.cursor <= lastSeq && saved.cursor >= ring[0].seq - 1;
+      if (usable) client.notifications = saved.view.fork();
+      for (const it of ring) {
+        if (it.seq > lastSeq) break;
+        if (!usable || it.seq > saved.cursor) client.notifications.apply(it);
+      }
+      checkpoint(client, lastSeq);
       const items = ring.filter(it => it.seq > lastSeq && it.seq <= seq0).map(it => projectFrame(client, it)).filter(Boolean);
       let health;
       try { health = await udsClient?.request('bridge.health', {}, { timeoutMs: 2500 }); } catch {}
@@ -307,9 +330,10 @@ export function createWsServer({
     if (client.watcherOnly && client.watcherConvoSigs) seedWatcherConvoSigs(client.watcherConvoSigs, conversations);
     const [cxThreadsRes, cxInboxRes] = codexRes.status === 'fulfilled' && Array.isArray(codexRes.value) ? codexRes.value : [];
     const pendingCxByTid = new Map();
-    const codexInbox = (Array.isArray(cxInboxRes?.items) ? cxInboxRes.items : []).filter((it) =>
+    const pendingInbox = (Array.isArray(cxInboxRes?.items) ? cxInboxRes.items : []).filter((it) =>
       it && (!it.state || it.state === 'pending') && !codexAdapter?.isInternalThread?.(it.threadId)
-    ).map((it) => {
+    );
+    const codexInbox = pendingInbox.map((it) => {
       if (it.threadId) pendingCxByTid.set(it.threadId, (pendingCxByTid.get(it.threadId) || 0) + 1);
       return { id: it.id || it.requestId || '', threadId: it.threadId || '', kind: it.kind || '', state: it.state || 'pending', title: it.title || it.threadTitle || '', summary: it.summary || '' };
     });
@@ -318,13 +342,18 @@ export function createWsServer({
       codexProjects: (Array.isArray(cxThreadsRes?.projects) ? cxThreadsRes.projects : []).filter((p) => p?.id).map((p) => ({ id: p.id, name: p.name || '' })),
       codexInbox,
     } : {};
+    const notificationSummary = client.notifications.seed({
+      conversations, projects: listPayload?.projects, codexProjects: codexSeed.codexProjects,
+      codexThreads: cxThreadsRes?.threads, codexInbox: pendingInbox,
+    }, { conversations, codexInbox });
+    checkpoint(client, seq0);
     finish('welcome', extra => client.sendJson({
       type: 'welcome', epoch, seq: seq0, deviceRole: client.device?.role || 'observe',
       gatewayFingerprint: auth.gatewayFingerprint, health, conversations, ...codexSeed,
       ...(Array.isArray(listPayload?.projects) && listPayload.projects.length > 0 ? { projects: listPayload.projects } : {}),
       ...(listPayload?.sidebarCap ? { sidebarCap: listPayload.sidebarCap } : {}),
       ...(listPayload?.projectSortMode ? { projectSortMode: listPayload.projectSortMode } : {}), ...extra,
-      notificationSummary: buildNotificationProjection({ conversations, codexInbox }),
+      notificationSummary,
     }));
   }
   function attachWsConnection(socket, head, clientKey, { deflateEnabled = false } = {}) {

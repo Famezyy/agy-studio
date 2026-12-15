@@ -104,7 +104,7 @@ export function createWsRpcRouter({
         if (result?.source === 'cdp' && method === 'convo.list') inboxHistory?.agyConversations(result.conversations);
         if (result?.source === 'cdp' && method === 'convo.snapshot')
           inboxHistory?.agyConversations([{ id: trim(ctx.params.cascadeId), waitingSteps: result.waitingSteps }]);
-        out.result = withNotifications(method, result);
+        out.result = withNotifications(method, result, codexAdapter?.isInternalThread);
       }
     } catch (err) {
       const code = String(err?.code || err?.message || 'uds_error');
