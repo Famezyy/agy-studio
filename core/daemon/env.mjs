@@ -114,8 +114,9 @@ export function readJsonOrFallback(p, fallback) {
   return readJsonFile(p, fallback, fs, true);
 }
 
-export function resolveNow(opts) {
-  return Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+export function resolveNow(opts = {}) {
+  if (typeof opts?.now === 'function') return opts.now();
+  return Number(opts?.now) > 0 ? Number(opts.now) : Date.now();
 }
 
 export function setBounded(map, key, val, max = 128) {

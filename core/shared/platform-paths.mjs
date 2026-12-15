@@ -71,7 +71,7 @@ export function isPathInsideDir(parentDir, targetPath, { platform = process.plat
     normalizePathForCompare(parentDir, platform),
     normalizePathForCompare(targetPath, platform)
   );
-  return Boolean(rel && !rel.startsWith('..') && !pathMod.isAbsolute(rel));
+  return Boolean(rel && !/^\.\.(?:[\\/]|$)/.test(rel) && !pathMod.isAbsolute(rel));
 }
 
 export function formatShortPath(absPath) {

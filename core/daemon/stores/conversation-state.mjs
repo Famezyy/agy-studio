@@ -44,7 +44,7 @@ export function conversationStore(directory, maxAge, limit, clock = () => Date.n
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   }
 
-  function write(cid, value, opts) {
+  function write(cid, value, opts = {}) {
     const file = fileFor(cid, opts);
     if (!file || !value || typeof value !== 'object') return false;
     const dir = path.dirname(file);

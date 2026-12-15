@@ -53,7 +53,7 @@ export function isInsideDir(targetPath, baseDir) {
   const a = CASE_INSENSITIVE_FS ? resolvedTarget.toLowerCase() : resolvedTarget;
   const b = CASE_INSENSITIVE_FS ? resolvedBase.toLowerCase() : resolvedBase;
   const rel = path.relative(b, a);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel));
 }
 
 export function normalizeRealPath(p) {
