@@ -54,9 +54,12 @@ export function createWsServer({
   const checkpoints = new Map();
   function checkpoint(client, cursor) {
     const key = client.projectionKey;
+    const existing = checkpoints.get(key) || null;
+    const entry = { cursor, view: client.notifications.fork() };
+    const prev = existing?.latest && existing.latest.cursor < cursor ? existing.latest : existing?.prev || null;
     checkpoints.delete(key);
     if (checkpoints.size >= 32) checkpoints.delete(checkpoints.keys().next().value);
-    checkpoints.set(key, { cursor, view: client.notifications.fork() });
+    checkpoints.set(key, { prev, latest: entry });
   }
   let tapActive = false, tapDeactivateTimer = null, closed = false, lastDevicesSig = '';
   const inboxHistory = createInboxHistory({
@@ -100,7 +103,7 @@ export function createWsServer({
       }
     }
     const notificationSummary = client.notifications.apply(frame);
-    if (frame.seq && frame.seq - (checkpoints.get(client.projectionKey)?.cursor || 0) >= Math.max(1, maxRingSize / 2)) {
+    if (frame.seq && frame.seq - (checkpoints.get(client.projectionKey)?.latest?.cursor || 0) >= Math.max(1, maxRingSize / 2)) {
       checkpoint(client, frame.seq);
     }
     return notificationSummary ? { ...frame, notificationSummary } : frame;
@@ -285,20 +288,23 @@ export function createWsServer({
     client.projectionKey = JSON.stringify([client.device?.deviceId, client.watcherOnly]);
     client.notifications = createNotificationProjection(codexAdapter?.isInternalThread);
     if (canReplay) {
-      const saved = checkpoints.get(client.projectionKey);
-      const usable = saved && saved.cursor <= lastSeq && saved.cursor >= ring[0].seq - 1;
-      if (usable) client.notifications = saved.view.fork();
-      for (const it of ring) {
-        if (it.seq > lastSeq) break;
-        if (!usable || it.seq > saved.cursor) client.notifications.apply(it);
+      const slot = checkpoints.get(client.projectionKey);
+      const minCursor = ring[0].seq - 1;
+      const saved = [slot?.latest, slot?.prev].find(c => c && c.cursor <= lastSeq && c.cursor >= minCursor) || null;
+      if (saved || minCursor === 0) {
+        if (saved) client.notifications = saved.view.fork();
+        for (const it of ring) {
+          if (it.seq > lastSeq) break;
+          if (!saved || it.seq > saved.cursor) client.notifications.apply(it);
+        }
+        checkpoint(client, lastSeq);
+        const items = ring.filter(it => it.seq > lastSeq && it.seq <= seq0).map(it => projectFrame(client, it)).filter(Boolean);
+        let health;
+        try { health = await udsClient?.request('bridge.health', {}, { timeoutMs: 2500 }); } catch {}
+        return finish('deltas', extra => client.sendJson({
+          type: 'deltas', epoch, seq: seq0, items, ...(health ? { health } : {}), ...extra,
+        }));
       }
-      checkpoint(client, lastSeq);
-      const items = ring.filter(it => it.seq > lastSeq && it.seq <= seq0).map(it => projectFrame(client, it)).filter(Boolean);
-      let health;
-      try { health = await udsClient?.request('bridge.health', {}, { timeoutMs: 2500 }); } catch {}
-      return finish('deltas', extra => client.sendJson({
-        type: 'deltas', epoch, seq: seq0, items, ...(health ? { health } : {}), ...extra,
-      }));
     }
     let codexTimer = null;
     const codexSeedP = client.watcherOnly && codexAdapter
