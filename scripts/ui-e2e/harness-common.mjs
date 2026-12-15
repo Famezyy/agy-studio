@@ -104,6 +104,14 @@ export function desktopCases(baseUrl, { makeScenario, openHarness, snap, finishS
         const drawer = async () => {
           await page.click('#agy-studio-sidebar-entry');
           await page.waitForSelector('#agy-maga-settings-drawer[data-open="1"]', { timeoutMs: 5000 });
+          await page.waitForFn(`(() => {
+            const el = document.querySelector('#agy-maga-settings-drawer[data-open="1"]');
+            if (!el) return false;
+            const tr = getComputedStyle(el).transform;
+            if (!tr || tr === 'none') return true;
+            const m = tr.match(/^matrix\\(([^)]+)\\)$/);
+            return Boolean(m && Math.abs(Number(m[1].split(',')[4] || 0)) < 1);
+          })()`, { timeoutMs: 2500 });
         };
         const finish = (meta, assertions) => finishScenario({ findings }, assertions, screenshots, [], meta);
         return exercise({ page, open, capture, drawer, finish, shot: (name) => snap(page, screenshotDir, name, screenshots) });
