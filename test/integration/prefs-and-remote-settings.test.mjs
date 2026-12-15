@@ -12,11 +12,11 @@ import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GW_DIR = path.join(REPO, 'remote', 'gateway');
-const qrMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'qr-svg.mjs')).href);
+const qrMod = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'qr-svg.mjs')).href);
 const rpcMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'settings-rpc.mjs')).href);
-const remViewMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'remote-view.mjs')).href);
-const remEventsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'remote-events.mjs')).href);
-const viewsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'views.mjs')).href);
+const remViewMod = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'remote-view.mjs')).href);
+const remEventsMod = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'remote-events.mjs')).href);
+const viewsMod = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'settings', 'views.mjs')).href);
 const gwConfigMod = await import(pathToFileURL(path.join(GW_DIR, 'config.mjs')).href);
 const authMod = await import(pathToFileURL(path.join(GW_DIR, 'auth.mjs')).href);
 

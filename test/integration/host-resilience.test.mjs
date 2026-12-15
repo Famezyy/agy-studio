@@ -269,8 +269,8 @@ test('studio/host/contracts.mjs & probe-host.mjs stay out of custom.js bundle an
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
 });
 
-test('core/studio/user/remote/vendor/install tracked sources stay free of domain-specific ML research jargon', () => {
-  const trackedFiles = git(REPO_ROOT, ['ls-files', '--', 'core', 'studio', 'user/src', 'remote', 'install.mjs', 'vendor']).split(/\r?\n/).filter((rel) => Boolean(
+test('core/studio/desktop/remote/vendor/install tracked sources stay free of domain-specific ML research jargon', () => {
+  const trackedFiles = git(REPO_ROOT, ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'core', 'studio', 'desktop', 'remote', 'install.mjs', 'vendor']).split(/\r?\n/).filter((rel) => Boolean(
     rel) && fs.existsSync(join(REPO_ROOT, rel)));
   ok(trackedFiles.length > 0);
   const bannedTermRe = /\b(?:cuda|torch_npu|ascend|slurm|sscl|tpami|neurips|icml|iclr|cvpr|imagenet|max_epochs)\b|论文|消融/i;

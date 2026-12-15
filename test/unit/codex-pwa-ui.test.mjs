@@ -13,8 +13,8 @@ import { agyInboxFilter } from '../../remote/pwa/src/inbox-filters.mjs';
 import { renderConvoActionSheet } from '../../remote/pwa/src/studio-panel.mjs';
 import { clearCodexTicketCache, decorateCodexStepCard, extractCodexStepImages } from '../../remote/pwa/src/codex-timeline.mjs';
 import { commandPreview } from '../../remote/pwa/src/codex-command.mjs';
-import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS } from '../../studio/core/dom.mjs';
-import { createCodexLiveCapsuleRuntime, formatCodexJobViewModel, selectRelevantCodexJob } from '../../studio/modules/codex-live-capsule.mjs';
+import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS } from '../../desktop/core/dom.mjs';
+import { createCodexLiveCapsuleRuntime, formatCodexJobViewModel, selectRelevantCodexJob } from '../../desktop/modules/codex-live-capsule.mjs';
 import { mountPwa, query, queryAll } from '../helpers/dom.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 

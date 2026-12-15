@@ -30,7 +30,7 @@ function expectFields(actual, expected) { for (const [key, value] of Object.entr
 const { execGitAsync, hasInProgressGitOp, hasIndexLock, normalizeNumstatPath, parseNumstatZ,
   parsePorcelainDirtyFiles } = await import('../../core/daemon/git-exec.mjs');
 const { collectUsageStatsAsync } = await import('../../core/daemon/services/usage-service.mjs');
-const { createCompactController } = await import('../../user/src/modules/compact-controller.mjs');
+const { createCompactController } = await import('../../desktop/modules/compact-controller.mjs');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const tempDir = t => makeTempDir('shared-core-', t);

@@ -8,7 +8,7 @@ import { REPO, gitLsFiles, readSrc } from '../helpers/repo.mjs';
 
 const UNSAFE_DOM_RE = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/;
 
-// All studio/modules/*.mjs must stay Pure-DOM (zero innerHTML/outerHTML/insertAdjacentHTML/document.write).
+// All desktop/modules/*.mjs must stay Pure-DOM (zero innerHTML/outerHTML/insertAdjacentHTML/document.write).
 const HTML_TEMPLATE_STUDIO_MODULES = new Set([]);
 
 function stripJsComments(src) {
@@ -40,7 +40,7 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
     assert.equal(UNSAFE_DOM_RE.test(src), false, `Unsafe DOM HTML API forbidden in ${rel}`);
   }
 
-  const pureDomStudioMods = gitLsFiles(['studio/modules', 'studio/shared/autonomy-icons.mjs', 'studio/shared/dom-kit.mjs']).filter(
+  const pureDomStudioMods = gitLsFiles(['desktop', 'studio/shared/autonomy-icons.mjs', 'studio/shared/dom-kit.mjs'], { includeUntracked: true }).filter(
     (rel) => rel.endsWith('.mjs') && !HTML_TEMPLATE_STUDIO_MODULES.has(rel)
   );
   assert.ok(pureDomStudioMods.length >= 15);
@@ -50,11 +50,11 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
   }
 
   // Enforce Pure-DOM & reject cryptic ae69b8f hand-minification helpers across all settings/*.mjs on disk
-  const settingsDir = path.join(REPO, 'studio', 'modules', 'settings');
+  const settingsDir = path.join(REPO, 'desktop', 'modules', 'settings');
   const settingsFiles = fs.readdirSync(settingsDir).filter((f) => f.endsWith('.mjs'));
   assert.ok(settingsFiles.length >= 5);
   for (const fname of settingsFiles) {
-    const rel = `studio/modules/settings/${fname}`;
+    const rel = `desktop/modules/settings/${fname}`;
     const code = stripJsComments(readSrc(rel));
     assert.equal(UNSAFE_DOM_RE.test(code), false, `Settings module ${rel} must not use unsafe HTML sinks`);
     assert.equal(
@@ -64,8 +64,8 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
     );
   }
 
-  const noObserverMods = gitLsFiles(['studio/modules/settings', 'studio/modules/studio-settings.mjs', 'user/src/modules']).filter(
-    (rel) => rel.endsWith('.mjs') && (rel.startsWith('studio/') || path.posix.basename(rel).startsWith('remote-tap'))
+  const noObserverMods = gitLsFiles(['desktop/modules'], { includeUntracked: true }).filter(
+    (rel) => rel.endsWith('.mjs')
   );
   for (const rel of noObserverMods) {
     const code = stripJsComments(readSrc(rel));
@@ -82,7 +82,7 @@ test('L0 Static: repo-wide <2000-line ceiling, shrink-only size-baseline ratchet
   const excludedPrefixes = Array.isArray(sizeBaseline.excludedPrefixes) ? sizeBaseline.excludedPrefixes : [];
   const ratchetMap = sizeBaseline.oversizeRatchet || {};
 
-  const trackedFiles = gitLsFiles();
+  const trackedFiles = gitLsFiles([], { includeUntracked: true });
   const trackedSet = new Set(trackedFiles);
 
   for (const [ratchetRel, cap] of Object.entries(ratchetMap)) {
@@ -108,8 +108,8 @@ test('L0 Static: repo-wide <2000-line ceiling, shrink-only size-baseline ratchet
 
   const countLines = (rel) => readSrc(rel).replace(/\r\n/g, '\n').split('\n').length;
   assert.ok(countLines('core/daemon.mjs') < 350, `core/daemon.mjs must stay < 350 lines (got ${countLines('core/daemon.mjs')})`);
-  assert.ok(countLines('studio/modules/studio-settings.mjs') <= 900, `studio-settings.mjs must stay <= 900 lines (got ${countLines('studio/modules/studio-settings.mjs')})`);
-  assert.ok(countLines('studio/modules/subagent-footer.mjs') < 600, `subagent-footer.mjs must stay < 600 lines (got ${countLines('studio/modules/subagent-footer.mjs')})`);
+  assert.ok(countLines('desktop/modules/studio-settings.mjs') <= 900, `studio-settings.mjs must stay <= 900 lines (got ${countLines('desktop/modules/studio-settings.mjs')})`);
+  assert.ok(countLines('desktop/modules/subagent-footer.mjs') < 600, `subagent-footer.mjs must stay < 600 lines (got ${countLines('desktop/modules/subagent-footer.mjs')})`);
 });
 
 test('L0 Static: in-process JS/ESM syntax check across all tracked source files', () => {
@@ -132,35 +132,35 @@ test('L0 Static: in-process JS/ESM syntax check across all tracked source files'
   }
 });
 
-test('L0 Static: user bundle stays untracked, all user/src modules are reachable from entry, and remote gateway/shared stay zero-dep', () => {
+test('L0 Static: user bundle stays untracked, all desktop modules are reachable from entry, and remote gateway/shared stay zero-dep', () => {
   assert.match(readSrc('.gitignore'), /^user\/custom\.js$/m);
   assert.deepEqual(gitLsFiles(['user/custom.js']), [], 'compiled user/custom.js must remain untracked');
 
   assert.equal(fs.existsSync(path.join(REPO, 'user/config.json')), false);
-  assert.equal(fs.existsSync(path.join(REPO, 'user/src/modules/settings-host.mjs')), false);
+  assert.equal(fs.existsSync(path.join(REPO, 'desktop/modules/settings-host.mjs')), false);
   assert.doesNotMatch(readSrc('vendor/agy-capsule/sqlite_cache.mjs'), /createSqliteSnapshotCache/);
   assert.doesNotMatch(readSrc('vendor/agy-capsule/effort_bar.mjs'), /EFFORT_TRACK_MARKUP/);
 
-  // Derive user/src module reachability from user/src/entry.mjs without a hard-coded module list
-  const userMods = new Set(gitLsFiles(['user/src']).filter((rel) => rel.endsWith('.mjs')));
-  assert.ok(userMods.has('user/src/entry.mjs'), 'expected user/src/entry.mjs in git index');
+  // Derive desktop module reachability from desktop/entry.mjs without a hard-coded module list
+  const desktopMods = new Set(gitLsFiles(['desktop'], { includeUntracked: true }).filter((rel) => rel.endsWith('.mjs')));
+  assert.ok(desktopMods.has('desktop/entry.mjs'), 'expected desktop/entry.mjs in desktop sources');
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"](\.[^'"]+\.mjs)['"]/g;
   const visited = new Set();
-  const queue = ['user/src/entry.mjs'];
+  const queue = ['desktop/entry.mjs'];
   while (queue.length > 0) {
     const cur = queue.shift();
-    if (visited.has(cur) || !userMods.has(cur)) continue;
+    if (visited.has(cur) || !desktopMods.has(cur)) continue;
     visited.add(cur);
     const src = readSrc(cur);
     importRe.lastIndex = 0;
     let m;
     while ((m = importRe.exec(src)) !== null) {
       const next = path.posix.normalize(path.posix.join(path.posix.dirname(cur), m[1]));
-      if (userMods.has(next) && !visited.has(next)) queue.push(next);
+      if (desktopMods.has(next) && !visited.has(next)) queue.push(next);
     }
   }
-  const unreachable = [...userMods].filter((m) => !visited.has(m));
-  assert.deepEqual(unreachable, [], `Orphaned user/src module(s) not reachable from user/src/entry.mjs: ${unreachable.join(', ')}`);
+  const unreachable = [...desktopMods].filter((m) => !visited.has(m));
+  assert.deepEqual(unreachable, [], `Orphaned desktop module(s) not reachable from desktop/entry.mjs: ${unreachable.join(', ')}`);
 
   // Remote gateway & shared must use Node built-ins or relative imports only
   for (const rel of gitLsFiles(['remote/gateway', 'remote/shared']).filter((f) => f.endsWith('.mjs'))) {

@@ -33,7 +33,7 @@ function buildUnifiedDiff(relPath, removedLines = [], addedLines = [], { deleted
     ' # ctx', ...removedLines.map((l) => `-${l}`), ...addedLines.map((l) => `+${l}`)].join('\n');
 }
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
-const { renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
+const { renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
 const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../core/daemon/services/opus-budget.mjs');
 const { evaluateHookEvent, evaluatePreflight } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel: normalizeServiceReviewerModel, resolveCheckpointReviewer, saveQuotaState,

@@ -30,8 +30,8 @@ function buildStepPayloadBytes({ text = '', media = [], tags = [], createdAtSec 
 
 test('AGY Artifact Proceed card, native artifactComments send, and Proceeded-with protobuf decoding (zero binary garbage)', async t => {
   const { DatabaseSync } = await import('node:sqlite'); const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
-  const tapHelpers = await import('../../user/src/modules/remote-tap-helpers.mjs');
-  const { createTapWriteActions } = await import('../../user/src/modules/remote-tap-actions.mjs');
+  const tapHelpers = await import('../../desktop/modules/remote-tap-helpers.mjs');
+  const { createTapWriteActions } = await import('../../desktop/modules/remote-tap-actions.mjs');
   const { validateAndBuildWriteSpec } = await import('../../remote/gateway/ws-rpc-specs.mjs');
   const { renderDetailTimeline } = await import('../../remote/pwa/src/timeline-view.mjs');
   const { createConvoActionHandlers } = await import('../../remote/pwa/src/convo-actions.mjs'); const cid = '22222222-3333-4444-8555-666666666666';
@@ -112,7 +112,7 @@ test('AGY Artifact Proceed card, native artifactComments send, and Proceeded-wit
 });
 
 test('remote-tap-helpers decodes pendingAgentMessages (WHEN_IDLE only, preserves media & filters hidden/opt)', async () => {
-  const helpers = await import('../../user/src/modules/remote-tap-helpers.mjs'); const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const helpers = await import('../../desktop/modules/remote-tap-helpers.mjs'); const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
   const as = { pendingAgentMessages: [
     { id: 'opt-local-1', deliveryStrategy: helpers.DELIVERY_STRATEGY_WHEN_IDLE, payload: { case: 'stepPayload', value: buildStepPayloadBytes({ text: 'optimistic skip' }) } },
     {
@@ -141,7 +141,7 @@ test('remote-tap-helpers decodes pendingAgentMessages (WHEN_IDLE only, preserves
 });
 
 test('remote-tap-actions maps sendMode -> deliveryStrategy & executes queue delete/update/sendNow preserving order', async () => {
-  const { createTapWriteActions } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap-actions.mjs')).href);
+  const { createTapWriteActions } = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap-actions.mjs')).href);
   const cid = '11111111-1111-4111-8111-111111111111'; const sendCalls = []; const deleteCalls = [];
   let convoStatus = 'RUNNING';
   let pendingMsgs = [
@@ -322,13 +322,13 @@ test('Queue modal preserves textarea DOM, focus, and unsaved edits across live r
   backdrop.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); equal(closedCount, 1);
   const codexCtrlSrc = fs.readFileSync(path.join(REPO, 'remote/pwa/src/codex-controller.mjs'), 'utf8'); match(codexCtrlSrc, /activeQueueModal && activeQueueModal\.tid === tid/);
   match(codexCtrlSrc, /hasOpenQueueModal:\s*\(\)\s*=>\s*Boolean\(activeQueueModal\)/);
-  const tapSrc = fs.readFileSync(path.join(REPO, 'user/src/modules/remote-tap.mjs'), 'utf8'); match(tapSrc, /\.\.\.\(hasQueueInfo \? \{ queuedMessages \} : \{\}\)/);
+  const tapSrc = fs.readFileSync(path.join(REPO, 'desktop/modules/remote-tap.mjs'), 'utf8'); match(tapSrc, /\.\.\.\(hasQueueInfo \? \{ queuedMessages \} : \{\}\)/);
   const tapSessionSrc = fs.readFileSync(path.join(REPO, 'remote/pwa/src/tap-session.mjs'), 'utf8'); match(tapSessionSrc, /rc-codex-queue-modal/);
 });
 
 test('AGY sequential queue dispatches strictly 1-by-1 on idle, supports reorder & newline merge-send, and pauses on cancel', async () => {
-  const { createTapQueueManager } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap-queue.mjs')).href);
-  const { createTapWriteActions } = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap-actions.mjs')).href);
+  const { createTapQueueManager } = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap-queue.mjs')).href);
+  const { createTapWriteActions } = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap-actions.mjs')).href);
   for (const m of ['convo.queue.reorder', 'convo.queue.mergeSend']) { equal(proto.REMOTE_WRITE_ACTIONS.has(m), true, `REMOTE_WRITE_ACTIONS missing ${m}`); equal(routerMod.isWsWriteMethod(m), true, `WRITE_METHODS missing ${m}`); }
   const cid = '33333333-3333-4333-8333-333333333333';
   const reorderSpec = specs.validateAndBuildWriteSpec('convo.queue.reorder', { cascadeId: cid, messageIds: ['agq-2', 'agq-1'], idempotencyKey: 'qord_test_1' });

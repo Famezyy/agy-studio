@@ -20,7 +20,7 @@ const protocolPath = 'remote/shared/protocol.mjs';
 const prefsPath = 'studio/shared/prefs-schema.mjs';
 const contractModules = new Set([protocolPath, prefsPath, 'studio/shared/rpc-contract.mjs']);
 const tracked = gitLsFiles();
-const runtimeSources = gitLsFiles(['--cached', '--others', '--exclude-standard', 'core', 'studio', 'user/src', 'remote'])
+const runtimeSources = gitLsFiles(['--cached', '--others', '--exclude-standard', 'core', 'studio', 'desktop', 'remote'])
   .filter((file) => /\.[cm]?js$/.test(file) && existsSync(path.join(REPO, file)))
   .sort();
 // Direct node --test invocations can start with a clean source checkout.
@@ -32,7 +32,7 @@ const pluginFiles = [...new Set([
 const pluginModules = pluginFiles.filter((file) => file.endsWith('.mjs'));
 const appSources = runtimeSources.filter((file) => !file.startsWith(pluginRoot));
 const daemonSource = /^core\/daemon\//;
-const browserSource = /^(?:user\/src|studio\/(?:core|modules)|remote\/pwa\/src)\//;
+const browserSource = /^(?:desktop|remote\/pwa\/src)\//;
 const htmlApi = /(?:\?\.|\.)\s*(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\[\s*"(?:innerHTML|outerHTML|insertAdjacentHTML)"\s*\]|\bdocument\s*(?:\?\.|\.)\s*write\b|\bdocument\s*(?:\?\.)?\[\s*"write"\s*\]/g;
 const normalizedSources = new Map();
 
@@ -137,7 +137,7 @@ test('Law 3: all tracked plugin content stays domain-neutral', () => {
 });
 
 test('Law 4: protocol, preference, RPC bridge and transcript definitions stay canonical', () => {
-  const definitionRoots = /^(?:core|studio|user\/src|remote\/(?:gateway|pwa\/src|shared))\//;
+  const definitionRoots = /^(?:core|studio|desktop|remote\/(?:gateway|pwa\/src|shared))\//;
   const names = {
     MAX_MEDIA_ITEMS: protocolPath,
     SILENT_RESUME_SENTINEL: protocolPath,
@@ -182,7 +182,7 @@ test('Law 4: Android wire literals match the shared protocol', () => {
 
 test('Law 5: unified desktop and PWA use Pure-DOM without a runtime hook registry', () => {
   const pureDom = runtimeSources.filter((file) => browserSource.test(file) ||
-    ['studio/entry.mjs', 'core/runtime.js', 'studio/shared/dom-kit.mjs'].includes(file));
+    ['desktop/entry.mjs', 'core/runtime.js', 'studio/shared/dom-kit.mjs'].includes(file));
   const htmlAccesses = (file) => {
     const code = normalizedCode(file);
     // Preserve a quoted property used in bracket notation while ignoring HTML text strings.
@@ -193,6 +193,7 @@ test('Law 5: unified desktop and PWA use Pure-DOM without a runtime hook registr
   assert.equal(baseline.runtimeHooksMax, 0);
   for (const file of pureDom) {
     assert.equal(htmlAccesses(file).length, 0, file);
+    if (file.startsWith('desktop/')) assert.doesNotMatch(normalizedCode(file), /\bnew\s+Function\s*\(|!\s*important/i, file);
     assert.doesNotMatch(normalizedCode(file), /\b(?:RUNTIME_HOOK_KEYS|__agClaudeUxBridge|__agClaudeUxKernelHooks)\b|\brt\??\.hooks\b/, file);
   }
   assert.doesNotMatch(normalizedCode('core/runtime.js'), /\b(?:Function|eval)\s*\(/);
@@ -314,10 +315,13 @@ test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle event
   }
 });
 
-test('One daemon tree, zero legacy imports and bounded legacy user sources', async () => {
+test('One daemon tree, one desktop tree and zero legacy imports', async () => {
   assert.equal(existsSync(path.join(REPO, 'studio', 'daemon')), false);
   assert.equal(baseline.daemonCrossImportEdgeMax, 0);
-  const legacy = (file) => file?.startsWith('studio/daemon/');
+  for (const old of ['user/src', 'studio/core', 'studio/modules', 'studio/entry.mjs']) {
+    assert.equal(existsSync(path.join(REPO, old)), false, old);
+  }
+  const legacy = (file) => /^(?:studio\/(?:daemon|core|modules)\/|studio\/entry\.mjs$|user\/src\/)/.test(file ?? '');
   assertImportRules(await imports(), ({ file, target }) => !legacy(file) && !legacy(target));
   const files = repoFiles(['user/src/'], /\.mjs$/);
   const lines = files.reduce((total, file) => total + countLines(file), 0);
@@ -434,10 +438,18 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
 });
 
 test('AC-W0-3: the unified desktop stays within the reduced source and delivery budgets', async () => {
-  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax <= 27250);
-  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax <= 37);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcLinesMax) && baseline.legacyUserSrcLinesMax === 0);
+  assert.ok(Number.isInteger(baseline.legacyUserSrcFilesMax) && baseline.legacyUserSrcFilesMax === 0);
+  const desktop = runtimeSources.filter(file => file.startsWith('desktop/'));
+  assert.ok(desktop.includes('desktop/entry.mjs'));
+  const lines = desktop.map(file => {
+    const count = countLines(file);
+    assert.ok(count < 1000, file + ' exceeds the desktop module budget');
+    return count;
+  });
+  assert.ok(lines.reduce((sum, n) => sum + n, 0) <= 35000);
   const cap = baseline.bundleBytesMax['user/custom.js'];
-  assert.ok(Number.isInteger(cap) && cap <= 1_300_000);
+  assert.ok(Number.isInteger(cap) && cap < 1_160_000);
   assert.equal(baseline.bundleBytesMax['studio-entry IIFE'], undefined);
 
   const { buildUserCustomJs } = await import('../../studio/build.mjs');

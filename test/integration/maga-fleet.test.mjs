@@ -9,8 +9,8 @@ import { loadReviewGateConfig } from '../../studio/plugin/maga-opus-gate/hooks/l
 import { extractCmdFamily, isBenignReadOnlyCommand, parseRunCommandOutcome, syncEscalationFromTranscript } from '../../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
 import { buildPlanDelegationOverwrite, checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
 import { execFileSync } from 'node:child_process';
-import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy-pill.mjs';
-import { appendBoostEscalateCardToFragment, computeBoostCardSig, dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from '../../studio/modules/boost-escalate-card.mjs';
+import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy-pill.mjs';
+import { appendBoostEscalateCardToFragment, computeBoostCardSig, dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from '../../desktop/modules/boost-escalate-card.mjs';
 import { estimateWaitCommandSeconds } from '../../studio/plugin/maga-opus-gate/hooks/lib/wait-estimator.mjs';
 import { evaluate as evaluateSubagentWait } from '../../studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs';
 import { setGitWorkflowPolicy } from '../../core/daemon/services/git-workflow-service.mjs';
@@ -202,7 +202,7 @@ test('buildBoostHandoffBrief distills session veto guardrails & sanitized failur
     fs.writeFileSync(join(anchorsDataDir, 'sessions', `${cid}.md`),
       '<!-- repo: none -->\n- [veto] Never mutate main checkout\n- [veto] Keep tests hermetic under mkdtemp\n');
     writeJson(join(dirs.proposalsDir, `${cid}.json`), { kind: 'debug', escalationRung: 2, recommendBoost: true, errorSig: 'ERR `pool` leaked timer handle',
-      errorSigCount: 5, highRiskFiles: ['studio/core/kernel.mjs'], ts: Date.now(), dismissed: false });
+      errorSigCount: 5, highRiskFiles: ['desktop/core/kernel.mjs'], ts: Date.now(), dismissed: false });
     const res = await buildBoostHandoffBrief({ cascadeId: cid, note: 'Focus on cleanup order' }, { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir,
       pluginDataDir: anchorsDataDir, allowAnyDir: true });
     equal(res.ok, true); ok(res.brief.length > 40 && res.brief.length <= 1600); equal(res.brief.includes('`'), false);
@@ -749,7 +749,7 @@ test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppr
     const prefsFile = join(stateDir, 'studio-prefs.json'); writeJson(prefsFile, { opusGateMode: 'auto', opusGateModel: 'opus' });
     const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv-res-01', cwd: repo, terminationReason: 'NO_TOOL_CALL' }, { stateDir,
       studioPrefsFile: prefsFile, proposalsDir: join(stateDir, 'opus-gate-proposals'), pluginDataDir: join(stateDir, 'opus-gate-data'), gitSummary: {
-      changedFiles: 5, changedLines: 240, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'h1' } });
+      changedFiles: 5, changedLines: 240, gitHighRisk: ['desktop/core/kernel.mjs'], diffHash: 'h1' } });
     deepEqual(stopRes, {});
     const logsDir = join(brainDir, cid, '.system_generated', 'logs'); ensureDir(logsDir);
     const hugeBg = `## Task Overview\n${'Background detail line.\n'.repeat(180)}\n\n## Next Steps\n1. CRITICAL_TAIL_NEXT_STEP_KEEP_ME\n`;

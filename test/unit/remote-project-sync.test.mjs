@@ -12,14 +12,14 @@ import { mountPwa, query, queryAll, TestSocket } from '../helpers/dom.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
 import { encodeLenField as encodeLen, encodeField } from '../helpers/sqlite-proto.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import * as tapHelpers from '../../user/src/modules/remote-tap-helpers.mjs';
+import * as tapHelpers from '../../desktop/modules/remote-tap-helpers.mjs';
 import * as sidebarMod from '../../remote/pwa/src/sidebar-view.mjs';
 import * as mobEnh from '../../remote/pwa/src/mobile-enhancements.mjs';
 
 const encodeFieldVarint = (num, value) => encodeField(num, 0, value);
 
 test('Pinned conversations: remote-tap-helpers & disk-fallback protobuf 15.12 decode', async () => {
-  const helpers = await import('../../user/src/modules/remote-tap-helpers.mjs'); const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
+  const helpers = await import('../../desktop/modules/remote-tap-helpers.mjs'); const diskMod = await import('../../core/daemon/remote/disk-fallback.mjs');
   const pinnedRank = new Map([['cid-pin-1', 0], ['cid-pin-2', 1]]); const a = helpers.normalizeSummaryItem('cid-pin-2', { summary: 'Second', annotations: { pinned: true } }, pinnedRank);
   const b = helpers.normalizeSummaryItem('cid-pin-1', { summary: 'First', annotations: {} }, pinnedRank);
   const c = helpers.normalizeSummaryItem('cid-normal', { summary: 'Normal', annotations: {} }, pinnedRank); equal(a.pinned, true); equal(a.pinnedOrder, 1);
@@ -123,7 +123,7 @@ test('Alert debounce suppresses mid-run flickers & subagents; supports error, ca
 });
 
 test('AGY & Codex click-to-clear desktop unread: helpers, remote-tap, codex-adapter & alert sync', async () => {
-  const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs'); const { createAlertManager } = await import('../../remote/pwa/src/mobile-enhancements.mjs');
+  const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs'); const { createAlertManager } = await import('../../remote/pwa/src/mobile-enhancements.mjs');
   const { createCodexAdapter } = await import('../../remote/gateway/codex-adapter.mjs'); const cid = '11111111-2222-4333-8444-555555555555';
   const sumUnread = { summary: 'Unread convo', status: 1, lastModifiedTime: { seconds: 1796720500n, nanos: 500000000 }, annotations: { lastUserViewTime: { seconds: 1796720000n, nanos: 0 } } };
   const normUnread = tapHelpers.normalizeSummaryItem(cid, sumUnread, null, null, { localLastViewedTimes: { [cid]: 1796720100 }, activeDesktopCid: '', windowFocused: false });
@@ -232,7 +232,7 @@ test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read p
 });
 
 test('AGY desktop sidebar collapsed/expandedMore/cap sync, water-filling, urgent protection, show-more/less toggle & local override preservation', async t => {
-  const { readRemoteStudioPrefs } = await import('../../core/daemon/remote/studio-bridge.mjs'); const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs');
+  const { readRemoteStudioPrefs } = await import('../../core/daemon/remote/studio-bridge.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
   const { createTapSessionController } = await import('../../remote/pwa/src/tap-session.mjs'); const tmpDir = makeTempDir('sb-prefs-'); const prefsFile = path.join(tmpDir, 'studio-prefs.json');
   fs.writeFileSync(prefsFile, JSON.stringify({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 3, sidebarProjectMaxTotal: 6, sidebarProjectSortCooldownSec: 60 }));
   const prefs = readRemoteStudioPrefs({ studioPrefsFile: prefsFile }); equal(prefs.sidebarProjectCapEnabled, false); equal(prefs.sidebarProjectMaxPerProject, 3);
@@ -399,7 +399,7 @@ test('sendNativeNotification uses notifyWithEngine with legacy codex:<id> fallba
 });
 
 test('AGY Desktop convo.project.state: sidebar-projects control, remote-tap invoke + fallback', async t => {
-  const { createSidebarProjectsModule } = await import('../../user/src/modules/sidebar-projects.mjs'); const { createRemoteTapModule } = await import('../../user/src/modules/remote-tap.mjs');
+  const { createSidebarProjectsModule } = await import('../../desktop/modules/sidebar-projects.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
   mountPwa(t, '<div id="root"></div><div class="sb-grand"><div class="sb-parent"><div class="sb-scroll"><div class="sb-list" data-ag-cut-idx="1"></div></div></div></div>', { url: 'http://localhost/' });
   let sbp = null; let tap = null;
   try {

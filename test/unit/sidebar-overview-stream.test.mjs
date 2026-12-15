@@ -33,7 +33,7 @@ function setupDom(t, { window }) {
 function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
 test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority chats & honors overrides', async () => {
-  const { computeSidebarProjectAllocation } = await import('../../user/src/modules/sidebar-projects.mjs');
+  const { computeSidebarProjectAllocation } = await import('../../desktop/modules/sidebar-projects.mjs');
   const project = (id, chats, collapsed = false, expandedOverride = false) => ({ id, chats, collapsed, expandedOverride });
   const mkChats = (prefix, count, overrides = {}) => Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i + 1}`, title: `${prefix} Chat ${i + 1}`, updatedAt: 1000 - i * 10, status: overrides[i] || null }));
   const asym = computeSidebarProjectAllocation([project('levi', mkChats('levi', 1)), project('cluster', mkChats('cluster', 1)), project('sscl', mkChats('sscl', 1)), project('maga', mkChats('maga', 25))], { maxPerProject: 4, maxTotal: 8 });
@@ -109,7 +109,7 @@ test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority ch
 });
 
 test('usage tier classification & logarithmic bar spread differentiate 366k / 36.6M / 1.19B', async t => {
-  const { classifyUsageTier, computeLogUsageRatio, createProjectUsageRuntime } = await import('../../studio/modules/project-usage.mjs');
+  const { classifyUsageTier, computeLogUsageRatio, createProjectUsageRuntime } = await import('../../desktop/modules/project-usage.mjs');
   assert.equal(classifyUsageTier(0), 'none'); assert.equal(classifyUsageTier(366_000), 'light'); assert.equal(classifyUsageTier(36_600_000), 'mid');
   assert.equal(classifyUsageTier(120_000_000), 'heavy'); assert.equal(classifyUsageTier(1_190_000_000), 'flagship');
   const rSmall = computeLogUsageRatio(366_000, 1_190_000_000); const rMid = computeLogUsageRatio(36_600_000, 1_190_000_000);
@@ -143,8 +143,8 @@ test('usage tier classification & logarithmic bar spread differentiate 366k / 36
 
 test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar project cap prefs', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
-  const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-  const { renderL2Stream, renderL2Workspace } = await import('../../studio/modules/settings/views.mjs');
+  const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+  const { renderL2Stream, renderL2Workspace } = await import('../../desktop/modules/settings/views.mjs');
   checkFields(DEFAULT_STUDIO_PREFS, { sidebarProjectCapEnabled: true, sidebarProjectMaxPerProject: 4, sidebarProjectMaxTotal: 8 });
   const sanitized = sanitizeStudioPrefs({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 99 });
   checkFields(sanitized, { sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 40 });
@@ -192,7 +192,7 @@ test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar pro
 });
 
 test('step-stream keeps prose open while compressing pure-tool worked-for blocks & tagging action cards', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="turn-host" data-testid="agent-response"> <div id="direct-wrap">
     <button id="btn-direct" type="button" data-testid="worked-for-collapsible" aria-expanded="false">Worked for 1m</button>
     <div id="direct-panel"><div class="select-text"><p>Intermediate summary text</p></div></div> </div> <div id="trailing-host"> <div class="flex min-w-0 items-center">
@@ -275,7 +275,7 @@ test('step-stream keeps prose open while compressing pure-tool worked-for blocks
 });
 
 test('step-stream unifies standalone l4 div[role="button"] command steps, summaries, running orbit, and guardrails', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs');
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs');
   const dom = new JSDOM(`<!doctype html><html><body> <div id="pane-root"> <div id="antigravity.agentSidePanelInputBox"> <button id="cancel-btn" data-testid="input-cancel-button" type="button">Stop</button> </div>
     <div data-testid="agent-response"> <div id="worked-single-cmd-wrap"> <button id="btn-worked-single-cmd" type="button" data-testid="worked-for-collapsible" aria-expanded="false"> <span>已工作 6s</span>
     </button> <div id="worked-single-cmd-panel"> <div id="single-cmd-rows" data-step-rows="true" class="flex flex-col gap-0.5"> <div class="flex flex-row" data-step-index="41">
@@ -433,7 +433,7 @@ test('sidebar 4/8 cap breaks 0->1 pinned display:none deadlock and transitions 0
 });
 
 test('step-stream syncCustomDomFlags caches settled steps on 300-step threads and skips stream scans in composerOnly mode', async t => {
-  const { createStepStreamModule } = await import('../../user/src/modules/step-stream.mjs'); const rowsHtml = [];
+  const { createStepStreamModule } = await import('../../desktop/modules/step-stream.mjs'); const rowsHtml = [];
   for (let i = 0; i < 300; i += 1) {
     if (i % 3 === 0) { rowsHtml.push(`<div data-step-index="${i}"><div data-testid="planner-response-text">Note ${i}</div></div>`); } else if (i % 3 === 1) {
       rowsHtml.push(`<div data-step-index="${i}"><div><div><div role="button" aria-expanded="false"><div><span>Ran cmd ${i}</span></div></div></div></div></div>`);
@@ -470,7 +470,7 @@ test('step-stream syncCustomDomFlags caches settled steps on 300-step threads an
 });
 
 test('sidebar hide-native-projects stays empty across multi-round virtual-list collapse when pinned/coordinator count is 0', async t => {
-  const { createSidebarHideNativeProjects } = await import('../../user/src/modules/sidebar/hide-native-projects.mjs');
+  const { createSidebarHideNativeProjects } = await import('../../desktop/modules/sidebar/hide-native-projects.mjs');
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"> <div class="sb-parent"> <div data-testid="conversation-list-sidebar"> <div class="vlist">
     <div data-index="0" style="position: absolute; transform: translateY(0px);"> <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
     </div> </div> </div> </div> <section id="ag-claude-sidebar-projects"></section> </div></body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true });
@@ -560,7 +560,7 @@ test('daemon bg-task-status classifies schedule, redacted command, subagent, pri
 });
 
 test('resolveSidebarProjectOrder prevents jumping during cooldown & supports fixed/name/usage/manual refresh', async () => {
-  const { resolveSidebarProjectOrder } = await import('../../user/src/modules/sidebar-projects.mjs');
+  const { resolveSidebarProjectOrder } = await import('../../desktop/modules/sidebar-projects.mjs');
   const mkProjs = times => [
     { id: 'p-a', name: 'Alpha', origIdx: 0, chats: [{ id: 'c-a', updatedAt: times.a }] }, { id: 'p-b', name: 'Beta', origIdx: 1, chats: [{ id: 'c-b', updatedAt: times.b }] },
     { id: 'p-c', name: 'Gamma', origIdx: 2, chats: [{ id: 'c-c', updatedAt: times.c }] }
@@ -591,8 +591,8 @@ test('resolveSidebarProjectOrder prevents jumping during cooldown & supports fix
 
 test('prefs-schema, studio-prefs & settings view handle sidebarProjectSortMode and cooldown', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeSidebarSortCooldownSec, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
-  const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-  const { renderL2Workspace } = await import('../../studio/modules/settings/views.mjs'); assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortMode, 'recent');
+  const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+  const { renderL2Workspace } = await import('../../desktop/modules/settings/views.mjs'); assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortMode, 'recent');
   assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortCooldownSec, 300); assert.equal(sanitizeSidebarSortCooldownSec(0, 300), 0);
   assert.equal(sanitizeSidebarSortCooldownSec(60, 300), 60); assert.equal(sanitizeSidebarSortCooldownSec(999, 300), 300);
   const s1 = sanitizeStudioPrefs({ sidebarProjectSortMode: 'usage', sidebarProjectSortCooldownSec: 0 }); assert.equal(s1.sidebarProjectSortMode, 'usage');
@@ -617,7 +617,7 @@ test('prefs-schema, studio-prefs & settings view handle sidebarProjectSortMode a
 });
 
 test('sidebar-status classifies all 5 running subkinds & client RPC only queries notFullyIdle candidates', async () => {
-  const { classifyRunningSubkind, createBgTaskStatusClient, formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphHtml } = await import('../../user/src/modules/sidebar-status.mjs');
+  const { classifyRunningSubkind, createBgTaskStatusClient, formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphHtml } = await import('../../desktop/modules/sidebar-status.mjs');
   assert.deepEqual(classifyRunningSubkind('c1', { status: 2 }, {}, null), { subkind: 'orbit', detail: '', needsBgLookup: false });
   assert.equal(classifyRunningSubkind('c2', { status: 1, hasRunningSubagents: true }, {}, null).subkind, 'subagent');
   assert.equal(classifyRunningSubkind('c3', { status: 1, hasActiveChildren: true }, {}, null).subkind, 'subagent');

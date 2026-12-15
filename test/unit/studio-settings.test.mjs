@@ -2,16 +2,16 @@ import { withDomGlobals } from '../helpers/dom.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
-import { createSettingsHostModule, createStudioSettingsRuntime } from '../../studio/modules/studio-settings.mjs';
-import { handleRemoteSettingsClick, handleRemoteSettingsInput, stopRemotePairingTimer } from '../../studio/modules/settings/remote-events.mjs';
-import { renderL2Remote } from '../../studio/modules/settings/remote-view.mjs';
-import { handleUpdateSettingsClick, loadStudioVersionInfoIfNeeded, startUpdateStatusPolling, stopUpdateStatusPolling } from '../../studio/modules/settings/update-events.mjs';
-import { renderL3AutoCompact, renderL3OpusGate } from '../../studio/modules/settings/views-autonomy.mjs';
-import { renderL2WorkingGuidelines } from '../../studio/modules/settings/views-guidelines.mjs';
-import { renderL2Workspace } from '../../studio/modules/settings/views-workspace.mjs';
+import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
+import { createSettingsHostModule, createStudioSettingsRuntime } from '../../desktop/modules/studio-settings.mjs';
+import { handleRemoteSettingsClick, handleRemoteSettingsInput, stopRemotePairingTimer } from '../../desktop/modules/settings/remote-events.mjs';
+import { renderL2Remote } from '../../desktop/modules/settings/remote-view.mjs';
+import { handleUpdateSettingsClick, loadStudioVersionInfoIfNeeded, startUpdateStatusPolling, stopUpdateStatusPolling } from '../../desktop/modules/settings/update-events.mjs';
+import { renderL3AutoCompact, renderL3OpusGate } from '../../desktop/modules/settings/views-autonomy.mjs';
+import { renderL2WorkingGuidelines } from '../../desktop/modules/settings/views-guidelines.mjs';
+import { renderL2Workspace } from '../../desktop/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
-import { createProjectDetailView } from '../../user/src/modules/projects/detail-view.mjs';
+import { createProjectDetailView } from '../../desktop/modules/projects/detail-view.mjs';
 
 function withDom(t, html, { url = 'http://127.0.0.1/c/conv-settings-1', rpc = async () => ({ ok: true }) } = {}) {
   const { window } = new JSDOM(html, { url }); const { navigator, MouseEvent, KeyboardEvent } = window;

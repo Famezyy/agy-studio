@@ -5,7 +5,7 @@ import path, { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { createProjectUsageRuntime } from '../../studio/modules/project-usage.mjs';
+import { createProjectUsageRuntime } from '../../desktop/modules/project-usage.mjs';
 import { createUsageHistory } from '../../vendor/agy-capsule/usage_history.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
@@ -161,7 +161,7 @@ test('getProjectSuggestions & testProjectSuggestionsConfig: Gemini 3.8 Flash pay
 });
 
 test('Studio settings integration for AI suggestions config (save & test)', async () => {
-  const { createStudioSettingsRuntime } = await import('../../studio/modules/studio-settings.mjs');
+  const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/c/conv-sugg', runScripts: 'outside-only' });
   const win = dom.window, doc = win.document;
   const keys = ['window', 'document', 'location', 'CustomEvent', 'Event', 'requestAnimationFrame', 'cancelAnimationFrame'];
@@ -242,7 +242,7 @@ test('readProjectWorkspaceStatusAsync & handleProjectRpcRequest return Git commi
 });
 
 test('Project Detail renders single-column Hero/Composer/Recents, on-demand Files/Tasks/Guidelines triggers, Switcher & 3-state Grid sort', async () => {
-  const { createProjectsModule } = await import('../../user/src/modules/projects/index.mjs');
+  const { createProjectsModule } = await import('../../desktop/modules/projects/index.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const w = dom.window, d = w.document, keys = ['window', 'document', 'location', 'requestAnimationFrame', 'cancelAnimationFrame'];
   const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); globalThis.window = w; globalThis.document = d;
@@ -267,7 +267,7 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
       if (action === 'project.context.read') { return { ...sampleCtx, dirPath: payload.dirPath }; }
       if (action === 'project.workspace.read') {
         return { ok: true, dirPath: payload.dirPath, git: { branch: 'main', changedFiles: 2, added: 14, deleted: 3 },
-          remoteUrl: 'https://github.com/LiWithDream/MAGA', remoteLabel: 'LiWithDream/MAGA', dirtyFiles: [{ path: 'studio/entry.mjs', status: 'M', added: 5,
+          remoteUrl: 'https://github.com/LiWithDream/MAGA', remoteLabel: 'LiWithDream/MAGA', dirtyFiles: [{ path: 'desktop/entry.mjs', status: 'M', added: 5,
           deleted: 1 }], recentCommits: [{ hash: 'abc1234', fullHash: 'abc1234567890abcdef1234567890', subject: 'feat: Projects Cockpit UI',
           relTime: '2 hours ago' }], latestTag: 'v1.0.0', pkgVersion: '1.1.0', scripts: ['test', 'deploy', 'doctor'], fetchedAt: Date.now() };
       }
@@ -486,8 +486,8 @@ test('project-usage.mjs re-renders detail card & hero badge on zh <-> en UI lang
 });
 
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {
-  const { computeModelView, buildUsageBody, resolveUsageInteraction } = await import('../../studio/modules/usage-card-core.mjs');
-  const { createOverviewUsageRuntime } = await import('../../studio/modules/overview-usage.mjs');
+  const { computeModelView, buildUsageBody, resolveUsageInteraction } = await import('../../desktop/modules/usage-card-core.mjs');
+  const { createOverviewUsageRuntime } = await import('../../desktop/modules/overview-usage.mjs');
   const colorForModel = (_name, idx) => `#color${idx}`, today = '2026-11-28';
   const sampleData = { ok: true, days: [{ date: '2026-10-15', requests: 8, models: [{ name: 'Model Delta (High)', requests: 8, uncached: 4000, cacheRead: 3000,
     cacheWrite: 500, output: 500 }] }, { date: '2026-11-18', requests: 4, models: [{ name: 'Model Gamma (Medium)', requests: 4, uncached: 2000, cacheRead: 1500,
@@ -578,10 +578,10 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
 });
 
 test('extracted projects detail-view and sidebar submodule factories load hermetically and clean up listeners/observers on dispose', async () => {
-  const { createProjectDetailView } = await import('../../user/src/modules/projects/detail-view.mjs');
-  const { createSidebarRecentRowMenu } = await import('../../user/src/modules/sidebar/recent-row-menu.mjs');
-  const { createSidebarHideNativeProjects } = await import('../../user/src/modules/sidebar/hide-native-projects.mjs');
-  const { createSidebarRecentsModule } = await import('../../user/src/modules/sidebar-recents.mjs');
+  const { createProjectDetailView } = await import('../../desktop/modules/projects/detail-view.mjs');
+  const { createSidebarRecentRowMenu } = await import('../../desktop/modules/sidebar/recent-row-menu.mjs');
+  const { createSidebarHideNativeProjects } = await import('../../desktop/modules/sidebar/hide-native-projects.mjs');
+  const { createSidebarRecentsModule } = await import('../../desktop/modules/sidebar-recents.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/c/chat-test', runScripts: 'outside-only',
     pretendToBeVisual: true });
   const w = dom.window, d = w.document;

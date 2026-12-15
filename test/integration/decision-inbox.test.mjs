@@ -21,7 +21,7 @@ const { createConcurrencyLimiter, loadPrimaryRepoLocks, scanInboxGitLayerAsync,
   verifyWaitingStepAgainstLocks } = await import('../../core/daemon/services/inbox-git-scan.mjs');
 const { landWorktreeFromReceipt } = await import('../../core/daemon/services/receipt-service.mjs');
 const { getRemoteDecisionInbox } = await import('../../core/daemon/remote/studio-bridge.mjs');
-const { OWN_HOST_IDS } = await import('../../studio/core/dom.mjs');
+const { OWN_HOST_IDS } = await import('../../desktop/core/dom.mjs');
 const { computeRemoteInboxBadgeCount, renderDecisionInboxView } = await import('../../remote/pwa/src/inbox-view.mjs');
 const gitIdentity = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
 const gitSync = (cwd, args) => fixtureGit(cwd, args, { env: gitIdentity });
@@ -55,9 +55,9 @@ async function withMockDom(dom, fn) {
   withDomGlobals({ after: cleanup => { restore = cleanup; } }, { window: dom.window, navigator, KeyboardEvent, PopStateEvent, history });
   try { return await fn(); } finally { restore(); dom.window.close(); }
 }
-const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-const { createOpusGatePillRuntime } = await import('../../studio/modules/opus-gate-pill.mjs');
-const { createAutonomyPillRuntime } = await import('../../studio/modules/autonomy-pill.mjs');
+const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+const { createOpusGatePillRuntime } = await import('../../desktop/modules/opus-gate-pill.mjs');
+const { createAutonomyPillRuntime } = await import('../../desktop/modules/autonomy-pill.mjs');
 const makePillDom = (cid, lang = 'zh-CN') => new JSDOM(`<!doctype html><html data-ag-ux-lang="${lang}"><body><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div><div class="agy-composer-footer"><div class="left-group"><span>anchor</span></div><div class="right-group"></div></div></div></body></html>`, {
   url: `http://127.0.0.1/c/${cid}` });
 function tick(ms = 25) { return new Promise((r) => setTimeout(r, ms)); }

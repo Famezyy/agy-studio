@@ -101,7 +101,7 @@ test('git-bridge: enforces repo secret denylist, git flag injection defense, del
 });
 
 test('Phase 0 helpers & PWA search/slashCommands: cold-start compact fallback, dynamic skills & branch/project search', async () => {
-  const helpers = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap-helpers.mjs')).href);
+  const helpers = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap-helpers.mjs')).href);
   const uiHelpers = await import(pathToFileURL(path.join(REPO, 'remote/pwa/src/ui-helpers.mjs')).href);
   const builtCompact = helpers.buildMessageItemsWithSlashCommands('/compact', []);
   assert.deepEqual([builtCompact.matchedSlash, builtCompact.items[0].chunk.value.scopeItem.case], ['compact', 'slashCommand']);
@@ -121,7 +121,7 @@ test('Phase 0 helpers & PWA search/slashCommands: cold-start compact fallback, d
       projects: [{ id: 'p-1', name: 'AGY Studio' }], worktreeByCid: { 'c-2': { branch: 'feat/remote-phase0', repoName: 'MAGA', projectId: 'p-1' } },
     } });
   assert.deepEqual(filteredByBranch.map((c) => c.id), ['c-2']);
-  const tapMod = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap.mjs')).href), prevWin = globalThis.window;
+  const tapMod = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap.mjs')).href), prevWin = globalThis.window;
   const prevDoc = globalThis.document, domCalls = [], cid = '11111111-2222-4333-8444-555555555555', otherCid = '22222222-2222-4333-8444-555555555555';
   try {
     globalThis.window = {
@@ -172,7 +172,7 @@ test('git-bridge: preserves mixed-case shortPath/repoName, authorizes live linke
 });
 
 test('error step extraction: remote-tap-helpers reads val.error.* and disk-fallback decodes protobuf 24.3.2 message', async (t) => {
-  const helpers = await import(pathToFileURL(path.join(REPO, 'user/src/modules/remote-tap-helpers.mjs')).href);
+  const helpers = await import(pathToFileURL(path.join(REPO, 'desktop/modules/remote-tap-helpers.mjs')).href);
   const diskMod = await import(pathToFileURL(path.join(REPO, 'core/daemon/remote/disk-fallback.mjs')).href);
   const rec = helpers.extractStepRecord({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE',
       step: { case: 'errorMessage',

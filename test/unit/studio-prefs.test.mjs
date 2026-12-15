@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
+import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
 import { sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 
 function setupDomHarness(t, rpcHandler) {

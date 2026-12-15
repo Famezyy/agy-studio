@@ -18,7 +18,7 @@
     "test:coverage": "npm run build && node scripts/ci/coverage-report.mjs",
     "install-all": "node studio/cli.mjs install",
     "build:hooks": "node studio/build-hooks.mjs",
-    "build:user": "node -e \"import('./studio/build.mjs').then(m => m.buildUserCustomJs()).then(r => console.log(JSON.stringify({ ok: true, bytes: r.bytes })))\"",
+    "build:user": "node -e \"import('./studio/build.mjs').then(m => m.buildUserCustomJs({ allowPrebuilt: false })).then(r => console.log(JSON.stringify({ ok: true, bytes: r.bytes })))\"",
     "build:remote": "node -e \"import('./studio/build.mjs').then(m => m.buildRemotePwa()).then(r => console.log(JSON.stringify({ ok: true, outDir: r.outDir, files: r.files })))\"",
     "build:android": "node scripts/build-android-apk.mjs",
     "deploy": "node studio/cli.mjs deploy",

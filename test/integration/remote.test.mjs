@@ -639,7 +639,7 @@ test('Phase 1 Gateway Write Security: RBAC, demotion 4003, TURBO recheck, durabl
 test('Phase 1 Bridge & Tap: per-boot UDS token, zero-disk-write, multi-window convo.owns routing & Tap invoke CAS/ONCE/TURBO', async (t) => {
   const tmpRoot = makeTmpDir(t, 'maga-rem-p1br-'), bridgeMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs')).href);
   const { attachedTargets } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'env.mjs')).href);
-  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'remote-tap.mjs')).href);
+  const { createRemoteTapModule } = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'remote-tap.mjs')).href);
   const cid1 = '44444444-4444-4444-8444-444444444441', cid2 = '55555555-5555-4555-8555-555555555552', remoteDir = path.join(tmpRoot, 'remote');
   const sockPath = configMod.resolveSockPath(remoteDir), bootToken = 'bridge-boot-secret-token-9988', prevTargets = Array.from(attachedTargets.entries());
   try {

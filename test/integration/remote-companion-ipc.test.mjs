@@ -16,7 +16,7 @@ const { ALLOWED_COMPANION_TOOLS, createCompanionRpcBridge } = await import(pathT
 const { createUdsClient } = await import(pathToFileURL(path.join(GW_DIR, 'uds-client.mjs')).href);
 const configMod = await import(pathToFileURL(path.join(GW_DIR, 'config.mjs')).href);
 const serverMod = await import(pathToFileURL(path.join(GW_DIR, 'server.mjs')).href);
-const { createAutonomyFxController } = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'autonomy', 'fx.mjs')).href);
+const { createAutonomyFxController } = await import(pathToFileURL(path.join(REPO, 'desktop', 'modules', 'autonomy', 'fx.mjs')).href);
 
 function makeShortSockPath(dir, name) {
   if (process.platform === 'win32') { return `\\\\.\\pipe\\agy-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}-${name}`; }

@@ -9,19 +9,19 @@ const {
   sanitizeStudioPrefs
 } = await import('../../studio/shared/prefs-schema.mjs');
 const { loadStudioPrefs, saveStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
-const { createStudioPrefsRuntime } = await import('../../studio/modules/studio-prefs.mjs');
-const { AUTONOMY_PILL_ID, LEGACY_ROW1_NODE_IDS, cleanupLegacyRow1Pills, createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../studio/modules/autonomy-pill.mjs');
-const { createFooterUnifiedRuntime } = await import('../../studio/modules/footer-unified.mjs');
-const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import('../../studio/core/dom.mjs');
-const { createStudioSettingsRuntime } = await import('../../studio/modules/studio-settings.mjs');
-const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import('../../studio/modules/settings/views.mjs');
-const { createMagaKernel } = await import('../../studio/core/kernel.mjs');
-const { createResumeBannerRuntime } = await import('../../studio/modules/resume-banner.mjs');
-const { createOpusGatePillRuntime } = await import('../../studio/modules/opus-gate-pill.mjs');
-const { createAutoCompactRuntime } = await import('../../studio/modules/auto-compact.mjs');
-const { createAnchorsPillRuntime } = await import('../../studio/modules/anchors-pill.mjs');
-const { createVerifyLandSignalRuntime } = await import('../../studio/modules/verify-land-signal.mjs');
-const { isConversationBusy, isHandoffBusy } = await import('../../studio/core/env.mjs');
+const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
+const { AUTONOMY_PILL_ID, LEGACY_ROW1_NODE_IDS, cleanupLegacyRow1Pills, createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../desktop/modules/autonomy-pill.mjs');
+const { createFooterUnifiedRuntime } = await import('../../desktop/modules/footer-unified.mjs');
+const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import('../../desktop/core/dom.mjs');
+const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
+const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
+const { createMagaKernel } = await import('../../desktop/core/kernel.mjs');
+const { createResumeBannerRuntime } = await import('../../desktop/modules/resume-banner.mjs');
+const { createOpusGatePillRuntime } = await import('../../desktop/modules/opus-gate-pill.mjs');
+const { createAutoCompactRuntime } = await import('../../desktop/modules/auto-compact.mjs');
+const { createAnchorsPillRuntime } = await import('../../desktop/modules/anchors-pill.mjs');
+const { createVerifyLandSignalRuntime } = await import('../../desktop/modules/verify-land-signal.mjs');
+const { isConversationBusy, isHandoffBusy } = await import('../../desktop/core/env.mjs');
 
 function setupDom(t, { window }) {
   const { KeyboardEvent, MutationObserver, requestAnimationFrame, cancelAnimationFrame, getComputedStyle } = window;

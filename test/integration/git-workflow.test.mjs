@@ -265,7 +265,7 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
       if (node) box.appendChild(node);
       return box.innerHTML;
     };
-    const { renderL2Workspace, renderL3GitWorkflow } = await import('../../studio/modules/settings/views.mjs');
+    const { renderL2Workspace, renderL3GitWorkflow } = await import('../../desktop/modules/settings/views.mjs');
     const L = (_zh, en) => en;
     const l2Html = renderDomToHtml(renderL2Workspace({ overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day', subagentFooterEnabled: true }, {
       modules: {} }, { state: {}, L, doc: viewDom.window.document }));

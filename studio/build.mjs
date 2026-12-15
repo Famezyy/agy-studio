@@ -4,20 +4,18 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { writeAtomicUtf8 } from '../core/daemon/env.mjs';
-import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from './shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const REPO_ROOT = path.resolve(__dirname, '..');
-const VENDOR_CAPSULE = path.join(REPO_ROOT, 'vendor', 'agy-capsule');
 const STYLES_DIR = path.join(__dirname, 'styles');
 export const PREBUILT_STUDIO_ENTRY = path.join(__dirname, 'prebuilt', 'studio-entry.js');
-const USER_ENTRY_FILE = path.join(REPO_ROOT, 'user', 'src', 'entry.mjs');
+const DESKTOP_ENTRY_FILE = path.join(REPO_ROOT, 'desktop', 'entry.mjs');
 const REPO_USER_JS = path.join(REPO_ROOT, 'user', 'custom.js');
 const REPO_USER_CSS = path.join(REPO_ROOT, 'user', 'custom.css');
 let _esbuildPromise = null;
@@ -45,7 +43,7 @@ export const TARGET_CUSTOM_CSS = path.join(TARGET_USER_DIR, 'custom.css');
 const STUDIO_PREFS_PATH = path.join(STATE_DIR, 'studio-prefs.json');
 
 // Installer/doctor compatibility: these identify the entire managed file for rollback.
-export const JS_BEGIN = '/* AGY Studio desktop (user/src/entry.mjs) */';
+export const JS_BEGIN = '/* AGY Studio desktop (desktop/entry.mjs) */';
 export const JS_END = '/* End AGY Studio desktop */';
 // The unmodified upstream picker still reads its original host property.
 export const PICKER_HOST_DEFINE = { 'window.__agClaudeUxBridge': 'window.__agyStudio' };
@@ -111,7 +109,7 @@ export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = fa
   const preferPrebuilt = process.env.MAGA_USE_PREBUILT === '1';
   if (allowPrebuilt && existsSync(REPO_USER_JS)) {
     let esbuildMod = null;
-    if (!preferPrebuilt) {
+    if (!preferPrebuilt && existsSync(DESKTOP_ENTRY_FILE)) {
       try {
         esbuildMod = await loadEsbuild();
       } catch {
@@ -128,20 +126,11 @@ export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = fa
   }
 
   const esbuild = await loadEsbuild();
-  const imp = (file) => import(pathToFileURL(path.join(VENDOR_CAPSULE, file)).href);
-  const [{ AGENT_ENTRY_CSS }, { EFFORT_BAR_CSS }] = await Promise.all([
-    imp('agent_entry.mjs'), imp('effort_bar.mjs'),
-  ]);
   const bundled = await esbuild.build({
     banner: { js: JS_BEGIN },
     footer: { js: JS_END },
-    define: {
-      ...PICKER_HOST_DEFINE,
-      __PICKER_SHADOW_CSS__: JSON.stringify(buildPickerShadowCss({
-        effortBarCss: EFFORT_BAR_CSS, agentEntryCss: AGENT_ENTRY_CSS,
-      })),
-    },
-    entryPoints: [USER_ENTRY_FILE],
+    define: PICKER_HOST_DEFINE,
+    entryPoints: [DESKTOP_ENTRY_FILE],
     bundle: true,
     write: false,
     format: 'iife',
@@ -153,7 +142,7 @@ export async function buildUserCustomJs({ writeToRepo = true, allowPrebuilt = fa
   });
   const compiled = (bundled.outputFiles?.[0]?.text || '').trim();
   if (!compiled) {
-    throw new Error('esbuild produced an empty bundle for user/src/entry.mjs');
+    throw new Error('esbuild produced an empty bundle for desktop/entry.mjs');
   }
   const code = compiled + '\n';
   new Script(code);
@@ -329,7 +318,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
   const preferPrebuilt = process.env.MAGA_USE_PREBUILT === '1';
   if (allowPrebuilt && prebuiltAssets.every((f) => existsSync(path.join(outDir, f)))) {
     let esbuildMod = null;
-    if (!preferPrebuilt) {
+    if (!preferPrebuilt && existsSync(DESKTOP_ENTRY_FILE)) {
       try {
         esbuildMod = await loadEsbuild();
       } catch {

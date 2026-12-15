@@ -4,12 +4,12 @@ import { readFileSync, rmSync } from 'node:fs';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildStudioBundle, CSS_BEGIN, CSS_END, PICKER_HOST_DEFINE } from '../../studio/build.mjs';
-import { buildPickerShadowCss, createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from '../../studio/modules/capsule-picker.mjs';
-import { createFooterUnifiedRuntime } from '../../studio/modules/footer-unified.mjs';
-import { createResumeBannerRuntime } from '../../studio/modules/resume-banner.mjs';
-import { createSubagentFooterRuntime } from '../../studio/modules/subagent-footer.mjs';
-import { createStudioPrefsRuntime } from '../../studio/modules/studio-prefs.mjs';
-import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } from '../../studio/core/dom.mjs';
+import { buildPickerShadowCss, createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from '../../desktop/modules/capsule-picker.mjs';
+import { createFooterUnifiedRuntime } from '../../desktop/modules/footer-unified.mjs';
+import { createResumeBannerRuntime } from '../../desktop/modules/resume-banner.mjs';
+import { createSubagentFooterRuntime } from '../../desktop/modules/subagent-footer.mjs';
+import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
+import { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } from '../../desktop/core/dom.mjs';
 import { build } from 'esbuild';
 import { prepareRuntimeTemplate } from '../../core/daemon/prefs-bundle.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
@@ -559,7 +559,7 @@ test('sanitizeStudioPrefs, loadStudioPrefs & saveStudioPrefs validate enums, def
 });
 
 test('studio-settings drawer clears Windows topbar using --agy-drawer-top without affecting macOS 48px', async () => {
-  const { createStudioSettingsRuntime } = await import('../../studio/modules/studio-settings.mjs');
+  const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div data-testid="overview-panel-host"></div></body></html>', { url: 'http://127.0.0.1/c/conv-drawer-top' });
   const keys = ['window', 'document', 'location'];
   const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); globalThis.window = dom.window;
@@ -758,7 +758,7 @@ test('capsule picker soft-intercepts locked/busy model clicks without 3s error',
 
 test('Project Detail Redux-only model selector (no native trigger in DOM) preserves standalone Orchestrator dock instead of flat Orchestrator (Carbon/Neon) rows',
   async () => {
-  const { createModelApi } = await import('../../user/src/core/model-api.mjs');
+  const { createModelApi } = await import('../../desktop/core/model-api.mjs');
   const realSyncModelPicker = syncModelPicker;
   const dom = new JSDOM('<!doctype html><html><body><div id="ag-claude-projects-view" data-open="true"><div class="ag-pd-composer-right"><button id="ag-pd-model-btn" data-ag-pd-model-trigger="true">Gemini 4 Neon High</button></div></div></body></html>', {
     url: 'http://127.0.0.1/', pretendToBeVisual: true });
@@ -970,8 +970,8 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
 });
 
 test('Conversation-switch SWR isolation: core runtime metrics cache, subagent footer, footer running reset & autonomy signal controllers', async () => {
-  const { createOpusGatePillRuntime } = await import('../../studio/modules/opus-gate-pill.mjs');
-  const { createAutoCompactRuntime } = await import('../../studio/modules/auto-compact.mjs');
+  const { createOpusGatePillRuntime } = await import('../../desktop/modules/opus-gate-pill.mjs');
+  const { createAutoCompactRuntime } = await import('../../desktop/modules/auto-compact.mjs');
   const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms)), cid1 = '11111111-1111-4111-8111-111111111111';
   const cid2 = '22222222-2222-4222-8222-222222222222', runtimeSrc = readFileSync(join(REPO, 'core', 'runtime.js'), 'utf8');
   const rtDom = new JSDOM(`<!DOCTYPE html><html><body>

@@ -15,7 +15,7 @@ import { evaluateHookEvent, evaluatePreflight } from '../../studio/plugin/maga-o
 import { buildOpusHandoffBrief } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
-import { resolveAutonomyPillViewModel } from '../../studio/modules/autonomy/viewmodel.mjs';
+import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
 import net from 'node:net';
 import { cancelJob, closeSharedCodexRuntime, runCodexReview } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
 import { createCodexAppPool } from '../../core/shared/codex-app-client.mjs';

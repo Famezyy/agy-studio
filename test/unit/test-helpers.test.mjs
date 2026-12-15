@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { parsePbMap } from '../../core/shared/proto-wire.mjs';
 import { btn, createSvgIcon } from '../../remote/pwa/src/ui-helpers.mjs';
-import { buildChevronSvg } from '../../studio/modules/usage-card-core.mjs';
+import { buildChevronSvg } from '../../desktop/modules/usage-card-core.mjs';
 import { createDomKit, domSignature, SVG_NS } from '../../studio/shared/dom-kit.mjs';
 import { withEnv } from '../helpers/env.mjs';
 import * as helpers from '../helpers/index.mjs';
