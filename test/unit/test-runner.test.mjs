@@ -147,3 +147,45 @@ test('selectBuildTargets and parseCliArgs handle Windows backslashes and selecti
   const runnerSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'scripts', 'ci', 'test-runner.mjs'), 'utf8');
   assert.equal(/spawnSync\s*\(\s*npmBin|['"]npm\.cmd['"]/.test(runnerSrc), false);
 });
+
+test('planAffectedTests covers unified desktop/ fallback, consolidated plugin suites, and update-worker winRequired', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tr-refactor-')));
+  try {
+    for (const dir of [
+      'desktop/modules',
+      'core/daemon/services',
+      'studio/plugin/maga-anchors/rules',
+      'studio/plugin/maga-codex/rules',
+      'test/invariants',
+      'test/unit',
+      'test/integration',
+    ]) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+    }
+    fs.writeFileSync(path.join(root, 'desktop', 'modules', 'orphan.mjs'), 'export const o = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'core', 'daemon', 'services', 'update-worker.mjs'), 'export const u = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'studio', 'plugin', 'maga-anchors', 'rules', 'AGENTS.md'), '# rules\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'studio', 'plugin', 'maga-codex', 'rules', 'AGENTS.md'), '# rules\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'test', 'invariants', 'inv.test.mjs'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'test', 'unit', 'sample.test.mjs'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'test', 'integration', 'unified-memory-rules.test.mjs'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'test', 'integration', 'codex-review-and-guards.test.mjs'), 'export {};\n', 'utf8');
+
+    const desktopUnmapped = planAffectedTests({ repoRoot: root, changedFiles: ['desktop/modules/orphan.mjs'] });
+    assert.equal(desktopUnmapped.mode, 'unit_fallback');
+    assert.deepEqual(desktopUnmapped.testFiles, ['test/invariants/inv.test.mjs', 'test/unit/sample.test.mjs']);
+
+    const anchorsPlan = planAffectedTests({ repoRoot: root, changedFiles: ['studio/plugin/maga-anchors/rules/AGENTS.md'] });
+    assert.equal(anchorsPlan.mode, 'affected');
+    assert.equal(anchorsPlan.testFiles.includes('test/integration/unified-memory-rules.test.mjs'), true);
+
+    const codexPlan = planAffectedTests({ repoRoot: root, changedFiles: ['studio/plugin/maga-codex/rules/AGENTS.md'] });
+    assert.equal(codexPlan.mode, 'affected');
+    assert.equal(codexPlan.testFiles.includes('test/integration/codex-review-and-guards.test.mjs'), true);
+
+    const winPlan = planAffectedTests({ repoRoot: root, changedFiles: ['core/daemon/services/update-worker.mjs'] });
+    assert.equal(winPlan.winRequired, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

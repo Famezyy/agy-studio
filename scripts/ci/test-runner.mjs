@@ -76,6 +76,7 @@ export const WINDOWS_CRITICAL_PATTERNS = Object.freeze([
   /^core\/daemon\/win-service\.mjs$/,
   /^core\/daemon\/cdp-bootstrap-win\.mjs$/,
   /^core\/daemon\/env\.mjs$/,
+  /^core\/daemon\/services\/update-worker\.mjs$/,
   /^studio\/pack-release\.mjs$/,
   /^scripts\/ci\/smoke-prebuilt\.mjs$/,
   /(?:^|\/)windows\.test\.mjs$/,
@@ -90,15 +91,15 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   },
   {
     match: /^desktop\//,
-    testPattern: /(?:ui|studio|sidebar|desktop-|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|remote-|prefs-and-remote)/,
+    testPattern: /(?:ui|studio|sidebar|desktop-|dom-kit|step-plan|subagent|autonomy|overview|project-suggestions|quota-display|agy-busy-send-queue|anchors|handoff|lineage|opus-gate|auto-compact|worktrees|maga-codex|codex-live-capsule|remote-|prefs-and-remote)/,
   },
   {
     match: /^studio\/plugin\/maga-opus-gate\//,
-    testPattern: /(?:opus-gate|fleet|subagent|plugin-sync-and-pulses|acceptance-and-anticheat)/,
+    testPattern: /(?:opus-gate|fleet|subagent|plugin-sync-and-pulses|acceptance-and-anticheat|codex-review-and-guards)/,
   },
   {
     match: /^studio\/plugin\/maga-anchors\//,
-    testPattern: /(?:anchors|lineage|handoff|fleet|plugin-sync-and-pulses|acceptance-and-anticheat)/,
+    testPattern: /(?:anchors|lineage|handoff|fleet|plugin-sync-and-pulses|acceptance-and-anticheat|unified-memory-rules)/,
   },
   {
     match: /^studio\/plugin\/maga-auto-compact\//,
@@ -110,7 +111,7 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   },
   {
     match: /^studio\/plugin\/maga-codex\//,
-    testPattern: /(?:maga-codex)/,
+    testPattern: /(?:maga-codex|codex-review-and-guards|codex-mcp-jobs|codex-app-client)/,
   },
   {
     match: /^studio\/plugin\/maga-fleet\//,
@@ -119,6 +120,10 @@ const DOMAIN_FALLBACK_RULES = Object.freeze([
   {
     match: /^studio\/plugin\/maga-fast-io\//,
     testPattern: /(?:plugin-sync-and-pulses|install-kit|hooks-lazy-and-parity|studio-update|autonomy-profiles|acceptance-and-anticheat)/,
+  },
+  {
+    match: /^\.agents\/rules\//,
+    testPattern: /(?:unified-memory-rules)/,
   },
   {
     match: /^remote\/android\//,
@@ -152,14 +157,19 @@ function toPosixRel(p) {
 
 function isDocOnlyFile(rel) {
   if (/^(?:docs-site\/|docs\/)/.test(rel)) return true;
-  if (/\.md$/i.test(rel) && !/^(?:README(?:\.zh-CN)?|INSTALL|CHANGELOG)\.md$/.test(rel) && !rel.startsWith('studio/plugin/')) {
+  if (
+    /\.md$/i.test(rel) &&
+    !/^(?:README(?:\.zh-CN)?|INSTALL|CHANGELOG)\.md$/.test(rel) &&
+    !rel.startsWith('studio/plugin/') &&
+    !rel.startsWith('.agents/rules/')
+  ) {
     return true;
   }
   return false;
 }
 
 function isSourceCodeFile(rel) {
-  return /^(?:core|studio|remote|user|cli|scripts|\.githooks)\//.test(rel) || /^(?:install|uninstall)\.(?:mjs|sh|ps1)$/.test(rel);
+  return /^(?:core|studio|desktop|remote|user|cli|scripts|\.githooks)\//.test(rel) || /^(?:install|uninstall)\.(?:mjs|sh|ps1)$/.test(rel);
 }
 
 /**
