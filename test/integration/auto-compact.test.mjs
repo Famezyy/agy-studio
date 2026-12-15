@@ -845,3 +845,38 @@ test('compact-check.mjs fast-exits before prefs/SQLite on non-NO_TOOL_CALL, inva
   deepEqual(evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_fast_off', terminationReason: 'NO_TOOL_CALL' }, opts), {});
   equal(fs.existsSync(requestsDir), false);
 });
+
+test('PreInvocation high-water soft brake fires once per checkpoint epoch, stays silent in subagents, and resets after compaction', (t) => {
+  const env = hookSandbox('compact-preinv-brake-'); t.after(env.cleanup);
+  const requestsDir = join(env.stateDir, 'auto-compact-requests');
+  const opts = { stateDir: env.stateDir, conversationsDir: env.conversationsDir, requestsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile };
+  writeJson(env.prefsFile, { autoCompactMode: 'auto', autoCompactHighWaterPct: 80, autoCompactHighWaterTokens: 400000, autoCompactTriggers: { highWater: true } });
+
+  // Below threshold -> silent.
+  deepEqual(evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_brake_1' }, {
+    ...opts, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctx: 320000, limit: 500000, ctxPct: 64, checkpointCount: 0 },
+  }), {});
+  // Subagent -> silent.
+  deepEqual(evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_brake_sub', isSubagent: true }, {
+    ...opts, ctxSnapshot: { isChild: true, alreadyCompacted: false, ctx: 450000, limit: 500000, ctxPct: 90, checkpointCount: 0 },
+  }), {});
+
+  // Crosses high-water -> emits once, does not write request directly.
+  const first = evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_brake_1' }, {
+    ...opts, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctx: 420000, limit: 500000, ctxPct: 84, checkpointCount: 1 },
+  });
+  equal(first.injectSteps?.length, 1);
+  match(first.injectSteps[0].systemMessage.systemMessage, /Auto-Compact Soft Brake/);
+  equal(fs.existsSync(join(requestsDir, 'conv_brake_1.json')), false);
+
+  // Same checkpoint epoch -> deduped (silent).
+  deepEqual(evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_brake_1' }, {
+    ...opts, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctx: 440000, limit: 500000, ctxPct: 88, checkpointCount: 1 },
+  }), {});
+
+  // Next checkpoint epoch -> fires once again.
+  const nextEpoch = evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_brake_1' }, {
+    ...opts, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctx: 410000, limit: 500000, ctxPct: 82, checkpointCount: 2 },
+  });
+  equal(nextEpoch.injectSteps?.length, 1);
+});

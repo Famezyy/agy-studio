@@ -589,3 +589,61 @@ test('Why-Pin guard in a linked worktree evaluates branch-effective rules withou
     env.cleanup();
   }
 });
+
+test('Path rules deduplicate identically across linked worktrees and reset cleanly after compaction checkpoints', (t) => {
+  const env = makeTempEnv();
+  const { dir: repo, git: runGit } = policyRepo(t);
+  const wtA = join(env.root, 'wt-rule-a'), wtB = join(env.root, 'wt-rule-b');
+  const cid = '7b22c33d-4455-4667-8899-aabbccddeeff';
+  const hookOpts = {
+    antigravityDir: env.antigravityDir, stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile,
+  };
+  try {
+    ensureDir(join(repo, '.agents', 'rules'));
+    ensureDir(join(repo, 'src'));
+    const ruleBody = '---\ntrigger: model_decision\npaths:\n  - src/**\n---\n# Src Rule\n- Keep src pure.\n';
+    fs.writeFileSync(join(repo, '.agents', 'rules', 'src-rule.md'), ruleBody, 'utf8');
+    fs.writeFileSync(join(repo, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
+    runGit('add', '.agents/rules/src-rule.md', 'src/a.mjs');
+    runGit('commit', '-m', 'add src path rule');
+    runGit('worktree', 'add', '-b', 'feat/rule-a', wtA, 'main');
+    runGit('worktree', 'add', '-b', 'feat/rule-b', wtB, 'main');
+
+    const editEvent = (wt) => ({
+      hookEventName: 'PostToolUse', conversationId: cid, cwd: wt,
+      toolCall: { name: 'edit_file', args: { Path: join(wt, 'src', 'a.mjs'), Target: '1', Replacement: '2' } },
+      toolResult: { ok: true },
+    });
+
+    // Worktree A edit queues rule once.
+    evaluateHookEvent(editEvent(wtA), hookOpts);
+    const pre1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
+    equal(pre1.injectSteps?.length, 1);
+    match(pre1.injectSteps[0].systemMessage.systemMessage, /Keep src pure/);
+
+    // Identical rule in sibling Worktree B must NOT re-inject in the same compaction epoch.
+    evaluateHookEvent(editEvent(wtB), hookOpts);
+    const pre2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtB }, hookOpts);
+    equal(Boolean(pre2.injectSteps?.length), false);
+
+    // Divergent branch rule content in Worktree B DOES attach.
+    fs.writeFileSync(join(wtB, '.agents', 'rules', 'src-rule.md'), `${ruleBody}- Branch extra rule.\n`, 'utf8');
+    evaluateHookEvent(editEvent(wtB), hookOpts);
+    const pre3 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtB }, hookOpts);
+    equal(pre3.injectSteps?.length, 1);
+    match(pre3.injectSteps[0].systemMessage.systemMessage, /Branch extra rule/);
+
+    // Compaction checkpoint resets attachedPathRules so subsequent edits re-attach cleanly.
+    writeCheckpointTranscript(env.brainDir, cid, 1);
+    evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
+    evaluateHookEvent(editEvent(wtA), hookOpts);
+    const pre4 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
+    equal(pre4.injectSteps?.length, 1);
+    match(pre4.injectSteps[0].systemMessage.systemMessage, /Keep src pure/);
+  } finally {
+    try { runGit('worktree', 'remove', '--force', wtA); } catch {}
+    try { runGit('worktree', 'remove', '--force', wtB); } catch {}
+    env.cleanup();
+  }
+});

@@ -1,5 +1,12 @@
 {
   "maga-auto-compact": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/compact-check.mjs",
+        "timeout": 5
+      }
+    ],
     "Stop": [
       {
         "type": "command",

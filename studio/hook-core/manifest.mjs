@@ -66,6 +66,13 @@ export {
 export * from './codex-process.mjs';
 export { computeCodexConfigFingerprint, createCodexAppPool, normalizeAppServerTokenUsage } from './codex-app-client.mjs';
 export { acquireWorktreeLease } from './codex-lease.mjs';
+export { readJsonSafe } from './fs-atomic.mjs';
+export {
+  extractCommandSubstitutions, extractGitInvocationsDetailed,
+  extractInlineShellString, splitShellSegmentsWithOps, splitShellSegmentsWithOffsets,
+  stripUnquotedGroupDelimiters, tokenizeSegment, parseCommandWrapper,
+} from './shell-parser.mjs';
+export { shellHereInputs } from './shell-remote.mjs';
 export { createCodexMcpIpcClient, resolveCodexMcpIpcPaths } from './codex-ipc.mjs';`,
   }],
 });

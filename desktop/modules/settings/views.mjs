@@ -189,6 +189,14 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
             Boolean(p.codexExecEnabled)
           )
         : null,
+      p.codexPluginEnabled && p.codexExecEnabled
+        ? renderSegRowL(
+            L, 'codexExecMinQuotaPct', '写任务最低剩余配额', 'Minimum quota for write jobs',
+            '低于此值暂停 Codex 写任务以防半成品；设为关闭则不拦截', 'Pauses Codex write jobs below this % to avoid partial edits; Off disables',
+            [['0', '关闭', 'Off'], ...percentOptions(['5', '10', '20'])],
+            String(p.codexExecMinQuotaPct ?? 5), 'studio-num', false, doc
+          )
+        : null,
       renderCodexStatusRow(state, L, doc),
       drill('models-codex', '连接方式与模型配置', 'Connection & model settings', '登录方式、默认模型、推理强度与中转仓库权限', 'Sign-in method, default model, reasoning effort & relay repos', getCodexChannelSummary(state, L)),
     ]),

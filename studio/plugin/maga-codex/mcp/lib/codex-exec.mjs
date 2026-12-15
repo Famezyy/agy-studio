@@ -22,13 +22,17 @@ import {
   resolveCodexSpawnSpec, resolveEffectiveTimeoutMs, resolveSharedCodexRuntime, runWarmCodexTurn,
   sanitizeEffortToken, shouldUseWarmAppServer, unregisterLiveControlJob, validateModelId,
 } from './codex-runner.mjs';
-import { acquireWorktreeLease } from './core.gen.mjs';
+import {
+  acquireWorktreeLease, readJsonSafe, extractCommandSubstitutions,
+  extractGitInvocationsDetailed, extractInlineShellString, parseCommandWrapper, shellHereInputs,
+  splitShellSegmentsWithOffsets, splitShellSegmentsWithOps, stripUnquotedGroupDelimiters, tokenizeSegment,
+} from './core.gen.mjs';
 
 import {
   MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, trimFieldText, writeRedactedReport,
 } from './codex-review-output.mjs';
 import {
-  SESSION_ID_RE, recordCodexSessionBinding, touchCodexSessionBinding, verifyCodexSessionBinding,
+  SESSION_ID_RE, maxExecResumeRounds, recordCodexSessionBinding, touchCodexSessionBinding, verifyCodexSessionBinding,
 } from './codex-sessions.mjs';
 
 export { SESSION_ID_RE };
@@ -387,12 +391,61 @@ function splitParamsAndOpts(params = {}, opts = {}) {
 }
 
 const FORBIDDEN_GIT_SUBCOMMANDS = new Set(['commit', 'reset', 'checkout', 'stash', 'push', 'clean']);
-const GIT_GLOBAL_ARG_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
+const SHELL_EXEC_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'ssh', 'cmd', 'powershell', 'pwsh']);
+const MAX_EXEC_UNWRAP_DEPTH = 3;
 
-function unquoteShellToken(tok) {
-  const s = String(tok || '').trim();
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
-  return s;
+function normalizeCmdBin(token, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path;
+  return pathMod.basename(String(token || '')).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+}
+
+function classifyHeredocOpener(line, entry, platform) {
+  const raw = line.slice(entry.start, entry.end);
+  const quoted = /['"\\]/.test(raw.slice(2));
+  const segs = splitShellSegmentsWithOffsets(line, platform);
+  const ownerIdx = Math.max(0, segs.findIndex(s => entry.start >= s.start && entry.start < s.end));
+  const segBin = seg => {
+    const { cmdTokens } = parseCommandWrapper(tokenizeSegment(stripUnquotedGroupDelimiters(seg.text), null, platform), platform);
+    return cmdTokens.length ? normalizeCmdBin(cmdTokens[0], platform) : '';
+  };
+  const owner = segs[ownerIdx], bin = owner ? segBin(owner) : '';
+  let isShell = !bin || SHELL_EXEC_BINS.has(bin);
+  for (let i = ownerIdx; !isShell && i < segs.length - 1 && segs[i].sepAfter === '|'; i += 1) {
+    if (SHELL_EXEC_BINS.has(segBin(segs[i + 1]))) isShell = true;
+  }
+  return { delim: entry.delim, stripTabs: Boolean(entry.stripTabs), quoted, isShell };
+}
+
+function stripNonShellHeredocs(src, platform = process.platform) {
+  if (!src || !src.includes('<<')) return { sanitized: String(src || ''), extraExecs: [] };
+  const lines = String(src).split(/\r?\n/);
+  const dropIdx = new Set(), extraExecs = [];
+  let idx = 0;
+  while (idx < lines.length) {
+    const openers = [];
+    for (const entry of shellHereInputs(lines[idx], 'wait')) {
+      if (entry.delim) openers.push(classifyHeredocOpener(lines[idx], entry, platform));
+    }
+    idx += 1;
+    if (!openers.length) continue;
+    for (const op of openers) {
+      const bodyStart = idx, bodyLines = [];
+      let closed = false;
+      while (idx < lines.length) {
+        const cand = op.stripTabs ? lines[idx].replace(/^\t+/, '') : lines[idx];
+        if (cand === op.delim) { closed = true; idx += 1; break; }
+        bodyLines.push(lines[idx]);
+        idx += 1;
+      }
+      if (!closed || op.isShell) continue; // Fail closed on unterminated or shell-executed heredocs.
+      for (let d = bodyStart; d < idx; d += 1) dropIdx.add(d);
+      if (!op.quoted && bodyLines.length) {
+        for (const sub of extractCommandSubstitutions(bodyLines.join('\n'))) extraExecs.push(sub);
+      }
+    }
+  }
+  const sanitized = lines.filter((_, i) => !dropIdx.has(i)).join('\n');
+  return { sanitized, extraExecs };
 }
 
 function classifyLiveTouchedPath(rawPath, worktreeRoot, ownedNormalized, platform = process.platform) {
@@ -421,59 +474,85 @@ function classifyLiveTouchedPath(rawPath, worktreeRoot, ownedNormalized, platfor
   };
 }
 
-export function isForbiddenExecCommand(rawCommand, { worktreeRoot, scratchDir = '', ownedNormalized = [], platform = process.platform } = {}) {
-  const cmd = String(rawCommand || '');
-  if (!cmd.trim()) return false;
-  if (/\bgit\s+(?:commit|reset|checkout|stash|push|clean)\b/.test(cmd)) return true;
-
+function isForbiddenRmInvocation(cmdTokens, { worktreeRoot, scratchDir, ownedNormalized, platform }) {
   const pathMod = platform === 'win32' ? path.win32 : path;
-  const segments = cmd.split(/(?:&&|\|\||[;|\r\n])+/);
-  for (const seg of segments) {
-    const tokens = (seg.match(/(?:"[^"]*"|'[^']*'|[^\s"']+)/g) || []).map(unquoteShellToken).filter(Boolean);
-    if (!tokens.length) continue;
-    let idx = 0;
-    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx += 1;
-    if (idx >= tokens.length) continue;
-    const bin = path.basename(tokens[idx]);
-
-    if (bin === 'git') {
-      let g = idx + 1;
-      while (g < tokens.length && tokens[g].startsWith('-')) {
-        if (GIT_GLOBAL_ARG_FLAGS.has(tokens[g])) g += 2;
-        else g += 1;
-      }
-      if (g < tokens.length && FORBIDDEN_GIT_SUBCOMMANDS.has(tokens[g])) return true;
+  let recursive = false, endFlags = false;
+  const targets = [];
+  for (let r = 1; r < cmdTokens.length; r += 1) {
+    const t = cmdTokens[r];
+    if (!endFlags && t === '--') { endFlags = true; continue; }
+    if (!endFlags && t.startsWith('-')) {
+      if (t === '--recursive' || /^-[A-Za-z]*[rR]/.test(t)) recursive = true;
+      continue;
     }
+    targets.push(t);
+  }
+  if (!recursive) return false;
+  if (!targets.length) return true;
+  for (const target of targets) {
+    if (target.startsWith('$TMPDIR/') || target.startsWith('${TMPDIR}/')) continue;
+    if (scratchDir) {
+      const absCandidate = pathMod.isAbsolute(target) ? target : pathMod.resolve(worktreeRoot, target);
+      const relScratch = pathMod.relative(scratchDir, absCandidate).replaceAll('\\', '/');
+      if (relScratch && relScratch !== '..' && !relScratch.startsWith('../') && !pathMod.isAbsolute(relScratch)) continue;
+    }
+    const classified = classifyLiveTouchedPath(target, worktreeRoot, ownedNormalized, platform);
+    if (!classified || !classified.inScope || classified.protectedViolation) return true;
+  }
+  return false;
+}
 
-    if (bin === 'rm') {
-      let recursive = false;
-      const targets = [];
-      let endFlags = false;
-      for (let r = idx + 1; r < tokens.length; r += 1) {
-        const t = tokens[r];
-        if (!endFlags && t === '--') { endFlags = true; continue; }
-        if (!endFlags && t.startsWith('-')) {
-          if (t === '--recursive' || /^-[A-Za-z]*[rR]/.test(t)) recursive = true;
-          continue;
-        }
-        targets.push(t);
+function checkForbiddenShellText(rawText, ctx, depth = 0) {
+  const cmd = String(rawText || '');
+  if (!cmd.trim()) return false;
+  const { sanitized, extraExecs } = stripNonShellHeredocs(cmd, ctx.platform);
+  // Inspect only this shell level with depth = MAX_EXEC_UNWRAP_DEPTH; inline shells unwrap below after stripping heredocs.
+  const gitInvs = extractGitInvocationsDetailed(sanitized, ctx.worktreeRoot || '.', MAX_EXEC_UNWRAP_DEPTH, ctx.platform).invocations;
+  if (gitInvs.some(inv => FORBIDDEN_GIT_SUBCOMMANDS.has(inv.subcommand))) return true;
+
+  for (const seg of splitShellSegmentsWithOps(sanitized, ctx.platform)) {
+    const cleaned = stripUnquotedGroupDelimiters(seg.text);
+    const { cmdTokens } = parseCommandWrapper(tokenizeSegment(cleaned, null, ctx.platform), ctx.platform);
+    if (!cmdTokens.length) continue;
+    if (depth < MAX_EXEC_UNWRAP_DEPTH) {
+      const inlineShell = extractInlineShellString(cmdTokens, ctx.platform);
+      if (inlineShell && checkForbiddenShellText(inlineShell, ctx, depth + 1)) return true;
+      for (const sub of extractCommandSubstitutions(seg.text)) {
+        if (checkForbiddenShellText(sub, ctx, depth + 1)) return true;
       }
-      if (recursive) {
-        if (!targets.length) return true;
-        for (const target of targets) {
-          if (target.startsWith('$TMPDIR/') || target.startsWith('${TMPDIR}/')) continue;
-          if (scratchDir) {
-            const absCandidate = pathMod.isAbsolute(target) ? target : pathMod.resolve(worktreeRoot, target);
-            const relScratch = pathMod.relative(scratchDir, absCandidate).replaceAll('\\', '/');
-            if (relScratch && relScratch !== '..' && !relScratch.startsWith('../') && !pathMod.isAbsolute(relScratch)) continue;
-          }
-          const classified = classifyLiveTouchedPath(target, worktreeRoot, ownedNormalized, platform);
-          if (!classified || !classified.inScope || classified.protectedViolation) return true;
-        }
-      }
+    }
+    if (normalizeCmdBin(cmdTokens[0], ctx.platform) === 'rm' && isForbiddenRmInvocation(cmdTokens, ctx)) return true;
+  }
+  if (depth < MAX_EXEC_UNWRAP_DEPTH) {
+    for (const sub of extraExecs) {
+      if (checkForbiddenShellText(sub, ctx, depth + 1)) return true;
     }
   }
   return false;
+}
+
+export function isForbiddenExecCommand(rawCommand, { worktreeRoot, scratchDir = '', ownedNormalized = [], platform = process.platform } = {}) {
+  return checkForbiddenShellText(rawCommand, { worktreeRoot, scratchDir, ownedNormalized, platform }, 0);
+}
+
+function quotaBelowFloor(merged, env, stateDir, fsMod, now) {
+  const read = name => readJsonSafe(path.join(stateDir, name), null, fsMod);
+  const envVal = env.AGY_CODEX_MIN_QUOTA_PCT !== undefined && String(env.AGY_CODEX_MIN_QUOTA_PCT).trim() !== ''
+    ? env.AGY_CODEX_MIN_QUOTA_PCT
+    : undefined;
+  const value = merged.minQuotaPct ?? envVal ?? read('studio-prefs.json')?.codexExecMinQuotaPct;
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+  const floor = Number.isFinite(number) ? Math.max(0, Math.min(80, Math.floor(number))) : 5;
+  if (!floor) return null;
+  const snapshot = read('quota-state.json');
+  const updated = snapshot?.updatedAt;
+  if (!Number.isFinite(updated) || updated <= 0 || updated > now + 60_000 || now - updated > 30 * 60_000) return null;
+  for (const [window, remaining] of [['fiveHour', snapshot.codex?.fiveHourRemainingPct], ['weekly', snapshot.codex?.weeklyRemainingPct]]) {
+    if (Number.isFinite(remaining) && remaining >= 0 && remaining < floor) {
+      return { min_quota_pct: floor, remaining_pct: remaining, window };
+    }
+  }
+  return null;
 }
 
 async function executeCodexWriteJob(mode, params = {}, opts = {}) {
@@ -567,6 +646,11 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   if (execCwds.has(cwdKey)) {
     return failGate('worktree_busy', `Another Codex write job is already active in worktree: ${wt.worktreeRoot}`, { worktree_root: wt.worktreeRoot });
   }
+  const resolvedStateDir = merged.stateDir || resolvePolicyPaths({ ...merged, fsMod }).stateDir;
+  if (!accessRoot.transport.isThirdPartyRelay) {
+    const low = quotaBelowFloor(merged, env, resolvedStateDir, fsMod, nowFn());
+    if (low) return failGate('codex_quota_below_floor', 'Remaining Codex quota is below the write threshold.', low);
+  }
   if (!probeCodexBinary({ ...merged, fsMod, codexBin }).available) {
     return failGate('codex_binary_missing', `Codex CLI binary '${codexBin}' is not available.`, { repo_access: accessRoot });
   }
@@ -577,7 +661,6 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const jobId = merged.jobId || `cdx-${isResume ? 'res' : 'exec'}-${crypto.randomBytes(5).toString('hex')}`;
   const startedAt = nowFn(), isEphemeral = !isResume && params.ephemeral === true;
   const tryWarm = shouldUseWarmAppServer(merged);
-  const resolvedStateDir = merged.stateDir || resolvePolicyPaths({ ...merged, fsMod }).stateDir;
   const { appPool, ipcClient } = resolveSharedCodexRuntime({ ...merged, stateDir: resolvedStateDir, fsMod, maxConcurrentJobs: maxConcurrent });
 
   const lease = acquireWorktreeLease(
@@ -773,31 +856,26 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const resolvedSessionId = parsedEvents.thread_id || sessionId || null;
     if (resolvedSessionId) job.threadId = resolvedSessionId;
-    let sessionBindingWarning = null;
-    if (!isResume && params.ephemeral !== true && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id)) {
+    let sessionBindingWarning = null, persistedCount = 0;
+    if (!isEphemeral && resolvedSessionId && !spawnError) {
       try {
-        const bindRes = recordCodexSessionBinding({
-          session_id: parsedEvents.thread_id, canonical_cwd: wt.worktreeRoot, mode: 'exec',
-          provider_id: accessRoot.transport.providerId || '', base_url: accessRoot.transport.baseUrl || '',
-          owned_files: ownedCheck.normalized,
-          cumulative_input_tokens: parsedEvents.usage?.input_tokens || 0,
-          cumulative_output_tokens: parsedEvents.usage?.output_tokens || 0,
-          cumulative_cost_usd: estimatedCostUsd,
-        }, { ...merged, fsMod, now: nowFn });
-        if (bindRes && bindRes.ok === false) {
-          sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_resume will fail closed for this session_id.`;
-        }
+        const usage = parsedEvents.usage || {};
+        const persisted = isResume
+          ? touchCodexSessionBinding(sessionId, {
+            ...merged, fsMod, now: nowFn, incrementResume: true,
+            addInputTokens: usage.input_tokens, addOutputTokens: usage.output_tokens, addCostUsd: estimatedCostUsd,
+          })
+          : recordCodexSessionBinding({
+            session_id: resolvedSessionId, canonical_cwd: wt.worktreeRoot, mode: 'exec',
+            provider_id: accessRoot.transport.providerId || '', base_url: accessRoot.transport.baseUrl || '',
+            owned_files: ownedCheck.normalized, cumulative_input_tokens: usage.input_tokens || 0,
+            cumulative_output_tokens: usage.output_tokens || 0, cumulative_cost_usd: estimatedCostUsd,
+          }, { ...merged, fsMod, now: nowFn });
+        if (!persisted.ok) throw new Error(persisted.error || 'write_failed');
+        persistedCount = persisted.binding.resume_count;
       } catch (err) {
-        sessionBindingWarning = `Session binding could not be persisted (${err?.code || err?.message || 'write_failed'}); codex_resume will fail closed for this session_id.`;
+        sessionBindingWarning = `Session binding could not be persisted (${err?.code || err?.message || 'write_failed'}).`;
       }
-    } else if (isResume && !spawnError) {
-      try {
-        touchCodexSessionBinding(sessionId, {
-          ...merged, fsMod, now: nowFn, incrementResume: true,
-          addInputTokens: parsedEvents.usage?.input_tokens || 0,
-          addOutputTokens: parsedEvents.usage?.output_tokens || 0, addCostUsd: estimatedCostUsd,
-        });
-      } catch {}
     }
     const wallMs = Math.max(0, nowFn() - startedAt);
     const hasLiveViolation = Boolean(job.liveViolationReason);
@@ -824,7 +902,19 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
     let result;
     if (spawnError) result = failRun(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
-    else if (timedOut) result = failRun('codex_timeout', { message: `Codex ${mode} timed out after ${timeoutMs}ms and process tree was terminated.` });
+    else if (timedOut) {
+      const remainingRounds = maxExecResumeRounds(merged) - persistedCount;
+      let reason = null;
+      if (isEphemeral) reason = 'ephemeral_session';
+      else if (!resolvedSessionId || sessionBindingWarning) reason = 'binding_not_persisted';
+      else if (unresolvedNow) reason = 'cleanup_unresolved';
+      else if (!scopeClean || needsAudit) reason = 'scope_violation';
+      else if (remainingRounds <= 0) reason = 'resume_rounds_exhausted';
+      result = failRun('codex_timeout', {
+        message: `Codex ${mode} timed out after ${timeoutMs}ms.`,
+        resumable: reason === null, resume_block_reason: reason,
+      });
+    }
     else if (job.cancelReason) result = failRun(job.cancelReason === 'mcp_disconnect' ? 'codex_aborted' : 'codex_cancelled', { reason: job.cancelReason });
     else if (hasLiveViolation) {
       result = failRun(job.liveViolationReason, {

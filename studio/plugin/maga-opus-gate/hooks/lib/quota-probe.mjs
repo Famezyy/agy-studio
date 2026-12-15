@@ -130,8 +130,8 @@ export function loadPrefs(prefsPath) {
   if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') opusGateMode = 'semi';
   return {
     opusGateMode, opusGateModel: normalizeReviewerModel(raw.opusGateModel),
-    opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
-    opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
+    opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 0, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
+    opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 0, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
     opusGateCheckpoints: Object.fromEntries(Object.entries(DEFAULT_PREFS.opusGateCheckpoints)
       .map(([key, fallback]) => [key, typeof cpRaw[key] === 'boolean' ? cpRaw[key] : fallback])),

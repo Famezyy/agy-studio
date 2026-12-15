@@ -12,10 +12,8 @@ export const SESSION_BINDINGS_FILENAME = 'codex-session-bindings.json';
 export const REVIEW_RECEIPTS_FILENAME = 'codex-review-receipts.jsonl';
 export const MAX_SESSION_BINDINGS = 256;
 export const MAX_REVIEW_RESUME_ROUNDS = 2;
-export const MAX_REVIEW_RESUME_INPUT_TOKENS = 2_000_000;
 export const MAX_EXEC_RESUME_ROUNDS = 6;
-export const MAX_EXEC_CUMULATIVE_INPUT_TOKENS = 8_000_000;
-export const MAX_EXEC_CUMULATIVE_COST_USD = 25;
+export const MAX_EXEC_CUMULATIVE_COST_USD = 0;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 
 const RECEIPT_GIT_TIMEOUT_MS = 3000;
@@ -288,6 +286,12 @@ function nonNegativeNumber(value, fallback = 0) {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+export function maxExecResumeRounds(opts = {}) {
+  const env = opts.env ?? process.env;
+  const fallback = nonNegativeNumber(env.AGY_CODEX_MAX_EXEC_RESUMES, MAX_EXEC_RESUME_ROUNDS);
+  return Math.floor(nonNegativeNumber(opts.maxExecResumeRounds, fallback));
+}
+
 function normalizeCostUsd(value) { return Number(nonNegativeNumber(value).toFixed(6)); }
 
 /** Record or update a session binding in the server-owned atomic store (bounded to 256 sessions). */
@@ -447,15 +451,13 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
 
   if (boundMode === 'exec' && merged.enforceExecBudget === true) {
     const env = merged.env ?? process.env;
-    const limit = (option, envValue, fallback) => nonNegativeNumber(option, nonNegativeNumber(envValue, fallback));
-    const maxRounds = Math.floor(limit(merged.maxExecResumeRounds, env.AGY_CODEX_MAX_EXEC_RESUMES, MAX_EXEC_RESUME_ROUNDS));
-    const maxInputTokens = Math.floor(limit(merged.maxExecInputTokens, env.AGY_CODEX_MAX_EXEC_INPUT_TOKENS, MAX_EXEC_CUMULATIVE_INPUT_TOKENS));
-    const maxCostUsd = limit(merged.maxExecCostUsd, env.AGY_CODEX_MAX_EXEC_COST_USD, MAX_EXEC_CUMULATIVE_COST_USD);
-    if (binding.resume_count >= maxRounds || binding.cumulative_input_tokens >= maxInputTokens ||
-        binding.cumulative_cost_usd >= maxCostUsd) {
+    const maxRounds = maxExecResumeRounds(merged);
+    const maxCostUsd = nonNegativeNumber(merged.maxExecCostUsd ?? env.AGY_CODEX_MAX_EXEC_COST_USD, MAX_EXEC_CUMULATIVE_COST_USD);
+    if (binding.resume_count >= maxRounds || (maxCostUsd > 0 && binding.cumulative_cost_usd >= maxCostUsd)) {
+      const cost = maxCostUsd > 0 ? `, USD ${binding.cumulative_cost_usd}/${maxCostUsd}` : '';
       return verifyFail(
         'codex_exec_budget_exceeded',
-        `Codex exec budget reached for session '${sessionId}' (${binding.resume_count}/${maxRounds} resumes, ${binding.cumulative_input_tokens}/${maxInputTokens} input tokens, USD ${binding.cumulative_cost_usd}/${maxCostUsd}).`,
+        `Codex exec budget reached for session '${sessionId}' (${binding.resume_count}/${maxRounds} resumes${cost}).`,
         {
           session_id: sessionId, resume_count: binding.resume_count,
           cumulative_input_tokens: binding.cumulative_input_tokens,
@@ -470,13 +472,10 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
     const maxRounds = Number.isFinite(merged.maxResumeRounds) && merged.maxResumeRounds >= 0
       ? Math.floor(merged.maxResumeRounds)
       : MAX_REVIEW_RESUME_ROUNDS;
-    const maxTokens = Number.isFinite(merged.maxResumeInputTokens) && merged.maxResumeInputTokens >= 0
-      ? Math.floor(merged.maxResumeInputTokens)
-      : MAX_REVIEW_RESUME_INPUT_TOKENS;
     const resumeCount = binding.resume_count || 0;
     const cumulativeInputTokens = binding.cumulative_input_tokens || 0;
-    if (resumeCount >= maxRounds || cumulativeInputTokens >= maxTokens) {
-      const hint = 'Resume budget reached (max 2 resume rounds or 2M cumulative input tokens). Escalate the concise file:line delta to review-opus to judge architecture redesign vs. downgrade/approve — do NOT restart an unbounded fresh ephemeral review loop.';
+    if (resumeCount >= maxRounds) {
+      const hint = 'Resume budget reached (max 2 resume rounds). Escalate the concise file:line delta to review-opus to judge architecture redesign vs. downgrade/approve — do NOT restart an unbounded fresh ephemeral review loop.';
       return verifyFail('codex_resume_budget_exceeded', hint, {
         session_id: sessionId, resume_count: resumeCount, cumulative_input_tokens: cumulativeInputTokens,
         escalate: 'review-opus', hint, binding,

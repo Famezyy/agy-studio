@@ -136,6 +136,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Optional Codex CLI Plugin (Review & Phase 2 Worktree Exec)
   codexPluginEnabled: false,
   codexExecEnabled: false,
+  codexExecMinQuotaPct: 5,
   codexRelayAllowedRepos: [],
   // Auto-Compact
   autoCompactMode: 'semi',
@@ -481,12 +482,13 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     opusGateMode,
     opusGateModel: enumOr('opusGateModel', STUDIO_PREFS_ENUMS.opusGateModel.has(def.opusGateModel)
       ? def.opusGateModel : DEFAULT_STUDIO_PREFS.opusGateModel),
-    opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 5, 80, def.opusGateMinQuota5hPct),
-    opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
+    opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 0, 80, def.opusGateMinQuota5hPct),
+    opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 0, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),
     opusGateCheckpoints: sanitizeOpusCheckpoints(src.opusGateCheckpoints, def),
     codexPluginEnabled: boolOr('codexPluginEnabled', Boolean(def.codexPluginEnabled)),
     codexExecEnabled: boolOr('codexExecEnabled', Boolean(def.codexExecEnabled)),
+    codexExecMinQuotaPct: clampInt(src.codexExecMinQuotaPct, 0, 80, def.codexExecMinQuotaPct ?? 5),
     codexRelayAllowedRepos: sanitizeCodexRelayAllowedRepos(src.codexRelayAllowedRepos, def.codexRelayAllowedRepos),
     autoCompactMode,
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),

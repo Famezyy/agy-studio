@@ -14,7 +14,7 @@ import {
 } from './lib/codex-policy.mjs';
 import {
   cancelJob, closeSharedCodexRuntime, createManagedIpcClient, defaultActiveJobs, killAllActiveJobs,
-  listActiveJobs, probeCodexBinary, reapStaleRecordedPids, runCodexReview,
+  listActiveJobs, probeCodexBinary, reapStaleRecordedPids, runCodexReview, VALID_EFFORTS, isValidDiffBase,
 } from './lib/codex-runner.mjs';
 import { createCodexAppPool } from './lib/core.gen.mjs';
 import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
@@ -68,7 +68,7 @@ const paths = description => ({ type: 'array', minItems: 1, items: { type: 'stri
 function modelFields(description = 'Optional reasoning effort override.') {
   return {
     model: field('Optional Codex model override.'),
-    reasoning_effort: { type: 'string', enum: ['minimal', 'low', 'medium', 'high', 'xhigh'], description },
+    reasoning_effort: { type: 'string', enum: [...VALID_EFFORTS], description },
     timeout_sec: field('Optional wall-clock timeout in seconds (clamped 5..1800, default 900).', 'number'),
   };
 }
@@ -82,6 +82,7 @@ export const MCP_TOOLS = Object.freeze([
     'Run an optional read-only cross-family backend code review or architecture/design analysis via local OpenAI Codex CLI (--sandbox read-only) with relay repo allowlist enforcement, strict schema output, and optional read-only session resume.', {
       cwd: field('Absolute repository or worktree directory path.'),
       prompt: field('Focused review or analysis instructions, diff scope, and invariants (no secrets).'),
+      diff_base: field('Git ref for the compact code review diff (default HEAD). Set none to disable injection.'),
       files: { type: 'array', items: { type: 'string' }, description: 'Optional list of focus file paths contained within cwd.' },
       mode: { type: 'string', enum: ['code_review', 'analysis'], description: 'Optional mode: code_review (default adversarial findings) or analysis (architecture/design/experiment evaluation with verified_evidence).' },
       ephemeral: field('Pass --ephemeral on new runs. Defaults to false for code_review (persisting a resumable session_id so R2+ Scope Lock activates automatically) and true for analysis; pass true for one-off throwaway reviews.', 'boolean'),
@@ -151,6 +152,9 @@ export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
   const registry = runtimeOpts.jobRegistry || defaultActiveJobs;
 
   const runner = name === 'codex_review' ? runnerFn : name === 'codex_exec' ? execFn : name === 'codex_resume' ? resumeFn : null;
+  if (name === 'codex_review' && !isValidDiffBase(args.diff_base)) {
+    return makeToolResultPayload({ ok: false, error: 'invalid_diff_base', code: 'invalid_diff_base' }, true);
+  }
   if (runner) {
     const res = await runner(pickFields(args, toolFields.get(name)), runtimeOpts);
     return makeToolResultPayload(res, !res?.ok);
