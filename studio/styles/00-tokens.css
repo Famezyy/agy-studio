@@ -59,6 +59,8 @@
   --agy-motion-fast: 120ms ease;
   --agy-motion-base: 160ms cubic-bezier(0.22, 1, 0.36, 1);
   --agy-motion-spring: 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  --agy-motion-panel-duration: 500ms;
+  --agy-motion-panel-ease: var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
 
   /* --- Frozen Order-Preserving Z-Index Layer Scale --- */
   --agy-z-raised: 20;
@@ -79,6 +81,9 @@
   --agy-z-host-tooltip: 2147483646;
   --agy-z-max: 2147483647;
 }
+html[data-agy-motion="reduced"] { --agy-motion-panel-duration: 160ms; }
+html:is([data-agy-motion="off"], [data-agy-perf="lite"]) { --agy-motion-panel-duration: 0ms; }
+@media (prefers-reduced-motion: reduce) { :root { --agy-motion-panel-duration: 0ms; } }
 
 /* Shared surfaces, text, context tiers and capsules. */
 :is(html:not([data-ag-theme-mode="dark"]):not(.dark), html:not([data-ag-theme-mode="dark"]) body:not(.dark)) {

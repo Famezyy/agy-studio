@@ -363,14 +363,35 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#agy-ov-usage-card, #a
   --md-table-end-reserve: 0px;
 }
 
+/* Unified horizontal right-edge slide for Overview panel (matches native 500ms expo-out sidebars). */
+[data-testid="overview-panel-host"] > .animate-overview-panel {
+  transition: opacity var(--agy-motion-panel-duration) var(--agy-motion-panel-ease), transform var(--agy-motion-panel-duration) var(--agy-motion-panel-ease);
+  transform-origin: right center;
+}
+[data-testid="overview-panel-host"] > .animate-overview-panel:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: translate3d(calc(100% + 24px), 0, 0);
+}
+.agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"] > .animate-overview-panel {
+  transition: transform var(--agy-motion-panel-duration) var(--agy-motion-panel-ease);
+}
+.agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"] > .animate-overview-panel:is([data-starting-style], [data-ending-style]) {
+  opacity: 1;
+  transform: translate3d(calc(100% + 24px), 0, 0);
+}
+
 html[data-agy-motion="reduced"] [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"]:not(.no-transitions), [data-testid="conversation-view"]:not(.no-transitions) > div, [data-testid="conversation-view"]:not(.no-transitions) [data-testid="autoscroll-viewport"]) {
   transition-duration: 160ms;
 }
-html[data-agy-motion="off"] [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"], [data-testid="conversation-view"] > div, [data-testid="autoscroll-viewport"]) {
+html[data-agy-motion="off"] [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"], [data-testid="conversation-view"] > div, [data-testid="autoscroll-viewport"]),
+html:is([data-agy-motion="off"], [data-agy-perf="lite"]) .agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"] > .animate-overview-panel,
+html:is([data-agy-motion="off"], [data-agy-perf="lite"]) [data-testid="overview-panel-host"] > .animate-overview-panel {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"], [data-testid="conversation-view"] > div, [data-testid="autoscroll-viewport"]) {
+  [data-testid="overview-panel-host"] > div.flex-1 :is([data-testid="conversation-view"], [data-testid="conversation-view"] > div, [data-testid="autoscroll-viewport"]),
+  .agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"] > .animate-overview-panel,
+  [data-testid="overview-panel-host"] > .animate-overview-panel {
     transition: none;
   }
 }

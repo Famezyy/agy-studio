@@ -5,27 +5,18 @@
  *   Row 2: [ Model ] [ Context ] [ Token Speed ] [ Subagent ]   (left-aligned)
  * Shared tokens inherit cleanly into Shadow DOM ([data-agy-picker-host="1"]). */
 
-@keyframes agyAuxReveal {
-  from { opacity: 0; transform: translate3d(14px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
 @keyframes agySubSwapIn {
   from { opacity: 0.45; transform: translate3d(8px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-[data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child {
-  animation: agyAuxReveal 280ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-[data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child {
-  transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1);
-}
 [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"] {
-  animation: agySubSwapIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: agySubSwapIn 180ms var(--agy-motion-panel-ease);
 }
 
 /* Overview handoff and scroll bounds use host overrides for inline geometry. */
+.agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] > .animate-overview-panel,
 [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel {
-  transition: opacity 110ms cubic-bezier(0.4, 0, 1, 1), transform 110ms cubic-bezier(0.4, 0, 1, 1);
+  transition: transform 120ms var(--agy-motion-panel-ease);
   pointer-events: none;
 }
 
@@ -39,25 +30,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
   [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"] {
     animation: none;
   }
-  [data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child,
+  .agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] > .animate-overview-panel,
   [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel {
     transition: none;
   }
 }
-html[data-agy-motion="reduced"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child {
-  animation-duration: 120ms;
-}
 /* Group the footer with its most specific speed slot so motion preferences win over capsule transitions. */
-html[data-agy-motion="reduced"] [data-testid="aux-pane-split"][data-split-transition="closing"] > div:last-child > div:first-child,
+html[data-agy-motion="reduced"] .agy-sheet[data-sheet-inset] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] > .animate-overview-panel,
 html[data-agy-motion="reduced"] [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] .animate-overview-panel,
 html[data-agy-motion="reduced"] :is(.agy-composer-footer *, .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-num]) {
   transition-duration: 80ms;
 }
-html[data-agy-motion="off"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
 html[data-agy-motion="off"] [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"],
 html[data-agy-motion="off"] :is(#agy-ov-usage-card *, .agy-composer-footer *, .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill #ag-live-metrics-text span[data-agy-speed-num]),
 html[data-agy-motion="off"] [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {

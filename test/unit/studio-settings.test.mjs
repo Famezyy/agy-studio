@@ -958,10 +958,64 @@ test('Settings drawer docks main content card on wide viewports, falls back to o
     await new Promise(r => setTimeout(r, 30));
     assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), '1', 'ResizeObserver re-docks when sidebar collapses and workspace widens');
 
-    // Closing drawer with motion=full drops dock & disconnects ResizeObserver immediately
+    // Closing drawer with motion=full drops body dock immediately while preserving drawer[data-dock] during slide-out
     rt.closeDrawer({ restore: true });
-    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), null, 'un-docks immediately when close begins');
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), null, 'un-docks body push immediately when close begins');
+    assert.equal(drawer.getAttribute('data-dock'), '1', 'preserves drawer docked geometry during 500ms slide-out so top/shadow never jump');
     assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), '1', 'keeps transition scope alive until slide-out finishes');
     assert.ok(roDisconnected >= 1, 'disconnects ResizeObserver on close');
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});
+
+test('Unified sidebar motion aligns Settings drawer, Overview panel, and Aux sidebars on 500ms expo-out without double-bounce', async t => {
+  const tokensCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', '00-tokens.css'), 'utf8');
+  const overviewCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'overview-usage.css'), 'utf8');
+  const footerCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'footer-capsules.css'), 'utf8');
+  const hostCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'host-overrides.css'), 'utf8');
+  const settingsCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'studio-settings.css'), 'utf8');
+  assert.match(tokensCss, /--agy-motion-panel-duration:\s*500ms;/, 'defines 500ms native-matched sidebar duration token');
+  assert.doesNotMatch(footerCss, /@keyframes\s+agyAuxReveal/, 'removes mismatched 280ms aux reveal override');
+  assert.doesNotMatch(hostCss, /opacity:\s*0\.45\s*!important/, 'removes mismatched 200ms aux closing dim');
+  assert.doesNotMatch(hostCss, /transition-duration:\s*220ms\s*!important/, 'leaves docked conversation-view on native 500ms duration');
+
+  const nativeOvCss = '.animate-overview-panel { transition: opacity 400ms cubic-bezier(0.16, 1, 0.3, 1), transform 400ms cubic-bezier(0.16, 1, 0.3, 1); } .animate-overview-panel[data-starting-style] { opacity: 0; transform: translateY(-8px) scale(0.95); }';
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><head><style>${nativeOvCss}\n${tokensCss}\n${overviewCss}\n${settingsCss}\n${hostCss}</style></head><body>
+    <button data-testid="toggle-overview-panel" aria-pressed="true"></button>
+    <div class="agy-sheet" data-sheet-inset="true"><div data-testid="aux-pane-split"><div data-main-content-body="true"><div data-testid="overview-panel-host"><div class="flex-1"><main data-testid="conversation-view"></main></div><div class="animate-overview-panel" data-starting-style=""></div></div></div></div></div>
+  </body></html>`, { url: 'http://127.0.0.1/c/conv-motion' });
+  const { doc, window } = env;
+  const ovBtn = doc.querySelector('[data-testid="toggle-overview-panel"]');
+  let ovClicks = 0;
+  ovBtn.addEventListener('click', () => {
+    ovClicks += 1;
+    ovBtn.setAttribute('aria-pressed', ovBtn.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+  });
+  const ovPanel = doc.querySelector('.animate-overview-panel');
+  const ovStyle = window.getComputedStyle(ovPanel);
+  assert.match(ovStyle.transform, /^translate3d\(calc\(100% \+ 24px\),\s*0(?:px)?,\s*0(?:px)?\)$/, 'Overview enters horizontally from right edge instead of top-right scale drop');
+  assert.equal(ovStyle.opacity, '1', 'Inset Overview stays opaque while sliding cleanly from clipped card edge');
+
+  const split = doc.querySelector('[data-testid="aux-pane-split"]');
+  const mainBody = doc.querySelector('[data-main-content-body]');
+  split.getBoundingClientRect = () => ({ left: 290, top: 0, right: 1440, bottom: 900, width: 1150, height: 900 });
+  mainBody.getBoundingClientRect = () => ({ left: 290, top: 40, right: 1432, bottom: 892, width: 1142, height: 852 });
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { motionLevel: 'reduced', updatedAt: 1 } });
+  const rt = createStudioSettingsRuntime({ studioPrefs });
+  try {
+    rt.openDrawer();
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    assert.equal(drawer.getAttribute('data-open'), '1', 'opens synchronously on same frame as dock push');
+    assert.equal(drawer.getAttribute('data-dock'), '1', 'marks drawer docked');
+    assert.equal(ovClicks, 1, 'closes Overview on drawer open');
+
+    // Closing restores Overview at t=0 in lockstep (no double-bounce delay) and keeps root mounted during 160ms reduced slide
+    rt.closeDrawer({ restore: true });
+    assert.equal(ovClicks, 2, 'restores Overview synchronously at t=0 so main card and chat reserve move monotonically');
+    assert.ok(drawer.querySelector('#agy-maga-settings-root'), 'keeps drawer content mounted while sliding out');
+    assert.equal(drawer.getAttribute('data-dock'), '1', 'keeps drawer docked geometry during close slide');
+    await new Promise(r => setTimeout(r, 210));
+    assert.equal(drawer.querySelector('#agy-maga-settings-root'), null, 'unmounts drawer root after reduced 160ms close transition');
+    assert.equal(drawer.getAttribute('data-dock'), null, 'clears drawer dock attr after close completes');
+    assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), null, 'clears open attr after close completes');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });

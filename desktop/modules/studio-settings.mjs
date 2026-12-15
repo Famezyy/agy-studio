@@ -6,8 +6,9 @@
 import {
   setChildren, iconChevronDown16, markOwn, setAttr, setLeafText, appendNode, bindEvent, dropAttr, elementById, findAll,
   findOne, hasAttr, nearest, newElement, pageElement, readAttr, stopEvent, unbindEvent, writeAttr, classSpan,
-  ATTR_AGY_MAGA_SETTINGS_DOCK, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AG_I18N_IGNORE, ATTR_ARIA_CURRENT,
-  ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID, ATTR_TONE, ATTR_VISIBLE,
+  ATTR_AGY_MAGA_SETTINGS_DOCK, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AGY_PERF, ATTR_AG_I18N_IGNORE,
+  ATTR_ARIA_CURRENT, ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID,
+  ATTR_TONE, ATTR_VISIBLE,
   EVENT_GUIDELINES_UPDATED, SEL_AUTOMATIONS_BUTTON, SEL_AUX_PANE_SPLIT, SEL_BUTTON_TOGGLE_AUX_SIDEBAR,
   SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR, SEL_SIDEBAR_NAVIGATION_ITEMS,
 } from '../core/dom.mjs';
@@ -36,6 +37,7 @@ const ATTR_AG_STATS_HIDDEN = 'data-ag-stats-hidden', ATTR_AG_STATS_LIST = 'data-
 const ATTR_AG_STATS_PASSTHROUGH = 'data-ag-stats-passthrough';
 const ATTR_AG_STATS_READY = 'data-ag-stats-ready', ATTR_AGY_MAGA_HOST = 'data-agy-maga-host';
 const KEY_BG_SIDEBAR_SECONDARY = 'bg-sidebar-secondary';
+const ATTR_DOCK = 'data-dock', PANEL_DURATION_FULL_MS = 500, PANEL_DURATION_REDUCED_MS = 160;
 const SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE = 'button[data-testid="settings-nav-item-Appearance"]';
 const SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS = 'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])';
 const SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT = '[data-split-root="true"], [data-split-root]';
@@ -48,7 +50,7 @@ export function createStudioSettingsRuntime({
   if (runtime) runtime.settingsHost = nativeHost;
   let disposed = false, drawerEl = null, drawerOpen = false;
   let restoreOverviewOnClose = false, restoreRouteCid = '';
-  let restoreTimer = 0, openRaf = 0, resizeRaf = 0, lastDrawerTopPx = -1, lastDrawerDockTopPx = -2;
+  let restoreTimer = 0, resizeRaf = 0, lastDrawerTopPx = -1, lastDrawerDockTopPx = -2;
   let dockRo = null, dockRoTarget = null;
   let lastRoutePath = typeof location === 'object' ? asText(location.pathname) : '';
   const mkHost = () => ({ stack: [{ view: 'l1' }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
@@ -73,10 +75,12 @@ export function createStudioSettingsRuntime({
     try { const c = isCallable(motionThemes) ? motionThemes().dotColorFor(name) : ''; return c || '#7c5ce6'; } catch { return '#7c5ce6'; }
   }
 
-  function prefersReducedMotion() {
-    const ml = studioPrefs?.get?.()?.motionLevel || readAttr(document.documentElement, ATTR_AGY_MOTION);
-    if (ml === 'reduced' || ml === 'off') return true;
-    try { return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches); } catch { return false; }
+  function panelCloseDelayMs() {
+    const root = document.documentElement;
+    const ml = studioPrefs?.get?.()?.motionLevel || readAttr(root, ATTR_AGY_MOTION);
+    if (ml === 'off' || readAttr(root, ATTR_AGY_PERF) === 'lite') return 0;
+    try { if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 0; } catch {}
+    return ml === 'reduced' ? PANEL_DURATION_REDUCED_MS : PANEL_DURATION_FULL_MS;
   }
 
   function getActiveEmbeddedPanel() { const panel = elementById(PANEL_ID); return panel && !panel.hidden ? panel : null; }
@@ -200,24 +204,21 @@ export function createStudioSettingsRuntime({
     on ? writeAttr(b, S_OPEN, '1') : dropAttr(b, S_OPEN);
     if (hasOpen(d)) dropAttr(d, S_OPEN);
   };
+  const applyDrawerDockStyle = (el, layout) => {
+    if (!el || !layout) return;
+    layout.dock ? writeAttr(el, ATTR_DOCK, '1') : dropAttr(el, ATTR_DOCK);
+    if (layout.dockTopPx === lastDrawerDockTopPx) return;
+    lastDrawerDockTopPx = layout.dockTopPx;
+    if (layout.dockTopPx >= 0) el.style?.setProperty?.('--agy-drawer-dock-top', `${layout.dockTopPx}px`);
+    else el.style?.removeProperty?.('--agy-drawer-dock-top');
+  };
   const syncDock = (on, layout = null) => {
-    const b = document.body;
-    if (!on) {
-      dropAttr(b, S_DOCK);
-      return;
-    }
+    if (!on) { dropAttr(document.body, S_DOCK); return; }
     const next = layout || computeSettingsDrawerDock();
-    next.dock ? writeAttr(b, S_DOCK, '1') : dropAttr(b, S_DOCK);
-    if (drawerEl && next.dockTopPx !== lastDrawerDockTopPx) {
-      lastDrawerDockTopPx = next.dockTopPx;
-      if (next.dockTopPx >= 0) drawerEl.style?.setProperty?.('--agy-drawer-dock-top', `${next.dockTopPx}px`);
-      else drawerEl.style?.removeProperty?.('--agy-drawer-dock-top');
-    }
+    next.dock ? writeAttr(document.body, S_DOCK, '1') : dropAttr(document.body, S_DOCK);
+    applyDrawerDockStyle(drawerEl, next);
   };
-  const stopDockResizeObserver = () => {
-    if (dockRo) { try { dockRo.disconnect(); } catch {} dockRo = null; }
-    dockRoTarget = null;
-  };
+  const stopDockResizeObserver = () => { if (dockRo) { try { dockRo.disconnect(); } catch {} dockRo = null; } dockRoTarget = null; };
   const ensureDockResizeObserver = () => {
     if (disposed || !drawerOpen || typeof ResizeObserver !== 'function') { stopDockResizeObserver(); return; }
     const target = pageElement(SEL_AUX_PANE_SPLIT) || pageElement('[data-main-content-body]')?.parentElement || null;
@@ -226,10 +227,7 @@ export function createStudioSettingsRuntime({
     stopDockResizeObserver();
     try { dockRo = new ResizeObserver(onWinResize); dockRo.observe(target); dockRoTarget = target; } catch { stopDockResizeObserver(); }
   };
-  const clrRaf = () => {
-    if (openRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(openRaf); openRaf = 0; }
-    if (resizeRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
-  };
+  const clrRaf = () => { if (resizeRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(resizeRaf); resizeRaf = 0; } };
   function openDrawer(initialView = null, opts = null) {
     if (disposed) return;
     const targetView = isString(initialView) && initialView && initialView !== 'l1' ? initialView : '';
@@ -247,7 +245,6 @@ export function createStudioSettingsRuntime({
     const ovBtn = getOvToggleBtn(), auxBtn = getAuxToggleBtn();
     const topInset = computeSettingsDrawerTopInset(ovBtn, auxBtn);
     const dockLayout = computeSettingsDrawerDock();
-    const wasExisting = Boolean((drawerEl && drawerEl.isConnected) || elementById(DRAWER_ID));
     const prevActive = document.activeElement;
     hosts.drawer.lastFocus = isCallable(prevActive?.focus) && !drawerEl?.contains?.(prevActive) ? prevActive : null;
     dismissSettingsPopovers(DRAWER_ID);
@@ -269,19 +266,19 @@ export function createStudioSettingsRuntime({
     const el = ensureDrawerEl();
     setDrawerAccessibility(el, false, dialogLabel());
     applyDrawerTopInset(el, topInset);
+    applyDrawerDockStyle(el, dockLayout);
+    renderInto(el, 'drawer', false);
+    if (panelCloseDelayMs() > 0 && !hasAttr(el, ATTR_OPEN)) {
+      // Commit closed off-edge starting geometry so drawer transform and main-card push start on the exact same frame.
+      void el.offsetWidth;
+    }
     syncDock(true, dockLayout);
     ensureDockResizeObserver();
-    renderInto(el, 'drawer', false);
-    if (!wasExisting && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
-      openRaf = requestAnimationFrame(() => {
-        openRaf = 0;
-        if (!disposed && drawerOpen && drawerEl === el) writeAttr(el, ATTR_OPEN, '1');
-      });
-    } else { writeAttr(el, ATTR_OPEN, '1'); }
+    writeAttr(el, ATTR_OPEN, '1');
     updateTriggerState();
   }
 
-  function closeDrawer({ restore = true } = {}) {
+  function closeDrawer({ restore = true, immediate = false } = {}) {
     if (!drawerOpen && !hasOpen(document.body) && !hasOpen(document.documentElement)) return;
     const shouldRestore = restore && restoreOverviewOnClose && restoreRouteCid && restoreRouteCid === getActiveCid();
     const targetCid = restoreRouteCid;
@@ -299,21 +296,23 @@ export function createStudioSettingsRuntime({
     stopDockResizeObserver();
     syncDock(false);
     if (drawerEl) { dropAttr(drawerEl, ATTR_OPEN); setDrawerAccessibility(drawerEl, true, dialogLabel()); }
+    if (shouldRestore && targetCid === getActiveCid() && !isAuxOpen() && !isOverviewOpen()) {
+      const ovBtn = getOvToggleBtn();
+      if (ovBtn && !ovBtn.disabled) { try { ovBtn.click(); } catch {} }
+    }
 
     const finish = () => {
       restoreTimer = 0;
       if (disposed || drawerOpen) return;
       unmountHostRoot(drawerEl);
+      if (drawerEl) dropAttr(drawerEl, ATTR_DOCK);
       syncOpen(false);
-      if (shouldRestore && targetCid === getActiveCid() && !isAuxOpen() && !isOverviewOpen()) {
-        const ovBtn = getOvToggleBtn();
-        if (ovBtn && !ovBtn.disabled) { try { ovBtn.click(); } catch {} }
-      }
       const panel = getActiveEmbeddedPanel();
       if (panel) renderInto(panel, 'page', true);
     };
     if (restoreTimer) clearTimeout(restoreTimer);
-    if (!restore || prefersReducedMotion()) finish(); else restoreTimer = setTimeout(finish, 180);
+    const delayMs = immediate ? 0 : panelCloseDelayMs();
+    if (delayMs <= 0) finish(); else restoreTimer = setTimeout(finish, delayMs);
   }
 
   function renderHost(mode, preserveScroll = true) {
@@ -407,7 +406,7 @@ export function createStudioSettingsRuntime({
       if (!navBtn.__agyMagaBound) {
         navBtn.__agyMagaBound = true;
         bindEvent(navBtn, 'click', () => {
-          if (drawerOpen) closeDrawer({ restore: false });
+          if (drawerOpen) closeDrawer({ restore: false, immediate: true });
           requestAnimationFrame(() => syncNativeSettingsHost());
         });
       }
@@ -494,7 +493,7 @@ export function createStudioSettingsRuntime({
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    if (plan.curPath !== lastRoutePath) { lastRoutePath = plan.curPath; if (drawerOpen) closeDrawer({ restore: false }); }
+    if (plan.curPath !== lastRoutePath) { lastRoutePath = plan.curPath; if (drawerOpen) closeDrawer({ restore: false, immediate: true }); }
     if (drawerOpen && drawerEl && plan.drawerTopPx >= 0) applyDrawerTopInset(drawerEl, plan.drawerTopPx);
     if (drawerOpen && plan.dockLayout) { syncDock(true, plan.dockLayout); ensureDockResizeObserver(); }
     if (plan.hasSidebarNav) sidebarEntry.sync();
