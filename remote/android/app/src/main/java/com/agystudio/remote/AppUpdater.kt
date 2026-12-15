@@ -1,5 +1,6 @@
 package com.agystudio.remote
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -40,16 +41,11 @@ object AppUpdater {
     private val executor = Executors.newSingleThreadExecutor()
     private val inFlight = AtomicBoolean(false)
     private val downloadCancelled = AtomicBoolean(false)
-    @Volatile
-    private var activeConn: HttpURLConnection? = null
-    @Volatile
-    private var activeDialog: AlertDialog? = null
-    @Volatile
-    private var activeActivityRef: WeakReference<AppCompatActivity>? = null
-    @Volatile
-    private var pendingInstallFile: File? = null
-    @Volatile
-    private var pendingInstallSha256: String? = null
+    @Volatile private var activeConn: HttpURLConnection? = null
+    @Volatile private var activeDialog: AlertDialog? = null
+    @Volatile private var activeActivityRef: WeakReference<AppCompatActivity>? = null
+    @Volatile private var pendingInstallFile: File? = null
+    @Volatile private var pendingInstallSha256: String? = null
 
     private fun isSafeRelativeDownloadPath(rawPath: String): Boolean {
         return rawPath.startsWith("/") &&
@@ -72,68 +68,54 @@ object AppUpdater {
         }
     }
 
-    fun checkForUpdate(activity: AppCompatActivity, silent: Boolean) {
-        if (!inFlight.compareAndSet(false, true)) {
-            if (!silent) {
-                activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed) {
-                        Toast.makeText(activity, "正在检查更新，请稍候…", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            return
-        }
+    private fun clearInstall(context: Context) {
+        pendingInstallFile = null
+        pendingInstallSha256 = null
+        ServerPrefs.clearPendingInstall(context)
+    }
 
-        val appContext = activity.applicationContext
+    private fun connection(url: String, server: String, apk: Boolean): HttpURLConnection {
+        val cookie = CookieManager.getInstance().getCookie(server).orEmpty()
+        return (URL(url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = if (apk) 10000 else 8000
+            readTimeout = if (apk) 30000 else 10000
+            if (!apk) setRequestProperty("Accept", "application/json")
+            if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
+            if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
+        }
+    }
+
+    private fun WeakReference<AppCompatActivity>.onUi(block: (AppCompatActivity) -> Unit) {
+        val activity = get() ?: return
+        activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) block(activity) }
+    }
+
+    private fun megabytes(bytes: Long) = String.format(Locale.US, "%.2f", bytes / 1048576.0)
+
+    fun checkForUpdate(activity: AppCompatActivity, silent: Boolean) {
         val activityRef = WeakReference(activity)
+        fun report(message: String) {
+            if (!silent) showToast(activityRef, message)
+        }
+        if (!inFlight.compareAndSet(false, true)) return report("正在检查更新，请稍候…")
+        val appContext = activity.applicationContext
         executor.execute {
             try {
                 val serverUrl = ServerPrefs.getServerUrl(appContext).trimEnd('/')
-                val latestUrl = "$serverUrl/api/android/latest"
-                val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
-
-                val conn = (URL(latestUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
-                    instanceFollowRedirects = false
-                    connectTimeout = 8000
-                    readTimeout = 10000
-                    setRequestProperty("Accept", "application/json")
-                    if (cookie.isNotBlank()) {
-                        setRequestProperty("Cookie", cookie)
-                    }
-                }
-
+                val conn = connection("$serverUrl/api/android/latest", serverUrl, apk = false)
                 try {
                     val code = conn.responseCode
                     val contentType = conn.contentType.orEmpty().lowercase(Locale.US)
-                    if (code in 300..399 || contentType.contains("text/html")) {
-                        if (!silent) {
-                            showToast(activityRef, "登录态已过期，请刷新页面重新登录后再检查更新")
-                        }
-                        return@execute
-                    }
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        if (!silent) {
-                            showToast(activityRef, "检查更新失败 (HTTP $code)")
-                        }
-                        return@execute
-                    }
+                    if (code in 300..399 || contentType.contains("text/html")) return@execute report("登录态已过期，请刷新页面重新登录后再检查更新")
+                    if (code != HttpURLConnection.HTTP_OK) return@execute report("检查更新失败 (HTTP $code)")
 
                     val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val json = JSONObject(body)
                     if (!json.optBoolean("ok", false)) {
-                        if (!silent) {
-                            showToast(activityRef, "检查更新失败：${json.optString("error", "unknown")}")
-                        }
-                        return@execute
+                        return@execute report("检查更新失败：${json.optString("error", "unknown")}")
                     }
-                    if (!json.optBoolean("available", false)) {
-                        if (!silent) {
-                            showToast(activityRef, "当前服务器尚未发布更新包")
-                        }
-                        return@execute
-                    }
+                    if (!json.optBoolean("available", false)) return@execute report("当前服务器尚未发布更新包")
 
                     val versionCode = json.optInt("versionCode", 0)
                     val versionName = json.optString("versionName", "").trim()
@@ -147,39 +129,19 @@ object AppUpdater {
                         bytes !in 1L..MAX_APK_BYTES ||
                         !isSafeRelativeDownloadPath(downloadPath)
                     ) {
-                        if (!silent) {
-                            showToast(activityRef, "服务器返回的版本元数据无效")
-                        }
-                        return@execute
+                        return@execute report("服务器返回的版本元数据无效")
                     }
 
                     val downloadUrl = "$serverUrl$downloadPath"
-                    if (!isSameOrigin(serverUrl, downloadUrl)) {
-                        if (!silent) {
-                            showToast(activityRef, "服务器返回的下载地址不安全")
-                        }
-                        return@execute
-                    }
+                    if (!isSameOrigin(serverUrl, downloadUrl)) return@execute report("服务器返回的下载地址不安全")
 
                     if (versionCode <= BuildConfig.VERSION_CODE) {
-                        if (!silent) {
-                            showToast(activityRef, "已是最新版本 (v${BuildConfig.VERSION_NAME})")
-                        }
-                        return@execute
+                        return@execute report("已是最新版本 (v${BuildConfig.VERSION_NAME})")
                     }
 
-                    val info = ReleaseInfo(
-                        versionCode = versionCode,
-                        versionName = versionName,
-                        bytes = bytes,
-                        sha256 = sha256,
-                        downloadUrl = downloadUrl
-                    )
-
-                    val act = activityRef.get() ?: return@execute
-                    act.runOnUiThread {
-                        if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                        val mbStr = String.format(Locale.US, "%.2f", info.bytes / 1048576.0)
+                    val info = ReleaseInfo(versionCode, versionName, bytes, sha256, downloadUrl)
+                    activityRef.onUi { act ->
+                        val mbStr = megabytes(info.bytes)
                         MaterialAlertDialogBuilder(act)
                             .setTitle("发现新版本 v${info.versionName}")
                             .setMessage("当前版本：v${BuildConfig.VERSION_NAME}\n安装包大小：${mbStr} MB\n直接从个人网关安全下载并校验 SHA-256。")
@@ -193,9 +155,7 @@ object AppUpdater {
                     conn.disconnect()
                 }
             } catch (err: Exception) {
-                if (!silent) {
-                    showToast(activityRef, "检查更新异常：${err.message ?: "网络不可用"}")
-                }
+                report("检查更新异常：${err.message ?: "网络不可用"}")
             } finally {
                 inFlight.set(false)
             }
@@ -204,9 +164,7 @@ object AppUpdater {
 
     fun downloadAndInstall(activity: AppCompatActivity, info: ReleaseInfo) {
         if (!inFlight.compareAndSet(false, true)) {
-            if (!activity.isFinishing && !activity.isDestroyed) {
-                Toast.makeText(activity, "已有更新任务正在进行中", Toast.LENGTH_SHORT).show()
-            }
+            if (!activity.isFinishing && !activity.isDestroyed) Toast.makeText(activity, "已有更新任务正在进行中", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -255,47 +213,35 @@ object AppUpdater {
                 .show()
             activeDialog = dialog
 
+            fun finishDownload(apk: File? = null) {
+                activityRef.get()?.runOnUiThread {
+                    runCatching { if (dialog.isShowing) dialog.dismiss() }
+                    if (activeDialog === dialog) activeDialog = null
+                    if (apk != null) activityRef.onUi { installApk(it, apk) }
+                }
+            }
+
             executor.execute {
                 var outFile: File? = null
                 try {
                     val serverUrl = ServerPrefs.getServerUrl(appContext).trimEnd('/')
-                    if (info.bytes !in 1L..MAX_APK_BYTES || !isSameOrigin(serverUrl, info.downloadUrl)) {
-                        throw IllegalStateException("非法的同源下载地址")
-                    }
+                    if (info.bytes !in 1L..MAX_APK_BYTES || !isSameOrigin(serverUrl, info.downloadUrl)) throw IllegalStateException("非法的同源下载地址")
 
                     val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-                    pendingInstallFile = null
-                    pendingInstallSha256 = null
-                    ServerPrefs.clearPendingInstall(appContext)
+                    clearInstall(appContext)
                     updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
                     val targetFile = File(updatesDir, "AGY-Studio-Remote-update.apk")
                     outFile = targetFile
 
-                    val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
-                    val conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
-                        instanceFollowRedirects = false
-                        connectTimeout = 10000
-                        readTimeout = 30000
-                        if (cookie.isNotBlank()) {
-                            setRequestProperty("Cookie", cookie)
-                        }
-                    }
+                    val conn = connection(info.downloadUrl, serverUrl, apk = true)
                     activeConn = conn
 
                     try {
                         val code = conn.responseCode
                         val contentType = conn.contentType.orEmpty().lowercase(Locale.US)
-                        if (code in 300..399 || contentType.contains("text/html")) {
-                            throw IllegalStateException("登录态已过期，请刷新页面重新登录后再下载")
-                        }
-                        if (code != HttpURLConnection.HTTP_OK) {
-                            throw IllegalStateException("下载失败 (HTTP $code)")
-                        }
-                        if (conn.contentLengthLong > 0L && conn.contentLengthLong != info.bytes) {
-                            throw IllegalStateException("安装包大小校验失败")
-                        }
+                        if (code in 300..399 || contentType.contains("text/html")) throw IllegalStateException("登录态已过期，请刷新页面重新登录后再下载")
+                        if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("下载失败 (HTTP $code)")
+                        if (conn.contentLengthLong > 0L && conn.contentLengthLong != info.bytes) throw IllegalStateException("安装包大小校验失败")
 
                         val totalBytes = info.bytes
                         val digest = MessageDigest.getInstance("SHA-256")
@@ -306,33 +252,24 @@ object AppUpdater {
                         conn.inputStream.use { input ->
                             FileOutputStream(targetFile).use { output ->
                                 while (true) {
-                                    if (downloadCancelled.get()) {
-                                        throw CancellationException("已取消更新下载")
-                                    }
+                                    if (downloadCancelled.get()) throw CancellationException("已取消更新下载")
                                     val read = input.read(buf)
                                     if (read <= 0) break
-                                    if (downloadCancelled.get()) {
-                                        throw CancellationException("已取消更新下载")
-                                    }
+                                    if (downloadCancelled.get()) throw CancellationException("已取消更新下载")
                                     downloaded += read
-                                    if (downloaded > info.bytes || downloaded > MAX_APK_BYTES) {
-                                        throw IllegalStateException("安装包大小超出预期，已中止下载")
-                                    }
+                                    if (downloaded > info.bytes || downloaded > MAX_APK_BYTES) throw IllegalStateException("安装包大小超出预期，已中止下载")
                                     output.write(buf, 0, read)
                                     digest.update(buf, 0, read)
 
                                     val nowMs = System.currentTimeMillis()
                                     if (nowMs - lastUiUpdateMs >= 80L || downloaded >= totalBytes) {
                                         lastUiUpdateMs = nowMs
-                                        val pct = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
-                                        val dlMb = String.format(Locale.US, "%.2f", downloaded / 1048576.0)
-                                        val totMb = String.format(Locale.US, "%.2f", totalBytes / 1048576.0)
-                                        activityRef.get()?.let { act ->
-                                            act.runOnUiThread {
-                                                if (!act.isFinishing && !act.isDestroyed && dialog.isShowing) {
-                                                    progressBar.progress = pct
-                                                    statusText.text = "已下载 $dlMb / $totMb MB ($pct%)"
-                                                }
+                                        val pct = (downloaded * 100 / totalBytes).toInt()
+                                        val progress = "已下载 ${megabytes(downloaded)} / ${megabytes(totalBytes)} MB ($pct%)"
+                                        activityRef.onUi {
+                                            if (dialog.isShowing) {
+                                                progressBar.progress = pct
+                                                statusText.text = progress
                                             }
                                         }
                                     }
@@ -353,39 +290,15 @@ object AppUpdater {
                         pendingInstallFile = targetFile
                         pendingInstallSha256 = info.sha256
                         ServerPrefs.savePendingInstall(appContext, targetFile.absolutePath, info.sha256)
-                        activityRef.get()?.let { act ->
-                            act.runOnUiThread {
-                                runCatching { if (dialog.isShowing) dialog.dismiss() }
-                                if (activeDialog === dialog) activeDialog = null
-                                if (!act.isFinishing && !act.isDestroyed) {
-                                    installApk(act, targetFile)
-                                }
-                            }
-                        }
+                        finishDownload(targetFile)
                     } finally {
                         if (activeConn === conn) activeConn = null
                         conn.disconnect()
                     }
-                } catch (err: CancellationException) {
-                    runCatching { outFile?.delete() }
-                    activityRef.get()?.let { act ->
-                        act.runOnUiThread {
-                            runCatching { if (dialog.isShowing) dialog.dismiss() }
-                            if (activeDialog === dialog) activeDialog = null
-                        }
-                    }
-                    showToast(activityRef, err.message ?: "已取消更新下载")
                 } catch (err: Exception) {
                     runCatching { outFile?.delete() }
-                    activityRef.get()?.let { act ->
-                        act.runOnUiThread {
-                            runCatching { if (dialog.isShowing) dialog.dismiss() }
-                            if (activeDialog === dialog) activeDialog = null
-                        }
-                    }
-                    if (!downloadCancelled.get()) {
-                        showToast(activityRef, err.message ?: "安装包校验失败，请重试")
-                    }
+                    finishDownload()
+                    if (err is CancellationException || !downloadCancelled.get()) showToast(activityRef, err.message ?: "安装包校验失败，请重试")
                 } finally {
                     inFlight.set(false)
                 }
@@ -412,14 +325,10 @@ object AppUpdater {
             pendingInstallSha256 = expectedSha
         }
         if (!file.exists()) {
-            pendingInstallFile = null
-            pendingInstallSha256 = null
-            ServerPrefs.clearPendingInstall(appContext)
+            clearInstall(appContext)
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
-            return
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) return
         if (!inFlight.compareAndSet(false, true)) return
         val targetFile = file
         val targetSha = expectedSha
@@ -427,9 +336,7 @@ object AppUpdater {
         executor.execute {
             try {
                 if (!targetFile.exists()) {
-                    pendingInstallFile = null
-                    pendingInstallSha256 = null
-                    ServerPrefs.clearPendingInstall(appContext)
+                    clearInstall(appContext)
                     return@execute
                 }
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -443,20 +350,12 @@ object AppUpdater {
                 }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha.equals(targetSha, ignoreCase = true)) {
-                    pendingInstallFile = null
-                    pendingInstallSha256 = null
-                    ServerPrefs.clearPendingInstall(appContext)
+                    clearInstall(appContext)
                     runCatching { targetFile.delete() }
                     showToast(activityRef, "待安装更新包校验失效，请重新检查更新")
                     return@execute
                 }
-                activityRef.get()?.let { act ->
-                    act.runOnUiThread {
-                        if (!act.isFinishing && !act.isDestroyed) {
-                            installApk(act, targetFile)
-                        }
-                    }
-                }
+                activityRef.onUi { installApk(it, targetFile) }
             } catch (_: Exception) {
             } finally {
                 inFlight.set(false)
@@ -498,9 +397,7 @@ object AppUpdater {
                     }
                 }
                 .setNegativeButton("取消") { _, _ ->
-                    pendingInstallFile = null
-                    pendingInstallSha256 = null
-                    ServerPrefs.clearPendingInstall(appContext)
+                    clearInstall(appContext)
                 }
                 .show()
             return
@@ -512,21 +409,13 @@ object AppUpdater {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            pendingInstallFile = null
-            pendingInstallSha256 = null
-            ServerPrefs.clearPendingInstall(appContext)
+            clearInstall(appContext)
             activity.startActivity(installIntent)
         } catch (err: Exception) {
             Toast.makeText(activity, "无法拉起系统安装器：${err.message ?: "unknown"}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun showToast(activityRef: WeakReference<AppCompatActivity>, msg: String) {
-        val activity = activityRef.get() ?: return
-        activity.runOnUiThread {
-            if (!activity.isFinishing && !activity.isDestroyed) {
-                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
+    private fun showToast(activityRef: WeakReference<AppCompatActivity>, msg: String) =
+        activityRef.onUi { Toast.makeText(it, msg, Toast.LENGTH_SHORT).show() }
 }
