@@ -74,10 +74,7 @@ function extractPlannerMeta(stepPayloadBuf) {
   const prRaw = top.get(20)?.[0];
   if (!(prRaw instanceof Uint8Array)) return { stopReason: 0, toolCallCount: 0 };
   const pr = parseProtoFields(prRaw);
-  return {
-    stopReason: Number(pr.get(12)?.[0] ?? 0),
-    toolCallCount: (pr.get(7) || []).length,
-  };
+  return { stopReason: Number(pr.get(12)?.[0] ?? 0), toolCallCount: (pr.get(7) || []).length };
 }
 
 /**
@@ -192,19 +189,11 @@ function readSummaryState(cid, sumDbPath, sumMeta) {
       const summaryTermReason = extractSummaryTermReason(row?.raw_summary);
 
       return {
-        killed,
-        notFullyIdle,
-        statusStr,
-        isRunningStatus,
-        isBackgroundWaiting,
-        runningChildren,
-        stepCount,
-        summaryTermReason,
+        killed, notFullyIdle, statusStr, isRunningStatus, isBackgroundWaiting, runningChildren,
+        stepCount, summaryTermReason,
       };
     }, { meta: sumMeta });
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}) {
@@ -216,18 +205,14 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
   const liveIdle = payload?.liveIdle === true;
   const dbPath = path.join(conversationsDir, `${cid}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) {
-    return { ok: true, cascadeId: cid, interrupted: false, reason: 'no_db', lastIdx: -1 };
-  }
+  if (!meta) return { ok: true, cascadeId: cid, interrupted: false, reason: 'no_db', lastIdx: -1 };
 
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const sumMeta = inspectSqliteFiles(sumDbPath);
   const stamp = `${meta.stamp}|${sumMeta ? sumMeta.stamp : 'nosum'}`;
   const cacheKey = `${conversationsDir}:${cid}:${liveIdle ? '1' : '0'}`;
   const hit = cache.get(cacheKey);
-  if (hit && hit.stamp === stamp) {
-    return hit.result;
-  }
+  if (hit && hit.stamp === stamp) return hit.result;
 
   try {
     const dbData = withReadOnlyDb(dbPath, (db) => {
@@ -314,28 +299,16 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
     if (!liveIdle && summary && !hasExplicitFailure) {
       if (summary.isRunningStatus) {
         const res = {
-          ok: true,
-          cascadeId: cid,
-          interrupted: false,
-          active: true,
-          reason: 'running',
-          lastIdx,
-          stepType: headStepType,
-          status: headStatus,
+          ok: true, cascadeId: cid, interrupted: false, active: true, reason: 'running',
+          lastIdx, stepType: headStepType, status: headStatus,
         };
         setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
         return res;
       }
       if (summary.isBackgroundWaiting) {
         const res = {
-          ok: true,
-          cascadeId: cid,
-          interrupted: false,
-          waiting: true,
-          reason: 'waiting_background',
-          lastIdx,
-          stepType: headStepType,
-          status: headStatus,
+          ok: true, cascadeId: cid, interrupted: false, waiting: true, reason: 'waiting_background',
+          lastIdx, stepType: headStepType, status: headStatus,
         };
         setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
         return res;
@@ -347,13 +320,8 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
       const execReason =
         execTr === EXEC_USER_CANCELED ? 'canceled' : execTr === EXEC_ERROR ? 'error' : 'max_steps';
       const res = {
-        ok: true,
-        cascadeId: cid,
-        interrupted: true,
-        reason: execReason,
-        lastIdx,
-        stepType,
-        status,
+        ok: true, cascadeId: cid, interrupted: true, reason: execReason, lastIdx,
+        stepType, status,
       };
       setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
       return res;
@@ -362,14 +330,8 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
     // D. User-Wait Status
     if (status === STATUS_WAITING) {
       const res = {
-        ok: true,
-        cascadeId: cid,
-        interrupted: false,
-        waiting: true,
-        reason: 'waiting_user',
-        lastIdx,
-        stepType,
-        status,
+        ok: true, cascadeId: cid, interrupted: false, waiting: true, reason: 'waiting_user',
+        lastIdx, stepType, status,
       };
       setBounded(cache, cacheKey, { stamp, result: res }, MAX_CACHE);
       return res;
@@ -448,9 +410,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
           reason =
             toolName === 'schedule'
               ? 'waiting_timer'
-              : toolName === 'swarm_wait'
-                ? 'waiting_swarm'
-                : 'waiting_user';
+              : toolName === 'swarm_wait' ? 'waiting_swarm' : 'waiting_user';
         } else {
           interrupted = true;
           reason = 'mid_tool';
@@ -472,15 +432,7 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
       }
     }
 
-    const result = {
-      ok: true,
-      cascadeId: cid,
-      interrupted,
-      reason,
-      lastIdx,
-      stepType,
-      status,
-    };
+    const result = { ok: true, cascadeId: cid, interrupted, reason, lastIdx, stepType, status };
 
     setBounded(cache, cacheKey, { stamp, result }, MAX_CACHE);
     return result;

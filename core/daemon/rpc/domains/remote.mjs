@@ -1,17 +1,10 @@
-import { defineServiceRpc } from '../registry.mjs';
+import { defineLazyService } from '../registry.mjs';
 
-async function handleAction(action, payload) {
-  const { handleRemoteSettingsRpc } = await import('../../remote/settings-rpc.mjs');
-  return handleRemoteSettingsRpc(action, payload);
-}
-
-for (const name of [
+defineLazyService([
   'remote.status.get',
   'remote.config.save',
   'remote.pairing.create',
   'remote.device.revoke',
   'remote.deviceRole.update',
   'remote.diagnostics.run',
-]) {
-  defineServiceRpc(name, handleAction);
-}
+], () => import('../../remote/settings-rpc.mjs'), 'handleRemoteSettingsRpc');

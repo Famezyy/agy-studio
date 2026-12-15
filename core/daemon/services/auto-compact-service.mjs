@@ -5,30 +5,25 @@
  * - Idempotently syncs/removes the native `maga-auto-compact` Antigravity plugin
  * - Verifies SQLite `step_type = 132` schedule decoder compatibility for `doctor`
  */
+import { conversationStore } from '../stores/conversation-state.mjs';
+import { tryFileLock } from '../../shared/fs-atomic.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  AUTO_COMPACT_REQUESTS_DIR,
-  DB_FILE_RE,
-  STUDIO_PREFS_FILE,
-  readJsonOrFallback,
-  writeAtomicUtf8,
+  AUTO_COMPACT_REQUESTS_DIR, DB_FILE_RE, STUDIO_PREFS_FILE, readJsonOrFallback,
+  resolveNow,
 } from '../env.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../shared/proto-wire.mjs';
 import {
-  classifyQuietBoundary,
-  readCompletedCheckpointWatermark,
-  readValidCheckpointCount,
+  classifyQuietBoundary, readCompletedCheckpointWatermark, readValidCheckpointCount,
 } from '../../shared/auto-compact-core.mjs';
 import { getDatabaseSync, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import {
   extractPluginHookNodeBin,
-  getPluginTargetDir as resolveManagedPluginTargetDir,
-  isPluginInstalled,
-  syncManagedPlugin,
-  verifyPluginHookNodeRuntime,
+  getPluginTargetDir as resolveManagedPluginTargetDir, isPluginInstalled,
+  syncManagedPlugin, verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 
 import { SAFE_CID_RE } from '../../shared/cid.mjs';
@@ -41,116 +36,38 @@ export const AUTO_COMPACT_VERIFY_TIMEOUT_MS = 60 * 1000;
 export const AUTO_COMPACT_MAX_AUTO_PER_SESSION = 12;
 export const AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS = 120 * 1000;
 const LOCK_STALE_MS = 5000;
-const SLEEP_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 const MAX_REQUEST_FILES = 32;
 const MAX_REQUEST_AGE_MS = 24 * 60 * 60 * 1000;
 const PLUGIN_NAME = 'maga-auto-compact';
 const PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'rules/AGENTS.md',
-  'skills/auto-compact/SKILL.md',
-  'hooks/compact-check.mjs',
-  'hooks/core.gen.mjs',
+  'plugin.json', 'hooks.json', 'rules/AGENTS.md', 'skills/auto-compact/SKILL.md',
+  'hooks/compact-check.mjs', 'hooks/core.gen.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/compact-check.mjs', 'hooks/core.gen.mjs'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/compact-check.mjs']);
 
 export function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}) {
   if (!reqFile) return fn();
-  const lockPath = `${reqFile}.lock`;
-  fs.mkdirSync(path.dirname(reqFile), { recursive: true });
-  let acquired = false;
-  const deadline = Date.now() + maxWaitMs;
-  for (let attempt = 0; attempt < 25; attempt++) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, `${process.pid}:${now}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') break;
-      try {
-        const st = fs.statSync(lockPath, { throwIfNoEntry: false });
-        if (st && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          fs.rmSync(lockPath, { force: true });
-          continue;
-        }
-      } catch {}
-      if (Date.now() >= deadline) break;
-      if (SLEEP_BUF) {
-        try {
-          Atomics.wait(SLEEP_BUF, 0, 0, 8);
-        } catch {}
-      }
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    if (acquired) {
-      try {
-        fs.rmSync(lockPath, { force: true });
-      } catch {}
-    }
-  }
+  const lock = tryFileLock(reqFile, fn, {
+    now, wait: maxWaitMs, staleMs: LOCK_STALE_MS, maxAttempts: 25, interval: 8, busyError: 'request_locked',
+  });
+  // Auto-compact requests have always used advisory locking.
+  return lock.ok ? lock.value : fn();
 }
 
 function getRequestsDir(opts = {}) {
   return opts.requestsDir || (opts.stateDir ? path.join(opts.stateDir, 'auto-compact-requests') : AUTO_COMPACT_REQUESTS_DIR);
 }
 
-function getRequestFilePath(cid, opts = {}) {
-  const safe = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safe)) return '';
-  return path.join(getRequestsDir(opts), `${path.basename(safe)}.json`);
-}
-
-function pruneRequestsDir(dir, now = Date.now()) {
-  try {
-    if (!dir || !fs.existsSync(dir)) return;
-    const alive = [];
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-      const full = path.join(dir, ent.name);
-      try {
-        const st = fs.statSync(full);
-        if (now - st.mtimeMs > MAX_REQUEST_AGE_MS) {
-          fs.rmSync(full, { force: true });
-        } else {
-          alive.push({ full, mtimeMs: st.mtimeMs });
-        }
-      } catch {}
-    }
-    if (alive.length > MAX_REQUEST_FILES) {
-      alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      for (const item of alive.slice(0, alive.length - MAX_REQUEST_FILES)) {
-        try {
-          fs.rmSync(item.full, { force: true });
-        } catch {}
-      }
-    }
-  } catch {}
-}
+const requests = conversationStore(getRequestsDir, MAX_REQUEST_AGE_MS, MAX_REQUEST_FILES, resolveNow);
+const getRequestFilePath = requests.fileFor;
 
 export function readAutoCompactRequest(cid, opts = {}) {
-  const filePath = getRequestFilePath(cid, opts);
-  if (!filePath) return null;
-  const raw = readJsonOrFallback(filePath, null);
-  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  return requests.read(cid, opts);
 }
 
 export function writeAutoCompactRequest(cid, reqObj, opts = {}) {
-  const filePath = getRequestFilePath(cid, opts);
-  if (!filePath || !reqObj || typeof reqObj !== 'object') return false;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  writeAtomicUtf8(filePath, `${JSON.stringify(reqObj, null, 2)}\n`);
-  pruneRequestsDir(path.dirname(filePath), Number(opts.now) > 0 ? Number(opts.now) : Date.now());
-  return true;
+  return requests.write(cid, reqObj, opts);
 }
 
 function isRequestActive(entry, now) {
@@ -176,11 +93,8 @@ export function extractHookNodeBin(hooksObj) {
 export function syncAutoCompactPlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
-      pluginName: PLUGIN_NAME,
-      pluginFiles: PLUGIN_FILES,
-      requiredFiles: REQUIRED_PLUGIN_FILES,
-      executableFiles: EXECUTABLE_PLUGIN_FILES,
-      remove,
+      pluginName: PLUGIN_NAME, pluginFiles: PLUGIN_FILES, requiredFiles: REQUIRED_PLUGIN_FILES,
+      executableFiles: EXECUTABLE_PLUGIN_FILES, remove,
     },
     opts
   );
@@ -200,7 +114,7 @@ export function loadStudioPrefsForQuiet(opts = {}) {
 
 export function getAutoCompactStatus(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const pluginDir = getPluginTargetDir(opts);
   const pluginInstalled = isAutoCompactPluginInstalled(opts);
   let request = null;
@@ -213,10 +127,8 @@ export function getAutoCompactStatus(payload = {}, opts = {}) {
       if (opts.skipQuietCheck !== true) {
         const prefs = loadStudioPrefsForQuiet(opts);
         const qb = classifyQuietBoundary(cid, prefs, {
-          conversationsDir: opts.conversationsDir,
-          summariesDbPath: opts.summariesDbPath,
-          requireDb: false,
-          now,
+          conversationsDir: opts.conversationsDir, summariesDbPath: opts.summariesDbPath,
+          requireDb: false, now,
         });
         if (!qb.quiet) {
           blocked = true;
@@ -234,10 +146,7 @@ export function getAutoCompactStatus(payload = {}, opts = {}) {
     }
   }
   return {
-    ok: true,
-    pluginInstalled,
-    pluginDir,
-    request,
+    ok: true, pluginInstalled, pluginDir, request,
     ...(blocked ? { blocked: true, blockedReason, pendingRequestId } : {}),
   };
 }
@@ -262,25 +171,19 @@ function getClaimBaselineWatermark(cur) {
 export function claimAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+  const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(cid, opts), () => {
     const cur = readAutoCompactRequest(cid, opts);
-    if (!cur || !isRequestActive(cur, now)) {
-      return { ok: true, cascadeId: cid, matched: false };
-    }
+    if (!cur || !isRequestActive(cur, now)) return { ok: true, cascadeId: cid, matched: false };
     if (requestId && cur.id && cur.id !== requestId) {
       return { ok: true, cascadeId: cid, matched: false };
     }
     if (opts.skipQuietCheck !== true) {
       const prefs = loadStudioPrefsForQuiet(opts);
       const qb = classifyQuietBoundary(cid, prefs, {
-        conversationsDir: opts.conversationsDir,
-        summariesDbPath: opts.summariesDbPath,
-        requireDb: Boolean(opts.requireDb),
-        now,
+        conversationsDir: opts.conversationsDir, summariesDbPath: opts.summariesDbPath,
+        requireDb: Boolean(opts.requireDb), now,
       });
       if (!qb.quiet) {
         if (qb.reason === 'already_compacted') {
@@ -295,10 +198,7 @@ export function claimAutoCompactRequest(payload = {}, opts = {}) {
     const cpSnap = readCompletedCheckpointWatermark(cid, opts);
     const hasClaimCpBaseline = isValidWatermarkSnap(cpSnap);
     const nextClaimed = {
-      ...cur,
-      claimToken,
-      claimedAt: now,
-      claimExpiresAt: now + AUTO_COMPACT_LEASE_TTL_MS,
+      ...cur, claimToken, claimedAt: now, claimExpiresAt: now + AUTO_COMPACT_LEASE_TTL_MS,
       hasClaimCpBaseline,
     };
     if (hasClaimCpBaseline) {
@@ -325,10 +225,8 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
   const claimToken = typeof payload?.claimToken === 'string' ? payload.claimToken.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+  const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(cid, opts), () => {
     const cur = readAutoCompactRequest(cid, opts);
     if (!cur || cur.consumed === true || cur.dismissed === true) {
@@ -347,16 +245,12 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
     const hasDbCp = hasClaimBaseline || hasNowSnap;
     const baselineWatermark = hasClaimBaseline
       ? claimWatermark
-      : hasNowSnap
-        ? nowSnap.maxIdx
-        : null;
+      : hasNowSnap ? nowSnap.maxIdx : null;
     const baselineCount = hasClaimBaseline
       ? Number.isInteger(cur.preClaimCpCount)
         ? Number(cur.preClaimCpCount)
         : Number(cur.preCommitCpCount || 0)
-      : hasNowSnap
-        ? nowSnap.count
-        : Number(cur.preCommitCpCount || 0);
+      : hasNowSnap ? nowSnap.count : Number(cur.preCommitCpCount || 0);
     const alreadyVerified = Boolean(
       hasClaimBaseline &&
       hasNowSnap &&
@@ -365,13 +259,9 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
     );
     const verificationEvidence = alreadyVerified
       ? 'checkpoint_watermark'
-      : !hasDbCp
-        ? 'no_db_snapshot'
-        : 'pending_watermark';
+      : !hasDbCp ? 'no_db_snapshot' : 'pending_watermark';
     const isVerified =
-      opts.requireObservedCheckpoint === true && !hasDbCp
-        ? 'unknown'
-        : !hasDbCp || alreadyVerified;
+      opts.requireObservedCheckpoint === true && !hasDbCp ? 'unknown' : !hasDbCp || alreadyVerified;
     const nextAutoCount = Number(cur.autoCount || 0) + 1;
     const next = {
       ...cur,
@@ -383,15 +273,9 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
       autoCount: nextAutoCount,
       preCommitCpCount: baselineCount,
       ...(hasClaimBaseline
-        ? {
-            preClaimCpWatermark: claimWatermark,
-            preClaimCpCount: baselineCount,
-            hasClaimCpBaseline: true,
-          }
+        ? { preClaimCpWatermark: claimWatermark, preClaimCpCount: baselineCount, hasClaimCpBaseline: true }
         : hasNowSnap
-          ? {
-              preCommitCpWatermark: baselineWatermark,
-            }
+          ? { preCommitCpWatermark: baselineWatermark }
           : {}),
       verified: isVerified,
       verificationEvidence,
@@ -408,11 +292,7 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
     delete next.claimExpiresAt;
     writeAutoCompactRequest(cid, next, opts);
     return {
-      ok: true,
-      cascadeId: cid,
-      matched: true,
-      autoCount: nextAutoCount,
-      verified: isVerified,
+      ok: true, cascadeId: cid, matched: true, autoCount: nextAutoCount, verified: isVerified,
       verificationEvidence,
     };
   }, { now });
@@ -426,10 +306,8 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
  */
 export function verifyCommittedCompaction(cid, opts = {}) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safeCid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  if (!SAFE_CID_RE.test(safeCid)) return { ok: false, error: 'invalid_cascade_id' };
+  const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(safeCid, opts), () => {
     const cur = readAutoCompactRequest(safeCid, opts);
     if (!cur || cur.consumed !== true || cur.verified !== false) {
@@ -438,9 +316,7 @@ export function verifyCommittedCompaction(cid, opts = {}) {
     const nowSnap = readCompletedCheckpointWatermark(safeCid, opts);
     const baselineWatermark = Number.isInteger(cur.preClaimCpWatermark)
       ? Number(cur.preClaimCpWatermark)
-      : Number.isInteger(cur.preCommitCpWatermark)
-        ? Number(cur.preCommitCpWatermark)
-        : null;
+      : Number.isInteger(cur.preCommitCpWatermark) ? Number(cur.preCommitCpWatermark) : null;
     const isVerified =
       isValidWatermarkSnap(nowSnap) &&
       nowSnap.count > 0 &&
@@ -449,27 +325,18 @@ export function verifyCommittedCompaction(cid, opts = {}) {
         : nowSnap.maxIdx >= 0 && nowSnap.count > Number(cur.preCommitCpCount || 0));
     if (isVerified) {
       const next = {
-        ...cur,
-        verified: true,
-        verificationEvidence: 'checkpoint_watermark',
-        verifiedAt: now,
+        ...cur, verified: true, verificationEvidence: 'checkpoint_watermark', verifiedAt: now,
       };
       writeAutoCompactRequest(safeCid, next, opts);
       return {
-        ok: true,
-        cascadeId: safeCid,
-        status: 'verified',
-        checkpointCount: nowSnap.count,
+        ok: true, cascadeId: safeCid, status: 'verified', checkpointCount: nowSnap.count,
         checkpointWatermark: nowSnap.maxIdx,
       };
     }
     if (Number(cur.verifyDeadlineAt || 0) > 0 && now >= Number(cur.verifyDeadlineAt)) {
       const rolledBack = Math.max(0, Number(cur.autoCount || 1) - 1);
       const next = {
-        ...cur,
-        autoCount: rolledBack,
-        verified: 'unconfirmed',
-        verificationEvidence: 'unconfirmed',
+        ...cur, autoCount: rolledBack, verified: 'unconfirmed', verificationEvidence: 'unconfirmed',
         verifiedAt: now,
         lastCommittedGenIdx: Number(cur.prevCommittedGenIdx || 0),
         backoffUntil: now + AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS,
@@ -486,7 +353,7 @@ export function updateAutoCompactBlockedReason(cid, requestId, blockedReason, op
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
   if (!SAFE_CID_RE.test(safeCid)) return false;
   const nextReason = String(blockedReason || '').trim();
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(safeCid, opts), () => {
     const cur = readAutoCompactRequest(safeCid, opts);
     if (!cur || cur.consumed === true || cur.dismissed === true) return false;
@@ -500,7 +367,7 @@ export function updateAutoCompactBlockedReason(cid, requestId, blockedReason, op
 /** Lists active pending requests AND recently committed requests awaiting checkpoint verification. */
 export function listPendingAutoCompactRequests(opts = {}) {
   const dir = getRequestsDir(opts);
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const pending = [];
   const unverified = [];
   try {
@@ -526,9 +393,7 @@ export function releaseAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
   const claimToken = typeof payload?.claimToken === 'string' ? payload.claimToken.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
+  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
   return withRequestLock(getRequestFilePath(cid, opts), () => {
     const cur = readAutoCompactRequest(cid, opts);
     if (!cur || cur.consumed === true || cur.dismissed === true) {
@@ -555,23 +420,15 @@ export function releaseAutoCompactRequest(payload = {}, opts = {}) {
 export function dismissAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
-  if (!cid || !SAFE_CID_RE.test(cid)) {
-    return { ok: false, error: 'invalid_cascade_id' };
-  }
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  if (!cid || !SAFE_CID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+  const now = resolveNow(opts);
   return withRequestLock(getRequestFilePath(cid, opts), () => {
     const cur = readAutoCompactRequest(cid, opts);
-    if (!cur) {
-      return { ok: true, cascadeId: cid, matched: false };
-    }
+    if (!cur) return { ok: true, cascadeId: cid, matched: false };
     if (requestId && cur.id && cur.id !== requestId) {
       return { ok: true, cascadeId: cid, matched: false };
     }
-    const next = {
-      ...cur,
-      dismissed: true,
-      dismissedAt: now,
-    };
+    const next = { ...cur, dismissed: true, dismissedAt: now };
     delete next.claimToken;
     delete next.claimedAt;
     delete next.claimExpiresAt;
@@ -593,9 +450,7 @@ function decodeToolNameFromStepPayload(buf) {
     if (!(tool instanceof Uint8Array)) return '';
     const f4 = parseProtoMap(tool);
     return readUtf8(f4.get(2)).trim();
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
 /**

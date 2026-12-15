@@ -4,17 +4,16 @@
  * Blocks sensitive repo files (.env*, *.pem, *.key, *secret*, *credential*, rc dotfiles, etc.),
  * git flag injection (--output=), textconv execution, symlink escapes, and oversized diffs.
  */
+import { rpcError } from '../rpc/errors.mjs';
 import { execSafeGitAsync, parseAheadBehind, readBranchStatus, readAuthorizedProjectCatalog } from '../stores/git-service.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
+import { formatShortPath } from '../../shared/platform-paths.mjs';
 import path from 'node:path';
 import { NATIVE_PROJECTS_DIR, UUID_RE } from '../env.mjs';
 import { parseNumstatPerFile, parseNumstatZ } from '../git-exec.mjs';
 import { isPathInsideDir, isSensitiveSourcePath } from '../projects.mjs';
 import {
-  collectAuthorizedWorktreeRootsAsync,
-  getRealPathPreserveCase,
-  loadConversationWorktreeMap,
+  collectAuthorizedWorktreeRootsAsync, getRealPathPreserveCase, loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../worktrees.mjs';
 
@@ -47,34 +46,16 @@ export function isSensitiveRepoPath(relPath, absCandidate = '') {
   for (const seg of segs.slice(0, -1)) {
     if (SENSITIVE_DIR_SEG_RE.test(seg)) return true;
   }
-  if (absCandidate && isSensitiveSourcePath(absCandidate)) {
-    return true;
-  }
+  if (absCandidate && isSensitiveSourcePath(absCandidate)) return true;
   return false;
-}
-
-function formatShortPath(absPath) {
-  const s = String(absPath || '').trim();
-  if (!s) return '';
-  const home = os.homedir();
-  if (home && (s === home || s.startsWith(`${home}${path.sep}`))) {
-    return s === home ? '~' : `~${s.slice(home.length)}`;
-  }
-  return s;
 }
 
 async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}, opts = {}) {
   const pid = typeof projectId === 'string' ? projectId.trim() : '';
   const cid = typeof cascadeId === 'string' ? cascadeId.trim() : '';
-  if (pid && !PROJECT_ID_RE.test(pid)) {
-    throw Object.assign(new Error('invalid_project_id'), { code: 'invalid_project_id' });
-  }
-  if (cid && !UUID_RE.test(cid)) {
-    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
-  }
-  if (!pid && !cid) {
-    throw Object.assign(new Error('project_or_cascade_required'), { code: 'project_or_cascade_required' });
-  }
+  if (pid && !PROJECT_ID_RE.test(pid)) throw rpcError('invalid_project_id');
+  if (cid && !UUID_RE.test(cid)) throw rpcError('invalid_cascade_id');
+  if (!pid && !cid) throw rpcError('project_or_cascade_required');
 
   const { byProjectId: byId, byNorm, list } = readAuthorizedProjectCatalog(opts);
   const normRoots = new Set(byNorm.keys());
@@ -86,11 +67,7 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
 
   const isExistingDir = (dirPath) => {
     if (!dirPath) return false;
-    try {
-      return fs.statSync(dirPath).isDirectory();
-    } catch {
-      return false;
-    }
+    try { return fs.statSync(dirPath).isDirectory(); } catch { return false; }
   };
 
   if (cid) {
@@ -115,20 +92,16 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
     }
   }
 
-  if (!targetDir) {
-    throw Object.assign(new Error('project_not_found'), { code: 'project_not_found' });
-  }
+  if (!targetDir) throw rpcError('project_not_found');
 
   let realTarget = '';
   try {
     const st = fs.statSync(targetDir);
-    if (!st.isDirectory()) {
-      throw Object.assign(new Error('project_not_found'), { code: 'project_not_found' });
-    }
+    if (!st.isDirectory()) throw rpcError('project_not_found');
     realTarget = normalizeRealPath(targetDir);
   } catch (err) {
     if (err?.code === 'project_not_found') throw err;
-    throw Object.assign(new Error('project_not_found'), { code: 'project_not_found' });
+    throw rpcError('project_not_found');
   }
 
   // Authorize targetDir: must match an authorized project dir or one of its git worktrees.
@@ -151,15 +124,11 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
     const wtRoots = rawWtRoots.map((r) => normalizeRealPath(r));
     authorized = wtRoots.some((wt) => wt && (wt === realTarget || isPathInsideDir(wt, realTarget)));
   }
-  if (!authorized) {
-    throw Object.assign(new Error('project_not_authorized'), { code: 'project_not_authorized' });
-  }
+  if (!authorized) throw rpcError('project_not_authorized');
 
   const gitExec = opts.execSafeGitAsync || execSafeGitAsync;
   const topOut = await gitExec(realTarget, ['rev-parse', '--show-toplevel']);
-  if (!topOut || !topOut.trim()) {
-    throw Object.assign(new Error('not_a_git_repo'), { code: 'not_a_git_repo' });
-  }
+  if (!topOut || !topOut.trim()) throw rpcError('not_a_git_repo');
   const topTrimmed = topOut.trim();
   const repoRootReal = normalizeRealPath(topTrimmed);
   const displayRepoRoot = getRealPathPreserveCase(topTrimmed);
@@ -168,9 +137,7 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
     repoRootReal === realTarget ||
     normRoots.has(repoRootReal) ||
     Array.from(normRoots).some((r) => isPathInsideDir(r, repoRootReal));
-  if (!topAuthorized) {
-    throw Object.assign(new Error('project_not_authorized'), { code: 'project_not_authorized' });
-  }
+  if (!topAuthorized) throw rpcError('project_not_authorized');
 
   if (!resolvedProjectId) {
     for (const [id, meta] of byId.entries()) {
@@ -183,18 +150,14 @@ async function resolveAuthorizedRepoRoot({ projectId = '', cascadeId = '' } = {}
   }
 
   return {
-    repoRootReal,
-    projectId: resolvedProjectId,
+    repoRootReal, projectId: resolvedProjectId,
     repoName: repoName || path.basename(displayRepoRoot || repoRootReal),
-    shortPath: formatShortPath(displayRepoRoot || repoRootReal),
-    gitExec,
+    shortPath: formatShortPath(displayRepoRoot || repoRootReal), gitExec,
   };
 }
 
 export function validateSafeRepoFilePath(repoRootReal, rawFilePath) {
-  if (typeof rawFilePath !== 'string') {
-    throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
-  }
+  if (typeof rawFilePath !== 'string') throw rpcError('invalid_file_path');
   const trimmed = rawFilePath.trim();
   if (
     !trimmed ||
@@ -205,57 +168,41 @@ export function validateSafeRepoFilePath(repoRootReal, rawFilePath) {
     trimmed.startsWith('\\') ||
     /^[A-Za-z]:/.test(trimmed)
   ) {
-    throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
+    throw rpcError('invalid_file_path');
   }
   const normRel = trimmed.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   const segs = normRel.split('/');
-  if (segs.some((s) => !s || s === '.' || s === '..')) {
-    throw Object.assign(new Error('invalid_file_path'), { code: 'invalid_file_path' });
-  }
+  if (segs.some((s) => !s || s === '.' || s === '..')) throw rpcError('invalid_file_path');
 
   const absCandidate = path.resolve(repoRootReal, normRel);
-  if (!isPathInsideDir(repoRootReal, absCandidate)) {
-    throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-  }
-  if (isSensitiveRepoPath(normRel, absCandidate)) {
-    throw Object.assign(new Error('sensitive_file_blocked'), { code: 'sensitive_file_blocked' });
-  }
+  if (!isPathInsideDir(repoRootReal, absCandidate)) throw rpcError('file_path_forbidden');
+  if (isSensitiveRepoPath(normRel, absCandidate)) throw rpcError('sensitive_file_blocked');
 
   // Symlink & realpath containment check; handle deleted files (ENOENT) by verifying nearest existing ancestor
   let existsOnDisk = false;
   try {
     const lst = fs.lstatSync(absCandidate);
-    if (lst.isSymbolicLink() || !lst.isFile()) {
-      throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-    }
+    if (lst.isSymbolicLink() || !lst.isFile()) throw rpcError('file_path_forbidden');
     const realFile = fs.realpathSync(absCandidate);
-    if (!isPathInsideDir(repoRootReal, realFile)) {
-      throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-    }
+    if (!isPathInsideDir(repoRootReal, realFile)) throw rpcError('file_path_forbidden');
     existsOnDisk = true;
   } catch (err) {
     if (err?.code === 'file_path_forbidden' || err?.code === 'sensitive_file_blocked') throw err;
-    if (err?.code !== 'ENOENT') {
-      throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-    }
+    if (err?.code !== 'ENOENT') throw rpcError('file_path_forbidden');
     // Walk upward to verify nearest existing ancestor is inside repoRootReal (blocks symlinked parent dirs)
     let cur = path.dirname(absCandidate);
     while (cur && cur !== path.dirname(cur)) {
       try {
         const st = fs.lstatSync(cur);
-        if (st.isSymbolicLink()) {
-          throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-        }
+        if (st.isSymbolicLink()) throw rpcError('file_path_forbidden');
         const realCur = fs.realpathSync(cur);
         if (realCur !== repoRootReal && !isPathInsideDir(repoRootReal, realCur)) {
-          throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
+          throw rpcError('file_path_forbidden');
         }
         break;
       } catch (ancErr) {
         if (ancErr?.code === 'file_path_forbidden') throw ancErr;
-        if (ancErr?.code !== 'ENOENT') {
-          throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
-        }
+        if (ancErr?.code !== 'ENOENT') throw rpcError('file_path_forbidden');
         if (cur === repoRootReal) break;
         cur = path.dirname(cur);
       }
@@ -274,12 +221,8 @@ function remoteDirtyFiles(records, numstatMap, repoRootReal) {
       isSensitiveRepoPath(filePath, absNew) || (oldPath ? isSensitiveRepoPath(oldPath, absOld) : false);
     const stat = !sensitive ? numstatMap.get(filePath) || { added: 0, deleted: 0 } : { added: 0, deleted: 0 };
     files.push({
-      path: filePath,
-      ...(oldPath && !sensitive ? { oldPath } : {}),
-      status,
-      added: stat.added,
-      deleted: stat.deleted,
-      ...(sensitive ? { sensitive: true } : {}),
+      path: filePath, ...(oldPath && !sensitive ? { oldPath } : {}), status, added: stat.added,
+      deleted: stat.deleted, ...(sensitive ? { sensitive: true } : {}),
     });
   }
   return files;
@@ -307,12 +250,8 @@ function parseCommitNameStatusZ(rawZ, numstatMap, repoRootReal) {
       isSensitiveRepoPath(finalPath, absNew) || (oldPath ? isSensitiveRepoPath(oldPath, absOld) : false);
     const stat = !sensitive ? numstatMap.get(finalPath) || { added: 0, deleted: 0 } : { added: 0, deleted: 0 };
     files.push({
-      path: finalPath,
-      ...(oldPath && !sensitive ? { oldPath } : {}),
-      status: code[0] || 'M',
-      added: stat.added,
-      deleted: stat.deleted,
-      ...(sensitive ? { sensitive: true } : {}),
+      path: finalPath, ...(oldPath && !sensitive ? { oldPath } : {}), status: code[0] || 'M',
+      added: stat.added, deleted: stat.deleted, ...(sensitive ? { sensitive: true } : {}),
     });
   }
   return files;
@@ -321,14 +260,8 @@ function parseCommitNameStatusZ(rawZ, numstatMap, repoRootReal) {
 function truncateDiffText(raw, maxBytes = MAX_DIFF_BYTES) {
   const text = String(raw || '');
   const buf = Buffer.from(text, 'utf8');
-  if (buf.length <= maxBytes) {
-    return { diff: text, truncated: false, bytes: buf.length };
-  }
-  return {
-    diff: buf.subarray(0, maxBytes).toString('utf8'),
-    truncated: true,
-    bytes: buf.length,
-  };
+  if (buf.length <= maxBytes) return { diff: text, truncated: false, bytes: buf.length };
+  return { diff: buf.subarray(0, maxBytes).toString('utf8'), truncated: true, bytes: buf.length };
 }
 
 function formatUntrackedFileDiff(normRel, absPath, maxBytes = MAX_DIFF_BYTES) {
@@ -349,8 +282,7 @@ function formatUntrackedFileDiff(normRel, absPath, maxBytes = MAX_DIFF_BYTES) {
     if (sample.includes(0)) {
       return {
         diff: `--- /dev/null\n+++ b/${normRel}\nBinary file (${st.size} bytes)\n`,
-        truncated: false,
-        bytes: st.size,
+        truncated: false, bytes: st.size,
       };
     }
     const truncated = offset > maxBytes || st.size > maxBytes;
@@ -361,9 +293,7 @@ function formatUntrackedFileDiff(normRel, absPath, maxBytes = MAX_DIFF_BYTES) {
     const full = `${header}${body}\n`;
     const res = truncateDiffText(full, maxBytes);
     return { diff: res.diff, truncated: truncated || res.truncated, bytes: st.size };
-  } finally {
-    fs.closeSync(fd);
-  }
+  } finally { fs.closeSync(fd); }
 }
 
 export async function getRemoteProjectGitStatus(params = {}, opts = {}) {
@@ -399,28 +329,16 @@ export async function getRemoteProjectGitStatus(params = {}, opts = {}) {
       const [hash, shortHash, subject, author, date] = line.split('\x1f');
       if (!hash || !COMMIT_HASH_RE.test(hash)) continue;
       commits.push({
-        hash,
-        shortHash: shortHash || hash.slice(0, 7),
-        subject: String(subject || '').slice(0, 140),
-        author: String(author || '').slice(0, 64),
-        date: String(date || ''),
+        hash, shortHash: shortHash || hash.slice(0, 7), subject: String(subject || '').slice(0, 140),
+        author: String(author || '').slice(0, 64), date: String(date || ''),
       });
     }
   }
 
   return {
-    ok: true,
-    projectId: ctx.projectId,
-    repoName: ctx.repoName,
-    shortPath: ctx.shortPath,
-    branch,
-    ahead,
-    behind,
-    dirtyCount: dirtyFiles.length,
-    added: totalAdded,
-    deleted: totalDeleted,
-    dirtyFiles,
-    commits,
+    ok: true, projectId: ctx.projectId, repoName: ctx.repoName, shortPath: ctx.shortPath,
+    branch, ahead, behind, dirtyCount: dirtyFiles.length, added: totalAdded,
+    deleted: totalDeleted, dirtyFiles, commits,
   };
 }
 
@@ -432,13 +350,9 @@ export async function getRemoteGitDiff(params = {}, opts = {}) {
   const rawFilePath = typeof params?.filePath === 'string' ? params.filePath.trim() : '';
 
   if (commitHash) {
-    if (!COMMIT_HASH_RE.test(commitHash)) {
-      throw Object.assign(new Error('invalid_commit_hash'), { code: 'invalid_commit_hash' });
-    }
+    if (!COMMIT_HASH_RE.test(commitHash)) throw rpcError('invalid_commit_hash');
     const verifiedHash = await gitExec(repoRootReal, ['rev-parse', '--verify', `${commitHash}^{commit}`]);
-    if (!verifiedHash || !COMMIT_HASH_RE.test(verifiedHash.trim())) {
-      throw Object.assign(new Error('commit_not_found'), { code: 'commit_not_found' });
-    }
+    if (!verifiedHash || !COMMIT_HASH_RE.test(verifiedHash.trim())) throw rpcError('commit_not_found');
     const fullHash = verifiedHash.trim();
 
     const [metaOut, nameStatusZ, numstatZ] = await Promise.all([
@@ -484,10 +398,8 @@ export async function getRemoteGitDiff(params = {}, opts = {}) {
         projectId: ctx.projectId,
         repoName: ctx.repoName,
         commit: {
-          hash: hash || fullHash,
-          shortHash: shortHash || fullHash.slice(0, 7),
-          subject: String(subject || '').slice(0, 140),
-          author: String(author || '').slice(0, 64),
+          hash: hash || fullHash, shortHash: shortHash || fullHash.slice(0, 7),
+          subject: String(subject || '').slice(0, 140), author: String(author || '').slice(0, 64),
           date: String(date || ''),
         },
         files: commitFiles,
@@ -497,9 +409,7 @@ export async function getRemoteGitDiff(params = {}, opts = {}) {
     // Per-file commit diff: validate path AND verify rename oldPath is not sensitive
     const safeFile = validateSafeRepoFilePath(repoRootReal, rawFilePath);
     const matchedCommitEntry = commitFiles.find((f) => f.path === safeFile.normRel);
-    if (matchedCommitEntry?.sensitive) {
-      throw Object.assign(new Error('sensitive_file_blocked'), { code: 'sensitive_file_blocked' });
-    }
+    if (matchedCommitEntry?.sensitive) throw rpcError('sensitive_file_blocked');
     const rawDiff = await gitExec(
       repoRootReal,
       ['show', '--format=', '--no-ext-diff', '--no-textconv', '-U3', fullHash, '--', safeFile.normRel],
@@ -507,85 +417,30 @@ export async function getRemoteGitDiff(params = {}, opts = {}) {
     );
     const { diff, truncated, bytes } = truncateDiffText(rawDiff || '', opts.maxDiffBytes || MAX_DIFF_BYTES);
     return {
-      ok: true,
-      mode: 'commit_file_diff',
-      projectId: ctx.projectId,
-      repoName: ctx.repoName,
-      commitHash: fullHash,
-      filePath: safeFile.normRel,
-      diff,
-      truncated,
-      bytes,
+      ok: true, mode: 'commit_file_diff', projectId: ctx.projectId, repoName: ctx.repoName,
+      commitHash: fullHash, filePath: safeFile.normRel, diff, truncated, bytes,
     };
   }
 
   // Working tree diff requires a single validated filePath
   const safeFile = validateSafeRepoFilePath(repoRootReal, rawFilePath);
-  const rawDiff = await gitExec(
-    repoRootReal,
-    ['diff', '--no-ext-diff', '--no-textconv', '-U3', 'HEAD', '--', safeFile.normRel],
-    { maxBuffer: 512 * 1024 }
-  );
+  const result = ({ diff, truncated, bytes }) => ({
+    ok: true, mode: 'worktree_diff', projectId: ctx.projectId, repoName: ctx.repoName,
+    filePath: safeFile.normRel, diff, truncated, bytes,
+  });
 
-  if (rawDiff && rawDiff.trim()) {
-    const { diff, truncated, bytes } = truncateDiffText(rawDiff, opts.maxDiffBytes || MAX_DIFF_BYTES);
-    return {
-      ok: true,
-      mode: 'worktree_diff',
-      projectId: ctx.projectId,
-      repoName: ctx.repoName,
-      filePath: safeFile.normRel,
-      diff,
-      truncated,
-      bytes,
-    };
+  // Try HEAD, then the index, then an untracked file on disk.
+  for (const flags of [['-U3', 'HEAD'], ['--cached', '-U3']]) {
+    const raw = await gitExec(repoRootReal, [
+      'diff', '--no-ext-diff', '--no-textconv', ...flags, '--', safeFile.normRel,
+    ], { maxBuffer: 512 * 1024 });
+    if (raw && raw.trim()) return result(truncateDiffText(raw, opts.maxDiffBytes || MAX_DIFF_BYTES));
   }
-
-  // Fallback for staged-only or untracked new files
-  const stagedDiff = await gitExec(
-    repoRootReal,
-    ['diff', '--no-ext-diff', '--no-textconv', '--cached', '-U3', '--', safeFile.normRel],
-    { maxBuffer: 512 * 1024 }
-  );
-  if (stagedDiff && stagedDiff.trim()) {
-    const { diff, truncated, bytes } = truncateDiffText(stagedDiff, opts.maxDiffBytes || MAX_DIFF_BYTES);
-    return {
-      ok: true,
-      mode: 'worktree_diff',
-      projectId: ctx.projectId,
-      repoName: ctx.repoName,
-      filePath: safeFile.normRel,
-      diff,
-      truncated,
-      bytes,
-    };
-  }
-
   if (safeFile.existsOnDisk) {
-    const statusOut = await gitExec(repoRootReal, ['status', '--porcelain=v1', '--', safeFile.normRel]);
-    if (statusOut && statusOut.trim().startsWith('??')) {
-      const untracked = formatUntrackedFileDiff(safeFile.normRel, safeFile.absCandidate, opts.maxDiffBytes || MAX_DIFF_BYTES);
-      return {
-        ok: true,
-        mode: 'worktree_diff',
-        projectId: ctx.projectId,
-        repoName: ctx.repoName,
-        filePath: safeFile.normRel,
-        diff: untracked.diff,
-        truncated: untracked.truncated,
-        bytes: untracked.bytes,
-      };
+    const status = await gitExec(repoRootReal, ['status', '--porcelain=v1', '--', safeFile.normRel]);
+    if (status && status.trim().startsWith('??')) {
+      return result(formatUntrackedFileDiff(safeFile.normRel, safeFile.absCandidate, opts.maxDiffBytes || MAX_DIFF_BYTES));
     }
   }
-
-  return {
-    ok: true,
-    mode: 'worktree_diff',
-    projectId: ctx.projectId,
-    repoName: ctx.repoName,
-    filePath: safeFile.normRel,
-    diff: '',
-    truncated: false,
-    bytes: 0,
-  };
+  return result({ diff: '', truncated: false, bytes: 0 });
 }

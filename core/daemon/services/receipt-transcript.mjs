@@ -8,11 +8,13 @@
  *   `;` chains, `&`), workspace `Cwd` / `cd` scoping, and secret redaction.
  * - Evaluates deterministic `verificationState` (`passed | failed | unverified_after_edit | no_tests`).
  */
+import { sanitizeInline } from '../../shared/sanitize.mjs';
+export { sanitizeInline };
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../shared/state-paths.mjs';
-import { isPathInsideDir } from '../projects.mjs';
+import { isPathInsideDir, normalizePosixRel } from '../../shared/platform-paths.mjs';
 import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../shared/git-paths.mjs';
 import { expandHome, extractCdTarget, splitShellSegmentsWithOffsets, unwrapCommandText } from '../../shared/shell-parser.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
@@ -23,10 +25,7 @@ const MAX_FULL_TRANSCRIPT_BYTES = 6 * 1024 * 1024;
 const DISK_MTIME_GRACE_MS = 1500;
 
 const EDIT_TOOL_NAMES = new Set([
-  'edit_file',
-  'write_file',
-  'replace_file_content',
-  'multi_replace_file_content',
+  'edit_file', 'write_file', 'replace_file_content', 'multi_replace_file_content',
 ]);
 
 const TEST_RUNNER_PATTERNS = [
@@ -87,14 +86,6 @@ export function redactCommandText(raw, maxLen = 240) {
   return out.length > maxLen ? `${out.slice(0, maxLen - 1)}…` : out;
 }
 
-export function sanitizeInline(raw, maxLen = 200) {
-  return String(raw || '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .trim()
-    .slice(0, maxLen);
-}
-
 export function escapeMdCell(raw, maxLen = 200) {
   return sanitizeInline(raw, maxLen)
     .replace(/\|/g, '\\|')
@@ -149,9 +140,7 @@ export function toRepoRelativePath(absOrRelPath, worktreePath, repoRoot, platfor
   const raw = String(absOrRelPath || '').trim();
   if (!raw) return '';
   const isWinAbs = /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\');
-  if (!isWinAbs && !path.isAbsolute(raw)) {
-    return raw.replace(/\\/g, '/').replace(/^\.\//, '');
-  }
+  if (!isWinAbs && !path.isAbsolute(raw)) return normalizePosixRel(raw);
   for (const base of [worktreePath, repoRoot]) {
     if (!base) continue;
     const baseNorm = normalizeCmpPath(base, platform);
@@ -165,9 +154,7 @@ export function toRepoRelativePath(absOrRelPath, worktreePath, repoRoot, platfor
       const baseSlash = (platform === process.platform && path.isAbsolute(base) ? getRealPathPreserveCase(base) : base)
         .replace(/\\/g, '/')
         .replace(/\/+$/, '');
-      if (origSlash.length > baseSlash.length + 1) {
-        return origSlash.slice(baseSlash.length + 1);
-      }
+      if (origSlash.length > baseSlash.length + 1) return origSlash.slice(baseSlash.length + 1);
       return rawNorm.slice(baseNorm.length + 1);
     }
   }
@@ -191,9 +178,7 @@ function normalizeExtraProbePatterns(extraProbePatterns) {
     } else if (typeof item === 'string') {
       const trimmed = item.trim();
       if (trimmed && trimmed.length <= 200) {
-        try {
-          out.push(new RegExp(trimmed, 'i'));
-        } catch {}
+        try { out.push(new RegExp(trimmed, 'i')); } catch {}
       }
     }
   }
@@ -290,9 +275,7 @@ export function analyzeShellCommand(
     isObservationCommand,
     scopedToWorktree: isTestCommand
       ? testScopedToWorktree
-      : isObservationCommand
-        ? obsScopedToWorktreeOrRepo
-        : checkInScope(curCwd),
+      : isObservationCommand ? obsScopedToWorktreeOrRepo : checkInScope(curCwd),
     observationScoped: isObservationCommand ? obsScopedToWorktreeOrRepo : false,
     hasUnscopedTest,
     maskedExitCode: Boolean(maskedReason),
@@ -313,8 +296,7 @@ function parseGenericResultHeader(rawContent) {
   return {
     createdAtMs: createdMatch ? parseIsoTimestampMs(createdMatch[1]) : 0,
     completedAtMs: completedMatch ? parseIsoTimestampMs(completedMatch[1]) : 0,
-    exitCode: exitMatch ? Number.parseInt(exitMatch[1], 10) : null,
-    isRunning,
+    exitCode: exitMatch ? Number.parseInt(exitMatch[1], 10) : null, isRunning,
   };
 }
 
@@ -337,23 +319,13 @@ function isEditPathInScope(
 export function parseTranscriptEvidence(
   cid,
   {
-    brainDir = ANTIGRAVITY_BRAIN_DIR,
-    worktreePath = '',
-    repoRoot = '',
-    homeDir = HOME,
-    platform = process.platform,
-    extraProbePatterns = [],
+    brainDir = ANTIGRAVITY_BRAIN_DIR, worktreePath = '', repoRoot = '', homeDir = HOME,
+    platform = process.platform, extraProbePatterns = [],
   } = {}
 ) {
   const empty = {
-    exists: false,
-    transcriptBytes: 0,
-    checkpointCount: 0,
-    executionModel: '',
-    commands: [],
-    edits: [],
-    shellMutations: [],
-    swarmReviews: [],
+    exists: false, transcriptBytes: 0, checkpointCount: 0, executionModel: '',
+    commands: [], edits: [], shellMutations: [], swarmReviews: [],
   };
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
@@ -393,15 +365,10 @@ export function parseTranscriptEvidence(
       const callId =
         typeof raw.tool_call_id === 'string' ? raw.tool_call_id : typeof raw.call_id === 'string' ? raw.call_id : '';
       projected.push({
-        type,
-        source,
-        status,
-        stepIndex,
-        createdAtMs: header.createdAtMs || createdAtMs,
+        type, source, status, stepIndex, createdAtMs: header.createdAtMs || createdAtMs,
         completedAtMs: header.completedAtMs || header.createdAtMs || createdAtMs,
         exitCode: header.exitCode,
-        isRunning: header.isRunning || status === 'RUNNING',
-        callId,
+        isRunning: header.isRunning || status === 'RUNNING', callId,
       });
     } else if (type === 'USER_INPUT' || type === 'SYSTEM_MESSAGE') {
       projected.push({ type, source, status, stepIndex, createdAtMs });
@@ -473,10 +440,8 @@ export function parseTranscriptEvidence(
         if (pairReliable && matched?.status === 'ERROR') continue;
         if (!isEditPathInScope(rawPath, { worktreePath, repoRoot, brainDir, platform })) continue;
         edits.push({
-          stepIndex: matched?.stepIndex ?? step.stepIndex,
-          turnStepIndex: step.stepIndex,
-          callOrder: k,
-          tool: tc.name,
+          stepIndex: matched?.stepIndex ?? step.stepIndex, turnStepIndex: step.stepIndex,
+          callOrder: k, tool: tc.name,
           path: toRepoRelativePath(rawPath, worktreePath, repoRoot, platform),
           ts: matched?.completedAtMs || matched?.createdAtMs || step.createdAtMs,
         });
@@ -488,12 +453,7 @@ export function parseTranscriptEvidence(
         if (!rawCmd) continue;
         const commandCwd = String(tc.args?.Cwd || tc.args?.cwd || '').trim();
         const analysis = analyzeShellCommand(rawCmd, {
-          worktreePath,
-          repoRoot,
-          commandCwd,
-          homeDir,
-          platform,
-          extraProbePatterns,
+          worktreePath, repoRoot, commandCwd, homeDir, platform, extraProbePatterns,
         });
 
         let exitCode = null;
@@ -537,30 +497,18 @@ export function parseTranscriptEvidence(
 
         const durationMs = startedAt > 0 && completedAt >= startedAt ? completedAt - startedAt : null;
         commands.push({
-          stepIndex: resultStepIndex,
-          turnStepIndex: step.stepIndex,
-          callOrder: k,
-          command: analysis.redactedCommand,
-          exitCode,
-          status,
-          isTestCommand: analysis.isTestCommand,
-          isObservationCommand: analysis.isObservationCommand,
-          scopedToWorktree: analysis.scopedToWorktree,
+          stepIndex: resultStepIndex, turnStepIndex: step.stepIndex, callOrder: k,
+          command: analysis.redactedCommand, exitCode, status, isTestCommand: analysis.isTestCommand,
+          isObservationCommand: analysis.isObservationCommand, scopedToWorktree: analysis.scopedToWorktree,
           ...(analysis.isObservationCommand ? { observationScoped: analysis.observationScoped } : {}),
           ...(analysis.maskedExitCode ? { maskedExitCode: true, maskedReason: analysis.maskedReason } : {}),
-          ...(pairingWarning ? { pairingWarning } : {}),
-          startedAt,
-          completedAt,
-          durationMs,
+          ...(pairingWarning ? { pairingWarning } : {}), startedAt, completedAt, durationMs,
         });
 
         if (analysis.hasShellMutation && status !== 'failed') {
           shellMutations.push({
-            stepIndex: resultStepIndex,
-            turnStepIndex: step.stepIndex,
-            callOrder: k,
-            command: analysis.redactedCommand,
-            ts: completedAt || startedAt,
+            stepIndex: resultStepIndex, turnStepIndex: step.stepIndex, callOrder: k,
+            command: analysis.redactedCommand, ts: completedAt || startedAt,
           });
         }
       }
@@ -708,9 +656,7 @@ export function evaluateVerificationState(transcript, { worktreePath = '', dirty
     diskMtimeWarningFiles: diskMtimeWarningFiles.slice(0, 10),
     commands: cappedCommands,
     commandStats: {
-      total: allCmds.length,
-      testRuns: inScopeTests.length,
-      passedTests: passedTests.length,
+      total: allCmds.length, testRuns: inScopeTests.length, passedTests: passedTests.length,
       failedTests: failedTests.length,
       lastTestStepIndex: lastTest ? lastTest.stepIndex : null,
       lastTestAt: lastTest ? lastTest.completedAt || lastTest.startedAt || null : null,
@@ -718,10 +664,8 @@ export function evaluateVerificationState(transcript, { worktreePath = '', dirty
       lastPassedTestStepIndex: lastPassedTest ? lastPassedTest.stepIndex : null,
       lastPassedTestAt: lastPassedTest ? lastPassedTest.completedAt || lastPassedTest.startedAt || null : null,
       lastEditStepIndex: lastEdit ? lastEdit.stepIndex : null,
-      lastEditAt: lastEdit ? lastEdit.ts || null : null,
-      lastEditPath: lastEdit ? lastEdit.path : '',
-      probeRuns: inScopeProbes.length,
-      passedProbeRuns: passedProbes.length,
+      lastEditAt: lastEdit ? lastEdit.ts || null : null, lastEditPath: lastEdit ? lastEdit.path : '',
+      probeRuns: inScopeProbes.length, passedProbeRuns: passedProbes.length,
       lastObservationAt: lastPassedProbe ? lastPassedProbe.completedAt || lastPassedProbe.startedAt || null : null,
       lastObservationCommand: lastPassedProbe ? lastPassedProbe.command : '',
     },

@@ -18,49 +18,30 @@
  * - `sanitizeInboxForRemote()` rebuilds every item from scratch via explicit allowlist, strips absolute paths,
  *   redacts secrets/commands/sensitive filenames, and NEVER exposes `land` or `dismiss` actions (Invariant I11).
  */
+import { clampNonNegInt, sanitizeInline } from '../../shared/sanitize.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ANTIGRAVITY_BRAIN_DIR,
-  HOME,
-  NATIVE_PROJECTS_DIR,
-  OPUS_GATE_PROPOSALS_DIR,
-  STATE_DIR,
-  readJsonOrFallback,
+  ANTIGRAVITY_BRAIN_DIR, HOME, NATIVE_PROJECTS_DIR, STATE_DIR, readJsonOrFallback,
+  resolveNow,
 } from '../env.mjs';
+import { normalizeWaitingStepsWithSha, readConversationListFromDisk } from '../remote/disk-fallback.mjs';
+import { INBOX_SCHEMA_VERSION, VALID_COLLISION_MODES, formatCollisionBranchesSummary } from './inbox-format.mjs';
+export { INBOX_SCHEMA_VERSION, VALID_INBOX_KINDS, sanitizeInboxForRemote } from './inbox-format.mjs';
 import {
-  normalizeWaitingStepsWithSha,
-  readConversationListFromDisk,
-} from '../remote/disk-fallback.mjs';
-import { isSensitiveRepoPath } from '../remote/git-bridge.mjs';
-import {
-  CONV_WORKTREES_DIR,
-  SAFE_CID_RE,
-  loadConversationWorktreeMap,
-  normalizeRealPath,
+  CONV_WORKTREES_DIR, SAFE_CID_RE, loadConversationWorktreeMap, normalizeRealPath,
 } from '../worktrees.mjs';
 import { inspectConversationBgState, redactCommandPreview } from './bg-task-status.mjs';
 import {
-  invalidateInboxGitCache,
-  readAuthorizedProjectCatalog,
-  resetInboxGitCache,
-  scanInboxGitLayerAsync,
-  sha1Short,
-  verifyWaitingStepAgainstLocks,
+  invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
+  scanInboxGitLayerAsync, sha1Short, verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
-import {
-  isSubagentConversationFromDb,
-  loadQuotaState,
-  resolveReviewerSpec,
-} from './opus-gate-service.mjs';
-import { formatRemoteSafePath, redactCommandText, sanitizeInline } from './receipt-transcript.mjs';
+import { isSubagentConversationFromDb, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
+import { redactCommandText } from './receipt-transcript.mjs';
 
 export { invalidateInboxGitCache, resetInboxGitCache };
 
-export const INBOX_SCHEMA_VERSION = 1;
 export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
-export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable']);
-
 
 const MAX_LIVE_CONVERSATIONS = 200;
 const MAX_RAW_LIVE_SCAN = 2000;
@@ -86,30 +67,8 @@ function parseTimestampMs(raw) {
   return 0;
 }
 
-function scrubEmbeddedHostPaths(rawText, homeDir = HOME) {
-  let out = String(rawText || '');
-  if (!out) return '';
-  const home = String(homeDir || HOME || '').trim();
-  if (home) {
-    const homeFwd = home.replace(/\\/g, '/').replace(/\/+$/, '');
-    const homeBack = home.replace(/\//g, '\\').replace(/\\+$/, '');
-    if (homeFwd.length > 2) out = out.split(homeFwd).join('~');
-    if (homeBack.length > 2 && homeBack !== homeFwd) out = out.split(homeBack).join('~');
-  }
-  out = out
-    .replace(/(?:^|[\s"'(=])\/(?:Users|home)\/[^/\s"'`]+/g, (m) => `${m.startsWith('/') ? '' : m[0]}~`)
-    .replace(/(?:^|[\s"'(=])[A-Za-z]:\\Users\\[^\\\s"'`]+/gi, (m) => `${/^[A-Za-z]:/.test(m) ? '' : m[0]}~`);
-  return out;
-}
-
 function sanitizeSafeSummary(rawText, maxLen = 180) {
   return redactCommandText(sanitizeInline(rawText, maxLen + 40), maxLen);
-}
-
-function sanitizeRemoteSafeText(rawText, homeDir = HOME, maxLen = 180) {
-  const redacted = redactCommandPreview(redactCommandText(String(rawText || ''), maxLen + 60), maxLen + 40);
-  const scrubbed = scrubEmbeddedHostPaths(redacted, homeDir);
-  return sanitizeInline(scrubbed, maxLen);
 }
 
 /* ---- Dismissal Ledger (Atomic JSON in stateDir) ---- */
@@ -117,8 +76,6 @@ function sanitizeRemoteSafeText(rawText, homeDir = HOME, maxLen = 180) {
 function getDismissalsFile(opts = {}) {
   return path.join(opts.stateDir || STATE_DIR, 'inbox-dismissals.json');
 }
-
-const VALID_COLLISION_MODES = new Set(['live_dirty', 'merge_conflict', 'mixed']);
 
 function sanitizeSuppressedFiles(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -135,15 +92,8 @@ function sanitizeSuppressedFiles(rawList) {
   return out;
 }
 
-function formatCollisionBranchesSummary(branches = []) {
-  if (!Array.isArray(branches) || branches.length === 0) return '';
-  if (branches.length <= 2) return branches.join(' ↔ ');
-  if (branches.length === 3) return branches.join(', ');
-  return `${branches.slice(0, 3).join(', ')} +${branches.length - 3}`;
-}
-
 export function loadInboxDismissals(opts = {}) {
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const filePath = getDismissalsFile(opts);
   const raw = readJsonOrFallback(filePath, null);
   const entries = raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object' ? raw.entries : {};
@@ -194,7 +144,7 @@ function sanitizeWaitingStepInput(raw) {
       }))
     : [];
   return {
-    stepIndex: Number.isFinite(Number(raw.stepIndex)) ? Math.max(0, Math.floor(Number(raw.stepIndex))) : 0,
+    stepIndex: clampNonNegInt(raw.stepIndex) || 0,
     toolName: sanitizeInline(raw.toolName || '', 64),
     action: sanitizeSafeSummary(raw.action || '', 220),
     commandLine: redactCommandText(raw.commandLine || '', 240),
@@ -239,9 +189,7 @@ export function sanitizeLiveConversationsInput(rawList) {
     const id =
       typeof raw.id === 'string' && raw.id.trim()
         ? raw.id.trim()
-        : typeof raw.cascadeId === 'string' && raw.cascadeId.trim()
-          ? raw.cascadeId.trim()
-          : '';
+        : typeof raw.cascadeId === 'string' && raw.cascadeId.trim() ? raw.cascadeId.trim() : '';
     if (!id || !SAFE_CID_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
 
@@ -271,8 +219,7 @@ export function sanitizeLiveConversationsInput(rawList) {
       }));
       waitingSubagents.push({
         id: subId,
-        title: sanitizeSafeSummary(sub.title || subId.slice(0, 8), 120),
-        waitingSteps: subNorm,
+        title: sanitizeSafeSummary(sub.title || subId.slice(0, 8), 120), waitingSteps: subNorm,
       });
     }
 
@@ -280,15 +227,12 @@ export function sanitizeLiveConversationsInput(rawList) {
       id,
       title: sanitizeSafeSummary(raw.title || raw.summary || id.slice(0, 8), 120),
       status: sanitizeInline(raw.status || 'IDLE', 32).toUpperCase(),
-      lastModifiedTime: parseTimestampMs(raw.lastModifiedTime),
-      parentConversationId,
+      lastModifiedTime: parseTimestampMs(raw.lastModifiedTime), parentConversationId,
       notFullyIdle: Boolean(raw.notFullyIdle),
-      backgroundTaskCount: Number.isFinite(Number(raw.backgroundTaskCount)) ? Math.max(0, Math.floor(Number(raw.backgroundTaskCount))) : 0,
+      backgroundTaskCount: clampNonNegInt(raw.backgroundTaskCount) || 0,
       hasRunningSubagents: Boolean(raw.hasRunningSubagents),
-      hasActiveChildren: Boolean(raw.hasActiveChildren),
-      waitingSteps: normalizedSteps,
-      waitingSubagents,
-      _origIdx: candidates.length,
+      hasActiveChildren: Boolean(raw.hasActiveChildren), waitingSteps: normalizedSteps,
+      waitingSubagents, _origIdx: candidates.length,
     });
   }
 
@@ -303,6 +247,10 @@ export function sanitizeLiveConversationsInput(rawList) {
   }
 
   return candidates.slice(0, MAX_LIVE_CONVERSATIONS).map(({ _origIdx, ...rec }) => rec);
+}
+
+function bindingFields({ project, repoRoot, worktreePath, branch }) {
+  return { project, repoRoot, worktreePath, branch };
 }
 
 function resolveAuthorizedBindingForCid(cid, convWtMap, catalog) {
@@ -320,11 +268,8 @@ function resolveAuthorizedBindingForCid(cid, convWtMap, catalog) {
   if (!projEntry) return empty; // Fail-closed: only expose daemon-authorized repositories
 
   return {
-    repoRoot: projEntry.dirPath,
-    worktreePath: rawWt || projEntry.dirPath,
-    branch: sanitizeInline(rec.branch || '', 96),
-    project: projEntry.name,
-    projectId: projEntry.id,
+    repoRoot: projEntry.dirPath, worktreePath: rawWt || projEntry.dirPath,
+    branch: sanitizeInline(rec.branch || '', 96), project: projEntry.name, projectId: projEntry.id,
   };
 }
 
@@ -348,12 +293,7 @@ function classifyWaitingStep(step, binding) {
     (Array.isArray(step.questions) && step.questions.length > 0);
   if (isAsk) {
     const firstQ = step.questions?.[0]?.question || step.action || 'Waiting for your answer';
-    return {
-      kind: 'question',
-      priority: 85,
-      summary: sanitizeSafeSummary(firstQ, 180),
-      lockSource: '',
-    };
+    return { kind: 'question', priority: 85, summary: sanitizeSafeSummary(firstQ, 180), lockSource: '' };
   }
 
   // Anti-spoofing (P1-2): Only promote to `lock` (priority 100) if verified against primary checkout `.agents/locks.json`
@@ -363,8 +303,7 @@ function classifyWaitingStep(step, binding) {
     });
     if (lockMatch.matched) {
       return {
-        kind: 'lock',
-        priority: 100,
+        kind: 'lock', priority: 100,
         summary: sanitizeSafeSummary(`${lockMatch.label}: ${lockMatch.quote}`, 180),
         lockSource: lockMatch.source || '.agents/locks.json',
       };
@@ -374,12 +313,7 @@ function classifyWaitingStep(step, binding) {
   // Strip forged `[AGY Studio Lock Guard]` prefixes if locks.json did NOT verify them
   const rawAction = String(step.action || '').replace(/^\[AGY Studio (?:Lock|File|Tombstone) Guard\]\s*/i, '');
   const preview = step.commandLine || rawAction || step.toolName || 'Approval required';
-  return {
-    kind: 'approval',
-    priority: 90,
-    summary: sanitizeSafeSummary(preview, 180),
-    lockSource: '',
-  };
+  return { kind: 'approval', priority: 90, summary: sanitizeSafeSummary(preview, 180), lockSource: '' };
 }
 
 function collectBlockingItems(conversations, convWtMap, catalog, now) {
@@ -401,14 +335,10 @@ function collectBlockingItems(conversations, convWtMap, catalog, now) {
     dedupKeys.add(dedupKey);
 
     const rootCid = parentCid ? walkRootConversationId(parentCid, parentByCid) : '';
-    const binding =
-      resolveAuthorizedBindingForCid(targetCid, convWtMap, catalog) ||
-      (rootCid ? resolveAuthorizedBindingForCid(rootCid, convWtMap, catalog) : null);
-    const effectiveBinding = binding?.repoRoot
-      ? binding
-      : rootCid
-        ? resolveAuthorizedBindingForCid(rootCid, convWtMap, catalog)
-        : { repoRoot: '', worktreePath: '', branch: '', project: '', projectId: '' };
+    const binding = resolveAuthorizedBindingForCid(targetCid, convWtMap, catalog);
+    const effectiveBinding = !binding.repoRoot && rootCid
+      ? resolveAuthorizedBindingForCid(rootCid, convWtMap, catalog)
+      : binding;
 
     const cls = classifyWaitingStep(step, effectiveBinding);
     const isSubagent = Boolean(parentCid);
@@ -424,10 +354,7 @@ function collectBlockingItems(conversations, convWtMap, catalog, now) {
       cid: targetCid,
       parentCid: parentCid || '',
       title: title || targetCid.slice(0, 8),
-      project: effectiveBinding.project,
-      repoRoot: effectiveBinding.repoRoot,
-      worktreePath: effectiveBinding.worktreePath,
-      branch: effectiveBinding.branch,
+      ...bindingFields(effectiveBinding),
       summary: cls.summary,
       receiptSummary: null,
       updatedAt: updatedAt || now,
@@ -436,8 +363,7 @@ function collectBlockingItems(conversations, convWtMap, catalog, now) {
         isSubagent,
         ...(parentCid ? { rootCid: rootCid || parentCid } : {}),
         ...(parentConvo?.title ? { parentTitle: parentConvo.title } : {}),
-        ...(step.toolName ? { toolName: step.toolName } : {}),
-        stepIndex: Number(step.stepIndex || 0),
+        ...(step.toolName ? { toolName: step.toolName } : {}), stepIndex: Number(step.stepIndex || 0),
         waitingStepHash: hash,
         ...(step.interactionCase ? { interactionCase: step.interactionCase } : {}),
         ...(Array.isArray(step.questions) && step.questions.length > 0 ? { questionCount: step.questions.length } : {}),
@@ -515,14 +441,22 @@ function buildActiveStateMaps(conversations, blockingCids, convWtMap) {
 
 /* ---- Opus Gate Pending Proposals & Unresolved REVISE/HOLD Verdicts ---- */
 
+function reviewActions(first) {
+  return [
+    { id: first, label: first === 'review' ? 'Review' : 'Receipt', shortcut: 'r' },
+    { id: 'jump', label: 'Open Chat', shortcut: 'Enter' },
+    { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+  ];
+}
+
 function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const stateDir = opts.stateDir || STATE_DIR;
   const conversationsDir =
     opts.conversationsDir ||
     process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
     path.join(HOME, '.gemini', 'antigravity', 'conversations');
-  const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals') || OPUS_GATE_PROPOSALS_DIR;
+  const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals');
   const pluginDataDir = opts.pluginDataDir || path.join(stateDir, 'opus-gate-data');
   const activeChildrenByParent = opts.activeChildrenByParent || new Map();
   const parentByCid = opts.parentByCid || new Map();
@@ -553,17 +487,11 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         if (!ts || now - ts >= OPUS_PROPOSAL_TTL_MS) continue;
 
         const convo = convoById.get(cid);
-        if (isSubagentCid(cid, convo)) {
-          cidsWithProposal.add(cid);
-          continue;
-        }
-        const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
-        if (convo?.status === 'RUNNING' || convo?.hasRunningSubagents || hasActiveChild) {
-          cidsWithProposal.add(cid);
-          continue;
-        }
-
         cidsWithProposal.add(cid);
+        if (isSubagentCid(cid, convo)) continue;
+        const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
+        if (convo?.status === 'RUNNING' || convo?.hasRunningSubagents || hasActiveChild) continue;
+
         const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
         const rawModelHint =
           prop.reviewerModel ||
@@ -583,23 +511,13 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
           cid,
           parentCid: convo?.parentConversationId || '',
           title: convo?.title || `Review · ${cid.slice(0, 8)}`,
-          project: binding.project,
-          repoRoot: binding.repoRoot,
-          worktreePath: binding.worktreePath,
-          branch: binding.branch,
+          ...bindingFields(binding),
           summary: `[${propKind}] ${reason}`,
           receiptSummary: null,
           updatedAt: ts,
-          actions: [
-            { id: 'review', label: 'Review', shortcut: 'r' },
-            { id: 'jump', label: 'Open Chat', shortcut: 'Enter' },
-            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
-          ],
+          actions: reviewActions('review'),
           meta: {
-            proposalKind: propKind,
-            proposalDiffHash: diffHash,
-            proposalTs: ts,
-            reviewerModel: spec.key,
+            proposalKind: propKind, proposalDiffHash: diffHash, proposalTs: ts, reviewerModel: spec.key,
             quotaBlocked: Boolean(prop.quotaBlocked || (spec.pool === 'claude' && quotaState?.claude?.fiveHourRemainingPct === 0)),
             ...(binding.projectId ? { projectId: binding.projectId } : {}),
           },
@@ -648,21 +566,13 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
           cid,
           parentCid: convo?.parentConversationId || '',
           title: convo?.title || `Audit ${verdict} · ${cid.slice(0, 8)}`,
-          project: binding.project,
-          repoRoot: binding.repoRoot,
-          worktreePath: binding.worktreePath,
-          branch: binding.branch,
+          ...bindingFields(binding),
           summary: `${verdict} verdict (${reviewer}) — action needed`,
           receiptSummary: null,
           updatedAt: auditedAt,
-          actions: [
-            { id: 'receipt', label: 'Receipt', shortcut: 'r' },
-            { id: 'jump', label: 'Open Chat', shortcut: 'Enter' },
-            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
-          ],
+          actions: reviewActions('receipt'),
           meta: {
-            verdict,
-            reviewerModel: reviewer,
+            verdict, reviewerModel: reviewer,
             ...(binding.projectId ? { projectId: binding.projectId } : {}),
           },
         });
@@ -731,8 +641,21 @@ function isConversationWaitingOrRunningBg(c) {
   return Boolean(c && (c.status === 'RUNNING' || c.notFullyIdle || c.backgroundTaskCount > 0));
 }
 
+function stallAlert(c, binding, { id, fingerprint, parentCid, summary, updatedAt, meta }) {
+  return {
+    schema: INBOX_SCHEMA_VERSION, id, fingerprint, kind: 'swarm_alert', priority: 72,
+    cid: c.id, parentCid, title: c.title || c.id.slice(0, 8), ...bindingFields(binding),
+    summary, receiptSummary: null, updatedAt,
+    actions: [
+      { id: 'jump', label: 'Inspect', shortcut: 'Enter' },
+      { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+    ],
+    meta: { alertType: 'stall', ...meta, ...(binding.projectId ? { projectId: binding.projectId } : {}) },
+  };
+}
+
 function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, opts = {}) {
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const thresholdMs =
     Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
   const conversationsDir = opts.conversationsDir || path.join(HOME, '.gemini', 'antigravity', 'conversations');
@@ -771,11 +694,7 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
       reportedChildCids.add(child.id);
 
       let childBg = null;
-      try {
-        childBg = inspectFn(child.id, { conversationsDir });
-      } catch {
-        childBg = null;
-      }
+      try { childBg = inspectFn(child.id, { conversationsDir }); } catch { childBg = null; }
 
       const childActivityMs = Math.max(
         readConversationLastActivityMs(child.id, conversationsDir, child.lastModifiedTime || 0),
@@ -807,36 +726,17 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
         const mins = Math.max(1, Math.round(stallDurationMs / 60_000));
         const baseSummary = `Subagent ${childLabel} ${taskBg.kind === 'command' ? 'command ' : ''}silent ${mins}m`;
 
-        items.push({
-          schema: INBOX_SCHEMA_VERSION,
+        items.push(stallAlert(c, binding, {
           id: `swarm_alert:stall:${c.id}:${child.id}:${stepKey}`,
           fingerprint: `${child.id}:${taskBg.stepIdx ?? 0}:${toolName}`,
-          kind: 'swarm_alert',
-          priority: 72,
-          cid: c.id,
           parentCid: '',
-          title: c.title || c.id.slice(0, 8),
-          project: binding.project,
-          repoRoot: binding.repoRoot,
-          worktreePath: binding.worktreePath,
-          branch: binding.branch,
           summary: detail ? `${baseSummary} · ${detail}` : baseSummary,
-          receiptSummary: null,
           updatedAt: childActivityMs,
-          actions: [
-            { id: 'jump', label: 'Inspect', shortcut: 'Enter' },
-            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
-          ],
           meta: {
-            alertType: 'stall',
-            bgKind: taskBg.kind,
-            toolName,
-            stallDurationMs,
-            childCid: child.id,
+            bgKind: taskBg.kind, toolName, stallDurationMs, childCid: child.id,
             ...(Number.isInteger(taskBg.stepIdx) ? { stepIdx: taskBg.stepIdx } : {}),
-            ...(binding.projectId ? { projectId: binding.projectId } : {}),
           },
-        });
+        }));
         emittedChildAlertForParent = true;
       }
     }
@@ -845,11 +745,7 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
     inspected += 1;
 
     let bg = null;
-    try {
-      bg = inspectFn(c.id, { conversationsDir });
-    } catch {
-      bg = null;
-    }
+    try { bg = inspectFn(c.id, { conversationsDir }); } catch { bg = null; }
     if (!bg || bg.degraded || bg.kind === 'timer' || bg.isDaemon === true) continue; // Scheduled timers & daemons intentionally wait
     if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') continue;
     if (bg.kind === 'subagent' && emittedChildAlertForParent) continue;
@@ -877,34 +773,14 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
     const mins = Math.max(1, Math.round(stallDurationMs / 60_000));
     const kindLabel = bg.kind === 'subagent' ? 'Subagent/Swarm' : bg.kind === 'command' ? 'Command' : 'Background task';
 
-    items.push({
-      schema: INBOX_SCHEMA_VERSION,
+    items.push(stallAlert(c, binding, {
       id: `swarm_alert:stall:${c.id}:${sha1Short(toolName || bg.kind, 8)}`,
       fingerprint: `${c.id}:${toolName}:${bg.count || 0}`,
-      kind: 'swarm_alert',
-      priority: 72,
-      cid: c.id,
       parentCid: c.parentConversationId || '',
-      title: c.title || c.id.slice(0, 8),
-      project: binding.project,
-      repoRoot: binding.repoRoot,
-      worktreePath: binding.worktreePath,
-      branch: binding.branch,
       summary: detail ? `${kindLabel} silent ${mins}m · ${detail}` : `${kindLabel} silent ${mins}m`,
-      receiptSummary: null,
       updatedAt: lastActivityMs,
-      actions: [
-        { id: 'jump', label: 'Inspect', shortcut: 'Enter' },
-        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
-      ],
-      meta: {
-        alertType: 'stall',
-        bgKind: bg.kind,
-        toolName,
-        stallDurationMs,
-        ...(binding.projectId ? { projectId: binding.projectId } : {}),
-      },
-    });
+      meta: { bgKind: bg.kind, toolName, stallDurationMs },
+    }));
   }
   return items;
 }
@@ -974,10 +850,7 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
       continue;
     }
 
-    const rs = {
-      ...land.receiptSummary,
-      scannedAt: Number(gitScan?.scannedAt || now),
-    };
+    const rs = { ...land.receiptSummary, scannedAt: Number(gitScan?.scannedAt || now) };
     const verBonus =
       rs.verificationState === 'passed' ? 4 : rs.verificationState === 'failed' ? -4 : rs.verificationState === 'unverified_after_edit' ? -2 : 0;
     const convo = land.cid ? convoById.get(land.cid) : null;
@@ -1006,9 +879,7 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
         ...(land.cid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
         { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
       ],
-      meta: {
-        ...(land.projectId ? { projectId: land.projectId } : {}),
-      },
+      meta: { ...(land.projectId ? { projectId: land.projectId } : {}) },
     });
   }
 
@@ -1018,13 +889,10 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
 /* ---- Main Aggregator ---- */
 
 export async function buildDecisionInbox(params = {}, opts = {}) {
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const now = resolveNow(opts);
   const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
   const convWtDir = opts.convWtDir || CONV_WORKTREES_DIR;
-  const catalog = readAuthorizedProjectCatalog({
-    authorizedDirs: opts.authorizedDirs,
-    nativeProjectsDir,
-  });
+  const catalog = readAuthorizedProjectCatalog({ authorizedDirs: opts.authorizedDirs, nativeProjectsDir });
 
   // Validate projectId filter strictly if provided (P1-3 fail-closed)
   const filterProjectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
@@ -1037,9 +905,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   // Fast Layer conversations: prefer caller-provided liveConversations (sanitized!), else disk fallback
   let rawConversations = Array.isArray(params?.liveConversations)
     ? params.liveConversations
-    : Array.isArray(opts.liveConversations)
-      ? opts.liveConversations
-      : null;
+    : Array.isArray(opts.liveConversations) ? opts.liveConversations : null;
   if (!rawConversations) {
     try {
       const diskRes = (opts.readConversationListFromDisk || readConversationListFromDisk)({
@@ -1047,9 +913,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
         ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
       });
       rawConversations = Array.isArray(diskRes?.conversations) ? diskRes.conversations : [];
-    } catch {
-      rawConversations = [];
-    }
+    } catch { rawConversations = []; }
   }
   const conversations = sanitizeLiveConversationsInput(rawConversations);
   const convoById = new Map(conversations.map((c) => [c.id, c]));
@@ -1060,15 +924,10 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   const { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms } =
     buildActiveStateMaps(conversations, blockingCids, convWtMap);
   const reviewItems = collectReviewItems(convoById, convWtMap, catalog, {
-    ...opts,
-    activeChildrenByParent,
-    parentByCid,
-    now,
+    ...opts, activeChildrenByParent, parentByCid, now,
   });
   const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, {
-    ...opts,
-    childrenByParent,
-    now,
+    ...opts, childrenByParent, now,
   });
 
   // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
@@ -1076,20 +935,15 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   if (opts.skipGitScan !== true) {
     try {
       gitScan = await (opts.scanGitLayer || scanInboxGitLayerAsync)({
-        ...opts,
-        projectCatalog: catalog,
-        force: Boolean(params?.force),
-        fastOnly: Boolean(params?.fastOnly),
-        now,
+        ...opts, projectCatalog: catalog, force: Boolean(params?.force),
+        fastOnly: Boolean(params?.fastOnly), now,
       });
     } catch {
       gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
     }
   }
   const gitItems = buildGitLayerItems(gitScan, convoById, {
-    activeConversationCids,
-    activeWorktreeNorms,
-    now,
+    activeConversationCids, activeWorktreeNorms, now,
   });
 
   const dismissals = loadInboxDismissals({ ...opts, now });
@@ -1109,14 +963,8 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   });
 
   const counts = {
-    total: merged.length,
-    lock: 0,
-    approval: 0,
-    question: 0,
-    swarm_alert: 0,
-    review: 0,
-    landable: 0,
-    blocking: 0,
+    total: merged.length, lock: 0, approval: 0, question: 0, swarm_alert: 0,
+    review: 0, landable: 0, blocking: 0,
   };
   for (const item of merged) {
     if (item.kind in counts) counts[item.kind] += 1;
@@ -1124,194 +972,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   }
 
   return {
-    ok: true,
-    schema: INBOX_SCHEMA_VERSION,
-    generatedAt: now,
-    gitScannedAt: gitScan.scannedAt || now,
-    gitFromCache: Boolean(gitScan.fromCache),
-    counts,
-    items: merged,
-  };
-}
-
-/* ---- Strict Allowlist Remote Sanitizer (Invariant I11 + I12, P1-3) ---- */
-
-function redactRemotePathEntry(filePath) {
-  const s = String(filePath || '').trim().replace(/\\/g, '/');
-  if (!s) return '';
-  if (isSensitiveRepoPath(s)) {
-    return `[sensitive:${path.basename(s)}]`;
-  }
-  return sanitizeInline(s, 140);
-}
-
-/**
- * Explicit allowlist projection for Remote PWA (`studio.inbox`).
- * - Rebuilds every item, `receiptSummary`, and `meta` from scratch (ZERO spread cloning).
- * - Strips raw absolute host paths, secrets, and sensitive filenames.
- * - NEVER includes `land` or `dismiss` actions, and omits full `headSha`.
- */
-export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
-  if (!inbox || typeof inbox !== 'object' || inbox.ok !== true) {
-    return { ok: false, error: String(inbox?.error || 'inbox_unavailable') };
-  }
-
-  const rawItems = Array.isArray(inbox.items) ? inbox.items : [];
-  const items = [];
-
-  for (const raw of rawItems) {
-    if (!raw || typeof raw !== 'object' || !VALID_INBOX_KINDS.has(raw.kind)) continue;
-
-    const safeActions = [];
-    for (const act of Array.isArray(raw.actions) ? raw.actions : []) {
-      const aid = String(act?.id || '');
-      // Strictly forbid write/land/dismiss actions over Remote inbox feed
-      if (aid === 'jump' || aid === 'receipt') {
-        safeActions.push({
-          id: aid,
-          label: sanitizeInline(act?.label || (aid === 'jump' ? 'Open' : 'Receipt'), 40),
-        });
-      }
-    }
-
-    const rawRs = raw.receiptSummary && typeof raw.receiptSummary === 'object' ? raw.receiptSummary : null;
-    const receiptSummary = rawRs
-      ? {
-          branch: sanitizeInline(rawRs.branch || '', 96),
-          baseBranch: sanitizeInline(rawRs.baseBranch || '', 96),
-          headShortSha: sanitizeInline(rawRs.headShortSha || String(rawRs.headSha || '').slice(0, 7), 12),
-          ahead: Number(rawRs.ahead || 0),
-          behind: Number(rawRs.behind || 0),
-          dirtyCount: Number(rawRs.dirtyCount || 0),
-          filesChanged: Number(rawRs.filesChanged || 0),
-          added: Number(rawRs.added || 0),
-          deleted: Number(rawRs.deleted || 0),
-          verificationState: sanitizeInline(rawRs.verificationState || 'no_tests', 32),
-          editedAfterLastTest: Boolean(rawRs.editedAfterLastTest),
-          reviewStatus: sanitizeInline(rawRs.reviewStatus || 'none', 32),
-          compactionGen: Number(rawRs.compactionGen || 0),
-          canLand: Boolean(rawRs.canLand),
-          recommendedMode: rawRs.recommendedMode === 'squash' ? 'squash' : 'merge',
-        }
-      : null;
-
-    const rawMeta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
-    const safeCollisionFiles = Array.isArray(rawMeta.collisionFiles)
-      ? rawMeta.collisionFiles.slice(0, 8).map(redactRemotePathEntry).filter(Boolean)
-      : undefined;
-    const safeCollisionBranches = Array.isArray(rawMeta.collisionBranches)
-      ? rawMeta.collisionBranches.slice(0, 8).map((b) => sanitizeInline(b, 64)).filter(Boolean)
-      : undefined;
-
-    const meta = {};
-    if (rawMeta.isSubagent) meta.isSubagent = true;
-    if (typeof rawMeta.parentTitle === 'string' && rawMeta.parentTitle) {
-      meta.parentTitle = sanitizeRemoteSafeText(rawMeta.parentTitle, homeDir, 100);
-    }
-    if (typeof rawMeta.toolName === 'string' && rawMeta.toolName) {
-      meta.toolName = sanitizeInline(rawMeta.toolName, 64);
-    }
-    if (Number.isInteger(rawMeta.stepIndex)) meta.stepIndex = rawMeta.stepIndex;
-    if (typeof rawMeta.waitingStepHash === 'string' && /^[0-9a-f]{16}$/i.test(rawMeta.waitingStepHash)) {
-      meta.waitingStepHash = rawMeta.waitingStepHash;
-    }
-    if (typeof rawMeta.interactionCase === 'string' && rawMeta.interactionCase) {
-      meta.interactionCase = sanitizeInline(rawMeta.interactionCase, 48);
-    }
-    if (Number.isInteger(rawMeta.questionCount) && rawMeta.questionCount > 0) {
-      meta.questionCount = rawMeta.questionCount;
-    }
-    if (typeof rawMeta.lockSource === 'string' && rawMeta.lockSource) {
-      meta.lockSource = sanitizeInline(rawMeta.lockSource, 48);
-    }
-    if (typeof rawMeta.alertType === 'string' && rawMeta.alertType) {
-      meta.alertType = sanitizeInline(rawMeta.alertType, 32);
-    }
-    if (typeof rawMeta.bgKind === 'string' && rawMeta.bgKind) {
-      meta.bgKind = sanitizeInline(rawMeta.bgKind, 32);
-    }
-    if (Number.isFinite(Number(rawMeta.stallDurationMs)) && Number(rawMeta.stallDurationMs) > 0) {
-      meta.stallDurationMs = Math.floor(Number(rawMeta.stallDurationMs));
-    }
-    if (typeof rawMeta.childCid === 'string' && SAFE_CID_RE.test(rawMeta.childCid)) {
-      meta.childCid = rawMeta.childCid;
-    }
-    if (Number.isInteger(rawMeta.stepIdx) && rawMeta.stepIdx >= 0) {
-      meta.stepIdx = rawMeta.stepIdx;
-    }
-    if (safeCollisionBranches && safeCollisionBranches.length > 0) {
-      meta.collisionBranches = safeCollisionBranches;
-    }
-    if (safeCollisionFiles && safeCollisionFiles.length > 0) {
-      meta.collisionFiles = safeCollisionFiles;
-    }
-    if (Number.isInteger(rawMeta.collisionPairCount) && rawMeta.collisionPairCount > 0) {
-      meta.collisionPairCount = Math.min(999, rawMeta.collisionPairCount);
-    }
-    if (typeof rawMeta.collisionMode === 'string' && VALID_COLLISION_MODES.has(rawMeta.collisionMode)) {
-      meta.collisionMode = rawMeta.collisionMode;
-    }
-    if (typeof rawMeta.proposalKind === 'string' && rawMeta.proposalKind) {
-      meta.proposalKind = sanitizeInline(rawMeta.proposalKind, 32);
-    }
-    if (typeof rawMeta.reviewerModel === 'string' && rawMeta.reviewerModel) {
-      meta.reviewerModel = sanitizeInline(rawMeta.reviewerModel, 32);
-    }
-    if (rawMeta.quotaBlocked) meta.quotaBlocked = true;
-    if (typeof rawMeta.verdict === 'string' && rawMeta.verdict) {
-      meta.verdict = sanitizeInline(rawMeta.verdict, 16);
-    }
-    if (typeof rawMeta.projectId === 'string' && rawMeta.projectId) {
-      meta.projectId = sanitizeInline(rawMeta.projectId, 128);
-    }
-
-    let safeSummary = sanitizeRemoteSafeText(raw.summary || '', homeDir, 180);
-    if (raw.kind === 'swarm_alert' && rawMeta.alertType === 'collision' && safeCollisionFiles && safeCollisionBranches) {
-      const shown = safeCollisionFiles.slice(0, 4);
-      const more = safeCollisionFiles.length > 4 ? ` +${safeCollisionFiles.length - 4}` : '';
-      safeSummary = sanitizeRemoteSafeText(
-        `${formatCollisionBranchesSummary(safeCollisionBranches)} overlap on ${shown.join(', ')}${more}`,
-        homeDir,
-        180
-      );
-    }
-
-    items.push({
-      schema: INBOX_SCHEMA_VERSION,
-      id: sanitizeInline(raw.id || '', 160),
-      kind: raw.kind,
-      priority: Number(raw.priority || 0),
-      cid: typeof raw.cid === 'string' && SAFE_CID_RE.test(raw.cid) ? raw.cid : '',
-      parentCid: typeof raw.parentCid === 'string' && SAFE_CID_RE.test(raw.parentCid) ? raw.parentCid : '',
-      title: sanitizeRemoteSafeText(raw.title || '', homeDir, 120),
-      project: sanitizeInline(raw.project || '', 80),
-      repoRoot: formatRemoteSafePath(raw.repoRoot || '', homeDir),
-      worktreePath: formatRemoteSafePath(raw.worktreePath || '', homeDir),
-      branch: sanitizeInline(raw.branch || '', 96),
-      summary: safeSummary,
-      receiptSummary,
-      updatedAt: Number(raw.updatedAt || 0),
-      actions: safeActions,
-      meta,
-    });
-  }
-
-  const rawCounts = inbox.counts && typeof inbox.counts === 'object' ? inbox.counts : {};
-  return {
-    ok: true,
-    schema: INBOX_SCHEMA_VERSION,
-    generatedAt: Number(inbox.generatedAt || Date.now()),
-    gitScannedAt: Number(inbox.gitScannedAt || inbox.generatedAt || Date.now()),
-    counts: {
-      total: items.length,
-      lock: Number(rawCounts.lock || 0),
-      approval: Number(rawCounts.approval || 0),
-      question: Number(rawCounts.question || 0),
-      swarm_alert: Number(rawCounts.swarm_alert || 0),
-      review: Number(rawCounts.review || 0),
-      landable: Number(rawCounts.landable || 0),
-      blocking: Number(rawCounts.blocking || 0),
-    },
-    items,
+    ok: true, schema: INBOX_SCHEMA_VERSION, generatedAt: now, gitScannedAt: gitScan.scannedAt || now,
+    gitFromCache: Boolean(gitScan.fromCache), counts, items: merged,
   };
 }

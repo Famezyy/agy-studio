@@ -2,13 +2,7 @@
  * 5. CDP Target Discovery, Host Verification & Session Attachment
  */
 import crypto from 'node:crypto';
-import {
-  UUID_RE,
-  attachedTargets,
-  runtimeState,
-  skippedNonHostTargets,
-  targetThemeModes
-} from './env.mjs';
+import { UUID_RE, attachedTargets, runtimeState, skippedNonHostTargets, targetThemeModes } from './env.mjs';
 import { parseConversationMetrics } from './metrics-db.mjs';
 import { dispatchRpc } from './rpc/dispatch.mjs';
 import { buildRuntimeScript, getActiveConfig, getBundleHash, getCachedBootPayload } from './prefs-bundle.mjs';
@@ -31,18 +25,14 @@ export function isAllowedOrigin(rawUrl) {
   try {
     const u = new URL(s);
     return (u.protocol === 'http:' || u.protocol === 'https:') && (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function getOriginKey(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ''));
     return `${u.protocol}//${u.host}`;
-  } catch {
-    return String(rawUrl || '');
-  }
+  } catch { return String(rawUrl || ''); }
 }
 
 export async function fetchTargets(port) {
@@ -51,9 +41,7 @@ export async function fetchTargets(port) {
     if (!res.ok) return { ok: false, targets: [] };
     const list = await res.json();
     return { ok: true, targets: Array.isArray(list) ? list : [] };
-  } catch {
-    return { ok: false, targets: [] };
-  }
+  } catch { return { ok: false, targets: [] }; }
 }
 
 export async function isAntigravityFallbackPort(port) {
@@ -64,9 +52,7 @@ export async function isAntigravityFallbackPort(port) {
     const ua = String(info?.['User-Agent'] || '');
     const browser = String(info?.Browser || '');
     return /\bAntigravity\b|\bElectron\//i.test(`${ua} ${browser}`);
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export const HOST_IDENTITY_PROBE_EXPR = `(function () {
@@ -98,9 +84,7 @@ export const HOST_IDENTITY_PROBE_EXPR = `(function () {
 })()`;
 
 function resolveParentHostTheme(page) {
-  if (page.parentId && targetThemeModes.has(page.parentId)) {
-    return targetThemeModes.get(page.parentId);
-  }
+  if (page.parentId && targetThemeModes.has(page.parentId)) return targetThemeModes.get(page.parentId);
   for (const [, mode] of targetThemeModes.entries()) {
     if (mode === 'dark' || mode === 'light') return mode;
   }
@@ -136,11 +120,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
   if (!wsUrl) return;
 
   let ws;
-  try {
-    ws = new WebSocketCtor(wsUrl);
-  } catch {
-    return;
-  }
+  try { ws = new WebSocketCtor(wsUrl); } catch { return; }
 
   let nextId = 1;
   let closed = false;
@@ -175,9 +155,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         resolve: (v) => (clearTimeout(timer), resolve(v)),
         reject: (e) => (clearTimeout(timer), reject(e))
       });
-      try {
-        ws.send(JSON.stringify({ id, method, params }));
-      } catch (err) {
+      try { ws.send(JSON.stringify({ id, method, params })); } catch (err) {
         pending.delete(id);
         clearTimeout(timer);
         reject(err);
@@ -196,9 +174,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (entry.type !== 'page') return;
     if (hostSessionGen <= 0 || lastClosedSessionGen === hostSessionGen) return;
     lastClosedSessionGen = hostSessionGen;
-    try {
-      runtimeState.onHostTargetClosed?.(entry);
-    } catch {}
+    try { runtimeState.onHostTargetClosed?.(entry); } catch {}
   };
 
   const entry = {
@@ -240,9 +216,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     },
     isAuthorizedBindingCaller(executionContextId) {
       if (!entry.hostConfirmed) return false;
-      if (entry.trustedContextId !== null) {
-        return executionContextId === entry.trustedContextId;
-      }
+      if (entry.trustedContextId !== null) return executionContextId === entry.trustedContextId;
       if (typeof executionContextId === 'number' && entry.contextMeta.size > 0) {
         const meta = entry.contextMeta.get(executionContextId);
         if (!meta || !meta.isDefault) return false;
@@ -302,10 +276,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
     if (!force && payload.sig && payload.sig === entry.lastMetricsSig) return;
     entry.lastMetricsSig = payload.sig || '';
-    await evalInHostContext(
-      `window.__agyStudio?.renderMetrics(${JSON.stringify(payload)})`,
-      false
-    ).catch(() => {});
+    await evalInHostContext(`window.__agyStudio?.renderMetrics(${JSON.stringify(payload)})`, false).catch(() => {});
   };
 
   entry.syncMetricsForSession = async (force = false) => {
@@ -412,9 +383,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
       targetThemeModes.set(page.id, resolvedMode);
     }
     if (page.type === 'page' && entry.hostConfirmed) {
-      try {
-        runtimeState.onHostTargetInjected?.(entry);
-      } catch {}
+      try { runtimeState.onHostTargetInjected?.(entry); } catch {}
     }
     return true;
   };
@@ -427,9 +396,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
       entry.injectFailBundleHash = '';
       entry.nextInjectRetryAt = 0;
     }
-    if (!force && entry.nextInjectRetryAt && nowFn() < entry.nextInjectRetryAt) {
-      return;
-    }
+    if (!force && entry.nextInjectRetryAt && nowFn() < entry.nextInjectRetryAt) return;
     if (force || entry.injectedBundleHash !== targetBundleHash) {
       await entry.injectNow();
       return;
@@ -470,15 +437,19 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
   };
 
+  const rotateRpcCredentials = () => {
+    entry.rpcToken = page.type === 'page' ? crypto.randomBytes(24).toString('hex') : '';
+    entry.rpcSessionId = page.type === 'page' ? crypto.randomBytes(12).toString('hex') : '';
+  };
+
+  const skipNonHost = (url) => {
+    skippedNonHostTargets.set(page.id, { origin: getOriginKey(url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
+    try { ws.close(); } catch {}
+  };
+
   entry.reverifyAfterNavigation = async (gen, attempt = 0) => {
     if (closed || gen !== entry.navGen) return;
-    if (!isAllowedOrigin(entry.url)) {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
-      try {
-        ws.close();
-      } catch {}
-      return;
-    }
+    if (!isAllowedOrigin(entry.url)) return skipNonHost(entry.url);
     const candidateCtxId = (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) || null;
     const probeKind = await probeHostKind(candidateCtxId);
     if (closed || gen !== entry.navGen) return;
@@ -497,19 +468,12 @@ export async function attachTarget(page, endpoint, opts = {}) {
       reverifyTimer.unref?.();
       return;
     }
-    if (probeKind !== 'host' && probeKind !== 'swarm') {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(entry.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
-      try {
-        ws.close();
-      } catch {}
-      return;
-    }
+    if (probeKind !== 'host' && probeKind !== 'swarm') return skipNonHost(entry.url);
     markHostConfirmed(
       (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null
     );
     if (readOnly) return;
-    entry.rpcToken = page.type === 'page' ? crypto.randomBytes(24).toString('hex') : '';
-    entry.rpcSessionId = page.type === 'page' ? crypto.randomBytes(12).toString('hex') : '';
+    rotateRpcCredentials();
     await bindHostBindings();
     await entry.injectNow();
     await entry.syncMetricsForSession(true);
@@ -517,11 +481,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
 
   ws.addEventListener('message', (ev) => {
     let msg;
-    try {
-      msg = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.id) {
       const p = pending.get(msg.id);
       if (p) {
@@ -599,11 +559,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         }
       } else if (name === '__agProjectRpc' && payload) {
         let parsedEnv = null;
-        try {
-          parsedEnv = JSON.parse(String(payload));
-        } catch {
-          return;
-        }
+        try { parsedEnv = JSON.parse(String(payload)); } catch { return; }
         if (!entry.rpcToken || !parsedEnv || parsedEnv.token !== entry.rpcToken) {
           if (parsedEnv?.reqId) {
             evalInHostContext(
@@ -629,11 +585,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
           .catch(() => {});
       } else if (name === '__agRemoteTapEvent' && payload) {
         let parsed = null;
-        try {
-          parsed = JSON.parse(String(payload));
-        } catch {
-          return;
-        }
+        try { parsed = JSON.parse(String(payload)); } catch { return; }
         if (
           !entry.rpcToken ||
           !parsed ||
@@ -644,9 +596,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         ) {
           return;
         }
-        try {
-          runtimeState.onRemoteTapEvent?.(parsed, entry);
-        } catch {}
+        try { runtimeState.onRemoteTapEvent?.(parsed, entry); } catch {}
       }
     }
   });
@@ -690,13 +640,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
       return;
     }
 
-    if (probeKind !== 'host' && probeKind !== 'swarm') {
-      skippedNonHostTargets.set(page.id, { origin: getOriginKey(page.url), expiresAt: nowFn() + NON_HOST_SKIP_TTL_MS });
-      try {
-        ws.close();
-      } catch {}
-      return;
-    }
+    if (probeKind !== 'host' && probeKind !== 'swarm') return skipNonHost(page.url);
 
     markHostConfirmed(
       (entry.mainFrameId && entry.defaultContextByFrame.get(entry.mainFrameId)) ?? candidateCtxId ?? null
@@ -705,8 +649,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
 
     if (readOnly) return;
 
-    entry.rpcToken = page.type === 'page' ? crypto.randomBytes(24).toString('hex') : '';
-    entry.rpcSessionId = page.type === 'page' ? crypto.randomBytes(12).toString('hex') : '';
+    rotateRpcCredentials();
 
     await bindHostBindings();
 

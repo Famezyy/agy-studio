@@ -6,11 +6,7 @@
 import { setBounded } from '../env.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import {
-  getDatabaseSync,
-  inspectSqliteFiles,
-  withReadOnlyDb,
-} from '../../shared/sqlite.mjs';
+import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { parseProtoFields } from '../../shared/proto-wire.mjs';
 import { extractToolCallFromStep } from '../../shared/auto-compact-core.mjs';
 
@@ -22,12 +18,7 @@ const MAX_BATCH = 40;
 const MAX_CACHE = 64;
 const STEP_INVOKE_SUBAGENT = 127;
 const SUBAGENT_TOOLS = new Set(['invoke_subagent', 'swarm_wait', 'run_workflow']);
-const KIND_RANK = Object.freeze({
-  'bg-wait': 0,
-  timer: 1,
-  command: 2,
-  subagent: 3,
-});
+const KIND_RANK = Object.freeze({ 'bg-wait': 0, timer: 1, command: 2, subagent: 3 });
 
 const cache = new Map();
 
@@ -57,9 +48,7 @@ export function extractStepTimestamps(metadataBuf) {
       startedAtMs: createdAtMs || updatedAtMs || 0,
       updatedAtMs: Math.max(createdAtMs, updatedAtMs),
     };
-  } catch {
-    return { startedAtMs: 0, updatedAtMs: 0 };
-  }
+  } catch { return { startedAtMs: 0, updatedAtMs: 0 }; }
 }
 
 function cleanSingleLine(str) {
@@ -137,15 +126,11 @@ export function inspectConversationBgState(
 
   const dbPath = path.join(conversationsDir, `${cid}.db`);
   const meta = inspectSqliteFiles(dbPath);
-  if (!meta) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
-  }
+  if (!meta) return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
 
   const cacheKey = `${conversationsDir}:${cid}`;
   const hit = cache.get(cacheKey);
-  if (hit && hit.stamp === meta.stamp) {
-    return hit.result;
-  }
+  if (hit && hit.stamp === meta.stamp) return hit.result;
 
   try {
     const rows = withReadOnlyDb(
@@ -184,11 +169,8 @@ export function inspectConversationBgState(
 
       if (stepType === STEP_INVOKE_SUBAGENT || SUBAGENT_TOOLS.has(toolName)) {
         candidate = {
-          kind: 'subagent',
-          detail: formatSubagentDetail(argsObj, toolName),
-          toolName: toolName || 'invoke_subagent',
-          stepIdx,
-          notificationTimeoutSec: 0,
+          kind: 'subagent', detail: formatSubagentDetail(argsObj, toolName),
+          toolName: toolName || 'invoke_subagent', stepIdx, notificationTimeoutSec: 0,
           isDaemon: false,
         };
       } else if (toolName === 'run_command') {
@@ -198,35 +180,23 @@ export function inspectConversationBgState(
         const rawDaemon = getCaseInsensitiveArg(argsObj, 'isdaemon');
         const isDaemon = rawDaemon === true || String(rawDaemon || '').toLowerCase() === 'true';
         candidate = {
-          kind: 'command',
-          detail: redactCommandPreview(cmd),
-          toolName: 'run_command',
-          stepIdx,
-          notificationTimeoutSec,
-          isDaemon,
+          kind: 'command', detail: redactCommandPreview(cmd), toolName: 'run_command',
+          stepIdx, notificationTimeoutSec, isDaemon,
         };
       } else if (toolName === 'schedule') {
         candidate = {
-          kind: 'timer',
-          detail: formatScheduleDetail(argsObj),
-          toolName: 'schedule',
-          stepIdx,
-          notificationTimeoutSec: 0,
-          isDaemon: false,
+          kind: 'timer', detail: formatScheduleDetail(argsObj), toolName: 'schedule',
+          stepIdx, notificationTimeoutSec: 0, isDaemon: false,
         };
       }
 
       if (!candidate) continue;
       matchedCount += 1;
       tasks.push({
-        stepIdx: candidate.stepIdx,
-        kind: candidate.kind,
-        toolName: candidate.toolName,
+        stepIdx: candidate.stepIdx, kind: candidate.kind, toolName: candidate.toolName,
         detail: candidate.detail,
-        notificationTimeoutSec: candidate.notificationTimeoutSec,
-        isDaemon: candidate.isDaemon,
-        ...(startedAtMs > 0 ? { startedAtMs } : {}),
-        ...(updatedAtMs > 0 ? { updatedAtMs } : {}),
+        notificationTimeoutSec: candidate.notificationTimeoutSec, isDaemon: candidate.isDaemon,
+        ...(startedAtMs > 0 ? { startedAtMs } : {}), ...(updatedAtMs > 0 ? { updatedAtMs } : {}),
       });
       if (
         !best ||
@@ -241,22 +211,12 @@ export function inspectConversationBgState(
 
     const result = best
       ? {
-          kind: best.kind,
-          detail: best.detail,
-          toolName: best.toolName,
-          stepIdx: best.stepIdx,
-          count: matchedCount,
-          tasks,
-          ...(best.notificationTimeoutSec > 0 ? { notificationTimeoutSec: best.notificationTimeoutSec } : {}),
-          ...(best.isDaemon ? { isDaemon: true } : {}),
-        }
-      : {
-          kind: 'bg-wait',
-          detail: '',
-          toolName: '',
-          count: rows.length,
-          tasks: [],
-        };
+        kind: best.kind, detail: best.detail, toolName: best.toolName, stepIdx: best.stepIdx,
+        count: matchedCount, tasks,
+        ...(best.notificationTimeoutSec > 0 ? { notificationTimeoutSec: best.notificationTimeoutSec } : {}),
+        ...(best.isDaemon ? { isDaemon: true } : {}),
+      }
+      : { kind: 'bg-wait', detail: '', toolName: '', count: rows.length, tasks: [] };
 
     setBounded(cache, cacheKey, { stamp: meta.stamp, result }, MAX_CACHE);
     return result;

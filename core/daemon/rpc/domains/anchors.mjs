@@ -1,10 +1,6 @@
-import { defineServiceRpc } from '../registry.mjs';
+import { defineLazyService } from '../registry.mjs';
 
-async function handleAction(action, payload) {
-  const { handleAnchorsRpc } = await import('../../services/memory-rules-service.mjs');
-  return handleAnchorsRpc(action, payload);
-}
-
-for (const name of ['anchors.status.get', 'anchors.handoff.create', 'anchors.plugin.sync']) {
-  defineServiceRpc(name, handleAction);
-}
+defineLazyService(
+  ['anchors.status.get', 'anchors.handoff.create', 'anchors.plugin.sync'],
+  () => import('../../services/memory-rules-service.mjs'), 'handleAnchorsRpc'
+);

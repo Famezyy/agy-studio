@@ -1,7 +1,7 @@
 /**
  * Core Daemon Environment, Paths, Atomic File I/O & Endpoint Discovery
  */
-import crypto from 'node:crypto';
+import { readJsonFile, renameWithWinRetry as renameAtomic, writeAtomicUtf8 as writeAtomic } from '../shared/fs-atomic.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,36 +95,28 @@ export const skippedNonHostTargets = new Map();
 export const targetThemeModes = new Map();
 export const fallbackBackoffUntil = new Map();
 export const runtimeState = {
-  activeRelaunchPromise: null,
-  wakeMacBootstrap: null,
-  shuttingDown: false,
-  lastReachablePort: 0,
-  syncFn: null
+  activeRelaunchPromise: null, wakeMacBootstrap: null, shuttingDown: false,
+  lastReachablePort: 0, syncFn: null,
 };
 
 export function statSig(p) {
   try {
     const st = fs.statSync(p, { throwIfNoEntry: false });
     return st ? `${st.size}:${Math.floor(st.mtimeMs)}` : 'missing';
-  } catch {
-    return 'missing';
-  }
+  } catch { return 'missing'; }
 }
 
 export function readTextOrEmpty(p) {
-  try {
-    return fs.readFileSync(p, 'utf8');
-  } catch {
-    return '';
-  }
+  try { return fs.readFileSync(p, 'utf8'); } catch { return ''; }
 }
 
 export function readJsonOrFallback(p, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return fallback;
-  }
+  return readJsonFile(p, fallback, fs, true);
+}
+
+export function resolveNow(opts = {}) {
+  if (typeof opts?.now === 'function') return opts.now();
+  return Number(opts?.now) > 0 ? Number(opts.now) : Date.now();
 }
 
 export function setBounded(map, key, val, max = 128) {
@@ -141,9 +133,7 @@ export function resolveAtomicWriteTarget(filePath) {
   try {
     const lst = fs.lstatSync(filePath);
     if (lst.isSymbolicLink()) {
-      try {
-        return fs.realpathSync(filePath);
-      } catch {
+      try { return fs.realpathSync(filePath); } catch {
         return path.resolve(path.dirname(filePath), fs.readlinkSync(filePath));
       }
     }
@@ -151,35 +141,10 @@ export function resolveAtomicWriteTarget(filePath) {
   return filePath;
 }
 
-const WIN_RETRY_SLEEP_BUF =
-  typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
-
 export function renameWithWinRetry(
-  src,
-  dst,
-  { platform = process.platform, maxAttempts = 10, backoffMs = 20, renameFn = fs.renameSync } = {}
+  src, dst, { platform = process.platform, maxAttempts = 10, backoffMs = 20, renameFn = fs.renameSync } = {}
 ) {
-  if (platform !== 'win32') {
-    renameFn(src, dst);
-    return;
-  }
-  const attempts = Math.max(1, Number(maxAttempts) || 1);
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      renameFn(src, dst);
-      return;
-    } catch (err) {
-      const code = err?.code;
-      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
-      if (!retryable || i === attempts - 1) throw err;
-      if (WIN_RETRY_SLEEP_BUF) {
-        try {
-          const delayMs = Math.min(200, Math.round(backoffMs * Math.pow(1.6, i)));
-          Atomics.wait(WIN_RETRY_SLEEP_BUF, 0, 0, delayMs);
-        } catch {}
-      }
-    }
-  }
+  renameAtomic(src, dst, { platform, maxAttempts, backoffMs, renameFn, backoffFactor: 1.6 });
 }
 
 /**
@@ -191,11 +156,7 @@ export function copyPathRecursiveSync(src, dst, { force = true, filter = null, f
     ((p) => path.resolve(p));
   const normCmp = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const safeReal = (p) => {
-    try {
-      return realpathNative(p);
-    } catch {
-      return path.resolve(p);
-    }
+    try { return realpathNative(p); } catch { return path.resolve(p); }
   };
   const resolveWithExistingAncestor = (p) => {
     const abs = path.resolve(p);
@@ -203,9 +164,7 @@ export function copyPathRecursiveSync(src, dst, { force = true, filter = null, f
     const tail = [];
     let cur = abs;
     while (cur) {
-      if (fsImpl.existsSync?.(cur)) {
-        return path.join(safeReal(cur), ...tail);
-      }
+      if (fsImpl.existsSync?.(cur)) return path.join(safeReal(cur), ...tail);
       const parent = path.dirname(cur);
       if (parent === cur) break;
       tail.unshift(path.basename(cur));
@@ -226,9 +185,7 @@ export function copyPathRecursiveSync(src, dst, { force = true, filter = null, f
     if (!force && fsImpl.existsSync?.(dstFile)) return;
     fsImpl.mkdirSync(path.dirname(dstFile), { recursive: true });
     const flags = force ? 0 : (fs.constants?.COPYFILE_EXCL ?? 1);
-    try {
-      fsImpl.copyFileSync(srcFile, dstFile, flags);
-    } catch (err) {
+    try { fsImpl.copyFileSync(srcFile, dstFile, flags); } catch (err) {
       if (!force && err?.code === 'EEXIST') return;
       throw err;
     }
@@ -247,9 +204,7 @@ export function copyPathRecursiveSync(src, dst, { force = true, filter = null, f
         if (!name) continue;
         copyNode(path.join(srcDir, name), path.join(dstDir, name), visitedDirs);
       }
-    } finally {
-      visitedDirs.delete(dirKey);
-    }
+    } finally { visitedDirs.delete(dirKey); }
   };
 
   const copyNode = (curSrc, curDst, visitedDirs) => {
@@ -265,9 +220,7 @@ export function copyPathRecursiveSync(src, dst, { force = true, filter = null, f
           const linkTarget = fsImpl.readlinkSync(curSrc);
           let winSymType;
           if (process.platform === 'win32') {
-            try {
-              if (fsImpl.statSync(curSrc).isDirectory()) winSymType = 'dir';
-            } catch {}
+            try { if (fsImpl.statSync(curSrc).isDirectory()) winSymType = 'dir'; } catch {}
           }
           if (force) {
             try {
@@ -314,35 +267,24 @@ export function isDirectEntryExecution(
     const resolvePath = resolveFn || (platform === 'win32' ? path.win32.resolve : path.resolve);
     const norm = (p) => (platform === 'win32' ? String(p).toLowerCase() : String(p));
     const canonical = (p) => {
-      try {
-        return norm(realpathNative(p));
-      } catch {
-        return norm(resolvePath(p));
-      }
+      try { return norm(realpathNative(p)); } catch { return norm(resolvePath(p)); }
     };
     let metaPath = String(importMetaUrl);
     if (metaPath.startsWith('file:')) {
       const raw = fileURLToPath(metaPath);
       metaPath =
-        platform === 'win32' && /^\/[A-Za-z]:\//.test(raw)
-          ? raw.slice(1).replace(/\//g, '\\')
-          : raw;
+        platform === 'win32' && /^\/[A-Za-z]:\//.test(raw) ? raw.slice(1).replace(/\//g, '\\') : raw;
     }
     return canonical(metaPath) === canonical(resolvePath(argv1));
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 let logTeeInstalled = false;
 
 /** Tee console output to STATE_DIR/daemon.log on Windows (conhost --headless sets stdout.isTTY=true). */
 export function installWinHeadlessLogTee({
-  platform = process.platform,
-  logFile = DAEMON_LOG_FILE,
-  maxBytes = 512 * 1024,
-  targetConsole = console,
-  force = false,
+  platform = process.platform, logFile = DAEMON_LOG_FILE, maxBytes = 512 * 1024,
+  targetConsole = console, force = false,
 } = {}) {
   const useGlobal = targetConsole === console;
   if ((!force && useGlobal && logTeeInstalled) || platform !== 'win32') return false;
@@ -353,9 +295,7 @@ export function installWinHeadlessLogTee({
       const st = fs.statSync(logFile);
       if (st.size > maxBytes) {
         const prev = `${logFile}.prev`;
-        try {
-          fs.rmSync(prev, { force: true });
-        } catch {}
+        try { fs.rmSync(prev, { force: true }); } catch {}
         renameWithWinRetry(logFile, prev, { platform });
       }
     }
@@ -370,11 +310,7 @@ export function installWinHeadlessLogTee({
     } catch {}
   };
 
-  for (const [method, level] of [
-    ['log', 'INFO'],
-    ['warn', 'WARN'],
-    ['error', 'ERROR'],
-  ]) {
+  for (const [method, level] of [ ['log', 'INFO'], ['warn', 'WARN'], ['error', 'ERROR'] ]) {
     const orig = typeof targetConsole[method] === 'function' ? targetConsole[method].bind(targetConsole) : () => {};
     targetConsole[method] = (...args) => {
       appendLine(level, args);
@@ -385,37 +321,18 @@ export function installWinHeadlessLogTee({
 }
 
 export function writeAtomicUtf8(filePath, content) {
-  const target = resolveAtomicWriteTarget(filePath);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  let prevMode = null;
-  try {
-    const st = fs.statSync(target, { throwIfNoEntry: false });
-    if (st && st.isFile()) prevMode = st.mode & 0o777;
-  } catch {}
-  const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, content, prevMode !== null ? { encoding: 'utf8', mode: prevMode } : 'utf8');
-    if (prevMode !== null) {
-      try {
-        fs.chmodSync(tmp, prevMode);
-      } catch {}
-    }
-    renameWithWinRetry(tmp, target);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
-  }
+  writeAtomic(resolveAtomicWriteTarget(filePath), content, { preserveMode: true, rename: renameWithWinRetry });
+}
+
+export function writeJsonAtomic(filePath, value) {
+  writeAtomicUtf8(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 export function isWsl() {
   if (process.platform !== 'linux') return false;
   try {
     return /microsoft|wsl/i.test(os.release()) || fs.existsSync('/proc/sys/fs/binfmt_misc/WSLInterop');
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function isUncPath(p) {
@@ -450,10 +367,8 @@ export function discoverEndpoints() {
           if (fs.existsSync(path.dirname(winPort))) {
             const winConv = path.join(usersDir, u, '.gemini', 'antigravity', 'conversations');
             endpoints.push({
-              channel: `wsl:${u}`,
-              portFile: winPort,
-              fallbackPort: 9222,
-              conversationsDir: fs.existsSync(winConv) ? winConv : defaultConvDir
+              channel: `wsl:${u}`, portFile: winPort, fallbackPort: 9222,
+              conversationsDir: fs.existsSync(winConv) ? winConv : defaultConvDir,
             });
           }
         }
@@ -469,7 +384,5 @@ export function readPort(portFile) {
     const first = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)[0];
     const p = parseInt(first, 10);
     return p > 0 && p < 65536 ? p : 0;
-  } catch {
-    return 0;
-  }
+  } catch { return 0; }
 }

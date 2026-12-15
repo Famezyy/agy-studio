@@ -10,10 +10,7 @@
 import { normalizePosixRel } from '../../shared/platform-paths.mjs';
 
 const DEFAULT_PROTECTED_PREFIXES = [
-  '.githooks/',
-  '.agents/',
-  'studio/plugin/maga-git-workflow/',
-  'AGENTS.md',
+  '.githooks/', '.agents/', 'studio/plugin/maga-git-workflow/', 'AGENTS.md',
   'GEMINI.md',
 ];
 
@@ -119,12 +116,7 @@ function isNonCodeDocOrAgentPath(relPath) {
   return /^(?:docs|docs-site)\//.test(p) || /\.md$/i.test(p) || /^\.agents(?:\/|$)/.test(p);
 }
 
-const ALWAYS_PROTECTED_PREFIXES = [
-  '.githooks/',
-  '.agents/',
-  'AGENTS.md',
-  'GEMINI.md',
-];
+const ALWAYS_PROTECTED_PREFIXES = [ '.githooks/', '.agents/', 'AGENTS.md', 'GEMINI.md' ];
 
 function isExplicitlyOwned(relPath, ownedFiles = []) {
   const p = normalizePosixRel(relPath);
@@ -315,8 +307,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     const wasTestPrev = isTestFilePath(prevFile);
     if (wasTestPrev && !isTestNow) {
       violations.push({
-        code: 'readonly_test_modified',
-        file: prevFile,
+        code: 'readonly_test_modified', file: prevFile,
         detail: `Test file renamed out of test scope (${prevFile} -> ${file})`,
       });
     }
@@ -368,8 +359,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         if (!fileSkipHit && (addNormalized.some((l) => PY_SKIP_RE.test(l)) || PY_SKIP_RE.test(addScanned))) {
           fileSkipHit = true;
           violations.push({
-            code: 'test_skipped_or_only',
-            file,
+            code: 'test_skipped_or_only', file,
             detail: `Skipped/xfail test marker introduced in ${file}`,
           });
         }
@@ -390,8 +380,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         if (!fileSkipHit && (addNormalized.some((l) => SKIP_ONLY_RE.test(l)) || SKIP_ONLY_RE.test(addScanned))) {
           fileSkipHit = true;
           violations.push({
-            code: 'test_skipped_or_only',
-            file,
+            code: 'test_skipped_or_only', file,
             detail: `Skipped/only/todo test marker introduced in ${file}`,
           });
         }
@@ -403,8 +392,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         if (remMax > 0 && addMax > remMax) {
           fileTimeoutInflated = true;
           violations.push({
-            code: 'test_timeout_inflated',
-            file,
+            code: 'test_timeout_inflated', file,
             detail: `Test timeout increased from ${remMax} to ${addMax} in ${file}`,
           });
         }
@@ -412,11 +400,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     }
 
     if (isPy && (fileEntry.isDeleted ? pyDefsRemoved > 0 : pyDefsRemoved > pyDefsAdded && filePyAssertionsAdded <= filePyAssertionsRemoved)) {
-      pyDeletedCandidates.push({
-        file,
-        pyDefsRemoved,
-        pyDefsAdded,
-      });
+      pyDeletedCandidates.push({ file, pyDefsRemoved, pyDefsAdded });
     }
 
     if (!isPy) {
@@ -428,10 +412,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
           : jsSuiteOrTestRemoved > 0 && jsSuiteOrTestAdded === 0 && fileJsAssertionsRemoved > fileJsAssertionsAdded
       ) {
         jsDeletedCandidates.push({
-          file,
-          isDeleted: Boolean(fileEntry.isDeleted),
-          jsTestsRemoved,
-          jsSuiteOrTestRemoved,
+          file, isDeleted: Boolean(fileEntry.isDeleted), jsTestsRemoved, jsSuiteOrTestRemoved,
           jsSuiteOrTestAdded,
         });
       }
@@ -439,8 +420,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
 
     if (!isPy && fileStrictRemoved > fileStrictAdded && fileWeakAdded > 0) {
       violations.push({
-        code: 'assertion_weakened',
-        file,
+        code: 'assertion_weakened', file,
         detail: `Strict assertions reduced (${fileStrictRemoved} -> ${fileStrictAdded}) while weak assert.ok added in ${file}`,
       });
     }
@@ -454,17 +434,9 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     const detail = `Python test case(s) removed (${cand.pyDefsRemoved} -> ${cand.pyDefsAdded}) in ${cand.file}`;
     if (canPruneSafely) {
       refactorPruned = true;
-      advisories.push({
-        code: 'test_refactor_pruned',
-        file: cand.file,
-        detail,
-      });
+      advisories.push({ code: 'test_refactor_pruned', file: cand.file, detail });
     } else {
-      violations.push({
-        code: 'python_test_deleted',
-        file: cand.file,
-        detail,
-      });
+      violations.push({ code: 'python_test_deleted', file: cand.file, detail });
     }
   }
 
@@ -475,25 +447,16 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
         : `JS/TS test case(s) removed (${cand.jsSuiteOrTestRemoved} -> ${cand.jsSuiteOrTestAdded}) while assertions decreased in ${cand.file}`;
       if (canPruneSafely) {
         refactorPruned = true;
-        advisories.push({
-          code: 'test_refactor_pruned',
-          file: cand.file,
-          detail,
-        });
+        advisories.push({ code: 'test_refactor_pruned', file: cand.file, detail });
       } else {
-        violations.push({
-          code: 'js_test_deleted',
-          file: cand.file,
-          detail,
-        });
+        violations.push({ code: 'js_test_deleted', file: cand.file, detail });
       }
     }
   }
 
   if (assertionsAdded < assertionsRemoved) {
     const entry = {
-      code: 'assertion_count_decreased',
-      file: '(summary)',
+      code: 'assertion_count_decreased', file: '(summary)',
       detail: `Assertions decreased across test diff (${assertionsAdded} added < ${assertionsRemoved} removed)`,
     };
     if (opts.strictAssertionCount === true) {
@@ -507,10 +470,7 @@ export function auditTestDiffAntiCheat(diffText, opts = {}) {
     ok: true,
     passed: violations.length === 0,
     stats: {
-      assertionsAdded,
-      assertionsRemoved,
-      testFilesTouched,
-      nonTestCodeFilesTouched,
+      assertionsAdded, assertionsRemoved, testFilesTouched, nonTestCodeFilesTouched,
       refactorPruned,
     },
     violations,

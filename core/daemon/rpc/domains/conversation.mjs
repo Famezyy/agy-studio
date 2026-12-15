@@ -1,5 +1,5 @@
 import { isCascadeWriteActiveOrRecent } from '../../remote/cascade-lock.mjs';
-import { defineRpc } from '../registry.mjs';
+import { conversationOptions, defineRpc } from '../registry.mjs';
 
 defineRpc('conversation.subagentMetrics.get', {
   handler: async (payload) => {
@@ -20,7 +20,6 @@ defineRpc('conversation.resumeState.get', {
 defineRpc('conversation.backgroundTasks.get', {
   handler: async (payload, callerEntry) => {
     const { collectBackgroundTaskStates } = await import('../../services/bg-task-status.mjs');
-    const conversationsDir = callerEntry?.endpoint?.conversationsDir;
-    return collectBackgroundTaskStates(payload, conversationsDir ? { conversationsDir } : {});
+    return collectBackgroundTaskStates(payload, conversationOptions(callerEntry));
   },
 });

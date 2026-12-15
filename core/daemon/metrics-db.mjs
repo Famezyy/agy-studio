@@ -3,11 +3,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  DB_FILE_RE,
-  UUID_RE,
-  setBounded
-} from './env.mjs';
+import { DB_FILE_RE, UUID_RE, setBounded } from './env.mjs';
 import { getActiveConfig } from './prefs-bundle.mjs';
 import { extractLatestStepPlanFromOpenDb } from './remote/disk-fallback.mjs';
 
@@ -41,9 +37,7 @@ function getDbStatByPath(dbPath) {
       mtimeMs: Math.max(st.mtimeMs, wst ? wst.mtimeMs : 0),
       sig: `${st.size}:${Math.floor(st.mtimeMs)}|${walSig}`
     };
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function parseGenMetadataRow(r) {
@@ -71,17 +65,8 @@ function parseGenMetadataRow(r) {
   const stream = (streamMap.get(1) || 0) + (streamMap.get(2) || 0) / 1e9;
 
   return {
-    idx: r.idx,
-    inTok,
-    outTok,
-    cacheRead,
-    ctx: inTok + cacheRead,
-    maxCtx,
-    thinkTok,
-    respTok,
-    ttft,
-    stream,
-    totDur: ttft + stream
+    idx: r.idx, inTok, outTok, cacheRead, ctx: inTok + cacheRead, maxCtx, thinkTok,
+    respTok, ttft, stream, totDur: ttft + stream,
   };
 }
 
@@ -106,9 +91,7 @@ async function getDbStatByPathAsync(dbPath) {
       mtimeMs: Math.max(st.mtimeMs, wst ? wst.mtimeMs : 0),
       sig: `${st.size}:${Math.floor(st.mtimeMs)}|${walSig}`
     };
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function readTrajectoryMetaFromDb(dbPath) {
@@ -116,11 +99,7 @@ function readTrajectoryMetaFromDb(dbPath) {
     const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
     if (!row?.data) return { hasMeta: false, parentId: '', rootId: '' };
     const meta = parseProto(row.data);
-    return {
-      hasMeta: true,
-      parentId: readUtf8(meta.get(5)).trim(),
-      rootId: readUtf8(meta.get(6)).trim()
-    };
+    return { hasMeta: true, parentId: readUtf8(meta.get(5)).trim(), rootId: readUtf8(meta.get(6)).trim() };
   }, { timeoutMs: 20, tempCopyFallback: 'unc' });
 }
 
@@ -128,15 +107,9 @@ function getOrCreateDirState(conversationsDir) {
   let dirState = lineageCacheByDir.get(conversationsDir);
   if (!dirState) {
     dirState = {
-      observedMtimeMs: -1,
-      completedMtimeMs: -1,
-      revision: 0,
-      nextRetryAtMs: 0,
-      nodes: new Map(),
-      byParent: new Map(),
-      byRoot: new Map(),
-      inFlight: null,
-      rescanOpts: null
+      observedMtimeMs: -1, completedMtimeMs: -1, revision: 0, nextRetryAtMs: 0,
+      nodes: new Map(), byParent: new Map(), byRoot: new Map(), inFlight: null,
+      rescanOpts: null,
     };
     setBounded(lineageCacheByDir, conversationsDir, dirState, MAX_LINEAGE_DIRS);
   }
@@ -207,16 +180,12 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
           }
         }
       }
-      if (!force && startMtimeMs === dirState.completedMtimeMs && !hasDueRetries) {
-        return;
-      }
+      if (!force && startMtimeMs === dirState.completedMtimeMs && !hasDueRetries) return;
 
       dirState.observedMtimeMs = startMtimeMs;
 
       let entries;
-      try {
-        entries = await fs.promises.readdir(conversationsDir);
-      } catch {
+      try { entries = await fs.promises.readdir(conversationsDir); } catch {
         // Keep prior nodes/edges intact on transient directory read error
         return;
       }
@@ -265,13 +234,9 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
         try {
           const metaRes = readMetaFn(dbPath);
           const nextEntry = {
-            hasMeta: Boolean(metaRes?.hasMeta),
-            parentId: String(metaRes?.parentId || '').trim(),
-            rootId: String(metaRes?.rootId || '').trim(),
-            sig: info.sig,
-            failedOpen: false,
-            failedAtMs: 0,
-            retryAfterMs: 0
+            hasMeta: Boolean(metaRes?.hasMeta), parentId: String(metaRes?.parentId || '').trim(),
+            rootId: String(metaRes?.rootId || '').trim(), sig: info.sig, failedOpen: false,
+            failedAtMs: 0, retryAfterMs: 0,
           };
           if (!existing) nodesChanged = true;
           if (
@@ -289,13 +254,9 @@ export function scheduleLineageDirScan(conversationsDir, opts = {}) {
           const retryAfterMs = failNow + retryTtlMs;
           if (!existing) nodesChanged = true;
           nextNodes.set(uuid, {
-            hasMeta: Boolean(existing?.hasMeta),
-            parentId: existing?.parentId || '',
-            rootId: existing?.rootId || '',
-            sig: info.sig,
-            failedOpen: true,
-            failedAtMs: failNow,
-            retryAfterMs
+            hasMeta: Boolean(existing?.hasMeta), parentId: existing?.parentId || '',
+            rootId: existing?.rootId || '', sig: info.sig, failedOpen: true, failedAtMs: failNow,
+            retryAfterMs,
           });
           minNextRetryAtMs = minNextRetryAtMs === 0 ? retryAfterMs : Math.min(minNextRetryAtMs, retryAfterMs);
         }
@@ -353,10 +314,8 @@ export async function flushLineageScanForTest(conversationsDir, opts = {}) {
   }
   await scheduleLineageDirScan(conversationsDir, opts);
   return {
-    observedMtimeMs: dirState.observedMtimeMs,
-    completedMtimeMs: dirState.completedMtimeMs,
-    revision: dirState.revision,
-    nodeCount: dirState.nodes.size
+    observedMtimeMs: dirState.observedMtimeMs, completedMtimeMs: dirState.completedMtimeMs,
+    revision: dirState.revision, nodeCount: dirState.nodes.size,
   };
 }
 
@@ -364,11 +323,8 @@ export function getLineageStateForTest(conversationsDir) {
   const dirState = lineageCacheByDir.get(conversationsDir);
   if (!dirState) return null;
   return {
-    observedMtimeMs: dirState.observedMtimeMs,
-    completedMtimeMs: dirState.completedMtimeMs,
-    revision: dirState.revision,
-    nodeCount: dirState.nodes.size,
-    inFlight: Boolean(dirState.inFlight)
+    observedMtimeMs: dirState.observedMtimeMs, completedMtimeMs: dirState.completedMtimeMs,
+    revision: dirState.revision, nodeCount: dirState.nodes.size, inFlight: Boolean(dirState.inFlight),
   };
 }
 
@@ -402,9 +358,7 @@ function readSummaryParentEdges(conversationsDir, precomputedStat = undefined) {
     }, { timeoutMs: 30, tempCopyFallback: 'unc' });
     setBounded(summaryLineageCache, sumDbPath, { sig: info.sig, byParent }, 16);
     return byParent;
-  } catch {
-    return cached?.byParent || new Map();
-  }
+  } catch { return cached?.byParent || new Map(); }
 }
 
 function getMergedParentChildren(parentId, dirByParent, summaryEdges) {
@@ -480,9 +434,7 @@ function readChildMetrics(childId, conversationsDir) {
     }, { timeoutMs: 30, tempCopyFallback: 'unc' });
     setBounded(childScalarCache, dbPath, entry, 256);
     return entry;
-  } catch {
-    return cached || null;
-  }
+  } catch { return cached || null; }
 }
 
 function parseSummaryTimestampMs(raw) {
@@ -497,9 +449,7 @@ function parseSummaryTimestampMs(raw) {
 }
 
 function parseRawSummarySubagentMeta(rawSummary) {
-  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0) {
-    return { role: '', typeName: '' };
-  }
+  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0) return { role: '', typeName: '' };
   try {
     const top = parseProto(rawSummary);
     const metaRaw = top.get(17);
@@ -513,9 +463,7 @@ function parseRawSummarySubagentMeta(rawSummary) {
       if (role || typeName) return { role, typeName };
     }
     return { role: '', typeName: '' };
-  } catch {
-    return { role: '', typeName: '' };
-  }
+  } catch { return { role: '', typeName: '' }; }
 }
 
 function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat = undefined) {
@@ -562,9 +510,7 @@ function readSubagentSummaries(descendantIds, conversationsDir, precomputedStat 
         };
       });
     }, { timeoutMs: 30, tempCopyFallback: 'unc' });
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 export function parseConversationMetrics(cascadeId, conversationsDir) {
@@ -630,14 +576,8 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       metricsPayloadCache,
       dbPath,
       {
-        sig: compositeSig,
-        mainSig: statInfo.sig,
-        sumSig,
-        dirRev: dirState.revision,
-        limitKey,
-        descendantIds,
-        childSigs,
-        payload
+        sig: compositeSig, mainSig: statInfo.sig, sumSig, dirRev: dirState.revision,
+        limitKey, descendantIds, childSigs, payload,
       },
       64
     );
@@ -648,11 +588,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
       if (!rows.length) {
         let latestStepPlan = null;
-        try {
-          latestStepPlan = extractLatestStepPlanFromOpenDb(db);
-        } catch {
-          latestStepPlan = null;
-        }
+        try { latestStepPlan = extractLatestStepPlanFromOpenDb(db); } catch { latestStepPlan = null; }
         return { empty: true, latestStepPlan };
       }
       const userStat = db
@@ -677,22 +613,9 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       let latestStepPlan = null;
       try {
         latestStepPlan = extractLatestStepPlanFromOpenDb(db, { lastUserIdx });
-      } catch {
-        latestStepPlan = null;
-      }
+      } catch { latestStepPlan = null; }
       return { empty: false, rows, userStepsCount, rawTurnSteps, compactionCount, latestStepPlan };
     }, { timeoutMs: 150, tempCopyFallback: 'unc' });
-
-    if (dbRes.empty) {
-      const emptyPayload = {
-        cascadeId,
-        hasData: false,
-        sig: compositeSig,
-        ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
-      };
-      savePayloadCache(emptyPayload);
-      return emptyPayload;
-    }
 
     const valid = [];
     let totalIn = 0;
@@ -700,7 +623,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
     let totalOut = 0;
     let totalThink = 0;
     let totalResp = 0;
-    for (const r of dbRes.rows) {
+    for (const r of dbRes.rows ?? []) {
       const p = parseGenMetadataRow(r);
       totalIn += p.inTok;
       totalCache += p.cacheRead;
@@ -712,9 +635,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
 
     if (!valid.length) {
       const emptyPayload = {
-        cascadeId,
-        hasData: false,
-        sig: compositeSig,
+        cascadeId, hasData: false, sig: compositeSig,
         ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
       };
       savePayloadCache(emptyPayload);
@@ -753,9 +674,7 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
     const contextLimitTokens =
       activeConfig.contextLimitOverride > 0
         ? activeConfig.contextLimitOverride
-        : last.maxCtx > 0
-          ? last.maxCtx
-          : activeConfig.contextLimit || 256000;
+        : last.maxCtx > 0 ? last.maxCtx : activeConfig.contextLimit || 256000;
     const limitStr = formatContextCeiling(contextLimitTokens);
 
     const rawStreamTps = last.stream >= 0.5 ? last.outTok / last.stream : 0;
@@ -819,16 +738,9 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
         const cm = readChildMetrics(cid, conversationsDir);
         const sm = subSummaryMap.get(cid);
         return {
-          id: cid,
-          title: sm?.title || '',
-          role: sm?.role || '',
-          agentName: sm?.agentName || '',
-          status: sm?.status || '',
-          running: Boolean(sm?.running),
-          killed: Boolean(sm?.killed),
-          calls: cm?.calls || 0,
-          outTok: cm?.totalOut || 0,
-          lastModifiedMs: sm?.lastModifiedMs || 0
+          id: cid, title: sm?.title || '', role: sm?.role || '', agentName: sm?.agentName || '',
+          status: sm?.status || '', running: Boolean(sm?.running), killed: Boolean(sm?.killed),
+          calls: cm?.calls || 0, outTok: cm?.totalOut || 0, lastModifiedMs: sm?.lastModifiedMs || 0,
         };
       })
       .sort((a, b) => {
@@ -839,70 +751,26 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       })
       .slice(0, 32);
     const stats = {
-      ctx: last.ctx,
-      cached: last.cacheRead,
-      uncached: last.inTok,
-      limit: contextLimitTokens,
-      limitStr,
-      remain: remainCtx,
-      pct: ctxPct,
-      lastCacheRate: Number(lastCacheRate),
-      sessionCacheRate: Number(sessionCacheRate),
-      turns: dbRes.userStepsCount,
-      calls: valid.length,
-      compactions: dbRes.compactionCount || 0,
-      totalThink,
-      totalResp,
-      totalOut,
-      childCount,
-      childCalls,
-      children
+      ctx: last.ctx, cached: last.cacheRead, uncached: last.inTok, limit: contextLimitTokens,
+      limitStr, remain: remainCtx, pct: ctxPct, lastCacheRate: Number(lastCacheRate),
+      sessionCacheRate: Number(sessionCacheRate), turns: dbRes.userStepsCount,
+      calls: valid.length, compactions: dbRes.compactionCount || 0, totalThink,
+      totalResp, totalOut, childCount, childCalls, children,
     };
 
     const metrics = {
-      displayTps,
-      rawStreamTps,
-      e2eTps,
-      useStream,
-      ttft: last.ttft,
-      streamDur: last.stream,
-      totDur: last.totDur,
-      outTok: last.outTok,
-      ctx: last.ctx,
-      ctxLimit: contextLimitTokens,
-      ctxLimitStr: limitStr,
-      ctxRatioStr: `${fmtTok(last.ctx)} / ${limitStr}`,
-      ctxPct,
-      ctxClass,
-      remainCtx,
-      lastCacheRate: Number(lastCacheRate),
-      sessionCacheRate: Number(sessionCacheRate),
-      genIdx: last.idx + 1,
-      compactionCount: dbRes.compactionCount || 0,
-      turnSteps,
-      turnOut,
-      turnThink,
-      turnResp,
-      turnDur,
-      totalIn,
-      totalCache,
-      totalThink,
-      totalResp,
-      totalOut,
-      childCount,
-      childCalls,
-      childIn,
-      childCache,
-      childOut
+      displayTps, rawStreamTps, e2eTps, useStream, ttft: last.ttft, streamDur: last.stream,
+      totDur: last.totDur, outTok: last.outTok, ctx: last.ctx, ctxLimit: contextLimitTokens,
+      ctxLimitStr: limitStr, ctxRatioStr: `${fmtTok(last.ctx)} / ${limitStr}`,
+      ctxPct, ctxClass, remainCtx, lastCacheRate: Number(lastCacheRate),
+      sessionCacheRate: Number(sessionCacheRate), genIdx: last.idx + 1,
+      compactionCount: dbRes.compactionCount || 0, turnSteps, turnOut, turnThink,
+      turnResp, turnDur, totalIn, totalCache, totalThink, totalResp, totalOut,
+      childCount, childCalls, childIn, childCache, childOut,
     };
 
     const payload = {
-      cascadeId,
-      hasData: true,
-      sig: compositeSig,
-      inlineHtml,
-      tooltipHtml,
-      stats,
+      cascadeId, hasData: true, sig: compositeSig, inlineHtml, tooltipHtml, stats,
       metrics,
       ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
     };

@@ -7,27 +7,12 @@ import path from 'node:path';
 import { writeFileAtomicAsync } from '../shared/fs-atomic.mjs';
 import { withFileLock, withFileLockAsync } from '../shared/git-paths.mjs';
 import {
-  DEFAULT_STUDIO_PREFS,
-  UI_MODULE_KEYS,
-  sanitizeStudioPrefs,
-  sanitizeUiPrefsPatch,
+  DEFAULT_STUDIO_PREFS, UI_MODULE_KEYS, sanitizeStudioPrefs, sanitizeUiPrefsPatch,
 } from '../../studio/shared/prefs-schema.mjs';
 import {
-  CORE_BASE_CSS_FILE,
-  CORE_I18N_FILE,
-  CORE_RUNTIME_FILE,
-  DAEMON_OPTIONS_FILE,
-  PENDING_HOST_SEED_FILE,
-  PKG_FILE,
-  STATE_DIR,
-  STUDIO_PREFS_FILE,
-  USER_DIR,
-  argv,
-  discoverEndpoints,
-  readJsonOrFallback,
-  readTextOrEmpty,
-  statSig,
-  writeAtomicUtf8
+  CORE_BASE_CSS_FILE, CORE_I18N_FILE, CORE_RUNTIME_FILE, DAEMON_OPTIONS_FILE,
+  PENDING_HOST_SEED_FILE, PKG_FILE, STATE_DIR, STUDIO_PREFS_FILE, USER_DIR,
+  argv, discoverEndpoints, readJsonOrFallback, readTextOrEmpty, statSig, writeJsonAtomic,
 } from './env.mjs';
 
 let lastBundleFilesSig = '';
@@ -36,14 +21,8 @@ let cachedBootPayloadBase = null;
 let cachedBundleHash = '';
 let cachedVersion = '3.0.2';
 let activeConfig = {
-  enabled: true,
-  paused: false,
-  safeModeActive: false,
-  autoRelaunch: true,
-  contextLimit: 256000,
-  contextLimitOverride: 0,
-  modules: {},
-  endpoints: []
+  enabled: true, paused: false, safeModeActive: false, autoRelaunch: true,
+  contextLimit: 256000, contextLimitOverride: 0, modules: {}, endpoints: [],
 };
 
 export function getActiveConfig() {
@@ -110,10 +89,8 @@ function runtimeControls(prefs, options) {
   const paused = options?.paused === true;
   const safeModeActive = options?.safeMode?.active === true;
   return {
-    paused,
-    safeModeActive,
-    enabled: prefs.enabled && !paused && !safeModeActive,
-    autoRelaunch: options?.autoRelaunch !== false,
+    paused, safeModeActive,
+    enabled: prefs.enabled && !paused && !safeModeActive, autoRelaunch: options?.autoRelaunch !== false,
   };
 }
 
@@ -127,16 +104,10 @@ export function inspectEffectiveConfig(opts = {}) {
   sources.enabled = controls.paused ? 'daemon-options.json (paused)'
     : controls.safeModeActive ? 'daemon-options.json (safeMode)' : source;
   return {
-    ...controls,
-    configEnabled: prefs.enabled,
-    effectiveModules: prefs.uiModules,
-    cjkFontScale: prefs.cjkFontScale,
-    uiState: prefs.uiState,
-    uiPrefsUpdatedAt: prefs.uiPrefsUpdatedAt || 0,
-    installEpoch: prefs.installEpoch,
-    freshDiskDefault: Boolean(prefs.freshDiskDefault),
-    sources,
-    paths,
+    ...controls, configEnabled: prefs.enabled, effectiveModules: prefs.uiModules,
+    cjkFontScale: prefs.cjkFontScale, uiState: prefs.uiState,
+    uiPrefsUpdatedAt: prefs.uiPrefsUpdatedAt || 0, installEpoch: prefs.installEpoch,
+    freshDiskDefault: Boolean(prefs.freshDiskDefault), sources, paths,
   };
 }
 
@@ -144,7 +115,7 @@ function updateStudioPrefs(opts, update) {
   const paths = getPrefsPaths(opts);
   const locked = withFileLock(paths.studioPrefsFile, () => {
     const next = update(loadStudioPrefs(paths));
-    writeAtomicUtf8(paths.studioPrefsFile, `${JSON.stringify(next, null, 2)}\n`);
+    writeJsonAtomic(paths.studioPrefsFile, next);
     return next;
   }, { busyError: 'prefs_locked' });
   return locked.ok ? { ok: true, prefs: locked.value } : locked;
@@ -171,8 +142,7 @@ function mergeUiPrefs(current, patch) {
   return {
     uiModules: { ...current.uiModules, ...patch.uiModules },
     cjkFontScale: 'cjkFontScale' in patch ? patch.cjkFontScale : current.cjkFontScale,
-    uiState: { ...current.uiState, ...patch.uiState },
-    uiPrefsUpdatedAt: current.uiPrefsUpdatedAt,
+    uiState: { ...current.uiState, ...patch.uiState }, uiPrefsUpdatedAt: current.uiPrefsUpdatedAt,
   };
 }
 
@@ -184,8 +154,7 @@ function nextTimestamp(current, incoming) {
 function buildUiPrefsUpdate(payload) {
   const patch = sanitizeUiPrefsPatch({ ...payload, uiModules: payload?.modules ?? payload?.uiModules });
   return (cur) => sanitizeStudioPrefs({
-    ...cur,
-    ...mergeUiPrefs(cur, patch),
+    ...cur, ...mergeUiPrefs(cur, patch),
     uiPrefsUpdatedAt: nextTimestamp(cur.uiPrefsUpdatedAt, payload?.updatedAt),
   });
 }
@@ -221,10 +190,7 @@ function buildStudioPrefsUpdate(payload) {
       ui.uiPrefsUpdatedAt = nextTimestamp(cur.uiPrefsUpdatedAt, src.updatedAt);
     }
     return sanitizeStudioPrefs({
-      ...(src.replace === true ? {} : cur),
-      ...raw,
-      ...ui,
-      installEpoch: cur.installEpoch,
+      ...(src.replace === true ? {} : cur), ...raw, ...ui, installEpoch: cur.installEpoch,
       updatedAt,
     });
   };
@@ -262,9 +228,7 @@ export function rebuildBundleIfNeeded() {
   const endpoints = discoverEndpoints();
   activeConfig.endpoints = endpoints;
 
-  if (filesSig === lastBundleFilesSig && cachedBootPayloadBase) {
-    return false;
-  }
+  if (filesSig === lastBundleFilesSig && cachedBootPayloadBase) return false;
   const studioPrefs = loadStudioPrefs();
   lastBundleFilesSig = filesSig;
 
@@ -298,16 +262,10 @@ export function rebuildBundleIfNeeded() {
   activeConfig = { ...controls, ...config, endpoints, hasStudioDesktop: desktop.includes('__agyStudio') };
 
   cachedBootPayloadBase = {
-    version: cachedVersion,
-    platform: process.platform,
-    enabled,
-    config,
-    modules,
+    version: cachedVersion, platform: process.platform, enabled, config, modules,
     studioPrefs,
-    pendingHostSeed: readJsonOrFallback(PENDING_HOST_SEED_FILE, null),
-    cssText: baseCss,
-    customCss,
-    dict: mergedDict
+    pendingHostSeed: readJsonOrFallback(PENDING_HOST_SEED_FILE, null), cssText: baseCss,
+    customCss, dict: mergedDict,
   };
 
   cachedBundleHash = crypto
