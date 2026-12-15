@@ -21,7 +21,7 @@ Follow this guide to install, update, or verify **AGY Studio (`agy-studio`)** on
 6. **AI-Assisted Install & Troubleshooting Guardrails**:
    - Always install or repair via `install.sh` / `install.ps1` or `node studio/cli.mjs install` — **never** run `npm run build:user` alone (that skips studio bundling, daemon setup, and plugin sync, and fails in prebuilt archives without `esbuild`).
    - Always verify with `node studio/cli.mjs doctor` and check `status` (`"ok"` vs `"needs_restart"` / `cdpStatus: "pending_restart"`).
-   - **Never** leave `modules.customCss: false` in `~/.gemini/antigravity/anti-claude/user/config.json`, and **never** edit host `~/.gemini/config/config.json` to configure AGY Studio (use `node studio/cli.mjs config set ...` instead).
+   - **Never** leave `uiModules.customCss: false` in `~/.gemini/antigravity/anti-claude/studio-prefs.json`, and **never** edit host `~/.gemini/config/config.json` to configure AGY Studio (use `node studio/cli.mjs config set ...` instead).
 
 ---
 
@@ -174,7 +174,7 @@ Simplified Chinese localization (`i18n`) is **off by default** so fresh installs
   node studio/cli.mjs config get
   ```
 
-> Do **not** edit host `~/.gemini/config/config.json` — `node studio/cli.mjs config set i18n true` persists to AGY Studio's own preferences (`~/.gemini/antigravity/anti-claude/studio-prefs.json`) and hot-reloads the live UI (manual edits to `~/.gemini/antigravity/anti-claude/user/config.json` are also detected automatically by content diff without wiping other Settings toggles).
+> Do **not** edit host `~/.gemini/config/config.json` — `node studio/cli.mjs config set i18n true` persists directly to AGY Studio's canonical preferences (`~/.gemini/antigravity/anti-claude/studio-prefs.json`) and hot-reloads the live UI.
 
 ---
 
@@ -183,9 +183,9 @@ Simplified Chinese localization (`i18n`) is **off by default** so fresh installs
 Preview every managed path and untouched host file with zero disk changes via `node studio/cli.mjs plan` (or `install.sh --plan` / `install.ps1 -Plan`).
 
 - **Manages only**:
-  - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, `lineage-v4/` working memory, `wallpapers/` custom appearance uploads, and local state.
+  - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs (`studio-prefs.json`), session anchors, `wallpapers/` custom appearance uploads, and local state.
   - User-level background daemon: macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon` (running headlessly via `conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs).
-  - 6 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors` (with local `anchor_record` MCP), `maga-fleet`, and toggleable `maga-fast-io` (Agent Conduct & Plain-Language Reporting; disable via `--no-rules` / `-NoRules` or Settings `fastIoRulesEnabled`, explicitly enable/re-enable via `--with-rules` / `-WithRules`) — plus optional opt-in `maga-codex` via Settings **Models & Agents** `codexPluginEnabled` (supporting dual-slot OAuth/API-Key config and never copying `~/.codex/auth.json`).
+  - 6 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors` (with local `anchor`, `memory_note`, and `rule_propose` MCP tools), `maga-fleet`, and toggleable `maga-fast-io` (Agent Conduct & Plain-Language Reporting; disable via `--no-rules` / `-NoRules` or Settings `fastIoRulesEnabled`, explicitly enable/re-enable via `--with-rules` / `-WithRules`) — plus optional opt-in `maga-codex` via Settings **Models & Agents** `codexPluginEnabled` (supporting dual-slot OAuth/API-Key config and never copying `~/.codex/auth.json`).
   - Optional Windows Start Menu launcher `Antigravity (AGY Studio)` (`--remote-debugging-port=0`, skip via `-NoShortcut`).
 - **Never modifies**:
   - Official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed).

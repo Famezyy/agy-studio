@@ -344,10 +344,10 @@ test('UNC-safe withReadOnlySqlite, mtime-keyed positive/negative subagent cache,
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
 });
 
-test('host contracts baseline bumped to 2.39.0 and retired dispatch.race_serial_launch removed', async () => {
+test('host contracts baseline bumped to 2.40.0 and retired dispatch.race_serial_launch removed', async () => {
   const { HOST_CONTRACTS, VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } = await importRepo('studio/host/contracts.mjs');
-  equal(VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.39.0');
-  for (const [input, expected] of [['2.39.0', false], ['2.39.1', true], ['2.40.0', true]]) equal(isHostVersionAboveBaseline(input), expected);
+  equal(VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.40.0');
+  for (const [input, expected] of [['2.40.0', false], ['2.40.1', true], ['2.41.0', true]]) equal(isHostVersionAboveBaseline(input), expected);
   equal(HOST_CONTRACTS.some((c) => c.id === 'dispatch.race_serial_launch'), false); equal(HOST_CONTRACTS.length, 15);
 });
 
