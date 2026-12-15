@@ -24,7 +24,7 @@ export const MAGA_FORCED_POLICY = {
   mode: 'worktree-only',
   blockForcePushProtected: true,
   blockPushTags: true,
-  localOnlyPaths: ['AGENTS.md', 'docs/DEVELOPMENT_HISTORY.md', '.agents/skills'],
+  localOnlyPaths: ['docs/DEVELOPMENT_HISTORY.md', '.agents/skills'],
 };
 
 const WRAPPER_OPTS = {
