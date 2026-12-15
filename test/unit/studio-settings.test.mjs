@@ -910,6 +910,8 @@ test('Sidebar Studio entry mounts once after Extensions group, omits Overview ge
 
 test('Settings drawer docks main content card on wide viewports, falls back to overlay when narrow, and un-docks immediately on close', async t => {
   const hostCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'host-overrides.css'), 'utf8');
+  const settingsCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'studio-settings.css'), 'utf8');
+  const nativeSheetCss = '.agy-sheet[data-sheet-inset] [data-main-content-body] { margin: 0 8px 8px 0; }';
   const roCallbacks = [];
   let roDisconnected = 0;
   const prevRo = globalThis.ResizeObserver;
@@ -920,8 +922,8 @@ test('Settings drawer docks main content card on wide viewports, falls back to o
   }
   globalThis.ResizeObserver = FakeResizeObserver;
   t.after(() => { if (prevRo === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = prevRo; });
-  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><head><style>${hostCss}</style></head><body>
-    <div data-testid="aux-pane-split"><div data-main-content-body="true"><div data-testid="overview-panel-host" data-agy-panel-handoff="aux-to-ov-closing" style="--agy-hold-ov-gutter:336px"><div class="flex-1"><main data-testid="conversation-view" data-overview-gutter-reserve="true" style="padding-right:336px"></main></div></div></div></div>
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><head><style>${nativeSheetCss}\n${settingsCss}\n${hostCss}</style></head><body>
+    <div class="agy-sheet" data-sheet-inset="true"><div data-testid="aux-pane-split"><div data-main-content-body="true"><div data-testid="overview-panel-host" data-agy-panel-handoff="aux-to-ov-closing" style="--agy-hold-ov-gutter:336px"><div class="flex-1"><main data-testid="conversation-view" data-overview-gutter-reserve="true" style="padding-right:336px"></main></div></div></div></div></div>
   </body></html>`);
   const { doc, window } = env;
   const split = doc.querySelector('[data-testid="aux-pane-split"]');
@@ -940,6 +942,7 @@ test('Settings drawer docks main content card on wide viewports, falls back to o
     assert.equal(doc.body.getAttribute('data-agy-maga-settings-dock'), '1', 'docks beside main pane when available width >= 920px');
     assert.equal(drawer.style.getPropertyValue('--agy-drawer-dock-top'), '40px', 'aligns docked drawer top flush with main content card');
     assert.equal(drawer.style.getPropertyValue('--agy-drawer-top'), '48px', 'preserves standard overlay drawer top inset');
+    assert.equal(window.getComputedStyle(mainBody).marginRight, '460px', 'dock margin-right outranks native .agy-sheet[data-sheet-inset] margin shorthand');
     assert.equal(window.getComputedStyle(conv).paddingRight, '0px', 'dock padding reset outranks Overview gutter & Aux-to-Overview handoff selectors');
     assert.equal(roCallbacks.length, 1, 'attaches ResizeObserver while drawer is open');
 
