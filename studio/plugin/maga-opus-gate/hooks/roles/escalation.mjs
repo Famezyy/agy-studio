@@ -15,9 +15,7 @@ function handleRung2Proposal(ctx, escRes) {
     ? detectCodexAuthoredOverlap({ stateDir, gitRoot, changedRelPaths, now })
     : null;
   const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
-    kind: 'debug',
-    currentModelName: payload.modelName,
-    codexAuthored: codexOverlap?.matched,
+    kind: 'debug', currentModelName: payload.modelName, codexAuthored: codexOverlap?.matched,
     codexAuthoredFiles: codexOverlap?.matchedFiles,
     ...(prefs.opusGateModel === 'split' && isCodexDeadlock(conv) ? { overrideModel: 'opus' } : {}),
   });
@@ -27,7 +25,8 @@ function handleRung2Proposal(ctx, escRes) {
     kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
     reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
     changedFiles: conv.touchedAbsFiles.length, highRiskFiles,
-    worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
+    worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel,
+    errorSigCount: escRes.count,
     conv, quota, quotaPolicy, now,
   });
 }
@@ -50,8 +49,7 @@ export function evaluate(event, ctx) {
     const allowDebugHint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false;
     let clearedPendingHint = false;
     if (
-      fleetPrefEnabled === false &&
-      conv?.escalation &&
+      fleetPrefEnabled === false && conv?.escalation &&
       (conv.escalation.pendingHintSig || conv.escalation.pendingHintKind)
     ) {
       conv.escalation.pendingHintSig = '';

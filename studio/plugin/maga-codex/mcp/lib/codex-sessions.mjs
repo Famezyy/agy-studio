@@ -30,6 +30,8 @@ const LOCK_SLEEP_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isWinStylePath = (p) => typeof p === 'string' && (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\'));
 
+const bindingError = code => ({ ok: false, error: code, code });
+
 function expandHomePrefix(rawPath, homeDir, pathMod) {
   const s = String(rawPath || '').trim();
   if (!s) return '';
@@ -62,9 +64,7 @@ export function normalizeSessionCwdKey(rawPath, opts = {}) {
   return platform === 'win32' || platform === 'darwin' || useWin ? key.toLowerCase() : key;
 }
 
-export function normalizeProviderId(providerId) {
-  return String(providerId ?? '').trim().toLowerCase();
-}
+export function normalizeProviderId(providerId) { return String(providerId ?? '').trim().toLowerCase(); }
 
 export function normalizeBaseUrl(baseUrl) {
   if (baseUrl === null || baseUrl === undefined) return '';
@@ -82,7 +82,7 @@ export function resolveSessionBindingsPath(opts = {}) {
   return pathMod.join(stateDir, SESSION_BINDINGS_FILENAME);
 }
 
-function removeFileQuiet(filePath, fsMod) {
+export function removeFileQuiet(filePath, fsMod) {
   try {
     if (typeof fsMod.rmSync === 'function') fsMod.rmSync(filePath, { force: true });
     else if (typeof fsMod.unlinkSync === 'function') fsMod.unlinkSync(filePath);
@@ -91,9 +91,7 @@ function removeFileQuiet(filePath, fsMod) {
 
 function sleepSyncMs(ms) {
   if (!LOCK_SLEEP_BUF || ms <= 0) return;
-  try {
-    Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms);
-  } catch {}
+  try { Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms); } catch {}
 }
 
 function isPidAlive(pid) {
@@ -153,19 +151,16 @@ function tryRecoverStaleLock(lockPath, fsMod, staleMs) {
 }
 
 function withBindingsFileLock(bindingsPath, fn, opts = {}) {
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const platform = opts.platform || process.platform;
+  const fsMod = opts.fsMod || opts.fsImpl || fs, platform = opts.platform || process.platform;
   const pathMod = isWinStylePath(bindingsPath) || (platform === 'win32' && !bindingsPath.startsWith('/')) ? path.win32 : path.posix;
   const lockPath = `${bindingsPath}.lock`;
   fsMod.mkdirSync(pathMod.dirname(bindingsPath), { recursive: true });
 
   const maxWaitMs = Number.isFinite(opts.lockMaxWaitMs) ? Math.max(0, opts.lockMaxWaitMs) : DEFAULT_LOCK_MAX_WAIT_MS;
   const staleMs = Number.isFinite(opts.lockStaleMs) ? Math.max(0, opts.lockStaleMs) : DEFAULT_LOCK_STALE_MS;
-  const deadline = Date.now() + maxWaitMs;
-  const maxAttempts = Math.max(20, Math.ceil(maxWaitMs / 10) + 5);
+  const deadline = Date.now() + maxWaitMs, maxAttempts = Math.max(20, Math.ceil(maxWaitMs / 10) + 5);
 
-  let acquired = false;
-  let lockError = '';
+  let acquired = false, lockError = '';
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       tryAcquireLock(lockPath, fsMod, platform);
@@ -183,48 +178,41 @@ function withBindingsFileLock(bindingsPath, fn, opts = {}) {
   }
   if (!acquired) return { ok: false, error: lockError || 'session_lock_timeout' };
 
-  try {
-    return { ok: true, value: fn() };
-  } finally {
-    removeFileQuiet(lockPath, fsMod);
-  }
+  try { return { ok: true, value: fn() }; } finally { removeFileQuiet(lockPath, fsMod); }
 }
 
 function renameAtomicWithRetry(src, dst, fsMod, platform) {
-  if (typeof fsMod.renameSync !== 'function') return false;
-  if (platform !== 'win32') {
-    fsMod.renameSync(src, dst);
-    return true;
-  }
-  for (let i = 0; i < 6; i += 1) {
-    try {
-      fsMod.renameSync(src, dst);
-      return true;
-    } catch (err) {
-      const code = err?.code;
-      if ((code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') || i === 5) throw err;
+  const attempts = platform === 'win32' ? 6 : 1;
+  for (let i = 0; i < attempts; i++) {
+    try { return fsMod.renameSync(src, dst); }
+    catch (err) {
+      if (i + 1 === attempts || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw err;
       sleepSyncMs(Math.min(200, Math.round(20 * Math.pow(1.5, i))));
     }
   }
-  return true;
 }
 
 function writeBindingsAtomic(bindingsPath, payload, opts = {}) {
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const platform = opts.platform || process.platform;
+  const fsMod = opts.fsMod || opts.fsImpl || fs, platform = opts.platform || process.platform;
   const pathMod = isWinStylePath(bindingsPath) || (platform === 'win32' && !bindingsPath.startsWith('/')) ? path.win32 : path.posix;
   fsMod.mkdirSync(pathMod.dirname(bindingsPath), { recursive: true });
   const body = `${JSON.stringify(payload, null, 2)}\n`;
-  const tmpPath = `${bindingsPath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  writePrivateFile(bindingsPath, body, fsMod, platform, renameAtomicWithRetry);
+}
+
+// Bindings retry transient Windows rename errors. Best-effort sidecars use one attempt.
+export function writePrivateFile(filePath, body, fsMod, platform, rename) {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   try {
     fsMod.writeFileSync(tmpPath, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     if (platform !== 'win32' && typeof fsMod.chmodSync === 'function') {
       try { fsMod.chmodSync(tmpPath, 0o600); } catch {}
     }
-    if (!renameAtomicWithRetry(tmpPath, bindingsPath, fsMod, platform)) {
-      fsMod.writeFileSync(bindingsPath, body, { encoding: 'utf8', mode: 0o600 });
+    if (typeof fsMod.renameSync !== 'function') {
+      fsMod.writeFileSync(filePath, body, { encoding: 'utf8', mode: 0o600 });
       removeFileQuiet(tmpPath, fsMod);
-    }
+    } else if (rename) rename(tmpPath, filePath, fsMod, platform);
+    else fsMod.renameSync(tmpPath, filePath);
   } catch (err) {
     removeFileQuiet(tmpPath, fsMod);
     throw err;
@@ -233,9 +221,7 @@ function writeBindingsAtomic(bindingsPath, payload, opts = {}) {
 
 function readBindingsStore(bindingsPath, fsMod) {
   try {
-    if (typeof fsMod.existsSync === 'function' && !fsMod.existsSync(bindingsPath)) {
-      return { ok: true, sessions: {} };
-    }
+    if (typeof fsMod.existsSync === 'function' && !fsMod.existsSync(bindingsPath)) return { ok: true, sessions: {} };
     const parsed = JSON.parse(fsMod.readFileSync(bindingsPath, 'utf8'));
     if (!isPlainObject(parsed) || !isPlainObject(parsed.sessions)) {
       return { ok: false, error: 'corrupt_session_store', sessions: {} };
@@ -302,29 +288,20 @@ function nonNegativeNumber(value, fallback = 0) {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-function normalizeCostUsd(value) {
-  return Number(nonNegativeNumber(value).toFixed(6));
-}
+function normalizeCostUsd(value) { return Number(nonNegativeNumber(value).toFixed(6)); }
 
 /** Record or update a session binding in the server-owned atomic store (bounded to 256 sessions). */
 export function recordCodexSessionBinding(binding = {}, opts = {}) {
-  const merged = { ...binding, ...opts };
-  const fsMod = merged.fsMod || merged.fsImpl || fs;
+  const merged = { ...binding, ...opts }, fsMod = merged.fsMod || merged.fsImpl || fs;
   const rawSid = binding.session_id ?? binding.sessionId;
   const sessionId = typeof rawSid === 'string' ? rawSid.trim() : '';
-  if (!SESSION_ID_RE.test(sessionId)) {
-    return { ok: false, error: 'invalid_session_id', code: 'invalid_session_id' };
-  }
+  if (!SESSION_ID_RE.test(sessionId)) return bindingError('invalid_session_id');
 
   const canonicalCwd = canonicalizeSessionCwd(binding.canonical_cwd ?? binding.cwd, merged);
-  if (!canonicalCwd) {
-    return { ok: false, error: 'invalid_cwd', code: 'invalid_cwd' };
-  }
+  if (!canonicalCwd) return bindingError('invalid_cwd');
 
   const mode = String(binding.mode || '').trim().toLowerCase();
-  if (!mode) {
-    return { ok: false, error: 'invalid_session_mode', code: 'invalid_session_mode' };
-  }
+  if (!mode) return bindingError('invalid_session_mode');
 
   const providerId = normalizeProviderId(binding.provider_id ?? binding.providerId ?? binding.transport?.providerId);
   const baseUrl = normalizeBaseUrl(binding.base_url ?? binding.baseUrl ?? binding.transport?.baseUrl);
@@ -332,9 +309,7 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
 
   const lockRes = withBindingsFileLock(bindingsPath, () => {
     const store = readBindingsStore(bindingsPath, fsMod);
-    if (!store.ok && store.error !== 'corrupt_session_store') {
-      return { ok: false, error: store.error, code: store.error };
-    }
+    if (!store.ok && store.error !== 'corrupt_session_store') return bindingError(store.error);
     const nowIso = toIsoNow(merged.now);
     const existing = isPlainObject(store.sessions[sessionId]) ? store.sessions[sessionId] : null;
     const createdAt = typeof binding.created_at === 'string' && binding.created_at.trim()
@@ -343,27 +318,16 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
     const lastUsedAt = typeof binding.last_used_at === 'string' && binding.last_used_at.trim()
       ? binding.last_used_at.trim()
       : nowIso;
-    const rawResumeCount = binding.resume_count ?? binding.resumeCount;
-    const resumeCount = rawResumeCount !== undefined && rawResumeCount !== null
-      ? normalizeNonNegInt(rawResumeCount, 0)
-      : normalizeNonNegInt(existing?.resume_count, 0);
-    const rawCumInput = binding.cumulative_input_tokens ?? binding.cumulativeInputTokens ?? binding.input_tokens ?? binding.inputTokens;
-    const cumulativeInputTokens = rawCumInput !== undefined && rawCumInput !== null
-      ? normalizeNonNegInt(rawCumInput, 0)
-      : normalizeNonNegInt(existing?.cumulative_input_tokens, 0);
-    const rawOutput = binding.cumulative_output_tokens ?? binding.cumulativeOutputTokens
-      ?? binding.output_tokens ?? binding.outputTokens ?? existing?.cumulative_output_tokens;
-    const rawCost = binding.cumulative_cost_usd ?? binding.cumulativeCostUsd
-      ?? binding.estimated_cost_usd ?? binding.estimatedCostUsd ?? existing?.cumulative_cost_usd;
+    const resumeCount = normalizeNonNegInt(binding.resume_count ?? binding.resumeCount ?? existing?.resume_count);
+    const cumulativeInputTokens = normalizeNonNegInt(binding.cumulative_input_tokens ?? binding.cumulativeInputTokens ??
+      binding.input_tokens ?? binding.inputTokens ?? existing?.cumulative_input_tokens);
+    const rawOutput = binding.cumulative_output_tokens ?? binding.cumulativeOutputTokens ??
+      binding.output_tokens ?? binding.outputTokens ?? existing?.cumulative_output_tokens;
+    const rawCost = binding.cumulative_cost_usd ?? binding.cumulativeCostUsd ??
+      binding.estimated_cost_usd ?? binding.estimatedCostUsd ?? existing?.cumulative_cost_usd;
     const record = {
-      session_id: sessionId,
-      canonical_cwd: canonicalCwd,
-      mode,
-      provider_id: providerId,
-      base_url: baseUrl,
-      created_at: createdAt,
-      last_used_at: lastUsedAt,
-      resume_count: resumeCount,
+      session_id: sessionId, canonical_cwd: canonicalCwd, mode, provider_id: providerId, base_url: baseUrl,
+      created_at: createdAt, last_used_at: lastUsedAt, resume_count: resumeCount,
       cumulative_input_tokens: cumulativeInputTokens,
       owned_files: normalizeOwnedFiles(binding.owned_files ?? binding.ownedFiles ?? existing?.owned_files),
       cumulative_output_tokens: normalizeNonNegInt(rawOutput, 0),
@@ -374,28 +338,25 @@ export function recordCodexSessionBinding(binding = {}, opts = {}) {
     return { ok: true, binding: record, path: bindingsPath };
   }, merged);
 
-  return lockRes.ok ? lockRes.value : { ok: false, error: lockRes.error, code: lockRes.error };
+  return lockRes.ok ? lockRes.value : bindingError(lockRes.error);
 }
 
 /** Update `last_used_at` for an already-bound session under the file lock. */
 export function touchCodexSessionBinding(sessionId, opts = {}) {
   const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-  if (!SESSION_ID_RE.test(sid)) return { ok: false, error: 'invalid_session_id', code: 'invalid_session_id' };
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const bindingsPath = resolveSessionBindingsPath(opts);
+  if (!SESSION_ID_RE.test(sid)) return bindingError('invalid_session_id');
+  const fsMod = opts.fsMod || opts.fsImpl || fs, bindingsPath = resolveSessionBindingsPath(opts);
 
   const lockRes = withBindingsFileLock(bindingsPath, () => {
     const store = readBindingsStore(bindingsPath, fsMod);
-    if (!store.ok) return { ok: false, error: store.error, code: store.error };
+    if (!store.ok) return bindingError(store.error);
     const existing = isPlainObject(store.sessions[sid]) ? store.sessions[sid] : null;
-    if (!existing) return { ok: false, error: 'session_not_bound', code: 'session_not_bound' };
+    if (!existing) return bindingError('session_not_bound');
     const prevResumeCount = normalizeNonNegInt(existing.resume_count, 0);
     const prevCumInput = normalizeNonNegInt(existing.cumulative_input_tokens, 0);
     const deltaInput = normalizeNonNegInt(opts.addInputTokens ?? opts.inputTokens, 0);
     const updated = {
-      ...existing,
-      session_id: sid,
-      last_used_at: toIsoNow(opts.now),
+      ...existing, session_id: sid, last_used_at: toIsoNow(opts.now),
       resume_count: opts.incrementResume === true ? prevResumeCount + 1 : prevResumeCount,
       cumulative_input_tokens: prevCumInput + deltaInput,
       owned_files: normalizeOwnedFiles(existing.owned_files ?? opts.owned_files ?? opts.ownedFiles),
@@ -409,15 +370,14 @@ export function touchCodexSessionBinding(sessionId, opts = {}) {
     return { ok: true, binding: updated, path: bindingsPath };
   }, opts);
 
-  return lockRes.ok ? lockRes.value : { ok: false, error: lockRes.error, code: lockRes.error };
+  return lockRes.ok ? lockRes.value : bindingError(lockRes.error);
 }
 
 /** Fetch a bound session record from the server-owned store (returns null if missing or corrupt). */
 export function getCodexSessionBinding(sessionId, opts = {}) {
   const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (!SESSION_ID_RE.test(sid)) return null;
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const bindingsPath = resolveSessionBindingsPath(opts);
+  const fsMod = opts.fsMod || opts.fsImpl || fs, bindingsPath = resolveSessionBindingsPath(opts);
   const store = readBindingsStore(bindingsPath, fsMod);
   if (!store.ok) return null;
   const rec = store.sessions[sid];
@@ -425,11 +385,8 @@ export function getCodexSessionBinding(sessionId, opts = {}) {
   if (typeof rec.canonical_cwd !== 'string' || !rec.canonical_cwd.trim()) return null;
   if (typeof rec.mode !== 'string' || !rec.mode.trim()) return null;
   return {
-    session_id: rec.session_id,
-    canonical_cwd: rec.canonical_cwd,
-    mode: rec.mode,
-    provider_id: normalizeProviderId(rec.provider_id),
-    base_url: normalizeBaseUrl(rec.base_url),
+    session_id: rec.session_id, canonical_cwd: rec.canonical_cwd, mode: rec.mode,
+    provider_id: normalizeProviderId(rec.provider_id), base_url: normalizeBaseUrl(rec.base_url),
     created_at: typeof rec.created_at === 'string' ? rec.created_at : null,
     last_used_at: typeof rec.last_used_at === 'string' ? rec.last_used_at : null,
     resume_count: normalizeNonNegInt(rec.resume_count, 0),
@@ -443,8 +400,7 @@ export function getCodexSessionBinding(sessionId, opts = {}) {
 /** Fail-closed verification that a session binding matches mode, canonical cwd, provider_id, and base_url. */
 export function verifyCodexSessionBinding(params = {}, opts = {}) {
   const verifyFail = (code, message, extra = {}) => ({ ok: false, error: code, code, message, ...extra });
-  const merged = { ...params, ...opts };
-  const rawSid = params.session_id ?? params.sessionId;
+  const merged = { ...params, ...opts }, rawSid = params.session_id ?? params.sessionId;
   const sessionId = typeof rawSid === 'string' ? rawSid.trim() : '';
   if (!SESSION_ID_RE.test(sessionId)) {
     return verifyFail('invalid_session_id', `Invalid Codex session_id '${String(rawSid || '')}'.`);
@@ -535,8 +491,7 @@ export function verifyCodexSessionBinding(params = {}, opts = {}) {
 export function recordReviewSessionUsage(sessionId, opts = {}) {
   try {
     const res = touchCodexSessionBinding(sessionId, {
-      ...opts,
-      incrementResume: true,
+      ...opts, incrementResume: true,
       addInputTokens: opts.addInputTokens ?? opts.inputTokens ?? opts.input_tokens ?? 0,
     });
     if (res && res.ok === false) {
@@ -590,20 +545,15 @@ function digestUntrackedFile(absPath, fsMod) {
 
 /** Fast, bounded, fail-soft repository HEAD & content fingerprint for server-owned review receipts. */
 export function computeReviewRepoFingerprint(cwd, opts = {}) {
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const execFn = opts.execFileSyncFn || execFileSync;
-  const platform = opts.platform || process.platform;
-  const rawCwd = String(cwd || '').trim();
+  const fsMod = opts.fsMod || opts.fsImpl || fs, execFn = opts.execFileSyncFn || execFileSync;
+  const platform = opts.platform || process.platform, rawCwd = String(cwd || '').trim();
   const pathMod = isWinStylePath(rawCwd) || (platform === 'win32' && !rawCwd.startsWith('/')) ? path.win32 : path.posix;
   const fallbackCwd = safeRealpath(rawCwd, fsMod);
   if (!fallbackCwd) return { canonical_cwd: '', head_sha: '', content_fingerprint: '' };
 
   const gitOpts = {
-    encoding: 'utf8',
-    timeout: RECEIPT_GIT_TIMEOUT_MS,
-    maxBuffer: RECEIPT_GIT_MAX_BUFFER,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8', timeout: RECEIPT_GIT_TIMEOUT_MS, maxBuffer: RECEIPT_GIT_MAX_BUFFER,
+    windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
   };
 
   let gitRoot = '';
@@ -642,8 +592,7 @@ export function computeReviewRepoFingerprint(cwd, opts = {}) {
   hash.update('\0untracked\0');
 
   const isNul = statusOut.includes('\0');
-  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/);
-  const untracked = [];
+  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/), untracked = [];
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i];
     if (!rec || rec.length < 4) continue;
@@ -667,8 +616,7 @@ export function computeReviewRepoFingerprint(cwd, opts = {}) {
 
 /** Append one server-owned JSONL review receipt line (0o600 on POSIX, fail-soft). */
 export function appendReviewReceipt(entry, opts = {}) {
-  const fsMod = opts.fsMod || opts.fsImpl || fs;
-  const platform = opts.platform || process.platform;
+  const fsMod = opts.fsMod || opts.fsImpl || fs, platform = opts.platform || process.platform;
   const { stateDir, pathMod } = resolvePolicyPaths(opts);
   const receiptPath = pathMod.join(stateDir, REVIEW_RECEIPTS_FILENAME);
   try {

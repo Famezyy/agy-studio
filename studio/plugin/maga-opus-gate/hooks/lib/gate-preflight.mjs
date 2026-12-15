@@ -4,16 +4,7 @@ import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, de
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
 
 const VALID_KINDS = new Set([
-  'plan',
-  'risk',
-  'debug',
-  'stop',
-  'review',
-  'brainstorm',
-  'architect',
-  'ui-review',
-  'diff',
-  'release',
+  'plan', 'risk', 'debug', 'stop', 'review', 'brainstorm', 'architect', 'ui-review', 'diff', 'release',
   'code_audit',
 ]);
 const PLAN_LIKE_KINDS = new Set(['plan', 'brainstorm', 'architect']);
@@ -23,9 +14,7 @@ function isCheckpointKindEnabled(prefs, kind) {
   if (kind === 'brainstorm' || kind === 'architect' || kind === 'ui-review') {
     return prefs.opusGateCheckpoints.plan !== false;
   }
-  if (kind === 'diff' || kind === 'release' || kind === 'code_audit') {
-    return prefs.opusGateCheckpoints.risk !== false;
-  }
+  if (kind === 'diff' || kind === 'release' || kind === 'code_audit') return prefs.opusGateCheckpoints.risk !== false;
   return prefs.opusGateCheckpoints[kind] !== false;
 }
 
@@ -39,9 +28,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
 
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const basePrefs = loadPrefs(prefsFile);
-  if (basePrefs.opusGateMode === 'off') {
-    return { action: 'skip', reason: 'mode_off', mode: 'off' };
-  }
+  if (basePrefs.opusGateMode === 'off') return { action: 'skip', reason: 'mode_off', mode: 'off' };
   const effectiveCwd = params?.cwd || opts?.cwd || '';
   const effectiveGate = resolveEffectiveGateMode(basePrefs, effectiveCwd, stateDir);
   if (effectiveGate.mode === 'off') {
@@ -67,12 +54,9 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       : { matched: false, matchedFiles: [], jobIds: [] };
   const quota = resolveQuotaSnapshot(quotaFile);
   const quotaPolicy = evaluateQuotaPolicy(prefs, quota, {
-    kind,
-    changedRelPaths: fullFileList,
-    auditSubtype: params?.auditSubtype,
+    kind, changedRelPaths: fullFileList, auditSubtype: params?.auditSubtype,
     overrideModel: prefs.opusGateModel === 'split' && isCodexDeadlock(conv) ? 'opus' : params?.overrideModel,
-    currentModelName: params?.model,
-    codexAuthored: codexOverlap.matched,
+    currentModelName: params?.model, codexAuthored: codexOverlap.matched,
     codexAuthoredFiles: codexOverlap.matchedFiles,
   });
 
@@ -94,8 +78,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   // A deadlock can change the reviewer without changing the files or the reason.
   const reviewerScope = prefs.opusGateModel === 'split' ? `${quotaPolicy.reviewerModel}|` : '';
   const semanticHash = sha1Short(`${reviewerScope}${effectiveKind}|${reasonText}|${fileList.join(',')}`);
-  const recommendedModelId = quotaPolicy.recommendedModelId;
-  const proposalPublished = Boolean(cid);
+  const recommendedModelId = quotaPolicy.recommendedModelId, proposalPublished = Boolean(cid);
   const explicitGitRoot = params?.cwd ? findGitRootSync(effectiveCwd) : '';
   const effectiveGitRoot = explicitGitRoot || resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);
 
@@ -105,18 +88,11 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       proposalsDir,
       cid,
       buildProposalRecord({
-        kind: effectiveKind,
-        source: 'semantic',
-        reason: reasonText,
-        diffHash: semanticHash,
+        kind: effectiveKind, source: 'semantic', reason: reasonText, diffHash: semanticHash,
         changedFiles: conv.touchedAbsFiles.length,
         highRiskFiles: PLAN_LIKE_KINDS.has(effectiveKind) ? [] : fileList,
-        planFiles: PLAN_LIKE_KINDS.has(effectiveKind) ? fileList : [],
-        worktreeRoot: effectiveGitRoot,
-        conv,
-        quota,
-        quotaPolicy,
-        now,
+        planFiles: PLAN_LIKE_KINDS.has(effectiveKind) ? fileList : [], worktreeRoot: effectiveGitRoot,
+        conv, quota, quotaPolicy, now,
       })
     );
   };
@@ -126,26 +102,16 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     configuredModel: quotaPolicy.configuredModel || prefs.opusGateModel,
     reviewerModel: quotaPolicy.reviewerModel,
     effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
-    workerName: quotaPolicy.workerName,
-    quotaPool: quotaPolicy.quotaPool,
-    recommendedTier: 'high',
+    workerName: quotaPolicy.workerName, quotaPool: quotaPolicy.quotaPool, recommendedTier: 'high',
     recommendedModelId,
     dispatchTool: quotaPolicy.dispatchTool || (quotaPolicy.reviewerModel === 'codex' ? 'codex_review' : 'swarm'),
     ...(quotaPolicy.reviewerModel === 'codex'
       ? { dispatchGuidance: 'Invoke the read-only codex_review MCP tool from maga-codex (do NOT call swarm).' }
       : {}),
-    useFallback: false,
-    downgradedTo: null,
-    fallbackAvailable: false,
-    fallbackModel: null,
-    fallbackModelId: '',
-    pool5hPct: quotaPolicy.pool5hPct,
-    poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-    claude5hPct: quota.claude5hPct,
-    claudeWeeklyPct: quota.claudeWeeklyPct,
-    gemini5hPct: quota.gemini5hPct,
-    geminiWeeklyPct: quota.geminiWeeklyPct,
-    codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
+    useFallback: false, downgradedTo: null, fallbackAvailable: false, fallbackModel: null,
+    fallbackModelId: '', pool5hPct: quotaPolicy.pool5hPct, poolWeeklyPct: quotaPolicy.poolWeeklyPct,
+    claude5hPct: quota.claude5hPct, claudeWeeklyPct: quota.claudeWeeklyPct, gemini5hPct: quota.gemini5hPct,
+    geminiWeeklyPct: quota.geminiWeeklyPct, codex5hPct: quota.codex5hPct ?? quota.codexFiveHourPct ?? null,
     codexWeeklyPct: quota.codexWeeklyPct ?? null,
     ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
     ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
@@ -165,13 +131,8 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       if (cid) removeProposalFile(proposalsDir, cid);
       return {
-        action: 'run_swarm',
-        mode: 'auto',
-        ...preflightBase(),
-        fallbackFrom: '',
-        fallbackReason: '',
-        autoCallsUsed: conv.autoCalls,
-        autoCallsMax: prefs.opusGateMaxAutoPerSession,
+        action: 'run_swarm', mode: 'auto', ...preflightBase(), fallbackFrom: '', fallbackReason: '',
+        autoCallsUsed: conv.autoCalls, autoCallsMax: prefs.opusGateMaxAutoPerSession,
       };
     }
 
@@ -182,12 +143,8 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     conv.lastSuggestedSemanticHash = semanticHash;
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     return {
-      action: 'propose',
-      mode: 'auto',
-      downgradedReason,
-      ...preflightBase(),
-      quotaBlocked: Boolean(quotaPolicy.quotaBlocked),
-      proposalPublished,
+      action: 'propose', mode: 'auto', downgradedReason, ...preflightBase(),
+      quotaBlocked: Boolean(quotaPolicy.quotaBlocked), proposalPublished,
     };
   }
 
@@ -195,14 +152,9 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     writeSemanticProposal();
     conv.lastSuggestedSemanticHash = semanticHash;
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-  } else if (hadLog) {
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-  }
+  } else if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
   return {
-    action: 'propose',
-    mode: 'semi',
-    ...preflightBase(),
-    quotaBlocked: Boolean(quotaPolicy.quotaBlocked),
+    action: 'propose', mode: 'semi', ...preflightBase(), quotaBlocked: Boolean(quotaPolicy.quotaBlocked),
     proposalPublished,
   };
 }
@@ -258,9 +210,7 @@ export function clearGateState(params = {}, opts = {}) {
       if (!duplicateById && !duplicateBareFallback) {
         if (roundId) conv.consumedReviewRoundIds = consumed.concat(roundId).slice(-32);
         if (recordNonOpusRevise(conv, effectiveGitRoot)) outcome = 'escalate_opus';
-      } else if (conv.codexEscalationRequired) {
-        outcome = 'escalate_opus';
-      }
+      } else if (conv.codexEscalationRequired) outcome = 'escalate_opus';
     }
     removeProposalFile(proposalsDir, cid);
     conv.lastVerdict = rawVerdict;
@@ -270,12 +220,7 @@ export function clearGateState(params = {}, opts = {}) {
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     pruneDirFiles(proposalsDir);
     return {
-      ok: true,
-      cid,
-      clearedProposal: true,
-      worktreeRoot: effectiveGitRoot || '',
-      verdict: rawVerdict,
-      outcome,
+      ok: true, cid, clearedProposal: true, worktreeRoot: effectiveGitRoot || '', verdict: rawVerdict, outcome,
       ...(outcome === 'escalate_opus' ? { escalate: 'review-opus', consecutiveRevises: conv.consecutiveCodexRevises } : {}),
       baselineAdvanced: false,
     };
@@ -294,12 +239,7 @@ export function clearGateState(params = {}, opts = {}) {
   applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
   pruneDirFiles(proposalsDir);
   return {
-    ok: true,
-    cid,
-    clearedProposal: true,
-    worktreeRoot: effectiveGitRoot || '',
-    verdict,
-    outcome: 'approved',
+    ok: true, cid, clearedProposal: true, worktreeRoot: effectiveGitRoot || '', verdict, outcome: 'approved',
     baselineAdvanced: true,
   };
 }

@@ -6,25 +6,16 @@
  */
 import fs, { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isDirectEntryExecution } from '../core/daemon/env.mjs';
 import { evaluateOnAntigravityPage } from './cdp-probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-function normExecPath(p) {
-  const s = String(p || '');
-  return process.platform === 'win32' ? s.toLowerCase() : s;
-}
 
 const SAFE_TEST_IDS = new Set([
-  'conversation-list-sidebar',
-  'overview-panel-host',
-  'toggle-overview-panel',
-  'toggle-aux-sidebar',
-  'automations-button',
-  'project-header',
+  'conversation-list-sidebar', 'overview-panel-host', 'toggle-overview-panel', 'toggle-aux-sidebar',
+  'automations-button', 'project-header',
 ]);
 
 const SAFE_LAYOUT_CLASS_RE = /^(?:bg-sidebar|flex|flex-col|fixed|sticky|relative|absolute|overflow-\S+|h-full|w-full)$/;
@@ -104,8 +95,7 @@ export const CHROME_CAPTURE_EXPRESSION = `(() => {
 
 function sanitizeRect(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const nums = ['left', 'top', 'right', 'bottom', 'width', 'height'];
-  const out = {};
+  const nums = ['left', 'top', 'right', 'bottom', 'width', 'height'], out = {};
   for (const key of nums) {
     const v = Number(raw[key]);
     if (!Number.isFinite(v)) return null;
@@ -158,19 +148,13 @@ export function sanitizeFixtureSnapshot(raw, { platform = process.platform, sour
     const testId = SAFE_TEST_IDS.has(rawTestId) ? rawTestId : null;
     const rawChain = Array.isArray(item?.parentChain) ? item.parentChain.slice(0, 4) : [];
     const parentChain = rawChain.map((p) => ({
-      tag: sanitizeTag(p?.tag),
-      overflow: sanitizeOverflow(p?.overflow),
-      overflowX: sanitizeOverflow(p?.overflowX),
-      transition: sanitizeTransition(p?.transition),
+      tag: sanitizeTag(p?.tag), overflow: sanitizeOverflow(p?.overflow),
+      overflowX: sanitizeOverflow(p?.overflowX), transition: sanitizeTransition(p?.transition),
       rect: sanitizeRect(p?.rect),
     }));
     const anchors = item?.anchors && typeof item.anchors === 'object' ? item.anchors : {};
     return {
-      index: idx,
-      tag: sanitizeTag(item?.tag),
-      testId,
-      classes,
-      rect: sanitizeRect(item?.rect),
+      index: idx, tag: sanitizeTag(item?.tag), testId, classes, rect: sanitizeRect(item?.rect),
       anchors: {
         hasProjectsNav: Boolean(anchors.hasProjectsNav),
         hasAutomationsBtn: Boolean(anchors.hasAutomationsBtn),
@@ -185,14 +169,12 @@ export function sanitizeFixtureSnapshot(raw, { platform = process.platform, sour
   const cssVars = raw?.cssVars && typeof raw.cssVars === 'object' ? raw.cssVars : {};
 
   return {
-    schema: 1,
-    platform: normalizedPlatform,
+    schema: 1, platform: normalizedPlatform,
     hostVersion: sanitizeHostVersion(hostVersion || raw?.hostVersion),
     source: String(source || 'cdp-live').slice(0, 64),
     viewport: { innerWidth, innerHeight, devicePixelRatio },
     cssVars: {
-      winTopBar: sanitizeCssVar(cssVars.winTopBar),
-      projTop: sanitizeCssVar(cssVars.projTop),
+      winTopBar: sanitizeCssVar(cssVars.winTopBar), projTop: sanitizeCssVar(cssVars.projTop),
       drawerTop: sanitizeCssVar(cssVars.drawerTop),
       ovEffectiveReserve: sanitizeCssVar(cssVars.ovEffectiveReserve),
     },
@@ -206,11 +188,7 @@ export function sanitizeFixtureSnapshot(raw, { platform = process.platform, sour
 }
 
 export async function captureChromeFixture({
-  outPath = '',
-  platform = process.platform,
-  stdout = false,
-  timeoutMs = 5000,
-  port = 0,
+  outPath = '', platform = process.platform, stdout = false, timeoutMs = 5000, port = 0,
   evaluateFn = evaluateOnAntigravityPage,
 } = {}) {
   const evalRes = await evaluateFn(CHROME_CAPTURE_EXPRESSION, { port, timeoutMs });
@@ -223,35 +201,24 @@ export async function captureChromeFixture({
 
   if (stdout) {
     return {
-      ok: true,
-      platform: snapshot.platform,
-      outPath: null,
-      bgSidebarCount: snapshot.bgSidebars.length,
-      snapshot,
-      serialized,
+      ok: true, platform: snapshot.platform, outPath: null, bgSidebarCount: snapshot.bgSidebars.length,
+      snapshot, serialized,
     };
   }
 
-  const targetOut =
-    outPath || path.join(REPO_ROOT, 'test', 'fixtures', snapshot.platform, 'chrome-layout.json');
+  const targetOut = outPath || path.join(REPO_ROOT, 'test', 'fixtures', snapshot.platform, 'chrome-layout.json');
   mkdirSync(path.dirname(targetOut), { recursive: true });
   writeFileSync(targetOut, serialized, 'utf8');
 
   return {
-    ok: true,
-    platform: snapshot.platform,
-    outPath: targetOut,
-    bgSidebarCount: snapshot.bgSidebars.length,
+    ok: true, platform: snapshot.platform, outPath: targetOut, bgSidebarCount: snapshot.bgSidebars.length,
     viewport: snapshot.viewport,
   };
 }
 
 function parseArgs(argv) {
-  let outPath = '';
-  let platform = process.platform;
-  let stdout = false;
-  let timeoutMs = 5000;
-  let port = 0;
+  let outPath = '', platform = process.platform, stdout = false;
+  let timeoutMs = 5000, port = 0;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--out' && argv[i + 1]) outPath = path.resolve(argv[++i]);
@@ -263,20 +230,10 @@ function parseArgs(argv) {
   return { outPath, platform, stdout, timeoutMs, port };
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return normExecPath(realpathNative(path.resolve(process.argv[1]))) === normExecPath(realpathNative(__filename));
-  } catch {
-    return false;
-  }
-})();
-
+const isMain = isDirectEntryExecution(import.meta.url);
 if (isMain) {
   try {
-    const opts = parseArgs(process.argv.slice(2));
-    const res = await captureChromeFixture(opts);
+    const opts = parseArgs(process.argv.slice(2)), res = await captureChromeFixture(opts);
     if (opts.stdout) {
       process.stdout.write(res.serialized);
     } else {

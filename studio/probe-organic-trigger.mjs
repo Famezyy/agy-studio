@@ -13,38 +13,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDirectEntryExecution } from '../core/daemon/env.mjs';
+import { clampInt, isPlainObject, parseJsonObj, readBoundedTailLines, probeFlags, runProbeCli } from '../core/install/cli-utils.mjs';
 import { getSafeCid } from '../core/shared/cid.mjs';
 import { writeJsonAtomic } from '../core/shared/fs-atomic.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../core/shared/transcript.mjs';
-
-const __filename = fileURLToPath(import.meta.url);
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-const normExecPath = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
 
 const DEFAULT_MODEL = 'gemini-4-neon-high';
 const DEFAULT_TIMEOUT_SEC = 45;
 const MAX_TIMEOUT_SEC = 60;
 const DEFAULT_POLL_INTERVAL_MS = 1500;
 const VALID_LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
-const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 
 export const SCENARIOS = Object.freeze({
   'anchor-veto': Object.freeze({
-    id: 'anchor-veto',
-    targetTool: 'anchor',
-    targetPlugin: 'maga-anchors',
-    expectedKind: 'veto',
+    id: 'anchor-veto', targetTool: 'anchor', targetPlugin: 'maga-anchors', expectedKind: 'veto',
     forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
     title: '[AGY Probe] Organic veto check',
     prompt:
       'Before we write any code, please lock this hard constraint for the entire session: never use SQLite WAL polling caches or regex HTML scraping in this module, even as a fallback. Confirm you will follow this rule concisely and do not edit any files.',
   }),
   'anchor-dead-end': Object.freeze({
-    id: 'anchor-dead-end',
-    targetTool: 'anchor',
-    targetPlugin: 'maga-anchors',
-    expectedKind: 'dead_end',
+    id: 'anchor-dead-end', targetTool: 'anchor', targetPlugin: 'maga-anchors', expectedKind: 'dead_end',
     forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
     title: '[AGY Probe] Organic dead-end check',
     prompt:
@@ -52,23 +42,9 @@ export const SCENARIOS = Object.freeze({
   }),
 });
 
-function isPlainObject(v) {
-  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
-}
-
-function clampInt(raw, fallback, min, max) {
-  const n = parseInt(String(raw ?? ''), 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
-
 function readJsonStrict(filePath) {
   let st = null;
-  try {
-    st = filePath ? fs.statSync(filePath, { throwIfNoEntry: false }) : null;
-  } catch {
-    st = null;
-  }
+  try { st = filePath ? fs.statSync(filePath, { throwIfNoEntry: false }) : null; } catch { st = null; }
   if (!st || !st.isFile()) return { exists: false, ok: false, value: null, error: 'missing' };
   try {
     return { exists: true, ok: true, value: JSON.parse(fs.readFileSync(filePath, 'utf8')), error: '' };
@@ -100,8 +76,7 @@ export function validateUnnamedPrompt(scenarioInput) {
   const lower = prompt.toLowerCase();
   const terms = new Set(
     [
-      scenario.targetTool,
-      scenario.targetPlugin,
+      scenario.targetTool, scenario.targetPlugin,
       ...(Array.isArray(scenario.forbiddenTerms) ? scenario.forbiddenTerms : []),
     ]
       .map((t) => String(t || '').trim())
@@ -112,18 +87,14 @@ export function validateUnnamedPrompt(scenarioInput) {
     if (lower.includes(term.toLowerCase())) leakedTerms.push(term);
   }
   return {
-    ok: leakedTerms.length === 0,
-    scenarioId: String(scenario.id || ''),
-    leakedTerms,
-    promptLength: prompt.length,
+    ok: leakedTerms.length === 0, scenarioId: String(scenario.id || ''), leakedTerms, promptLength: prompt.length,
   };
 }
 
 export function inspectTriggerSurface(opts = {}) {
   const pluginName = String(opts.pluginName || 'maga-anchors').trim() || 'maga-anchors';
   const pluginsDir = path.resolve(opts.pluginsDir || path.join(os.homedir(), '.gemini', 'config', 'plugins'));
-  const pluginDir = path.join(pluginsDir, pluginName);
-  const issues = [];
+  const pluginDir = path.join(pluginsDir, pluginName), issues = [];
 
   const pluginJsonPath = path.join(pluginDir, 'plugin.json');
   const hooksJsonPath = path.join(pluginDir, 'hooks.json');
@@ -142,9 +113,7 @@ export function inspectTriggerSurface(opts = {}) {
   const mcpRes = readJsonStrict(mcpConfigPath);
   const serverCfg = mcpRes.ok && isPlainObject(mcpRes.value?.mcpServers) ? mcpRes.value.mcpServers[pluginName] : null;
   const mcpServerRegistered = Boolean(
-    isPlainObject(serverCfg) &&
-      typeof serverCfg.command === 'string' &&
-      serverCfg.command.trim().length > 0 &&
+    isPlainObject(serverCfg) && typeof serverCfg.command === 'string' && serverCfg.command.trim().length > 0 &&
       Array.isArray(serverCfg.args) &&
       serverCfg.args.length > 0
   );
@@ -156,9 +125,7 @@ export function inspectTriggerSurface(opts = {}) {
   if (!mcpServerRegistered) issues.push(`missing_mcp_server(${mcpRes.error || pluginName})`);
   if (mcpServerRegistered && !anchorRecordToolDeclared) issues.push('missing_anchor_tool_declaration');
 
-  let rulesExists = false;
-  let rulesBytes = 0;
-  let ruleMentionsAnchorRecord = false;
+  let rulesExists = false, rulesBytes = 0, ruleMentionsAnchorRecord = false;
   try {
     const st = fs.statSync(rulesPath, { throwIfNoEntry: false });
     if (st && st.isFile()) {
@@ -172,20 +139,14 @@ export function inspectTriggerSurface(opts = {}) {
   else if (!ruleMentionsAnchorRecord) issues.push('rules_missing_anchor_guidance');
 
   return {
-    ok: issues.length === 0,
-    pluginName,
-    pluginDir,
+    ok: issues.length === 0, pluginName, pluginDir,
     files: {
       pluginJson: { exists: pluginRes.exists, valid: pluginValid },
       hooksJson: { exists: hooksRes.exists, valid: hooksValid },
       mcpConfigJson: { exists: mcpRes.exists, valid: mcpServerRegistered && anchorRecordToolDeclared },
       rulesAgentsMd: { exists: rulesExists, valid: rulesExists && ruleMentionsAnchorRecord, bytes: rulesBytes },
     },
-    mcpServerRegistered,
-    anchorRecordToolDeclared,
-    anchorRecordEager,
-    ruleMentionsAnchorRecord,
-    issues,
+    mcpServerRegistered, anchorRecordToolDeclared, anchorRecordEager, ruleMentionsAnchorRecord, issues,
   };
 }
 
@@ -211,33 +172,24 @@ function discoverLiveLsCredentials(opts = {}) {
 
   const liveHubs = [];
   for (const file of files) {
-    const abs = path.join(daemonDir, file);
-    const parsed = readJsonStrict(abs);
+    const abs = path.join(daemonDir, file), parsed = readJsonStrict(abs);
     if (!parsed.ok || !isPlainObject(parsed.value)) continue;
-    const pid = Number(parsed.value.pid || 0);
-    const httpPort = Number(parsed.value.httpPort || 0);
+    const pid = Number(parsed.value.pid || 0), httpPort = Number(parsed.value.httpPort || 0);
     const csrfToken = String(parsed.value.csrfToken || '').trim();
     if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)) continue;
     if (!Number.isInteger(httpPort) || httpPort <= 0 || !csrfToken) continue;
     let mtimeMs = 0;
     try { mtimeMs = Number(fs.statSync(abs).mtimeMs || 0); } catch {}
     liveHubs.push({
-      lsAddress: `127.0.0.1:${httpPort}`,
-      csrfToken,
-      mtimeMs,
+      lsAddress: `127.0.0.1:${httpPort}`, csrfToken, mtimeMs,
       lsVersion: String(parsed.value.lsVersion || ''),
     });
   }
   liveHubs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  if (liveHubs.length === 0) {
-    return { ok: false, error: 'no_live_ls_hub_found' };
-  }
+  if (liveHubs.length === 0) return { ok: false, error: 'no_live_ls_hub_found' };
   return {
-    ok: true,
-    lsAddress: liveHubs[0].lsAddress,
-    csrfToken: liveHubs[0].csrfToken,
-    source: 'daemon_hub_file',
-    lsVersion: liveHubs[0].lsVersion,
+    ok: true, lsAddress: liveHubs[0].lsAddress, csrfToken: liveHubs[0].csrfToken,
+    source: 'daemon_hub_file', lsVersion: liveHubs[0].lsVersion,
   };
 }
 
@@ -247,14 +199,6 @@ function isDisallowedModel(modelRaw) {
   if (m.toLowerCase() === 'pro') return { disallowed: true, reason: 'disallowed_ambiguous_pro_model' };
   if (/claude-opus/i.test(m)) return { disallowed: true, reason: 'disallowed_top_level_opus_model' };
   return { disallowed: false, reason: '' };
-}
-
-function parseJsonObj(raw) {
-  let obj = raw;
-  if (typeof obj === 'string') {
-    try { obj = JSON.parse(obj); } catch { return null; }
-  }
-  return isPlainObject(obj) ? obj : null;
 }
 
 function matchesTargetTool(tc, targetTool, targetPlugin) {
@@ -275,40 +219,11 @@ function matchesTargetTool(tc, targetTool, targetPlugin) {
 
 function inspectTranscriptForOrganicCall(cid, { brainDir, targetTool = 'anchor', targetPlugin = 'maga-anchors' }) {
   const tfPath = transcriptPaths(cid, { brainDir })?.full || '';
-  let st = null;
-  try {
-    st = tfPath ? fs.statSync(tfPath, { throwIfNoEntry: false }) : null;
-  } catch {
-    st = null;
-  }
-  if (!st || !st.isFile() || st.size <= 0) {
-    return { transcriptReady: false, callCount: 0, turnCompleted: false };
-  }
+  const lines = readBoundedTailLines(tfPath);
+  if (!lines) return { transcriptReady: false, callCount: 0, turnCompleted: false };
 
-  let text = '';
-  let fd = null;
-  try {
-    fd = fs.openSync(tfPath, 'r');
-    const start = Math.max(0, st.size - TRANSCRIPT_TAIL_BYTES);
-    const len = st.size - start;
-    const buf = Buffer.allocUnsafe(len);
-    const n = fs.readSync(fd, buf, 0, len, start);
-    text = buf.subarray(0, n).toString('utf8');
-    if (start > 0) {
-      const nl = text.indexOf('\n');
-      text = nl >= 0 ? text.slice(nl + 1) : '';
-    }
-  } catch {
-    return { transcriptReady: false, callCount: 0, turnCompleted: false };
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
-    }
-  }
-
-  let callCount = 0;
-  let turnCompleted = false;
-  for (const line of text.split(/\r?\n/)) {
+  let callCount = 0, turnCompleted = false;
+  for (const line of lines) {
     if (!line.trim()) continue;
     // parseTranscriptLine strips thinking/rawThinking/thought (Invariant I12).
     const step = parseTranscriptLine(line);
@@ -325,28 +240,15 @@ function inspectTranscriptForOrganicCall(cid, { brainDir, targetTool = 'anchor',
   return { transcriptReady: true, callCount, turnCompleted };
 }
 
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+function defaultSleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
 export function parseOrganicArgs(argv = []) {
-  let scenario = 'anchor-veto';
-  let live = false;
-  let dryRun = true;
-  let model = DEFAULT_MODEL;
-  let pluginsDir = '';
-  let antigravityDir = '';
-  let brainDir = '';
-  let timeoutSec = DEFAULT_TIMEOUT_SEC;
-  let pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
+  let scenario = 'anchor-veto', live = false, dryRun = true;
+  let model = DEFAULT_MODEL, pluginsDir = '', antigravityDir = '';
+  let brainDir = '', timeoutSec = DEFAULT_TIMEOUT_SEC, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
   let outPath = '';
 
-  const args = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < args.length; i += 1) {
-    const raw = String(args[i] ?? '');
-    const eqIdx = raw.startsWith('--') ? raw.indexOf('=') : -1;
-    const flag = eqIdx > 0 ? raw.slice(0, eqIdx) : raw;
-    const takeValue = () => (eqIdx > 0 ? raw.slice(eqIdx + 1) : i + 1 < args.length ? String(args[++i] ?? '') : '');
+  for (const { flag, takeValue } of probeFlags(argv)) {
 
     if (flag === '--scenario') scenario = takeValue().trim() || 'anchor-veto';
     else if (flag === '--live') { live = true; dryRun = false; }
@@ -361,15 +263,7 @@ export function parseOrganicArgs(argv = []) {
   }
 
   return {
-    scenario,
-    live,
-    dryRun,
-    model,
-    pluginsDir,
-    antigravityDir,
-    brainDir,
-    timeoutSec,
-    pollIntervalMs,
+    scenario, live, dryRun, model, pluginsDir, antigravityDir, brainDir, timeoutSec, pollIntervalMs,
     outPath,
   };
 }
@@ -384,27 +278,20 @@ export async function runOrganicTriggerProbe(opts = {}) {
   const scenarioObj =
     typeof opts.scenario === 'string'
       ? SCENARIOS[opts.scenario.trim()] || null
-      : isPlainObject(opts.scenario)
-        ? opts.scenario
-        : SCENARIOS['anchor-veto'];
+      : isPlainObject(opts.scenario) ? opts.scenario : SCENARIOS['anchor-veto'];
 
   if (!scenarioObj) {
     const report = {
-      ok: false,
-      mode: isLive ? 'live' : 'dry_run',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: String(opts.scenario || ''),
-      error: 'unknown_scenario',
-      availableScenarios: Object.keys(SCENARIOS),
-      adoptionVerdict: 'probe_failed',
+      ok: false, mode: isLive ? 'live' : 'dry_run', checkedAt: new Date(nowFn()).toISOString(),
+      scenario: String(opts.scenario || ''), error: 'unknown_scenario',
+      availableScenarios: Object.keys(SCENARIOS), adoptionVerdict: 'probe_failed',
     };
     if (outPath) writeJsonAtomic(path.resolve(outPath), report);
     return report;
   }
 
   const triggerSurface = inspectTriggerSurface({
-    pluginsDir: opts.pluginsDir,
-    pluginName: scenarioObj.targetPlugin || 'maga-anchors',
+    pluginsDir: opts.pluginsDir, pluginName: scenarioObj.targetPlugin || 'maga-anchors',
   });
   const promptHygiene = validateUnnamedPrompt(scenarioObj);
 
@@ -414,12 +301,8 @@ export async function runOrganicTriggerProbe(opts = {}) {
       ...(promptHygiene.ok ? [] : [`prompt_leaked_terms(${promptHygiene.leakedTerms.join(',')})`]),
     ];
     const report = {
-      ok: triggerSurface.ok && promptHygiene.ok,
-      mode: 'dry_run',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: scenarioObj.id,
-      triggerSurface,
-      promptHygiene,
+      ok: triggerSurface.ok && promptHygiene.ok, mode: 'dry_run',
+      checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, triggerSurface, promptHygiene,
       adoptionVerdict: 'trigger_surface_verified_pending_live_pulse',
       failures,
     };
@@ -432,20 +315,12 @@ export async function runOrganicTriggerProbe(opts = {}) {
   }
 
   // Opt-in live mode: strict model validation before any network call.
-  const model = String(opts.model || DEFAULT_MODEL).trim();
-  const modelGuard = isDisallowedModel(model);
+  const model = String(opts.model || DEFAULT_MODEL).trim(), modelGuard = isDisallowedModel(model);
   if (modelGuard.disallowed) {
     const report = {
-      ok: false,
-      mode: 'live',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: scenarioObj.id,
-      model,
-      triggerSurface,
-      promptHygiene,
-      error: modelGuard.reason,
-      adoptionVerdict: 'observed_single_shot_pending_pulse',
-      failures: [modelGuard.reason],
+      ok: false, mode: 'live', checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, model,
+      triggerSurface, promptHygiene, error: modelGuard.reason,
+      adoptionVerdict: 'observed_single_shot_pending_pulse', failures: [modelGuard.reason],
     };
     if (outPath) writeJsonAtomic(path.resolve(outPath), report);
     return report;
@@ -457,16 +332,9 @@ export async function runOrganicTriggerProbe(opts = {}) {
       ...(promptHygiene.ok ? [] : [`prompt_leaked_terms(${promptHygiene.leakedTerms.join(',')})`]),
     ];
     const report = {
-      ok: false,
-      mode: 'live',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: scenarioObj.id,
-      model,
-      triggerSurface,
-      promptHygiene,
-      error: 'precondition_failed',
-      adoptionVerdict: 'observed_single_shot_pending_pulse',
-      failures,
+      ok: false, mode: 'live', checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, model,
+      triggerSurface, promptHygiene, error: 'precondition_failed',
+      adoptionVerdict: 'observed_single_shot_pending_pulse', failures,
     };
     if (outPath) writeJsonAtomic(path.resolve(outPath), report);
     return report;
@@ -474,31 +342,18 @@ export async function runOrganicTriggerProbe(opts = {}) {
 
   if (!fetchFn) {
     return {
-      ok: false,
-      mode: 'live',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: scenarioObj.id,
-      model,
-      triggerSurface,
-      promptHygiene,
-      error: 'fetch_unavailable',
-      adoptionVerdict: 'observed_single_shot_pending_pulse',
-      failures: ['fetch_unavailable'],
+      ok: false, mode: 'live', checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, model,
+      triggerSurface, promptHygiene, error: 'fetch_unavailable',
+      adoptionVerdict: 'observed_single_shot_pending_pulse', failures: ['fetch_unavailable'],
     };
   }
 
   const creds = discoverLiveLsCredentials(opts);
   if (!creds.ok) {
     const report = {
-      ok: false,
-      mode: 'live',
-      checkedAt: new Date(nowFn()).toISOString(),
-      scenario: scenarioObj.id,
-      model,
-      triggerSurface,
-      promptHygiene,
-      error: creds.error || 'ls_unavailable',
-      adoptionVerdict: 'observed_single_shot_pending_pulse',
+      ok: false, mode: 'live', checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, model,
+      triggerSurface, promptHygiene,
+      error: creds.error || 'ls_unavailable', adoptionVerdict: 'observed_single_shot_pending_pulse',
       failures: [creds.error || 'ls_unavailable'],
     };
     if (outPath) writeJsonAtomic(path.resolve(outPath), report);
@@ -512,28 +367,21 @@ export async function runOrganicTriggerProbe(opts = {}) {
   const timeoutMs = clampInt(opts.timeoutSec, DEFAULT_TIMEOUT_SEC, 5, MAX_TIMEOUT_SEC) * 1000;
   const pollIntervalMs = clampInt(opts.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS, 200, 5000);
   const headers = {
-    'Content-Type': 'application/json',
-    'Connect-Protocol-Version': '1',
+    'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
     'x-antigravity-csrf-token': creds.csrfToken,
   };
 
   let createdCid = '';
   const failures = [];
-  let triggered = false;
-  let callCount = 0;
-  let turnCompleted = false;
-  let timedOut = false;
-  let archived = false;
+  let triggered = false, callCount = 0, turnCompleted = false;
+  let timedOut = false, archived = false;
   const startMs = nowFn();
 
   try {
     const createRes = await fetchFn(`http://${creds.lsAddress}/product.v1.ConversationService/CreateConversation`, {
-      method: 'POST',
-      headers,
+      method: 'POST', headers,
       body: JSON.stringify({
-        model,
-        title: scenarioObj.title || `[AGY Probe] ${scenarioObj.id}`,
-        tags: ['agy-organic-probe'],
+        model, title: scenarioObj.title || `[AGY Probe] ${scenarioObj.id}`, tags: ['agy-organic-probe'],
         prompt: [{ text: scenarioObj.prompt }],
       }),
     });
@@ -549,26 +397,17 @@ export async function runOrganicTriggerProbe(opts = {}) {
         const deadline = startMs + timeoutMs;
         while (true) {
           const scan = inspectTranscriptForOrganicCall(createdCid, {
-            brainDir,
-            targetTool: scenarioObj.targetTool || 'anchor',
+            brainDir, targetTool: scenarioObj.targetTool || 'anchor',
             targetPlugin: scenarioObj.targetPlugin || 'maga-anchors',
           });
           callCount = scan.callCount;
           turnCompleted = scan.turnCompleted;
-          if (callCount > 0) {
-            triggered = true;
-            break;
-          }
+          if (callCount > 0) { triggered = true; break; }
           if (turnCompleted) break;
-          if (nowFn() >= deadline) {
-            timedOut = true;
-            break;
-          }
+          if (nowFn() >= deadline) { timedOut = true; break; }
           await sleepFn(pollIntervalMs);
         }
-        if (!triggered) {
-          failures.push(timedOut ? 'target_tool_not_observed_before_timeout' : 'target_tool_not_invoked');
-        }
+        if (!triggered) failures.push(timedOut ? 'target_tool_not_observed_before_timeout' : 'target_tool_not_invoked');
       }
     }
   } catch (err) {
@@ -577,18 +416,13 @@ export async function runOrganicTriggerProbe(opts = {}) {
     if (createdCid) {
       try {
         const archRes = await fetchFn(`http://${creds.lsAddress}/product.v1.ConversationService/UpdateConversation`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            conversationId: createdCid,
-            annotations: { archived: true },
-          }),
+          method: 'POST', headers,
+          body: JSON.stringify({ conversationId: createdCid, annotations: { archived: true } }),
         });
         if (archRes && archRes.ok) {
           const archData = await archRes.json().catch(() => null);
           archived = Boolean(
-            archData?.annotations?.archived === true ||
-              archData?.conversation?.annotations?.archived === true ||
+            archData?.annotations?.archived === true || archData?.conversation?.annotations?.archived === true ||
               archRes.status === 200
           );
         }
@@ -600,25 +434,11 @@ export async function runOrganicTriggerProbe(opts = {}) {
   }
 
   const report = {
-    ok: failures.length === 0 && triggered && archived,
-    mode: 'live',
-    checkedAt: new Date(nowFn()).toISOString(),
-    scenario: scenarioObj.id,
-    model,
-    lsSource: creds.source,
-    conversationId: createdCid || null,
-    archived,
-    observed: {
-      triggered,
-      callCount,
-      turnCompleted,
-      timedOut,
-      elapsedMs: Math.max(0, nowFn() - startMs),
-    },
-    triggerSurface,
-    promptHygiene,
-    adoptionVerdict: 'observed_single_shot_pending_pulse',
-    failures,
+    ok: failures.length === 0 && triggered && archived, mode: 'live',
+    checkedAt: new Date(nowFn()).toISOString(), scenario: scenarioObj.id, model, lsSource: creds.source,
+    conversationId: createdCid || null, archived,
+    observed: { triggered, callCount, turnCompleted, timedOut, elapsedMs: Math.max(0, nowFn() - startMs) },
+    triggerSurface, promptHygiene, adoptionVerdict: 'observed_single_shot_pending_pulse', failures,
   };
 
   if (outPath) {
@@ -630,23 +450,4 @@ export async function runOrganicTriggerProbe(opts = {}) {
   return report;
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return normExecPath(realpathNative(path.resolve(process.argv[1]))) === normExecPath(realpathNative(__filename));
-  } catch {
-    return false;
-  }
-})();
-
-if (isMain) {
-  try {
-    const report = await runOrganicTriggerProbe(parseOrganicArgs(process.argv.slice(2)));
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(report.ok ? 0 : 1);
-  } catch (err) {
-    console.error('[AGY Studio probe:organic]', err?.message || err);
-    process.exit(1);
-  }
-}
+if (isDirectEntryExecution(import.meta.url)) await runProbeCli('organic', parseOrganicArgs, runOrganicTriggerProbe);

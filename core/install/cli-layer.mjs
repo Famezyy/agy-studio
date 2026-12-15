@@ -6,27 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  AGY_CLI_DIR,
-  AGY_CLI_SETTINGS_JSON,
-  AGY_CLI_STATUSLINE_FILE,
-  AGY_CLI_STATUSLINE_NAME,
-  AGY_DIR,
-  BACKUP_DIR,
-  BASE_DIR,
-  HOME,
-  INCOMING_DIR,
-  LOCAL_SAVE_DIR,
-  NO_CLI,
-  REPO_ROOT,
-  clone,
-  deepEqual,
-  isPlainObject,
-  readJsonSafe,
-  readTextSafe,
-  sha256Text,
-  stableNodePath,
-  writeFileAtomic,
-  writeJsonAtomic,
+  AGY_CLI_DIR, AGY_CLI_SETTINGS_JSON, AGY_CLI_STATUSLINE_FILE, AGY_CLI_STATUSLINE_NAME, AGY_DIR, BACKUP_DIR,
+  BASE_DIR, HOME, INCOMING_DIR, LOCAL_SAVE_DIR, NO_CLI, REPO_ROOT, clone, deepEqual, isPlainObject,
+  readJsonSafe, readTextSafe, sha256Text, stableNodePath, writeFileAtomic, writeJsonAtomic,
 } from './paths.mjs';
 
 export function findAgyCliBinary() {
@@ -34,10 +16,7 @@ export function findAgyCliBinary() {
   const cmd = process.platform === 'win32' ? 'where' : 'which';
   try {
     const out = execFileSync(cmd, ['agy'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     const first = out.split(/\r?\n/)[0]?.trim();
     if (first && fs.existsSync(first)) return first;
@@ -45,17 +24,14 @@ export function findAgyCliBinary() {
   const fallbacks =
     process.platform === 'win32'
       ? [
-          path.join(HOME, '.gemini', 'bin', 'agy.exe'),
-          path.join(HOME, '.gemini', 'bin', 'agy.cmd'),
-          path.join(HOME, '.local', 'bin', 'agy.exe'),
-          path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm', 'agy.cmd'),
-        ]
+        path.join(HOME, '.gemini', 'bin', 'agy.exe'), path.join(HOME, '.gemini', 'bin', 'agy.cmd'),
+        path.join(HOME, '.local', 'bin', 'agy.exe'),
+        path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm', 'agy.cmd'),
+      ]
       : [
-          path.join(HOME, '.gemini', 'bin', 'agy'),
-          path.join(HOME, '.local', 'bin', 'agy'),
-          '/opt/homebrew/bin/agy',
-          '/usr/local/bin/agy',
-        ];
+        path.join(HOME, '.gemini', 'bin', 'agy'), path.join(HOME, '.local', 'bin', 'agy'),
+        '/opt/homebrew/bin/agy', '/usr/local/bin/agy',
+      ];
   for (const p of fallbacks) {
     if (fs.existsSync(p)) return p;
   }
@@ -64,8 +40,7 @@ export function findAgyCliBinary() {
 
 export function detectAntigravityCli() {
   const configDirExists = fs.existsSync(AGY_CLI_DIR);
-  const settingsExists = fs.existsSync(AGY_CLI_SETTINGS_JSON);
-  const binary = findAgyCliBinary();
+  const settingsExists = fs.existsSync(AGY_CLI_SETTINGS_JSON), binary = findAgyCliBinary();
   let version = null;
   if (binary) {
     try {
@@ -74,10 +49,7 @@ export function detectAntigravityCli() {
       const execArgs = isWinBatch ? ['/d', '/c', binary, '--version'] : ['--version'];
       version =
         execFileSync(execCmd, execArgs, {
-          encoding: 'utf8',
-          timeout: 2000,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
+          encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
         }).trim() || null;
     } catch {}
   }
@@ -88,14 +60,8 @@ export function detectAntigravityCli() {
       String(settings?.statusLine?.command || '').includes(AGY_CLI_STATUSLINE_NAME)
   );
   return {
-    detected: Boolean(binary || configDirExists),
-    binary,
-    version,
-    configDir: AGY_CLI_DIR,
-    configDirExists,
-    settingsExists,
-    statusLineInstalled,
-    statusLineEnabled,
+    detected: Boolean(binary || configDirExists), binary, version, configDir: AGY_CLI_DIR, configDirExists,
+    settingsExists, statusLineInstalled, statusLineEnabled,
   };
 }
 
@@ -105,9 +71,7 @@ export function buildCliStatusLineCommand(nodePath = stableNodePath(), scriptPat
 
 function deployCliStatusLineScript(text, state) {
   writeFileAtomic(AGY_CLI_STATUSLINE_FILE, text);
-  try {
-    fs.chmodSync(AGY_CLI_STATUSLINE_FILE, 0o755);
-  } catch {}
+  try { fs.chmodSync(AGY_CLI_STATUSLINE_FILE, 0o755); } catch {}
   writeFileAtomic(path.join(BASE_DIR, AGY_CLI_STATUSLINE_NAME), text);
   state.cli.statusLineScript.deployedSha = sha256Text(text);
   fs.rmSync(path.join(INCOMING_DIR, AGY_CLI_STATUSLINE_NAME), { force: true });
@@ -118,27 +82,20 @@ export function installCliLayer(
   { sourceRoot = REPO_ROOT, overwriteLocal = false, allowSettingsEnable = true } = {}
 ) {
   state.cli = state.cli || {};
-  if (state.options.cliStatusLine === false) {
-    return { skipped: 'disabled_by_option' };
-  }
-  const srcPath = path.join(sourceRoot, 'cli', 'statusline.mjs');
-  const srcText = readTextSafe(srcPath);
-  if (srcText === null) {
-    return { error: 'cli_statusline_source_missing' };
-  }
+  if (state.options.cliStatusLine === false) return { skipped: 'disabled_by_option' };
+  const srcPath = path.join(sourceRoot, 'cli', 'statusline.mjs'), srcText = readTextSafe(srcPath);
+  if (srcText === null) return { error: 'cli_statusline_source_missing' };
 
   fs.mkdirSync(AGY_CLI_DIR, { recursive: true });
   const localText = readTextSafe(AGY_CLI_STATUSLINE_FILE);
-  let scriptAction = 'unchanged';
-  let conflict = false;
+  let scriptAction = 'unchanged', conflict = false;
 
   if (!state.cli.statusLineScript) {
     const bakPath = path.join(BACKUP_DIR, AGY_CLI_STATUSLINE_NAME);
     const baseText = readTextSafe(path.join(BASE_DIR, AGY_CLI_STATUSLINE_NAME));
     if (fs.existsSync(bakPath) || baseText !== null) {
       state.cli.statusLineScript = {
-        existedBefore: fs.existsSync(bakPath),
-        deployedSha: baseText !== null ? sha256Text(baseText) : '',
+        existedBefore: fs.existsSync(bakPath), deployedSha: baseText !== null ? sha256Text(baseText) : '',
       };
     } else {
       if (localText !== null) {
@@ -183,8 +140,7 @@ export function installCliLayer(
     }
   }
 
-  const cmd = buildCliStatusLineCommand();
-  const settingsExisted = fs.existsSync(AGY_CLI_SETTINGS_JSON);
+  const cmd = buildCliStatusLineCommand(), settingsExisted = fs.existsSync(AGY_CLI_SETTINGS_JSON);
   let cfg = {};
   if (settingsExisted) {
     const parsed = readJsonSafe(AGY_CLI_SETTINGS_JSON, null);
@@ -206,11 +162,9 @@ export function installCliLayer(
     } else {
       if (!state.cli.settings) {
         state.cli.settings = {
-          existedBefore: settingsExisted,
-          changed: true,
+          existedBefore: settingsExisted, changed: true,
           hadStatusLine: Object.prototype.hasOwnProperty.call(cfg, 'statusLine'),
-          beforeStatusLine: clone(cfg.statusLine),
-          deployedCommand: cmd,
+          beforeStatusLine: clone(cfg.statusLine), deployedCommand: cmd,
         };
       } else {
         if (hasCustomOverride) {
@@ -236,14 +190,10 @@ export function installCliLayer(
     writeJsonAtomic(AGY_CLI_SETTINGS_JSON, cfg);
     if (state.cli.settings) state.cli.settings.deployedCommand = cmd;
     settingsAction = 'command_refreshed';
-  } else if (!isOurs) {
-    settingsAction = 'user_override_respected';
-  }
+  } else if (!isOurs) settingsAction = 'user_override_respected';
 
   return {
-    script: scriptAction,
-    scriptPath: AGY_CLI_STATUSLINE_FILE,
-    conflict,
+    script: scriptAction, scriptPath: AGY_CLI_STATUSLINE_FILE, conflict,
     settings: { action: settingsAction, path: AGY_CLI_SETTINGS_JSON },
   };
 }

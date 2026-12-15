@@ -13,8 +13,7 @@ import { setChildWakeupEntry } from '../lib/fleet-p0.mjs';
 import { readJsonSafe } from '../lib/git-landing.mjs';
 
 export const MODEL_GUARD_CONFIG = Object.freeze({
-  DEFAULT_MAIN_SESSION_MODEL: 'gemini-4-neon-xhigh',
-  DISALLOWED_CREATE_CONV_ALIASES: new Set(['pro']),
+  DEFAULT_MAIN_SESSION_MODEL: 'gemini-4-neon-xhigh', DISALLOWED_CREATE_CONV_ALIASES: new Set(['pro']),
   OPUS_MODEL_RE: /claude[-_\s]?opus|\bopus\b/i,
   INHERITING_SUBAGENT_TYPES: new Set(['worker', 'runner', 'verifier']),
 });
@@ -39,9 +38,7 @@ function extractCreateConvModels(cmdLine) {
 }
 
 export function checkCreateConversationGuard(cmdLine) {
-  if (!cmdLine || !HTTP_INVOKE_RE.test(cmdLine) || !CREATE_CONV_ENDPOINT_RE.test(cmdLine)) {
-    return null;
-  }
+  if (!cmdLine || !HTTP_INVOKE_RE.test(cmdLine) || !CREATE_CONV_ENDPOINT_RE.test(cmdLine)) return null;
   const models = extractCreateConvModels(cmdLine);
   if (!models.length) return null;
 
@@ -66,15 +63,9 @@ export function checkCreateConversationGuard(cmdLine) {
 }
 
 function readLatestPlannerModel(transcriptPath) {
-  if (!transcriptPath || typeof transcriptPath !== 'string' || !fs.existsSync(transcriptPath)) {
-    return '';
-  }
+  if (!transcriptPath || typeof transcriptPath !== 'string' || !fs.existsSync(transcriptPath)) return '';
   let text = '';
-  try {
-    text = readTranscriptTailUtf8(transcriptPath);
-  } catch {
-    return '';
-  }
+  try { text = readTranscriptTailUtf8(transcriptPath); } catch { return ''; }
   const lines = text.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const t = lines[i].trim();
@@ -132,8 +123,7 @@ export function evaluate(event, ctx) {
     if (!targetCid) return null;
 
     const existing = ctx.conv.childWakeups?.[targetCid] || { count: 0, lastStepIdx: -1, updatedAt: 0 };
-    const entry = { ...existing };
-    const stepIdx = payload?.stepIdx;
+    const entry = { ...existing }, stepIdx = payload?.stepIdx;
     const stepDedup = Number.isInteger(stepIdx) && entry.lastStepIdx === stepIdx;
     if (!stepDedup) {
       entry.count += 1;

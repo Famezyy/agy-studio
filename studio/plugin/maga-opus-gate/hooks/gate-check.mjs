@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/core.gen.mjs';
-import { loadReviewGateConfig, resolveEffectiveGateMode } from './lib/git-landing.mjs';
+import { getSafeCid, loadReviewGateConfig, resolveEffectiveGateMode } from './lib/git-landing.mjs';
 import { isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot, withReadOnlySqliteImmutable } from './lib/quota-probe.mjs';
 import { persistConvState } from './lib/proposal-builder.mjs';
 
@@ -12,7 +12,6 @@ export { detectLandingAction, isComplexPlanText, isVersionOnlyPackageJsonDiff } 
 export { GATE_DEFAULT_PREFS, isUiOnlyRelPaths, normalizeReviewerModel, resolveCheckpointReviewer, resolveReviewerSpec } from './lib/quota-probe.mjs';
 export { computeAttributionHash, evaluateCodexCompletion } from './lib/proposal-builder.mjs';
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const VALID_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PreInvocation', 'Stop']);
 const DEFAULT_FLEET_PLUGIN_JSON = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'maga-fleet', 'plugin.json');
 const req = createRequire(import.meta.url);
@@ -37,10 +36,6 @@ async function loadModAsync(key) {
   let mod = modCache.get(key);
   if (!mod) modCache.set(key, (mod = await MODULES[key][1]()));
   return mod;
-}
-function getSafeCid(raw) {
-  const cid = typeof raw === 'string' ? raw.trim() : '';
-  return SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
 }
 export function isFleetPluginActive(opts = {}) {
   if (opts?.fleetEnabled === false) return false;
@@ -124,12 +119,10 @@ function prepareDispatch(payload, opts) {
   const fallback = event === 'PreToolUse' ? { decision: 'allow' } : {};
   if (!payload || typeof payload !== 'object' || !VALID_EVENTS.has(event)) return { done: true, result: fallback };
 
-  const paths = resolvePaths(opts);
-  const basePrefs = loadPrefs(paths.prefsFile);
+  const paths = resolvePaths(opts), basePrefs = loadPrefs(paths.prefsFile);
   const fleetPrefEnabled = opts?.fleetEnabled === true ? true : basePrefs.fleetDelegationEnabled !== false;
   const fleetActive = isFleetPluginActive(opts) && fleetPrefEnabled;
-  const toolName = String(payload.toolCall?.name || '').trim();
-  const lowerTool = toolName.toLowerCase();
+  const toolName = String(payload.toolCall?.name || '').trim(), lowerTool = toolName.toLowerCase();
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const ctx = { payload, toolName, args, opts, fleetActive, fleetPrefEnabled };
   if (event === 'PreToolUse' && lowerTool === 'swarm') return { event, fallback, ctx, roles: ['swarm-model-guard'] };
@@ -204,8 +197,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const tok = String(argv[i] || '');
     if (!tok.startsWith('--') || tok === '--preflight' || tok === '--clear') continue;
-    const eq = tok.indexOf('=');
-    const key = (eq !== -1 ? tok.slice(2, eq) : tok.slice(2)).trim();
+    const eq = tok.indexOf('='), key = (eq !== -1 ? tok.slice(2, eq) : tok.slice(2)).trim();
     const val = eq !== -1 ? tok.slice(eq + 1) : (i + 1 < argv.length && !String(argv[i + 1] || '').startsWith('--') ? argv[++i] : '');
     if (key) out[key] = val;
   }
@@ -223,17 +215,13 @@ if (isDirectCli()) {
     const isPreflight = process.argv.includes('--preflight');
     let rawStdin = '', result = {};
     try {
+      const a = isClear || isPreflight ? parseCliArgs(process.argv.slice(2)) : null;
       if (isClear) {
-        const a = parseCliArgs(process.argv.slice(2));
         result = (await loadModAsync('gate-preflight')).clearGateState({
-          cid: a.cid,
-          dir: a.dir,
-          verdict: a.verdict,
-          reviewer: a.reviewer,
+          cid: a.cid, dir: a.dir, verdict: a.verdict, reviewer: a.reviewer,
           reviewRoundId: a['round-id'] || a.roundId,
         });
       } else if (isPreflight) {
-        const a = parseCliArgs(process.argv.slice(2));
         result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);
       } else {
         rawStdin = fs.readFileSync(0, 'utf8').trim();

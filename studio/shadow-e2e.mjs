@@ -11,38 +11,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDirectEntryExecution } from '../core/daemon/env.mjs';
+import { clampInt, isPlainObject, parseJsonObj, readBoundedTailLines, probeFlags, runProbeCli } from '../core/install/cli-utils.mjs';
 import { getSafeCid } from '../core/shared/cid.mjs';
 import { writeJsonAtomic } from '../core/shared/fs-atomic.mjs';
 import { parseTranscriptLine, transcriptPaths } from '../core/shared/transcript.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-const normExecPath = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
-
 const DEFAULT_SAMPLE_SESSIONS = 30;
 const MAX_SAMPLE_SESSIONS = 100;
 const MAX_SESSIONS_MD_SAMPLE = 60;
-const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 const VALID_RULE_TARGET_RE = /^(?:AGENTS\.md|GEMINI\.md|\.agents\/rules\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md)$/;
 const VALID_PROPOSAL_STATUS = new Set(['pending', 'applied', 'dismissed', 'undone']);
-
-function isPlainObject(v) {
-  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
-}
-
-function clampInt(raw, fallback, min, max) {
-  const n = parseInt(String(raw ?? ''), 10);
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
-}
-
-function parseJsonObj(raw) {
-  let obj = raw;
-  if (typeof obj === 'string') {
-    try { obj = JSON.parse(obj); } catch { return null; }
-  }
-  return isPlainObject(obj) ? obj : null;
-}
 
 function isAnchorsToolCall(tc) {
   if (!isPlainObject(tc)) return false;
@@ -58,38 +37,10 @@ function isAnchorsToolCall(tc) {
   return false;
 }
 
-function readBoundedTailLines(filePath) {
-  let fd = null;
-  try {
-    const st = filePath ? fs.statSync(filePath, { throwIfNoEntry: false }) : null;
-    if (!st || !st.isFile() || st.size <= 0) return [];
-    fd = fs.openSync(filePath, 'r');
-    const start = Math.max(0, st.size - TRANSCRIPT_TAIL_BYTES);
-    const len = st.size - start;
-    const buf = Buffer.allocUnsafe(len);
-    const n = fs.readSync(fd, buf, 0, len, start);
-    let text = buf.subarray(0, n).toString('utf8');
-    if (start > 0) {
-      const nl = text.indexOf('\n');
-      text = nl >= 0 ? text.slice(nl + 1) : '';
-    }
-    return text.split(/\r?\n/).filter(Boolean);
-  } catch {
-    return [];
-  } finally {
-    if (fd !== null) try { fs.closeSync(fd); } catch {}
-  }
-}
-
 function checkRuleProposals(stateDir) {
-  const filePath = path.join(stateDir, 'rule-proposals.jsonl');
-  const failures = [];
-  const warnings = [];
-  if (!fs.existsSync(filePath)) {
-    return { present: false, ok: true, count: 0, pendingCount: 0, failures, warnings };
-  }
-  let count = 0;
-  let pendingCount = 0;
+  const filePath = path.join(stateDir, 'rule-proposals.jsonl'), failures = [], warnings = [];
+  if (!fs.existsSync(filePath)) return { present: false, ok: true, count: 0, pendingCount: 0, failures, warnings };
+  let count = 0, pendingCount = 0;
   const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
   for (let i = 0; i < lines.length; i += 1) {
     let rec = null;
@@ -104,23 +55,16 @@ function checkRuleProposals(stateDir) {
     if (!VALID_PROPOSAL_STATUS.has(status)) {
       failures.push(`rule_proposals_invalid_status(line:${i + 1}:${status.slice(0, 24)})`);
     }
-    if (typeof rec.diff !== 'string' || !rec.diff.trim()) {
-      failures.push(`rule_proposals_empty_diff(line:${i + 1})`);
-    }
+    if (typeof rec.diff !== 'string' || !rec.diff.trim()) failures.push(`rule_proposals_empty_diff(line:${i + 1})`);
     if (status === 'pending') pendingCount += 1;
   }
   return { present: true, ok: failures.length === 0, count, pendingCount, failures, warnings };
 }
 
 function checkMemoryJournal(stateDir) {
-  const filePath = path.join(stateDir, 'memory-journal.jsonl');
-  const failures = [];
-  const warnings = [];
-  if (!fs.existsSync(filePath)) {
-    return { present: false, ok: true, count: 0, activeCount: 0, failures, warnings };
-  }
-  let count = 0;
-  let activeCount = 0;
+  const filePath = path.join(stateDir, 'memory-journal.jsonl'), failures = [], warnings = [];
+  if (!fs.existsSync(filePath)) return { present: false, ok: true, count: 0, activeCount: 0, failures, warnings };
+  let count = 0, activeCount = 0;
   const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
   for (let i = 0; i < lines.length; i += 1) {
     let rec = null;
@@ -129,17 +73,14 @@ function checkMemoryJournal(stateDir) {
     count += 1;
     const topic = String(rec.topic || rec.relPath || '').trim();
     const text = String(rec.text || '').trim();
-    if (!topic || topic.includes('..') || !text) {
-      failures.push(`memory_journal_malformed_entry(line:${i + 1})`);
-    }
+    if (!topic || topic.includes('..') || !text) failures.push(`memory_journal_malformed_entry(line:${i + 1})`);
     if (rec.undone !== true && rec.status !== 'undone') activeCount += 1;
   }
   return { present: true, ok: failures.length === 0, count, activeCount, failures, warnings };
 }
 
 function checkSessionAnchorsMarkdown(pluginDataDir) {
-  const sessionsDir = path.join(pluginDataDir, 'maga-anchors', 'sessions');
-  const failures = [];
+  const sessionsDir = path.join(pluginDataDir, 'maga-anchors', 'sessions'), failures = [];
   const warnings = [];
   if (!fs.existsSync(sessionsDir)) {
     return { present: false, ok: true, scannedCount: 0, anchorCount: 0, failures, warnings };
@@ -154,10 +95,7 @@ function checkSessionAnchorsMarkdown(pluginDataDir) {
   let anchorCount = 0;
   for (const ent of sampled) {
     const stem = path.basename(ent.name, '.md');
-    if (!getSafeCid(stem)) {
-      failures.push(`session_anchors_invalid_cid(${ent.name})`);
-      continue;
-    }
+    if (!getSafeCid(stem)) { failures.push(`session_anchors_invalid_cid(${ent.name})`); continue; }
     const raw = fs.readFileSync(path.join(sessionsDir, ent.name), 'utf8');
     for (const line of raw.split(/\r?\n/)) {
       const t = line.trim();
@@ -174,9 +112,7 @@ function checkSessionAnchorsMarkdown(pluginDataDir) {
 }
 
 function checkAnchorsAdoption({ brainDir, sampleSessions = DEFAULT_SAMPLE_SESSIONS }) {
-  const failures = [];
-  const warnings = [];
-  const candidates = [];
+  const failures = [], warnings = [], candidates = [];
   try {
     for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
       if (!ent?.isDirectory()) continue;
@@ -189,14 +125,11 @@ function checkAnchorsAdoption({ brainDir, sampleSessions = DEFAULT_SAMPLE_SESSIO
   } catch {}
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.cid.localeCompare(b.cid));
 
-  let sampledSessions = 0;
-  let sessionsWithCalls = 0;
-  let totalToolCalls = 0;
+  let sampledSessions = 0, sessionsWithCalls = 0, totalToolCalls = 0;
   for (const cand of candidates) {
     if (sampledSessions >= sampleSessions) break;
-    const lines = readBoundedTailLines(cand.tfPath);
-    let sessionCalls = 0;
-    let isChild = false;
+    const lines = (readBoundedTailLines(cand.tfPath) || []);
+    let sessionCalls = 0, isChild = false;
     for (const line of lines) {
       const step = parseTranscriptLine(line);
       if (!step) continue;
@@ -219,32 +152,18 @@ function checkAnchorsAdoption({ brainDir, sampleSessions = DEFAULT_SAMPLE_SESSIO
     warnings.push(`anchors_zero_organic_adoption_in_sample(0/${sampledSessions})`);
   }
   return {
-    ok: true,
-    sampledSessions,
-    sessionsWithCalls,
-    totalToolCalls,
+    ok: true, sampledSessions, sessionsWithCalls, totalToolCalls,
     adoptionRate: sampledSessions > 0 ? Number((sessionsWithCalls / sampledSessions).toFixed(4)) : 0,
-    failures,
-    warnings,
+    failures, warnings,
   };
 }
 
 export function parseShadowArgs(argv = []) {
-  let antigravityDir = '';
-  let stateDir = '';
-  let brainDir = '';
-  let pluginDataDir = '';
-  let conversationsDir = '';
-  let sampleSessions = DEFAULT_SAMPLE_SESSIONS;
-  let emptyCorpus = false;
-  let outPath = '';
+  let antigravityDir = '', stateDir = '', brainDir = '';
+  let pluginDataDir = '', conversationsDir = '', sampleSessions = DEFAULT_SAMPLE_SESSIONS;
+  let emptyCorpus = false, outPath = '';
 
-  const args = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < args.length; i += 1) {
-    const raw = String(args[i] ?? '');
-    const eqIdx = raw.startsWith('--') ? raw.indexOf('=') : -1;
-    const flag = eqIdx > 0 ? raw.slice(0, eqIdx) : raw;
-    const takeValue = () => (eqIdx > 0 ? raw.slice(eqIdx + 1) : i + 1 < args.length ? String(args[++i] ?? '') : '');
+  for (const { flag, takeValue } of probeFlags(argv)) {
     if (flag === '--antigravity-dir') antigravityDir = takeValue().trim();
     else if (flag === '--state-dir') stateDir = takeValue().trim();
     else if (flag === '--brain-dir') brainDir = takeValue().trim();
@@ -265,9 +184,7 @@ export function runShadowCorpusE2E(opts = {}) {
 
   let tempEmptyRoot = '';
   try {
-    let antigravityDir;
-    let stateDir;
-    let brainDir;
+    let antigravityDir, stateDir, brainDir;
     let pluginDataDir;
     if (emptyCorpus) {
       tempEmptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-shadow-empty-'));
@@ -282,20 +199,17 @@ export function runShadowCorpusE2E(opts = {}) {
       pluginDataDir = path.resolve(opts.pluginDataDir || path.join(antigravityDir, 'plugin_data'));
     }
 
-    const ruleProposals = checkRuleProposals(stateDir);
-    const memoryJournal = checkMemoryJournal(stateDir);
+    const ruleProposals = checkRuleProposals(stateDir), memoryJournal = checkMemoryJournal(stateDir);
     const sessions = checkSessionAnchorsMarkdown(pluginDataDir);
     const anchorsAdoption = checkAnchorsAdoption({ brainDir, sampleSessions });
     const failures = [...ruleProposals.failures, ...memoryJournal.failures, ...sessions.failures, ...anchorsAdoption.failures];
     const warnings = [...ruleProposals.warnings, ...memoryJournal.warnings, ...sessions.warnings, ...anchorsAdoption.warnings];
 
     const report = {
-      ok: failures.length === 0,
-      mode: emptyCorpus ? 'empty_corpus' : 'real_corpus',
+      ok: failures.length === 0, mode: emptyCorpus ? 'empty_corpus' : 'real_corpus',
       checkedAt: new Date(now).toISOString(),
       checks: { ruleProposals, memoryJournal, sessions, anchorsAdoption },
-      failures,
-      warnings,
+      failures, warnings,
     };
     if (outPath) {
       const absOut = path.resolve(outPath);
@@ -308,21 +222,4 @@ export function runShadowCorpusE2E(opts = {}) {
   }
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return normExecPath(realpathNative(path.resolve(process.argv[1]))) === normExecPath(realpathNative(__filename));
-  } catch { return false; }
-})();
-
-if (isMain) {
-  try {
-    const report = runShadowCorpusE2E(parseShadowArgs(process.argv.slice(2)));
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(report.ok ? 0 : 1);
-  } catch (err) {
-    console.error('[AGY Studio probe:shadow]', err?.message || err);
-    process.exit(1);
-  }
-}
+if (isDirectEntryExecution(import.meta.url)) await runProbeCli('shadow', parseShadowArgs, runShadowCorpusE2E);

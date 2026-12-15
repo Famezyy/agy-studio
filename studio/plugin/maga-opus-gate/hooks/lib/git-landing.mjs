@@ -15,9 +15,26 @@ import {
 } from './core.gen.mjs';
 
 export { readJsonSafe };
-export function sha1Short(text) {
-  return hashShort(text || '', 16);
+
+const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+
+export function getSafeCid(raw) {
+  const cid = typeof raw === 'string' ? raw.trim() : '';
+  return SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
 }
+
+// Ignore partial or malformed JSONL entries without discarding the remaining rows.
+export function* jsonRows(lines) {
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line.trim());
+      if (row && typeof row === 'object') yield row;
+    } catch {}
+  }
+}
+
+export function sha1Short(text) { return hashShort(text || '', 16); }
 
 export const HIGH_RISK_PATH_RE =
   /(?:^|[\\/])(?:auth|security|migration|schema|daemon|build|cli)\.(?:m?js|ts|sql)$|package\.json$|package-lock\.json$|pnpm-lock\.yaml$|yarn\.lock$|hooks\.json$/i;
@@ -31,11 +48,7 @@ export function normFsPathKey(p) {
 
 export function realpathSafe(p) {
   if (!p) return '';
-  try {
-    return realpathNative(p);
-  } catch {
-    return path.resolve(p);
-  }
+  try { return realpathNative(p); } catch { return path.resolve(p); }
 }
 
 export function resolveAbsPath(rawPath, cwd = '') {
@@ -93,8 +106,7 @@ export function loadReviewGateConfig(cwd) {
   }
   return {
     highRiskPaths: configStrings(config?.highRiskPaths).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
-    deployCommands: configStrings(config?.deployCommands),
-    longRunningPatterns,
+    deployCommands: configStrings(config?.deployCommands), longRunningPatterns,
     hazardBins: new Set(configStrings(config?.hazardBins).map((bin) => bin.toLowerCase())),
   };
 }
@@ -110,17 +122,13 @@ export function matchesLongRunning(text, config) {
 }
 
 function parsePorcelainZ(bufText) {
-  const rels = [];
-  const parts = String(bufText || '').split('\0');
+  const rels = [], parts = String(bufText || '').split('\0');
   for (let i = 0; i < parts.length; i++) {
     const rec = parts[i];
     if (!rec || rec.length < 4) continue;
-    const status = rec.slice(0, 2);
-    const rel = rec.slice(3);
+    const status = rec.slice(0, 2), rel = rec.slice(3);
     if (rel) rels.push(rel);
-    if ((status[0] === 'R' || status[0] === 'C') && i + 1 < parts.length) {
-      i += 1;
-    }
+    if ((status[0] === 'R' || status[0] === 'C') && i + 1 < parts.length) i += 1;
   }
   return rels;
 }
@@ -132,8 +140,7 @@ function parseNumstatLines(text) {
     if (!line) continue;
     const cols = line.split('\t');
     if (cols.length < 3) continue;
-    const a = parseInt(cols[0], 10);
-    const d = parseInt(cols[1], 10);
+    const a = parseInt(cols[0], 10), d = parseInt(cols[1], 10);
     const sum = (Number.isFinite(a) ? a : 0) + (Number.isFinite(d) ? d : 0);
     total += sum;
     const rel = cols.slice(2).join('\t').trim();
@@ -143,32 +150,19 @@ function parseNumstatLines(text) {
 }
 
 const GIT_MERGE_VALUE_FLAGS = new Set([
-  '-m',
-  '--message',
-  '-F',
-  '--file',
-  '-s',
-  '--strategy',
-  '-X',
-  '--strategy-option',
-  '--into-name',
+  '-m', '--message', '-F', '--file', '-s', '--strategy', '-X', '--strategy-option', '--into-name',
   '--cleanup',
 ]);
 
 function stripHeredocBodies(cmd) {
   const src = String(cmd || '');
   if (!src.includes('<<')) return src;
-  const lines = src.split(/\r?\n/);
-  const out = [];
-  const pendingDelims = [];
+  const lines = src.split(/\r?\n/), out = [], pendingDelims = [];
 
   for (const line of lines) {
     if (pendingDelims.length > 0) {
-      const cur = pendingDelims[0];
-      const check = cur.stripTabs ? line.replace(/^\t+/, '') : line;
-      if (check === cur.delim) {
-        pendingDelims.shift();
-      }
+      const cur = pendingDelims[0], check = cur.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (check === cur.delim) pendingDelims.shift();
       continue;
     }
     out.push(line);
@@ -187,16 +181,12 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
   let curDir =
     isWin && /^[A-Za-z]:[\\/]/.test(String(fallbackCwd || ''))
       ? path.win32.normalize(fallbackCwd)
-      : fallbackCwd
-        ? resolveAbsPath(fallbackCwd) || fallbackCwd
-        : '';
+      : fallbackCwd ? resolveAbsPath(fallbackCwd) || fallbackCwd : '';
   const segs = splitShellSegmentsWithOffsets(stripHeredocBodies(raw), platform, 'landing');
-  const startDir = curDir;
-  const initialPolicy = repoPolicy || loadReviewGateConfig(startDir);
+  const startDir = curDir, initialPolicy = repoPolicy || loadReviewGateConfig(startDir);
 
   for (const seg of segs) {
-    let tokens = tokenizeSimpleShell(seg.text, platform);
-    let idx = 0;
+    let tokens = tokenizeSimpleShell(seg.text, platform), idx = 0;
     while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
     while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
       idx += 1;
@@ -211,10 +201,7 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
     const rawBase = isWin ? path.win32.basename(tokens[0]) : path.basename(tokens[0]);
     const cmdBase = isWin ? rawBase.replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase() : rawBase;
     const change = resolveDirectoryChange([cmdBase, ...tokens.slice(1)], curDir, curDir, { platform, landing: true });
-    if (change) {
-      curDir = change.nextDir;
-      continue;
-    }
+    if (change) { curDir = change.nextDir; continue; }
 
     const policy = curDir === startDir ? initialPolicy : loadReviewGateConfig(curDir);
     const configured = policy.deployCommands.find((command) => {
@@ -278,8 +265,7 @@ export function getGitCommonDirNoSpawn(dir) {
     const st = fs.lstatSync(dotGit);
     if (st.isDirectory()) return realpathSafe(dotGit);
     if (st.isFile()) {
-      const content = fs.readFileSync(dotGit, 'utf8');
-      const m = content.match(/^gitdir:\s*(.+)$/m);
+      const content = fs.readFileSync(dotGit, 'utf8'), m = content.match(/^gitdir:\s*(.+)$/m);
       if (m && m[1]) {
         const gitdir = path.resolve(root, m[1].trim());
         const commondirFile = path.join(gitdir, 'commondir');
@@ -333,29 +319,18 @@ export function inspectGitSummary(
 ) {
   if (!gitRoot || !fs.existsSync(gitRoot)) {
     return {
-      gitRoot: '',
-      changedAbsFiles: [],
-      changedRelByAbs: {},
-      perFileLines: {},
-      changedFiles: 0,
-      changedLines: 0,
-      gitHighRisk: [],
-      diffHash: sha1Short(''),
+      gitRoot: '', changedAbsFiles: [], changedRelByAbs: {}, perFileLines: {}, changedFiles: 0, changedLines: 0,
+      gitHighRisk: [], diffHash: sha1Short(''),
     };
   }
-  const repoPolicy = loadReviewGateConfig(gitRoot);
-  const deadline = Date.now() + GIT_DEADLINE_MS;
+  const repoPolicy = loadReviewGateConfig(gitRoot), deadline = Date.now() + GIT_DEADLINE_MS;
   const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
   const execGitIn = (dir, args) => {
     const rem = deadline - Date.now();
     if (rem < 150 || !dir || !fs.existsSync(dir)) return null;
     try {
       return execFileSync('git', ['-C', dir, ...args], {
-        encoding: 'utf8',
-        timeout: Math.min(1500, rem),
-        maxBuffer: 256 * 1024,
-        windowsHide: true,
-        env: gitEnv,
+        encoding: 'utf8', timeout: Math.min(1500, rem), maxBuffer: 256 * 1024, windowsHide: true, env: gitEnv,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
     } catch {
@@ -367,14 +342,8 @@ export function inspectGitSummary(
   const statusZ = execGit(['status', '--porcelain', '-z']);
   if (statusZ === null) {
     return {
-      gitRoot,
-      changedAbsFiles: [],
-      changedRelByAbs: {},
-      perFileLines: {},
-      changedFiles: 0,
-      changedLines: 0,
-      gitHighRisk: [],
-      diffHash: sha1Short('git-timeout'),
+      gitRoot, changedAbsFiles: [], changedRelByAbs: {}, perFileLines: {}, changedFiles: 0, changedLines: 0,
+      gitHighRisk: [], diffHash: sha1Short('git-timeout'),
     };
   }
 
@@ -382,13 +351,10 @@ export function inspectGitSummary(
   if (numstat === null) numstat = execGit(['diff', '--cached', '--numstat']) || '';
 
   const relList = parsePorcelainZ(statusZ);
-  let branchNumstat = '';
-  let branchMeta = '';
+  let branchNumstat = '', branchMeta = '';
   if (includeBranchDiff) {
     const safeRef =
-      typeof mergeSourceRef === 'string' &&
-      mergeSourceRef &&
-      !/^-/.test(mergeSourceRef) &&
+      typeof mergeSourceRef === 'string' && mergeSourceRef && !/^-/.test(mergeSourceRef) &&
       !/[\u0000-\u001F\s]/.test(mergeSourceRef)
         ? mergeSourceRef
         : '';
@@ -423,10 +389,7 @@ export function inspectGitSummary(
       if (curBranch && curBranch !== 'main' && curBranch !== 'master') {
         for (const cand of ['main', 'master', '@{upstream}']) {
           const sha = (execGit(['rev-parse', '--verify', '--quiet', cand]) || '').trim();
-          if (sha && (!headSha || sha !== headSha)) {
-            baseRef = cand;
-            break;
-          }
+          if (sha && (!headSha || sha !== headSha)) { baseRef = cand; break; }
         }
       } else if ((curBranch === 'main' || curBranch === 'master') && includeUpstreamOnMain) {
         const upSha = (execGit(['rev-parse', '--verify', '--quiet', '@{upstream}']) || '').trim();
@@ -449,11 +412,8 @@ export function inspectGitSummary(
   const { byRel } = parseNumstatLines(numstat);
   const { byRel: branchByRel } = parseNumstatLines(branchNumstat);
 
-  const changedAbsFiles = [];
-  const changedRelByAbs = {};
-  const perFileLines = {};
-  const gitHighRisk = [];
-  const seenAbs = new Set();
+  const changedAbsFiles = [], changedRelByAbs = {}, perFileLines = {};
+  const gitHighRisk = [], seenAbs = new Set();
 
   for (const rel of relList) {
     const abs = realpathSafe(path.join(gitRoot, rel));
@@ -493,13 +453,8 @@ export function inspectGitSummary(
   for (const lines of Object.values(perFileLines)) total += Number(lines || 0);
 
   return {
-    gitRoot,
-    changedAbsFiles,
-    changedRelByAbs,
-    perFileLines,
-    changedFiles: changedAbsFiles.length,
-    changedLines: total,
-    gitHighRisk,
+    gitRoot, changedAbsFiles, changedRelByAbs, perFileLines, changedFiles: changedAbsFiles.length,
+    changedLines: total, gitHighRisk,
     diffHash: sha1Short(
       branchNumstat || branchMeta
         ? `${statusZ}\n--\n${numstat}\n--\n${branchMeta}\n${branchNumstat}`
@@ -553,12 +508,8 @@ export function computeWorktreeRepoFingerprint(cwd) {
   const execGit = (args) => {
     try {
       return execFileSync('git', ['-C', root, ...args], {
-        encoding: 'utf8',
-        timeout: RECEIPT_GIT_TIMEOUT_MS,
-        maxBuffer: RECEIPT_GIT_MAX_BUFFER,
-        windowsHide: true,
-        env: gitEnv,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        encoding: 'utf8', timeout: RECEIPT_GIT_TIMEOUT_MS, maxBuffer: RECEIPT_GIT_MAX_BUFFER,
+        windowsHide: true, env: gitEnv, stdio: ['ignore', 'pipe', 'ignore'],
       });
     } catch {
       return null;
@@ -574,9 +525,7 @@ export function computeWorktreeRepoFingerprint(cwd) {
   if (statusOut === null) return { canonical_cwd: gitRoot, head_sha: headSha, content_fingerprint: '' };
 
   let diffOut = execGit(['diff', ...(headSha ? ['HEAD'] : []), '--no-color']);
-  if (diffOut === null) {
-    diffOut = execGit(['diff', ...(headSha ? ['HEAD'] : []), '--raw', '--no-color']) || '';
-  }
+  if (diffOut === null) diffOut = execGit(['diff', ...(headSha ? ['HEAD'] : []), '--raw', '--no-color']) || '';
 
   const hash = crypto.createHash('sha1');
   hash.update('status\0');
@@ -586,8 +535,7 @@ export function computeWorktreeRepoFingerprint(cwd) {
   hash.update('\0untracked\0');
 
   const isNul = statusOut.includes('\0');
-  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/);
-  const untracked = [];
+  const records = isNul ? statusOut.split('\0') : statusOut.split(/\r?\n/), untracked = [];
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i];
     if (!rec || rec.length < 4) continue;
@@ -606,11 +554,7 @@ export function computeWorktreeRepoFingerprint(cwd) {
   }
   if (untracked.length > UNTRACKED_DIGEST_MAX_FILES) hash.update(`overflow=${untracked.length}\0`);
 
-  return {
-    canonical_cwd: gitRoot,
-    head_sha: headSha,
-    content_fingerprint: hash.digest('hex').slice(0, 16),
-  };
+  return { canonical_cwd: gitRoot, head_sha: headSha, content_fingerprint: hash.digest('hex').slice(0, 16) };
 }
 
 export function computeWorktreeContentFingerprint(gitRoot) {
@@ -635,9 +579,7 @@ export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
 
   let diffText = typeof opts.diffText === 'string'
     ? opts.diffText
-    : typeof opts.packageJsonDiff === 'string'
-      ? opts.packageJsonDiff
-      : null;
+    : typeof opts.packageJsonDiff === 'string' ? opts.packageJsonDiff : null;
 
   if (diffText === null) {
     if (!gitRoot || !fs.existsSync(gitRoot)) return false;
@@ -646,11 +588,7 @@ export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
       if (!dir || !fs.existsSync(dir)) return null;
       try {
         return execFileSync('git', ['-C', dir, ...args], {
-          encoding: 'utf8',
-          timeout: 1000,
-          maxBuffer: 64 * 1024,
-          windowsHide: true,
-          env: gitEnv,
+          encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024, windowsHide: true, env: gitEnv,
           stdio: ['ignore', 'pipe', 'ignore'],
         });
       } catch {
@@ -685,10 +623,7 @@ export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
         if (curBranch && curBranch !== 'main' && curBranch !== 'master') {
           for (const cand of ['main', 'master', '@{upstream}']) {
             const sha = (execGit(['rev-parse', '--verify', '--quiet', cand]) || '').trim();
-            if (sha && (!headSha || sha !== headSha)) {
-              baseRef = cand;
-              break;
-            }
+            if (sha && (!headSha || sha !== headSha)) { baseRef = cand; break; }
           }
         } else if ((curBranch === 'main' || curBranch === 'master') && opts.includeUpstreamOnMain) {
           const upSha = (execGit(['rev-parse', '--verify', '--quiet', '@{upstream}']) || '').trim();
@@ -701,15 +636,11 @@ export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
             : execGit(['diff', '--unified=0', '--no-color', `${baseRef}...HEAD`, '--', normalizedRel]);
         }
       }
-      if (diffText === null) {
-        diffText = execGit(['diff', '--unified=0', '--no-color', 'HEAD', '--', normalizedRel]);
-      }
+      if (diffText === null) diffText = execGit(['diff', '--unified=0', '--no-color', 'HEAD', '--', normalizedRel]);
     } else {
       diffText = execGit(['diff', '--unified=0', '--no-color', 'HEAD', '--', normalizedRel]);
     }
-    if (diffText === null) {
-      diffText = execGit(['diff', '--cached', '--unified=0', '--no-color', '--', normalizedRel]);
-    }
+    if (diffText === null) diffText = execGit(['diff', '--cached', '--unified=0', '--no-color', '--', normalizedRel]);
   }
 
   if (typeof diffText !== 'string' || !diffText.trim()) return false;
@@ -717,8 +648,7 @@ export function isVersionOnlyPackageJsonDiff(gitRoot, relPath, opts = {}) {
   for (const rawLine of diffText.split(/\r?\n/)) {
     if (!rawLine) continue;
     if (
-      rawLine.startsWith('new file mode ') ||
-      rawLine.startsWith('deleted file mode ') ||
+      rawLine.startsWith('new file mode ') || rawLine.startsWith('deleted file mode ') ||
       rawLine.startsWith('Binary files ') ||
       rawLine.startsWith('rename from ') ||
       rawLine.startsWith('rename to ')
@@ -742,26 +672,20 @@ export function clampInt(val, min, max, fallback) {
 
 export function normalizeRelPath(absPath, rootDir) {
   if (!absPath || !rootDir) return '';
-  const rootReal = realpathSafe(rootDir);
-  const absReal = realpathSafe(absPath);
+  const rootReal = realpathSafe(rootDir), absReal = realpathSafe(absPath);
   const rel = path.relative(rootReal, absReal);
   if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return '';
   return rel.split(path.sep).join('/');
 }
 
 export function sanitizePromptText(str, maxLen = 200) {
-  return String(str || '')
-    .replace(/`/g, "'")
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\u0000-\u001F\u007F]/g, '')
+  return String(str || '').replace(/`/g, "'").replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F]/g, '')
     .trim()
     .slice(0, maxLen);
 }
 
 export function sanitizePathDisplay(str) {
-  return String(str || '')
-    .replace(/\\/g, '/')
-    .replace(/[`'"\r\n\t\u0000-\u001F\u007F]/g, '')
+  return String(str || '').replace(/\\/g, '/').replace(/[`'"\r\n\t\u0000-\u001F\u007F]/g, '')
     .replace(/[^\p{L}\p{N}_./@:+() -]/gu, '_')
     .slice(0, 220);
 }
@@ -769,8 +693,7 @@ export function sanitizePathDisplay(str) {
 export function pruneDirFiles(dir, { maxFiles = 32, maxAgeMs = 24 * 60 * 60 * 1000, pruneNow = Date.now() } = {}) {
   try {
     if (!dir || !fs.existsSync(dir)) return;
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const alive = [];
+    const entries = fs.readdirSync(dir, { withFileTypes: true }), alive = [];
     for (const ent of entries) {
       if (!ent.isFile()) continue;
       if (!/\.(?:json|log|md)$/i.test(ent.name)) continue;
@@ -787,9 +710,7 @@ export function pruneDirFiles(dir, { maxFiles = 32, maxAgeMs = 24 * 60 * 60 * 10
     if (alive.length > maxFiles) {
       alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
       for (const item of alive.slice(0, alive.length - maxFiles)) {
-        try {
-          fs.rmSync(item.full, { force: true });
-        } catch {}
+        try { fs.rmSync(item.full, { force: true }); } catch {}
       }
     }
   } catch {}
@@ -807,9 +728,7 @@ export function isComplexPlanText(rawPlan, exitPlanCalls = 0) {
   const pathMatches = text.match(/(?:[A-Za-z]:[\\/]|[./~])?(?:[\w.-]+[\\/])+[\w.-]+\.[A-Za-z0-9]{1,8}\b/g) || [];
   const distinctPaths = new Set(pathMatches.map((p) => p.replace(/\\/g, '/').toLowerCase()));
   if (distinctPaths.size >= 3) return true;
-  if (/^#{1,4}\s+\S/m.test(text) && (text.match(/^\s*(?:\d+[.)]|[-*])\s+\S/gm) || []).length >= 4) {
-    return true;
-  }
+  if (/^#{1,4}\s+\S/m.test(text) && (text.match(/^\s*(?:\d+[.)]|[-*])\s+\S/gm) || []).length >= 4) return true;
   return false;
 }
 

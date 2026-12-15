@@ -28,10 +28,7 @@ function normalizeFsPath(p) {
 function runGitRead(repoRoot, args) {
   try {
     return execFileSync('git', ['-C', repoRoot, ...args], {
-      encoding: 'utf8',
-      timeout: 1500,
-      windowsHide: true,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      encoding: 'utf8', timeout: 1500, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch {
@@ -41,27 +38,20 @@ function runGitRead(repoRoot, args) {
 
 const RELEASE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
 
-export function isReleaseTagRef(ref) {
-  return RELEASE_TAG_RE.test(String(ref || '').trim());
-}
+export function isReleaseTagRef(ref) { return RELEASE_TAG_RE.test(String(ref || '').trim()); }
 
 function pickExactReleaseTag(repoRoot) {
   const raw = runGitRead(repoRoot, ['tag', '--points-at', 'HEAD']);
   if (!raw) return '';
-  const tags = raw
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((t) => RELEASE_TAG_RE.test(t));
+  const tags = raw.split(/\r?\n/).map((s) => s.trim()).filter((t) => RELEASE_TAG_RE.test(t));
   if (!tags.length) return '';
   tags.sort((a, b) => {
-    const ma = a.match(RELEASE_TAG_RE);
-    const mb = b.match(RELEASE_TAG_RE);
+    const ma = a.match(RELEASE_TAG_RE), mb = b.match(RELEASE_TAG_RE);
     for (let i = 1; i <= 3; i += 1) {
       const diff = Number(mb[i]) - Number(ma[i]);
       if (diff !== 0) return diff;
     }
-    const aPre = a.includes('-');
-    const bPre = b.includes('-');
+    const aPre = a.includes('-'), bPre = b.includes('-');
     if (aPre !== bPre) return aPre ? 1 : -1;
     return b.localeCompare(a);
   });
@@ -78,19 +68,10 @@ export function collectGitDeployProvenance(repoRoot) {
   if (!branch && sha) branch = releaseTag || 'HEAD';
   const statusOut = runGitRead(absRoot, ['status', '--porcelain']);
   let isLinkedWorktree = false;
-  try {
-    isLinkedWorktree = fs.lstatSync(path.join(topLevel, '.git')).isFile();
-  } catch {}
+  try { isLinkedWorktree = fs.lstatSync(path.join(topLevel, '.git')).isFile(); } catch {}
   return {
-    schema: 1,
-    branch,
-    releaseTag,
-    sha,
-    shortSha,
-    worktreePath: topLevel,
-    isLinkedWorktree,
-    dirty: Boolean(statusOut),
-    deployedAt: Date.now(),
+    schema: 1, branch, releaseTag, sha, shortSha, worktreePath: topLevel, isLinkedWorktree,
+    dirty: Boolean(statusOut), deployedAt: Date.now(),
   };
 }
 
@@ -105,9 +86,7 @@ export function writeDeployMeta(repoRoot, metaPath = DEPLOY_META_PATH, extra = {
     fs.writeFileSync(tmp, `${JSON.stringify(provenance, null, 2)}\n`, 'utf8');
     renameWithWinRetry(tmp, metaPath);
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;
   }
   return provenance;
@@ -115,17 +94,12 @@ export function writeDeployMeta(repoRoot, metaPath = DEPLOY_META_PATH, extra = {
 
 export function readDeployMeta(metaPath = DEPLOY_META_PATH) {
   try {
-    if (!metaPath || !fs.existsSync(metaPath)) {
-      return { present: false, meta: null, nonMainWarning: null };
-    }
+    if (!metaPath || !fs.existsSync(metaPath)) return { present: false, meta: null, nonMainWarning: null };
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (!meta || typeof meta !== 'object') {
-      return { present: false, meta: null, nonMainWarning: null };
-    }
+    if (!meta || typeof meta !== 'object') return { present: false, meta: null, nonMainWarning: null };
     const branch = String(meta.branch || '').trim();
     const releaseTag = String(meta.releaseTag || '').trim();
-    const isMainOrTag =
-      branch === 'main' || branch === 'master' || isReleaseTagRef(releaseTag || branch);
+    const isMainOrTag = branch === 'main' || branch === 'master' || isReleaseTagRef(releaseTag || branch);
     const nonMainWarning =
       branch && !isMainOrTag
         ? `Live bundle was deployed from branch '${branch}' (${meta.worktreePath || 'unknown'}), not 'main'.`
@@ -142,8 +116,7 @@ export function evaluateDeployGuard(
 ) {
   const daemonLabel =
     platform === 'darwin' ? 'LaunchAgent daemon' : platform === 'win32' ? 'Windows daemon' : 'systemd daemon';
-  const provenance = collectGitDeployProvenance(repoRoot);
-  const live = readDeployMeta(metaPath);
+  const provenance = collectGitDeployProvenance(repoRoot), live = readDeployMeta(metaPath);
   const isExactReleaseTag = Boolean(provenance.releaseTag && isReleaseTagRef(provenance.releaseTag));
   const isNonMainBranch = Boolean(
     provenance.branch && provenance.branch !== 'main' && provenance.branch !== 'master' && !isExactReleaseTag
@@ -160,9 +133,7 @@ export function evaluateDeployGuard(
   if (mode === 'install' && (!provenance.isLinkedWorktree || allowNonMain)) {
     const warnings = [];
     if (needsBranchOrWtGuard) {
-      warnings.push(
-        `Installing from '${provenance.branch || 'unknown'}' (${provenance.worktreePath}).`
-      );
+      warnings.push(`Installing from '${provenance.branch || 'unknown'}' (${provenance.worktreePath}).`);
     }
     if (liveWorktree && normalizeFsPath(liveWorktree) !== normalizeFsPath(provenance.worktreePath)) {
       warnings.push(
@@ -170,18 +141,9 @@ export function evaluateDeployGuard(
       );
     }
     if (provenance.dirty) {
-      warnings.push(
-        `Installing from a checkout with local uncommitted changes at '${provenance.worktreePath}'.`
-      );
+      warnings.push(`Installing from a checkout with local uncommitted changes at '${provenance.worktreePath}'.`);
     }
-    return {
-      allowed: true,
-      preview: false,
-      warnings,
-      provenance,
-      live: live.meta,
-      reason: null,
-    };
+    return { allowed: true, preview: false, warnings, provenance, live: live.meta, reason: null };
   }
 
   if (needsGuard && !allowNonMain) {
@@ -203,14 +165,7 @@ export function evaluateDeployGuard(
       );
       if (liveSummary) parts.push(liveSummary);
     }
-    return {
-      allowed: false,
-      preview: false,
-      warnings: [],
-      provenance,
-      live: live.meta,
-      reason: parts.join(' '),
-    };
+    return { allowed: false, preview: false, warnings: [], provenance, live: live.meta, reason: parts.join(' ') };
   }
 
   const warnings = [];
@@ -222,16 +177,7 @@ export function evaluateDeployGuard(
       warnings.push(`Replacing previous live bundle deployed from '${liveBranch || 'unknown'}' (${liveWorktree}).`);
     }
   }
-  if (provenance.dirty) {
-    warnings.push(`Deploying from dirty working tree at '${provenance.worktreePath}'.`);
-  }
+  if (provenance.dirty) warnings.push(`Deploying from dirty working tree at '${provenance.worktreePath}'.`);
 
-  return {
-    allowed: true,
-    preview: Boolean(needsGuard),
-    warnings,
-    provenance,
-    live: live.meta,
-    reason: null,
-  };
+  return { allowed: true, preview: Boolean(needsGuard), warnings, provenance, live: live.meta, reason: null };
 }

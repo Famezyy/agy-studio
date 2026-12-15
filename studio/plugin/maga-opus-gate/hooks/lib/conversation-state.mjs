@@ -2,63 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ensureEscalationState, recordFileEditForEscalation } from './escalation.mjs';
 import { normalizeChildWakeups } from './fleet-p0.mjs';
-import { readJsonSafe, sha1Short } from './git-landing.mjs';
+import { getSafeCid, jsonRows, readJsonSafe, sha1Short } from './git-landing.mjs';
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
-
-export function getSafeCid(raw) {
-  const cid = typeof raw === 'string' ? raw.trim() : '';
-  return SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
-}
+export { getSafeCid };
 
 function defaultConvState() {
   return {
-    consecutiveErrors: 0,
-    lastErrorSig: '',
-    touchedAbsFiles: [],
-    planFiles: [],
-    pendingPlanHash: '',
-    pendingPlanReason: '',
-    lastAuditedPlanHash: '',
-    lastDispatchedPlanHash: '',
-    lastSuggestedPlanHash: '',
-    blockingPlanHash: '',
-    acknowledgedPlanHash: '',
-    lastAuditedRiskHash: '',
-    lastDispatchedRiskHash: '',
-    lastSuggestedRiskHash: '',
-    lastAuditedStopFiles: 0,
-    lastAuditedStopLines: 0,
-    lastSuggestedStopFiles: 0,
-    lastSuggestedStopLines: 0,
-    blockingLandingHash: '',
-    acknowledgedLandingHash: '',
-    lastAuditedLandingHash: '',
-    activeReviewWorker: '',
-    lastVerdict: '',
-    lastReviewerModel: '',
-    lastReviewOutcome: '',
-    consecutiveCodexRevises: 0,
-    lastCodexReviseRoot: '',
-    codexEscalationRequired: false,
-    consumedCodexReceiptIds: [],
-    activeSwarmReviewSeq: 0,
-    consumedReviewRoundIds: [],
-    autoCalls: 0,
-    execEpoch: 0,
-    planGateDeniedEpoch: -1,
-    exitPlanCalls: 0,
-    lastPlanFile: '',
-    lastAutoSemanticHash: '',
-    lastSuggestedSemanticHash: '',
+    consecutiveErrors: 0, lastErrorSig: '', touchedAbsFiles: [], planFiles: [], pendingPlanHash: '',
+    pendingPlanReason: '', lastAuditedPlanHash: '', lastDispatchedPlanHash: '', lastSuggestedPlanHash: '',
+    blockingPlanHash: '', acknowledgedPlanHash: '', lastAuditedRiskHash: '', lastDispatchedRiskHash: '',
+    lastSuggestedRiskHash: '', lastAuditedStopFiles: 0, lastAuditedStopLines: 0, lastSuggestedStopFiles: 0,
+    lastSuggestedStopLines: 0, blockingLandingHash: '', acknowledgedLandingHash: '',
+    lastAuditedLandingHash: '', activeReviewWorker: '', lastVerdict: '', lastReviewerModel: '',
+    lastReviewOutcome: '', consecutiveCodexRevises: 0, lastCodexReviseRoot: '',
+    codexEscalationRequired: false, consumedCodexReceiptIds: [], activeSwarmReviewSeq: 0,
+    consumedReviewRoundIds: [], autoCalls: 0, execEpoch: 0, planGateDeniedEpoch: -1, exitPlanCalls: 0,
+    lastPlanFile: '', lastAutoSemanticHash: '', lastSuggestedSemanticHash: '',
     escalation: {
-      errorCounts: {},
-      familyEpisodes: {},
+      errorCounts: {}, familyEpisodes: {},
       editRunFail: { pendingFile: '', activeFile: '', count: 0, firstAt: 0, lastAt: 0, rung1Injected: false },
-      pendingHintSig: '',
-      pendingHintKind: '',
-      pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' },
-      lastClearedAt: 0,
+      pendingHintSig: '', pendingHintKind: '',
+      pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' }, lastClearedAt: 0,
       lastTranscriptStepIdx: -1,
     },
     childWakeups: {},
@@ -66,41 +30,23 @@ function defaultConvState() {
 }
 
 export function loadConvState(pluginDataDir, cid) {
-  if (!cid) {
-    return { convFile: '', touchLogFile: '', conv: defaultConvState(), hadLog: false };
-  }
+  if (!cid) return { convFile: '', touchLogFile: '', conv: defaultConvState(), hadLog: false };
   const convFile = path.join(pluginDataDir, `${cid}.json`);
   const touchLogFile = path.join(pluginDataDir, `${cid}.touched.log`);
   const conv = { ...defaultConvState(), ...(readJsonSafe(convFile, null) || {}) };
-  if (!Array.isArray(conv.touchedAbsFiles)) conv.touchedAbsFiles = [];
-  if (!Array.isArray(conv.planFiles)) conv.planFiles = [];
-  if (!Array.isArray(conv.consumedCodexReceiptIds)) conv.consumedCodexReceiptIds = [];
-  if (conv.consumedCodexReceiptIds.length > 32) {
-    conv.consumedCodexReceiptIds = conv.consumedCodexReceiptIds.slice(-32);
+  for (const key of ['touchedAbsFiles', 'planFiles', 'consumedCodexReceiptIds', 'consumedReviewRoundIds']) {
+    if (!Array.isArray(conv[key])) conv[key] = [];
   }
-  if (!Number.isFinite(conv.execEpoch)) conv.execEpoch = 0;
-  if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
-  if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;
-  if (
-    typeof conv.consecutiveCodexRevises !== 'number' ||
-    !Number.isFinite(conv.consecutiveCodexRevises) ||
-    conv.consecutiveCodexRevises < 0
-  ) {
-    conv.consecutiveCodexRevises = 0;
-  } else {
-    conv.consecutiveCodexRevises = Math.floor(conv.consecutiveCodexRevises);
+  for (const key of ['consumedCodexReceiptIds', 'consumedReviewRoundIds']) conv[key] = conv[key].slice(-32);
+  for (const key of ['execEpoch', 'planGateDeniedEpoch', 'exitPlanCalls']) {
+    if (!Number.isFinite(conv[key])) conv[key] = key === 'planGateDeniedEpoch' ? -1 : 0;
+  }
+  for (const key of ['consecutiveCodexRevises', 'activeSwarmReviewSeq']) {
+    const n = conv[key];
+    conv[key] = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
   if (typeof conv.lastCodexReviseRoot !== 'string') conv.lastCodexReviseRoot = '';
   conv.codexEscalationRequired = conv.codexEscalationRequired === true;
-  if (typeof conv.activeSwarmReviewSeq !== 'number' || !Number.isFinite(conv.activeSwarmReviewSeq) || conv.activeSwarmReviewSeq < 0) {
-    conv.activeSwarmReviewSeq = 0;
-  } else {
-    conv.activeSwarmReviewSeq = Math.floor(conv.activeSwarmReviewSeq);
-  }
-  if (!Array.isArray(conv.consumedReviewRoundIds)) conv.consumedReviewRoundIds = [];
-  if (conv.consumedReviewRoundIds.length > 32) {
-    conv.consumedReviewRoundIds = conv.consumedReviewRoundIds.slice(-32);
-  }
   ensureEscalationState(conv);
   conv.childWakeups = normalizeChildWakeups(conv.childWakeups);
   const hadLog = foldTouchLog(conv, touchLogFile);
@@ -110,19 +56,12 @@ export function loadConvState(pluginDataDir, cid) {
 function foldTouchLog(conv, touchLogFile) {
   if (!touchLogFile || !fs.existsSync(touchLogFile)) return false;
   let raw = '';
-  try {
-    raw = fs.readFileSync(touchLogFile, 'utf8');
-  } catch {
-    return false;
-  }
+  try { raw = fs.readFileSync(touchLogFile, 'utf8'); } catch { return false; }
   if (!raw) return false;
   let dirty = false;
   const seen = new Set(conv.touchedAbsFiles);
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  for (const rec of jsonRows(raw.split(/\r?\n/))) {
     try {
-      const rec = JSON.parse(trimmed);
       if (typeof rec.abs === 'string' && rec.abs) {
         if (!seen.has(rec.abs)) {
           seen.add(rec.abs);
@@ -131,9 +70,7 @@ function foldTouchLog(conv, touchLogFile) {
         dirty = true;
       }
       if (rec.isPlan && rec.planHash) {
-        if (rec.abs && !conv.planFiles.includes(rec.abs)) {
-          conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
-        }
+        if (rec.abs && !conv.planFiles.includes(rec.abs)) conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
         conv.pendingPlanHash = rec.planHash;
         if (rec.planReason) conv.pendingPlanReason = rec.planReason;
         if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
@@ -141,34 +78,26 @@ function foldTouchLog(conv, touchLogFile) {
       }
       if (rec.hasCodeEdit === true) {
         if (rec.abs) recordFileEditForEscalation(conv, rec.abs, { isPlan: Boolean(rec.isPlan) });
-        if (conv.execEpoch <= conv.planGateDeniedEpoch) {
-          conv.execEpoch = conv.planGateDeniedEpoch + 1;
-        }
+        if (conv.execEpoch <= conv.planGateDeniedEpoch) conv.execEpoch = conv.planGateDeniedEpoch + 1;
         dirty = true;
       }
     } catch {}
   }
-  if (conv.touchedAbsFiles.length > 120) {
-    conv.touchedAbsFiles = conv.touchedAbsFiles.slice(-120);
-  }
+  if (conv.touchedAbsFiles.length > 120) conv.touchedAbsFiles = conv.touchedAbsFiles.slice(-120);
   return dirty;
 }
 
 function resolveLineageRootFromStore(lineage, cid) {
   const safeCid = getSafeCid(cid);
-  if (!safeCid || !lineage || typeof lineage !== 'object') {
-    return { rootCid: safeCid || cid, edgeMeta: null };
-  }
+  if (!safeCid || !lineage || typeof lineage !== 'object') return { rootCid: safeCid || cid, edgeMeta: null };
   const byTo = lineage.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
   const byFrom = lineage.byFrom && typeof lineage.byFrom === 'object' ? lineage.byFrom : null;
-  let rootCid = safeCid;
-  let edgeMeta = null;
+  let rootCid = safeCid, edgeMeta = null;
   if (byTo || byFrom) {
     const visited = new Set([safeCid]);
     let cur = safeCid;
     for (let hop = 0; hop < 32; hop += 1) {
-      const parentEdge = byTo?.[cur];
-      const parentCid = getSafeCid(parentEdge?.fromCid);
+      const parentEdge = byTo?.[cur], parentCid = getSafeCid(parentEdge?.fromCid);
       if (!parentCid || visited.has(parentCid)) break;
       if (!edgeMeta) edgeMeta = parentEdge;
       visited.add(parentCid);
@@ -190,27 +119,17 @@ function resolveLineageRootFromStore(lineage, cid) {
 }
 
 function readLatestLineageV4Doc(stateDir, cid, rootCid) {
-  const safeCid = getSafeCid(cid);
-  const safeRoot = getSafeCid(rootCid);
+  const safeCid = getSafeCid(cid), safeRoot = getSafeCid(rootCid);
   const targets =
     safeCid && safeRoot && safeRoot !== safeCid
       ? [safeCid, safeRoot]
-      : safeCid
-        ? [safeCid]
-        : safeRoot
-          ? [safeRoot]
-          : [];
+      : safeCid ? [safeCid] : safeRoot ? [safeRoot] : [];
   if (!stateDir || targets.length === 0) return null;
   const v4Dir = path.join(stateDir, 'lineage-v4');
   let entries;
-  try {
-    entries = fs.readdirSync(v4Dir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
+  try { entries = fs.readdirSync(v4Dir, { withFileTypes: true }); } catch { return null; }
   for (const targetId of targets) {
-    const exact = `${targetId}.json`;
-    const prefix = `${targetId}--`;
+    const exact = `${targetId}.json`, prefix = `${targetId}--`;
     const names = entries
       .filter((ent) => ent.isFile() && (ent.name === exact || (ent.name.startsWith(prefix) && ent.name.endsWith('.json'))))
       .map((ent) => ent.name)
@@ -233,12 +152,10 @@ function readLatestLineageV4Doc(stateDir, cid, rootCid) {
       if (doc.schema !== undefined && doc.schema !== 4) continue;
       const docCid = getSafeCid(doc.cid);
       if (docCid && docCid !== targetId) continue;
-      const stamp = Number(doc.updatedAtMs) || 0;
-      const rev = Number(doc.revision) || 0;
+      const stamp = Number(doc.updatedAtMs) || 0, rev = Number(doc.revision) || 0;
       const ver = Number(doc.version) || 0;
       if (
-        !best ||
-        mtimeMs > best.mtimeMs ||
+        !best || mtimeMs > best.mtimeMs ||
         (mtimeMs === best.mtimeMs && (stamp > best.stamp || (stamp === best.stamp && (rev > best.rev || ver > best.ver))))
       ) {
         best = { doc, mtimeMs, stamp, rev, ver };
@@ -254,8 +171,7 @@ export function detectDiscussPendingMarker(stateDir, cid, conv) {
   const { rootCid, edgeMeta } = resolveLineageRootFromStore(lineage, cid);
   const v4Doc = stateDir ? readLatestLineageV4Doc(stateDir, cid, rootCid) : null;
   const isDiscussPending =
-    edgeMeta?.phase === 'DISCUSS_PENDING' ||
-    v4Doc?.phaseOverride === 'DISCUSS_PENDING' ||
+    edgeMeta?.phase === 'DISCUSS_PENDING' || v4Doc?.phaseOverride === 'DISCUSS_PENDING' ||
     v4Doc?.phase === 'DISCUSS_PENDING' ||
     v4Doc?.cachedStatusPreview?.summary?.phase === 'DISCUSS_PENDING';
   if (isDiscussPending) {
