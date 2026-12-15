@@ -5,7 +5,9 @@ All notable changes to **AGY Studio (`agy-studio`, formerly MAGA)** will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.7.1] - 2026-12-15
+
+Maintenance and developer-experience patch release for **AGY Studio**: introduces **verified-SHA tag CI reuse & single-build release verification** (`release:check`, `verify:release`, and fail-closed GitHub Actions reuse on already-verified `main` commits), **phase-scoped Fleet delegation nudges with earlier `runner` escalation**, and **POSIX multiline landing detection & background task receipt parsing fixes**.
 
 ### Changed
 - **[cross] Faster Release Pipeline & Verified-SHA Tag CI Reuse**: Added fail-closed `verify-tag-reuse` in GitHub Actions so pushing a `v*` tag on an already-green `main` full-matrix commit skips redundant macOS/Windows test matrices while still running fresh stranded-branch, preflight, and release jobs; added `release:check` (6-slot manifest/lockfile + changelog + host-baseline pre-check & `--set-version` sync) and single-build `verify:release` (`--verify-release` dual-archive verification inside `smoke-prebuilt`); avoided redundant hook builds in CI preflight, enforced stranded-branch checks in `ci-gate`, and isolated `main`/tag concurrency groups while canceling superseded `release/*` runs.
