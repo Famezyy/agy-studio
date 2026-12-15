@@ -1017,5 +1017,13 @@ test('Unified sidebar motion aligns Settings drawer, Overview panel, and Aux sid
     assert.equal(drawer.querySelector('#agy-maga-settings-root'), null, 'unmounts drawer root after reduced 160ms close transition');
     assert.equal(drawer.getAttribute('data-dock'), null, 'clears drawer dock attr after close completes');
     assert.equal(doc.body.getAttribute('data-agy-maga-settings-open'), null, 'clears open attr after close completes');
+
+    // Immediate close (e.g., route switch) disables transition before unmounting so no empty box slides over destination
+    rt.openDrawer();
+    assert.equal(drawer.getAttribute('data-instant'), null, 'clears instant flag on reopen so normal transition runs');
+    rt.closeDrawer({ restore: false, immediate: true });
+    assert.equal(drawer.getAttribute('data-instant'), '1', 'marks drawer instant on immediate close to prevent empty-shell slide');
+    assert.equal(window.getComputedStyle(drawer).transition, 'none', 'immediate close disables drawer transition');
+    assert.equal(drawer.querySelector('#agy-maga-settings-root'), null, 'unmounts drawer root synchronously on immediate close');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });

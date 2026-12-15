@@ -37,7 +37,7 @@ const ATTR_AG_STATS_HIDDEN = 'data-ag-stats-hidden', ATTR_AG_STATS_LIST = 'data-
 const ATTR_AG_STATS_PASSTHROUGH = 'data-ag-stats-passthrough';
 const ATTR_AG_STATS_READY = 'data-ag-stats-ready', ATTR_AGY_MAGA_HOST = 'data-agy-maga-host';
 const KEY_BG_SIDEBAR_SECONDARY = 'bg-sidebar-secondary';
-const ATTR_DOCK = 'data-dock', PANEL_DURATION_FULL_MS = 500, PANEL_DURATION_REDUCED_MS = 160;
+const ATTR_DOCK = 'data-dock', ATTR_INSTANT = 'data-instant', PANEL_DURATION_FULL_MS = 500, PANEL_DURATION_REDUCED_MS = 160;
 const SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE = 'button[data-testid="settings-nav-item-Appearance"]';
 const SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS = 'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])';
 const SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT = '[data-split-root="true"], [data-split-root]';
@@ -264,6 +264,7 @@ export function createStudioSettingsRuntime({
     clearTransientCredentials();
     unmountHostRoot(elementById(PANEL_ID));
     const el = ensureDrawerEl();
+    dropAttr(el, ATTR_INSTANT);
     setDrawerAccessibility(el, false, dialogLabel());
     applyDrawerTopInset(el, topInset);
     applyDrawerDockStyle(el, dockLayout);
@@ -295,7 +296,11 @@ export function createStudioSettingsRuntime({
     clrRaf();
     stopDockResizeObserver();
     syncDock(false);
-    if (drawerEl) { dropAttr(drawerEl, ATTR_OPEN); setDrawerAccessibility(drawerEl, true, dialogLabel()); }
+    if (drawerEl) {
+      if (immediate) writeAttr(drawerEl, ATTR_INSTANT, '1');
+      dropAttr(drawerEl, ATTR_OPEN);
+      setDrawerAccessibility(drawerEl, true, dialogLabel());
+    }
     if (shouldRestore && targetCid === getActiveCid() && !isAuxOpen() && !isOverviewOpen()) {
       const ovBtn = getOvToggleBtn();
       if (ovBtn && !ovBtn.disabled) { try { ovBtn.click(); } catch {} }

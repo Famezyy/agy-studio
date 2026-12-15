@@ -63,6 +63,8 @@ body.dark #agy-maga-settings-drawer[data-dock="1"] {
   visibility: visible; transform: translate3d(0, 0, 0); pointer-events: auto;
   transition: transform var(--agy-motion-panel-duration) var(--agy-motion-panel-ease), visibility 0ms linear;
 }
+#agy-maga-settings-drawer[data-instant="1"],
+#agy-maga-settings-drawer[data-dock="1"][data-instant="1"] { transition: none; }
 
 /* Docked Split-Push Layout (wide screens): lockstep 1:1 horizontal push beside the drawer */
 body[data-agy-maga-settings-open="1"] .agy-sheet[data-sheet-inset] [data-main-content-body],
