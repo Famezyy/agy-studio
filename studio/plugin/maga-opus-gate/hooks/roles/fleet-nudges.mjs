@@ -1,31 +1,48 @@
 /**
  * Lean, high-SNR `PreInvocation` Fleet delegation advisories for `maga-opus-gate`.
+ * Phase-scoped budgeting (re-arms on USER_INPUT, CHECKPOINT, or completed delegation receipt).
  * Runs strictly for parent sessions when `ctx.fleetActive && !ctx.escalationHint`.
  * Reuses parsed `ctx.transcriptRows` from escalation (zero extra process or I/O).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { FILE_EDIT_TOOLS_SET, PLAN_EDIT_PATH_RE, rowTools, transcriptRows } from '../lib/escalation.mjs';
-import { detectLandingAction, findGitRootSync, normalizeRelPath } from '../lib/git-landing.mjs';
+import { findGitRootSync, isNonDelegatableParentCmd, normalizeRelPath } from '../lib/git-landing.mjs';
 
-export const EXPLORE_MIN_STEPS = 10;
+export const EXPLORE_MIN_STEPS = 6;
 export const EXPLORE_MIN_FILES = 5;
-export const EDIT_MIN_FILES = 6;
+export const EXPLORE_FAST_STEPS = 3;
+export const EXPLORE_FAST_FILES = 10;
+export const EDIT_MIN_FILES = 4;
 export const EDIT_MIN_CLUSTERS = 2;
 export const EDIT_MIN_CLUSTER_FILES = 2;
+export const FIX_LOOP_MIN_FAILS = 2;
+export const FIX_LOOP_MIN_MIXED_TURNS = 3;
 export const CONTEXT_OFFLOAD_TOKENS = 200_000;
-export const COOLDOWN_PLANNER_STEPS = 25;
-export const MAX_EMITS_PER_EPOCH = 2;
-const RECENT_DELEGATION_WINDOW = 10;
+export const COOLDOWN_PLANNER_STEPS = 5;
+export const MAX_EMITS_PER_TURN = 3;
+export const MAX_EMITS_PER_EPOCH = 4;
 const RECEIPT_GRACE_WINDOW = 3;
+const ACTIVE_CHILD_STALE_TURNS = 15;
 
 const EXPLORE_TOOLS = new Set(['read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir', 'search_web', 'run_command']);
 const NEUTRAL_TOOLS = new Set(['update_focus', 'update_steps']);
 const NEUTRAL_CODEX_RE = /(?:^|[_:/.-])codex_(?:status|quota)$/i;
 const CODEX_WRITE_RE = /(?:^|[_:/.-])codex_(?:exec|resume)$/i;
-const CHILD_SENDER_RE = /\bsender=[0-9a-f-]{8,}(?!\/task-)\b/i;
+const CHILD_SENDER_RE = /\bsender=[0-9a-f-]{8,}(?=\s|$)/i;
+const BG_TASK_SENDER_RE = /\bsender=[0-9a-f-]{8,}\/task-/i;
 const SWARM_MSG_RE = /\[swarm\]|\[board\]/i;
+const CODEX_DONE_RE = /finished with result[\s\S]{0,600}"job_id"\s*:\s*"cdx-/i;
+const CMD_NONZERO_RE = /(?:^|\r?\n)Command exited with code [1-9]\d*(?:\.|\s|$)/i;
+const CMD_ZERO_RE = /(?:^|\r?\n)Command exited with code 0(?:\.|\s|$)/i;
+const READ_FILE_OUTPUT_RE = /(?:^|\r?\n)Showing lines \d+-\d+ of \d+/;
 const ROOT_META_FILES = new Set(['changelog.md', 'package.json', 'package-lock.json', 'readme.md']);
+
+function extractCmdStatusHead(content) {
+  const s = String(content || '');
+  if (!s || READ_FILE_OUTPUT_RE.test(s.slice(0, 200))) return '';
+  return s.split(/\r?\nCommand output:/i, 1)[0].slice(0, 800);
+}
 
 const unwrapToolName = (tc) => {
   const n = String(tc?.name || '').trim();
@@ -85,8 +102,15 @@ function extractExplicitPath(tc, cwd, rootCache) {
   return raw.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
-const isReceiptMessage = (row) => row?.type === 'SYSTEM_MESSAGE' && (CHILD_SENDER_RE.test(String(row.content || '')) || SWARM_MSG_RE.test(String(row.content || '')));
+const isChildReceipt = (row) => row?.type === 'SYSTEM_MESSAGE' && CHILD_SENDER_RE.test(String(row.content || ''));
+const isSwarmReceipt = (row) => row?.type === 'SYSTEM_MESSAGE' && !BG_TASK_SENDER_RE.test(String(row.content || '')) && SWARM_MSG_RE.test(String(row.content || ''));
+const isReceiptMessage = (row) => {
+  if (row?.type !== 'SYSTEM_MESSAGE') return false;
+  const c = String(row.content || '');
+  return CHILD_SENDER_RE.test(c) || (!BG_TASK_SENDER_RE.test(c) && SWARM_MSG_RE.test(c)) || CODEX_DONE_RE.test(c);
+};
 const promptTokens = (row) => (Number(row?.input_tokens ?? row?.inputTokens) || 0) + (Number(row?.cache_read_tokens ?? row?.cacheReadTokens) || 0);
+const rowStep = (row, fallback) => (Number.isInteger(row?.step_index) ? row.step_index : fallback);
 
 function commonPrefix(segLists) {
   if (!segLists.length) return [];
@@ -139,25 +163,52 @@ function stepNumOfKey(key, prefix) {
   return Number.isInteger(n) && n >= 0 ? n : -1;
 }
 
+function phaseStepOfKey(key) {
+  if (typeof key !== 'string') return -1;
+  const m = /^(?:u|cp|r):(\d+)$/.exec(key);
+  return m ? Number(m[1]) : -1;
+}
+
 export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, onStateChange } = {}) {
   if (!Array.isArray(rows) || !rows.length || !conv) return null;
 
-  let lastCpRow = -1, lastUserRow = -1;
+  let lastCpRow = -1, lastUserRow = -1, lastReceiptRow = -1;
   let swarmBusy = false, codexSeenAfterUser = false, runningAsync = false;
+  let pendingChildren = 0, lastSubagentPlannerPos = -1;
   const plannerIndices = [];
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
-    if (r.type === 'CHECKPOINT') { lastCpRow = i; swarmBusy = false; runningAsync = false; }
-    else if (r.type === 'USER_INPUT') { lastUserRow = i; swarmBusy = false; codexSeenAfterUser = false; runningAsync = false; }
-    else if (r.type === 'SYSTEM_MESSAGE') {
+    if (r.type === 'CHECKPOINT') {
+      lastCpRow = i; swarmBusy = false; runningAsync = false; pendingChildren = 0;
+    } else if (r.type === 'USER_INPUT') {
+      lastUserRow = i; swarmBusy = false; codexSeenAfterUser = false; runningAsync = false; pendingChildren = 0;
+    } else if (r.type === 'SYSTEM_MESSAGE') {
       const c = String(r.content || '');
-      if (SWARM_MSG_RE.test(c)) swarmBusy = false;
+      if (isSwarmReceipt(r)) swarmBusy = false;
       if (/finished with result/i.test(c)) runningAsync = false;
+      if (isChildReceipt(r)) pendingChildren = Math.max(0, pendingChildren - 1);
+      if (isReceiptMessage(r)) lastReceiptRow = i;
     } else if (r.type === 'PLANNER_RESPONSE') {
+      const pos = plannerIndices.length;
       plannerIndices.push(i);
       for (const tc of rowTools(r)) {
         const n = unwrapToolName(tc);
-        if (n === 'swarm') {
+        if (n === 'invoke_subagent') {
+          pendingChildren += 1;
+          lastSubagentPlannerPos = pos;
+        } else if (n === 'manage_subagents') {
+          const act = unquoteArg(tc?.args?.Action ?? tc?.args?.action).toLowerCase();
+          if (act === 'kill_all') pendingChildren = 0;
+          else if (act === 'kill') {
+            let count = 1;
+            const rawIds = tc?.args?.ConversationIds;
+            if (Array.isArray(rawIds) && rawIds.length) count = rawIds.length;
+            else if (typeof rawIds === 'string') {
+              try { const p = JSON.parse(rawIds); if (Array.isArray(p) && p.length) count = p.length; } catch {}
+            }
+            pendingChildren = Math.max(0, pendingChildren - count);
+          }
+        } else if (n === 'swarm') {
           const act = unquoteArg(tc?.args?.action).toLowerCase();
           if (act === 'add') swarmBusy = true;
           else if (act === 'kill') swarmBusy = false;
@@ -174,10 +225,12 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   }
   if (!plannerIndices.length) return null;
 
-  const lastRow = rows[plannerIndices[plannerIndices.length - 1]];
-  const curStep = Number.isInteger(lastRow?.step_index) ? lastRow.step_index : plannerIndices.length - 1;
-  const cpStep = lastCpRow >= 0 ? (rows[lastCpRow]?.step_index ?? lastCpRow) : -1;
-  const userStep = lastUserRow >= 0 ? (rows[lastUserRow]?.step_index ?? lastUserRow) : -1;
+  const lastPlannerIdx = plannerIndices[plannerIndices.length - 1];
+  const lastRow = rows[lastPlannerIdx];
+  const curStep = rowStep(lastRow, plannerIndices.length - 1);
+  const cpStep = lastCpRow >= 0 ? rowStep(rows[lastCpRow], lastCpRow) : -1;
+  const userStep = lastUserRow >= 0 ? rowStep(rows[lastUserRow], lastUserRow) : -1;
+  const receiptStep = lastReceiptRow >= 0 ? rowStep(rows[lastReceiptRow], lastReceiptRow) : -1;
 
   const prev = conv.fleetNudge && typeof conv.fleetNudge === 'object' ? conv.fleetNudge : {};
   const prevEpochKey = prev.lastSeenEpochKey || prev.epochKey || 'start';
@@ -190,7 +243,20 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   const newerUser = userStep >= 0 && userStep > prevUserStep;
   const turnKey = newerUser ? `u:${userStep}` : (prevTurnKey || (userStep >= 0 ? `u:${userStep}` : epochKey));
 
+  const visiblePhaseStep = Math.max(cpStep, userStep, receiptStep);
+  const visiblePhaseKey = visiblePhaseStep < 0
+    ? ''
+    : (cpStep === visiblePhaseStep ? `cp:${cpStep}` : (userStep === visiblePhaseStep ? `u:${userStep}` : `r:${receiptStep}`));
+  const prevLastPhaseKey = prev.lastPhaseKey || prev.lastTurnKey || '';
+  const prevSeenPhaseKey = prev.lastSeenPhaseKey || prevLastPhaseKey || prevTurnKey || 'start';
+  const prevSeenPhaseStep = phaseStepOfKey(prevSeenPhaseKey);
+  const phaseKey = visiblePhaseStep > prevSeenPhaseStep ? visiblePhaseKey : (prevSeenPhaseKey || turnKey);
+
   const epochEmits = newerCheckpoint ? 0 : (Number(prev.epochEmits) || 0);
+  const prevTurnEmits = Number.isFinite(prev.turnEmits) && prev.turnEmits > 0
+    ? Math.floor(prev.turnEmits)
+    : (prev.lastTurnKey && prev.lastTurnKey === turnKey && !prev.lastPhaseKey ? 1 : 0);
+  const turnEmits = newerUser ? 0 : prevTurnEmits;
   const prevCodexTurnKey = typeof prev.codexWriteTurnKey === 'string' ? prev.codexWriteTurnKey : '';
   const nextCodexTurnKey = codexSeenAfterUser
     ? turnKey
@@ -202,18 +268,24 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   const trackedState = {
     lastTurnKey: prev.lastTurnKey || '',
     lastSeenTurnKey: turnKey,
+    lastPhaseKey: prevLastPhaseKey,
+    lastSeenPhaseKey: phaseKey,
     lastEmitStep: Number.isInteger(prev.lastEmitStep) ? prev.lastEmitStep : -1,
     lastCtxEpoch: prev.lastCtxEpoch || '',
     epochKey,
     lastSeenEpochKey: epochKey,
+    turnEmits,
     epochEmits,
     totalEmits: Number(prev.totalEmits) || 0,
     codexWriteTurnKey: nextCodexTurnKey,
   };
   const trackingChanged =
     trackedState.lastSeenTurnKey !== (prev.lastSeenTurnKey || '') ||
+    trackedState.lastPhaseKey !== (prev.lastPhaseKey || '') ||
+    trackedState.lastSeenPhaseKey !== (prev.lastSeenPhaseKey || '') ||
     trackedState.lastSeenEpochKey !== (prev.lastSeenEpochKey || '') ||
     trackedState.epochKey !== (prev.epochKey || '') ||
+    trackedState.turnEmits !== (Number(prev.turnEmits) || 0) ||
     trackedState.epochEmits !== (Number(prev.epochEmits) || 0) ||
     trackedState.codexWriteTurnKey !== prevCodexTurnKey;
   if (trackingChanged) {
@@ -222,34 +294,54 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   }
   const st = conv.fleetNudge || trackedState;
 
-  if (swarmBusy || runningAsync) return null;
-  if (st.lastTurnKey === turnKey || epochEmits >= MAX_EMITS_PER_EPOCH) return null;
-  if (Number.isInteger(st.lastEmitStep) && st.lastEmitStep >= 0 && curStep >= st.lastEmitStep && (curStep - st.lastEmitStep) < COOLDOWN_PLANNER_STEPS) return null;
+  const activeChild = pendingChildren > 0 && (plannerIndices.length - 1 - lastSubagentPlannerPos) < ACTIVE_CHILD_STALE_TURNS;
+  if (swarmBusy || runningAsync || activeChild) return null;
+  if (st.lastPhaseKey === phaseKey || turnEmits >= MAX_EMITS_PER_TURN || epochEmits >= MAX_EMITS_PER_EPOCH) return null;
+  if (Number.isInteger(st.lastEmitStep) && st.lastEmitStep >= 0) {
+    const subsequentPlanners = plannerIndices.filter((idx, pos) => rowStep(rows[idx], pos) > st.lastEmitStep).length;
+    if (subsequentPlanners < COOLDOWN_PLANNER_STEPS) return null;
+  }
 
-  // Uniform cooldown after recent delegation (<=10 planner responses) or child/swarm receipt (<=3).
-  const recent10 = plannerIndices.slice(-RECENT_DELEGATION_WINDOW);
-  if (recent10.some((idx) => rowTools(rows[idx]).some(isDelegationCall))) return null;
+  // Receipt grace window (<=3 planner responses after any child/swarm/codex receipt).
   const graceStart = plannerIndices[Math.max(0, plannerIndices.length - RECEIPT_GRACE_WINDOW)];
   for (let i = graceStart; i < rows.length; i += 1) if (isReceiptMessage(rows[i])) return null;
   if (conv.lastVerdict === 'REVISE' && lastUserRow > lastCpRow && /revise|审查|review/i.test(String(rows[lastUserRow]?.content || ''))) return null;
 
   const rootCache = new Map();
-  const isLandingCmd = (tc) => {
+  const isParentOpCmd = (tc) => {
     const cmd = unquoteArg(tc?.args?.CommandLine ?? tc?.args?.command ?? '');
-    return Boolean(cmd && detectLandingAction(cmd, cwd, process.platform, repoPolicy));
+    return Boolean(cmd && isNonDelegatableParentCmd(cmd, cwd, process.platform, repoPolicy));
   };
 
+  const phaseBoundaryRow = Math.max(lastCpRow, lastUserRow, lastReceiptRow);
   let exploreSteps = 0, exploreBroken = false;
+  let mixedEditCmdTurns = 0, earliestEditRow = -1;
+  let failedCmds = 0, latestFailRow = -1, latestCmdExitKnown = false, lastCmdSucceeded = false;
   const exploreFiles = new Set(), editedFiles = new Set();
-  for (let i = rows.length - 1; i > Math.max(lastCpRow, -1); i -= 1) {
+  const phasePlannerRows = [];
+
+  for (let i = rows.length - 1; i > phaseBoundaryRow; i -= 1) {
     const r = rows[i];
     if (r.type === 'USER_INPUT' || r.type === 'CHECKPOINT' || isReceiptMessage(r)) break;
+    if (r.type === 'GENERIC' || r.type === 'SYSTEM_MESSAGE') {
+      const head = extractCmdStatusHead(r.content);
+      if (head && CMD_NONZERO_RE.test(head)) {
+        failedCmds += 1;
+        if (latestFailRow < 0) latestFailRow = i;
+        if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = false; }
+      } else if (head && CMD_ZERO_RE.test(head)) {
+        if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = true; }
+      }
+      continue;
+    }
     if (r.type !== 'PLANNER_RESPONSE') continue;
     const tcs = rowTools(r);
-    if (!tcs.length) continue;
     if (tcs.some((tc) => isDelegationCall(tc) || unwrapToolName(tc) === 'exit_plan_mode')) break;
-    if (tcs.every(isNeutralCall)) continue;
-    let hasEdit = false, hasExplore = false, hasOther = false;
+    phasePlannerRows.push(r);
+    if (!tcs.length || tcs.every(isNeutralCall)) continue;
+
+    let hasEdit = false, hasExplore = false, hasDiagCmd = false, hasOther = false, hasParentOp = false;
+    const rowExplorePaths = [];
     for (const tc of tcs) {
       if (isNeutralCall(tc)) continue;
       const n = unwrapToolName(tc);
@@ -258,18 +350,27 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         const p = extractExplicitPath(tc, cwd, rootCache);
         if (p) editedFiles.add(p);
       } else if (EXPLORE_TOOLS.has(n)) {
-        if (n === 'run_command' && isLandingCmd(tc)) continue;
-        hasExplore = true;
-        if (n !== 'run_command') {
+        if (n === 'run_command') {
+          if (isParentOpCmd(tc)) { hasParentOp = true; continue; }
+          hasExplore = true;
+          hasDiagCmd = true;
+        } else {
+          hasExplore = true;
           const p = extractExplicitPath(tc, cwd, rootCache);
-          if (p) exploreFiles.add(p);
+          if (p) rowExplorePaths.push(p);
         }
       } else {
         hasOther = true;
       }
     }
-    if (hasEdit || hasOther) exploreBroken = true;
-    else if (!exploreBroken && hasExplore) exploreSteps += 1;
+    if (hasEdit) earliestEditRow = i;
+    if (hasEdit && hasDiagCmd) mixedEditCmdTurns += 1;
+    if (hasEdit || hasOther || (hasParentOp && !hasExplore)) {
+      exploreBroken = true;
+    } else if (!exploreBroken && hasExplore) {
+      exploreSteps += 1;
+      for (const p of rowExplorePaths) exploreFiles.add(p);
+    }
   }
 
   let kind = '', message = '';
@@ -281,21 +382,34 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       message = `[MAGA Fleet · Parallel Workers] Edited ${total} files serially across ${clusters.length} independent areas (${summary}). After scope approval, fan out remaining disjoint slices to 2–3 parallel \`worker\` subagents via \`invoke_subagent\` (non-overlapping owned files).`;
     }
   }
-  if (!message && st.lastCtxEpoch !== epochKey && recent10.length >= 7) {
+  const hasFailAfterEdit = earliestEditRow >= 0 && latestFailRow > earliestEditRow;
+  if (!message && ((failedCmds >= FIX_LOOP_MIN_FAILS && hasFailAfterEdit && !lastCmdSucceeded) || mixedEditCmdTurns >= FIX_LOOP_MIN_MIXED_TURNS)) {
+    kind = 'fix-loop';
+    const detail = failedCmds >= FIX_LOOP_MIN_FAILS
+      ? `${failedCmds} failed command/CI runs after inline edits in this phase`
+      : `${mixedEditCmdTurns} inline edit+run cycles in this phase`;
+    message = codexUsedThisTurn
+      ? `[MAGA Fleet · Fix Loop] ${detail}. Offload read-only failure/log triage to \`scout\` via \`invoke_subagent\` (keep Codex as single writer).`
+      : `[MAGA Fleet · Fix Loop] ${detail}. Offload the remaining run→fix loop to a \`runner\` subagent (or CI log triage to \`scout\`) via \`invoke_subagent\`.`;
+  }
+  if (!message && st.lastCtxEpoch !== epochKey && phasePlannerRows.length >= 7) {
     const latestTok = promptTokens(lastRow);
-    const inlineCount = recent10.filter((idx) => rowTools(rows[idx]).some((tc) => {
+    const recentPhase10 = phasePlannerRows.slice(0, 10);
+    const isDelegatableInlineRow = (row) => rowTools(row).some((tc) => {
       const n = unwrapToolName(tc);
-      return FILE_EDIT_TOOLS_SET.has(n) || n === 'read_file' || (n === 'run_command' && !isLandingCmd(tc));
-    })).length;
-    if (latestTok >= CONTEXT_OFFLOAD_TOKENS && inlineCount >= 7) {
+      return FILE_EDIT_TOOLS_SET.has(n) || (EXPLORE_TOOLS.has(n) && (n !== 'run_command' || !isParentOpCmd(tc)));
+    });
+    const inlineCount = recentPhase10.filter(isDelegatableInlineRow).length;
+    const recentActive = recentPhase10.slice(0, 2).some(isDelegatableInlineRow);
+    if (latestTok >= CONTEXT_OFFLOAD_TOKENS && inlineCount >= 7 && recentActive) {
       kind = 'context-offload';
       const ctxK = Math.round(latestTok / 1000);
       message = codexUsedThisTurn
-        ? `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/10 recent turns inline). Offload read-only lookups to \`scout\` via \`invoke_subagent\` (keep Codex as single writer).`
-        : `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/10 recent turns inline). Offload further lookups to \`scout\`, repetitive build/test loops to \`runner\`, or disjoint edits to \`worker\` via \`invoke_subagent\`.`;
+        ? `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). Offload read-only lookups to \`scout\` via \`invoke_subagent\` (keep Codex as single writer).`
+        : `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). Offload further lookups to \`scout\`, repetitive build/test loops to \`runner\`, or disjoint edits to \`worker\` via \`invoke_subagent\`.`;
     }
   }
-  if (!message && exploreSteps >= EXPLORE_MIN_STEPS && exploreFiles.size >= EXPLORE_MIN_FILES) {
+  if (!message && ((exploreSteps >= EXPLORE_MIN_STEPS && exploreFiles.size >= EXPLORE_MIN_FILES) || (exploreSteps >= EXPLORE_FAST_STEPS && exploreFiles.size >= EXPLORE_FAST_FILES))) {
     kind = 'exploration';
     message = `[MAGA Fleet · Exploration] ${exploreSteps} consecutive read/command steps across ${exploreFiles.size} files without delegation. Offload multi-file or parallel codebase tracing to 1–2 targeted \`flash\` \`scout\` subagents via \`invoke_subagent\`.`;
   }
@@ -303,8 +417,10 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   conv.fleetNudge = {
     ...trackedState,
     lastTurnKey: turnKey,
+    lastPhaseKey: phaseKey,
     lastEmitStep: curStep,
     lastCtxEpoch: kind === 'context-offload' ? epochKey : (st.lastCtxEpoch || ''),
+    turnEmits: turnEmits + 1,
     epochEmits: epochEmits + 1,
     totalEmits: (Number(st.totalEmits) || 0) + 1,
   };

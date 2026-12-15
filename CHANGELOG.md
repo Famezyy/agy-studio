@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **[cross] Phase-Scoped Fleet Delegation Nudges & Earlier `runner` Escalation**: Re-armed `PreInvocation` Fleet nudges on each new phase (`USER_INPUT`, `CHECKPOINT`, or completed subagent/swarm/Codex receipt) with per-phase dedupe, 5-planner-turn cooldown, faster exploration detection (`6 turns / 5 files` or `3 turns / 10 files`), earlier parallel-worker clustering (`>= 4` files across `>= 2` clusters), a new `fix-loop` trigger for repeated command/CI failures, phase-bounded context-offload accounting, and earlier `maga-fleet` rule guidance (`2nd failed run/CI` -> `runner`).
+
+### Fixed
+- **[cross] POSIX Multiline Landing Detection & Background Task Receipt Parsing**: Exported non-literal `tokenizeSegment` into the `maga-opus-gate` hook bundle and extended `landing`-mode CRLF continuation handling so backslash-continued `git merge` / `git push` / `npm run deploy` commands are accurately classified; excluded non-delegatable parent operational commands (`gh run watch`, `launchctl`, `smoke:live`) from Fleet inline counting while preserving `gh run view --log-failed`; and fixed `CHILD_SENDER_RE` backtracking so background shell tasks (`sender=<uuid>/task-<n>`) are never misclassified as subagent receipts.
+
 ## [2.7.0] - 2026-12-15
 
 Major architecture simplification and engineering-workflow release for **AGY Studio**, verified against Antigravity Desktop `2.40.0` (`2.33–2.40`): introduces a **promoted left-sidebar Studio entry with docked split-push Settings drawer & unified native slide motion**, a **warm local Codex engine (`codex app-server`) with cross-process worktree leases, live footer capsule & `Split (Opus + Codex)` cross-family review routing**, a **unified 3-layer project rules & working memory model (`AGENTS.md` + `.agents/rules/` + `.agents/memory/`)** with streamlined 3-tool `maga-anchors` and default-on `maga-fast-io`, **multi-engine Remote Control PWA (AGY + Codex) & a thin Android shell**, **deep full-repository consolidation** (unified `desktop/` runtime, single `core/daemon/services/` tree, canonical `studio-prefs.json`, `-41%` Desktop CSS, `-94.4%` `!important` isolated in `host-overrides.css`), and **3-tier affected-test CI modernized onto Node 24 Actions**.

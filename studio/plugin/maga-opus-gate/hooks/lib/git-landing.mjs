@@ -11,7 +11,7 @@ import path from 'node:path';
 import {
   ENV_ASSIGNMENT_RE as ENV_ASSIGN_RE, findGitRootsNoSpawn, findMatchingProjectEntry, normalizePolicyKey,
   parseGitArguments, readJsonSafe, resolveCdTarget, resolveDirectoryChange, resolveProjectGates, sha1Short as hashShort,
-  shellHereInputs, skipOptions, splitShellSegmentsWithOffsets, tokenizeSimpleShell,
+  shellHereInputs, skipOptions, splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
 } from './core.gen.mjs';
 
 export { readJsonSafe };
@@ -171,6 +171,27 @@ function stripHeredocBodies(cmd) {
   return out.join('\n');
 }
 
+function tokenizeLandingSegment(segText, platform = process.platform) {
+  let tokens = platform === 'win32'
+    ? tokenizeSimpleShell(segText, platform)
+    : tokenizeSegment(segText, null, platform, false);
+  let idx = 0;
+  while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
+  while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
+    idx += 1;
+    while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === '-u')) {
+      if (tokens[idx] === '-u') idx += 1;
+      idx += 1;
+    }
+  }
+  return tokens.slice(idx);
+}
+
+function normalizeCmdBase(rawToken, isWin) {
+  const rawBase = isWin ? path.win32.basename(rawToken) : path.basename(rawToken);
+  return isWin ? rawBase.replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase() : rawBase;
+}
+
 /**
  * Inspect a shell command string for high-impact landing operations (`git merge`, `git push`, `npm run deploy`).
  */
@@ -186,20 +207,10 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
   const startDir = curDir, initialPolicy = repoPolicy || loadReviewGateConfig(startDir);
 
   for (const seg of segs) {
-    let tokens = tokenizeSimpleShell(seg.text, platform), idx = 0;
-    while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
-    while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
-      idx += 1;
-      while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === '-u')) {
-        if (tokens[idx] === '-u') idx += 1;
-        idx += 1;
-      }
-    }
-    tokens = tokens.slice(idx);
+    const tokens = tokenizeLandingSegment(seg.text, platform);
     if (tokens.length === 0) continue;
 
-    const rawBase = isWin ? path.win32.basename(tokens[0]) : path.basename(tokens[0]);
-    const cmdBase = isWin ? rawBase.replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase() : rawBase;
+    const cmdBase = normalizeCmdBase(tokens[0], isWin);
     const change = resolveDirectoryChange([cmdBase, ...tokens.slice(1)], curDir, curDir, { platform, landing: true });
     if (change) { curDir = change.nextDir; continue; }
 
@@ -255,6 +266,47 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
     }
   }
   return null;
+}
+
+const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname', '--jq', '--template', '-t', '-q']);
+const PKG_MGR_VALUE_FLAGS = new Set(['--prefix', '-C', '--cwd']);
+
+function collectPositionalArgs(tokens, valueFlags, isWin) {
+  const pos = [];
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (valueFlags.has(tok) && i + 1 < tokens.length) { i += 1; continue; }
+    if (tok === '--') break;
+    if (tok.startsWith('-')) continue;
+    pos.push(isWin ? tok.toLowerCase() : tok);
+  }
+  return pos;
+}
+
+/**
+ * Identify parent-only operational commands (landing merge/push/deploy, CI watching, service restarts,
+ * and live host smoke checks) while keeping diagnostic commands like `gh run view --log-failed` delegatable.
+ */
+export function isNonDelegatableParentCmd(commandLine, fallbackCwd = '', platform = process.platform, repoPolicy) {
+  const raw = String(commandLine || '');
+  if (!raw.trim()) return false;
+  if (detectLandingAction(raw, fallbackCwd, platform, repoPolicy)) return true;
+  const isWin = platform === 'win32';
+  for (const seg of splitShellSegmentsWithOffsets(stripHeredocBodies(raw), platform, 'landing')) {
+    const tokens = tokenizeLandingSegment(seg.text, platform);
+    if (!tokens.length) continue;
+    const cmdBase = normalizeCmdBase(tokens[0], isWin);
+    if (cmdBase === 'launchctl') return true;
+    if (cmdBase === 'gh') {
+      const pos = collectPositionalArgs(tokens, GH_VALUE_FLAGS, isWin);
+      if (pos[0] === 'run' && pos[1] === 'watch') return true;
+    }
+    if (cmdBase === 'npm' || cmdBase === 'pnpm' || cmdBase === 'yarn' || cmdBase === 'bun') {
+      const pos = collectPositionalArgs(tokens, PKG_MGR_VALUE_FLAGS, isWin);
+      if ((pos[0] === 'run' && pos[1] === 'smoke:live') || pos[0] === 'smoke:live') return true;
+    }
+  }
+  return false;
 }
 
 export function getGitCommonDirNoSpawn(dir) {

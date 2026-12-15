@@ -107,7 +107,7 @@ export function splitShellSegmentsWithOffsets(commandLine, platform = process.pl
   for (let i = 0; i < commandLine.length; i += 1) {
     const ch = commandLine[i], next = commandLine[i + 1], prev = commandLine[i - 1];
     if (ch === escape && quote !== "'") {
-      i += workflow && escape === '\\' && next === '\r' && commandLine[i + 2] === '\n' ? 2 : 1;
+      i += (workflow || mode === 'landing') && escape === '\\' && next === '\r' && commandLine[i + 2] === '\n' ? 2 : 1;
       continue;
     }
     if (quote) {

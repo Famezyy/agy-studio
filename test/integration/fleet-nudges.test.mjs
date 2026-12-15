@@ -6,17 +6,20 @@ import test from 'node:test';
 import { evaluateHookEvent, evaluateHookEventAsync } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import {
   COOLDOWN_PLANNER_STEPS,
+  MAX_EMITS_PER_EPOCH,
   clusterEditedPaths,
   evaluateFleetNudge,
 } from '../../studio/plugin/maga-opus-gate/hooks/roles/fleet-nudges.mjs';
+import { isNonDelegatableParentCmd } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { syncOpusGatePlugin } from '../../core/daemon/services/opus-gate-service.mjs';
 
 const mkConv = (extra = {}) => ({
   activeReviewWorker: '',
   lastVerdict: '',
   fleetNudge: {
-    lastTurnKey: '', lastSeenTurnKey: '', lastEmitStep: -1, lastCtxEpoch: '',
-    epochKey: '', lastSeenEpochKey: '', epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
+    lastTurnKey: '', lastSeenTurnKey: '', lastPhaseKey: '', lastSeenPhaseKey: '',
+    lastEmitStep: -1, lastCtxEpoch: '', epochKey: '', lastSeenEpochKey: '',
+    turnEmits: 0, epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
   },
   ...extra,
 });
@@ -28,23 +31,27 @@ const planner = (step, tools, extra = {}) => ({
   ...extra,
 });
 
-test('clusterEditedPaths splits sibling plugins cleanly and stays silent on single-cluster or 5+1 edits', () => {
-  const plugins = clusterEditedPaths([
-    'studio/plugin/maga-codex/a.mjs', 'studio/plugin/maga-codex/b.mjs', 'studio/plugin/maga-codex/c.mjs',
-    'studio/plugin/maga-anchors/d.mjs', 'studio/plugin/maga-anchors/e.mjs',
-    'studio/plugin/maga-auto-compact/f.mjs', 'studio/plugin/maga-auto-compact/g.mjs',
+const cmdResult = (step, code, body = '', type = 'GENERIC') => ({
+  step_index: step,
+  type,
+  content: `Created At: 2026-12-15T12:00:00+08:00\nCompleted At: 2026-12-15T12:00:02+08:00\nCommand exited with code ${code}.\n\nCommand output:\n${body}`,
+});
+
+test('clusterEditedPaths splits >=4 files across >=2 clusters and rejects 3+1 or single-cluster edits', () => {
+  const twoByTwo = clusterEditedPaths([
+    'studio/plugin/maga-codex/a.mjs', 'studio/plugin/maga-codex/b.mjs',
+    'studio/plugin/maga-anchors/c.mjs', 'studio/plugin/maga-anchors/d.mjs',
     'CHANGELOG.md',
   ]);
-  equal(plugins.total, 7);
-  deepEqual(plugins.clusters.map((c) => c.name), [
-    'studio/plugin/maga-codex',
+  equal(twoByTwo.total, 4);
+  deepEqual(twoByTwo.clusters.map((c) => c.name), [
     'studio/plugin/maga-anchors',
-    'studio/plugin/maga-auto-compact',
+    'studio/plugin/maga-codex',
   ]);
 
-  // 5+1 split must not qualify as >=2 clusters of >=2 files each.
+  // 3+1 split must not qualify as >=2 clusters of >=2 files each.
   const skew = clusterEditedPaths([
-    'desktop/a.mjs', 'desktop/b.mjs', 'desktop/c.mjs', 'desktop/d.mjs', 'desktop/e.mjs',
+    'desktop/a.mjs', 'desktop/b.mjs', 'desktop/c.mjs',
     'studio/styles/one.css',
   ]);
   equal(skew.clusters.length, 1);
@@ -52,83 +59,146 @@ test('clusterEditedPaths splits sibling plugins cleanly and stays silent on sing
   // Single dense UI directory stays 1 cluster.
   const denseUi = clusterEditedPaths([
     'desktop/modules/settings/a.mjs', 'desktop/modules/settings/b.mjs', 'desktop/modules/settings/c.mjs',
-    'desktop/modules/settings/d.mjs', 'desktop/modules/settings/e.mjs', 'desktop/modules/settings/f.mjs',
+    'desktop/modules/settings/d.mjs', 'desktop/modules/settings/e.mjs',
   ]);
   equal(denseUi.clusters.length, 1);
 });
 
-test('exploration lever requires >=10 non-edit steps and >=5 distinct files, ignores neutral tools, and breaks on edits/other tools', () => {
+test('exploration supports 6/5 and 3/10 fast-path, checks boundaries, and ignores reads before a streak break', () => {
   const cwd = '/repo';
-  // 10 read steps touching only 2 files -> must NOT fire (prevents old single-file spam).
+  // 6 read steps touching only 4 files -> must NOT fire.
   const narrow = [{ step_index: 1, type: 'USER_INPUT', content: 'inspect' }];
-  for (let i = 0; i < 12; i += 1) {
-    narrow.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/src/file${i % 2}.mjs` } }]));
+  for (let i = 0; i < 6; i += 1) {
+    narrow.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 4}.mjs` } }]));
   }
   equal(evaluateFleetNudge(mkConv(), narrow, { cwd }), null);
 
-  // 10 read/cmd steps across 5 distinct files + neutral bookkeeping -> fires once.
+  // 5 steps / 5 files -> below 6/5 and below 3/10 -> must NOT fire.
+  const fiveFive = [{ step_index: 1, type: 'USER_INPUT', content: 'inspect' }];
+  for (let i = 0; i < 5; i += 1) {
+    fiveFive.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i}.mjs` } }]));
+  }
+  equal(evaluateFleetNudge(mkConv(), fiveFive, { cwd }), null);
+
+  // 2 batched steps / 10 files -> below 3-step fast-path -> must NOT fire.
+  const twoTen = [
+    { step_index: 1, type: 'USER_INPUT', content: 'survey' },
+    planner(2, Array.from({ length: 5 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/a/f${i}.mjs` } }))),
+    planner(3, Array.from({ length: 5 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/b/f${i}.mjs` } }))),
+  ];
+  equal(evaluateFleetNudge(mkConv(), twoTen, { cwd }), null);
+
+  // 3 batched steps / 9 files -> below 10 files -> must NOT fire.
+  const threeNine = [
+    { step_index: 1, type: 'USER_INPUT', content: 'survey' },
+    planner(2, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/a/f${i}.mjs` } }))),
+    planner(3, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/b/f${i}.mjs` } }))),
+    planner(4, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/c/f${i}.mjs` } }))),
+  ];
+  equal(evaluateFleetNudge(mkConv(), threeNine, { cwd }), null);
+
+  // 3 batched steps / 10 files -> fast-path fires!
+  const threeTen = [
+    ...threeNine.slice(0, 3),
+    planner(4, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/c/f${i}.mjs` } }))),
+  ];
+  const fastRes = evaluateFleetNudge(mkConv(), threeTen, { cwd });
+  ok(fastRes);
+  equal(fastRes.kind, 'exploration');
+  match(fastRes.injectSteps[0].systemMessage.systemMessage, /3 consecutive read\/command steps across 10 files/);
+
+  // 6 steps / 5 files + neutral bookkeeping -> fires once; same phase dedupes.
   const broad = [{ step_index: 1, type: 'USER_INPUT', content: 'investigate' }];
-  for (let i = 0; i < 10; i += 1) {
-    broad.push(planner(i * 2 + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 6}.mjs` } }]));
-    if (i === 4) broad.push(planner(i * 2 + 3, [{ name: 'update_focus', args: { focus: 'reading' } }]));
+  for (let i = 0; i < 6; i += 1) {
+    broad.push(planner(i * 2 + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 5}.mjs` } }]));
+    if (i === 3) broad.push(planner(i * 2 + 3, [{ name: 'update_focus', args: { focus: 'reading' } }]));
   }
   const conv = mkConv();
   const res = evaluateFleetNudge(conv, broad, { cwd });
   ok(res);
   equal(res.kind, 'exploration');
-  match(res.injectSteps[0].systemMessage.systemMessage, /10 consecutive read\/command steps across 6 files/);
+  match(res.injectSteps[0].systemMessage.systemMessage, /6 consecutive read\/command steps across 5 files/);
   equal(conv.fleetNudge.totalEmits, 1);
-  // Same user turn must NOT fire again.
-  equal(evaluateFleetNudge(conv, [...broad, planner(40, [{ name: 'read_file', args: { Path: '/repo/src/f7.mjs' } }])], { cwd }), null);
+  equal(evaluateFleetNudge(conv, [...broad, planner(40, [{ name: 'read_file', args: { Path: '/repo/src/f9.mjs' } }])], { cwd }), null);
 
-  // An unrelated substantive tool (e.g. ask_question) or edit breaks the exploration streak (regression for old hasOther bug).
-  const broken = [...broad.slice(0, 7), planner(50, [{ name: 'ask_question', args: {} }]), ...broad.slice(7)];
-  equal(evaluateFleetNudge(mkConv(), broken, { cwd }), null);
+  // Reads BEFORE an edit break MUST NOT inflate the post-edit read streak (Astra regression).
+  const separatedByEdit = [
+    { step_index: 1, type: 'USER_INPUT', content: 'investigate' },
+    planner(2, Array.from({ length: 8 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/old/f${i}.mjs` } }))),
+    planner(3, [{ name: 'edit_file', args: { Path: '/repo/old/f0.mjs' } }, { name: 'read_file', args: { Path: '/repo/old/f9.mjs' } }]),
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/new/a.mjs' } }]),
+    planner(5, [{ name: 'read_file', args: { Path: '/repo/new/b.mjs' } }]),
+    planner(6, [{ name: 'read_file', args: { Path: '/repo/new/c.mjs' } }]),
+  ];
+  equal(evaluateFleetNudge(mkConv(), separatedByEdit, { cwd }), null);
 });
 
-test('parallel-workers lever names clusters, normalizes sibling worktrees, and suppresses worker when Codex wrote this turn', () => {
+test('phase re-arms after completed scout receipt (with active-child & 3-turn grace) and fires parallel-workers at >=4 files', () => {
   const cwd = '/workspace/project';
-  const rows = [{ step_index: 1, type: 'USER_INPUT', content: 'implement wave' }];
+  const conv = mkConv();
+  // Phase 1 (u:1): fast-path exploration fires at step 4 (3 steps / 10 files).
+  const rows = [
+    { step_index: 1, type: 'USER_INPUT', content: 'prepare release' },
+    planner(2, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `${cwd}/a/f${i}.mjs` } }))),
+    planner(3, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `${cwd}/b/f${i}.mjs` } }))),
+    planner(4, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `${cwd}/c/f${i}.mjs` } }))),
+  ];
+  const r1 = evaluateFleetNudge(conv, rows, { cwd });
+  ok(r1);
+  equal(r1.kind, 'exploration');
+  equal(conv.fleetNudge.lastPhaseKey, 'u:1');
+
+  // Spawn scout: while child is active (no receipt yet), even 4 multi-cluster edits stay suppressed.
+  rows.push(planner(5, [{ name: 'invoke_subagent', args: { TypeName: 'scout', Role: 'Auditor' } }]));
+  const wtPaths = [
+    '/workspace/project-wt/feat-a/studio/plugin/maga-codex/a.mjs',
+    '/workspace/project-wt/feat-a/studio/plugin/maga-codex/b.mjs',
+    '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/c.mjs',
+    '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/d.mjs',
+  ];
+  const whileActive = [
+    ...rows,
+    ...wtPaths.map((p, i) => planner(6 + i, [{ name: 'edit_file', args: { Path: p } }])),
+  ];
+  equal(evaluateFleetNudge(conv, whileActive, { cwd }), null);
+
+  // Scout finishes -> new phase r:10 starts. First 3 planner turns stay in receipt grace.
+  rows.push({ step_index: 10, type: 'SYSTEM_MESSAGE', content: '[Message] sender=4cabc3e0-233d-466f-8ba3-a6b815e263a8 priority=HIGH content=done' });
+  rows.push(planner(11, [{ name: 'read_file', args: { Path: `${cwd}/x1.mjs` } }]));
+  rows.push(planner(12, [{ name: 'read_file', args: { Path: `${cwd}/x2.mjs` } }]));
+  rows.push(planner(13, [{ name: 'edit_file', args: { Path: wtPaths[0] } }, { name: 'edit_file', args: { Path: wtPaths[1] } }, { name: 'edit_file', args: { Path: wtPaths[2] } }, { name: 'edit_file', args: { Path: wtPaths[3] } }]));
+  equal(evaluateFleetNudge(conv, rows, { cwd }), null);
+
+  // 4th planner turn after receipt (and >=5th planner turn since step 4: steps 5,11,12,13,14): re-armed parallel-workers fires!
+  rows.push(planner(14, [{ name: 'read_file', args: { Path: `${cwd}/x3.mjs` } }]));
+  const r2 = evaluateFleetNudge(conv, rows, { cwd });
+  ok(r2);
+  equal(r2.kind, 'parallel-workers');
+  match(r2.injectSteps[0].systemMessage.systemMessage, /studio\/plugin\/maga-anchors \(2\)/);
+  match(r2.injectSteps[0].systemMessage.systemMessage, /studio\/plugin\/maga-codex \(2\)/);
+  equal(conv.fleetNudge.lastPhaseKey, 'r:10');
+  equal(conv.fleetNudge.turnEmits, 2);
+});
+
+test('Codex single-writer fence persists across mid-turn CHECKPOINT and 512 KiB tail truncation', () => {
+  const cwd = '/workspace/project';
   const paths = [
     '/workspace/project-wt/feat-a/studio/plugin/maga-codex/a.mjs',
     '/workspace/project-wt/feat-a/studio/plugin/maga-codex/b.mjs',
-    '/workspace/project-wt/feat-a/studio/plugin/maga-codex/c.mjs',
+    '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/c.mjs',
     '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/d.mjs',
-    '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/e.mjs',
-    '/workspace/project-wt/feat-a/studio/plugin/maga-anchors/f.mjs',
   ];
-  paths.forEach((p, idx) => rows.push(planner(idx + 2, [{ name: 'edit_file', args: { Path: p } }])));
-
-  const res = evaluateFleetNudge(mkConv(), rows, { cwd });
-  ok(res);
-  equal(res.kind, 'parallel-workers');
-  const msg = res.injectSteps[0].systemMessage.systemMessage;
-  match(msg, /studio\/plugin\/maga-codex \(3\)/);
-  match(msg, /studio\/plugin\/maga-anchors \(3\)/);
-  doesNotMatch(msg, /workspace \(/);
-
-  // If codex_exec ran earlier in this same user turn (even >10 steps ago), worker nudge MUST stay suppressed.
-  const withCodex = [
-    { step_index: 1, type: 'USER_INPUT', content: 'implement wave' },
-    planner(2, [{ name: 'mcp_maga-codex_maga-codex_codex_exec', args: { cwd } }]),
-    ...Array.from({ length: 11 }, (_, i) => planner(i + 3, [{ name: 'read_file', args: { Path: `/workspace/project/r${i % 2}.mjs` } }])),
-    ...paths.map((p, idx) => planner(idx + 20, [{ name: 'edit_file', args: { Path: p } }])),
-  ];
-  equal(evaluateFleetNudge(mkConv(), withCodex, { cwd }), null);
-
-  // P1-1a: A mid-turn CHECKPOINT without a new USER_INPUT must NOT clear the Codex single-writer fence.
   const convCp = mkConv();
   const afterCodexCheckpoint = [
     { step_index: 1, type: 'USER_INPUT', content: 'implement wave' },
     planner(2, [{ name: 'mcp_maga-codex_maga-codex_codex_exec', args: { cwd } }]),
     { step_index: 3, type: 'CHECKPOINT', content: '# Resuming from a compaction' },
-    ...Array.from({ length: 11 }, (_, i) => planner(i + 4, [{ name: 'read_file', args: { Path: `/workspace/project/r${i % 2}.mjs` } }])),
-    ...paths.map((p, idx) => planner(idx + 20, [{ name: 'edit_file', args: { Path: p } }])),
+    ...paths.map((p, idx) => planner(idx + 10, [{ name: 'edit_file', args: { Path: p } }])),
   ];
   equal(evaluateFleetNudge(convCp, afterCodexCheckpoint, { cwd }), null);
   equal(convCp.fleetNudge.codexWriteTurnKey, 'u:1');
 
-  // P1-1b: When a rolling 512 KiB transcript tail drops both USER_INPUT and codex_exec, persisted codexWriteTurnKey still blocks worker nudges.
+  // Truncated tail drops USER_INPUT and codex_exec; persisted fence still blocks worker nudges until newer USER_INPUT.
   const convTrunc = mkConv();
   let changed = false;
   evaluateFleetNudge(
@@ -138,13 +208,9 @@ test('parallel-workers lever names clusters, normalizes sibling worktrees, and s
   );
   equal(changed, true);
   equal(convTrunc.fleetNudge.codexWriteTurnKey, 'u:10');
-  const truncatedTail = [
-    ...Array.from({ length: 11 }, (_, i) => planner(i + 40, [{ name: 'read_file', args: { Path: `/workspace/project/r${i % 2}.mjs` } }])),
-    ...paths.map((p, idx) => planner(idx + 55, [{ name: 'edit_file', args: { Path: p } }])),
-  ];
+  const truncatedTail = paths.map((p, idx) => planner(idx + 55, [{ name: 'edit_file', args: { Path: p } }]));
   equal(evaluateFleetNudge(convTrunc, truncatedTail, { cwd }), null);
 
-  // Confirmed new USER_INPUT clears the prior turn's Codex fence so future turns can fan out workers again.
   const nextTurn = [
     { step_index: 90, type: 'USER_INPUT', content: 'new unrelated task' },
     ...paths.map((p, idx) => planner(idx + 91, [{ name: 'edit_file', args: { Path: p } }])),
@@ -155,117 +221,166 @@ test('parallel-workers lever names clusters, normalizes sibling worktrees, and s
   equal(convTrunc.fleetNudge.codexWriteTurnKey, '');
 });
 
-test('rolling 512 KiB transcript tails preserve turn dedupe and exhausted epoch budgets until a newer checkpoint arrives', () => {
+test('fix-loop fires on 2nd failed command/CI run after edits, ignores background task sender false-receipts and read_file text', () => {
   const cwd = '/repo';
-  const conv = mkConv({
+  // Background shell task `sender=<uuid>/task-176` must NOT be treated as a child receipt!
+  const bgTaskMsg = (step, code) => ({
+    step_index: step,
+    type: 'SYSTEM_MESSAGE',
+    content: `[Message] sender=fcd3746b-4e09-4de3-94d2-9aafd131123a/task-${step} priority=HIGH content=Task finished with result:\nDuration: 2m\nCommand exited with code ${code}.\n\nCommand output:\nnot ok 1`,
+  });
+
+  // Round 1 CI failure + 1 edit + local green pass -> NOT a fix loop yet.
+  const round1 = [
+    { step_index: 1, type: 'USER_INPUT', content: 'push and tag' },
+    planner(2, [{ name: 'run_command', args: { CommandLine: 'cd /repo && \\\ngit push origin main && \\\nnpm run smoke:live' } }]),
+    planner(3, [{ name: 'run_command', args: { CommandLine: 'gh run watch 100 -R o/r --exit-status' } }]),
+    bgTaskMsg(4, 1),
+    planner(5, [{ name: 'run_command', args: { CommandLine: 'gh run view 100 --log-failed' } }]),
+    cmdResult(6, 0, 'not ok 1 - devNull'),
+    planner(7, [{ name: 'edit_file', args: { Path: '/repo/test/helpers/git.mjs' } }]),
+    planner(8, [{ name: 'run_command', args: { CommandLine: 'npm test' } }]),
+    cmdResult(9, 0, 'ok 1092'),
+  ];
+  equal(evaluateFleetNudge(mkConv(), round1, { cwd }), null);
+
+  // Round 2 CI failure arrives (2nd failed run in same phase after edits!) -> fix-loop fires immediately!
+  const round2 = [
+    ...round1,
+    planner(10, [{ name: 'run_command', args: { CommandLine: 'gh run watch 101 -R o/r --exit-status' } }]),
+    bgTaskMsg(11, 1),
+    planner(12, [{ name: 'run_command', args: { CommandLine: 'gh run view 101 --log-failed' } }]),
+  ];
+  const res = evaluateFleetNudge(mkConv(), round2, { cwd });
+  ok(res);
+  equal(res.kind, 'fix-loop');
+  match(res.injectSteps[0].systemMessage.systemMessage, /2 failed command\/CI runs after inline edits/);
+  match(res.injectSteps[0].systemMessage.systemMessage, /`runner`/);
+
+  // Reading a test file that literally mentions "Command exited with code 1" must NOT trigger fix-loop.
+  const readTestFile = [
+    { step_index: 1, type: 'USER_INPUT', content: 'check' },
+    planner(2, [{ name: 'edit_file', args: { Path: '/repo/a.mjs' } }]),
+    { step_index: 3, type: 'GENERIC', content: 'Showing lines 1-50 of 50\n1: Command exited with code 1\n2: Command exited with code 1' },
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/b.mjs' } }]),
+    { step_index: 5, type: 'GENERIC', content: 'Showing lines 1-20 of 20\nCommand exited with code 1' },
+    planner(6, [{ name: 'read_file', args: { Path: '/repo/c.mjs' } }]),
+  ];
+  equal(evaluateFleetNudge(mkConv(), readTestFile, { cwd }), null);
+
+  // Two non-zero searches BEFORE the first edit (no failed run after edit) must NOT trigger fix-loop or consume the phase nudge.
+  const twoFailsBeforeFirstEdit = [
+    { step_index: 1, type: 'USER_INPUT', content: 'search and fix' },
+    planner(2, [{ name: 'run_command', args: { CommandLine: 'rg nonexistent src/' } }]),
+    cmdResult(3, 1, ''),
+    planner(4, [{ name: 'run_command', args: { CommandLine: 'rg also_missing src/' } }]),
+    cmdResult(5, 1, ''),
+    planner(6, [{ name: 'edit_file', args: { Path: '/repo/src/a.mjs' } }]),
+  ];
+  const preEditConv = mkConv();
+  equal(evaluateFleetNudge(preEditConv, twoFailsBeforeFirstEdit, { cwd }), null);
+  equal(preEditConv.fleetNudge.totalEmits, 0);
+});
+
+test('context-offload bounds to current phase, excludes landing/watch/launchctl/smoke:live ops, and respects 5-planner cooldown', () => {
+  const cwd = '/repo';
+  // Verify non-delegatable parent command classifier directly.
+  equal(isNonDelegatableParentCmd('cd /repo && \\\ngit push origin main && \\\nnpm run smoke:live', cwd, 'darwin'), true);
+  equal(isNonDelegatableParentCmd('gh run watch 49467 -R o/r --exit-status && \\\ngh run watch 49468', cwd, 'darwin'), true);
+  equal(isNonDelegatableParentCmd('launchctl kickstart -k gui/501/com.example.daemon', cwd, 'darwin'), true);
+  equal(isNonDelegatableParentCmd('gh run view 49467 -R o/r --log-failed | grep err', cwd, 'darwin'), false);
+
+  // Turn 2 with 3 non-delegatable ops + 4 real diag turns at 281k must NOT misfire (4/7 < 7).
+  const turn2NoMisfire = [
+    { step_index: 1, type: 'USER_INPUT', content: 'turn 1' },
+    ...Array.from({ length: 8 }, (_, i) => planner(2 + i, [{ name: 'read_file', args: { Path: `/repo/t1_${i % 2}.mjs` } }], { input_tokens: 220_000 })),
+    { step_index: 20, type: 'USER_INPUT', content: 'push and tag' },
+    planner(21, [{ name: 'run_command', args: { CommandLine: 'cd /repo && \\\ngit merge --no-ff feat/a && \\\nnpm run deploy' } }], { input_tokens: 260_000 }),
+    planner(22, [{ name: 'run_command', args: { CommandLine: 'cd /repo && \\\ngit push origin main && \\\nnpm run smoke:live' } }], { input_tokens: 265_000 }),
+    planner(23, [{ name: 'run_command', args: { CommandLine: 'gh run watch 100 -R o/r --exit-status' } }], { input_tokens: 270_000 }),
+    planner(24, [{ name: 'run_command', args: { CommandLine: 'gh run view 100 --log-failed' } }], { input_tokens: 275_000 }),
+    planner(25, [{ name: 'read_file', args: { Path: '/repo/a.mjs' } }], { input_tokens: 278_000 }),
+    planner(26, [{ name: 'run_command', args: { CommandLine: 'gh run view 100 --log-failed | grep x' } }], { input_tokens: 280_000 }),
+    planner(27, [{ name: 'read_file', args: { Path: '/repo/b.mjs' } }], { input_tokens: 281_000 }),
+  ];
+  equal(evaluateFleetNudge(mkConv(), turn2NoMisfire, { cwd }), null);
+
+  // 7 delegatable inline turns in the current phase at 210k -> context-offload fires, then 5 actual planner responses enforce cooldown!
+  const mkHeavyRows = (startStep, count = 7) =>
+    Array.from({ length: count }, (_, i) =>
+      planner(startStep + i * 5, [{ name: 'read_file', args: { Path: `/repo/a${i % 3}.mjs` } }], {
+        input_tokens: 15_000,
+        cache_read_tokens: 195_000,
+      })
+    );
+  const conv = mkConv();
+  const r1 = evaluateFleetNudge(conv, [{ step_index: 1, type: 'USER_INPUT', content: 'go' }, ...mkHeavyRows(10, 7)], { cwd });
+  ok(r1);
+  equal(r1.kind, 'context-offload');
+  equal(conv.fleetNudge.lastEmitStep, 40);
+
+  // Even if raw step_index jumps by +50 (steps 91..94), only 4 actual planner turns (<5) -> MUST stay suppressed!
+  const fourPlannersBigStepGap = [
+    { step_index: 90, type: 'USER_INPUT', content: 'next' },
+    planner(91, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/p/f${i}.mjs` } }))),
+    planner(92, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/q/f${i}.mjs` } }))),
+    planner(93, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/r/f${i}.mjs` } }))),
+    planner(94, [{ name: 'read_file', args: { Path: '/repo/s/f0.mjs' } }]),
+  ];
+  equal(evaluateFleetNudge(conv, fourPlannersBigStepGap, { cwd }), null);
+
+  // 5th actual planner turn after lastEmitStep -> cooldown cleared -> exploration fires!
+  const fivePlanners = [
+    ...fourPlannersBigStepGap,
+    planner(95, [{ name: 'read_file', args: { Path: '/repo/s/f1.mjs' } }]),
+  ];
+  const r2 = evaluateFleetNudge(conv, fivePlanners, { cwd });
+  ok(r2);
+  equal(r2.kind, 'exploration');
+  equal(COOLDOWN_PLANNER_STEPS, 5);
+});
+
+test('rolling 512 KiB tails & real disk reload preserve phase/turn/epoch state and legacy lastTurnKey compat', async () => {
+  const cwd = '/repo';
+  // Legacy state (lastTurnKey without lastPhaseKey/turnEmits) must conservatively stay suppressed on truncated tail.
+  const legacyConv = mkConv({
     fleetNudge: {
       lastTurnKey: 'u:10',
       lastSeenTurnKey: 'u:10',
+      lastPhaseKey: '',
+      lastSeenPhaseKey: '',
       lastEmitStep: 15,
       lastCtxEpoch: 'cp:5',
       epochKey: 'cp:5',
       lastSeenEpochKey: 'cp:5',
-      epochEmits: 2,
-      totalEmits: 2,
+      turnEmits: 0,
+      epochEmits: MAX_EMITS_PER_EPOCH,
+      totalEmits: MAX_EMITS_PER_EPOCH,
       codexWriteTurnKey: '',
     },
   });
-
-  // Tail truncated past both cp:5 and u:10, and well past cooldown (step 60): must NOT fall back to 'start' or re-emit.
-  const truncatedSameTurn = Array.from({ length: 12 }, (_, i) =>
+  const truncatedTail = Array.from({ length: 8 }, (_, i) =>
     planner(50 + i, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 6}.mjs` } }])
   );
-  equal(evaluateFleetNudge(conv, truncatedSameTurn, { cwd }), null);
-  equal(conv.fleetNudge.epochKey, 'cp:5');
-  equal(conv.fleetNudge.lastSeenTurnKey, 'u:10');
-  equal(conv.fleetNudge.epochEmits, 2);
+  equal(evaluateFleetNudge(legacyConv, truncatedTail, { cwd }), null);
+  equal(legacyConv.fleetNudge.epochKey, 'cp:5');
+  equal(legacyConv.fleetNudge.lastPhaseKey, 'u:10');
+  equal(legacyConv.fleetNudge.turnEmits, 1);
 
-  // Even a new USER_INPUT (u:70) inside the same exhausted epoch (cp:5 truncated off tail) must stay blocked.
-  const newTurnExhaustedEpoch = [
-    { step_index: 70, type: 'USER_INPUT', content: 'more reads' },
-    ...Array.from({ length: 12 }, (_, i) => planner(71 + i, [{ name: 'read_file', args: { Path: `/repo/src/g${i % 6}.mjs` } }])),
-  ];
-  equal(evaluateFleetNudge(conv, newTurnExhaustedEpoch, { cwd }), null);
-  equal(conv.fleetNudge.epochKey, 'cp:5');
-  equal(conv.fleetNudge.epochEmits, 2);
-
-  // Only a genuinely newer CHECKPOINT (cp:90 > cp:5) resets epochEmits and allows firing again.
-  const newerCheckpointRows = [
+  // Newer CHECKPOINT resets epochEmits and re-arms.
+  const newerCp = [
     { step_index: 90, type: 'CHECKPOINT', content: '# Resuming from a compaction' },
     { step_index: 91, type: 'USER_INPUT', content: 'fresh epoch' },
-    ...Array.from({ length: 12 }, (_, i) => planner(92 + i, [{ name: 'read_file', args: { Path: `/repo/src/h${i % 6}.mjs` } }])),
+    ...Array.from({ length: 6 }, (_, i) => planner(92 + i, [{ name: 'read_file', args: { Path: `/repo/src/h${i}.mjs` } }])),
   ];
-  const res = evaluateFleetNudge(conv, newerCheckpointRows, { cwd });
+  const res = evaluateFleetNudge(legacyConv, newerCp, { cwd });
   ok(res);
   equal(res.kind, 'exploration');
-  equal(conv.fleetNudge.epochKey, 'cp:90');
-  equal(conv.fleetNudge.epochEmits, 1);
-  equal(conv.fleetNudge.totalEmits, 3);
-});
+  equal(legacyConv.fleetNudge.epochKey, 'cp:90');
+  equal(legacyConv.fleetNudge.epochEmits, 1);
+  equal(legacyConv.fleetNudge.turnEmits, 1);
 
-test('context-offload fires once per compaction epoch, switches to scout-only after Codex write, and respects swarm/receipt/cooldown guards', () => {
-  const cwd = '/repo';
-  const mkHeavyRows = (startStep, extraPrefix = []) => [
-    ...extraPrefix,
-    ...Array.from({ length: 10 }, (_, i) =>
-      planner(startStep + i, [{ name: 'read_file', args: { Path: `/repo/a${i % 3}.mjs` } }], {
-        input_tokens: 15_000,
-        cache_read_tokens: 195_000,
-      })
-    ),
-  ];
-
-  // Active swarm (add without board reply/kill) suppresses nudge; once [swarm] board reply arrives (waiting), nudge works.
-  const swarmBusyRows = mkHeavyRows(10, [
-    { step_index: 1, type: 'USER_INPUT', content: 'go' },
-    planner(2, [{ name: 'swarm', args: { action: 'add', name: 'review-opus' } }]),
-  ]);
-  equal(evaluateFleetNudge(mkConv(), swarmBusyRows, { cwd }), null);
-
-  const swarmWaitingRows = [
-    { step_index: 1, type: 'USER_INPUT', content: 'go' },
-    planner(2, [{ name: 'swarm', args: { action: 'add', name: 'review-opus' } }]),
-    { step_index: 3, type: 'SYSTEM_MESSAGE', content: '[swarm] new board message #2' },
-    ...mkHeavyRows(10),
-  ];
-  const conv = mkConv();
-  const r1 = evaluateFleetNudge(conv, swarmWaitingRows, { cwd });
-  ok(r1);
-  equal(r1.kind, 'context-offload');
-  match(r1.injectSteps[0].systemMessage.systemMessage, /Context 210k/);
-
-  // Cooldown (<25 steps) blocks even on a new user turn.
-  const tooSoon = [
-    ...swarmWaitingRows,
-    { step_index: 22, type: 'USER_INPUT', content: 'next' },
-    ...Array.from({ length: 10 }, (_, i) => planner(23 + i, [{ name: 'read_file', args: { Path: `/repo/b${i % 6}.mjs` } }])),
-  ];
-  equal(evaluateFleetNudge(conv, tooSoon, { cwd }), null);
-
-  // After cooldown + new compaction checkpoint, context-offload can fire again; with Codex write, recommends scout-only.
-  const afterCp = [
-    ...swarmWaitingRows,
-    { step_index: 50, type: 'CHECKPOINT', content: '# Resuming from a compaction' },
-    { step_index: 51, type: 'USER_INPUT', content: 'continue' },
-    planner(52, [{ name: 'call_mcp_tool', args: { ToolName: 'codex_resume' } }]),
-    ...mkHeavyRows(53 + COOLDOWN_PLANNER_STEPS),
-  ];
-  const r2 = evaluateFleetNudge(conv, afterCp, { cwd });
-  ok(r2);
-  equal(r2.kind, 'context-offload');
-  match(r2.injectSteps[0].systemMessage.systemMessage, /keep Codex as single writer/);
-  doesNotMatch(r2.injectSteps[0].systemMessage.systemMessage, /`worker`/);
-
-  // Recent child receipt (<=3 planner responses) suppresses nudge.
-  const receiptGrace = [
-    ...swarmWaitingRows,
-    { step_index: 80, type: 'SYSTEM_MESSAGE', content: '[Message] sender=c3de3473-9e16-486f-9cbc-62d9d507b748 finished' },
-    planner(81, [{ name: 'read_file', args: { Path: '/repo/x.mjs' } }], { input_tokens: 220_000 }),
-  ];
-  equal(evaluateFleetNudge(mkConv(), receiptGrace, { cwd }), null);
-});
-
-test('gate-check PreInvocation dispatches fleet-nudges with shared rows, skips when escalation wins, and deploys via opus-gate-service', async () => {
+  // Full hook disk-reload persistence check via evaluateHookEventAsync / evaluateHookEvent.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-nudges-'));
   try {
     const stateDir = path.join(tmp, 'state');
@@ -278,8 +393,8 @@ test('gate-check PreInvocation dispatches fleet-nudges with shared rows, skips w
     fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: true }), 'utf8');
 
     const rows = [{ step_index: 1, type: 'USER_INPUT', content: 'explore repo' }];
-    for (let i = 0; i < 10; i += 1) {
-      rows.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/pkg/f${i % 6}.mjs` } }]));
+    for (let i = 0; i < 6; i += 1) {
+      rows.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/pkg/f${i}.mjs` } }]));
     }
     fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
 
@@ -291,12 +406,32 @@ test('gate-check PreInvocation dispatches fleet-nudges with shared rows, skips w
     ok(Array.isArray(out.injectSteps) && out.injectSteps.length === 1);
     match(out.injectSteps[0].systemMessage.systemMessage, /\[MAGA Fleet · Exploration\]/);
 
-    // Second PreInvocation in same turn must be persisted-deduped.
+    // Reload from disk in same phase -> persisted lastPhaseKey dedupes.
     const out2 = evaluateHookEvent(
       { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath },
       opts
     );
     deepEqual(out2, {});
+
+    // Append scout spawn + receipt + 5 planner turns with 4 multi-cluster edits -> reloads state from disk and fires parallel-workers!
+    rows.push(planner(10, [{ name: 'invoke_subagent', args: { TypeName: 'scout', Role: 'Scout' } }]));
+    rows.push({ step_index: 11, type: 'SYSTEM_MESSAGE', content: '[Message] sender=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee priority=HIGH content=ok' });
+    rows.push(planner(12, [{ name: 'read_file', args: { Path: '/repo/a/x.mjs' } }]));
+    rows.push(planner(13, [{ name: 'read_file', args: { Path: '/repo/a/y.mjs' } }]));
+    rows.push(planner(14, [
+      { name: 'edit_file', args: { Path: '/repo/core/a.mjs' } },
+      { name: 'edit_file', args: { Path: '/repo/core/b.mjs' } },
+      { name: 'edit_file', args: { Path: '/repo/desktop/c.mjs' } },
+      { name: 'edit_file', args: { Path: '/repo/desktop/d.mjs' } },
+    ]));
+    rows.push(planner(15, [{ name: 'read_file', args: { Path: '/repo/a/z.mjs' } }]));
+    fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    const out3 = evaluateHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath },
+      opts
+    );
+    ok(Array.isArray(out3.injectSteps) && out3.injectSteps.length === 1);
+    match(out3.injectSteps[0].systemMessage.systemMessage, /\[MAGA Fleet · Parallel Workers\]/);
 
     // Disabled fleet preference suppresses completely.
     fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: false }), 'utf8');

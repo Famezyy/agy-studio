@@ -53,7 +53,7 @@ export { readJsonSafe } from './fs-atomic.mjs';
 export { parseProtoFieldsLast } from './proto-wire.mjs';
 export {
   ENV_ASSIGNMENT_RE, parseGitArguments, resolveCdTarget, resolveDirectoryChange, scanBalancedDollarParen,
-  splitTopStatements, splitPipelineStages, splitShellSegmentsWithOffsets, tokenizeSimpleShell,
+  splitTopStatements, splitPipelineStages, splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
 } from './shell-parser.mjs';
 export {
   MAX_UNWRAP_DEPTH, REDIRECT_OPERATOR_RE, REDIRECT_TOKEN_RE, SHELL_ASSIGN_RE, extractRemoteSubcommands,
