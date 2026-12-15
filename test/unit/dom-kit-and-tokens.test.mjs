@@ -309,3 +309,17 @@ test('domSignature redacts password, data-ms-sensitive, API key, proxyToken and 
     assert.notEqual(domSignature(container), sig, 'changing non-sensitive input changes domSignature');
   } finally { dom.window.close(); }
 });
+
+test('Composer Row-2 layout & host theme specificity guards prevent button centering and 9999px radius regressions', () => {
+  const baseCss = fs.readFileSync(path.join(REPO, 'core', 'base.css'), 'utf8');
+  const userCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  assert.match(baseCss, /div\[data-ag-row-mode\]:not\(\[data-agy-has-row2="true"\]\)\s*>\s*div:last-child/);
+  assert.match(cssBlock, /div\[data-ag-row-mode\]:not\(\[data-agy-has-row2="true"\]\)\s*>\s*div:last-child\s*\{[^}]*margin-left:\s*auto\s*!important/);
+  assert.match(cssBlock, /body\[data-agy-theme\]\s+\.agy-composer-footer\s*>\s*div:first-child\s*>\s*button:first-of-type/);
+  assert.match(cssBlock, /body\[data-agy-theme\]\s+\.agy-composer-footer\s*>\s*div:last-child\s+button\[data-testid="permissions-selector-trigger"\]/);
+  assert.match(cssBlock, /#agy-codex-live-pill\s+\.cxl-stop\s*\{[^}]*border-radius:\s*4px/);
+  assert.match(cssBlock, /#agy-autonomy-pill\s+\.agy-auto-main\s*\{[^}]*border-radius:\s*7px/);
+  assert.match(cssBlock, /html\[data-agy-wallpaper="on"\]\s+#ag-claude-quota-popover\s*\{[^}]*--agy-popup:\s*var\(--agy-wp-floating\)/);
+  assert.match(userCss, /body\[data-agy-theme\]\s+\.agy-user-bubble:not\(\.agy-user-bubble-tinted\)/);
+  assert.match(userCss, /body\[data-agy-theme\]\s+\.agy-card/);
+});

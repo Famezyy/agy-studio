@@ -155,7 +155,7 @@
 - **原气泡修改提问**：直接点击历史用户消息即可原位修改，在点下确认重发前下方回复始终保留。
 - **Remote 快捷键**：Web / 移动端输入框支持 `Ctrl/Cmd + Enter` 发送指令、`Ctrl/Cmd + V` 粘贴截图。
 - **用户术语 ↔ 源码内部概念对照**：
-  - 桌面驾驶舱与外观工坊：`studio/modules/*`、`user/src/*`、单一 `MagaKernel` 根观察者及 `~/.gemini/antigravity/anti-claude/wallpapers/`。
+  - 桌面驾驶舱与外观工坊：`desktop/*`、`studio/styles/*`、单一 `MagaKernel` 根观察者及 `~/.gemini/antigravity/anti-claude/wallpapers/`。
   - 顶栏核验与碰撞雷达：`verify-land-service.mjs`、`receipt-service.mjs`、`test-anticheat.mjs`、`inbox-git-scan.mjs`。
   - 长会话工作记忆 v4：`lineage-anchors-v4.mjs`、`lineage-charter.mjs` 与 `maga-anchors` `anchor_record` MCP（`lineage-v4/`）。
   - 工作区整理 v2 与经验提炼：`maintenance-service.mjs`、`maintenance-hygiene.mjs`、`learn-harvest.mjs`、`learn-pack-service.mjs`。

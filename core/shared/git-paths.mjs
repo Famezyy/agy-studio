@@ -913,7 +913,14 @@ export function inspectGitMarkerNoSpawn(startDir, { stopAtHome = false, homeDir 
           if (!fsImpl.existsSync(gitDir)) return { state: 'corrupt', markerPath: dotGit, roots: null };
           let relative = '';
           try { relative = fsImpl.readFileSync(pathMod.join(gitDir, 'commondir'), 'utf8').trim(); } catch {}
-          commonDir = realpath(pathMod.resolve(gitDir, relative || '../..'));
+          const isWorktreeGitDir = !relative
+            && gitPathKey(pathMod.basename(pathMod.dirname(gitDir)), platform) === 'worktrees'
+            && gitPathKey(pathMod.basename(pathMod.dirname(pathMod.dirname(gitDir))), platform) === '.git';
+          commonDir = relative
+            ? realpath(pathMod.resolve(gitDir, relative))
+            : isWorktreeGitDir
+              ? realpath(pathMod.resolve(gitDir, '../..'))
+              : gitDir;
           if (gitPathKey(pathMod.basename(commonDir), platform) === '.git') mainRoot = pathMod.dirname(commonDir);
         }
         const commonDirKey = normalize(commonDir);

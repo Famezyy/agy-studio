@@ -12,7 +12,7 @@ AGY Studio 通过本机后台守护进程、启动后 CDP 注入脚本和独立�
   - 官方客户端二进制与资源包（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar`）
   - `~/.gemini/config/config.json`、`~/.gemini/antigravity/antigravity_state.pbtxt` 与个人 `~/.gemini/AGENTS.md`
   - 对话数据库（`~/.gemini/antigravity/conversations/*.db`）严格以只读方式打开（`PRAGMA query_only = ON`），配合 `-wal`/`-shm` 旁路检查与活跃库临时副本只读回退，不与桌面端争抢写锁
-- **纯 DOM 渲染**：桌面端扩展模块（`studio/modules/`）与 Remote PWA（`remote/pwa/`）全程使用原生 DOM API 构建界面（`0` 处 `innerHTML`），与宿主 React 树稳定共存。
+- **纯 DOM 渲染**：桌面端扩展模块（`desktop/`）与 Remote PWA（`remote/pwa/`）全程使用原生 DOM API 构建界面（`0` 处 `innerHTML`），与宿主 React 树稳定共存。
 
 ---
 

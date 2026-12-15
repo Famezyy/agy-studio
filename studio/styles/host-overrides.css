@@ -17,11 +17,11 @@ body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true
 /* host: tailwind-important */
 [data-testid="voice-live-pill"].opacity-100 { opacity: 1 !important; }
 /* host: inline */
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:first-child {
+#antigravity\.agentSidePanelInputBox div[data-ag-row-mode]:not([data-agy-has-row2="true"]) > div:first-child {
   overflow: hidden !important; min-width: 0 !important;
 }
 /* host: inline */
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:last-child {
+#antigravity\.agentSidePanelInputBox div[data-ag-row-mode]:not([data-agy-has-row2="true"]) > div:last-child {
   flex-shrink: 0 !important; margin-left: auto !important;
 }
 

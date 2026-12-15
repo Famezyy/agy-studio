@@ -83,6 +83,7 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
 .agy-composer-footer[data-agy-has-row2="true"] > div:first-child { display: contents; }
 
 /* Row 1: Right-aligned action cluster — [+ Add context] sits directly left of [Turbo] [Mic] [Send] */
+body[data-agy-theme] .agy-composer-footer > div:first-child > button:first-of-type,
 .agy-composer-footer > div:first-child > button:first-of-type {
   order: 1; margin-left: auto; display: inline-flex; align-items: center;
   justify-content: center; gap: 0; width: 28px; min-width: 28px;
@@ -408,6 +409,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 /* Right side permissions ('Turbo') capsule & action buttons (Row 1) */
+body[data-agy-theme] .agy-composer-footer > div:last-child button[data-testid="permissions-selector-trigger"],
 .agy-composer-footer button[data-testid="permissions-selector-trigger"],
 #antigravity\.agentSidePanelInputBox button[data-testid="permissions-selector-trigger"] {
   height: 28px; border-radius: 8px; padding: 0 8px; font-size: 12px;
@@ -452,6 +454,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 /* Side-Panel Subagent 3 Capsules & Semantic Colors */
+html body[data-agy-theme] .agy-composer-footer > div:first-child > .agy-sub-pill,
 .agy-sub-pill {
   display: inline-flex; align-items: center; gap: 5px; height: 26px;
   padding: 0 7.5px; border-radius: 7px; font-family: var(--font-sans); font-size: 11.5px;
@@ -672,6 +675,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
 }
 
 /* Subagent capsules */
+html body[data-agy-theme] .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"],
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"],
 .agy-composer-footer > div:first-child > #agy-main-subagent-pill#agy-main-subagent-pill {
   order: 7; align-items: center; gap: 5px; height: 26px;

@@ -37,9 +37,20 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
   const cwd = getActiveCwd || (() => det(cid()) || '');
   const M = rpcClient.codex.mcpJobs;
   const D = () => globalThis.document;
-  let dead = 0, inf = 0, bsy = 0, tid = 0, jobs = [], actN = 0, cur = null, p = null, lb = null, st = null;
+  let dead = 0, inf = 0, bsy = 0, tid = 0, nextAt = 0, polledOnce = 0, wasRunning = 0;
+  let jobs = [], actN = 0, cur = null, p = null, lb = null, st = null;
   const delay = () => (dead || D()?.hidden ? 0 : actN > 0 || act(cur) ? 1200 : run() ? 2500 : 12e3);
-  const sch = () => { clearTimeout(tid); const m = delay(); tid = m ? setTimeout(poll, m) : 0; };
+  const clearTid = () => { if (tid) { clearTimeout(tid); tid = 0; } nextAt = 0; };
+  const sch = () => {
+    const m = delay();
+    if (!m) return clearTid();
+    const target = now() + m;
+    // Never push back an already-scheduled earlier poll while composer mutations stream.
+    if (tid && nextAt > 0 && nextAt <= target) return;
+    clearTid();
+    nextAt = target;
+    tid = setTimeout(() => { tid = 0; nextAt = 0; void poll(); }, m);
+  };
 
   async function stop() {
     if (bsy || !cur || cur.canInterrupt === false) return;
@@ -81,27 +92,39 @@ export function createCodexLiveCapsuleRuntime({ rpcClient = desktopRpc, getActiv
   }
 
   async function poll(force) {
-    if (dead || (!force && D()?.hidden)) return void clearTimeout(tid);
+    if (dead || (!force && D()?.hidden)) return clearTid();
     if (inf) return sch();
+    clearTid();
     inf = 1;
+    polledOnce = 1;
     try {
       const q = await M.list({ cwd: cwd(), includeRecent: false });
       if (!dead && q?.ok) {
         jobs = q.jobs || [];
-        actN = q.activeCount | 0;
+        actN = Number.isFinite(q.activeCount) ? (q.activeCount | 0) : jobs.filter(act).length;
         syn();
       }
     } finally { inf = 0; if (!dead) sch(); }
   }
 
-  const onVis = () => (D()?.hidden ? clearTimeout(tid) : void poll());
+  const onVis = () => (D()?.hidden ? clearTid() : void poll());
   bindEvent(D(), 'visibilitychange', onVis, true);
-  const write = (s) => { if (!dead) { if (cur) syn(s?.mainBox); if (!tid && !inf) void poll(); else sch(); } };
+  const write = (s) => {
+    if (dead) return;
+    if (cur || p?.isConnected) syn(s?.mainBox);
+    const running = run() ? 1 : 0;
+    const startedRun = running && !wasRunning;
+    wasRunning = running;
+    if ((!polledOnce || startedRun) && !inf) void poll();
+    else sch();
+  };
   const dispose = () => {
     if (dead) return;
     dead = 1;
-    clearTimeout(tid);
+    clearTid();
     unbindEvent(D(), 'visibilitychange', onVis, true);
+    polledOnce = 0;
+    wasRunning = 0;
     jobs = [];
     cur = null;
     p?.remove();

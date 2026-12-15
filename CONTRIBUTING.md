@@ -26,14 +26,14 @@ This repository uses **Trunk-Based Development**: `main` is the single integrati
 
 ## Non-Negotiable Engineering Invariants
 
-Automated tests in `test/` enforce these invariants directly:
+Read [`AGENTS.md`](./AGENTS.md) for the full layered architecture and anti-bloat engineering rules. Automated tests in `test/` enforce these invariants directly:
 
 - **Zero binary patches**: Never touch `/Applications/Antigravity.app` or `Antigravity.exe` / `app.asar`.
-- **Single root DOM observer**: Register UI features with `MagaKernel` (`studio/core/kernel.mjs`) and tag injected DOM containers with `data-maga-own="1"` (plus `OWN_HOST_IDS` / `OWN_ROW1_PILL_IDS`). Top-level Row 1 pill wrappers must be `<div>` containers, never `<button>`.
-- **Zero global CSS `:has(...)`**: Use imperative DOM flags (`studio/core/dom-flags.mjs`), scoped CSS, and leaf text updates (`studio/core/metrics-bus.mjs`).
-- **Module size cap**: Keep source files under `< 2,000` lines (`test/size-baseline.json` ratchets existing legacy stylesheets). Keep `user/custom.js`, `remote/pwa/dist`, and `dist/` untracked.
+- **Single root DOM observer**: Register UI features with `MagaKernel` (`desktop/core/kernel.mjs`) and tag injected DOM containers with `data-maga-own="1"` (plus `OWN_HOST_IDS` / `OWN_ROW1_PILL_IDS`). Top-level Row 1 pill wrappers must be `<div>` containers, never `<button>`.
+- **Zero global CSS `:has(...)`**: Use imperative DOM flags (`desktop/core/dom-flags.mjs`), scoped CSS, and leaf text updates (`desktop/core/metrics-bus.mjs`). Keep `!important` strictly inside `studio/styles/host-overrides.css`.
+- **Module size & single-path discipline**: Keep authored ESM files below `< 1,500` lines (`test/size-baseline.json` ratchets bundles and ceilings). Reuse `core/shared/` and `desktop/core/` primitives instead of adding parallel shims or copy-paste helpers. Keep `user/custom.js`, `**/core.gen.mjs`, `remote/pwa/dist`, and `dist/` untracked.
 - **Hermetic tests**: Never write to `~/.gemini` or real home state in tests; inject `fs` / `stateDir` / `platform` and isolate inside `mkdtemp`.
-- **Dual-OS parity & strict CSP**: Support both macOS (`darwin`) and Windows 10/11 (`win32`), and build `remote/pwa/src/` with Pure DOM + CSSOM (no `innerHTML` or inline `style="..."`).
+- **Dual-OS parity & strict CSP**: Support both macOS (`darwin`) and Windows 10/11 (`win32`), and build `desktop/` and `remote/pwa/src/` with Pure DOM + CSSOM (no `innerHTML` or inline `style="..."` in PWA).
 
 ---
 
@@ -42,5 +42,5 @@ Automated tests in `test/` enforce these invariants directly:
 Maintainers running the live local daemon from the primary `main` checkout follow a stricter local workflow:
 
 - **Isolated Worktrees**: Create sibling worktrees (`npm run wt:new -- <type>/<slug>`) and keep the primary checkout permanently on clean `main`. Merge maintainer branches with `git merge --no-ff`.
-- **Live Deploy & Smoke**: After merging to clean `main`, run `npm run deploy`, restart the local daemon if `core/daemon/` or `studio/daemon/` changed, and run `npm run doctor && npm run smoke:live` (`smoke/darwin` / `smoke/win32`).
+- **Live Deploy & Smoke**: After merging to clean `main`, run `npm run deploy`, restart the local daemon if `core/daemon/` or `core/shared/` changed, and run `npm run doctor && npm run smoke:live` (`smoke/darwin` / `smoke/win32`).
 - **Releases & Hotfixes**: Align `package.json` and `CHANGELOG.md`, push an explicit annotated tag `git push origin vX.Y.Z` (never `git push --tags`). If cherry-picking a hotfix onto a historical release branch (`release/vX.Y.x`), delete the remote hotfix branch before pushing the tag so `stranded-branches` stays green (the tag preserves commit history).

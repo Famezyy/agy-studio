@@ -33,11 +33,11 @@
 :root { --ag-chat-font-size: 16px; }
 
 /* Composer footer flex guards & live metrics pill (#ag-live-metrics-pill) */
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:first-child { overflow: hidden; min-width: 0; }
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode="middle"] > div:first-child > *:not(#ag-live-metrics-pill) {
+#antigravity\.agentSidePanelInputBox div[data-ag-row-mode]:not([data-agy-has-row2="true"]) > div:first-child { overflow: hidden; min-width: 0; }
+#antigravity\.agentSidePanelInputBox div[data-ag-row-mode="middle"]:not([data-agy-has-row2="true"]) > div:first-child > *:not(#ag-live-metrics-pill) {
   flex-shrink: 0;
 }
-#antigravity\.agentSidePanelInputBox div[data-ag-row-mode] > div:last-child { flex-shrink: 0; margin-left: auto; }
+#antigravity\.agentSidePanelInputBox div[data-ag-row-mode]:not([data-agy-has-row2="true"]) > div:last-child { flex-shrink: 0; margin-left: auto; }
 
 #ag-live-metrics-pill {
   position: relative; display: none; align-items: center; flex: 1 1 0%;

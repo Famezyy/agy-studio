@@ -281,6 +281,7 @@ function mountDesktop(context) {
     getOrchestratorPrefModel: modelApi.getOrchestratorPrefModel,
     triggerConversationCompact: metricsQuota.triggerConversationCompact,
     detectCompactStatus: metricsQuota.detectCompactStatus,
+    hasLiveComposerDraft: metricsQuota.hasLiveComposerDraft,
     openConversationFromProject: projects.openConversationFromProject,
     openProject: (id) => projects.openProjectsView(id || null),
     startNewChatInProjectById: projects.startNewChatInProjectById,

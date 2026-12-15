@@ -22,12 +22,12 @@
   border: 1px solid var(--agy-pill-border); box-shadow: var(--agy-shadow-lg);
 }
 .cxl-lb { white-space: nowrap; }
-.cxl-stop {
+#agy-codex-live-pill .cxl-stop {
   display: inline-flex; align-items: center; justify-content: center; width: 18px;
   height: 18px; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--agy-pill-muted); cursor: pointer; flex: none;
 }
-.cxl-stop:hover:not(:disabled) { background: rgba(239,68,68,.14); color: var(--agy-color-danger); }
+#agy-codex-live-pill .cxl-stop:hover:not(:disabled) { background: rgba(239,68,68,.14); color: var(--agy-color-danger); }
 #agy-codex-live-pill[data-scope="violation"] .cxl-stop { background: var(--agy-color-danger); color: #FFF; }
-.cxl-stop:disabled { opacity: .4; cursor: default; }
+#agy-codex-live-pill .cxl-stop:disabled { opacity: .4; cursor: default; }
 .cxl-sq { width: 7px; height: 7px; border-radius: 1.5px; background: currentColor; }
