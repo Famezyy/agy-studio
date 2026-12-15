@@ -926,7 +926,8 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
   equal(realNative(writtenProp.worktreeRoot), wtParent);
   const briefRes = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', dirPath: wtParent }, { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir,
     proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile, pluginsDir, allowAnyDir: true, now: now + 2_500 });
-  expectFields(briefRes, { ok: true, reviewerModel: 'carbon' }); ok(briefRes.swarmPrompt.includes(wtParent)); equal(briefRes.swarmPrompt.includes(wtChild), false);
+  expectFields(briefRes, { ok: true, reviewerModel: 'carbon' });
+  ok(briefRes.swarmPrompt.includes(wtParent.replace(/\\/g, '/'))); equal(briefRes.swarmPrompt.includes(wtChild.replace(/\\/g, '/')), false);
   const daemonOpts = { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile,
     pluginsDir, now: now + 3_000 };
   const overview = await collectStudioOverview({ cascadeId: cid }, { authorizedDirs: [], nativeProjectsDir: join(sb.root, 'native-projects'), convWtDir: join(sb.root, 'conv-wt'),
@@ -1003,8 +1004,10 @@ test('Warm app-server pool reuses worker across codex_review, codex_exec & codex
 test('Pre-submission fallback engages ONLY on preSubmission app_server_incompatible and NEVER after turn/start or rpc error', async (t) => {
   const sb = makeSandbox('cdx-fallback-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t);
   const baseOpts = { ...codexPaths(sb), checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), killFn: () => {}, env: {} };
+  const fakeTaskkill = () => { const k = makeFakeExecChild(62999); setImmediate(() => k.emit('close', 0, null)); return k; };
   let appAttempts = 0; let execFallbackCalls = 0;
-  const fallbackSpawn = (_bin, args) => {
+  const fallbackSpawn = (bin, args) => {
+    if (bin === 'taskkill') return fakeTaskkill();
     if (args[0] === 'app-server') {
       appAttempts += 1;
       return makeFakeAppServerProcess({ pid: 62101, failInitialize: { code: -32601, message: 'unknown subcommand app-server' } });
@@ -1018,7 +1021,8 @@ test('Pre-submission fallback engages ONLY on preSubmission app_server_incompati
   };
   const fbRes = await runCodexReview({ cwd: wtDir, prompt: 'Fallback review' }, { ...baseOpts, useAppServer: true, spawnFn: fallbackSpawn });
   equal(fbRes.ok, true); equal(appAttempts, 1); equal(execFallbackCalls, 1); let postSubmitExecCalls = 0;
-  const crashAfterStartSpawn = (_bin, args) => {
+  const crashAfterStartSpawn = (bin, args) => {
+    if (bin === 'taskkill') return fakeTaskkill();
     if (args[0] === 'app-server') {
       return makeFakeAppServerProcess({ pid: 62201, onRpc(msg, proc) {
         if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_crash' } } }); } else if (msg.method === 'turn/start') {
@@ -1033,7 +1037,8 @@ test('Pre-submission fallback engages ONLY on preSubmission app_server_incompati
   const noReplayRes = await runCodexExec({ cwd: wtDir, prompt: 'Crash after start', owned_files: ['src/owned.mjs'] }, { ...baseOpts, useAppServer: true,
     spawnFn: crashAfterStartSpawn });
   equal(noReplayRes.ok, false); equal(postSubmitExecCalls, 0); let rpcErrExecCalls = 0;
-  const rpcErrSpawn = (_bin, args) => {
+  const rpcErrSpawn = (bin, args) => {
+    if (bin === 'taskkill') return fakeTaskkill();
     if (args[0] === 'app-server') {
       return makeFakeAppServerProcess({ pid: 62301, onRpc(msg, proc) {
         if (msg.method === 'thread/start') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: '401 Unauthorized invalid api key' } }); }

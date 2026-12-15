@@ -28,6 +28,7 @@ function initRepo(dir, { files = { 'README.md': '# Fixture\n' }, initialCommit =
   git(dir, ['init', '-b', branch]);
   git(dir, ['config', 'user.name', 'Fixture']);
   git(dir, ['config', 'user.email', 'fixture@example.invalid']);
+  git(dir, ['config', 'core.autocrlf', 'false']);
   for (const [name, contents] of Object.entries(files)) {
     if (!name || path.isAbsolute(name) || name.includes(':') || name.split(/[\\/]/).some(p => /^(\.\.|\.git)$/i.test(p))) {
       throw new Error(`Invalid fixture path: ${name}`);

@@ -40,13 +40,13 @@ function createFakeRepoFiles(dir, { version = '1.6.0', prebuilt = false } = {}) 
 function createBareAndClone(tmpBase, { version = '1.6.0', tag = 'v1.6.0' } = {}) {
   const bareDir = join(tmpBase, 'origin.git'), seedDir = join(tmpBase, 'seed'), cloneDir = join(tmpBase, 'clone');
   execFileSync('git', ['init', '--bare', '-b', 'main', bareDir], { stdio: 'ignore' }); execFileSync('git', ['init', '-b', 'main', seedDir], { stdio: 'ignore' });
-  git(seedDir, ['config', 'user.name', 'Test']); git(seedDir, ['config', 'user.email', 'test@example.local']);
+  git(seedDir, ['config', 'user.name', 'Test']); git(seedDir, ['config', 'user.email', 'test@example.local']); git(seedDir, ['config', 'core.autocrlf', 'false']);
   createFakeRepoFiles(seedDir, { version, prebuilt: false }); fs.writeFileSync(join(seedDir, 'package-lock.json'), '{"lockfileVersion":3}\n');
   git(seedDir, ['add', '.']); git(seedDir, ['commit', '-m', `release ${tag}`]);
   if (tag) git(seedDir, ['tag', '-a', tag, '-m', tag]);
   git(seedDir, ['remote', 'add', 'origin', bareDir]); git(bareDir, ['fetch', seedDir, 'main:refs/heads/main', '--tags']);
-  execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' }); git(cloneDir, ['config', 'user.name', 'Test']);
-  git(cloneDir, ['config', 'user.email', 'test@example.local']);
+  execFileSync('git', ['clone', '-c', 'core.autocrlf=false', bareDir, cloneDir], { stdio: 'ignore' }); git(cloneDir, ['config', 'user.name', 'Test']);
+  git(cloneDir, ['config', 'user.email', 'test@example.local']); git(cloneDir, ['config', 'core.autocrlf', 'false']);
   return { bareDir, seedDir, cloneDir };
 }
 
