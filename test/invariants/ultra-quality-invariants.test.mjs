@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { OWN_HOST_IDS } from '../../desktop/core/dom.mjs';
 import { evaluateHookPayloadDetailed } from '../../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
@@ -592,4 +592,97 @@ test('Desktop entry owns one frozen handle and one MagaKernel mutation observer'
   assert.match(source('desktop/entry.mjs'), /from '\.\/modules\/studio-settings\.mjs'/);
   assert.doesNotMatch(source('studio/build.mjs'), /compileStudioCoreIife|BEGIN AGY-STUDIO-JS/);
   assert.doesNotMatch(source('core/runtime.js'), /\bnew\s+Function\b/);
+});
+
+function findUnsupportedRe2Construct(rawPattern) {
+  const src = String(rawPattern || '');
+  let inCharClass = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '\\') {
+      const next = src[i + 1];
+      if (!inCharClass && next >= '1' && next <= '9') return `backreference \\${next}`;
+      i += 1;
+      continue;
+    }
+    if (!inCharClass && ch === '[') {
+      inCharClass = true;
+      if (src[i + 1] === '^') i += 1;
+      if (src[i + 1] === ']') i += 1;
+      continue;
+    }
+    if (inCharClass && ch === ']') {
+      inCharClass = false;
+      continue;
+    }
+    if (!inCharClass && ch === '(' && src[i + 1] === '?') {
+      const third = src[i + 2];
+      if (third === '=' || third === '!') return `lookahead (?${third}`;
+      if (third === '<' && (src[i + 3] === '=' || src[i + 3] === '!')) return `lookbehind (?<${src[i + 3]}`;
+    }
+  }
+  return '';
+}
+
+function collectSchemaPatterns(node, trail, out) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    node.forEach((item, idx) => collectSchemaPatterns(item, `${trail}[${idx}]`, out));
+    return;
+  }
+  if (typeof node.pattern === 'string') out.push({ loc: `${trail}.pattern`, pattern: node.pattern });
+  for (const [k, v] of Object.entries(node)) {
+    if (v && typeof v === 'object') collectSchemaPatterns(v, `${trail}.${k}`, out);
+  }
+}
+
+test('INV-10: plugin MCP schema patterns and hooks.json matchers stay RE2-safe (no lookarounds or backreferences)', async () => {
+  // Self-check scanner on forbidden, safe, and property-named-'pattern' schemas
+  assert.match(findUnsupportedRe2Construct('^(?!.*\\.\\.)'), /lookahead/);
+  assert.match(findUnsupportedRe2Construct('(?<=foo)bar'), /lookbehind/);
+  assert.match(findUnsupportedRe2Construct('(a)\\1'), /backreference/);
+  assert.equal(findUnsupportedRe2Construct('foo\\\\1[1-9]\\S'), '');
+  const selfFound = [];
+  collectSchemaPatterns({ type: 'object', properties: { pattern: { type: 'string', pattern: '^(?!bad)' } } }, 'self', selfFound);
+  assert.equal(selfFound.length, 1);
+  assert.match(findUnsupportedRe2Construct(selfFound[0].pattern), /lookahead/);
+
+  const violations = [];
+  let matchersChecked = 0;
+  for (const rel of gitLsFiles(['studio/plugin/*/hooks.json'])) {
+    const parsed = JSON.parse(fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    for (const [pluginKey, body] of Object.entries(parsed)) {
+      if (!body || typeof body !== 'object') continue;
+      for (const [evName, entries] of Object.entries(body)) {
+        if (!Array.isArray(entries)) continue;
+        for (const [idx, entry] of entries.entries()) {
+          if (typeof entry?.matcher !== 'string' || !entry.matcher) continue;
+          matchersChecked += 1;
+          const loc = `${rel} (${pluginKey}.${evName}[${idx}].matcher)`;
+          try { new RegExp(entry.matcher); } catch (err) { violations.push(`${loc}: invalid regex (${err.message})`); continue; }
+          const bad = findUnsupportedRe2Construct(entry.matcher);
+          if (bad) violations.push(`${loc}: unsupported RE2 ${bad} in '${entry.matcher}'`);
+        }
+      }
+    }
+  }
+  assert.ok(matchersChecked > 0, 'Expected at least one plugin hooks.json matcher');
+
+  let patternsChecked = 0;
+  for (const rel of gitLsFiles(['studio/plugin/*/mcp/*-mcp-server.mjs'])) {
+    const mod = await import(pathToFileURL(path.join(REPO, rel)).href);
+    const tools = Array.isArray(mod.MCP_TOOLS) ? mod.MCP_TOOLS : [];
+    for (const tool of tools) {
+      const found = [];
+      collectSchemaPatterns(tool?.inputSchema, `${rel}:${tool?.name || 'unknown'}`, found);
+      for (const { loc, pattern } of found) {
+        patternsChecked += 1;
+        try { new RegExp(pattern); } catch (err) { violations.push(`${loc}: invalid regex (${err.message})`); continue; }
+        const bad = findUnsupportedRe2Construct(pattern);
+        if (bad) violations.push(`${loc}: unsupported RE2 ${bad} in '${pattern}'`);
+      }
+    }
+  }
+  assert.ok(patternsChecked > 0, 'Expected at least one plugin MCP schema pattern');
+  assert.deepEqual(violations, [], `RE2-incompatible plugin regexes block Antigravity Agent startup:\n${violations.join('\n')}`);
 });

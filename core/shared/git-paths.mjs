@@ -314,12 +314,27 @@ export function isAllowedLocalGovernanceFileRel(relPath) {
   return false;
 }
 
-async function isPathTrackedInGitAsync(repoDir, relPath) {
-  const res = await execGitAsyncWithRaw(repoDir, ['ls-files', '--error-unmatch', '--', relPath], 1000);
-  if (res.ok) return true;
-  // Also check directory contents for directory entries like `.agents/skills`
-  const listRes = await execGitAsyncWithRaw(repoDir, ['ls-files', '--', relPath], 1000);
-  return Boolean(listRes.ok && listRes.stdout.trim());
+export function normTrackedKey(rel) {
+  return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
+}
+
+async function trackedGovernancePaths(repoDir) {
+  const paths = ['AGENTS.md', 'GEMINI.md', 'ENV.md', '.agents'];
+  const res = await execGitAsyncWithRaw(repoDir, ['ls-files', '-z', '--', ...paths], 1500);
+  if (!res.ok) throw new Error('governance_index_unavailable');
+  // Git emits slash-separated paths even on Windows.
+  return new Set(res.stdout.split('\0').filter(Boolean).map(normTrackedKey));
+}
+
+function hasSafeParents(root, rel) {
+  let dir = root;
+  for (const segment of rel.split('/').slice(0, -1)) {
+    dir = path.join(dir, segment);
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  }
+  return true;
 }
 
 function ensureExcludeEntries(commonDir, entriesToAdd, { exact = false } = {}) {
@@ -335,7 +350,7 @@ function ensureExcludeEntries(commonDir, entriesToAdd, { exact = false } = {}) {
     for (const rawEntry of entriesToAdd) {
       const entry = rawEntry.startsWith('/') ? rawEntry : `/${rawEntry}`;
       const bare = entry.slice(1);
-      if (bare.startsWith('.agents/') && hasDotAgentsUmbrella) continue;
+      if (!exact && bare.startsWith('.agents/') && hasDotAgentsUmbrella) continue;
       if (lineSet.has(entry)) continue;
       if (!exact && (lineSet.has(bare) || lineSet.has(`${entry}/`) || lineSet.has(`${bare}/`))) continue;
       lineSet.add(entry);
@@ -377,18 +392,31 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
   const resolvedCommon =
     commonDir || (await resolveCommonGitDirAsync(mainReal))?.commonDir || path.join(mainReal, '.git');
 
-  const trackedInEither = async (rel) =>
-    (await isPathTrackedInGitAsync(mainReal, rel)) || (await isPathTrackedInGitAsync(targetWorktreeDir, rel));
+  let tracked;
+  try {
+    const [mainIndex, worktreeIndex] = await Promise.all([
+      trackedGovernancePaths(mainReal), trackedGovernancePaths(targetWorktreeDir),
+    ]);
+    tracked = new Set([...mainIndex, ...worktreeIndex]);
+  } catch {
+    return { materialized: [] };
+  }
+  const trackedInEither = rel => {
+    const key = normTrackedKey(rel);
+    if (tracked.has(key)) return true;
+    for (const file of tracked) if (file.startsWith(key + '/')) return true;
+    return false;
+  };
   const linkedDirs = [];
   const mainDotAgents = path.join(mainReal, '.agents');
   const mainDotAgentsStat = fs.lstatSync(mainDotAgents, { throwIfNoEntry: false });
   if (!mainDotAgentsStat || (mainDotAgentsStat.isDirectory() && !mainDotAgentsStat.isSymbolicLink())) {
     const linkableRelDirs = [];
     for (const relDir of SHARED_DOT_AGENTS_LINK_DIRS) {
-      if (!(await trackedInEither(relDir))) linkableRelDirs.push(relDir);
+      if (!trackedInEither(relDir)) linkableRelDirs.push(relDir);
     }
     if (linkableRelDirs.length > 0) {
-      const excludeToEnsure = (await trackedInEither('.agents')) ? linkableRelDirs : ['.agents/'];
+      const excludeToEnsure = trackedInEither('.agents') ? linkableRelDirs : ['.agents/'];
       if (ensureExcludeEntries(resolvedCommon, excludeToEnsure)) {
         try {
           fs.mkdirSync(mainDotAgents, { recursive: true });
@@ -414,6 +442,23 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
 
   const filesToCopy = [];
   const excludeCandidates = [];
+  const ruleExcludes = [];
+  const rules = '.agents/rules';
+  if (mainDotAgentsStat?.isDirectory() && trackedInEither(rules)) {
+    const src = path.join(mainReal, rules);
+    const localRules = [];
+    if (fs.lstatSync(src, { throwIfNoEntry: false })?.isDirectory()) {
+      collectSafeGovernanceDirFiles(src, rules, localRules);
+    }
+    for (const file of localRules) {
+      const { rel } = file;
+      if (tracked.has(normTrackedKey(rel)) || /[\r\n]/.test(rel) || !hasSafeParents(targetWorktreeDir, rel)) continue;
+      if (fs.lstatSync(path.join(targetWorktreeDir, rel), { throwIfNoEntry: false })) continue;
+      const ignored = await execGitAsyncWithRaw(targetWorktreeDir, ['check-ignore', '-q', '--', rel], 1000);
+      if (!ignored.ok) ruleExcludes.push(rel.replace(/[\\*?\[\]]/g, '\\$&'));
+      filesToCopy.push(file);
+    }
+  }
 
   for (const item of LOCAL_GOVERNANCE_ALLOWLIST) {
     if (SHARED_DOT_AGENTS_LINK_DIRS.includes(item)) continue;
@@ -422,7 +467,7 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     if (!lstat) continue;
 
     // Never touch paths tracked in either primary checkout or worktree branch HEAD
-    if (await trackedInEither(item)) continue;
+    if (trackedInEither(item)) continue;
     const destCheck = path.join(targetWorktreeDir, item);
     if (fs.lstatSync(destCheck, { throwIfNoEntry: false })) continue;
 
@@ -454,7 +499,8 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
 
   const links = linkedDirs.length ? { linkedDirs } : {};
   // Fail closed if untracked files cannot be excluded.
-  if (!filesToCopy.length || !ensureExcludeEntries(resolvedCommon, excludeCandidates)) {
+  if (!filesToCopy.length || !ensureExcludeEntries(resolvedCommon, excludeCandidates) ||
+      !ensureExcludeEntries(resolvedCommon, ruleExcludes, { exact: true })) {
     return { materialized: [], ...links };
   }
 
@@ -466,7 +512,7 @@ export async function materializeLocalGovernanceAsync(mainReal, targetWorktreeDi
     try {
       const buf = fs.readFileSync(f.abs);
       fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-      fs.writeFileSync(dstAbs, buf, f.mode ? { mode: f.mode } : undefined);
+      fs.writeFileSync(dstAbs, buf, { flag: 'wx', mode: f.mode });
       recordedFiles.push({ rel: f.rel, sha256: sha256Buffer(buf) });
     } catch {}
   }
@@ -489,12 +535,14 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   const gitDirRes = await execGitAsyncWithRaw(worktreeRealPath, ['rev-parse', '--git-dir'], 1000);
   if (!gitDirRes.ok || !gitDirRes.stdout.trim()) return { restore: () => {}, skippedModified };
   const wtGitDir = path.resolve(worktreeRealPath, gitDirRes.stdout.trim());
+  const tracked = await trackedGovernancePaths(worktreeRealPath);
   const manifestPath = path.join(wtGitDir, LOCAL_GOVERNANCE_MANIFEST_FILE);
   const manifest = fs.existsSync(manifestPath) ? readJsonSafe(manifestPath) : null;
   const canonicalMain = mainReal || manifest?.mainDirPath || '';
 
   // Unlink cross-worktree `.agents/{rules,memory}` directory symlinks/junctions without touching `mainReal` files
   for (const linkRel of SHARED_DOT_AGENTS_LINK_DIRS) {
+    if (tracked.has(normTrackedKey(linkRel)) || !hasSafeParents(worktreeRealPath, linkRel)) continue;
     const linkAbs = path.join(worktreeRealPath, ...linkRel.split('/'));
     const lst = fs.lstatSync(linkAbs, { throwIfNoEntry: false });
     if (!lst || !lst.isSymbolicLink()) continue;
@@ -518,7 +566,9 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
     const rel = typeof item?.rel === 'string' ? item.rel.trim() : '';
     const expectedSha = typeof item?.sha256 === 'string' ? item.sha256.trim().toLowerCase() : '';
     if (!isAllowedLocalGovernanceFileRel(rel) || !/^[0-9a-f]{64}$/.test(expectedSha)) continue;
-    recordedRelSet.add(rel);
+    const key = normTrackedKey(rel);
+    recordedRelSet.add(key);
+    if (tracked.has(key) || !hasSafeParents(worktreeRealPath, rel)) continue;
     const targetAbs = path.join(worktreeRealPath, ...rel.split('/'));
     const lst = fs.lstatSync(targetAbs, { throwIfNoEntry: false });
     if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
@@ -544,13 +594,15 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
   // Detect any newly authored unmanifested files inside excluded `.agents/skills` or `.agents/rules`:
   // if `canonicalMain` already holds a byte-identical copy, clean safely; otherwise refuse!
   for (const govDir of ['.agents/skills', '.agents/rules']) {
+    if (!hasSafeParents(worktreeRealPath, govDir)) continue;
     const govDirAbs = path.join(worktreeRealPath, ...govDir.split('/'));
     const govDirStat = fs.lstatSync(govDirAbs, { throwIfNoEntry: false });
     if (!govDirStat || govDirStat.isSymbolicLink() || !govDirStat.isDirectory()) continue;
     const leftover = [];
     collectSafeGovernanceDirFiles(govDirAbs, govDir, leftover);
     for (const f of leftover) {
-      if (recordedRelSet.has(f.rel)) continue;
+      const key = normTrackedKey(f.rel);
+      if (tracked.has(key) || recordedRelSet.has(key)) continue;
       let syncedInMain = false;
       if (canonicalMain) {
         const mainCopy = path.join(canonicalMain, ...f.rel.split('/'));
@@ -573,6 +625,7 @@ async function cleanupLocalGovernanceBeforeRemoveAsync(worktreeRealPath, mainRea
 
   // Prune empty governance directories bottom-up so `git worktree remove` succeeds cleanly
   const pruneEmptyUpTo = (relDir) => {
+    if (!hasSafeParents(worktreeRealPath, relDir)) return;
     const absDir = path.join(worktreeRealPath, ...relDir.split('/'));
     const lst = fs.lstatSync(absDir, { throwIfNoEntry: false });
     if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return;
@@ -799,7 +852,15 @@ export async function removeRepoWorktreeCore(
   if (!ensuredNodeModules) {
     await ensureNodeModulesExcludedIfNeededAsync(mainReal, entry.realPath);
   }
-  const govCleanup = await cleanupLocalGovernanceBeforeRemoveAsync(entry.realPath, mainReal);
+  let govCleanup;
+  try {
+    govCleanup = await cleanupLocalGovernanceBeforeRemoveAsync(entry.realPath, mainReal);
+  } catch (err) {
+    return {
+      ok: false, error: 'governance_index_unavailable',
+      detail: err?.message || 'Unable to inspect worktree Git index',
+    };
+  }
   if (govCleanup.skippedModified.length > 0) {
     govCleanup.restore();
     return {

@@ -288,3 +288,85 @@ test('package.json and package-lock.json root versions stay aligned', () => {
   const pkg = readJson(join(REPO_ROOT, 'package.json')), lock = readJson(join(REPO_ROOT, 'package-lock.json')); ok(pkg.version); equal(lock.version, pkg.version);
   equal(lock.packages?.['']?.version, pkg.version);
 });
+
+test('mixed tracked + untracked .agents/rules/ worktree materialization, tracked cleanup skip, and local-rule guard', async (t) => {
+  const repo = projectRepo(t);
+  try {
+    fs.writeFileSync(
+      join(repo, '.gitignore'),
+      '/.agents/*\n!/.agents/rules/\n/.agents/rules/*\n!/.agents/rules/ui-pure-dom.md\n',
+      'utf8'
+    );
+    ensureDir(join(repo, '.agents', 'rules'));
+    ensureDir(join(repo, '.agents', 'memory'));
+    fs.writeFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), '# Tracked UI Rule\n', 'utf8');
+    git(repo, ['add', '.gitignore', '.agents/rules/ui-pure-dom.md']);
+    git(repo, ['commit', '-m', 'track universal ui rule']);
+
+    fs.writeFileSync(join(repo, '.agents', 'rules', 'local-maintainer.md'), '# Private Maintainer\n', 'utf8');
+    fs.writeFileSync(join(repo, '.agents', 'memory', 'MEMORY.md'), '- [quirks](.agents/memory/quirks.md)\n', 'utf8');
+    equal(git(repo, ['status', '--porcelain']), '');
+
+    const listed0 = await listRepoWorktreesPorcelainAsync(repo);
+    const mainEntry = listed0.worktrees.find((w) => w.isMain);
+
+    // 1. Create worktree: .agents/memory stays shared symlink/junction, .agents/rules is real dir with tracked + copied untracked rules
+    const c1 = await createRepoWorktreeCore(mainEntry, { branch: 'feat/mixed-rules-same', commonDir: listed0.commonDir });
+    equal(c1.ok, true, `createRepoWorktreeCore failed: ${JSON.stringify(c1)}`);
+    const wt1 = c1.worktreePath;
+    equal(fs.lstatSync(join(wt1, '.agents', 'memory')).isSymbolicLink(), true, '.agents/memory must stay linked');
+    const wtRulesStat = fs.lstatSync(join(wt1, '.agents', 'rules'));
+    equal(wtRulesStat.isDirectory() && !wtRulesStat.isSymbolicLink(), true, 'mixed .agents/rules must be a real directory');
+    equal(fs.readFileSync(join(wt1, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
+    const wtLocalStat = fs.lstatSync(join(wt1, '.agents', 'rules', 'local-maintainer.md'));
+    equal(wtLocalStat.isFile() && !wtLocalStat.isSymbolicLink(), true, 'untracked local rule must be materialized as regular file');
+    equal(fs.readFileSync(join(wt1, '.agents', 'rules', 'local-maintainer.md'), 'utf8'), '# Private Maintainer\n');
+    equal(git(repo, ['status', '--porcelain']), '');
+    equal(git(wt1, ['status', '--porcelain']), '');
+    const excludeText = fs.existsSync(join(repo, '.git', 'info', 'exclude'))
+      ? fs.readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')
+      : '';
+    equal(/^\/?\.agents\/?$/m.test(excludeText), false, 'must not add blanket /.agents/ exclude when rules are tracked');
+    equal(/^\/?\.agents\/rules\/?$/m.test(excludeText), false, 'must not add blanket /.agents/rules/ exclude when rules are tracked');
+
+    // Byte-identical tracked rule must survive cleanup and worktree removal succeeds cleanly
+    const listed1 = await listRepoWorktreesPorcelainAsync(repo);
+    const rm1 = await removeRepoWorktreeCore(mainEntry, listed1.worktrees, { worktreePath: wt1, deleteBranch: true });
+    equal(rm1.ok, true, `identical tracked rule cleanup failed: ${JSON.stringify(rm1)}`);
+    equal(rm1.branchDeleted, true);
+    equal(fs.existsSync(wt1), false);
+    equal(fs.readFileSync(join(repo, '.agents', 'rules', 'local-maintainer.md'), 'utf8'), '# Private Maintainer\n');
+    equal(fs.readFileSync(join(repo, '.agents', 'memory', 'MEMORY.md'), 'utf8'), '- [quirks](.agents/memory/quirks.md)\n');
+
+    // 2. Branch-modified tracked rule (divergent from main) must NOT be treated as modified local governance
+    const c2 = await createRepoWorktreeCore(mainEntry, { branch: 'feat/mixed-rules-diverged', commonDir: listed0.commonDir });
+    equal(c2.ok, true);
+    const wt2 = c2.worktreePath;
+    fs.writeFileSync(join(wt2, '.agents', 'rules', 'ui-pure-dom.md'), '# Tracked UI Rule v2\n', 'utf8');
+    git(wt2, ['add', '.agents/rules/ui-pure-dom.md']);
+    git(wt2, ['commit', '-m', 'update tracked ui rule on branch']);
+    const listed2 = await listRepoWorktreesPorcelainAsync(repo);
+    const rm2 = await removeRepoWorktreeCore(mainEntry, listed2.worktrees, { worktreePath: wt2, deleteBranch: false });
+    equal(rm2.ok, true, `branch-modified tracked rule cleanup failed: ${JSON.stringify(rm2)}`);
+    equal(fs.existsSync(wt2), false);
+    git(repo, ['branch', '-D', 'feat/mixed-rules-diverged']);
+
+    // 3. Modified untracked local rule still blocks cleanup without touching tracked rules
+    const c3 = await createRepoWorktreeCore(mainEntry, { branch: 'feat/mixed-rules-local-edit', commonDir: listed0.commonDir });
+    equal(c3.ok, true);
+    const wt3 = c3.worktreePath;
+    fs.writeFileSync(join(wt3, '.agents', 'rules', 'local-maintainer.md'), '# Edited Private Maintainer\n', 'utf8');
+    const listed3 = await listRepoWorktreesPorcelainAsync(repo);
+    const rm3Blocked = await removeRepoWorktreeCore(mainEntry, listed3.worktrees, { worktreePath: wt3 });
+    expectFields(rm3Blocked, { ok: false, error: 'modified_governance_files', modifiedGovernanceFiles: ['.agents/rules/local-maintainer.md'] });
+    equal(fs.readFileSync(join(wt3, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
+    equal(git(wt3, ['status', '--porcelain']), '');
+    fs.writeFileSync(join(wt3, '.agents', 'rules', 'local-maintainer.md'), '# Private Maintainer\n', 'utf8');
+    const rm3Ok = await removeRepoWorktreeCore(mainEntry, listed3.worktrees, { worktreePath: wt3, deleteBranch: true });
+    equal(rm3Ok.ok, true, `restored mixed worktree cleanup failed: ${JSON.stringify(rm3Ok)}`);
+    equal(fs.existsSync(wt3), false);
+  } finally {
+    fs.rmSync(`${repo}-wt`, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

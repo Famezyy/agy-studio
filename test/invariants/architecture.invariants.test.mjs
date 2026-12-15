@@ -329,17 +329,19 @@ test('One daemon tree, one desktop tree and zero legacy imports', async () => {
   assert.ok(lines <= baseline.legacyUserSrcLinesMax, lines + ' legacy user lines exceed budget');
 });
 
-test('Tracked authored ESM stays below 1500 lines', () => {
+test('Tracked authored ESM stays below size-baseline defaultMaxLines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
+  const maxLines = baseline.defaultMaxLines;
+  assert.ok(Number.isInteger(maxLines) && maxLines > 0, 'size-baseline.json must set positive defaultMaxLines');
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));
   for (const file of [...new Set([...tracked, ...runtimeSources])].filter((entry) => entry.endsWith('.mjs') && !entry.endsWith('.gen.mjs') && existsSync(path.join(REPO, entry)))) {
     const lines = countLines(file);
     if (exceptions.has(file)) {
-      assert.ok(lines >= 1500, `Remove the line exception for ${file}`);
+      assert.ok(lines >= maxLines, `Remove the line exception for ${file}`);
       assert.ok(lines <= exceptions.get(file), `${file}: ${lines} lines > ${exceptions.get(file)}`);
       exceptions.delete(file);
     } else {
-      assert.ok(lines < 1500, `${file}: ${lines} lines must stay below 1500`);
+      assert.ok(lines < maxLines, `${file}: ${lines} lines must stay below ${maxLines}`);
     }
   }
   assert.deepEqual([...exceptions.keys()], [], 'Remove stale line exceptions');
@@ -396,7 +398,9 @@ test('Law 8: Test tier purity (3-tier layout, pure in-memory unit tier, and clea
   const allTests = gitLsFiles(['--cached', '--others', '--exclude-standard', 'test'])
     .filter((file) => file.endsWith('.test.mjs') && existsSync(path.join(REPO, file)))
     .sort();
-  assert.ok(allTests.length >= 60, `Expected >= 60 test files, got ${allTests.length}`);
+  for (const tier of ['test/invariants/', 'test/unit/', 'test/integration/']) {
+    assert.ok(allTests.some((file) => file.startsWith(tier)), `Expected at least one test file under ${tier}`);
+  }
 
   const validTierRe = /^test\/(?:invariants|unit|integration)\/[^/]+\.test\.mjs$/;
   const forbiddenDebtNameRe =

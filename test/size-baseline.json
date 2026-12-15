@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "defaultMaxLines": 2000,
+  "defaultMaxLines": 1500,
   "excludedPrefixes": [
     "vendor/",
     "test/"
