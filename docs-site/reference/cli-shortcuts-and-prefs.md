@@ -64,6 +64,8 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `npm run wt:list` | `node studio/wt-cli.mjs list` |
 | `npm run wt:new` | `node studio/wt-cli.mjs new` |
 | `npm run wt:clean` | `node studio/wt-cli.mjs clean` |
+| `npm run release:check` | `node scripts/ci/release-check.mjs` |
+| `npm run verify:release` | `node scripts/ci/release-check.mjs && npm run build && node scripts/ci/check-syntax.mjs && node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build && node scripts/ci/smoke-prebuilt.mjs --verify-release` |
 | `npm run release:pack` | `node studio/pack-release.mjs` |
 | `npm run release:pack:win` | `node studio/pack-release.mjs --platform windows` |
 | `npm run release:pack:all` | `node studio/pack-release.mjs --platform all` |
