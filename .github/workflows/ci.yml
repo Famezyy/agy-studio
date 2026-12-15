@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/')) && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   changes:
@@ -147,7 +147,7 @@ jobs:
         run: npm run build
 
       - name: Run L0 static & behavioral invariants
-        run: npm run test:invariants
+        run: npm run test:invariants -- --skip-build
 
       - name: Check JS/ESM syntax across tracked sources
         run: node scripts/ci/check-syntax.mjs
@@ -231,9 +231,50 @@ jobs:
             exit 1
           fi
 
+  verify-tag-reuse:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      reusable: ${{ steps.check.outputs.reusable }}
+      reason: ${{ steps.check.outputs.reason }}
+      source_run_id: ${{ steps.check.outputs.source_run_id }}
+    steps:
+      - name: Checkout repository for main ancestry check
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verify exact SHA already passed full main matrix
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          node scripts/ci/verify-tag-reuse.mjs
+
   test:
-    needs: [changes, preflight]
-    if: always() && needs.preflight.result == 'success' && needs.changes.outputs.code == 'true' && needs.changes.outputs.full_matrix == 'true'
+    needs: [changes, preflight, verify-tag-reuse]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      needs.preflight.result == 'success' &&
+      needs.changes.outputs.code == 'true' &&
+      needs.changes.outputs.full_matrix == 'true' &&
+      needs.verify-tag-reuse.outputs.reusable != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +359,7 @@ jobs:
           fi
 
   ci-gate:
-    needs: [changes, preflight, test-affected, test]
+    needs: [changes, preflight, stranded-branches, verify-tag-reuse, test-affected, test]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -327,13 +368,17 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          STRANDED_RESULT: ${{ needs.stranded-branches.result }}
+          VERIFY_REUSE_RESULT: ${{ needs.verify-tag-reuse.result }}
+          TAG_REUSED: ${{ needs.verify-tag-reuse.outputs.reusable }}
+          TAG_REUSE_RUN_ID: ${{ needs.verify-tag-reuse.outputs.source_run_id }}
           AFFECTED_RESULT: ${{ needs.test-affected.result }}
           FULL_RESULT: ${{ needs.test.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
           FULL_MATRIX: ${{ needs.changes.outputs.full_matrix }}
         run: |
           set -euo pipefail
-          echo "changes=${CHANGES_RESULT} preflight=${PREFLIGHT_RESULT} code=${CODE_CHANGED} full_matrix=${FULL_MATRIX} test-affected=${AFFECTED_RESULT} test=${FULL_RESULT}"
+          echo "changes=${CHANGES_RESULT} preflight=${PREFLIGHT_RESULT} stranded=${STRANDED_RESULT} code=${CODE_CHANGED} full_matrix=${FULL_MATRIX} tag_reused=${TAG_REUSED}(${VERIFY_REUSE_RESULT}) test-affected=${AFFECTED_RESULT} test=${FULL_RESULT}"
           if [[ "$CHANGES_RESULT" != "success" ]]; then
             echo "::error::changes job did not succeed (${CHANGES_RESULT})"
             exit 1
@@ -342,12 +387,20 @@ jobs:
             echo "::error::preflight job did not succeed (${PREFLIGHT_RESULT})"
             exit 1
           fi
+          if [[ "$STRANDED_RESULT" != "success" ]]; then
+            echo "::error::stranded-branches job did not succeed (${STRANDED_RESULT})"
+            exit 1
+          fi
           if [[ "$CODE_CHANGED" != "true" ]]; then
             echo "Docs-only change verified by preflight."
             exit 0
           fi
           if [[ "$FULL_MATRIX" == "true" ]]; then
-            if [[ "$FULL_RESULT" != "success" ]]; then
+            if [[ "$FULL_RESULT" == "success" ]]; then
+              echo "Full macOS/Windows matrix passed."
+            elif [[ "$TAG_REUSED" == "true" && "$VERIFY_REUSE_RESULT" == "success" && "$FULL_RESULT" == "skipped" ]]; then
+              echo "Reused verified main full-matrix CI run (${TAG_REUSE_RUN_ID})."
+            else
               echo "::error::Full macOS/Windows matrix did not succeed (${FULL_RESULT})"
               exit 1
             fi
@@ -360,8 +413,21 @@ jobs:
           echo "CI gate passed."
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [stranded-branches, preflight, test]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.stranded-branches.result == 'success' &&
+      needs.preflight.result == 'success' &&
+      (
+        needs.test.result == 'success' ||
+        (
+          needs.verify-tag-reuse.result == 'success' &&
+          needs.verify-tag-reuse.outputs.reusable == 'true' &&
+          needs.test.result == 'skipped'
+        )
+      )
+    needs: [stranded-branches, preflight, verify-tag-reuse, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

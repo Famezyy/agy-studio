@@ -14,6 +14,7 @@ import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/
 import { HOOK_CORE_OUTPUTS } from '../../studio/hook-core/manifest.mjs';
 import { packRelease } from '../../studio/pack-release.mjs';
 import { extractTarGzArchive } from '../../studio/tar-gz.mjs';
+import { verifyReleaseArchives } from './release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..', '..');
@@ -116,7 +117,11 @@ function assertPluginDoctorParity(doctorObj) {
   }
 }
 
-export async function runPrebuiltSmoke({ platform = process.platform, repoRoot = REPO_ROOT } = {}) {
+export async function runPrebuiltSmoke({
+  platform = process.platform,
+  repoRoot = REPO_ROOT,
+  verifyAllArchives = false,
+} = {}) {
   const isWin = platform === 'win32';
   const targetPlatform = isWin ? 'windows' : 'macos';
   const pwshBin = isWin ? resolvePwshBin() : '';
@@ -150,9 +155,23 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
       runCmd('bash', ['-n', 'install.sh', 'uninstall.sh'], { cwd: repoRoot });
     }
 
-    const packed = await packRelease({ outDir: distDir, stageDir, platform: targetPlatform });
-    if (!packed.ok || !existsSync(packed.archive)) {
-      throw new Error(`packRelease failed for ${targetPlatform}`);
+    const packed = await packRelease({
+      outDir: distDir,
+      stageDir,
+      platform: verifyAllArchives ? 'all' : targetPlatform,
+    });
+    if (!packed.ok) {
+      throw new Error(`packRelease failed for ${verifyAllArchives ? 'all' : targetPlatform}`);
+    }
+    let verifiedAssets = null;
+    if (verifyAllArchives) {
+      verifiedAssets = verifyReleaseArchives({ distDir, version: packed.version });
+    }
+    const targetArtifact =
+      (packed.artifacts || []).find((a) => a.platform === targetPlatform) || { archive: packed.archive };
+    const archiveToSmoke = targetArtifact.archive;
+    if (!archiveToSmoke || !existsSync(archiveToSmoke)) {
+      throw new Error(`packRelease missing archive for ${targetPlatform}`);
     }
 
     mkdirSync(unpackRoot, { recursive: true });
@@ -161,9 +180,9 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
     mkdirSync(path.join(unpackHome, '.gemini', 'antigravity', 'anti-claude'), { recursive: true });
 
     if (isWin) {
-      extractZipOnWin(pwshBin, packed.archive, unpackRoot);
+      extractZipOnWin(pwshBin, archiveToSmoke, unpackRoot);
     } else {
-      extractTarGzArchive(packed.archive, unpackRoot);
+      extractTarGzArchive(archiveToSmoke, unpackRoot);
     }
 
     const prebuiltRoot = path.join(unpackRoot, `agy-studio-v${packed.version}-${targetPlatform}`);
@@ -304,13 +323,19 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
       throw new Error(`install.mjs uninstall did not return ok=true: ${uninstOut}`);
     }
 
-    return { ok: true, platform: targetPlatform, version: packed.version };
+    return {
+      ok: true,
+      platform: targetPlatform,
+      version: packed.version,
+      ...(verifiedAssets ? { verifiedReleaseAssets: verifiedAssets.map((a) => path.basename(a)) } : {}),
+    };
   } finally {
     rmSync(rootTmp, { recursive: true, force: true });
   }
 }
 
 if (isDirectEntryExecution(import.meta.url)) {
-  const result = await runPrebuiltSmoke();
+  const verifyAllArchives = process.argv.slice(2).includes('--verify-release');
+  const result = await runPrebuiltSmoke({ verifyAllArchives });
   console.log(JSON.stringify(result));
 }

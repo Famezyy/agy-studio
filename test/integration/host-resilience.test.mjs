@@ -284,9 +284,11 @@ test('core/studio/desktop/remote/vendor/install tracked sources stay free of dom
   deepEqual(violations, [], `Unexpected domain-specific ML research jargon in core files: ${violations.join(', ')}`);
 });
 
-test('package.json and package-lock.json root versions stay aligned', () => {
-  const pkg = readJson(join(REPO_ROOT, 'package.json')), lock = readJson(join(REPO_ROOT, 'package-lock.json')); ok(pkg.version); equal(lock.version, pkg.version);
-  equal(lock.packages?.['']?.version, pkg.version);
+test('package.json and package-lock.json root & docs-site versions stay aligned', () => {
+  const pkg = readJson(join(REPO_ROOT, 'package.json')), lock = readJson(join(REPO_ROOT, 'package-lock.json'));
+  const docsPkg = readJson(join(REPO_ROOT, 'docs-site', 'package.json')), docsLock = readJson(join(REPO_ROOT, 'docs-site', 'package-lock.json'));
+  ok(pkg.version); equal(lock.version, pkg.version); equal(lock.packages?.['']?.version, pkg.version);
+  equal(docsPkg.version, pkg.version); equal(docsLock.version, pkg.version); equal(docsLock.packages?.['']?.version, pkg.version);
 });
 
 test('mixed tracked + untracked .agents/rules/ worktree materialization, tracked cleanup skip, and local-rule guard', async (t) => {

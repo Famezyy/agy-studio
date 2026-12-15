@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **[cross] Faster Release Pipeline & Verified-SHA Tag CI Reuse**: Added fail-closed `verify-tag-reuse` in GitHub Actions so pushing a `v*` tag on an already-green `main` full-matrix commit skips redundant macOS/Windows test matrices while still running fresh stranded-branch, preflight, and release jobs; added `release:check` (6-slot manifest/lockfile + changelog + host-baseline pre-check & `--set-version` sync) and single-build `verify:release` (`--verify-release` dual-archive verification inside `smoke-prebuilt`); avoided redundant hook builds in CI preflight, enforced stranded-branch checks in `ci-gate`, and isolated `main`/tag concurrency groups while canceling superseded `release/*` runs.
 - **[cross] Phase-Scoped Fleet Delegation Nudges & Earlier `runner` Escalation**: Re-armed `PreInvocation` Fleet nudges on each new phase (`USER_INPUT`, `CHECKPOINT`, or completed subagent/swarm/Codex receipt) with per-phase dedupe, 5-planner-turn cooldown, faster exploration detection (`6 turns / 5 files` or `3 turns / 10 files`), earlier parallel-worker clustering (`>= 4` files across `>= 2` clusters), a new `fix-loop` trigger for repeated command/CI failures, phase-bounded context-offload accounting, and earlier `maga-fleet` rule guidance (`2nd failed run/CI` -> `runner`).
 
 ### Fixed
