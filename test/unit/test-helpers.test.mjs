@@ -26,6 +26,8 @@ test('barrel exports all six modules without starting Git or network services', 
 test('temporary roots and worktree slugs reject path escapes before any I/O', t => {
   assert.throws(() => helpers.makeTmpDir(t, '../outside'), /prefix/);
   assert.throws(() => helpers.createLinkedWorktreeRepo(t, { slug: '..\\outside' }), /slug/);
+  const gitHelperSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'helpers', 'git.mjs'), 'utf8');
+  assert.equal(/\bdevNull\b/.test(gitHelperSrc), false, 'GIT_CONFIG_GLOBAL must use empty string, not os.devNull (\\\\.\\nul fails on Windows)');
 });
 
 test('varints cover zero, continuation boundaries and the full unsigned 64-bit range', () => {

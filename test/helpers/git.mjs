@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { devNull } from 'node:os';
 import path from 'node:path';
 import { makeTempDir } from './tmp.mjs';
 
@@ -17,7 +16,7 @@ export function git(cwd, args, { env = {}, input } = {}) {
     stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     env: {
       ...Object.fromEntries(inherited), ...env,
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '',
       GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
       GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_MERGE_AUTOEDIT: 'no',
     },
