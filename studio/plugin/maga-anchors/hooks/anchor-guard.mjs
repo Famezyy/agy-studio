@@ -226,7 +226,8 @@ export function evaluateHookEvent(payload, opts = {}) {
   if (event === 'PostToolUse') {
     if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
   } else if (event === 'PreInvocation') {
-    const { step, nudge } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
+    const { step, nudge, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
+    if (checkpointAdvanced) state.attachedPathRules = [];
     const injectSteps = [step, nudge].filter(Boolean);
     for (const text of state.pendingPathRuleInjections || []) injectSteps.push(messageStep(text));
     delete state.pendingPathRuleInjections;

@@ -11,11 +11,11 @@ import path from 'node:path';
 import { evaluateRepoAccess, readCodexConfig, redactMaskedOutput, resolvePolicyPaths } from './codex-policy.mjs';
 import {
   DEFAULT_ANALYSIS_SCHEMA_PATH, DEFAULT_REVIEW_MODE, DEFAULT_REVIEW_SCHEMA_PATH, VALID_REVIEW_MODES,
-  buildCodexReviewPrompt, computeVerdictWarnings, countBlockingFindings, normalizeReviewMode,
+  buildCodexReviewPrompt, collectCompactDiff, computeVerdictWarnings, countBlockingFindings, normalizeReviewMode,
   reconcileObservedCommands, resolveReviewSchemaPath, validateAnalysisPayload, validateReviewModePayload, validateReviewPayload,
 } from './codex-review-modes.mjs';
 import {
-  MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS, SESSION_ID_RE, appendReviewReceipt,
+  MAX_REVIEW_RESUME_ROUNDS, SESSION_ID_RE, appendReviewReceipt,
   computeReviewRepoFingerprint, recordCodexSessionBinding, recordReviewSessionUsage, verifyCodexSessionBinding,
 } from './codex-sessions.mjs';
 import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, classifyCodexExecFailure, compactReviewResult, validateFocusFiles } from './codex-review-output.mjs';
@@ -25,7 +25,7 @@ import {
 } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
-export { MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS, appendReviewReceipt, computeReviewRepoFingerprint, recordReviewSessionUsage };
+export { MAX_REVIEW_RESUME_ROUNDS, appendReviewReceipt, computeReviewRepoFingerprint, recordReviewSessionUsage };
 export { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, classifyCodexExecFailure, compactReviewResult, validateFocusFiles };
 export {
   DEFAULT_ANALYSIS_SCHEMA_PATH, DEFAULT_REVIEW_MODE, DEFAULT_REVIEW_SCHEMA_PATH, VALID_REVIEW_MODES,
@@ -36,7 +36,7 @@ export {
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000, MIN_TIMEOUT_MS = 5_000, MAX_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_MODEL = 'gpt-6.2-sol', DEFAULT_REASONING_EFFORT = 'high', MAX_CONCURRENT_JOBS = 2, DEFAULT_WARM_IDLE_TTL_MS = 600_000;
 export const MODEL_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/, PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-export const VALID_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+export const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 export const defaultActiveJobs = new Map();
 export const ACTIVE_JOBS = defaultActiveJobs;
@@ -46,8 +46,13 @@ let sharedPoolState = null;
 const sharedIpcClients = new Map();
 
 const isPlainObject = (val) => Boolean(val) && typeof val === 'object' && !Array.isArray(val);
-export const sanitizeEffortToken = (val, fallback = DEFAULT_REASONING_EFFORT) =>
-  String(val || '').replace(/[\r\n"'`\\]/g, '').trim().toLowerCase() || fallback;
+export const isValidDiffBase = base => base === undefined ||
+  (typeof base === 'string' && base.length <= 128 && !base.startsWith('-') && /^[A-Za-z0-9._/@^~-]+$/.test(base));
+
+export const sanitizeEffortToken = (val, fallback = DEFAULT_REASONING_EFFORT) => {
+  const token = String(val || '').replace(/[\r\n"'`\\]/g, '').trim().toLowerCase() || fallback;
+  return token === 'minimal' ? 'low' : token;
+};
 export const shouldUseWarmAppServer = (opts = {}) => opts.preferAppServer !== false && (!opts.spawnFn || opts.useAppServer === true);
 export const isPreSubmissionIncompatible = (err) => Boolean(err && err.preSubmission === true && err.code === 'app_server_incompatible');
 
@@ -545,6 +550,7 @@ export async function runCodexReview(params = {}, opts = {}) {
   const maxConcurrent = Number.isFinite(opts.maxConcurrentJobs) && opts.maxConcurrentJobs >= 1 ? Math.floor(opts.maxConcurrentJobs) : MAX_CONCURRENT_JOBS;
 
   if (typeof params.prompt !== 'string' || !params.prompt.trim()) return { ok: false, error: 'invalid_prompt', message: 'prompt must be a non-empty string' };
+  if (!isValidDiffBase(params.diff_base)) return { ok: false, error: 'invalid_diff_base', code: 'invalid_diff_base' };
   const modeCheck = normalizeReviewMode(params.mode);
   if (!modeCheck.ok) return { ok: false, error: 'invalid_review_mode', code: 'invalid_review_mode', mode: modeCheck.mode, message: `Invalid Codex review mode '${modeCheck.mode}'. Expected 'code_review' or 'analysis'.` };
   const reviewMode = modeCheck.mode;
@@ -598,7 +604,10 @@ export async function runCodexReview(params = {}, opts = {}) {
   const effort = VALID_EFFORTS.has(rawEffort) ? rawEffort : DEFAULT_REASONING_EFFORT;
   const timeoutMs = resolveEffectiveTimeoutMs(params.timeout_sec, opts), jobId = opts.jobId || `cdx-${crypto.randomBytes(6).toString('hex')}`;
   const startedAt = nowFn(), schemaPath = resolveReviewSchemaPath(reviewMode, opts);
-  const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files, { mode: reviewMode, isResume, sessionId });
+  const autoDiff = reviewMode === 'code_review' && params.diff_base !== 'none' && opts.skipAutoDiff !== true;
+  const preFp = autoDiff ? computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform }) : null;
+  const diff = autoDiff ? collectCompactDiff(access.cwd, params.diff_base ?? 'HEAD', filesCheck.files, opts) : '';
+  const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files, { mode: reviewMode, isResume, sessionId, diff });
   const tryWarm = shouldUseWarmAppServer(opts), { appPool, ipcClient } = resolveSharedCodexRuntime({ ...opts, fsMod, maxConcurrentJobs: maxConcurrent });
 
   let tmpDir = null, spawnError = null, timedOut = false;
@@ -690,23 +699,39 @@ export async function runCodexReview(params = {}, opts = {}) {
       let sessionBindingWarning = null, sessionUsageWarning = null;
       if (!isResume && !isEphemeral && resolvedSessionId) {
         try {
-          const bindRes = recordCodexSessionBinding({ session_id: resolvedSessionId, canonical_cwd: access.cwd, mode: reviewMode, provider_id: access.transport.providerId || '', base_url: access.transport.baseUrl || '', input_tokens: usage.input_tokens }, { ...opts, fsMod, now: nowFn });
+          const bindRes = recordCodexSessionBinding({ session_id: resolvedSessionId, canonical_cwd: access.cwd, mode: reviewMode, provider_id: access.transport.providerId || '', base_url: access.transport.baseUrl || '',
+            input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, estimated_cost_usd: estimatedCostUsd }, { ...opts, fsMod, now: nowFn });
           if (bindRes && bindRes.ok === false) sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_review resume will fail closed for this session_id.`;
         } catch (err) { sessionBindingWarning = `Session binding could not be persisted (${err?.code || err?.message || 'write_failed'}); codex_review resume will fail closed for this session_id.`; }
       } else if (isResume) {
         try {
-          const uRes = (opts.recordReviewSessionUsageFn || recordReviewSessionUsage)(sessionId, { ...opts, fsMod, now: nowFn, addInputTokens: usage.input_tokens });
+          const uRes = (opts.recordReviewSessionUsageFn || recordReviewSessionUsage)(sessionId, { ...opts, fsMod, now: nowFn,
+            addInputTokens: usage.input_tokens, addOutputTokens: usage.output_tokens, addCostUsd: estimatedCostUsd });
           if (uRes && uRes.ok === false) sessionUsageWarning = `Session resume usage could not be persisted (${uRes.error || 'write_failed'}); resume budget accounting may be incomplete.`;
         } catch (err) { sessionUsageWarning = `Session resume usage could not be persisted (${err?.code || err?.message || 'write_failed'}); resume budget accounting may be incomplete.`; }
       }
       const verdictWarnings = computeVerdictWarnings(reviewMode, checked.value);
       const findingsCount = reviewMode === 'analysis' ? 0 : checked.value.findings.length;
       const blockingCount = reviewMode === 'analysis' ? 0 : countBlockingFindings(checked.value.findings);
-      const repoFp = computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform });
-      appendReviewReceipt({ job_id: jobId, canonical_cwd: repoFp.canonical_cwd || access.cwd, head_sha: repoFp.head_sha, content_fingerprint: repoFp.content_fingerprint, mode: reviewMode, verdict: checked.value.verdict, findings_count: findingsCount, blocking_count: blockingCount, ts: nowFn() }, { ...opts, fsMod, platform });
+      const postFp = computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform });
+      const drifted = preFp?.content_fingerprint && postFp.content_fingerprint &&
+        (preFp.head_sha !== postFp.head_sha || preFp.content_fingerprint !== postFp.content_fingerprint);
+      if (drifted) {
+        verdictWarnings.push('worktree_drifted_during_review');
+      } else {
+        appendReviewReceipt({
+          job_id: jobId, ...postFp, mode: reviewMode, verdict: checked.value.verdict,
+          canonical_cwd: postFp.canonical_cwd || access.cwd, findings_count: findingsCount,
+          blocking_count: blockingCount, ts: nowFn(),
+        }, { ...opts, fsMod, platform });
+      }
       const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
       result = {
         ok: true, job_id: jobId, ...sessionMeta, model, reasoning_effort: effort, ...checked.value,
+        ...(drifted ? {
+          verdict: 'HOLD', receipt_credited: false,
+          summary: `Repository contents changed during review. ${checked.value.summary}`,
+        } : {}),
         commands_run: cmdLedger.commands_run,
         ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
         ...(sessionUsageWarning ? { session_usage_warning: sessionUsageWarning } : {}),

@@ -103,12 +103,13 @@ function recurrence(file, markdown, anchors, state) {
 }
 
 export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts = {}) {
-  const result = { dirty: false };
+  const result = { dirty: false, checkpointAdvanced: false };
   if (!getSafeCid(cid)) return result;
   const { latest } = transcriptStats(cid, payload, paths);
   if (latest >= 0 && Number(state.lastReanchoredCheckpointStep ?? -1) < latest) {
     state.lastReanchoredCheckpointStep = latest;
     result.dirty = true;
+    result.checkpointAdvanced = true;
   }
   const file = sessionFile(paths, cid);
   if (!fs.existsSync(file)) return result;

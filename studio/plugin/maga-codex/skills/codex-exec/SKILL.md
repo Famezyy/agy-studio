@@ -13,14 +13,15 @@ description: Opt-in worktree-isolated coding execution (`codex_exec` / `codex_re
 - **Single writer per worktree.** Never run Codex in parallel with a `worker` in the same checkout, even for disjoint files. Wait for the writer to finish on `worktree_busy`. The default global limit is two concurrent jobs.
 - Use a linked Git worktree on a feature branch. Detached HEAD, `main`, `master` and `release/*` are blocked. Third-party relays require explicit repository access through `codexRelayAllowedRepos`. Keep `--sandbox workspace-write` and `approval_policy="never"`.
 
-## Preflight and Dispatch
+## Dispatch & Built-In Quota Floor
 
-Use the two-call flow `codex_quota → codex_exec` for policy-authorized dispatch.
+Dispatch directly with `codex_exec` — no separate `codex_quota` pre-call is required.
 
-1. **Check quota.** `codex_quota` is mandatory for policy-authorized dispatch and optional for an explicit user request. For policy dispatch, stop unless `official_quota.available === true`, `planType` confirms Pro and remaining quota meets the policy floor. Relays skip the official probe.
+1. **Built-in anti-half-edit floor.** For official endpoints, `codex_exec` automatically reads the fresh local quota snapshot and enforces `codexExecMinQuotaPct` (default `5%`; set `0%` in Settings or `AGY_CODEX_MIN_QUOTA_PCT=0` to disable; fail-soft when no fresh snapshot exists; skipped on third-party relays). Call `codex_quota` only when you need live quota telemetry or diagnostics.
 2. **Dispatch.** Call `codex_exec` with the exact worktree root as `cwd`, non-empty `owned_files` and a focused `prompt`. Include relevant `file:line` references, reusable helpers, acceptance criteria and exact test commands. Use worktree-relative files or narrow trailing-`/` directory prefixes. New paths must stay inside the worktree without symlink escape.
-3. **Trigger-based effort routing.** Pass `reasoning_effort: "medium"` for deterministic Spec-First TDD runs (failing tests already exist) and bounded refactors; keep `"high"` for concurrency, security, state machines, and ambiguous or hard debugging.
+3. **Trigger-based effort routing.** Pass `reasoning_effort: "medium"` for deterministic Spec-First TDD runs (failing tests already exist) and bounded refactors; keep `"high"` for concurrency, security, state machines, and ambiguous or hard debugging (`low` | `medium` | `high` | `xhigh` | `max`).
 4. **Sandbox scratch & speed discipline.** `codex_exec` and `codex_resume` automatically provision a canonical scratch directory outside the worktree (`--add-dir`, `TMPDIR`/`TEMP`/`TMP`, `NODE_DISABLE_COMPILE_CACHE=1`, and macOS CLT Git `PATH`). Instruct one batched initial read, skip pre-edit baseline red-test re-runs when the parent already confirmed red, run one targeted test command after edits (plus `npm run build:hooks` if touching `core/shared/`), require an AC-to-test map in `verification`, and stop once green.
+5. **Resume caps & timeout recovery.** `codex_resume` enforces a max of **6 resume rounds** (no gross-token cap; optional USD backstop only when `AGY_CODEX_MAX_EXEC_COST_USD` > 0 is explicitly set for metered endpoints). On `codex_timeout`, inspect `resumable` and `resume_block_reason` alongside `session_id` and `changed_files` to continue directly when `resumable === true`.
 
 `codex_status` is diagnostic-only. Use it with `{ cwd }` to investigate a failed gate, CLI availability, `exec_enabled`, `worktree_isolation`, `repo_access`, or `server_freshness.stale_mcp_server` (check after deploys and reconnect MCP when stale). Dispatch enforces the gates directly.
 

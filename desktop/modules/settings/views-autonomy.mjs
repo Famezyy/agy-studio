@@ -325,8 +325,8 @@ export function renderL3OpusGate(p, { L, doc } = {}) {
             selectedModel === 'split'
               ? renderDescRow(L('自动分配：方案走 Opus High（受下方配额限制），风险改动与连续报错走 Codex。', 'Route automatically: plans use Opus High below; risky changes & errors use Codex.'), doc)
               : null,
-            segRow('opusGateMinQuota5hPct', '最低剩余配额（5 小时）', 'Minimum remaining quota (5h)', pauseZh, 'Pauses auto reviews below this 5h %; manual stays open', customPercentOptions(['10', '20', '30', '40'], q5h), q5h),
-            segRow('opusGateMinQuotaWeeklyPct', '最低剩余配额（每周）', 'Minimum remaining quota (weekly)', pauseZh, 'Pauses auto reviews below this weekly %; manual stays open', customPercentOptions(['10', '15', '25'], qWeek), qWeek),
+            segRow('opusGateMinQuota5hPct', '最低剩余配额（5 小时）', 'Minimum remaining quota (5h)', pauseZh, 'Pauses auto reviews below this 5h %; manual stays open', customPercentOptions(['10', '20', '30', '40'], q5h, [OPT_ZERO_OFF]), q5h),
+            segRow('opusGateMinQuotaWeeklyPct', '最低剩余配额（每周）', 'Minimum remaining quota (weekly)', pauseZh, 'Pauses auto reviews below this weekly %; manual stays open', customPercentOptions(['10', '15', '25'], qWeek, [OPT_ZERO_OFF]), qWeek),
           ]),
       segRow('opusGateMaxAutoPerSession', '每次会话最多自动审查', 'Automatic reviews per chat', '限制单对话内自动审查次数', 'Caps automatic reviews per chat', withCustomOption(valueOptions(['1', '2', '3']), maxAuto), maxAuto),
     ]),

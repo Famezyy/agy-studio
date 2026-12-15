@@ -95,7 +95,7 @@ const { CODEX_PLUGIN_FILES } = await import('../../core/daemon/services/codex-se
 const { probeOfficialCodexQuota, summarizeCodexTelemetry } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-quota.mjs');
 const { DEFAULT_ANALYSIS_SCHEMA_PATH, DEFAULT_REVIEW_MODE, VALID_REVIEW_MODES, computeVerdictWarnings, normalizeReviewMode, reconcileObservedCommands, resolveReviewSchemaPath,
   validateAnalysisPayload, validateReviewModePayload } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-review-modes.mjs');
-const { ACTIVE_REVIEW_SESSIONS, MAX_INLINE_REVIEW_CHARS, MAX_REVIEW_RESUME_INPUT_TOKENS, MAX_REVIEW_RESUME_ROUNDS,
+const { ACTIVE_REVIEW_SESSIONS, MAX_INLINE_REVIEW_CHARS, MAX_REVIEW_RESUME_ROUNDS,
   compactReviewResult } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs');
 const { buildCodexExecPrompt, runCodexResume } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
 const { getCodexSessionBinding, recordCodexSessionBinding, resolveSessionBindingsPath } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
@@ -709,8 +709,8 @@ test('runCodexReview: binding persistence failure surfaces warning cleanly, and 
   } finally { sb.cleanup(); }
 });
 
-test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, failure non-charge & legacy defaults', async () => {
-  equal(MAX_REVIEW_RESUME_ROUNDS, 2); equal(MAX_REVIEW_RESUME_INPUT_TOKENS, 2_000_000);
+test('codex_review anti-snowball resume budget: 2-round enforcement without gross-token blocking, failure non-charge & legacy defaults', async () => {
+  equal(MAX_REVIEW_RESUME_ROUNDS, 2);
   const sb = analysisSandbox('maga-codex-budget-');
   try {
     const execFn = mockCleanRepo({ [sb.repoA]: sb.repoA });
@@ -724,44 +724,37 @@ test('codex_review anti-snowball resume budget: 2-round & 2M-token enforcement, 
           return;
         }
         if (sid) startThread(child, sid);
-        child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: inputTokens, cached_input_tokens: 0, output_tokens: 5_000 } })}\n`);
+        child.stdout.write(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: inputTokens, cached_input_tokens: Math.round(inputTokens * 0.95), output_tokens: 5_000 } })}\n`);
         writeJson(outFile, { verdict: 'REVISE', summary: 'Checked.', findings: [], commands_run: [] }); child.stdout.end(); child.emit('close', 0, null);
       });
       return child;
     };
     const baseOpts = { ...codexOptions(sb), execFileSyncFn: execFn }, sidRounds = '019d_budget_rounds_001';
-    const r0 = await runCodexReview({ cwd: sb.repoA, prompt: 'Init', ephemeral: false }, { ...baseOpts, spawnFn: makeReviewSpawner(sidRounds, 400_000) });
+    const r0 = await runCodexReview({ cwd: sb.repoA, prompt: 'Init', ephemeral: false }, { ...baseOpts, spawnFn: makeReviewSpawner(sidRounds, 5_700_000) });
     equal(r0.ok, true); equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 0);
-    equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 400_000);
+    equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 5_700_000);
     const rFail = await runCodexReview({ cwd: sb.repoA, prompt: 'Quota hit', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 0, true) });
     expectFields(rFail, { ok: false, error: 'codex_quota_exhausted' }); equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 0);
-    const r1 = await runCodexReview({ cwd: sb.repoA, prompt: 'R1', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 500_000) });
+    // High gross cached input (5.7M) must NOT block R1/R2 while resume_count < MAX_REVIEW_RESUME_ROUNDS.
+    const r1 = await runCodexReview({ cwd: sb.repoA, prompt: 'R1', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 3_500_000) });
     equal(r1.ok, true); equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 1);
-    equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 900_000);
-    const r2 = await runCodexReview({ cwd: sb.repoA, prompt: 'R2', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 300_000) });
+    const r2 = await runCodexReview({ cwd: sb.repoA, prompt: 'R2', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 2_000_000) });
     equal(r2.ok, true); equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).resume_count, 2);
-    equal(getCodexSessionBinding(sidRounds, { stateDir: sb.stateDir }).cumulative_input_tokens, 1_200_000);
     const spawnsBeforeBlock = spawnCount;
     const r3 = await runCodexReview({ cwd: sb.repoA, prompt: 'R3', session_id: sidRounds }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
-    expectFields(r3, { ok: false, error: 'codex_resume_budget_exceeded', escalate: 'review-opus', resume_count: 2, cumulative_input_tokens: 1_200_000 });
-    match(r3.hint, /review-opus/); doesNotMatch(r3.hint, /Start a fresh ephemeral/); equal(spawnCount, spawnsBeforeBlock);
-    const sidHeavy = '019d_budget_tokens_002';
-    const h0 = await runCodexReview({ cwd: sb.repoA, prompt: 'Big init', ephemeral: false }, { ...baseOpts, spawnFn: makeReviewSpawner(sidHeavy, 2_000_000) });
-    equal(h0.ok, true);
-    const spawnsBeforeHeavyBlock = spawnCount;
-    const h1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Try R1', session_id: sidHeavy }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 10_000) });
-    expectFields(h1, { ok: false, error: 'codex_resume_budget_exceeded', escalate: 'review-opus', cumulative_input_tokens: 2_000_000 });
-    equal(spawnCount, spawnsBeforeHeavyBlock);
+    expectFields(r3, { ok: false, error: 'codex_resume_budget_exceeded', escalate: 'review-opus', resume_count: 2 });
+    match(r3.hint, /review-opus/); match(r3.hint, /2 resume rounds/); doesNotMatch(r3.hint, /2M/); equal(spawnCount, spawnsBeforeBlock);
     const bindingsPath = resolveSessionBindingsPath({ stateDir: sb.stateDir }), rawStore = readJson(bindingsPath);
     rawStore.sessions['019d_legacy_binding_001'] = { session_id: '019d_legacy_binding_001', canonical_cwd: sb.repoA, mode: 'code_review', provider_id: 'openai', base_url: '',
       created_at: new Date().toISOString(), last_used_at: new Date().toISOString() };
     fs.writeFileSync(bindingsPath, JSON.stringify(rawStore, null, 2));
     const legacyRec = getCodexSessionBinding('019d_legacy_binding_001', { stateDir: sb.stateDir }); expectFields(legacyRec, { resume_count: 0, cumulative_input_tokens: 0 });
-    const legR1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R1', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 2_050_000) });
+    const legR1 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R1', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 2_500_000) });
     equal(legR1.ok, true);
-    const legR2 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R2 blocked by tokens', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(
-      null, 100_000) });
-    expectFields(legR2, { ok: false, error: 'codex_resume_budget_exceeded', escalate: 'review-opus', resume_count: 1, cumulative_input_tokens: 2_050_000 });
+    const legR2 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R2', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 2_500_000) });
+    equal(legR2.ok, true);
+    const legR3 = await runCodexReview({ cwd: sb.repoA, prompt: 'Legacy R3 blocked by rounds', session_id: '019d_legacy_binding_001' }, { ...baseOpts, spawnFn: makeReviewSpawner(null, 100_000) });
+    expectFields(legR3, { ok: false, error: 'codex_resume_budget_exceeded', escalate: 'review-opus', resume_count: 2 });
   } finally { sb.cleanup(); }
 });
 

@@ -150,7 +150,7 @@ function loadPrefs(prefsFile) {
 function defaultConvState() {
   return {
     lastRequestedGenIdx: 0, lastRequestedAt: 0, autoCount: 0, pendingModelRequest: null,
-    eosLeakPoisonedCpCount: -1,
+    eosLeakPoisonedCpCount: -1, highWaterAdvisedCpCount: -1,
   };
 }
 
@@ -290,9 +290,47 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
 /* ---- Hook & CLI Evaluation ---- */
 
+function evaluatePreInvocationBrake(payload, opts) {
+  const cid = getSafeCid(payload.conversationId);
+  if (!cid) return {};
+  if (opts.ctxSnapshot === undefined) {
+    if (payload.isSubagent === true) return {};
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== cid) return {};
+  }
+  const { prefsFile, pluginDataDir } = resolvePaths(opts);
+  const prefs = loadPrefs(prefsFile);
+  if (prefs.autoCompactMode === 'off' || !prefs.autoCompactTriggers.highWater) return {};
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, { ...opts, now });
+  if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) return {};
+  const hitPct = prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
+  const hitTokens = prefs.autoCompactHighWaterTokens >= 120000 && Number(ctxSnap.ctx || 0) >= prefs.autoCompactHighWaterTokens;
+  if (!hitPct && !hitTokens) return {};
+  const curCpCount = Number(ctxSnap.checkpointCount || 0);
+  const { convFile, conv } = loadConvState(pluginDataDir, cid);
+  if (Number(conv.highWaterAdvisedCpCount ?? -1) === curCpCount) return {};
+  conv.highWaterAdvisedCpCount = curCpCount;
+  persistConvState(convFile, conv, pluginDataDir, now);
+  const ctxLabel = hitTokens
+    ? `${Math.round(Number(ctxSnap.ctx || 0) / 1000)}k tokens (${ctxSnap.ctxPct}%)`
+    : `${ctxSnap.ctxPct}% context`;
+  return {
+    injectSteps: [{
+      systemMessage: {
+        systemMessage:
+          `[AGY Studio · Auto-Compact Soft Brake] Context reached ${ctxLabel} (high-water threshold). ` +
+          'Finish the current atomic step, persist progress/handoff summary, and end this turn without more tool calls so Auto-Compact can run cleanly at the quiet boundary.',
+      },
+    }],
+  };
+}
+
 export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   if (!payload || typeof payload !== 'object') return {};
-  if (String(payload.hookEventName || '') !== 'Stop') return {};
+  const eventName = String(payload.hookEventName || '');
+  if (eventName === 'PreInvocation') return evaluatePreInvocationBrake(payload, opts);
+  if (eventName !== 'Stop') return {};
   if (String(payload.terminationReason || '') !== 'NO_TOOL_CALL') return {};
 
   const cid = getSafeCid(payload.conversationId);

@@ -30,6 +30,7 @@ const { computeReviewRepoFingerprint, appendReviewReceipt } = await import('../.
 const { GATE_DEFAULT_PREFS, evaluateHookEvent, evaluatePreflight, evaluateSwarmModelDecl, clearGateState, isSelfOrHigherModel, detectLandingAction,
   computeAttributionHash, isComplexPlanText, resolveEffectiveGateMode } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { sanitizePathDisplay } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs');
+const { evaluateQuotaPolicy } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs');
 function gateDirs(prefix = 'gate-') {
   let cleanup;
   const { root, stateDir, prefsFile: studioPrefsFile } = createIsolatedHome({ after: fn => { cleanup = fn; } }, prefix);
@@ -83,10 +84,16 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
     'opusGateMaxAutoPerSession', 'opusGateCheckpoints']) {
     deepEqual(GATE_DEFAULT_PREFS[field], DEFAULT_STUDIO_PREFS[field], field);
   }
-  const clamped = sanitizeStudioPrefs({ opusGateMode: 'bogus', opusGateModel: 'ultra', opusGatePreferredTier: 'medium', opusGateMinQuota5hPct: 1,
-    opusGateMinQuotaWeeklyPct: 99, opusGateMaxAutoPerSession: 12, opusGateCheckpoints: { plan: false, stop: 'yes' } });
-  expectFields(clamped, { opusGateMode: 'semi', opusGateModel: 'opus', opusGatePreferredTier: undefined, opusGateMinQuota5hPct: 5, opusGateMinQuotaWeeklyPct: 60,
-    opusGateMaxAutoPerSession: 5 });
+  const clamped = sanitizeStudioPrefs({ opusGateMode: 'bogus', opusGateModel: 'ultra', opusGatePreferredTier: 'medium', opusGateMinQuota5hPct: -3,
+    opusGateMinQuotaWeeklyPct: 99, opusGateMaxAutoPerSession: 12, codexExecMinQuotaPct: -1, opusGateCheckpoints: { plan: false, stop: 'yes' } });
+  expectFields(clamped, { opusGateMode: 'semi', opusGateModel: 'opus', opusGatePreferredTier: undefined, opusGateMinQuota5hPct: 0, opusGateMinQuotaWeeklyPct: 60,
+    opusGateMaxAutoPerSession: 5, codexExecMinQuotaPct: 0 });
+  equal(DEFAULT_STUDIO_PREFS.codexExecMinQuotaPct, 5);
+  const zeroFloor = evaluateQuotaPolicy(
+    { opusGateModel: 'opus', opusGateMinQuota5hPct: 0, opusGateMinQuotaWeeklyPct: 0 },
+    { claude5hPct: 1, claudeWeeklyPct: 1 }
+  );
+  expectFields(zeroFloor, { healthy: true, quotaBlocked: false });
   deepEqual(clamped.opusGateCheckpoints, { plan: false, risk: true, debug: true, stop: true });
   const configuredOpus = sanitizeStudioPrefs({ opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 35, opusGateMinQuotaWeeklyPct: 25,
     opusGateMaxAutoPerSession: 3, opusGateCheckpoints: { plan: true, risk: false, debug: true, stop: false } });

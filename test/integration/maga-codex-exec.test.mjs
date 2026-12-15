@@ -1252,22 +1252,24 @@ test('Daemon codex-mcp-jobs broker + MCP server IPC: auth, frozen JobSnapshot, l
 });
 
 test('codex-sessions exports exec budget constants and isOwnedFilesSubset semantics', () => {
-  expectFields(sessionsMod, { MAX_EXEC_RESUME_ROUNDS: 6, MAX_EXEC_CUMULATIVE_INPUT_TOKENS: 8_000_000, MAX_EXEC_CUMULATIVE_COST_USD: 25 });
+  expectFields(sessionsMod, { MAX_EXEC_RESUME_ROUNDS: 6, MAX_EXEC_CUMULATIVE_COST_USD: 0 });
+  equal(sessionsMod.MAX_EXEC_CUMULATIVE_INPUT_TOKENS, undefined);
   equal(typeof sessionsMod.isOwnedFilesSubset, 'function');
   equal(sessionsMod.isOwnedFilesSubset(['src/parser.mjs', 'src/lib/sub.mjs'], ['src/parser.mjs', 'src/lib/']), true);
   equal(sessionsMod.isOwnedFilesSubset(['src/lib/deep/a.mjs'], ['src/lib/']), true); equal(sessionsMod.isOwnedFilesSubset(['src/'], ['src/lib/']), false);
   equal(sessionsMod.isOwnedFilesSubset(['src/other.mjs'], ['src/parser.mjs', 'src/lib/']), false);
 });
 
-test('runCodexExec and runCodexResume enforce immutable owned_files scope and cumulative exec budgets', async (t) => {
+test('runCodexExec and runCodexResume enforce immutable owned_files scope, round caps & opt-in USD cap (no gross-token cap)', async (t) => {
   const sb = makeSandbox('exec-budget-'); t.after(sb.cleanup);
   const { wtDir } = fixtureWorktree(t, { branch: 'feat/budget-test', files: { 'src/parser.mjs': 'export const p = 1;\n', 'src/lib/sub.mjs': 'export const s = 1;\n',
     'src/other.mjs': 'export const o = 1;\n' } });
   const threadId = '019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6a7b'; const baseOpts = { ...codexOptions(sb), codexBin: process.execPath };
+  // High gross input tokens (12M) must NOT block resume by default.
   const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Implement parser slice', owned_files: ['src/parser.mjs', 'src/lib/'], model: 'gpt-6.3-astra' }, { ...baseOpts,
-    spawnFn: makeFakeExecSpawn({ threadId, inputTokens: 120_000, outputTokens: 10_000 }) });
+    spawnFn: makeFakeExecSpawn({ threadId, inputTokens: 12_000_000, outputTokens: 10_000 }) });
   equal(execRes.ok, true); equal(execRes.session_id, threadId); const bound0 = sessionsMod.getCodexSessionBinding(threadId, baseOpts);
-  expectFields(bound0, { owned_files: ['src/parser.mjs', 'src/lib/'], cumulative_input_tokens: 120_000, cumulative_output_tokens: 10_000 });
+  expectFields(bound0, { owned_files: ['src/parser.mjs', 'src/lib/'], cumulative_input_tokens: 12_000_000, cumulative_output_tokens: 10_000 });
   ok(bound0.cumulative_cost_usd > 0); let spawnedOnWiden = false;
   const widenRes = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'Touch out-of-grant file', owned_files: ['src/parser.mjs', 'src/other.mjs'] }, { ...baseOpts,
     spawnFn: () => { spawnedOnWiden = true; throw new Error('must not spawn when owned_files widens initial grant'); } });
@@ -1275,8 +1277,8 @@ test('runCodexExec and runCodexResume enforce immutable owned_files scope and cu
   const res1 = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'Refine sub helper', owned_files: ['src/lib/sub.mjs'], model: 'gpt-6.3-astra' }, { ...baseOpts,
     spawnFn: makeFakeExecSpawn({ threadId, inputTokens: 200_000, outputTokens: 15_000 }) });
   equal(res1.ok, true); const bound1 = sessionsMod.getCodexSessionBinding(threadId, baseOpts);
-  expectFields(bound1, { resume_count: 1, cumulative_input_tokens: 320_000, cumulative_output_tokens: 25_000, owned_files: ['src/parser.mjs', 'src/lib/'] });
-  for (const overrides of [{ maxExecInputTokens: 300_000 }, { env: { AGY_CODEX_MAX_EXEC_RESUMES: '1' } }, { env: { AGY_CODEX_MAX_EXEC_COST_USD: '0.0001' } }]) {
+  expectFields(bound1, { resume_count: 1, cumulative_input_tokens: 12_200_000, cumulative_output_tokens: 25_000, owned_files: ['src/parser.mjs', 'src/lib/'] });
+  for (const overrides of [{ env: { AGY_CODEX_MAX_EXEC_RESUMES: '1' } }, { env: { AGY_CODEX_MAX_EXEC_COST_USD: '0.0001' } }]) {
     let spawned = false;
     const denied = await runCodexResume({ cwd: wtDir, session_id: threadId, prompt: 'One more round', owned_files: ['src/parser.mjs'] }, { ...baseOpts, ...overrides,
       spawnFn() { spawned = true; throw Error('over budget'); } });
