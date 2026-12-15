@@ -153,7 +153,7 @@ test('PreToolUse file edits are blocked in primary checkout (even on feat branch
     });
     assert.equal(writeNestedMain.decision, 'deny');
 
-    // 2. Allowed in artifactDirectoryPath and local-only excluded files (AGENTS.md, .agents/**) on primary checkout
+    // 2. Allowed in artifactDirectoryPath and local-only excluded files (not tracked AGENTS.md) on primary checkout
     const artifactEdit = evaluateHookPayload({
       hookEventName: 'PreToolUse',
       cwd: repo,
@@ -162,8 +162,14 @@ test('PreToolUse file edits are blocked in primary checkout (even on feat branch
     });
     assert.deepEqual(artifactEdit, { decision: 'allow' });
 
+    const trackedAgentsMain = evaluateHookPayload({
+      hookEventName: 'PreToolUse',
+      cwd: repo,
+      toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'AGENTS.md') } },
+    });
+    assert.equal(trackedAgentsMain.decision, 'deny', 'tracked root AGENTS.md must route through a worktree, not primary main');
+
     for (const localPath of [
-      path.join(repo, 'AGENTS.md'),
       path.join(repo, 'docs', 'DEVELOPMENT_HISTORY.md'),
       path.join(repo, '.agents', 'skills', 'demo', 'SKILL.md'),
     ]) {

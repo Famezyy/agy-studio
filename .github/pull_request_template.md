@@ -7,10 +7,10 @@
 - [ ] Remote PWA / Gateway / Android
 
 ## Verification Checklist
-- [ ] `npm run build:remote && npm test` passed locally with 0 failures and 0 skipped
+- [ ] `npm run build && npm run test:invariants && npm test && npm run test:smoke` passed locally with 0 failures and 0 skipped
 - [ ] Added a scoped entry (`[cross]`, `[mac]`, `[win]`, or `[remote]`) under `## [Unreleased]` in `CHANGELOG.md`
 - [ ] Ran `npm run probe:host` (required only if touching host selectors, React fiber lookups, or RPC/SQLite/Protobuf contracts)
-- [ ] Kept new modules `< 2,000` lines, added zero CSS `:has(...)` rules, and left generated build bundles untracked
+- [ ] Kept modules within `test/size-baseline.json` caps (`AGENTS.md`), added zero CSS `:has(...)` rules, and left generated build bundles untracked
 
 ## Windows Live / VM Pre-Release Smoke (when touching UI, installer, hooks, or daemon)
 - [ ] Empty Pinned/Coordinator sidebar (`pinnedCount=0, coordCount=0`) during active streaming conversation: zero 360px blank-gap flickering
