@@ -1,12 +1,14 @@
 /**
  * Static UI Constants, Pure-DOM SVG Icons & Preview Sample Definitions for AGY Studio Settings.
  */
-import { findAll, findOne, rectOf, SEL_BG_SIDEBAR, SEL_OVERVIEW_PANEL_HOST } from '../../core/dom.mjs';
+import { findAll, findOne, rectOf, SEL_AUX_PANE_SPLIT, SEL_BG_SIDEBAR, SEL_OVERVIEW_PANEL_HOST } from '../../core/dom.mjs';
 import { asText, hasDocument, hasWindow, isString, isRecord } from '../../core/env.mjs';
 import { svgEl } from '../../../studio/shared/dom-kit.mjs';
 
 export const SIDEBAR_ENTRY_ID = 'agy-studio-sidebar-entry';
 export const DRAWER_ID = 'agy-maga-settings-drawer';
+export const DRAWER_DOCK_RESERVE_PX = 460;
+export const MIN_DOCKED_MAIN_WIDTH_PX = 460;
 export const ROOT_ID = 'agy-maga-settings-root';
 export const NAV_WRAP_ID = 'ag-claude-ux-settings-nav';
 export const PANEL_ID = 'ag-claude-ux-settings-panel';
@@ -201,4 +203,23 @@ export function computeSettingsDrawerTopInset(ovBtn = null, auxBtn = null) {
     return r && r.top >= -1 && r.top <= 4 && r.height >= 16 && r.height <= 56 && winW > 200 && r.width >= winW - 160;
   });
   return bar ? Math.max(48, Math.round(getRect(bar).bottom + 48)) : 48;
+}
+
+export function computeSettingsDrawerDock() {
+  if (!hasDocument()) return { dock: false, dockTopPx: -1 };
+  const mainBody = findOne(document, '[data-main-content-body]');
+  const splitEl = findOne(document, SEL_AUX_PANE_SPLIT);
+  const splitW = rectOf(splitEl)?.width || 0;
+  const parentW = rectOf(mainBody?.parentElement)?.width || 0;
+  let availW = splitW > 0 ? splitW : parentW;
+  if (!availW && hasWindow() && window.innerWidth > 0) {
+    const sb = findOne(document, SEL_BG_SIDEBAR);
+    const sbRawW = rectOf(sb)?.width || 0;
+    const sbW = sbRawW > 0 && sbRawW < window.innerWidth * 0.5 ? sbRawW : 0;
+    availW = window.innerWidth - sbW;
+  }
+  const dock = availW >= DRAWER_DOCK_RESERVE_PX + MIN_DOCKED_MAIN_WIDTH_PX;
+  const mainRect = rectOf(mainBody);
+  const dockTopPx = mainRect && mainRect.top >= 32 && mainRect.top <= 140 ? Math.round(mainRect.top) : -1;
+  return { dock, dockTopPx };
 }

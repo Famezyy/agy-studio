@@ -361,15 +361,25 @@ div[data-ag-inline-stream="true"] > .flex + div {
 
 /* Overview gutter padding during panel handoff. */
 /* host: inline */
-[data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"][data-overview-gutter-reserve="true"] {
+body:not([data-agy-maga-settings-dock="1"]) [data-testid="overview-panel-host"] > div.flex-1 [data-testid="conversation-view"][data-overview-gutter-reserve="true"] {
   --overview-panel-reserve: 0px; --overview-panel-gutter-reserve: 0px;
   padding-right: var(--agy-ov-gutter-reserve, 336px) !important;
 }
 /* host: inline */
-[data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] > div.flex-1 [data-testid="conversation-view"],
-[data-testid="overview-panel-host"][data-agy-panel-handoff="aux-to-ov-closing"] > div.flex-1 [data-testid="conversation-view"] {
+body:not([data-agy-maga-settings-dock="1"]) [data-testid="overview-panel-host"][data-agy-panel-handoff="ov-to-aux-closing"] > div.flex-1 [data-testid="conversation-view"],
+body:not([data-agy-maga-settings-dock="1"]) [data-testid="overview-panel-host"][data-agy-panel-handoff="aux-to-ov-closing"] > div.flex-1 [data-testid="conversation-view"] {
   --overview-panel-reserve: var(--agy-hold-ov-reserve, 0px); --overview-panel-gutter-reserve: 0px;
   padding-right: var(--agy-hold-ov-gutter, 0px) !important;
+}
+/* Settings drawer dock supersedes Overview inline conversation padding-right cleanly. */
+/* host: inline */
+body[data-agy-maga-settings-dock="1"] [data-testid="conversation-view"] {
+  padding-right: 0px !important;
+  transition-duration: 220ms !important;
+}
+/* host: inline */
+body[data-agy-maga-settings-dock="1"] [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
+  right: 4px !important;
 }
 
 /* Wallpaper, nested sidebar surfaces and accent tokens. */
