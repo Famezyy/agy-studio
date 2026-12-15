@@ -22,7 +22,7 @@ export const HOST_CONTRACT_TIERS = Object.freeze([
 export const VERIFIED_HOST_BASELINES = Object.freeze({
   productName: 'antigravity',
   minVerifiedVersion: '2.33.0',
-  latestVerifiedVersion: '2.39.0',
+  latestVerifiedVersion: '2.40.0',
 });
 
 /**

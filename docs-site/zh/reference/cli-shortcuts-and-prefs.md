@@ -15,11 +15,10 @@
 | `node studio/cli.mjs plan` | Print install surface & boundary manifest without modifying files |
 | `node studio/cli.mjs deploy` | Rebuild & hot-deploy studio JS/CSS bundle into live user/ directory |
 | `node studio/cli.mjs doctor` | Verify daemon, plist, CDP, usage stats, bundle markers & config |
+| `node studio/cli.mjs config` | Inspect or update effective AGY Studio config (get\|list\|set\|reset) |
 | `node studio/cli.mjs rollback` | Strip studio blocks, remove managed plugins & restore stock defaults |
 | `node studio/cli.mjs off \| on` | Pause or resume AGY Studio UI injection without uninstalling |
 | `node studio/cli.mjs safe-mode` | Inspect or clear host-drift read-only safe mode (status\|off\|on) |
-| `node studio/cli.mjs learn` | Distill cross-session pivots & mid-chat corrections into a Learn Pack |
-| `node studio/cli.mjs maintain` | Inspect daily/weekly maintenance digest or safely archive stale/merged chats |
 | `node studio/cli.mjs remote <subcmd>` | Manage AGY Studio Remote gateway & paired devices (on\|off\|status\|pair\|devices\|revoke) |
 
 ### 独立命令行工具
@@ -38,20 +37,22 @@
 | npm 脚本 | 执行内容 |
 | :--- | :--- |
 | `npm run build` | `npm run build:hooks && npm run build:user && npm run build:remote` |
-| `npm run test` | `npm run build && node --test "test/*.test.mjs"` |
-| `npm run test:invariants` | `node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs test/architecture.invariants.test.mjs` |
+| `npm run test` | `npm run build && node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build` |
+| `npm run test:invariants` | `node scripts/ci/test-runner.mjs --tier invariants` |
+| `npm run test:unit` | `node scripts/ci/test-runner.mjs --tier unit` |
+| `npm run test:integration` | `node scripts/ci/test-runner.mjs --tier integration` |
+| `npm run test:changed` | `node scripts/ci/test-runner.mjs --changed` |
 | `npm run test:smoke` | `node scripts/ci/smoke-prebuilt.mjs` |
 | `npm run test:ui:chrome` | `node scripts/ui-e2e/run.mjs` |
 | `npm run test:coverage` | `npm run build && node scripts/ci/coverage-report.mjs` |
-| `npm run install-all` | `npm run build:user && node studio/cli.mjs install` |
+| `npm run install-all` | `node studio/cli.mjs install` |
 | `npm run build:hooks` | `node studio/build-hooks.mjs` |
-| `npm run build:user` | `node -e "import('./studio/build.mjs').then(m => m.buildUserCustomJs()).then(r => console.log(JSON.stringify({ ok: true, bytes: r.bytes })))"` |
+| `npm run build:user` | `node -e "import('./studio/build.mjs').then(m => m.buildUserCustomJs({ allowPrebuilt: false })).then(r => console.log(JSON.stringify({ ok: true, bytes: r.bytes })))"` |
 | `npm run build:remote` | `node -e "import('./studio/build.mjs').then(m => m.buildRemotePwa()).then(r => console.log(JSON.stringify({ ok: true, outDir: r.outDir, files: r.files })))"` |
 | `npm run build:android` | `node scripts/build-android-apk.mjs` |
 | `npm run deploy` | `node studio/cli.mjs deploy` |
 | `npm run doctor` | `node studio/cli.mjs doctor` |
 | `npm run probe:host` | `node studio/probe-host.mjs` |
-| `npm run learn` | `node studio/cli.mjs learn` |
 | `npm run smoke:live` | `node studio/smoke-live.mjs` |
 | `npm run probe:live` | `node studio/probe-live.mjs` |
 | `npm run probe:shadow` | `node studio/shadow-e2e.mjs` |
@@ -86,6 +87,9 @@
 
 | 配置键 | 默认值 | 可选枚举 / 说明 |
 | :--- | :--- | :--- |
+| `enabled` | `true` | `boolean` |
+| `contextLimit` | `256000` | `number` |
+| `contextLimitOverride` | `0` | `number` |
 | `modelEffortPicker` | `true` | `boolean` |
 | `showEffortBar` | `true` | `boolean` |
 | `showModelDots` | `true` | `boolean` |
@@ -118,13 +122,14 @@
 | `sidebarProjectSortMode` | `recent` | `recent` · `fixed` · `name` · `usage` |
 | `sidebarProjectSortCooldownSec` | `300` | `number` |
 | `opusGateMode` | `semi` | `off` · `semi` · `auto` |
-| `opusGateModel` | `opus` | `opus` · `codex` |
+| `opusGateModel` | `opus` | `opus` · `codex` · `split` |
 | `opusGateMinQuota5hPct` | `20` | `number` |
 | `opusGateMinQuotaWeeklyPct` | `15` | `number` |
 | `opusGateMaxAutoPerSession` | `2` | `number` |
 | `opusGateCheckpoints` | `{"plan":true,"risk":true,"debug":true,"stop":true}` | `object` |
 | `codexPluginEnabled` | `false` | `boolean` |
 | `codexExecEnabled` | `false` | `boolean` |
+| `codexExecMinQuotaPct` | `5` | `number` |
 | `codexRelayAllowedRepos` | `[]` | `array` |
 | `autoCompactMode` | `semi` | `off` · `semi` · `auto` |
 | `autoCompactThresholdPct` | `50` | `number` |
@@ -134,6 +139,11 @@
 | `autoCompactEosLeakGuard` | `true` | `boolean` |
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
+| `conversationMemoryEnabled` | `true` | `boolean` |
+| `learnFromCorrectionsEnabled` | `true` | `boolean` |
+| `ruleHealthChecksEnabled` | `true` | `boolean` |
+| `fleetDelegationEnabled` | `true` | `boolean` |
+| `fastIoRulesEnabled` | `true` | `boolean` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
 | `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
@@ -143,9 +153,10 @@
 | `appearanceWallpaperDim` | `35` | `number` |
 | `appearanceRadiusScale` | `default` | `compact` · `default` · `rounded` |
 | `appearanceAccent` | `default` | `default` · `terracotta` · `indigo` · `emerald` · `rose` · `amber` · `mono` |
-| `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true}` | `object` |
-| `cjkFontScale` | `null` | `string` · `null` |
+| `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true,"metrics":true,"composerWaxSeal":false,"deadlockHealer":true,"coldBootHealer":true,"zoomShortcuts":true,"customCss":true,"customJs":true,"claudeUxCollapseAnimation":true,"claudeUxRunningTimer":true,"claudeUxInlineUndo":true,"claudeUxFolderStatus":true,"claudeUxRecentSection":false,"claudeUxOverviewPanel":true}` | `object` |
+| `cjkFontScale` | `95` | `string` |
 | `uiState` | `{}` | `object` |
+| `installEpoch` | `` | `string` |
 <!-- END GENERATED:PREFS -->
 
 ---

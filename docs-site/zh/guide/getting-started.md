@@ -4,7 +4,7 @@
 
 - **操作系统**：macOS（Apple Silicon / Intel）或 Windows 10/11（x64 / ARM64），暂不支持 Linux
 - **运行环境**：Node.js 22+
-- **宿主版本**：Google Antigravity Desktop 2.0（兼容 `2.33–2.39`，macOS `2.39.0` 日常实测）
+- **宿主版本**：Google Antigravity Desktop 2.0（兼容 `2.33–2.40`，macOS `2.40.0` 日常实测）
 
 ## 1. 让 AI 一句话安装（推荐）
 
@@ -33,7 +33,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 常用安装参数（完整清单见 [INSTALL.md](https://github.com/LiWithDream/agy-studio/blob/main/INSTALL.md)）：
 
 - `--plan` / `-Plan`：写入前先预览所有受管路径。
-- `--with-rules` / `-WithRules`：同时启用可选的 `maga-fast-io` 规则插件。
+- `--no-rules` / `-NoRules`：关闭默认启用的 `maga-fast-io` 行为与汇报规范插件（可用 `--with-rules` / `-WithRules` 重新开启）。
 - `--no-auto-relaunch` / `-NoAutoRelaunch`：仅在手动携带 `--remote-debugging-port=0` 或通过 Windows 开始菜单快捷方式 **Antigravity (AGY Studio)** 启动时挂载。
 
 安装完成后在安装目录运行体检：
@@ -83,5 +83,5 @@ bash ./uninstall.sh
 
 AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。
 
-- **macOS**：在 Antigravity `2.39.0` 上日常实测（兼容 `2.33–2.39`）。
+- **macOS**：在 Antigravity `2.40.0` 上日常实测（兼容 `2.33–2.40`）。
 - **Windows 10/11**：自动化 CI 全绿，尚未在实机上长期运行。

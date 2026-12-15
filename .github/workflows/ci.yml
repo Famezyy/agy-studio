@@ -33,12 +33,12 @@ jobs:
       base_ref: ${{ steps.filter.outputs.base_ref }}
     steps:
       - name: Checkout repository for diff detection
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -96,6 +96,11 @@ jobs:
             [[ -z "$path" ]] && continue
             if [[ "$path" =~ ^(docs-site/|docs/images/|\.github/workflows/pages\.yml$) ]]; then
               DOCS=true
+            elif [[ "$path" =~ ^studio/plugin/[^/]+/(skills|agents)/ ]] || [[ "$path" =~ ^(package\.json|studio/shared/prefs-schema\.mjs|studio/cli\.mjs|studio/install-manifest\.mjs|studio/plugin/[^/]+/(plugin|hooks)\.json)$ ]]; then
+              CODE=true
+              DOCS=true
+            elif [[ "$path" =~ ^(studio/plugin/|\.agents/|AGENTS\.md$|CLAUDE\.md$) ]]; then
+              CODE=true
             elif [[ "$path" =~ ^(docs/|.*\.md$) ]] && [[ ! "$path" =~ ^(README(\.zh-CN)?|INSTALL|CHANGELOG)\.md$ ]]; then
               DOCS=true
             else
@@ -125,12 +130,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -155,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -189,12 +194,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -237,12 +242,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -362,12 +367,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

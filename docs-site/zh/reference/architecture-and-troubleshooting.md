@@ -5,9 +5,9 @@
 AGY Studio 通过本机后台守护进程、启动后 CDP 注入脚本和独立用户态插件运行，不改动官方 Antigravity 安装包，官方客户端照常更新。
 
 - **AGY Studio 管理的本地路径**：
-  - `~/.gemini/antigravity/anti-claude/`（编译后的界面与 PWA 产物、偏好设置、本地统计缓存、`lineage-v4/` 工作记忆、`wallpapers/` 壁纸与仓库策略）
+  - `~/.gemini/antigravity/anti-claude/`（编译后的界面与 PWA 产物、偏好设置、本地统计缓存、会话锚点、`wallpapers/` 壁纸与仓库策略）
   - 用户级后台守护进程（macOS 为 LaunchAgent `com.antigravity.anti-claude.daemon.plist`；Windows 为计划任务 `AGYStudioDaemon`）
-  - `~/.gemini/config/plugins/` 下的独立受管插件（5 个默认，另含可选 `maga-fast-io` 与 `maga-codex`）
+  - `~/.gemini/config/plugins/` 下的独立受管插件（6 个默认含可开关的 `maga-fast-io`，另含可选 `maga-codex`）
 - **零改动与只读边界（`0 bytes` 修改）**：
   - 官方客户端二进制与资源包（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar`）
   - `~/.gemini/config/config.json`、`~/.gemini/antigravity/antigravity_state.pbtxt` 与个人 `~/.gemini/AGENTS.md`
@@ -20,7 +20,7 @@ AGY Studio 通过本机后台守护进程、启动后 CDP 注入脚本和独立�
 
 界面挂载与实时统计依赖 Antigravity Desktop 的 DOM、React Fiber 与本地 SQLite 结构：
 
-- **兼容基线**：支持 Antigravity Desktop **`2.33–2.39`**，其中 macOS **`2.39.0`** 为日常实测版本。
+- **兼容基线**：支持 Antigravity Desktop **`2.33–2.40`**，其中 macOS **`2.40.0`** 为日常实测版本。
 - **宿主漂移自动降级**：守护进程遇到未记录的新宿主版本时会自动执行一次探针（`npm run probe:host`）。若关键 DOM、Fiber 或 SQLite 检查连续两次失败，系统自动切入只读 **`safeMode`**，暂停界面注入与后台写入，确保官方客户端本身完全不受影响。
 
 随时查看或退出安全模式：
@@ -43,7 +43,7 @@ node studio/cli.mjs safe-mode off
 
 ## 平台支持与已知限制
 
-- **macOS（Apple Silicon / Intel）**：在 Antigravity Desktop `2.39.0` 与 Node.js `>= 22` 上日常实测。
+- **macOS（Apple Silicon / Intel）**：在 Antigravity Desktop `2.40.0` 与 Node.js `>= 22` 上日常实测。
 - **Windows 10/11（x64 / ARM64）**：自动化 CI 全绿（含零模糊流畅模式与 Named Pipe IPC），尚未经过长期实机验证。
 - **Linux**：暂不支持。
 - **宿主结构耦合**：官方客户端遇到跨大版本 DOM / Fiber 改版时，可能暂时回退安全模式等待适配。

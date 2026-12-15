@@ -4,7 +4,7 @@
 
 - **OS**: macOS (Apple Silicon / Intel) or Windows 10/11 (x64 / ARM64). Linux is not supported yet.
 - **Runtime**: Node.js 22+
-- **Host**: Google Antigravity Desktop 2.0 (`2.33–2.39`; daily-tested on macOS `2.39.0`)
+- **Host**: Google Antigravity Desktop 2.0 (`2.33–2.40`; daily-tested on macOS `2.40.0`)
 
 ## 1. Install with One AI Prompt (Recommended)
 
@@ -33,7 +33,7 @@ In proxy-restricted networks, download `agy-studio-v*-macos.tar.gz` or `agy-stud
 Useful install flags (full reference in [INSTALL.md](https://github.com/LiWithDream/agy-studio/blob/main/INSTALL.md)):
 
 - `--plan` / `-Plan`: print every managed path before writing any files.
-- `--with-rules` / `-WithRules`: enable the optional `maga-fast-io` rules plugin.
+- `--no-rules` / `-NoRules`: disable the default-on `maga-fast-io` conduct & reporting plugin (use `--with-rules` / `-WithRules` to re-enable).
 - `--no-auto-relaunch` / `-NoAutoRelaunch`: attach only when launched with `--remote-debugging-port=0` (or the Windows Start Menu shortcut **Antigravity (AGY Studio)**).
 
 Verify the installation from the install folder:
@@ -83,5 +83,5 @@ bash ./uninstall.sh
 
 AGY Studio runs through a local background daemon, runtime injection scripts, and standalone plugins without modifying the official Antigravity installation, so official updates continue working normally.
 
-- **macOS**: Daily-tested on Antigravity `2.39.0` (compatible with `2.33–2.39`).
+- **macOS**: Daily-tested on Antigravity `2.40.0` (compatible with `2.33–2.40`).
 - **Windows 10/11**: Passes automated CI; not yet long-term real-machine tested.

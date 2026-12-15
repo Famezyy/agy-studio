@@ -8,11 +8,11 @@ AGY Studio 会将受管插件幂等同步到 `~/.gemini/config/plugins/`（Windo
 | 插件名 | 安装方式 | 挂载 Hook | 内置技能 / 子代理 | 职责说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `maga-opus-gate` | 默认安装 | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | 技能 `opus-gate` | Quota-guarded Claude Opus 5.5 & optional Codex architecture, debugging & audit checkpoints for Antigravity 2.0. |
-| `maga-auto-compact` | 默认安装 | `Stop` | 技能 `auto-compact` | Cache-aware automatic /compact before long schedule waits and on high context usage. |
+| `maga-auto-compact` | 默认安装 | `PreInvocation`, `Stop` | 技能 `auto-compact` | Cache-aware automatic /compact before long schedule waits and on high context usage. |
 | `maga-git-workflow` | 默认安装 | `SessionStart`, `PreToolUse` | 技能 `git-workflow`, 技能 `project-governance` | Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories. |
-| `maga-anchors` | 默认安装 | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | 技能 `anchors` | Lineage Working Memory v4 (anchor_record MCP nomination, post-compaction re-anchor & compaction generation tracker) and zero-LLM .agents/locks.json PreToolUse guard. |
+| `maga-anchors` | 默认安装 | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | 技能 `anchors` | Three-tool unified session anchors, topic memory, Why-Pin rule guard, and deterministic .agents/locks.json PreToolUse guard. |
 | `maga-fleet` | 默认安装 | 无 Hook | 技能 `maga-delegate`, 子代理 `runner`, 子代理 `scout`, 子代理 `verifier`, 子代理 `worker` | AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier). |
-| `maga-fast-io` | 可选 (`--with-rules / -WithRules`) | 无 Hook | 无 | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
+| `maga-fast-io` | 默认安装 | 无 Hook | 无 | Default-on, toggleable cross-platform agent conduct, plain-language reporting, honest verification, and progress rhythm rules. |
 | `maga-codex` | 可选 (`codexPluginEnabled`) | 无 Hook | 技能 `codex-exec`, 技能 `codex-review` | Optional read-only cross-family backend code review via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup. |
 <!-- END GENERATED:PLUGINS -->
 
@@ -20,6 +20,6 @@ AGY Studio 会将受管插件幂等同步到 `~/.gemini/config/plugins/`（Windo
 
 ## 启停与管理
 
-- **默认与可选安装**：前 5 个核心插件在 `install` / `deploy` 时自动同步；安装时通过 `--with-rules` / `-WithRules` 启用 `maga-fast-io`，或在设置中通过 `codexPluginEnabled` 启用 `maga-codex`。
+- **默认与可选安装**：6 个默认插件（含可开关的 `maga-fast-io`）在 `install` / `deploy` 时自动同步；可用 `--no-rules` / `-NoRules` 关闭 `maga-fast-io`（`--with-rules` / `-WithRules` 重新启用），并在设置中通过 `codexPluginEnabled` 启用 `maga-codex`。
 - **局部或全局开关**：在 **AGY Studio Settings** 中可单独关闭对应门禁或设为仅提示模式；运行 `npm run studio:off` 可在不卸载插件的前提下暂时关闭界面增强。
 - **完整清理**：执行 `node studio/cli.mjs rollback` 或卸载脚本即可移除全部受管插件，个人聊天数据与原配置保持不动。

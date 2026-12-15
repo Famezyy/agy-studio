@@ -1,6 +1,6 @@
 # AGY Studio (agy-studio)
 
-> Enhanced desktop workbench and engineering workflow layer for Google Antigravity Desktop 2.0 (macOS & Windows 10/11; compatible with `2.33–2.39`, daily-tested on macOS `2.39.0`). Runs via a local daemon, runtime injection scripts, and 7 standalone managed plugins without modifying official Antigravity binaries.
+> Enhanced desktop workbench and engineering workflow layer for Google Antigravity Desktop 2.0 (macOS & Windows 10/11; compatible with `2.33–2.40`, daily-tested on macOS `2.40.0`). Runs via a local daemon, runtime injection scripts, and 7 standalone managed plugins without modifying official Antigravity binaries.
 
 - Repository: https://github.com/LiWithDream/agy-studio
 - Docs Site (EN): https://liwithdream.github.io/agy-studio/
