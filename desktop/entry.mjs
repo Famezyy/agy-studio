@@ -6,6 +6,7 @@ import { hasDocument, isArray, isRecord, trimText } from './core/env.mjs';
 import { AGENT_ENTRY_CSS } from '../vendor/agy-capsule/agent_entry.mjs';
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
 import { CAPSULE_LABELS } from '../studio/shared/capsule-labels.mjs';
+import { isRemoteCascadeId } from '../studio/shared/context-limit.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../studio/shared/prefs-schema.mjs';
 import { buildPickerShadowCss, createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from './modules/capsule-picker.mjs';
 import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
@@ -32,6 +33,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
 import { createMagaKernel } from './core/kernel.mjs';
 import { createDesktopMetrics } from './core/metrics-bus.mjs';
 import { createCustomRuntime } from './core/runtime-ctx.mjs';
+import { readLiveTrajectoryContext } from './core/trajectory-reader.mjs';
 import { createModelApi } from './core/model-api.mjs';
 import { createStepStreamModule } from './modules/step-stream.mjs';
 import { createI18nModule } from './modules/i18n.mjs';
@@ -60,7 +62,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     }
   }
 
-  const studioPrefs = createStudioPrefsRuntime({
+  const studioPrefs = rt.studioPrefs = createStudioPrefsRuntime({
     desktop: rt, initialPrefs: prefs, effortEffects, cfgMods: rt.MODS, pendingHostSeed: ctx.boot?.pendingHostSeed,
     onQuotaDisplayChange: (mode) => {
       rt.state.quotaDisplayMode = mode;
@@ -127,7 +129,11 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   kernel.register({ id: 'auto-compact', ...autoCompact });
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
   kernel.register({ id: 'verify-land-signal', ...verifyLandSignal });
-  kernel.register({ id: 'step-plan-bar', ...stepPlanBar });
+  kernel.register({
+    id: 'step-plan-bar', ...stepPlanBar,
+    // The plan bar also requests daemon metrics independently on route changes.
+    read: snapshot => stepPlanBar.read(isRemoteCascadeId(snapshot.cid) ? { ...snapshot, cid: '' } : snapshot),
+  });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
   kernel.register({ id: 'appearance', ...appearance });
@@ -145,6 +151,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     setAutomationNotifier?.(null);
     offPrefsSync();
     studioPrefs.dispose();
+    rt.studioPrefs = null;
     if (hasDocument() && document.documentElement) {
       dropAttr(document.documentElement, ATTR_AGY_PLATFORM);
       if (didSetPerfAttr) { document.documentElement.removeAttribute('data-agy-perf'); didSetPerfAttr = false; }
@@ -204,7 +211,9 @@ function mountDesktop(context) {
     if (topics.has('stream')) { stepStream.sync(); } else if (topics.has('composer') || topics.has('metrics')) {
       stepStream.syncCustomDomFlags({ composerOnly: true });
     }
-    if (topics.has('composer') || topics.has('metrics') || isRoute) { metricsQuota.sync(); }
+    if (topics.has('composer') || topics.has('metrics') || isRoute || topics.has('stream') || topics.has('prefs')) {
+      metricsQuota.sync();
+    }
     if (topics.has('sidebar') || isRoute) { sidebarRecents.syncSidebarEnhancements(); projects.syncProjectsWorkspace(); }
     if (topics.has('overview') || isRoute) { overviewPanel.syncOverviewPanel(false); }
   }
@@ -356,6 +365,7 @@ function mountDesktop(context) {
     if (window.__AG_ENABLE_TEST_HOOKS__) {
       window.__t = {
         scheduleSync, syncStepStream: () => kernel.flush(true), dispose,
+        readLiveTrajectoryContext, syncMetricsQuota: metricsQuota.sync,
         parseAndSlimMetricsPayload: metricsQuota.parseAndSlimMetricsPayload,
         cacheTierForRate: metricsQuota.cacheTierForRate, detectCompactStatus: metricsQuota.detectCompactStatus,
         triggerConversationCompact: metricsQuota.triggerConversationCompact,

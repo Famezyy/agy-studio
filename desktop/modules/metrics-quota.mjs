@@ -1,12 +1,15 @@
 /**
  * Composer Context Ring, Plan Usage Quota Popover & Metrics Pill.
  */
-import { readBucketRemaining, createQuotaPopoverController } from './quota-popover.mjs';
+import { readBucketRemaining, createQuotaPopoverController, contextMessage } from './quota-popover.mjs';
+import { formatContextTokens, formatContextLimit, isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
+import { readLiveTrajectoryContext } from '../core/trajectory-reader.mjs';
+import { emptyContext } from '../core/runtime-ctx.mjs';
 import {
   escapeHtml, bindEvent, dropAttr, elementById, findOne, nearest, pageElement, reactFiberKey, readAttr, rectOf, stopEvent,
   unbindEvent, writeAttr, ATTR_AG_PINNED, ATTR_AG_ROW_MODE, ATTR_ARIA_HIDDEN, ATTR_VISIBLE, EVENT_CODEX_STATUS_UPDATED,
   SEL_AG_LIVE_METRICS_PILL, SEL_AG_LIVE_METRICS_TEXT, SEL_OVERVIEW_PANEL, UI_AG_CLAUDE_CTX_RING,
-  UI_AG_LIVE_METRICS_TOOLTIP, UI_AG_SEP, strokeSvg,
+  UI_AG_LIVE_METRICS_TOOLTIP, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, strokeSvg,
 } from '../core/dom.mjs';
 import { loadJson, saveJson, visitHostFibers, fmtDurationSec, asList, asText, isArray, isCallable, isFiniteNumber, isRecord, isString, readText } from '../core/env.mjs';
 import { rpcReady, setBoundedMapEntry } from '../core/ui-helpers.mjs';
@@ -87,8 +90,8 @@ export function createMetricsQuotaModule(rt) {
   let codexQuotaReqGen = 0;
   rtState.lastForceQuotaFetchTs = 0;
   let autoQuotaRefreshTimer = 0, lastQuotaUsageSig = '';
-  const lastQuotaUsageSigByCid = new Map(), ctxStateByCid = new Map();
-  let lastSyncedCid = '';
+  const lastQuotaUsageSigByCid = new Map();
+  let lastSyncedCid = '', lastEnvKey = '';
   rtState.wasOvPaneGenerating = false;
   rtState.quotaFetchInFlight = null;
   rtState.quotaPopoverOpen = false;
@@ -130,7 +133,6 @@ export function createMetricsQuotaModule(rt) {
       accountKey: cachedUserAccountKey || '', tierName: rtState.cachedUserTierName || '', ts: Date.now(), groups: serializeQuotaGroups(rtState.cachedQuotaGroups),
     });
   }
-  rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: '' };
   rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
 
   function fmtCompactTokens(n) {
@@ -178,35 +180,6 @@ export function createMetricsQuotaModule(rt) {
       if (depth === 0) return rawTooltip.slice(start, tagRe.lastIndex);
     }
     return '';
-  }
-
-  function splitTopLevelSpans(html) {
-    const out = [], tagRe = /<\/?span\b([^>]*)>/gi;
-    let depth = 0, startIdx = -1, innerStart = -1;
-    let openAttrs = '', m;
-    while ((m = tagRe.exec(html))) {
-      const isClose = m[0].startsWith('</');
-      if (!isClose) {
-        if (depth === 0) {
-          startIdx = m.index;
-          openAttrs = m[1] || '';
-          innerStart = tagRe.lastIndex;
-        }
-        depth += 1;
-      } else if (depth > 0) {
-        depth -= 1;
-        if (depth === 0 && startIdx >= 0) {
-          const clsM = openAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-          const classes = new Set(String(clsM ? clsM[1] ?? clsM[2] ?? '' : '').split(/\s+/).filter(Boolean));
-          out.push({
-            raw: html.slice(startIdx, tagRe.lastIndex), attrs: openAttrs, classes,
-            text: decodeHtmlText(html.slice(innerStart, m.index)).trim(),
-          });
-          startIdx = -1;
-        }
-      }
-    }
-    return out;
   }
 
   function parseMetricsTooltipData(rawTooltip) {
@@ -273,6 +246,54 @@ export function createMetricsQuotaModule(rt) {
     return data;
   }
 
+  function legacyMetrics(payload) {
+    const inline = payload.__agOrigInlineHtml ?? payload.inlineHtml ?? '';
+    const tooltip = payload.__agOrigTooltipHtml ?? payload.tooltipHtml ?? '';
+    const parsed = parseMetricsTooltipData(tooltip);
+    const text = inline.replace(/<[^>]*>/g, ' ');
+    const ctx = text.match(/Ctx\s+([\d.km]+)\s*\/\s*([\d.km]+)\s*\((\d+)%/i);
+    return {
+      parsed, ctxRatioStr: ctx ? ctx[1] + ' / ' + ctx[2] : parsed?.ctxRatio,
+      ctxPct: ctx ? Number(ctx[3]) : parseFloat(parsed?.ctxPct),
+      outText: text.match(/Out\s+[\d.km]+/i)?.[0],
+      displayTps: Number(text.match(/([\d.]+)\s*tok\/s/)?.[1]) || parsed?.streamTps,
+      useStream: /TTFT/.test(text), ttft: Number(text.match(/(?:Hold|TTFT)\s+([\d.]+)s/)?.[1]),
+    };
+  }
+
+  const environmentKey = () => rt.ctx?.envKey ?? window.location.search;
+  let contextGeneration = 0;
+
+  function syncContext(cid, payload, metrics = payload?.metrics) {
+    const gen = ++contextGeneration, envKey = environmentKey();
+    let next = emptyContext(cid, envKey);
+    if (cid && !isRemoteCascadeId(cid) && payload?.hasData && (!payload.cascadeId || payload.cascadeId === cid)) {
+      const stats = payload.stats;
+      const m = metrics || legacyMetrics(payload);
+      const ctxTokens = toSafeTokenCount(stats?.ctx ?? m.ctx), limitTokens = toSafeTokenCount(stats?.limit ?? m.ctxLimit);
+      const [used, ceiling] = asText(m.ctxRatioStr).split('/');
+      const usedLabel = used.trim() || formatContextTokens(ctxTokens);
+      const limitLabel = ceiling?.trim() || stats?.limitStr || m.ctxLimitStr || (limitTokens ? formatContextLimit(limitTokens) : '');
+      const pct = isFiniteNumber(m.ctxPct) ? m.ctxPct : stats?.pct ??
+        (limitTokens && ctxTokens !== null ? Math.round(ctxTokens / limitTokens * 100) : null);
+      const hasLimit = Boolean(usedLabel && limitLabel && isFiniteNumber(pct));
+      next = {
+        ...next, source: 'daemon', hasData: Boolean(usedLabel), hasLimit, ctxTokens, limitTokens, usedLabel, limitLabel,
+        inputTokens: stats?.uncached ?? null, cacheReadTokens: stats?.cached ?? null, compactionCount: m.compactionCount ?? stats?.compactions ?? 0,
+        pct: hasLimit ? Math.max(0, Math.min(100, pct)) : null,
+        ratioText: hasLimit ? usedLabel + ' / ' + limitLabel : '',
+        outText: m.outText || (m.outTok > 0 ? 'Out ' + fmtCompactTokens(m.outTok) : ''),
+      };
+    } else if (cid) {
+      next = readLiveTrajectoryContext(cid, {
+        envKey, contextLimitOverride: rt.studioPrefs?.get()?.contextLimitOverride,
+        activeModelLabel: findOne(getActiveInputBox(), SEL_BUTTON_MODEL_SELECTOR_TRIGGER)?.textContent,
+      }) || next;
+    }
+    if (gen === contextGeneration && getActiveCascadeId() === cid && environmentKey() === envKey) rtState.latestCtxState = next;
+    return rtState.latestCtxState;
+  }
+
   function buildSlimMetricsTooltipHtml(d, ctxFallback, compactStatus) {
     const esc = value => escapeHtml(asText(value), false);
     const row = (lbl, valHtml) =>
@@ -289,12 +310,9 @@ export function createMetricsQuotaModule(rt) {
       : '—';
     const ttftHtml = isFiniteNumber(d.ttftSec) ? fmtDurationSec(d.ttftSec) : '';
     const durHtml = fmtDurationSec(durVal) || '—', outHtml = fmtCompactTokens(outVal) || '—';
-    const ctxRatio = d.ctxRatio || ctxFallback.ratioText || '';
-    const ctxPct = d.ctxPct || (ctxFallback.hasData ? `${ctxFallback.pct}%` : '');
-    const { preUsed, limitLabel, summaryLabel } = extractCompactLabels(
-      { ratioText: ctxRatio }, ctxFallback && ctxFallback.cascadeId
-    );
-    let ctxHtml = '—';
+    const ctxRatio = ctxFallback.ratioText;
+    const { preUsed, limitLabel, summaryLabel } = extractCompactLabels(ctxFallback);
+    let ctxHtml;
     if (compactStatus === 'compacting') {
       ctxHtml = `${L('压缩中…', 'Compacting…')}${preUsed ? `<span class="ag-ux-tt-sub">${L('原 ', 'was ')}${esc(preUsed)}</span>` : ''}`;
     } else if (compactStatus === 'compacted') {
@@ -302,7 +320,11 @@ export function createMetricsQuotaModule(rt) {
         summaryLabel && limitLabel
           ? `${esc(summaryLabel)} / ${esc(limitLabel)}<span class="ag-ux-tt-sub">${L('已压缩', 'Compacted')}${preUsed ? ` · ${L('原 ', 'was ')}${esc(preUsed)}` : ''}</span>`
           : `${L('已压缩', 'Compacted')}${preUsed ? `<span class="ag-ux-tt-sub">${L('原 ', 'was ')}${esc(preUsed)}</span>` : ''}`;
-    } else if (ctxRatio) { ctxHtml = `${esc(ctxRatio)}${ctxPct ? `<span class="ag-ux-tt-sub">${esc(ctxPct)}</span>` : ''}`; }
+    } else if (ctxFallback.hasLimit && ctxRatio) {
+      ctxHtml = `${esc(ctxRatio)}<span class="ag-ux-tt-sub">${ctxFallback.pct}%</span>`;
+    } else {
+      ctxHtml = (ctxFallback.hasData ? '' : '— ') + esc(contextMessage(ctxFallback, L));
+    }
     const lastCache = isFiniteNumber(d.lastCacheRate) ? `${Math.round(d.lastCacheRate)}%` : '';
     const lastTier = cacheTierForRate(d.lastCacheRate);
     const sessCache = isFiniteNumber(d.sessionCacheRate) ? `${Math.round(d.sessionCacheRate)}%` : '';
@@ -345,25 +367,21 @@ export function createMetricsQuotaModule(rt) {
   }
 
   function parseAndSlimMetricsPayload(payload) {
-    if (!isRecord(payload)) return payload;
-    const rawInline = payload.__agOrigInlineHtml || payload.inlineHtml || '';
-    const rawTooltip = payload.__agOrigTooltipHtml || payload.tooltipHtml || '';
     const curCid = getActiveCascadeId();
-
-    /* Fast structured path when daemon provides payload.metrics */
-    if (
-      payload.hasData && payload.metrics && typeof payload.metrics === 'object' && (!payload.cascadeId || (Boolean(curCid) && payload.cascadeId === curCid))
-    ) {
-      const m = payload.metrics, ratioText = asText(m.ctxRatioStr);
-      const pct = Math.max(0, Math.min(100, Number(m.ctxPct || 0)));
+    if (rtState.disposed || !payload?.hasData || (payload.cascadeId && payload.cascadeId !== curCid) || isRemoteCascadeId(curCid)) return payload;
+    const rawInline = payload.__agOrigInlineHtml ?? payload.inlineHtml ?? '';
+    const rawTooltip = payload.__agOrigTooltipHtml ?? payload.tooltipHtml ?? '';
+    const m = payload.metrics || legacyMetrics(payload);
+    const nextCtx = syncContext(curCid, payload, m);
+    let parsedTt = m.parsed;
+    if (payload.metrics) {
       const outTokNum = Number(m.outTok || 0);
-      const outText = isFiniteNumber(outTokNum) && outTokNum > 0 ? `Out ${fmtCompactTokens(outTokNum)}` : '';
-      const useStream = Boolean(m.useStream), dispTps = Number(m.displayTps);
+      const useStream = Boolean(m.useStream);
       const streamTpsVal = useStream ? Number(m.rawStreamTps) : Number(m.e2eTps);
       const ttftNum = Number(m.ttft), totDurNum = Number(m.totDur), hasTurn = Number(m.turnSteps) > 1;
       const totalOutCombined = Number(m.childCount) > 0 ? Number(m.totalOut || 0) + Number(m.childOut || 0) : Number(m.totalOut || 0);
       const warnHtml = extractWarnDivHtml(rawTooltip);
-      const parsedTt = {
+      parsedTt = {
         streamTps: isFiniteNumber(streamTpsVal) ? Number(streamTpsVal.toFixed(1)) : NaN,
         isBuffered: !useStream, ttftSec: isFiniteNumber(ttftNum) ? Number(ttftNum.toFixed(2)) : NaN,
         isHold: !useStream, stepDur: isFiniteNumber(totDurNum) ? Number(totDurNum.toFixed(2)) : NaN,
@@ -371,100 +389,24 @@ export function createMetricsQuotaModule(rt) {
         turnOut: hasTurn ? Number(m.turnOut) : NaN,
         turnDur: hasTurn && isFiniteNumber(Number(m.turnDur)) ? Number(Number(m.turnDur).toFixed(1)) : NaN,
         sessionTurns: Number(payload.stats?.turns) || 1, sessionCalls: Number(payload.stats?.calls) || 1,
-        ctxRatio: ratioText, ctxPct: `${pct}%`, sessionCacheRate: Number(m.sessionCacheRate),
+        sessionCacheRate: Number(m.sessionCacheRate),
         sessionTotalOut: totalOutCombined > 0 ? fmtCompactTokens(totalOutCombined) : '',
         subLabel: Number(m.childCount) > 0 ? `+${Number(m.childCount)} 个` : '',
         subSub: Number(m.childCount) > 0 ? `输出 ${fmtCompactTokens(Number(m.childOut || 0))}` : '',
         warnHtml
       };
-      const inlineSegs = [];
-      if (isFiniteNumber(dispTps) && dispTps > 0) {
-        if (Math.round(dispTps) > 0) { inlineSegs.push(`<span>${Math.round(dispTps)} tok/s</span>`); } else if (parsedTt.streamTps > 0 && parsedTt.streamTps < 1) {
-          inlineSegs.push(`<span>${parsedTt.streamTps.toFixed(1)} tok/s</span>`);
-        }
-      }
-      if (isFiniteNumber(ttftNum) && ttftNum >= 0) {
-        const label = useStream ? 'TTFT' : 'Hold', durStr = fmtDurationSec(ttftNum);
-        inlineSegs.push(`<span>${label} ${durStr}</span>`);
-      }
-      const nextCtx = { pct, ratioText, outText, hasData: Boolean(ratioText), cascadeId: payload.cascadeId || curCid };
-      if (nextCtx.cascadeId) setBoundedMapEntry(ctxStateByCid, nextCtx.cascadeId, nextCtx, 64);
-      rtState.latestCtxState = nextCtx;
-      const compactStatus = detectCompactStatus(curCid);
-      const nextTooltipHtml = buildSlimMetricsTooltipHtml(parsedTt, rtState.latestCtxState, compactStatus);
-      return Object.assign({}, payload, {
-        __agOrigInlineHtml: rawInline, __agOrigTooltipHtml: rawTooltip,
-        inlineHtml: inlineSegs.join('<span class="ag-sep">·</span>'), tooltipHtml: nextTooltipHtml
-      });
     }
-
-    if (payload.hasData && rawInline && (!payload.cascadeId || (Boolean(curCid) && payload.cascadeId === curCid))) {
-      const parsedTt = parseMetricsTooltipData(rawTooltip);
-      const tokens = splitTopLevelSpans(rawInline).map((tok) => ({ ...tok, removed: false }));
-      let ratioText = '', pct = 0, outText = '';
-
-      const findAdjacent = (idx, dir) => {
-        for (let j = idx + dir; j >= 0 && j < tokens.length; j += dir) { if (!tokens[j].removed) return tokens[j]; }
-        return null;
-      };
-      for (let i = 0; i < tokens.length; i++) {
-        const tok = tokens[i];
-        if (tok.removed) continue;
-        const txt = tok.text;
-        if (/^0(?:\.0+)?\s*tok\/s$/i.test(txt)) {
-          if (parsedTt && isFiniteNumber(parsedTt.streamTps) && parsedTt.streamTps > 0 && parsedTt.streamTps < 1) {
-            tok.raw = `<span${tok.attrs}>${parsedTt.streamTps.toFixed(1)} tok/s</span>`;
-          } else {
-            const next = findAdjacent(i, 1);
-            if (next && next.classes.has(UI_AG_SEP)) next.removed = true;
-            else { const prev = findAdjacent(i, -1); if (prev && prev.classes.has(UI_AG_SEP)) prev.removed = true; }
-            tok.removed = true;
-          }
-        } else if (/^(TTFT|Hold)\s+([\d.]+)s$/i.test(txt)) {
-          const dm = txt.match(/^(TTFT|Hold)\s+([\d.]+)s$/i), sec = dm ? Number(dm[2]) : NaN;
-          if (isFiniteNumber(sec) && sec >= 60) { tok.raw = `<span${tok.attrs}>${dm[1]} ${fmtDurationSec(sec)}</span>`; }
-        } else if (/^Ctx\b/i.test(txt)) {
-          const m = txt.match(/Ctx\s+([^\s(]+)\s*(?:\((\d+)%\))?/i);
-          if (m) { ratioText = m[1].replace('/', ' / '); pct = Math.max(0, Math.min(100, Number(m[2] || 0))); }
-          const prev = findAdjacent(i, -1);
-          if (prev && prev.classes.has(UI_AG_SEP)) prev.removed = true;
-          tok.removed = true;
-        } else if (/^Out\b/i.test(txt)) {
-          outText = txt;
-          const prev = findAdjacent(i, -1);
-          if (prev && prev.classes.has(UI_AG_SEP)) prev.removed = true;
-          tok.removed = true;
-        } else if (tok.classes.has('ag-sub-badge') || /^\+?\d+\s*sub\b/i.test(txt)) {
-          const prev = findAdjacent(i, -1);
-          if (prev && prev.classes.has(UI_AG_SEP)) prev.removed = true;
-          tok.removed = true;
-        }
-      }
-      const kept = tokens.filter((t) => !t.removed);
-      while (kept.length && kept[0].classes.has(UI_AG_SEP)) kept.shift();
-      const slimInlineHtml = tokens.length ? kept.map((t) => t.raw).join('') : rawInline;
-      const nextCtx = { pct, ratioText, outText, hasData: Boolean(ratioText), cascadeId: payload.cascadeId || curCid };
-      if (nextCtx.cascadeId) setBoundedMapEntry(ctxStateByCid, nextCtx.cascadeId, nextCtx, 64);
-      rtState.latestCtxState = nextCtx;
-      const compactStatus = detectCompactStatus(curCid);
-      const nextTooltipHtml = parsedTt
-        ? buildSlimMetricsTooltipHtml(parsedTt, rtState.latestCtxState, compactStatus)
-        : rawTooltip;
-      const slimmed = Object.assign({}, payload, {
-        __agOrigInlineHtml: rawInline, __agOrigTooltipHtml: rawTooltip, inlineHtml: slimInlineHtml,
-        tooltipHtml: nextTooltipHtml,
-      });
-      return slimmed;
+    const inlineSegs = [];
+    const tps = Number(m.displayTps);
+    if (isFiniteNumber(tps) && tps > 0) inlineSegs.push(`<span>${Math.round(tps) || tps.toFixed(1)} tok/s</span>`);
+    if (isFiniteNumber(m.ttft) && m.ttft >= 0) {
+      inlineSegs.push(`<span>${m.useStream ? 'TTFT' : 'Hold'} ${fmtDurationSec(m.ttft)}</span>`);
     }
-
-    if (!curCid) { rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: '' }; } else if (payload.cascadeId && payload.cascadeId !== curCid) {
-      if (ctxStateByCid.has(curCid)) { rtState.latestCtxState = ctxStateByCid.get(curCid); } else if (rtState.latestCtxState.cascadeId !== curCid) {
-        rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
-      }
-    } else if (!payload.hasData) {
-      rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
-    }
-    return payload;
+    return {
+      ...payload, __agOrigInlineHtml: rawInline, __agOrigTooltipHtml: rawTooltip,
+      inlineHtml: inlineSegs.join('<span class="ag-sep">·</span>'),
+      tooltipHtml: parsedTt ? buildSlimMetricsTooltipHtml(parsedTt, nextCtx, detectCompactStatus(curCid)) : rawTooltip,
+    };
   }
 
   function computeMetricsTooltipPos(pill, tt) {
@@ -732,7 +674,9 @@ export function createMetricsQuotaModule(rt) {
   } = quotaPopoverCtl;
 
   function onMetrics(payload) {
-    if (rtState.disposed) return;
+    const cid = getActiveCascadeId();
+    if (rtState.disposed || (payload?.cascadeId && payload.cascadeId !== cid)) return;
+    if (!payload?.hasData || !FEAT.contextRing) syncContext(cid, payload);
     if (FEAT.contextRing) { updateComposerRingVisuals(); if (rtState.quotaPopoverOpen) renderQuotaPopoverBody(); }
     if (FEAT.overviewPanel) renderOverviewPanel(false);
     if (payload?.hasData && payload.stats) {
@@ -753,15 +697,21 @@ export function createMetricsQuotaModule(rt) {
 
   function sync() {
     if (rtState.disposed) return;
-    const curCid = getActiveCascadeId();
-    if (curCid !== lastSyncedCid) {
+    const curCid = getActiveCascadeId(), envKey = environmentKey();
+    if (curCid !== lastSyncedCid || envKey !== lastEnvKey) {
+      lastEnvKey = envKey;
       lastSyncedCid = curCid;
       if (rtState.quotaPopoverOpen) closeQuotaPopover();
       const ttEl = elementById(UI_AG_LIVE_METRICS_TOOLTIP);
       if (ttEl) { dropAttr(ttEl, ATTR_AG_PINNED); dropAttr(ttEl, ATTR_VISIBLE); }
-      if (curCid && ctxStateByCid.has(curCid)) { rtState.latestCtxState = ctxStateByCid.get(curCid); } else if (rtState.latestCtxState.cascadeId !== curCid) {
-        rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
-      }
+    }
+    const prev = rtState.latestCtxState;
+    const next = syncContext(curCid, window.__ag_last_metrics);
+    if (prev.ratioText !== next.ratioText || prev.pct !== next.pct || prev.outText !== next.outText ||
+        prev.cacheReadTokens !== next.cacheReadTokens || prev.inputTokens !== next.inputTokens ||
+        prev.limitTokens !== next.limitTokens || prev.hasData !== next.hasData) {
+      if (rtState.quotaPopoverOpen) renderQuotaPopoverBody();
+      if (FEAT.overviewPanel) renderOverviewPanel(false);
     }
     if (rtState.cachedQuotaGroups) { syncQuotaStateToDaemon(rtState.cachedQuotaGroups, rtState.cachedUserTierName); }
     if (FEAT.contextRing || FEAT.overviewPanel) { syncCompactVisualState(false); }
@@ -777,7 +727,7 @@ export function createMetricsQuotaModule(rt) {
     codexQuotaFetchInFlight = null;
     compactCtl.dispose();
     quotaPopoverCtl.dispose();
-    ctxStateByCid.clear();
+    contextGeneration++;
     lastQuotaUsageSigByCid.clear();
     lastSyncedCid = '';
     unbindEvent(document, 'mouseenter', onMetricsPillMouseEnter, true);

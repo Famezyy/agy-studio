@@ -14,6 +14,14 @@ import { RING_CIRC, applyQuotaPosition } from '../core/metrics-bus.mjs';
 
 const ATTR_LOADING_HOLD = 'data-loading-hold';
 
+function compactedUnknown(summaryLabel, L) {
+  return L(`已完成压缩 (${summaryLabel} 摘要) · 上限未知`, `Compacted (${summaryLabel} summary) · limit unknown`);
+}
+
+export function contextMessage(ctx, L) {
+  return ctx?.hasData ? ctx.usedLabel + ' tokens · ' + L('上限未知', 'Limit unknown') : L('无法获取当前上下文', 'Context unavailable');
+}
+
 export function readBucketRemaining(b, fallback = 1) {
   if (b?.remaining?.case === 'remainingFraction' && isNumeric(b.remaining.value)) { return b.remaining.value; }
   return isNumeric(b?.remainingFraction) ? b.remainingFraction : fallback;
@@ -214,13 +222,13 @@ export function createQuotaPopoverController(rt, deps) {
     const prePos = skipPosition ? null : readQuotaPopoverPos();
     const isRemainingMode = getQuotaDisplayMode() === 'remaining';
     const curCid = getActiveCascadeId();
-    const hasCtx = Boolean(curCid && rtState.latestCtxState.cascadeId === curCid && rtState.latestCtxState.hasData);
+    const ctx = rtState.latestCtxState;
+    const hasCtx = curCid && ctx.cascadeId === curCid && ctx.hasData;
+    const known = hasCtx && ctx.hasLimit;
     const compactStatus = detectCompactStatus(curCid), paneRunning = isPaneCurrentlyRunning();
     const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(rtState.latestCtxState, curCid);
-    let ctxPct = hasCtx ? rtState.latestCtxState.pct : 0, ctxPctLabel = `${ctxPct}%`;
-    let ctxSub = hasCtx
-      ? `${rtState.latestCtxState.ratioText}${rtState.latestCtxState.outText ? ` · ${rtState.latestCtxState.outText}` : ''}`
-      : L('当前会话暂无消耗', 'No usage yet');
+    let ctxPct = known ? ctx.pct : 0, ctxPctLabel = known ? ctxPct + '%' : '—';
+    let ctxSub = known ? ctx.ratioText + (ctx.outText ? ' · ' + ctx.outText : '') : contextMessage(hasCtx && ctx, L);
     let ctxColor = barColorForPct(ctxPct, 70, 85), fillCompacting = false, compactState = 'ready';
     let compactUrgent = '';
     if (compactStatus === 'compacting') {
@@ -236,9 +244,11 @@ export function createQuotaPopoverController(rt, deps) {
         ctxPctLabel = `${summaryPct}%`;
         ctxSub = `${summaryLabel} / ${limitLabel}`;
       } else {
-        ctxPct = hasCtx ? 2 : 0;
+        ctxPct = 0;
         ctxPctLabel = '—';
-        ctxSub = L('已完成压缩 · 下轮刷新', 'Compacted · refreshes next turn');
+        ctxSub = summaryLabel
+          ? compactedUnknown(summaryLabel, L)
+          : L('已完成压缩 · 下轮刷新', 'Compacted · refreshes next turn');
       }
       ctxColor = 'var(--primary, #2F75C3)';
       compactState = 'compacted';
@@ -464,23 +474,26 @@ export function createQuotaPopoverController(rt, deps) {
     const ring = elementById(UI_AG_CLAUDE_CTX_RING);
     if (!ring) return;
     const curCid = getActiveCascadeId();
-    const hasCtx = Boolean(curCid && rtState.latestCtxState.cascadeId === curCid && rtState.latestCtxState.hasData);
+    const ctx = rtState.latestCtxState;
+    const hasCtx = curCid && ctx.cascadeId === curCid && ctx.hasData;
     const compactStatus = detectCompactStatus(curCid);
     const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(rtState.latestCtxState, curCid);
     const arc = findOne(ring, '.ag-ctx-ring-arc');
     const quotaSummary = formatRingQuotaSummary(rtState.cachedQuotaGroups);
     const quotaSuffix = quotaSummary ? ` · ${quotaSummary}` : '';
     const busy = compactStatus === 'compacting', done = compactStatus === 'compacted';
-    const compactPct = summaryPct > 0 ? Math.max(2, summaryPct) : hasCtx ? 2 : 0;
-    const pct = busy ? 18 : done ? compactPct : hasCtx ? rtState.latestCtxState.pct : 0;
+    const used = done ? summaryLabel : hasCtx ? ctx.usedLabel : '';
+    const known = done ? summaryPct != null : hasCtx && ctx.hasLimit;
+    const pct = busy ? 18 : known ? done ? Math.max(2, summaryPct) : ctx.pct : 0;
+    setAttr(ring, 'data-ctx-state', known ? 'known' : used ? 'unknown-limit' : 'unavailable');
+    setAttr(ring, 'data-ctx-used', used || null);
+    setAttr(ring, 'data-ctx-ratio', known ? done ? used + ' / ' + limitLabel : ctx.ratioText : null);
+    setAttr(ring, 'data-ctx-pct', known ? done ? summaryPct : ctx.pct : null);
     if (arc) {
       setStyle(arc, 'strokeDashoffset', (RING_CIRC * (1 - pct / 100)).toFixed(2));
       setStyle(arc, 'strokeOpacity', pct <= 0 ? '0' : '1');
     }
-    if (busy || done || arc) {
-      const level = busy || done ? 'normal' : pct >= 85 ? 'crit' : pct >= 70 ? 'warn' : 'normal';
-      setAttr(ring, 'data-level', level);
-    }
+    setAttr(ring, 'data-level', busy || done ? 'normal' : pct >= 85 ? 'crit' : pct >= 70 ? 'warn' : 'normal');
     setAttr(ring, 'data-compact-state', busy || done ? compactStatus : null);
     if (busy) {
       const nextTitle = preUsed
@@ -501,19 +514,16 @@ export function createQuotaPopoverController(rt, deps) {
               `当前上下文 ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · 原 ${preUsed} 已压缩` : ''})`,
               `Context ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · compacted from ${preUsed}` : ''})`
             )
-          : L('当前上下文已压缩', 'Context compacted')) + titleSuffix;
+          : summaryLabel
+            ? compactedUnknown(summaryLabel, L)
+            : L('当前上下文已压缩', 'Context compacted')) + titleSuffix;
       if (ring.title !== nextTitle) ring.title = nextTitle;
       return;
     }
 
-    const nextTitle =
-      (hasCtx
-        ? L(
-            `当前上下文 ${rtState.latestCtxState.ratioText} (${pct}%)`,
-            `Context ${rtState.latestCtxState.ratioText} (${pct}%)`
-          )
-        : L('当前会话暂无上下文消耗', 'No context usage yet')) + titleSuffix;
-    if (ring.title !== nextTitle) ring.title = nextTitle;
+    const label = known ? ctx.ratioText + ' (' + pct + '%)' : contextMessage(ctx, L);
+    const title = hasCtx ? L('当前上下文 ', 'Context ') + label : L('当前上下文：—（无法获取当前上下文）', 'Context: — (Context unavailable)');
+    if (ring.title !== title + titleSuffix) ring.title = title + titleSuffix;
   }
 
   function createContextRingSvg() {

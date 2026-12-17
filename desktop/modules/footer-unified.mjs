@@ -221,33 +221,32 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const ring = elementById(UI_AG_CLAUDE_CTX_RING), pop = elementById(UI_AG_CLAUDE_QUOTA_POPOVER);
     const ovCtxCard = pageElement(SEL_AG_CLAUDE_OV_SECTIONS_OV_CARD_CONTEXT);
     if (!ring) return null;
-    const cState = readAttr(ring, 'data-compact-state'), title = readAttr(ring, 'title') || '';
-    let ratioText = '';
-    const rm = title.match(/(\d+(?:\.\d+)?[kKmM]?\s*\/\s*\d+(?:\.\d+)?[kKmM]?)/);
-    if (rm) ratioText = rm[1].replace(/\s*\/\s*/, ' / ');
-    let pct = NaN;
-    const m = title.match(/\((\d+(?:\.\d+)?)%/);
-    if (m) pct = parseFloat(m[1]);
-    let pm = null;
-    if (!isFiniteNumber(pct) && ratioText && pop && readAttr(pop, ATTR_OPEN) === 'true') {
-      const pctEl = findOne(pop, '.ag-qp-item .ag-qp-pct');
-      pm = (pctEl?.textContent || '').match(/(\d+(?:\.\d+)?)%/);
-      if (pm) pct = parseFloat(pm[1]);
-    }
-    const arc = findOne(ring, '.ag-ctx-ring-arc');
-    let hasArcPct = false;
-    if (!isFiniteNumber(pct) && cState !== 'compacted') {
-      const offset = parseFloat(arc?.style?.strokeDashoffset || '');
-      if (isFiniteNumber(offset)) {
-        const arcPct = Math.max(0, Math.min(100, Math.round((1 - offset / RING_CIRC) * 100)));
-        if (arc?.style?.strokeOpacity !== '0' && arcPct > 0) { pct = arcPct; hasArcPct = true; }
+    const cState = readAttr(ring, 'data-compact-state'), state = readAttr(ring, 'data-ctx-state');
+    const isCompacting = cState === 'compacting';
+    let ratioText = '', pct = NaN, fullText = '', tightText = '';
+    if (isCompacting) {
+      fullText = (snapshot ? snapshot.isZh : isZhUi()) ? '压缩中…' : 'Compacting…';
+    } else if (state !== null && state !== 'known') {
+      fullText = tightText = state === 'unknown-limit' ? readAttr(ring, 'data-ctx-used') : '—';
+    } else {
+      if (state === 'known') {
+        ratioText = readAttr(ring, 'data-ctx-ratio');
+        pct = parseFloat(readAttr(ring, 'data-ctx-pct'));
+      } else {
+        // Rings mounted by an earlier desktop bundle only carry a title.
+        const title = ring.title;
+        ratioText = title.match(/\d+(?:\.\d+)?[km]?\s*\/\s*\d+(?:\.\d+)?[km]?/i)?.[0].replace(/\s*\/\s*/, ' / ') || '';
+        pct = parseFloat(title.match(/\(([\d.]+)%/)?.[1]);
+        if (!isFiniteNumber(pct) && ratioText && readAttr(pop, ATTR_OPEN) === 'true') {
+          pct = parseFloat(findOne(pop, '.ag-qp-item .ag-qp-pct')?.textContent);
+        }
+        if (!isFiniteNumber(pct) && cState !== 'compacted') {
+          const arc = findOne(ring, '.ag-ctx-ring-arc');
+          const value = Math.round((1 - parseFloat(arc?.style.strokeDashoffset) / RING_CIRC) * 100);
+          if (arc?.style.strokeOpacity !== '0' && value > 0) pct = Math.min(100, value);
+        }
       }
-    }
-    const isZh = snapshot ? snapshot.isZh : isZhUi(), isCompacting = cState === 'compacting';
-    let fullText = '', tightText = '';
-    if (isCompacting) { fullText = isZh ? '压缩中…' : 'Compacting…'; tightText = ''; } else {
-      const hasPctSource = Boolean(ratioText || m || pm || hasArcPct);
-      tightText = hasPctSource && isFiniteNumber(pct) ? `${Math.round(pct)}%` : (ratioText ? ratioText.split('/')[0].trim() : '');
+      tightText = isFiniteNumber(pct) ? Math.round(pct) + '%' : ratioText?.split('/')[0].trim() || '';
       fullText = ratioText || tightText;
     }
     const hasRatio = Boolean(fullText || tightText), hasTight = Boolean(tightText);
@@ -410,7 +409,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const payload = snapshot ? snapshot.metrics : (hasWindow() ? window.__ag_last_metrics || null : null);
     return {
       speedData: pill && textEl ? { pill, textEl, cid, running, isZh, now, payload } : null,
-      contextData: readContextData(snapshot), layoutData: readFootersLayout(snapshot),
+      layoutData: readFootersLayout(snapshot),
     };
   }
 
@@ -419,7 +418,8 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     writeSpeedCapsule(plan.speedData);
-    writeContextData(plan.contextData);
+    // The composer updates the ring during this same kernel write phase.
+    writeContextData(readContextData(snapshot));
     writeFootersLayout(plan.layoutData);
   }
 
@@ -457,5 +457,5 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     }
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent', 'stream'], read, write, sync, dispose };
 }

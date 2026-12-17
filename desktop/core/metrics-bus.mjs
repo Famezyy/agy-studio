@@ -2,11 +2,13 @@
  * Structured Metrics Bus & Pure-DOM Speed Capsule Slot Renderer.
  * Eliminates the 3-way HTML overwrite chain across daemon -> custom.js -> runtime.js -> footer-unified.mjs.
  */
+import { getActiveCascadeId } from './composer-dom.mjs';
+import { isLocalUuidCascadeId, isRemoteCascadeId } from '../../studio/shared/context-limit.mjs';
 import {
   markOwn, setLeafText, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, newElement, pageElement,
   readAttr, rectOf, unbindEvent, writeAttr, ATTR_AGY_HAS_ROW2, ATTR_AGY_HAS_SPEED_NUM, ATTR_AGY_WORKING_PLACEHOLDER,
-  ATTR_AG_PINNED, ATTR_AG_ROW_MODE, ATTR_AG_UX_TT, ATTR_ARIA_HIDDEN, ATTR_CASCADE_ID, ATTR_TESTID, ATTR_VISIBLE,
-  SEL_AGY_COMPOSER_FOOTER, SEL_AG_LIVE_METRICS_TEXT, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE, UI_AG_LIVE_METRICS_PILL,
+  ATTR_AG_PINNED, ATTR_AG_ROW_MODE, ATTR_AG_UX_TT, ATTR_ARIA_HIDDEN, ATTR_TESTID, ATTR_VISIBLE,
+  SEL_AGY_COMPOSER_FOOTER, SEL_AG_LIVE_METRICS_TEXT, UI_AG_LIVE_METRICS_PILL,
   UI_AG_LIVE_METRICS_TOOLTIP, UI_AG_SEP,
 } from './dom.mjs';
 import {
@@ -187,18 +189,7 @@ export function createDesktopMetrics(rt) {
   let resizeFrame = 0, resizeObserver = null, resizeTarget = null;
   let observed = null;
 
-  function extractCascadeId() {
-    try {
-      const route = getActiveRouteCid();
-      if (route) return route;
-      const q = new URLSearchParams(window.location.search).get('cascadeId');
-      if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
-      if (window.location.pathname === '/' || window.location.pathname === '') return '';
-      const selected = pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE);
-      if (selected) { const cid = readAttr(selected, ATTR_CASCADE_ID); if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid; }
-    } catch {}
-    return '';
-  }
+  const extractCascadeId = () => getActiveCascadeId(false);
 
   function ensureMetricsTooltip() {
     let tt = elementById(UI_AG_LIVE_METRICS_TOOLTIP);
@@ -349,13 +340,13 @@ export function createDesktopMetrics(rt) {
   function render(payload) {
     if (state.disposed || !enabled) return;
     const cid = payload?.cascadeId;
-    if (cid && (payload.hasData || payload.latestStepPlan)) {
+    const current = extractCascadeId();
+    if ((cid && cid !== current) || isRemoteCascadeId(current)) return;
+    if (cid) {
       cache.delete(cid);
-      cache.set(cid, payload);
+      if (payload.hasData || payload.latestStepPlan) cache.set(cid, payload);
       if (cache.size > 64) cache.delete(cache.keys().next().value);
     }
-    const current = extractCascadeId();
-    if (cid && cid !== current) return;
     rawMetrics = payload;
     const data = FEAT.contextRing ? metricsQuota.parseAndSlimMetricsPayload(payload) : payload;
     window.__ag_last_metrics = data;
@@ -371,6 +362,7 @@ export function createDesktopMetrics(rt) {
 
   function refresh() {
     if (!rawMetrics || state.disposed || !enabled) return false;
+    if (rawMetrics?.cascadeId && rawMetrics.cascadeId !== extractCascadeId()) return false;
     render(rawMetrics);
     return true;
   }
@@ -415,12 +407,13 @@ export function createDesktopMetrics(rt) {
         const hadStale = Boolean(prevWatched || rawMetrics || window.__ag_last_metrics);
         rawMetrics = null;
         window.__ag_watched_cascade_id = '';
-        if (prevWatched && isCallable(window.__agRequestMetrics)) { try { window.__agRequestMetrics(''); } catch {} }
+        if (isLocalUuidCascadeId(prevWatched)) { try { window.__agRequestMetrics?.(''); } catch {} }
         clearActiveMetrics(elementById(UI_AG_LIVE_METRICS_PILL), elementById(UI_AG_LIVE_METRICS_TOOLTIP), '', false, hadStale);
         return;
       }
 
-      if (cid !== window.__ag_watched_cascade_id) {
+      const prevWatched = window.__ag_watched_cascade_id;
+      if (cid !== prevWatched) {
         window.__ag_watched_cascade_id = cid;
         layoutSignature = '';
         const ttEl = elementById(UI_AG_LIVE_METRICS_TOOLTIP), pill = ensureMetricsPill(true, true);
@@ -431,7 +424,8 @@ export function createDesktopMetrics(rt) {
         } else {
           clearActiveMetrics(pill, ttEl, cid);
         }
-        if (isCallable(window.__agRequestMetrics)) { try { window.__agRequestMetrics(cid); } catch {} }
+        if (isLocalUuidCascadeId(cid)) window.__agRequestMetrics?.(cid);
+        else if (isLocalUuidCascadeId(prevWatched)) window.__agRequestMetrics?.('');
       } else if (rawMetrics?.cascadeId === cid) {
         const pill = ensureMetricsPill();
         if (pill && rawMetrics.hasData && pill.style.display === 'none') refresh();

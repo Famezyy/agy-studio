@@ -3,7 +3,9 @@
  * Extracted from metrics-quota.mjs to keep desktop modules well under the 2,000-line invariant.
  */
 import { isComposerEditorEmpty, getActiveCascadeId, getActiveInputBox, discoverAgentInputProps, discoverComposerContextFromInputBox, isPaneCurrentlyRunning } from '../core/composer-dom.mjs';
-import { visitHostFibers, asText, isArray, isCallable, isFiniteNumber, isNumeric, isString, trimText } from '../core/env.mjs';
+import { findTrajectorySlice } from '../core/trajectory-reader.mjs';
+import { toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
+import { asText, isArray, isCallable, isFiniteNumber, isNumeric, isString, trimText } from '../core/env.mjs';
 import { messageChunk, scopeItem } from '../core/runtime-ctx.mjs';
 import { findOne, pageElements, readAttr, ATTR_TESTID, SEL_USER_MESSAGE_CONTENT } from '../core/dom.mjs';
 
@@ -51,9 +53,9 @@ export function createCompactController(rt, deps = {}) {
   }
 
   function currentCtxStaleSig(curCid) {
-    if (!rtState.latestCtxState.hasData) return '';
-    if (curCid && rtState.latestCtxState.cascadeId && rtState.latestCtxState.cascadeId !== curCid) { return ''; }
-    return `${rtState.latestCtxState.ratioText}|${rtState.latestCtxState.outText}|${rtState.latestCtxState.pct}`;
+    const ctx = rtState.latestCtxState;
+    if (!ctx.hasData || ctx.cascadeId !== curCid) return '';
+    return [ctx.ctxTokens ?? ctx.ratioText, ctx.outText, ctx.stepIndex ?? ctx.pct].join('|');
   }
 
   function parseTokenLabelToCount(label) {
@@ -72,10 +74,7 @@ export function createCompactController(rt, deps = {}) {
     const usage =
       (meta && meta.modelUsage) || (isArray(meta?.retryInfos) && meta.retryInfos[0] && meta.retryInfos[0].usage) || null;
     if (!usage) return { preTokens: 0, summaryTokens: 0 };
-    const toTok = (v) => {
-      const n = typeof v === 'bigint' ? Number(v) : Number(v || 0);
-      return isFiniteNumber(n) && n > 0 ? n : 0;
-    };
+    const toTok = v => toSafeTokenCount(v) || 0;
     const preTokens = toTok(usage.inputTokens) + toTok(usage.cacheReadTokens);
     const respTok = toTok(usage.responseOutputTokens), outTok = toTok(usage.outputTokens);
     return { preTokens, summaryTokens: respTok > 0 ? respTok : outTok };
@@ -89,62 +88,55 @@ export function createCompactController(rt, deps = {}) {
     const curCid = curCidArg !== undefined ? curCidArg : getActiveCascadeId();
     const agentProps = discoverAgentInputProps(), running = isPaneCurrentlyRunning(agentProps);
     const cidKey = curCid || '__active__', curSig = currentCtxStaleSig(curCid);
-    const viewports = pageElements('[data-testid="autoscroll-viewport"], .overflow-y-auto');
-    for (const vp of viewports) {
-      const slice = visitHostFibers(35, fiber => {
-        const value = fiber.memoizedProps?.trajectorySlice;
-        if (!isArray(value?.stepsInSlice)) return;
-        if (!curCid || !value.conversationId || value.conversationId === curCid) return value;
-      }, vp, { ancestors: true });
-      if (slice) {
-        const arr = slice.stepsInSlice;
-        let lastCompactUserIdx = -1, lastCheckpointIdx = -1, lastCheckpointStep = null;
-        let lastRegularUserIdx = -1, lastPlannerIdx = -1;
-        for (let idx = 0; idx < arr.length; idx++) {
-          const s = arr[idx];
-          if (!s) continue;
-          const sc = s.step?.case || '';
-          if (sc === 'checkpoint' || s.type === 23) { lastCheckpointIdx = idx; lastCheckpointStep = s; } else if (sc === 'userInput' || s.type === 14) {
-            if (isCompactUserStepObj(s)) lastCompactUserIdx = idx; else lastRegularUserIdx = idx;
-          } else if (sc === 'plannerResponse' || s.type === 15) { lastPlannerIdx = idx; }
-        }
-        const anchorIdx = Math.max(lastCompactUserIdx, lastCheckpointIdx);
-        if (anchorIdx >= 0 && lastRegularUserIdx < anchorIdx && lastPlannerIdx < anchorIdx) {
-          if (!rtState.manualCompactPending.cascadeId || rtState.manualCompactPending.cascadeId === curCid) {
-            rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
-          }
-          const cpStatus = lastCheckpointStep?.status;
-          const cpFailed = Boolean(
-            (lastCheckpointStep?.step?.value?.modelSummarizationFailed) || (isNumeric(cpStatus) && cpStatus > 3)
-          );
-          if (cpFailed) {
-            compactedStaleSigByCid.delete(cidKey);
-            compactedMetaByCid.delete(cidKey);
-            return 'idle';
-          }
-          if (running || (isNumeric(cpStatus) && cpStatus > 0 && cpStatus < 3)) {
-            if (lastCheckpointStep) {
-              const cpUsage = extractCheckpointUsage(lastCheckpointStep);
-              if (cpUsage.preTokens > 0 || cpUsage.summaryTokens > 0) { compactedMetaByCid.set(cidKey, cpUsage); }
-            }
-            return 'compacting';
-          }
-          if (curSig) compactedStaleSigByCid.set(cidKey, curSig);
-          compactedMetaByCid.set(cidKey, extractCheckpointUsage(lastCheckpointStep));
-          return 'compacted';
-        }
-
-        if (anchorIdx >= 0 && lastRegularUserIdx > anchorIdx) {
-          const staleSig = compactedStaleSigByCid.get(cidKey);
-          if (staleSig && curSig && staleSig === curSig && running) { return 'compacted'; }
-          if (staleSig && curSig && staleSig !== curSig) { compactedStaleSigByCid.delete(cidKey); }
-          compactedMetaByCid.delete(cidKey);
-        }
-        if (
-          rtState.manualCompactPending.cascadeId === cidKey && Date.now() - rtState.manualCompactPending.startedAt < 15000
-        ) { return 'compacting'; }
-        return 'idle';
+    const slice = findTrajectorySlice(curCid, { requireCidMatch: false });
+    if (slice) {
+      const arr = slice.stepsInSlice;
+      let lastCompactUserIdx = -1, lastCheckpointIdx = -1, lastCheckpointStep = null;
+      let lastRegularUserIdx = -1, lastPlannerIdx = -1;
+      for (let idx = 0; idx < arr.length; idx++) {
+        const s = arr[idx];
+        if (!s) continue;
+        const sc = s.step?.case || '';
+        if (sc === 'checkpoint' || s.type === 23) { lastCheckpointIdx = idx; lastCheckpointStep = s; } else if (sc === 'userInput' || s.type === 14) {
+          if (isCompactUserStepObj(s)) lastCompactUserIdx = idx; else lastRegularUserIdx = idx;
+        } else if (sc === 'plannerResponse' || s.type === 15) { lastPlannerIdx = idx; }
       }
+      const anchorIdx = Math.max(lastCompactUserIdx, lastCheckpointIdx);
+      if (anchorIdx >= 0 && lastRegularUserIdx < anchorIdx && lastPlannerIdx < anchorIdx) {
+        if (!rtState.manualCompactPending.cascadeId || rtState.manualCompactPending.cascadeId === curCid) {
+          rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
+        }
+        const cpStatus = lastCheckpointStep?.status;
+        const cpFailed = Boolean(
+          (lastCheckpointStep?.step?.value?.modelSummarizationFailed) || (isNumeric(cpStatus) && cpStatus > 3)
+        );
+        if (cpFailed) {
+          compactedStaleSigByCid.delete(cidKey);
+          compactedMetaByCid.delete(cidKey);
+          return 'idle';
+        }
+        if (running || (isNumeric(cpStatus) && cpStatus > 0 && cpStatus < 3)) {
+          if (lastCheckpointStep) {
+            const cpUsage = extractCheckpointUsage(lastCheckpointStep);
+            if (cpUsage.preTokens > 0 || cpUsage.summaryTokens > 0) { compactedMetaByCid.set(cidKey, cpUsage); }
+          }
+          return 'compacting';
+        }
+        if (curSig) compactedStaleSigByCid.set(cidKey, curSig);
+        compactedMetaByCid.set(cidKey, extractCheckpointUsage(lastCheckpointStep));
+        return 'compacted';
+      }
+
+      if (anchorIdx >= 0 && lastRegularUserIdx > anchorIdx) {
+        const staleSig = compactedStaleSigByCid.get(cidKey);
+        if (staleSig && curSig && staleSig === curSig && running) { return 'compacted'; }
+        if (staleSig && curSig && staleSig !== curSig) { compactedStaleSigByCid.delete(cidKey); }
+        compactedMetaByCid.delete(cidKey);
+      }
+      if (
+        rtState.manualCompactPending.cascadeId === cidKey && Date.now() - rtState.manualCompactPending.startedAt < 15000
+      ) { return 'compacting'; }
+      return 'idle';
     }
 
     /* DOM fallback (covers jsdom unit tests & early mounts before trajectorySlice attaches) */
@@ -178,16 +170,17 @@ export function createCompactController(rt, deps = {}) {
 
   function extractCompactLabels(ctxState, curCidArg) {
     const curCid = curCidArg !== undefined ? curCidArg : getActiveCascadeId();
-    const cidKey = curCid || '__active__', rawRatio = asText(ctxState && ctxState.ratioText);
-    const parts = rawRatio.split('/'), preUsedFromRatio = (parts[0] || '').trim();
-    const limitLabel = (parts[1] || '').trim(), limitTokens = parseTokenLabelToCount(limitLabel);
-    const cpMeta = compactedMetaByCid.get(cidKey) || null;
+    const [used, limit] = asText(ctxState?.ratioText).split('/');
+    const preUsedFromRatio = ctxState?.usedLabel || used.trim();
+    const limitLabel = ctxState?.hasLimit === false ? '' : ctxState?.limitLabel || limit?.trim() || '';
+    const limitTokens = limitLabel ? ctxState?.limitTokens || parseTokenLabelToCount(limitLabel) : null;
+    const cpMeta = compactedMetaByCid.get(curCid || '__active__');
     const preUsed = (cpMeta && cpMeta.preTokens > 0 ? fmtCompactTokens(cpMeta.preTokens) : '') || preUsedFromRatio;
     const summaryLabel = cpMeta && cpMeta.summaryTokens > 0 ? fmtCompactTokens(cpMeta.summaryTokens) : '';
     const summaryPct =
       cpMeta && cpMeta.summaryTokens > 0 && limitTokens > 0
         ? Math.max(1, Math.min(100, Math.round((cpMeta.summaryTokens / limitTokens) * 100)))
-        : 0;
+        : null;
     return { preUsed, limitLabel, summaryLabel, summaryPct };
   }
 
@@ -214,9 +207,9 @@ export function createCompactController(rt, deps = {}) {
     if (!forceRender && key === lastObservedCompactKey) return;
     lastObservedCompactKey = key;
     if (st === 'compacting') ensureCompactPollTimer();
-    if (rt.metrics?.refresh()) return;
+    if (rtState.latestCtxState.source === 'daemon' && rt.metrics?.refresh()) return;
     if (FEAT.contextRing) { onRingVisuals(); if (rtState.quotaPopoverOpen) onPopoverBody(); }
-    if (FEAT.overviewPanel) renderOverviewPanel(false);
+    if (FEAT.overviewPanel) renderOverviewPanel(true);
   }
 
   function hasLiveComposerDraft(boxArg) {

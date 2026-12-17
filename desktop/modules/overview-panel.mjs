@@ -11,7 +11,8 @@ import {
 } from '../core/dom.mjs';
 import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber, isString, lowerText, trimText, isRecord, summariesOf } from '../core/env.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
-import { quotaLabels, sortBuckets } from './quota-popover.mjs';
+import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
+import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
 
@@ -292,8 +293,13 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const ws = resolveActiveOverviewWorkspace(force), curCid = ws.cid;
     const snap = ensureOverviewSnapshot(ws.dirPath, curCid, false);
     const rawM = window.__ag_last_metrics;
-    const hasCtx = Boolean(rawM && rawM.hasData && (!curCid || rawM.cascadeId === curCid) && rawM.stats);
-    const stats = hasCtx ? rawM.stats : null;
+    const stats = curCid && !isRemoteCascadeId(curCid) && rawM?.hasData && (!rawM.cascadeId || rawM.cascadeId === curCid)
+      ? rawM.stats : null;
+    const ctx = rtState.latestCtxState;
+    const live = !stats && curCid && ctx.cascadeId === curCid && ctx.hasData ? ctx : null;
+    const hasCtx = Boolean(stats || live);
+    const breakdown = stats || (live?.hasLimit && live.limitTokens > 0 &&
+      live.cacheReadTokens != null && live.inputTokens != null);
     const compactStatus = getOverviewCompactStatus(curCid, force);
     const paneRunning = isPaneCurrentlyRunning();
     if (curCid !== lastOvPaneCid) { lastOvPaneCid = curCid; rtState.wasOvPaneGenerating = paneRunning; } else if (rtState.wasOvPaneGenerating && !paneRunning) {
@@ -323,50 +329,29 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     ].join('|');
 
     /* ---- Context derived live metrics ---- */
-    const finiteNonNeg = (v) => {
-      if (v === null || v === undefined || v === '') return NaN;
-      const n = Number(v);
-      return isFiniteNumber(n) && n >= 0 ? n : NaN;
-    };
-    const safeCtx = stats ? finiteNonNeg(stats.ctx) : NaN, safeLimit = stats ? finiteNonNeg(stats.limit) : NaN;
-    const safeCached = stats ? finiteNonNeg(stats.cached) : NaN;
-    const safeUncached = stats ? finiteNonNeg(stats.uncached) : NaN;
-    const safeRemain = stats ? finiteNonNeg(stats.remain) : NaN;
-    const rawPct = stats ? finiteNonNeg(stats.pct) : NaN;
-    const derivedPct =
-      isFiniteNumber(rawPct)
-        ? Math.min(100, rawPct)
-        : isFiniteNumber(safeCtx) && isFiniteNumber(safeLimit) && safeLimit > 0
-          ? Math.min(100, Math.round((safeCtx / safeLimit) * 100))
-          : NaN;
-    const pctNum = isFiniteNumber(derivedPct) ? derivedPct : 0;
-    const safeLimitStr =
-      isString(stats?.limitStr) && stats.limitStr.trim()
-        ? stats.limitStr.trim()
-        : isFiniteNumber(safeLimit) && safeLimit > 0 ? fmtOvTokens(safeLimit) : '—';
-    const rawLastCache = stats ? finiteNonNeg(stats.lastCacheRate) : NaN;
-    const rawSessionCache = stats ? finiteNonNeg(stats.sessionCacheRate) : NaN;
-    const lastCacheText = isFiniteNumber(rawLastCache) ? `${rawLastCache}%` : '—';
-    const sessionCacheText = isFiniteNumber(rawSessionCache) ? `${rawSessionCache}%` : '—';
-    const safeTurns = stats && isFiniteNumber(finiteNonNeg(stats.turns)) ? Math.round(finiteNonNeg(stats.turns)) : 0;
-    const safeCalls = stats && isFiniteNumber(finiteNonNeg(stats.calls)) ? Math.round(finiteNonNeg(stats.calls)) : 0;
-    const safeSummaryPct = isFiniteNumber(Number(summaryPct)) ? Math.max(0, Math.min(100, Number(summaryPct))) : 0;
-    let topPctText = hasCtx ? `${pctNum}% ${L('已用', 'used')}` : L('暂无消耗', 'No data');
-    let topRatioText = hasCtx ? `${fmtOvTokens(isFiniteNumber(safeCtx) ? safeCtx : 0)} / ${safeLimitStr}` : '';
-    let topPctLevel = '';
-    if (stats && isFiniteNumber(derivedPct)) {
-      if (pctNum >= 90) topPctLevel = 'crit'; else if (pctNum >= 75) topPctLevel = 'warn';
-    }
-    const limitTok = isFiniteNumber(safeLimit) && safeLimit > 0 ? safeLimit : 1;
-    const cachedNum = isFiniteNumber(safeCached) ? safeCached : 0;
-    const uncachedNum = isFiniteNumber(safeUncached) ? safeUncached : 0;
-    const ctxNum = isFiniteNumber(safeCtx) ? safeCtx : 0;
-    const remainNum = isFiniteNumber(safeRemain)
-      ? safeRemain
-      : isFiniteNumber(safeLimit) && safeLimit > 0 ? Math.max(0, safeLimit - ctxNum) : 0;
-    const shareDenom = stats ? Math.max(limitTok, ctxNum, cachedNum + uncachedNum, 1) : 1;
-    let cachedBarW = stats ? Math.min(100, (cachedNum / shareDenom) * 100) : 0;
-    let uncachedBarW = stats ? Math.min(100 - cachedBarW, (uncachedNum / shareDenom) * 100) : 0;
+    const safeCtx = stats ? stats.ctx : live?.ctxTokens, safeLimit = stats ? stats.limit : live?.limitTokens;
+    const cachedNum = toSafeTokenCount(stats ? stats.cached : live?.cacheReadTokens) || 0;
+    const uncachedNum = toSafeTokenCount(stats ? stats.uncached : live?.inputTokens) || 0;
+    const ctxNum = toSafeTokenCount(safeCtx) ?? cachedNum + uncachedNum;
+    const limitTok = toSafeTokenCount(safeLimit) || 0;
+    const rawPct = stats ? stats.pct : live?.pct;
+    const derivedPct = isFiniteNumber(rawPct) && rawPct >= 0 ? rawPct
+      : limitTok && toSafeTokenCount(safeCtx) !== null ? Math.round(ctxNum / limitTok * 100) : null;
+    const pctNum = Math.min(100, derivedPct ?? 0);
+    const safeLimitStr = stats?.limitStr || (limitTok ? fmtOvTokens(limitTok) : '—');
+    const cacheText = value => isFiniteNumber(value) && value >= 0 ? value + '%' : '—';
+    const lastCacheText = cacheText(stats?.lastCacheRate), sessionCacheText = cacheText(stats?.sessionCacheRate);
+    const safeTurns = toSafeTokenCount(stats?.turns) || 0, safeCalls = toSafeTokenCount(stats?.calls) || 0;
+    const safeSummaryPct = summaryPct ?? 0;
+    const known = stats ? derivedPct !== null : live?.hasLimit;
+    let topPctText = known ? pctNum + '% ' + L('已用', 'used') : '—';
+    let topRatioText = stats ? fmtOvTokens(ctxNum) + ' / ' + safeLimitStr
+      : known ? live.usedLabel + ' / ' + live.limitLabel : contextMessage(live, L);
+    let topPctLevel = pctNum >= 90 ? 'crit' : pctNum >= 75 ? 'warn' : '';
+    const remainNum = toSafeTokenCount(stats?.remain) ?? Math.max(0, limitTok - ctxNum);
+    const shareDenom = Math.max(limitTok, ctxNum, cachedNum + uncachedNum, 1);
+    let cachedBarW = breakdown ? Math.min(100, (cachedNum / shareDenom) * 100) : 0;
+    let uncachedBarW = breakdown ? Math.min(100 - cachedBarW, (uncachedNum / shareDenom) * 100) : 0;
     if (compactStatus === 'compacting') {
       topPctText = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在压缩…', 'Compacting…');
       topRatioText = '';
@@ -377,23 +362,23 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       topPctText = summaryLabel && limitLabel ? `${safeSummaryPct}% ${L('已用', 'used')}` : L('已完成压缩', 'Compacted');
       topRatioText = summaryLabel && limitLabel ? `${summaryLabel} / ${limitLabel}` : L('下轮刷新', 'Next turn');
       topPctLevel = '';
-      cachedBarW = safeSummaryPct > 0 ? Math.max(2, safeSummaryPct) : 2;
+      cachedBarW = safeSummaryPct > 0 ? Math.max(2, safeSummaryPct) : 0;
       uncachedBarW = 0;
     }
     const readyUrgent =
       compactStatus !== 'compacting' && compactStatus !== 'compacted' && hasCtx && !paneRunning
         ? pctNum >= 85 ? 'crit' : pctNum >= 70 ? 'warn' : ''
         : '';
-    const cachedPctStr = stats ? ((cachedNum / shareDenom) * 100).toFixed(1) : '0.0';
-    const uncachedPctStr = stats ? ((uncachedNum / shareDenom) * 100).toFixed(1) : '0.0';
-    const freePctVal = stats ? Math.max(0, 100 - Number(cachedPctStr) - Number(uncachedPctStr)) : 100;
+    const cachedPctStr = breakdown ? ((cachedNum / shareDenom) * 100).toFixed(1) : '0.0';
+    const uncachedPctStr = breakdown ? ((uncachedNum / shareDenom) * 100).toFixed(1) : '0.0';
+    const freePctVal = breakdown ? Math.max(0, 100 - Number(cachedPctStr) - Number(uncachedPctStr)) : 100;
     const freePctStr = freePctVal.toFixed(1), cachedBarWStr = `${cachedBarW.toFixed(2)}%`;
     const uncachedBarWStr = `${uncachedBarW.toFixed(2)}%`, cachedValText = fmtOvTokens(cachedNum);
     const uncachedValText = fmtOvTokens(uncachedNum), freeValText = fmtOvTokens(remainNum);
-    const sessionCacheLine = `${L('· 累计', '· avg')} ${sessionCacheText}`;
+    const sessionCacheLine = stats ? `${L('· 累计', '· avg')} ${sessionCacheText}` : '—';
     const outputSplitText = stats ? `${L('思考', 'Think')} ${fmtOvTokens(stats.totalThink)} · ${L('正文', 'Resp')} ${fmtOvTokens(stats.totalResp)}` : '';
     const turnsCallsText = stats ? `${safeTurns} ${L('轮', 'turns')} · ${safeCalls} ${L('次调用', 'calls')}` : '';
-    const ctxStructSig = `${langKey}|${ovCollapseState.context ? 1 : 0}|${hasCtx ? 1 : 0}|${compactStatus}|${paneRunning ? 1 : 0}|${topRatioText ? 1 : 0}`;
+    const ctxStructSig = `${langKey}|${ovCollapseState.context ? 1 : 0}|${hasCtx ? 1 : 0}|${breakdown ? 1 : 0}|${compactStatus}|${paneRunning ? 1 : 0}|${topRatioText ? 1 : 0}`;
     const ctxLiveSig = `${topPctText}|${topPctLevel}|${topRatioText}|${cachedBarWStr}|${uncachedBarWStr}|${cachedValText}|${cachedPctStr}|${uncachedValText}|${uncachedPctStr}|${freeValText}|${freePctStr}|${lastCacheText}|${sessionCacheText}|${outputSplitText}|${turnsCallsText}|${readyUrgent}`;
     const quotaDisplayMode = isCallable(getQuotaDisplayMode) ? getQuotaDisplayMode() : 'used';
     const isRemainingMode = quotaDisplayMode === 'remaining';
@@ -490,7 +475,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           classDiv(kh, 'ag-ov-stacked-bar', null,
             kh('div', { className: 'ag-ov-bar-cached', 'data-ov-field': 'bar-cached', style: { width: cachedBarWStr } }),
             kh('div', { className: 'ag-ov-bar-uncached', 'data-ov-field': 'bar-uncached', style: { width: uncachedBarWStr } })),
-          stats
+          breakdown
             ? [
                 classDiv(kh, 'ag-ov-breakdown', null,
                   bdRow('ag-ov-dot-blue', L('缓存上下文', 'Cached context'), 'cached-val', cachedValText, 'cached-pct', cachedPctStr, false),
@@ -500,7 +485,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                   classDiv(kh, 'ag-ov-kv-row', null, classSpan(kh, UI_AG_OV_MUTED, null, L('缓存命中率', 'Prompt cache')), kh('span', null, kh('strong', { className: 'ag-ov-blue-txt', 'data-ov-field': 'last-cache' }, lastCacheText), ' ', kh('span', { className: UI_AG_OV_MUTED, 'data-ov-field': 'session-cache' }, sessionCacheLine))),
                   classDiv(kh, 'ag-ov-kv-row', null, classSpan(kh, UI_AG_OV_MUTED, null, L('累计输出', 'Output split')), kh('span', { 'data-ov-field': 'output-split' }, outputSplitText))),
               ]
-            : classDiv(kh, UI_AG_OV_EMPTY_INLINE, null, L('发送消息后将显示实时上下文与缓存拆解', 'Context and cache telemetry appear after the first turn')),
+            : null,
           classDiv(kh, 'ag-ov-ctx-footer', null, kh('span', { className: UI_AG_OV_MUTED, 'data-ov-field': 'turns-calls' }, turnsCallsText), compactBtnEl)));
     };
 
@@ -517,7 +502,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       const setW = (f, w) => { const el = findOne(card, `[data-ov-field="${f}"]`); if (el && el.style.width !== w) el.style.width = w; };
       setW('bar-cached', cachedBarWStr);
       setW('bar-uncached', uncachedBarWStr);
-      if (stats) {
+      if (breakdown) {
         putText('cached-val', cachedValText); putText('cached-pct', `${cachedPctStr}%`);
         putText('uncached-val', uncachedValText); putText('uncached-pct', `${uncachedPctStr}%`);
         putText('free-val', freeValText); putText('free-pct', `${freePctStr}%`);

@@ -19,6 +19,14 @@ export function hasIndexKey(col, id) {
   return false;
 }
 
+export function emptyContext(cascadeId = '', envKey = '') {
+  return {
+    cascadeId, envKey, source: 'none', hasData: false, hasLimit: false, ctxTokens: null, inputTokens: null,
+    cacheReadTokens: null, limitTokens: null, limitSource: 'unknown', limitLabel: '', usedLabel: '',
+    pct: null, ratioText: '', outText: '', modelName: '', compactionCount: 0,
+  };
+}
+
 export function createCustomRuntime(ctxArg) {
   const CFG_ROOT = (ctxArg && (ctxArg.config || ctxArg)) || {};
   const MODS = (ctxArg && (ctxArg.modules || (ctxArg.config && ctxArg.config.modules))) || {};
@@ -90,7 +98,7 @@ export function createCustomRuntime(ctxArg) {
     quotaDisplayMode: ctxArg?.studioPrefs?.quotaDisplayMode || 'used', quotaPopoverOpen: false,
     quotaFetchInFlight: false, lastForceQuotaFetchTs: 0, wasOvPaneGenerating: false, cachedUserTierName: '',
     cachedQuotaGroups: null, manualCompactPending: false,
-    latestCtxState: { cascadeId: '', hasData: false, pct: 0, ratioText: '', isStaleCompacted: false },
+    latestCtxState: emptyContext(),
     activeInlineEdit: null,
   };
 

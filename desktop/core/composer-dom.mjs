@@ -11,6 +11,7 @@ import {
 } from './dom.mjs';
 import { getActiveRouteCid, visitHostFibers, providerValues, extractWorkspaceRootFromSummary, loadJsonSet, saveJson, hasDocument, hasWindow, isCallable } from './env.mjs';
 import { h } from '../../studio/shared/dom-kit.mjs';
+import { isValidCascadeId } from '../../studio/shared/context-limit.mjs';
 
 const SEND_BUTTON_SELECTOR =
   '.agy-composer-footer button[data-testid="input-send-button"]:not(:disabled), ' +
@@ -33,7 +34,7 @@ export function isComposerEditorEmpty(box = getMainComposerBox()) {
   return (editor.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length === 0;
 }
 
-export function getActiveCascadeId() {
+export function getActiveCascadeId(useWatched = true) {
   if (hasWindow()) {
     const routeCid = getActiveRouteCid();
     if (routeCid) return routeCid;
@@ -41,14 +42,15 @@ export function getActiveCascadeId() {
     if (typeof pathname === 'string') {
       try {
         const q = new URLSearchParams(window.location?.search || '').get('cascadeId');
-        if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
+        if (isValidCascadeId(q)) return q;
       } catch {}
       if (pathname === '/' || pathname === '') return '';
     }
-    if (window.__ag_watched_cascade_id) return String(window.__ag_watched_cascade_id);
   }
   const sel = hasDocument() ? pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE) : null;
-  return (sel && readAttr(sel, ATTR_CASCADE_ID)) || '';
+  const cid = readAttr(sel, ATTR_CASCADE_ID);
+  if (isValidCascadeId(cid)) return cid;
+  return useWatched && hasWindow() ? window.__ag_watched_cascade_id || '' : '';
 }
 
 export function getActiveInputBox(anchor) {
