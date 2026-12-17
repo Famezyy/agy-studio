@@ -1,19 +1,18 @@
 import {
-  eventGroup, appendNode, bindEvent, dropAttr, elementById, findOne, nearest, newElement, pageElement, pageElements,
-  readAttr, rectOf, stopEvent, unbindEvent, writeAttr, classSpan, ATTR_AG_I18N_IGNORE, ATTR_AG_PD_PROJ_ID,
-  ATTR_ARIA_HIDDEN, ATTR_ARIA_LABEL, ATTR_CASCADE_ID, ATTR_DRAG, SEL_AG_PD_COMPOSER_INPUT, SEL_BG_SIDEBAR,
-  SEL_CONVERSATION_VIEW, SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX, UI_AG_CLAUDE_PROJECTS_VIEW, setChildren,
+  eventGroup, appendNode, bindEvent, dropAttr, findOne, nearest, newElement, pageElements,
+  readAttr, rectOf, stopEvent, unbindEvent, writeAttr, classSpan, ATTR_AG_I18N_IGNORE,
+  ATTR_ARIA_HIDDEN, ATTR_ARIA_LABEL, ATTR_CASCADE_ID, SEL_BG_SIDEBAR,
+  SEL_CONVERSATION_VIEW, SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX, setChildren,
   iconRecentPin,
 } from '../../core/dom.mjs';
 import { isCallable } from '../../core/env.mjs';
-import { scopeItem } from '../../core/runtime-ctx.mjs';
 import { createDomKit } from '../../../studio/shared/dom-kit.mjs';
 
 const ATTR_AG_PINNED_CHAT_DROP = 'data-ag-pinned-chat-drop';
 const ATTR_AG_PINNED_GHOST_ACTIVE = 'data-ag-pinned-ghost-active';
 
 export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
-  findSidebarBindings, attachConversationDragTransfer, appendDroppedMentionsToPdComposer,
+  findSidebarBindings, attachConversationDragTransfer,
 }) {
   /* Bridge native pointer-dragged Pinned Sidebar rows (`[data-testid="conversation-row-sidebar"]`) into composers */
   let pinnedDragState = null, pinnedDragOverCid = null, pinnedDragGhostEl = null;
@@ -60,21 +59,12 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
   function clearPinnedDropZoneHighlightOnly() {
     if (docRoot) dropAttr(docRoot, ATTR_AG_PINNED_CHAT_DROP);
     setPinnedChatDragOverTarget(null);
-    pageElements('#antigravity\\.agentSidePanelInputBox[data-ag-convo-drop], [data-ag-pd-composer-box][data-drag="convo"]')
-      .forEach((el) => { dropAttr(el, 'data-ag-convo-drop'); if (readAttr(el, ATTR_DRAG) === 'convo') dropAttr(el, ATTR_DRAG); });
+    pageElements('#antigravity\\.agentSidePanelInputBox[data-ag-convo-drop]')
+      .forEach(el => dropAttr(el, 'data-ag-convo-drop'));
   }
   function clearPinnedComposerDropHighlights() { clearPinnedDropZoneHighlightOnly(); removePinnedDragGhost(); }
   function findComposerUnderPoint(x, y) {
-    const pdView = pageElement('#ag-claude-projects-view:not([hidden])');
-    if (pdView) {
-      const pdBox = findOne(pdView, '[data-ag-pd-composer-box]');
-      if (pdBox) {
-        const pdLeft = nearest(pdBox, '.ag-pd-left') || pdBox, r = rectOf(pdLeft);
-        if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-          return { kind: 'project', el: pdBox };
-        }
-      }
-    }
+    if (rtState.projectsViewOpen) return null;
     const views = pageElements(SEL_CONVERSATION_VIEW);
     for (const view of views) {
       const r = rectOf(view);
@@ -87,7 +77,7 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
         /* Leave left/right edge bands (~14%, capped at 96px) outside the composer free for official split-pane drag */
         const splitEdge = Math.min(96, r.width * 0.14);
         if (!inBox && r.width >= 360 && (x - r.left < splitEdge || r.right - x < splitEdge)) { return null; }
-        return { kind: 'native', el: box || view, viewEl: view, targetCid: readAttr(view, ATTR_CASCADE_ID) || '' };
+        return { el: box || view, viewEl: view, targetCid: readAttr(view, ATTR_CASCADE_ID) || '' };
       }
     }
     const nativeBoxes = pageElements(SEL_ID_ANTIGRAVITY_AGENT_SIDE_PANEL_INPUT_BOX);
@@ -95,7 +85,7 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
       const r = rectOf(box);
       if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
         const viewEl = nearest(box, SEL_CONVERSATION_VIEW);
-        return { kind: 'native', el: box, viewEl, targetCid: (viewEl && readAttr(viewEl, ATTR_CASCADE_ID)) || '' };
+        return { el: box, viewEl, targetCid: (viewEl && readAttr(viewEl, ATTR_CASCADE_ID)) || '' };
       }
     }
     return null;
@@ -118,10 +108,8 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
     if ( nearest(ev.target, 'button, input, textarea, [contenteditable="true"], .agy-row-actions') ) { return; }
     const row = nearest(ev.target, '[data-testid="conversation-row-sidebar"][data-cascade-id]');
     if (!row) return;
-    /* Only intercept Pinned rows (native unpinned rows keep native split-drag unless unified Recents replaces them) */
-    const isPinnedRow =
-      readAttr(row, 'data-pinned') === 'true' || Boolean(row.closest && nearest(row, '[data-ag-sb-unified="pinned"]'));
-    if (!isPinnedRow) return;
+    // Leave unpinned rows to native split-pane drag.
+    if (readAttr(row, 'data-pinned') !== 'true') return;
     const cid = readAttr(row, ATTR_CASCADE_ID);
     if (!cid) return;
     const a = findOne(row, 'a[href]'), span = findOne(row, '.flex-col > span');
@@ -146,30 +134,24 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
     updatePinnedDragGhost(pinnedDragState, ev.clientX, ev.clientY);
     const hit = findComposerUnderPoint(ev.clientX, ev.clientY);
     if (!hit) { clearPinnedDropZoneHighlightOnly(); return; }
-    if (hit.kind === 'project') {
-      if (docRoot) writeAttr(docRoot, ATTR_AG_PINNED_CHAT_DROP, 'true');
-      setPinnedChatDragOverTarget(null);
-      writeAttr(hit.el, ATTR_DRAG, 'convo');
-    } else if (hit.kind === 'native') {
-      const targetCid = hit.targetCid || '';
-      if (targetCid && targetCid === pinnedDragState.id) { clearPinnedDropZoneHighlightOnly(); return; }
-      if (docRoot) writeAttr(docRoot, ATTR_AG_PINNED_CHAT_DROP, 'true');
-      if (targetCid) {
-        setPinnedChatDragOverTarget(targetCid);
-        const store = getLayoutReduxStore();
-        if (store) {
-          frame(() => {
-            if (pinnedDragState && pinnedDragOverCid === targetCid) {
-              try {
-                if (store.getState && store.getState().layout && store.getState().layout.pendingSplitDrop) {
-                  store.dispatch({ type: 'layout/setPendingSplitDrop', payload: null });
-                }
-              } catch {}
-            }
-          });
-        }
-      } else { setPinnedChatDragOverTarget(null); writeAttr(hit.el, 'data-ag-convo-drop', 'true'); }
-    }
+    const targetCid = hit.targetCid || '';
+    if (targetCid && targetCid === pinnedDragState.id) { clearPinnedDropZoneHighlightOnly(); return; }
+    if (docRoot) writeAttr(docRoot, ATTR_AG_PINNED_CHAT_DROP, 'true');
+    if (targetCid) {
+      setPinnedChatDragOverTarget(targetCid);
+      const store = getLayoutReduxStore();
+      if (store) {
+        frame(() => {
+          if (pinnedDragState && pinnedDragOverCid === targetCid) {
+            try {
+              if (store.getState && store.getState().layout && store.getState().layout.pendingSplitDrop) {
+                store.dispatch({ type: 'layout/setPendingSplitDrop', payload: null });
+              }
+            } catch {}
+          }
+        });
+      }
+    } else { setPinnedChatDragOverTarget(null); writeAttr(hit.el, 'data-ag-convo-drop', 'true'); }
   };
   const onPinnedRowPointerUp = (ev) => {
     if (!pinnedDragState) return;
@@ -180,48 +162,27 @@ export function bindPinnedDrag({ docRoot, frame, state: rtState }, {
     if (!st.active || rtState.disposed || ev.altKey) return;
     const hit = findComposerUnderPoint(ev.clientX, ev.clientY);
     if (!hit) return;
-    if (hit.kind === 'project') {
-      stopEvent(ev);
-      ev.stopImmediatePropagation();
-      cancelNativeDndSilently();
-      const projView = elementById(UI_AG_CLAUDE_PROJECTS_VIEW);
-      const projId = projView && readAttr(projView, ATTR_AG_PD_PROJ_ID);
-      const compInput = findOne(hit.el, SEL_AG_PD_COMPOSER_INPUT);
-      if (projId && compInput) {
-        appendDroppedMentionsToPdComposer({ id: projId }, compInput, [
-          {
-            kind: 'conversation', label: st.title,
-            scopeItem: scopeItem('conversation', {
-              $typeName: 'exa.codeium_common_pb.ConversationScopeItem', id: st.id, title: st.title, source: ''
-            })
-          }
-        ]);
-      }
+    const targetCid = hit.targetCid || '';
+    if (targetCid && targetCid === st.id) return;
+    stopEvent(ev);
+    ev.stopImmediatePropagation();
+    cancelNativeDndSilently();
+    const store = getLayoutReduxStore();
+    if (targetCid && store) {
+      store.dispatch({ type: 'layout/setPendingSplitDrop', payload: null });
+      store.dispatch({
+        type: 'layout/setPendingChatDrop',
+        payload: { cascadeId: targetCid, payload: { type: 'conversation', conversationId: st.id, title: st.title } }
+      });
       return;
     }
-    if (hit.kind === 'native') {
-      const targetCid = hit.targetCid || '';
-      if (targetCid && targetCid === st.id) return;
-      stopEvent(ev);
-      ev.stopImmediatePropagation();
-      cancelNativeDndSilently();
-      const store = getLayoutReduxStore();
-      if (targetCid && store) {
-        store.dispatch({ type: 'layout/setPendingSplitDrop', payload: null });
-        store.dispatch({
-          type: 'layout/setPendingChatDrop',
-          payload: { cascadeId: targetCid, payload: { type: 'conversation', conversationId: st.id, title: st.title } }
-        });
-        return;
+    try {
+      if (typeof DataTransfer === 'function' && typeof DragEvent === 'function') {
+        const dt = new DataTransfer();
+        attachConversationDragTransfer(dt, st.id, st.title);
+        hit.el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       }
-      try {
-        if (typeof DataTransfer === 'function' && typeof DragEvent === 'function') {
-          const dt = new DataTransfer();
-          attachConversationDragTransfer(dt, st.id, st.title);
-          hit.el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        }
-      } catch {}
-    }
+    } catch {}
   };
   const onPinnedRowPointerCancel = () => {
     if (dispatchingSyntheticPointerCancel) return;

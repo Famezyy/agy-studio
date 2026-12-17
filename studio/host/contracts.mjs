@@ -22,7 +22,7 @@ export const HOST_CONTRACT_TIERS = Object.freeze([
 export const VERIFIED_HOST_BASELINES = Object.freeze({
   productName: 'antigravity',
   minVerifiedVersion: '2.33.0',
-  latestVerifiedVersion: '2.40.0',
+  latestVerifiedVersion: '2.41.1',
 });
 
 /**
@@ -70,8 +70,9 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="conversation-list-sidebar"], .bg-sidebar',
-    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/sidebar-recents.mjs'],
-    fallbackBehavior: 'Projects overlay and compact Recents fall back to the native Antigravity sidebar.',
+    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/sidebar-recents.mjs',
+      'desktop/modules/projects/native-store.mjs'],
+    fallbackBehavior: 'Compact Recents and machine filters stay unmounted when the native list is absent.',
   },
   {
     id: 'dom.overview_panel_controls',
@@ -93,9 +94,10 @@ export const HOST_CONTRACTS = Object.freeze([
     id: 'dom.sidebar_project_anchors',
     tier: 'read_dom_testid',
     criticality: 'degradable',
-    selector: '[data-testid="automations-button"], [data-testid="project-header"], #ag-claude-projects-nav-btn',
-    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/projects/index.mjs', 'desktop/modules/projects/detail-view.mjs'],
-    fallbackBehavior: 'Left sidebar geometry resolver falls back to bounding-box heuristic.',
+    selector: '[data-testid="automations-button"], [data-testid="project-header"], [data-testid="customize-sidebar-button"], [data-testid="sidebar-add-project-button"]',
+    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/projects/index.mjs', 'desktop/modules/projects/workspace-ui.mjs',
+      'desktop/modules/sidebar-recents.mjs'],
+    fallbackBehavior: 'Command Center navigation, machine filters and folder badges skip missing native anchors.',
   },
 
   // 2. React Fiber & Redux Store (`read_fiber_store`)
@@ -104,7 +106,8 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_fiber_store',
     criticality: 'critical',
     probeKey: 'hasReactFiber',
-    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs'],
+    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs',
+      'desktop/modules/sidebar-recents.mjs', 'desktop/modules/projects/index.mjs'],
     fallbackBehavior: 'Model picker and native project store fall back to passive DOM observation.',
   },
   {
@@ -112,8 +115,9 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_fiber_store',
     criticality: 'degradable',
     probeKey: 'hasReduxStore',
-    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs'],
-    fallbackBehavior: 'Scheduled-task model list and Redux project creation degrade to DOM fallback.',
+    modulePaths: ['desktop/core/model-api.mjs', 'desktop/modules/projects/native-store.mjs',
+      'desktop/modules/sidebar-recents.mjs', 'desktop/modules/projects/index.mjs'],
+    fallbackBehavior: 'The Command Center shows an empty queue without summaries. Project creation falls back to the native button.',
   },
   {
     id: 'fiber.new_convo_resource_selector',
@@ -142,7 +146,7 @@ export const HOST_CONTRACTS = Object.freeze([
     writePolicy: 'never_probed_live',
     precondition: 'Redux dispatch available and dragged row carries valid conversationId.',
     postcondition: 'layout/setDragOverChatCascadeId cleared on dragend/drop.',
-    modulePaths: ['desktop/modules/sidebar-recents.mjs'],
+    modulePaths: ['desktop/modules/sidebar/pinned-drag.mjs'],
     fallbackBehavior: 'Falls back to native HTML5 drag-and-drop payload.',
   },
   {
@@ -237,8 +241,11 @@ export function buildReadOnlyCdpContractProbeExpression() {
     let hasReduxStore = false;
     let hasNewConvoResourceSelector = false;
     const rootEl = document.getElementById('root') || document.body;
+    const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const scanNodes = [
-      document.querySelector('[data-testid="conversation-list-sidebar"]'),
+      list?.firstElementChild, list,
+      document.querySelector('[data-testid="customize-sidebar-button"]'),
+      document.querySelector('[data-testid="project-header"]'),
       document.querySelector('[data-testid="conversation-row-sidebar"]'),
       document.getElementById('antigravity.agentSidePanelInputBox'),
       rootEl,
@@ -249,7 +256,8 @@ export function buildReadOnlyCdpContractProbeExpression() {
           hasReactFiber = true;
           let cur = node[k];
           for (let depth = 0; depth < 40 && cur; depth += 1, cur = cur.return) {
-            const directStore = cur.memoizedProps?.store || cur.memoizedProps?.value?.store || cur.stateNode?.store;
+            const props = cur.memoizedProps;
+            const directStore = props?.sidebarStore || props?.store || props?.value?.store || cur.stateNode?.store;
             if (directStore && typeof directStore.getState === 'function' && typeof directStore.dispatch === 'function') {
               hasReduxStore = true;
               try {

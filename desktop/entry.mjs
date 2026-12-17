@@ -17,7 +17,6 @@ import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
-import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createAppearanceRuntime } from './modules/appearance.mjs';
@@ -75,7 +74,6 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   });
   const footer = createFooterUnifiedRuntime({ onTierChange: () => kernel.markDirty(['composer', 'subagent'], true) });
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
-  const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
   let autonomyPill = null;
   const onAutonomySignalChange = () => { if (autonomyPill?.sync?.()) { kernel.markDirty('composer', false); } };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
@@ -138,7 +136,6 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   kernel.register({ id: 'appearance', ...appearance });
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
-  kernel.register({ id: 'project-usage', ...projectUsage });
   kernel.register({ id: 'studio-settings', ...studioSettings });
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {

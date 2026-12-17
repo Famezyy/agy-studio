@@ -92,79 +92,6 @@ test('[Code Fold & Sticky Header] collapses native code blocks over 40 lines, re
   } finally { window.close(); }
 });
 
-test('[Scheduled Task Dynamic Models] populates account models & all effort tiers from Redux, preserves legacy IDs on edit, and syncs model on Run Now', async () => {
-  const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div style="display:flex"> <div class="bg-sidebar"> <a data-testid="new-conversation-button" href="/">New chat</a>
-    <button data-testid="automations-button" class="agy-button">Automations</button> <a href="/customizations" class="agy-button">Skills &amp; Customizations</a>
-    <div data-testid="conversation-list-sidebar"><div class="w-full relative"></div></div> </div> <main style="flex:1;position:relative"></main> </div> </div> </body></html>`, { url: 'https://127.0.0.1:62683/c/c-active', pretendToBeVisual: true, runScripts: 'outside-only' });
-  const dispatched = [];
-  const storeState = {
-    sidebarProjects: { projects: [{ id: 'p-1', name: 'DemoProj', folderUris: ['file:///tmp/p-1'] }] },
-    trajectorySummaries: { summaries: {}, externalSummaries: {}, indexes: { sidebar: [], pinned: [], byProject: {} } },
-    userStatus: {
-      cascadeModelConfigData: {
-        clientModelConfigs: [
-          { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535, disabled: false },
-          { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, disabled: false },
-          { label: 'Gemini 4 Neon (Medium)', modelId: 'gemini-4-neon-medium', value: 1533, disabled: false },
-          { label: 'Gemini 4 Neon (Low)', modelId: 'gemini-4-neon-low', value: 1534, disabled: false },
-          { label: 'Claude Opus 5.5 (Low)', modelId: 'claude-opus-5-5-low', value: 1400, disabled: false },
-          { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', value: 1401, disabled: false },
-          { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high', value: 1402, disabled: false },
-          { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 1537, disabled: false },
-          { label: 'Legacy Disabled Model', modelId: 'legacy-disabled-id', value: 9999, disabled: true }
-        ]
-      }
-    },
-    modelSelection: { default: { model: 1532 } }
-  };
-  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sm = {
-    memoizedProps: {
-      sidebarStore: { getState: () => storeState, subscribe: () => () => {}, dispatch: a => dispatched.push(a) },
-      sidebarRouter: { state: { location: { pathname: '/c/c-active' } }, navigate: () => {} }
-    },
-    return: null
-  };
-  const projCtx = {
-    ok: true, instructions: '', files: [],
-    scheduledTasks: [{ id: 'sched-legacy', name: 'legacy-job', description: 'Legacy job', instructions: 'Run legacy flow', folderPath: '/tmp/p-1', model: 'legacy-custom-id', frequency: 'manual' }]
-  };
-  let savedScheduledPayload = null;
-  window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'project.context.read') return projCtx;
-    if (action === 'project.task.save') {
-      savedScheduledPayload = payload; const saved = Object.assign({}, payload.task, { id: 'sched-new' });
-      projCtx.scheduledTasks = projCtx.scheduledTasks.concat([saved]);
-      return projCtx;
-    }
-    if (action === 'studio.uiPrefs.save') return { ok: true };
-    return { ok: false };
-  };
-  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
-  try {
-    doc.getElementById('ag-claude-projects-nav-btn').click(); await delay(20); doc.querySelector('.ag-proj-card[data-ag-proj-id="p-1"]').click();
-    await delay(20); doc.querySelector('[data-ag-pd-open-tasks]').click(); doc.querySelector('[data-ag-pd-edit-sched="sched-legacy"]').click();
-    await delay(10); const editSel = doc.getElementById('ag-sched-model');
-    assert.equal(editSel.value, 'legacy-custom-id', 'preserves legacy unknown modelId when editing existing task');
-    doc.querySelector('[data-ag-pm-close]').click(); doc.querySelector('[data-ag-pd-open-tasks]').click();
-    doc.querySelector('[data-ag-pd-add-sched]').click(); await delay(10); const modelSel = doc.getElementById('ag-sched-model');
-    assert.equal(modelSel.querySelectorAll('optgroup').length, 3, 'renders Primary / Orchestrators / Other optgroups');
-    const optMap = new Map(Array.from(modelSel.querySelectorAll('option')).map(o => [o.value, o.textContent]));
-    for (const reqId of [
-      'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
-      'gemini-pro-orchestrator-neon'
-    ]) { assert.equal(optMap.has(reqId), true, `contains dynamic model ${reqId}`); }
-    assert.equal(optMap.get('gemini-4-neon-xhigh'), 'Gemini 4 Neon · Extra', 'formats XHigh as Extra');
-    assert.equal(optMap.has('legacy-disabled-id'), false, 'filters out disabled models');
-    const setVal = (sel, val, ev = 'input') => { const el = doc.querySelector(sel); el.value = val; el.dispatchEvent(new window.Event(ev, { bubbles: true })); };
-    setVal('#ag-sched-name', 'neon-extra-job'); setVal('#ag-sched-desc', 'Deep nightly check');
-    setVal('#ag-sched-instructions', 'Inspect codebase deeply'); setVal('#ag-sched-model', 'gemini-4-neon-xhigh', 'change');
-    doc.querySelector('[data-ag-sched-save]').click(); await delay(30); assert.equal(savedScheduledPayload.task.model, 'gemini-4-neon-xhigh');
-    dispatched.length = 0; doc.querySelector('[data-ag-pd-open-tasks]').click(); doc.querySelector('[data-ag-pd-run-sched="sched-new"]').click();
-    assert.ok(dispatched.some(a => a && a.type === 'modelSelection/modelPicked' && a.payload && a.payload.model === 1535), 'Run Now syncs selected task model before starting conversation');
-  } finally { window.close(); }
-});
-
 test('[Native Pass-through · sidebar] Coordinators, Pinned and Conversations stay visible with legacy preferences', () => {
   const { window, doc } = desktop(`<!doctype html><html><body> <div class="bg-sidebar"> <div data-testid="conversation-list-sidebar"> <div class="w-full relative" style="height: 400px;">
     <div data-index="0" style="position: sticky; top: 0px;"><div data-testid="section-header" data-title="Coordinators"><div data-testid="coordinator-section-header">协调者</div></div></div>
@@ -382,7 +309,7 @@ test('[Mendel Whitelist · Orchestrator Executor BaseIds] exposes orchestrator-m
   } finally { window.close(); }
 });
 
-test('[Native Context Menu i18n & Clean Project Cards] localizes macOS native showContextMenu on pinned conversations (with Option pass-through) and omits instruction/file badges on project cards', async () => {
+test('[Native Context Menu i18n] localizes macOS native showContextMenu on pinned conversations (with Option pass-through)', async () => {
   const i18nDict = JSON.parse(fs.readFileSync(path.join(REPO, 'core', 'i18n.json'), 'utf8'));
   const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div data-testid="conversation-row-sidebar" data-pinned="true" data-cascade-id="cid-pinned-1">
     <a href="/c/cid-pinned-1"><span class="truncate">Pinned Conversation</span></a> </div> </div> </body></html>`, { runScripts: 'outside-only', url: 'https://127.0.0.1:61999/' });

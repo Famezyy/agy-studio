@@ -11,7 +11,6 @@ export const ATTR_AG_CJK_SCALE = 'data-ag-cjk-scale';
 export const ATTR_AG_HAS_DETAIL = 'data-ag-has-detail';
 export const ATTR_AG_I18N_IGNORE = 'data-ag-i18n-ignore';
 export const ATTR_AG_INLINE_STREAM = 'data-ag-inline-stream';
-export const ATTR_AG_PD_PROJ_ID = 'data-ag-pd-proj-id';
 export const ATTR_AG_PINNED = 'data-ag-pinned';
 export const ATTR_AG_PROJ_ID = 'data-ag-proj-id';
 export const ATTR_AG_ROW_MODE = 'data-ag-row-mode';
@@ -44,7 +43,6 @@ export const ATTR_CASCADE_ID = 'data-cascade-id';
 export const ATTR_COLLAPSED = 'data-collapsed';
 export const ATTR_DECK_MODEL_BUBBLE = 'data-deck-model-bubble';
 export const ATTR_DOCK_TIER = 'data-dock-tier';
-export const ATTR_DRAG = 'data-drag';
 export const ATTR_DRAGGING = 'data-dragging';
 export const ATTR_INDEX = 'data-index';
 export const ATTR_MAGA_EDITOR_WRAP = 'data-maga-editor-wrap';
@@ -90,7 +88,6 @@ export const EVENT_VERIFY_LAND_STATUS = 'agy:verify-land-status';
 export const SEL_AG_LIVE_METRICS_PILL = '#ag-live-metrics-pill';
 export const SEL_AG_LIVE_METRICS_TEXT = '#ag-live-metrics-text';
 export const SEL_AG_ORBIT_DOTS_AG_ELAPSED_TIMER = '.ag-orbit-dots, .ag-elapsed-timer';
-export const SEL_AG_PD_COMPOSER_INPUT = '#ag-pd-composer-input';
 export const SEL_AGENT_INPUT_BOX = '[data-testid="agent-input-box"]';
 export const SEL_AGENT_RESPONSE = '[data-testid="agent-response"]';
 export const SEL_AGENTS_MEMORY_MEMORY_MD = '.agents/memory/MEMORY.md';
@@ -158,11 +155,6 @@ export const UI_AG_OV_CARD_HDR = 'ag-ov-card-hdr';
 export const UI_AG_OV_HDR_TOGGLE = 'ag-ov-hdr-toggle';
 export const UI_AG_OV_MUTED_AG_OV_TABULAR = 'ag-ov-muted ag-ov-tabular';
 export const UI_AG_OV_SPINNING = 'ag-ov-spinning';
-export const UI_AG_PD_COMPOSER_INPUT = 'ag-pd-composer-input';
-export const UI_AG_PD_MEDIA_STRIP = 'ag-pd-media-strip';
-export const UI_AG_PD_MENTION_PILLS = 'ag-pd-mention-pills';
-export const UI_AG_PD_MENTION_POPOVER = 'ag-pd-mention-popover';
-export const UI_AG_PD_MODEL_BTN = 'ag-pd-model-btn';
 export const UI_AG_PM_DIALOG_AG_PM_SCHED_DIALOG = 'ag-pm-dialog ag-pm-sched-dialog';
 export const UI_AG_PM_ERROR = 'ag-pm-error';
 export const UI_AG_PM_FOOTER_ACTIONS = 'ag-pm-footer-actions';
@@ -209,12 +201,12 @@ export const OWN_HOST_IDS = new Set([
   UI_AGY_CODEX_LIVE_PILL,
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',
-  'agy-anchors-menu', UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card', 'agy-pd-usage-slot',
-  'agy-pd-usage-card', 'agy-pd-hero-usage', 'agy-conv-project-bar', 'agy-conv-project-menu', UI_AGY_WT_MENU,
+  'agy-anchors-menu', UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card',
+  'agy-conv-project-bar', 'agy-conv-project-menu', UI_AGY_WT_MENU,
   'agy-usage-tooltip', 'agy-studio-sidebar-entry', 'agy-maga-settings-drawer', 'agy-maga-settings-root',
   'agy-appearance-bg', 'agy-appearance-bg-img', 'agy-appearance-bg-scrim', UI_AG_CLAUDE_PROJECTS_NAV_BTN,
   UI_AG_CLAUDE_PROJECTS_VIEW, 'ag-claude-project-modal', UI_AG_CLAUDE_OV_SECTIONS, UI_AG_CLAUDE_RECENT_SECTION,
-  UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU,
+  UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU, 'ag-sb-env-bar',
   UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP,
   UI_AG_AUTOMATION_HUD, UI_AG_AUTOMATION_APPROVAL, UI_AG_AUTOMATION_PREVIEW,
   'ag-claude-ux-settings-nav', 'ag-claude-ux-settings-panel',

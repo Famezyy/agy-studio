@@ -5,7 +5,6 @@ import path, { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { createProjectUsageRuntime } from '../../desktop/modules/project-usage.mjs';
 import { createUsageHistory } from '../../vendor/agy-capsule/usage_history.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
@@ -241,7 +240,8 @@ test('readProjectWorkspaceStatusAsync & handleProjectRpcRequest return Git commi
   const unsafeRoot = await readProjectWorkspaceStatusAsync('/'); equal(unsafeRoot.ok, false);
 });
 
-test('Project Detail renders single-column Hero/Composer/Recents, on-demand Files/Tasks/Guidelines triggers, Switcher & 3-state Grid sort', async () => {
+test('Command Center filters the queue, resets compact lists and keeps remote projects read-only without local RPC', async () => {
+  const { fetchProjectWorkspaceStatus } = await import('../../desktop/modules/projects/workspace-ui.mjs');
   const { createProjectsModule } = await import('../../desktop/modules/projects/index.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const w = dom.window, d = w.document, keys = ['window', 'document', 'location', 'requestAnimationFrame', 'cancelAnimationFrame'];
@@ -249,73 +249,73 @@ test('Project Detail renders single-column Hero/Composer/Recents, on-demand File
   globalThis.location = w.location; globalThis.requestAnimationFrame = w.requestAnimationFrame.bind(w);
   globalThis.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
   try {
-    const mockState = { sidebarProjects: { projects: [{ id: 'proj-maga', name: 'MAGA', folderUris: ['file:///tmp/maga-repo'] }, { id: 'proj-remote',
-      name: 'RemoteRepo', folderUris: [], remoteUrl: 'https://github.com/LiWithDream/MAGA' }] }, trajectorySummaries: { summaries: {}, indexes: { byProject: {
-      'proj-maga': [], 'proj-remote': [] } } } };
-    const rpcCalls = [];
-    const sampleCtx = { ok: true, dirPath: '/tmp/maga-repo', gitBranch: 'main', remoteUrl: 'https://github.com/LiWithDream/MAGA', remoteLabel: 'LiWithDream/MAGA',
-      instructions: '# MAGA — Project Rules\n\n> Core note\n\n**Single** root `MagaKernel` observer only.', files: [{ name: 'CHANGELOG.md',
-      relPath: 'CHANGELOG.md', absPath: '/tmp/maga-repo/CHANGELOG.md', inlined: true, sizeText: '1.2 KB' }], extraFolders: [], scheduledTasks: [{ id: 'task-1',
-      name: 'nightly-audit', description: 'Run checks', frequency: 'daily', time: '09:00' }], lastModifiedMs: Date.now() };
+    const remoteId = 'rc~dev~proj-maga';
+    const remoteChat = 'rc~dev~aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const projects = [
+      { id: 'proj-maga', name: 'MAGA', folderUris: ['file:///tmp/maga'] },
+      { id: remoteId, name: 'Remote', folderUris: ['file:///tmp/maga'] },
+    ];
+    const summaries = {
+      waiting: { summary: 'Confirm', waitingSteps: [{ metadata: { toolCall: { name: 'run_command' } } }] },
+      running: { summary: 'Building', status: 2 },
+      unread: { summary: 'Review', annotations: { markedAsUnread: true } },
+      older: { summary: 'Older' }, oldest: { summary: 'Oldest' },
+      [remoteChat]: { summary: 'Remote result', projectId: remoteId },
+    };
+    const byProject = { 'proj-maga': ['waiting', 'running', 'unread', 'older', 'oldest'] };
+    const state = { sidebarProjects: { projects }, trajectorySummaries: { summaries, indexes: { byProject } } };
+    const rpcCalls = [], dispatches = [];
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'project.context.list') {
-        const contexts = {};
-        for (const p of payload.paths || []) contexts[p] = { ...sampleCtx, dirPath: p };
-        return { ok: true, contexts, projectMtimes: {} };
-      }
-      if (action === 'project.context.read') { return { ...sampleCtx, dirPath: payload.dirPath }; }
-      if (action === 'project.workspace.read') {
-        return { ok: true, dirPath: payload.dirPath, git: { branch: 'main', changedFiles: 2, added: 14, deleted: 3 },
-          remoteUrl: 'https://github.com/LiWithDream/MAGA', remoteLabel: 'LiWithDream/MAGA', dirtyFiles: [{ path: 'desktop/entry.mjs', status: 'M', added: 5,
-          deleted: 1 }], recentCommits: [{ hash: 'abc1234', fullHash: 'abc1234567890abcdef1234567890', subject: 'feat: Projects Cockpit UI',
-          relTime: '2 hours ago' }], latestTag: 'v1.0.0', pkgVersion: '1.1.0', scripts: ['test', 'deploy', 'doctor'], fetchedAt: Date.now() };
-      }
-      if (action === 'host.url.open') return { ok: true, url: payload.url };
-      if (action === 'host.file.reveal') return { ok: true };
-      return { ok: false };
+      return { ok: true, git: { branch: 'main' } };
     };
-    const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    const rt = { FEAT: { projects: true, i18n: false }, L: (_zh, en) => en, state: { disposed: false }, frame: (cb) => setTimeout(cb, 0),
-      later: (cb, ms) => setTimeout(cb, ms), escapeHtml, setLeafText: (el, txt) => { if (el) el.textContent = txt; }, syncAttrTargetSet: () => {}, inlineUndo: {
-      activeReactFiber: () => null }, sidebarRecents: { findSidebarBindings: () => ({ store: { getState: () => mockState }, router: null }),
-      isSidebarVisibleSummary: () => true, isSummaryPinned: () => false, protoSeconds: (v) => Number(v?.seconds || 0) } };
-    const modelApi = { displayEffortLabel: (e) => e, buildReduxModelSelectorApi: () => null, discoverModelSelectorApi: () => null, buildModelCatalog: () => ({
-      primaryFamilies: [], moreFamilies: [] }), pickVariantForFamily: () => null, formatProjectComposerModelParts: () => ({ name: 'Orchestrator',
-      effort: 'Neon High' }), syncProjectDetailModelTrigger: () => {}, applyModelSelectionOption: () => {} };
-    const projMod = createProjectsModule(rt, modelApi); projMod.openProjectsView('proj-maga'); await new Promise((r) => setTimeout(r, 35));
-    const view = d.getElementById('ag-claude-projects-view'); ok(view.querySelector('.ag-pd-single .ag-pd-hero'));
-    equal(view.querySelector('.ag-pd-right, .ag-pd-sidecard, .ag-pd-ready-card, .ag-pd-quick-strip'), null);
-    ok(view.querySelector('.ag-pd-topbar [data-ag-pd-proj-menu]')); ok(view.querySelector('[data-ag-pd-open-finder]'));
-    equal(view.querySelector('[data-ag-pd-open-files] .ag-pd-hdr-cnt')?.textContent, '1');
-    equal(view.querySelector('[data-ag-pd-open-tasks] .ag-pd-hdr-cnt')?.textContent, '1'); view.querySelector('[data-ag-pd-open-files]').click();
-    const filesModal = d.getElementById('ag-claude-project-modal'); ok(filesModal && /CHANGELOG\.md/.test(filesModal.textContent));
-    ok(filesModal.querySelector('[data-ag-pd-add-files]')); filesModal.querySelector('[data-ag-pm-close]').click();
-    equal(d.getElementById('ag-claude-project-modal'), null); view.querySelector('[data-ag-pd-open-tasks]').click();
-    const tasksModal = d.getElementById('ag-claude-project-modal'); ok(tasksModal && /nightly-audit/.test(tasksModal.textContent));
-    ok(tasksModal.querySelector('[data-ag-pd-add-sched]')); tasksModal.querySelector('[data-ag-pm-close]').click();
-    const openedTabs = []; w.__agyStudio = { settings: { openDrawer: (tab) => { openedTabs.push(tab); return true; } } };
-    view.querySelector('[data-ag-pd-open-guidelines]').click(); deepEqual(openedTabs, ['working-guidelines']); delete w.__agyStudio;
-    const compInput = d.getElementById('ag-pd-composer-input'); equal(view.querySelector('[data-ag-pd-send]').disabled, true);
-    compInput.value = 'Draft release checklist'; compInput.dispatchEvent(new w.Event('input', { bubbles: true }));
-    equal(view.querySelector('[data-ag-pd-send]').disabled, false); mockState.trajectorySummaries.indexes.byProject['proj-maga'] = ['c1', 'c2', 'c3', 'c4'];
-    mockState.trajectorySummaries.summaries = { c1: { summary: 'Fix picker regression', lastModifiedTime: { seconds: 400 } }, c2: {
-      summary: 'Refactor MagaKernel loops', lastModifiedTime: { seconds: 300 } }, c3: { summary: 'Release v1.1.0 changelog', lastModifiedTime: { seconds: 200 } },
-      c4: { summary: 'Update README images', lastModifiedTime: { seconds: 100 } } };
-    projMod.openProjectsView('proj-maga'); ok(view.querySelector('[data-ag-pd-chat-usage="c1"]'));
-    const searchEl = d.getElementById('ag-pd-chat-search'); ok(searchEl); equal(view.querySelectorAll('.ag-pd-chat-row').length, 4); searchEl.value = 'kernel';
-    searchEl.dispatchEvent(new w.Event('input', { bubbles: true })); equal(view.querySelectorAll('.ag-pd-chat-row').length, 1);
-    view.querySelector('[data-ag-pd-crumb-toggle]').click(); ok(view.querySelector('.ag-pd-crumb-menu'));
-    view.querySelector('[data-ag-pd-crumb-select="proj-remote"]').click(); await new Promise((r) => setTimeout(r, 20));
-    const remoteBtn = view.querySelector('.ag-pd-meta-remote[data-ag-pd-open-remote]'); ok(remoteBtn); remoteBtn.click();
-    ok(rpcCalls.some((c) => c.action === 'host.url.open' && c.payload?.url === 'https://github.com/LiWithDream/MAGA'));
-    view.querySelector('[data-ag-pd-back]').click();
-    w.dispatchEvent(new w.CustomEvent('agy:projects-usage-updated', { detail: { byProject: { 'proj-maga': { totalTokens: 5000, requests: 2 }, 'proj-remote': {
-      totalTokens: 90000, requests: 10 } } } }));
-    const sortBtn = view.querySelector('[data-ag-proj-sort]'); match(sortBtn.textContent, /Recent/); sortBtn.click();
-    match(view.querySelector('[data-ag-proj-sort]').textContent, /Usage/);
-    const cardsInUsageOrder = [...view.querySelectorAll('.ag-proj-card')].map((c) => c.getAttribute('data-ag-proj-id'));
-    deepEqual(cardsInUsageOrder, ['proj-remote', 'proj-maga']); projMod.dispose();
+    const store = { getState: () => state, dispatch: action => dispatches.push(action) };
+    const mod = createProjectsModule({
+      FEAT: { projects: true }, L: zh => zh, state: {}, frame: fn => w.requestAnimationFrame(fn), later: w.setTimeout.bind(w),
+      sidebarRecents: { findSidebarBindings: () => ({ store }) },
+    }, {});
+    mod.openProjectsView();
+    const view = d.getElementById('ag-claude-projects-view');
+    const rows = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
+    equal(view.dataset.agProjView, 'queue');
+    deepEqual(rows().slice(0, 3), ['waiting', 'running', 'unread']);
+    for (const [key, label] of [['waiting', '待处理'], ['running', '运行中'], ['unread', '未读']]) {
+      const pill = view.querySelector('[data-filter="' + key + '"]');
+      equal(pill.textContent, label + '1');
+      pill.click();
+      deepEqual(rows(), [key]);
+    }
+    view.querySelector('[data-filter="all"]').click();
+    view.querySelector('[data-view="machines"]').click();
+    equal(view.dataset.agProjView, 'machines');
+    const local = () => view.querySelector('[data-machine-id="local"] [data-ag-proj-id="proj-maga"]');
+    equal(local().querySelectorAll('[data-ag-chat-id]').length, 4);
+    local().querySelector('.ag-proj-more').click();
+    equal(local().querySelectorAll('[data-ag-chat-id]').length, 5);
+    local().querySelector('.ag-proj-toggle').click();
+    equal(local().querySelectorAll('[data-ag-chat-id]').length, 0);
+    local().querySelector('.ag-proj-toggle').click();
+    equal(local().querySelectorAll('[data-ag-chat-id]').length, 4);
+    mod.openProjectsView(remoteId);
+    const remote = view.querySelector('[data-machine-id="rc~dev"] [data-ag-proj-id="rc~dev~proj-maga"]');
+    match(remote.textContent, /只读/);
+    equal(remote.querySelector('[data-ag-chat-id]').dataset.agChatId, remoteChat);
+    equal(remote.querySelector('[data-ag-proj-menu], [data-ag-proj-new-chat]'), null);
+    equal(mod.startNewChatInProjectById(remoteId), false);
+    const cache = { projectsWorkspaceStatusMap: {}, projectsWorkspaceBusyDirs: new Set(), pdWorkflowPolicyByProj: {} };
+    equal(fetchProjectWorkspaceStatus({ id: remoteId, dirPath: '/tmp/maga' }, cache), null);
+    mod.closeProjectsView();
+    equal(view.dataset.open, 'false');
+    equal(view.isConnected, false);
+    deepEqual(dispatches, []);
+    deepEqual(rpcCalls, []);
+    mod.dispose();
+
+    const localProject = { id: 'proj-maga', dirPath: '/tmp/maga' };
+    const result = await fetchProjectWorkspaceStatus(localProject, cache);
+    equal(result.git.branch, 'main');
+    equal(fetchProjectWorkspaceStatus(localProject, cache), result);
+    deepEqual(rpcCalls, [{ action: 'project.workspace.read', payload: { dirPath: '/tmp/maga', worktreePath: '', force: false } }]);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);
@@ -373,116 +373,6 @@ test('createUsageHistory summarizeForIds and summarizeGroups aggregate per-proje
     equal(opusBoth.uncached + opusBoth.cacheRead + opusBoth.cacheWrite + opusBoth.output, 3000);
     const groupedTree = historyTree.summarizeGroups({ pA: ['c1', 'c2'], pB: ['c3'] }); equal(groupedTree.byProject.pA.totalTokens, 1600 + 1500 - 100 + 3000);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('createProjectUsageRuntime renders detail usage card, hero badge, and grid badges', async () => {
-  const dNow = new Date();
-  const todayStr = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
-  const dom = new JSDOM(`<!doctype html><html><body lang="en">
-      <section id="ag-claude-projects-view" data-open="true">
-        <div class="ag-pd-hero"><span id="agy-pd-hero-usage" class="ag-pd-meta-chip ag-pd-meta-usage" hidden></span></div>
-        <button class="ag-pd-chat-row" data-ag-pd-chat="c1"><span class="ag-pd-chat-usage" data-ag-pd-chat-usage="c1" hidden></span></button>
-        <aside class="ag-pd-right">
-          <div id="agy-pd-usage-slot" data-maga-own="1" data-ag-pd-proj-id="p-empty" data-ag-pd-chat-ids=""></div>
-        </aside>
-      </section>
-    </body></html>`, {
-    url: 'http://127.0.0.1/' });
-  const w = dom.window, d = w.document, keys = ['window', 'document', 'location', 'localStorage', 'CustomEvent'];
-  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); globalThis.window = w; globalThis.document = d;
-  globalThis.location = w.location; globalThis.localStorage = w.localStorage; globalThis.CustomEvent = w.CustomEvent;
-  try {
-    const rpcCalls = [];
-    w.__agProjectCall = async (action, payload) => {
-      rpcCalls.push({ action, payload });
-      if (action === 'studio.usage.get' && payload?.projectGroups) {
-        return { ok: true, generatedAt: Date.now(), globalTotalTokens: 30000, byProject: { p1: { totalTokens: 15000, requests: 8 }, p2: { totalTokens: 0,
-          requests: 0 } } };
-      }
-      if (action === 'studio.usage.get' && Array.isArray(payload?.conversationIds)) {
-        return { ok: true, generatedAt: Date.now(), globalTotalTokens: 30000, unread: 0, conversationCount: payload.conversationIds.length, byChat: { c1: {
-          totalTokens: 12300, requests: 5 } }, undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, days: [{ date: todayStr, requests: 8,
-          uncached: 2000, cacheRead: 10000, cacheWrite: 1000, output: 2000, models: [{ name: 'Claude Opus 4.6 (High)', requests: 8, uncached: 2000,
-          cacheRead: 10000, cacheWrite: 1000, output: 2000 }] }] };
-      }
-      return { ok: false };
-    };
-    const studioPrefs = { get: () => ({ overviewUsageDefaultPeriod: 'day' }), subscribe: () => () => {} };
-    const projUsage = createProjectUsageRuntime({ motionThemes: () => motionThemes, studioPrefs }); projUsage.sync(); equal(rpcCalls.length, 0);
-    const cardA = d.getElementById('agy-pd-usage-card'); ok(cardA); equal(cardA.getAttribute('data-empty'), 'true');
-    equal(d.getElementById('agy-pd-hero-usage').hidden, true);
-    const slot = d.getElementById('agy-pd-usage-slot'); slot.setAttribute('data-ag-pd-proj-id', 'p-maga'); slot.setAttribute('data-ag-pd-chat-ids', 'c1,c2');
-    w.dispatchEvent(new w.CustomEvent('agy:projects-rendered')); await new Promise((r) => setTimeout(r, 20)); equal(rpcCalls.length, 1);
-    deepEqual(rpcCalls[0].payload.conversationIds, ['c1', 'c2']);
-    const cardB = d.getElementById('agy-pd-usage-card'); equal(cardB.getAttribute('data-empty'), 'false');
-    equal(cardB.querySelectorAll('.agy-usage-kpi').length, 3); equal(cardB.querySelectorAll('.agy-usage-model-row').length, 1);
-    match(cardB.querySelector('.agy-usage-share-tag')?.textContent || '', /50%/);
-    const heroBadge = d.getElementById('agy-pd-hero-usage'); equal(heroBadge.hidden, false); match(heroBadge.textContent, /15\.0k/);
-    const chatUsageBadge = d.querySelector('[data-ag-pd-chat-usage="c1"]'); expectFields(chatUsageBadge, { hidden: false, textContent: '12.3k' });
-    const weekBtn = cardB.querySelector('[data-agy-usage-period="week"]'); weekBtn.click();
-    equal(cardB.querySelector('.agy-usage-chart')?.getAttribute('data-period'), 'week');
-    let gridEventDetail = null; w.addEventListener('agy:projects-usage-updated', (ev) => { gridEventDetail = ev.detail; });
-    const view = d.getElementById('ag-claude-projects-view');
-    view.innerHTML = `<div class="ag-proj-grid">
-      <article class="ag-proj-card" data-ag-proj-id="p1" data-ag-proj-chat-ids="c1,c2">
-        <span class="ag-proj-card-usage" data-ag-proj-usage-badge="p1" hidden></span>
-      </article>
-      <article class="ag-proj-card" data-ag-proj-id="p2" data-ag-proj-chat-ids="">
-        <span class="ag-proj-card-usage" data-ag-proj-usage-badge="p2" hidden></span>
-      </article>
-    </div>`;
-    w.dispatchEvent(new w.CustomEvent('agy:projects-rendered')); await new Promise((r) => setTimeout(r, 20)); equal(rpcCalls.length, 2);
-    deepEqual(rpcCalls[1].payload.projectGroups, { p1: ['c1', 'c2'], p2: [] });
-    const badge1 = view.querySelector('[data-ag-proj-usage-badge="p1"]');
-    const badge2 = view.querySelector('[data-ag-proj-usage-badge="p2"]'); expectFields(badge1, { hidden: false, textContent: '15.0k' });
-    equal(badge2.hidden, true); equal(gridEventDetail?.byProject?.p1?.totalTokens, 15000); projUsage.dispose();
-  } finally {
-    for (const k of keys) {
-      const desc = prev.get(k);
-      if (desc) Object.defineProperty(globalThis, k, desc); else delete globalThis[k];
-    }
-    w.close();
-  }
-});
-
-test('project-usage.mjs re-renders detail card & hero badge on zh <-> en UI language switch', async () => {
-  const dNow = new Date();
-  const todayStr = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
-  const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <section id="ag-claude-projects-view" data-open="true">
-        <div class="ag-pd-hero"><span id="agy-pd-hero-usage" data-maga-own="1" class="ag-pd-meta-chip ag-pd-meta-usage" hidden></span></div>
-        <aside class="ag-pd-right">
-          <div id="agy-pd-usage-slot" data-maga-own="1" data-ag-pd-proj-id="p-lang" data-ag-pd-chat-ids="c1"></div>
-        </aside>
-      </section>
-    </body></html>`, {
-    url: 'http://127.0.0.1/' });
-  const w = dom.window, d = w.document, keys = ['window', 'document', 'location', 'localStorage', 'CustomEvent'];
-  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])); globalThis.window = w; globalThis.document = d;
-  globalThis.location = w.location; globalThis.localStorage = w.localStorage; globalThis.CustomEvent = w.CustomEvent;
-  try {
-    w.__agProjectCall = async (action) => {
-      if (action === 'studio.usage.get') {
-        return { ok: true, generatedAt: Date.now(), globalTotalTokens: 10000, unread: 0, conversationCount: 1, byChat: { c1: { totalTokens: 5000, requests: 2 } },
-          undated: { requests: 0, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, days: [{ date: todayStr, requests: 2, uncached: 1000, cacheRead: 3000,
-          cacheWrite: 0, output: 1000, models: [{ name: 'Gemini 4 Neon (High)', requests: 2, uncached: 1000, cacheRead: 3000, cacheWrite: 0, output: 1000 }] }] };
-      }
-      return { ok: false };
-    };
-    const studioPrefs = { get: () => ({ overviewUsageDefaultPeriod: 'day' }), subscribe: () => () => {} };
-    const projUsage = createProjectUsageRuntime({ motionThemes: () => motionThemes, studioPrefs }); projUsage.sync(); await new Promise((r) => setTimeout(r, 20));
-    const card = d.getElementById('agy-pd-usage-card'), hero = d.getElementById('agy-pd-hero-usage');
-    match(card.querySelector('.ag-ov-hdr-toggle')?.textContent || '', /项目用量/); match(hero.textContent || '', /用量/);
-    d.documentElement.setAttribute('data-ag-ux-lang', 'en'); projUsage.sync(); match(card.querySelector('.ag-ov-hdr-toggle')?.textContent || '', /Project Usage/);
-    match(hero.textContent || '', /Usage/); d.documentElement.setAttribute('data-ag-ux-lang', 'zh-CN'); projUsage.sync();
-    match(card.querySelector('.ag-ov-hdr-toggle')?.textContent || '', /项目用量/); match(hero.textContent || '', /用量/); projUsage.dispose();
-  } finally {
-    for (const k of keys) {
-      const desc = prev.get(k);
-      if (desc) Object.defineProperty(globalThis, k, desc); else delete globalThis[k];
-    }
-    w.close();
-  }
 });
 
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {
@@ -577,8 +467,7 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
   }
 });
 
-test('extracted projects detail-view and sidebar submodule factories load hermetically and clean up listeners on dispose', async () => {
-  const { createProjectDetailView } = await import('../../desktop/modules/projects/detail-view.mjs');
+test('sidebar row menu and compact Recents dispose their listeners and mounted menus', async () => {
   const { createSidebarRecentRowMenu } = await import('../../desktop/modules/sidebar/recent-row-menu.mjs');
   const { createSidebarRecentsModule } = await import('../../desktop/modules/sidebar-recents.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/c/chat-test', runScripts: 'outside-only',
@@ -588,50 +477,6 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
   const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   for (const k of keys) { Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true }); }
   try {
-    const pState = { activeProjectId: 'p1', projectsContextMap: { '/tmp/proj': { instructions: 'Read docs first', files: [], extraFolders: [],
-      scheduledTasks: [] } }, pdActiveWorktreeByProj: {}, projectsWorkspaceStatusMap: {}, projectsWorkspaceBusyDirs: new Set(), projectSelectedFolderPath: '',
-      projectChatSearchQuery: '', projectComposerDrafts: new Map(), projectComposerMedia: new Map(), projectSuggestionsMap: {},
-      projectSuggestionsBusyDirs: new Set(), projectFolderDropdownOpen: false, projectFolderSearch: '', pdMentionState: { open: false, projectId: '', items: [],
-      activeIndex: 0 }, pdDirtyExpanded: false, pdExpandedCommitHash: '', pdBreadcrumbMenuOpen: false };
-    let renderCalls = 0;
-    const startedChats = [];
-    const detailView = createProjectDetailView({ FEAT: { i18n: false }, L: (_zh, en) => en, later: (fn, ms) => setTimeout(fn, ms), escapeHtml: (s) => String(
-      s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), pState, ICONS: { SVG_CLAUDE_PROJECTS_ICON: '<svg/>',
-      SVG_PROJ_CHEVRON: '<svg/>', SVG_PROJ_SEND_ARROW: '<svg/>', SVG_PROJ_PLUS: '+', SVG_PROJ_EDIT: 'e' }, modelApi: { buildReduxModelSelectorApi: () => ({}),
-      discoverModelSelectorApi: () => null, formatProjectComposerModelParts: () => ({ name: 'Claude', effort: 'High' }) }, hasDroppedContextPayload: () => false,
-      extractDroppedContextMentions: () => [], attachConversationDragTransfer: () => {}, attachFileDragTransfer: () => {} }, { formatShortHomePath: (p) => p,
-      formatProjectTimeAgo: () => '1m', closeProjectActionMenu: () => {}, openProjectActionMenu: () => {}, pickAndAddFolderToProject: () => {},
-      removeExtraFolderFromProject: () => {}, pickAndAddFilesToProject: () => {}, addDroppedFilesToProject: () => {}, removeFileFromProject: () => {},
-      getProjectMentionMap: () => new Map(), closePdMentionMenu: () => {}, renderPdMentionPopover: () => {}, syncPdMentionPills: () => {},
-      getProjectMediaList: () => [], extractComposerImageFiles: () => [], stagePdComposerImageFiles: () => {}, syncPdMediaStrip: () => {},
-      movePdMentionSelection: () => {}, applyPdMentionSelection: () => {}, appendDroppedMentionsToPdComposer: () => {}, openUrlAtTextareaCaret: () => false,
-      updatePdMentionMenuForInput: () => {}, openProjectInstructionsModal: () => {}, runProjectScheduledTask: () => {},
-      deleteProjectScheduledTaskFromUi: async () => ({ ok: true }), openProjectScheduledModal: () => {}, fetchProjectWorkspaceStatus: () => {},
-      bindProjectWorkspaceEvents: () => {}, formatInstructionsPreview: (text) => {
-      const el = d.createElement('div'); el.textContent = text;
-      return { node: el, lineCount: 1 };
-    }, buildTopbar: () => {
-      const bar = d.createElement('div'); bar.className = 'ag-pd-topbar';
-      const btn = d.createElement('button'); btn.type = 'button'; btn.setAttribute('data-ag-pd-back', 'true'); btn.textContent = 'Back'; bar.appendChild(btn);
-      return bar;
-    }, buildProjectHero: () => {
-      const el = d.createElement('div'); el.className = 'ag-pd-title-row'; el.textContent = 'Demo';
-      return el;
-    }, buildWorkspacePulseSection: () => null, buildQuickActionsStrip: () => null, buildRecentsHeader: () => { const el = d.createElement('div');
-    el.textContent = 'Chats'; return el;
-    }, buildDetailChats: () => null, buildDetailFiles: () => null, buildDetailScheduled: () => null, buildFolderMenu: () => null, suggestionsUi: {
-      applySuggestion: () => {}, loadProjectSuggestions: () => {} }, renderProjectsView: () => { renderCalls += 1;
-    }, enterProjectWorkspace: () => {}, startNewChatInProject: (proj, prompt) => { startedChats.push({ projId: proj.id, prompt });
-    }, togglePdModelMenu: () => {}, openConversationFromProject: () => {}, showProjectsFloatingNotice: () => {}, closeProjectsView: () => {} });
-    equal(typeof detailView.renderProjectDetailView, 'function'); equal(typeof detailView.dispose, 'function');
-    const hostEl = d.createElement('section'); d.body.appendChild(hostEl);
-    detailView.renderProjectDetailView(hostEl, { id: 'p1', name: 'Demo', dirPath: '/tmp/proj', chats: [] }, []);
-    equal(hostEl.getAttribute('data-ag-pd-proj-id'), 'p1');
-    const compInput = hostEl.querySelector('#ag-pd-composer-input'), sendBtn = hostEl.querySelector('[data-ag-pd-send]');
-    ok(compInput && sendBtn); equal(sendBtn.disabled, true); compInput.value = 'Run regression check';
-    compInput.dispatchEvent(new w.Event('input', { bubbles: true })); equal(sendBtn.disabled, false); sendBtn.click();
-    deepEqual(startedChats, [{ projId: 'p1', prompt: 'Run regression check' }]); hostEl.querySelector('[data-ag-pd-back]').click();
-    equal(pState.activeProjectId, null); equal(renderCalls, 1); detailView.dispose();
     const docAdded = [], docRemoved = [], winAdded = [], winRemoved = [], origDocAdd = d.addEventListener.bind(d);
     const origDocRemove = d.removeEventListener.bind(d), origWinAdd = w.addEventListener.bind(w);
     const origWinRemove = w.removeEventListener.bind(w);

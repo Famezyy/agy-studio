@@ -108,39 +108,6 @@ test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority ch
   assert.deepEqual(rescue.items.map(x => x.visibleChats.length), [5, 4, 0, 1]); assert.deepEqual(rescue.items[3].visibleChats.map(c => c.id), ['sscl-2']);
 });
 
-test('usage tier classification & logarithmic bar spread differentiate 366k / 36.6M / 1.19B', async t => {
-  const { classifyUsageTier, computeLogUsageRatio, createProjectUsageRuntime } = await import('../../desktop/modules/project-usage.mjs');
-  assert.equal(classifyUsageTier(0), 'none'); assert.equal(classifyUsageTier(366_000), 'light'); assert.equal(classifyUsageTier(36_600_000), 'mid');
-  assert.equal(classifyUsageTier(120_000_000), 'heavy'); assert.equal(classifyUsageTier(1_190_000_000), 'flagship');
-  const rSmall = computeLogUsageRatio(366_000, 1_190_000_000); const rMid = computeLogUsageRatio(36_600_000, 1_190_000_000);
-  const rTop = computeLogUsageRatio(1_190_000_000, 1_190_000_000); assert.ok(rSmall >= 0.35 && rSmall < rMid && rMid < rTop && rTop === 1);
-  const dom = new JSDOM(`<!doctype html><html><body> <div id="ag-claude-projects-view" data-open="true"> <span data-ag-proj-total-usage="1" hidden></span> <div class="ag-proj-grid">
-    <article class="ag-proj-card" data-ag-proj-id="p-small" data-ag-proj-chat-ids="c1"> <span class="ag-proj-card-usage" data-ag-proj-usage-badge="p-small" hidden></span>
-    <span class="ag-proj-card-share" data-ag-proj-usage-share="p-small" hidden></span> </article> <article class="ag-proj-card" data-ag-proj-id="p-mid" data-ag-proj-chat-ids="c2">
-    <span class="ag-proj-card-usage" data-ag-proj-usage-badge="p-mid" hidden></span> <span class="ag-proj-card-share" data-ag-proj-usage-share="p-mid" hidden></span> </article>
-    <article class="ag-proj-card" data-ag-proj-id="p-top" data-ag-proj-chat-ids="c3"> <span class="ag-proj-card-usage" data-ag-proj-usage-badge="p-top" hidden></span>
-    <span class="ag-proj-card-share" data-ag-proj-usage-share="p-top" hidden></span> </article> </div> </div> </body></html>`, { url: 'http://127.0.0.1/' });
-  setupDom(t, dom);
-  dom.window.__agProjectCall = async action => {
-    if (action === 'studio.usage.get') {
-      return { ok: true, byProject: { 'p-small': { totalTokens: 366_000, requests: 8 }, 'p-mid': { totalTokens: 36_600_000, requests: 90 }, 'p-top': { totalTokens: 1_190_000_000, requests: 2100 } } };
-    }
-    return { ok: false };
-  };
-  const rt = createProjectUsageRuntime({ motionThemes: () => ({ dotColorFor: () => '#388bfd' }) });
-  dom.window.dispatchEvent(new dom.window.CustomEvent('agy:projects-rendered')); await delay(25);
-  const smallCard = dom.window.document.querySelector('[data-ag-proj-id="p-small"]');
-  const midCard = dom.window.document.querySelector('[data-ag-proj-id="p-mid"]');
-  const topCard = dom.window.document.querySelector('[data-ag-proj-id="p-top"]');
-  const totalEl = dom.window.document.querySelector('[data-ag-proj-total-usage]'); assert.equal(smallCard.getAttribute('data-usage-tier'), 'light');
-  assert.equal(midCard.getAttribute('data-usage-tier'), 'mid'); assert.equal(topCard.getAttribute('data-usage-tier'), 'flagship');
-  assert.equal(topCard.style.getPropertyValue('--ag-usage-ratio'), '1');
-  assert.equal(dom.window.document.querySelector('[data-ag-proj-usage-share="p-small"]').textContent, '<0.1%');
-  assert.equal(dom.window.document.querySelector('[data-ag-proj-usage-share="p-mid"]').textContent, '3.0%');
-  assert.equal(dom.window.document.querySelector('[data-ag-proj-usage-share="p-top"]').textContent, '97%'); assert.equal(totalEl.hidden, false);
-  assert.match(totalEl.textContent, /1\.23B/); rt.dispose();
-});
-
 test('startup migrates each retired sidebar switch on disk and retains companion preferences', async t => {
   const { loadStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
   const stateDir = makeTempDir('agy-native-sidebar-', t);
@@ -356,7 +323,7 @@ test('step-stream unifies standalone l4 div[role="button"] command steps, summar
   assert.equal(doc.querySelector('[data-maga-step-trigger]'), null); assert.equal(doc.querySelector('[data-maga-step-static]'), null);
 });
 
-test('built user/custom.js preserves native Pinned and Projects rows alongside rich project overview cards', async t => {
+test('built user/custom.js preserves native Pinned and Projects rows alongside one-click machine filters and the live Command Center badge', async t => {
   const nowSec = Math.floor(Date.now() / 1000);
   const mkProjChats = (pid, count) => Array.from({ length: count }, (_, i) => [
     `${pid}-c-${i + 1}`,
@@ -365,10 +332,13 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside r
     }
   ]);
   const summaries = Object.fromEntries([
+    ['pending', { summary: 'Waiting', waitingSteps: [{}] }],
+    ['rc~dev~00000000-1111-2222-3333-444444444444', { summary: 'Cached', waitingSteps: [{}], offlineRemoteControlCache: true }],
     ['pin-1', { annotations: { title: 'Pinned Chat', pinned: true }, lastModifiedTime: { seconds: nowSec - 5 }, status: 1 }], ...mkProjChats('p-alpha', 1), ...mkProjChats('p-maga', 10),
     ['stand-1', { annotations: { title: 'Standalone One' }, lastModifiedTime: { seconds: nowSec - 120 }, trajectoryMetadata: { projectId: 'outside-of-project' }, status: 1 }]
   ]);
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"> <div class="bg-sidebar"> <button data-testid="automations-button">Automations</button> <a href="/customizations">Skills</a>
+    <button data-testid="customize-sidebar-button"></button>
     <div class="sb-grand flex-1 overflow-y-auto flex flex-col"> <div class="sb-parent w-full relative"> <div data-testid="conversation-list-sidebar">
     <div class="w-full relative" style="height: 300px;"> <div data-index="0" style="position: sticky; top: 0px;"><div data-testid="section-header" data-title="Pinned">Pinned</div></div>
     <div data-index="1" style="position: absolute; transform: translateY(24px);">
@@ -381,27 +351,47 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside r
     trajectorySummaries: { summaries, indexes: { pinned: ['pin-1'], sidebar: Object.keys(summaries).filter(k => k !== 'pin-1') } }
   };
   doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sb = { memoizedProps: { sidebarStore: { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} }, sidebarRouter: { state: { location: { pathname: '/' } }, navigate: () => {} } } };
-  window.__agProjectCall = async action => {
-    if (action === 'project.context.list') {
-      return { ok: true, contexts: { '/tmp/maga': { ok: true, gitBranch: 'main', instructions: '# Rules', lastModifiedMs: Date.now() } }, projectMtimes: {} };
-    }
-    return { ok: true };
+  window.TextEncoder = TextEncoder;
+  const toggles = [], filterBy = new Set(['unread']);
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$env = {
+    memoizedProps: {
+      locations: [{ id: 'local' }, { id: 'rc~dev', label: 'Laptop' }],
+      filterBy, toggleFilter(key) {
+        toggles.push(key);
+        if (!filterBy.delete(key)) filterBy.add(key);
+      },
+    },
   };
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
   assert.ok(doc.querySelector('[data-pinned="true"] a[href="/c/pin-1"]'));
   assert.ok(doc.querySelector('[data-testid="sidebar-add-project-button"]'));
   assert.equal(doc.querySelector('[data-ag-sb-hide-proj], #ag-claude-sidebar-projects, #ag-claude-recent-section'), null);
-  doc.getElementById('ag-claude-projects-nav-btn').click();
-  await delay(30); const ovView = doc.getElementById('ag-claude-projects-view'); const alphaCard = ovView.querySelector('[data-ag-proj-id="p-alpha"]');
-  const magaCard = ovView.querySelector('[data-ag-proj-id="p-maga"]'); assert.equal(alphaCard.getAttribute('data-status'), 'running');
-  assert.ok(alphaCard.getAttribute('data-tone')); assert.equal(alphaCard.querySelector('.ag-proj-card-avatar')?.textContent.trim(), 'A');
-  assert.equal(magaCard.querySelector('.ag-proj-card-avatar')?.textContent.trim(), 'M');
-  assert.ok(magaCard.querySelector('[data-ag-proj-usage-share="p-maga"]'));
-  assert.match(alphaCard.querySelector('.ag-proj-card-status')?.textContent || '', /1 运行中/);
-  assert.equal(magaCard.querySelector('.ag-proj-card-latest')?.textContent.trim(), 'p-maga Chat 1'); assert.match(magaCard.textContent, /AGENTS/);
-  assert.match(ovView.querySelector('.ag-proj-summary')?.textContent || '', /11 个对话/);
-  assert.match(ovView.querySelector('.ag-proj-summary')?.textContent || '', /1 运行中/); window.__agyStudio.dispose();
+  const nav = doc.getElementById('ag-claude-projects-nav-btn');
+  const badge = nav.querySelector('.ag-proj-nav-badge');
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, '1', 'cached waiting steps do not contribute to the badge');
+  const bar = doc.getElementById('ag-sb-env-bar');
+  const selected = key => bar.querySelector('[aria-pressed="true"]')?.dataset.env === key;
+  assert.ok(selected(''));
+  bar.querySelector('[data-env="env:rc~dev"]').click();
+  assert.ok(await waitFor(() => selected('env:rc~dev')));
+  bar.querySelector('[data-env="env:local"]').click();
+  assert.ok(await waitFor(() => selected('env:local')));
+  assert.deepEqual(toggles, ['env:rc~dev', 'env:rc~dev', 'env:local']);
+  assert.deepEqual([...filterBy], ['unread', 'env:local']);
+  nav.click();
+  const view = doc.getElementById('ag-claude-projects-view');
+  assert.equal(view.dataset.agProjView, 'queue');
+  assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, Object.keys(summaries).length);
+  assert.equal(view.querySelector('[data-ag-chat-id]').dataset.agChatId, 'pending');
+  assert.equal(view.querySelector('[data-status="offline"] .ag-proj-title').textContent, 'Cached');
+  view.querySelector('[data-view="machines"]').click();
+  assert.ok(view.querySelector('[data-ag-proj-id="p-alpha"] [data-status="running"] .ag-folder-orbit'));
+  assert.equal(view.querySelectorAll('[data-ag-proj-id="p-maga"] [data-ag-chat-id]').length, 4);
+  assert.ok(view.querySelector('[data-machine-id="rc~dev"] [data-status="offline"]'));
+  window.__agyStudio.dispose();
+  assert.equal(bar.isConnected, false);
   assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
 });
 
@@ -752,16 +742,20 @@ test('compact Recents keeps five running icons, worktree tooltips, row actions a
   renameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   assert.ok(await waitFor(() => updatedTitles.some(u => u.id === cidTimer && u.patch?.title === 'Timer Renamed') && sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"] .ag-recent-title`)?.textContent === 'Timer Renamed'));
   doc.getElementById('ag-claude-projects-nav-btn').click();
-  await waitFor(() => Boolean(doc.getElementById('ag-claude-projects-view')?.querySelector('[data-ag-proj-id="p-alpha"]')));
-  const ov = doc.getElementById('ag-claude-projects-view'); const alphaCard = ov.querySelector('[data-ag-proj-id="p-alpha"]');
-  const betaCard = ov.querySelector('[data-ag-proj-id="p-beta"]'); const gammaCard = ov.querySelector('[data-ag-proj-id="p-gamma"]');
-  assert.equal(alphaCard.getAttribute('data-status-subkind'), 'subagent');
-  assert.ok(alphaCard.querySelector('.ag-proj-card-status .ag-run-ico-subagent svg')); assert.equal(betaCard.getAttribute('data-status-subkind'), 'command');
-  assert.ok(betaCard.querySelector('.ag-proj-card-status .ag-run-ico-command svg')); assert.equal(gammaCard.getAttribute('data-status-subkind'), 'timer');
-  assert.ok(gammaCard.querySelector('.ag-proj-card-status .ag-run-ico-timer svg')); gammaCard.click();
-  await waitFor(() => Boolean(ov.querySelector('.ag-pd-chat-status[data-subkind="timer"] .ag-run-ico-timer svg')));
-  assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="timer"] .ag-run-ico-timer svg'));
-  assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="bg-wait"] .ag-run-bg-dot'));
+  const view = doc.getElementById('ag-claude-projects-view');
+  const glyphs = [
+    [cidOrbit, 'p-zulu', '.ag-folder-orbit'], [cidSub, 'p-alpha', '.ag-run-ico-subagent svg'],
+    [cidCmd, 'p-beta', '.ag-run-ico-command svg'], [cidTimer, 'p-gamma', '.ag-run-ico-timer svg'],
+    [cidBgWait, 'p-gamma', '.ag-run-bg-dot'],
+  ];
+  for (const mode of ['queue', 'machines']) {
+    view.querySelector('[data-view="' + mode + '"]').click();
+    assert.equal(view.dataset.agProjView, mode);
+    for (const [id, project, selector] of glyphs) {
+      const parent = mode === 'queue' ? view : view.querySelector('[data-ag-proj-id="' + project + '"]');
+      assert.ok(parent.querySelector('[data-ag-chat-id="' + id + '"][data-status="running"] ' + selector));
+    }
+  }
   window.__agyStudio.dispose();
   assert.equal(doc.getElementById('ag-claude-recent-section'), null);
 });

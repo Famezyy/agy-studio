@@ -1563,7 +1563,6 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   const { JSDOM } = await import('jsdom');
   const entrySrc = fs.readFileSync(path.join(REPO, 'desktop', 'entry.mjs'), 'utf8');
   const sidebarRecentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
-  const pickersTasksCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-pickers-tasks.css'), 'utf8');
   const overviewCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'overview-panel.css'), 'utf8');
   const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
   const gridModalCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-grid-modal.css'), 'utf8');
@@ -1574,7 +1573,6 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   assert.doesNotMatch(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
   assert.match(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;[\s\S]*?opacity:\s*0(?:\s*!important)?;/);
   assert.match(sidebarRecentsCss, /html\[data-agy-motion="off"\]\s+\.ag-folder-orbit[\s\S]*?html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
-  assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
   assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
   assert.match(footerCapsulesCss, /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;/);
   assert.match(customCss, /html\[data-agy-platform="win32"\]\s+\.ag-pinned-drag-ghost[\s\S]*?backdrop-filter:\s*none(?:\s*!important)?;/);
@@ -1582,11 +1580,8 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
 
   const dom = new JSDOM(
     `<!doctype html><html data-agy-platform="win32" data-agy-perf="lite">
-      <head><style>svg[data-testid="status-task-running"]{animation:nativeSpin 1s linear infinite;}\n${sidebarRecentsCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
+      <head><style>svg[data-testid="status-task-running"]{animation:nativeSpin 1s linear infinite;}\n${sidebarRecentsCss}\n${customCss}\n${gridModalCss}</style></head>
       <body>
-        <div data-testid="conversation-list-sidebar">
-          <div data-ag-sb-hide-proj="1"><span class="rounded-full bg-current"></span><svg data-testid="status-task-running"><path></path></svg></div>
-        </div>
         <span class="ag-folder-orbit"></span>
         <span class="ag-run-ico ag-run-ico-subagent"><svg class="ag-run-svg"><g class="ag-run-bot-body"><path class="ag-run-bot-antenna"></path></g></svg></span>
         <svg class="ag-pend-svg ag-pend-svg-bell"><g class="ag-pend-bell-body"></g></svg>
@@ -1602,12 +1597,13 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg-bell .ag-pend-bell-body')).animationName, 'agPendBellRing');
   assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'agRunBotFloat');
   assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'nativeSpin');
-  assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] span')).animationName, 'none');
-  assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"]')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('.ag-pinned-drag-ghost')).backdropFilter, 'none');
   assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'none');
 
+  document.documentElement.removeAttribute('data-agy-platform');
+  assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'blur(2px)');
   document.documentElement.setAttribute('data-agy-motion', 'off');
+  assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'none');
   assert.equal(getComputedStyle(document.querySelector('.ag-folder-orbit')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('.ag-run-ico')).animationName, 'none');
   assert.equal(getComputedStyle(document.querySelector('.ag-run-ico-subagent .ag-run-bot-body')).animationName, 'none');

@@ -471,7 +471,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   h.dispose(); h.close();
 });
 
-test('projects workspace: 3-level Claude Projects flow (grid -> single-column detail page -> chat navigation)', async () => {
+test('Command Center queue, machines, search, project chat creation and direct chat navigation', async () => {
   const html = ` <div class="bg-sidebar"> <div class="flex flex-col gap-1.5"> <a data-testid="new-conversation-button" href="/">New chat</a>
     <button data-testid="automations-button" class="agy-button">Automations</button> <a href="/customizations" class="agy-button">Skills &amp; Customizations</a> </div>
     <div data-testid="conversation-list-sidebar"> <div class="w-full relative" style="height: 220px;">
@@ -485,16 +485,6 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
     <div data-testid="project-header" data-project-label="Quotation">Quotation</div> </div> `;
   const h = mount(html, { modules: { claudeUxRecentSection: true } }); const navigated = [];
   const storeState = {
-    userStatus: {
-      cascadeModelConfigData: {
-        clientModelConfigs: [
-          { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', modelOrAlias: { choice: { case: 'model', value: 1532 } } },
-          { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', modelOrAlias: { choice: { case: 'model', value: 1535 } } },
-          { label: 'Gemini 4 Argon (High)', modelId: 'gemini-4-argon-high', modelOrAlias: { choice: { case: 'model', value: 1417 } } }
-        ]
-      }
-    },
-    modelSelection: { default: { model: 1535 } },
     sidebarProjects: { projects: [
       { id: 'p-1', name: 'Quotation', folderUris: ['file:///Users/demo/Documents/Quotation'] }, { id: 'p-2', name: 'Legal Notes', folderUris: ['file:///Users/demo/Documents/Legal'] },
       { id: 'default-cli-project', name: 'CLI Project', folderUris: [] }
@@ -515,32 +505,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
     navigate: opts => { navigated.push(opts); if (opts && opts.to === '/') { mockRouter.state.location = { pathname: '/', search: opts.search || {} }; } }
   };
   const fiberNode = { memoizedProps: { sidebarStore: mockStore, sidebarRouter: mockRouter }, dependencies: { firstContext: { memoizedValue: { store: mockStore } } } };
-  hdr.__reactFiber$p = fiberNode; sb.__reactFiber$p = fiberNode; let savedPayload = null; let savedScheduledPayload = null;
-  const mockState = {
-    instructions: 'Always output prices in CNY.', files: [{ name: 'price.md', relPath: '.anti-claude/files/price.md', size: 512, sizeText: '512 B', inlined: true }], extraFolders: [],
-    scheduledTasks: []
-  };
-  h.window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list') {
-      return {
-        ok: true,
-        contexts: { '/Users/demo/Documents/Quotation': { ok: true, dirPath: '/Users/demo/Documents/Quotation', ...mockState, hasOtherAgentsMd: false, lastModifiedMs: Date.now() } }
-      };
-    }
-    if (action === 'project.context.read') { return { ok: true, dirPath: payload.dirPath, ...mockState, hasOtherAgentsMd: false, lastModifiedMs: Date.now() }; }
-    if (action === 'host.folder.pick') { return { ok: true, canceled: false, folderPath: '/Volumes/GM7/CivilLaw/Guide', name: 'Guide' }; }
-    if (action === 'project.context.save') {
-      savedPayload = payload; mockState.instructions = payload.instructions; mockState.extraFolders = payload.extraFolders || [];
-      return { ok: true, dirPath: payload.dirPath, ...mockState, hasOtherAgentsMd: false, lastModifiedMs: Date.now() };
-    }
-    if (action === 'project.task.save') {
-      savedScheduledPayload = payload;
-      const t = { ...payload.task, id: 'ac-daily-briefing-1', sidecarId: payload.task.frequency !== 'manual' ? 'ac-daily-briefing-1' : '', syncedSidecar: payload.task.frequency !== 'manual' };
-      mockState.scheduledTasks = [t];
-      return { ok: true, dirPath: payload.dirPath, ...mockState, hasOtherAgentsMd: false, lastModifiedMs: Date.now() };
-    }
-    return { ok: false };
-  };
+  hdr.__reactFiber$p = fiberNode; sb.__reactFiber$p = fiberNode;
   h.window.__t.syncStepStream(); await settle(h); const autoBtn = h.find('[data-testid="automations-button"]');
   const skillsLink = h.find('a[href="/customizations"]'); const projBtn = h.byId('ag-claude-projects-nav-btn');
   assert.ok(projBtn, 'Projects nav button mounted');
@@ -559,64 +524,35 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
   assert.deepEqual(rows.map(r => r.getAttribute('data-ag-recent-id')), ['c-101', 'c-102'], 'sorted newest-first across projects');
   assert.match(rows[0].getAttribute('title') || '', /Project: Quotation/, 'row tooltip exposes owning project name');
   projBtn.click(); await h.microtasks(); const view = h.byId('ag-claude-projects-view');
-  assert.equal(view.getAttribute('data-open'), 'true'); const cards = [...view.querySelectorAll('.ag-proj-card')];
-  assert.equal(cards.length, 3, 'renders the 2 local projects plus CLI Project'); assert.match(cards[0].textContent, /Quotation/);
-  assert.ok(cards.some(c => /CLI Project/.test(c.textContent)), 'CLI Project included in Projects workspace'); cards[0].click();
-  await h.microtasks(); assert.equal(view.querySelector('.ag-pd-crumb-cur').textContent.trim(), 'Quotation');
-  assert.ok(view.querySelector('.ag-pd-single'), 'single-column Project Detail shell rendered');
-  assert.equal(view.querySelector('.ag-pd-sidecard'), null, 'retired right rail omitted');
-  assert.ok(view.querySelector('#ag-pd-composer-input'), 'project quick-start composer rendered');
-  const chatRows = [...view.querySelectorAll('.ag-pd-chat-row')];
-  assert.equal(chatRows.length, 1, 'lists only conversations belonging to Quotation');
-  assert.match(chatRows[0].textContent, /Switchgear BOM pricing/); view.querySelector('[data-ag-pd-open-files]').click();
-  assert.match(h.byId('ag-claude-project-modal')?.textContent || '', /price\.md/); h.find('[data-ag-pm-close]').click();
-  const settings = h.window.__agyStudio.settings, openDrawer = settings.openDrawer; settings.openDrawer = undefined;
-  view.querySelector('[data-ag-pd-open-guidelines]').click(); await h.microtasks(); const modal = h.byId('ag-claude-project-modal');
-  assert.ok(modal, 'instructions editor modal opened'); const ta = modal.querySelector('#ag-pm-instructions');
-  ta.value = 'Always output prices in CNY with tax breakdown.'; ta.dispatchEvent(new h.window.Event('input', { bubbles: true }));
-  modal.querySelector('[data-ag-pm-save]').click(); await h.microtasks();
-  assert.ok(savedPayload && savedPayload.instructions === 'Always output prices in CNY with tax breakdown.');
-  assert.equal(h.byId('ag-claude-project-modal'), null, 'modal closes cleanly after save'); const openedTabs = [];
-  settings.openDrawer = tab => (openedTabs.push(tab), true); view.querySelector('[data-ag-pd-open-guidelines]').click();
-  assert.deepEqual(openedTabs, ['working-guidelines']); settings.openDrawer = openDrawer;
-  view.querySelector('[data-ag-pd-folder-toggle]').click(); const folderMenu = view.querySelector('[data-ag-pd-folder-menu]');
-  assert.ok(folderMenu, 'folder picker dropdown opened'); folderMenu.querySelector('[data-ag-pd-add-folder]').click();
-  await h.microtasks(); await h.microtasks();
-  assert.equal(savedPayload.extraFolders.length, 1, 'extra folder persisted via saveContext');
-  assert.equal(savedPayload.extraFolders[0].absPath, '/Volumes/GM7/CivilLaw/Guide');
-  assert.match(view.querySelector('[data-ag-pd-folder-toggle]').textContent, /Guide/, 'active folder trigger reflects newly added folder');
-  view.querySelector('[data-ag-pd-open-tasks]').click(); const schedAddBtn = h.find('[data-ag-pd-add-sched]');
-  assert.ok(schedAddBtn, 'New task button mounted in Tasks modal'); schedAddBtn.click(); await h.microtasks();
-  const schedModal = h.byId('ag-claude-project-modal');
-  assert.ok(schedModal && schedModal.querySelector('[data-ag-sched-save]').disabled === true);
-  const setVal = (sel, val, ev = 'input') => { const el = schedModal.querySelector(sel); el.value = val; el.dispatchEvent(new h.window.Event(ev, { bubbles: true })); };
-  setVal('#ag-sched-name', 'daily-briefing'); setVal('#ag-sched-desc', 'Summarize quote updates');
-  setVal('#ag-sched-instructions', 'Check latest BOM prices and produce daily report.'); setVal('#ag-sched-freq', 'daily', 'change');
-  await h.microtasks(); const saveSchedBtn = h.byId('ag-claude-project-modal').querySelector('[data-ag-sched-save]');
-  assert.equal(saveSchedBtn.disabled, false, 'Save enabled once required fields are filled'); saveSchedBtn.click();
-  await h.microtasks(); await h.microtasks();
-  assert.ok(savedScheduledPayload && savedScheduledPayload.task.name === 'daily-briefing' && savedScheduledPayload.task.frequency === 'daily');
-  assert.equal(h.byId('ag-claude-project-modal'), null, 'scheduled modal closes cleanly after save');
-  view.querySelector('[data-ag-pd-open-tasks]').click();
-  assert.match(h.find('[data-ag-pd-sched-sec]').textContent, /daily-briefing/, 'saved scheduled task rendered in Tasks modal');
-  assert.ok(h.find('[data-ag-pd-run-sched]'), 'Run now button rendered for scheduled task'); h.find('[data-ag-pm-close]').click();
-  const compInput = view.querySelector('#ag-pd-composer-input'); const pdModelBtn = view.querySelector('#ag-pd-model-btn');
-  assert.ok(pdModelBtn, 'interactive model selector button rendered in project composer');
-  assert.match(pdModelBtn.textContent, /Gemini 4 Neon/, 'model label resolves from Redux even without a native model-selector-trigger in DOM');
-  assert.match(pdModelBtn.textContent, /Extra/, 'effort label resolves from Redux default model'); pdModelBtn.click();
-  const modelPop = h.byId('ag-pd-model-menu');
-  assert.equal(modelPop && modelPop.getAttribute('data-open'), 'true', 'clicking project model button opens lightweight Project Detail model menu purely via Redux fallback');
-  modelPop.querySelector('[data-ag-pd-model-family="Gemini 4 Argon"]').click();
-  assert.ok(dispatched.some(a => a && a.type === 'modelSelection/modelPicked' && a.payload && a.payload.model === 1417), 'selecting a model from project composer dispatches modelSelection/modelPicked');
-  assert.ok(view.querySelector('[data-ag-pd-composer-add]'), 'composer + add-file button rendered');
-  compInput.value = 'Draft quotation summary'; compInput.dispatchEvent(new h.window.Event('input', { bubbles: true }));
-  view.querySelector('[data-ag-pd-send]').click(); await h.microtasks();
+  assert.equal(view.dataset.open, 'true');
+  assert.equal(view.dataset.agProjView, 'queue');
+  assert.deepEqual(Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId), ['c-101', 'c-102']);
+  const search = view.querySelector('input[type="search"]');
+  search.value = 'contract';
+  search.dispatchEvent(new h.window.Event('input'));
+  assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, 1);
+  assert.equal(view.querySelector('[data-ag-chat-id]').dataset.agChatId, 'c-102');
+  search.value = '';
+  search.dispatchEvent(new h.window.Event('input'));
+  view.querySelector('[data-view="machines"]').click();
+  assert.equal(view.dataset.agProjView, 'machines');
+  assert.equal(view.querySelectorAll('[data-machine-id="local"] [data-ag-proj-id]').length, 3);
+  assert.match(view.querySelector('[data-ag-proj-id="default-cli-project"]').textContent, /CLI Project/);
+  const quotation = view.querySelector('[data-ag-proj-id="p-1"]');
+  assert.match(quotation.textContent, /Quotation/);
+  assert.equal(quotation.querySelectorAll('[data-ag-chat-id]').length, 1);
+  assert.equal(quotation.querySelector('[data-ag-chat-id]').dataset.agChatId, 'c-101');
+  quotation.querySelector('[data-ag-proj-new-chat]').click();
+  assert.equal(view.dataset.open, 'false');
+  assert.equal(h.byId('ag-claude-projects-view'), null);
   assert.ok(dispatched.some(a => a && a.type === 'newConvoResourceSelector/setLastSelectedProject' && a.payload === 'p-1'), 'dispatches setLastSelectedProject(p-1)');
   assert.ok(dispatched.some(a => a && a.type === 'newConvoResourceSelector/setMagicWorkspaceSelected' && a.payload === false), 'dispatches setMagicWorkspaceSelected(false)');
   assert.ok(navigated.some(n => n && n.to === '/' && n.search && n.search.project === 'p-1'), 'navigates to / with search.project = p-1 so the new conversation belongs to the project');
-  projBtn.click(); await h.microtasks(); view.querySelectorAll('.ag-proj-card')[0].click(); await h.microtasks();
-  view.querySelector('.ag-pd-chat-row').click();
-  assert.equal(view.getAttribute('data-open'), 'false', 'Projects overlay closes when opening a chat');
+  projBtn.click();
+  const reopened = h.byId('ag-claude-projects-view');
+  assert.equal(reopened.dataset.agProjView, 'queue');
+  reopened.querySelector('[data-ag-chat-id="c-101"]').click();
+  assert.equal(reopened.dataset.open, 'false', 'Projects overlay closes when opening a chat');
   assert.ok(navigated.some(n => JSON.stringify(n).includes('c-101')), 'navigated directly to project conversation c-101'); h.dispose();
   assert.equal(h.byId('ag-claude-projects-nav-btn'), null, 'nav button removed on dispose');
   assert.equal(h.byId('ag-claude-projects-view'), null, 'projects view removed on dispose'); h.close();
@@ -667,8 +603,16 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   assert.ok(menu, 'more menu opened'); const projItem = menu.querySelector('[data-ag-rm-act="open-project"]');
   assert.ok(projItem, 'menu exposes owning project entry'); assert.match(projItem.textContent, /前端工程重构/); projItem.click();
   await h.microtasks(); const view = h.byId('ag-claude-projects-view');
-  assert.ok(view && view.getAttribute('data-open') === 'true', 'clicking project entry opens project detail view');
-  assert.match(view.querySelector('.ag-pd-crumb-cur').textContent, /前端工程重构/);
+  assert.ok(view && view.getAttribute('data-open') === 'true', 'clicking project entry opens the Command Center');
+  assert.equal(view.dataset.agProjView, 'machines');
+  const project = () => view.querySelector('[data-ag-proj-id="p-web"]');
+  assert.match(project().querySelector('.ag-proj-toggle').textContent, /前端工程重构/);
+  project().querySelector('.ag-proj-more').click();
+  assert.equal(project().querySelectorAll('[data-ag-chat-id]').length, 5);
+  project().querySelector('.ag-proj-toggle').click();
+  assert.equal(project().querySelectorAll('[data-ag-chat-id]').length, 0);
+  project().querySelector('.ag-proj-toggle').click();
+  assert.equal(project().querySelectorAll('[data-ag-chat-id]').length, 4);
   rows[0].querySelector('[data-ag-recent-menu="c-1"]').click(); h.find('#ag-recent-row-menu [data-ag-rm-act="rename"]').click();
   await settle(h); const renameInput = sec.querySelector('[data-ag-recent-rename-input="c-1"]');
   assert.ok(renameInput, 'inline rename input mounted'); renameInput.value = 'Renamed Web Chat';
@@ -744,9 +688,10 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   assert.equal(h.byId('ag-cust-agent-actions'), null); h.close();
 });
 
-test('project <-> conversation relationship: sidebar project pills, filter chips, stream/grouped dual-view, and active conversation topbar breadcrumb', async () => {
+test('project <-> conversation relationship: machine switching, pending badge, single-click close and active conversation topbar breadcrumb', async () => {
   const html = ` <div class="bg-sidebar"> <div class="flex flex-col gap-1.5"> <a data-testid="new-conversation-button" href="/">New chat</a>
     <button data-testid="automations-button" class="agy-button">Automations</button> <a href="/customizations" class="agy-button">Skills &amp; Customizations</a> </div>
+    <button data-testid="customize-sidebar-button"></button>
     <div class="sb-grand flex-1 min-h-0 overflow-y-auto flex flex-col"> <div class="sb-parent w-full relative flex-1"> <div data-testid="conversation-list-sidebar">
     <div class="w-full relative" style="height: 160px;">
     <div data-index="0" style="position: absolute; transform: translateY(0px);"><div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div></div>
@@ -758,6 +703,12 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
     <div data-testid="titlebar-service-announcement-slot" class="flex-1 min-w-0"></div> <div data-testid="pane-titlebar-toolbar" class="flex items-center"></div> </div>
     <div id="antigravity.agentSidePanelInputBox"><textarea></textarea></div> </div> `;
   const h = mount(html); h.window.history.pushState(null, '', '/c/aaaa1111-2222-3333-4444-555555555555');
+  h.window.TextEncoder = TextEncoder;
+  const toggles = [];
+  h.find('[data-testid="customize-sidebar-button"]').__reactFiber$env = {
+    memoizedProps: { locations: [{ id: 'local' }, { id: 'rc~work', label: 'Work PC' }],
+      filterBy: ['env:local'], toggleFilter: key => toggles.push(key) },
+  };
   const nowSec = Math.floor(Date.now() / 1000);
   const storeState = {
     sidebarProjects: { projects: [
@@ -765,6 +716,7 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
     ] },
     trajectorySummaries: {
       summaries: {
+        'rc~work~11111111-2222-3333-4444-555555555555': { summary: 'Remote approval', waitingSteps: [{}] },
         'aaaa1111-2222-3333-4444-555555555555': { annotations: { title: 'Greeting And Casual Conversation' }, lastModifiedTime: { seconds: nowSec - 30 }, trajectoryMetadata: { projectId: 'proj-maga' }, status: 1 },
         'bbbb1111-2222-3333-4444-555555555555': {
           annotations: { title: 'Workspace Folder Matched Chat' }, lastModifiedTime: { seconds: nowSec - 90 },
@@ -807,6 +759,9 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
   };
   h.window.__t.syncStepStream(); await settle(h); await h.microtasks();
   assert.equal(h.byId('ag-claude-recent-section'), null, 'preserves native Projects/Conversations sidebar split by default');
+  assert.equal(h.find('#ag-claude-projects-nav-btn .ag-proj-nav-badge').textContent, '1');
+  h.find('#ag-sb-env-bar [data-env="env:rc~work"]').click();
+  assert.deepEqual(toggles, ['env:local', 'env:rc~work']);
   const topbar = h.byId('agy-conv-project-bar'); assert.ok(topbar, 'mounts #agy-conv-project-bar for project-owned conversation');
   assert.equal(topbar.parentElement.id, 'native-tb-left', 'attaches inside native titlebar left slot');
   assert.equal(topbar.parentElement.firstElementChild, topbar, 'mounts before native conversation title breadcrumb');
@@ -824,11 +779,14 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
   h.doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(h.byId('agy-conv-project-menu'), null, 'Escape closes switcher dropdown');
   topbar.querySelector('[data-ag-cpb-act="open-project"]').click(); await settle(h); const pdView = h.byId('ag-claude-projects-view');
-  assert.equal(pdView?.getAttribute('data-open'), 'true', 'clicking project capsule opens Project Cockpit');
-  assert.equal(h.byId('agy-conv-project-bar'), null, 'hides conversation topbar while Projects Cockpit overlay is open');
-  h.byId('ag-claude-projects-nav-btn').click(); h.byId('ag-claude-projects-nav-btn').click(); await settle(h);
-  assert.equal(pdView?.getAttribute('data-open'), 'false', 'closing Projects Cockpit returns to conversation');
-  assert.ok(h.byId('agy-conv-project-bar'), 'conversation topbar restores when closing Projects Cockpit');
+  assert.equal(pdView?.getAttribute('data-open'), 'true', 'clicking project capsule opens Command Center');
+  assert.equal(h.byId('agy-conv-project-bar'), null, 'hides conversation topbar while Command Center overlay is open');
+  assert.equal(pdView.dataset.agProjView, 'machines');
+  assert.ok(pdView.querySelector('[data-machine-id="local"] [data-ag-proj-id="proj-maga"]'));
+  h.byId('ag-claude-projects-nav-btn').click(); await settle(h);
+  assert.equal(h.byId('ag-claude-projects-view'), null);
+  assert.equal(pdView?.getAttribute('data-open'), 'false', 'closing Command Center returns to conversation');
+  assert.ok(h.byId('agy-conv-project-bar'), 'conversation topbar restores when closing Command Center');
   h.find('#agy-conv-project-bar [data-ag-cpb-act="new-chat"]').click(); h.window.__t.syncStepStream(); await settle(h);
   assert.ok(dispatched.some(a => a.type === 'newConvoResourceSelector/setLastSelectedProject' && a.payload === 'proj-maga'), 'sets lastSelectedProject in Redux when starting new chat from topbar');
   const draftBar = h.byId('agy-conv-project-bar');

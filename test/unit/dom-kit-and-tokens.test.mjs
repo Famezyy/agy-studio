@@ -9,7 +9,6 @@ import { buildStudioBundle, stripCssComments, STYLE_FILES } from '../../studio/b
 import { SVG_NS, clear, createDomKit, domSignature, fragment, h, setLeafText, svgEl, text } from '../../studio/shared/dom-kit.mjs';
 import { buildChevronSvg, buildRefreshIconSvg, buildUsageBody, createSharedUsageTooltip } from '../../desktop/modules/usage-card-core.mjs';
 import { createOverviewUsageRuntime } from '../../desktop/modules/overview-usage.mjs';
-import { createProjectUsageRuntime } from '../../desktop/modules/project-usage.mjs';
 import { buildSubagentMenu, renderMainSubagentPill, renderSubCtxPill, renderSubModelPill, renderSubSpeedPill, renderSubTaskPill, renderSubagentMenu } from '../../desktop/modules/subagent/pills.mjs';
 import { createStudioSettingsRuntime } from '../../desktop/modules/studio-settings.mjs';
 import { REVIEW_MODELS } from '../../desktop/modules/settings/ui-primitives.mjs';
@@ -33,7 +32,7 @@ test('00-tokens.css defines canonical --agy-{category}-{name} tokens and strictl
   for (const prefix of ['--agy-color-', '--agy-space-', '--agy-radius-', '--agy-font-', '--agy-shadow-', '--agy-motion-', '--agy-z-']) { assert.ok(tokensCss.includes(prefix), `Missing token category ${prefix} in 00-tokens.css`); }
   const zMap = new Map(Array.from(tokensCss.matchAll(/(--agy-z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/g), ([, key, value]) => [key, Number(value)]));
   const layers = {
-    'projects-pickers-tasks': [20, 65], 'projects-detail-composer': [30, 60], 'projects-grid-modal': [42, 2147483640],
+    'projects-grid-modal': [42, 2147483640, 2147483640],
     'studio-settings': [99992], 'codex-live-capsule': [9500], 'quota-popover': [9999], 'topbar-worktree': [99999, 2147482600],
     'sidebar-recents-settings': [2147483640], 'footer-capsules': [2147483646],
     'overview-usage': [2147483647], 'user/custom': [9500], 'core/base': [2147483647]
@@ -136,12 +135,10 @@ test('dom-kit.mjs: isomorphic createDomKit, CSSOM styles, ARIA booleans, event l
   } finally { dom.window.close(); }
 });
 
-test('Pure-DOM Usage Core, Overview Usage & Project Usage cards + shared tooltip parity and XSS safety', async t => {
+test('Pure-DOM Usage Core & Overview Usage cards + shared tooltip parity and XSS safety', async t => {
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="en"><body>
     <div data-testid="overview-panel"><div id="ag-claude-ov-sections"><section data-ov-card="quota"></section></div></div>
-    <section id="ag-claude-projects-view" data-open="true"> <div class="ag-pd-hero"><span id="agy-pd-hero-usage" hidden></span></div>
-    <aside class="ag-pd-right"><div id="agy-pd-usage-slot" data-ag-pd-proj-id="p1" data-ag-pd-chat-ids="c1"></div></aside>
-    <div class="ag-pd-chat-row"><span data-ag-pd-chat-usage="c1" hidden></span></div> </section> </body></html>`, { url: 'http://127.0.0.1/' });
+ </body></html>`, { url: 'http://127.0.0.1/' });
   const today = (() => {
     const d = new Date(); const p2 = n => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
@@ -174,15 +171,11 @@ test('Pure-DOM Usage Core, Overview Usage & Project Usage cards + shared tooltip
   dom.window.__agProjectCall = async () => usagePayload;
   const studioPrefs = { get: () => ({ overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day' }), subscribe: () => () => {} };
   const ovRt = createOverviewUsageRuntime({ motionThemes: () => ({ dotColorFor: () => '#388bfd' }), studioPrefs });
-  const pdRt = createProjectUsageRuntime({ motionThemes: () => ({ dotColorFor: () => '#388bfd' }), studioPrefs });
-  ovRt.sync(); pdRt.sync(); await new Promise(r => setTimeout(r, 25));
+  ovRt.sync(); await new Promise(r => setTimeout(r, 25));
   const ovCard = doc.getElementById('agy-ov-usage-card');
-  const pdCard = doc.getElementById('agy-pd-usage-card');
   assert.ok(ovCard?.querySelector('.agy-usage-chart'));
-  assert.ok(pdCard?.querySelector('.agy-usage-chart'));
   assert.equal(ovCard.querySelector('script'), null);
-  assert.equal(pdCard.querySelector('script'), null);
-  ovRt.dispose(); pdRt.dispose();
+  ovRt.dispose();
 });
 
 test('Pure-DOM Subagent Pills & Menu render SVG icons, counters & XSS-safe names', async t => {

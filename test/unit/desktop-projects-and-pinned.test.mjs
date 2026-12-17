@@ -4,108 +4,90 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { waitFor } from '../helpers/wait.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function desktop(html, options) { const dom = new JSDOM(html, options); return { window: dom.window, doc: dom.window.document }; }
 const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
 
-test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on folder menu open, saves instructions safely while loading, and links new folder in Scheduled modal', async () => {
-  const { window, doc } = desktop(`<!doctype html><body> <aside class="bg-sidebar"> <div data-testid="project-header"></div>
-    <button data-testid="automations-button">Automations</button> </aside> <main><div id="antigravity.agentSidePanelInputBox"></div></main> </body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
-  const fakeStore = {
-    getState: () => ({
-      sidebarProjects: { projects: [{ id: 'proj-1', name: 'Alpha Case', folderUris: ['file:///tmp/alpha-case'] }] },
-      trajectorySummaries: { summaries: {}, indexes: { byProject: {} } }
-    }),
-    subscribe: () => () => {}, dispatch: () => {}
+test('Command Center triage and machine collapse restore the compact project list', () => {
+  const { window, doc } = desktop('<button data-testid="automations-button"></button><div data-testid="conversation-list-sidebar"></div>',
+    { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
+  const summaries = {
+    pending: { waitingSteps: [{}] }, running: { status: 2 }, unread: { annotations: { markedAsUnread: true } },
+    idle: { summary: 'Idle' }, pinned: { annotations: { pinned: true } },
   };
-  const headerEl = doc.querySelector('[data-testid="project-header"]');
-  headerEl.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: { store: fakeStore }, next: null } }, return: null };
-  const rpcCalls = []; let resolveSlowRead = null;
-  window.__agProjectCall = (action, payload) => {
-    rpcCalls.push({ action, payload: JSON.parse(JSON.stringify(payload || {})) });
-    if (action === 'project.context.list') {
-      return new Promise(r => {
-        resolveSlowRead = () => r({
-          ok: true,
-          contexts: {
-            '/tmp/alpha-case': {
-              ok: true, dirPath: '/tmp/alpha-case', instructions: 'Old',
-              files: [{ name: 'contract.pdf', relPath: '.anti-claude/files/contract.pdf', managedCopy: true }],
-              extraFolders: [{ name: 'shared', absPath: '/tmp/shared' }], scheduledTasks: []
-            }
-          }
-        });
-      });
-    }
-    if (action === 'project.context.read') {
-      return new Promise(r => setTimeout(() => r({
-        ok: true, dirPath: '/tmp/alpha-case', instructions: 'Old',
-        files: [{ name: 'contract.pdf', relPath: '.anti-claude/files/contract.pdf', managedCopy: true }],
-        extraFolders: [{ name: 'shared', absPath: '/tmp/shared' }], scheduledTasks: []
-      }), 80));
-    }
-    if (action === 'host.folder.pick') {
-      return Promise.resolve({ ok: true, canceled: false, folderPath: '/tmp/newly-linked', name: 'newly-linked' });
-    }
-    if (action === 'project.context.save') {
-      return Promise.resolve({
-        ok: true, dirPath: payload.dirPath, instructions: payload.instructions ?? 'Old',
-        files: [{ name: 'contract.pdf', relPath: '.anti-claude/files/contract.pdf', managedCopy: true }],
-        extraFolders: payload.extraFolders || [{ name: 'shared', absPath: '/tmp/shared' }], scheduledTasks: []
-      });
-    }
-    return Promise.resolve({ ok: true });
+  const state = {
+    sidebarProjects: { projects: [{ id: 'demo', name: 'Demo' }] },
+    trajectorySummaries: { summaries, indexes: { byProject: { demo: Object.keys(summaries) } } },
   };
-  window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
-  window.eval(customJsSrc);
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').__reactFiber$sb = {
+    memoizedProps: { sidebarStore: { getState: () => state } },
+  };
+  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup() {} };
   try {
+    window.eval(customJsSrc);
     doc.getElementById('ag-claude-projects-nav-btn').click();
-    doc.querySelector('.ag-proj-card').click();
-    const settings = window.__agyStudio.settings, openDrawer = settings.openDrawer;
-    settings.openDrawer = undefined;
-    doc.querySelector('[data-ag-pd-open-guidelines]').click();
-    const instBox = doc.getElementById('ag-pm-instructions');
-    instBox.value = 'New instructions while loading';
-    instBox.dispatchEvent(new window.Event('input', { bubbles: true }));
-    doc.querySelector('[data-ag-pm-save]').click(); await delay(20);
-    const instSaveCall = rpcCalls.find(c => c.action === 'project.context.save');
-    assert.ok(instSaveCall, 'saveContext called');
-    assert.equal(instSaveCall.payload.instructions, 'New instructions while loading');
-    assert.equal(instSaveCall.payload.files, undefined, 'instructions modal never submits empty files: []');
-    assert.equal(instSaveCall.payload.extraFolders, undefined, 'instructions modal never submits empty extraFolders: []');
-    if (resolveSlowRead) resolveSlowRead();
-    await delay(20);
-    const openedGuidelines = [];
-    settings.openDrawer = tab => { openedGuidelines.push(tab); return true; };
-    doc.querySelector('[data-ag-pd-open-guidelines]').click();
-    assert.deepEqual(openedGuidelines, ['working-guidelines'], 'Working guidelines trigger opens Studio Settings drawer');
-    settings.openDrawer = openDrawer;
-    const comp = doc.getElementById('ag-pd-composer-input');
-    comp.value = 'Draft message that must not disappear';
-    comp.dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.equal(doc.querySelector('[data-ag-pd-send]').disabled, false);
-    doc.querySelector('[data-ag-pd-folder-toggle]').click();
-    const compAfterMenu = doc.getElementById('ag-pd-composer-input');
-    assert.equal(compAfterMenu.value, 'Draft message that must not disappear', 'unsent compose draft preserved when opening folder menu');
-    assert.equal(doc.querySelector('[data-ag-pd-send]').disabled, false);
-    doc.querySelector('[data-ag-pd-open-tasks]').click();
-    doc.querySelector('[data-ag-pd-add-sched]').click();
-    const folderSel = doc.getElementById('ag-sched-folder');
-    folderSel.value = '__add_folder__';
-    folderSel.dispatchEvent(new window.Event('change', { bubbles: true }));
-    await delay(120);
-    const updatedFolderSel = doc.getElementById('ag-sched-folder');
-    assert.equal(updatedFolderSel.value, '/tmp/newly-linked', 'newly picked folder added and selected in scheduled modal');
-    assert.equal(doc.querySelector('.ag-pm-error'), null, 'no mutator error displayed');
+    const view = doc.getElementById('ag-claude-projects-view');
+    const chats = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
+    assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned', 'idle']);
+    for (const [key, id] of [['waiting', 'pending'], ['running', 'running'], ['unread', 'unread']]) {
+      view.querySelector('[data-filter="' + key + '"]').click();
+      assert.deepEqual(chats(), [id]);
+    }
+    view.querySelector('[data-filter="all"]').click();
+    view.querySelector('[data-view="machines"]').click();
+    const machine = () => view.querySelector('[data-machine-id="local"] > .ag-proj-head .ag-proj-toggle');
+    assert.equal(chats().length, 4);
+    view.querySelector('.ag-proj-more').click();
+    assert.equal(chats().length, 5);
+    machine().click();
+    assert.equal(chats().length, 0);
+    machine().click();
+    assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned']);
+    assert.equal(view.querySelector('.ag-proj-more').getAttribute('aria-expanded'), 'false');
+  } finally { window.__agyStudio?.dispose(); window.close(); }
+});
+
+test('environment pills replace only native machine filters for Array, Set and object controls', async () => {
+  const { OWN_HOST_IDS } = await import('../../desktop/core/dom.mjs');
+  assert.ok(OWN_HOST_IDS.has('ag-sb-env-bar'));
+  const { window, doc } = desktop('<aside class="bg-sidebar"><button data-testid="customize-sidebar-button"></button>' +
+    '<div data-testid="conversation-list-sidebar"></div></aside>',
+    { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
+  window.TextEncoder = TextEncoder;
+  const calls = [];
+  const controls = {
+    locations: [{ id: 'local' }, { id: 'rc~dev', label: 'Laptop' }],
+    filterBy: ['pinned', 'env:local'],
+    toggleFilter(key) { calls.push(key); },
+  };
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = { memoizedProps: controls };
+  window.ctx = { modules: { claudeUxProjects: true }, onCleanup() {} };
+  try {
+    window.eval(customJsSrc);
+    const bar = doc.getElementById('ag-sb-env-bar');
+    assert.equal(bar.dataset.magaOwn, '1');
+    assert.equal(bar.querySelectorAll('button').length, 3);
+    const click = key => bar.querySelector('[data-env="' + key + '"]').click();
+    click('env:rc~dev');
+    assert.deepEqual(calls.splice(0), ['env:local', 'env:rc~dev']);
+    controls.filterBy = new Set(['pinned', 'env:rc~dev']);
+    click('env:local');
+    assert.deepEqual(calls.splice(0), ['env:rc~dev', 'env:local']);
+    controls.filterBy = { pinned: true, 'env:local': true, 'env:rc~dev': false };
+    click('');
+    assert.deepEqual(calls, ['env:local']);
+    window.__agyStudio.dispose();
+    assert.equal(bar.isConnected, false);
   } finally { window.close(); }
 });
 
-test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popover, keeps Projects view open on Escape, enters created project, and falls back to Redux when sidebar button is virtualized out', async () => {
+test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popover, keeps Projects view open on Escape, shows created project by machine, and falls back to Redux when sidebar button is virtualized out', async () => {
   const { window, doc } = desktop(`<!doctype html><body> <aside class="bg-sidebar"> <div data-testid="project-header"></div>
     <button data-testid="automations-button">Automations</button>
+    <div data-testid="conversation-list-sidebar"></div>
     <button data-testid="sidebar-add-project-button" data-base-ui-click-trigger="" aria-haspopup="dialog"></button> </aside>
     <main><div id="antigravity.agentSidePanelInputBox"></div></main> </body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const listeners = new Set(); const dispatched = [];
@@ -124,6 +106,7 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
   };
   const headerEl = doc.querySelector('[data-testid="project-header"]');
   headerEl.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: { store: fakeStore }, next: null } }, return: null };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').__reactFiber$store = headerEl.__reactFiber$test;
   let sidebarPopoverClicked = 0; let newProjEntryCalled = 0; let sshEntryCalled = 0;
   const addBtn = doc.querySelector('[data-testid="sidebar-add-project-button"]');
   addBtn.addEventListener('click', () => { sidebarPopoverClicked += 1; });
@@ -169,25 +152,29 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
     state.sidebarProjects.projects.push({ id: 'proj-brand-new', name: 'Brand New Case', folderUris: ['file:///tmp/brand-new-case'] });
     notify();
     assert.equal(view.getAttribute('data-open'), 'true');
-    assert.equal(view.querySelector('.ag-pd-crumb-cur')?.textContent?.trim(), 'Brand New Case', 'automatically navigated into the newly created project detail workspace');
-    view.querySelector('[data-ag-pd-back]').click(); addBtn.remove();
+    view.querySelector('[data-view="machines"]').click();
+    await waitFor(() => view.querySelector('[data-ag-proj-id="proj-brand-new"]'));
+    assert.match(view.querySelector('[data-ag-proj-id="proj-brand-new"]').textContent, /Brand New Case/);
+    addBtn.remove();
     dispatched.length = 0; view.querySelector('[data-ag-proj-new]').click();
     assert.deepEqual(dispatched.map(a => a.type), ['newProject/reset', 'newProject/setStep', 'newProject/setIsOpen'], 'dispatches native newProject Redux actions when sidebar button is virtualized out of DOM');
     assert.equal(state.newProject.isOpen, true);
   } finally { window.close(); }
 });
 
-test('[Projects Context Menu & Topbar] right-click / more menu renames & deletes projects (including folderless Skip projects), and collapsed sidebar applies safe topbar inset', async () => {
+test('[Projects Menu & Topbar] local projects support rename and confirmed deletion, remote projects stay read-only, and collapsed sidebar applies safe topbar inset', async () => {
   const { window, doc } = desktop(`<!doctype html><body> <div id="root"> <div class="app-shell"> <aside class="bg-sidebar"> <div data-testid="project-header"></div>
     <button data-testid="automations-button">Automations</button> </aside> <main><div id="antigravity.agentSidePanelInputBox"></div></main> </div>
     </div> </body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1/?project=proj-folderless', pretendToBeVisual: true });
   const state = {
     sidebarProjects: { projects: [
       { id: 'proj-uikit', name: '前端组件库', folderUris: ['file:///tmp/ui-kit'] }, { id: 'proj-folderless', name: '1', folderUris: [] },
+      { id: 'rc~dev~proj-uikit', name: 'Remote', folderUris: ['file:///tmp/ui-kit'] },
       { id: 'default-cli-project', name: 'CLI Project', folderUris: [] }
     ] },
     trajectorySummaries: { summaries: {}, indexes: { byProject: {} } }
   };
+  window.TextEncoder = TextEncoder;
   const deletedIds = []; const updatedProjects = [];
   const rawRecords = new Map([
     ['proj-uikit', { $typeName: 'exa.project_pb.Project', id: 'proj-uikit', name: '前端组件库' }],
@@ -229,14 +216,15 @@ test('[Projects Context Menu & Topbar] right-click / more menu renames & deletes
     const view = doc.getElementById('ag-claude-projects-view');
     assert.equal(view.getAttribute('data-sidebar-collapsed'), 'true');
     assert.equal(view.style.getPropertyValue('--ag-proj-topbar-pl'), '224px');
-    const cards = [...view.querySelectorAll('.ag-proj-card')];
-    assert.equal(cards.length, 3);
-    const cliCard = cards.find(c => c.getAttribute('data-ag-proj-id') === 'default-cli-project');
-    assert.equal(cliCard.querySelector('[data-ag-proj-menu]'), null, 'builtin CLI Project hides destructive menu');
-    const uikitCard = cards.find(c => c.getAttribute('data-ag-proj-id') === 'proj-uikit');
-    uikitCard.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 220 }));
+    view.querySelector('[data-view="machines"]').click();
+    assert.equal(view.querySelectorAll('[data-ag-proj-id]').length, 4);
+    assert.equal(view.querySelector('[data-ag-proj-menu="default-cli-project"]'), null);
+    const remote = view.querySelector('[data-ag-proj-id="rc~dev~proj-uikit"]');
+    assert.equal(remote.querySelector('[data-ag-proj-menu], [data-ag-proj-new-chat]'), null);
+    assert.equal(window.__agyStudio.startNewChatInProjectById('rc~dev~proj-uikit'), false);
+    view.querySelector('[data-ag-proj-menu="proj-uikit"]').click();
     const menu = doc.getElementById('ag-project-action-menu');
-    assert.ok(menu, 'right-click opened #ag-project-action-menu');
+    assert.ok(menu);
     menu.querySelector('[data-ag-pm-act="rename"]').click();
     assert.equal(doc.getElementById('ag-project-action-menu'), null, 'context menu closed on rename');
     const renameInput = doc.getElementById('ag-pm-rename-input');
@@ -247,221 +235,21 @@ test('[Projects Context Menu & Topbar] right-click / more menu renames & deletes
     assert.equal(updatedProjects.length, 1);
     assert.equal(updatedProjects[0].name, '前端组件库（v2）');
     assert.match(view.querySelector('[data-ag-proj-id="proj-uikit"]').textContent, /前端组件库（v2）/);
-    view.querySelector('[data-ag-proj-id="proj-folderless"]').click();
-    assert.equal(view.querySelector('.ag-pd-crumb-cur')?.textContent?.trim(), '1');
-    view.querySelector('[data-ag-pd-back]').click();
-    assert.ok(view.querySelector('.ag-proj-grid'), 'clicking breadcrumb root returns to Projects grid');
-    view.querySelector('[data-ag-proj-id="proj-folderless"]').click();
-    view.querySelector('[data-ag-pd-proj-menu]').click();
-    const detailMenu = doc.getElementById('ag-project-action-menu');
-    assert.ok(detailMenu, 'detail header ⋯ button opened #ag-project-action-menu');
-    detailMenu.querySelector('[data-ag-pm-act="delete"]').click();
-    assert.equal(detailMenu.querySelector('[data-ag-pm-act="delete"]').getAttribute('data-confirm'), '1', 'first click arms confirmation');
+    view.querySelector('[data-ag-proj-menu="proj-folderless"]').click();
+    const deleteMenu = doc.getElementById('ag-project-action-menu');
+    assert.ok(deleteMenu, 'folderless project ⋯ button opened #ag-project-action-menu');
+    deleteMenu.querySelector('[data-ag-pm-act="delete"]').click();
+    assert.equal(deleteMenu.querySelector('[data-ag-pm-act="delete"]').getAttribute('data-confirm'), '1', 'first click arms confirmation');
     assert.equal(deletedIds.length, 0, 'does not delete on first click');
-    detailMenu.querySelector('[data-ag-pm-act="delete"]').click(); await delay(20);
+    deleteMenu.querySelector('[data-ag-pm-act="delete"]').click(); await delay(20);
     assert.deepEqual(deletedIds, ['proj-folderless'], 'second click invokes projectManagementService.deleteProject');
-    assert.ok(view.querySelector('.ag-proj-grid'), 'deleting active project returns cleanly to Projects grid');
-    assert.equal(view.querySelector('[data-ag-proj-id="proj-folderless"]'), null, 'deleted project card removed immediately');
+    assert.equal(view.dataset.agProjView, 'machines');
+    assert.equal(view.querySelector('[data-ag-proj-id="proj-folderless"]'), null, 'deleted project removed immediately');
     assert.equal(mockRouter.state.location.search.project, undefined, 'active URL search.project cleared when deleted');
   } finally { window.close(); }
 });
 
-test('[Project @ Mentions] typing @ in Project Detail opens Browse & Plugins menu, drills into Conversations/Files, renders removable pills, and submits structured TextOrScopeItem chunks', async () => {
-  const { window, doc } = desktop(`<!doctype html><body> <div id="root"> <div class="app-shell"> <aside class="bg-sidebar"> <div data-testid="project-header"></div>
-    <button data-testid="automations-button">Automations</button> </aside> <main><div id="antigravity.agentSidePanelInputBox"></div></main> </div>
-    </div> </body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
-  const state = {
-    sidebarProjects: { projects: [{ id: 'proj-agy', name: '技术（Antigravity）', folderUris: ['file:///tmp/agy-tech'] }] },
-    trajectorySummaries: {
-      summaries: { 'conv-outside-1': { projectId: 'outside-of-project', summary: '讨论反重力 UI 改造方案', lastModifiedTime: { seconds: 1795152000 }, annotations: { title: '反重力界面改造' } } },
-      indexes: { byProject: {} }
-    }
-  };
-  const mockRpcSvc = {
-    getAllPlugins: async () => ({ plugins: [{
-      name: 'gdocs-plugin', displayName: 'Google Docs（协作版）', description: '云端文档同步插件', path: 'file:///Users/demo/.gemini/config/plugins/gdocs-plugin',
-      logo: '', skills: ['doc-sync']
-    }] }),
-    getAllRules: async () => [{ memoryId: 'user_global', memory: { case: 'textMemory', value: { content: 'Always sync progress.' } } }],
-    searchFiles: async ({ query, workspaceUri }) => ({
-      results: [{
-        $typeName: 'exa.codeium_common_pb.PathScopeItem', absoluteUri: `${workspaceUri}/notes.md`,
-        workspaceUrisToRelativePaths: { [workspaceUri]: 'notes.md' }, numFiles: 0
-      }].filter(r => !query || r.absoluteUri.includes(query))
-    })
-  };
-  const mockRouter = {
-    state: { location: { pathname: '/', search: { project: 'proj-agy' } } },
-    navigate: opts => { if (opts && opts.to) { mockRouter.state.location = { pathname: opts.to, search: opts.search || {} }; } }
-  };
-  const fakeStore = { getState: () => state, subscribe: () => () => {}, dispatch: () => {} };
-  const sidebarEl = doc.querySelector('.bg-sidebar');
-  sidebarEl.__reactFiber$test = {
-    memoizedProps: { sidebarStore: fakeStore, sidebarRouter: mockRouter },
-    dependencies: { firstContext: { memoizedValue: { store: fakeStore }, next: { memoizedValue: mockRpcSvc, next: null } } }, return: null
-  };
-  doc.querySelector('[data-testid="project-header"]').__reactFiber$test = sidebarEl.__reactFiber$test;
-  const submittedCalls = [];
-  const inputBoxEl = doc.getElementById('antigravity.agentSidePanelInputBox');
-  inputBoxEl.__reactFiber$test = { memoizedProps: { handleSubmit: (chunks, media, flag) => { submittedCalls.push({ chunks, media, flag }); } }, return: null };
-  window.__agProjectCall = async () => ({ ok: true, contexts: {}, instructions: '', files: [], extraFolders: [], scheduledTasks: [] });
-  window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
-  try {
-    doc.getElementById('ag-claude-projects-nav-btn').click();
-    const view = doc.getElementById('ag-claude-projects-view');
-    view.querySelector('[data-ag-proj-id="proj-agy"]').click(); await delay(10);
-    const comp = doc.getElementById('ag-pd-composer-input');
-    const pop = doc.getElementById('ag-pd-mention-popover');
-    comp.value = '@'; comp.setSelectionRange(1, 1);
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); await delay(30);
-    assert.equal(pop.getAttribute('data-open'), 'true', 'typing @ opens mention popover');
-    assert.match(pop.textContent, /项目文件/, 'shows Project files browse category');
-    assert.match(pop.textContent, /项目规则/, 'shows Rules browse category');
-    assert.match(pop.textContent, /历史对话/, 'shows Conversations browse category');
-    assert.match(pop.textContent, /Google Docs（协作版）/, 'shows installed plugins inline');
-    const convCatIdx = [...pop.querySelectorAll('.ag-pd-mention-row')].findIndex(r => /历史对话/.test(r.textContent));
-    assert.ok(convCatIdx >= 0);
-    pop.querySelector(`[data-ag-pd-m-idx="${convCatIdx}"]`).dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
-    assert.equal(comp.value, '@conversation:', 'selecting category inserts @conversation: prefix');
-    assert.match(pop.textContent, /反重力界面改造/, 'lists Outside of Project conversation');
-    comp.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    assert.equal(comp.value, '@[反重力界面改造] ', 'inserts bracketed mention token');
-    assert.equal(pop.getAttribute('data-open'), 'false', 'popover closes after leaf selection');
-    assert.equal(doc.querySelectorAll('.ag-pd-mention-pill').length, 1, 'renders removable mention pill above input');
-    comp.value = '结合 @[反重力界面改造] 更新 @files:notes';
-    comp.setSelectionRange(comp.value.length, comp.value.length);
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); await delay(30);
-    assert.equal(pop.getAttribute('data-open'), 'true');
-    assert.match(pop.textContent, /notes\.md/, 'searches project files via searchFiles');
-    comp.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-    assert.equal(comp.value, '结合 @[反重力界面改造] 更新 @[notes.md] ');
-    assert.equal(doc.querySelectorAll('.ag-pd-mention-pill').length, 2, 'renders 2 mention pills');
-    doc.querySelector('[data-ag-pd-send]').click();
-    await waitFor(() => submittedCalls.length >= 1, { label: 'Project @ mentions handleSubmit' });
-    assert.equal(submittedCalls.length, 1, 'native handleSubmit invoked');
-    const chunks = submittedCalls[0].chunks;
-    assert.deepEqual(Array.from(chunks, c => c.chunk.case), ['text', 'item', 'text', 'item'], 'interleaves text chunks and ContextScopeItem chunks accurately');
-    assert.equal(chunks[1].chunk.value.scopeItem.case, 'conversation');
-    assert.equal(chunks[1].chunk.value.scopeItem.value.id, 'conv-outside-1');
-    assert.equal(chunks[3].chunk.value.scopeItem.case, 'file');
-    assert.equal(chunks[3].chunk.value.scopeItem.value.absoluteUri, 'file:///tmp/agy-tech/notes.md');
-  } finally { window.close(); }
-});
-
-test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes.sidebar) appear in @ Conversations & Project chats, and Project composer supports pasting images', async () => {
-  const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div class="bg-sidebar"> <button data-testid="automations-button">Automations</button>
-    <div data-sidebar-section-drop-id="proj-agy"> <button data-testid="project-header" data-project-label="技术（Antigravity）">技术（Antigravity）</button>
-    </div> </div> <div id="antigravity.agentSidePanelInputBox"></div> </div> </body></html>`, { url: 'http://localhost:3310/', pretendToBeVisual: true, runScripts: 'outside-only' });
-  const state = {
-    sidebarProjects: {
-      projects: [
-        { id: 'proj-agy', name: '技术（Antigravity）', folderUris: ['file:///tmp/agy-tech'] },
-        { id: 'proj-empty', name: '移动端网关', folderUris: ['file:///Users/demo/Desktop/移动端网关'] },
-        { id: 'default-cli-project', name: 'CLI Project', folderUris: [] }
-      ]
-    },
-    trajectorySummaries: {
-      summaries: {
-        'conv-unpinned-outside': { projectId: 'outside-of-project', summary: '普通未置顶会话', lastModifiedTime: { seconds: 1795152000 }, annotations: { title: '反重力界面改造' } },
-        'conv-pinned-outside': {
-          projectId: 'outside-of-project', summary: 'LLM 读书笔记', lastModifiedTime: { seconds: 1790000000 }, annotations: { title: '大模型学习', pinned: true }
-        },
-        'conv-pinned-proj': { projectId: 'proj-agy', summary: '项目内置顶记录', lastModifiedTime: { seconds: 1791000000 }, annotations: { title: '置顶架构纪要' } }
-      },
-      indexes: {
-        byProject: { 'proj-agy': ['conv-pinned-proj'] }, sidebar: { 'conv-unpinned-outside': true },
-        pinned: { 'conv-pinned-outside': true, 'conv-pinned-proj': true }
-      }
-    }
-  };
-  const mockRouter = {
-    state: { location: { pathname: '/', search: { project: 'proj-agy' } } },
-    navigate: opts => { if (opts && opts.to) { mockRouter.state.location = { pathname: opts.to, search: opts.search || {} }; } }
-  };
-  const fakeStore = { getState: () => state, subscribe: () => () => {}, dispatch: () => {} };
-  const sidebarEl = doc.querySelector('.bg-sidebar');
-  sidebarEl.__reactFiber$test = {
-    memoizedProps: { sidebarStore: fakeStore, sidebarRouter: mockRouter },
-    dependencies: { firstContext: { memoizedValue: { store: fakeStore }, next: null } }, return: null
-  };
-  doc.querySelector('[data-testid="project-header"]').__reactFiber$test = sidebarEl.__reactFiber$test;
-  let currentAttachments = []; const attachedFileCalls = []; const submittedCalls = [];
-  const mockInputBoxRef = {
-    current: {
-      attachFiles: async files => {
-        attachedFileCalls.push(files);
-        currentAttachments = Array.from(files).map((f, idx) => ({
-          $typeName: 'exa.codeium_common_pb.Media', mimeType: f.type || 'image/png', description: f.name || `img-${idx}.png`,
-          uri: `file:///tmp/tempmediaStorage/pasted_${idx}.png`
-        }));
-      },
-      getMediaAttachments: () => currentAttachments,
-      setMediaAttachments: next => { currentAttachments = typeof next === 'function' ? next(currentAttachments) : next; },
-      forgetTrackedUploads: () => {}
-    }
-  };
-  const inputBoxEl = doc.getElementById('antigravity.agentSidePanelInputBox');
-  inputBoxEl.__reactFiber$test = {
-    memoizedProps: { handleSubmit: async (chunks, media, clearEditor) => { submittedCalls.push({ chunks, media }); if (typeof clearEditor === 'function') clearEditor(); } },
-    return: { memoizedProps: { inputBoxRef: mockInputBoxRef }, return: null }
-  };
-  window.__agProjectCall = async action => ({
-    ok: true, contexts: {},
-    projectMtimes: action === 'project.context.list' ? { 'proj-empty': Date.now() - 2 * 3600 * 1000, 'default-cli-project': Date.now() - 5 * 86400 * 1000 } : {},
-    instructions: '', files: [], extraFolders: [], scheduledTasks: []
-  });
-  window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
-  try {
-    doc.getElementById('ag-claude-projects-nav-btn').click(); await delay(20);
-    const view = doc.getElementById('ag-claude-projects-view');
-    const emptyCardMeta = view.querySelector('[data-ag-proj-id="proj-empty"] .ag-proj-card-meta').textContent.trim();
-    const cliCardMeta = view.querySelector('[data-ag-proj-id="default-cli-project"] .ag-proj-card-meta').textContent.trim();
-    assert.equal(emptyCardMeta, '2 小时前 · 0 个对话', '0-chat folder project shows unified time + 0 chats instead of path');
-    assert.equal(cliCardMeta, '5 天前 · 0 个对话', 'CLI project shows unified time + 0 chats instead of blank');
-    view.querySelector('[data-ag-proj-id="proj-agy"]').click(); await delay(15);
-    const projChatListText = view.querySelector('.ag-pd-chat-list').textContent;
-    assert.match(projChatListText, /置顶架构纪要/, 'pinned project conversation appears in project chat list');
-    const comp = doc.getElementById('ag-pd-composer-input');
-    const pop = doc.getElementById('ag-pd-mention-popover');
-    const sendBtn = doc.querySelector('[data-ag-pd-send]');
-    comp.value = '@conversation:';
-    comp.setSelectionRange(comp.value.length, comp.value.length);
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); await delay(15);
-    assert.equal(pop.getAttribute('data-open'), 'true');
-    assert.match(pop.textContent, /大模型学习/, 'pinned outside-of-project chat is listed in Conversations');
-    assert.match(pop.textContent, /置顶/, 'pinned conversation displays Pinned badge in subtitle');
-    comp.value = '';
-    comp.dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.equal(sendBtn.disabled, true, 'send disabled when both text and media are empty');
-    const pngBytes = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
-    const imgFile = new window.File([pngBytes], 'image.png', { type: 'image/png' });
-    const pasteEv = new window.Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(pasteEv, 'clipboardData', { value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => imgFile }], files: [imgFile] } });
-    comp.dispatchEvent(pasteEv); await delay(30);
-    assert.equal(pasteEv.defaultPrevented, true, 'paste event default prevented for image');
-    const strip = doc.getElementById('ag-pd-media-strip');
-    assert.equal(strip.querySelectorAll('.ag-pd-media-card').length, 1, 'renders pasted image thumbnail card');
-    assert.equal(sendBtn.disabled, false, 'pasting image enables send button even with empty text');
-    strip.querySelector('[data-ag-pd-media-rm]').click();
-    assert.equal(strip.querySelectorAll('.ag-pd-media-card').length, 0, 'clicking remove deletes thumbnail');
-    assert.equal(sendBtn.disabled, true, 'removing last image with empty text disables send button');
-    const pasteEv2 = new window.Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(pasteEv2, 'clipboardData', { value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => imgFile }], files: [imgFile] } });
-    comp.dispatchEvent(pasteEv2); await delay(30); comp.value = '看看这张报错截图';
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); sendBtn.click();
-    await waitFor(() => submittedCalls.length >= 1, { label: 'image paste handleSubmit' });
-    assert.equal(attachedFileCalls.length, 1, 'delegates pasted File to native inputBoxRef.attachFiles');
-    assert.equal(submittedCalls.length, 1, 'invokes native handleSubmit');
-    assert.equal(submittedCalls[0].chunks[0].chunk.value, '看看这张报错截图');
-    assert.equal(submittedCalls[0].media.length, 1, 'passes resolved Media attachment to handleSubmit');
-    assert.equal(submittedCalls[0].media[0].uri, 'file:///tmp/tempmediaStorage/pasted_0.png');
-    assert.equal(currentAttachments.length, 0, 'cleans up composer media state after submit');
-  } finally { window.close(); }
-});
-
-test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging compact Recents & Project chats as context-scope-item-cider mentions, styles Lexical/bubble URL links, and preserves clickable skill-scope-item-pill', async () => {
+test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging compact Recents as context-scope-item-cider mentions, styles Lexical/bubble URL links, and preserves clickable skill-scope-item-pill', async () => {
   const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div style="display:flex"> <div class="bg-sidebar"> <div class="flex flex-col gap-1.5">
     <a data-testid="new-conversation-button" href="/">New chat</a> <button data-testid="automations-button" class="agy-button">Automations</button>
     <a href="/customizations" class="agy-button">Skills &amp; Customizations</a> </div>
@@ -474,8 +262,17 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging co
     <span data-testid="skill-scope-item-pill" role="button" data-uri="file:///Users/dev/.gemini/config/skills/browse/SKILL.md">Browse</span> </bdi>
     </div> </div> </div> <div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div></div> </div> </main> </div> </div>
     </body></html>`, { url: 'https://127.0.0.1:62683/c/c-active', pretendToBeVisual: true, runScripts: 'outside-only' });
-  const openedUrls = [];
-  window.open = u => { openedUrls.push(u); return null; };
+  const styles = doc.createElement('style');
+  styles.textContent = fs.readFileSync(path.join(REPO, 'user/custom.css'), 'utf8') +
+    fs.readFileSync(path.join(REPO, 'studio/styles/host-overrides.css'), 'utf8');
+  doc.head.appendChild(styles);
+  for (const selector of ['[data-lexical-editor]', '[data-testid="user-message-content"]']) {
+    const link = doc.createElement('a');
+    link.textContent = link.href = 'https://antigravity.google/docs';
+    doc.querySelector(selector).appendChild(link);
+    assert.equal(window.getComputedStyle(link).textDecorationLine, 'underline');
+    assert.equal(window.getComputedStyle(link).cursor, 'pointer');
+  }
   let skillPillClicks = 0;
   doc.querySelector('[data-testid="skill-scope-item-pill"]').addEventListener('click', () => { skillPillClicks += 1; });
   const storeState = {
@@ -523,20 +320,6 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging co
     assert.equal(dragBag.get('application/context-scope-item-cider'), JSON.stringify({ conversation: { id: 'c-rec-1', title: '反重力界面改造记录' } }), 'emits v2.34 ContextScopeItemSchema JSON payload on dragstart');
     recRow.dispatchEvent(new window.Event('dragend', { bubbles: true })); recRow.click();
     assert.equal(navigatedCid, null, 'suppresses post-drag accidental click navigation');
-    doc.getElementById('ag-claude-projects-nav-btn').click(); await delay(20);
-    doc.querySelector('[data-ag-proj-id="proj-1"]').click(); await delay(20);
-    const compBox = doc.querySelector('[data-ag-pd-composer-box]');
-    const compInput = doc.getElementById('ag-pd-composer-input');
-    const dropEv = new window.Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(dropEv, 'dataTransfer', { value: { types: ['application/context-scope-item-cider'], getData: k => dragBag.get(k) || '', files: [], items: [] } });
-    compBox.dispatchEvent(dropEv);
-    assert.match(compInput.value, /@\[反重力界面改造记录\]/, 'inserts dragged conversation mention into Project composer');
-    assert.ok(doc.querySelector('#ag-pd-mention-pills .ag-pd-mention-pill'), 'renders conversation mention pill above composer');
-    compInput.value += '请参考 https://antigravity.google/docs 文档';
-    const urlPos = compInput.value.indexOf('antigravity.google');
-    compInput.setSelectionRange(urlPos, urlPos);
-    compInput.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
-    assert.deepEqual(openedUrls, ['https://antigravity.google/docs'], 'Cmd+Click on URL inside Project composer opens link');
   } finally { window.close(); }
 });
 
@@ -583,124 +366,7 @@ test('[Pinned Drag Drop Animation] dispatches layout/setDragOverChatCascadeId ac
   } finally { window.close(); }
 });
 
-test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, renders Sunday correctly, escapes search XSS, requires confirm on task delete, disambiguates same-name @ mentions, keeps skill modal alive when Projects off', async () => {
-  const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div class="bg-sidebar"> <button data-testid="automations-button">Automations</button>
-    <div data-testid="conversation-list-sidebar"><div class="w-full relative"></div></div> </div> <main> <div data-testid="customizations-page">
-    <div class="sticky top-0"><div><input data-testid="customizations-search" type="search" /></div></div> <div>
-    <section><div><h3>Skills &amp; Rules</h3><button data-testid="skills-rules-filter">All</button></div></section> </div> </div> </main> </div>
-    </body></html>`, { url: 'https://127.0.0.1:62683/customizations/installed', pretendToBeVisual: true, runScripts: 'outside-only' });
-  const toBrowserPath = p => {
-    let pathname = decodeURIComponent(new URL(pathToFileURL(p).href).pathname);
-    if (/^\/[A-Za-z]:/.test(pathname)) pathname = pathname.slice(1);
-    return pathname;
-  };
-  const projDir = toBrowserPath('/tmp/proj-audit-ui');
-  const timeoutProjDir = toBrowserPath('/tmp/proj-timeout-case');
-  const otherFolder = toBrowserPath('/tmp/other-folder');
-  const state = {
-    sidebarProjects: { projects: [{ id: 'p-1', name: 'Alpha Case', folderUris: [pathToFileURL(projDir).href], archived: false }] },
-    trajectorySummaries: { summaries: {}, indexes: { byProject: {} } }
-  };
-  const mockStore = { getState: () => state, subscribe: () => () => {}, dispatch: () => {} };
-  const mockRpcSvc = {
-    findFiles: async () => ({
-      uris: [
-        {
-          absoluteUri: pathToFileURL(path.join(projDir, 'src/a/index.ts')).href,
-          workspaceUrisToRelativePaths: { [pathToFileURL(projDir).href]: 'src/a/index.ts' }, numFiles: 1
-        },
-        {
-          absoluteUri: pathToFileURL(path.join(projDir, 'src/b/index.ts')).href,
-          workspaceUrisToRelativePaths: { [pathToFileURL(projDir).href]: 'src/b/index.ts' }, numFiles: 1
-        }
-      ]
-    })
-  };
-  doc.querySelector('.bg-sidebar').__reactFiber$u = {
-    memoizedProps: { sidebarStore: mockStore },
-    dependencies: { firstContext: { memoizedValue: { store: mockStore }, next: { memoizedValue: mockRpcSvc, next: null } } }, return: null
-  };
-  const mockCtxFiles = [
-    { name: 'index.ts', relPath: 'src/a/index.ts', absPath: path.join(projDir, 'src/a/index.ts'), size: 120 },
-    { name: 'index.ts', relPath: 'src/b/index.ts', absPath: path.join(projDir, 'src/b/index.ts'), size: 140 }
-  ];
-  const mockSchedTasks = [{
-    id: 't-sun', name: 'Sunday Digest', description: 'Weekly review', instructions: 'Summarize week', frequency: 'weekly', dayOfWeek: 0,
-    time: '10:00', externalSidecar: true
-  }];
-  let saveContextCalls = 0; let deleteTaskCalls = 0; let readShouldFail = false;
-  window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list') {
-      return {
-        ok: true,
-        contexts: { [projDir]: { ok: true, dirPath: projDir, instructions: 'Keep me', files: mockCtxFiles, extraFolders: [], scheduledTasks: mockSchedTasks } }
-      };
-    }
-    if (action === 'project.context.read') {
-      if (readShouldFail || payload?.dirPath === timeoutProjDir) return { ok: false, error: 'timeout' };
-      return { ok: true, dirPath: projDir, instructions: 'Keep me', files: mockCtxFiles, extraFolders: [], scheduledTasks: mockSchedTasks };
-    }
-    if (action === 'project.context.save') {
-      saveContextCalls += 1;
-      return { ok: true, dirPath: projDir, instructions: '', files: [], extraFolders: [], scheduledTasks: [] };
-    }
-    if (action === 'project.task.delete') {
-      deleteTaskCalls += 1;
-      return { ok: true, dirPath: projDir, instructions: 'Keep me', files: [], extraFolders: [], scheduledTasks: [] };
-    }
-    if (action === 'host.folder.pick') { return { ok: true, folderPath: otherFolder, name: 'other-folder' }; }
-    return { ok: true };
-  };
-  window.ctx = { modules: { i18n: false, claudeUxProjects: true, claudeUxCustomizations: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
-  try {
-    doc.getElementById('ag-claude-projects-nav-btn').click(); await delay(30);
-    const searchInput = doc.getElementById('ag-proj-search-input');
-    searchInput.value = '<img id="xss-probe" src=x>';
-    searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.equal(doc.getElementById('xss-probe'), null, 'search empty state escapes HTML markup');
-    searchInput.value = '';
-    searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
-    doc.querySelector('.ag-proj-card').click(); await delay(40);
-    doc.querySelector('[data-ag-pd-open-files]').click();
-    assert.match(doc.getElementById('ag-claude-project-modal')?.textContent || '', /index\.ts/, 'Files modal lists project files');
-    doc.querySelector('[data-ag-pm-close]').click();
-    doc.querySelector('[data-ag-pd-open-tasks]').click();
-    const schedHtml = doc.querySelector('.ag-pd-sched-list')?.textContent || '';
-    assert.match(schedHtml, /Weekly Sun/, 'dayOfWeek=0 renders as Sunday, not Monday');
-    const delBtn = doc.querySelector('[data-ag-pd-del-sched="t-sun"]');
-    delBtn.click();
-    assert.equal(deleteTaskCalls, 0, 'first click on task delete arms confirmation without deleting immediately');
-    assert.equal(delBtn.getAttribute('data-confirm'), '1');
-    doc.querySelector('[data-ag-pm-close]').click();
-    const comp = doc.getElementById('ag-pd-composer-input');
-    comp.value = '@files:index'; comp.selectionStart = comp.value.length;
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); await delay(40);
-    const rows1 = doc.querySelectorAll('#ag-pd-mention-popover .ag-pd-mention-row');
-    assert.equal(rows1.length, 2);
-    rows1[0].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    comp.value += '@files:index'; comp.selectionStart = comp.value.length;
-    comp.dispatchEvent(new window.Event('input', { bubbles: true })); await delay(40);
-    const rows2 = doc.querySelectorAll('#ag-pd-mention-popover .ag-pd-mention-row');
-    rows2[1].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    const pills = doc.querySelectorAll('#ag-pd-mention-pills .ag-pd-mention-pill');
-    assert.equal(pills.length, 2, 'two same-named files produce two distinct mention pills without overwriting');
-    const pillTokens = Array.from(pills).map(el => el.getAttribute('data-ag-pd-pill-tok'));
-    assert.notEqual(pillTokens[0], pillTokens[1], 'same-name files receive distinct disambiguated tokens');
-    state.sidebarProjects.projects.push({ id: 'p-timeout', name: 'Timeout Case', folderUris: [pathToFileURL(timeoutProjDir).href], archived: false });
-    doc.querySelector('[data-ag-pd-back]').click(); await delay(20);
-    doc.querySelector('.ag-proj-card[data-ag-proj-id="p-timeout"]').click();
-    await delay(30); doc.querySelector('[data-ag-pd-folder-toggle]').click();
-    doc.querySelector('[data-ag-pd-add-folder]').click(); await delay(40);
-    assert.equal(saveContextCalls, 0, 'saveContext is never called when readContext fails/times out');
-    doc.getElementById('ag-claude-projects-nav-btn').click();
-    doc.getElementById('ag-claude-projects-nav-btn').click();
-    doc.getElementById('ag-cust-add-skill-btn').click();
-    assert.ok(doc.getElementById('ag-claude-project-modal'), 'Add skill modal opened');
-    const escEv = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    doc.dispatchEvent(escEv);
-    assert.equal(doc.getElementById('ag-claude-project-modal'), null, 'Escape closes Add Skill modal');
-  } finally { window.close(); }
+test('Add Skill modal survives sync and responds to Escape with Projects disabled', async () => {
   const domOff = new JSDOM(`<!doctype html><html><body> <div id="root"> <div class="sticky top-0"><div><input data-testid="customizations-search" type="search" /></div></div>
     <div><section><div><h3>Skills &amp; Rules</h3><button data-testid="skills-rules-filter">All</button></div></section></div> </div> </body></html>`, { url: 'https://127.0.0.1:62683/customizations/installed', pretendToBeVisual: true, runScripts: 'outside-only' });
   domOff.window.ctx = { modules: { i18n: false, claudeUxProjects: false, claudeUxCustomizations: true }, onCleanup: () => {} };

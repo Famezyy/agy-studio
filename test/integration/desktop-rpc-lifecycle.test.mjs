@@ -170,7 +170,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
   }
 });
 
-test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId on checkAndInject, leaves readOnly attach passive, and falls back to file input on pickFiles failure',
+test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId on checkAndInject, leaves readOnly attach passive, and preserves the typed host file picker contract',
   async () => {
   const daemon = await import('../../core/daemon.mjs'); daemon.rebuildBundleIfNeeded(); daemon.attachedTargets.clear(); daemon.skippedNonHostTargets.clear();
   const origWs = globalThis.WebSocket, cdpCalls = [];
@@ -223,66 +223,17 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
     for (const [, e] of daemon.attachedTargets.entries()) { try { e.ws.close(); } catch {} }
     daemon.attachedTargets.clear(); daemon.skippedNonHostTargets.clear();
   }
-  const customJsSrc = fs.readFileSync(join(REPO, 'user', 'custom.js'), 'utf8');
-  const dom = new JSDOM(`<!doctype html><html><body>
-      <div id="root">
-        <div style="display:flex">
-          <div class="bg-sidebar">
-            <a data-testid="new-conversation-button" href="/">New chat</a>
-            <button data-testid="automations-button" class="agy-button">Automations</button>
-            <a href="/customizations" class="agy-button">Skills &amp; Customizations</a>
-            <div data-testid="conversation-list-sidebar"><div class="w-full relative"></div></div>
-          </div>
-          <main style="flex:1;position:relative"></main>
-        </div>
-      </div>
-    </body></html>`, {
-    url: 'https://127.0.0.1:62683/c/c-active', pretendToBeVisual: true, runScripts: 'outside-only' });
-  const { window } = dom;
-  const doc = window.document, projCtx = { ok: true, instructions: '', files: [], scheduledTasks: [] };
-  const storeState = { sidebarProjects: { projects: [{ id: 'p-1', name: 'DemoProj', folderUris: ['file:///tmp/p-1'] }] }, trajectorySummaries: { summaries: {},
-    externalSummaries: {}, indexes: { sidebar: [], pinned: [], byProject: {} } } };
-  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$pf = { memoizedProps: { sidebarStore: { getState: () => storeState,
-    subscribe: () => () => {}, dispatch: () => {} } }, return: null };
-  let pickMode = 'ok';
-  const savedPayloads = [];
-  window.__agProjectCall = async (action, payload) => {
-    if (action === 'project.context.list') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'project.context.read') return projCtx;
-    if (action === 'project.context.save') { savedPayloads.push(payload); return { ...projCtx, files: payload.files || [] }; }
-    if (action === 'host.files.pick') {
-      return pickMode === 'ok' ? { ok: true, canceled: false, paths: ['/tmp/p-1/spec.md'] } : { ok: false, error: 'unauthorized_context' };
-    }
-    if (action === 'studio.uiPrefs.save') return { ok: true };
-    return { ok: false };
-  };
-  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
-  try {
-    doc.getElementById('ag-claude-projects-nav-btn').click(); await new Promise((r) => setTimeout(r, 20));
-    doc.querySelector('.ag-proj-card[data-ag-proj-id="p-1"]').click(); await new Promise((r) => setTimeout(r, 20));
-    assert.ok(doc.querySelector('[data-ag-pd-composer-add]'));
-    const openFilesBtn = doc.querySelector('[data-ag-pd-open-files]'); assert.ok(openFilesBtn); openFilesBtn.click();
-    const addFilesBtn = doc.querySelector('[data-ag-pd-add-files]'); assert.ok(addFilesBtn); addFilesBtn.click(); await new Promise((r) => setTimeout(r, 30));
-    equal(savedPayloads.length, 1); equal(savedPayloads[0].files[0].sourcePath, '/tmp/p-1/spec.md'); pickMode = 'err';
-    let fallbackFileClicks = 0;
-    const origInputClick = window.HTMLInputElement.prototype.click;
-    window.HTMLInputElement.prototype.click = function () { if (this.type === 'file') fallbackFileClicks += 1; return origInputClick.apply(this, arguments); };
-    const addFilesBtnAfterSave = doc.querySelector('[data-ag-pd-add-files]') || doc.querySelector('[data-ag-pd-composer-add]');
-    addFilesBtnAfterSave.click(); await new Promise((r) => setTimeout(r, 30)); equal(fallbackFileClicks, 1);
-    let pickFilesCalledWhenElectron = 0;
-    const origProjectCall = window.__agProjectCall;
-    window.__agProjectCall = (action, payload) => {
-      if (action === 'host.files.pick') { pickFilesCalledWhenElectron += 1; return Promise.resolve({ ok: false }); }
-      return origProjectCall(action, payload);
-    };
-    window.electronNative = { getPathForFile: (f) => (f && f.name ? `/tmp/p-1/${f.name}` : '') };
-    let instantInputEl = null;
-    window.HTMLInputElement.prototype.click = function () { if (this.type === 'file') instantInputEl = this; };
-    addFilesBtn.click(); assert.ok(instantInputEl); equal(pickFilesCalledWhenElectron, 0);
-    Object.defineProperty(instantInputEl, 'files', { value: [{ name: 'instant-doc.pdf', size: 128 }], configurable: true });
-    instantInputEl.dispatchEvent(new window.Event('change')); await new Promise((r) => setTimeout(r, 30)); equal(savedPayloads.length, 2);
-    equal(savedPayloads[1].files.some((f) => f.sourcePath === '/tmp/p-1/instant-doc.pdf'), true);
-  } finally { window.close(); }
+  const { createRpcClient } = await import('../../studio/shared/rpc-client.mjs');
+  const calls = [];
+  const picker = createRpcClient({ call: async (name, payload, timeout) => {
+    calls.push({ name, payload, timeout });
+    return calls.length === 1 ? { ok: true, canceled: false, paths: ['/tmp/p-1/spec.md'] }
+      : { ok: false, error: 'unauthorized_context' };
+  } });
+  const request = { dirPath: '/tmp/p-1' };
+  deepEqual(await picker.host.files.pick(request), { ok: true, canceled: false, paths: ['/tmp/p-1/spec.md'] });
+  deepEqual(await picker.host.files.pick(request), { ok: false, error: 'unauthorized_context' });
+  deepEqual(calls, Array(2).fill({ name: 'host.files.pick', payload: request, timeout: 120000 }));
 });
 
 test('blocks symlink/case bypasses, sensitive file copy, spoofed Electron host, forged repo sidecarId; restores all 3 bindings on reload', async () => {
@@ -634,11 +585,33 @@ test('scrollbar-clamp clamps thumb geometry, overscroll bounds, pointerover/Resi
   }
 });
 
+test('host probe reads native sidebar controls and store without dispatch at the 2.41.1 baseline', async () => {
+  const { buildReadOnlyCdpContractProbeExpression, isHostVersionAboveBaseline, VERIFIED_HOST_BASELINES } =
+    await import('../../studio/host/contracts.mjs');
+  equal(VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.41.1');
+  equal(isHostVersionAboveBaseline('2.41.1'), false);
+  equal(isHostVersionAboveBaseline('2.41.2'), true);
+  const { window } = new JSDOM('<button data-testid="customize-sidebar-button"></button>' +
+    '<div data-testid="conversation-list-sidebar"><div></div></div>', { runScripts: 'outside-only' });
+  try {
+    let writes = 0;
+    const sidebarStore = { getState: () => ({ newConvoResourceSelector: {} }), dispatch: () => { writes++; } };
+    window.document.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$test = {
+      memoizedProps: { sidebarStore },
+    };
+    const result = window.eval(buildReadOnlyCdpContractProbeExpression());
+    equal(result.dom['dom.conversation_list_sidebar'], true);
+    equal(result.dom['dom.sidebar_project_anchors'], true);
+    deepEqual({ ...result.fiber }, { hasReactFiber: true, hasReduxStore: true, hasNewConvoResourceSelector: true });
+    equal(writes, 0);
+  } finally { window.close(); }
+});
+
 test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigData changes', async () => {
   const { createModelApi } = await import('../../desktop/core/model-api.mjs');
   const dom = new JSDOM(`<!doctype html><html><body>
       <button data-testid="model-selector-trigger">Gemini 4 Neon (High)</button>
-      <button id="ag-pd-model-btn" data-ag-pd-model-trigger="true">Gemini 4 Neon High</button>
+      <button id="picker-button">Gemini 4 Neon High</button>
     </body></html>`, {
     url: 'http://127.0.0.1/' });
   const w = dom.window, d = w.document, keys = ['window', 'document'];
@@ -655,7 +628,7 @@ test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigDa
       orchestratorByConversation: {} } };
     let activeState = accountAState;
     const reduxStore = { getState: () => activeState, dispatch: () => {} };
-    const nativeBtn = d.querySelector('button[data-testid="model-selector-trigger"]'), pdBtn = d.getElementById('ag-pd-model-btn');
+    const nativeBtn = d.querySelector('button[data-testid="model-selector-trigger"]'), pickerBtn = d.getElementById('picker-button');
     nativeBtn.__reactFiber$test = { memoizedProps: { value: { selectedModel: { label: 'Gemini 4 Neon (High)', value: 1532, modelId: 'gemini-4-neon-high' },
       modelOptions: [{ label: 'Gemini 4 Neon (High)', value: 1532, modelId: 'gemini-4-neon-high' }, { label: 'Orchestrator (Neon)', value: 1537,
       modelId: 'gemini-pro-orchestrator-neon' }], groups: [{ title: 'Account A Group', options: [{ label: 'Gemini 4 Neon (High)', value: 1532 }] }],
@@ -664,9 +637,9 @@ test('model-api.mjs invalidates cachedNativeMeta when Redux cascadeModelConfigDa
     const modelApi = createModelApi({ L: (_zh, en) => en, later: (fn) => fn(), state: { disposed: false }, projects: { resolveProjectsStoreAndBindings: () => ({
       store: reduxStore }) } });
     const apiA = modelApi.discoverModelSelectorApi(nativeBtn); equal(apiA.groups[0].title, 'Account A Group'); nativeBtn.remove(); activeState = accountBState;
-    const pdApiB = modelApi.discoverModelSelectorApi(pdBtn); deepEqual(pdApiB.groups.map((g) => g.title), ['Account B Group']);
-    equal(pdApiB.orchestratorDefaultPlanner?.label, 'Claude Opus 5.5 (High)');
-    equal(pdApiB.orchestratorPlanners?.some((p) => p.label === 'Account A Planner (High)'), false);
+    const pickerApiB = modelApi.discoverModelSelectorApi(pickerBtn); deepEqual(pickerApiB.groups.map((g) => g.title), ['Account B Group']);
+    equal(pickerApiB.orchestratorDefaultPlanner?.label, 'Claude Opus 5.5 (High)');
+    equal(pickerApiB.orchestratorPlanners?.some((p) => p.label === 'Account A Planner (High)'), false);
     const rxApiB = modelApi.buildReduxModelSelectorApi(); equal(rxApiB.orchestratorDefaultPlanner?.label, 'Claude Opus 5.5 (High)'); modelApi.dispose();
   } finally {
     for (const k of keys) {

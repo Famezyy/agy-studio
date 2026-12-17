@@ -13,7 +13,6 @@ import { renderL3AutoCompact, renderL3OpusGate } from '../../desktop/modules/set
 import { renderL2WorkingGuidelines } from '../../desktop/modules/settings/views-guidelines.mjs';
 import { renderL2Workspace } from '../../desktop/modules/settings/views-workspace.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
-import { createProjectDetailView } from '../../desktop/modules/projects/detail-view.mjs';
 
 function withDom(t, html, { url = 'http://127.0.0.1/c/conv-settings-1', rpc = async () => ({ ok: true }) } = {}) {
   const { window } = new JSDOM(html, { url }); const { navigator, MouseEvent, KeyboardEvent } = window;
@@ -366,13 +365,13 @@ test('Working guidelines runtime: openDrawer(working-guidelines), apply/dismiss 
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Working guidelines repoRoot override targets /proj/B over active /proj/A, clears on closeDrawer, and wires from detail-view', async t => {
+test('Working guidelines repoRoot override targets /proj/B over active /proj/A and clears on closeDrawer', async t => {
   const rpcCalls = [];
   const proposalsByRepo = {
     '/proj/A': [{ proposalId: 'prop-a', cid: 'conv-settings-1', repoRoot: '/proj/A', target: 'AGENTS.md', why: 'Use npm test in proj A', diff: '+ - Run npm test.' }],
     '/proj/B': [{ proposalId: 'prop-b', cid: 'conv-settings-1', repoRoot: '/proj/B', target: '.agents/rules/python.md', why: 'Use pytest in proj B', diff: '+ - Run pytest.' }]
   };
-  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body> <div id="ag-claude-ux-settings-panel"></div> <section id="detail-host"></section> </body></html>`, {
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body> <div id="ag-claude-ux-settings-panel"></div> </body></html>`, {
     rpc: async (action, payload) => {
       rpcCalls.push({ action, payload });
       if (action === 'studio.guidelines.get') {
@@ -389,48 +388,17 @@ test('Working guidelines repoRoot override targets /proj/B over active /proj/A, 
     }
   });
   const { doc, window } = env; window.__agyStudio = { resolveActiveConversationContext: () => ({ repoRoot: '/proj/A' }) }; const { studioPrefs, rt } = settingsRuntime();
-  const detailOpenCalls = [];
-  const pState = {
-    activeProjectId: 'proj-b', projectsContextMap: { '/proj/B': { instructions: '', files: [], extraFolders: [], scheduledTasks: [] } }, pdActiveWorktreeByProj: {}, projectsWorkspaceStatusMap: {},
-    projectsWorkspaceBusyDirs: new Set(), projectSelectedFolderPath: '', projectChatSearchQuery: '', projectComposerDrafts: new Map(), projectComposerMedia: new Map(), projectSuggestionsMap: {},
-    projectSuggestionsBusyDirs: new Set(), projectFolderDropdownOpen: false, projectFolderSearch: '', pdMentionState: { open: false, projectId: '', items: [], activeIndex: 0 }, pdDirtyExpanded: false,
-    pdExpandedCommitHash: '', pdBreadcrumbMenuOpen: false
-  };
-  const detailView = createProjectDetailView({
-    FEAT: { i18n: false }, L: (_zh, en) => en, later: (fn, ms) => setTimeout(fn, ms), escapeHtml: s => String(s ?? ''), pState,
-    ICONS: { SVG_CLAUDE_PROJECTS_ICON: '<svg/>', SVG_PROJ_CHEVRON: '<svg/>', SVG_PROJ_SEND_ARROW: '<svg/>', SVG_PROJ_PLUS: '+', SVG_PROJ_EDIT: 'e' },
-    modelApi: { buildReduxModelSelectorApi: () => ({}), discoverModelSelectorApi: () => null, formatProjectComposerModelParts: () => ({ name: 'Gemini', effort: 'High' }) },
-    hasDroppedContextPayload: () => false, extractDroppedContextMentions: () => [], attachConversationDragTransfer: () => {}, attachFileDragTransfer: () => {}
-  }, {
-    formatShortHomePath: p => p, formatProjectTimeAgo: () => '1m', closeProjectActionMenu: () => {}, openProjectActionMenu: () => {}, pickAndAddFolderToProject: () => {}, removeExtraFolderFromProject: () => {},
-    pickAndAddFilesToProject: () => {}, addDroppedFilesToProject: () => {}, removeFileFromProject: () => {}, getProjectMentionMap: () => new Map(), closePdMentionMenu: () => {},
-    renderPdMentionPopover: () => {}, syncPdMentionPills: () => {}, getProjectMediaList: () => [], extractComposerImageFiles: () => [], stagePdComposerImageFiles: () => {}, syncPdMediaStrip: () => {},
-    movePdMentionSelection: () => {}, applyPdMentionSelection: () => {}, appendDroppedMentionsToPdComposer: () => {}, openUrlAtTextareaCaret: () => false, updatePdMentionMenuForInput: () => {},
-    openProjectInstructionsModal: () => {}, runProjectScheduledTask: () => {}, deleteProjectScheduledTaskFromUi: async () => ({ ok: true }), openProjectScheduledModal: () => {},
-    fetchProjectWorkspaceStatus: () => {}, bindProjectWorkspaceEvents: () => {},
-    formatInstructionsPreview: text => { const el = doc.createElement('div'); el.textContent = text; return { node: el, lineCount: 1 }; },
-    buildTopbar: () => {
-      const bar = doc.createElement('div'); const btn = doc.createElement('button'); btn.type = 'button'; btn.setAttribute('data-ag-pd-open-guidelines', 'true');
-      btn.textContent = 'Working guidelines'; bar.appendChild(btn);
-      return bar;
-    },
-    buildProjectHero: () => doc.createElement('div'), buildWorkspacePulseSection: () => null, buildQuickActionsStrip: () => null, buildRecentsHeader: () => doc.createElement('div'),
-    buildDetailChats: () => null, buildDetailFiles: () => null, buildDetailScheduled: () => null, buildFolderMenu: () => null, suggestionsUi: { applySuggestion: () => {}, loadProjectSuggestions: () => {} },
-    renderProjectsView: () => {}, enterProjectWorkspace: () => {}, startNewChatInProject: () => {}, togglePdModelMenu: () => {}, openConversationFromProject: () => {}, showProjectsFloatingNotice: () => {},
-    closeProjectsView: () => {}
-  });
   try {
-    window.__agyStudio.settings = { openDrawer(view, opts) { detailOpenCalls.push({ view, opts }); return rt.openDrawer(view, opts); } };
-    const hostEl = doc.getElementById('detail-host'); const projB = { id: 'proj-b', name: 'B', dirPath: '/proj/B', chats: [] };
-    detailView.renderProjectDetailView(hostEl, projB, [projB]); hostEl.querySelector('[data-ag-pd-open-guidelines]').click(); await flush(10);
-    assert.deepEqual(detailOpenCalls, [{ view: 'working-guidelines', opts: { repoRoot: '/proj/B' } }]); const drawer = doc.getElementById('agy-maga-settings-drawer');
+    rt.openDrawer('working-guidelines', { repoRoot: '/proj/B' });
+    await flush(10);
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
     const firstGet = rpcCalls.find(c => c.action === 'studio.guidelines.get'); assert.equal(firstGet?.payload?.repoRoot, '/proj/B');
     assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'B'); drawer.querySelector('[data-ms-action="gl-apply-proposal"]').click();
     await flush(10); const saveCall = rpcCalls.find(c => c.action === 'studio.guidelines.save'); assert.equal(saveCall?.payload?.repoRoot, '/proj/B');
     assert.equal(saveCall?.payload?.proposalId, 'prop-b'); rpcCalls.length = 0; rt.closeDrawer(); rt.openDrawer('working-guidelines'); await flush(10);
     const reopenGet = rpcCalls.find(c => c.action === 'studio.guidelines.get'); assert.equal(reopenGet?.payload?.repoRoot, '/proj/A');
     assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'A');
-  } finally { detailView.dispose(); rt.dispose(); studioPrefs.dispose(); }
+  } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
 test('Native settings host removal and recreation disposes stale root and wipes transient API credentials', async t => {

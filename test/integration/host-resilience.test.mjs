@@ -35,7 +35,7 @@ const projectRepo = (t, branch = 'main', initialCommit = true) => createTmpRepo(
   'README.md': '# Demo\n' } : {} });
 
 test('host version helpers, 2-probe tripwire confirmation, baseline auto-clear & user_override', async () => {
-  equal(contractsMod.VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.40.0'); equal(contractsMod.compareHostVersions('2.36.0', '2.36.0'), 0);
+  equal(contractsMod.VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.41.1'); equal(contractsMod.compareHostVersions('2.36.0', '2.36.0'), 0);
   equal(contractsMod.compareHostVersions('2.37.0', '2.36.0'), 1); equal(contractsMod.compareHostVersions('2.36.1', '2.36.0'), 1);
   equal(contractsMod.compareHostVersions('2.35.9', '2.36.0'), -1); equal(contractsMod.compareHostVersions('unknown', '2.36.0'), null);
   equal(contractsMod.isHostVersionAboveBaseline('2.36.0', '2.36.0'), false); equal(contractsMod.isHostVersionAboveBaseline('2.36.1', '2.36.0'), true);

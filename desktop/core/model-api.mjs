@@ -1,13 +1,12 @@
 /**
  * Shared Antigravity Redux/Fiber Model Catalog, PrefStore & Orchestrator Role discovery.
- * Used by Projects Detail / Scheduled Tasks modal and the Settings FX Orchestrator bridge.
- * (Legacy standalone #ag-claude-model-popover UI has been retired cleanly.)
+ * Used by the capsule picker, handoff, remote controls and Studio settings.
  */
 import { activeReactFiber, findHostProvider, isPrefStore, asList, asText, isArray, isCallable, isRecord, isString, lowerText, trimText } from './env.mjs';
-import { elementById, findOne, hasAttr, pageElement, readAttr, ATTR_ARIA_LABEL, SEL_BUTTON_MODEL_SELECTOR_TRIGGER, UI_AG_PD_MODEL_BTN } from './dom.mjs';
+import { pageElement, readAttr, ATTR_ARIA_LABEL, SEL_BUTTON_MODEL_SELECTOR_TRIGGER } from './dom.mjs';
 
 export function createModelApi(rt) {
-  const { L, later, state } = rt;
+  const { state } = rt;
   const EFFORT_LABEL_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
   const EFFORT_NORM = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'XHigh', max: 'Max' };
   const EFFORT_DISPLAY = { XHigh: 'Extra' };
@@ -306,7 +305,6 @@ export function createModelApi(rt) {
   function discoverModelSelectorApi(btnEl) {
     const { store: reduxStore, cfgData: reduxCfgData } = getReduxCascadeConfigData();
     invalidateNativeMetaIfReduxChanged(reduxCfgData, Boolean(reduxStore));
-    const isProjectTrigger = Boolean(btnEl && btnEl.hasAttribute && hasAttr(btnEl, 'data-ag-pd-model-trigger'));
     const nativeBtn = pageElement(SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
     const isValidApi = (obj) =>
       Boolean(obj && typeof obj === 'object' && isCallable(obj.setSelectedModel) && isArray(obj.modelOptions) && obj.modelOptions.length > 0);
@@ -322,7 +320,11 @@ export function createModelApi(rt) {
       return fallback;
     };
 
-    if (isProjectTrigger) {
+    // An injected picker can outlive the native selector. Prefer the current
+    // Redux account and enrich its options with native metadata when available.
+    if (btnEl && !btnEl.matches?.(SEL_BUTTON_MODEL_SELECTOR_TRIGGER)) {
+      const ownApi = readNativeApi(btnEl);
+      if (ownApi) return ownApi;
       const nativeApi = readNativeApi(nativeBtn);
       if (nativeApi) snapshotNativeMeta(nativeApi);
       const reduxApi = buildReduxModelSelectorApi();
@@ -376,7 +378,6 @@ export function createModelApi(rt) {
                   select: (val) => {
                     try { if (isCallable(reduxPick?.select)) reduxPick.select(val); } catch {}
                     try { if (isCallable(nativePick?.select)) nativePick.select(val); } catch {}
-                    later(() => { syncProjectDetailModelTrigger(); }, 20);
                   },
                 }
               : undefined;
@@ -395,11 +396,9 @@ export function createModelApi(rt) {
                 (o) => o && ((opt.value !== undefined && o.value === opt.value) || o.label === opt.label)
               );
               try { nativeApi.setSelectedModel(match || opt); } catch {}
-              later(() => { syncProjectDetailModelTrigger(); }, 20);
             },
           };
         }
-        const origOrchSelect = reduxApi.orchestratorPick?.select;
         return {
           ...reduxApi,
           modelOptions: enrichedOptions, groups: mergedGroups,
@@ -407,34 +406,15 @@ export function createModelApi(rt) {
           ...(mergedBestOfN ? { bestOfNConfig: mergedBestOfN } : {}),
           ...(mergedPlanners ? { orchestratorPlanners: mergedPlanners } : {}),
           ...(mergedDefaultPlanner ? { orchestratorDefaultPlanner: mergedDefaultPlanner } : {}),
-          ...(origOrchSelect
-            ? {
-                orchestratorPick: {
-                  ...reduxApi.orchestratorPick,
-                  select: (val) => { origOrchSelect(val); later(() => { syncProjectDetailModelTrigger(); }, 20); },
-                },
-              }
-            : {}),
-          setSelectedModel: (opt) => {
-            reduxApi.setSelectedModel(opt);
-            later(() => { syncProjectDetailModelTrigger(); }, 20);
-          },
         };
       }
       if (nativeApi) return nativeApi;
       return null;
     }
 
-    if (btnEl && btnEl.matches && btnEl.matches(SEL_BUTTON_MODEL_SELECTOR_TRIGGER)) {
-      const ownApi = readNativeApi(btnEl);
-      if (ownApi) { snapshotNativeMeta(ownApi); return ownApi; }
-      return buildReduxModelSelectorApi();
-    }
-    const candidates = [];
-    if (btnEl) candidates.push(btnEl);
-    if (nativeBtn && !candidates.includes(nativeBtn)) candidates.push(nativeBtn);
-    for (const btn of candidates) { const api = readNativeApi(btn); if (api) return api; }
-    return buildReduxModelSelectorApi();
+    const api = readNativeApi(btnEl || nativeBtn);
+    if (api) snapshotNativeMeta(api);
+    return api || buildReduxModelSelectorApi();
   }
 
   function buildModelCatalog(api) {
@@ -531,33 +511,6 @@ export function createModelApi(rt) {
     return { primaryFamilies, moreFamilies, activeFamily, activeVariant };
   }
 
-  function formatProjectComposerModelParts(api) {
-    const resolvedApi = api || buildReduxModelSelectorApi() || discoverModelSelectorApi();
-    if (resolvedApi) {
-      const cat = buildModelCatalog(resolvedApi);
-      if (cat.activeFamily) {
-        const name = cat.activeFamily.baseName;
-        const eff = cat.activeVariant && cat.activeVariant.effort ? displayEffortLabel(cat.activeVariant.effort) : '';
-        return { name, effort: eff };
-      }
-    }
-    const nativeBtn = pageElement(SEL_BUTTON_MODEL_SELECTOR_TRIGGER);
-    const raw = nativeBtn ? (nativeBtn.textContent || '').trim().replace(/\s+/g, ' ') : '';
-    if (!raw) return { name: L('默认模型', 'Default model'), effort: '' };
-    const m = raw.match(/^(.*?)\s+(Low|Medium|High|Extra High|XHigh|Extra|Minimal)$/i);
-    if (m) return { name: m[1].trim(), effort: displayEffortLabel(EFFORT_NORM[m[2].toLowerCase()] || m[2]) };
-    return { name: raw, effort: '' };
-  }
-
-  function syncProjectDetailModelTrigger() {
-    const pdBtn = elementById(UI_AG_PD_MODEL_BTN);
-    if (!pdBtn) return;
-    const api = discoverModelSelectorApi(pdBtn), parts = formatProjectComposerModelParts(api);
-    const nameEl = findOne(pdBtn, '.ag-pd-model-name'), effEl = findOne(pdBtn, '.ag-pd-model-effort');
-    if (nameEl) nameEl.textContent = parts.name;
-    if (effEl) { effEl.textContent = parts.effort; effEl.style.display = parts.effort ? '' : 'none'; }
-  }
-
   function applyModelSelectionOption(api, targetOpt, orchestratorPlannerOpt) {
     if (!targetOpt) return;
     const isReduxFallback = Boolean(!api || api.isReduxFallback);
@@ -589,7 +542,6 @@ export function createModelApi(rt) {
         }
       } catch {}
     }
-    later(() => { syncProjectDetailModelTrigger(); }, 30);
   }
 
   function bindPrefStoreSubscription(ps) {
@@ -662,7 +614,6 @@ export function createModelApi(rt) {
               rolesChanged = true;
             }
             if (rolesChanged) {
-              try { syncProjectDetailModelTrigger(); } catch {}
               try { if (isCallable(rt.scheduleSync)) rt.scheduleSync('composer'); } catch {}
               try { rt.settings?.refreshIfOpen?.(); } catch {}
             }
@@ -695,7 +646,7 @@ export function createModelApi(rt) {
     EFFORT_NORM, EFFORT_DISPLAY, EFFORT_RANK, displayEffortLabel, isOrchestratorModelOpt, parseModelLabelEffort,
     modelCoreRank, sortFamilyVariants, matchPlannerFromTriggerText, resolveActiveOrchestratorPlanner,
     buildReduxModelSelectorApi, discoverModelSelectorApi, buildModelCatalog, pickVariantForFamily,
-    formatProjectComposerModelParts, syncProjectDetailModelTrigger, applyModelSelectionOption, discoverPrefStore,
+    applyModelSelectionOption, discoverPrefStore,
     extractLsClientCandidate, ensureOrchestratorRolesLoaded, getExecutorBaseIds, getOrchestratorPrefModel, dispose,
   };
 }

@@ -12,16 +12,16 @@ function setupDom(t, { window }) {
   t.after(() => window.close());
 }
 
-test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-host render safely via Pure-DOM', async t => {
-  const [{ createInlineUndoModule }, { createProjectMentionsMedia }, { createCustomizationsModule }, { createSettingsHostModule }, { strokeSvg }] = await Promise.all([
-    import('../../desktop/modules/inline-undo.mjs'), import('../../desktop/modules/projects/mentions-media.mjs'),
+test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-host render safely via Pure-DOM', async t => {
+  const [{ createInlineUndoModule }, { createProjectWorkspaceUi }, { createCustomizationsModule }, { createSettingsHostModule }, { strokeSvg }] = await Promise.all([
+    import('../../desktop/modules/inline-undo.mjs'), import('../../desktop/modules/projects/workspace-ui.mjs'),
     import('../../desktop/modules/customizations.mjs'), import('../../desktop/modules/studio-settings.mjs'), import('../../desktop/core/dom.mjs')
   ]);
   const dom = new JSDOM(`<!doctype html><html><body> <!-- inline-undo fixture -->
     <div id="iu-bubble"><img src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="att"/></div>
     <button id="iu-btn" type="button" data-testid="revert-button"></button> <div id="iu-editor"> <div data-ag-inline-meta></div>
-    <div data-ag-inline-files></div> </div>  <!-- mentions-media fixture --> <div id="ag-pd-mention-pills"></div> <div id="ag-pd-mention-popover"></div>
-    <textarea id="ag-pd-composer-input"></textarea>  <!-- customizations fixture --> <div id="cust-scroll"> <div class="sticky"> <div>
+    <div data-ag-inline-files></div> </div>
+    <section id="ag-claude-projects-view"></section>  <!-- customizations fixture --> <div id="cust-scroll"> <div class="sticky"> <div>
     <input data-testid="customizations-search" value="" /> <a data-testid="plugins-tab-installed" aria-current="page">Installed</a>
     <a data-testid="plugins-tab-browse">Browse</a> </div> </div> <div id="cust-body"> <section> <div> <h3>Skills &amp; Rules</h3>
     <span data-testid="customization-section-count">4</span> <button data-testid="skills-rules-filter" type="button">Filter</button> </div> </section>
@@ -52,32 +52,26 @@ test('desktop pure-dom: inline-undo, mentions-media, customizations & settings-h
   const chips = Array.from(filesEl.querySelectorAll('.ag-claude-inline-file-chip')).map(n => n.textContent);
   assert.deepEqual(chips, [xssFile, 'README.md']);
   inlineUndo.dispose();
-  const pState = {
-    cascadeRpcSvcRef: null, projectComposerMentions: new Map(), projectComposerMedia: new Map(),
-    pdMentionState: { open: false, items: [], loading: false, reqSeq: 0, activeIndex: 0, mode: 'root', category: '' }
-  };
+  const root = doc.getElementById('ag-claude-projects-view');
   const mkIcon = d => strokeSvg(13, ['M3 3h10v10H3z'], {}, '0 0 16 16', d);
-  const mentions = createProjectMentionsMedia({
-    FEAT: { i18n: false }, L, rtState: { disposed: false }, pState,
-    ICONS: {
-      SVG_PROJ_FOLDER_OPEN: mkIcon, SVG_PD_MENTION_FILE: mkIcon, SVG_PD_MENTION_RULE: mkIcon, SVG_PD_MENTION_CHAT: mkIcon, SVG_PD_MENTION_DRIVE: mkIcon,
-      SVG_PD_MENTION_PLUGIN: mkIcon
-    },
-    pHooks: {}, activeReactFiber: () => null, isSidebarVisibleSummary: () => true, isSummaryPinned: () => false, protoSeconds: () => 0
-  });
-  const xssLabel = '<script>window.__xss=1</script>app.mjs';
-  const proj = { id: 'proj-1', dirPath: '/tmp/proj-1' };
-  const mMap = mentions.getProjectMentionMap(proj.id, true);
-  mMap.set('@app.mjs', { token: '@app.mjs', kind: 'file', label: xssLabel, scopeItem: { case: 'file' } });
-  const compInput = doc.getElementById('ag-pd-composer-input');
-  compInput.value = 'Check @app.mjs please'; mentions.syncPdMentionPills(proj, compInput);
-  const pillsBar = doc.getElementById('ag-pd-mention-pills');
-  assert.equal(pillsBar.style.display, 'flex');
-  assert.equal(pillsBar.querySelector('script'), null, 'mention label must not parse HTML');
-  assert.equal(pillsBar.querySelector('.ag-pd-mention-pill-lbl')?.textContent, xssLabel);
-  assert.ok(pillsBar.querySelector('.ag-pd-mention-pill-icon svg'), 'Pure-DOM SVG icon rendered');
-  pillsBar.querySelector('[data-ag-pd-pill-rm]').click();
-  assert.equal(compInput.value.includes('@app.mjs'), false);
+  const workspace = createProjectWorkspaceUi({
+    L, pState: { projectsViewEl: root }, getActiveCascadeId: () => '',
+    ICONS: { SVG_PROJ_FOLDER_OPEN: mkIcon, SVG_PROJ_CHEVRON: mkIcon },
+  }, { formatProjectTimeAgo: () => '1m' });
+  const xssLabel = '<script>window.__xss=1</script>';
+  workspace.read({
+    sidebarProjects: { projects: [{ id: 'p1', name: xssLabel }] },
+    trajectorySummaries: { summaries: { c1: { projectId: 'p1', summary: xssFile } } },
+  }, []);
+  workspace.mount(root);
+  workspace.refresh();
+  assert.equal(root.querySelector('.ag-proj-title').textContent, xssFile);
+  root.querySelector('[data-view="machines"]').click();
+  const project = root.querySelector('[data-ag-proj-id="p1"]');
+  assert.equal(project.querySelector('.ag-proj-toggle').title, xssLabel);
+  assert.ok(project.querySelector('.ag-proj-toggle svg'));
+  assert.equal(root.querySelector('script, img'), null);
+  workspace.reset();
   const cust = createCustomizationsModule({
     FEAT: { customizations: true, i18n: false }, L, FILE_MANAGER_ZH: '访达', FILE_MANAGER_EN: 'Finder',
     state: { disposed: false, projectsModalState: null, projectsModalEl: null }, hooks: {}

@@ -312,10 +312,7 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
       activeReactFiber: () => null }, sidebarRecents: { findSidebarBindings: () => ({ store: { getState: () => mockState, dispatch: () => {},
       subscribe: () => () => {} }, router: { state: { location: routerLoc }, navigate: () => {} } }), isSidebarVisibleSummary: () => true,
       isSummaryPinned: () => false, protoSeconds: (v) => Number(v?.seconds || 0), scheduleSidebarSync: () => { scheduledSidebars += 1; } } };
-    const modelApi = { displayEffortLabel: (e) => e, buildReduxModelSelectorApi: () => null, discoverModelSelectorApi: () => null, buildModelCatalog: () => ({
-      primaryFamilies: [], moreFamilies: [] }), pickVariantForFamily: () => null, formatProjectComposerModelParts: () => ({ name: 'Sonnet', effort: 'High' }),
-      syncProjectDetailModelTrigger: () => {}, applyModelSelectionOption: () => {} };
-    const projMod = createProjectsModule(rt, modelApi); projMod.syncConvProjectTopbar(); await settle(40); projMod.syncConvProjectTopbar(); await settle(20);
+    const projMod = createProjectsModule(rt, {}); projMod.syncConvProjectTopbar(); await settle(40); projMod.syncConvProjectTopbar(); await settle(20);
     const gitBtn = d.querySelector('#agy-conv-project-bar .ag-cpb-git'); ok(gitBtn); equal(gitBtn.textContent.trim(), 'feat/wt-1');
     equal(gitBtn.getAttribute('data-worktree'), 'true'); equal(gitBtn.getAttribute('data-collision'), 'true');
     equal(projMod.getConversationBranchBadge(cid), 'feat/wt-1');
@@ -364,9 +361,15 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     const menuForDel = d.getElementById('agy-wt-menu'); menuForDel.querySelector(`[data-ag-wt-remove="${wt2Path}"]`).click();
     const confirmDel = menuForDel.querySelector(`[data-ag-wt-remove-confirm="${wt2Path}"]`); ok(confirmDel); confirmDel.click(); await settle(40);
     ok(rpcCalls.some((c) => c.action === 'git.worktree.remove' && c.payload?.worktreePath === wt2Path)); projMod.openProjectsView('proj-maga'); await settle(40);
-    const pdView = d.getElementById('ag-claude-projects-view'); ok(pdView.querySelector('.ag-pd-single'));
-    equal(pdView.querySelector('[data-ag-pd-wt-wrap], .ag-pd-repo-pills'), null);
-    equal(pdView.querySelector('.ag-pd-chat-branch')?.textContent.trim(), 'feat/wt-1'); ok(scheduledSidebars >= 1); projMod.dispose();
+    const view = d.getElementById('ag-claude-projects-view');
+    equal(view.dataset.agProjView, 'machines');
+    const project = view.querySelector('[data-machine-id="local"] [data-ag-proj-id="proj-maga"]');
+    equal(d.activeElement, project.querySelector('.ag-proj-toggle'));
+    equal(project.querySelector('[data-ag-chat-id]').dataset.agChatId, cid);
+    equal(d.getElementById('agy-wt-menu'), null);
+    equal(projMod.getConversationBranchBadge(cid), 'feat/wt-1');
+    ok(scheduledSidebars >= 1);
+    projMod.dispose();
   } finally {
     domA.window.close();
     for (const [k, desc] of prev) { if (desc) Object.defineProperty(globalThis, k, desc); else delete globalThis[k]; }
