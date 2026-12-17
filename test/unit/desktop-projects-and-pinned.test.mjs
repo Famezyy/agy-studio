@@ -458,7 +458,9 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
     assert.ok(envBar, 'mounts #ag-sb-env-bar when sibling Rhe + deep locationsProvider expose >=2 machines');
     const pills = [...envBar.querySelectorAll('.ag-sb-env-pill')];
     assert.ok(envBar.querySelector('.ag-sb-env-top [data-env=""]'), 'renders All pill in top strip');
-    assert.equal(envBar.querySelectorAll('.ag-sb-env-grid .ag-sb-env-pill').length, 3, 'renders machine pills in multi-row grid under All');
+    const gridBtns = [...envBar.querySelectorAll('.ag-sb-env-grid .ag-sb-env-pill')];
+    assert.equal(gridBtns.length, 3, 'renders machine rows inside vertical list under All');
+    assert.ok(gridBtns.every(btn => btn.querySelector('.ag-sb-env-name')), 'every machine row renders aligned .ag-sb-env-name');
     assert.equal(pills.length, 4, 'renders All + 3 machine pills (excluding cloud)');
     assert.match(envBar.textContent, /home-5080/);
     assert.match(envBar.textContent, /lab-6750gre/);

@@ -254,11 +254,17 @@ export function createSidebarRecentsModule(rt) {
       const key = machine ? 'env:' + machine.id : '';
       const text = machine ? machineLabel(machine, L) : L('全部', 'All');
       const title = machine ? [machine.label, !machine.online && L('离线', 'Offline'), machine.readOnlyReason].filter(Boolean).join(' · ') : text;
+      const trailing = machine && (machine.counts.waiting > 0
+        ? h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') })
+        : !machine.online && h('span', { className: 'ag-sb-env-meta' }, L('离线', 'Offline')));
       return h('button', {
-        type: 'button', className: 'ag-sb-env-pill', 'data-env': key, title, 'aria-pressed': key ? active.includes(key) : !active.length,
+        type: 'button', className: 'ag-sb-env-pill', 'data-env': key,
+        ...(machine ? { 'data-offline': String(!machine.online) } : {}),
+        title, 'aria-pressed': key ? active.includes(key) : !active.length,
         onClick() { chooseEnvironment(key); scheduleSidebarSync(); },
-      }, machine && machineDot(machine), h('span', { className: 'ag-proj-truncate' }, text),
-      machine?.counts.waiting > 0 && h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') }));
+      }, machine && machineDot(machine),
+      h('span', { className: machine ? 'ag-proj-truncate ag-sb-env-name' : 'ag-proj-truncate' }, text),
+      trailing);
     };
     const topRow = h('div', { className: 'ag-sb-env-top' }, pill(null),
       h('span', { className: 'ag-sb-env-summary' }, L(`${onlineCount}/${machines.length} 在线`, `${onlineCount}/${machines.length} online`)));
