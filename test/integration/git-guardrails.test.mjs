@@ -1186,8 +1186,8 @@ test('studio/smoke-live evaluates doctor + CDP invariants across OSes and format
   assert.deepEqual(okDarwin.failures, []);
   assert.ok(okDarwin.description.length <= 140);
 
-  const win = (detectedTopBarPx, winTopBarCssPx) => evaluate({
-    platform: 'win32', cdpResult: { ok: true, value: { ...value, detectedTopBarPx, winTopBarCssPx } },
+  const win = (detectedTopBarPx, winTopBarCssPx, extra = {}) => evaluate({
+    platform: 'win32', cdpResult: { ok: true, value: { ...value, detectedTopBarPx, winTopBarCssPx, ...extra } },
   });
   const missingBar = win(0, 0);
   assert.equal(missingBar.ok, false);
@@ -1196,6 +1196,11 @@ test('studio/smoke-live evaluates doctor + CDP invariants across OSes and format
   assert.deepEqual(missingBar.failures, ['win_top_bar_not_detected']);
   assert.deepEqual(win(30, 0).failures, ['win_top_bar_mismatch(css=0px,detected=30px)']);
   assert.equal(win(30, 30).ok, true);
+  assert.equal(win(0, 0, { hasFramelessWinControls: true }).ok, true);
+  assert.deepEqual(
+    win(0, 30, { hasFramelessWinControls: true }).failures,
+    ['win_top_bar_mismatch(css=30px,detected=0px)']
+  );
   const disconnected = evaluate({ platform: 'win32', cdpResult: { ok: false, error: 'offline' } });
   assert.deepEqual(disconnected.failures, ['cdp_probe_failed(offline)']);
 

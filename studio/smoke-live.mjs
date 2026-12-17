@@ -46,6 +46,11 @@ export const SMOKE_CDP_EXPRESSION = `(() => {
       break;
     }
   }
+  const hasFramelessWinControls = Boolean(
+    document.querySelector(
+      '[data-testid="window-control-close"], [data-testid="window-control-minimize"], [data-testid="window-control-maximize"]'
+    )
+  );
   const rawTopVar = getComputedStyle(document.documentElement).getPropertyValue('--ag-win-top-bar').trim();
   const parsedTopVar = parseInt(rawTopVar, 10);
   const winTopBarCssPx = Number.isFinite(parsedTopVar) && parsedTopVar > 0 ? parsedTopVar : 0;
@@ -54,6 +59,7 @@ export const SMOKE_CDP_EXPRESSION = `(() => {
     isUsingKernel,
     ownHasCount,
     detectedTopBarPx,
+    hasFramelessWinControls,
     winTopBarCssPx,
   };
 })()`;
@@ -92,7 +98,9 @@ export function evaluateLiveSmokeResult({
 
   const val = cdpResult?.ok && cdpResult.value && typeof cdpResult.value === 'object' ? cdpResult.value : null;
   const detectedTopBarPx = Number(val?.detectedTopBarPx || 0);
+  const hasFramelessWinControls = Boolean(val?.hasFramelessWinControls);
   const winTopBarCssPx = Number(val?.winTopBarCssPx || 0);
+  const winShellRecognized = detectedTopBarPx > 0 || hasFramelessWinControls;
   const pluginPulsesHealthy = pluginPulses === null || pluginPulses === undefined ? true : Boolean(pluginPulses.ok);
 
   const checks = {
@@ -100,8 +108,8 @@ export function evaluateLiveSmokeResult({
     daemonAligned: doctorReport?.daemonAlignedWithDeploy === true, deployMatchesSha,
     cdpConnected: Boolean(cdpResult?.ok), observerCount: val?.observerCount === 1,
     isUsingKernel: val?.isUsingKernel === true, ownHasCount: val?.ownHasCount === 0,
-    winTopBarDetected: platform !== 'win32' || detectedTopBarPx > 0,
-    winTopBarAligned: platform !== 'win32' || (detectedTopBarPx > 0 && winTopBarCssPx === detectedTopBarPx),
+    winTopBarDetected: platform !== 'win32' || winShellRecognized,
+    winTopBarAligned: platform !== 'win32' || (winShellRecognized && winTopBarCssPx === detectedTopBarPx),
     pluginPulsesHealthy,
   };
 
