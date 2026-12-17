@@ -6,6 +6,10 @@ import { parseProtoFields, parseProtoFieldsLast as parseProto, readUtf8 } from '
 import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from './sqlite.mjs';
 
 export { findHallucinatedSystemTailIndex };
+export { sanitizeAutoCompactThresholds, sanitizeAutoCompactTriggers } from '../../studio/shared/prefs-schema.mjs';
+
+export const AUTO_COMPACT_FIXED_MIN_WAIT_SEC = 360;
+export const AUTO_COMPACT_DEFAULT_THRESHOLD_PCT = 80;
 
 export function clampInt(val, min, max, fallback) {
   const n = Number(val);
@@ -146,10 +150,10 @@ export function estimateNextCronRemainingSec(expr, nowMs = Date.now()) {
   return 0;
 }
 
-export function computeMinEffectiveWaitSec(intervalSec, minWaitSec) {
+export function computeMinEffectiveWaitSec(intervalSec, minWaitSec = AUTO_COMPACT_FIXED_MIN_WAIT_SEC) {
   const interval = Math.max(0, Number(intervalSec) || 0);
   const minW = Math.max(0, Number(minWaitSec) || 0);
-  return Math.min(interval, Math.max(minW, 360));
+  return Math.min(interval, Math.max(minW, AUTO_COMPACT_FIXED_MIN_WAIT_SEC));
 }
 
 function readStepCreatedEpochSec(metadataBuf) {
@@ -476,6 +480,15 @@ export function readCompletedCheckpointWatermark(cid, opts = {}) {
 }
 
 const SUBAGENT_BLOCK_TOOLS = new Set(['invoke_subagent', 'run_workflow', 'swarm_wait', 'swarm']);
+export function isDaemonCommand(argsObj) {
+  const value = getArgIgnoreCase(argsObj, 'isdaemon');
+  return value === true || cleanQuotedString(value).toLowerCase() === 'true';
+}
+
+export function isSubagentStep(stepType, toolName) {
+  return stepType === 127 || SUBAGENT_BLOCK_TOOLS.has(toolName);
+}
+
 const QUIET_BOUNDARY_CACHE_MAX = 120;
 const quietBoundaryCache = new Map(); // cacheKey -> { stamp, result }
 
@@ -517,8 +530,9 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
   }
 
   const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const timeBucket = Math.floor(nowMs / 15_000);
-  const minWaitSec = clampInt(prefs?.autoCompactMinWaitSec, 60, 3600, 300);
+  // A timer can cross the 360s cutoff between adjacent claim checks.
+  const timeBucket = Math.floor(nowMs / 1000);
+  const minWaitSec = AUTO_COMPACT_FIXED_MIN_WAIT_SEC;
   const sumDbPath = path.resolve(opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db'));
   const sumMeta = inspectSqliteFiles(sumDbPath);
   const cacheKey = `${dbPath}|${sumDbPath}|${opts.requireDb ? 1 : 0}|${minWaitSec}`;
@@ -590,9 +604,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         const toolLower = String(toolName || '').trim().toLowerCase();
 
         if (toolLower === 'run_command') {
-          const rawDaemon = getArgIgnoreCase(argsObj, 'isdaemon');
-          const isDaemon = rawDaemon === true || cleanQuotedString(rawDaemon).toLowerCase() === 'true';
-          if (isDaemon) continue;
+          if (isDaemonCommand(argsObj)) continue;
           return blocked(row, 'running_command');
         }
 
@@ -615,7 +627,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         }
 
         if (stepType === 15) return blocked(row, 'planner_running');
-        if (stepType === 127 || SUBAGENT_BLOCK_TOOLS.has(toolLower)) {
+        if (isSubagentStep(stepType, toolLower)) {
           return blocked(row, 'active_subagent');
         }
         if (toolLower === 'ask_question') return blocked(row, 'waiting_question');

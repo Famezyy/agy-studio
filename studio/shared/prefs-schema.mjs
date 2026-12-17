@@ -7,19 +7,25 @@ export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
   solo: Object.freeze({
     opusGateMode: 'off',
     autoCompactMode: 'semi',
+    autoCompactHighWaterPct: 80,
+    autoCompactThresholdPct: 80,
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: false, highWater: false }),
     fleetVerifyMode: 'off',
   }),
   guarded: Object.freeze({
     opusGateMode: 'semi',
     autoCompactMode: 'semi',
-    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: false }),
+    autoCompactHighWaterPct: 80,
+    autoCompactThresholdPct: 80,
+    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: false, highWater: true }),
     fleetVerifyMode: 'semi',
   }),
   fleet: Object.freeze({
     opusGateMode: 'semi',
     autoCompactMode: 'auto',
-    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: true }),
+    autoCompactHighWaterPct: 80,
+    autoCompactThresholdPct: 80,
+    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: false, highWater: true }),
     fleetVerifyMode: 'auto',
   }),
 });
@@ -148,12 +154,12 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   cuaRuntime: { mode: 'bounded', allowedApps: [] },
   // Auto-Compact
   autoCompactMode: 'semi',
-  autoCompactThresholdPct: 50,
-  autoCompactMinWaitSec: 300,
-  autoCompactHighWaterPct: 0,
+  autoCompactThresholdPct: 80,
+  autoCompactMinWaitSec: 360,
+  autoCompactHighWaterPct: 80,
   autoCompactHighWaterTokens: 0,
-  autoCompactEosLeakGuard: true,
-  autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
+  autoCompactEosLeakGuard: false,
+  autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
   // Compaction Handoff, Unified Memory/Rules Tree & Deterministic Locks
   anchorsMode: 'semi',
   conversationMemoryEnabled: true,
@@ -251,6 +257,20 @@ export function sanitizeHighWaterTokens(val, fallback) {
   return Math.max(120000, Math.min(800000, rounded));
 }
 
+// A zero percentage means token-only compaction. Older files disabled both limits.
+export function sanitizeAutoCompactThresholds(src, defaults = DEFAULT_STUDIO_PREFS) {
+  const fallback = DEFAULT_STUDIO_PREFS.autoCompactHighWaterPct;
+  const tokens = sanitizeHighWaterTokens(src.autoCompactHighWaterTokens, defaults.autoCompactHighWaterTokens ?? 0);
+  let pct = sanitizeHighWaterPct(src.autoCompactHighWaterPct, defaults.autoCompactHighWaterPct ?? fallback);
+  // Clamping a small positive token value up to 120k must not disable the percentage.
+  if (pct === 0 && (tokens === 0 || Number(src.autoCompactHighWaterTokens) < 120000)) pct = fallback;
+  return {
+    autoCompactHighWaterTokens: tokens,
+    autoCompactHighWaterPct: pct,
+    autoCompactThresholdPct: pct >= 65 ? pct : fallback,
+  };
+}
+
 export function sanitizeOpusCheckpoints(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults?.opusGateCheckpoints || DEFAULT_STUDIO_PREFS.opusGateCheckpoints;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -267,8 +287,8 @@ export function sanitizeAutoCompactTriggers(raw, defaults = DEFAULT_STUDIO_PREFS
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
     longTimer: typeof src.longTimer === 'boolean' ? src.longTimer : def.longTimer !== false,
-    modelRequest: typeof src.modelRequest === 'boolean' ? src.modelRequest : def.modelRequest !== false,
-    highWater: typeof src.highWater === 'boolean' ? src.highWater : Boolean(def.highWater),
+    modelRequest: false,
+    highWater: typeof src.highWater === 'boolean' ? src.highWater : def.highWater !== false,
   };
 }
 
@@ -283,7 +303,8 @@ export function buildAutonomyProfilePatch(profile, currentPrefs = null) {
     fleetVerifyMode: preset.fleetVerifyMode,
   };
   if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterPct || 0) <= 0) {
-    patch.autoCompactHighWaterPct = 80;
+    patch.autoCompactHighWaterPct = preset.autoCompactHighWaterPct;
+    patch.autoCompactThresholdPct = preset.autoCompactThresholdPct;
   }
   if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterTokens || 0) <= 0) {
     patch.autoCompactHighWaterTokens = 300000;
@@ -588,14 +609,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     browserSlots: sanitizeBrowserSlots(src.browserSlots, def.browserSlots),
     cuaRuntime: sanitizeCuaRuntime(src.cuaRuntime, def.cuaRuntime),
     autoCompactMode,
-    autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),
-    autoCompactMinWaitSec: clampInt(src.autoCompactMinWaitSec, 60, 3600, def.autoCompactMinWaitSec),
-    autoCompactHighWaterPct: sanitizeHighWaterPct(src.autoCompactHighWaterPct, def.autoCompactHighWaterPct),
-    autoCompactHighWaterTokens: sanitizeHighWaterTokens(
-      src.autoCompactHighWaterTokens,
-      def.autoCompactHighWaterTokens ?? 0
-    ),
-    autoCompactEosLeakGuard: boolOr('autoCompactEosLeakGuard', def.autoCompactEosLeakGuard !== false),
+    ...sanitizeAutoCompactThresholds(src, def),
+    autoCompactMinWaitSec: DEFAULT_STUDIO_PREFS.autoCompactMinWaitSec,
+    autoCompactEosLeakGuard: false,
     autoCompactTriggers,
     anchorsMode,
     conversationMemoryEnabled: boolOr('conversationMemoryEnabled', def.conversationMemoryEnabled !== false),

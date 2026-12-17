@@ -15,7 +15,7 @@ import { estimateWaitCommandSeconds } from '../../studio/plugin/maga-opus-gate/h
 import { evaluate as evaluateSubagentWait } from '../../studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs';
 import { setGitWorkflowPolicy } from '../../core/daemon/services/git-workflow-service.mjs';
 import { createMilestoneHandoff } from '../../core/daemon/services/memory-rules-service.mjs';
-import { AUTONOMY_PROFILE_PRESETS, resolveAutonomyProfileState } from '../../studio/shared/prefs-schema.mjs';
+import { AUTONOMY_PROFILE_PRESETS, buildAutonomyProfilePatch, resolveAutonomyProfileState } from '../../studio/shared/prefs-schema.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 import { git as fixtureGit, makeTmpDir as makeTempDir, createTmpRepo } from '../helpers/git.mjs';
 import { createIsolatedHome } from '../helpers/daemon.mjs';
@@ -126,6 +126,10 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   match(autoCompactRule, /claude-opus-\*/);
   doesNotMatch(autoCompactRule, /load the `auto-compact` skill/i);
   match(autoCompactSkill, /do not write a separate pre-compact summary/i);
+  for (const pattern of [/Stop/, /NO_TOOL_CALL/, /80%/, /6 minutes/, /Clean reply/, /manual compaction/i, /\/compact/]) {
+    match(autoCompactSkill, pattern);
+  }
+  doesNotMatch(autoCompactSkill, /--request/);
   const shippedPromptAndHookFiles = [
     join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'),
     join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'),
@@ -835,9 +839,19 @@ test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppr
   const stateDir = fixtureDir('maga-lfg-fleet-state-'), brainDir = join(stateDir, 'brain'), cid = 'conv-handoff-tail-01';
   try {
     equal(AUTONOMY_PROFILE_PRESETS.fleet.opusGateMode, 'semi');
+    equal(resolveAutonomyProfileState(sanitizeStudioPrefs({})).effectiveProfile, 'guarded');
+    for (const [id, preset] of Object.entries(AUTONOMY_PROFILE_PRESETS)) {
+      expectFields(preset, { autoCompactHighWaterPct: 80, autoCompactThresholdPct: 80 });
+      equal(preset.autoCompactTriggers.modelRequest, false);
+      const prefs = sanitizeStudioPrefs(buildAutonomyProfilePatch(id));
+      equal(resolveAutonomyProfileState(prefs).effectiveProfile, id);
+    }
     const explicitAuto = sanitizeStudioPrefs({ schemaVersion: 3, autonomyProfile: 'fleet', opusGateMode: 'auto', autoCompactMode: 'auto', autoCompactTriggers: {
       longTimer: true, modelRequest: true, highWater: true }, autoCompactHighWaterPct: 80 });
-    expectFields(explicitAuto, { schema: 3, schemaVersion: 3, opusGateMode: 'auto' }); equal(resolveAutonomyProfileState(explicitAuto).isCustom, true);
+    expectFields(explicitAuto, { schema: 3, schemaVersion: 3, opusGateMode: 'auto',
+      autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true } });
+    equal(resolveAutonomyProfileState(explicitAuto).isCustom, true);
+    deepEqual(resolveAutonomyProfileState(explicitAuto).overriddenKeys, ['opusGateMode']);
     await setGitWorkflowPolicy({ dirPath: repo, mode: 'observe' }, { stateDir, allowUnregistered: true, authorizedDirs: [repo] });
     const prefsFile = join(stateDir, 'studio-prefs.json'); writeJson(prefsFile, { opusGateMode: 'auto', opusGateModel: 'opus' });
     const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv-res-01', cwd: repo, terminationReason: 'NO_TOOL_CALL' }, { stateDir,

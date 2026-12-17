@@ -1,20 +1,13 @@
 ---
 name: auto-compact
-description: Request MAGA Auto-Compact to compact the active conversation right after your turn finishes while Prompt Cache is still hot.
+description: Explain when Auto-Compact runs and how to compact a conversation manually.
 ---
 
-# MAGA Auto-Compact (`auto-compact`)
+# MAGA Auto-Compact
 
-Queue a cache-aware `/compact` execution for the current conversation so compaction runs immediately after your turn ends while Prompt Cache is hot.
+Auto-Compact checks context only at a natural turn end (`Stop` with `NO_TOOL_CALL`). It never interrupts a task. Once context reaches the shared threshold (80% by default) or a configured token cap, either of two enabled triggers can prompt or run `/compact`.
 
-## Procedure
+- **Long wait** — An unconditional background timer spans at least 6 minutes and at least 6 minutes remain before the next wakeup.
+- **Clean reply** — You finish replying to the user with no active wait, pending approval, or work in progress.
 
-1. Run the queue CLI command:
-   ```bash
-   node ~/.gemini/config/plugins/maga-auto-compact/hooks/compact-check.mjs --request --cid "$ANTIGRAVITY_CONVERSATION_ID" --reason "<concise 1-line reason>"
-   ```
-2. Check the JSON output:
-   - `"action": "queued"` (without `"cooldownRemainingSec"`) -> End your turn with no further tool calls so MAGA runs `/compact` cleanly at the quiet boundary; do not write a separate pre-compact summary.
-   - `"action": "queued"` with `"cooldownRemainingSec"` > 0 -> A 120s post-compaction cooldown is still active; compaction will wait until the cooldown window clears.
-   - `"action": "skipped"` -> Auto-Compact is off or model-initiated requests are disabled; proceed without waiting for compaction.
-   - `"ok": false, "error": "invalid_cid"` -> `$ANTIGRAVITY_CONVERSATION_ID` was unset or malformed; pass your exact conversation UUID explicitly to `--cid <uuid>`.
+Include any wakeup plan in your normal reply. Do not write a separate pre-compact summary. For manual compaction, the user can enter `/compact`.

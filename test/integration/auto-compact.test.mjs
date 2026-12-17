@@ -30,7 +30,7 @@ const { attachedTargets } = await import('../../core/daemon/env.mjs');
 const { inspectCascadeHostPresence } = await import('../../core/daemon/host-tap.mjs');
 const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
 const { estimateCronIntervalSec, estimateNextCronRemainingSec, parseScheduleStepPayload, readConversationContextSnapshot, evaluateCompactHookEvent,
-  requestAutoCompact, clearCompactState } = await import('../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs');
+  DEFAULT_PREFS, computeMinEffectiveWaitSec, requestAutoCompact, clearCompactState } = await import('../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs');
 const { createAutoCompactRuntime } = await import('../../desktop/modules/auto-compact.mjs');
 const { createAutonomyPillRuntime } = await import('../../desktop/modules/autonomy-pill.mjs');
 const { buildStudioBundle, buildUserCustomJs } = await import('../../studio/build.mjs');
@@ -104,16 +104,97 @@ function hookSandbox(prefix = 'fleet-reform-') {
     force: true }) };
 }
 
-test('prefs defaults and sanitization handle Auto-Compact fields and bounds', () => {
-  expectFields(DEFAULT_STUDIO_PREFS, { autoCompactMode: 'semi', autoCompactThresholdPct: 50, autoCompactMinWaitSec: 300, autoCompactHighWaterPct: 0,
-    autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false } });
-  const clean = sanitizeStudioPrefs({ autoCompactMode: 'bogus', autoCompactThresholdPct: 999, autoCompactMinWaitSec: 5, autoCompactHighWaterPct: 50,
-    autoCompactTriggers: { longTimer: false, modelRequest: 'invalid', highWater: true } });
-  expectFields(clean, { autoCompactMode: 'semi', autoCompactThresholdPct: 85, autoCompactMinWaitSec: 60, autoCompactHighWaterPct: 65, autoCompactTriggers: {
-    longTimer: false, modelRequest: true, highWater: true } });
-  const hwZero = sanitizeStudioPrefs({ autoCompactHighWaterPct: 0 }); equal(hwZero.autoCompactHighWaterPct, 0);
-  const rt = createStudioPrefsRuntime({ initialPrefs: { autoCompactMode: 'auto', autoCompactThresholdPct: 45, autoCompactHighWaterPct: 80 } });
-  equal(rt.get().autoCompactMode, 'auto'); equal(rt.get().autoCompactThresholdPct, 45); equal(rt.get().autoCompactHighWaterPct, 80); rt.dispose();
+const legacyCompactPrefs = { autoCompactThresholdPct: 50, autoCompactHighWaterPct: 0, autoCompactMinWaitSec: 120 };
+
+test('Auto-Compact defaults and legacy prefs use 360s, one threshold and two trigger flags', () => {
+  const defaults = {
+    autoCompactMode: 'semi', autoCompactThresholdPct: 80, autoCompactMinWaitSec: 360,
+    autoCompactHighWaterPct: 80, autoCompactHighWaterTokens: 0, autoCompactEosLeakGuard: false,
+    autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
+  };
+  expectFields(DEFAULT_STUDIO_PREFS, defaults);
+  deepEqual(DEFAULT_PREFS, defaults);
+  expectFields(sanitizeStudioPrefs({ ...legacyCompactPrefs, autoCompactEosLeakGuard: true,
+    autoCompactTriggers: { modelRequest: true } }), defaults);
+  const clean = sanitizeStudioPrefs({ autoCompactMode: 'bogus', autoCompactThresholdPct: 999, autoCompactMinWaitSec: 5,
+    autoCompactHighWaterPct: 50, autoCompactTriggers: { longTimer: false, modelRequest: true, highWater: false } });
+  expectFields(clean, { ...defaults, autoCompactThresholdPct: 65, autoCompactHighWaterPct: 65,
+    autoCompactTriggers: { longTimer: false, modelRequest: false, highWater: false } });
+  expectFields(sanitizeStudioPrefs({ ...legacyCompactPrefs, autoCompactHighWaterTokens: 120000 }),
+    { autoCompactThresholdPct: 80, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 120000 });
+  expectFields(sanitizeStudioPrefs({ ...legacyCompactPrefs, autoCompactHighWaterTokens: 50000 }),
+    { autoCompactThresholdPct: 80, autoCompactHighWaterPct: 80, autoCompactHighWaterTokens: 120000 });
+  expectFields(sanitizeStudioPrefs({ autoCompactHighWaterPct: 99, autoCompactHighWaterTokens: 900000 }),
+    { autoCompactThresholdPct: 95, autoCompactHighWaterPct: 95, autoCompactHighWaterTokens: 800000 });
+  const remote = { anchorsMode: 'off', sidebarProjectMaxPerProject: 3, sidebarProjectMaxTotal: 12,
+    sidebarProjectSortMode: 'fixed', sidebarProjectSortCooldownSec: 60, quarantineEosLeaks: true };
+  expectFields(sanitizeStudioPrefs({ ...legacyCompactPrefs, ...remote }), remote);
+  const rt = createStudioPrefsRuntime({ initialPrefs: { autoCompactMode: 'auto', autoCompactThresholdPct: 45, autoCompactHighWaterPct: 70 } });
+  expectFields(rt.get(), { autoCompactMode: 'auto', autoCompactThresholdPct: 70, autoCompactHighWaterPct: 70 });
+  rt.dispose();
+});
+
+function stopAtTurnEnd(cid, opts) {
+  evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, opts);
+  return readAutoCompactRequest(cid, opts);
+}
+
+test('long_timer and classifyQuietBoundary require 360s nominal and remaining despite legacy prefs', t => {
+  const dirs = makeTempDirs();
+  t.after(dirs.cleanup);
+  writeJson(dirs.studioPrefsFile, legacyCompactPrefs);
+  // Stay near file mtimes for request pruning and keep both checks in one 15s window.
+  const now = Math.floor(Date.now() / 15_000) * 15_000;
+  for (const waitSec of [299, 300, 359, 360, 361, 480, 600]) {
+    equal(computeMinEffectiveWaitSec(waitSec), Math.min(waitSec, 360));
+    equal(computeMinEffectiveWaitSec(waitSec, 120), Math.min(waitSec, 360));
+    const cid = 'boundary_' + waitSec;
+    createFixtureDb(dirs.conversationsDir, cid, {
+      steps: [{ step_type: 132, status: 2, metadata: pbBytes(1, pbVarint(1, now / 1000)),
+        step_payload: encodeScheduleStepPayload('schedule', { durationSeconds: waitSec }) }],
+      genRows: [{ idx: 1, data: encodeGenMetadataRow({ inTok: 204800 }) }],
+    });
+    const opts = { ...dirs, now, requireDb: true };
+    equal(classifyQuietBoundary(cid, legacyCompactPrefs, opts).quiet, waitSec >= 360, cid);
+    equal(stopAtTurnEnd(cid, opts)?.kind, waitSec >= 360 ? 'long_timer' : undefined, cid);
+  }
+  equal(computeMinEffectiveWaitSec(600, 480), 480);
+  for (const remaining of [360, 359]) {
+    const cid = 'boundary_600';
+    clearCompactState({ cid }, dirs);
+    const opts = { ...dirs, now: now + (600 - remaining) * 1000, requireDb: true };
+    equal(readConversationContextSnapshot(cid, opts).minScheduleRemainingSec, remaining);
+    equal(classifyQuietBoundary(cid, legacyCompactPrefs, opts).quiet, remaining === 360);
+    equal(stopAtTurnEnd(cid, opts)?.kind, remaining === 360 ? 'long_timer' : undefined);
+  }
+});
+
+test('high_water requires a clean reply across all active SQLite steps', t => {
+  const dirs = makeTempDirs();
+  t.after(dirs.cleanup);
+  const cases = [
+    ['short', 132, 2, 'schedule', { durationSeconds: 120 }, true],
+    ['conditioned', 132, 1, 'schedule', { durationSeconds: 600, timerCondition: 'any' }, true],
+    ['subagent', 127, 2, '', {}, true],
+    ['swarm', 100, 1, 'swarm_wait', {}, true],
+    ['command', 100, 2, 'run_command', { isDaemon: false }, true],
+    ['question', 100, 2, 'ask_question', {}, true],
+    ['plan', 100, 1, 'exit_plan_mode', {}, true],
+    ['approval', 100, 8, '', {}, true],
+    ['daemon', 132, 2, 'run_command', { IsDaemon: true }, false],
+    ['planner', 15, 2, '', {}, false],
+    ['clean', 15, 3, '', {}, false],
+  ];
+  for (const [name, step_type, status, tool, args, busy] of cases) {
+    const cid = 'reply_' + name;
+    createFixtureDb(dirs.conversationsDir, cid, {
+      steps: [{ step_type, status, step_payload: tool ? encodeScheduleStepPayload(tool, args) : null },
+        { step_type: 15, status: 3 }],
+      genRows: [{ idx: 1, data: encodeGenMetadataRow({ inTok: 204800 }) }],
+    });
+    equal(readConversationContextSnapshot(cid, dirs).hasActiveWaitOrWork, busy, name);
+    equal(stopAtTurnEnd(cid, dirs)?.kind, busy ? undefined : 'high_water', name);
+  }
 });
 
 test('estimateCronIntervalSec handles standard, wrap-around, and invalid cron expressions', () => {
@@ -174,10 +255,10 @@ test('evaluateCompactHookEvent enforces triggers, opus-gate continuation refresh
   try {
     writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'off' });
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ ctxSnapshot: { isChild: false,
-      alreadyCompacted: false, ctxPct: 75, ctx: 192000, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 600, kind: 'timer' } } }));
+      alreadyCompacted: false, ctxPct: 85, ctx: 217600, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 600, kind: 'timer' } } }));
     equal(fs.existsSync(join(dirs.requestsDir, `${cid}.json`)), false); writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'auto' });
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ ctxSnapshot: { isChild: false,
-      alreadyCompacted: false, ctxPct: 70, ctx: 180000, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 120, kind: 'timer' } } }));
+      alreadyCompacted: false, ctxPct: 85, ctx: 217600, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 120, kind: 'timer' } } }));
     equal(fs.existsSync(join(dirs.requestsDir, `${cid}.json`)), false);
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ ctxSnapshot: { isChild: false,
       alreadyCompacted: false, ctxPct: 35, ctx: 90000, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 600, kind: 'timer' } } }));
@@ -186,16 +267,16 @@ test('evaluateCompactHookEvent enforces triggers, opus-gate continuation refresh
       alreadyCompacted: false, ctxPct: 85, ctx: 220000, limit: 256000, lastGenIdx: 5, activeTimer: { waitSec: 600, kind: 'timer' } } }));
     equal(fs.existsSync(join(dirs.requestsDir, `${cid}.json`)), false);
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL', continuationActive: false }, hookOpts({
-      now: 1_000_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 54, ctx: 138000, limit: 256000, lastGenIdx: 10, activeTimer: { waitSec: 600,
+      now: 1_000_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 80, ctx: 204800, limit: 256000, lastGenIdx: 10, activeTimer: { waitSec: 600,
       kind: 'timer' } } }));
-    const req1 = readAutoCompactRequest(cid, dirs); expectFields(req1, { kind: 'long_timer', genIdx: 10, ctxPct: 54 });
+    const req1 = readAutoCompactRequest(cid, dirs); expectFields(req1, { kind: 'long_timer', genIdx: 10, ctxPct: 80 });
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL', continuationActive: true }, hookOpts({
-      now: 1_015_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 58, ctx: 148000, limit: 256000, lastGenIdx: 14, activeTimer: { waitSec: 600,
+      now: 1_015_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 82, ctx: 209920, limit: 256000, lastGenIdx: 14, activeTimer: { waitSec: 600,
       kind: 'timer' } } }));
-    const req2 = readAutoCompactRequest(cid, dirs); expectFields(req2, { genIdx: 14, ctxPct: 58 });
+    const req2 = readAutoCompactRequest(cid, dirs); expectFields(req2, { genIdx: 14, ctxPct: 82 });
     const claim = claimAutoCompactRequest({ cascadeId: cid, requestId: req2.id }, { ...dirs, now: 1_016_000 }); equal(claim.matched, true);
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL', continuationActive: true }, hookOpts({
-      now: 1_017_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 62, ctx: 158000, limit: 256000, lastGenIdx: 16, activeTimer: { waitSec: 600,
+      now: 1_017_000, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 84, ctx: 215040, limit: 256000, lastGenIdx: 16, activeTimer: { waitSec: 600,
       kind: 'timer' } } }));
     equal(readAutoCompactRequest(cid, dirs)?.genIdx, 14);
     commitAutoCompactRequest({ cascadeId: cid, requestId: req2.id, claimToken: claim.claimToken }, { ...dirs, now: 1_018_000 });
@@ -212,11 +293,14 @@ test('evaluateCompactHookEvent enforces triggers, opus-gate continuation refresh
     const cliOut = spawnSync(process.execPath, [join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'hooks', 'compact-check.mjs'), '--request', '--cid', cidCli,
       '--reason', 'Phase 1 research finished'], { env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir, PLUGIN_DATA: dirs.pluginDataDir }, encoding: 'utf8',
       timeout: 3000 });
-    equal(cliOut.status, 0, cliOut.stderr); equal(JSON.parse(cliOut.stdout.trim()).action, 'queued');
+    equal(cliOut.status, 0, cliOut.stderr);
+    const disabled = { ok: true, status: 'disabled', reason: 'model_request_retired' };
+    deepEqual(JSON.parse(cliOut.stdout), disabled);
+    deepEqual(requestAutoCompact({ cid: 'bad' }, dirs), disabled);
+    equal(fs.existsSync(join(dirs.pluginDataDir, cidCli + '.json')), false);
     evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cidCli, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ now: Date.now(), ctxSnapshot: {
       isChild: false, alreadyCompacted: false, ctxPct: 42, ctx: 108000, limit: 256000, lastGenIdx: 7, activeTimer: null } }));
-    equal(readAutoCompactRequest(cidCli, dirs)?.kind, 'model_request'); clearCompactState({ cid: cidCli }, dirs);
-    equal(readAutoCompactRequest(cidCli, dirs), null); equal(requestAutoCompact({ cid: 'bad' }, dirs).ok, false);
+    equal(readAutoCompactRequest(cidCli, dirs), null);
   } finally { dirs.cleanup(); }
 });
 
@@ -398,15 +482,14 @@ test('O_EXCL stale lock, commit interleave, resync/retry, pinned node, cooldown,
     assert.ok(syncedHooks['maga-auto-compact'].Stop[0].command.endsWith('./hooks/compact-check.mjs'));
     const nodeCheck = verifyInstalledHookNodeRuntime(dirs); expectFields(nodeCheck, { ok: true, sqliteSupported: true });
     writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'auto' });
-    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: 4_000_000, ctxSnapshot: {
-      isChild: false, alreadyCompacted: false, ctxPct: 60, ctx: 150000, limit: 256000, lastGenIdx: 12, activeTimer: { waitSec: 600, kind: 'timer' } } });
-    const qPre = requestAutoCompact({ cid, reason: 'Check pre-commit cooldown' }, { ...dirs, now: 4_010_000 });
-    expectFields(qPre, { action: 'queued', cooldownRemainingSec: undefined });
-    const writtenReq = readAutoCompactRequest(cid, dirs);
+    const ctxSnapshot = { ctxPct: 80, ctx: 204800, limit: 256000, lastGenIdx: 12, activeTimer: { waitSec: 600, kind: 'timer' } };
+    const writtenReq = stopAtTurnEnd(cid, { ...dirs, now: 4_000_000, ctxSnapshot });
+    equal(writtenReq.kind, 'long_timer');
     const qClaim = claimAutoCompactRequest({ cascadeId: cid, requestId: writtenReq.id }, { ...dirs, now: 4_000_000 });
     commitAutoCompactRequest({ cascadeId: cid, requestId: writtenReq.id, claimToken: qClaim.claimToken }, { ...dirs, now: 4_000_000 });
-    const qRes = requestAutoCompact({ cid, reason: 'Check cooldown' }, { ...dirs, now: 4_030_000 });
-    expectFields(qRes, { action: 'queued', cooldownRemainingSec: 90 });
+    const next = { ...dirs, ctxSnapshot: { ...ctxSnapshot, lastGenIdx: 13 } };
+    equal(stopAtTurnEnd(cid, { ...next, now: 4_119_999 }).consumed, true);
+    equal(stopAtTurnEnd(cid, { ...next, now: 4_120_000 }).genIdx, 13);
   } finally { dirs.cleanup(); }
   {
     const dom = new JSDOM(`<!doctype html><html><body>
@@ -569,18 +652,6 @@ test('intent-only Stop hook preserves autoCount across expiry and verifyCommitte
     db.close();
     const vOk = verifyCommittedCompaction(cid, { ...dirs, now: tRetry + 15_000 }); equal(vOk.status, 'verified');
     equal(readAutoCompactRequest(cid, dirs)?.autoCount, 1);
-    const cidMr = 'cccccccc-1111-4111-8111-111111111112';
-    createFixtureDb(dirs.conversationsDir, cidMr, { steps: [{ idx: 0, step_type: 14, status: 3 }, { idx: 1, step_type: 132, status: 2,
-      step_payload: encodeScheduleStepPayload('run_command', { CommandLine: 'npm test' }) }, { idx: 2, step_type: 15, status: 3 }], genRows: [{ idx: 5,
-      data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 92_400, maxCtx: 256_000 }) }] });
-    const tMr = tRetry + 20_000; equal(requestAutoCompact({ cid: cidMr, reason: 'Finish stage 1' }, { ...dirs, now: tMr }).action, 'queued');
-    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cidMr, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: tMr + 1000 });
-    const mrReq = readAutoCompactRequest(cidMr, dirs); expectFields(mrReq, { kind: 'model_request', ctxPct: 40 });
-    const mrBlocked = getAutoCompactStatus({ cascadeId: cidMr }, { ...dirs, now: tMr + 5000 });
-    expectFields(mrBlocked, { request: null, blocked: true, blockedReason: 'running_command' });
-    const dbMr = new DatabaseSync(join(dirs.conversationsDir, `${cidMr}.db`)); dbMr.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run(); dbMr.close();
-    const mrReady = getAutoCompactStatus({ cascadeId: cidMr }, { ...dirs, now: tMr + 6000 }); equal(mrReady.request?.id, mrReq.id);
-    equal(mrReady.request?.kind, 'model_request');
   } finally { dirs.cleanup(); }
 });
 
@@ -775,7 +846,7 @@ test('runner foreground 45s fallback respects requireEmptyDraft, claimAutoCompac
     equal(readAutoCompactRequest(cidClaim, dirs)?.blockedReason, 'running_command');
     createFixtureDb(dirs.conversationsDir, cidExactCron, { steps: [{ idx: 0, step_type: 14, status: 3 }, { idx: 1, step_type: 132, status: 2,
       step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '0,30 * * * *', ExactTiming: true }) }, { idx: 2, step_type: 15, status: 3 }],
-      genRows: [{ idx: 9, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 160_000, maxCtx: 256_000 }) }] });
+      genRows: [{ idx: 9, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 200_000, maxCtx: 256_000 }) }] });
     const tExactFar = new Date(2026, 11, 6, 10, 50, 0, 0).getTime(), tExactNear = new Date(2026, 11, 6, 10, 56, 0, 0).getTime();
     const prefs = JSON.parse(fs.readFileSync(dirs.studioPrefsFile, 'utf8'));
     equal(classifyQuietBoundary(cidExactCron, prefs, { ...dirs, requireDb: true, now: tExactFar }).quiet, true);
@@ -788,7 +859,7 @@ test('runner foreground 45s fallback respects requireEmptyDraft, claimAutoCompac
     const encodeMetaWithEpoch = (epochSec) => pbBytes(1, pbVarint(1, epochSec));
     createFixtureDb(dirs.conversationsDir, cidJitterCron, { steps: [{ idx: 0, step_type: 14, status: 3 }, { idx: 20, step_type: 132, status: 2,
       step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '*/30 * * * *', IsDaemon: true }) }, { idx: 25, step_type: 15, status: 3 }], genRows: [
-      { idx: 12, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 160_000, maxCtx: 256_000 }) }] });
+      { idx: 12, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 200_000, maxCtx: 256_000 }) }] });
     const dbJ = new DatabaseSync(join(dirs.conversationsDir, `${cidJitterCron}.db`)), fireEpochSec = 1_796_525_600;
     dbJ.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(100, 101, 3, encodeMetaWithEpoch(fireEpochSec),
       Buffer.from(`[Message] sender=${cidJitterCron}/task-20`, 'utf8'));
