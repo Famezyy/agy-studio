@@ -382,3 +382,86 @@ test('Add Skill modal survives sync and responds to Escape with Projects disable
     assert.equal(docOff.getElementById('ag-claude-project-modal'), null, 'Escape closes Add skill modal even when Projects is disabled');
   } finally { domOff.window.close(); }
 });
+
+test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter under Nje and deep locationsProvider state array past 36 fibers / 15 hooks', async () => {
+  const { window, doc } = desktop(`<!doctype html><html><body><div id="root"><div class="bg-sidebar">
+    <div class="sb-scroll"><div data-testid="conversation-list-sidebar">
+      <div class="w-full relative"><div data-testid="section-header">
+        <button data-testid="customize-sidebar-button">Customize</button>
+      </div></div>
+    </div></div></div></div></body></html>`, { url: 'https://127.0.0.1:62683/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  const toggled = [];
+  const filterBy = ['scheduled'];
+  const toggleFilter = key => {
+    toggled.push(key);
+    const i = filterBy.indexOf(key);
+    if (i >= 0) filterBy.splice(i, 1); else filterBy.push(key);
+  };
+  const locationsProvider = {
+    state: [
+      { id: 'local', kind: 'machine', label: 'This computer' },
+      { id: 'rc~home-5080', kind: 'machine', label: 'miracleli-home-5080' },
+      { id: 'rc~lab-6750', kind: 'machine', label: 'miracleli-lab-6750gre' },
+      { id: 'cloud', kind: 'cloud', label: 'Remote' },
+    ],
+  };
+  // Build deep hook chain (> 15 hooks) exposing locationsProvider at hook index 24
+  let deepHooks = null;
+  for (let i = 25; i >= 0; i--) {
+    deepHooks = {
+      memoizedState: i === 24 ? [null, [null, { locationsProvider }]] : null,
+      next: deepHooks,
+    };
+  }
+  const ereFiber = { memoizedProps: {}, memoizedState: deepHooks, return: null };
+  // Build 40 ancestor frames between customize-sidebar-button and ere, with Nje at depth 25 hosting sibling Rhe
+  const rheFiber = { memoizedProps: { filterBy, toggleFilter, groupBy: 'project' }, child: null, sibling: null };
+  const njeFiber = {
+    memoizedProps: { scrollElementRef: {}, scrollMargin: 0, getLeadingNavigableRows: () => [] },
+    memoizedState: null,
+    child: { memoizedProps: {}, child: { memoizedProps: {}, child: rheFiber, sibling: null }, sibling: null },
+    return: null,
+  };
+  let cur = ereFiber;
+  for (let i = 26; i >= 13; i--) cur = { memoizedProps: {}, return: cur };
+  njeFiber.return = cur;
+  cur = njeFiber;
+  for (let i = 11; i >= 1; i--) cur = { memoizedProps: {}, return: cur };
+  const sidebarFiber = { memoizedProps: {}, return: cur };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').__reactFiber$v241 = sidebarFiber;
+  // Remove customize-sidebar-button to match virtualized-out live sidebar state
+  doc.querySelector('[data-testid="customize-sidebar-button"]').remove();
+
+  const storeState = {
+    sidebarProjects: { projects: [
+      { id: 'p-local', name: 'MAGA', folderUris: ['file:///Users/dev/MAGA'] },
+      { id: 'rc~home-5080~p1', name: '霜刃录开发', folderUris: ['file:///e:/Dev/shuangrenlu'] },
+    ] },
+    trajectorySummaries: {
+      summaries: new Map([
+        ['c1', { annotations: { title: 'Local task' }, trajectoryMetadata: { projectId: 'p-local' }, lastModifiedTime: { seconds: 100 }, status: 1 }],
+        ['rc~home-5080~c2', { annotations: { title: 'Remote task' }, trajectoryMetadata: { projectId: 'rc~home-5080~p1' }, lastModifiedTime: { seconds: 90 }, status: 1 }],
+      ]),
+      indexes: { sidebar: new Map([['c1', true], ['rc~home-5080~c2', true]]) },
+    },
+  };
+  const mockStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$v241 = {
+    memoizedProps: { sidebarStore: mockStore }, return: null,
+  };
+  window.TextEncoder = TextEncoder;
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  try {
+    await delay(120);
+    const envBar = doc.getElementById('ag-sb-env-bar');
+    assert.ok(envBar, 'mounts #ag-sb-env-bar when sibling Rhe + deep locationsProvider expose >=2 machines');
+    const pills = [...envBar.querySelectorAll('.ag-sb-env-pill')];
+    assert.equal(pills.length, 4, 'renders All + 3 machine pills (excluding cloud)');
+    assert.match(envBar.textContent, /home-5080/);
+    assert.match(envBar.textContent, /lab-6750gre/);
+    assert.match(pills.find(p => p.dataset.env === 'env:rc~home-5080').title, /miracleli-home-5080/);
+    pills.find(p => p.dataset.env === 'env:rc~home-5080').click();
+    assert.deepEqual(toggled, ['env:rc~home-5080']);
+  } finally { window.close(); }
+});

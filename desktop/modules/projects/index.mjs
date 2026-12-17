@@ -46,6 +46,9 @@ export function createProjectsModule(rt, modelApi) {
   });
 
   let locationSource, retryAt = 0, openedPath, floatTimer, waiting = 0;
+  function isLocationList(value) {
+    return Array.isArray(value) && value.some(loc => loc && typeof loc.id === 'string' && /^(local|rc~.+)$/.test(loc.id));
+  }
   function readHostLocations(native = ctx.readSidebarControls?.()) {
     try {
       if (native?.locationsProvider) locationSource = native.locationsProvider;
@@ -53,16 +56,27 @@ export function createProjectsModule(rt, modelApi) {
       else if (Date.now() >= retryAt) {
         locationSource = null;
         visitHostFibers(320, fiber => {
+          const check = dep => {
+            if (!dep || typeof dep !== 'object') return false;
+            if (dep.locationsProvider) { locationSource = dep.locationsProvider; return true; }
+            if (isLocationList(dep.state) || isLocationList(dep.state?.locations)) { locationSource = dep; return true; }
+            if (typeof dep.getState === 'function') {
+              try {
+                const st = dep.getState();
+                if (isLocationList(st) || isLocationList(st?.locations)) { locationSource = dep; return true; }
+              } catch {}
+            }
+            return false;
+          };
           for (const value of providerValues(fiber, true)) {
             const deps = Array.isArray(value) ? [value[0], ...(Array.isArray(value[1]) ? value[1] : [])] : [value];
-            for (const dep of deps) {
-              if (dep?.locationsProvider) locationSource = dep.locationsProvider;
-              else if (Array.isArray(dep?.state?.locations)) locationSource = dep;
-              else if (Array.isArray(value) && typeof dep?.getState === 'function') {
-                try { if (Array.isArray(dep.getState()?.locations)) locationSource = dep; } catch {}
-              }
-              if (locationSource) return true;
-            }
+            for (const dep of deps) if (check(dep)) return true;
+          }
+          let hook = fiber.memoizedState;
+          for (let i = 0; hook && i < 96; i++, hook = hook.next) {
+            const val = hook.memoizedState;
+            const deps = Array.isArray(val) ? [val[0], ...(Array.isArray(val[1]) ? val[1] : [])] : [val];
+            for (const dep of deps) if (check(dep)) return true;
           }
         });
         retryAt = Date.now() + (locationSource ? 3000 : 500);

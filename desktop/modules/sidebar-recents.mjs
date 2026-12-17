@@ -31,10 +31,35 @@ function* ancestors(element, depth = 36) {
   for (let fiber = activeReactFiber(element); fiber && depth--; fiber = fiber.return) yield fiber;
 }
 
-// Nje receives the filter pair as props or a memoized hook result. Rhe can also
-// expose a machine array before the global locations provider has mounted.
+function readMachineList(source) {
+  if (!source || typeof source !== 'object') return null;
+  const raw = Array.isArray(source) ? source
+    : Array.isArray(source.locations) ? source.locations
+    : Array.isArray(source.state) ? source.state
+    : Array.isArray(source.state?.locations) ? source.state.locations
+    : null;
+  return raw && raw.some(isMachine) ? raw.filter(isMachine) : null;
+}
+
+function findControlsInSubtree(root, limit = 80) {
+  if (!root) return null;
+  const queue = [root.child];
+  for (let steps = 0; queue.length && steps < limit; steps++) {
+    const node = queue.shift();
+    if (!node) continue;
+    const props = node.memoizedProps;
+    if (typeof props?.toggleFilter === 'function' && props.filterBy != null) return props;
+    if (node.child) queue.push(node.child);
+    if (node.sibling) queue.push(node.sibling);
+  }
+  return null;
+}
+
+// Nje owns the sidebar filter controls and passes them to a sibling menu subtree (Rhe),
+// while the host locationsProvider lives deeper up the ancestor chain (~40 fibers, hook > 15).
 function readSidebarControls() {
   const result = {};
+  let sidebarHostFiber = null;
   function inspect(value) {
     if (!value || typeof value !== 'object') return;
     for (const candidate of [value, value.controls, value.props]) {
@@ -44,21 +69,61 @@ function readSidebarControls() {
       }
     }
     if (value.locationsProvider) result.locationsProvider ??= value.locationsProvider;
-    const locations = Array.isArray(value) ? value : value.locations ?? value.state?.locations;
-    if (Array.isArray(locations) && locations.some(isMachine)) result.locations ??= locations.filter(isMachine);
+    if (!result.locations) {
+      const machines = readMachineList(value);
+      if (machines) result.locations = machines;
+    }
+  }
+  function inspectDeep(value) {
+    inspect(value);
+    if (Array.isArray(value)) {
+      inspect(value[0]);
+      inspect(value[0]?.props);
+      if (Array.isArray(value[1])) for (const dep of value[1]) {
+        inspect(dep);
+        if (dep?.getState && !result.locationsProvider) {
+          try {
+            const st = dep.getState();
+            if (readMachineList(st)) result.locationsProvider = dep;
+            else inspect(st);
+          } catch {}
+        }
+      }
+    }
   }
   try {
-    for (const fiber of ancestors(pageElement('[data-testid="customize-sidebar-button"]'))) {
-      for (const value of providerValues(fiber, true)) {
-        inspect(value);
-        if (Array.isArray(value)) {
-          inspect(value[0]);
-          inspect(value[0]?.props);
-          if (Array.isArray(value[1])) for (const dep of value[1]) {
-            inspect(dep);
-            if (dep?.getState && !result.locationsProvider) {
-              try { inspect(dep.getState()); } catch {}
-            }
+    const anchors = [
+      pageElement('[data-testid="customize-sidebar-button"]'),
+      pageElement(SEL_CONVERSATION_LIST_SIDEBAR),
+    ].filter(Boolean);
+    for (const anchor of anchors) {
+      for (const fiber of ancestors(anchor, 64)) {
+        const props = fiber.memoizedProps;
+        if (props) inspect(props);
+        if (props?.value) inspect(props.value);
+        for (let dep = fiber.dependencies?.firstContext; dep; dep = dep.next) inspect(dep.memoizedValue);
+        let hook = fiber.memoizedState;
+        for (let i = 0; hook && i < 96; i++, hook = hook.next) {
+          const val = hook.memoizedState;
+          inspectDeep(val);
+          if (!sidebarHostFiber && Array.isArray(val) && Array.isArray(val[0]) && Array.isArray(val[0]?.[0]?.conversationIds)) {
+            sidebarHostFiber = fiber;
+          }
+        }
+        if (!sidebarHostFiber && props && typeof props.getLeadingNavigableRows === 'function' && 'scrollElementRef' in props) {
+          sidebarHostFiber = fiber;
+        }
+        if (!result.controls && sidebarHostFiber === fiber) {
+          result.controls = findControlsInSubtree(fiber, 120);
+        }
+        if (result.controls && result.locationsProvider) break;
+      }
+      if (!result.controls) {
+        let idx = 0;
+        for (const fiber of ancestors(anchor, 32)) {
+          if (++idx >= 8 && idx <= 28) {
+            const hit = findControlsInSubtree(fiber, 80);
+            if (hit) { result.controls = hit; break; }
           }
         }
       }
