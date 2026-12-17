@@ -24,7 +24,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   };
   const EFFORT_KEYS = Object.values(EFFORT_LOCAL_TO_PREF);
   const BASE_MODULE_DEFAULTS = {
-    i18n: false, claudeUxStepUnfold: true, claudeUxCodeFold: true, claudeUxHideSidebarProjects: false,
+    i18n: false, claudeUxStepUnfold: false, claudeUxCodeFold: true, claudeUxHideSidebarProjects: false,
     claudeUxContextRing: true, claudeUxProjects: true, claudeUxCustomizations: true,
   };
   let disposed = false, applyingSidecar = false, saveTimer = 0;
@@ -451,7 +451,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   function getStepStreamMode() {
     const base = getBaseState(), hostVerbose = getHostPref('verboseConversationSteps');
     if (hostVerbose === true) return 'verbose';
-    return base?.modules?.claudeUxStepUnfold === false ? 'compact' : 'inline';
+    return base?.modules?.claudeUxStepUnfold === true ? 'inline' : 'compact';
   }
 
   async function setStepStreamMode(mode) {

@@ -30,7 +30,7 @@ const PARENT_AGY = ['AGY Studio 设置', 'AGY Studio'], PARENT_MODELS = ['模型
 const PARENT_STREAM = ['对话与步骤', 'Conversation and steps'], PARENT_WORKSPACE = ['工作区与面板', 'Workspace & Panels'];
 const PARENT_APPEARANCE = ['语言与外观', 'Language & Appearance'];
 
-const STEP_MODE_OPTIONS = [ ['inline', '保留简报', 'Inline briefs'], ['compact', '紧凑折叠', 'Compact'], ['verbose', '全量详细', 'Verbose']];
+const STEP_MODE_OPTIONS = [ ['compact', '紧凑折叠', 'Compact'], ['inline', '保留简报', 'Inline briefs'], ['verbose', '全量详细', 'Verbose']];
 const MOTION_OPTIONS = [['full', '完整', 'Full'], ['reduced', '精简', 'Reduced'], ['off', '关闭', 'Off']];
 const optionLabel = (opts, val, L) => { const hit = opts.find((o) => o[0] === val) || opts[0]; return L(hit[1], hit[2]); };
 

@@ -10,5 +10,5 @@ Match the user's language and format. Answer simple questions directly. For task
 5. **No silent fallbacks**: Never quietly drop inputs, narrow scope, swap models/configs, or degrade quality—flag and quantify impact first.
 6. **Align first**: Inspect state and align on options before heavy UI, copy, or open design. Preserve working structure outside the fix.
 7. **Bundle risk**: Do clear, reversible work without asking; bundle irreversible steps into one confirmation.
-8. **Rhythm**: Batch lookups; use built-in tools or OS-valid commands (PowerShell on Windows). Give a 1-line brief on pivots, blockers, before async waits, or ~8 silent tool turns. Promise follow-ups only with a real timer, never a placeholder.
+8. **Rhythm**: Batch lookups; use built-in tools or OS-valid commands (PowerShell on Windows). End a turn mid-task only to wait on a real timer, background task, or subagent wakeup—never leave a placeholder.
 <!-- END maga-fast-io-rule -->

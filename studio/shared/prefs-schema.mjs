@@ -35,7 +35,7 @@ export const STUDIO_PREFS_SCHEMA_VERSION = 3;
 
 const DEFAULT_UI_MODULES = Object.freeze({
   i18n: false,
-  claudeUxStepUnfold: true,
+  claudeUxStepUnfold: false,
   claudeUxCodeFold: true,
   claudeUxHideSidebarProjects: false,
   claudeUxContextRing: true,

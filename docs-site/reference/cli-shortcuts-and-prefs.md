@@ -155,7 +155,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `appearanceWallpaperDim` | `35` | `number` |
 | `appearanceRadiusScale` | `default` | `compact` · `default` · `rounded` |
 | `appearanceAccent` | `default` | `default` · `terracotta` · `indigo` · `emerald` · `rose` · `amber` · `mono` |
-| `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true,"metrics":true,"composerWaxSeal":false,"deadlockHealer":true,"coldBootHealer":true,"zoomShortcuts":true,"customCss":true,"customJs":true,"claudeUxCollapseAnimation":true,"claudeUxRunningTimer":true,"claudeUxInlineUndo":true,"claudeUxFolderStatus":true,"claudeUxRecentSection":false,"claudeUxOverviewPanel":true}` | `object` |
+| `uiModules` | `{"i18n":false,"claudeUxStepUnfold":false,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true,"metrics":true,"composerWaxSeal":false,"deadlockHealer":true,"coldBootHealer":true,"zoomShortcuts":true,"customCss":true,"customJs":true,"claudeUxCollapseAnimation":true,"claudeUxRunningTimer":true,"claudeUxInlineUndo":true,"claudeUxFolderStatus":true,"claudeUxRecentSection":false,"claudeUxOverviewPanel":true}` | `object` |
 | `cjkFontScale` | `95` | `string` |
 | `uiState` | `{}` | `object` |
 | `installEpoch` | `` | `string` |

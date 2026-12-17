@@ -141,50 +141,55 @@ test('usage tier classification & logarithmic bar spread differentiate 366k / 36
   assert.match(totalEl.textContent, /1\.23B/); rt.dispose();
 });
 
-test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar project cap prefs', async t => {
+test('studio-prefs supports 3-mode stepStreamMode (compact default) & sidebar project cap prefs', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
   const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
   const { renderL2Stream, renderL2Workspace } = await import('../../desktop/modules/settings/views.mjs');
   checkFields(DEFAULT_STUDIO_PREFS, { sidebarProjectCapEnabled: true, sidebarProjectMaxPerProject: 4, sidebarProjectMaxTotal: 8 });
+  assert.equal(DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold, false);
+  assert.equal(sanitizeStudioPrefs({}).uiModules.claudeUxStepUnfold, false);
+  assert.equal(sanitizeStudioPrefs({ uiModules: { claudeUxStepUnfold: true } }).uiModules.claudeUxStepUnfold, true);
   const sanitized = sanitizeStudioPrefs({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 99 });
   checkFields(sanitized, { sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 40 });
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' }); setupDom(t, dom); let verbose = false;
-  let baseStepUnfold = true; const events = []; dom.window.addEventListener('agy:sidebar-cap-prefs-changed', () => events.push('cap'));
+  let baseStepUnfold = undefined; const events = []; dom.window.addEventListener('agy:sidebar-cap-prefs-changed', () => events.push('cap'));
   dom.window.__agyStudio = {
-    getState: () => ({ modules: { claudeUxStepUnfold: baseStepUnfold } }), setModule: (k, v) => { if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v); return true; }, setCjkScale: () => '95'
+    getState: () => ({ modules: baseStepUnfold === undefined ? {} : { claudeUxStepUnfold: baseStepUnfold } }), setModule: (k, v) => { if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v); return true; }, setCjkScale: () => '95'
   };
   dom.window.document.documentElement.__reactFiber$root = { memoizedProps: { value: { getState: () => ({ getPrefValue: k => (k === 'verboseConversationSteps' ? verbose : undefined), setPrefValue: async (k, v) => { if (k === 'verboseConversationSteps') verbose = Boolean(v); } }) } } };
   const rootDiv = dom.window.document.createElement('div'); rootDiv.id = 'root';
   rootDiv.__reactFiber$root = dom.window.document.documentElement.__reactFiber$root; dom.window.document.body.appendChild(rootDiv);
-  const prefsRt = createStudioPrefsRuntime({}); assert.equal(prefsRt.getStepStreamMode(), 'inline');
+  const prefsRt = createStudioPrefsRuntime({}); assert.equal(prefsRt.getStepStreamMode(), 'compact');
+  baseStepUnfold = false; assert.equal(prefsRt.getStepStreamMode(), 'compact');
   assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap'), '1');
   assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-per'), '4');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '8'); await prefsRt.setStepStreamMode('compact');
-  assert.equal(prefsRt.getStepStreamMode(), 'compact'); assert.equal(baseStepUnfold, false); assert.equal(verbose, false);
+  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '8'); await prefsRt.setStepStreamMode('inline');
+  assert.equal(prefsRt.getStepStreamMode(), 'inline'); assert.equal(baseStepUnfold, true); assert.equal(verbose, false);
   await prefsRt.setStepStreamMode('verbose'); assert.equal(prefsRt.getStepStreamMode(), 'verbose'); assert.equal(baseStepUnfold, true);
-  assert.equal(verbose, true); await prefsRt.setStepStreamMode('inline'); assert.equal(prefsRt.getStepStreamMode(), 'inline');
-  assert.equal(baseStepUnfold, true); assert.equal(verbose, false);
+  assert.equal(verbose, true); await prefsRt.setStepStreamMode('compact'); assert.equal(prefsRt.getStepStreamMode(), 'compact');
+  assert.equal(baseStepUnfold, false); assert.equal(verbose, false);
   prefsRt.patch({ sidebarProjectMaxPerProject: 5, sidebarProjectMaxTotal: 10 }, { skipDaemon: true });
   assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-per'), '5');
   assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '10'); assert.ok(events.includes('cap'));
+  const compactDefaultEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+  assert.equal(compactDefaultEl.querySelector('[data-ms-seg-val="compact"]')?.getAttribute('aria-checked'), 'true');
+  assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="inline"]')); assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="verbose"]'));
+  assert.equal(compactDefaultEl.querySelector('.agy-ms-stream-preview')?.getAttribute('data-mode'), 'compact');
+  assert.ok(compactDefaultEl.querySelector('.agy-ms-sp-folded-tag')); assert.equal(compactDefaultEl.querySelector('.agy-ms-sp-detail-box'), null);
+  await prefsRt.setStepStreamMode('inline');
   const streamEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   assert.equal(streamEl.querySelector('[data-ms-seg-val="inline"]')?.getAttribute('aria-checked'), 'true');
-  assert.ok(streamEl.querySelector('[data-ms-seg-val="compact"]')); assert.ok(streamEl.querySelector('[data-ms-seg-val="verbose"]'));
   assert.doesNotMatch(streamEl.textContent || '', /对齐 Remote|Remote-like|matches Remote/i); const prevEl = streamEl.querySelector('.agy-ms-stream-preview');
   assert.equal(prevEl?.getAttribute('data-mode'), 'inline'); assert.equal(prevEl?.getAttribute('data-hide-thinking'), '1');
   assert.ok(streamEl.querySelector('.agy-ms-sp-prose')); assert.ok(streamEl.querySelector('.agy-ms-sp-action.is-summary'));
   assert.match(streamEl.textContent || '', /Explored, edited, ran command · 28s/);
   assert.doesNotMatch(streamEl.textContent || '', /Worked for 28s · Explored/); assert.equal(streamEl.querySelector('.agy-ms-sp-think'), null);
-  await prefsRt.setStepStreamMode('compact');
-  const compactEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
-  assert.equal(compactEl.querySelector('.agy-ms-stream-preview')?.getAttribute('data-mode'), 'compact');
-  assert.ok(compactEl.querySelector('.agy-ms-sp-folded-tag')); assert.equal(compactEl.querySelector('.agy-ms-sp-detail-box'), null);
   await prefsRt.setStepStreamMode('verbose'); prefsRt.patch({ hideThinkingProse: false }, { skipDaemon: true });
   const verboseEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   const verbosePrev = verboseEl.querySelector('.agy-ms-stream-preview'); assert.equal(verbosePrev?.getAttribute('data-mode'), 'verbose');
   assert.equal(verbosePrev?.getAttribute('data-hide-thinking'), '0'); assert.ok(verboseEl.querySelector('.agy-ms-sp-detail-box'));
   assert.ok(verboseEl.querySelector('.agy-ms-sp-think')); prefsRt.patch({ hideThinkingProse: true }, { skipDaemon: true });
-  await prefsRt.setStepStreamMode('inline'); const wsHost = dom.window.document.createElement('div');
+  await prefsRt.setStepStreamMode('compact'); const wsHost = dom.window.document.createElement('div');
   wsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
   assert.ok(wsHost.querySelector('[data-ms-key="sidebarProjectCapEnabled"]'));
   assert.ok(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxPerProject"]'));
