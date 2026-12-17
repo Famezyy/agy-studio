@@ -1,8 +1,8 @@
 /**
- * Pure JSDOM unit tests for slim Manual-Only Handoff & Memory Sync UI contracts:
+ * Pure JSDOM unit tests for Milestone Handoff & Memory Sync UI contracts:
  * Lexical prompt injection, slim anchors-pill (manual executeHandoff, archiveParent,
- * copyOnly fallback, compactionCount signal), quiet Autonomy Pill without proactive
- * handoff banners, quota-popover manual handoff button, and memory/rule-proposal chips.
+ * copyOnly fallback, compactionCount signal), dismissible G>=3
+ * Autonomy Pill, quota-popover manual handoff button, and memory/rule-proposal chips.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -69,7 +69,7 @@ test('setComposerText handles 40 KB multi-line prompt injection without truncati
   }
 });
 
-test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=2/3 and executes direct handoff with archiveParent, rename & copy fallback', async () => {
+test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual handoff and resurfaces at G4 for one-click launch', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
@@ -153,10 +153,13 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
       showProjectsFloatingNotice: (msg) => notices.push(msg),
     };
 
-    const studioPrefs = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }), subscribe: () => () => {} };
-    let autonomyRt = null;
-    const anchorsRt = createAnchorsPillRuntime({ studioPrefs, onStateChange: () => autonomyRt?.sync?.() });
-    autonomyRt = createAutonomyPillRuntime({ studioPrefs });
+    const studioPrefs = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi', conversationMemoryEnabled: false }), subscribe: () => () => {} };
+    let anchorsRt, autonomyRt;
+    function createRuntimes() {
+      anchorsRt = createAnchorsPillRuntime({ studioPrefs, onStateChange: () => autonomyRt?.sync() });
+      autonomyRt = createAutonomyPillRuntime({ studioPrefs, handoffController: anchorsRt });
+    }
+    createRuntimes();
 
     try {
       // 1. Idle (G=0) -> #agy-autonomy-pill is hidden and no menu / lineage bar exists
@@ -168,17 +171,22 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
       assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
       assert.equal(dom.window.document.getElementById('agy-handoff-lineage-bar'), null);
 
-      // 2. G >= 2 and G >= 3 -> tracks compactionCount signal without showing proactive Autonomy Pill banner
+      // Only metrics scoped to this conversation may advance the generation.
       dom.window.__ag_last_metrics = { cascadeId: 'conv-old-1', metrics: { compactionCount: 2 } };
       statusOverride = { ...statusOverride, compactionCount: 2, handoffRecommended: false };
       anchorsRt.fetchStatus('conv-old-1', true);
       await new Promise((r) => setTimeout(r, 20));
       autonomyRt.sync();
       assert.equal(anchorsRt.getSignal('conv-old-1').compactionCount, 2);
-      assert.equal(anchorsRt.getSignal('conv-old-1').recommended, undefined);
+      assert.equal(anchorsRt.getSignal('conv-old-1').recommended, false);
       const pillAtG2 = dom.window.document.getElementById('agy-autonomy-pill');
       assert.ok(!pillAtG2 || pillAtG2.hidden === true, 'G=2 must not show proactive handoff banner');
 
+      for (const scope of [{}, { cascadeId: 'other' }]) {
+        dom.window.__ag_last_metrics = { ...scope, metrics: { compactionCount: 3 } };
+        assert.equal(anchorsRt.getSignal().compactionCount, 2);
+        assert.equal(anchorsRt.getSignal().recommended, false);
+      }
       dom.window.__ag_last_metrics = { cascadeId: 'conv-old-1', metrics: { compactionCount: 3 } };
       statusOverride = { ...statusOverride, compactionCount: 3, handoffRecommended: true };
       anchorsRt.fetchStatus('conv-old-1', true);
@@ -186,7 +194,26 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
       autonomyRt.sync();
       assert.equal(anchorsRt.getSignal('conv-old-1').compactionCount, 3);
       const pillAtG3 = dom.window.document.getElementById('agy-autonomy-pill');
-      assert.ok(!pillAtG3 || pillAtG3.hidden === true, 'G=3 remains manual-only with no proactive dock banner');
+      assert.equal(anchorsRt.getSignal().recommended, true);
+      assert.equal(pillAtG3.hidden, false);
+      assert.equal(pillAtG3.dataset.state, 'handoff');
+      assert.equal(pillAtG3.dataset.tone, 'neutral');
+      assert.equal(pillAtG3.querySelector('.agy-auto-tight').textContent, 'G3');
+      const dismiss = pillAtG3.querySelector('.agy-auto-dismiss');
+      assert.equal(dismiss.hidden, false);
+      dismiss.click();
+      assert.equal(pillAtG3.hidden, true);
+      assert.equal(anchorsRt.getSignal().recommended, false);
+      assert.equal(JSON.parse(dom.window.localStorage.getItem('agy_studio_handoff_dismissed_v1'))['conv-old-1'], 3);
+
+      autonomyRt.dispose();
+      anchorsRt.dispose();
+      createRuntimes();
+      await anchorsRt.fetchStatus('conv-old-1', true);
+      autonomyRt.sync();
+      assert.equal(anchorsRt.getSignal().dismissedGen, 3);
+      assert.equal(anchorsRt.getSignal().recommended, false);
+      assert.equal(dom.window.document.querySelector('#agy-autonomy-pill:not([hidden])'), null);
 
       // 3. Direct manual executeHandoff creates new chat, archives parent, upgrades title, and stays quiet in Autonomy Pill
       const ok = await anchorsRt.executeHandoff({ cid: 'conv-old-1' });
@@ -218,6 +245,23 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
       assert.equal(copiedTexts.length, 1);
       assert.match(copiedTexts[0], /Handoff Brief/);
       assert.equal(archived.length, archivedBeforeCopy, 'copyOnly must not archive parent');
+
+      dom.window.__ag_last_metrics = { cascadeId: 'conv-old-1', metrics: { compactionCount: 4 } };
+      autonomyRt.sync();
+      const pillAtG4 = dom.window.document.getElementById('agy-autonomy-pill');
+      assert.equal(pillAtG4.hidden, false);
+      assert.equal(pillAtG4.querySelector('.agy-auto-tight').textContent, 'G4');
+      const launchesBefore = launchedArgs.length;
+      const execute = anchorsRt.executeHandoff;
+      const clicks = [];
+      anchorsRt.executeHandoff = (args) => {
+        clicks.push(args);
+        return execute(args);
+      };
+      pillAtG4.querySelector('.agy-auto-main').click();
+      assert.deepEqual(clicks, [{ cid: 'conv-old-1', copyOnly: false }]);
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      assert.equal(launchedArgs.length, launchesBefore + 1);
     } finally {
       autonomyRt.dispose();
       anchorsRt.dispose();
@@ -264,13 +308,14 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff w
       later: () => 1,
       cancelLater: () => {},
     };
+    let compactStatus = 'ready';
     const ctl = createQuotaPopoverController(rt, {
       SVG_COMPACT_ICON: '<svg></svg>',
       SVG_COMPACT_DONE: '<svg></svg>',
       getActiveCascadeId: () => 'cid-qp-1',
       getActiveInputBox: () => null,
       isPaneCurrentlyRunning: () => false,
-      detectCompactStatus: () => 'ready',
+      detectCompactStatus: () => compactStatus,
       extractCompactLabels: () => ({ preUsed: '', limitLabel: '', summaryLabel: '', summaryPct: 0 }),
       triggerConversationCompact: () => {},
       discoverQuotaService: () => false,
@@ -279,6 +324,18 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff w
 
     const dispatched = [];
     rt.anchors = { executeHandoff: (args) => dispatched.push(args) };
+    const ring = dom.window.document.getElementById('ag-claude-ctx-ring');
+    ctl.updateComposerRingVisuals();
+    assert.match(ring.title, /点击查看限额、压缩或在新对话继续/);
+    assert.doesNotMatch(ring.title, /已压缩/);
+    rtState.latestCtxState.compactionCount = 2;
+    ctl.updateComposerRingVisuals();
+    assert.match(ring.title, /已压缩 2 次 · 点击查看限额、压缩或在新对话继续/);
+    rt.anchors.getSignal = (cid) => ({ compactionCount: cid === 'cid-qp-1' ? 3 : 0 });
+    compactStatus = 'compacted';
+    ctl.updateComposerRingVisuals();
+    assert.match(ring.title, /已压缩 3 次 · 点击查看限额、压缩或在新对话继续/);
+    compactStatus = 'ready';
 
     ctl.openQuotaPopover();
     const pop = dom.window.document.getElementById('ag-claude-quota-popover');

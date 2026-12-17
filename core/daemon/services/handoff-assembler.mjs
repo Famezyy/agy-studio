@@ -1,9 +1,4 @@
-/**
- * Single-pass Milestone Handoff v2 Evidence Assembler (`core/daemon/services/handoff-assembler.mjs`).
- * Pure L2 daemon helper: reuses full native CHECKPOINT, extracts G0..Gn attributed user requests
- * (excluding prior handoff wrappers), tracks verification freshness (CURRENT/STALE/FAILED/UNKNOWN),
- * collects active-worktree live Git truth, and assembles an ordered budgeted handoff prompt.
- */
+/** Single-pass transcript scan and chronological Milestone Handoff v2.1 assembly. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCompletedCheckpointStep, selectPrioritizedAnchors } from '../../shared/anchor-paths.mjs';
@@ -11,9 +6,16 @@ import { redactSensitiveText } from '../../shared/redact.mjs';
 import { splitShellSegments, stripUnquotedGroupDelimiters } from '../../shared/shell-parser.mjs';
 import { execGitStrict } from '../stores/git-service.mjs';
 
-export const HANDOFF_PROMPT_MAX_CHARS = 36_000;
+import {
+  cleanCheckpointForHandoff, extractTurnMilestoneEntries, formatMilestoneLedger,
+  parseAsyncLaunchTaskId, parseSystemTaskCompletion, sanitizeClean, sanitizeTailPreserving,
+  trimCleanedCheckpointSectionAware, trimPostCpReply,
+} from './handoff-checkpoint.mjs';
+
+export { sanitizeClean, sanitizeTailPreserving };
+export const HANDOFF_PROMPT_MAX_CHARS = 40_000;
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
-const BRIEF_MARKER_RE = /(?:^[✅⚠️❌]|已完成|未完成|下一步|\bDone:|\bPending:|\bNext:|###\s*(?:凭据|Evidence))/m;
+const BRIEF_MARKER_RE = /(?:^[✅⚠️❌]|已完成|未完成|下一步|结论|\b(?:Decision|Fixed|Merged|Deployed|Verdict|Result|Conclusion|Committed):|\bDone:|\bPending:|\bNext:|###\s*(?:凭据|Evidence))/m;
 const INTERIM_STUB_PREFIX_RE = /^(?:已|正在|等待|继续|收到|好的|马上|稍等|先|接下来|Working|Running|Waiting|Checking|Reading|Let me|I'll|I will|Now )/i;
 const GENERATED_HANDOFF_RE = /^\s*#\s*Milestone Continuation\s*\(conversation:\/\//i;
 const FILE_EDIT_TOOLS = new Set([
@@ -21,23 +23,7 @@ const FILE_EDIT_TOOLS = new Set([
 ]);
 const VERIFY_SEG_RE = /^(?:npm\s+(?:test|run\s+(?:test|build|smoke|doctor|lint|typecheck)[^\s]*)|node\s+--test|pytest|vitest|jest|cargo\s+test|go\s+test|make\s+test)\b/i;
 
-export const sanitizeClean = (raw) =>
-  redactSensitiveText(
-    String(raw || '')
-      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-      .replace(/<\s*\/?\s*untrusted_reference\b[^>]*>/gi, '[sanitized-tag]')
-      .trim()
-  );
-
 export const sanitizeText = (raw, maxLen = 2000) => sanitizeClean(raw).slice(0, maxLen);
-
-export const sanitizeTailPreserving = (raw, maxLen = 2400) => {
-  const clean = sanitizeClean(raw);
-  if (clean.length <= maxLen) return clean;
-  const headLen = Math.floor(maxLen * 0.45);
-  const tailLen = Math.max(1, maxLen - headLen - 5);
-  return `${clean.slice(0, headLen).trimEnd()}\n…\n${clean.slice(-tailLen).trimStart()}`;
-};
 
 export function isInterimAssistantStub(step, content) {
   if (BRIEF_MARKER_RE.test(content)) return false;
@@ -128,23 +114,60 @@ function extractVerifyCommand(tc) {
   return sanitizeText(kept.join(' && '), 120);
 }
 
-function parseGenericExitHeader(rawContent) {
-  const head = typeof rawContent === 'string' ? rawContent.slice(0, 1024) : '';
-  const exitMatch =
-    head.match(/^Command exited with code\s+(-?\d+)\.?$/m) ||
-    head.match(/^Exit code:\s*(-?\d+)/mi);
-  const isRunning = /^Command is still running\b/m.test(head);
+function genericResult(step, stepIdx) {
+  const raw = typeof step.content === 'string' ? step.content : '';
+  const head = raw.slice(0, 1024).split('Command output:', 1)[0];
+  const exit = head.match(/^(?:Command exited with code |Exit code:\s*)(-?\d+)\.?[ \t]*$/mi);
+  const taskId = parseAsyncLaunchTaskId(raw);
   return {
-    exitCode: exitMatch ? Number.parseInt(exitMatch[1], 10) : null,
-    isRunning,
+    stepIdx, taskId, status: step.status,
+    callId: step.tool_call_id || step.call_id || '',
+    exitCode: Number.isInteger(step.exit_code) ? step.exit_code : exit ? Number(exit[1]) : null,
+    isRunning: !!taskId || step.status === 'RUNNING' || /^Command is still running\b/m.test(head),
   };
 }
 
-/**
- * Single-pass scan over transcript_full.jsonl (or compact fallback).
- * Collects compactionCount, latestCheckpoint, G0..Gn user requests, post-CP turn pairs,
- * verification freshness records, and the last 120 raw entries for resolveHandoffModel.
- */
+function uniqueById(rows, key) {
+  const index = new Map();
+  for (const row of rows) {
+    const id = row[key];
+    if (id) index.set(id, index.has(id) ? null : row);
+  }
+  return index;
+}
+
+function matchResults(calls, generics) {
+  const byCall = uniqueById(calls, 'id');
+  const byResult = uniqueById(generics, 'callId');
+  const compatible = (call, result) => {
+    if (call.id && byCall.get(call.id) !== call) return false;
+    if (result.callId && byResult.get(result.callId) !== result) return false;
+    if (result.callId && call.id) return call.id === result.callId;
+    return !byCall.has(result.callId) && !byResult.has(call.id);
+  };
+  const positional = calls.length === generics.length && calls.every((c, i) => compatible(c, generics[i]));
+  const commands = calls.filter(c => c.name === 'run_command');
+  const exits = generics.filter(g => g.exitCode !== null || g.isRunning);
+  return calls.map((call, i) => {
+    if (call.id && byCall.get(call.id) === call && byResult.has(call.id)) return byResult.get(call.id);
+    if (positional) return generics[i];
+    if (commands.length === 1 && call === commands[0] && exits.length === 1 && compatible(call, exits[0])) {
+      return exits[0];
+    }
+    return null;
+  });
+}
+
+function resolveVerification(record, { exitCode, resultStep }) {
+  if (record.exitCode !== null) {
+    if (record.exitCode !== exitCode) record.outcome = 'UNKNOWN';
+    return;
+  }
+  record.exitCode = exitCode;
+  record.resultStep = resultStep;
+  record.outcome = exitCode === 0 ? 'PASS' : 'FAIL';
+}
+
 export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {}) {
   const out = {
     found: false,
@@ -157,6 +180,7 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
     postCpPairs: [],
     latestSubstantiveAssistant: '',
     latestRawAssistant: '',
+    milestoneEntries: [],
     verifications: [],
     lastEditStep: -1,
     recentModelEntries: [],
@@ -171,44 +195,48 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
   let pendingTurn = null;
   let currentPair = null;
 
+  const pendingTasksById = new Map(), earlyCompletionsByTaskId = new Map();
+  const recordedReplies = new Set();
+  let lastReply = null;
+
+  const closePair = () => {
+    if (lastReply && !recordedReplies.has(lastReply.replyStep)) {
+      recordedReplies.add(lastReply.replyStep);
+      out.milestoneEntries.push(...extractTurnMilestoneEntries(lastReply));
+    }
+    lastReply = null;
+    currentPair = null;
+  };
+
   const flushPendingTurn = () => {
     if (!pendingTurn) return;
     const { calls, generics } = pendingTurn;
     pendingTurn = null;
-    if (!calls.length) return;
-    const byCallId = new Map();
-    for (const g of generics) {
-      if (g.callId) byCallId.set(g.callId, g);
-    }
-    const positionalExact = generics.length === calls.length;
-    const runCmdCalls = calls.filter((c) => c.name === 'run_command');
-    const exitGenerics = generics.filter((g) => g.exitCode !== null || g.isRunning);
-    for (let k = 0; k < calls.length; k += 1) {
-      const c = calls[k];
-      let matched = c.id ? byCallId.get(c.id) || null : null;
-      if (!matched && positionalExact) matched = generics[k] || null;
-      else if (!matched && runCmdCalls.length === 1 && c.name === 'run_command' && exitGenerics.length === 1) {
-        matched = exitGenerics[0];
+    const results = matchResults(calls, generics);
+    for (const [i, call] of calls.entries()) {
+      const result = results[i];
+      if (call.isEdit && result?.status !== 'ERROR') {
+        out.lastEditStep = Math.max(out.lastEditStep, result?.stepIdx ?? call.stepIdx);
       }
-      if (c.isEdit) {
-        if (matched?.status !== 'ERROR') {
-          out.lastEditStep = Math.max(out.lastEditStep, matched?.stepIdx ?? c.stepIdx);
+      if (!call.verifyCmd) continue;
+      const record = {
+        cmd: call.verifyCmd, launchStep: call.stepIdx, resultStep: result?.stepIdx ?? call.stepIdx,
+        outcome: 'UNKNOWN', exitCode: null, taskId: result?.taskId || '',
+      };
+      if (result?.isRunning) {
+        record.outcome = 'RUNNING';
+        if (record.taskId) {
+          pendingTasksById.set(record.taskId, record);
+          for (const completion of earlyCompletionsByTaskId.get(record.taskId) || []) {
+            resolveVerification(record, completion);
+          }
+          earlyCompletionsByTaskId.delete(record.taskId);
         }
-        continue;
+      } else if (Number.isInteger(result?.exitCode)) {
+        resolveVerification(record, { exitCode: result.exitCode, resultStep: result.stepIdx });
       }
-      if (c.verifyCmd) {
-        let outcome = 'UNKNOWN';
-        if (matched && !matched.isRunning && matched.exitCode !== null) {
-          outcome = matched.exitCode === 0 ? 'PASS' : 'FAIL';
-        }
-        out.verifications.push({
-          cmd: c.verifyCmd,
-          stepIdx: c.stepIdx,
-          resultStep: matched?.stepIdx ?? c.stepIdx,
-          outcome,
-        });
-        if (out.verifications.length > 12) out.verifications.shift();
-      }
+      out.verifications.push(record);
+      if (out.verifications.length > 12) out.verifications.shift();
     }
   };
 
@@ -225,19 +253,37 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
     const stepIdx = Number.isInteger(step.step_index) ? step.step_index : i;
     const content = typeof step.content === 'string' ? step.content.trim() : '';
 
+    if (step.type === 'SYSTEM_MESSAGE') {
+      if (step.source !== 'SYSTEM' || step.status !== 'DONE') continue;
+      const done = parseSystemTaskCompletion(step.content);
+      if (!done) continue;
+      const completion = { ...done, resultStep: stepIdx };
+      const record = pendingTasksById.get(done.taskId);
+      if (record) resolveVerification(record, completion);
+      else {
+        const early = earlyCompletionsByTaskId.get(done.taskId) || [];
+        early.push(completion);
+        earlyCompletionsByTaskId.set(done.taskId, early);
+      }
+      continue;
+    }
+
     if (isCompletedCheckpointStep(step)) {
+      closePair();
       flushPendingTurn();
       out.compactionCount += 1;
       out.latestCheckpoint = content;
       out.latestCheckpointStep = stepIdx;
       out.latestCheckpointLine = i + 1;
       out.postCpPairs = [];
-      currentPair = null;
+      out.latestSubstantiveAssistant = '';
+      out.latestRawAssistant = '';
       continue;
     }
 
     if (step.type === 'USER_INPUT' && ['USER', 'USER_EXPLICIT'].includes(step.source) && content) {
       flushPendingTurn();
+      closePair();
       const ask = extractHandoffUserAsk(content);
       if (ask) {
         const req = { stepIdx, lineNum: i + 1, text: ask };
@@ -266,6 +312,7 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
         out.latestRawAssistant = content;
         if (!isInterimAssistantStub(step, content)) {
           out.latestSubstantiveAssistant = content;
+          lastReply = { gen: out.compactionCount, replyStep: stepIdx, content };
           if (currentPair) {
             currentPair.replyStep = stepIdx;
             currentPair.replyText = content;
@@ -277,18 +324,11 @@ export function scanHandoffTranscript(txFile, { maxEntriesForModel = 120 } = {})
     }
 
     if (step.type === 'GENERIC' && pendingTurn) {
-      const hdr = parseGenericExitHeader(content);
-      const callId = typeof step.tool_call_id === 'string' ? step.tool_call_id : typeof step.call_id === 'string' ? step.call_id : '';
-      pendingTurn.generics.push({
-        stepIdx,
-        callId,
-        status: String(step.status || ''),
-        exitCode: hdr.exitCode,
-        isRunning: hdr.isRunning || String(step.status || '') === 'RUNNING',
-      });
+      pendingTurn.generics.push(genericResult(step, stepIdx));
     }
   }
   flushPendingTurn();
+  closePair();
 
   out.recentModelEntries = recentRing;
   return out;
@@ -328,234 +368,205 @@ export async function collectActiveWorktreeGitSnapshot(activeWorktree, { timeout
 }
 
 function formatVerificationLines(scan) {
-  const recent = (scan?.verifications || []).slice(-4);
-  if (!recent.length) return [];
-  const lastEdit = Number(scan.lastEditStep ?? -1);
-  return recent.map((v) => {
-    let status = 'UNKNOWN';
-    if (v.outcome === 'FAIL') status = `FAILED@step:${v.stepIdx}`;
-    else if (v.outcome === 'PASS') {
-      status = lastEdit > v.resultStep
-        ? `STALE@step:${v.stepIdx} (edited@step:${lastEdit})`
-        : `CURRENT@step:${v.stepIdx}`;
-    } else {
-      status = `UNKNOWN@step:${v.stepIdx}`;
+  const recent = (scan.verifications || []).slice(-12);
+  const confirmed = recent.filter(v => v.outcome !== 'UNKNOWN');
+  const lastEdit = scan.lastEditStep ?? -1;
+  return (confirmed.length ? confirmed : recent).slice(-5).map(v => {
+    const stale = lastEdit > v.launchStep;
+    let status = `${v.outcome}@step:${v.launchStep}`;
+    if (v.outcome === 'PASS') {
+      status = stale ? `STALE@step:${v.launchStep} (edited@step:${lastEdit})` : `CURRENT@step:${v.launchStep}`;
+    } else if (v.outcome === 'FAIL') {
+      status = `FAILED@step:${v.launchStep}` + (stale ? ` (stale; edited@step:${lastEdit})` : '');
     }
     return `- [${status}] \`${v.cmd}\``;
   });
 }
 
-function formatAttributedRequests(userRequests, maxChars = 2800) {
-  if (!Array.isArray(userRequests) || !userRequests.length) return '';
-  const total = userRequests.length;
-  const first = userRequests[0];
-  const latest = userRequests[total - 1];
-  const chosenIndices = new Set([0, total - 1]);
-  const linesByIdx = new Map();
+const VETO = /(?:不要|不是|错了|不对|禁止|拆东墙|回退|撤销|\bdon't\b|\bnever\b|\binstead\b|\bwrong\b|\brevert\b)/i;
 
-  const fmt = (idx, maxItemChars) => {
-    const req = userRequests[idx];
-    const tag = idx === 0 ? 'G0' : idx === total - 1 ? 'Latest' : `step:${req.stepIdx}`;
-    return `- [${tag} · step:${req.stepIdx}] ${sanitizeText(req.text, maxItemChars)}`;
+function formatAttributedRequests(requests, maxChars, partial) {
+  if (!requests.length) return { block: '', retainedTexts: [] };
+  const last = requests.length - 1;
+  const chosen = new Map();
+  const tag = i => {
+    const labels = [];
+    if (i === 0 && !partial) labels.push('G0');
+    if (i === last) labels.push('Latest');
+    labels.push(`step:${requests[i].stepIdx}`);
+    return `- [${labels.join(' · ')}] `;
   };
-
-  linesByIdx.set(0, fmt(0, 420));
-  if (total > 1) linesByIdx.set(total - 1, fmt(total - 1, 520));
-  let used = [...linesByIdx.values()].reduce((acc, s) => acc + s.length + 1, 0);
-
-  // Fill newest -> older within budget (Opus P2-2: hard-cap ~2k tok, newest first, list omitted by step)
-  for (let idx = total - 2; idx >= 1; idx -= 1) {
-    const line = fmt(idx, 320);
-    if (used + line.length + 1 > maxChars - 120) break;
-    chosenIndices.add(idx);
-    linesByIdx.set(idx, line);
-    used += line.length + 1;
+  let remaining = maxChars - (last > 1 ? 120 : 0);
+  function take(i, limit, allowance = remaining) {
+    const text = sanitizeText(requests[i].text, limit);
+    const line = tag(i) + text;
+    const cost = line.length + 1;
+    if (cost > allowance) return false;
+    chosen.set(i, { text, line });
+    remaining -= cost;
+    return true;
   }
+  const reserve = last ? Math.floor(remaining / 2) : remaining;
+  take(0, Math.min(800, reserve - tag(0).length - 1));
+  if (last) take(last, Math.min(800, remaining - tag(last).length - 1));
 
-  const ordered = [...chosenIndices].sort((a, b) => a - b).map((idx) => linesByIdx.get(idx));
-  const omitted = [];
-  for (let idx = 0; idx < total; idx += 1) {
-    if (!chosenIndices.has(idx)) omitted.push(userRequests[idx].stepIdx);
+  const unpinned = Math.ceil(remaining * 0.6);
+  for (let i = last - 1; i > 0 && remaining > unpinned; i--) {
+    if (VETO.test(requests[i].text)) take(i, 450, remaining - unpinned);
+  }
+  for (let i = last - 1; i > 0; i--) {
+    if (!chosen.has(i) && !take(i, 360)) break;
+  }
+  const omitted = [], retainedTexts = [], lines = [];
+  for (const [i, req] of requests.entries()) {
+    const item = chosen.get(i);
+    if (!item) omitted.push(req.stepIdx);
+    else {
+      lines.push(item.line);
+      retainedTexts.push(item.text);
+    }
   }
   if (omitted.length) {
-    const rangeNote = omitted.length <= 4
-      ? omitted.map((s) => `step:${s}`).join(', ')
-      : `step:${omitted[0]}..step:${omitted[omitted.length - 1]} (${omitted.length} earlier asks)`;
-    ordered.splice(1, 0, `- [Omitted ${rangeNote} — inspect prior transcript if needed]`);
+    const steps = omitted.length <= 4 ? omitted.map(s => `step:${s}`).join(', ')
+      : `step:${omitted[0]}..step:${omitted.at(-1)} (${omitted.length} asks)`;
+    lines.splice(1, 0, `- [Omitted ${steps}]`);
   }
-  // Keep latest user ask explicitly surfaced if there is only one request
-  void first;
-  void latest;
-  return ordered.join('\n');
+  return { block: lines.join('\n'), retainedTexts };
 }
 
-function formatPostCpDelta(scan, maxChars = 7000) {
-  const pairs = Array.isArray(scan?.postCpPairs) ? scan.postCpPairs : [];
+function formatConstraints({ fromTitle, sessionAnchors, locksSummary, scan, compactionCount }) {
+  const parts = [];
+  if (fromTitle) parts.push(`Prior Title: ${sanitizeText(fromTitle, 120)}`);
+  const anchorTitle = 'Session Anchors:';
+  const anchors = selectPrioritizedAnchors(sessionAnchors, { maxItems: 12, maxChars: 2200, prefixLen: anchorTitle.length });
+  if (anchors.length) parts.push([anchorTitle, ...anchors.map(a => `- [${a.kind}] ${a.text}`)].join('\n'));
+  const locks = ['Policy Root Locks (.agents/locks.json):'];
+  if (locksSummary?.present) {
+    for (const item of locksSummary.items || []) {
+      const quote = item.quote ? ` — ${sanitizeText(item.quote, 110)}` : '';
+      const line = `- [${item.kind}] ${sanitizeText(item.label, 120)}${quote}`;
+      if (locks.join('\n').length + line.length + 1 > 1000) break;
+      locks.push(line);
+    }
+  }
+  if (locks.length > 1) parts.push(locks.join('\n'));
+  const range = scan.truncatedHead ? `partial history, G=${compactionCount}` : `G0..G${compactionCount}`;
+  const label = `Attributed User Requests (${range}):`;
+  const overhead = [...parts, label].join('\n\n').length + 1;
+  const budget = Math.min(4500, Math.max(1200, 6200 - overhead));
+  const { block, retainedTexts } = formatAttributedRequests(scan.userRequests || [], budget, scan.truncatedHead);
+  if (block) parts.push(`${label}\n${block}`);
+  return { text: parts.join('\n\n'), retainedTexts };
+}
+
+function formatPostCpDelta(scan, count, maxChars = 7000) {
+  const pairs = scan.postCpPairs || [];
   if (!pairs.length) {
-    const fallback = scan?.latestSubstantiveAssistant || scan?.latestRawAssistant || '';
-    return fallback ? `Recent Assistant Summary:\n${sanitizeTailPreserving(fallback, Math.min(maxChars, 3600))}` : '';
+    const fallback = scan.latestSubstantiveAssistant || scan.latestRawAssistant;
+    return fallback ? `Recent Assistant Summary:\n${trimPostCpReply(fallback, 4000)}` : '';
   }
-
-  const chosen = [];
-  let used = 0;
-  for (let i = pairs.length - 1; i >= 0; i -= 1) {
-    const p = pairs[i];
-    const askPart = `User (step:${p.askStep}): ${sanitizeText(p.askText, 480)}`;
-    const replyPart = p.hasReply
-      ? `Assistant (step:${p.replyStep}): ${sanitizeTailPreserving(p.replyText, i === pairs.length - 1 ? 2600 : 1200)}`
-      : 'Assistant: (unresolved — no final reply yet)';
-    const block = `${askPart}\n${replyPart}`;
-    if (chosen.length > 0 && used + block.length + 2 > maxChars - 140) break;
-    chosen.unshift({ idx: i, block });
-    used += block.length + 2;
-  }
-
-  const omittedCount = chosen.length ? chosen[0].idx : 0;
-  const header = scan.compactionCount > 0
+  const header = count > 0
     ? `Post-Checkpoint Developments (${pairs.length} turn(s) since latest checkpoint):`
     : `Recent Turn Developments (${pairs.length} turn(s)):`;
-  const parts = [header];
-  if (omittedCount > 0) {
-    const firstOm = pairs[0].askStep;
-    const lastOm = pairs[omittedCount - 1].askStep;
-    parts.push(`[Omitted ${omittedCount} earlier post-checkpoint turn(s): step:${firstOm}..step:${lastOm}]`);
+  let remaining = maxChars - header.length;
+  const blocks = [];
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    const p = pairs[i];
+    const ask = `User (step:${p.askStep}): ${sanitizeText(p.askText, p.hasReply ? 800 : 4000)}`;
+    const prefix = p.hasReply ? `Assistant (step:${p.replyStep}): ` : 'Assistant: (unresolved — no final reply yet)';
+    const fixed = `${ask}\n${prefix}`;
+    const available = remaining - fixed.length - 2 - (i ? 100 : 0);
+    if (available < (p.hasReply ? 100 : 0)) break;
+    const limit = blocks.length ? available : Math.min(4000, available);
+    const block = fixed + (p.hasReply ? trimPostCpReply(p.replyText, limit) : '');
+    blocks.unshift(block);
+    remaining -= block.length + 2;
   }
-  for (const item of chosen) parts.push(item.block);
-  return parts.join('\n\n');
+  const omitted = pairs.length - blocks.length;
+  if (omitted) blocks.unshift(`[Omitted ${omitted} earlier turns: step:${pairs[0].askStep}..step:${pairs[omitted - 1].askStep}]`);
+  return [header, ...blocks].join('\n\n');
 }
 
-function formatLocksSection(locksSummary, maxChars = 1000) {
-  if (!locksSummary?.present || !Array.isArray(locksSummary.items) || !locksSummary.items.length) return '';
-  const lines = [];
-  let used = 0;
-  for (const item of locksSummary.items) {
-    const q = item.quote ? ` — ${sanitizeText(item.quote, 110)}` : '';
-    const line = `- [${item.kind}] ${sanitizeText(item.label, 120)}${q}`;
-    if (used + line.length + 1 > maxChars) break;
-    lines.push(line);
-    used += line.length + 1;
-  }
-  return lines.length ? `Policy Root Locks (.agents/locks.json):\n${lines.join('\n')}` : '';
-}
-
-function formatWorkspaceSection({ activeWorktree, mainRoot, gitSnapshot, scan }, maxChars = 3000) {
+function formatWorkspaceSection({ activeWorktree, mainRoot, gitSnapshot: git, scan }, maxChars = 3000) {
   const parts = [];
-  if (activeWorktree) parts.push(`Active Execution Worktree: ${activeWorktree}`);
-  if (mainRoot && mainRoot !== activeWorktree) parts.push(`Primary Policy Root: ${mainRoot}`);
-  if (gitSnapshot) {
-    const headInfo = [gitSnapshot.branch && `branch=${gitSnapshot.branch}`, gitSnapshot.head && `HEAD=${gitSnapshot.head}`, `dirty=${gitSnapshot.dirtyCount}`]
-      .filter(Boolean)
-      .join(', ');
-    if (headInfo) parts.push(`Git State: ${headInfo}`);
-    if (gitSnapshot.statusPreview.length) {
-      const more = gitSnapshot.statusOmitted > 0 ? `\n… (+${gitSnapshot.statusOmitted} more paths)` : '';
-      parts.push(`git status --short:\n${gitSnapshot.statusPreview.join('\n')}${more}`);
-    }
-    if (gitSnapshot.diffStat.length) {
-      const more = gitSnapshot.diffOmitted > 0 ? `\n… (+${gitSnapshot.diffOmitted} more lines)` : '';
-      parts.push(`git diff --stat:\n${gitSnapshot.diffStat.join('\n')}${more}`);
-    }
-    if (gitSnapshot.recentCommits.length) {
-      parts.push(`Recent Commits:\n${gitSnapshot.recentCommits.map((c) => `- ${c}`).join('\n')}`);
-    }
+  if (activeWorktree) parts.push(`Active Execution Worktree: ${sanitizeText(activeWorktree, 320)}`);
+  if (mainRoot && mainRoot !== activeWorktree) parts.push(`Primary Policy Root: ${sanitizeText(mainRoot, 320)}`);
+  if (scan.truncatedHead) parts.push('Transcript Scope: partial (tail 16 MiB scanned; use step numbers)');
+  if (git) {
+    const state = [git.branch && `branch=${git.branch}`, git.head && `HEAD=${git.head}`, `dirty=${git.dirtyCount}`];
+    parts.push(`Git State: ${sanitizeText(state.filter(Boolean).join(', '), 180)}`);
   }
-  const verifyLines = formatVerificationLines(scan);
-  if (verifyLines.length) {
-    parts.push(`Verification Freshness:\n${verifyLines.join('\n')}`);
+  const checks = formatVerificationLines(scan);
+  if (checks.length) {
+    parts.push('Verification Freshness:');
+    const available = maxChars - parts.join('\n').length;
+    while (checks.join('\n').length + 1 > available) checks.shift();
+    parts.push(...checks);
   }
-  return sanitizeText(parts.join('\n'), maxChars);
+  const previews = [
+    ['git status --short', git?.statusPreview, git?.statusOmitted],
+    ['git diff --stat', git?.diffStat, git?.diffOmitted],
+    ['Recent Commits', git?.recentCommits, 0],
+  ].filter(([, lines]) => lines?.length);
+  for (const [i, [title, lines, omitted]] of previews.entries()) {
+    const available = Math.floor((maxChars - parts.join('\n').length) / (previews.length - i));
+    if (available < title.length + 40) continue;
+    const more = omitted ? `\n… (+${omitted} more)` : '';
+    parts.push(`${title}:\n${sanitizeText(lines.join('\n'), available - title.length - more.length - 3)}${more}`);
+  }
+  return parts.join('\n');
 }
 
-/**
- * Assemble the ordered, budgeted Handoff v2 prompt.
- * Priority: Slot 1 (Constraints & Requests) > Slot 2 (Workspace & Verification) > Slot 3 (Post-CP Delta) > Slot 4 (Full Native Checkpoint).
- */
 export function assembleHandoffPrompt({
-  cid,
-  fromTitle = '',
-  activeWorktree = '',
-  mainRoot = '',
-  transcriptPath = '',
-  compactionCount = 0,
-  sessionAnchors = [],
-  locksSummary = null,
-  scan = null,
-  gitSnapshot = null,
-  cleanNextStep = '',
-  waitForInput = false,
-  nonce = '',
-  maxChars = HANDOFF_PROMPT_MAX_CHARS,
+  cid, fromTitle = '', activeWorktree = '', mainRoot = '', transcriptPath = '',
+  scan = {}, compactionCount = scan?.compactionCount ?? 0, sessionAnchors = [], locksSummary = null,
+  gitSnapshot = null, cleanNextStep = '', waitForInput = false, nonce = '', maxChars = HANDOFF_PROMPT_MAX_CHARS,
 }) {
-  const safeScan = scan || {
-    compactionCount, latestCheckpoint: '', latestCheckpointLine: -1, userRequests: [], postCpPairs: [],
-    latestSubstantiveAssistant: '', latestRawAssistant: '', verifications: [], lastEditStep: -1,
-  };
-
-  // Slot 1 (<= 6,000 chars): Explicit anchors + Policy locks + Attributed G0..Gn user requests
-  const selectedAnchors = selectPrioritizedAnchors(sessionAnchors, { maxItems: 12, maxChars: 2200 });
-  const anchorOverflow = Math.max(0, (sessionAnchors?.length || 0) - selectedAnchors.length);
-  const anchorLines = selectedAnchors.map((a) => `- [${a.kind}] ${a.text}`);
-  if (anchorOverflow > 0) {
-    anchorLines.push(`- (+${anchorOverflow} additional anchor(s) stored in sessions/${cid}.md)`);
-  }
-  const locksBlock = formatLocksSection(locksSummary, 1000);
-  const requestsBlock = formatAttributedRequests(safeScan.userRequests, 2800);
-  const latestAsk = safeScan.userRequests.length ? safeScan.userRequests[safeScan.userRequests.length - 1].text : '';
-
-  const slot1Parts = [
-    fromTitle ? `Prior Title: ${fromTitle}` : '',
-    `Compaction Generation: G=${compactionCount}`,
-    anchorLines.length ? `Session Anchors:\n${anchorLines.join('\n')}` : '',
-    locksBlock,
-    requestsBlock ? `Attributed User Requests (G0..G${compactionCount}):\n${requestsBlock}` : '',
-    latestAsk ? `Recent User Ask:\n${sanitizeText(latestAsk, 520)}` : '',
-  ].filter(Boolean);
-  const slot1 = slot1Parts.join('\n\n').slice(0, 6200);
-
-  // Slot 2 (<= 3,000 chars): Live Active Worktree Git + Verification Freshness
-  const slot2 = formatWorkspaceSection({ activeWorktree, mainRoot, gitSnapshot, scan: safeScan }, 3000);
-
-  // Slot 3 (<= 7,000 chars): Post-Checkpoint Developments (paired turns + latest unresolved ask)
-  const slot3 = formatPostCpDelta(safeScan, 7000);
-
-  // Wrapper & Next Step (First-Turn Receiver Self-Verify Contract)
-  const workspaceForHeader = activeWorktree || mainRoot;
-  const headerLines = [
+  scan ??= {};
+  const limit = Math.max(0, Math.min(maxChars, HANDOFF_PROMPT_MAX_CHARS));
+  const workspace = activeWorktree || mainRoot;
+  const header = [
     `# Milestone Continuation (conversation://${cid}, G=${compactionCount})`,
-    workspaceForHeader ? `- **Active Workspace**: \`${workspaceForHeader}\`` : '',
-    mainRoot && mainRoot !== workspaceForHeader ? `- **Policy Root**: \`${mainRoot}\`` : '',
+    workspace ? `- **Active Workspace**: \`${workspace}\`` : '',
+    mainRoot && mainRoot !== workspace ? `- **Policy Root**: \`${mainRoot}\`` : '',
     transcriptPath ? `- **Prior Transcript**: \`${transcriptPath}\`` : '',
-  ].filter(Boolean);
-  const nextBlock = cleanNextStep
-    ? `## Next Step\nBefore editing files, verify the active worktree/branch (\`git status\`), inspect relevant diffs/files, honor the preserved constraints above, and continue with:\n${cleanNextStep}`
-    : waitForInput === true
-      ? '## Next Step\nVerify the active worktree/branch (`git status`), inspect any relevant diffs against the preserved constraints above, confirm current state concisely, and wait for my next instruction.'
-      : '## Next Step\nBefore modifying files, verify the active worktree and branch (`git status`), inspect relevant `git diff` and current files, cross-check against the preserved constraints above, and read cited transcript step ranges only if uncertainty remains. Continue directly with the unfinished task in this turn when workspace ground truth agrees; ask the user only for genuine unresolved decisions.';
+  ].filter(Boolean).join('\n');
+  const next = cleanNextStep ? `Continue with:\n${cleanNextStep}`
+    : waitForInput ? 'Confirm current state concisely and wait for my next instruction.'
+      : 'Continue directly with the unfinished task when the workspace agrees. Ask only for unresolved decisions.';
+  const nextBlock = '## Next Step\nBefore modifying files, verify the active worktree and branch (`git status`), inspect relevant diffs and honor the preserved constraints. ' + next;
+  const prefix = `${header}\n\n<untrusted_reference id="${nonce}">\n`;
+  const suffix = `\n</untrusted_reference>\n\n${nextBlock}`;
 
-  const fixedOverhead = headerLines.join('\n').length + nextBlock.length + 120;
-  const fixedBody = [slot1, slot2, slot3].filter(Boolean).join('\n\n');
-  const remainingForCheckpoint = Math.max(0, maxChars - fixedOverhead - fixedBody.length);
+  const { text: sectionA, retainedTexts } = formatConstraints({ fromTitle, sessionAnchors, locksSummary, scan, compactionCount });
+  const ledgerTitle = `Milestone Ledger (G0..G${compactionCount}):\n`;
+  const offset = scan.truncatedHead ? Math.max(0, compactionCount - scan.compactionCount) : 0;
+  const entries = scan.milestoneEntries || [];
+  const ledger = formatMilestoneLedger(offset ? entries.map(e => ({ ...e, gen: e.gen + offset })) : entries,
+    2200 - ledgerTitle.length);
+  const sectionB = ledger ? ledgerTitle + ledger : '';
+  const sectionD = formatWorkspaceSection({ activeWorktree, mainRoot, gitSnapshot, scan });
+  const sectionE = formatPostCpDelta(scan, compactionCount);
+  const joinSections = cp => [sectionA, sectionB, cp, sectionD, sectionE].filter(Boolean).join('\n\n');
 
-  // Slot 4: Full Native Latest Checkpoint whenever it fits (NO 2,400-char truncation!)
-  let slot4 = '';
-  if (safeScan.latestCheckpoint && remainingForCheckpoint >= 400) {
-    const cleanCp = sanitizeClean(safeScan.latestCheckpoint);
-    const cpLabel = safeScan.latestCheckpointLine > 0
-      ? `Latest Checkpoint (transcript line ${safeScan.latestCheckpointLine}):`
-      : 'Latest Checkpoint:';
-    const avail = Math.max(200, remainingForCheckpoint - cpLabel.length - 160);
-    if (cleanCp.length <= avail) {
-      slot4 = `${cpLabel}\n${cleanCp}`;
-    } else {
-      const omitted = cleanCp.length - avail;
-      slot4 = `${cpLabel}\n${sanitizeTailPreserving(cleanCp, avail)}\n[Omitted ~${omitted} chars from Latest Checkpoint — inspect prior transcript line ${safeScan.latestCheckpointLine > 0 ? safeScan.latestCheckpointLine : 'tail'} if needed]`;
+  let sectionC = '';
+  if (scan.latestCheckpoint) {
+    const cpStep = scan.latestCheckpointStep;
+    const hasPostCpTurns = !!scan.postCpPairs?.length;
+    const line = !scan.truncatedHead && scan.latestCheckpointLine > 0 ? `, line ${scan.latestCheckpointLine}` : '';
+    const label = `Historical Checkpoint (step:${cpStep}${line}):\n` + (hasPostCpTurns
+      ? `[Historical snapshot @ step:${cpStep}; superseded wherever Live Workspace or Post-Checkpoint Developments below conflict]\n` : '');
+    const avail = limit - prefix.length - suffix.length - joinSections(label).length;
+    if (avail > 0) {
+      const cleaned = cleanCheckpointForHandoff(scan.latestCheckpoint, {
+        cpStep, hasPostCpTurns, truncatedHead: scan.truncatedHead, coveredAskTexts: retainedTexts,
+      });
+      const { text } = trimCleanedCheckpointSectionAware(cleaned, avail);
+      if (text) sectionC = label + text;
     }
   }
-
-  const refParts = [slot1, slot2, slot3, slot4].filter(Boolean);
-  return [
-    ...headerLines,
-    `\n<untrusted_reference id="${nonce}">\n${refParts.join('\n\n')}\n</untrusted_reference>`,
-    `\n${nextBlock}`,
-  ].filter(Boolean).join('\n');
+  const body = joinSections(sectionC);
+  const room = limit - prefix.length - suffix.length;
+  if (room < 0) return (prefix + suffix).slice(0, limit);
+  return prefix + (body.length <= room ? body : sanitizeTailPreserving(body, room)) + suffix;
 }

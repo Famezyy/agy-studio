@@ -490,14 +490,18 @@ export function createQuotaPopoverController(rt, deps) {
       return;
     }
 
+    const gen = Math.max(0, Number(rt.anchors?.getSignal?.(curCid)?.compactionCount || (hasCtx ? rtState.latestCtxState.compactionCount : 0) || 0));
+    const genLabel = gen > 0 ? L(`已压缩 ${gen} 次 · `, `Compacted ${gen}x · `) : '';
+    const actionLabel = L('点击查看限额、压缩或在新对话继续', 'Click for usage, compact, or continue in new chat');
+    const titleSuffix = ` · ${genLabel}${actionLabel}${quotaSuffix}`;
     if (done) {
       const nextTitle =
         (summaryLabel && limitLabel
           ? L(
-              `当前上下文 ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · 原 ${preUsed} 已压缩` : ''}) · 点击查看套餐限额`,
-              `Context ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · compacted from ${preUsed}` : ''}) · Click for plan usage`
+              `当前上下文 ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · 原 ${preUsed} 已压缩` : ''})`,
+              `Context ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · compacted from ${preUsed}` : ''})`
             )
-          : L('当前上下文已压缩 · 点击查看套餐限额', 'Context compacted · Click for plan usage')) + quotaSuffix;
+          : L('当前上下文已压缩', 'Context compacted')) + titleSuffix;
       if (ring.title !== nextTitle) ring.title = nextTitle;
       return;
     }
@@ -505,10 +509,10 @@ export function createQuotaPopoverController(rt, deps) {
     const nextTitle =
       (hasCtx
         ? L(
-            `当前上下文 ${rtState.latestCtxState.ratioText} (${pct}%) · 点击查看套餐限额`,
-            `Context ${rtState.latestCtxState.ratioText} (${pct}%) · Click for plan usage`
+            `当前上下文 ${rtState.latestCtxState.ratioText} (${pct}%)`,
+            `Context ${rtState.latestCtxState.ratioText} (${pct}%)`
           )
-        : L('当前会话暂无上下文消耗 · 点击查看套餐限额', 'No context usage yet · Click for plan usage')) + quotaSuffix;
+        : L('当前会话暂无上下文消耗', 'No context usage yet')) + titleSuffix;
     if (ring.title !== nextTitle) ring.title = nextTitle;
   }
 

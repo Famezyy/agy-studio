@@ -293,7 +293,9 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
 
   const txFile = preferredTranscript(cid, paths.brainDir);
   const scan = scanHandoffTranscript(txFile, { maxEntriesForModel: 120 });
-  const compactionCount = scan.found ? scan.compactionCount : readCompactionCount(cid, paths);
+  const compactionCount = scan.found
+    ? (scan.truncatedHead ? Math.max(scan.compactionCount, readCompactionCount(cid, paths)) : scan.compactionCount)
+    : readCompactionCount(cid, paths);
   const transcriptPath = scan.found ? txFile : transcriptPaths(cid, { brainDir: paths.brainDir })?.full;
   const gitSnapshot = await collectActiveWorktreeGitSnapshot(activeWorktree, { skipLiveGit: opts.skipLiveGit === true });
 

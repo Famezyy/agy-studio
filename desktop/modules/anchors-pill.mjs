@@ -17,6 +17,9 @@ import {
 } from '../core/env.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
+const DISMISS_KEY = 'agy_studio_handoff_dismissed_v1';
+const DISMISS_LIMIT = 64;
+
 export const RULE_PROPOSAL_BAR_ID = UI_AGY_RULE_PROPOSAL_BAR;
 
 export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange } = {}) {
@@ -24,6 +27,14 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
   const timers = createTimerBag(() => disposed);
   const dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
+
+  const dismissedHandoffByCid = new Map();
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(DISMISS_KEY) || '{}');
+    for (const [cid, gen] of Object.entries(saved).slice(-DISMISS_LIMIT)) {
+      if (cid && Number.isSafeInteger(gen) && gen > 0) dismissedHandoffByCid.set(cid, gen);
+    }
+  } catch { /* Storage may be unavailable or malformed. */ }
 
   const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
   const getBridge = () => desktop ?? globalThis.window?.__agyStudio;
@@ -44,10 +55,10 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
 
   function readMetricsGenForCid(cid) {
     const m = cid && hasWindow() ? window.__ag_last_metrics : null;
-    return !m || (m.cascadeId && m.cascadeId !== cid) ? 0 : Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
+    return !m || !m.cascadeId || m.cascadeId !== cid ? 0 : Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
   }
 
-  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}`;
+  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.recommended ? 1 : 0}|${s.dismissedGen || 0}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({ isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange });
 
   const removeBar = () => { (barEl || (hasDocument() ? elementById(RULE_PROPOSAL_BAR_ID) : null))?.remove(); barEl = null; };
@@ -204,13 +215,28 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     } finally { handoffInFlight = false; if (!disposed) emitChange(); }
   }
 
+  function dismissHandoff(cidArg = getActiveRouteCid()) {
+    const cid = trimText(cidArg);
+    if (disposed || !cid) return false;
+    const gen = Math.max(Number(getCachedStatusData(cid)?.compactionCount || 0), readMetricsGenForCid(cid));
+    const dismissedGen = Math.max(gen, Number(dismissedHandoffByCid.get(cid) || 0));
+    setBoundedMapEntry(dismissedHandoffByCid, cid, dismissedGen, DISMISS_LIMIT);
+    try {
+      window.localStorage.setItem(DISMISS_KEY, JSON.stringify(Object.fromEntries(dismissedHandoffByCid)));
+    } catch { /* Keep the dismissal in memory when storage is restricted. */ }
+    emitChange(true);
+    return true;
+  }
+
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled(), cid = cidArg || '';
-    const base = { enabled, statusReady: false, cid, compactionCount: 0, repoRoot: '', projectName: '', inFlight: false };
+    const base = { enabled, statusReady: false, cid, compactionCount: 0, recommended: false, dismissedGen: 0, repoRoot: '', projectName: '', inFlight: false };
     if (!enabled || !cid) return base;
     const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
+    const dismissedGen = Number(dismissedHandoffByCid.get(cid) || 0);
+    const recommended = Boolean(enabled && cid && compactionCount >= 3 && !(dismissedGen > 0 && compactionCount <= dismissedGen));
     return {
-      ...base, statusReady: Boolean(cached), compactionCount,
+      ...base, statusReady: Boolean(cached), compactionCount, recommended, dismissedGen,
       repoRoot: cached?.repoRoot || hCtx.repoRoot || '', projectName: hCtx.projectName || '',
       inFlight: handoffInFlight,
     };
@@ -247,8 +273,9 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     disposed = true;
     offGuidelinesUpdated(); offStudioPrefs?.();
     handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
+    dismissedHandoffByCid.clear();
     timers.clearAll(); removeBar();
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, executeHandoff, renameConversationWithRetry };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, dismissHandoff, executeHandoff, renameConversationWithRetry };
 }

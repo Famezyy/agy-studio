@@ -6,7 +6,7 @@ import { getActiveRouteCid, hasDocument, isCallable, lowerText } from '../../cor
 import { normalizeConcreteReviewerModel, normalizeReviewerModel } from '../opus-gate-pill.mjs';
 
 export function createAutonomyActions({
-  resumeController, reviewController, compactController, onPillVisualChange, isDisposed,
+  resumeController, reviewController, compactController, handoffController, onPillVisualChange, isDisposed,
   collectSignals, getLastViewModel, syncPill,
 } = {}) {
   function notifyFailure(msg) { if (!msg) return; try { window?.__agyStudio?.showProjectsFloatingNotice?.(msg); } catch {} }
@@ -53,6 +53,10 @@ export function createAutonomyActions({
           if (ok === false) notifyFailure(tr('执行压缩失败，请确认输入框为空且对话空闲', 'Failed to run /compact'));
         });
         return true;
+      case 'handoff':
+        if (!cid || snap?.isHandoffBusy || snap?.handoff?.inFlight) return false;
+        void handoffController?.executeHandoff?.({ cid, copyOnly: false });
+        return true;
       default:
         return false;
     }
@@ -66,6 +70,8 @@ export function createAutonomyActions({
     if (!cid) return false;
     if (vm.dismissTarget === 'resume') { resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null); } else if (vm.dismissTarget === 'review') { reviewController?.dismissProposal?.(cid, vm.dismissPayload || null); } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
+    } else if (vm.dismissTarget === 'handoff') {
+      handoffController?.dismissHandoff?.(cid);
     } else { return false; }
     const pillChanged = syncPill?.();
     if (pillChanged) onPillVisualChange?.();

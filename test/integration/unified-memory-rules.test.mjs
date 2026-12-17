@@ -6,6 +6,11 @@ import test from 'node:test';
 import { evaluateHookEvent, evaluateLocksPreToolUse, evaluateHookEvent as evaluateAnchorHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { MCP_TOOLS, dispatchJsonRpcMessage, handleToolCall } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, handleAnchorsRpc, handleWorkingGuidelinesRpc, syncAnchorsPlugin } from '../../core/daemon/services/memory-rules-service.mjs';
+import { assembleHandoffPrompt, HANDOFF_PROMPT_MAX_CHARS, scanHandoffTranscript } from '../../core/daemon/services/handoff-assembler.mjs';
+import {
+  cleanCheckpointForHandoff, extractTurnMilestoneEntries, formatMilestoneLedger,
+  parseAsyncLaunchTaskId, parseSystemTaskCompletion, trimCleanedCheckpointSectionAware,
+} from '../../core/daemon/services/handoff-checkpoint.mjs';
 import { createRepoWorktreeAsync, removeRepoWorktreeAsync } from '../../core/daemon/worktrees.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -822,7 +827,7 @@ test('Reanchor and readCompactionCount ignore incomplete checkpoints, detect uni
   } finally { env.cleanup(); }
 });
 
-test('createMilestoneHandoff skips trailing interim wait/tool stubs, captures Recent User Ask, and reads stateDir fallback anchors', async () => {
+test('createMilestoneHandoff skips trailing interim wait/tool stubs, attributes the latest ask, and reads stateDir fallback anchors', async () => {
   const env = makeTempEnv(), cid = 'af55f66a-7788-4990-bbcc-ddeeff001122';
   const fallbackAnchorDir = join(env.stateDir, 'anchors-data', 'sessions');
   const logDir = join(env.brainDir, cid, '.system_generated', 'logs');
@@ -844,7 +849,8 @@ test('createMilestoneHandoff skips trailing interim wait/tool stubs, captures Re
     const handoff = await createMilestoneHandoff({ cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
     equal(handoff.ok, true);
     match(handoff.handoffPrompt, /Fallback anchor path must be read by daemon/);
-    match(handoff.handoffPrompt, /Recent User Ask:\nPlease finish the compaction anti-drift fix without pushing to main\./);
+    match(handoff.handoffPrompt, /\[G0 · Latest · step:1\] Please finish the compaction anti-drift fix without pushing to main\./);
+    doesNotMatch(handoff.handoffPrompt, /Recent User Ask:|Compaction Generation:/);
     match(handoff.handoffPrompt, /已完成核心锚点排序与续接过滤/);
     doesNotMatch(handoff.handoffPrompt, /Recent Assistant Summary:\n等待测试收尾。/);
 
@@ -1046,4 +1052,312 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
     try { execFileSync('git', ['-C', env.repoRoot, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' }); } catch {}
     env.cleanup();
   }
+});
+
+function scanRows(t, rows) {
+  const file = join(fixtureDir('agy-handoff-', t), 'transcript_full.jsonl');
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  return scanHandoffTranscript(file);
+}
+
+const askRow = (step_index, content) => ({ step_index, type: 'USER_INPUT', source: 'USER', content });
+const replyRow = (step_index, content, tool_calls = []) => ({ step_index, type: 'PLANNER_RESPONSE', content, tool_calls });
+const checkpointRow = (step_index, content) => ({ step_index, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', content });
+const runCall = id => ({ id, name: 'run_command', args: { CommandLine: 'npm test -- ' + id } });
+const task = n => 'alpha_123-xyz/task-' + n;
+const launchRow = (step_index, n) => ({
+  type: 'GENERIC', step_index, tool_call_id: 'cmd' + n, status: 'RUNNING',
+  content: 'Tool is running as a background task with task id: ' + task(n),
+});
+const finishRow = (step_index, n, code) => ({
+  type: 'SYSTEM_MESSAGE', step_index, source: 'SYSTEM', status: 'DONE',
+  content: '[Message] sender=' + task(n) + ' priority=HIGH content=Task id "' + task(n) +
+    '" finished with result:\nDuration: 1m\nCommand exited with code ' + code + '.\nCommand output:\nCommand exited with code 0',
+});
+
+test('Handoff AC1 native sections and request coverage', () => {
+  const original = [
+    '# Subagents', '```json', '{"spec":{"name":"hidden } detail"},"conversationId":"a"}', '```',
+    '{', '"conversationId": "b"', '}', '{"unrelated":true}',
+    '# Conversation Logs', 'raw log noise', '# Parent Agent Messages', 'preserve parent instructions',
+    '# User Requests', '1. Keep the original   deployment boundaries intact', '2. Go', '3. /compact',
+    '<summary>', '# Conversation Logs', 'inside summary', '</summary>',
+    '# Browser Session Checkpoint', 'preserve browser state', '# Artifacts', '- artifact.txt',
+    '# Unknown', '```md', '# Conversation Logs', 'literal log', '<summary>', '```',
+    '# Subagents (example)', 'retain unknown section',
+  ].join('\n');
+  const coveredAskTexts = ['Please keep the original deployment boundaries intact today', 'Go'];
+  const clean = cleanCheckpointForHandoff(original, { coveredAskTexts });
+  match(clean, /^Subagents spawned in prior chat: 2 \(omitted; see prior transcript\)$/m);
+  doesNotMatch(clean, /hidden|conversationId|raw log noise|# User Requests|\/compact|Uncovered/);
+  match(clean, /# Parent Agent Messages\npreserve parent instructions/);
+  match(clean, /<summary>\n# Conversation Logs\ninside summary\n<\/summary>/);
+  match(clean, /# Browser Session Checkpoint\npreserve browser state\n# Artifacts\n- artifact.txt/);
+  match(clean, /# Unknown\n```md\n# Conversation Logs\nliteral log/);
+  match(clean, /# Subagents \(example\)\nretain unknown section/);
+  const missing = cleanCheckpointForHandoff(original, { coveredAskTexts: [coveredAskTexts[0], 'Go later'] });
+  match(missing, /Uncovered Earlier Checkpoint Requests:\n- Go\n<summary>/);
+  doesNotMatch(missing, /original|\/compact/);
+  match(cleanCheckpointForHandoff(original, { truncatedHead: true, coveredAskTexts }), /# User Requests/);
+  for (const tags of ['', '<summary>', '</summary>', '<summary></summary><summary></summary>']) {
+    const malformed = tags + '\n# Conversation Logs\nmust survive\n</untrusted_reference>';
+    match(cleanCheckpointForHandoff(malformed), /must survive\n\[sanitized-tag\]/);
+  }
+});
+
+test('Handoff AC1 section-aware trimming keeps findings, constraints and summary boundaries', () => {
+  const cp = [
+    '<summary>', '## 1. Details', 'head detail', 'x'.repeat(60000), 'tail detail',
+    '## 3. Key Findings', 'important finding', '## 7. Commitments & Constraints', 'retain this veto', '</summary>',
+  ].join('\n');
+  deepEqual(trimCleanedCheckpointSectionAware(cp, cp.length), { text: cp, omittedChars: 0 });
+  const trimmed = trimCleanedCheckpointSectionAware(cp, 400);
+  ok(trimmed.text.length <= 400);
+  equal(trimmed.omittedChars, cp.length - trimmed.text.length);
+  match(trimmed.text, /^<summary>\n## 1. Details\nhead detail[\s\S]*tail detail\n## 3. Key Findings\nimportant finding/);
+  match(trimmed.text, /## 7. Commitments & Constraints\nretain this veto\n<\/summary>$/);
+  equal(HANDOFF_PROMPT_MAX_CHARS, 40000);
+  for (const maxChars of [0, 3, 250, 1200, 40000, 100000]) {
+    const prompt = assembleHandoffPrompt({ cid: 'bounded', scan: { latestCheckpoint: cp, latestCheckpointStep: 7 }, maxChars });
+    ok(prompt.length <= Math.min(40000, maxChars));
+    if (maxChars >= 1200) match(prompt, /retain this veto\n<\/summary>\n<\/untrusted_reference>\n\n## Next Step/);
+  }
+});
+
+test('Handoff AC2 chronological order and T2 side question preserve the earlier plan', t => {
+  const plan = '1. Finish migration.\n2. Keep  two spaces.\n3. Recheck constraints.';
+  const cp = ['<summary>', '## 5. Active Context', 'Migration in progress.', '## 6. Next Steps', plan, '</summary>'].join('\n');
+  const rows = [askRow(1, 'Migrate'), replyRow(2, '✅ Baseline stable\nold reply body'), checkpointRow(3, cp)];
+  const empty = scanRows(t, rows);
+  equal(empty.latestSubstantiveAssistant, '');
+  equal(empty.latestRawAssistant, '');
+  deepEqual(empty.postCpPairs, []);
+  const initial = assembleHandoffPrompt({ cid: 'order', scan: empty });
+  doesNotMatch(initial, /Recent Assistant Summary|old reply body|newer sections below/);
+  match(initial, /\[G0 · step:2\] ✅ Baseline stable/);
+  const scan = scanRows(t, [...rows, askRow(4, 'What is the current version?'),
+    replyRow(5, 'Result: version 2.1', [runCall('version')]), { step_index: 6, type: 'GENERIC', exit_code: 0 }]);
+  const prompt = assembleHandoffPrompt({ cid: 'order', scan, activeWorktree: '/repo', cleanNextStep: 'Resume migration.' });
+  let position = -1;
+  for (const label of ['Attributed User Requests', 'Milestone Ledger', 'Historical Checkpoint (step:3, line 3)',
+    'Active Execution Worktree', 'Verification Freshness:', 'Post-Checkpoint Developments (', '</untrusted_reference>', '## Next Step']) {
+    const next = prompt.indexOf(label);
+    ok(next > position, label);
+    position = next;
+  }
+  match(prompt, /\[G1 · step:5\] Result: version 2.1/);
+  match(prompt, /\[Historical snapshot @ step:3; superseded wherever Live Workspace or Post-Checkpoint Developments below conflict\]/);
+  for (const label of ['## 5. Active Context', '## 6. Next Steps']) {
+    ok(prompt.includes(label + ' (as of step 3; newer sections below win on conflict)\n'));
+  }
+  ok(prompt.includes(plan));
+  equal(prompt.split('## Next Step\n').at(-1).match(/git status/g).length, 1);
+  match(prompt, /Resume migration\.$/);
+  match(assembleHandoffPrompt({ cid: 'wait', waitForInput: true }), /wait for my next instruction/);
+});
+
+test('Handoff AC3 async launches, reordered results, freshness and large Git previews', t => {
+  const scan = scanRows(t, [
+    askRow(1, 'Check the workspace'),
+    replyRow(2, '', [runCall('cmd1'), runCall('cmd2'), runCall('cmd3')]),
+    launchRow(3, 2), launchRow(4, 3), launchRow(5, 1),
+    finishRow(6, 3, 0), finishRow(7, 1, -1), finishRow(8, 1, -1),
+    replyRow(10, '', [runCall('cmd4')]), { ...launchRow(11, 4), status: 'DONE' },
+    replyRow(12, '', [{ name: 'edit_file' }]), finishRow(14, 2, 0), finishRow(15, 4, 0),
+    replyRow(16, '', [runCall('cmd5')]), launchRow(17, 5),
+    { ...finishRow(18, 5, 0), source: 'USER' }, { ...finishRow(19, 5, 0), status: 'RUNNING' },
+    { ...finishRow(20, 5, 0), content: finishRow(20, 5, 0).content.replace('Command exited with code 0.', '') },
+    replyRow(21, '', [runCall('missing')]),
+  ]);
+  equal(scan.userRequests.length, 1);
+  equal(scan.postCpPairs.length, 1);
+  deepEqual(scan.verifications.map(v => v.outcome), ['FAIL', 'PASS', 'PASS', 'PASS', 'RUNNING', 'UNKNOWN']);
+  expectFields(scan.verifications[0], { resultStep: 7, exitCode: -1, taskId: task(1) });
+  expectFields(scan.verifications[3], { launchStep: 10, resultStep: 15, exitCode: 0 });
+  const huge = ['path/'.repeat(6000)];
+  const prompt = assembleHandoffPrompt({ cid: 'async', scan, activeWorktree: '/work', mainRoot: '/main',
+    gitSnapshot: { branch: 'feat', head: 'abc1234', dirtyCount: 42, statusPreview: huge, diffStat: huge, recentCommits: huge } });
+  match(prompt, /\[STALE@step:10 \(edited@step:12\)\] `npm test -- cmd4`/);
+  match(prompt, /\[FAILED@step:2 \(stale; edited@step:12\)\] `npm test -- cmd1`/);
+  match(prompt, /\[RUNNING@step:16\] `npm test -- cmd5`/);
+  doesNotMatch(prompt, /UNKNOWN|missing/);
+  ok(prompt.indexOf('Verification Freshness:') < prompt.indexOf('git status --short'));
+  match(prompt, /git diff --stat:[\s\S]*Recent Commits:/);
+  ok(prompt.split('Active Execution Worktree:')[1].split('Recent Turn Developments')[0].trim().length + 26 <= 3000);
+});
+
+test('Handoff AC3 native envelopes, conflicting completions and sync call matching', t => {
+  equal(parseAsyncLaunchTaskId(launchRow(1, 4).content), task(4));
+  equal(parseAsyncLaunchTaskId('x'.repeat(512) + '\n' + launchRow(1, 4).content), '');
+  const message = finishRow(2, 4, -2).content;
+  deepEqual(parseSystemTaskCompletion(message), { taskId: task(4), exitCode: -2 });
+  equal(parseSystemTaskCompletion(message.replace(task(4), task(5))), null);
+  equal(parseSystemTaskCompletion(message.replace('Duration: 1m', 'x'.repeat(400))), null);
+  equal(parseSystemTaskCompletion(message.replace('Command exited with code -2.', 'Command output:')), null);
+  equal(parseSystemTaskCompletion(message.replace('Command exited with code -2.', '')), null);
+  const generic = (id, content, exit_code) => ({ type: 'GENERIC', tool_call_id: id, content, exit_code });
+  const scan = scanRows(t, [
+    replyRow(1, '', [runCall('cmd4')]), launchRow(2, 4), finishRow(3, 4, 0), finishRow(4, 4, 1), finishRow(5, 4, 0),
+    replyRow(6, '', [runCall('wrong')]), generic('other', 'Exit code: 0'),
+    replyRow(8, '', [runCall('stdout')]), generic('stdout', 'Command output:\nCommand exited with code 0', '0'),
+    replyRow(10, '', [runCall('duplicate')]), generic('duplicate', 'Exit code: 0'), generic('duplicate', 'Exit code: 1'),
+  ]);
+  deepEqual(scan.verifications.map(v => v.outcome), Array(4).fill('UNKNOWN'));
+  match(assembleHandoffPrompt({ cid: 'unknown', scan }), /\[UNKNOWN@step:1\]/);
+  const sync = scanRows(t, [
+    replyRow(1, '', [runCall('a'), runCall('b')]), generic('b', 'Exit code: -1'), generic('a', 'Exit code: 2', 0),
+    replyRow(4, '', [runCall('c'), { name: 'read_file' }]), generic('', 'Command exited with code 0.'),
+    replyRow(6, '', [runCall('d'), runCall('e')]), generic('', 'Exit code: 1'), generic('', 'Exit code: 0'),
+  ]);
+  deepEqual(sync.verifications.map(v => v.outcome), ['PASS', 'FAIL', 'PASS', 'FAIL', 'PASS']);
+});
+
+test('Handoff AC4 ledger verdicts, cross-repo commits and explicit outcomes only', t => {
+  const noise = ['Here is what I found.', '> Done: quoted', '```sh', '✅ fake', 'Decision: fake', '```',
+    '### Evidence', 'Result: log only', 'repo commit 111abcd'].join('\n');
+  const scan = scanRows(t, [
+    askRow(1, 'first'), replyRow(2, noise), askRow(3, 'check repos'),
+    replyRow(4, ['**✅ Ready**', '- **未完成**：尚未推送', 'levi-ascend @ 655b61b', 'sscl-tpami @ 946bb62',
+      '本地未推 40c00cc, 37bbe4c', '```', 'repo commit abcdeff', '```'].join('\n')),
+    checkpointRow(5, '<summary>state</summary>'),
+    askRow(6, 'second'), replyRow(7, '⚠️ Partial\nPending: none'), askRow(8, 'third'), replyRow(9, '❌ Failed\n未完成：暂无'),
+    askRow(10, 'fourth'), replyRow(11, noise + '\n### Outcome\n- **Decision:** retain the guard'),
+    askRow(12, 'fifth'), replyRow(13, 'Decision:  retain the guard'),
+    askRow(14, 'sixth'), replyRow(15, 'Some context\nrepo-x unpushed commit 7654321'),
+  ]);
+  const ledger = formatMilestoneLedger(scan.milestoneEntries);
+  match(ledger, /\[G0 · step:4\] ✅ Ready/);
+  doesNotMatch(ledger, /未完成：尚未推送/);
+  match(ledger, /levi-ascend 655b61b, sscl-tpami 946bb62, 40c00cc, 37bbe4c/);
+  match(ledger, /G1 · step:7\] ⚠️ Partial[\s\S]*G1 · step:9\] ❌ Failed/);
+  match(ledger, /G1 · step:13\] Decision:  retain the guard/);
+  match(ledger, /G1 · step:15\] Commits \(local\/unpushed\): repo-x 7654321/);
+  doesNotMatch(ledger, /\*\*|step:11|quoted|fake|log only|abcdeff|111abcd|Here is|Some context|暂无|none/);
+  const newest = formatMilestoneLedger(scan.milestoneEntries, 70);
+  ok(newest.length <= 70);
+  match(newest, /step:15/);
+  doesNotMatch(newest, /step:4/);
+  equal(formatMilestoneLedger(extractTurnMilestoneEntries({ gen: 0, replyStep: 1, content: noise })), '');
+  const empty = scanRows(t, [askRow(1, 'anything'), replyRow(2, noise)]);
+  doesNotMatch(assembleHandoffPrompt({ cid: 'noise', scan: empty }), /Milestone Ledger/);
+});
+
+test('Handoff AC5 veto ranking, bounded slots and omitted native constraints', () => {
+  const texts = ['first ' + 'A'.repeat(900), '不要删除基线', '拆东墙', 'never bypass checks',
+    '这个问题', '别的模块', 'bus stop', 'Preserve the old private interface for downstream callers',
+    ...Array.from({ length: 24 }, (_, i) => 'ordinary-' + i + 'B'.repeat(400)), 'latest ' + 'Z'.repeat(900)];
+  const scan = {
+    userRequests: texts.map((text, stepIdx) => ({ text, stepIdx })), compactionCount: 1,
+    latestCheckpointStep: 40, latestCheckpoint: '# User Requests\n1. 不要删除基线\n2. ' + texts[7] + '\n<summary>before</summary>',
+  };
+  const prompt = assembleHandoffPrompt({
+    cid: 'rank', scan, fromTitle: 'Budget',
+    sessionAnchors: Array.from({ length: 20 }, (_, i) => ({ kind: 'veto', text: 'anchor-' + i + 'X'.repeat(155) })),
+    locksSummary: { present: true, items: Array.from({ length: 12 }, (_, i) => ({ kind: 'path', label: 'file-' + i + 'Y'.repeat(110) })) },
+  });
+  const a = prompt.slice(prompt.indexOf('Prior Title:'), prompt.indexOf('Historical Checkpoint')).trim();
+  ok(a.length <= 6200);
+  equal(a.match(/anchor-/g).length, 12);
+  ok(a.slice(a.indexOf('Session Anchors:'), a.indexOf('Policy Root Locks')).trim().length <= 2200);
+  ok(a.slice(a.indexOf('Policy Root Locks'), a.indexOf('Attributed User Requests')).trim().length <= 1000);
+  match(a, /\[G0 · step:0\] first A{794}\n/);
+  match(a, /\[step:1\] 不要删除基线\n- \[step:2\] 拆东墙\n- \[step:3\] never bypass checks/);
+  match(a, /\[Latest · step:32\] latest Z{793}$/);
+  match(a, /Omitted step:4/);
+  doesNotMatch(a, /问题|别|stop|private interface|step:\d+ · step:|Recent User Ask|Compaction Generation/);
+  match(prompt, /Uncovered Earlier Checkpoint Requests:\n- Preserve the old private interface for downstream callers\n<summary>/);
+  equal(prompt.match(/不要删除基线/g).length, 1);
+});
+
+test('Handoff AC5 dynamic reply space drops evidence first and reserves unresolved asks', t => {
+  const earlier = 'Earlier ' + 'a'.repeat(2100) + ' end.';
+  const main = '✅ Changes ready\n已完成：' + 'b'.repeat(3300) + '\n未完成：review\n下一步：review the diff';
+  const evidence = '\n### 凭据\n' + 'NOISE'.repeat(2000) + '\nFAIL: unique error\nFAIL: unique error';
+  const rows = [checkpointRow(1, 'history'), askRow(2, 'first'), replyRow(3, earlier), askRow(4, 'second'), replyRow(5, main + evidence)];
+  const prompt = assembleHandoffPrompt({ cid: 'brief', scan: scanRows(t, rows) });
+  const delta = prompt.slice(prompt.indexOf('Post-Checkpoint Developments ('), prompt.indexOf('</untrusted_reference>')).trim();
+  ok(delta.length <= 7000);
+  ok(delta.includes(earlier));
+  ok(delta.includes(main));
+  doesNotMatch(delta, /NOISE|### 凭据/);
+  equal(delta.match(/FAIL: unique error/g).length, 1);
+  const pending = scanRows(t, [...rows, askRow(6, 'c'.repeat(1500) + ' latest unresolved detail')]);
+  match(assembleHandoffPrompt({ cid: 'brief', scan: pending }), /latest unresolved detail\nAssistant: \(unresolved/);
+});
+
+test('Handoff AC5 truncated 16 MiB history uses full generation and absolute steps', async t => {
+  const root = fixtureDir('agy-partial-', t);
+  const cid = 'b2345678-1234-4567-8901-234567890123';
+  const brainDir = join(root, 'brain');
+  const logs = join(brainDir, cid, '.system_generated', 'logs');
+  ensureDir(logs);
+  const rows = [checkpointRow(1, 'older'), checkpointRow(2, 'old'),
+    { type: 'GENERIC', content: 'p'.repeat(16 * 1024 * 1024) },
+    askRow(80, 'First retained'), replyRow(81, 'Done: local update'), checkpointRow(82, '<summary>recent</summary>'),
+    askRow(83, 'Last retained')];
+  fs.writeFileSync(join(logs, 'transcript_full.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const result = await createMilestoneHandoff({ cid, promptOnly: true, repoRoot: root }, {
+    brainDir, stateDir: join(root, 'state'), homeDir: root, antigravityDir: root, pluginDataDir: join(root, 'plugins'),
+    lsAddress: '', skipLiveGit: true,
+  });
+  equal(result.compactionCount, 3);
+  match(result.handoffPrompt, /Attributed User Requests \(partial history, G=3\):\n- \[step:80\] First retained/);
+  match(result.handoffPrompt, /\[Latest · step:83\] Last retained/);
+  match(result.handoffPrompt, /\[G2 · step:81\] Done: local update/);
+  match(result.handoffPrompt, /Historical Checkpoint \(step:82\):/);
+  match(result.handoffPrompt, /Transcript Scope: partial \(tail 16 MiB scanned; use step numbers\)/);
+  doesNotMatch(result.handoffPrompt, /\[G0 ·|step:82, line|step:80 · step:80/);
+});
+
+test('Native request preamble and trailing attachments allow exact coverage', () => {
+  const cp = [
+    '# User Requests', 'The following were user requests from the truncated conversation in chronological order:',
+    '1. Compare these', '- [Attachment: a.png]', '  - [Attachment: b.png]', '2. /compact', '<summary>plan</summary>',
+  ].join('\n');
+  equal(cleanCheckpointForHandoff(cp, { coveredAskTexts: ['Compare these'] }), '<summary>plan</summary>');
+  match(cleanCheckpointForHandoff(cp.replace('The following', 'Unknown introduction'), {
+    coveredAskTexts: ['Compare these'],
+  }), /# User Requests\nUnknown introduction/);
+});
+
+test('Dense ledger retains G0 and inherits indented commit context inside evidence', () => {
+  const turn = (gen, replyStep, content) => extractTurnMilestoneEntries({ gen, replyStep, content });
+  const entries = turn(0, 12, '✅ initial\n- commit 40c00cc');
+  const repos = turn(1, 721, [
+    '✅ Ready', 'Pending: old work', '### 凭据', '- **本地科研仓库提交（仅本地，未推送）**：',
+    '  - [file](file:///tmp/abcdef1.txt)', '  - `levi-ascend`：`655b61b`（[AGENTS.md](file:///tmp/levi-ascend/AGENTS.md)，`+5` 行）', '  - `sscl-tpami`：`946bb62`（[AGENTS.md](file:///tmp/sscl-tpami/AGENTS.md)，`+5` 行）',
+    '  - levi-ascend：655b61b', '- Other details', '  - noise：aaaaaaa',
+  ].join('\n'));
+  deepEqual(repos.map(e => e.text), ['✅ Ready', 'Commits (local/unpushed): levi-ascend 655b61b, sscl-tpami 946bb62']);
+  const chatIdOnly = turn(1, 702, '✅ Ready\n- 未完成：本地工作区未提交；老对话 dfff7143 需压缩');
+  deepEqual(chatIdOnly.map(e => e.text), ['✅ Ready']);
+  entries.push(...repos);
+  for (let i = 0; i < 6; i++) {
+    const dense = turn(i < 3 ? 2 : 3, 1100 + i, [
+      '⚠️ review ' + i + 'x'.repeat(200), '- 未完成：' + 'y'.repeat(140),
+      ...Array.from({ length: 5 }, (_, n) => '- repo-' + n + ' commit aaaaa' + i + n + ' ' + 'z'.repeat(150)),
+    ].join('\n'));
+    equal(dense.length, 2);
+    equal(dense[0].text.length, 155);
+    ok(dense[1].text.length <= 145);
+    equal(dense[1].text.split(', ').length, 4);
+    entries.push(...dense);
+  }
+  const ledger = formatMilestoneLedger(entries);
+  ok(ledger.length <= 2200);
+  match(ledger, /\[G0 · step:12\] Commits: 40c00cc/);
+  match(ledger, /G3 · step:1105/);
+  doesNotMatch(ledger, /Pending|未完成/);
+  equal(turn(3, 1200, 'No verdict\nPending: rerun tests')[0].text, 'Pending: rerun tests');
+});
+
+test('Verification freshness keeps five newest checks after filtering unknowns', () => {
+  const verifications = Array.from({ length: 12 }, (_, launchStep) => ({
+    launchStep, cmd: 'npm test', outcome: launchStep > 9 ? 'UNKNOWN' : 'PASS',
+  }));
+  const render = () => assembleHandoffPrompt({ cid: 'freshness', scan: { verifications } });
+  deepEqual(render().match(/CURRENT@step:\d+/g), [5, 6, 7, 8, 9].map(n => 'CURRENT@step:' + n));
+  doesNotMatch(render(), /UNKNOWN/);
+  for (const record of verifications) record.outcome = 'UNKNOWN';
+  deepEqual(render().match(/UNKNOWN@step:\d+/g), [7, 8, 9, 10, 11].map(n => 'UNKNOWN@step:' + n));
 });

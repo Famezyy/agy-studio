@@ -35,7 +35,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > review > compact > idle (hidden).
+ * Priority: reviewing > resume > boost > review > compact > handoff > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -50,6 +50,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
   const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
+  const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
+  const handoffRec = Boolean(
+    !isHandoffBlocked && cid && (input.prefs?.anchorsMode || 'semi') !== 'off' &&
+    input.handoff?.enabled !== false && input.handoff?.recommended && !input.handoff?.dismissed && !input.handoff?.inFlight
+  );
   const readyActionCount =
     (resumeAvail ? 1 : 0) + (reviewProp ? 1 : 0) + (compactAvail ? 1 : 0);
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
@@ -130,6 +135,16 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
+  if (handoffRec) {
+    return {
+      ...base,
+      state: 'handoff', tone: 'neutral', icon: '⚓', iconKind: 'handoff',
+      label: tr('在新对话继续', 'Continue in new chat'),
+      tightLabel: handoffGen > 0 ? `G${handoffGen}` : tr('新对话', 'New chat'),
+      tip: tr(`当前对话已压缩 ${handoffGen} 次，点击携带高密度摘要在新对话继续`, `Compacted ${handoffGen} times — click to continue in a new chat`),
+      canDismiss: true, dismissTarget: 'handoff', dismissPayload: handoffGen,
+    };
+  }
   return {
     ...base, visible: false, state: 'idle', tone: 'neutral', icon: '', iconKind: profile, label: '', tightLabel: '',
     tip: '', readyActionCount: 0,

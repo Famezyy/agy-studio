@@ -102,7 +102,7 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, isHandoffBusy: false, compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
     handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  checkFields(vmAc, { state: 'compact', label: '建议压缩 (64%)', tightLabel: '64%' });
+  checkFields(vmAc, { state: 'compact', label: '建议压缩 (64%)', tightLabel: '64%', readyActionCount: 1 });
   const vmAcBlocked = resolveAutonomyPillViewModel({
     cid: 'c1', prefs: basePrefs, isZh: true, isBusy: true, isHandoffBusy: true, compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
     handoff: { enabled: false, compactionCount: 0 }
@@ -111,7 +111,17 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
   const vmHo = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, handedOff: true, handoffTarget: { cid: 'c2', title: 'Next' } } });
   checkFields(vmHo, { state: 'idle', visible: false });
   const vmH = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, recommended: true } });
-  checkFields(vmH, { state: 'idle', visible: false });
+  checkFields(vmH, {
+    state: 'handoff', visible: true, tone: 'neutral', iconKind: 'handoff', label: 'Continue in new chat',
+    tightLabel: 'G3', readyActionCount: 0, canDismiss: true, dismissTarget: 'handoff', dismissPayload: 3,
+  });
+  const handoff = { enabled: true, compactionCount: 3, recommended: true };
+  for (const override of [
+    { isHandoffBusy: true }, { prefs: { anchorsMode: 'off' } },
+    { handoff: { ...handoff, inFlight: true } }, { handoff: { ...handoff, dismissed: true } },
+  ]) {
+    assert.equal(resolveAutonomyPillViewModel({ cid: 'c1', handoff, ...override }).state, 'idle');
+  }
   const vmIdle0 = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')), isZh: false });
   checkFields(vmIdle0, { state: 'idle', visible: false, profile: 'fleet', badgeText: '' });
   const vmIdleCustom = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs({ ...basePrefs, opusGateMode: 'off' }), isZh: true });
