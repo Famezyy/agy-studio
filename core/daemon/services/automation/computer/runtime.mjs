@@ -103,7 +103,7 @@ export const CUA_DRIVER_DENIED_TOOLS = Object.freeze([
 
 const FORBIDDEN_CAP_SET = new Set(FORBIDDEN_CUA_CAPABILITIES);
 const ALLOWED_CAP_SET = new Set(ALLOWED_CUA_CAPABILITIES);
-const DISALLOWED_MAC_WRAPPER_RE = /(?:^|\/)(?:node|fnm|nvm|sh|bash|zsh|python3?|osascript)(?:\s|$)/i;
+const DISALLOWED_MAC_WRAPPER_RE = /(?:^|[\\/])(?:node|fnm|nvm|sh|bash|zsh|python3?|osascript)(?:\s|$)/i;
 const GLOBAL_CUA_SOCK_BLOCKLIST = Object.freeze(['/tmp/cua-driver.sock', '/var/run/cua-driver.sock']);
 
 const xmlEscape = (v) => String(v ?? '')
@@ -154,7 +154,7 @@ export function resolveStudioCuaPaths({
 
   const studioAppBinaryPath = platform === 'win32'
     ? path.join(runtimeDir, PINNED_CUA_DRIVER_RELEASE.winExecutableName)
-    : path.join(runtimeDir, PINNED_CUA_DRIVER_RELEASE.macExecutableRelPath);
+    : path.posix.join(runtimeDir.replace(/\\/g, '/'), PINNED_CUA_DRIVER_RELEASE.macExecutableRelPath);
   const systemAppBinaryPath = platform === 'darwin' ? MAC_SYSTEM_CUA_BINARY_PATH : null;
   const probeSystemApp = platform === 'darwin' && (
     allowSystemApp === true
@@ -243,7 +243,8 @@ export function buildMacCuaLaunchAgentPlist({
   const resolvedManifest = manifestPath === null ? '' : (manifestPath || defaults.manifestPath);
   const resolvedLogPath = logPath || defaults.logPath;
 
-  if (DISALLOWED_MAC_WRAPPER_RE.test(resolvedBinary) || !/\.app\/Contents\/MacOS\/[^/]+$/.test(resolvedBinary)) {
+  const normalizedBinary = String(resolvedBinary || '').replace(/\\/g, '/');
+  if (DISALLOWED_MAC_WRAPPER_RE.test(normalizedBinary) || !/\.app\/Contents\/MacOS\/[^/]+$/.test(normalizedBinary)) {
     throw Object.assign(
       new Error('macOS LaunchAgent must invoke the signed CuaDriver.app executable directly (never node/fnm/shell wrappers)'),
       { code: ERROR_CODES.POLICY_BLOCKED },

@@ -42,6 +42,13 @@ const {
   isAutomationPriorityStopMethod,
 } = protocol;
 
+function makeBridgeSockPath(remoteDir, name = 'bridge.sock') {
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\agy-auto-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}-${name}`;
+  }
+  return path.join(remoteDir, name);
+}
+
 async function signHello(privateKey, { nonce, deviceId, lastSeq = 0, lastEpoch = '' }) {
   const payload = `${PROTOCOL_VERSION}:hello:${nonce}:${deviceId}:${lastSeq ?? 0}:${lastEpoch || ''}`;
   const sig = await crypto.webcrypto.subtle.sign(
@@ -140,7 +147,7 @@ test('Law 4: existing maga-remote/1 constants stay intact and automation extensi
 test('Boundary 3 (UDS client + daemon remote-bridge): priority stop bypasses safeMode and full ordinary queue while enforcing write token and blocking approval', async (t) => {
   const tmpDir = makeTmpDir(t, 'maga-auto-b3-');
   const remoteDir = path.join(tmpDir, 'remote');
-  const sockPath = path.join(remoteDir, 'bridge.sock');
+  const sockPath = makeBridgeSockPath(remoteDir, 'bridge.sock');
   const token = 'test-uds-token-auto-stop-01';
 
   const broker = createAutomationBroker({ enableIpc: false });
@@ -213,7 +220,7 @@ test('Boundary 3 (UDS client + daemon remote-bridge): priority stop bypasses saf
   assert.equal(broker.getTask(task2.taskId).state, 'REVOKED');
 
   // Verify UDS client bounded priority slot when ordinary pending queue is completely full
-  const qSockPath = path.join(tmpDir, 'queue-test.sock');
+  const qSockPath = makeBridgeSockPath(tmpDir, 'queue-test.sock');
   const seenTokens = [];
   const server = net.createServer((sock) => {
     let buf = '';
@@ -267,7 +274,7 @@ test('Boundary 3 (UDS client + daemon remote-bridge): priority stop bypasses saf
 test('Boundaries 1-3 E2E: priority stop succeeds under saturated writes + safeMode, rejects unauth/observe/revoked/approval, and never writes idempotency', async (t) => {
   const tmpDir = makeTmpDir(t, 'maga-auto-e2e-');
   const remoteDir = path.join(tmpDir, 'remote');
-  const sockPath = path.join(remoteDir, 'bridge.sock');
+  const sockPath = makeBridgeSockPath(remoteDir, 'bridge.sock');
   const token = 'test-uds-token-e2e-02';
 
   const broker = createAutomationBroker({ enableIpc: false });
@@ -399,7 +406,7 @@ test('Boundaries 1-3 E2E: priority stop succeeds under saturated writes + safeMo
 test('Zero-persistence transient unicast preview: subscribed-only delivery, <=2 fps clamp, <=128 KiB cap, zero ring/audit/idem persistence, immediate blackout, auto-unsubscribe', async (t) => {
   const tmpDir = makeTmpDir(t, 'maga-auto-prev-');
   const remoteDir = path.join(tmpDir, 'remote');
-  const sockPath = path.join(remoteDir, 'bridge.sock');
+  const sockPath = makeBridgeSockPath(remoteDir, 'bridge.sock');
   const token = 'test-uds-token-prev-03';
 
   let virtualNow = 1_700_000_000_000;

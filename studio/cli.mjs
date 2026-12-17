@@ -198,6 +198,26 @@ function defaultIsPidAlive(pid) {
   }
 }
 
+export function isLanguageServerPid(pid, { platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    if (platform === 'win32') {
+      const out = String(execFileSyncFn(
+        'tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
+        { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }
+      ) || '').trim();
+      return Boolean(out) && /language_server/i.test(out);
+    }
+    const out = String(execFileSyncFn(
+      'ps', ['-p', String(pid), '-o', 'command='],
+      { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }
+    ) || '').trim();
+    return Boolean(out) && /language_server/i.test(out);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Inspects `hub_*.json` discovery files under `~/.gemini/antigravity/daemon`
  * to flag split-brain conflicts when multiple host apps (e.g. Antigravity.app + Gemini.app)
@@ -205,8 +225,13 @@ function defaultIsPidAlive(pid) {
  */
 export function collectLiveHubDiagnostics(
   daemonDir = path.join(path.dirname(STATE_DIR), 'daemon'),
-  { isPidAliveFn = defaultIsPidAlive } = {}
+  opts = {}
 ) {
+  const hasCustomAlive = typeof opts?.isPidAliveFn === 'function';
+  const isPidAliveFn = hasCustomAlive ? opts.isPidAliveFn : defaultIsPidAlive;
+  const isLanguageServerPidFn = typeof opts?.isLanguageServerPidFn === 'function'
+    ? opts.isLanguageServerPidFn
+    : (hasCustomAlive ? () => true : isLanguageServerPid);
   const empty = { liveHubs: [], staleHubs: [], dualHubConflict: false, warning: null };
   if (!daemonDir || !existsSync(daemonDir)) return empty;
   let files = [];
@@ -219,7 +244,7 @@ export function collectLiveHubDiagnostics(
       httpPort: Number(parsed?.httpPort || 0) || null,
       lsVersion: typeof parsed?.lsVersion === 'string' ? parsed.lsVersion : null,
     };
-    if (entry.pid > 0 && isPidAliveFn(entry.pid)) {
+    if (entry.pid > 0 && isPidAliveFn(entry.pid) && isLanguageServerPidFn(entry.pid)) {
       liveHubs.push(entry);
     } else {
       staleHubs.push(entry);

@@ -24,7 +24,7 @@ import {
   isUncOrDevicePath as isCodexUncOrDevicePath,
   resolveCodexDownloadScope,
 } from '../../remote/gateway/codex-normalizer.mjs';
-import { collectLiveHubDiagnostics } from '../../studio/cli.mjs';
+import { collectLiveHubDiagnostics, isLanguageServerPid } from '../../studio/cli.mjs';
 import {
   extractExplicitSanitizeLiterals,
   isPathSanitizeExcluded,
@@ -369,6 +369,30 @@ test('collectLiveHubDiagnostics flags dual live hubs sharing app_data_dir while 
   assert.equal(oneLive.liveHubs.length, 1);
   assert.equal(oneLive.staleHubs.length, 2);
   assert.equal(oneLive.warning, null);
+
+  // Reused PIDs (e.g. Windows svchost.exe reclaiming an old hub_*.json PID) must not trigger dualHubConflict.
+  const reusedPid = collectLiveHubDiagnostics(daemonDir, {
+    isPidAliveFn: (pid) => pid === 51259 || pid === 65236,
+    isLanguageServerPidFn: (pid) => pid === 65236,
+  });
+  assert.equal(reusedPid.dualHubConflict, false);
+  assert.equal(reusedPid.liveHubs.length, 1);
+  assert.equal(reusedPid.staleHubs.length, 2);
+
+  assert.equal(
+    isLanguageServerPid(24916, {
+      platform: 'win32',
+      execFileSyncFn: () => '"svchost.exe","24916","Services","0","12,340 K"\r\n',
+    }),
+    false
+  );
+  assert.equal(
+    isLanguageServerPid(54392, {
+      platform: 'win32',
+      execFileSyncFn: () => '"language_server.exe","54392","Console","1","220,000 K"\r\n',
+    }),
+    true
+  );
 });
 
 test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even when HOME or TMPDIR contains _temp/temp', (t) => {
