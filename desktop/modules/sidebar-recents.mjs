@@ -2,7 +2,7 @@
 import {
   bindEvent, consumeAction, dropAttr, elementById, eventGroup, findAll, findOne, h, nearest,
   pageElement, pageElements, readAttr, rectOf, setAttr, setChildren, stopEvent, ATTR_ARIA_EXPANDED,
-  ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
+  ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BG_SIDEBAR, SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
   SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_RECENT_SECTION,
 } from '../core/dom.mjs';
 import { activeReactFiber, indexesOf, providerValues, summariesOf, summaryEntries, summaryGet } from '../core/env.mjs';
@@ -171,12 +171,30 @@ function chooseEnvironment(target) {
   if (target && !active.includes(target)) controls.toggleFilter(target);
 }
 
+const SEL_SIDEBAR_CHROME =
+  '[data-testid="sidebar-navigation-items"], [data-testid="automations-button"], [data-testid="new-conversation-button"], [data-testid="settings-button"]';
+
+function hasExternalSidebarChrome(parent, sidebar) {
+  if (findOne(parent, SEL_SIDEBAR_CHROME)) return true;
+  const customBtn = findOne(parent, '[data-testid="customize-sidebar-button"]');
+  return Boolean(customBtn && !sidebar.contains(customBtn));
+}
+
 function getSidebarListHost(sidebar) {
-  const parent = sidebar?.parentElement;
-  const wrapper = parent && parent !== document.body && !parent.classList.contains('bg-sidebar') &&
-    !findOne(parent, '[data-testid="automations-button"], [data-testid="new-conversation-button"], [data-testid="customize-sidebar-button"]');
-  const host = wrapper ? parent : sidebar;
-  return { host, container: host?.parentElement };
+  if (!sidebar) return { host: null, container: null };
+  const bgSidebar = sidebar.parentElement ? nearest(sidebar.parentElement, SEL_BG_SIDEBAR) : null;
+  let host = sidebar;
+  if (bgSidebar) {
+    for (let depth = 0; host.parentElement && depth < 8; depth++) {
+      const parent = host.parentElement;
+      if (parent === bgSidebar || parent === document.body || hasExternalSidebarChrome(parent, sidebar)) break;
+      host = parent;
+    }
+  } else {
+    const parent = sidebar.parentElement;
+    if (parent && parent !== document.body && !hasExternalSidebarChrome(parent, sidebar)) host = parent;
+  }
+  return { host, container: host.parentElement };
 }
 
 function pendingSubkindOf(step) {
@@ -234,6 +252,20 @@ export function createSidebarRecentsModule(rt) {
     callRpc: (action, payload, timeoutMs) => rpcReady() ? desktopRpc.call(action, payload, { timeoutMs }) : Promise.resolve(null),
   });
 
+  function mountBeforeHost(node, before, host) {
+    const prevParent = node.parentElement;
+    const evacuated = Boolean(prevParent && prevParent !== host.parentElement && host.contains(prevParent));
+    const wasScrolled = evacuated && host.scrollTop > 0;
+    if (node.nextElementSibling !== before) host.parentElement.insertBefore(node, before);
+    if (host !== nativeSidebar && !host.hasAttribute('data-sidebar-scroll-container') &&
+        ((evacuated && (wasScrolled || host.scrollTop > 0)) ||
+          (host.scrollHeight <= host.clientHeight + 1 && (host.scrollTop > 0 || Boolean(host.style?.maskImage))))) {
+      host.scrollTop = 0;
+      const Ev = host.ownerDocument?.defaultView?.Event || globalThis.Event;
+      if (Ev) host.dispatchEvent(new Ev('scroll'));
+    }
+  }
+
   function syncEnvironmentBar(host, controls, machines) {
     let bar = elementById(envBarId);
     if (!host?.parentElement || !controls || !machines || machines.length < 2) {
@@ -244,7 +276,7 @@ export function createSidebarRecentsModule(rt) {
       bar = h('div', { id: envBarId, ...owned, role: 'group' });
       envSignature = '';
     }
-    if (bar.nextElementSibling !== host) host.parentElement.insertBefore(bar, host);
+    mountBeforeHost(bar, host, host);
     const active = activeEnvironments(controls);
     const signature = JSON.stringify([FEAT.i18n, active, machines.map(m => [m.id, m.label, m.online, m.readOnlyReason, m.counts.waiting])]);
     if (signature === envSignature) return;
@@ -505,7 +537,7 @@ export function createSidebarRecentsModule(rt) {
     if (!FEAT.recentSection || !list.length || !host?.parentElement) return removeRecentSection();
     const sec = elementById(UI_AG_CLAUDE_RECENT_SECTION) || createRecentSection();
     const before = elementById(envBarId) || host;
-    if (sec.nextElementSibling !== before) host.parentElement.insertBefore(sec, before);
+    mountBeforeHost(sec, before, host);
     const rename = getRecentRenamingId(), collapsed = rtState.recentCollapsed;
     if (rename && findOne(sec, '[data-ag-recent-rename-input]')) return;
     list.sort((a, b) => b.priority - a.priority || b.updatedAt - a.updatedAt);

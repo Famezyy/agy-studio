@@ -262,7 +262,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
   display: inline-block; font-size: 11px; transition: transform 140ms ease, opacity 140ms ease; opacity: 1;
 }
 #ag-claude-recent-section .ag-recent-hdr[aria-expanded="false"] .ag-recent-chevron { transform: rotate(-90deg); }
-#ag-claude-recent-section .ag-recent-list { display: flex; flex-direction: column; gap: 1px; }
+#ag-claude-recent-section .ag-recent-list {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 32vh; overflow-y: auto; overscroll-behavior: contain;
+}
 #ag-claude-recent-section .ag-recent-row {
   width: 100%; height: 32px; min-height: 32px; max-height: 32px;
   padding: 0 8px; border: none; border-radius: 8px; background: transparent;

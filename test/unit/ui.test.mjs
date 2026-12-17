@@ -576,7 +576,7 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   }
   const storeState = { sidebarProjects: { projects: [{ id: 'p-web', name: '前端工程重构', folderUris: ['file:///Users/demo/WebApp'] }] }, trajectorySummaries: { summaries } };
   const mutations = []; const deleted = []; const navigated = []; const sb = h.find('[data-testid="conversation-list-sidebar"]');
-  const sbParent = h.find('.sb-parent');
+  const sbGrand = h.find('.sb-grand');
   sb.firstElementChild.__reactFiber$sb = {
     memoizedProps: {
       sidebarStore: { getState: () => storeState, subscribe: () => () => {} }, sidebarRouter: { state: { location: { pathname: '/c/c-1' } }, navigate: arg => navigated.push(arg) },
@@ -586,7 +586,8 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   h.window.__t.syncStepStream(); await settle(h);
   const sec = h.byId('ag-claude-recent-section');
   assert.equal(sec.getAttribute('data-mode'), 'compact');
-  assert.equal(sec.nextElementSibling, sbParent);
+  assert.equal(sec.parentElement, h.find('.bg-sidebar'));
+  assert.equal(sec.nextElementSibling, sbGrand);
   assert.equal(sb.querySelector('[data-testid="conversation-row-sidebar"]').textContent, 'Standalone 1');
   assert.equal(sb.querySelector('[data-ag-sb-hide-proj]'), null);
   assert.equal(sec.querySelectorAll('.ag-recent-row').length, 4);
@@ -627,7 +628,7 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   const delBtn2 = h.find('#ag-recent-row-menu [data-ag-rm-act="delete"]'); assert.equal(delBtn2.getAttribute('data-confirm'), '1');
   delBtn2.click(); await h.microtasks(); assert.deepEqual(deleted, ['c-2'], 'second delete click calls deleteCascadeTrajectory');
   h.dispose(); assert.equal(h.byId('ag-claude-recent-section'), null); assert.equal(h.byId('ag-recent-row-menu'), null);
-  assert.equal(sbParent.hasAttribute('data-ag-sb-unified'), false); h.close();
+  assert.equal(sbGrand.hasAttribute('data-ag-sb-unified'), false); h.close();
 });
 
 test('customizations layout enhancement: mounts category tabs, frames skills list, supports search bypass & + Add skill modal', async () => {

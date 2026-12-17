@@ -151,6 +151,7 @@
 }
 #ag-sb-env-bar .ag-sb-env-grid {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  max-height: min(176px, 28vh); overflow-y: auto; overscroll-behavior: contain;
 }
 :is(#ag-sb-env-bar, #ag-claude-projects-view) button {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; min-width: 0;

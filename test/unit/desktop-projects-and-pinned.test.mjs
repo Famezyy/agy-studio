@@ -472,3 +472,67 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
     assert.equal(machineLabel({ label: 'guoxintaodemacbook-pro-local-frozen-quasar', isLocal: false }, (z, e) => e), 'guoxintaodemacbook-pro');
   } finally { window.close(); }
 });
+
+test('[AGY 2.41.1 Sidebar Scroll Bounds] mounts #ag-sb-env-bar and Recents directly under .bg-sidebar before the outer scroll host and evacuates stale scrollTop', async () => {
+  const { window, doc } = desktop(`<!doctype html><html><body><div id="root"><div class="bg-sidebar">
+    <div data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button"></button></div>
+    <div id="l3" class="relative flex-1 min-h-0 overflow-y-auto outline-none flex flex-col py-3">
+      <div id="l2" class="w-full relative flex-1 min-h-0 h-full">
+        <div id="l1" class="relative h-full w-full">
+          <div id="ag-sb-env-bar" data-maga-own="1"></div>
+          <div data-testid="conversation-list-sidebar">
+            <div class="w-full relative"><div data-testid="section-header">
+              <button data-testid="customize-sidebar-button">Customize</button>
+            </div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button data-testid="settings-button"></button>
+  </div></div></body></html>`, { url: 'https://127.0.0.1:62683/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  const l3 = doc.getElementById('l3');
+  Object.defineProperty(l3, 'clientHeight', { value: 622, configurable: true });
+  Object.defineProperty(l3, 'scrollHeight', { value: 622, configurable: true });
+  l3.scrollTop = 125;
+  let l3ScrollEvents = 0;
+  l3.addEventListener('scroll', () => { l3ScrollEvents += 1; });
+
+  const controls = {
+    locations: [{ id: 'local', kind: 'machine', label: 'Local' }, { id: 'rc~dev', kind: 'machine', label: 'Dev' }],
+    filterBy: [],
+    toggleFilter() {},
+  };
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = { memoizedProps: controls };
+  const storeState = {
+    sidebarProjects: { projects: [{ id: 'p1', name: 'Proj', folderUris: ['file:///tmp/p1'] }] },
+    trajectorySummaries: {
+      summaries: new Map([
+        ['c1', { annotations: { title: 'Chat 1' }, trajectoryMetadata: { projectId: 'p1' }, lastModifiedTime: { seconds: 100 }, status: 1 }],
+      ]),
+      indexes: { sidebar: new Map([['c1', true]]) },
+    },
+  };
+  const mockStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sb = {
+    memoizedProps: { sidebarStore: mockStore }, return: null,
+  };
+  window.TextEncoder = TextEncoder;
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true, claudeUxRecentSection: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  try {
+    await delay(120);
+    const bg = doc.querySelector('.bg-sidebar');
+    const envBar = doc.getElementById('ag-sb-env-bar');
+    const recents = doc.getElementById('ag-claude-recent-section');
+    assert.ok(envBar && recents, 'mounts both #ag-sb-env-bar and #ag-claude-recent-section');
+    assert.equal(envBar.parentElement, bg, '#ag-sb-env-bar evacuates nested l1 wrapper and mounts directly under .bg-sidebar');
+    assert.equal(recents.parentElement, bg, '#ag-claude-recent-section mounts directly under .bg-sidebar');
+    assert.equal(recents.nextElementSibling, envBar, 'Recents sits immediately before #ag-sb-env-bar');
+    assert.equal(envBar.nextElementSibling, l3, '#ag-sb-env-bar sits immediately before l3');
+    assert.equal(l3.scrollTop, 0, 'evacuating #ag-sb-env-bar resets stale l3.scrollTop to 0');
+    assert.ok(l3ScrollEvents >= 1, 'dispatches scroll on l3 so host updates overflow/mask state');
+
+    const hostOverridesCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'host-overrides.css'), 'utf8');
+    assert.match(hostOverridesCss, /:is\(#ag-claude-recent-section\[data-mode="compact"\],\s*#ag-sb-env-bar\)\s*\+\s*div:not\(#ag-sb-env-bar\)/);
+  } finally { window.close(); }
+});
