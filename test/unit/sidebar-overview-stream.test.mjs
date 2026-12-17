@@ -785,3 +785,148 @@ test('Compact Recents sidebar updates data-active in-place across conversation s
   assert.equal(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`), row2, 'recent row node preserved in-place');
   assert.equal(row1.getAttribute('data-active'), 'false'); window.__agyStudio.dispose();
 });
+
+test('AGY 2.41.1 native sidebar resets expanded pagination back to compact on project collapse', async t => {
+  const dom = new JSDOM(`<!doctype html><html><body><div class="bg-sidebar">
+    <div data-testid="conversation-list-sidebar"><div class="sb-inner">
+      <div data-sidebar-section-drop-id="p-levi">
+        <button data-testid="project-header" aria-expanded="true">LeVi</button>
+      </div>
+    </div></div>
+  </div></body></html>`, { url: 'https://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  setupDom(t, dom);
+  const { window } = dom, doc = window.document;
+  const paginatedToggles = [];
+  let isCollapsed = false, showLess = true;
+  const itemsFor = () => [
+    { type: 'header', id: 'header-p-levi', isCollapsed },
+    ...(!isCollapsed ? [
+      { type: 'row', id: 'c1', cascadeId: 'c1', groupId: 'p-levi' },
+      ...(showLess ? [{ type: 'show-more', id: 'show-more-p-levi', groupId: 'p-levi', label: 'Show Less' }] : []),
+    ] : []),
+  ];
+  const cudProps = {
+    get items() { return itemsFor(); },
+    onTogglePagination(groupId) {
+      paginatedToggles.push(groupId);
+      showLess = false;
+    },
+  };
+  const sidebarEl = doc.querySelector('[data-testid="conversation-list-sidebar"]');
+  const listWrapFiber = { memoizedProps: cudProps, return: null };
+  const storeState = {
+    sidebarProjects: { projects: [{ id: 'p-levi', name: 'LeVi', folderUris: ['file:///tmp/levi'] }] },
+    trajectorySummaries: { summaries: { c1: { summary: 'Task 1', status: 1 } }, indexes: { sidebar: ['c1'], byProject: { 'p-levi': ['c1'] } } },
+  };
+  const fakeStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+  sidebarEl.__reactFiber$v241 = { memoizedProps: { sidebarStore: fakeStore }, return: listWrapFiber };
+  sidebarEl.firstElementChild.__reactFiber$v241 = sidebarEl.__reactFiber$v241;
+  window.ctx = { modules: { i18n: false, claudeUxFolderStatus: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  const headerBtn = doc.querySelector('button[data-testid="project-header"]');
+  headerBtn.addEventListener('click', () => {
+    isCollapsed = !isCollapsed;
+    headerBtn.setAttribute('aria-expanded', String(!isCollapsed));
+  });
+  // Initial sync sees { type: 'show-more', groupId: 'p-levi', label: 'Show Less' }
+  await delay(60);
+  // Click header to collapse LeVi while it was pagination-expanded
+  headerBtn.click();
+  await waitFor(() => paginatedToggles.length === 1, 1000);
+  assert.deepEqual(paginatedToggles, ['p-levi'], 'resets onlyShowFirstFewConvos once when collapsing expanded project');
+  // Re-trigger sync while still collapsed -> must not double-toggle
+  await delay(160);
+  assert.deepEqual(paginatedToggles, ['p-levi'], 'cooldown prevents double pagination toggle');
+  window.__agyStudio.dispose();
+});
+
+test('AGY 2.41.1 native sidebar rows replace native spinners/dots with 5-state running, 3-state pending, and unread glyphs safely', async t => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cOrbit = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const cSub = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const cCmd = 'aaaaaaaa-0000-4000-8000-000000000003';
+  const cTimer = 'aaaaaaaa-0000-4000-8000-000000000004';
+  const cBg = 'aaaaaaaa-0000-4000-8000-000000000005';
+  const cPendTerm = 'aaaaaaaa-0000-4000-8000-000000000006';
+  const cPendLock = 'aaaaaaaa-0000-4000-8000-000000000007';
+  const cUnread = 'aaaaaaaa-0000-4000-8000-000000000008';
+  const cIdle = 'aaaaaaaa-0000-4000-8000-000000000009';
+  const rowHtml = (cid, inner, extra = '') => `
+    <div data-testid="conversation-row-sidebar" data-cascade-id="${cid}" title="Orig ${cid}">
+      <div class="agy-row-status">${extra}${inner}</div>
+    </div>`;
+  const dom = new JSDOM(`<!doctype html><html><body><div class="bg-sidebar">
+    <div data-testid="conversation-list-sidebar"><div class="sb-inner">
+      ${rowHtml(cOrbit, '<span data-testid="status-loading-spinner"></span>', '<svg data-testid="conversation-pinned-indicator"></svg>')}
+      ${rowHtml(cSub, '<span data-testid="status-loading-spinner"></span>')}
+      ${rowHtml(cCmd, '<span data-testid="status-task-running"></span>')}
+      ${rowHtml(cTimer, '<span data-testid="status-task-running"></span>')}
+      ${rowHtml(cBg, '<span data-testid="status-task-running"></span>')}
+      ${rowHtml(cPendTerm, '<span><span data-testid="attention-dot"></span></span>')}
+      ${rowHtml(cPendLock, '<span><span data-testid="attention-dot"></span></span>')}
+      ${rowHtml(cUnread, '<div data-testid="status-unread-dot"></div>')}
+      ${rowHtml(cIdle, '<span data-screenshot-volatile="true">3d</span>')}
+    </div></div>
+  </div></body></html>`, { url: 'https://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  setupDom(t, dom);
+  const { window } = dom, doc = window.document;
+  const cssEl = doc.createElement('style');
+  cssEl.textContent = fs.readFileSync(path.join(REPO, 'studio/styles/sidebar-recents-settings.css'), 'utf8');
+  doc.head.appendChild(cssEl);
+  const listeners = new Set();
+  const storeState = {
+    sidebarProjects: { projects: [{ id: 'p1', name: 'MAGA', folderUris: ['file:///tmp/maga'] }] },
+    trajectorySummaries: {
+      summaries: {
+        [cOrbit]: { summary: 'Orbit', status: 2, lastModifiedTime: { seconds: nowSec } },
+        [cSub]: { summary: 'Sub', status: 1, hasRunningSubagents: true, lastModifiedTime: { seconds: nowSec } },
+        [cCmd]: { summary: 'Cmd', status: 1, notFullyIdle: true, stepCount: 2, lastModifiedTime: { seconds: nowSec } },
+        [cTimer]: { summary: 'Timer', status: 1, notFullyIdle: true, stepCount: 2, lastModifiedTime: { seconds: nowSec } },
+        [cBg]: { summary: 'Bg', status: 1, notFullyIdle: true, stepCount: 2, lastModifiedTime: { seconds: nowSec } },
+        [cPendTerm]: { summary: 'PendTerm', status: 1, waitingSteps: [{ metadata: { toolCall: { name: 'run_command' } } }], lastModifiedTime: { seconds: nowSec } },
+        [cPendLock]: { summary: 'PendLock', status: 1, waitingSteps: [{ metadata: { toolCall: { name: 'ask_permission', argumentsJson: '{}' } } }], lastModifiedTime: { seconds: nowSec } },
+        [cUnread]: { summary: 'Unread', status: 1, stepCount: 2, lastModifiedTime: { seconds: nowSec - 10 }, annotations: { lastUserViewTime: { seconds: nowSec - 50 } } },
+        [cIdle]: { summary: 'Idle', status: 1, stepCount: 1, lastModifiedTime: { seconds: nowSec - 200 }, annotations: { lastUserViewTime: { seconds: nowSec - 50 } } },
+      },
+      indexes: {
+        sidebar: [cOrbit, cSub, cCmd, cTimer, cBg, cPendTerm, cPendLock, cUnread, cIdle],
+        byProject: { p1: [cOrbit, cSub, cCmd, cTimer, cBg, cPendTerm, cPendLock, cUnread, cIdle] },
+      },
+    },
+  };
+  window.__agProjectCall = async action => {
+    if (action === 'conversation.backgroundTasks.get') {
+      return { ok: true, states: { [cCmd]: { kind: 'command', detail: 'npm test' }, [cTimer]: { kind: 'timer', detail: '5m' }, [cBg]: { kind: 'bg-wait', detail: '' } } };
+    }
+    return { ok: true };
+  };
+  const fakeStore = { getState: () => storeState, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); }, dispatch: () => {} };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$v241 = { memoizedProps: { sidebarStore: fakeStore }, return: null };
+  window.ctx = { modules: { i18n: true, claudeUxFolderStatus: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  const slotOf = cid => doc.querySelector(`[data-cascade-id="${cid}"] .agy-row-status`);
+  await waitFor(() => Boolean(slotOf(cCmd)?.querySelector('.ag-run-ico-command svg')), 1500);
+
+  // Check 5-state running replacements & preserved native pinned indicator
+  assert.ok(slotOf(cOrbit).querySelector('.ag-row-status-glyph .ag-folder-orbit'));
+  assert.equal(window.getComputedStyle(slotOf(cOrbit).querySelector('[data-testid="status-loading-spinner"]')).display, 'none');
+  const pinnedIco = slotOf(cOrbit).querySelector('[data-testid="conversation-pinned-indicator"]');
+  assert.equal(pinnedIco.hasAttribute('data-ag-native-status-hidden'), false, 'preserves native pinned indicator');
+  assert.ok(slotOf(cSub).querySelector('.ag-row-status-glyph .ag-run-ico-subagent svg'));
+  assert.ok(slotOf(cCmd).querySelector('.ag-row-status-glyph .ag-run-ico-command svg'));
+  assert.ok(slotOf(cTimer).querySelector('.ag-row-status-glyph .ag-run-ico-timer svg'));
+  assert.ok(slotOf(cBg).querySelector('.ag-row-status-glyph .ag-run-bg-dot'));
+
+  // Check 3-state pending & unread
+  assert.ok(slotOf(cPendTerm).querySelector('.ag-row-status-glyph .ag-pend-svg-term'));
+  assert.ok(slotOf(cPendLock).querySelector('.ag-row-status-glyph .ag-pend-svg-lock'));
+  assert.ok(slotOf(cUnread).querySelector('.ag-row-status-glyph .ag-claude-unread-dot'));
+  assert.equal(window.getComputedStyle(slotOf(cUnread).querySelector('[data-testid="status-unread-dot"]')).display, 'none');
+
+  // Check idle row untouched and dispose cleans up
+  assert.equal(slotOf(cIdle).querySelector('.ag-row-status-glyph'), null);
+  assert.equal(slotOf(cIdle).hasAttribute('data-ag-row-status'), false);
+  window.__agyStudio.dispose();
+  assert.equal(doc.querySelector('.ag-row-status-glyph'), null);
+  assert.equal(doc.querySelector('[data-ag-native-status-hidden]'), null);
+});

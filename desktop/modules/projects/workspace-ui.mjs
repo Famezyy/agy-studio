@@ -89,7 +89,7 @@ export function syncFolderStatusBadges(bindings, statuses, L, ancestors) {
     }
     if (!badges) {
       if (!host.style.position && !host.classList.contains('relative')) host.style.position = 'relative';
-      badges = h('div', { className: 'ag-claude-folder-badges', 'aria-hidden': true });
+      badges = h('div', { className: 'ag-claude-folder-badges', 'data-maga-own': '1', 'aria-hidden': true });
       host.appendChild(badges);
     }
     if (!hasAttr(btn, 'data-ag-folder-tip')) {
@@ -110,6 +110,90 @@ export function syncFolderStatusBadges(bindings, statuses, L, ancestors) {
       setChildren(badges, summary.map(([kind, subkind, count]) => h('span', {
         className: 'ag-claude-folder-badge', 'data-kind': kind, 'data-subkind': subkind,
       }, statusGlyph(kind, subkind), count)));
+    }
+  }
+}
+
+const NATIVE_META_TESTIDS = new Set(['conversation-pinned-indicator']);
+const NATIVE_STATUS_TESTIDS = new Set([
+  'status-loading-spinner', 'status-unread-dot', 'status-task-running', 'attention-dot',
+]);
+
+function isNativeStatusNode(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (readAttr(el, 'data-maga-own') === '1' || el.classList?.contains('ag-row-status-glyph')) return false;
+  const testid = readAttr(el, 'data-testid');
+  if (NATIVE_META_TESTIDS.has(testid)) return false;
+  if (NATIVE_STATUS_TESTIDS.has(testid) || readAttr(el, 'data-screenshot-volatile') === 'true') return true;
+  if (el.querySelector?.('[data-testid="attention-dot"], [data-testid="status-loading-spinner"], [data-testid="status-unread-dot"], [data-testid="status-task-running"]')) {
+    return true;
+  }
+  // Bare metadata icons (swords/schedule) are direct SVG children; native L0 glyphs are non-SVG or status-task-running.
+  return el.tagName !== 'SVG' && el.tagName !== 'svg';
+}
+
+function restoreRowTitle(row) {
+  if (!hasAttr(row, 'data-ag-row-tip')) return;
+  setAttr(row, 'title', readAttr(row, 'data-ag-orig-row-title'));
+  dropAttr(row, 'data-ag-row-tip');
+  dropAttr(row, 'data-ag-orig-row-title');
+}
+
+export function syncSidebarRowStatuses(bindings, statuses, L) {
+  if (!bindings?.sidebar) {
+    pageElements('.ag-row-status-glyph[data-maga-own="1"]').forEach(el => el.remove());
+    pageElements('.agy-row-status[data-ag-row-status]').forEach(slot => {
+      dropAttr(slot, 'data-ag-row-status');
+      dropAttr(slot, 'data-ag-row-subkind');
+    });
+    pageElements('[data-ag-native-status-hidden="1"]').forEach(el => dropAttr(el, 'data-ag-native-status-hidden'));
+    pageElements('[data-testid="conversation-row-sidebar"][data-ag-row-tip]').forEach(restoreRowTitle);
+    return;
+  }
+  const pendingLabel = L('待处理', 'pending');
+  for (const row of findAll(bindings.sidebar, '[data-testid="conversation-row-sidebar"][data-cascade-id]')) {
+    const cid = readAttr(row, 'data-cascade-id');
+    const slot = findOne(row, '.agy-row-status');
+    if (!slot) continue;
+    const status = cid ? statuses.get(cid) : null;
+    let own = findOne(slot, ':scope > .ag-row-status-glyph[data-maga-own="1"]');
+    if (!status) {
+      own?.remove();
+      dropAttr(slot, 'data-ag-row-status');
+      dropAttr(slot, 'data-ag-row-subkind');
+      for (const child of slot.children) dropAttr(child, 'data-ag-native-status-hidden');
+      restoreRowTitle(row);
+      continue;
+    }
+    const subkind = status.subkind || '';
+    setAttr(slot, 'data-ag-row-status', status.kind);
+    setAttr(slot, 'data-ag-row-subkind', subkind);
+    for (const child of slot.children) {
+      if (child === own) continue;
+      if (isNativeStatusNode(child)) setAttr(child, 'data-ag-native-status-hidden', '1');
+      else dropAttr(child, 'data-ag-native-status-hidden');
+    }
+    if (!own) {
+      own = h('span', { className: 'ag-row-status-glyph', 'data-maga-own': '1', 'data-ag-i18n-ignore': '1', 'aria-hidden': 'true' });
+      slot.appendChild(own);
+    }
+    setAttr(own, 'data-kind', status.kind);
+    setAttr(own, 'data-subkind', subkind);
+    const sig = status.kind + ':' + subkind;
+    if (setAttr(own, 'data-ag-sig', sig)) {
+      setChildren(own, statusGlyph(status.kind, subkind));
+    }
+    if (status.kind === 'running' || status.kind === 'pending') {
+      if (!hasAttr(row, 'data-ag-row-tip')) {
+        setAttr(row, 'data-ag-orig-row-title', readAttr(row, 'title'));
+        setAttr(row, 'data-ag-row-tip', '1');
+      }
+      const nextTitle = status.kind === 'running'
+        ? status.title + '\n' + formatRunningStatusTooltip(status, L)
+        : pendingLabel + ' · ' + status.title;
+      setAttr(row, 'title', nextTitle);
+    } else {
+      restoreRowTitle(row);
     }
   }
 }

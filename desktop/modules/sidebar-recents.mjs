@@ -1,16 +1,16 @@
 /** Native sidebar bindings, environment filters, collapsed folder badges and compact Recents. */
 import {
-  bindEvent, consumeAction, dropAttr, elementById, eventGroup, findOne, h, nearest,
-  pageElement, pageElements, rectOf, setAttr, setChildren, stopEvent, ATTR_ARIA_EXPANDED,
-  SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
-  UI_AG_CLAUDE_RECENT_SECTION,
+  bindEvent, consumeAction, dropAttr, elementById, eventGroup, findAll, findOne, h, nearest,
+  pageElement, pageElements, readAttr, rectOf, setAttr, setChildren, stopEvent, ATTR_ARIA_EXPANDED,
+  ATTR_SIDEBAR_SECTION_DROP_ID, SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR,
+  SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_RECENT_SECTION,
 } from '../core/dom.mjs';
 import { activeReactFiber, indexesOf, providerValues, summariesOf, summaryEntries, summaryGet } from '../core/env.mjs';
 import { hasIndexKey } from '../core/runtime-ctx.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { isRemoteProjectId, sameConversationMachine } from './projects/projection.mjs';
-import { machineDot, machineLabel, syncFolderStatusBadges } from './projects/workspace-ui.mjs';
+import { machineDot, machineLabel, syncFolderStatusBadges, syncSidebarRowStatuses } from './projects/workspace-ui.mjs';
 import { isSummaryDesktopUnread, toEpochSeconds as protoSeconds } from './remote-tap-helpers.mjs';
 import {
   liveChildren, classifyRunningSubkind, createBgTaskStatusClient,
@@ -30,6 +30,27 @@ const isSummaryPinned = (id, sum, state) => sum?.annotations?.pinned || hasIndex
 function* ancestors(element, depth = 36) {
   for (let fiber = activeReactFiber(element); fiber && depth--; fiber = fiber.return) yield fiber;
 }
+
+function readSidebarListControl(sidebar) {
+  if (!sidebar) return null;
+  for (const fiber of ancestors(sidebar, 16)) {
+    const props = fiber.memoizedProps;
+    if (typeof props?.onTogglePagination === 'function' && Array.isArray(props.items)) return props;
+  }
+  return null;
+}
+
+function resolveProjectHeaderGroupId(btn) {
+  const dropId = readAttr(nearest(btn, SEL_SIDEBAR_SECTION_DROP_ID), ATTR_SIDEBAR_SECTION_DROP_ID);
+  if (dropId) return dropId;
+  for (const { memoizedProps: props } of ancestors(btn, 10)) {
+    const id = props?.projectId || props?.brandedProjectId || props?.groupId;
+    if (id) return id;
+  }
+  return '';
+}
+
+const isPaginationExpandedLabel = label => /^show less$|^收起$/i.test(String(label || '').trim());
 
 function readMachineList(source) {
   if (!source || typeof source !== 'object') return null;
@@ -193,8 +214,10 @@ export function createSidebarRecentsModule(rt) {
   const disposePinnedDrag = bindPinnedDrag(rt, {
     findSidebarBindings, attachConversationDragTransfer,
   });
-  let cache, stopWatchingSidebar, nativeSidebar, unsubscribe, sidebarSyncTimer, envSignature, dirty = false;
+  let cache, stopWatchingSidebar, stopHeaderClickWatch, nativeSidebar, unsubscribe, sidebarSyncTimer, envSignature, dirty = false;
   let recentExpanded = false, recentItems = new Map(), dragEnd = 0, lastActiveId = '';
+  const expandedPaginationGroups = new Set(), recentlyResetPagination = new Map();
+  const RESET_COOLDOWN_MS = 400;
   rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
   const getSidebarActionsCtx = bindings => bindings?.actionsCtx || cache?.actionsCtx;
   const menu = createSidebarRecentRowMenu(rt, {
@@ -246,10 +269,52 @@ export function createSidebarRecentsModule(rt) {
     setChildren(bar, pill(null), machines.map(pill));
   }
 
+  function resetExpandedPaginationGroup(listCtrl, groupId) {
+    if (!groupId || typeof listCtrl?.onTogglePagination !== 'function') return false;
+    const now = Date.now(), lastReset = recentlyResetPagination.get(groupId) || 0;
+    expandedPaginationGroups.delete(groupId);
+    if (now - lastReset < RESET_COOLDOWN_MS) return false;
+    recentlyResetPagination.set(groupId, now);
+    try { listCtrl.onTogglePagination(groupId); return true; } catch { return false; }
+  }
+
+  function syncNativePaginationReset(sidebar) {
+    const listCtrl = readSidebarListControl(sidebar);
+    if (!listCtrl) return;
+    const now = Date.now();
+    for (const [gid, ts] of recentlyResetPagination) {
+      if (now - ts >= RESET_COOLDOWN_MS) recentlyResetPagination.delete(gid);
+    }
+    const collapsedGroupIds = new Set();
+    for (const item of listCtrl.items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.type === 'show-more' && item.groupId) {
+        if (isPaginationExpandedLabel(item.label)) expandedPaginationGroups.add(item.groupId);
+        else expandedPaginationGroups.delete(item.groupId);
+      } else if (item.type === 'header' && item.isCollapsed) {
+        const gid = item.groupId || (typeof item.id === 'string' && item.id.startsWith('header-') ? item.id.slice(7) : '');
+        if (gid) collapsedGroupIds.add(gid);
+      }
+    }
+    for (const btn of findAll(sidebar, SEL_BUTTON_PROJECT_HEADER)) {
+      if (readAttr(btn, ATTR_ARIA_EXPANDED) !== 'false') continue;
+      const gid = resolveProjectHeaderGroupId(btn);
+      if (gid) collapsedGroupIds.add(gid);
+    }
+    let resetAny = false;
+    for (const gid of [...expandedPaginationGroups]) {
+      if (!collapsedGroupIds.has(gid)) continue;
+      if (resetExpandedPaginationGroup(listCtrl, gid)) resetAny = true;
+    }
+    if (resetAny) scheduleSidebarSync();
+  }
+
   function syncNativeSidebar() {
     const sidebar = pageElement(SEL_CONVERSATION_LIST_SIDEBAR);
     if (nativeSidebar === sidebar) return;
     stopWatchingSidebar?.();
+    stopHeaderClickWatch?.();
+    stopHeaderClickWatch = null;
     nativeSidebar = sidebar;
     cache = null;
     // Undo markers left by older injected bundles after a hot reload.
@@ -260,11 +325,28 @@ export function createSidebarRecentsModule(rt) {
       node.style.removeProperty('--ag-sb-pinned-height');
     }
     if (!sidebar) return;
+    stopHeaderClickWatch = bindEvent(sidebar, 'click', event => {
+      const btn = nearest(event.target, SEL_BUTTON_PROJECT_HEADER);
+      if (!btn || readAttr(btn, ATTR_ARIA_EXPANDED) !== 'true') return;
+      const groupId = resolveProjectHeaderGroupId(btn);
+      if (!groupId) return;
+      const listCtrl = readSidebarListControl(sidebar);
+      if (!listCtrl) return;
+      const itemExpanded = listCtrl.items.some(
+        it => it?.type === 'show-more' && it.groupId === groupId && isPaginationExpandedLabel(it.label)
+      );
+      if (!expandedPaginationGroups.has(groupId) && !itemExpanded) return;
+      expandedPaginationGroups.delete(groupId);
+      const ctrl = listCtrl;
+      queueMicrotask(() => {
+        if (!rtState.disposed && resetExpandedPaginationGroup(ctrl, groupId)) scheduleSidebarSync();
+      });
+    }, true);
     stopWatchingSidebar = rt.kernel?.observeTarget?.(sidebar, {
       childList: true, subtree: true, attributes: true, attributeFilter: [ATTR_ARIA_EXPANDED],
     }, records => {
-      if (records.some(m => m.type === 'attributes' ? FEAT.folderStatus && m.target.matches(SEL_BUTTON_PROJECT_HEADER)
-        : !cache && !rt.isOwnChildListMutation(m))) rt.kernel.markDirty('sidebar', true);
+      if (records.some(m => m.type === 'attributes' ? m.target.matches(SEL_BUTTON_PROJECT_HEADER)
+        : (FEAT.folderStatus || !cache) && !rt.isOwnChildListMutation(m))) rt.kernel.markDirty('sidebar', true);
     });
   }
 
@@ -522,7 +604,9 @@ export function createSidebarRecentsModule(rt) {
       }
     }
     bgStatusClient.syncCandidates(candidates);
+    syncNativePaginationReset(nativeSidebar);
     syncFolderStatusBadges(FEAT.folderStatus && bindings, statuses, L, ancestors);
+    syncSidebarRowStatuses(FEAT.folderStatus && bindings, statuses, L);
     syncRecentSection(list, activeId, host);
     rt.projects?.syncConvProjectTopbar?.();
   }
@@ -532,12 +616,17 @@ export function createSidebarRecentsModule(rt) {
   elementById(UI_AG_CLAUDE_RECENT_SECTION)?.remove();
   function dispose() {
     stopWatchingSidebar?.();
+    stopHeaderClickWatch?.();
+    stopHeaderClickWatch = null;
     clearTimeout(sidebarSyncTimer);
     subscribe(null);
     disposePinnedDrag();
     events.stop();
     bgStatusClient.dispose();
     syncFolderStatusBadges(null);
+    syncSidebarRowStatuses(null);
+    expandedPaginationGroups.clear();
+    recentlyResetPagination.clear();
     elementById(envBarId)?.remove();
     removeRecentSection();
     menu.dispose();

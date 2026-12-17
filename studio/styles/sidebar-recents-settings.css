@@ -203,6 +203,21 @@ html[data-agy-perf="lite"] .ag-run-bg-dot::after {
   color: #94A3B8;
 }
 
+/* Native sidebar row status replacement (5-state running / 3-state pending / unread) */
+.agy-row-status[data-ag-row-status] > [data-ag-native-status-hidden="1"] {
+  display: none;
+}
+.ag-row-status-glyph {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; flex-shrink: 0; order: 99;
+}
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-row-status-glyph[data-kind="pending"] {
+  color: #C97A2B;
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-row-status-glyph[data-kind="pending"] {
+  color: #E5994B;
+}
+
 #ag-claude-recent-section {
   padding: 0 8px; margin-bottom: 18px; border-bottom: none; flex-shrink: 0;
   font-family: var(--font-sans);
