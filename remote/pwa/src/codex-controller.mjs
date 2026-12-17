@@ -18,8 +18,8 @@ import { collectEngineDraftIds, createAlertManager, renderSlashCommandBar, saveC
 import { openNewProjectModal } from './project-modal.mjs';
 import {
   attachDraftFiles, createBusyRunner, createCancelArmer, createReadSyncer, flushEngineDraft,
-  formatTranscriptMarkdown, renderEngineNewChatModal, renderInboxOverlayHost, switchDraftStore,
-  syncInboxBadgesDom, syncTopStatusDom, wrapInboxOverlayPanel,
+  formatTranscriptMarkdown, renderEngineNewChatModal, switchDraftStore,
+  syncInboxBadgesDom, syncTopStatusDom,
 } from './session-engine.mjs';
 import {
   CODEX_INITIAL_GROUP_LIMIT, applyLocalCodexShowMoreStep, applyLocalProjectSidebarToggle,
@@ -47,7 +47,7 @@ const addUniqueThreads = (map, list) => { for (const t of list) if (t?.id && !ma
 const canInsertThread = (t) => t?.id && !t.archived && !t.ephemeral && t.threadSource !== 'ambient_suggestions' && t.title && (t.cwd || t.projectId || t.projectName || t.provider === 'codex');
 
 export function createCodexController({
-  state, getRefs, getWsClient, canSteer, getLayoutMode, applyLayoutAttrs, getMobileHistory,
+  state, getRefs, getWsClient, canSteer, applyLayoutAttrs, getMobileHistory,
   getViewerCtrl, getConvoActionSheet, setActionNotice, renderWorkspace, renderMoreMenu,
   onOpenNotification = null, onSwitchToAgy = null, onAvailabilityChange = null,
 }) {
@@ -68,7 +68,7 @@ export function createCodexController({
   };
   const shouldKeepRunning = (_t, tid, nowMs = Date.now()) => Boolean(tid && hasRecentStream(tid, nowMs));
   const isThreadBusy = (t, tid) => Boolean(isBusyFlag(t) || cx().snapshots?.[tid]?.activeTurnId || cx().snapshots?.[tid]?.turnActive || cx().streams?.[tid]?.status === 'RUNNING');
-  const isDetailOpen = () => getLayoutMode() === 'desktop' || state.mobileView === 'detail';
+  const isDetailOpen = () => state.mobileView === 'detail';
   const isViewingThread = (tid) => Boolean(tid && isCodex() && !(typeof document !== 'undefined' && document.visibilityState === 'hidden') && sel() === tid && isDetailOpen());
   const localCompletedUnread = loadCodexUnreadIds(), persistUnread = () => saveCodexUnreadIds(localCompletedUnread);
 
@@ -116,7 +116,7 @@ export function createCodexController({
   };
   const clearLiveTurn = (tid, status = 'IDLE') => { patchThread(tid, { turnActive: false, isRunning: false, activeTurnId: '' }); clearSnapAndStream(tid, status); };
   const setErr = (err) => { state.actionError = formatCodexErr(err); syncComposerControls(); };
-  const jumpToThread = (tid) => { if (getLayoutMode() === 'mobile') state.mobileTab = 'chats'; selectThread(tid); };
+  const jumpToThread = (tid) => { state.mobileTab = 'chats'; selectThread(tid); };
 
   let activeQueueModal = null, threadRefreshSeq = 0, snapshotReqSeq = 0, projectRevision = 0, authoritativeProjectSeq = -1;
   let pendingSnapshot = null, recentTimer = null, recentPending = false, recentAgain = false, probeSeq = 0, pendingNotification = '';
@@ -125,7 +125,7 @@ export function createCodexController({
     if (activeQueueModal && activeQueueModal.tid === tid) activeQueueModal.modal.updateItems(items, { isBusy });
   };
   const closeAllOverlays = (renderViewer = false) => {
-    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = state.inboxOpen = state.newChatOpen = false;
+    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = state.newChatOpen = false;
     if (state.viewer.open) { state.viewer.open = false; if (renderViewer) getViewerCtrl()?.render?.(); }
     getConvoActionSheet()?.close?.(); activeQueueModal?.close?.();
   };
@@ -189,7 +189,7 @@ export function createCodexController({
 
   function selectProject(pid, closeMobileOverview = false) {
     cx().selectedProjectId = saveCodexProjectFilter(pid || '');
-    if (closeMobileOverview && getLayoutMode() === 'mobile') { state.mobileTab = 'chats'; state.mobileView = 'list'; applyLayoutAttrs(); }
+    if (closeMobileOverview) { state.mobileTab = 'chats'; state.mobileView = 'list'; applyLayoutAttrs(); }
     syncList();
   }
   function buildSidebarProxy(skipQueueTid = '') {
@@ -229,34 +229,29 @@ export function createCodexController({
       studioOverview: { projects: orderedProjs, worktreeByCid: {} },
     };
   }
-  const syncInboxBadges = () => syncInboxBadgesDom(getRefs(), computeCodexInboxBadgeCount(cx()), state.inboxOpen);
-  function renderInboxInto(container, { isOverlay = false } = {}) {
+  const syncInboxBadges = () => syncInboxBadgesDom(getRefs(), computeCodexInboxBadgeCount(cx()));
+  function renderInboxInto(container) {
     if (!container) return;
-    const c = cx(), closeInbox = () => { state.inboxOpen = false; renderDecisionInbox(); };
-    const rerender = () => (isOverlay ? renderDecisionInbox() : renderSidebarList());
+    const c = cx();
     const opts = {
-      history: historyForInbox(state, getWsClient(), 'codex', rerender), inbox: c.inbox, canWrite: canEdit(),
+      history: historyForInbox(state, getWsClient(), 'codex', renderSidebarList), inbox: c.inbox, canWrite: canEdit(),
       busyIds: c.inboxBusyIds, activeFilter: c.inboxFilter,
-      onSelectFilter: (f) => { c.inboxFilter = codexInboxFilter.save(f); rerender(); },
-      onRefresh: () => refreshInbox(), onJumpToThread: (tid) => { closeInbox(); if (tid) selectThread(tid); },
+      onSelectFilter: (f) => { c.inboxFilter = codexInboxFilter.save(f); renderSidebarList(); },
+      onRefresh: () => refreshInbox(), onJumpToThread: (tid) => { if (tid) jumpToThread(tid); },
       onSubmitAnswer: (it, ans) => respondInbox(it, { answers: ans }, { jumpBack: true }),
       onSubmitApproval: (it, ch) => respondInboxApproval(it, ch, { jumpBack: true }),
     };
-    if (!isOverlay) return renderCodexInboxListView(container, opts);
-    wrapInboxOverlayPanel(container, (wrap) => renderCodexInboxListView(wrap, opts), { onClose: closeInbox });
+    return renderCodexInboxListView(container, opts);
   }
   function renderTopStatus() {
     const refs = getRefs();
     if (!refs || !state.identity) return;
     applyLayoutAttrs();
-    const c = cx(), cdpOk = isOnline(), hostAtt = isHostAttached();
+    const c = cx(), hostAtt = isHostAttached();
     syncTopStatusDom({
       refs, engine: 'codex', cdpReady: c.cdpAvailability === 'ready',
-      wsStatus: state.wsStatus, wsDetail: state.wsDetail, wsRttMs: state.wsRttMs,
-      hostAttached: hostAtt, hostConnected: cdpOk, hostText: cdpOk ? 'CDP' : '只读离线',
-      hostTitle: c.statusError || (cdpOk ? `Codex 桌面 CDP (${c.cdpPort || 'cdp'})` : OFFLINE_MSG),
-      presetTone: 'info', presetSafe: true, presetText: c.account?.planType ? String(c.account.planType).toUpperCase() : 'CODEX',
-      presetTitle: 'Codex 独立引擎', identity: state.identity, noticeState: { ...state, hostAttached: hostAtt },
+      wsStatus: state.wsStatus, wsDetail: state.wsDetail, wsRttMs: state.wsRttMs, hostAttached: hostAtt,
+      noticeState: { ...state, hostAttached: hostAtt },
       alertManager: codexAlerts, onReconnect: () => getWsClient()?.reconnectNow?.(),
       customNotice: isWsOnline() && (!hostAtt || c.status === 'error')
         ? { tone: c.status === 'error' ? 'danger' : 'warn', text: c.status === 'error' && c.statusError ? `Codex 桌面 CDP 异常：${c.statusError}` : OFFLINE_MSG }
@@ -302,7 +297,7 @@ export function createCodexController({
     return chg;
   }
   const getDraftIdsSet = () => { const c = cx(); return collectEngineDraftIds({ engine: 'codex', activeId: sel(), activeText: c.draftText, activeMedia: c.draftMedia, mediaById: c.draftMediaByThread }); };
-  const listArgs = () => ({ state: buildSidebarProxy(), refs: getRefs(), resolvedLayoutMode: getLayoutMode(), unreadIds: getUnreadIdsSet(), draftIds: getDraftIdsSet(), onSelectProject: (pid) => selectProject(pid) });
+  const listArgs = () => ({ state: buildSidebarProxy(), refs: getRefs(), unreadIds: getUnreadIdsSet(), draftIds: getDraftIdsSet(), onSelectProject: (pid) => selectProject(pid) });
   function renderFilterChips() {
     const refs = getRefs(), c = cx();
     if (!refs) return;
@@ -355,13 +350,12 @@ export function createCodexController({
     const refs = getRefs(), c = cx();
     if (!refs) return;
     syncDetailProject(refs, { selectedId: sel(), tapProjects: c.projects }, getThread(sel()));
-    if (getLayoutMode() === 'mobile' && state.mobileTab === 'approvals') return renderInboxInto(refs.sidebarList);
+    if (state.mobileTab === 'approvals') return renderInboxInto(refs.sidebarList);
     renderSidebarListView({
       ...listArgs(), onSelectConversation: (tid) => selectThread(tid), mobileHistory: getMobileHistory?.(),
       onToggleProjectPin: (pid) => { toggleProjectPin('codex', c.pinnedProjectIds, pid); syncList(); },
       onToggleCollapsePinned: () => { c.pinnedCollapsed = !c.pinnedCollapsed; renderSidebarList(); },
       onToggleCollapseProject: toggleCollapseProject, onToggleExpandGroup: toggleExpandGroup,
-      onOpenProjectGit: ({ projectId }) => getViewerCtrl()?.openGit({ projectId }),
       onOpenNewProject: null, onOpenNewChatInProject: canEdit() ? (pid) => openNewChat(pid) : null,
       onOpenConvoActions: (convo) => getConvoActionSheet()?.open(convo),
     });
@@ -370,7 +364,6 @@ export function createCodexController({
     const refs = getRefs();
     if (!refs || !state.identity) return;
     syncInboxBadges();
-    renderInboxOverlayHost(refs.inboxHost, { show: Boolean(state.inboxOpen && getLayoutMode() === 'desktop'), renderFn: (host) => renderInboxInto(host, { isOverlay: true }) });
   }
   function renderNewChat() {
     renderEngineNewChatModal(getRefs()?.newChatModal, {
@@ -445,7 +438,7 @@ export function createCodexController({
       stepPlanToggleMap: c.stepPlanToggleByThread, stepPlanDismissedMap: c.stepPlanDismissedByThread,
       draftText: c.draftText, draftMedia: c.draftMedia, maxAttachments: getMaxAttachments(),
       viewerCtrl: getViewerCtrl?.(), provider: 'codex',
-      draftPlaceholder: !online ? OFFLINE_MSG : getLayoutMode() === 'mobile' ? '输入指令…' : '输入指令继续当前会话（⌘/Ctrl+Enter 发送）…',
+      draftPlaceholder: !online ? OFFLINE_MSG : '输入指令…',
       onRemoveMedia: (id) => { const p = hasDraftNow(c); c.draftMedia = c.draftMedia.filter((m) => m.id !== id); syncComposerControls(); if (p !== hasDraftNow(c)) renderSidebarList(); },
       slashCommands: CODEX_SLASH_COMMANDS, onPickSlash: (cmd) => applyDraftText(tid, cmd, true),
       queueBarProps: {
@@ -594,7 +587,7 @@ export function createCodexController({
     const c = cx();
     markThreadRead(threadId, { syncServer: false });
     c.threads = (c.threads || []).filter((t) => t && t.id !== threadId);
-    if (c.selectedThreadId === threadId) { c.selectedThreadId = ''; c.draftText = ''; c.draftMedia = []; if (getLayoutMode() === 'mobile') { state.mobileView = 'list'; applyLayoutAttrs(); } }
+    if (c.selectedThreadId === threadId) { c.selectedThreadId = ''; c.draftText = ''; c.draftMedia = []; state.mobileView = 'list'; applyLayoutAttrs(); }
     setActionNotice(notice);
   };
   const annotateThread = (threadId, patch) => threadWrite(threadId, patch && typeof patch === 'object', async (ws) => {
@@ -710,7 +703,7 @@ export function createCodexController({
           setActionNotice('已确认并开始实施计划');
         } else setActionNotice('已发送调整意见，继续完善计划');
       } else setActionNotice('已提交回答并写回 Codex');
-      if (jumpBack && item.threadId) { state.inboxOpen = false; jumpToThread(item.threadId); }
+      if (jumpBack && item.threadId) { jumpToThread(item.threadId); }
     } catch (err) { state.actionError = formatCodexErr(err); } finally { delete c.inboxBusyIds[reqKey]; syncViews('ihstc'); }
   }
   const respondInboxApproval = (item, ch, opts) => respondInbox(item, ch && typeof ch === 'object' && 'decision' in ch ? { decision: ch.decision, scope: ch.scope, permissions: ch.permissions } : { decision: ch }, opts);
@@ -786,7 +779,7 @@ export function createCodexController({
       if (reqSeq === snapshotReqSeq) {
         pendingSnapshot = null; c.loadingSnapshot = false;
         if (sel() === threadId) {
-          if (getLayoutMode() === 'mobile' && state.mobileView === 'detail') {
+          if (state.mobileView === 'detail') {
             syncViews(inboxMerged || prevBadgeCount !== computeCodexInboxBadgeCount(c) || prevPendingSig !== pendingSig() ? 'itc' : 'tc');
           } else syncViews('ihstc');
         } else if (inboxMerged) syncViews('ihs');
@@ -969,7 +962,7 @@ export function createCodexController({
     void refreshProjects();
     if (c.status === 'stopped') c.status = 'starting';
     syncViews('r');
-    const tab = getLayoutMode() === 'mobile' ? state.mobileTab : '';
+    const tab = state.mobileTab;
     if (tab === 'approvals') refreshInbox({ authoritative: false }); else if (tab === 'overview') refreshOverview();
     try {
       if (!(await applyFirstThreadPage(seq, await ws.codexListThreads({ limit: 50, cursor: '' }), { awaitPages: false, syncFn: () => { syncViews('rhs'); renderMoreMenu(); } }))) return false;
@@ -1118,7 +1111,7 @@ export function createCodexController({
     if (c.cdpAvailability !== 'ready') { if (['unknown', 'checking'].includes(c.cdpAvailability)) pendingNotification = clean || '__first__'; else switchEngine('codex'); return false; }
     if (!isCodex()) switchEngine('codex');
     closeAllOverlays(true);
-    if (getLayoutMode() === 'mobile') state.mobileTab = 'chats';
+    state.mobileTab = 'chats';
     const tid = resolveCodexFocusId(clean);
     if (tid) { c.pendingFocusTarget = ''; return selectThread(tid); }
     if (['__first__', '__first_running__', '__first_unread__'].includes(clean)) c.pendingFocusTarget = clean;
@@ -1131,7 +1124,7 @@ export function createCodexController({
     if (isViewingThread(tid)) { if (markThreadRead(tid) && state.identity) syncViews('hs'); if (isWsOnline()) jobs.push(refreshSnapshot(tid)); }
     if (isWsOnline()) {
       jobs.push(refreshInbox(), refreshThreads({ reloadProjects: true }));
-      if (getLayoutMode() === 'desktop' || (state.mobileView === 'list' && state.mobileTab === 'overview')) jobs.push(refreshOverview());
+      if (state.mobileView === 'list' && state.mobileTab === 'overview') jobs.push(refreshOverview());
     }
     return jobs.length ? Promise.allSettled(jobs).then(() => true) : false;
   }

@@ -117,7 +117,7 @@ button,input{font-family:inherit}
   &[data-tone="info"] { background: var(--rc-blue-soft); }
 }
 
-/* Dual-Form Workspace Grid (Mobile Single-Pane / Desktop 3-Column Workbench) */
+/* Mobile single-pane workspace */
 .rc-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 :is(.rc-sidebar,.rc-detail,.rc-overview) { min-height: 0; min-width: 0; }
 .rc-sidebar { background: var(--rc-sidebar-bg); border-right: 1px solid var(--rc-border); }
@@ -126,7 +126,6 @@ button,input{font-family:inherit}
 
 /* Mobile Layout Visibility & Bottom Navigation */
 .rc-app[data-layout-mode="mobile"]{
-  .rc-desktop-only{display:none!important}
   &[data-mobile-view="list"][data-mobile-tab="overview"] .rc-sidebar{display:none}
   &[data-mobile-view="list"][data-mobile-tab="overview"] .rc-overview{display:flex;border-left:none}
   &[data-mobile-view="detail"] :is(.rc-sidebar,.rc-overview){display:none}

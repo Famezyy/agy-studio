@@ -46,9 +46,6 @@ export function normalizeListStyle(raw) {
   return raw === 'project' || raw === 'recent' ? raw : 'auto';
 }
 
-export function normalizeLayoutPref(raw) {
-  return raw === 'desktop' || raw === 'mobile' ? raw : 'auto';
-}
 
 export function normalizeBrightnessMode(raw) {
   const s = String(raw || '').trim().toLowerCase();

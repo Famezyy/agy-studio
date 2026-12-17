@@ -165,7 +165,6 @@ button.rc-codex-async-chip:hover{border-color:var(--rc-blue)}
 .rc-viewer-backdrop .rc-viewer-foot{flex-shrink:0;background:color-mix(in srgb,var(--rc-fg) 2.5%,transparent);padding:9px 12px;border-top:1px solid color-mix(in srgb,var(--rc-border) 78%,transparent);gap:8px}
 .rc-viewer-foot-r{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
 .rc-viewer-foot.is-compact-foot{justify-content:flex-end}
-[data-layout-mode=desktop] .rc-viewer-foot.is-compact-foot{display:none}
 .rc-viewer-foot .rc-vf-acts .rc-btn{border-radius:999px;min-height:32px;padding:0 11px;background:color-mix(in srgb,var(--rc-fg) 6%,transparent);border-color:color-mix(in srgb,var(--rc-border) 85%,transparent)}
 .rc-viewer-approve-btn{min-height:36px;padding:0 14px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
 .rc-viewer-close-foot{flex-shrink:0;min-height:36px;padding:0 16px;border-radius:999px;font-size:12.5px;font-weight:600}

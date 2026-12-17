@@ -224,7 +224,7 @@ test('Primary-checkout locks.json verifier, live input cap (200), concurrency ca
   } finally { fs.rmSync(env.root, { recursive: true, force: true }); }
 });
 
-test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline fallback & zero merge controls', async () => {
+test('Remote PWA Inbox View: Pure DOM, mobile inline only, offline fallback & zero merge controls', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', { url: 'http://127.0.0.1/' });
   await withMockDom(dom, async () => {
     const host = document.getElementById('host'), calls = [];
@@ -237,15 +237,16 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
       canLand: true }, updatedAt: Date.now() - 10_000, actions: [{ id: 'jump', label: 'Open' }, { id: 'receipt', label: 'Receipt' }], meta: {
       projectId: 'proj-demo' } }] };
     equal(computeRemoteInboxBadgeCount(sampleInbox, 0), 2); equal(computeRemoteInboxBadgeCount(null, 4), 4);
-    renderDecisionInboxView({ containerEl: host, inboxData: sampleInbox, activeFilter: 'all', isOverlay: true, onJumpToConversation: (cid, p) => calls.push([
-      'jump', cid, p]), onOpenReceipt: (cid, pid) => calls.push(['receipt', cid, pid]), onClose: () => calls.push(['close']) });
-    ok(host.querySelector('.rc-inbox-modal')); equal(host.querySelectorAll('.rc-inbox-card').length, 2); equal(host.querySelector('[style]'), null);
+    renderDecisionInboxView({ containerEl: host, inboxData: sampleInbox, activeFilter: 'all',
+      onJumpToConversation: (cid, p) => calls.push(['jump', cid, p]), onOpenReceipt: (cid, pid) => calls.push(['receipt', cid, pid]) });
+    ok(host.querySelector('.rc-inbox-inline')); equal(host.querySelector('.rc-inbox-modal'), null);
+    equal(host.querySelectorAll('.rc-inbox-card').length, 2); equal(host.querySelector('[style]'), null);
     equal(host.querySelector('[data-rc-inbox-action="land"]'), null); match(host.textContent, /仅 Antigravity 桌面客户端 \(Ctrl\+J \/ ⌘J\) 可执行合入/);
     host.querySelector('[data-rc-inbox-action="jump"]').click(); host.querySelector('[data-rc-inbox-action="receipt"]').click();
     deepEqual(calls[0], ['jump', '11111111-1111-4111-8111-111111111111', '']);
     deepEqual(calls[1], ['receipt', '22222222-2222-4222-8222-222222222222', 'proj-demo']);
     renderDecisionInboxView({ containerEl: host, inboxData: null, fallbackPending: [{ cascadeId: '33333333-3333-4333-8333-333333333333', title: 'Offline Pending',
-      commandLine: 'npm test' }], activeFilter: 'all', isOverlay: false });
+      commandLine: 'npm test' }], activeFilter: 'all' });
     ok(host.querySelector('.rc-inbox-inline')); equal(host.querySelectorAll('.rc-inbox-card').length, 1); match(host.textContent, /Offline Pending/);
   });
 });

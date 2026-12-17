@@ -1,4 +1,6 @@
-@import "./styles/desktop-workbench.css";
+@import "./styles/receipt-viewer.css";
+@import "./styles/inbox-view.css";
+@import "./styles/themes-shared.css";
 @import "./styles/base.css";
 @import "./styles/timeline.css";
 @import "./styles/composer-controls.css";

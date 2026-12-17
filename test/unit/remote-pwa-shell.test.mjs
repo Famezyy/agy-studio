@@ -230,11 +230,10 @@ test('PWA shell regressions: Markdown Zero-XSS & stale IDLE stream suppression',
   equal(resumeContainer.textContent.includes('null'), false);
 });
 
-test('Dual-Form UI regressions: layout mode, Overview panel, code copy & step data-role', async t => {
+test('Mobile UI regressions: Overview panel, code copy & step data-role', async t => {
   mountPwa(t, '', { url: 'http://127.0.0.1/' }); const helpersMod = await import('../../remote/pwa/src/ui-helpers.mjs');
-  const overviewMod = await import('../../remote/pwa/src/overview-panel.mjs'); equal(helpersMod.resolveLayoutMode('auto', 1280), 'desktop');
-  equal(helpersMod.resolveLayoutMode('auto', 390), 'mobile'); equal(helpersMod.resolveLayoutMode('desktop', 390), 'desktop');
-  equal(helpersMod.resolveLayoutMode('mobile', 1440), 'mobile'); equal(helpersMod.formatResetCountdown(2700), '45m'); equal(helpersMod.formatResetCountdown(12000), '3h 20m');
+  const overviewMod = await import('../../remote/pwa/src/overview-panel.mjs');
+  equal(helpersMod.formatResetCountdown(2700), '45m'); equal(helpersMod.formatResetCountdown(12000), '3h 20m');
   equal(helpersMod.formatResetCountdown(0), ''); const fixedNowMs = 1_795_783_509_000; const fixedNowSec = Math.floor(fixedNowMs / 1000);
   equal(helpersMod.formatResetCountdown(fixedNowSec + 1080, fixedNowMs), '18m'); equal(helpersMod.formatResetCountdown(fixedNowSec + 5 * 86400 + 3600, fixedNowMs), '5d 1h');
   equal(helpersMod.formatResetCountdown((fixedNowSec + 7200) * 1000, fixedNowMs), '2h'); equal(helpersMod.formatResetCountdown(fixedNowSec - 10, fixedNowMs), '');
@@ -272,29 +271,39 @@ test('Dual-Form UI regressions: layout mode, Overview panel, code copy & step da
   const appSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8') + '\n' + fs.readFileSync(path.join(PWA_DIR, 'src', 'tap-session.mjs'), 'utf8');
   const cssSrc = readAllPwaCss(); match(appSrc, /if\s*\(kind\s*===\s*'host_status'\)[\s\S]*?renderStudioPanels\(\)/);
   match(appSrc, /if\s*\(!wasAttached\s*&&\s*state\.hostAttached\)\s*\{\s*refreshAllData\(\);/); match(appSrc, /onStatus:[\s\S]*?renderStudioPanels\(\)/);
-  check(cssSrc.includes('.rc-composer-card[data-writable="false"]')); check(cssSrc.includes('.rc-group-subagent'));
+  check(cssSrc.includes('.rc-composer-card') && cssSrc.includes('&[data-writable="false"]'));
+  check(cssSrc.includes('.rc-group-subagent'));
   check(cssSrc.includes('.rc-app[data-layout-mode="mobile"][data-mobile-view="detail"] .rc-topbar')); check(cssSrc.includes('.rc-readonly-banner[data-writable="true"]'));
   check(cssSrc.includes('.rc-app[data-layout-mode="mobile"] .rc-footer-left')); const menuEl = document.createElement('div'); let menuActions = [];
   studioPanelMod.renderMobileMoreMenu(menuEl, {
-    open: true, hostLine: 'CDP 在线 (cdp)', role: 'steer', presetLabel: 'Review-Driven', layoutLabel: '视图: 自动', onCycleLayout: () => menuActions.push('layout'),
+    open: true, hostLine: 'CDP 在线 (cdp)', role: 'steer', presetLabel: 'Review-Driven',
     onOpenOverview: () => menuActions.push('overview'), onRefreshAll: () => menuActions.push('refresh'), onUnpair: () => menuActions.push('unpair')
   });
   equal(menuEl.classList.contains('rc-hidden'), false); match(menuEl.textContent, /CDP 在线 \(cdp\)/); match(menuEl.textContent, /STEER/);
   query(menuEl, '[data-more-section="appearance"]')?.click(); for (const btn of queryAll(menuEl, '.rc-more-item')) btn.click(); query(menuEl, '.rc-more-back-btn')?.click();
   query(menuEl, '[data-more-section="session"]')?.click(); for (const btn of queryAll(menuEl, '.rc-more-item')) btn.click();
-  deepEqual(menuActions, ['layout', 'overview', 'refresh', 'unpair']); studioPanelMod.renderMobileMoreMenu(menuEl, { open: false }); equal(menuEl.classList.contains('rc-hidden'), true);
+  deepEqual(menuActions, ['overview', 'refresh', 'unpair']); studioPanelMod.renderMobileMoreMenu(menuEl, { open: false }); equal(menuEl.classList.contains('rc-hidden'), true);
 });
 
-test('modularization: workspace-shell DOM builder and convo-actions guards', async t => {
+test('Mobile shell at 1440px, composer and conversation actions', async t => {
   mountPwa(t, '<div id="app"></div>', { url: 'http://127.0.0.1/' }); const shellMod = await import('../../remote/pwa/src/workspace-shell.mjs');
   const actionsMod = await import('../../remote/pwa/src/convo-actions.mjs'); const rootEl = document.getElementById('app'); const selectedProjects = [];
   const switchedTabs = [];
   const state = {
-    layoutPref: 'auto', searchQuery: '', draftText: '', draftMedia: [], draftIdempotencyKey: 'k-init', turboWriteConfirmed: false, globalPreset: 3, identity: { role: 'steer' },
+    searchQuery: '', draftText: '', draftMedia: [], draftIdempotencyKey: 'k-init', turboWriteConfirmed: false, globalPreset: 3, identity: { role: 'steer' },
     selectedId: '11111111-1111-4111-8111-111111111111', selectedProjectId: '', cancelConfirmArmedCid: '', sendBusy: false, cancelBusy: false, approvingHash: '', actionError: '',
     actionNotice: '', pendingApproveKeys: new Map(), pendingResumeKeys: new Map(), studioOverview: { projects: [{ id: 'proj-a', name: 'RepoA' }, { id: 'proj-b', name: 'RepoB' }] }
   };
-  const refs = shellMod.createWorkspaceShellDom({ rootEl, state, layoutButtonLabel: (p) => `视图: ${p}`, handlers: { onSwitchMobileTab: (tab) => switchedTabs.push(tab) } });
+  const refs = shellMod.createWorkspaceShellDom({ rootEl, state, handlers: { onSwitchMobileTab: (tab) => switchedTabs.push(tab) } });
+  const { applyLayoutAttrsToDom } = await import('../../remote/pwa/src/app-layout.mjs');
+  window.innerWidth = 1440;
+  state.mobileView = 'list';
+  state.mobileTab = 'overview';
+  applyLayoutAttrsToDom({ rootEl, state, workspaceRefs: refs, renderMoreMenu() {} });
+  equal(rootEl.dataset.layoutMode, 'mobile');
+  equal(refs.navOverviewBtn.getAttribute('aria-pressed'), 'true');
+  check(rootEl.contains(refs.overviewPane));
+  equal(query(rootEl, '.rc-desktop-only, .rc-pane-resizer, .rc-inbox-host'), null);
   check(rootEl.contains(refs.topbar)); check(rootEl.contains(refs.composerCard)); check(rootEl.contains(refs.timeline));
   check(rootEl.contains(refs.mobileNav)); check(rootEl.contains(refs.sidebarProjects)); refs.navOverviewBtn.click();
   deepEqual(switchedTabs, ['overview']); shellMod.renderSidebarProjectsBar(refs, state, { onSelectProject: (pid) => { selectedProjects.push(pid); state.selectedProjectId = pid; } });

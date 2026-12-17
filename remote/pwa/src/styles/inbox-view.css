@@ -1,10 +1,6 @@
 /* AGY Studio Remote PWA — Decision & Landing Inbox View (Flat Selectors Only, Viewport-Safe) */
-.rc-inbox-host,.rc-inbox-backdrop{position:fixed;inset:0}
-.rc-inbox-host{z-index:65}
-.rc-inbox-backdrop{background:rgba(15,15,14,.42);display:flex;align-items:center;justify-content:center;padding:20px}
-.rc-inbox-modal,.rc-inbox-inline,.rc-inbox-list,.rc-inbox-card,.rc-inbox-empty{display:flex;flex-direction:column}
-.rc-inbox-modal,.rc-inbox-card{border:1px solid var(--rc-border);border-radius:var(--rc-card-r,18px)}
-.rc-inbox-modal{width:min(720px,94vw);max-height:82vh;background:var(--rc-surface);color:var(--rc-fg);box-shadow:var(--rc-shadow);overflow:hidden}
+.rc-inbox-inline,.rc-inbox-list,.rc-inbox-card,.rc-inbox-empty{display:flex;flex-direction:column}
+.rc-inbox-card{border:1px solid var(--rc-border);border-radius:var(--rc-card-r,18px)}
 .rc-inbox-inline{gap:8px;padding:4px 2px 16px;& .rc-inbox-head{padding:6px 4px 8px}& .rc-inbox-filters{padding:4px 4px 8px}& .rc-inbox-list{padding:4px;overflow-y:visible}}
 .rc-inbox-head,.rc-inbox-filters{display:flex;align-items:center;border-bottom:1px solid var(--rc-border)}
 .rc-inbox-head{justify-content:space-between;gap:10px;padding:12px 14px}
@@ -25,7 +21,6 @@
 .rc-inbox-stat-add{color:var(--rc-diff-add-fg)}
 .rc-inbox-stat-del{color:var(--rc-diff-del-fg)}
 .rc-inbox-status{padding:18px 10px;text-align:center;font-size:12.5px;color:var(--rc-muted);&.is-err{color:var(--rc-red)}}
-.rc-inbox-topbar-badge{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--rc-primary-bg,var(--rc-accent));color:var(--rc-primary-fg,var(--rc-accent-fg,#fff))}
 .rc-inbox-empty{align-items:center;gap:10px;margin:0 auto;padding:20px 12px 14px}
 .rc-inbox-dismiss-btn{color:var(--rc-muted);&:hover{color:var(--rc-red);border-color:color-mix(in srgb,var(--rc-red) 40%,var(--rc-border))}}
 .rc-inbox-dismissed-bar{display:inline-flex;align-items:center;align-self:center;gap:8px;margin:0 auto;padding:4px 5px 4px 12px;border-radius:999px;border:1px solid var(--rc-border);background:var(--rc-subtle);font-size:12px;color:var(--rc-muted);white-space:nowrap}

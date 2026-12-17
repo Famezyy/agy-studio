@@ -45,7 +45,7 @@ export function getSnapshotLastStepIdx(snap) {
 }
 
 export function createTapSessionController({
-  state, alertManager, mobileHistory, getWorkspaceRefs, getResolvedLayoutMode, ensureGlobalUiListeners,
+  state, alertManager, mobileHistory, getWorkspaceRefs, ensureGlobalUiListeners,
   updateGlobalPreset, setActionNotice, resetCancelConfirm, refreshModels, refreshDecisionInbox,
   renderWorkspace, renderTopStatus, renderStudioPanels, renderFilterChips, renderSidebarProjectsBar,
   renderSidebarList, renderDetailTimeline, renderDecisionInbox, renderMoreMenu, syncComposerControls,
@@ -148,12 +148,12 @@ export function createTapSessionController({
   function isViewingConversation(cid) {
     if (!cid || getActiveEngine?.() === 'codex') return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
-    return Boolean((getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail') && state.selectedId === cid);
+    return Boolean(state.mobileView === 'detail' && state.selectedId === cid);
   }
   function isOverviewVisible() {
     if (getActiveEngine?.() === 'codex') return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
-    return getResolvedLayoutMode() === 'desktop' ? !state.overviewCollapsed : state.mobileView === 'list' && state.mobileTab === 'overview';
+    return state.mobileView === 'list' && state.mobileTab === 'overview';
   }
   function markConversationRead(cascadeId, { syncServer = true } = {}) {
     const cid = String(cascadeId || '').trim();
@@ -206,10 +206,6 @@ export function createTapSessionController({
       if (state.pendingFocusTarget && result.conversations.length > 0) {
         const target = state.pendingFocusTarget; state.pendingFocusTarget = '';
         if (focusConversationTarget(target)) return;
-      }
-      if (getActiveEngine?.() !== 'codex' && !state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
-        const firstTop = result.conversations.find((c) => !c.parentConversationId) || result.conversations[0];
-        if (firstTop && UUID_RE.test(firstTop.id)) { selectConversation(firstTop.id); return; }
       }
     }
     renderWorkspace();
@@ -493,8 +489,7 @@ export function createTapSessionController({
     if (kind === 'inbox_history') {
       invalidateHistory(state, data?.engine);
       if (data?.engine === getActiveEngine?.()) {
-        if (state.inboxOpen) renderDecisionInbox();
-        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+        if (state.mobileTab === 'approvals') renderSidebarList();
       }
       return;
     }
@@ -521,7 +516,7 @@ export function createTapSessionController({
       alertManager.observeConversations(state.conversations);
       renderTopStatus(); renderFilterChips(); renderSidebarProjectsBar(); renderSidebarList();
       const nowMs = Date.now();
-      if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') || !state.inboxData || nowMs - lastBgInboxRefreshAt >= 45000) {
+      if (state.mobileTab === 'approvals' || !state.inboxData || nowMs - lastBgInboxRefreshAt >= 45000) {
         lastBgInboxRefreshAt = nowMs; refreshDecisionInbox();
       } else renderDecisionInbox();
       const changedArr = Array.isArray(data.changed) ? data.changed : [], removedArr = Array.isArray(data.removed) ? data.removed : [];
@@ -652,8 +647,7 @@ export function createTapSessionController({
       },
       onDeltasReconnect: (msg) => {
         invalidateHistory(state);
-        if (state.inboxOpen) renderDecisionInbox();
-        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+        if (state.mobileTab === 'approvals') renderSidebarList();
         onCodexReconnected?.(msg, wsClient);
       },
       onRoleChanged: (nextRole) => {
@@ -692,7 +686,7 @@ export function createTapSessionController({
 
   function handleNativeResume() {
     wsClient?.handleNativeResume?.();
-    if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
+    if (state.selectedId && state.mobileView === 'detail') {
       if (markConversationRead(state.selectedId) && state.identity) { renderTopStatus(); renderFilterChips(); renderSidebarList(); }
     }
     if (state.wsStatus === 'connected') {

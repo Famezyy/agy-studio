@@ -101,7 +101,7 @@ export function computeRemoteInboxBadgeCount(inboxData, fallbackPendingCount = 0
 
 export function renderInboxShell(containerEl, {
   title, ariaLabel, badgeText, badgeTone = 'info', headerRight = [], filters = [], counts = {},
-  activeFilter = 'all', onSelectFilter = null, isOverlay = false, onClose = null, listEl, filterAttr = '',
+  activeFilter = 'all', onSelectFilter = null, listEl, filterAttr = '',
 }) {
   clearNode(containerEl);
   const filterBar = el('div', { className: 'rc-inbox-filters', role: 'tablist' }, ...filters.map((f) => {
@@ -113,12 +113,12 @@ export function renderInboxShell(containerEl, {
   }));
   const panel = el(
     'section',
-    { className: isOverlay ? 'rc-inbox-modal' : 'rc-inbox-inline', role: isOverlay ? 'dialog' : 'region', ...(isOverlay ? { 'aria-modal': 'true' } : {}), 'aria-label': ariaLabel, onClick: isOverlay ? (ev) => ev.stopPropagation() : null },
+    { className: 'rc-inbox-inline', role: 'region', 'aria-label': ariaLabel },
     div('rc-inbox-head', div('rc-inbox-head-l', el('strong', { className: 'rc-inbox-title', text: title }), pill(badgeText, badgeTone)), div('rc-inbox-head-r', ...headerRight)),
     filterBar,
     listEl
   );
-  containerEl.appendChild(isOverlay ? el('div', { className: 'rc-inbox-backdrop', onClick: () => onClose?.() }, panel) : panel);
+  containerEl.appendChild(panel);
 }
 
 function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed = false }) {
@@ -148,7 +148,7 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissI
     actions.length ? div('rc-inbox-card-actions', ...actions) : null);
 }
 
-export function renderDecisionInboxView({ containerEl, inboxData = null, history = null, fallbackPending = [], loading = false, error = '', activeFilter = 'all', isOverlay = false, dismissedMap = null, onSelectFilter = null, onRefresh = null, onJumpToConversation = null, onOpenReceipt = null, onDismissItem = null, onRestoreDismissed = null, onClose = null } = {}) {
+export function renderDecisionInboxView({ containerEl, inboxData = null, history = null, fallbackPending = [], loading = false, error = '', activeFilter = 'all', dismissedMap = null, onSelectFilter = null, onRefresh = null, onJumpToConversation = null, onOpenReceipt = null, onDismissItem = null, onRestoreDismissed = null } = {}) {
   if (!containerEl) return;
   const rawItems = inboxData?.ok && Array.isArray(inboxData.items)
     ? inboxData.items
@@ -169,7 +169,6 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
   const headerRight = [
     gitAge ? el('span', { className: 'rc-pill', 'data-tone': 'neutral', title: '最近一次只读 Git 扫描时间', text: gitAge }) : null,
     btnSm('', loading ? '刷新中…' : '↻ 刷新', () => { history?.refresh(); onRefresh?.(); }, { disabled: loading ? 'true' : null }),
-    isOverlay && typeof onClose === 'function' ? btn('rc-icon-btn', '✕', () => onClose(), { 'aria-label': '关闭收件箱', title: '关闭 (Esc)' }) : null,
   ].filter(Boolean);
   const listWrap = div('rc-inbox-list');
   if (error) listWrap.appendChild(div('rc-inbox-status is-err', `加载失败：${error}`));
@@ -185,7 +184,7 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
   appendHistory(listWrap, history, activeFilter, onJumpToConversation);
   renderInboxShell(containerEl, {
     title: '决策收件箱', ariaLabel: '决策与合入收件箱', badgeText: `${items.length} 项`, badgeTone: blocking > 0 ? 'warn' : 'info',
-    headerRight, filters: agyInboxFilter.options, activeFilter, onSelectFilter, isOverlay, onClose, listEl: listWrap, filterAttr: 'data-rc-inbox-filter',
+    headerRight, filters: agyInboxFilter.options, activeFilter, onSelectFilter, listEl: listWrap, filterAttr: 'data-rc-inbox-filter',
     counts: { all: items.length + past, pending: items.length, handled: past, blocking, alerts: items.filter((i) => i.kind === 'swarm_alert' || i.kind === 'review').length, dismissed: dismissedCount, landable: items.filter((i) => i.kind === 'landable').length },
   });
 }

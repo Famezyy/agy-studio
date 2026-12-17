@@ -27,7 +27,7 @@ test('Sidebar view renders collapsible Pinned Conversations section and deduplic
       }
     ]
   };
-  sidebarMod.renderSidebarListView({ state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', onSelectConversation: () => {} });
+  sidebarMod.renderSidebarListView({ state, refs: { sidebarList: listEl }, onSelectConversation: () => {} });
   const pinnedSec = query(listEl, '.rc-pinned-section'); check(pinnedSec); match(pinnedSec.textContent, /置顶对话/);
   match(pinnedSec.textContent, /核心模块重构/); match(pinnedSec.textContent, /alpha-portal/); const allRows = queryAll(listEl, '.rc-convo-item');
   equal(allRows.length, 2);
@@ -170,7 +170,7 @@ test('Conversation Action Bar & Sheet supports pin, rename, copy ID, and 2-step 
     handleAnnotateConvo: async (id, patch) => { mutated.push({ id, patch }); return true; }, handleCopyConvoId: (c) => { copiedId = c.id; }, handleCopyConvoTranscript: () => {}
   });
   const listEl = document.getElementById('list');
-  sidebarMod.renderSidebarListView({ state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', onSelectConversation: () => {}, onOpenConvoActions: (c) => sheetCtrl.open(c) });
+  sidebarMod.renderSidebarListView({ state, refs: { sidebarList: listEl }, onSelectConversation: () => {}, onOpenConvoActions: (c) => sheetCtrl.open(c) });
   const actBtn = query(listEl, '.rc-convo-act-btn'); check(actBtn); actBtn.click();
   const sheetEl = document.getElementById('sheet'); equal(sheetEl.classList.contains('rc-hidden'), false); check(query(sheetEl, '[data-act="pin"]'));
   check(query(sheetEl, '[data-act="rename"]')); check(query(sheetEl, '[data-act="copy-id"]')); check(query(sheetEl, '[data-act="copy-transcript"]'));
@@ -267,7 +267,7 @@ test('KeepAlive state tracks running/unread counts with separate first targets; 
   check(query(refs.composerFooter, '.rc-model-capsule')); equal(query(refs.composerFooter, '.rc-ctx-pill'), null); equal(query(refs.composerFooter, '.rc-metrics-pill'), null);
   equal(query(refs.composerFooter, '.rc-quota-pill'), null); const studioPanelMod = await import('../../remote/pwa/src/studio-panel.mjs');
   const menuEl = document.createElement('div'); const toggledKeys = [];
-  studioPanelMod.renderMobileMoreMenu(menuEl, { open: true, layoutLabel: '视图: 自动', composerFooterVis: { context: true, speed: false, quota: true }, onToggleComposerFooterItem: (k) => toggledKeys.push(k) });
+  studioPanelMod.renderMobileMoreMenu(menuEl, { open: true, composerFooterVis: { context: true, speed: false, quota: true }, onToggleComposerFooterItem: (k) => toggledKeys.push(k) });
   query(menuEl, '[data-more-section="appearance"]').click(); const cfDir = query(menuEl, '[data-more-section="composerFooter"]'); check(cfDir);
   match(cfDir.textContent, /上下文 · 额度/); cfDir.click(); const items = Array.from(queryAll(menuEl, '.rc-more-item'));
   equal(items.length, 3); items[0].click(); items[1].click();
@@ -287,7 +287,7 @@ test('renderSidebarListView preserves sidebarList.scrollTop when expanding/colla
     ]
   };
   const render = () => renderSidebarListView({
-    state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', onSelectConversation: () => {},
+    state, refs: { sidebarList: listEl }, onSelectConversation: () => {},
     onToggleCollapseProject: (key) => { if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key); else state.collapsedProjects.add(key); render(); }
   });
   render(); equal(queryAll(listEl, '.rc-convo-item').length, 1); listEl.scrollTop = 480;
@@ -306,7 +306,7 @@ test('mobile project filter uses custom Liquid Glass picker sheet instead of nat
     ],
     studioOverview: { projects: [{ id: 'p-1', name: 'gemini-test' }, { id: 'p-2', name: 'shenmo-port' }], worktreeByCid: {} }
   };
-  let picked = null; renderFilterChipsView({ state, refs, resolvedLayoutMode: 'mobile', onSelectProject: (val) => { picked = val; } });
+  let picked = null; renderFilterChipsView({ state, refs, onSelectProject: (val) => { picked = val; } });
   equal(query(refs.projFilterRow, 'select'), null); const trigger = query(refs.projFilterRow, 'button.rc-sidebar-proj-select'); check(trigger);
   match(trigger.textContent, /项目：全部项目/); trigger.click(); const overlay = query(document.body, '[data-proj-picker="true"].rc-more-menu');
   check(overlay); check(query(overlay, '.rc-more-sheet')); const opts = queryAll(overlay, '.rc-more-item[role="option"]');
@@ -327,7 +327,7 @@ test('sidebar conversation dot shows spinning ring for active chat, calm hollow 
     ]
   };
   renderSidebarListView({
-    state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', unreadIds: new Set(['33333333-3333-4333-8333-333333333333', '55555555-5555-4555-8555-555555555555']),
+    state, refs: { sidebarList: listEl }, unreadIds: new Set(['33333333-3333-4333-8333-333333333333', '55555555-5555-4555-8555-555555555555']),
     onSelectConversation: () => {}
   });
   const dots = Array.from(queryAll(listEl, '.rc-convo-dot')); equal(dots.length, 5); equal(dots[0].getAttribute('data-tone'), 'info');
@@ -370,13 +370,13 @@ test('project and pinned headers display running (N 进行) and unread badges wi
     ]
   };
   const unreadSet = new Set(['11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333']);
-  renderSidebarListView({ state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', unreadIds: unreadSet, onSelectConversation: () => {} });
+  renderSidebarListView({ state, refs: { sidebarList: listEl }, unreadIds: unreadSet, onSelectConversation: () => {} });
   const pinnedHead = query(listEl, '.rc-pinned-head'); equal(query(pinnedHead, '.rc-proj-group-count'), null); equal(query(pinnedHead, '.rc-proj-unread-badge'), null);
   const pinnedRows = Array.from(queryAll(listEl, '.rc-pinned-items .rc-convo-item')); equal(pinnedRows[0]?.querySelector('.rc-proj-unread-badge')?.textContent, '未读');
   equal(pinnedRows[1]?.querySelector('.rc-proj-unread-badge'), null); check(pinnedRows[0]?.querySelector('.rc-pinned-lead .rc-pinned-ico'));
   check(pinnedRows[0]?.querySelector('.rc-pinned-lead .rc-convo-dot')); equal(pinnedRows[0]?.querySelector('.rc-convo-top .rc-proj-unread-badge'), null);
   check(pinnedRows[0]?.querySelector('.rc-convo-meta .rc-pinned-badges .rc-proj-unread-badge')); state.pinnedCollapsed = true;
-  renderSidebarListView({ state, refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', unreadIds: unreadSet, onSelectConversation: () => {} });
+  renderSidebarListView({ state, refs: { sidebarList: listEl }, unreadIds: unreadSet, onSelectConversation: () => {} });
   equal(query(listEl, '.rc-pinned-head .rc-proj-running-badge')?.textContent, '1 进行'); equal(query(listEl, '.rc-pinned-head .rc-proj-unread-badge')?.textContent, '未读');
   equal(query(listEl, '.rc-pinned-head .rc-proj-group-count'), null); state.pinnedCollapsed = false; const groups = Array.from(queryAll(listEl, '.rc-proj-group'));
   equal(groups.length, 2); equal(groups[0].getAttribute('data-has-running'), 'true'); equal(groups[0].getAttribute('data-has-unread'), 'true');
@@ -389,7 +389,7 @@ test('project and pinned headers display running (N 进行) and unread badges wi
     filterRow: document.getElementById('filter'), groupRow: document.getElementById('group'), projFilterRow: document.getElementById('proj'),
     navApprovalsBadge: document.getElementById('badge')
   };
-  renderFilterChipsView({ state, refs: filterRefs, resolvedLayoutMode: 'mobile', unreadIds: unreadSet, onSelectProject: () => {} });
+  renderFilterChipsView({ state, refs: filterRefs, unreadIds: unreadSet, onSelectProject: () => {} });
   query(filterRefs.projFilterRow, 'button.rc-sidebar-proj-select').click();
   const pickerOpts = Array.from(queryAll(document.body, '[data-proj-picker="true"] .rc-more-item[role="option"]'));
   equal(pickerOpts[1].querySelector('.rc-proj-running-badge')?.textContent, '3 进行'); equal(pickerOpts[1].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
@@ -404,7 +404,6 @@ test('renderFilterChipsView preserves bottom-nav inbox badge from state.inboxDat
       conversations: [{ id: '11111111-1111-4111-8111-111111111111', title: 'Chat', status: 'IDLE', waitingSteps: [] }], inboxData: { ok: true, counts: { total: 1 } }
     },
     refs: { filterRow: document.getElementById('f'), groupRow: document.getElementById('g'), projFilterRow: document.getElementById('p'), navApprovalsBadge: badge },
-    resolvedLayoutMode: 'mobile'
   });
   equal(badge.textContent, '1'); equal(badge.classList.contains('rc-hidden'), false);
 });
@@ -427,12 +426,12 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
   renderAgain = (data = inboxData, nextFilter = activeFilter) => {
     activeFilter = nextFilter;
     renderDecisionInboxView({
-      containerEl: host, inboxData: data, activeFilter, isOverlay: false, onSelectFilter: (f) => renderAgain(data, f),
+      containerEl: host, inboxData: data, activeFilter, onSelectFilter: (f) => renderAgain(data, f),
       onDismissItem: (it) => { dismissRemoteInboxItem(it); renderAgain(data, activeFilter); },
       onRestoreDismissed: (it) => { restoreRemoteInboxDismissals(it?.id || ''); renderAgain(data, activeFilter); }
     });
   };
-  renderAgain(); const cards = Array.from(queryAll(host, '.rc-inbox-card')); equal(cards.length, 2);
+  renderAgain(); check(query(host, '.rc-inbox-inline[role=region]')); const cards = Array.from(queryAll(host, '.rc-inbox-card')); equal(cards.length, 2);
   equal(cards[0].querySelector('[data-rc-inbox-action="dismiss"]'), null); const dismissBtn = cards[1].querySelector('[data-rc-inbox-action="dismiss"]'); check(dismissBtn);
   dismissBtn.click(); equal(queryAll(host, '.rc-inbox-card').length, 1); equal(computeRemoteInboxBadgeCount(inboxData, 0), 1);
   equal(query(host, '.rc-inbox-dismissed-bar'), null); const hiddenTab = query(host, '[data-rc-inbox-filter="dismissed"]'); check(hiddenTab);
@@ -470,9 +469,9 @@ test('Unread filter tab works for both AGY and GPT/Codex with project headers, a
   for (const engine of ['agy', 'codex']) {
     const st = makeState(engine);
     const renderAll = () => {
-      renderFilterChipsView({ state: st, refs, resolvedLayoutMode: 'mobile', unreadIds: unreadSet, onSelectFilter: (id) => { st.filter = id; renderAll(); } });
+      renderFilterChipsView({ state: st, refs, unreadIds: unreadSet, onSelectFilter: (id) => { st.filter = id; renderAll(); } });
       renderSidebarListView({
-        state: st, refs, resolvedLayoutMode: 'mobile', unreadIds: unreadSet,
+        state: st, refs, unreadIds: unreadSet,
         onToggleCollapseProject: (k) => { st.collapsedProjects.has(k) ? st.collapsedProjects.delete(k) : st.collapsedProjects.add(k); renderAll(); },
         onToggleCollapsePinned: () => { st.pinnedCollapsed = !st.pinnedCollapsed; renderAll(); }
       });
@@ -565,7 +564,7 @@ test('detail header removes redundant 操作 buttons and wires top-right 3-dot b
   for (const activeEngine of ['agy', 'codex']) {
     let settingsClicks = 0; let convoActionClicks = 0;
     const shell = createWorkspaceShellDom({
-      rootEl, state: { searchQuery: '', turboWriteConfirmed: false, activeEngine, layoutPref: 'auto' }, layoutButtonLabel: (p) => `视图: ${p || 'auto'}`,
+      rootEl, state: { searchQuery: '', turboWriteConfirmed: false, activeEngine },
       handlers: { onToggleMoreMenu: () => { settingsClicks += 1; }, onOpenSelectedConvoActions: () => { convoActionClicks += 1; } }
     });
     equal(shell.detailEngineBadge.getAttribute('data-engine'), activeEngine); const detailHead = query(rootEl, '.rc-detail-head'); check(detailHead);
@@ -573,7 +572,7 @@ test('detail header removes redundant 操作 buttons and wires top-right 3-dot b
     const detailMore = query(detailHead, '.rc-detail-more-btn.rc-detail-convo-act-btn'); check(detailMore); equal(detailMore.getAttribute('aria-label'), '会话操作');
     detailMore.click(); equal(convoActionClicks, 1); equal(settingsClicks, 0);
     const topRefresh = query(shell.topbar, 'button[aria-label="刷新"]'); const topMore = query(shell.topbar, 'button[aria-label="更多选项"]');
-    check(topRefresh?.classList.contains('rc-topbar-act-btn')); check(topMore?.classList.contains('rc-topbar-act-btn')); equal(queryAll(shell.topbar, '.rc-topbar-act-btn').length, 4);
+    check(topRefresh?.classList.contains('rc-topbar-act-btn')); check(topMore?.classList.contains('rc-topbar-act-btn')); equal(queryAll(shell.topbar, '.rc-topbar-act-btn').length, 2);
     topMore?.click(); equal(settingsClicks, 1);
   }
 });
@@ -581,7 +580,7 @@ test('detail header removes redundant 操作 buttons and wires top-right 3-dot b
 test('composer preserves mentions and IME input, sends with Ctrl/Cmd, and distinguishes mixed clipboard data', t => {
   const { window } = mountPwa(t); const drafts = [], files = []; let sends = 0;
   const refs = createWorkspaceShellDom({
-    rootEl: document.getElementById('root'), state: { draftText: '' }, layoutButtonLabel: () => 'auto',
+    rootEl: document.getElementById('root'), state: { draftText: '' },
     handlers: { onSendDraft: () => sends++, onDraftInput: value => drafts.push(value), onAttachImageFiles: items => files.push(...items) }
   });
   const input = refs.draftInput; input.value = '@team 你好'; input.dispatchEvent(new window.Event('compositionend'));

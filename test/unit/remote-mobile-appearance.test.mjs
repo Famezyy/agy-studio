@@ -8,7 +8,7 @@ import { renderMobileMoreMenu } from '../../remote/pwa/src/studio-panel.mjs';
 import {
   BUILTIN_WALLPAPERS, VISUAL_THEME_PACKS, WALLPAPER_STORAGE_KEYS, applyAppearanceTuning, applyBrightnessPrefs, applyLiquidGlassLevel, applyProjectGapPref, applyWallpaperPrefs,
   backfillCustomThemes, deleteCustomTheme, formatBrightnessDelta, formatCustomThemeDesc, getVisualThemePack, matchCustomTheme, matchVisualThemePack, normalizeBrightnessDarkOnly,
-  normalizeBrightnessDelta, normalizeBrightnessFixed, normalizeBrightnessMode, normalizeComposerFooter, normalizeLayoutPref, normalizeListStyle, readActiveCustomThemeId,
+  normalizeBrightnessDelta, normalizeBrightnessFixed, normalizeBrightnessMode, normalizeComposerFooter, normalizeListStyle, readActiveCustomThemeId,
   readCustomThemes, readInitialAppearanceTuning, readInitialBrightnessPrefs, readInitialProjectGap, readInitialWallpaperPrefs, sanitizeCustomWallpaperUrl, saveCustomTheme,
   writeActiveCustomThemeId, writeAppearanceTuning, writeBrightnessPrefs, writeProjectGap, writeWallpaperPrefs, normalizeMaxAttachments, readMaxAttachments, writeMaxAttachments
 } from '../../remote/pwa/src/wallpaper.mjs';
@@ -23,9 +23,9 @@ import * as studioPanelMod from '../../remote/pwa/src/studio-panel.mjs';
 function appearanceMenu(state, menuEl, overrides) {
   const noop=()=> {};
   return createMoreMenuController({
-    state, getMenuEl: () => menuEl, renderMenu: renderMobileMoreMenu, getLayoutMode: () => 'mobile', alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+    state, getMenuEl: () => menuEl, renderMenu: renderMobileMoreMenu, alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
     writeThemePref: noop, writePalettePref: noop, writeLiquidGlassPref: noop, renderStudioPanels: noop, refreshAllData: noop, handleUnpairDevice: noop, setActionNotice: noop,
-    writeLayoutPref: noop, applyLayoutAttrs: noop, renderSidebarList: noop, ...overrides
+    applyLayoutAttrs: noop, ...overrides
   });
 }
 
@@ -41,7 +41,7 @@ test('Per-conversation TURBO confirmation & settings menu (list style + new-chat
   equal(mobEnh.loadNewChatTurboDefault(idA), false); const menuEl = document.getElementById('menu'); let toggledListStyle = 0;
   let toggledNewChatTurbo = 0;
   const menuOpts = {
-    open: true, hostLine: 'CDP 在线', presetLabel: 'TURBO (3)', listStyleLabel: '列表风格: 按项目 (官方)', newChatTurboLabel: '新会话默认确认 TURBO: 关闭', layoutLabel: '视图: 自动',
+    open: true, hostLine: 'CDP 在线', presetLabel: 'TURBO (3)', listStyleLabel: '列表风格: 按项目 (官方)', newChatTurboLabel: '新会话默认确认 TURBO: 关闭',
     onToggleListStyle: () => { toggledListStyle += 1; }, onToggleNewChatTurboDefault: () => { toggledNewChatTurbo += 1; }
   };
   studioPanelMod.renderMobileMoreMenu(menuEl, menuOpts); const appearanceDir = query(menuEl, '[data-more-section="appearance"]');
@@ -63,7 +63,7 @@ test('Per-conversation TURBO confirmation & settings menu (list style + new-chat
         { id: cid2, title: '主题界面优化', status: 'IDLE', stepCount: 20, projectId: 'p-1', pinned: false, waitingSteps: [] }
       ]
     },
-    refs: { sidebarList: listEl }, resolvedLayoutMode: 'mobile', onSelectConversation: () => {}
+    refs: { sidebarList: listEl }, onSelectConversation: () => {}
   });
   const projNames = Array.from(queryAll(listEl, '.rc-proj-group-name')).map((el) => el.textContent); deepEqual(projNames, ['vault-app', 'ledger-cli', 'alpha-portal']);
 });
@@ -94,7 +94,7 @@ test('Rich configurable notification format: session<=5+.., optional (project<=5
 
 test('Settings menu skips DOM rebuild on RTT updates (no flicker) and rename closes synchronously in 1 click', async t => {
   const convoActionsMod = await import('../../remote/pwa/src/convo-actions.mjs'); mountPwa(t, '<div id="menu" class="rc-hidden"></div><div id="sheet" class="rc-hidden"></div>');
-  const menuEl = document.getElementById('menu'); const baseOpts = { open: true, hostLine: 'CDP 在线 (cdp) · 18ms', role: 'steer', layoutLabel: '视图: 自动', onCycleLayout: () => {} };
+  const menuEl = document.getElementById('menu'); const baseOpts = { open: true, hostLine: 'CDP 在线 (cdp) · 18ms', role: 'steer' };
   studioPanelMod.renderMobileMoreMenu(menuEl, baseOpts); equal(menuEl.classList.contains('is-entering'), true); const firstSheetNode = query(menuEl, '.rc-more-sheet');
   check(firstSheetNode); studioPanelMod.renderMobileMoreMenu(menuEl, { ...baseOpts, hostLine: 'CDP 在线 (cdp) · 29ms' });
   assert.strictEqual(query(menuEl, '.rc-more-sheet'), firstSheetNode); match(query(menuEl, '.rc-more-hero-host').textContent, /29ms/);
@@ -129,11 +129,11 @@ test('Settings UI renders 3-way theme segmented control, Liquid Glass card, fall
   const menuEl = document.getElementById('menu');
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', wsRttMs: 35, hostAttached: true, source: 'cdp', identity: { deviceName: 'Android Mobile', role: 'steer' }, globalPreset: 3,
-    themePref: 'dark', palettePref: 'default', liquidGlassPref: true, layoutPref: 'auto', sidebarGroupBy: 'auto', newChatTurboDefault: true
+    themePref: 'dark', palettePref: 'default', liquidGlassPref: true, sidebarGroupBy: 'auto', newChatTurboDefault: true
   };
   const stored = {};
   const ctl = appearanceMenu(state,menuEl,{
-    getWsClient: () => null, formatPresetBadge: () => ({ label: 'TURBO (3)' }), layoutButtonLabel: () => '视图: 自动',
+    getWsClient: () => null, formatPresetBadge: () => ({ label: 'TURBO (3)' }),
     themeButtonLabel: (m) => (m === 'dark' ? '外观: 深色' : m === 'light' ? '外观: 浅色' : '外观: 跟随系统'), writeThemePref: (v) => { stored.theme = v; },
     writePalettePref: (v) => { stored.palette = v; }, writeLiquidGlassPref: (v) => { stored.glass = v ? 'on' : 'off'; }
   });
@@ -161,10 +161,10 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
   equal(reloaded.wallpaperTone, 'soft'); const menuEl = document.getElementById('menu');
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', hostAttached: true, identity: { deviceName: 'Android', role: 'steer' }, globalPreset: 3, themePref: 'dark', palettePref: 'default',
-    liquidGlassPref: true, wallpaperId: 'none', wallpaperTone: 'balanced', wallpaperCustomUrl: '', layoutPref: 'auto', sidebarGroupBy: 'auto'
+    liquidGlassPref: true, wallpaperId: 'none', wallpaperTone: 'balanced', wallpaperCustomUrl: '', sidebarGroupBy: 'auto'
   };
   const ctl = appearanceMenu(state,menuEl,{
-    formatPresetBadge: () => ({ label: 'TURBO' }), layoutButtonLabel: () => '视图: 自动', themeButtonLabel: () => '外观: 深色',
+    formatPresetBadge: () => ({ label: 'TURBO' }), themeButtonLabel: () => '外观: 深色',
     onSelectWallpaper: (id) => { state.wallpaperId = applyWallpaperPrefs({ id, tone: state.wallpaperTone, customUrl: state.wallpaperCustomUrl }).id; },
     onSelectWallpaperTone: (tone) => {
       const res = applyWallpaperPrefs({ id: state.wallpaperId, tone, customUrl: state.wallpaperCustomUrl }); state.wallpaperTone = res.tone; state.wallpaperOpacity = res.opacity;
@@ -216,11 +216,11 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', hostAttached: true, identity: { deviceName: 'Android', role: 'steer' }, globalPreset: 3, themePref: 'light', palettePref: 'default',
     liquidGlassPref: true, wallpaperId: 'none', wallpaperTone: 'balanced', wallpaperOpacity: 82, wallpaperBlurPx: 0, cardRadiusPx: 18, surfaceAlpha: 76, wallpaperCustomUrl: '',
-    projectGapPx: 6, layoutPref: 'auto', sidebarGroupBy: 'auto'
+    projectGapPx: 6, sidebarGroupBy: 'auto'
   };
   const appliedPacks = [];
   const ctl = appearanceMenu(state,menuEl,{
-    formatPresetBadge: () => ({ label: 'TURBO' }), layoutButtonLabel: () => '视图: 自动', themeButtonLabel: () => '外观: 浅色',
+    formatPresetBadge: () => ({ label: 'TURBO' }), themeButtonLabel: () => '外观: 浅色',
     onApplyThemePack: (packId) => {
       appliedPacks.push(packId); const pack = getVisualThemePack(packId); if (!pack) return;
       state.themePref = pack.theme; state.palettePref = pack.palette; state.wallpaperId = pack.wallpaper;
@@ -284,7 +284,7 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', hostAttached: true, identity: { deviceName: 'Android', role: 'steer' }, globalPreset: 3, themePref: 'dark',
     palettePref: 'nebula-iris', liquidGlassPref: true, wallpaperId: 'wp-01', wallpaperTone: 'custom', wallpaperOpacity: 42, wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 20,
-    wallpaperCustomUrl: '', projectGapPx: 9, customThemes: [], activeCustomThemeId: '', layoutPref: 'auto', sidebarGroupBy: 'auto'
+    wallpaperCustomUrl: '', projectGapPx: 9, customThemes: [], activeCustomThemeId: '', sidebarGroupBy: 'auto'
   };
   const syncActiveCustom = () => {
     if (!state.activeCustomThemeId) return; const cur = state.customThemes.find((t) => t.id === state.activeCustomThemeId); if (!cur) return;
@@ -307,7 +307,7 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
     applyAppearanceTuning({ wallpaperBlurPx: state.wallpaperBlurPx, cardRadiusPx: state.cardRadiusPx, surfaceAlpha: state.surfaceAlpha, projectGapPx: state.projectGapPx });
   };
   const ctl = appearanceMenu(state,menuEl,{
-    formatPresetBadge: () => ({ label: 'TURBO' }), layoutButtonLabel: () => '视图: 自动', themeButtonLabel: () => '外观: 深色',
+    formatPresetBadge: () => ({ label: 'TURBO' }), themeButtonLabel: () => '外观: 深色',
     onApplyThemePack: (id) => applySpec(getVisualThemePack(id), false), onApplyCustomTheme: (id) => applySpec(state.customThemes.find((t) => t.id === id), true),
     onSaveCustomTheme: (name) => {
       const res = saveCustomTheme({
@@ -401,7 +401,7 @@ test('Custom themes capture all Display & Interface settings and auto-backfill m
   mountPwa(t, '<div id="menu"></div>'); window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   const legacyRecords = [
     {
-      id: 'ct-legacy-1', name: '老版本主题', theme: 'dark', palette: 'nebula-iris', glass: true, wallpaper: 'wp-01', customUrl: '', opacity: 44, blur: 6, radius: 20, surfaceAlpha: 24,
+      id: 'ct-legacy-1', layout: 'desktop', name: '老版本主题', theme: 'dark', palette: 'nebula-iris', glass: true, wallpaper: 'wp-01', customUrl: '', opacity: 44, blur: 6, radius: 20, surfaceAlpha: 24,
       projectGap: 8
     },
     {
@@ -412,12 +412,12 @@ test('Custom themes capture all Display & Interface settings and auto-backfill m
   window.localStorage.setItem(WALLPAPER_STORAGE_KEYS.customThemes, JSON.stringify(legacyRecords)); const menuEl = document.getElementById('menu');
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', hostAttached: true, identity: { deviceName: 'Android', role: 'steer' }, globalPreset: 3, themePref: 'light',
-    palettePref: 'moss-studio', sidebarGroupBy: 'recent', layoutPref: 'desktop', liquidGlassPref: true, liquidGlassLevel: 'high', wallpaperId: 'wp-07', wallpaperTone: 'custom',
+    palettePref: 'moss-studio', sidebarGroupBy: 'recent', liquidGlassPref: true, liquidGlassLevel: 'high', wallpaperId: 'wp-07', wallpaperTone: 'custom',
     wallpaperOpacity: 52, wallpaperBlurPx: 4, cardRadiusPx: 20, surfaceAlpha: 56, wallpaperCustomUrl: '', projectGapPx: 6,
     composerFooterVis: { context: true, speed: false, quota: true }, customThemes: readCustomThemes(), activeCustomThemeId: ''
   };
   const captureSnapshot = (extra = {}) => ({
-    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy, layout: state.layoutPref, glass: state.liquidGlassPref,
+    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy, glass: state.liquidGlassPref,
     glassLevel: state.liquidGlassLevel, wallpaper: state.wallpaperId, customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '', opacity: state.wallpaperOpacity,
     blur: state.wallpaperBlurPx, radius: state.cardRadiusPx, surfaceAlpha: state.surfaceAlpha, projectGap: state.projectGapPx, composerFooter: { ...state.composerFooterVis },
     ...extra
@@ -431,14 +431,14 @@ test('Custom themes capture all Display & Interface settings and auto-backfill m
     if (!pack) return; state.activeCustomThemeId = isCustom ? pack.id : ''; writeActiveCustomThemeId(state.activeCustomThemeId);
     state.themePref = pack.theme; state.palettePref = pack.palette;
     if (isCustom) {
-      state.liquidGlassPref = pack.glass !== false; state.liquidGlassLevel = applyLiquidGlassLevel(pack.glassLevel); state.layoutPref = normalizeLayoutPref(pack.layout);
+      state.liquidGlassPref = pack.glass !== false; state.liquidGlassLevel = applyLiquidGlassLevel(pack.glassLevel);
       state.sidebarGroupBy = normalizeListStyle(pack.listStyle); state.composerFooterVis = saveComposerFooterVis(normalizeComposerFooter(pack.composerFooter));
     }
     state.wallpaperId = pack.wallpaper; state.wallpaperOpacity = pack.opacity; state.wallpaperBlurPx = pack.blur;
     state.cardRadiusPx = pack.radius; state.surfaceAlpha = pack.surfaceAlpha; if (pack.projectGap !== undefined) state.projectGapPx = pack.projectGap;
   };
   const ctl = appearanceMenu(state,menuEl,{
-    formatPresetBadge: () => ({ label: 'TURBO' }), layoutButtonLabel: (v) => `视图: ${v}`, themeButtonLabel: (v) => `外观: ${v}`,
+    formatPresetBadge: () => ({ label: 'TURBO' }), themeButtonLabel: (v) => `外观: ${v}`,
     onSelectGlassLevel: (lvl) => { state.liquidGlassLevel = applyLiquidGlassLevel(lvl); syncActiveCustom(); }, onApplyThemePack: (id) => applySpec(getVisualThemePack(id), false),
     onApplyCustomTheme: (id) => { ensureBackfilled(); applySpec(state.customThemes.find((t) => t.id === id), true); },
     onSaveCustomTheme: (name) => {
@@ -453,24 +453,22 @@ test('Custom themes capture all Display & Interface settings and auto-backfill m
   });
   ctl.render(); query(menuEl, '[data-more-section="appearance"]').click(); const rawAfter = JSON.parse(window.localStorage.getItem(WALLPAPER_STORAGE_KEYS.customThemes));
   equal(rawAfter.length, 2); equal(rawAfter[0].id, 'ct-legacy-1'); equal(rawAfter[0].listStyle, 'recent');
-  equal(rawAfter[0].layout, 'desktop'); equal(rawAfter[0].glassLevel, 'high'); deepEqual(rawAfter[0].composerFooter, { context: true, speed: false, quota: true });
+  equal('layout' in rawAfter[0], false); equal(rawAfter[0].glassLevel, 'high'); deepEqual(rawAfter[0].composerFooter, { context: true, speed: false, quota: true });
   equal(rawAfter[0].theme, 'dark'); equal(rawAfter[0].palette, 'nebula-iris'); equal(rawAfter[0].surfaceAlpha, 24);
   deepEqual(rawAfter[1].composerFooter, { context: false, speed: false, quota: true }); state.sidebarGroupBy = 'project'; state.liquidGlassLevel = 'low';
   const second = backfillCustomThemes(captureSnapshot()); equal(second.changed, false); equal(second.list[0].listStyle, 'recent');
   equal(second.list[0].glassLevel, 'high'); query(menuEl, '.rc-tp-card[data-custom-theme="ct-legacy-1"]').click(); equal(state.activeCustomThemeId, 'ct-legacy-1');
-  equal(state.themePref, 'dark'); equal(state.sidebarGroupBy, 'recent'); equal(state.layoutPref, 'desktop');
+  equal(state.themePref, 'dark'); equal(state.sidebarGroupBy, 'recent');
   equal(state.liquidGlassLevel, 'high'); deepEqual(state.composerFooterVis, { context: true, speed: false, quota: true });
   query(menuEl, '.rc-theme-seg-btn[data-glass-level-opt="low"]').click(); equal(readCustomThemes()[0].glassLevel, 'low');
   const listRow = Array.from(queryAll(menuEl, '.rc-more-row')).find((n) => n.textContent.includes('列表风格')); check(listRow); listRow.click();
   equal(state.sidebarGroupBy, 'auto'); equal(readCustomThemes()[0].listStyle, 'auto'); query(menuEl, '[data-more-section="composerFooter"]').click();
   const quotaRow = Array.from(queryAll(menuEl, '.rc-more-row')).find((n) => n.textContent.includes('显示剩余额度')); check(quotaRow); quotaRow.click();
   deepEqual(readCustomThemes()[0].composerFooter, { context: true, speed: false, quota: false }); query(menuEl, '.rc-more-back-btn').click();
-  const layoutRow = Array.from(queryAll(menuEl, '.rc-more-row')).find((n) => n.textContent.includes('视图')); check(layoutRow); layoutRow.click();
-  equal(state.layoutPref, 'mobile'); equal(readCustomThemes()[0].layout, 'mobile'); ctl.render();
-  state.moreMenuOpen = true; ctl.render(); query(menuEl, '[data-more-section="appearance"]').click();
-  query(menuEl, '.rc-tp-card[data-custom-theme="ct-legacy-2"]').click(); equal(state.layoutPref, 'desktop'); equal(state.liquidGlassLevel, 'high');
+  equal(menuEl.textContent.includes('视图模式'), false);
+  query(menuEl, '.rc-tp-card[data-custom-theme="ct-legacy-2"]').click(); equal(state.liquidGlassLevel, 'high');
   deepEqual(state.composerFooterVis, { context: false, speed: false, quota: true }); query(menuEl, '.rc-tp-card[data-custom-theme="ct-legacy-1"]').click();
-  equal(state.layoutPref, 'mobile'); equal(state.sidebarGroupBy, 'auto'); equal(state.liquidGlassLevel, 'low');
+  equal(state.sidebarGroupBy, 'auto'); equal(state.liquidGlassLevel, 'low');
   deepEqual(state.composerFooterVis, { context: true, speed: false, quota: false });
 });
 
@@ -486,7 +484,7 @@ test('App brightness settings normalize, persist, sync with Android native bridg
   writeBrightnessPrefs({ brightnessMode: 'system', brightnessDelta: 15, brightnessFixed: 45, brightnessDarkOnly: true }); const menuEl = document.getElementById('menu');
   const state = {
     moreMenuOpen: true, wsStatus: 'connected', hostAttached: true, identity: { deviceName: 'Android', role: 'steer' }, globalPreset: 1, themePref: 'dark', palettePref: 'default',
-    sidebarGroupBy: 'auto', layoutPref: 'auto', liquidGlassPref: true, liquidGlassLevel: 'medium', wallpaperId: 'none', wallpaperTone: 'balanced', wallpaperOpacity: 82,
+    sidebarGroupBy: 'auto', liquidGlassPref: true, liquidGlassLevel: 'medium', wallpaperId: 'none', wallpaperTone: 'balanced', wallpaperOpacity: 82,
     wallpaperBlurPx: 0, cardRadiusPx: 18, surfaceAlpha: 64, wallpaperCustomUrl: '', projectGapPx: 6, brightnessMode: 'system', brightnessDelta: 15, brightnessFixed: 45,
     brightnessDarkOnly: true, composerFooterVis: { context: true, speed: true, quota: true }, customThemes: [], activeCustomThemeId: ''
   };
@@ -499,7 +497,7 @@ test('App brightness settings normalize, persist, sync with Android native bridg
   );
   state.customThemes = readCustomThemes();
   const captureSnapshot = (extra = {}) => ({
-    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy, layout: state.layoutPref, glass: state.liquidGlassPref,
+    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy, glass: state.liquidGlassPref,
     glassLevel: state.liquidGlassLevel, wallpaper: state.wallpaperId, customUrl: '', opacity: state.wallpaperOpacity, blur: state.wallpaperBlurPx, radius: state.cardRadiusPx,
     surfaceAlpha: state.surfaceAlpha, projectGap: state.projectGapPx, brightnessMode: state.brightnessMode, brightnessDelta: state.brightnessDelta,
     brightnessFixed: state.brightnessFixed, brightnessDarkOnly: state.brightnessDarkOnly, composerFooter: { ...state.composerFooterVis }, ...extra
@@ -517,7 +515,7 @@ test('App brightness settings normalize, persist, sync with Android native bridg
     writeBrightnessPrefs(state); applyBrightnessPrefs(state, state.themePref);
   };
   const ctl = appearanceMenu(state,menuEl,{
-    formatPresetBadge: () => ({ label: 'SAFE' }), layoutButtonLabel: (v) => `视图: ${v}`, themeButtonLabel: (v) => `外观: ${v}`, onApplyCustomTheme: applyCustom,
+    formatPresetBadge: () => ({ label: 'SAFE' }), themeButtonLabel: (v) => `外观: ${v}`, onApplyCustomTheme: applyCustom,
     onSaveCustomTheme: (name) => {
       ensureBackfilled(); const res = saveCustomTheme(captureSnapshot({ name }), state.customThemes);
       if (res.ok) { state.customThemes = res.list; state.activeCustomThemeId = res.theme.id; writeActiveCustomThemeId(res.theme.id); }
@@ -588,7 +586,7 @@ test('Attachment count limit defaults to 6, is configurable (1-12), syncs with C
   const slider = query(menuHost, 'input[type="range"][aria-label="单次附件数量上限"]'); check(slider); equal(slider.min, '1');
   equal(slider.max, '12'); equal(slider.value, '9'); slider.value = '11';
   slider.dispatchEvent(new window.Event('input', { bubbles: true })); slider.dispatchEvent(new window.Event('change', { bubbles: true }));
-  deepEqual(sliderEvents, [{ val: 11, meta: { commit: false } }, { val: 11, meta: { commit: true } }]); const h = makeHarness(dom, { layoutMode: 'mobile' });
+  deepEqual(sliderEvents, [{ val: 11, meta: { commit: false } }, { val: 11, meta: { commit: true } }]); const h = makeHarness(dom);
   const { codexCtrl: controller, refs, state } = h; controller.switchEngine('codex'); await controller.refreshAll();
   await controller.selectThread('thr-1');
   state.codex.draftMedia = Array.from({ length: 2 }, (_, i) => ({ id: `m-${i}`, kind: 'image', name: `${i}.png`, previewUrl: 'data:image/png;base64,AAAA' }));

@@ -35,7 +35,6 @@ export {
   normalizeCardRadiusPx,
   normalizeComposerFooter,
   normalizeGlassLevel,
-  normalizeLayoutPref,
   normalizeListStyle,
   normalizeProjectGapPx,
   normalizeSurfaceAlpha,

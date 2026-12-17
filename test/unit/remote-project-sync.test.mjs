@@ -506,7 +506,7 @@ test('AGY folder toggles coalesce, lock in flight, retry and preserve steps', as
 
 test('settings engine switcher strictly isolates AGY and Codex across header, sidebar, inbox, badge, overview and queue bar', async t => {
   const h = makeHarness(mountPwa(t)); const { refs, state } = h; equal(state.activeEngine, 'agy');
-  h.renderWorkspace(); equal(refs.brandTitle.textContent, 'AGY Studio'); equal(refs.inboxToggleBadge.textContent, '1');
+  h.renderWorkspace(); equal(refs.brandTitle.textContent, 'AGY Studio'); equal(refs.navApprovalsBadge.textContent, '1');
   check(refs.sidebarList.textContent.includes('AGY 会话 Alpha')); check(!refs.sidebarList.textContent.includes('修复 Codex 隔离集成')); state.moreMenuOpen = true;
   h.moreCtrl.render(); const moreBody = query(refs.moreMenu, '.rc-more-body');
   const menuCards = Array.from(moreBody?.children || []).filter((el) => el.classList?.contains('rc-more-hero') || el.classList?.contains('rc-more-group'));
@@ -514,13 +514,13 @@ test('settings engine switcher strictly isolates AGY and Codex across header, si
   equal(segBtns[0].getAttribute('data-engine-opt'), 'agy'); equal(segBtns[1].getAttribute('data-engine-opt'), 'codex'); segBtns[1].click();
   await delay(20); equal(state.activeEngine, 'codex'); equal(window.localStorage.getItem('rc:activeEngine'), 'codex');
   equal(state.moreMenuOpen, false); equal(refs.brandTitle.textContent, 'AGY Studio'); equal(refs.engineBadge.textContent, 'Codex');
-  equal(refs.inboxToggleBadge.textContent, '0'); check(refs.inboxToggleBadge.classList.contains('rc-hidden')); check(refs.sidebarList.textContent.includes('修复 Codex 隔离集成'));
+  equal(refs.navApprovalsBadge.textContent, '0'); check(refs.navApprovalsBadge.classList.contains('rc-hidden')); check(refs.sidebarList.textContent.includes('修复 Codex 隔离集成'));
   check(!refs.sidebarList.textContent.includes('AGY 会话 Alpha')); check(refs.overviewPane.textContent.includes('Codex 账号额度')); check(refs.overviewPane.textContent.includes('fn-main'));
   check(!refs.overviewPane.textContent.includes('AGY Overview Only')); equal(h.calls.codexEnsureStarted, 0); check(h.calls.codexListThreads >= 1);
   state.codex.selectedThreadId = 'thr-1'; state.codex.queuesByThread['thr-1'] = [{ id: 'q-1', text: '排队中的消息' }]; h.codexCtrl.syncComposerControls();
   check(!refs.codexQueueBar.classList.contains('rc-hidden')); check(refs.codexQueueBar.textContent.includes('排队中的消息')); h.codexCtrl.switchEngine('agy');
   equal(state.activeEngine, 'agy'); equal(refs.brandTitle.textContent, 'AGY Studio'); check(refs.codexQueueBar.classList.contains('rc-hidden'));
-  equal(refs.codexQueueBar.childElementCount, 0); equal(refs.inboxToggleBadge.textContent, '1');
+  equal(refs.codexQueueBar.childElementCount, 0); equal(refs.navApprovalsBadge.textContent, '1');
 });
 
 test('AGY project menu preserves desktop ordering, collapse and chat budgets while pinning locally', async t => {

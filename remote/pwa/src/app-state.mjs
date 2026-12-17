@@ -8,7 +8,6 @@ import { agyInboxFilter, codexInboxFilter } from './inbox-filters.mjs';
 import { loadPinnedProjects } from './project-pins.mjs';
 import {
   STORAGE_KEYS,
-  defaultOverviewCollapsed,
   loadAgyBusySendByCid,
   loadAgyBusySendMode,
   loadComposerFooterVis,
@@ -31,9 +30,6 @@ import {
 import { createIdempotencyKey } from './ws-client.mjs';
 
 export function createInitialAppState() {
-  const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
-  const initialLayoutPref =
-    storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
   const { themePref: initialThemePref, palettePref: initialPalettePref, liquidGlassPref: initialLiquidGlassPref } =
     readInitialAppearancePrefs();
   const {
@@ -51,7 +47,6 @@ export function createInitialAppState() {
   const initialCustomThemes = readCustomThemes();
   const initialActiveCustomThemeId = readActiveCustomThemeId(initialCustomThemes);
   const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
-  const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
   return {
     identity: null,
@@ -80,7 +75,6 @@ export function createInitialAppState() {
     snapshotError: '',
     mobileView: 'list', // list | detail
     mobileTab: 'chats', // chats | approvals | overview
-    layoutPref: initialLayoutPref, // auto | desktop | mobile
     themePref: initialThemePref, // auto | light | dark
     palettePref: initialPalettePref,
     liquidGlassPref: initialLiquidGlassPref,
@@ -96,11 +90,6 @@ export function createInitialAppState() {
     ...readInitialBrightnessPrefs(),
     customThemes: initialCustomThemes,
     activeCustomThemeId: initialActiveCustomThemeId,
-    sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
-    overviewCollapsed:
-      storedOverviewCol === 'true' || storedOverviewCol === 'false'
-        ? storedOverviewCol === 'true'
-        : defaultOverviewCollapsed(),
     sidebarGroupBy: storedGroupBy === 'project' || storedGroupBy === 'recent' ? storedGroupBy : 'auto',
     composerFooterVis: loadComposerFooterVis(),
     maxAttachments: readMaxAttachments(),
@@ -129,7 +118,6 @@ export function createInitialAppState() {
     pendingResumeKeys: new Map(),
     cancelConfirmArmedCid: '',
     studioOverview: null,
-    inboxOpen: false,
     inboxFilter: agyInboxFilter.load(),
     inboxData: null,
     inboxLoading: false,
@@ -202,7 +190,6 @@ export function resetAppStateForUnpair(state, { alertManager, resetCancelConfirm
   state.lastDesktopExpanded.clear();
   state.pendingDesktopCollapsed.clear();
   state.pendingDesktopExpanded.clear();
-  state.inboxOpen = false;
   state.inboxFilter = agyInboxFilter.save('all');
   codexInboxFilter.save('all');
   state.inboxData = null;

@@ -116,8 +116,8 @@ AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成
 
 提供两个客户端：
 
-- **Web PWA**：桌面和平板宽屏下是三栏远程工作台，手机自动适配。
-- **原生 Android 客户端**：支持后台保活和消息推送。
+- **Web PWA**：在手机浏览器中远程控制 AGY Studio。
+- **Android 客户端**：通过轻量 WebView 外壳提供后台保活和消息推送。
 
 在设置中开启后，搭配 Tailscale 或 Cloudflare Access 即可在外网访问。
 

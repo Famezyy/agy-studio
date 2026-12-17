@@ -288,7 +288,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
     const convoModalHost = dom.window.document.createElement('div');
     const state = { wsStatus: 'connected', hostAttached: true, selectedId: '33333333-3333-4333-8333-333333333333',
       conversations: [{ id: '33333333-3333-4333-8333-333333333333', title: 'Demo' }], mobileView: 'detail', modelPopoverOpen: false,
-      contextPopoverOpen: false, moreMenuOpen: false, inboxOpen: true, viewer: { open: false }, newChatOpen: false, newChatBusy: false,
+      contextPopoverOpen: false, moreMenuOpen: true, viewer: { open: false }, newChatOpen: false, newChatBusy: false,
     };
     let activeProj = null;
     const sheet = convoMod.createConvoActionSheetController({
@@ -301,7 +301,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
       state, getLayoutMode: () => 'mobile', hasOpenModal: () => Boolean(activeProj || sheet.isOpen() || state.viewer.open || state.newChatOpen),
       onNavigateToList: () => { state.mobileView = 'list'; },
       onNavigateToDetail: () => { state.mobileView = 'detail'; },
-      onCloseOverlays: () => { state.modelPopoverOpen = state.contextPopoverOpen = state.moreMenuOpen = state.inboxOpen = false; },
+      onCloseOverlays: () => { state.modelPopoverOpen = state.contextPopoverOpen = state.moreMenuOpen = false; },
       onCloseModal: () => {
         if (activeProj) { const m = activeProj; activeProj = null; m.close({ fromHistory: true }); return; }
         if (sheet.isOpen()) { sheet.close({ fromHistory: true }); return; }
@@ -311,7 +311,7 @@ test('PWA SW update banner renders persistent reload control & Android Back coor
       state, isConvoActionOpen: () => sheet.isOpen(), onCloseOverlays: hist.closeOverlays, onCloseModal: hist.leaveModal,
       onNavigateToList: hist.leaveDetail,
     });
-    assert.deepEqual([dom.window.__agyNativeBack(), state.inboxOpen], [true, false]);
+    assert.deepEqual([dom.window.__agyNativeBack(), state.moreMenuOpen], [true, false]);
     activeProj = projMod.openNewProjectModal({
       wsClient: { listHostDirs: async () => ({ currentPath: '/tmp', parentPath: '/', canCreateHere: true, roots: [], entries: [] }) }, canWrite: true,
       onEnterModal: () => hist.enterModal(), onLeaveModal: () => { activeProj = null; hist.leaveModal({ alreadyClosed: true }); },

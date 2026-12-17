@@ -262,8 +262,10 @@ export function renderDetailTimeline({
     clearNode(refs.detailSub);
     if (refs.detailEngineBadge) refs.detailSub.appendChild(refs.detailEngineBadge);
     resetTimelineSlots(getTimelineCache(tl)); clearNode(tl);
-    tl.appendChild(div('rc-empty rc-empty-card', div('rc-empty-title', 'AGY Studio Remote 工作台'), div('', '从左侧选择一个会话以查看消息时间线、工具调用与实时流。'),
-      div('rc-empty-shortcuts rc-desktop-only', ...[['⌘K', '搜索会话'], ['⌘B', '切换侧栏'], ['⌘.', '切换概览']].map(([k, l]) => span('rc-kbd-hint', null, null, el('kbd.rc-kbd', k), l)))));
+    tl.appendChild(div('rc-empty rc-empty-card',
+      div('rc-empty-title', 'AGY Studio Remote'),
+      div('', '选择一个会话以查看消息时间线、工具调用与实时流。')
+    ));
     return;
   }
 

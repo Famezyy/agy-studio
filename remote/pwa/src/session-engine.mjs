@@ -18,10 +18,7 @@ import {
 import { syncDetailConnection } from './timeline-view.mjs';
 import {
   attrs,
-  btn,
   clearNode,
-  div,
-  el,
   normalizeMaxAttachments,
   normalizeWsStatus,
   setHidden,
@@ -37,14 +34,6 @@ export function syncTopStatusDom({
   wsDetail,
   wsRttMs = 0,
   hostAttached = false,
-  hostConnected = false,
-  hostText = '',
-  hostTitle = '',
-  presetTone = 'info',
-  presetSafe = true,
-  presetText = '',
-  presetTitle = '',
-  identity = null,
   noticeState = null,
   alertManager = null,
   onRepair = null,
@@ -61,19 +50,6 @@ export function syncTopStatusDom({
   attrs(refs.wsPill, { 'data-tone': wsInfo.tone, 'data-state': wsStatus });
   if (refs.wsPill) {
     refs.wsPill.textContent = wsStatus === 'connected' && wsRttMs > 0 ? `${wsInfo.label} · ${wsRttMs}ms` : wsInfo.label;
-  }
-  attrs(refs.hostPill, { 'data-tone': hostConnected ? 'ok' : 'warn', 'data-connected': hostConnected ? 'true' : 'false' });
-  if (refs.hostPill) {
-    refs.hostPill.textContent = hostText;
-    refs.hostPill.title = hostTitle;
-  }
-  attrs(refs.presetPill, { 'data-tone': presetTone, 'data-safe': presetSafe ? 'true' : 'false' });
-  if (refs.presetPill) {
-    refs.presetPill.textContent = presetText;
-    refs.presetPill.title = presetTitle;
-  }
-  if (refs.devicePill) {
-    refs.devicePill.textContent = `${identity?.deviceName || '已配对设备'} (${identity?.role || 'observe'})`;
   }
   if (refs.noticeBar) {
     renderConnectionNoticeBar(refs.noticeBar, {
@@ -92,37 +68,11 @@ export function syncTopStatusDom({
   }
 }
 
-export function syncInboxBadgesDom(refs, count, inboxOpen = false) {
-  if (!refs) return;
-  for (const b of [refs.inboxToggleBadge, refs.navApprovalsBadge]) {
-    if (!b) continue;
-    b.textContent = String(count);
-    setHidden(b, count <= 0);
-  }
-  attrs(refs.inboxToggleBtn, { 'aria-pressed': inboxOpen ? 'true' : 'false' });
-}
-
-export function renderInboxOverlayHost(hostEl, { show = false, renderFn = null } = {}) {
-  if (!hostEl) return;
-  setHidden(hostEl, !show);
-  if (show) renderFn?.(hostEl);
-  else clearNode(hostEl);
-}
-
-export function wrapInboxOverlayPanel(container, renderListFn, { onClose } = {}) {
-  if (!container) return;
-  clearNode(container);
-  const wrap = div('');
-  renderListFn(wrap);
-  const panel = wrap.firstElementChild;
-  if (!panel) return;
-  panel.className = 'rc-inbox-modal';
-  attrs(panel, { role: 'dialog', 'aria-modal': 'true' });
-  panel.addEventListener('click', (ev) => ev?.stopPropagation?.());
-  panel.querySelector('.rc-inbox-head-r')?.appendChild(
-    btn('rc-icon-btn', '✕', onClose, { 'aria-label': '关闭收件箱', title: '关闭 (Esc)' })
-  );
-  container.appendChild(el('div', { className: 'rc-inbox-backdrop', onClick: onClose }, panel));
+export function syncInboxBadgesDom(refs, count) {
+  const badge = refs?.navApprovalsBadge;
+  if (!badge) return;
+  badge.textContent = String(count);
+  setHidden(badge, count <= 0);
 }
 
 export function switchDraftStore({

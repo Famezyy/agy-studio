@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { applyLayoutAttrsToDom } from '../../remote/pwa/src/app-layout.mjs';
 import { createWorkspaceShellDom } from '../../remote/pwa/src/workspace-shell.mjs';
 import { createMoreMenuController } from '../../remote/pwa/src/more-menu.mjs';
 import { renderMobileMoreMenu } from '../../remote/pwa/src/studio-panel.mjs';
@@ -33,7 +34,7 @@ function withDom(fn, html = '<!doctype html><html><body><div id="root"></div></b
     });
 }
 
-function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHistory = null, getViewerCtrl = null } = {}) {
+function makeHarness(dom, { cdpReady = true, getMobileHistory = null, getViewerCtrl = null } = {}) {
   const rootEl = dom.window.document.getElementById('root');
   const calls = {
     codexEnsureStarted: 0,
@@ -221,7 +222,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
     mobileTab: 'chats',
     mobileView: 'list',
     moreMenuOpen: false,
-    inboxOpen: false,
     modelPopoverOpen: false,
     contextPopoverOpen: false,
     newChatOpen: false,
@@ -244,7 +244,7 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
 
   const isCodex = () => state.activeEngine === 'codex';
   const applyLayoutAttrs = () => {
-    dom.window.document.documentElement.dataset.layout = layoutMode;
+    applyLayoutAttrsToDom({ rootEl, state, workspaceRefs: refs, renderMoreMenu: () => moreCtrl.render() });
   };
 
   const renderWorkspace = () => {
@@ -259,8 +259,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
       refs.brandTitle.textContent = 'AGY Studio';
       refs.overviewPane.textContent = 'AGY Overview Only';
       refs.sidebarList.textContent = 'AGY 会话 Alpha';
-      refs.inboxToggleBadge.textContent = String(state.inboxData.items.length);
-      refs.inboxToggleBadge.classList.remove('rc-hidden');
       refs.navApprovalsBadge.textContent = String(state.inboxData.items.length);
       refs.navApprovalsBadge.classList.remove('rc-hidden');
     }
@@ -269,8 +267,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
   moreCtrl = createMoreMenuController({
     state,
     getMenuEl: () => refs.moreMenu,
-    getLayoutMode: () => 'desktop',
-    writeLayoutPref: () => {},
     applyLayoutAttrs,
     getWsClient: () => wsClient,
     renderMenu: renderMobileMoreMenu,
@@ -285,7 +281,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
     codexShowThinking: () => codexCtrl.getShowThinking(),
     onToggleCodexShowThinking: () => codexCtrl.setShowThinking(!codexCtrl.getShowThinking()),
     formatPresetBadge: () => ({ text: 'SAFE', tone: 'ok', label: 'SAFE' }),
-    layoutButtonLabel: () => '自动',
     alertManager: {
       isEnabled: () => true,
       getAlertLabel: () => '全部提醒',
@@ -321,7 +316,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
     getRefs: () => refs,
     getWsClient: () => wsClient,
     canSteer: () => ['steer', 'admin'].includes(state.identity?.role || 'observe'),
-    getLayoutMode: () => layoutMode,
     applyLayoutAttrs,
     getMobileHistory: () => (typeof getMobileHistory === 'function' ? getMobileHistory() : getMobileHistory),
     getViewerCtrl: () => (typeof getViewerCtrl === 'function' ? getViewerCtrl() : viewerCtrl),
@@ -334,7 +328,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
   refs = createWorkspaceShellDom({
     rootEl,
     state,
-    layoutButtonLabel: () => '自动',
     handlers: {
       onSwitchMobileTab: (tab) => { state.mobileTab = tab; renderWorkspace(); },
       onToggleMoreMenu: () => { state.moreMenuOpen = !state.moreMenuOpen; moreCtrl.render(); },
@@ -342,8 +335,6 @@ function makeHarness(dom, { cdpReady = true, layoutMode = 'desktop', getMobileHi
       onSelectFilter: () => {},
       onSelectGroupBy: () => {},
       onToggleSubagents: () => {},
-      onToggleInbox: () => { state.inboxOpen = !state.inboxOpen; renderWorkspace(); },
-      onCloseInbox: () => { state.inboxOpen = false; renderWorkspace(); },
       onComposerSubmit: () => codexCtrl.sendDraft(),
       onCancel: () => codexCtrl.interruptTurn(),
       onOpenNewChat: () => codexCtrl.openNewChat(),

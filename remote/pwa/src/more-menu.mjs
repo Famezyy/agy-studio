@@ -1,7 +1,7 @@
 /**
  * AGY Studio Remote PWA — More / Settings Menu Controller
  * Manages settings navigation state, theme/palette/glass/wallpaper bindings,
- * native keep-alive/update actions, and layout switching.
+ * native keep-alive/update actions.
  */
 import { DEFAULT_PALETTE_ID, getPaletteMeta, normalizePaletteId, THEME_PALETTES } from './theme-palettes.mjs';
 import {
@@ -21,7 +21,7 @@ const resolveVal = (v) => (typeof v === 'function' ? v() : v);
 const finNum = (v, def) => (Number.isFinite(Number(v)) ? Number(v) : def);
 
 export function createMoreMenuController(cfg) {
-  const { state, getMenuEl, getWsClient, renderMenu, formatPresetBadge, layoutButtonLabel, alertManager, setActionNotice, writeLayoutPref, applyLayoutAttrs, renderSidebarList, renderStudioPanels, refreshAllData, handleUnpairDevice } = cfg;
+  const { state, getMenuEl, getWsClient, renderMenu, formatPresetBadge, alertManager, setActionNotice, applyLayoutAttrs, renderStudioPanels, refreshAllData, handleUnpairDevice } = cfg;
   let activeSection = '';
   let appearanceRev = 0;
 
@@ -49,7 +49,6 @@ export function createMoreMenuController(cfg) {
     const currentPalette = normalizePaletteId(state.palettePref || DEFAULT_PALETTE_ID);
     const darkMql = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
     const isDarkTheme = state.themePref === 'dark' || (state.themePref !== 'light' && Boolean(darkMql?.matches));
-    const isDesktopMode = typeof cfg.getLayoutMode === 'function' && cfg.getLayoutMode() === 'desktop';
     const resolvedPerm = (resolveVal(cfg.codexDefaultPermMode) ?? state.codex?.defaultPermissionMode) === 'full-access' ? 'full-access' : 'approval';
     const resolvedBusy = (resolveVal(cfg.codexBusySendMode) ?? state.codex?.busySendMode) === 'steer' ? 'steer' : 'queue';
     const resolvedAgyBusy = (resolveVal(cfg.agyBusySendMode) ?? state.agyBusySendMode) === 'steer' ? 'steer' : 'queue';
@@ -184,9 +183,6 @@ export function createMoreMenuController(cfg) {
       onPickCustomWallpaper: pass(cfg.onPickCustomWallpaper, (file) => Promise.resolve(cfg.onPickCustomWallpaper(file)).finally(() => { appearanceRev += 1; render(); })),
       onSelectProjectGap: pass(cfg.onSelectProjectGap),
       isDarkTheme,
-      layoutPref: state.layoutPref || 'auto',
-      layoutLabel: layoutButtonLabel(state.layoutPref),
-      overviewLabel: isDesktopMode ? (state.overviewCollapsed ? '展开概览面板' : '收起概览面板') : '查看配额与概览',
       alertLabel: alertManager.getAlertLabel(),
       alertProjectLabel: typeof alertManager.getAlertProjectLabel === 'function' ? alertManager.getAlertProjectLabel() : '',
       alertProjectEnabled: typeof alertManager.isIncludeProjectEnabled === 'function' ? alertManager.isIncludeProjectEnabled() : true,
@@ -239,19 +235,8 @@ export function createMoreMenuController(cfg) {
         render();
         setActionNotice(`已切换配色：${getPaletteMeta(next).name}`);
       } : null,
-      onCycleLayout: () => {
-        const order = ['auto', 'desktop', 'mobile'];
-        const next = order[(order.indexOf(state.layoutPref) + 1) % 3];
-        state.layoutPref = next;
-        writeLayoutPref(next);
-        cfg.onThemeConfigEdited?.();
-        state.moreMenuOpen = false;
-        applyLayoutAttrs();
-        renderSidebarList();
-      },
       onOpenOverview: () => {
         state.moreMenuOpen = false;
-        if (isDesktopMode && typeof cfg.onToggleDesktopOverview === 'function') { cfg.onToggleDesktopOverview(); render(); return; }
         state.mobileTab = 'overview';
         state.mobileView = 'list';
         applyLayoutAttrs();

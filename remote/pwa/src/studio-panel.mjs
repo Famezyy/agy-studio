@@ -44,7 +44,7 @@ const CODEX_SETUP_MSGS = {
 const SIG_STR_KEYS = [
   'section', 'activeEngine', 'codexAvailability', 'codexDefaultPermMode', 'codexBusySendMode', 'agyBusySendMode',
   'deviceLine', 'role', 'presetLabel', 'listStyleLabel', 'newChatTurboLabel', 'themePref', 'themeLabel', 'paletteId',
-  'paletteLabel', 'wallpaperId', 'activeCustomThemeId', 'layoutLabel', 'overviewLabel', 'alertLabel', 'alertProjectLabel',
+  'paletteLabel', 'wallpaperId', 'activeCustomThemeId', 'overviewLabel', 'alertLabel', 'alertProjectLabel',
   'keepAliveLabel', 'updateLabel', 'nativeVersion',
 ];
 const SIG_FN_KEYS = [
@@ -289,7 +289,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     cardRadiusPx: 18, surfaceAlpha: 64, wallpaperCustomUrl: '', projectGapPx: 6, brightnessMode: 'system',
     brightnessDelta: 15, brightnessFixed: 45, brightnessDarkOnly: true, systemBrightnessPct: -1,
     systemBrightnessAutomatic: false, customThemes: [], activeCustomThemeId: '', appearanceRev: null,
-    isDarkTheme: true, layoutPref: 'auto', overviewLabel: '查看配额与概览', alertsEnabled: null,
+    isDarkTheme: true, overviewLabel: '查看配额与概览', alertsEnabled: null,
     alertProjectEnabled: true, maxAttachments: DEFAULT_MAX_ATTACHMENTS, keepAliveEnabled: null, newChatTurboEnabled: null,
     ...opts,
   };
@@ -370,7 +370,6 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const footerVisSub = [footerVis.context && '上下文', footerVis.speed && '速度', footerVis.quota && '额度', o.onSelectMaxAttachments && `附件 ${normMaxAtt}`].filter(Boolean).join(' · ') || '仅模型';
   const listStyleKv = splitLabelValue(o.listStyleLabel, '列表风格');
   const themeKv = splitLabelValue(o.themeLabel, '外观主题');
-  const layoutKv = splitLabelValue(o.layoutLabel, '视图模式');
   const alertOn = o.alertsEnabled !== null ? Boolean(o.alertsEnabled) : !/已关闭/.test(o.alertLabel || '');
   const projOn = o.alertProjectLabel ? !/已关闭/.test(o.alertProjectLabel) : Boolean(o.alertProjectEnabled);
   const turboOn = o.newChatTurboEnabled !== null ? Boolean(o.newChatTurboEnabled) : /开启/.test(o.newChatTurboLabel || '');
@@ -382,7 +381,6 @@ export function renderMobileMoreMenu(container, opts = {}) {
       : o.themeLabel && o.onCycleTheme ? mkSelectRow(themeKv.label, themeKv.value, o.onCycleTheme) : null,
     o.paletteLabel && o.onSelectPalette && Array.isArray(o.palettePresets) && o.palettePresets.length > 0 ? mkSelectRow('配色主题', o.paletteLabel, () => navigateSection('palette')) : null,
     o.listStyleLabel && o.onToggleListStyle ? mkSelectRow(listStyleKv.label, listStyleKv.value, o.onToggleListStyle) : null,
-    o.layoutLabel && o.onCycleLayout ? mkSelectRow(layoutKv.label, layoutKv.value, o.onCycleLayout) : null,
   ].filter(Boolean);
 
   const glassOn = o.liquidGlassWanted !== null ? Boolean(o.liquidGlassWanted) : true;
@@ -461,7 +459,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const appearanceGroups = [themePackBlock ? [themePackBlock] : [], customThemeBlock ? [customThemeBlock] : [], appearancePrimary, appearanceBrightnessGroup, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length);
   const categories = [
-    { id: 'appearance', icon: 'appearance', tone: 'accent', title: '显示与界面', sub: [themeKv.value, o.paletteLabel, glassSummaryText || layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图', groups: appearanceGroups },
+    { id: 'appearance', icon: 'appearance', tone: 'accent', title: '显示与界面', sub: [themeKv.value, o.paletteLabel, glassSummaryText].filter(Boolean).join(' · ') || '列表与外观', groups: appearanceGroups },
     { id: 'notifications', icon: 'notifications', tone: 'amber', title: '通知与提醒', sub: o.alertLabel ? (alertOn ? (projOn ? '已开启 · 含项目名' : '已开启 · 仅会话名') : '已关闭') : '提醒与格式设置', groups: notificationItems.length ? [notificationItems] : [], notifPreview: projOn ? '任务优化方案..(alpha.) · 已完成全部修复' : '任务优化方案.. · 已完成全部修复' },
     { id: 'session', icon: 'session', tone: 'teal', title: '会话与安全', sub: isCodexEng ? `${codexPerm === 'full-access' ? '完全权限' : '请求批准'} · ${codexBusy === 'steer' ? '忙时立即引导' : '忙时排队'}` : [o.onSelectAgyBusySendMode ? (agyBusy === 'steer' ? '忙时立即发送' : '忙时排队') : '', o.newChatTurboLabel ? (turboOn ? '默认 TURBO' : '安全确认') : '配对管理'].filter(Boolean).join(' · ') || '数据刷新与配对管理', groups: [sessionPrimary, sessionDanger].filter((g) => g.length) },
     { id: 'native', icon: 'native', tone: 'blue', title: '原生应用', sub: o.nativeVersion ? `v${o.nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新', groups: nativePrimary.length ? [nativePrimary] : [] },

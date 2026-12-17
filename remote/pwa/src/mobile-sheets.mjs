@@ -213,11 +213,10 @@ export function createNewChatController({
 }
 
 export function createMobileHistoryController({
-  state, getLayoutMode, hasOpenModal = null, onNavigateToList, onNavigateToDetail, onCloseOverlays, onCloseModal,
+  state, hasOpenModal = null, onNavigateToList, onNavigateToDetail, onCloseOverlays, onCloseModal,
 }) {
   const activeCid = () => (state.activeEngine === 'codex' ? state.codex?.selectedThreadId : state.selectedId) || '';
   let bound = false, suppressNextPop = '', pendingReplaceDetailCid = '', suppressTimer = null;
-  const isMobile = () => getLayoutMode() === 'mobile';
   const hasHistory = () => typeof window !== 'undefined' && typeof window.history?.pushState === 'function';
   const tryHist = (fn) => { if (hasHistory()) try { fn(window.history); } catch {} };
 
@@ -231,13 +230,13 @@ export function createMobileHistoryController({
   };
   const ensureBaseState = () => tryHist((h) => { if (!h.state?.rcView) h.replaceState({ rcView: 'list' }, ''); });
   const popIfView = (view) => {
-    if (!isMobile() || !hasHistory() || window.history.state?.rcView !== view) return;
+    if (!hasHistory() || window.history.state?.rcView !== view) return;
     armSuppressPop(view);
     try { window.history.back(); } catch { clearSuppressPop(); }
   };
 
   function enterDetail(cid) {
-    if (!isMobile() || !cid) return;
+    if (!cid) return;
     tryHist((h) => {
       ensureBaseState();
       const cur = h.state;
@@ -248,7 +247,6 @@ export function createMobileHistoryController({
   }
   const leaveDetail = () => { onNavigateToList?.(); popIfView('detail'); };
   const enterModal = () => {
-    if (!isMobile()) return;
     tryHist((h) => { ensureBaseState(); if (h.state?.rcView !== 'modal') h.pushState({ rcView: 'modal', fromView: state.mobileView || 'list', cid: activeCid() }, ''); });
   };
   const leaveModal = ({ alreadyClosed = false } = {}) => { if (!alreadyClosed) onCloseModal?.(); popIfView('modal'); };
@@ -260,9 +258,8 @@ export function createMobileHistoryController({
       if (cidToReplace) tryHist((h) => h.replaceState({ rcView: 'detail', cid: cidToReplace }, ''));
       return;
     }
-    if (!isMobile()) return;
     const next = ev?.state || {};
-    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.inboxOpen) {
+    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen) {
       onCloseOverlays?.();
       if (state.mobileView === 'detail' && activeCid() && next.rcView !== 'detail') tryHist((h) => h.pushState({ rcView: 'detail', cid: activeCid() }, ''));
       return;

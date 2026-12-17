@@ -515,7 +515,7 @@ function openProjectPickerSheet({ doc, title = '选择项目', items = [], selec
   return overlay;
 }
 
-export function renderFilterChipsView({ state, refs, resolvedLayoutMode = 'desktop', unreadIds = null, onSelectFilter, onSelectGroupBy, onToggleSubagents, onSelectProject = null }) {
+export function renderFilterChipsView({ state, refs, unreadIds = null, onSelectFilter, onSelectGroupBy, onToggleSubagents, onSelectProject = null }) {
   clearNode(refs.filterRow); clearNode(refs.groupRow);
   if (refs.projFilterRow) clearNode(refs.projFilterRow);
   const unreadSet = toIdSet(unreadIds, state?.unreadIds), pendingCount = collectPendingApprovals(state).length;
@@ -558,20 +558,14 @@ export function renderFilterChipsView({ state, refs, resolvedLayoutMode = 'deskt
     if (r) totR += 1; if (u) totU += 1;
     if (pid) { cnt.set(pid, (cnt.get(pid) || 0) + 1); if (r) run.set(pid, (run.get(pid) || 0) + 1); if (u) unr.set(pid, (unr.get(pid) || 0) + 1); }
   }
-  if (resolvedLayoutMode === 'mobile') {
-    const activeProj = projects.find((p) => p?.id === state.selectedProjectId);
-    const curLabel = activeProj ? `项目：${activeProj.name || 'Project'} (${cnt.get(activeProj.id) || 0})` : '项目：全部项目';
-    const items = [
-      { value: '', label: '全部项目', sub: `共 ${tot} 条会话`, runningCount: totR, unreadCount: totU },
-      ...projects.map((p) => ({ value: p.id, label: p.name || 'Project', sub: `${cnt.get(p.id) || 0} 条会话`, runningCount: run.get(p.id) || 0, unreadCount: unr.get(p.id) || 0 })),
-    ];
-    refs.projFilterRow.appendChild(btn('rc-select rc-sidebar-proj-select', null, () => openProjectPickerSheet({ doc: refs.projFilterRow.ownerDocument || document, items, selectedValue: state.selectedProjectId || '', onSelect: (v) => onSelectProject?.(v) }),
-      { 'aria-label': '按项目筛选对话', 'aria-haspopup': 'listbox' }, span('rc-proj-group-name', curLabel), span('rc-proj-chevron', '▾')));
-  } else {
-    refs.projFilterRow.appendChild(el('select', { className: 'rc-select rc-sidebar-proj-select', 'aria-label': '按项目筛选对话', value: state.selectedProjectId || '', onChange: (ev) => onSelectProject?.(String(ev?.target?.value || '')) },
-      el('option', { value: '', text: '项目：全部项目', ...(!state.selectedProjectId ? { selected: 'selected' } : {}) }),
-      ...projects.map((p) => el('option', { value: p.id, text: `${p.name || 'Project'} (${cnt.get(p.id) || 0})`, ...(state.selectedProjectId === p.id ? { selected: 'selected' } : {}) }))));
-  }
+  const activeProj = projects.find((p) => p?.id === state.selectedProjectId);
+  const curLabel = activeProj ? `项目：${activeProj.name || 'Project'} (${cnt.get(activeProj.id) || 0})` : '项目：全部项目';
+  const items = [
+    { value: '', label: '全部项目', sub: `共 ${tot} 条会话`, runningCount: totR, unreadCount: totU },
+    ...projects.map((p) => ({ value: p.id, label: p.name || 'Project', sub: `${cnt.get(p.id) || 0} 条会话`, runningCount: run.get(p.id) || 0, unreadCount: unr.get(p.id) || 0 })),
+  ];
+  refs.projFilterRow.appendChild(btn('rc-select rc-sidebar-proj-select', null, () => openProjectPickerSheet({ doc: refs.projFilterRow.ownerDocument || document, items, selectedValue: state.selectedProjectId || '', onSelect: (v) => onSelectProject?.(v) }),
+    { 'aria-label': '按项目筛选对话', 'aria-haspopup': 'listbox' }, span('rc-proj-group-name', curLabel), span('rc-proj-chevron', '▾')));
   if (state.selectedProjectId) refs.projFilterRow.appendChild(btn('rc-chip is-compact rc-proj-reset-chip', '全部', () => onSelectProject?.(''), { title: '清除项目筛选' }));
 }
 
@@ -593,9 +587,9 @@ function resolveGroupVisibility(grp, { state, isCodexMode, hasFilter, projMeta, 
 }
 
 export function renderSidebarListView(viewOpts) {
-  const { state, refs, resolvedLayoutMode, unreadIds = null, draftIds = null, onSelectConversation, onToggleCollapseProject = null, onToggleCollapsePinned = null, onExpandProjectGroup = null, onSelectProject = null, onOpenProjectGit = null, onOpenNewChatInProject = null, onOpenNewProject = null, onOpenConvoActions = null } = viewOpts;
+  const { state, refs, unreadIds = null, draftIds = null, onSelectConversation, onToggleCollapseProject = null, onToggleCollapsePinned = null, onExpandProjectGroup = null, onOpenNewChatInProject = null, onOpenNewProject = null, onOpenConvoActions = null } = viewOpts;
   const unreadSet = toIdSet(unreadIds, state?.unreadIds), draftSet = toIdSet(draftIds, state?.draftIds);
-  const listEl = refs.sidebarList, prevTab = listEl.dataset?.sidebarTab || '', curTab = resolvedLayoutMode === 'mobile' ? String(state.mobileTab || 'chats') : 'desktop';
+  const listEl = refs.sidebarList, prevTab = listEl.dataset?.sidebarTab || '', curTab = String(state.mobileTab || 'chats');
   const prevScrollTop = !prevTab || prevTab === curTab ? (listEl.scrollTop || 0) : 0;
   const frag = (listEl.ownerDocument || document).createDocumentFragment();
   const rowOpts = (showProjectSub) => ({ showProjectSub, onOpenConvoActions, unreadSet, draftSet });
@@ -603,7 +597,7 @@ export function renderSidebarListView(viewOpts) {
   const countUnr = (arr) => arr.reduce((n, c) => n + (isConversationUnread(state, c, unreadSet) ? 1 : 0), 0);
 
   try {
-    const pendingApprovals = collectPendingApprovals(state), mobileApprovalsOnly = resolvedLayoutMode === 'mobile' && state.mobileTab === 'approvals';
+    const pendingApprovals = collectPendingApprovals(state), mobileApprovalsOnly = state.mobileTab === 'approvals';
     if (pendingApprovals.length) {
       frag.appendChild(div('rc-sec-label', `待审批队列 (${pendingApprovals.length})`));
       for (const item of pendingApprovals) {
@@ -697,16 +691,13 @@ export function renderSidebarListView(viewOpts) {
         ).allocMap
       : null;
 
-    const projAct = (cls, text, title, fn) => btn(cls, text, stopEv(fn), { title });
     for (const grp of pinnedProjectsFirst(visibleGroups, state.pinnedProjectIds)) {
       const pinned = Boolean(grp.projectId && state.pinnedProjectIds?.has(grp.projectId)), projMeta = findDesktopProjMeta(state?.tapProjects, grp);
       const isCollapsed = filterCollapsed ? filterCollapsed.has(grp.key) : Boolean(state.collapsedProjects?.has?.(grp.key));
       const { baseLimit, isExpanded } = resolveGroupVisibility(grp, { state, isCodexMode, hasFilter, projMeta, capConfigured, capEnabled, allocMap });
       const visibleItems = isCollapsed ? [] : isExpanded || !Number.isFinite(baseLimit) || grp.items.length <= baseLimit ? grp.items : selectVisibleItemsWithPriority(grp.items, baseLimit, state.selectedId || '', state);
-      const hiddenCount = Math.max(0, grp.items.length - visibleItems.length), filtered = state.selectedProjectId === grp.projectId;
+      const hiddenCount = Math.max(0, grp.items.length - visibleItems.length);
       const actionKids = [
-        grp.projectId && onSelectProject ? projAct('rc-proj-act-btn rc-desktop-only', filtered ? '全部' : '仅看', filtered ? '取消仅看此项目' : '仅看此项目对话', () => onSelectProject(filtered ? '' : grp.projectId)) : null,
-        grp.project?.isGitRepo && onOpenProjectGit ? projAct('rc-proj-act-btn rc-desktop-only', 'Git', '查看该项目 Git 状态与 Diff', () => onOpenProjectGit({ projectId: grp.projectId })) : null,
         grp.projectId && (onOpenNewChatInProject || viewOpts.onToggleProjectPin) ? projectActionsButton(grp, pinned, viewOpts) : null,
       ].filter(Boolean);
       const grpRunning = countRun(grp.items), grpUnread = countUnr(grp.items);

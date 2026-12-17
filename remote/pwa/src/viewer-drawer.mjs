@@ -330,8 +330,7 @@ export function renderViewerDrawer(container, o = {}) {
   const tab = viewer.tab === 'file' ? 'file' : viewer.tab === 'git' ? 'git' : !isCodex && viewer.tab === 'receipt' ? 'receipt' : 'artifacts';
   const isFile = tab === 'file';
   const isImagePreview = Boolean(isFile && !viewer.filePreviewLoading && !viewer.filePreviewError && viewer.filePreview?.kind === 'image');
-  const allowSwipe = isFile || Boolean(container.closest?.('[data-layout-mode="mobile"]') || (typeof window !== 'undefined' && Number(window.innerWidth || 0) > 0 && window.innerWidth < 960));
-  const grabber = allowSwipe ? div('rc-viewer-grabber') : null;
+  const grabber = div('rc-viewer-grabber');
   const tabSpecs = [['artifacts', isCodex ? 'Plan / Diff' : '文档 (Artifacts)'], ['git', 'Git 变更'], ...(!isCodex ? [['receipt', '交付回执', { 'data-rc-viewer-tab': 'receipt' }]] : [])];
   const head = isFile
     ? renderFilePreviewHeader(viewer, o.onClose, o.onBackFromFilePreview)
@@ -347,7 +346,7 @@ export function renderViewerDrawer(container, o = {}) {
   const sheet = el('div', { className: sheetCls, role: 'dialog', 'aria-modal': 'true', 'aria-label': isFile ? '文件预览' : isCodex ? 'Codex Plan、Diff、文件与 Git 变更阅读器' : '文档、文件、代码变更与交付回执阅读器', onClick: (ev) => ev?.stopPropagation?.() }, grabber, head, body, foot);
   let downOnBackdrop;
   const backdrop = el('div', { className: isFile ? 'rc-viewer-backdrop is-file-preview' : 'rc-viewer-backdrop', onPointerdown: (ev) => { downOnBackdrop = ev.target === backdrop; }, onClick: (ev) => { const ok = downOnBackdrop; downOnBackdrop = undefined; if (ev.target === backdrop && ok !== false) o.onClose?.(); } }, sheet);
-  if (allowSwipe) bindSheetSwipeClose(sheet, { grabber, head, body, onClose: o.onClose });
+  bindSheetSwipeClose(sheet, { grabber, head, body, onClose: o.onClose });
   appendNodes(container, backdrop);
 }
 

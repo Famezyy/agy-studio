@@ -116,8 +116,8 @@ Leave long tasks or experiments running and check in from anywhere. Approve bloc
 
 Two clients are included:
 
-- **Web PWA**: 3-column remote workbench on desktop and tablet screens, responsive on phones.
-- **Native Android app**: supports background keep-alive and push notifications.
+- **Web PWA**: Control AGY Studio from your mobile browser.
+- **Android app**: A thin WebView shell adds background keep-alive and push notifications.
 
 Enable it in Settings and pair with Tailscale or Cloudflare Access for remote access outside your local network.
 

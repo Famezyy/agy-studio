@@ -9,14 +9,9 @@ import {
 } from './theme-palettes.mjs';
 
 export const STORAGE_KEYS = {
-  layoutPref: 'agy_remote_layout_mode',
   themePref: 'agy_remote_theme_v2',
   palettePref: 'agy_remote_palette_v1',
   liquidGlass: 'ui.liquidGlass',
-  sidebarCollapsed: 'agy_remote_sidebar_collapsed',
-  overviewCollapsed: 'agy_remote_overview_collapsed',
-  sidebarWidth: 'agy_remote_sidebar_w',
-  overviewWidth: 'agy_remote_overview_w',
   sidebarGroupBy: 'agy_remote_sidebar_group_v3',
   collapsedProjects: 'agy_remote_collapsed_projects',
   composerFooterVis: 'agy_remote_composer_footer_vis_v1',
@@ -233,12 +228,6 @@ export function saveComposerFooterVis(vis) {
   return clean;
 }
 
-export function layoutButtonLabel(pref) {
-  if (pref === 'desktop') return '视图: 桌面';
-  if (pref === 'mobile') return '视图: 移动';
-  return '视图: 自动';
-}
-
 export function themeButtonLabel(pref) {
   if (pref === 'light') return '外观: 浅色';
   if (pref === 'dark') return '外观: 深色';
@@ -366,11 +355,6 @@ export function applyThemePref(pref = 'auto', palettePref = undefined) {
     if (liveMeta) liveMeta.setAttribute('content', color);
   } catch {}
   return normalized;
-}
-
-export function defaultOverviewCollapsed() {
-  if (typeof window === 'undefined') return false;
-  return window.innerWidth < 1180;
 }
 
 export function bindViewportHeightSync() {

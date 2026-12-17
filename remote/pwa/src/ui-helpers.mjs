@@ -7,27 +7,6 @@ import { normalizeStepStatus as normalizeSharedStepStatus } from '../../shared/s
 export { isSafeNonTurboPreset, isTurboPreset };
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const DESKTOP_BREAKPOINT_PX = 960;
-export const PANE_WIDTH_BOUNDS = {
-  sidebar: { min: 200, max: 420, compactDefault: 236, wideDefault: 284, default: 264 },
-  overview: { min: 240, max: 440, compactDefault: 264, wideDefault: 316, default: 296 },
-  minCenter: 480,
-};
-
-export function getDefaultPaneWidth(kind, viewportWidth = 1280) {
-  const b = kind === 'sidebar' ? PANE_WIDTH_BOUNDS.sidebar : PANE_WIDTH_BOUNDS.overview;
-  const vw = Number(viewportWidth);
-  return Number.isFinite(vw) && vw > 0 ? (vw <= 1180 ? b.compactDefault : vw >= 1481 ? b.wideDefault : b.default) : b.default;
-}
-
-export function clampPaneWidth(kind, rawWidth, { viewportWidth = 1280, otherPaneWidth = 0, otherCollapsed = false } = {}) {
-  const b = kind === 'sidebar' ? PANE_WIDTH_BOUNDS.sidebar : PANE_WIDTH_BOUNDS.overview;
-  const vw = Number(viewportWidth);
-  const other = otherCollapsed ? 0 : Number.isFinite(Number(otherPaneWidth)) && Number(otherPaneWidth) > 0 ? Number(otherPaneWidth) : getDefaultPaneWidth(kind === 'sidebar' ? 'overview' : 'sidebar', vw);
-  const max = Math.max(b.min, Math.min(b.max, Number.isFinite(vw) && vw > 0 ? Math.floor(vw - other - PANE_WIDTH_BOUNDS.minCenter) : b.max));
-  const target = Number.isFinite(Number(rawWidth)) ? Math.round(Number(rawWidth)) : getDefaultPaneWidth(kind, vw);
-  return { min: b.min, max, value: Math.max(b.min, Math.min(max, target)) };
-}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -130,11 +109,6 @@ export function formatBytes(bytes, { kbDecimals = 1 } = {}) {
   return `${Math.round(n)} B`;
 }
 
-export function resolveLayoutMode(pref, viewportWidth = 1024) {
-  if (pref === 'desktop' || pref === 'mobile') return pref;
-  const w = Number(viewportWidth);
-  return Number.isFinite(w) && w >= DESKTOP_BREAKPOINT_PX ? 'desktop' : 'mobile';
-}
 
 export function formatResetCountdown(sec, nowMs = Date.now()) {
   const raw = Number(sec);

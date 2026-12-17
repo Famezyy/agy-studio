@@ -284,8 +284,9 @@ test('CDP connected mode, draft-safe fallback to AGY, and settings-only reconnec
     ...(await prevList()), hostAttached: true,
     status: { hostAttached: true, connected: true, state: 'ready', cdpPort: 9223, windowTitle: 'Codex Desktop', account: { planType: 'pro', email: 'dev@example.com' } }
   });
-  h.codexCtrl.switchEngine('codex'); await delay(25); equal(refs.hostPill.textContent, 'CDP');
-  equal(refs.hostPill.getAttribute('data-tone'), 'ok'); equal(refs.hostPill.getAttribute('data-connected'), 'true'); state.moreMenuOpen = true;
+  h.codexCtrl.switchEngine('codex'); await delay(25);
+  equal(h.state.codex.hostAttached, true); equal(refs.engineBadge.textContent, 'Codex');
+  state.moreMenuOpen = true;
   h.moreCtrl.render(); check(query(refs.moreMenu, '.rc-more-hero-host')?.textContent.includes('Codex 桌面 CDP 在线 (9223)')); check(query(refs.moreMenu, '.rc-engine-seg'));
   check(refs.overviewPane.textContent.includes('Codex 账号额度')); check(refs.overviewPane.textContent.includes('Codex 桌面 CDP 状态'));
   check(refs.overviewPane.textContent.includes('CDP 已挂载')); check(refs.overviewPane.textContent.includes('9223')); check(refs.overviewPane.textContent.includes('Codex Desktop'));

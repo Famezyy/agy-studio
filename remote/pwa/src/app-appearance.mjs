@@ -3,7 +3,7 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import {
-  STORAGE_KEYS, applyLiquidGlassPref, applyThemePref, layoutButtonLabel, normalizePaletteId,
+  STORAGE_KEYS, applyLiquidGlassPref, applyThemePref, normalizePaletteId,
   saveAgyBusySendMode, saveComposerFooterVis, saveNewChatTurboDefault, themeButtonLabel, writeStoredPref,
 } from './mobile-enhancements.mjs';
 import { createMoreMenuController } from './more-menu.mjs';
@@ -12,18 +12,18 @@ import { formatPresetBadge } from './ui-helpers.mjs';
 import {
   GLASS_LEVELS, applyAppearanceTuning, applyLiquidGlassLevel, applyProjectGapPref, applyWallpaperPrefs,
   backfillCustomThemes, compressCustomWallpaperFile, deleteCustomTheme, formatCustomThemeDesc, getVisualThemePack,
-  getWallpaperSummaryLabel, getWallpaperToneLabel, normalizeLayoutPref, normalizeListStyle, normalizeMaxAttachments,
+  getWallpaperSummaryLabel, getWallpaperToneLabel, normalizeListStyle, normalizeMaxAttachments,
   saveCustomTheme, writeActiveCustomThemeId, writeAppearanceTuning, writeLiquidGlassLevel, writeMaxAttachments,
   writeProjectGap, writeWallpaperPrefs,
 } from './wallpaper.mjs';
 
 export function createAppAppearanceController({
-  state, alertManager, getWorkspaceRefs, getTapSession, getCodexCtrl = null, getResolvedLayoutMode,
+  state, alertManager, getWorkspaceRefs, getTapSession, getCodexCtrl = null,
   applyLayoutAttrs, renderFilterChips, renderSidebarList, renderStudioPanels, syncComposerControls,
   setActionNotice, handleUnpairDevice, captureExtraSnapshot = null, onApplyCustomThemeExtras = null, onAfterApplyThemeSpec = null,
 }) {
   const captureCurrentThemeSnapshot = (extra = {}) => ({
-    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy, layout: state.layoutPref,
+    theme: state.themePref, palette: state.palettePref, listStyle: state.sidebarGroupBy,
     glass: state.liquidGlassPref, glassLevel: state.liquidGlassLevel, wallpaper: state.wallpaperId,
     customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
     opacity: state.wallpaperOpacity, blur: state.wallpaperBlurPx, radius: state.cardRadiusPx,
@@ -87,7 +87,6 @@ export function createAppAppearanceController({
     Object.assign(state, tuned);
     writeAppearanceTuning(tuned);
     if (isCustom) {
-      if (pack.layout !== undefined) { state.layoutPref = normalizeLayoutPref(pack.layout); writeStoredPref(STORAGE_KEYS.layoutPref, state.layoutPref); applyLayoutAttrs(); }
       if (pack.listStyle !== undefined) { state.sidebarGroupBy = normalizeListStyle(pack.listStyle); writeStoredPref(STORAGE_KEYS.sidebarGroupBy, state.sidebarGroupBy); renderFilterChips(); renderSidebarList(); }
       if (pack.composerFooter !== undefined) { state.composerFooterVis = saveComposerFooterVis(pack.composerFooter); syncComposerControls(); }
       onApplyCustomThemeExtras?.(pack);
@@ -125,7 +124,7 @@ export function createAppAppearanceController({
     },
     codexShowThinking: () => Boolean(getCodexCtrl?.()?.getShowThinking?.()),
     onToggleCodexShowThinking: () => { const c = getCodexCtrl?.(); c?.setShowThinking?.(!c.getShowThinking()); },
-    formatPresetBadge, layoutButtonLabel, themeButtonLabel,
+    formatPresetBadge, themeButtonLabel,
     writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
     writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
     writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
@@ -192,16 +191,6 @@ export function createAppAppearanceController({
     onSelectSurfaceAlpha: mkAppearanceKeySlider('surfaceAlpha'),
     onSelectProjectGap: mkTuningSlider('projectGapPx', applyProjectGapPref, writeProjectGap),
     onSelectMaxAttachments: mkTuningSlider('maxAttachments', normalizeMaxAttachments, writeMaxAttachments, syncComposerControls),
-    getLayoutMode: getResolvedLayoutMode,
-    onToggleDesktopOverview: () => {
-      state.overviewCollapsed = !state.overviewCollapsed;
-      writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
-      applyLayoutAttrs();
-      if (!state.overviewCollapsed) {
-        if (state.activeEngine === 'codex') getCodexCtrl?.()?.refreshOverview?.();
-        else getTapSession().refreshStudioOverview(state.selectedId, { force: true });
-      }
-    },
     onToggleSidebarGroupBy: () => {
       const order = ['auto', 'project', 'recent'];
       const next = order[(order.indexOf(order.includes(state.sidebarGroupBy) ? state.sidebarGroupBy : 'auto') + 1) % 3];
@@ -217,8 +206,7 @@ export function createAppAppearanceController({
       setActionNotice(state.newChatTurboDefault ? '已开启：新会话默认确认 TURBO' : '已关闭：新会话需手动确认 TURBO');
     },
     alertManager, setActionNotice,
-    writeLayoutPref: (v) => writeStoredPref(STORAGE_KEYS.layoutPref, v),
-    applyLayoutAttrs, renderSidebarList, renderStudioPanels,
+    applyLayoutAttrs, renderStudioPanels,
     syncComposerControls: () => syncComposerControls(),
     refreshAllData: () => getTapSession().refreshAllData(),
     refreshStudioOverview: (cid, opts) => getTapSession().refreshStudioOverview(cid, opts),

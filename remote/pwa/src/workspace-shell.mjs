@@ -2,26 +2,16 @@
  * AGY Studio Remote PWA — Workspace Shell DOM Builder & Project Filter Strip
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { btn, btnSm, clampPaneWidth, clearNode, createSvgIcon, div, el, getDefaultPaneWidth, pill, setHidden, span } from './ui-helpers.mjs';
+import { btn, btnSm, clearNode, createSvgIcon, div, el, pill, setHidden, span } from './ui-helpers.mjs';
 import { pinnedProjectsFirst } from './project-pins.mjs';
 
-export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, handlers = {} }) {
+export function createWorkspaceShellDom({ rootEl, state, handlers = {} }) {
   clearNode(rootEl);
 
   const brandDot = span('rc-brand-dot');
   const wsPill = pill(null, null, 'rc-ws-pill');
-  const hostPill = span('rc-pill rc-desktop-only rc-topbar-host');
-  const presetPill = span('rc-pill rc-desktop-only rc-topbar-preset');
-  const devicePill = span('rc-pill rc-desktop-only rc-topbar-device');
-
   const topIconBtn = (cls, aria, title, onClick, ...kids) =>
     btn(cls, null, onClick, { ...(aria ? { 'aria-label': aria } : {}), ...(title ? { title } : {}) }, ...kids);
-  const sidebarToggleBtn = topIconBtn('rc-topbar-icon-btn rc-desktop-only', '折叠或展开会话栏', '折叠或展开会话栏 (⌘B)', () => handlers.onToggleSidebar?.(), createSvgIcon('sidebar', { size: 15 }));
-  const layoutModeBtn = btnSm('rc-desktop-only rc-topbar-layout', layoutButtonLabel(state.layoutPref), () => handlers.onCycleLayoutMode?.(), { title: '切换桌面 / 移动视图适配模式' });
-  const inboxToggleBadge = span('rc-inbox-topbar-badge rc-hidden', '0');
-  const inboxToggleBtn = topIconBtn('rc-topbar-icon-btn rc-desktop-only', '打开决策收件箱', '决策与合入收件箱 (⌘J / Ctrl+J)', () => handlers.onToggleInbox?.(), span('', '收件箱'), inboxToggleBadge);
-  const overviewToggleBtn = topIconBtn('rc-topbar-icon-btn rc-desktop-only', '', '折叠或展开右侧 Overview 面板 (⌘.)', () => handlers.onToggleOverview?.(), createSvgIcon('overview', { size: 15 }), span('', '概览'));
-
   const triggerRefreshSpin = async (btn) => {
     if (!btn || btn.getAttribute('aria-busy') === 'true') return;
     btn.setAttribute('aria-busy', 'true');
@@ -49,9 +39,6 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     }
   };
 
-  const refreshBtn = topIconBtn('rc-topbar-icon-btn rc-topbar-act-btn rc-desktop-only', '刷新全部数据', '刷新全部数据', () => triggerRefreshSpin(refreshBtn), createSvgIcon('refresh', { size: 16 }));
-  const desktopMoreBtn = topIconBtn('rc-topbar-icon-btn rc-topbar-act-btn rc-desktop-only', '更多设置与连接信息', '主题、视图、设备与重配对', (ev) => handlers.onToggleMoreMenu?.(ev), createSvgIcon('more', { size: 17 }));
-  const unpairBtn = btnSm('is-danger rc-desktop-only rc-topbar-unpair', '重配对', () => handlers.onUnpair?.());
   const mobileRefreshBtn = topIconBtn('rc-icon-btn rc-topbar-act-btn rc-mobile-only', '刷新', '刷新', () => triggerRefreshSpin(mobileRefreshBtn), createSvgIcon('refresh', { size: 17 }));
   const mobileMoreBtn = topIconBtn('rc-icon-btn rc-topbar-act-btn rc-mobile-only', '更多选项', '更多选项', (ev) => handlers.onToggleMoreMenu?.(ev), createSvgIcon('more', { size: 20 }));
 
@@ -80,8 +67,8 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const topbar = el(
     'header',
     { className: 'rc-topbar' },
-    div('rc-topbar-left', sidebarToggleBtn, brandDot, brandTitle, engineBadge, wsPill, hostPill, presetPill),
-    div('rc-topbar-right', devicePill, layoutModeBtn, inboxToggleBtn, refreshBtn, overviewToggleBtn, desktopMoreBtn, unpairBtn, mobileRefreshBtn, mobileMoreBtn)
+    div('rc-topbar-left', brandDot, brandTitle, engineBadge, wsPill),
+    div('rc-topbar-right', mobileRefreshBtn, mobileMoreBtn)
   );
 
   const noticeBar = div('rc-notice-bar rc-hidden');
@@ -91,7 +78,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const searchInput = el('input', {
     className: 'rc-search',
     type: 'search',
-    placeholder: '搜索会话 (⌘K) / ID…',
+    placeholder: '搜索会话 / ID…',
     value: state.searchQuery,
     onInput: (ev) => handlers.onSearchInput?.(ev.target.value),
   });
@@ -114,125 +101,17 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     },
     { passive: false }
   );
-  const sidebarResizer = el('div', {
-    className: 'rc-pane-resizer is-left rc-desktop-only',
-    title: '拖拽或方向键调整会话栏宽度（双击或按 Enter 重置）',
-    role: 'separator',
-    tabindex: '0',
-    'aria-label': '调整会话栏宽度',
-    'aria-orientation': 'vertical',
-    'aria-valuemin': '200',
-    'aria-valuemax': '420',
-    'aria-valuenow': '264',
-  });
-  const bindPaneResizer = (handleEl, kind) => {
-    if (!handleEl || typeof window === 'undefined') return;
-    const getClampOpts = () => {
-      const otherPane = kind === 'sidebar' ? overviewPane : sidebar;
-      const otherCollapsed = kind === 'sidebar' ? Boolean(state.overviewCollapsed) : Boolean(state.sidebarCollapsed);
-      const otherPaneWidth = otherCollapsed ? 0 : Math.round(otherPane.getBoundingClientRect().width) || 0;
-      return {
-        viewportWidth: Number(window.innerWidth || 0),
-        otherPaneWidth,
-        otherCollapsed,
-      };
-    };
-    const commitReset = () => handlers.onResizePane?.(kind, null, { commit: true });
-    handleEl.addEventListener('dblclick', commitReset);
-    handleEl.addEventListener('keydown', (ev) => {
-      const k = ev.key;
-      if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'Home' && k !== 'End' && k !== 'Enter' && k !== ' ') {
-        return;
-      }
-      ev.preventDefault();
-      if (k === 'Enter' || k === ' ') {
-        commitReset();
-        return;
-      }
-      const clampOpts = getClampOpts();
-      const targetPane = kind === 'sidebar' ? sidebar : overviewPane;
-      const fallback = getDefaultPaneWidth(kind, clampOpts.viewportWidth);
-      const currentW = Math.round(targetPane.getBoundingClientRect().width) || fallback;
-      const bounds = clampPaneWidth(kind, currentW, clampOpts);
-      if (k === 'Home') {
-        handlers.onResizePane?.(kind, bounds.min, { commit: true });
-        return;
-      }
-      if (k === 'End') {
-        handlers.onResizePane?.(kind, bounds.max, { commit: true });
-        return;
-      }
-      const step = ev.shiftKey ? 32 : 16;
-      const delta = k === 'ArrowRight' ? (kind === 'sidebar' ? step : -step) : kind === 'sidebar' ? -step : step;
-      const next = clampPaneWidth(kind, currentW + delta, clampOpts);
-      handlers.onResizePane?.(kind, next.value, { commit: true });
-    });
-    handleEl.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      const pointerId = ev.pointerId;
-      try {
-        handleEl.setPointerCapture?.(pointerId);
-      } catch {}
-      const startX = ev.clientX;
-      const targetPane = kind === 'sidebar' ? sidebar : overviewPane;
-      const clampOpts = getClampOpts();
-      const fallback = getDefaultPaneWidth(kind, clampOpts.viewportWidth);
-      const startW = Math.round(targetPane.getBoundingClientRect().width) || fallback;
-      rootEl.setAttribute('data-resizing', 'true');
-      handleEl.classList.add('is-active');
-      let rafId = 0;
-      let pendingWidth = startW;
-      const flushMove = () => {
-        rafId = 0;
-        handlers.onResizePane?.(kind, pendingWidth, { commit: false });
-      };
-      const computeNext = (clientX) => {
-        const dx = clientX - startX;
-        return clampPaneWidth(kind, kind === 'sidebar' ? startW + dx : startW - dx, clampOpts).value;
-      };
-      const onMove = (moveEv) => {
-        pendingWidth = computeNext(moveEv.clientX);
-        if (typeof window.requestAnimationFrame === 'function') {
-          if (!rafId) rafId = window.requestAnimationFrame(flushMove);
-        } else {
-          flushMove();
-        }
-      };
-      const onUp = (upEv) => {
-        if (rafId) {
-          window.cancelAnimationFrame?.(rafId);
-          rafId = 0;
-        }
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        try {
-          if (handleEl.hasPointerCapture?.(pointerId)) handleEl.releasePointerCapture(pointerId);
-        } catch {}
-        rootEl.removeAttribute('data-resizing');
-        handleEl.classList.remove('is-active');
-        handlers.onResizePane?.(kind, computeNext(upEv.clientX), { commit: true });
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    });
-  };
   const sidebar = el(
     'aside',
     { className: 'rc-sidebar' },
     el('div', { className: 'rc-sidebar-head' }, searchRow, filterRow, groupRow, projFilterRow),
     sidebarList,
     sidebarProjects,
-    sidebarResizer
   );
 
   const detailTitle = el('h2', { className: 'rc-detail-title', text: '请选择一个会话' });
   const detailSub = div('rc-detail-sub', detailEngineBadge);
   const backBtn = topIconBtn('rc-icon-btn rc-back-btn rc-mobile-only', '返回会话列表', '返回会话列表', () => handlers.onBackToList?.(), createSvgIcon('back', { size: 19 }));
-  const deskAct = (cls, ico, lbl, title, fn) =>
-    btnSm(`rc-btn-with-icon rc-desktop-only${cls ? ` ${cls}` : ''}`, null, fn, { title }, ico ? createSvgIcon(ico, { size: 13 }) : null, span('', lbl));
   const mobPill = (cls, ico, lbl, aria, title, fn) =>
     btn(`rc-mobile-pill-btn rc-mobile-only${cls ? ` ${cls}` : ''}`, null, fn, { 'aria-label': aria, title }, createSvgIcon(ico, { size: 14 }), span('', lbl));
 
@@ -242,10 +121,6 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     div('rc-detail-title-wrap', detailTitle, detailSub),
     div(
       'rc-detail-actions',
-      deskAct('', 'doc', '文档', '查看当前会话 Markdown 文档 (Artifacts)', () => handlers.onOpenArtifacts?.()),
-      deskAct('', 'git', 'Git', '查看仓库 Git 变更与 Diff', () => handlers.onOpenGitDiff?.()),
-      deskAct('', '', '回执', '查看当前会话交付回执 (Receipt)', () => handlers.onOpenReceipt?.()),
-      deskAct('rc-detail-refresh-btn', 'refresh', '刷新', '拉取当前会话最新快照', () => handlers.onRefreshSelectedSnapshot?.()),
       mobPill('', 'doc', '资料', '查看文档、Git 变更与交付回执', '文档、Git 与回执', () => handlers.onOpenArtifacts?.()),
       topIconBtn('rc-icon-btn rc-detail-more-btn rc-detail-convo-act-btn', '会话操作', '会话操作（置顶、重命名、复制、归档）', (ev) => handlers.onOpenSelectedConvoActions?.(ev), createSvgIcon('more', { size: 20 }))
     )
@@ -257,7 +132,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   roleBanner.append(roleBannerText, roleBannerPill);
 
   const timeline = div('rc-timeline');
-  const scrollFab = btn('rc-scroll-fab rc-hidden', null, () => { timeline.scrollTop = timeline.scrollHeight; setHidden(scrollFab, true); }, { 'aria-label': '回到底部', title: '回到底部' }, createSvgIcon('arrowDown', { size: 13 }), span('rc-desktop-only', '回到底部'));
+  const scrollFab = btn('rc-scroll-fab rc-hidden', null, () => { timeline.scrollTop = timeline.scrollHeight; setHidden(scrollFab, true); }, { 'aria-label': '回到底部', title: '回到底部' }, createSvgIcon('arrowDown', { size: 13 }));
   let scrollRafPending = false;
   const syncScrollFab = () => {
     scrollRafPending = false;
@@ -278,7 +153,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const draftInput = el('textarea', {
     className: 'rc-composer-input',
     rows: '1',
-    placeholder: '输入指令继续当前会话（Ctrl/Cmd + Enter 发送，可 Ctrl/Cmd+V 粘贴截图）…',
+    placeholder: '输入指令…',
     value: state.draftText,
     onInput: (ev) => handlers.onDraftInput?.(ev.target.value, ev.target),
   });
@@ -344,14 +219,8 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const composerCard = div('rc-composer-card', modelPopover, contextPopover, attachPopover, mediaStrip, slashBar, turboWriteLabel, composerRow, composerFooter, mediaCameraInput, mediaImageInput, mediaFileInput);
   const bottomDock = el('footer', { className: 'rc-bottom-dock is-composer' }, div('rc-composer-shell', stepPlanBar, codexQueueBar, resumeBanner, opusBanner, actionBanner, composerCard));
 
-  const overviewResizer = el('div', {
-    className: 'rc-pane-resizer is-right rc-desktop-only', title: '拖拽或方向键调整概览栏宽度（双击或按 Enter 重置）',
-    role: 'separator', tabindex: '0', 'aria-label': '调整概览栏宽度', 'aria-orientation': 'vertical',
-    'aria-valuemin': '240', 'aria-valuemax': '440', 'aria-valuenow': '296',
-  });
-  const detail = el('section', { className: 'rc-detail' }, detailHead, roleBanner, timelineWrap, bottomDock, overviewResizer);
+  const detail = el('section', { className: 'rc-detail' }, detailHead, roleBanner, timelineWrap, bottomDock);
   const overviewPane = el('aside', { className: 'rc-overview' });
-  bindPaneResizer(sidebarResizer, 'sidebar'); bindPaneResizer(overviewResizer, 'overview');
 
   const navChatsBtn = btn('rc-mobile-nav-btn', '会话', () => handlers.onSwitchMobileTab?.('chats'));
   const navApprovalsBadge = span('rc-nav-badge rc-hidden', '0');
@@ -362,27 +231,17 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const newChatModal = div('rc-new-chat-host rc-hidden');
   const convoActionModal = div('rc-modal-backdrop rc-convo-sheet-backdrop rc-hidden');
   const viewerDrawer = div('rc-viewer-host rc-hidden');
-  const inboxHost = div('rc-inbox-host rc-hidden');
   const main = el('main', { className: 'rc-main' }, sidebar, detail, overviewPane);
-  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, convoActionModal, viewerDrawer, inboxHost);
+  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, convoActionModal, viewerDrawer);
 
   return {
     topbar,
     moreMenu,
-    sidebarToggleBtn,
-    layoutModeBtn,
-    inboxToggleBtn,
-    inboxToggleBadge,
-    overviewToggleBtn,
-    desktopMoreBtn,
     brandDot,
     brandTitle,
     engineBadge,
     detailEngineBadge,
     wsPill,
-    hostPill,
-    presetPill,
-    devicePill,
     noticeBar,
     studioStrip,
     projectsDrawer,
@@ -416,7 +275,6 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     newChatModal,
     convoActionModal,
     viewerDrawer,
-    inboxHost,
     filterRow,
     groupRow,
     projFilterRow,
@@ -428,8 +286,6 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     scrollFab,
     overviewPane,
     sidebar,
-    sidebarResizer,
-    overviewResizer,
     mobileNav,
     navChatsBtn,
     navApprovalsBtn,

@@ -1,5 +1,5 @@
 /**
- * AGY Studio Remote Control PWA Entry (Zero-XSS, strict CSP, mobile + desktop responsive).
+ * AGY Studio Remote Control PWA Entry (Zero-XSS, strict CSP, mobile companion).
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { createAppAppearanceController } from './app-appearance.mjs';
@@ -8,7 +8,6 @@ import {
   bindGlobalUiListeners,
   buildWorkspaceShellHandlers,
   flushActiveDraft,
-  resolveAppLayoutMode,
 } from './app-layout.mjs';
 import { createInitialAppState, resetAppStateForUnpair } from './app-state.mjs';
 import { renderFilterChips as renderAgyFilters, renderTopStatus as renderAgyStatus } from './app-status.mjs';
@@ -41,7 +40,6 @@ import {
   createNewChatController,
   createOpusGateActions,
   formatWriteError,
-  layoutButtonLabel,
   navigateToReauth,
   parseFocusTarget,
   resolveAgyBusySendMode,
@@ -56,7 +54,6 @@ import { openNewProjectModal } from './project-modal.mjs';
 import { pinnedProjectsFirst, toggleProjectPin } from './project-pins.mjs';
 import {
   buildMarkdownPreviewOpts,
-  renderInboxOverlayHost,
   syncInboxBadgesDom,
 } from './session-engine.mjs';
 import {
@@ -95,18 +92,17 @@ import { createIdempotencyKey } from './ws-client.mjs';
 const state = createInitialAppState();
 const isCodex = () => state.activeEngine === 'codex';
 const canSteer = () => ['steer', 'admin'].includes(state.identity?.role || 'observe');
-const getResolvedLayoutMode = () => resolveAppLayoutMode(state);
 const rootEl = document.getElementById('app');
 
 let inboxReqSeq = 0, modelReqSeq = 0, actionNoticeTimer = null, swReloading = false;
 let activeProjectModal = null, workspaceRefs = null, globalListenersBound = false;
-let lastResolvedLayoutMode = '', activeAgyQueueModal = null;
+let activeAgyQueueModal = null;
 
 const alertManager = createAlertManager({
   resolveProjectName: (c) => resolveConversationProjectInfo(state, c)?.name || '',
   getSnapshot: (cid) => state.snapshots.get(cid) || null,
   getActiveViewedCid: () =>
-    !isCodex() && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail') ? state.selectedId || '' : '',
+    !isCodex() && state.mobileView === 'detail' ? state.selectedId || '' : '',
   onOpenNotification: ({ id, engine }) => focusNotificationTarget(id, engine),
 });
 
@@ -125,18 +121,16 @@ function setActionNotice(msg, { persist = false } = {}) {
 }
 
 function applyLayoutAttrs() {
-  const mode = applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMoreMenu });
-  if (rootEl) rootEl.setAttribute('data-engine', state.activeEngine || 'agy');
-  if (mode) lastResolvedLayoutMode = mode;
+  applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMoreMenu });
 }
 
 function ensureGlobalUiListeners() {
   if (globalListenersBound || typeof window === 'undefined') return;
   globalListenersBound = true;
   bindGlobalUiListeners({
-    rootEl, state, getWorkspaceRefs: () => workspaceRefs, getLastLayoutMode: () => lastResolvedLayoutMode,
-    applyLayoutAttrs, renderFilterChips, renderSidebarList, renderDecisionInbox, renderMoreMenu,
-    renderNewChatOverlay, viewerCtrl, syncComposerControls, refreshDecisionInbox,
+    state, getWorkspaceRefs: () => workspaceRefs,
+    renderMoreMenu,
+    renderNewChatOverlay, viewerCtrl, syncComposerControls,
   });
 }
 
@@ -165,7 +159,7 @@ async function handleUnpairDevice() {
 
 const appearanceCtrl = createAppAppearanceController({
   state, alertManager, getWorkspaceRefs: () => workspaceRefs, getTapSession: () => tapSession,
-  getCodexCtrl: () => codexCtrl, getResolvedLayoutMode, applyLayoutAttrs, renderFilterChips,
+  getCodexCtrl: () => codexCtrl, applyLayoutAttrs, renderFilterChips,
   renderSidebarList, renderStudioPanels, syncComposerControls: () => syncComposerControls(),
   setActionNotice, handleUnpairDevice,
   captureExtraSnapshot: () => ({
@@ -205,12 +199,12 @@ function toggleMoreMenu(ev) {
 function ensureWorkspaceShell() {
   if (workspaceRefs && rootEl.contains(workspaceRefs.topbar)) return workspaceRefs;
   workspaceRefs = createWorkspaceShellDom({
-    rootEl, state, layoutButtonLabel,
+    rootEl, state,
     handlers: buildWorkspaceShellHandlers({
-      rootEl, state, getWorkspaceRefs: () => workspaceRefs, getTapSession: () => tapSession,
-      getCodexCtrl: () => codexCtrl, syncActiveCustomTheme, applyLayoutAttrs, renderSidebarList,
-      renderStudioPanels, renderDecisionInbox, refreshDecisionInbox, renderNewChatOverlay,
-      syncComposerControls, setActionNotice, handleUnpairDevice, toggleMoreMenu, mobileHistory,
+      state, getWorkspaceRefs: () => workspaceRefs, getTapSession: () => tapSession,
+      getCodexCtrl: () => codexCtrl, applyLayoutAttrs, renderSidebarList,
+      renderStudioPanels, refreshDecisionInbox, renderNewChatOverlay,
+      syncComposerControls, setActionNotice, toggleMoreMenu, mobileHistory,
       viewerCtrl, convoActionSheet, handleSendDraft, attachImageFiles, handleCancelConvo,
       onMobileTabChanged: (tab) => {
         if (isCodex()) {
@@ -277,7 +271,8 @@ const convoActions = createConvoActionHandlers({
   renderSidebar: () => { renderFilterChips(); renderSidebarList(); },
   onArchivedSelected: () => {
     state.selectedId = null;
-    if (getResolvedLayoutMode() === 'mobile') { state.mobileView = 'list'; applyLayoutAttrs(); }
+    state.mobileView = 'list';
+    applyLayoutAttrs();
   },
 });
 const {
@@ -311,7 +306,7 @@ const renderNewChatOverlay = () => (isCodex() ? codexCtrl.renderNewChat() : newC
 const hasOpenActionModal = () => Boolean(activeProjectModal || state.viewer.open || state.newChatOpen || workspaceRefs?.projectActions || convoActionSheet.isOpen() || activeAgyQueueModal || codexCtrl.hasOpenQueueModal?.());
 
 const mobileHistory = createMobileHistoryController({
-  state, getLayoutMode: getResolvedLayoutMode, hasOpenModal: hasOpenActionModal,
+  state, hasOpenModal: hasOpenActionModal,
   onNavigateToList: () => {
     flushActiveDraft(state, workspaceRefs);
     state.mobileView = 'list';
@@ -323,10 +318,8 @@ const mobileHistory = createMobileHistoryController({
     if (cid && UUID_RE.test(cid)) tapSession.selectConversation(cid, { skipHistoryPush: true });
   },
   onCloseOverlays: () => {
-    const hadInbox = state.inboxOpen;
-    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = state.inboxOpen = false;
+    state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
     renderMoreMenu();
-    if (hadInbox) renderDecisionInbox();
     syncComposerControls();
   },
   onCloseModal: () => {
@@ -370,10 +363,9 @@ function getEffectiveResumeState(cid) {
   return rs;
 }
 
-const selectAgyProject = (nextPid, { includeFilters = false } = {}) => {
+const selectAgyProject = (nextPid) => {
   state.selectedProjectId = nextPid || '';
   renderStudioPanels();
-  if (includeFilters) renderFilterChips();
   renderSidebarList();
 };
 
@@ -565,7 +557,7 @@ const opusGateActions = createOpusGateActions({
 const statusActions = () => ({
   onRelogin: () => navigateToReauth(),
   isCodex, codexCtrl, ensureWorkspaceShell, applyLayoutAttrs, state, alertManager, handleUnpairDevice,
-  tapSession, syncComposerControls, getResolvedLayoutMode, renderSidebarList, syncActiveCustomTheme, renderStudioPanels,
+  tapSession, syncComposerControls, renderSidebarList, syncActiveCustomTheme, renderStudioPanels,
 });
 const renderTopStatus = () => renderAgyStatus(statusActions());
 const renderFilterChips = () => renderAgyFilters(statusActions());
@@ -573,7 +565,7 @@ const renderFilterChips = () => renderAgyFilters(statusActions());
 function refreshInboxViews() {
   renderDecisionInbox();
   renderFilterChips();
-  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+  if (state.mobileTab === 'approvals') renderSidebarList();
 }
 function handleDismissInboxItem(item) {
   if (!dismissRemoteInboxItem(item)) return;
@@ -587,26 +579,22 @@ function handleRestoreInboxDismissals(item = null) {
   refreshInboxViews();
 }
 
-function buildAgyInboxOpts(containerEl, isOverlay) {
-  const redraw = isOverlay ? renderDecisionInbox : renderSidebarList;
-  const closeOverlay = () => { if (isOverlay) { state.inboxOpen = false; renderDecisionInbox(); } };
+function buildAgyInboxOpts(containerEl) {
   return {
     containerEl, inboxData: state.inboxData,
-    history: historyForInbox(state, tapSession.getWsClient(), 'agy', redraw),
+    history: historyForInbox(state, tapSession.getWsClient(), 'agy', renderSidebarList),
     fallbackPending: collectPendingApprovals(state),
-    loading: state.inboxLoading, error: state.inboxError, activeFilter: state.inboxFilter, isOverlay,
-    onSelectFilter: (f) => { state.inboxFilter = agyInboxFilter.save(f); redraw(); },
+    loading: state.inboxLoading, error: state.inboxError, activeFilter: state.inboxFilter,
+    onSelectFilter: (f) => { state.inboxFilter = agyInboxFilter.save(f); renderSidebarList(); },
     onRefresh: () => refreshDecisionInbox(),
     onJumpToConversation: (cid, parentCid) => {
       const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
       if (!target) return;
-      closeOverlay();
       tapSession.selectConversation(target);
     },
-    onOpenReceipt: (cid) => { if (!cid || !UUID_RE.test(cid)) return; closeOverlay(); viewerCtrl.openReceipt(cid); },
+    onOpenReceipt: (cid) => { if (!cid || !UUID_RE.test(cid)) return; viewerCtrl.openReceipt(cid); },
     onDismissItem: handleDismissInboxItem,
     onRestoreDismissed: handleRestoreInboxDismissals,
-    ...(isOverlay ? { onClose: closeOverlay } : {}),
   };
 }
 
@@ -614,11 +602,7 @@ function renderDecisionInbox() {
   if (!state.identity) return;
   if (isCodex()) return codexCtrl.renderDecisionInbox();
   const refs = ensureWorkspaceShell();
-  syncInboxBadgesDom(refs, computeRemoteInboxBadgeCount(state.inboxData, collectPendingApprovals(state).length), state.inboxOpen);
-  renderInboxOverlayHost(refs.inboxHost, {
-    show: Boolean(state.inboxOpen && getResolvedLayoutMode() === 'desktop'),
-    renderFn: (host) => renderDecisionInboxView(buildAgyInboxOpts(host, true)),
-  });
+  syncInboxBadgesDom(refs, computeRemoteInboxBadgeCount(state.inboxData, collectPendingApprovals(state).length));
 }
 
 function refreshDecisionInbox() {
@@ -630,7 +614,7 @@ function refreshDecisionInbox() {
   const finish = () => {
     if (!state.identity) return;
     renderDecisionInbox();
-    if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') renderSidebarList();
+    if (state.mobileTab === 'approvals') renderSidebarList();
   };
   ws.fetchDecisionInbox({ projectId: state.selectedProjectId || '' }).then((res) => {
     if (!tapSession.getWsClient() || seq !== inboxReqSeq) return;
@@ -672,18 +656,15 @@ function renderSidebarList() {
   if (isCodex()) return codexCtrl.renderSidebarList();
   const refs = ensureWorkspaceShell();
   syncDetailProject(refs, state);
-  const mode = getResolvedLayoutMode();
-  if (mode === 'mobile' && state.mobileTab === 'approvals') return renderDecisionInboxView(buildAgyInboxOpts(refs.sidebarList, false));
+  if (state.mobileTab === 'approvals') return renderDecisionInboxView(buildAgyInboxOpts(refs.sidebarList));
   renderSidebarListView({
-    state, refs, resolvedLayoutMode: mode,
+    state, refs,
     unreadIds: new Set(alertManager.getUnreadIds()),
     draftIds: collectEngineDraftIds({ engine: 'agy', activeId: state.selectedId, activeText: state.draftText, activeMedia: state.draftMedia, mediaById: state.draftMediaByCid }),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => { state.pinnedCollapsed = !state.pinnedCollapsed; renderSidebarList(); },
     onToggleCollapseProject: (projKey) => toggleAgyProjectGroup(projKey, 'collapsed'),
     onToggleExpandGroup: (projKey) => toggleAgyProjectGroup(projKey, 'expandedMore'),
-    onSelectProject: (nextPid) => selectAgyProject(nextPid, { includeFilters: true }),
-    onOpenProjectGit: ({ projectId }) => viewerCtrl.openGit({ projectId }),
     onOpenNewProject: canSteer() ? openProjectCreator : null,
     mobileHistory,
     onToggleProjectPin: (projectId) => { toggleProjectPin('agy', state.pinnedProjectIds, projectId); renderFilterChips(); renderStudioPanels(); renderSidebarList(); },
@@ -729,7 +710,7 @@ function render() {
 
 const codexCtrl = createCodexController({
   state, getRefs: () => workspaceRefs, getWsClient: () => tapSession.getWsClient(), canSteer,
-  getLayoutMode: getResolvedLayoutMode, applyLayoutAttrs, getMobileHistory: () => mobileHistory,
+  applyLayoutAttrs, getMobileHistory: () => mobileHistory,
   getViewerCtrl: () => viewerCtrl, getConvoActionSheet: () => convoActionSheet, createIdempotencyKey,
   setActionNotice, renderWorkspace, renderMoreMenu,
   onSwitchToAgy: () => tapSession.refreshStudioOverview(state.selectedId),
@@ -737,7 +718,7 @@ const codexCtrl = createCodexController({
 });
 
 const tapSession = createTapSessionController({
-  state, alertManager, mobileHistory, getWorkspaceRefs: () => workspaceRefs, getResolvedLayoutMode,
+  state, alertManager, mobileHistory, getWorkspaceRefs: () => workspaceRefs,
   ensureGlobalUiListeners, updateGlobalPreset, setActionNotice, resetCancelConfirm, refreshModels,
   refreshDecisionInbox, renderWorkspace, renderTopStatus, renderStudioPanels, renderFilterChips,
   renderSidebarProjectsBar, renderSidebarList, renderDetailTimeline, renderDecisionInbox, renderMoreMenu,
@@ -766,11 +747,11 @@ function focusNotificationTarget(rawCid, rawEngine = '') {
   }
   if (engine === 'codex' || (!engine && id.startsWith('__') && isCodex())) return codexCtrl.openFromNotification(id);
   if (engine === 'agy' && isCodex()) codexCtrl.switchEngine('agy');
-  if (state.moreMenuOpen || state.inboxOpen || state.viewer.open) {
-    state.moreMenuOpen = state.inboxOpen = state.viewer.open = false;
+  if (state.moreMenuOpen || state.viewer.open) {
+    state.moreMenuOpen = state.viewer.open = false;
     renderMoreMenu(); renderDecisionInbox(); viewerCtrl.render();
   }
-  if (getResolvedLayoutMode() === 'mobile') state.mobileTab = 'chats';
+  state.mobileTab = 'chats';
   return id.startsWith('__') ? tapSession.focusConversationTarget(id) : id ? tapSession.selectConversation(id) : false;
 }
 

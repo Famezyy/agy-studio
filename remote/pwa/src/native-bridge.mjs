@@ -409,7 +409,7 @@ export function bindNativeAndroidBridge({
 
   window.__agyNativeBack = () => {
     if (!state) return false;
-    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.inboxOpen) {
+    if (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen) {
       onCloseOverlays?.();
       return true;
     }

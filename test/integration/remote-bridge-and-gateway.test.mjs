@@ -343,12 +343,10 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
     const menuEl = dom.window.document.createElement('div'), notices = [];
     const menuCtrl = moreMenuMod.createMoreMenuController({ state: {
         moreMenuOpen: true, wsStatus: 'connected', wsRttMs: 28, hostAttached: true, source: 'cdp', identity: { role: 'steer' }, globalPreset: 2,
-        layoutPref: 'auto',
       }, getMenuEl: () => menuEl, getWsClient: () => null, renderMenu: studioPanelMod.renderMobileMoreMenu,
-      formatPresetBadge: () => ({ label: 'REVIEW (2)' }), layoutButtonLabel: () => '视图: 自动',
-      alertManager: { getAlertLabel: () => '提醒：开', toggleAlerts: () => true }, setActionNotice: (msg) => notices.push(msg), writeLayoutPref: () => {},
+      formatPresetBadge: () => ({ label: 'REVIEW (2)' }),
+      alertManager: { getAlertLabel: () => '提醒：开', toggleAlerts: () => true }, setActionNotice: (msg) => notices.push(msg),
       applyLayoutAttrs: () => {},
-      renderSidebarList: () => {},
       renderStudioPanels: () => {},
       refreshAllData: () => {},
       handleUnpairDevice: () => {},

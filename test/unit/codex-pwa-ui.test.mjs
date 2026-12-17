@@ -45,7 +45,7 @@ test('item/plan/requestImplementation renders plan confirmation UI, handles dyna
   equal(cardSubmitBtn.disabled, false); input.value = ''; input.dispatchEvent(new window.Event('input', { bubbles: true }));
   equal(cardSubmitBtn.textContent, '确认提交'); equal(cardSubmitBtn.disabled, true); optBtn.click();
   equal(cardSubmitBtn.textContent, '开始实施'); cardSubmitBtn.click(); deepEqual(cardSubmits, [{ id: 'plan-card-unit', ans: { plan_confirm: { answers: ['是，实施此计划'] } } }]);
-  const h = makeHarness(dom, { layoutMode: 'desktop' }); const { refs, state, calls } = h; h.codexCtrl.switchEngine('codex');
+  const h = makeHarness(dom); const { refs, state, calls } = h; h.codexCtrl.switchEngine('codex');
   await delay(20); const tid = 'thr-1'; state.codex.planModeByThread[tid] = true;
   h.wsClient.codexFetchSnapshot = async (reqTid) => ({
     ok: true, source: 'cdp', activeTurnId: '', thread: { id: reqTid, title: '你好啊', isRunning: false },
@@ -54,8 +54,8 @@ test('item/plan/requestImplementation renders plan confirmation UI, handles dyna
   });
   await h.codexCtrl.selectThread(tid); const attachBtn = query(refs.composerFooter, '.rc-attach-btn'); equal(attachBtn?.getAttribute('data-plan'), 'true');
   check(query(refs.timeline, '.is-codex-plan')); const inlineHost = query(refs.timeline, '.rc-codex-inline-host'); check(inlineHost && !inlineHost.classList.contains('rc-hidden'));
-  check(inlineHost.textContent.includes('实施此计划？')); check(inlineHost.textContent.includes('确认计划')); equal(refs.inboxToggleBadge.textContent, '1');
-  equal(refs.inboxToggleBadge.classList.contains('rc-hidden'), false);
+  check(inlineHost.textContent.includes('实施此计划？')); check(inlineHost.textContent.includes('确认计划')); equal(refs.navApprovalsBadge.textContent, '1');
+  equal(refs.navApprovalsBadge.classList.contains('rc-hidden'), false);
   h.wsClient.codexRespondInbox = async (payload) => { calls.codexRespondInbox.push(payload); return { ok: true, action: 'feedback', exitPlanMode: false }; };
   const fbInput = query(inlineHost, 'input.rc-rename-input'); fbInput.value = '补充单测后再执行'; fbInput.dispatchEvent(new window.Event('input', { bubbles: true }));
   const fbBtn = Array.from(queryAll(inlineHost, '.rc-inbox-card-actions button')).find((b) => b.textContent === '发送修改意见'); check(fbBtn); fbBtn.click();
@@ -71,7 +71,7 @@ test('item/plan/requestImplementation renders plan confirmation UI, handles dyna
   equal(state.codex.planModeByThread[tid], false); equal(JSON.parse(window.localStorage.getItem('rc:codexPlanModes') || '{}')[tid], undefined);
   equal(query(refs.composerFooter, '.rc-attach-btn')?.getAttribute('data-plan'), 'false'); const inlineHostAfter = query(refs.timeline, '.rc-codex-inline-host');
   equal(inlineHostAfter?.classList.contains('rc-hidden'), true); equal(inlineHostAfter?.querySelector('.rc-inbox-card'), null);
-  equal(refs.inboxToggleBadge.classList.contains('rc-hidden'), true); equal(state.actionNotice, '已确认并开始实施计划'); equal(refs.actionBanner.textContent, '已确认并开始实施计划');
+  equal(refs.navApprovalsBadge.classList.contains('rc-hidden'), true); equal(state.actionNotice, '已确认并开始实施计划'); equal(refs.actionBanner.textContent, '已确认并开始实施计划');
 });
 
 test('Codex userInputResponse renders collapsible .rc-codex-qa-card without assistant copy button and keeps AGY isolated', async t => {
@@ -166,7 +166,7 @@ test('User message copy button copies text instantaneously without fetching imag
 
 test('mobile inbox remembers the last category across app restarts, even with zero items', async t => {
   const dom = mountPwa(t);
-  const openInbox = () => { const h = makeHarness(dom, { layoutMode: 'mobile' }); h.state.activeEngine = 'codex'; h.state.mobileTab = 'approvals'; h.codexCtrl.renderSidebarList(); return h; };
+  const openInbox = () => { const h = makeHarness(dom); h.state.activeEngine = 'codex'; h.state.mobileTab = 'approvals'; h.codexCtrl.renderSidebarList(); return h; };
   const selected = (h) => query(h.refs.sidebarList, '[role=tab][aria-selected=true]')?.textContent;
   const choose = (h, label) => Array.from(queryAll(h.refs.sidebarList, '[role=tab]')).find((tab) => tab.textContent.startsWith(label)).click(); let h = openInbox();
   equal(selected(h), '全部 (0)'); agyInboxFilter.save('alerts');
@@ -219,7 +219,7 @@ test('codex timeline deduplicates streamed deltas on item completion, renders Pl
   check(refs.viewerDrawer.textContent.includes('feat/codex'));
 });
 
-test('codex inbox modal, badge isolation, answer submit & jump back to thread', async t => {
+test('Codex inline inbox, badge isolation, answer submit & jump back to thread', async t => {
   const h = makeHarness(mountPwa(t)); const { state: { codex } } = h; h.codexCtrl.switchEngine('codex');
   await delay(20);
   mergeCodexInboxDelta(codex, { items: [
@@ -229,11 +229,11 @@ test('codex inbox modal, badge isolation, answer submit & jump back to thread', 
     },
     { id: 'q-done', requestId: 'q-done', threadId: 'thr-1', method: 'item/tool/requestUserInput', kind: 'question', state: 'answered', title: '已处理提问' }
   ] });
-  equal(computeCodexInboxBadgeCount(codex), 1); h.state.inboxOpen = true; h.codexCtrl.renderDecisionInbox();
-  equal(h.refs.inboxToggleBadge.textContent, '1'); check(query(h.refs.inboxHost, '.rc-inbox-backdrop > .rc-inbox-modal'));
-  const approveOnce = Array.from(queryAll(h.refs.inboxHost, 'button')).find((b) => b.textContent.includes('仅本次允许')); check(approveOnce); approveOnce.click();
+  equal(computeCodexInboxBadgeCount(codex), 1); h.refs.navApprovalsBtn.click();
+  equal(h.refs.navApprovalsBadge.textContent, '1'); check(query(h.refs.sidebarList, '.rc-inbox-inline'));
+  const approveOnce = Array.from(queryAll(h.refs.sidebarList, 'button')).find((b) => b.textContent.includes('仅本次允许')); check(approveOnce); approveOnce.click();
   await delay(20); equal(h.calls.codexRespondInbox.length, 1); equal(h.calls.codexRespondInbox[0].decision, 'accept');
-  equal(computeCodexInboxBadgeCount(codex), 0); equal(h.state.inboxOpen, false); equal(codex.selectedThreadId, 'thr-1');
+  equal(computeCodexInboxBadgeCount(codex), 0); equal(h.state.mobileTab, 'chats'); equal(codex.selectedThreadId, 'thr-1');
 });
 
 test('remote/pwa/src static ESM import graph has zero cycles including new Codex & settings modules', () => {
@@ -281,7 +281,7 @@ test('Codex action sheet renders Codex Desktop groups & move-project subview whi
 });
 
 test('Codex mobile shows background terminals in the sidebar and timeline without locking the composer', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { codexCtrl: controller, refs } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { codexCtrl: controller, refs } = h; h.state.activeEngine = 'codex';
   await controller.refreshAll(); await controller.selectThread('thr-1'); const task = { id: 'exec-1', title: '神魔中控监听' };
   const patch = (tasks) => controller.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: 'thr-1', backgroundRunning: tasks.length > 0, backgroundTasks: tasks }] } });
   const button = refs.sendBtn.textContent; patch([task]); check(query(refs.sidebarList, '[data-bg="true"]'));
@@ -294,12 +294,15 @@ test('Codex mobile shows background terminals in the sidebar and timeline withou
 
 test('app.mjs wires data-engine, unread & resume', () => {
   const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'src', 'app.mjs'), 'utf8');
-  check(appSrc.includes("rootEl.setAttribute('data-engine', state.activeEngine || 'agy');")); check(appSrc.includes('isConvoUnread: (c) => codexCtrl.isThreadUnread(c),'));
+  const appLayoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'src', 'app-layout.mjs'), 'utf8');
+  check(appSrc.includes('applyLayoutAttrsToDom('));
+  check(appLayoutSrc.includes("rootEl.setAttribute('data-engine', state.activeEngine || 'agy');"));
+  check(appSrc.includes('isConvoUnread: (c) => codexCtrl.isThreadUnread(c),'));
   check(appSrc.includes('codexCtrl.handleResume?.();'));
 });
 
 test('Mobile settings explain unavailable CDP, support clipboard fallback, and never open disk-only Codex by accident', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile', cdpReady: false }); const { codexCtrl: controller, refs, state, wsClient: client } = h; state.restoreCodex = true;
+  const h = makeHarness(mountPwa(t), { cdpReady: false }); const { codexCtrl: controller, refs, state, wsClient: client } = h; state.restoreCodex = true;
   client.codexStatus = async () => ({ state: 'offline', hostAttached: false, source: 'disk' }); await controller.onConnected(); equal(state.activeEngine, 'agy');
   check(refs.engineBadge.classList.contains('rc-hidden')); check(refs.detailEngineBadge.classList.contains('rc-hidden')); controller.openFromNotification('thr-1');
   const menu = refs.moreMenu; equal(state.moreMenuOpen, true); query(menu, '[data-engine-opt="codex"]').click();
@@ -341,7 +344,7 @@ test('codex-timeline renders inline images with 50s ticket cache, error fallback
 });
 
 test('mobile detail shows the current project and keeps a tappable connection light across engines', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { codexCtrl: controller } = h; const sub = h.refs.detailSub;
+  const h = makeHarness(mountPwa(t)); const { codexCtrl: controller } = h; const sub = h.refs.detailSub;
   const name = () => query(sub, '.rc-detail-project')?.textContent; const light = () => query(sub, '.rc-detail-conn .rc-brand-dot')?.dataset.state; let taps = 0;
   const state = { ...h.state, snapshots: new Map(), streams: new Map(), tapProjects: [{ id: 'aproj-1', name: '当前项目' }] };
   const render = () => renderDetailTimeline({ state, refs: h.refs, onTapConnStatus: () => taps++ }); render(); equal(name(), '当前项目');
@@ -357,7 +360,7 @@ test('mobile detail shows the current project and keeps a tappable connection li
 });
 
 test('topbar & detail header engine badges reflect AGY vs Codex across switchEngine & detail timeline renders', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { refs } = h; check(query(h.rootEl, '.rc-topbar-left')?.contains(refs.engineBadge));
+  const h = makeHarness(mountPwa(t)); const { refs } = h; check(query(h.rootEl, '.rc-topbar-left')?.contains(refs.engineBadge));
   equal(refs.engineBadge.getAttribute('data-engine'), 'agy'); equal(refs.engineBadge.textContent, 'AGY'); equal(refs.detailEngineBadge.getAttribute('data-engine'), 'agy');
   equal(refs.detailEngineBadge.textContent, 'AGY');
   renderDetailTimeline({ state: { ...h.state, snapshots: new Map(), streams: new Map(), studioOverview: { worktreeByCid: {} } }, refs: refs });
@@ -396,7 +399,7 @@ test('Codex command cards shorten the shell only in the preview and keep live ou
   equal(commandPreview(command), 'rg -n 赠送 src'); equal(commandPreview("/bin/bash -lc 'npm run build'"), 'npm run build');
   equal(commandPreview('git status --short'), 'git status --short');
   await withDom(async (dom) => {
-    const h = makeHarness(dom, { layoutMode: 'mobile' }); h.wsClient.codexFetchSnapshot = async () => ({ ok: true, steps: [] }); h.codexCtrl.switchEngine('codex');
+    const h = makeHarness(dom); h.wsClient.codexFetchSnapshot = async () => ({ ok: true, steps: [] }); h.codexCtrl.switchEngine('codex');
     await h.codexCtrl.selectThread('thr-1'); const send = (kind, data) => h.codexCtrl.handleDelta({ kind, data: { threadId: 'thr-1', turnId: 't-cmd', ...data } });
     const card = () => query(h.refs.timeline, '.rc-cmd-group'); const item = { type: 'commandExecution', id: 'cmd-a', command, cwd: 'C:\\repo' };
     send('codex_turn', { phase: 'started', turn: { id: 't-cmd', status: 'inProgress' } }); send('codex_item', { event: 'item/started', item });
@@ -481,7 +484,7 @@ test('Settings session submenu renders 显示思考过程 switch exclusively in 
 
 test('codex timeline renders cohesive clickable Plan card and theme-adaptive Plan viewer sheet with sticky footer', async t => {
   const dom = mountPwa(t); let vCtrl = null; let insertedReply = '';
-  const h = makeHarness(dom, { layoutMode: 'mobile', getViewerCtrl: () => vCtrl }); const { state: { codex }, codexCtrl: controller, refs, state } = h;
+  const h = makeHarness(dom, { getViewerCtrl: () => vCtrl }); const { state: { codex }, codexCtrl: controller, refs, state } = h;
   vCtrl = createViewerController({
     state, getHostEl: () => refs.viewerDrawer, getWsClient: () => h.wsClient, canSteer: () => true, getActiveEngine: () => state.activeEngine, getCodexProjects: () => codex.projects,
     getCodexDocs: (tid) => controller.getViewerDocs(tid), isCodexOnline: () => true, onInsertQuickReply: (txt) => { insertedReply = txt; }
@@ -515,7 +518,7 @@ test('codex timeline renders cohesive clickable Plan card and theme-adaptive Pla
 });
 
 test('mobile topbar hides connected wsPill RTT badge and shows it on non-connected states', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { refs, state } = h; equal(refs.wsPill.classList.contains('rc-ws-pill'), true);
+  const h = makeHarness(mountPwa(t)); const { refs, state } = h; equal(refs.wsPill.classList.contains('rc-ws-pill'), true);
   state.wsStatus = 'connected'; state.wsRttMs = 28; h.codexCtrl.switchEngine('codex');
   await delay(15); equal(refs.wsPill.getAttribute('data-state'), 'connected'); equal(refs.wsPill.textContent, '已连接 · 28ms');
   state.wsStatus = 'reconnecting'; state.wsDetail = '重连中…'; h.codexCtrl.renderTopStatus();

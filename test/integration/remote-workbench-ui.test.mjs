@@ -184,7 +184,7 @@ test('Gateway model selection, image attachments, slash encoding and overview me
   }
 });
 
-test('Desktop bundle, pane clamp, theme switch, overview, timeline errors and sidebar', async () => {
+test('Mobile bundle, theme switch, overview, timeline errors and sidebar', async () => {
   const tmpRoot = makeTempDir('maga-rem-workbench-'); const distOut = path.join(tmpRoot, 'dist'); const { buildRemotePwa } = await import('../../studio/build.mjs');
   const { JSDOM } = await import('jsdom'); const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'http://127.0.0.1/' });
   const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document'); const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -192,13 +192,11 @@ test('Desktop bundle, pane clamp, theme switch, overview, timeline errors and si
   Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true, writable: true });
   try {
     await buildRemotePwa({ outDir: distOut }); const bundledCss = fs.readFileSync(path.join(distOut, 'styles.css'), 'utf8');
-    check(bundledCss.includes('--rc-sidebar-w') && bundledCss.includes('.rc-pane-resizer'));
+    equal(/\[data-layout-mode=["']?desktop["']?\]|\.rc-pane-resizer|--rc-(sidebar|overview)-w/.test(bundledCss), false);
+    check(bundledCss.includes('.rc-inbox-inline') && bundledCss.includes('.rc-ov-kpi'));
     check(bundledCss.includes(':root[data-theme=light]') && bundledCss.includes(':root[data-theme=dark]')); match(bundledCss, /height:\s*var\(--rc-app-h,\s*100%\)/);
     match(bundledCss, /color-scheme:\s*light dark/); const uiHelpersMod = await import('../../remote/pwa/src/ui-helpers.mjs');
-    equal(uiHelpersMod.getDefaultPaneWidth('sidebar', 1080), 236); equal(uiHelpersMod.getDefaultPaneWidth('overview', 1600), 316);
-    const clamped1080 = uiHelpersMod.clampPaneWidth('sidebar', 420, { viewportWidth: 1080, otherPaneWidth: 264, otherCollapsed: false }); equal(clamped1080.max, 336);
-    equal(clamped1080.value, 336); const collapsedOther = uiHelpersMod.clampPaneWidth('sidebar', 420, { viewportWidth: 1080, otherPaneWidth: 264, otherCollapsed: true });
-    equal(collapsedOther.value, 420); const doc = dom.window.document; mobileEnhMod.applyThemePref('dark');
+    const doc = dom.window.document; mobileEnhMod.applyThemePref('dark');
     equal(doc.documentElement.getAttribute('data-theme'), 'dark'); equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#0f0e13');
     mobileEnhMod.applyThemePref('light'); equal(doc.documentElement.getAttribute('data-theme'), 'light');
     equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#ffffff'); mobileEnhMod.applyThemePref('auto');
@@ -227,7 +225,7 @@ test('Desktop bundle, pane clamp, theme switch, overview, timeline errors and si
     equal(kCount, 1); const tlHost = doc.createElement('div'); const tlTitle = doc.createElement('h2');
     const tlSub = doc.createElement('div');
     timelineMod.renderDetailTimeline({ state: { selectedId: null, conversations: [], snapshots: new Map(), streams: new Map() }, refs: { timeline: tlHost, detailTitle: tlTitle, detailSub: tlSub } });
-    check(query(tlHost, '.rc-empty-card')); equal(queryAll(tlHost, '.rc-empty-shortcuts .rc-kbd').length, 3); const groupedCid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee9';
+    check(query(tlHost, '.rc-empty-card')); equal(queryAll(tlHost, '.rc-empty-shortcuts').length, 0); const groupedCid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee9';
     timelineMod.renderDetailTimeline({
       state: {
         selectedId: groupedCid, identity: { role: 'observe' }, conversations: [{ id: groupedCid, title: 'Error Group Test', status: 'RUNNING' }],
@@ -264,9 +262,9 @@ test('Desktop bundle, pane clamp, theme switch, overview, timeline errors and si
       collapsedProjects: new Set(), expandedProjectGroups: new Set(), studioOverview: { projects: [{ id: 'p-1', name: 'MAGA', isGitRepo: true }], worktreeByCid: {} }
     };
     let toggledProjKey = ''; sidebarMod.renderFilterChipsView({ state: sbState, refs: sbRefs });
-    equal(queryAll(sbRefs.projFilterRow, 'select.rc-sidebar-proj-select option').length, 2); sbState.sidebarGroupBy = 'project';
+    check(query(sbRefs.projFilterRow, 'button.rc-sidebar-proj-select')); sbState.sidebarGroupBy = 'project';
     sidebarMod.renderFilterChipsView({ state: sbState, refs: sbRefs }); equal(sbRefs.projFilterRow.classList.contains('rc-hidden'), true);
-    sidebarMod.renderSidebarListView({ state: sbState, refs: sbRefs, resolvedLayoutMode: 'desktop', onToggleCollapseProject: (k) => { toggledProjKey = k; } });
+    sidebarMod.renderSidebarListView({ state: sbState, refs: sbRefs, onToggleCollapseProject: (k) => { toggledProjKey = k; } });
     equal(queryAll(sbRefs.sidebarList, '.rc-convo-item').length, 5); match(query(sbRefs.sidebarList, '.rc-proj-more-btn')?.textContent || '', /展开其余 2 条会话/);
     match(sbRefs.sidebarList.textContent, /10 步/); query(sbRefs.sidebarList, '.rc-proj-group-head')?.click(); equal(toggledProjKey, 'p-1');
   } finally {
@@ -548,7 +546,7 @@ test('Mobile bundle boot, worktrees, copy, metrics, alerts, native bridge and ba
     const navState = { mobileView: 'list', selectedId: liveCid, modelPopoverOpen: false, contextPopoverOpen: false, moreMenuOpen: false, newChatOpen: false, newChatBusy: false };
     let navListCount = 0; let overlayCloseCount = 0;
     const histCtrl = mobileEnhMod.createMobileHistoryController({
-      state: navState, getLayoutMode: () => 'mobile', onNavigateToList: () => { navState.mobileView = 'list'; navListCount += 1; },
+      state: navState, onNavigateToList: () => { navState.mobileView = 'list'; navListCount += 1; },
       onNavigateToDetail: () => { navState.mobileView = 'detail'; }, onCloseOverlays: () => { navState.modelPopoverOpen = false; overlayCloseCount += 1; },
       onCloseModal: () => { navState.newChatOpen = false; }
     });

@@ -25,14 +25,14 @@ test('ws-client onDeltasReconnect -> tapSession onCodexReconnected -> codexCtrl.
     const state = {
       identity: { deviceId: 'dev-reconn-1', privateKey: kp.privateKey, role: 'steer', deviceName: 'Phone' }, wsStatus: 'disconnected', wsDetail: '', wsRttMs: null, hostAttached: false,
       globalPreset: 'SAFE', conversations: [], snapshots: new Map(), streams: new Map(), inboxData: { ok: true, items: [] }, selectedId: null, selectedProjectId: '', filter: 'all',
-      searchQuery: '', sidebarGroupBy: 'project', mobileTab: 'chats', mobileView: 'detail', moreMenuOpen: false, inboxOpen: false, modelPopoverOpen: false, contextPopoverOpen: false,
+      searchQuery: '', sidebarGroupBy: 'project', mobileTab: 'chats', mobileView: 'detail', moreMenuOpen: false, modelPopoverOpen: false, contextPopoverOpen: false,
       newChatOpen: false, newChatProjectId: '', newChatPrompt: '', newChatBusy: false, newChatError: '',
       viewer: { open: false, tab: 'artifacts', cascadeId: '', docs: [], selectedDocName: '', git: {}, receipt: null },
       composerFooterVis: { showModel: true, showContext: true, showAttach: true }, actionError: '', actionNotice: '', activeEngine: 'codex', codex: createInitialCodexState()
     };
     const rootEl = document.getElementById('root'); let codexCtrl = null; const noop = () => {};
     const renderWorkspace = () => { codexCtrl.renderTopStatus(); codexCtrl.renderOverview(); codexCtrl.renderFilterChips(); codexCtrl.renderSidebarList(); codexCtrl.renderTimeline(); codexCtrl.renderDecisionInbox(); };
-    const refs = createWorkspaceShellDom({ rootEl, state, layoutButtonLabel: () => '自动', handlers: {} });
+    const refs = createWorkspaceShellDom({ rootEl, state, handlers: {} });
     class FakeWs extends TestSocket {
       constructor() {super(); this.id = ++sockSeq; activeSock = this; queueMicrotask(() => this.emit('open', {}));}
       respond(msg) {
@@ -78,12 +78,12 @@ test('ws-client onDeltasReconnect -> tapSession onCodexReconnected -> codexCtrl.
     globalThis.WebSocket = FakeWs;
     globalThis.fetch = async () => ({ ok: true, status: 200, url: 'http://localhost/api/auth/challenge', headers: { get: () => 'application/json' }, json: async () => ({ ok: true, nonce: `nonce-${sockSeq + 1}` }) });
     codexCtrl = createCodexController({
-      state, getRefs: () => refs, getWsClient: () => tapSession.getWsClient(), canSteer: () => true, getLayoutMode: () => 'mobile', applyLayoutAttrs: noop, getMobileHistory: () => null,
+      state, getRefs: () => refs, getWsClient: () => tapSession.getWsClient(), canSteer: () => true, applyLayoutAttrs: noop, getMobileHistory: () => null,
       getViewerCtrl: () => null, getConvoActionSheet: () => ({ open() {}, close() {} }), setActionNotice: (m) => { state.actionNotice = m; }, renderWorkspace, renderMoreMenu: noop
     });
     tapSession = createTapSessionController({
       state, alertManager: { observeConversations: noop, markRead: noop, isEnabled: () => false, isIncludeProjectEnabled: () => false, getUnreadIds: () => [] },
-      mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => refs, getResolvedLayoutMode: () => 'mobile', ensureGlobalUiListeners: noop, updateGlobalPreset: noop,
+      mobileHistory: { bind: noop, enterDetail: noop }, getWorkspaceRefs: () => refs, ensureGlobalUiListeners: noop, updateGlobalPreset: noop,
       setActionNotice: (m) => { state.actionNotice = m; }, resetCancelConfirm: noop, refreshModels: noop, refreshDecisionInbox: noop, renderWorkspace, renderTopStatus: noop,
       renderStudioPanels: noop, renderFilterChips: noop, renderSidebarProjectsBar: noop, renderSidebarList: noop, renderDetailTimeline: noop, renderDecisionInbox: noop,
       renderMoreMenu: noop, syncComposerControls: noop, getActiveEngine: () => state.activeEngine, onCodexDelta: (d) => codexCtrl.handleDelta(d),
@@ -94,13 +94,13 @@ test('ws-client onDeltasReconnect -> tapSession onCodexReconnected -> codexCtrl.
     tapSession.getWsClient().reconnectNow(); for (let i = 0; i < 50 && !sentFrames.some((f) => f.sockId === 2 && f.method === 'codex.thread.snapshot'); i += 1) { await delay(10); }
     await delay(20); const sock2Hello = sentFrames.find((f) => f.sockId === 2 && f.type === 'hello'); equal(sock2Hello?.lastEpoch, 'ep-reconn');
     equal(sock2Hello?.lastSeq, 1); equal(reconnectReplayedBeforeInboxSync, true); check(sentFrames.some((f) => f.sockId === 2 && f.method === 'codex.inbox.list'));
-    check(sentFrames.some((f) => f.sockId === 2 && f.method === 'codex.thread.snapshot' && f.params?.threadId === 'thr-1')); equal(refs.inboxToggleBadge.textContent, '1');
+    check(sentFrames.some((f) => f.sockId === 2 && f.method === 'codex.thread.snapshot' && f.params?.threadId === 'thr-1')); equal(refs.navApprovalsBadge.textContent, '1');
     check(query(refs.timeline, '.rc-codex-inline-host')?.textContent.includes('npm run build:remote'));
   } finally { tapSession?.dispose?.(); globalThis.fetch = prevFetch; globalThis.WebSocket = prevWs; }
 });
 
 test('Codex mobile inserts desktop threads once, preserving them across a stale page and rename', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { state } = h; state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state } = h; state.activeEngine = 'codex';
   state.wsStatus = 'connected'; state.sidebarGroupBy = 'project'; let finish;
   const original = h.wsClient.codexListThreads; const page = await original();
   h.wsClient.codexListThreads = async ({ cursor }) => cursor ? new Promise(resolve => { finish = resolve; }) : { ...page, nextCursor: 'older' }; await h.codexCtrl.onConnected();
@@ -113,7 +113,7 @@ test('Codex mobile inserts desktop threads once, preserving them across a stale 
 });
 
 test('Codex mobile fills missing threads on sparse events, sidebar changes and project expansion', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { state: { codex }, refs } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state: { codex }, refs } = h; h.state.activeEngine = 'codex';
   h.state.wsStatus = 'connected'; h.state.sidebarGroupBy = 'project'; await h.codexCtrl.onConnected();
   const old = codex.threads[0]; let reads = 0;
   h.wsClient.codexListThreads = async () => { const id = 'new-' + (++reads); return { threads: [{ ...old, id, title: 'Remote ' + id }, { ...old, title: 'Stale' }] }; };
@@ -127,7 +127,7 @@ test('Codex mobile fills missing threads on sparse events, sidebar changes and p
 });
 
 test('Codex mobile refreshes empty desktop projects across connect, resume, refresh and reconnect', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { codexCtrl: controller } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { codexCtrl: controller } = h; h.state.activeEngine = 'codex';
   h.state.wsStatus = 'connected'; h.state.sidebarGroupBy = 'project'; const old = { id: 'cproj-1', name: 'CodexApp' };
   const empty = { id: 'empty', name: 'New Empty Project' }; let reads = 0; h.wsClient.codexListProjects = async () => ({ ok: true, projects: ++reads % 2 ? [empty, old] : [old] });
   for (const refresh of [controller.onConnected, controller.onReconnected, controller.refreshAll, controller.handleResume]) {
@@ -141,7 +141,7 @@ test('Codex mobile refreshes empty desktop projects across connect, resume, refr
 });
 
 test('Codex sidebar syncs collapsed/visibleLimit/expandedMore/showMoreLabel/sidebarOrder & cold-open uses limit:6 + parallel watch + stale guard', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'desktop' }); const { state: { codex }, codexCtrl: controller } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state: { codex }, codexCtrl: controller } = h; h.state.activeEngine = 'codex';
   h.state.wsStatus = 'connected';
   const mkT = (pid, i) => ({ id: `${pid}-t${i}`, title: `${pid} 会话 ${i}`, projectId: pid, status: 'IDLE', stepCount: 1, lastModifiedTime: 1700000100000 - i * 1000 });
   const projs1 = [
@@ -173,7 +173,7 @@ test('Codex sidebar syncs collapsed/visibleLimit/expandedMore/showMoreLabel/side
 });
 
 test('Mobile detail refreshSnapshot skips hidden sidebar re-render (syncViews tc/itc only) while updating timeline, composer & badges', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { codexCtrl: controller, refs } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { codexCtrl: controller, refs } = h; h.state.activeEngine = 'codex';
   h.state.wsStatus = 'connected'; await controller.refreshAll(); await controller.selectThread('thr-1');
   equal(h.state.mobileView, 'detail'); const sidebarChildBefore = refs.sidebarList.firstElementChild; check(sidebarChildBefore);
   h.wsClient.codexFetchSnapshot = async (tid) => ({
@@ -187,8 +187,7 @@ test('Mobile detail refreshSnapshot skips hidden sidebar re-render (syncViews tc
     steps: [{ itemId: 'u-m1', type: 'userMessage', content: [{ type: 'text', text: 'Mobile msg 1' }] }], queue: [],
     inboxItems: [{ id: 'req-m1', requestId: 'req-m1', threadId: tid, itemId: 'cmd-m1', method: 'item/commandExecution/requestApproval', state: 'pending', command: 'echo ok' }]
   });
-  await controller.refreshSnapshot('thr-1'); equal(refs.sidebarList.firstElementChild, sidebarChildBefore); equal(refs.inboxToggleBadge.textContent, '1');
-  equal(refs.navApprovalsBadge.textContent, '1'); check(query(refs.timeline, '.rc-codex-inline-host')?.textContent.includes('echo ok'));
+  await controller.refreshSnapshot('thr-1'); equal(refs.sidebarList.firstElementChild, sidebarChildBefore); equal(refs.navApprovalsBadge.textContent, '1'); check(query(refs.timeline, '.rc-codex-inline-host')?.textContent.includes('echo ok'));
 });
 
 test('loadCodexSidebarCache enforces <=16KB cap and gives immediate sidebar render; refreshAll renders page 1 immediately without blocking on codexEnsureStarted/aux/page2', async t => {
@@ -209,7 +208,7 @@ test('loadCodexSidebarCache enforces <=16KB cap and gives immediate sidebar rend
     [{ id: 'cp-cache', name: '秒开缓存项目', rootPath: 'C:/repo/cache', shortPath: 'repo/cache', position: 0 }],
     [{ id: 'thr-cached-1', title: '0ms秒开缓存会话', preview: 'cached preview', projectId: 'cp-cache', projectName: '秒开缓存项目', status: 'IDLE', stepCount: 5, lastModifiedTime: 1700000010000 }]
   );
-  const h = makeHarness(dom, { layoutMode: 'desktop' }); const { refs, wsClient: client, calls } = h; equal(h.state.codex.threads[0]?.id, 'thr-cached-1');
+  const h = makeHarness(dom); const { refs, wsClient: client, calls } = h; equal(h.state.codex.threads[0]?.id, 'thr-cached-1');
   h.state.codex.projects = []; h.state.codex.threads = []; let resolvePage1 = null;
   let resolvePage2 = null; client.codexEnsureStarted = () => { calls.codexEnsureStarted += 1; return new Promise(() => {}); };
   client.codexFetchModels = () => new Promise(() => {}); client.codexFetchInbox = () => new Promise(() => {}); client.codexFetchOverview = () => new Promise(() => {});
@@ -222,7 +221,7 @@ test('loadCodexSidebarCache enforces <=16KB cap and gives immediate sidebar rend
     projects: [{ id: 'cp-live', name: '实时首屏项目', rootPath: 'C:/repo/live', shortPath: 'repo/live', position: 0 }],
     threads: [{ id: 'thr-live-1', title: '首屏第一页实时会话', projectId: 'cp-live', projectName: '实时首屏项目', status: 'IDLE', stepCount: 9, lastModifiedTime: 1700000020000 }], nextCursor: 'page-2'
   });
-  const ok = await pRefresh; equal(ok, true); equal(refs.hostPill.textContent, 'CDP');
+  const ok = await pRefresh; equal(ok, true); equal(h.state.codex.hostAttached, true);
   check(refs.sidebarList.textContent.includes('实时首屏项目')); check(refs.sidebarList.textContent.includes('首屏第一页实时会话')); equal(loadCodexSidebarCache().threads[0]?.id, 'thr-live-1');
   check(resolvePage2);
   resolvePage2({
@@ -259,7 +258,7 @@ test('Codex PWA bidirectional collapse/expandMore sends codexSetProjectSidebarSt
       await assert.rejects(() => realWsClient.codexSetProjectSidebarState({ projectId: '', projectLabel: '', collapsed: true }), /invalid_project_id/);
       await assert.rejects(() => realWsClient.codexSetProjectSidebarState({ projectId: 'cp-a' }), /invalid_project_state/);
     } finally { realWsClient?.dispose?.(); globalThis.WebSocket = prevWs; globalThis.fetch = prevFetch; }
-    const h = makeHarness(dom, { layoutMode: 'desktop' }); const { state: { codex }, codexCtrl: controller, calls } = h; h.state.activeEngine = 'codex';
+    const h = makeHarness(dom); const { state: { codex }, codexCtrl: controller, calls } = h; h.state.activeEngine = 'codex';
     h.state.wsStatus = 'connected';
     const mkT = (pid, i) => ({ id: `${pid}-t${i}`, title: `${pid} 会话 ${i}`, projectId: pid, status: 'IDLE', stepCount: 1, lastModifiedTime: 1700000100000 - i * 1000 });
     const projs1 = [
@@ -287,7 +286,7 @@ test('Codex PWA bidirectional collapse/expandMore sends codexSetProjectSidebarSt
 });
 
 test('Codex sidebar staged expansion matches Desktop (collapsed -> 5 -> 15 -> 25 -> 30, collapse resets to 5, anti-bounce)', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'desktop' }); const { state: { codex } } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state: { codex } } = h; h.state.activeEngine = 'codex';
   h.state.wsStatus = 'connected';
   const mkT = (i) => ({ id: `t-${i}`, title: `会话 ${i}`, projectId: 'proj-test', projectName: 'test', status: 'IDLE', stepCount: 1, lastModifiedTime: 1700000100000 - i * 1000 });
   const projsCollapsed = [{ id: 'proj-test', name: 'test', sidebarOrder: 0, collapsed: true, hasShowMore: false, hasShowLess: false }];
@@ -323,7 +322,7 @@ test('Codex sidebar staged expansion matches Desktop (collapsed -> 5 -> 15 -> 25
 });
 
 test('Rapid Codex collapse/expand clicks discard stale rpcRes.projects and converge even if intermediate RPC rejects', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'desktop' }); const { state, calls } = h; state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state, calls } = h; state.activeEngine = 'codex';
   state.wsStatus = 'connected';
   const mkT = (pid, i) => ({ id: `${pid}-t${i}`, title: `${pid}-${i}`, projectId: pid, status: 'IDLE', stepCount: 1, lastModifiedTime: 1700000100000 - i * 1000 });
   const projsInit = [{ id: 'cp-fast', name: 'FastRepo', sidebarOrder: 0, collapsed: false, visibleLimit: 5, hasShowMore: true, expandedMore: false, showMoreLabel: '展开显示' }];
@@ -373,7 +372,7 @@ test('Codex auto-unread lights dot/pinned/project badges on turn & summary compl
   ];
   const h = makeHarness(dom); const { refs, state, wsClient: client, calls } = h; let sheetCtrl = null;
   const codexCtrl = createCodexController({
-    state, getRefs: () => refs, getWsClient: () => client, canSteer: () => true, getLayoutMode: () => 'desktop', applyLayoutAttrs: () => {}, getMobileHistory: () => null,
+    state, getRefs: () => refs, getWsClient: () => client, canSteer: () => true, applyLayoutAttrs: () => {}, getMobileHistory: () => null,
     getViewerCtrl: () => h.viewerCtrl, getConvoActionSheet: () => sheetCtrl, setActionNotice: (msg) => { state.actionNotice = msg; },
     renderWorkspace: () => { codexCtrl.renderTopStatus(); codexCtrl.renderOverview(); codexCtrl.renderFilterChips(); codexCtrl.renderSidebarList(); codexCtrl.renderTimeline(); },
     renderMoreMenu: () => h.moreCtrl.render()
@@ -418,7 +417,7 @@ test('Codex auto-unread lights dot/pinned/project badges on turn & summary compl
 });
 
 test('Codex mobile keeps unread replies visible alongside a background listener and honors desktop reads', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const ctrl = h.codexCtrl, threadId = 'thr-1'; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const ctrl = h.codexCtrl, threadId = 'thr-1'; h.state.activeEngine = 'codex';
   await ctrl.refreshAll(); await ctrl.selectThread(threadId); h.state.mobileView = 'list';
   const summary = (patch) => ctrl.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: threadId, ...patch }] } });
   const turn = (phase) => ctrl.handleDelta({ kind: 'codex_turn', data: { threadId, phase, turn: { id: 'turn-bg', status: phase === 'started' ? 'inProgress' : 'completed' } } });
@@ -431,7 +430,7 @@ test('Codex mobile keeps unread replies visible alongside a background listener 
 });
 
 test('Codex mobile late first and subsequent list pages cannot override live completion or read receipts', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const ctrl = h.codexCtrl, threadId = 'thr-1'; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const ctrl = h.codexCtrl, threadId = 'thr-1'; h.state.activeEngine = 'codex';
   h.state.mobileView = 'list'; await ctrl.refreshAll(); const summary = (patch) => ctrl.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: threadId, ...patch }] } });
   const idle = { ...h.state.codex.threads[0], status: 'IDLE', isRunning: false, turnActive: false, activeTurnId: '' };
   const running = { ...idle, status: 'RUNNING', isRunning: true, turnActive: true, activeTurnId: 'turn-1', unread: false };
@@ -449,7 +448,7 @@ test('Codex mobile late first and subsequent list pages cannot override live com
 });
 
 test('Codex mobile returning to the list ignores a stale running snapshot after a reply arrives', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { state } = h; const ctrl = h.codexCtrl, threadId = 'thr-1', turnId = 'turn-late';
+  const h = makeHarness(mountPwa(t)); const { state } = h; const ctrl = h.codexCtrl, threadId = 'thr-1', turnId = 'turn-late';
   state.activeEngine = 'codex'; await ctrl.refreshAll(); const snapshot = Promise.withResolvers();
   h.wsClient.codexFetchSnapshot = () => snapshot.promise; const opened = ctrl.selectThread(threadId); state.mobileView = 'list';
   ctrl.handleDelta({ kind: 'codex_turn', data: { threadId, phase: 'completed', turn: { id: turnId, status: 'completed' } } });
@@ -482,7 +481,7 @@ test('Codex unopened threads display real stepCount from thread/list and codex_i
 });
 
 test('A saved Codex preference is restored only after CDP is confirmed', async t => {
-  const h = makeHarness(mountPwa(t), { cdpReady: false, layoutMode: 'mobile' }); h.state.restoreCodex = true; h.wsClient.codexStatus = async () => ({ hostAttached: true, state: 'ready' });
+  const h = makeHarness(mountPwa(t), { cdpReady: false }); h.state.restoreCodex = true; h.wsClient.codexStatus = async () => ({ hostAttached: true, state: 'ready' });
   equal(h.state.activeEngine, 'agy'); await h.codexCtrl.onConnected(); equal(h.state.activeEngine, 'codex');
   await delay(20);
 });
@@ -506,7 +505,7 @@ test('desktop_has_unsent_draft preserves phone draft and resends with forceIgnor
 test('localStorage unread persistence (max 60), summary protection & running indicator stability', async t => {
   const dom = mountPwa(t); const seeded = Array.from({ length: 65 }, (_, i) => `thr-seed-${i}`); window.localStorage.setItem('rc:codexUnreadIds', JSON.stringify(seeded));
   equal(loadCodexUnreadIds().size, 60); equal(loadCodexUnreadIds().has('thr-seed-0'), false); equal(loadCodexUnreadIds().has('thr-seed-64'), true);
-  window.localStorage.clear(); const h = makeHarness(dom, { layoutMode: 'mobile' }); const { state: { codex }, codexCtrl: controller } = h;
+  window.localStorage.clear(); const h = makeHarness(dom); const { state: { codex }, codexCtrl: controller } = h;
   h.state.activeEngine = 'codex'; h.state.mobileView = 'list';
   codex.threads = [
     { id: 'thr-pin', title: '置顶会话', pinned: true, projectId: 'cproj-1', status: 'RUNNING', turnActive: true, isRunning: true, stepCount: 2, lastModifiedTime: 3000 },
@@ -524,7 +523,7 @@ test('localStorage unread persistence (max 60), summary protection & running ind
   equal(h.calls.codexAnnotateThread.length, 0); equal(controller.isThreadUnread('thr-pin'), true); equal(controller.isThreadUnread('thr-reg'), true);
   const pinRow = findRow('置顶会话'); const regRow = findRow('普通会话'); equal(pinRow?.querySelector('.rc-convo-dot')?.getAttribute('data-unread'), 'true');
   equal(regRow?.querySelector('.rc-convo-dot')?.getAttribute('data-unread'), 'true'); check(pinRow?.querySelector('.rc-pinned-badges .rc-proj-unread-badge'));
-  check(regRow?.querySelector('.rc-convo-top .rc-proj-unread-badge')); const hReload = makeHarness(dom, { layoutMode: 'mobile' }); equal(hReload.codexCtrl.isThreadUnread('thr-pin'), true);
+  check(regRow?.querySelector('.rc-convo-top .rc-proj-unread-badge')); const hReload = makeHarness(dom); equal(hReload.codexCtrl.isThreadUnread('thr-pin'), true);
   equal(hReload.codexCtrl.isThreadUnread('thr-reg'), true);
   controller.handleDelta({ kind: 'codex_summaries', data: { changed: [{ id: 'thr-pin', unread: false, readStateCleared: true }] } }); equal(controller.isThreadUnread('thr-pin'), false);
   await controller.selectThread('thr-reg'); equal(controller.isThreadUnread('thr-reg'), false); await controller.selectThread('thr-srv');
@@ -550,10 +549,10 @@ test('localStorage unread persistence (max 60), summary protection & running ind
 });
 
 test('refreshSnapshot merges res.inboxItems without wiping other threads, renders inline card & updates badge', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { state: { codex }, refs } = h; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { state: { codex }, refs } = h; h.state.activeEngine = 'codex';
   await h.codexCtrl.refreshAll();
   mergeCodexInboxDelta(codex, { ok: true, items: [{ id: 'req-other', requestId: 'req-other', threadId: 'thr-other', method: 'item/commandExecution/requestApproval', state: 'pending', command: 'git status' }] });
-  h.codexCtrl.renderDecisionInbox(); equal(refs.inboxToggleBadge.textContent, '1');
+  h.codexCtrl.renderDecisionInbox(); equal(refs.navApprovalsBadge.textContent, '1');
   h.wsClient.codexFetchSnapshot = async (tid) => ({
     ok: true, activeTurnId: 'turn-wait-1', thread: { id: tid, isRunning: true }, steps: [{ itemId: 'u-1', type: 'userMessage', content: [{ type: 'text', text: '需要确认操作' }] }], queue: [],
     inboxItems: [{
@@ -563,13 +562,12 @@ test('refreshSnapshot merges res.inboxItems without wiping other threads, render
   });
   codex.selectedThreadId = 'thr-1'; h.state.mobileView = 'detail'; await h.codexCtrl.refreshSnapshot('thr-1');
   const ids = (codex.inbox.items || []).map((it) => it.id).sort(); deepEqual(ids, ['req-other', 'req-thr1']); equal(codex.inbox.counts.total, 2);
-  equal(refs.inboxToggleBadge.textContent, '2'); equal(refs.inboxToggleBadge.classList.contains('rc-hidden'), false); equal(refs.navApprovalsBadge.textContent, '2');
-  equal(refs.navApprovalsBadge.classList.contains('rc-hidden'), false); const inlineHost = query(refs.timeline, '.rc-codex-inline-host'); check(inlineHost);
+  equal(refs.navApprovalsBadge.textContent, '2'); equal(refs.navApprovalsBadge.classList.contains('rc-hidden'), false); const inlineHost = query(refs.timeline, '.rc-codex-inline-host'); check(inlineHost);
   equal(inlineHost.classList.contains('rc-hidden'), false); check(inlineHost.textContent.includes('是否继续写入？')); check(inlineHost.textContent.includes('继续'));
 });
 
 test('handleResume() and onReconnected() always fetch Codex inbox (list + detail) and keep AGY untouched', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { codexCtrl: controller, state, calls } = h; state.activeEngine = 'agy';
+  const h = makeHarness(mountPwa(t)); const { codexCtrl: controller, state, calls } = h; state.activeEngine = 'agy';
   state.codex.selectedThreadId = 'thr-1'; equal(controller.handleResume(), false); equal(controller.onReconnected(), false);
   equal(calls.codexFetchInbox, 0); equal(calls.codexFetchSnapshot.length, 0); state.activeEngine = 'codex';
   state.wsStatus = 'connected'; state.mobileView = 'list';
@@ -578,14 +576,14 @@ test('handleResume() and onReconnected() always fetch Codex inbox (list + detail
     return { ok: true, items: [{ id: 'req-bg-1', requestId: 'req-bg-1', threadId: 'thr-2', method: 'item/commandExecution/requestApproval', state: 'pending', command: 'npm test' }] };
   };
   await controller.handleResume(); equal(calls.codexFetchInbox, 1); equal(calls.codexFetchSnapshot.length, 0);
-  equal(h.refs.inboxToggleBadge.textContent, '1'); state.mobileView = 'detail'; await controller.handleResume();
+  equal(h.refs.navApprovalsBadge.textContent, '1'); state.mobileView = 'detail'; await controller.handleResume();
   equal(calls.codexFetchInbox, 2); deepEqual(calls.codexFetchSnapshot, ['thr-1']); await controller.onReconnected();
   equal(calls.codexFetchInbox, 3); deepEqual(calls.codexFetchSnapshot, ['thr-1', 'thr-1']); state.codex.selectedThreadId = '';
   await controller.onReconnected(); equal(calls.codexFetchInbox, 4); deepEqual(calls.codexFetchSnapshot, ['thr-1', 'thr-1']);
 });
 
 test('Codex project pins survive restart and desktop order changes without touching conversations or AGY', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const c = h.state.codex, list = h.refs.sidebarList; h.state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const c = h.state.codex, list = h.refs.sidebarList; h.state.activeEngine = 'codex';
   c.projects = ['a', 'b', 'c', 'd'].map((id, sidebarOrder) => ({ id, name: id, sidebarOrder }));
   c.threads = c.projects.map((p) => ({ id: 'thread-' + p.id, title: p.name, projectId: p.id, status: 'IDLE' }));
   c.threads.push({ id: 'pinned-chat', title: '置顶会话', projectId: 'a', pinned: true }); const order = () => Array.from(queryAll(list, '.rc-proj-menu-btn'), (b) => b.dataset.projectId);
@@ -604,11 +602,11 @@ test('Codex project pins survive restart and desktop order changes without touch
 });
 
 test('mobile project actions close on Back and hand over one history entry to new chat', async t => {
-  const dom = mountPwa(t); let history; const h = makeHarness(dom, { layoutMode: 'mobile', getMobileHistory: () => history });
+  const dom = mountPwa(t); let history; const h = makeHarness(dom, { getMobileHistory: () => history });
   const { refs, state } = h; state.activeEngine = 'codex'; state.codex.hostAttached = true;
   state.codex.projects = [{ id: 'p1', name: '项目一' }]; state.codex.threads = [{ id: 't1', projectId: 'p1', title: '会话', status: 'IDLE' }];
   history = createMobileHistoryController({
-    state, getLayoutMode: () => 'mobile', hasOpenModal: () => Boolean(refs.projectActions),
+    state, hasOpenModal: () => Boolean(refs.projectActions),
     onCloseModal: () => { if (refs.projectActions) refs.projectActions.close({ fromHistory: true }); else state.newChatOpen = false; }
   });
   history.bind(); const back = async () => { const done = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true })); window.history.back(); await done; };
@@ -620,7 +618,7 @@ test('mobile project actions close on Back and hand over one history entry to ne
 });
 
 test('Codex project actions open new-chat with the current project path and update on switch', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { refs, state } = h; state.activeEngine = 'codex';
+  const h = makeHarness(mountPwa(t)); const { refs, state } = h; state.activeEngine = 'codex';
   state.codex.hostAttached = true;
   state.codex.projects = [
     { id: 'cp-1', name: 'agy-studio', rootPath: 'C:\\soft\\projects\\agy-studio', shortPath: 'C:\\soft\\projects\\agy-studio' },
@@ -639,7 +637,7 @@ test('Codex project actions open new-chat with the current project path and upda
 });
 
 test('stale Codex activeTurnId (>15s without live stream) clears on refresh, codex_summaries idle, handleResume & onReconnected', async t => {
-  const h = makeHarness(mountPwa(t), { layoutMode: 'mobile' }); const { state: { codex }, codexCtrl: controller, calls } = h; controller.switchEngine('codex');
+  const h = makeHarness(mountPwa(t)); const { state: { codex }, codexCtrl: controller, calls } = h; controller.switchEngine('codex');
   await controller.refreshAll(); const staleAt = Date.now() - 30_000;
   codex.threads = [{
     id: 'thr-sub', title: '启动一个aubagent，让它写...', projectId: 'cproj-1', projectName: 'CodexApp', status: 'RUNNING', isRunning: true, turnActive: true, activeTurnId: 'turn-stale-1',

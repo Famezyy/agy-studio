@@ -10,7 +10,6 @@ import {
   normalizeCardRadiusPx,
   normalizeComposerFooter,
   normalizeGlassLevel,
-  normalizeLayoutPref,
   normalizeListStyle,
   normalizeProjectGapPx,
   normalizeSurfaceAlpha,
@@ -70,7 +69,6 @@ const CUSTOM_THEME_SCALAR_KEYS = Object.freeze([
   'theme',
   'palette',
   'listStyle',
-  'layout',
   'glass',
   'glassLevel',
   'wallpaper',
@@ -100,7 +98,6 @@ export function normalizeCustomTheme(raw, idx = 0) {
     theme: th,
     palette: pal,
     listStyle: normalizeListStyle(raw.listStyle),
-    layout: normalizeLayoutPref(raw.layout),
     glass: raw.glass !== false,
     glassLevel: normalizeGlassLevel(raw.glassLevel),
     wallpaper: wp,
@@ -152,7 +149,6 @@ export function backfillCustomThemes(currentSnapshot = {}) {
       theme: snap.theme ?? snap.themePref,
       palette: snap.palette ?? snap.palettePref,
       listStyle: snap.listStyle ?? snap.sidebarGroupBy,
-      layout: snap.layout ?? snap.layoutPref,
       glass: snap.glass ?? snap.liquidGlassPref,
       glassLevel: snap.glassLevel ?? snap.liquidGlassLevel,
       wallpaper: snap.wallpaper ?? snap.wallpaperId,
@@ -268,7 +264,6 @@ export function matchCustomTheme(s = {}, list = []) {
   const th = s.themePref === 'light' || s.themePref === 'dark' ? s.themePref : 'auto';
   const pal = String(s.palettePref || 'default');
   const ls = normalizeListStyle(s.listStyle ?? s.sidebarGroupBy);
-  const ly = normalizeLayoutPref(s.layoutPref ?? s.layout);
   const gl = s.liquidGlassPref !== false;
   const gll = normalizeGlassLevel(s.liquidGlassLevel ?? s.glassLevel);
   const wp = String(s.wallpaperId || 'none');
@@ -289,7 +284,6 @@ export function matchCustomTheme(s = {}, list = []) {
       t.theme === th &&
       t.palette === pal &&
       normalizeListStyle(t.listStyle) === ls &&
-      normalizeLayoutPref(t.layout) === ly &&
       Boolean(t.glass) === gl &&
       normalizeGlassLevel(t.glassLevel) === gll &&
       t.wallpaper === wp &&

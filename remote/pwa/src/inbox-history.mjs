@@ -95,7 +95,7 @@ export function appendHistory(list, page, filter, jump) {
   }
   if (page.next) list.appendChild(btnSm('rc-history-more', '加载更早记录', () => {
     const top = list.scrollTop;
-    const parent = list.closest('.rc-inbox-backdrop')?.parentNode || list.parentNode?.parentNode;
+    const parent = list.parentNode?.parentNode;
     void page.more().then(() => {
       const next = parent?.querySelector('.rc-inbox-list');
       if (next) next.scrollTop = top;
