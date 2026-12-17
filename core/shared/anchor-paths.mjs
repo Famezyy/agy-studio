@@ -11,20 +11,6 @@ import { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';
 export { resolveExistingPrefixRealpath, isInsideDirPath, CASE_INSENSITIVE_FS, getSafeCid, readJsonSafe, redactSensitiveText, renameWithWinRetry };
 export { writeAtomicUtf8 as writeAtomicText, writeJsonAtomic as writeAtomicJson };
 
-export const CHARTER_ID_PREFIXES = Object.freeze({
-  distilledMilestone: 'dms:',
-  userMilestone: 'ms:u:',
-  fallbackMilestone: 'fb:',
-  distilledGuardrail: 'dgrd:',
-  userGuardrail: 'grd:u:',
-  autoGuardrail: 'grd:',
-  legacyInvariant: 'inv:',
-  distilledTombstone: 'dtomb:',
-  userTombstone: 'tomb:u:',
-  supersededDecision: 'sup:',
-  decision: 'dec:',
-});
-
 export const CONSENT_TTL_MS = 30 * 60 * 1000;
 export const ANCHOR_KIND_PRIORITY = Object.freeze(['veto', 'quant', 'dead_end']);
 export const COMPLETED_CHECKPOINT_STATUSES = Object.freeze(new Set(['DONE', 'COMPLETED', 'COMPLETE', 'SUCCESS', 3]));
@@ -370,9 +356,6 @@ export function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir =
     if (daemonData && typeof daemonData === 'object') {
       if (!merged.retiredParentSchedules?.toCid && daemonData.retiredParentSchedules?.toCid) {
         merged.retiredParentSchedules = daemonData.retiredParentSchedules;
-      }
-      if (merged.pendingDiscussionGate === undefined && daemonData.pendingDiscussionGate) {
-        merged.pendingDiscussionGate = daemonData.pendingDiscussionGate;
       }
     }
   }

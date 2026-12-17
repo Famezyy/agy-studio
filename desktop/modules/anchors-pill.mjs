@@ -24,7 +24,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   let handoffFeedback = { cid: '', tone: '', text: '' };
   const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
   const timers = createTimerBag(() => disposed);
-  const dismissedHandoffByCid = new Map(), dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
+  const dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
 
   const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
   const getBridge = () => desktop ?? globalThis.window?.__agyStudio;
@@ -48,7 +48,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     return !m || (m.cascadeId && m.cascadeId !== cid) ? 0 : Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
   }
 
-  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.recommended ? 1 : 0}|${s.handedOff ? 1 : 0}|${s.handoffTarget ? `${s.handoffTarget.cid}:${s.handoffTarget.title}` : ''}|${isArray(s.activeParentSchedules) ? s.activeParentSchedules.length : 0}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.feedback ? `${s.feedback.tone || ''}:${s.feedback.text || ''}` : ''}`;
+  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.feedback ? `${s.feedback.tone || ''}:${s.feedback.text || ''}` : ''}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({ isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange });
 
   const removeBar = () => { (barEl || (hasDocument() ? elementById(RULE_PROPOSAL_BAR_ID) : null))?.remove(); barEl = null; };
@@ -153,14 +153,6 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     return true;
   }
 
-  const openHandoffTarget = (targetCid) => { const c = trimText(targetCid); if (!c) return false; getBridge()?.openConversationFromProject?.(c); return true; };
-  const dismissHandoff = (cidArg = getActiveRouteCid()) => {
-    const c = trimText(cidArg);
-    if (!c) return false;
-    dismissedHandoffByCid.set(c, Math.max(Number(getCachedStatusData(c)?.compactionCount || 0), readMetricsGenForCid(c)));
-    emitChange(true); return true;
-  };
-
   async function renameConversationWithRetry(targetCid, nextTitle) {
     const cleanCid = trimText(targetCid), cleanTitle = trimText(nextTitle).slice(0, 120), bridge = getBridge();
     if (disposed || !cleanCid || !cleanTitle || !isCallable(bridge?.renameConversation)) return false;
@@ -177,11 +169,10 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     if (disposed || handoffInFlight || !cid || !rpcReady()) return false;
     if (!copyOnly && isComposerRunning()) { setHandoffFeedback(cid, 'warn', L('当前对话仍在生成中，请等待完成后再继续。', 'Wait for the active reply to finish before continuing in a new chat.')); return false; }
     const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
-    const archiveParent = !copyOnly, retireParentSchedules = !copyOnly, parentModelHint = trimText(hCtx.activeModelLabel || hCtx.activeModelId), bridge = getBridge();
+    const archiveParent = !copyOnly, parentModelHint = trimText(hCtx.activeModelLabel || hCtx.activeModelId), bridge = getBridge();
     handoffInFlight = true; emitChange();
 
     const finishSuccess = (newCid, daemonRes, baseZh, baseEn, openNew) => {
-      if (daemonRes?.lineage) patchCachedStatusData(cid, (d) => ({ ...d, handoffLineage: daemonRes.lineage, handoffReArmed: false, handoffRecommended: false }));
       const nextTitle = trimText(daemonRes?.title || daemonRes?.fallbackTitle);
       if (newCid && nextTitle) void renameConversationWithRetry(newCid, nextTitle);
       if (openNew && newCid) bridge?.openConversationFromProject?.(newCid);
@@ -195,7 +186,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     try {
       const daemonRes = await desktopRpc.anchors.handoff.create({
         cascadeId: cid, repoRoot, projectId: hCtx.projectId || '', fromTitle: hCtx.title || '', parentModelHint,
-        lang: isZhUi() ? 'zh' : 'en', userInitiated: true, nextStep: '', archiveParent, retireParentSchedules,
+        lang: isZhUi() ? 'zh' : 'en', userInitiated: true, nextStep: '', archiveParent,
         promptOnly: Boolean(copyOnly), preferRendererLaunch: Boolean(!copyOnly && isCallable(bridge?.launchMilestoneHandoffChat)),
       }, { timeoutMs: 6000 });
       if (disposed) return false;
@@ -221,35 +212,13 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     } finally { handoffInFlight = false; if (!disposed) emitChange(); }
   }
 
-  function resolveLiveHandoffTarget(cid) {
-    const cached = getCachedStatusData(cid), lineage = cached?.handoffLineage || null, chain = asList(lineage?.chain);
-    const getConvInfo = isCallable(getBridge()?.getConversationInfo) ? getBridge().getConversationInfo : null;
-    for (let i = chain.length - 1; i >= 0; i -= 1) {
-      const node = chain[i];
-      if (!node?.cid) continue;
-      const info = getConvInfo ? getConvInfo(node.cid) : null;
-      if (info?.storeReady && (!info.exists || info.archived)) continue;
-      const liveTitle = trimText(info?.title || node.title);
-      const compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
-      return {
-        target: { cid: node.cid, title: liveTitle || node.cid.slice(0, 8), ts: Number(node.ts || 0), hops: Number(node.hops || 1) },
-        reArmed: Boolean(cached?.handoffReArmed) || compactionCount > Number(lineage?.latestCompactionCountAtHandoff || 0),
-      };
-    }
-    return { target: null, reArmed: false };
-  }
-
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled(), cid = cidArg || '';
-    const base = { enabled, statusReady: false, cid, compactionCount: 0, recommended: false, handedOff: false, handoffTarget: null, activeParentSchedules: [], repoRoot: '', projectName: '', inFlight: false, feedback: null };
+    const base = { enabled, statusReady: false, cid, compactionCount: 0, repoRoot: '', projectName: '', inFlight: false, feedback: null };
     if (!enabled || !cid) return base;
     const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
-    const { target, reArmed } = resolveLiveHandoffTarget(cid), dismissedGen = dismissedHandoffByCid.get(cid);
     return {
       ...base, statusReady: Boolean(cached), compactionCount,
-      recommended: compactionCount >= 2 && (!target || reArmed) && !(dismissedGen !== undefined && compactionCount <= dismissedGen),
-      handedOff: Boolean(target && !reArmed), handoffTarget: target,
-      activeParentSchedules: asList(cached?.activeParentSchedules),
       repoRoot: cached?.repoRoot || hCtx.repoRoot || '', projectName: hCtx.projectName || '',
       inFlight: handoffInFlight, feedback: handoffFeedback.cid === cid && handoffFeedback.text ? { ...handoffFeedback } : null,
     };
@@ -285,9 +254,9 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     if (disposed) return;
     disposed = true;
     offGuidelinesUpdated(); offStudioPrefs?.();
-    handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedHandoffByCid.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
+    handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
     handoffFeedback = { cid: '', tone: '', text: '' }; timers.clearAll(); removeBar();
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, executeHandoff, triggerHandoff: executeHandoff, renameConversationWithRetry, openHandoffTarget, resolveLiveHandoffTarget, dismissHandoff };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, executeHandoff, triggerHandoff: executeHandoff, renameConversationWithRetry };
 }

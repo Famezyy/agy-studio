@@ -502,11 +502,15 @@ test('Child Poll Budget & Context Guard: soft nudge at 10, hard deny at 15/25m a
     fs.writeFileSync(tpChild, [JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 15_000, cache_read_tokens: 310_000, content: 'SECRET_TRANSCRIPT_TEXT_SHOULD_NOT_PERSIST' })].join('\n') +
     '\n', 'utf8');
     assert.deepEqual(poll(afterIdleT + 27 * 60 * 1000, 'read_file', { Path: '/tmp/out.log' }), { decision: 'allow' });
-    const ctx320 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true, transcriptPath: tpChild }, makeOpts(afterIdleT + 27 * 60 * 1000, { transcriptPath: tpChild }));
-    assert.match(ctx320.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Context 325k\]/);
+    const ctx325 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true, transcriptPath: tpChild }, makeOpts(afterIdleT + 27 * 60 * 1000, { transcriptPath: tpChild }));
+    assert.deepEqual(ctx325, {}, '325k context stays silent below 420k hard gate');
     const childBudgetFile = path.join(dirs.pluginDataDir, 'child-budgets', `${cid}.json`); assert.equal(fs.existsSync(childBudgetFile), true);
     const persistedRaw = fs.readFileSync(childBudgetFile, 'utf8'); assert.equal(persistedRaw.includes('SECRET_TRANSCRIPT_TEXT_SHOULD_NOT_PERSIST'), false);
-    assert.equal(JSON.parse(persistedRaw).ctx320kSent, true); fs.writeFileSync(path.join(dirs.pluginDataDir, 'parent_a.json'), '{}', 'utf8');
+    const parsedBudget = JSON.parse(persistedRaw);
+    assert.equal(parsedBudget.maxCtxTokens, 325_000);
+    assert.equal(parsedBudget.ctx320kSent, undefined);
+    assert.equal(parsedBudget.ctx300kSent, undefined);
+    fs.writeFileSync(path.join(dirs.pluginDataDir, 'parent_a.json'), '{}', 'utf8');
     fs.writeFileSync(path.join(dirs.pluginDataDir, 'parent_b.json'), '{}', 'utf8'); pruneDirFiles(dirs.pluginDataDir, { maxFiles: 1, pruneNow: laterT + 30 * 60 * 1000 });
     assert.equal(fs.existsSync(childBudgetFile), true, 'parent pruneDirFiles must ignore child-budgets subdirectory');
     const childBudgetsDir = path.join(dirs.pluginDataDir, 'child-budgets');
@@ -530,7 +534,7 @@ test('Child Poll Budget & Context Guard: soft nudge at 10, hard deny at 15/25m a
   } finally { dirs.cleanup(); }
 });
 
-test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_message 6144 cap, 300k->420k 3-call grace & turn soft limits', () => {
+test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_message 6144 cap, silent 300k/turns & 420k 3-call grace', () => {
   const dirs = makeTempDirs('fleet-child-relay-'); const t0 = 1_750_000_000_000; const makeOpts = (now, extra = {}) => budgetOpts(dirs, { now, ...extra });
   const parentCid = 'conv_parent_relay_0';
   const makeChildEvent = (cid, toolName, args, extra = {}) => ({ hookEventName: 'PreToolUse', conversationId: cid, parentConversationId: parentCid, isSubagent: true, toolCall: { name: toolName, args }, ...extra });
@@ -561,10 +565,7 @@ test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_messa
     const tpTwoStage = path.join(dirs.root, 'child-two-stage.jsonl');
     fs.writeFileSync(tpTwoStage, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 15_000, cache_read_tokens: 290_000 })}\n`, 'utf8');
     const stage1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0, { transcriptPath: tpTwoStage }));
-    const stage1Msg = stage1.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.match(stage1Msg, /\[MAGA Fleet · Subagent Context 305k\]/);
-    assert.match(stage1Msg, /Advisory checkpoint:.*send the normal result once/i);
-    assert.match(stage1Msg, /cannot fit before 420k/i);
+    assert.deepEqual(stage1, {}, '305k context must stay silent (no premature 300k handoff warning)');
     fs.appendFileSync(tpTwoStage, `${JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', input_tokens: 25_000, cache_read_tokens: 400_000 })}\n`, 'utf8');
     const stage2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0 + 1000, { transcriptPath: tpTwoStage }));
     const stage2Msg = stage2.injectSteps?.[0]?.systemMessage?.systemMessage || ''; assert.match(stage2Msg, /\[MAGA Fleet · Context 425k Handoff Gate\]/);
@@ -594,18 +595,16 @@ test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_messa
     fs.writeFileSync(tpRo, `${roLines.join('\n')}\n`, 'utf8');
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: roCid, isSubagent: true, transcriptPath: tpRo }, makeOpts(t0, { transcriptPath: tpRo })), {}, '24 read-only turns must stay quiet');
     fs.appendFileSync(tpRo, `${JSON.stringify({ step_index: 25, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })}\n`, 'utf8');
-    const warnRo = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: roCid, isSubagent: true, transcriptPath: tpRo }, makeOpts(t0 + 1000, { transcriptPath: tpRo }));
-    assert.match(warnRo.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Turn Budget\].*25 turns \(soft limit: 25\)/);
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(roCid, 'read_file', { Path: '/tmp/z.mjs' }), makeOpts(t0 + 2000)), { decision: 'allow' }, 'turn warning is advisory only');
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: roCid, isSubagent: true, transcriptPath: tpRo }, makeOpts(t0 + 1000, { transcriptPath: tpRo })), {}, '25 read-only turns must stay silent (turn soft warnings removed)');
+    assert.deepEqual(evaluateHookEvent(makeChildEvent(roCid, 'read_file', { Path: '/tmp/z.mjs' }), makeOpts(t0 + 2000)), { decision: 'allow' });
     const wrCid = 'conv_child_turns_wr'; const tpWr = path.join(dirs.root, 'child-turns-wr.jsonl'); const wrLines = [];
     for (let i = 1; i <= 49; i += 1) { wrLines.push(JSON.stringify({ step_index: i, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })); }
     fs.writeFileSync(tpWr, `${wrLines.join('\n')}\n`, 'utf8');
     assert.deepEqual(evaluateHookEvent(makeChildEvent(wrCid, 'edit_file', { Path: '/tmp/w.mjs' }, { stepIdx: 1 }), makeOpts(t0)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 1000, { transcriptPath: tpWr })), {}, 'writer child at 49 turns must stay below 50 limit');
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 1000, { transcriptPath: tpWr })), {}, 'writer child at 49 turns must stay quiet');
     fs.appendFileSync(tpWr, `${JSON.stringify({ step_index: 50, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })}\n`, 'utf8');
-    const warnWr = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 2000, { transcriptPath: tpWr }));
-    assert.match(warnWr.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Turn Budget\].*50 turns \(soft limit: 50\)/);
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(wrCid, 'edit_file', { Path: '/tmp/w.mjs' }, { stepIdx: 2 }), makeOpts(t0 + 3000)), { decision: 'allow' }, 'writer turn warning never hard-denies');
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 2000, { transcriptPath: tpWr })), {}, '50 writer turns must stay silent (turn soft warnings removed)');
+    assert.deepEqual(evaluateHookEvent(makeChildEvent(wrCid, 'edit_file', { Path: '/tmp/w.mjs' }, { stepIdx: 2 }), makeOpts(t0 + 3000)), { decision: 'allow' });
   } finally { dirs.cleanup(); }
 });
 
@@ -747,20 +746,13 @@ test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role tu
   assert.match(denyRunner.reason, /write bulky raw logs\/JSON to a scratch file and link the path/); const tpRunner = path.join(dirs.root, 'runner-turns.jsonl');
   fs.writeFileSync(tpRunner, Array.from({ length: 49 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +
   '\n', 'utf8');
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0)), {}, 'runner at 49 turns without edits must stay under 50 soft limit');
+  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0)), {}, 'runner at 49 turns stays silent');
   fs.appendFileSync(tpRunner, `${JSON.stringify({ step_index: 50, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })}\n`, 'utf8');
-  const runnerWarn = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0 + 1000));
-  const runnerWarnMsg = runnerWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-  assert.match(runnerWarnMsg, /50 turns \(soft limit: 50\)/);
-  assert.match(runnerWarnMsg, /Advisory checkpoint: continue if converging.*leave files clean\/compilable.*send the normal result once/i);
+  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0 + 1000)), {}, 'runner at 50 turns stays silent (soft turn warning removed)');
   const tpScout = path.join(dirs.root, 'scout-turns.jsonl');
   fs.writeFileSync(tpScout, Array.from({ length: 25 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +
   '\n', 'utf8');
-  const scoutWarn = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: scoutCid, transcriptPath: tpScout }, makeOpts(t0 + 2000));
-  const scoutWarnMsg = scoutWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-  assert.match(scoutWarnMsg, /25 turns \(soft limit: 25\)/);
-  assert.match(scoutWarnMsg, /Advisory checkpoint: continue if converging.*send the normal result once/i);
-  assert.doesNotMatch(scoutWarnMsg, /clean\/compilable/i, 'read-only scout turn warning must not instruct leaving files clean/compilable');
+  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: scoutCid, transcriptPath: tpScout }, makeOpts(t0 + 2000)), {}, 'scout at 25 turns stays silent (soft turn warning removed)');
   const dualCid = 'conv_child_dual_track';
   const dualEvent = (toolName, args, stepIdx) => ({ hookEventName: 'PreToolUse', conversationId: dualCid, isSubagent: true, stepIdx, toolCall: { name: toolName, args } }); let ts = t0;
   for (let i = 1; i <= 8; i += 1) { ts += 5000; assert.deepEqual(evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't1' }, i), makeOpts(ts)), { decision: 'allow' }); }

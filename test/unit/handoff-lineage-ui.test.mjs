@@ -1,8 +1,8 @@
 /**
- * Pure JSDOM unit tests for slim Handoff & Memory Sync UI contracts:
- * Lexical prompt injection, slim anchors-pill (handoff execution, direct handoff,
- * openHandoffTarget, dismiss), direct-click Autonomy Pill handoff/handed_off states,
- * quota-popover handoff button, and memory-sync.mjs.
+ * Pure JSDOM unit tests for slim Manual-Only Handoff & Memory Sync UI contracts:
+ * Lexical prompt injection, slim anchors-pill (manual executeHandoff, archiveParent,
+ * copyOnly fallback, compactionCount signal), quiet Autonomy Pill without proactive
+ * handoff banners, quota-popover manual handoff button, and memory/rule-proposal chips.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -69,7 +69,7 @@ test('setComposerText handles 40 KB multi-line prompt injection without truncati
   }
 });
 
-test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/handed_off, dismiss, direct handoff & async rename', async () => {
+test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=2/3 and executes direct handoff with archiveParent, rename & copy fallback', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
@@ -100,8 +100,6 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       ok: true,
       compactionCount: 0,
       handoffRecommended: false,
-      handoffReArmed: false,
-      handoffLineage: null,
       repoRoot: '/tmp/repo',
     };
 
@@ -109,18 +107,6 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       rpcCalls.push({ action, payload });
       if (action === 'anchors.status.get') return statusOverride;
       if (action === 'anchors.handoff.create') {
-        const lineage = {
-          directChildren: [{ toCid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now() }],
-          chain: [{ cid: 'conv-new-2', title: '认证重构任务 · 续', ts: Date.now(), hops: 1 }],
-          chainTip: { cid: 'conv-new-2', title: '认证重构任务 · 续' },
-          latestCompactionCountAtHandoff: statusOverride.compactionCount,
-        };
-        statusOverride = {
-          ...statusOverride,
-          handoffRecommended: false,
-          handoffReArmed: false,
-          handoffLineage: lineage,
-        };
         return {
           ok: true,
           mode: 'prompt_ready',
@@ -128,7 +114,6 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
           handoffNonce: 'nonce-abc',
           fallbackTitle: '认证重构任务 · 续',
           repoRoot: '/tmp/repo',
-          lineage,
         };
       }
       return { ok: true };
@@ -169,10 +154,10 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
     const studioPrefs = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }), subscribe: () => () => {} };
     let autonomyRt = null;
     const anchorsRt = createAnchorsPillRuntime({ studioPrefs, onStateChange: () => autonomyRt?.sync?.() });
-    autonomyRt = createAutonomyPillRuntime({ studioPrefs, handoffController: anchorsRt });
+    autonomyRt = createAutonomyPillRuntime({ studioPrefs });
 
     try {
-      // 1. Idle (G=0, not handed off) -> #agy-autonomy-pill is hidden and no menu / lineage bar exists
+      // 1. Idle (G=0) -> #agy-autonomy-pill is hidden and no menu / lineage bar exists
       anchorsRt.sync();
       await new Promise((r) => setTimeout(r, 20));
       autonomyRt.sync();
@@ -181,56 +166,55 @@ test('JSDOM lifecycle: slim anchors-pill + direct-click Autonomy Pill handoff/ha
       assert.equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
       assert.equal(dom.window.document.getElementById('agy-handoff-lineage-bar'), null);
 
-      // 2. G >= 2 -> shows direct-click handoff pill; dismiss hides for G=2, re-arms at G=3
+      // 2. G >= 2 and G >= 3 -> tracks compactionCount signal without showing proactive Autonomy Pill banner
       dom.window.__ag_last_metrics = { cascadeId: 'conv-old-1', metrics: { compactionCount: 2 } };
-      statusOverride = { ...statusOverride, compactionCount: 2, handoffRecommended: true };
+      statusOverride = { ...statusOverride, compactionCount: 2, handoffRecommended: false };
       anchorsRt.fetchStatus('conv-old-1', true);
       await new Promise((r) => setTimeout(r, 20));
       autonomyRt.sync();
-
-      const pill = dom.window.document.getElementById('agy-autonomy-pill');
-      assert.ok(pill && !pill.hidden);
-      assert.equal(pill.getAttribute('data-state'), 'handoff');
-      assert.equal(pill.querySelector('.agy-auto-dismiss')?.hidden, false);
-
-      pill.querySelector('.agy-auto-dismiss').click();
-      assert.equal(pill.hidden, true, 'dismissing handoff hides pill at G=2');
+      assert.equal(anchorsRt.getSignal('conv-old-1').compactionCount, 2);
+      assert.equal(anchorsRt.getSignal('conv-old-1').recommended, undefined);
+      const pillAtG2 = dom.window.document.getElementById('agy-autonomy-pill');
+      assert.ok(!pillAtG2 || pillAtG2.hidden === true, 'G=2 must not show proactive handoff banner');
 
       dom.window.__ag_last_metrics = { cascadeId: 'conv-old-1', metrics: { compactionCount: 3 } };
       statusOverride = { ...statusOverride, compactionCount: 3, handoffRecommended: true };
       anchorsRt.fetchStatus('conv-old-1', true);
       await new Promise((r) => setTimeout(r, 20));
       autonomyRt.sync();
-      assert.equal(pill.hidden, false, 'next compaction generation G=3 re-arms handoff pill');
-      assert.equal(pill.getAttribute('data-state'), 'handoff');
+      assert.equal(anchorsRt.getSignal('conv-old-1').compactionCount, 3);
+      const pillAtG3 = dom.window.document.getElementById('agy-autonomy-pill');
+      assert.ok(!pillAtG3 || pillAtG3.hidden === true, 'G=3 remains manual-only with no proactive dock banner');
 
-      // 3. Direct click executes handoff, records lineage, archives parent, upgrades title, and transitions to handed_off
-      pill.querySelector('.agy-auto-main').click();
+      // 3. Direct manual executeHandoff creates new chat, archives parent, upgrades title, and stays quiet in Autonomy Pill
+      const ok = await anchorsRt.executeHandoff({ cid: 'conv-old-1' });
       await new Promise((r) => setTimeout(r, 35));
-
-      assert.equal(rpcCalls.some((c) => c.action === 'anchors.handoff.create'), true);
+      assert.equal(ok, true);
+      const createCall = rpcCalls.find((c) => c.action === 'anchors.handoff.create');
+      assert.ok(createCall, 'manual executeHandoff invokes anchors.handoff.create');
+      assert.equal(createCall.payload.archiveParent, true);
+      assert.equal('retireParentSchedules' in createCall.payload, false, 'dead retireParentSchedules field removed');
       assert.deepEqual(archived, [{ cid: 'conv-old-1', flag: true }]);
       assert.equal(renamed.some((r) => r.cid === 'conv-new-2' && r.title === '认证重构任务 · 续'), true);
       assert.ok(notices.length >= 1);
+      assert.deepEqual(opened, []);
 
       autonomyRt.sync();
-      assert.equal(pill.hidden, false);
-      assert.equal(pill.getAttribute('data-state'), 'handed_off');
-      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '打开新对话');
+      const pillAfter = dom.window.document.getElementById('agy-autonomy-pill');
+      assert.ok(!pillAfter || pillAfter.hidden === true, 'no handed_off dock pill after manual handoff');
 
-      // 4. Direct click in handed_off state opens the target chat
-      pill.querySelector('.agy-auto-main').click();
-      assert.deepEqual(opened, ['conv-new-2']);
-
-      // 5. Callback `direct handoff` triggers executeHandoff for target cid
-      const createCountBefore = rpcCalls.filter((c) => c.action === 'anchors.handoff.create').length;
-      await anchorsRt.executeHandoff({ cid: 'conv-old-1' });
-      await new Promise((r) => setTimeout(r, 25));
-      assert.equal(
-        rpcCalls.filter((c) => c.action === 'anchors.handoff.create').length,
-        createCountBefore + 1,
-        'direct handoff event dispatches executeHandoff'
-      );
+      // 4. copyOnly fallback builds prompt without archiving parent
+      const copiedTexts = [];
+      Object.defineProperty(dom.window.navigator, 'clipboard', {
+        value: { writeText: async (text) => { copiedTexts.push(text); } },
+        configurable: true,
+      });
+      const archivedBeforeCopy = archived.length;
+      const copiedOk = await anchorsRt.executeHandoff({ cid: 'conv-old-1', copyOnly: true });
+      assert.equal(copiedOk, true);
+      assert.equal(copiedTexts.length, 1);
+      assert.match(copiedTexts[0], /Handoff Brief/);
+      assert.equal(archived.length, archivedBeforeCopy, 'copyOnly must not archive parent');
     } finally {
       autonomyRt.dispose();
       anchorsRt.dispose();

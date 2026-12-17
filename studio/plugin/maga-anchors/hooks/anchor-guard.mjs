@@ -1,44 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  CASE_INSENSITIVE_FS, CONSENT_TTL_MS, findFastUpwardLocks, findGitRootsNoSpawn,
+  CASE_INSENSITIVE_FS, findFastUpwardLocks, findGitRootsNoSpawn,
   getSafeCid, hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled,
-  isInsideDirPath, isReadOnlyShellInspection, isSafeBoundedRegex, loadConvAnchorState,
+  isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
   matchesShellScope, normalizeLocksSchema, normalizeRelCompare, resolveAnchorPaths,
   resolveProjectShellLocksMode, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
 import {
   appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, singleLine, transcriptStats,
 } from './lib/reanchor.mjs';
-import { CANONICAL_FILE_EDIT_TOOLS, collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
+import { collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
 
 export { evaluatePostCompactionReanchor, evaluateRuleWhyPinGuard, resolveAnchorPaths };
 export {
-  CHARTER_ID_PREFIXES, readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, sha1Short,
+  readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, sha1Short,
 } from './lib/anchor-paths.mjs';
 
 const allow = { decision: 'allow' };
-const delegated = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'schedule']);
 const cwdOf = (payload, args) => args.Cwd || args.cwd || payload.cwd || process.cwd();
 const pathsFor = opts => resolveAnchorPaths({ ...opts, studioPrefsFile: opts.studioPrefsFile || opts.prefsFile });
-
-function discussionGate(payload, paths, cid, state, stateFile, now) {
-  const gate = state.pendingDiscussionGate;
-  if (!gate?.active) return;
-  const { found, turns } = transcriptStats(cid, payload, paths);
-  if ((gate.createdAt > 0 && now - gate.createdAt > CONSENT_TTL_MS) || turns >= 2) {
-    state.pendingDiscussionGate = { ...gate, active: false, clearedAt: now };
-    try { writeAtomicJson(stateFile, state); } catch {}
-    return;
-  }
-  if (!found) return;
-  const { name, args = {} } = payload.toolCall || {};
-  if (CANONICAL_FILE_EDIT_TOOLS.has(name) || delegated.has(name) || toolIdentity(payload)?.name === 'memory_note' ||
-      (name === 'run_command' && !isReadOnlyShellInspection(args.CommandLine || args.command))) {
-    return { decision: 'deny', reason: '[AGY Studio Handoff Gate · DISCUSS_PENDING] Present the pending options and wait for explicit user confirmation. Only read-only checks are allowed.' };
-  }
-}
 
 function ask(entry, detail, fallback, label = 'Lock') {
   const source = entry.source ? ` (${String(entry.source).slice(0, 40)})` : '';
@@ -214,8 +196,6 @@ export function evaluateHookEvent(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId), now = opts.now ?? Date.now();
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
-    const denied = discussionGate(payload, paths, cid, state, stateFile, now);
-    if (denied) return denied;
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
     if (rule.decision !== 'allow') return rule;
     const locks = evaluateDeterministicLocks(payload, paths, cid, opts);

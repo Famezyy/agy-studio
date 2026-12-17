@@ -92,7 +92,7 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' }, compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
     handoff: { enabled: true, compactionCount: 3, recommended: true }
   });
-  checkFields(vmRes, { state: 'resume', visible: true, tone: 'warn', canDismiss: true, dismissTarget: 'resume', readyActionCount: 4 });
+  checkFields(vmRes, { state: 'resume', visible: true, tone: 'warn', canDismiss: true, dismissTarget: 'resume', readyActionCount: 3 });
   const vmProp = resolveAutonomyPillViewModel({
     cid: 'c1', prefs: basePrefs, isZh: false, review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
     compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 }, handoff: { enabled: true, compactionCount: 3, recommended: true }
@@ -109,9 +109,9 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
   });
   assert.equal(vmAcBlocked.state, 'idle'); assert.equal(vmAcBlocked.visible, false);
   const vmHo = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, handedOff: true, handoffTarget: { cid: 'c2', title: 'Next' } } });
-  checkFields(vmHo, { state: 'handed_off', targetCid: 'c2', label: 'Open new chat' });
+  checkFields(vmHo, { state: 'idle', visible: false });
   const vmH = resolveAutonomyPillViewModel({ cid: 'c1', prefs: basePrefs, isZh: false, handoff: { enabled: true, compactionCount: 3, recommended: true } });
-  checkFields(vmH, { state: 'handoff', label: 'Continue in new chat', tightLabel: 'G3' });
+  checkFields(vmH, { state: 'idle', visible: false });
   const vmIdle0 = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')), isZh: false });
   checkFields(vmIdle0, { state: 'idle', visible: false, profile: 'fleet', badgeText: '' });
   const vmIdleCustom = resolveAutonomyPillViewModel({ cid: 'c1', prefs: sanitizeStudioPrefs({ ...basePrefs, opusGateMode: 'off' }), isZh: true });
@@ -160,11 +160,7 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
     triggerCompact: (cid, req) => actionLog.push(['compact', cid, req.id]),
     dismissCompact: (cid, req) => { actionLog.push(['dismiss-compact', cid, req?.id || '']); compactActive = false; }
   };
-  const mockHandoff = {
-    getSignal: () => ({ enabled: true, compactionCount: 3, recommended: true, repoRoot: '/tmp/repo', projectName: 'AGY', inFlight: false, feedback: null }),
-    executeHandoff: ({ copyOnly }) => actionLog.push(['handoff', copyOnly ? 'copy' : 'launch']), dismissHandoff: cid => actionLog.push(['dismiss-handoff', cid])
-  };
-  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, reviewController: mockReview, compactController: mockCompact, handoffController: mockHandoff });
+  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, reviewController: mockReview, compactController: mockCompact });
   const footerRt = createFooterUnifiedRuntime();
   try {
     rt.mount(); rt.sync();
@@ -178,9 +174,8 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
     assert.equal(document.getElementById('agy-autonomy-menu'), null); rt.sync();
     assert.equal(pill.getAttribute('data-state'), 'review'); pill.querySelector('.agy-auto-dismiss').click();
     assert.deepEqual(actionLog[1], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
-    assert.equal(pill.getAttribute('data-state'), 'compact'); pill.querySelector('.agy-auto-dismiss').click();
-    assert.deepEqual(actionLog[2], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
-    assert.equal(pill.getAttribute('data-state'), 'handoff'); const footer = document.querySelector('.agy-composer-footer');
+    assert.equal(pill.getAttribute('data-state'), 'compact');
+    const footer = document.querySelector('.agy-composer-footer');
     const rightGroup = footer.querySelector('.right-group');
     footer.getBoundingClientRect = () => ({ width: 380, height: 60, top: 0, left: 0, right: 380, bottom: 60 });
     nativeAdd.getBoundingClientRect = () => ({ width: 28, height: 28, top: 0, left: 0, right: 28, bottom: 28 });
@@ -191,8 +186,8 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
     };
     footerRt.sync();
     assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
-    pill.querySelector('.agy-auto-main').click(); assert.deepEqual(actionLog[3], ['handoff', 'launch']);
-    pill.querySelector('.agy-auto-dismiss').click(); assert.deepEqual(actionLog[4], ['dismiss-handoff', 'conv-auto-ui-1']);
+    pill.querySelector('.agy-auto-main').click(); assert.deepEqual(actionLog[2], ['compact', 'conv-auto-ui-1', 'ac-9']);
+    pill.querySelector('.agy-auto-dismiss').click(); assert.deepEqual(actionLog[3], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
     assert.equal(pill.hidden, true, 'idle state hides pill completely');
     assert.equal(pill.getAttribute('data-state'), 'idle');
   } finally { footerRt.dispose(); rt.dispose(); studioPrefs.dispose(); }
@@ -352,17 +347,17 @@ test('Autonomy pill & Settings L1 render distinct Pure-DOM SVG icons', async t =
     </body></html>`, { url: 'http://127.0.0.1/c/conv-profile-icons' });
   setupDom(t, dom);
   const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
-  let resumeOn = false; let handoffOn = false;
+  let resumeOn = false; let compactOn = false;
   const rt = createAutonomyPillRuntime({
     studioPrefs, resumeController: { getSignal: () => ({ available: resumeOn, cid: 'conv-profile-icons' }) },
-    handoffController: { getSignal: () => ({ enabled: true, compactionCount: handoffOn ? 3 : 0, recommended: handoffOn }) }
+    compactController: { getSignal: () => compactOn ? { available: true, request: { id: 'ac-ico', ctxPct: 60 }, ctxPct: 60 } : { available: false } }
   });
   try {
     rt.sync(); assert.equal(document.getElementById(AUTONOMY_PILL_ID), null); resumeOn = true; rt.sync();
     const pill = document.getElementById(AUTONOMY_PILL_ID); assert.ok(pill && !pill.hidden);
     assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'resume'); resumeOn = false;
-    handoffOn = true; rt.sync();
-    assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'handoff');
+    compactOn = true; rt.sync();
+    assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'compact');
     const l1Host = document.createElement('div');
     l1Host.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: zh => zh }));
     assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
@@ -487,7 +482,7 @@ test('verify-land signal stays headless in topbar/wt-menu and is NOT duplicated 
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & direct launch enabled', async t => {
+test('Standing crons & one-shot timer waits stay quiet for alerts while keeping compact pill available and hiding during active generation', async t => {
   const cid = 'conv-timer-handoff-1';
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="zh-CN"><body> <div id="root"><div id="sb-host"></div></div> <div data-testid="conversation-view">
     <div data-testid="idle-status-text">Waiting for timer</div> </div> <div id="antigravity.agentSidePanelInputBox"> <div class="agy-composer-footer">
@@ -504,17 +499,17 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
   assert.equal(isConversationBusy(cid), false); assert.equal(isHandoffBusy(cid), false);
   summaryMap[cid].notFullyIdle = true; idleVisible = true; assert.equal(isConversationBusy(cid), true);
   assert.equal(isHandoffBusy(cid), false);
-  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') }); let launchCalls = 0;
-  const mockHandoff = { getSignal: () => ({ enabled: true, cid, compactionCount: 4, recommended: true, handedOff: false, inFlight: false }), executeHandoff: () => { launchCalls += 1; } };
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') }); let compactCalls = 0;
+  const mockCompact = { getSignal: () => ({ available: true, request: { id: 'ac-timer-1', ctxPct: 68 }, ctxPct: 68 }), triggerCompact: () => { compactCalls += 1; return true; } };
   const mockResume = { getSignal: () => ({ available: true, cid, lastIdx: 3, reason: 'canceled', reasonText: 'stop' }) };
-  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, handoffController: mockHandoff });
+  const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, compactController: mockCompact });
   try {
     rt.sync(); const pill = document.getElementById(AUTONOMY_PILL_ID); assert.ok(pill && !pill.hidden);
-    assert.equal(pill.getAttribute('data-state'), 'handoff', 'handoff pill remains visible during timer wait');
-    assert.equal(pill.querySelector('.agy-auto-tight')?.textContent, 'G4'); pill.querySelector('.agy-auto-main').click();
-    assert.equal(launchCalls, 1, 'direct click launches handoff during timer wait'); summaryMap[cid].status = 2;
+    assert.equal(pill.getAttribute('data-state'), 'compact', 'compact pill remains visible during timer wait while resume alert stays quiet');
+    pill.querySelector('.agy-auto-main').click();
+    assert.equal(compactCalls, 1, 'direct click triggers compact during timer wait'); summaryMap[cid].status = 2;
     cancelVisible = true; assert.equal(isHandoffBusy(cid), true); rt.sync();
-    assert.equal(pill.hidden, true, 'handoff pill hides while actively generating');
+    assert.equal(pill.hidden, true, 'compact pill hides while actively generating');
     assert.equal(pill.getAttribute('data-state'), 'idle');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });

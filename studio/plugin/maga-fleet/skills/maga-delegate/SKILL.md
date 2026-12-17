@@ -67,11 +67,10 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
   - Writer roles (`worker`, `runner`) write bulky logs or raw JSON to scratch and pass only the path + concise summary.
   - Do not repeat a successfully sent `send_message` receipt in the final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.
 
-## 5. Two-Stage Relay Handoff, Reuse Cap & Lifecycle Hygiene
+## 5. Hard Context Gate, Reuse Cap & Lifecycle Hygiene
 
-1. **Two-Stage Context & Turn Thresholds**:
-   - **Soft checkpoint (advisory)**: at `300k` context (or `25` read-only / `50` writer turns), avoid expanding scope and finish the assignment normally if feasible within remaining context; prepare `HANDOFF_NEEDED` only if unfinished work cannot complete before `420k`.
-   - **Hard handoff**: at `420k` context, a 3-call grace window opens before mutating tools are denied while reads and `send_message` remain open.
+1. **Hard Context Handoff Gate (`420k`)**:
+   - At `420k` context, a 3-call grace window opens to leave files clean/compilable before mutating tools are denied while reads and `send_message` remain open; reserve `HANDOFF_NEEDED` strictly for unfinished work that hits this `420k` hard gate.
 2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child cannot finish before the `420k` hard handoff gate, it returns via `send_message` (`<= 3500` target / `<= 6144` hard cap) with:
    - `Status`: `HANDOFF_NEEDED` (or `PARTIAL` / `BLOCKED`; never combine two failing runs into a stitched `PASS`).
    - `Completed & Verified + paths`: verified outputs, `file:line` changes, and scratch log/JSON paths.
@@ -80,9 +79,8 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
    - `Next Concrete Step`: exact command, edit, or check to execute next.
 3. **Reuse Cap & Fresh Relay Child**: NEVER `send_message` a new work phase to a child with `>= 2` wakeups AND (`>= 220k` context or `HANDOFF_NEEDED`). Instead, spawn a fresh `0k`-context Relay child seeded with the 5-field handoff (max `<= 2` automatic relays before checking in with the user), or take over `>5m` waits in the parent via a native `schedule` timer.
 4. **Fatal Child Cleanup Hygiene**: On confirmed fatal child failure, reconcile modified files, remote jobs, and file ownership before spawning a replacement, and `kill` the failed child so no zombie persists.
-5. **Pre-Compact Receipt Index**: Only in a pre-compact handoff turn (never in normal or final user delivery reports), include a compact **Subagent Receipt Index** (child ID, worktree/base rev, conclusion, key `file:line`, verified check, unresolved issue) so post-compact turns re-read source files only when stale, the worktree differs, or an AC requires independent verification.
-6. **Final-Report Translation**: Translate child receipts into plain user-visible outcomes before reporting to the user; child IDs, wave/slice labels, and `file:line` diffs go only in a brief closing provenance block.
-7. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
+5. **Final-Report Translation**: Translate child receipts into plain user-visible outcomes before reporting to the user; child IDs, wave/slice labels, and `file:line` diffs go only in a brief closing provenance block.
+6. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
 
 ## 6. Escalation Handoff
 

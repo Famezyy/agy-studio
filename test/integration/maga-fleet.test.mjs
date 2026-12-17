@@ -117,12 +117,30 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   doesNotMatch(delegateSkill, /\bverifier\b/i); doesNotMatch(delegateSkill, /pass an explicit Gemini model/i);
   for (const pattern of [/Orchestrator Two-Phase Fleet Split/i, /Step-0 Selection/i, /Orchestrator Planner Review/i, /Two-Mode Worker Contract/i,
     /Anchor-Rich Worker Briefs/i, /Compact Context Pack/i, /Shared-Wave Receipt Reuse/i, /Already Verified \(Do Not Re-Read\)/i,
-    /Soft checkpoint \(advisory\)/i, /Fatal Child Cleanup Hygiene/i, /Pre-Compact Receipt Index/i, /Final-Report Translation/i]) match(delegateSkill, pattern);
+    /Hard Context Handoff Gate \(`420k`\)/i, /Fatal Child Cleanup Hygiene/i, /Final-Report Translation/i]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
-  for (const pattern of [/Subagent Receipt Index/i, /never in normal or final user delivery reports/i]) match(autoCompactRule, pattern);
-  for (const pattern of [/Subagent Receipt Index/i, /in this handoff response/i, /never in normal or final user delivery reports/i]) match(autoCompactSkill,
-    pattern);
+  match(autoCompactRule, /Do not write a separate summary before compaction/i);
+  match(autoCompactRule, /gemini-4-neon-xhigh/);
+  match(autoCompactRule, /NEVER `"model": "pro"`/);
+  match(autoCompactRule, /claude-opus-\*/);
+  doesNotMatch(autoCompactRule, /load the `auto-compact` skill/i);
+  match(autoCompactSkill, /do not write a separate pre-compact summary/i);
+  const shippedPromptAndHookFiles = [
+    join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'),
+    join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'),
+    join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'hooks', 'compact-check.mjs'),
+    join(REPO, 'studio', 'plugin', 'maga-fleet', 'skills', 'maga-delegate', 'SKILL.md'),
+    join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'runner.md'),
+    join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'worker.md'),
+    join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', 'child-budget.mjs'),
+  ];
+  for (const filePath of shippedPromptAndHookFiles) {
+    const body = fs.readFileSync(filePath, 'utf8');
+    for (const banned of [/Subagent Receipt Index/i, /persist progress\/handoff summary/i, /Pre-Compact Handoff/i, /Subagent Context .*300k/i]) {
+      doesNotMatch(body, banned, `${path.relative(REPO, filePath)} must not reintroduce ${banned}`);
+    }
+  }
   const rulesPath = join(REPO, 'studio', 'plugin', 'maga-fleet', 'rules', 'AGENTS.md'), rulesStat = fs.statSync(rulesPath);
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
   ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
@@ -525,8 +543,11 @@ test('Rung-1 escalation, child context budget, PostToolUse step dedup and timeou
     appendMutex({ step_index: 20, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 12000, cache_read_tokens: 320000, tool_calls: [{ name: 'read_file',
       args: { Path: '/repo/big.log' } }] });
     appendMutex({ step_index: 21, type: 'GENERIC', status: 'DONE', content: 'ok' });
-    const child320 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts);
-    match(child320.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Context 332k\]/);
+    const child332 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts);
+    deepEqual(child332, {}, '332k child context stays silent below 420k hard gate');
+    appendMutex({ step_index: 22, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 25000, cache_read_tokens: 400000 });
+    const child425 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts);
+    match(child425.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 425k Handoff Gate\]/);
     deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts), {});
     const tpDedup = join(dirs.root, 'dedup-transcript.jsonl');
     fs.writeFileSync(tpDedup, [JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: {

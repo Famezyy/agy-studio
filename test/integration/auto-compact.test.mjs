@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import assert, { deepEqual, equal, match } from 'node:assert/strict';
+import assert, { deepEqual, doesNotMatch, equal, match } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path, { join } from 'node:path';
@@ -866,7 +866,10 @@ test('PreInvocation high-water soft brake fires once per checkpoint epoch, stays
     ...opts, ctxSnapshot: { isChild: false, alreadyCompacted: false, ctx: 420000, limit: 500000, ctxPct: 84, checkpointCount: 1 },
   });
   equal(first.injectSteps?.length, 1);
-  match(first.injectSteps[0].systemMessage.systemMessage, /Auto-Compact Soft Brake/);
+  const brakeMsg = first.injectSteps[0].systemMessage.systemMessage;
+  match(brakeMsg, /Auto-Compact Soft Brake/);
+  match(brakeMsg, /Do not write a handoff summary/i);
+  doesNotMatch(brakeMsg, /persist progress\/handoff summary/i);
   equal(fs.existsSync(join(requestsDir, 'conv_brake_1.json')), false);
 
   // Same checkpoint epoch -> deduped (silent).

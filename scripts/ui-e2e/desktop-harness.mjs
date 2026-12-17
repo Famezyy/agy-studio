@@ -265,11 +265,10 @@ function buildProfileFixture({
         ];
   const anchorsStatus =
     profile === 'empty'
-      ? { ok: true, compactionCount: 0, repoRoot: '', handoffLineage: { ancestors: [], chain: [] }, pendingProposals: [], recentMemoryNote: null }
+      ? { ok: true, compactionCount: 0, repoRoot: '', pendingProposals: [], recentMemoryNote: null }
       : {
           ok: true, compactionCount: profile === 'stress' ? 4 : 2, repoRoot: primaryDir, activeWorktreeRoot: primaryWt,
-          handoffLineage: { ancestors, chain: [], latestCompactionCountAtHandoff: 0 }, pendingProposals,
-          recentMemoryNote: memoryNote ? recentNotes[0] : null,
+          pendingProposals, recentMemoryNote: memoryNote ? recentNotes[0] : null,
         };
   const guidelinesData =
     profile === 'empty'

@@ -35,7 +35,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for on-demand `#agy-autonomy-pill`.
- * Priority: reviewing > resume > boost > review > compact > handed_off > handoff > idle (hidden).
+ * Priority: reviewing > resume > boost > review > compact > idle (hidden).
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -50,17 +50,8 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
   const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
-  const anchorsAllowed =
-    (input.prefs?.anchorsMode || 'semi') !== 'off' && Boolean(input.handoff && input.handoff.enabled !== false);
-  const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
-  const handoffTargetCid = asText(input.handoff?.handoffTarget?.cid);
-  const handoffTargetTitle = asText(input.handoff?.handoffTarget?.title);
-  const handedOff = Boolean(cid && anchorsAllowed && input.handoff?.handedOff && handoffTargetCid);
-  const handoffRec = Boolean(
-    !isHandoffBlocked && cid && anchorsAllowed && input.handoff?.recommended && !input.handoff?.dismissed && !handedOff
-  );
   const readyActionCount =
-    (resumeAvail ? 1 : 0) + (reviewProp ? 1 : 0) + (compactAvail ? 1 : 0) + (handedOff ? 1 : 0) + (handoffRec ? 1 : 0);
+    (resumeAvail ? 1 : 0) + (reviewProp ? 1 : 0) + (compactAvail ? 1 : 0);
   const configuredReviewerModel = input.prefs?.opusGateModel || input.review?.configuredModel || input.review?.defaultModel || '';
   const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
   const base = {
@@ -139,29 +130,6 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
-  if (handedOff) {
-    const tgtName = handoffTargetTitle || handoffTargetCid.slice(0, 8);
-    return {
-      ...base,
-      state: 'handed_off', tone: 'lineage', icon: '↪', iconKind: 'handed_off',
-      label: tr('打开新对话', 'Open new chat'), tightLabel: tr('新对话', 'New chat'),
-      tip: tr(`本对话已在「${tgtName}」中继续，点击打开`, `Continued in "${tgtName}" — click to open`),
-      targetCid: handoffTargetCid,
-    };
-  }
-
-  if (handoffRec) {
-    return {
-      ...base,
-      state: 'handoff', tone: 'warn', icon: '⚓', iconKind: 'handoff', label: tr('在新对话继续', 'Continue in new chat'),
-      tightLabel: handoffGen > 0 ? `G${handoffGen}` : tr('新对话', 'New chat'),
-      tip: tr(
-        `当前对话已压缩 ${handoffGen} 次，点击总结上下文并在新对话继续`,
-        `Compacted ${handoffGen} times — click to summarize and continue in a new chat`
-      ),
-      canDismiss: true, dismissTarget: 'handoff', dismissPayload: handoffGen,
-    };
-  }
   return {
     ...base, visible: false, state: 'idle', tone: 'neutral', icon: '', iconKind: profile, label: '', tightLabel: '',
     tip: '', readyActionCount: 0,

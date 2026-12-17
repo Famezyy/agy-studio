@@ -19,12 +19,8 @@ export const MAX_CHILD_POLLS_SOFT = 10;
 export const MAX_CHILD_POLLS_HARD = 15;
 export const MAX_CHILD_POLL_EPISODE_MS = 25 * 60 * 1000;
 export const CHILD_POLL_IDLE_GAP_MS = 10 * 60 * 1000;
-export const CHILD_CTX_SOFT_TOKENS = 300_000;
 export const CHILD_CTX_HARD_TOKENS = 420_000;
 export const CHILD_GRACE_CALLS = 3;
-export const CHILD_TURNS_SOFT_READONLY = 25;
-export const CHILD_TURNS_SOFT_WRITER = 50;
-export const CHILD_CTX_320K_TOKENS = 320_000;
 
 function getPromptContextTokens(row) {
   if (!row || typeof row !== 'object') return 0;
@@ -83,7 +79,6 @@ export function normalizeChildBudgetState(raw) {
     src.lastPollStepIdx !== undefined && src.lastPollStepIdx !== null &&
     Number.isFinite(Number(src.lastPollStepIdx)) &&
     Number(src.lastPollStepIdx) >= 0;
-  const ctx300kSent = Boolean(src.ctx300kSent || src.ctx320kSent);
   const recentKeys = Array.isArray(src.recentKeys)
     ? src.recentKeys.filter((k) => typeof k === 'string' && k.length > 0 && k.length <= 96).slice(-MAX_RECENT_DEDUP_KEYS)
     : [];
@@ -97,7 +92,6 @@ export function normalizeChildBudgetState(raw) {
     hasEdited: Boolean(src.hasEdited),
     toolCallCount: Number.isFinite(rawToolCalls) && rawToolCalls >= 0 ? Math.floor(rawToolCalls) : 0,
     maxCtxTokens: Number.isFinite(rawMaxCtx) && rawMaxCtx >= 0 ? Math.floor(rawMaxCtx) : 0,
-    ctx300kSent, ctx320kSent: ctx300kSent, turnWarnSent: Boolean(src.turnWarnSent),
     handoffWarnSent: Boolean(src.handoffWarnSent), handoffGraceRemaining,
     handoffForced: Boolean(src.handoffForced || handoffGraceRemaining === 0),
     lastWakeupStepIdx: hasWakeupNum ? Math.floor(Number(src.lastWakeupStepIdx)) : -1,
@@ -245,7 +239,7 @@ function buildPollBudgetDeny() {
 }
 
 /**
- * Evaluate and persist per-child polling episode budget, two-stage context/turn limits, and 420k handoff gate.
+ * Evaluate and persist per-child polling episode budget and the 420k hard context handoff gate.
  * Never denies `send_message`, `read_file`, `update_focus`, or `update_steps`.
  */
 export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
@@ -290,8 +284,6 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
           !state.handoffForced
         ) {
           state.handoffGraceRemaining = CHILD_GRACE_CALLS;
-          state.ctx300kSent = true;
-          state.ctx320kSent = true;
           stateDirty = true;
         }
 
@@ -360,8 +352,6 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
         ) {
           if (state.handoffGraceRemaining < 0 && !state.handoffForced) state.handoffGraceRemaining = CHILD_GRACE_CALLS;
           state.handoffWarnSent = true;
-          state.ctx300kSent = true;
-          state.ctx320kSent = true;
           recordDedupKey(state, dedupKey);
           persistChildState(budgetsDir, stateFile, state, now);
           const warnTokens = Math.max(telemetry.latestTokens, state.maxCtxTokens, CHILD_CTX_HARD_TOKENS);
@@ -377,41 +367,6 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
           return injectSystemMsg(
             `[MAGA Fleet · Subagent Poll Budget] This subagent has polled ${state.consecutivePollCount} times consecutively (${state.pollCount}/${MAX_CHILD_POLLS_HARD} in this episode; limit: 15 polls or 25m). ` +
               'Stop polling; end this turn to wait for background completion or return the log path and check command to the parent session.'
-          );
-        }
-
-        if (telemetry.latestTokens >= CHILD_CTX_SOFT_TOKENS && !state.ctx300kSent) {
-          state.ctx300kSent = true;
-          state.ctx320kSent = true;
-          recordDedupKey(state, dedupKey);
-          persistChildState(budgetsDir, stateFile, state, now);
-          const k = Math.round(telemetry.latestTokens / 1000);
-          return injectSystemMsg(
-            `[MAGA Fleet · Subagent Context ${k}k] Subagent context reached ${k}k (>=300k). ` +
-              'Advisory checkpoint: finish the assignment if feasible within the remaining context; avoid expanding scope and prefer ranged reads. ' +
-              'If unfinished work cannot fit before 420k, return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.'
-          );
-        }
-
-        const childRole = String(ctx.childTypeName || '').trim().toLowerCase();
-        const isReadOnlyRole = childRole === 'scout';
-        const turnLimit =
-          childRole === 'runner' || childRole === 'worker'
-            ? CHILD_TURNS_SOFT_WRITER
-            : isReadOnlyRole
-              ? CHILD_TURNS_SOFT_READONLY
-              : state.hasEdited ? CHILD_TURNS_SOFT_WRITER : CHILD_TURNS_SOFT_READONLY;
-        const turns = telemetry.plannerTurns > 0 ? telemetry.plannerTurns : state.toolCallCount;
-        if (!state.turnWarnSent && turns >= turnLimit) {
-          state.turnWarnSent = true;
-          recordDedupKey(state, dedupKey);
-          persistChildState(budgetsDir, stateFile, state, now);
-          const handoffTail = isReadOnlyRole
-            ? 'If unfinished work cannot fit before 420k, return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.'
-            : 'If unfinished work cannot fit before 420k, leave files clean/compilable and return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.';
-          return injectSystemMsg(
-            `[MAGA Fleet · Subagent Turn Budget] Subagent reached ${turns} turns (soft limit: ${turnLimit}). ` +
-              `Advisory checkpoint: continue if converging; avoid expanding scope. ${handoffTail}`
           );
         }
 

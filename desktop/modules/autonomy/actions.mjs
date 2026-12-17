@@ -6,17 +6,10 @@ import { getActiveRouteCid, hasDocument, isCallable, lowerText } from '../../cor
 import { normalizeConcreteReviewerModel, normalizeReviewerModel } from '../opus-gate-pill.mjs';
 
 export function createAutonomyActions({
-  resumeController, reviewController, compactController, handoffController, onPillVisualChange, isDisposed,
+  resumeController, reviewController, compactController, onPillVisualChange, isDisposed,
   collectSignals, getLastViewModel, syncPill,
 } = {}) {
-  const dismissedHandoffByCid = new Map();
-
   function notifyFailure(msg) { if (!msg) return; try { window?.__agyStudio?.showProjectsFloatingNotice?.(msg); } catch {} }
-
-  function isHandoffDismissed(cid, compactionCount = 0) {
-    if (!cid || !dismissedHandoffByCid.has(cid)) return false;
-    return Number(compactionCount || 0) <= Number(dismissedHandoffByCid.get(cid) || 0);
-  }
 
   function openSettingsDrawer() {
     if (isCallable(window?.__agyStudio?.settings?.openDrawer)) { window.__agyStudio?.settings.openDrawer(); return true; }
@@ -60,14 +53,6 @@ export function createAutonomyActions({
           if (ok === false) notifyFailure(tr('执行压缩失败，请确认输入框为空且对话空闲', 'Failed to run /compact'));
         });
         return true;
-      case 'handed_off': {
-        const targetCid = vm.targetCid || snap?.handoff?.handoffTarget?.cid || '';
-        return targetCid ? Boolean(handoffController?.openHandoffTarget?.(targetCid)) : false;
-      }
-      case 'handoff':
-        if (snap?.handoff?.inFlight) return false;
-        void handoffController?.executeHandoff?.({ cid, copyOnly: false });
-        return true;
       default:
         return false;
     }
@@ -81,16 +66,13 @@ export function createAutonomyActions({
     if (!cid) return false;
     if (vm.dismissTarget === 'resume') { resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null); } else if (vm.dismissTarget === 'review') { reviewController?.dismissProposal?.(cid, vm.dismissPayload || null); } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
-    } else if (vm.dismissTarget === 'handoff') {
-      dismissedHandoffByCid.set(cid, Number(vm.dismissPayload || 0));
-      handoffController?.dismissHandoff?.(cid);
     } else { return false; }
     const pillChanged = syncPill?.();
     if (pillChanged) onPillVisualChange?.();
     return true;
   }
 
-  function dispose() { dismissedHandoffByCid.clear(); }
+  function dispose() {}
 
-  return { handleDirectPillClick, handleDismissClick, openSettingsDrawer, isHandoffDismissed, dispose };
+  return { handleDirectPillClick, handleDismissClick, openSettingsDrawer, dispose };
 }

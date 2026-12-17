@@ -31,9 +31,8 @@ When running with Antigravity's Orchestrator mode (pair a flagship Planner such 
 
 To prevent subagents from burning runaway context or returning bloated logs, deterministic guardrails govern child budgets and parent fan-out:
 
-- **Two-Stage Child Context Gate**:
-  1. **Soft wrap-up at `300k` tokens**: advisory checkpoint to wrap up the current atomic step and return a structured receipt if feasible.
-  2. **Hard handoff at `420k` tokens**: opens a 3-call grace window to leave files clean and compilable, then blocks further writes and requires a compact 5-field `HANDOFF_NEEDED` receipt via `send_message`.
+- **Hard Child Context Handoff Gate (`420k`)**:
+  - Opens a 3-call grace window at `420k` tokens to leave files clean and compilable, then blocks further writes and requires a compact 5-field `HANDOFF_NEEDED` receipt via `send_message`.
 - **Parent & Receipt Hygiene**:
   - Enforces `max_depth = 1`, targets `<= 3,500`-char receipts (`6,144`-char hard cap; writers write bulky logs to scratch and pass only path + summary while `scout` stays strictly read-only), and blocks non-daemon subagent shell `sleep` loops above `120s`.
   - Prevents repeatedly waking an exhausted or `HANDOFF_NEEDED` child, guiding the parent to spawn a fresh child with the handoff brief instead.

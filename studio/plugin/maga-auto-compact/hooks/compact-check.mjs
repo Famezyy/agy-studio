@@ -149,7 +149,7 @@ function loadPrefs(prefsFile) {
 
 function defaultConvState() {
   return {
-    lastRequestedGenIdx: 0, lastRequestedAt: 0, autoCount: 0, pendingModelRequest: null,
+    autoCount: 0, pendingModelRequest: null,
     eosLeakPoisonedCpCount: -1, highWaterAdvisedCpCount: -1,
   };
 }
@@ -320,7 +320,8 @@ function evaluatePreInvocationBrake(payload, opts) {
       systemMessage: {
         systemMessage:
           `[AGY Studio · Auto-Compact Soft Brake] Context reached ${ctxLabel} (high-water threshold). ` +
-          'Finish the current atomic step, persist progress/handoff summary, and end this turn without more tool calls so Auto-Compact can run cleanly at the quiet boundary.',
+          'Finish the current atomic step and end this turn without more tool calls so Auto-Compact can run cleanly at the quiet boundary. ' +
+          'Do not write a handoff summary or repeat progress; /compact summarizes the transcript.',
       },
     }],
   };
@@ -485,7 +486,6 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       writeAtomicJson(reqFile, reqObj);
       pruneDirFiles(requestsDir, { maxFiles: MAX_DIR_FILES, pruneNow: now });
 
-      conv.lastRequestedGenIdx = lastGenIdx;
       if (conv.pendingModelRequest) conv.pendingModelRequest = null;
       persistConvState(convFile, conv, pluginDataDir, now);
       return {};

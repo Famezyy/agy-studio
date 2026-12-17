@@ -93,7 +93,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier) {
   const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs, motionThemes, resumeController: resumeBanner, reviewController: opusGatePill,
-    compactController: autoCompact, handoffController: anchorsPill,
+    compactController: autoCompact,
     onPillVisualChange: () => kernel.markDirty('composer', false),
   });
   const scrollbarClamp = createScrollbarClampRuntime(), appearance = createAppearanceRuntime({ studioPrefs });

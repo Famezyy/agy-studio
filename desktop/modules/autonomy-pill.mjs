@@ -1,7 +1,7 @@
 /**
  * On-Demand Row-1 Autonomy Status Capsule (`#agy-autonomy-pill`):
  * - Single-observer MagaKernel citizen (zero standalone MutationObserver, zero idle footprint).
- * - Consolidates Reviewing, Resume, Boost, Review, Compact, and Continue-in-New-Chat into ONE
+ * - Consolidates Reviewing, Resume, Boost, Review, and Compact into ONE
  *   direct-action Row-1 `<div>` capsule (`OWN_ROW1_PILL_IDS`) that hides completely when idle.
  */
 import { getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
@@ -23,14 +23,14 @@ export {
 };
 
 export function createAutonomyPillRuntime({
-  studioPrefs, motionThemes, resumeController, reviewController, compactController, handoffController,
+  studioPrefs, motionThemes, resumeController, reviewController, compactController,
   onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
   let disposed = false, prevCid = '', lastViewModel = null;
   const fxCtl = createAutonomyFxController({ studioPrefs, motionThemes, isDisposed: () => disposed });
   const actions = createAutonomyActions({
-    resumeController, reviewController, compactController, handoffController, onPillVisualChange,
+    resumeController, reviewController, compactController, onPillVisualChange,
     isDisposed: () => disposed, collectSignals, getLastViewModel: () => lastViewModel, syncPill: () => sync(),
   });
 
@@ -44,21 +44,16 @@ export function createAutonomyPillRuntime({
     const resume = resumeController?.getSignal?.(cid) || null;
     const review = reviewController?.getSignal?.(cid) || null;
     const compact = compactController?.getSignal?.(cid) || null;
-    const rawHandoff = handoffController?.getSignal?.(cid) || null;
-    const handoff =
-      rawHandoff && actions.isHandoffDismissed(cid, rawHandoff.compactionCount)
-        ? { ...rawHandoff, dismissed: true, recommended: false }
-        : rawHandoff;
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
     const handoffBusy =
       isHandoffBusyArg !== undefined ? Boolean(isHandoffBusyArg || isRunning) : isHandoffBusy(cid, { isRunning });
     const vm = resolveAutonomyPillViewModel({
-      cid, prefs, profileState, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy, resume, review, compact, handoff,
+      cid, prefs, profileState, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy, resume, review, compact,
     });
     return {
-      cid, prefs, profileState, resume, review, compact, handoff, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy,
+      cid, prefs, profileState, resume, review, compact, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy,
       vm,
     };
   }
