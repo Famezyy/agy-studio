@@ -23,7 +23,12 @@ import {
   reclaimOrphanGateway, reconcileGatewayProcess, stopGatewayChildGracefully,
   stopGatewayChildSync
 } from './remote/gateway-supervisor.mjs';
-import { REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES, projectSidebarPatch } from '../../remote/shared/protocol.mjs';
+import {
+  AUTOMATION_TASK_ID_RE, MAX_AUTOMATION_PREVIEW_BYTES, MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
+  MCP_JOB_WRITES, REMOTE_WRITE_ACTIONS, formatAutomationPreviewPayload,
+  isAutomationPriorityStopMethod, projectSidebarPatch,
+} from '../../remote/shared/protocol.mjs';
+import { getDefaultAutomationBroker } from './services/automation/index.mjs';
 import { handleCodexMcpJobsInterrupt, handleCodexMcpJobsList, handleCodexMcpJobsSteer } from './services/codex-mcp-jobs.mjs';
 import { createConversationHandlers, requireCascadeId } from './remote/conversation-handlers.mjs';
 import {
@@ -414,6 +419,64 @@ async function handleProjectCreate(params = {}) {
   return res;
 }
 
+function resolveAutomationBroker() {
+  const getter = bridgeState?.getAutomationBroker || getDefaultAutomationBroker;
+  try { return typeof getter === 'function' ? getter() : null; } catch { return null; }
+}
+
+function releaseClientPreviewSubs(client) {
+  const entry = bridgeState?.previewSubs?.get(client);
+  if (!entry) return;
+  const broker = resolveAutomationBroker();
+  for (const id of entry.subs.values()) { try { broker?.unsubscribePreview?.(id); } catch {} }
+  entry.subs.clear();
+  bridgeState.previewSubs.delete(client);
+}
+
+function handleAutomationPreview(subscribe, params, client) {
+  if (!bridgeState) throw rpcError('bridge_not_initialized');
+  const rawTaskId = typeof params?.taskId === 'string' ? params.taskId.trim() : '';
+  if (rawTaskId && !AUTOMATION_TASK_ID_RE.test(rawTaskId)) throw rpcError('invalid_task_id');
+  const taskId = rawTaskId || null, broker = resolveAutomationBroker();
+  if (!subscribe) {
+    const entry = bridgeState.previewSubs.get(client);
+    if (entry) {
+      for (const key of rawTaskId ? [rawTaskId] : Array.from(entry.subs.keys())) {
+        const subId = entry.subs.get(key);
+        if (subId) { entry.subs.delete(key); try { broker?.unsubscribePreview?.(subId); } catch {} }
+      }
+    }
+    return { ok: true, subscribed: false, taskId };
+  }
+  const rawFps = params?.maxFps == null ? 1 : Number(params.maxFps);
+  const maxFps = Math.min(MAX_AUTOMATION_PREVIEW_REMOTE_FPS, Math.max(1, Number.isFinite(rawFps) ? rawFps : 1));
+  let entry = bridgeState.previewSubs.get(client);
+  if (!entry) { entry = { clientId: ++bridgeState.previewClientSeq, subs: new Map() }; bridgeState.previewSubs.set(client, entry); }
+  const subKey = taskId || '*', subId = `remote:${bridgeState.bridgeId}:${entry.clientId}:${subKey}`;
+  broker?.subscribePreview?.(subId, {
+    taskId, scope: 'remote', maxFps,
+    onFrame(frame) {
+      if (!bridgeState || client.destroyed || !client.writable) { try { broker.unsubscribePreview?.(subId); } catch {} return; }
+      const formatted = formatAutomationPreviewPayload(frame);
+      if (!formatted || (!formatted.isBlackout && client.writableLength > MAX_AUTOMATION_PREVIEW_BYTES * 2)) return;
+      try { client.write(`${JSON.stringify({ event: 'automation_preview', payload: formatted.payload })}\n`); } catch {}
+    },
+  });
+  entry.subs.set(subKey, subId);
+  return { ok: true, subscribed: true, taskId, maxFps };
+}
+
+async function handleAutomationStop(all, params) {
+  const taskId = all ? '' : (typeof params?.taskId === 'string' ? params.taskId.trim() : '');
+  if (!all && !AUTOMATION_TASK_ID_RE.test(taskId)) throw rpcError('invalid_task_id');
+  const broker = resolveAutomationBroker(), fn = all ? broker?.stopAll : broker?.stopTask;
+  if (typeof fn !== 'function') return { ok: true, authorityRevoked: true, executionQuiesced: true };
+  const reason = typeof params?.reason === 'string' && params.reason.trim() ? params.reason.trim().slice(0, 120) : (all ? 'remote_stop_all' : 'remote_stop');
+  const res = all ? await fn(reason) : await fn(taskId, reason);
+  if (!res?.ok) throw rpcError(res?.error || (all ? 'stop_all_failed' : 'stop_failed'));
+  return { ok: true, authorityRevoked: Boolean(res.authorityRevoked), executionQuiesced: Boolean(res.executionQuiesced), ...(res.revokedTaskIds ? { revokedTaskIds: res.revokedTaskIds } : {}) };
+}
+
 const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'bridge.health': (params) => probeRemoteCapabilities({ bypassCache: Boolean(params?.fresh) }),
   'tap.setActive': (params) => setTapActive(Boolean(params.active)),
@@ -458,6 +521,14 @@ const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
   'codex.mcpJobs.list': (params) => handleCodexMcpJobsList(params, bridgeState?.studioOpts || {}),
   'codex.mcpJobs.steer': (params) => handleCodexMcpJobsSteer(params, bridgeState?.studioOpts || {}),
   'codex.mcpJobs.interrupt': (params) => handleCodexMcpJobsInterrupt(params, bridgeState?.studioOpts || {}),
+  'automation.status.get': () => {
+    const broker = resolveAutomationBroker();
+    return broker?.getStatus ? { ok: true, ...broker.getStatus() } : { ok: true, running: false, tasks: [], taskCounts: {}, pendingApprovals: [] };
+  },
+  'automation.preview.subscribe': (params, client) => handleAutomationPreview(true, params, client),
+  'automation.preview.unsubscribe': (params, client) => handleAutomationPreview(false, params, client),
+  'automation.task.stop': (params) => handleAutomationStop(false, params),
+  'automation.task.stopAll': (params) => handleAutomationStop(true, params),
 });
 
 async function dispatchUdsRpc(client, req) {
@@ -470,12 +541,13 @@ async function dispatchUdsRpc(client, req) {
     reply(false, null, 'invalid_request');
     return;
   }
-  const isWriteMethod = REMOTE_WRITE_ACTIONS.has(method) || MCP_JOB_WRITES.has(method);
+  const isPriorityStop = isAutomationPriorityStopMethod(method);
+  const isWriteMethod = REMOTE_WRITE_ACTIONS.has(method) || MCP_JOB_WRITES.has(method) || isPriorityStop;
   if (isWriteMethod && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
     reply(false, null, 'uds_unauthorized');
     return;
   }
-  if (isWriteMethod && getActiveConfig()?.safeModeActive === true) {
+  if (isWriteMethod && !isPriorityStop && getActiveConfig()?.safeModeActive === true) {
     reply(false, null, 'safe_mode_active');
     return;
   }
@@ -538,6 +610,7 @@ function createUdsServer(sockPath, remoteDir) {
       }
     });
     const cleanup = () => {
+      releaseClientPreviewSubs(client);
       releaseClientWatches(client)
         .catch(() => {})
         .finally(() => { bridgeState?.clients.delete(client); });
@@ -580,7 +653,7 @@ function handleTapBindingEvent(parsed, entry = null) {
   broadcastTapEvent(kind, data);
 }
 
-export async function initRemoteBridge({ env = process.env, gatewayScript, tapHealthyLeaseMs, now, random } = {}) {
+export async function initRemoteBridge({ env = process.env, gatewayScript, tapHealthyLeaseMs, now, random, getAutomationBroker } = {}) {
   if (bridgeState) return bridgeState;
   const paths = resolveRemotePaths(env);
   ensureRemoteDir(paths.remoteDir);
@@ -612,7 +685,9 @@ export async function initRemoteBridge({ env = process.env, gatewayScript, tapHe
       typeof env.MAGA_REMOTE_UDS_TOKEN === 'string' && env.MAGA_REMOTE_UDS_TOKEN.trim()
         ? env.MAGA_REMOTE_UDS_TOKEN.trim()
         : crypto.randomBytes(32).toString('hex'),
-    udsServer, clients: new Map(), watchedStreams: new Map(), tapDesiredActive: false, tapActive: false, tapState: 'off',
+    udsServer, clients: new Map(), watchedStreams: new Map(), previewSubs: new Map(), previewClientSeq: 0,
+    getAutomationBroker: typeof getAutomationBroker === 'function' ? getAutomationBroker : getDefaultAutomationBroker,
+    tapDesiredActive: false, tapActive: false, tapState: 'off',
     tapLeaseUntil: 0, tapRetryNextAt: 0, tapRetryBackoffMs: TAP_RETRY_BACKOFF_STEPS_MS[0], activeTapTargetId: null,
     tapController: null, gatewayChild: null, lastConfigRaw: '', restartTimer: 0, backoffIdx: 0, pollTimer: null,
     pollInFlight: false, tunnelWatchdog: null, lastHostAttached: getConfirmedHostEntries().length > 0,
@@ -675,9 +750,11 @@ function disposeTap(state) {
 
 function closeClients(state) {
   for (const client of state.clients.keys()) {
+    releaseClientPreviewSubs(client);
     try { client.destroy(); } catch {}
   }
   state.clients.clear();
+  state.previewSubs?.clear();
 }
 
 function finishShutdown(state) {

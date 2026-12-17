@@ -1,0 +1,13 @@
+{
+  "name": "maga-computer-use",
+  "displayName": "AGY Studio · Computer Use",
+  "version": "1.0.0",
+  "description": "Window-scoped desktop GUI automation routed through the AGY Studio Automation Broker with browser policy isolation, mixed-DPI mapping, and human takeover guards.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
+}

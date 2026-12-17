@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { DAEMON_OPTIONS_FILE, REPO_ROOT, readJsonOrFallback, writeJsonAtomic } from '../env.mjs';
 import { getAntigravityAppFingerprint } from '../../install/app-fingerprint.mjs';
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from '../../../studio/host/contracts.mjs';
+import { getDefaultAutomationBroker } from './automation/index.mjs';
 
 const DEFAULT_CONFIRM_DELAY_MS = 20_000;
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -87,20 +88,29 @@ export function setPausedState(
 
 export function setSafeModeState(safeMode, { optionsFile = DAEMON_OPTIONS_FILE, now = Date.now() } = {}) {
   const next = readOptionsObj(optionsFile);
-  if (safeMode && typeof safeMode === 'object') {
+  if (safeMode === true || (safeMode && typeof safeMode === 'object')) {
+    const sm = typeof safeMode === 'object' ? safeMode : {};
     next.safeMode = {
       active: true,
-      reason: String(safeMode.reason || 'host_contract_drift'),
-      hostVersion: String(safeMode.hostVersion || 'unknown'),
-      baselineVersion: String(safeMode.baselineVersion || VERIFIED_HOST_BASELINES.latestVerifiedVersion),
-      failedContracts: Array.isArray(safeMode.failedContracts) ? safeMode.failedContracts.map(String) : [],
-      triggeredAt: Number(safeMode.triggeredAt) > 0 ? Number(safeMode.triggeredAt) : now,
+      reason: String(sm.reason || 'host_contract_drift'),
+      hostVersion: String(sm.hostVersion || 'unknown'),
+      baselineVersion: String(sm.baselineVersion || VERIFIED_HOST_BASELINES.latestVerifiedVersion),
+      failedContracts: Array.isArray(sm.failedContracts) ? sm.failedContracts.map(String) : [],
+      triggeredAt: Number(sm.triggeredAt) > 0 ? Number(sm.triggeredAt) : now,
     };
   } else {
     next.safeMode = null;
   }
   next.updatedAt = now;
   writeOptionsObj(optionsFile, next);
+  if (next.safeMode?.active) {
+    try {
+      const broker = getDefaultAutomationBroker();
+      if (broker && typeof broker.stopAll === 'function') {
+        void Promise.resolve(broker.stopAll('safe_mode')).catch(() => {});
+      }
+    } catch {}
+  }
   return { ok: true, safeMode: next.safeMode, path: optionsFile };
 }
 

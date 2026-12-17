@@ -86,6 +86,19 @@ export const RPC_CONTRACT = Object.freeze({
   'remote.device.revoke': action(),
   'remote.deviceRole.update': action(),
   'remote.diagnostics.run': action(15000),
+  'automation.status.get': action(5000),
+  'automation.task.stop': action(6000),
+  'automation.task.stopAll': action(6000),
+  'automation.approval.decide': action(5000),
+  'automation.takeover.resume': action(5000),
+  'automation.preview.get': action(4000),
+  'automation.browser.pair': action(5000),
+  'automation.browserSlots.list': action(5000),
+  'automation.browserSlots.save': action(6000),
+  'automation.browserSlots.delete': action(6000),
+  'automation.browser.migrate': action(15000),
+  'automation.plugins.sync': action(10000),
+  'automation.computer.setup': action(15000),
 });
 
 export const COMPAT_SHIMS = Object.freeze([]);

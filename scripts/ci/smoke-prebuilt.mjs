@@ -27,6 +27,8 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
   'maga-fleet': 'fleetPluginInstalled',
   'maga-fast-io': 'fastIoPluginInstalled',
   'maga-codex': 'codexPluginInstalled',
+  'maga-browser': 'browserPluginInstalled',
+  'maga-computer-use': 'computerUsePluginInstalled',
 });
 
 const GATE_ROLES = [
@@ -53,7 +55,7 @@ export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT)
     throw new Error('Expected one prebuilt desktop bundle');
   }
   const bundles = HOOK_CORE_OUTPUTS;
-  if (bundles.length !== 5) throw new Error(`Expected five generated plugin bundles, found ${bundles.length}`);
+  if (bundles.length !== 7) throw new Error(`Expected seven generated plugin bundles, found ${bundles.length}`);
   const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
   for (const rel of [...bundles, ...roles]) {
     const installed = path.join(prebuiltRoot, rel);

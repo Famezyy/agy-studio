@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AGY Studio Browser Bridge</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; width: 290px; margin: 0; padding: 14px; background: #14161a; color: #eceff4; font-size: 13px; }
+    h1 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+    .row { margin-bottom: 10px; }
+    .label { font-size: 11px; color: #9aa3b2; margin-bottom: 4px; display: block; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; background: #1f232a; padding: 6px 8px; border-radius: 6px; }
+    .status { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #2c313c; }
+    .status[data-state="connected"] { background: #194d33; color: #9cf0be; }
+    .status[data-state="broker_offline"] { background: #5a3c12; color: #ffd596; }
+    .status[data-state="disconnected"] { background: #4d1d24; color: #ffb3bc; }
+    .alias-row { display: flex; gap: 6px; }
+    input[type="text"] { flex: 1; background: #1f232a; border: 1px solid #353b47; color: #eceff4; border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+    button { border: 0; border-radius: 6px; padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    #save-alias { background: #2e6be6; color: #ffffff; }
+    #emergency-stop { width: 100%; background: #d63638; color: #ffffff; margin-top: 4px; }
+    .feedback { font-size: 11px; color: #9aa3b2; min-height: 16px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h1>AGY Studio Browser Bridge</h1>
+  <div class="row">
+    <span class="label">Status</span>
+    <span id="status-badge" class="status" data-state="disconnected">Disconnected</span>
+  </div>
+  <div class="row">
+    <span class="label">Installation ID</span>
+    <div id="installation-id" class="mono">Loading...</div>
+  </div>
+  <div class="row">
+    <label class="label" for="alias-input">Profile Alias</label>
+    <div class="alias-row">
+      <input id="alias-input" type="text" maxlength="64" placeholder="e.g. Work Chrome" />
+      <button id="save-alias" type="button">Save</button>
+    </div>
+  </div>
+  <button id="emergency-stop" type="button">Stop Automation (Ctrl+Shift+9)</button>
+  <div id="feedback" class="feedback" role="status" aria-live="polite"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -139,6 +139,13 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   codexExecEnabled: false,
   codexExecMinQuotaPct: 5,
   codexRelayAllowedRepos: [],
+  // Opt-In Automation Broker Plugins (Browser & Computer Use)
+  browserPluginEnabled: false,
+  computerUsePluginEnabled: false,
+  browserProfiles: [],
+  browserDefaultProfileId: '',
+  browserSlots: [],
+  cuaRuntime: { mode: 'bounded', allowedApps: [] },
   // Auto-Compact
   autoCompactMode: 'semi',
   autoCompactThresholdPct: 50,
@@ -361,6 +368,89 @@ export function sanitizeCodexRelayAllowedRepos(raw, fallback = DEFAULT_STUDIO_PR
   return out;
 }
 
+const AUTOMATION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const RESERVED_BROWSER_SLOT_IDS = new Set(['personal', 'default', 'system']);
+
+function sanitizeAutomationStr(raw, maxLen = 128) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+export function sanitizeBrowserProfiles(raw, fallback = DEFAULT_STUDIO_PREFS.browserProfiles) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(fallback) ? fallback : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const installationId = sanitizeAutomationStr(item.installationId, 128);
+    if (!AUTOMATION_ID_RE.test(installationId) || seen.has(installationId)) continue;
+    seen.add(installationId);
+    out.push({
+      installationId,
+      alias: sanitizeAutomationStr(item.alias, 64),
+      paired: item.paired !== false,
+    });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+export function sanitizeBrowserDefaultProfileId(raw, fallback = DEFAULT_STUDIO_PREFS.browserDefaultProfileId) {
+  const candidate = typeof raw === 'string' ? raw.trim() : typeof fallback === 'string' ? fallback.trim() : '';
+  return AUTOMATION_ID_RE.test(candidate) ? candidate : '';
+}
+
+export function sanitizeBrowserSlots(raw, fallback = DEFAULT_STUDIO_PREFS.browserSlots) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(fallback) ? fallback : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = sanitizeAutomationStr(item.id, 128);
+    if (!AUTOMATION_ID_RE.test(id) || RESERVED_BROWSER_SLOT_IDS.has(id.toLowerCase()) || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      alias: sanitizeAutomationStr(item.alias || id, 64),
+      proxyServer: sanitizeAutomationStr(item.proxyServer, 256),
+      proxyRequired: Boolean(item.proxyRequired),
+    });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+export function sanitizeCuaRuntime(raw, fallback = DEFAULT_STUDIO_PREFS.cuaRuntime) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? raw
+    : (fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : {});
+  const rawApps = Array.isArray(src.allowedApps) ? src.allowedApps : [];
+  const allowedApps = [];
+  const seen = new Set();
+  for (const entry of rawApps) {
+    if (typeof entry === 'string') {
+      const appId = sanitizeAutomationStr(entry, 128);
+      if (!appId || seen.has(`s:${appId}`)) continue;
+      seen.add(`s:${appId}`);
+      allowedApps.push(appId);
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const cleaned = {};
+      for (const k of ['appId', 'bundleId', 'executableName', 'displayName']) {
+        const v = sanitizeAutomationStr(entry[k], 128);
+        if (v) cleaned[k] = v;
+      }
+      const key = JSON.stringify(cleaned);
+      if (Object.keys(cleaned).length > 0 && !seen.has(key)) {
+        seen.add(key);
+        allowedApps.push(cleaned);
+      }
+    }
+    if (allowedApps.length >= 64) break;
+  }
+  return { mode: 'bounded', allowedApps };
+}
+
 function pickBooleans(raw, keys) {
   const picked = {};
   for (const key of keys) {
@@ -489,6 +579,12 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     codexExecEnabled: boolOr('codexExecEnabled', Boolean(def.codexExecEnabled)),
     codexExecMinQuotaPct: clampInt(src.codexExecMinQuotaPct, 0, 80, def.codexExecMinQuotaPct ?? 5),
     codexRelayAllowedRepos: sanitizeCodexRelayAllowedRepos(src.codexRelayAllowedRepos, def.codexRelayAllowedRepos),
+    browserPluginEnabled: boolOr('browserPluginEnabled', Boolean(def.browserPluginEnabled)),
+    computerUsePluginEnabled: boolOr('computerUsePluginEnabled', Boolean(def.computerUsePluginEnabled)),
+    browserProfiles: sanitizeBrowserProfiles(src.browserProfiles, def.browserProfiles),
+    browserDefaultProfileId: sanitizeBrowserDefaultProfileId(src.browserDefaultProfileId, def.browserDefaultProfileId),
+    browserSlots: sanitizeBrowserSlots(src.browserSlots, def.browserSlots),
+    cuaRuntime: sanitizeCuaRuntime(src.cuaRuntime, def.cuaRuntime),
     autoCompactMode,
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),
     autoCompactMinWaitSec: clampInt(src.autoCompactMinWaitSec, 60, 3600, def.autoCompactMinWaitSec),

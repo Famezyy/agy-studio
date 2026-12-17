@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "maga-computer-use": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp/server.mjs"],
+      "timeoutSeconds": 60,
+      "tools": {
+        "computer_apps": { "eager": false, "background": "off" },
+        "computer_windows": { "eager": false, "background": "off" },
+        "computer_observe": { "eager": false, "background": "off" },
+        "computer_click": { "eager": false, "background": "off" },
+        "computer_type": { "eager": false, "background": "off" },
+        "computer_key": { "eager": false, "background": "off" },
+        "computer_scroll": { "eager": false, "background": "off" },
+        "computer_drag": { "eager": false, "background": "off" },
+        "computer_menu": { "eager": false, "background": "off" },
+        "computer_wait": { "eager": false, "background": "off" },
+        "computer_release": { "eager": false, "background": "off" }
+      }
+    }
+  }
+}

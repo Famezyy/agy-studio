@@ -11,7 +11,13 @@ import {
 
 import { buildNotificationProjection, createNotificationProjection } from './notifications.mjs';
 export { buildNotificationProjection };
-import { createWsRpcRouter, dropWatch, ROLE_RANK, UI_STATE_WRITE_METHODS, WRITE_METHODS } from './ws-router.mjs';
+import {
+  AUTOMATION_READ_METHODS, MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
+  formatAutomationPreviewPayload, isAutomationPriorityStopMethod,
+} from '../shared/protocol.mjs';
+import {
+  createWsRpcRouter, dropWatch, releaseClientPreviewSubs, ROLE_RANK, UI_STATE_WRITE_METHODS, WRITE_METHODS,
+} from './ws-router.mjs';
 import { createInboxHistory } from './inbox-history.mjs';
 import { READ_METHODS } from './ws-rpc-specs.mjs';
 
@@ -37,6 +43,7 @@ export function createWsServer({
   pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
   revocationCheckMs = DEFAULT_REVOCATION_CHECK_MS,
   maxWriteBufferBytes = DEFAULT_MAX_WRITE_BUFFER_BYTES,
+  maxPreviewBufferBytes = null,
   maxFrameBytes = MAX_FRAME_BYTES,
   maxRingSize = MAX_RING_SIZE,
   maxWelcomeBufferSize = MAX_WELCOME_BUFFER_SIZE,
@@ -49,6 +56,10 @@ export function createWsServer({
   const epoch = crypto.randomBytes(8).toString('hex'), paths = getRemotePaths(remoteDir);
   let seq = 0;
   const ring = [], authenticatedClients = new Set(), allConnections = new Set(), watchRefCounts = new Map();
+  const previewSubscribers = new Set(), previewRefCounts = new Map();
+  const previewCongestionBytes = Number.isFinite(maxPreviewBufferBytes) && maxPreviewBufferBytes >= 0
+    ? maxPreviewBufferBytes
+    : Math.min(256 * 1024, Math.floor(maxWriteBufferBytes / 2));
   // Checkpoints contain compact metadata only. Rebuild a reconnecting socket at
   // its signed cursor before applying the replay, including unchanged sessions.
   const checkpoints = new Map();
@@ -78,6 +89,7 @@ export function createWsServer({
   const handleAuthenticatedMessage = createWsRpcRouter({
     inboxHistory,
     remoteDir: paths.remoteDir, auth, udsClient, codexAdapter, audit, fileTickets, companionBridge, watchRefCounts,
+    previewSubscribers, previewRefCounts,
     verifyClientDeviceLive, broadcastDelta: recordAndBroadcastTap,
     maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now,
   });
@@ -221,7 +233,26 @@ export function createWsServer({
         }, pingIntervalMs)
       : null;
   pingTimer?.unref?.();
+  function deliverAutomationPreview(raw) {
+    if (closed || previewSubscribers.size === 0) return;
+    const tsNow = now(), formatted = formatAutomationPreviewPayload(raw, tsNow);
+    if (!formatted) return;
+    const { isBlackout, payload: outFrame } = formatted, { taskId } = outFrame;
+    for (const client of previewSubscribers) {
+      if (client.closed || !client.authenticated || !client.initialSyncComplete || client.bufferingWelcome || client.watcherOnly) continue;
+      const sub = (taskId && client.previewSubs.get(taskId)) || client.previewSubs.get('*')
+        || (isBlackout && taskId === null && client.previewSubs.size > 0 ? client.previewSubs.values().next().value : null);
+      if (!sub) continue;
+      if (!isBlackout) {
+        if (sub.lastSentAt !== null && tsNow - sub.lastSentAt < sub.minIntervalMs) continue;
+        if (client.getWritableLength() > previewCongestionBytes) continue;
+        sub.lastSentAt = tsNow;
+      }
+      client.sendJson(outFrame, isBlackout ? { priority: true } : undefined);
+    }
+  }
   const unsubTap = udsClient?.onTap?.(recordAndBroadcastTap) || (() => {});
+  const unsubPreview = udsClient?.onAutomationPreview?.(deliverAutomationPreview) || (() => {});
   const unsubConnect =
     udsClient?.onConnect?.(() => {
       if (closed || authenticatedClients.size === 0) return;
@@ -229,6 +260,11 @@ export function createWsServer({
       udsClient.request('tap.setActive', { active: true }).catch(() => {});
       for (const cid of watchRefCounts.keys()) {
         udsClient.request('convo.watch', { cascadeId: cid, watch: true }).catch(() => {});
+      }
+      for (const key of previewRefCounts.keys()) {
+        udsClient.request('automation.preview.subscribe', {
+          ...(key === '*' ? {} : { taskId: key }), maxFps: MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
+        }).catch(() => {});
       }
     }) || (() => {});
   function activateTapIfNeeded() {
@@ -373,15 +409,16 @@ export function createWsServer({
       welcomeBuffer: [], welcomeBufferOverflow: false, welcomeBufferDropped: 0, connectedAt: now(), lastRxAt: now(),
       awaitingPong: false, missedPongs: 0, activeWriteDispatches: 0, activeReadDispatches: 0,
       deflateEnabled: Boolean(deflateEnabled), device: null, clientKey, companionCapable: false, watchedCids: new Set(),
-      watcherConvoSigs: new Map(), socketDestroyed: () => socket.destroyed,
+      previewSubs: new Map(), watcherConvoSigs: new Map(),
+      socketDestroyed: () => socket.destroyed, getWritableLength: () => socket.writableLength,
       markAlive() {
         client.lastRxAt = now();
         client.awaitingPong = false;
         client.missedPongs = 0;
       },
-      sendJson(obj) {
+      sendJson(obj, { priority = false } = {}) {
         if (client.closed || socket.destroyed || !socket.writable) return;
-        if (socket.writableLength > maxWriteBufferBytes) {
+        if (!priority && socket.writableLength > maxWriteBufferBytes) {
           audit?.append('ws_backpressure_disconnect', {
             deviceId: client.device?.deviceId, clientKey, writableLength: socket.writableLength,
           });
@@ -479,6 +516,7 @@ export function createWsServer({
       if (client.authenticated) {
         authenticatedClients.delete(client);
         releaseClientWatches(client);
+        releaseClientPreviewSubs(client, previewSubscribers, previewRefCounts, udsClient);
         scheduleTapDeactivateIfIdle();
       }
       if (companionBridge && client.companionCapable) companionBridge.handleClientDisconnect(client);
@@ -532,13 +570,13 @@ export function createWsServer({
         try { parsed = JSON.parse(text); } catch { parsed = null; }
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const reqMethod = parsed.type === 'req' ? String(parsed.method || '').trim() : '';
-          if (['ping', 'pong'].includes(parsed.type) || UI_STATE_WRITE_METHODS.has(reqMethod)) {
+          if (['ping', 'pong'].includes(parsed.type) || UI_STATE_WRITE_METHODS.has(reqMethod) || isAutomationPriorityStopMethod(reqMethod)) {
             handleAuthenticatedMessage(client, parsed).catch(() => {});
             return;
           }
           const write = reqMethod === 'inbox.history.clear' || WRITE_METHODS.has(reqMethod) || CODEX_WRITE_METHODS.has(reqMethod);
-          const read = reqMethod === 'inbox.history.list' || READ_METHODS.has(reqMethod) || CODEX_READ_METHODS.has(reqMethod);
-          if (write || (read && !['convo.watch', 'codex.thread.watch'].includes(reqMethod))) {
+          const read = reqMethod === 'inbox.history.list' || READ_METHODS.has(reqMethod) || CODEX_READ_METHODS.has(reqMethod) || AUTOMATION_READ_METHODS.has(reqMethod);
+          if (write || (read && !['convo.watch', 'codex.thread.watch', 'automation.preview.subscribe', 'automation.preview.unsubscribe'].includes(reqMethod))) {
             const field = write ? 'activeWriteDispatches' : 'activeReadDispatches';
             const limit = write ? Math.max(8, maxConcurrentWrites * 2) : DEFAULT_MAX_CONCURRENT_READS;
             if (client[field] >= limit) {
@@ -687,6 +725,7 @@ export function createWsServer({
     if (revocationTimer) clearInterval(revocationTimer);
     try { dirWatcher?.close(); } catch {}
     unsubTap();
+    unsubPreview();
     unsubConnect();
     handleAuthenticatedMessage.close?.();
     inboxHistory.close();
@@ -694,6 +733,11 @@ export function createWsServer({
       udsClient?.request('convo.watch', { cascadeId: cid, watch: false }).catch(() => {});
     }
     watchRefCounts.clear();
+    for (const key of previewRefCounts.keys()) {
+      udsClient?.request('automation.preview.unsubscribe', key === '*' ? {} : { taskId: key }).catch(() => {});
+    }
+    previewRefCounts.clear();
+    previewSubscribers.clear();
     if (tapActive) {
       tapActive = false;
       udsClient?.request('tap.setActive', { active: false }).catch(() => {});

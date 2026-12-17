@@ -1,5 +1,8 @@
 import path from 'node:path';
-import { isTurboPreset, REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES } from '../shared/protocol.mjs';
+import {
+  isTurboPreset, REMOTE_WRITE_ACTIONS, MCP_JOB_WRITES,
+  AUTOMATION_TASK_ID_RE, isAutomationPriorityStopMethod, MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
+} from '../shared/protocol.mjs';
 import {
   CODEX_ID_RE, CODEX_SPECS, ROLE_RANK, failure, success, forbidden, subscribeCodex, validateCodexParams, invokeCodex,
 } from './codex-rpc-handler.mjs';
@@ -12,7 +15,8 @@ export { ROLE_RANK };
 export const UI_STATE_WRITE_METHODS = new Set(['convo.project.state', 'codex.project.state']);
 export const WRITE_METHODS = new Set([...REMOTE_WRITE_ACTIONS, ...MCP_JOB_WRITES]);
 WRITE_METHODS.delete('file.prepareUpload');
-export const isWsWriteMethod = method => WRITE_METHODS.has(method) || CODEX_SPECS.get(method)?.write === true;
+export const isWsWriteMethod = method =>
+  WRITE_METHODS.has(method) || CODEX_SPECS.get(method)?.write === true || isAutomationPriorityStopMethod(method);
 
 const turbo = new Set(['convo.create', 'convo.send', 'convo.resume', 'convo.queue.update', 'convo.queue.sendNow', 'convo.queue.mergeSend']);
 const timeouts = { 'convo.create': 20000, 'convo.send': 20000, 'convo.resume': 20000,
@@ -44,8 +48,27 @@ export function dropWatch(client, counts, cid) {
   return !counts.has(cid);
 }
 
+export function dropPreviewSub(client, subscribers, counts, key) {
+  if (!client.previewSubs?.delete(key)) return false;
+  if (client.previewSubs.size === 0) subscribers?.delete(client);
+  const left = (counts.get(key) || 1) - 1;
+  if (left > 0) counts.set(key, left);
+  else counts.delete(key);
+  return !counts.has(key);
+}
+
+export function releaseClientPreviewSubs(client, subscribers, counts, udsClient) {
+  if (!client.previewSubs?.size) return;
+  for (const key of Array.from(client.previewSubs.keys())) {
+    if (dropPreviewSub(client, subscribers, counts, key)) {
+      udsClient?.request('automation.preview.unsubscribe', key === '*' ? {} : { taskId: key }).catch(() => {});
+    }
+  }
+}
+
 export function createWsRpcRouter({
   remoteDir, auth, udsClient, inboxHistory, codexAdapter, audit, fileTickets, companionBridge, watchRefCounts,
+  previewSubscribers = new Set(), previewRefCounts = new Map(),
   verifyClientDeviceLive, broadcastDelta, maxWritesPerMinute, maxConcurrentWrites, idempotencyTtlMs, now = Date.now,
 }) {
   const file = path.join(remoteDir, 'write-idempotency.json');
@@ -88,7 +111,11 @@ export function createWsRpcRouter({
       if (spec.codex) out = await invokeCodex(codexAdapter, spec, built.params);
       else if (spec.run) out = await spec.run(ctx);
       else {
-        const options = { timeoutMs: spec.timeoutMs, ...(spec.write ? { write: true } : {}) };
+        const options = {
+          timeoutMs: spec.timeoutMs,
+          ...(spec.write ? { write: true } : {}),
+          ...(spec.priorityStop ? { priority: true, forceReconnect: true } : {}),
+        };
         const result = await udsClient.request(method, rpcParams || built.params, options);
         out = spec.job && result?.ok === false ? {
           ...failure(result.error || 'codex_error'),
@@ -125,19 +152,22 @@ export function createWsRpcRouter({
     }
     if (spec.codex && !codexAdapter) return failure('codex_disabled');
     if (spec.ticket && !fileTickets) return failure('file_transfer_unavailable');
+    const isPriorityStop = Boolean(spec.priorityStop || isAutomationPriorityStopMethod(method));
     const denied = forbidden(role, spec.minRole);
     if (denied) {
       if (spec.udsWrite) {
-        const limited = rate(ctx);
-        if (limited) return limited;
+        if (!isPriorityStop) {
+          const limited = rate(ctx);
+          if (limited) return limited;
+        }
         audit?.append('ws_write_forbidden_role', { deviceId, role, method, clientKey });
       }
       if (spec.codex) audit?.append('codex_rpc_forbidden', { deviceId, role, method });
       return denied;
     }
     const built = spec.build?.(params) || {};
-    if (built.error) return (spec.write && !spec.job && rate(ctx)) || failure(built.error);
-    const key = built.idempotencyKey && deviceId + ':' + method + ':' + built.idempotencyKey;
+    if (built.error) return (spec.write && !spec.job && !isPriorityStop && rate(ctx)) || failure(built.error);
+    const key = !isPriorityStop && built.idempotencyKey ? deviceId + ':' + method + ':' + built.idempotencyKey : '';
     const { payloadHash } = built;
     if (key) {
       prune();
@@ -148,9 +178,9 @@ export function createWsRpcRouter({
         return { ...(out.ok ? success(out.result) : failure(out.error)), replayed: true };
       }
     }
-    const reserve = spec.write && !UI_STATE_WRITE_METHODS.has(method), count = counts.get(deviceId) || 0;
+    const reserve = spec.write && !UI_STATE_WRITE_METHODS.has(method) && !isPriorityStop, count = counts.get(deviceId) || 0;
     if (reserve && count >= maxConcurrentWrites) return failure('too_many_concurrent_writes');
-    if (spec.write || spec.upload) {
+    if ((spec.write || spec.upload) && !isPriorityStop) {
       const limited = rate(ctx);
       if (limited) return limited;
     }
@@ -216,6 +246,53 @@ export function createWsRpcRouter({
       return success(result);
     } catch { return failure('inbox_history_unavailable'); }
   }
+  async function previewSubscribe({ client, params }) {
+    const rawTaskId = params.taskId == null ? '' : trim(params.taskId);
+    if (rawTaskId && !AUTOMATION_TASK_ID_RE.test(rawTaskId)) return failure('invalid_task_id');
+    const taskId = rawTaskId || null;
+    const rawFps = params.maxFps == null ? 1 : Number(params.maxFps);
+    if (!Number.isFinite(rawFps) || rawFps <= 0) return failure('invalid_max_fps');
+    const maxFps = Math.min(MAX_AUTOMATION_PREVIEW_REMOTE_FPS, Math.max(1, rawFps));
+    if (client.closed || client.socketDestroyed()) return;
+    client.previewSubs ??= new Map();
+    const key = taskId || '*', hadKey = client.previewSubs.has(key), prevSub = client.previewSubs.get(key);
+    client.previewSubs.set(key, { taskId, maxFps, minIntervalMs: Math.ceil(1000 / maxFps), lastSentAt: prevSub?.lastSentAt ?? null });
+    previewSubscribers.add(client);
+    if (!hadKey) previewRefCounts.set(key, (previewRefCounts.get(key) || 0) + 1);
+    let upstreamFps = maxFps;
+    for (const c of previewSubscribers) {
+      const s = c.previewSubs?.get(key);
+      if (s && s.maxFps > upstreamFps) upstreamFps = s.maxFps;
+    }
+    try {
+      await udsClient.request('automation.preview.subscribe', { ...(taskId ? { taskId } : {}), maxFps: upstreamFps });
+      if (client.closed || client.socketDestroyed()) {
+        if (dropPreviewSub(client, previewSubscribers, previewRefCounts, key)) {
+          udsClient.request('automation.preview.unsubscribe', taskId ? { taskId } : {}).catch(() => {});
+        }
+        return;
+      }
+      return success({ ok: true, subscribed: true, taskId, maxFps });
+    } catch (err) {
+      if (!hadKey) {
+        if (dropPreviewSub(client, previewSubscribers, previewRefCounts, key)) {
+          udsClient.request('automation.preview.unsubscribe', taskId ? { taskId } : {}).catch(() => {});
+        }
+      } else if (prevSub) client.previewSubs.set(key, prevSub);
+      throw err;
+    }
+  }
+  async function previewUnsubscribe({ client, params }) {
+    const rawTaskId = params.taskId == null ? '' : trim(params.taskId);
+    if (rawTaskId && !AUTOMATION_TASK_ID_RE.test(rawTaskId)) return failure('invalid_task_id');
+    const keys = rawTaskId ? [rawTaskId] : Array.from(client.previewSubs?.keys() || []);
+    for (const key of keys) {
+      if (dropPreviewSub(client, previewSubscribers, previewRefCounts, key)) {
+        await udsClient.request('automation.preview.unsubscribe', key === '*' ? {} : { taskId: key }).catch(() => {});
+      }
+    }
+    return success({ ok: true, subscribed: false, taskId: rawTaskId || null });
+  }
   const read = fn => ({ run: async ({ params }) => success(await fn(params)) });
   const conversation = (optional, fn) => ({ run: async ({ params }) => {
     const cascadeId = trim(params.cascadeId);
@@ -248,6 +325,31 @@ export function createWsRpcRouter({
     'studio.overview': conversation(true, (args, p) => udsClient.request('studio.overview',
       { ...args, ...(p.force ? { force: true } : {}) }, { timeoutMs: 8500 })),
     'models.list': conversation(true, args => udsClient.request('models.list', args, { timeoutMs: 6500 })),
+    'automation.status.get': { timeoutMs: 5000, build: () => ({ params: {} }) },
+    'automation.preview.subscribe': { run: previewSubscribe },
+    'automation.preview.unsubscribe': { run: previewUnsubscribe },
+    'automation.task.stop': {
+      write: true, udsWrite: true, priorityStop: true, minRole: 'steer', timeoutMs: 10_000,
+      build(p) {
+        const taskId = trim(p.taskId);
+        if (!AUTOMATION_TASK_ID_RE.test(taskId)) return failure('invalid_task_id');
+        const reason = trim(p.reason).slice(0, 120);
+        return {
+          rpcParams: { taskId, ...(reason ? { reason } : {}) },
+          auditMeta: { taskId, ...(reason ? { reason } : {}) },
+        };
+      },
+    },
+    'automation.task.stopAll': {
+      write: true, udsWrite: true, priorityStop: true, minRole: 'steer', timeoutMs: 10_000,
+      build(p) {
+        const reason = trim(p.reason).slice(0, 120);
+        return {
+          rpcParams: reason ? { reason } : {},
+          auditMeta: reason ? { reason } : {},
+        };
+      },
+    },
   }));
   for (const method of WRITE_METHODS) {
     const job = MCP_JOB_WRITES.has(method);
@@ -281,11 +383,14 @@ export function createWsRpcRouter({
     const { reqId } = msg;
     if (!['string', 'number'].includes(typeof reqId)) return invalid('missing_req_id');
     const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
+    const method = trim(msg.method);
     const out = client.watcherOnly ? failure('watcher_read_only') : await dispatch({
       client, deviceId: device.deviceId, role: String(device.role || 'observe'), clientKey: client.clientKey,
-      method: trim(msg.method), params,
+      method, params,
     });
-    if (out && !client.closed) client.sendJson({ type: 'res', reqId, ...out });
+    if (out && !client.closed) {
+      client.sendJson({ type: 'res', reqId, ...out }, isAutomationPriorityStopMethod(method) ? { priority: true } : undefined);
+    }
   }
   handle.close = subscribeCodex(codexAdapter, broadcastDelta);
   return handle;

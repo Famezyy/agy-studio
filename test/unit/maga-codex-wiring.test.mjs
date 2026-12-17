@@ -173,7 +173,7 @@ test('prefs-schema, install-manifest, and remote studio-bridge handle codex fiel
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
   assert.ok(STATE_REGISTRY.some(item => item.name === 'codex-review-receipts.jsonl' && item.status === 'active'), 'codex-review-receipts.jsonl must be registered as active in STATE_REGISTRY');
   assert.ok(STATE_REGISTRY.some(item => item.name === 'codex-tool-claims' && item.kind === 'dir' && item.status === 'active'), 'codex-tool-claims dir must be registered as active in STATE_REGISTRY');
-  assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false); assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-fast-io'), true); assert.deepEqual([...MANAGED_PLUGINS_OPTIONAL], ['maga-codex']);
+  assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false); assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-fast-io'), true); assert.deepEqual([...MANAGED_PLUGINS_OPTIONAL], ['maga-codex', 'maga-browser', 'maga-computer-use']);
   assert.equal(buildInstallPlan({ withRules: true }).plugins.default.includes('maga-fast-io'), true); assert.deepEqual(buildInstallPlan({ withRules: true }).plugins.optionalEnabled, []);
   assert.deepEqual(buildInstallPlan({ codexPluginEnabled: true }).plugins.optionalEnabled, ['maga-codex']); const dirs = makeTempWorkspace(t, 'codex-bridge-');
   fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true, codexExecEnabled: true }));

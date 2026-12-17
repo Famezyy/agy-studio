@@ -74,6 +74,7 @@ export const STYLE_FILES = [
   'sidebar-projects.css',
   'projects-overview.css',
   'appearance.css',
+  'automation.css',
   'host-overrides.css',
 ];
 

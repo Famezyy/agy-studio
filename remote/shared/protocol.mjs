@@ -142,3 +142,64 @@ export function projectSidebarPatch({ collapsed, expandedMore }) {
     ...(expandedMore !== undefined ? { expandedMore } : {}),
   };
 }
+
+// Strictly additive-optional automation extensions on maga-remote/1.
+// Remote approval and direct remote input remain disabled in V1.
+export const AUTOMATION_READ_METHODS = frozenSet([
+  'automation.status.get',
+  'automation.preview.subscribe',
+  'automation.preview.unsubscribe',
+]);
+export const AUTOMATION_PRIORITY_STOP_METHODS = Object.freeze([
+  'automation.task.stop',
+  'automation.task.stopAll',
+]);
+const AUTOMATION_PRIORITY_STOP_SET = frozenSet(AUTOMATION_PRIORITY_STOP_METHODS);
+export function isAutomationPriorityStopMethod(method) {
+  return typeof method === 'string' && AUTOMATION_PRIORITY_STOP_SET.has(method);
+}
+export const AUTOMATION_PREVIEW_EVENT = 'automation.preview.frame';
+export const AUTOMATION_PREVIEW_BLACKOUT_EVENT = 'automation.preview.blackout';
+export const MAX_AUTOMATION_PREVIEW_BYTES = 128 * 1024;
+export const MAX_AUTOMATION_PREVIEW_REMOTE_FPS = 2;
+
+export function estimateBase64Bytes(b64) {
+  if (typeof b64 !== 'string') return 0;
+  const clean = b64.replace(/\s+/g, '');
+  if (!clean) return 0;
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+export const AUTOMATION_TASK_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function formatAutomationPreviewPayload(frame, fallbackTs = Date.now()) {
+  if (!frame || typeof frame !== 'object') return null;
+  const isBlackout = frame.type === AUTOMATION_PREVIEW_BLACKOUT_EVENT || frame.blackout === true;
+  const taskId = typeof frame.taskId === 'string' && frame.taskId ? frame.taskId : null;
+  const ts = frame.ts ?? frame.timestamp ?? fallbackTs;
+  if (isBlackout) {
+    return {
+      isBlackout: true,
+      payload: {
+        type: AUTOMATION_PREVIEW_BLACKOUT_EVENT, taskId,
+        ...(frame.seq != null ? { seq: frame.seq } : {}),
+        reason: String(frame.reason || 'blackout'), ts,
+      },
+    };
+  }
+  const b64 = typeof frame.dataBase64 === 'string' ? frame.dataBase64 : '';
+  const decodedBytes = estimateBase64Bytes(b64);
+  const declaredBytes = Number.isFinite(frame.byteLength) ? frame.byteLength : decodedBytes;
+  if (!b64 || decodedBytes > MAX_AUTOMATION_PREVIEW_BYTES || declaredBytes > MAX_AUTOMATION_PREVIEW_BYTES) return null;
+  return {
+    isBlackout: false,
+    payload: {
+      type: AUTOMATION_PREVIEW_EVENT, taskId, seq: frame.seq ?? null,
+      mimeType: typeof frame.mimeType === 'string' ? frame.mimeType : 'image/jpeg',
+      width: Number.isFinite(frame.width) ? frame.width : null,
+      height: Number.isFinite(frame.height) ? frame.height : null,
+      byteLength: decodedBytes, dataBase64: b64, ts,
+    },
+  };
+}

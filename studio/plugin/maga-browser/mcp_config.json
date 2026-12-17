@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "maga-browser": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "timeoutSeconds": 60,
+      "tools": {
+        "browser_list_slots": { "eager": false, "background": "off" },
+        "browser_open": { "eager": false, "background": "off" },
+        "browser_tabs": { "eager": false, "background": "off" },
+        "browser_observe": { "eager": false, "background": "off" },
+        "browser_click": { "eager": false, "background": "off" },
+        "browser_fill": { "eager": false, "background": "off" },
+        "browser_key": { "eager": false, "background": "off" },
+        "browser_scroll": { "eager": false, "background": "off" },
+        "browser_wait": { "eager": false, "background": "off" },
+        "browser_file": { "eager": false, "background": "off" },
+        "browser_console": { "eager": false, "background": "off" },
+        "browser_network": { "eager": false, "background": "off" }
+      }
+    }
+  }
+}

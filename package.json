@@ -31,6 +31,7 @@
     "studio:off": "node studio/cli.mjs off",
     "studio:on": "node studio/cli.mjs on",
     "rollback": "node studio/cli.mjs rollback",
+    "browser:setup": "node studio/cli.mjs browser setup",
     "setup:hooks": "node studio/setup-hooks.mjs",
     "wt:list": "node studio/wt-cli.mjs list",
     "wt:new": "node studio/wt-cli.mjs new",

@@ -138,6 +138,9 @@ export const SEL_THINKING_COLLAPSIBLE_TRIGGER_DIV = '[data-testid="thinking-coll
 export const SEL_TOOL_GROUP_COLLAPSIBLE_DIV = '[data-testid="tool-group-collapsible"] + div';
 export const SEL_TOOL_GROUP_ELAPSED = '[data-testid="tool-group-elapsed"]';
 export const SEL_USER_MESSAGE_CONTENT = '[data-testid="user-message-content"]';
+export const UI_AG_AUTOMATION_APPROVAL = 'ag-automation-approval';
+export const UI_AG_AUTOMATION_HUD = 'ag-automation-hud';
+export const UI_AG_AUTOMATION_PREVIEW = 'ag-automation-preview';
 export const UI_AG_CLAUDE_CTX_RING = 'ag-claude-ctx-ring';
 export const UI_AG_CLAUDE_FOLDER_BADGE = 'ag-claude-folder-badge';
 export const UI_AG_CLAUDE_OV_SECTIONS = 'ag-claude-ov-sections';
@@ -216,6 +219,7 @@ export const OWN_HOST_IDS = new Set([
   UI_AG_CLAUDE_PROJECTS_VIEW, 'ag-claude-project-modal', UI_AG_CLAUDE_OV_SECTIONS, UI_AG_CLAUDE_RECENT_SECTION,
   UI_AG_CLAUDE_SIDEBAR_PROJECTS, UI_AG_SBP_SORT_MENU, UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU,
   UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP,
+  UI_AG_AUTOMATION_HUD, UI_AG_AUTOMATION_APPROVAL, UI_AG_AUTOMATION_PREVIEW,
   'ag-claude-ux-settings-nav', 'ag-claude-ux-settings-panel',
 ]);
 

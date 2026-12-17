@@ -14,6 +14,8 @@ export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
 
 export const MANAGED_PLUGIN_OPT_INS = Object.freeze({
   'maga-codex': 'codexPluginEnabled',
+  'maga-browser': 'browserPluginEnabled',
+  'maga-computer-use': 'computerUsePluginEnabled',
 });
 
 export const MANAGED_PLUGINS_OPTIONAL = Object.freeze(Object.keys(MANAGED_PLUGIN_OPT_INS));

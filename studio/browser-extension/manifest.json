@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "AGY Studio Browser Bridge",
+  "version": "1.0.0",
+  "description": "Constrained MV3 capability adapter bridging Chrome tabs to the local AGY Studio Automation Broker.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwsN1tKj0tThnN48ecbU116Y3E/tuIeByemFQ105hK1BP9NmPZlhixmPikUk+zzcmtABhpHtDb+RSRcvYwGJLST7wPouiEuRz/9xkGHKMb5zDH0zTGhDHmGeMcyAM7qrumVXsDgAm9GZV41GW+vyYpApQk/davw5plPX/LsxP2H8vDeRUJqvU9rP4Aaonfu9iVg1pcanVADG/dMyofOzNdLle9oeM1DIaWfpPaVZHdFnFrxX6Og9ZbrBDWF257NmU939IZr7hT/p0QtzdZb8ujXvwdGyve1FfwygPsCbTJ1EY+AAXgajidctjXBxiS8pQNfQFUAMDeCLGPh3aor3GZQIDAQAB",
+  "permissions": [
+    "debugger",
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "AGY Studio Browser Bridge",
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "revoke_automation": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+9",
+        "mac": "Ctrl+Shift+9"
+      },
+      "description": "Immediately revoke active automation leases",
+      "global": true
+    }
+  }
+}

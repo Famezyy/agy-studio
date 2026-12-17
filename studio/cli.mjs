@@ -12,6 +12,9 @@
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
+ *   node studio/cli.mjs browser <cmd>   Setup Native Messaging host or run explicit reversible Chrome migration (setup|migrate)
+ *   node studio/cli.mjs computer setup  Configure bounded cua-driver capability manifest & service spec
+ *   node studio/cli.mjs automation <c>  Inspect or stop Automation Broker tasks (status|stop)
  */
 import { flagValue, printJson } from '../core/install/cli-utils.mjs';
 import { execFileSync } from 'node:child_process';
@@ -57,6 +60,15 @@ import { readDaemonControlState, setPausedState, setSafeModeState } from '../cor
 import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from './host/contracts.mjs';
 import { handleConfigCommand } from './config-cli.mjs';
 import { collectRemoteControlDiagnostics, handleRemoteCommand } from './remote-cli.mjs';
+import {
+  handleAutomationCommand,
+  handleBrowserCommand,
+  handleComputerCommand,
+} from './automation-cli.mjs';
+import {
+  isBrowserPluginInstalled, isComputerUsePluginInstalled, reconcileAutomationPlugins,
+  syncBrowserPlugin, syncComputerUsePlugin,
+} from '../core/daemon/services/automation/plugins.mjs';
 import { inspectPluginPulses } from './plugin-pulse.mjs';
 import { loadAcceptanceConfig } from '../core/shared/acceptance-config.mjs';
 
@@ -79,11 +91,17 @@ function readFleetDelegationEnabled() {
 function reconcileManagedPlugins({ remove = false, preview = false, prefs } = {}) {
   const apply = fn => preview ? { ok: true, skipped: true, reason: 'preview_deploy' } : fn();
   const sync = fn => apply(() => remove ? fn({ remove: true }) : fn());
+  const effectivePrefs = prefs ?? loadStudioPrefs();
+  const automationPlugins = preview ? null : remove
+    ? { browserPlugin: syncBrowserPlugin({ remove: true }), computerUsePlugin: syncComputerUsePlugin({ remove: true }) }
+    : reconcileAutomationPlugins(effectivePrefs);
   return {
     opusGatePlugin: sync(syncOpusGatePlugin), autoCompactPlugin: sync(syncAutoCompactPlugin),
     gitWorkflowPlugin: sync(syncGitWorkflowPlugin), anchorsPlugin: sync(syncAnchorsPlugin),
     fleetPlugin: apply(() => syncFleetPlugin({ remove: remove || !readFleetDelegationEnabled() })),
-    codexPlugin: apply(() => remove ? syncCodexPlugin({ remove: true }) : reconcileCodexPlugin(prefs ?? loadStudioPrefs())),
+    codexPlugin: apply(() => remove ? syncCodexPlugin({ remove: true }) : reconcileCodexPlugin(effectivePrefs)),
+    browserPlugin: automationPlugins ? automationPlugins.browserPlugin : { ok: true, skipped: true, reason: 'preview_deploy' },
+    computerUsePlugin: automationPlugins ? automationPlugins.computerUsePlugin : { ok: true, skipped: true, reason: 'preview_deploy' },
   };
 }
 
@@ -459,6 +477,8 @@ export async function runDoctor(opts = {}) {
     anchorsPluginInstalled: isAnchorsPluginInstalled(), anchorsHookNode: verifyAnchorsHookNodeRuntime(),
     pluginPulses, acceptanceConfig, fleetDelegationEnabled: readFleetDelegationEnabled(),
     fleetPluginInstalled: isFleetPluginInstalled(), codexPluginInstalled,
+    browserPluginInstalled: isBrowserPluginInstalled(),
+    computerUsePluginInstalled: isComputerUsePluginInstalled(),
     codexPlugin: {
       installed: codexPluginInstalled, enabled: Boolean(studioPrefs?.codexPluginEnabled),
       execEnabled: Boolean(codexStatus.execEnabled ?? studioPrefs?.codexExecEnabled),
@@ -656,8 +676,20 @@ if (isMainModule) {
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       printJson(res);
+    } else if (cmd === 'browser') {
+      const res = await handleBrowserCommand(cliArgs);
+      printJson(res);
+      if (res && res.ok === false) process.exit(1);
+    } else if (cmd === 'computer') {
+      const res = await handleComputerCommand(cliArgs);
+      printJson(res);
+      if (res && res.ok === false) process.exit(1);
+    } else if (cmd === 'automation') {
+      const res = await handleAutomationCommand(cliArgs);
+      printJson(res);
+      if (res && res.ok === false) process.exit(1);
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | config | rollback | off | on | safe-mode | remote | browser | computer | automation`);
       process.exit(1);
     }
   } catch (err) {

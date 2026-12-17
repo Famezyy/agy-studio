@@ -212,7 +212,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
       e) || /^[^/]+\/AGENTS\.md$/.test(e));
     deepEqual(forbidden, [], `Forbidden paths leaked into release tarball: ${forbidden.join(', ')}`); extractTarGzArchive(res.archive, unpackDir);
     const extractedRoot = join(unpackDir, `agy-studio-v${res.version}-macos`); await assertArchiveRuntimeTree(extractedRoot);
-    const roles = gitLsFiles(['studio/plugin/maga-opus-gate/hooks/roles/*.mjs']); equal(roles.length, 7); equal(HOOK_CORE_OUTPUTS.length, 5);
+    const roles = gitLsFiles(['studio/plugin/maga-opus-gate/hooks/roles/*.mjs']); equal(roles.length, 7); equal(HOOK_CORE_OUTPUTS.length, 7);
     for (const file of [...HOOK_CORE_OUTPUTS, ...roles]) {
       const asset = join(extractedRoot, file), backup = `${asset}.test-backup`; renameSync(asset, backup);
       try { throws(() => assertPrebuiltPluginAssets(extractedRoot), { message: `Prebuilt archive is missing ${file}` }); } finally { renameSync(backup, asset); }
@@ -312,7 +312,7 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
     '--json'], { cwd: REPO, encoding: 'utf8' }));
   equal(planJson.platform, 'win32'); expectFields(planJson.options, { withRules: true, noRules: false, autoRelaunch: false });
   deepEqual(planJson.plugins.default, [...INSTALL_MANIFEST.managedPluginsDefault]); equal(planJson.plugins.default.length, 6);
-  equal(planJson.plugins.default.includes('maga-fast-io'), true); expectFields(planJson.plugins, { optionalAvailable: ['maga-codex'], optionalEnabled: [] });
+  equal(planJson.plugins.default.includes('maga-fast-io'), true); expectFields(planJson.plugins, { optionalAvailable: [...MANAGED_PLUGINS_OPTIONAL], optionalEnabled: [] });
   const defaultDarwinPlan = buildInstallPlan({ platform: 'darwin' }); expectFields(defaultDarwinPlan.options, { withRules: true, noRules: false });
   equal(defaultDarwinPlan.plugins.default.includes('maga-fast-io'), true);
   const noRulesDarwinPlan = buildInstallPlan({ platform: 'darwin', noRules: true }); expectFields(noRulesDarwinPlan.options, { withRules: false, noRules: true });
@@ -498,7 +498,7 @@ test('scripts/ci/release.mjs prunes prior superseded x.x.y patch releases on vX.
 test('maga-codex plan visibility & reconcileCodexPlugin prune behavior', (t) => {
   const defaultPlan = buildInstallPlan({ platform: 'darwin' }); expectFields(defaultPlan.options, { withRules: true, noRules: false, codexPlugin: false });
   equal(defaultPlan.plugins.default.length, 6); equal(defaultPlan.plugins.default.includes('maga-fast-io'), true);
-  expectFields(defaultPlan.plugins, { optionalAvailable: ['maga-codex'], optionalEnabled: [] });
+  expectFields(defaultPlan.plugins, { optionalAvailable: [...MANAGED_PLUGINS_OPTIONAL], optionalEnabled: [] });
   const defaultText = formatInstallPlanText(defaultPlan);
   for (const pattern of [/conduct rules \(maga-fast-io\)=enabled \(default\)/, /codex plugin=off \(opt-in\)/, /maga-codex/]) match(defaultText, pattern);
   const noRulesPlan = buildInstallPlan({ platform: 'darwin', noRules: true }); expectFields(noRulesPlan.options, { withRules: false, noRules: true });

@@ -1,8 +1,10 @@
 import net from 'node:net';
-import { REMOTE_WRITE_ACTIONS } from '../shared/protocol.mjs';
+import { REMOTE_WRITE_ACTIONS, isAutomationPriorityStopMethod } from '../shared/protocol.mjs';
 import { resolveSockPath } from './config.mjs';
 
 const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024; // 8MB line guard
+const DEFAULT_MAX_PENDING = 64;
+const DEFAULT_MAX_PRIORITY_PENDING = 8;
 
 export function createUdsClient({
   sockPath = resolveSockPath(),
@@ -11,19 +13,30 @@ export function createUdsClient({
   initialReconnectMs = 250,
   maxReconnectMs = 5000,
   maxLineBytes = DEFAULT_MAX_LINE_BYTES,
+  maxPending = DEFAULT_MAX_PENDING,
+  maxPriorityPending = DEFAULT_MAX_PRIORITY_PENDING,
   udsWriteToken = process.env.MAGA_REMOTE_UDS_TOKEN || '',
   autoConnect = true,
   netImpl = net,
 } = {}) {
   let socket = null, connected = false, closed = false, nextId = 1;
   let rxBuf = Buffer.alloc(0), reconnectAttempts = 0, reconnectTimer = null, connectPromise = null;
-  let backoffUntil = 0;
-  const pending = new Map(), tapListeners = new Set(), connectListeners = new Set(), disconnectListeners = new Set();
+  let backoffUntil = 0, ordinaryPending = 0, priorityPending = 0;
+  const pending = new Map(), tapListeners = new Set(), previewListeners = new Set();
+  const connectListeners = new Set(), disconnectListeners = new Set();
   function clearReconnectTimer() {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+  }
+  function removePending(key) {
+    const req = pending.get(key);
+    if (!req) return null;
+    pending.delete(key);
+    if (req.priority) priorityPending = Math.max(0, priorityPending - 1);
+    else ordinaryPending = Math.max(0, ordinaryPending - 1);
+    return req;
   }
   function rejectPending(err) {
     for (const [, entry] of pending) {
@@ -31,13 +44,14 @@ export function createUdsClient({
       entry.reject(err);
     }
     pending.clear();
+    ordinaryPending = 0;
+    priorityPending = 0;
   }
   function handleMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.id !== undefined && msg.id !== null) {
-      const key = String(msg.id), req = pending.get(key);
+      const key = String(msg.id), req = removePending(key);
       if (!req) return;
-      pending.delete(key);
       clearTimeout(req.timer);
       if (msg.ok) {
         req.resolve(msg.result);
@@ -52,6 +66,10 @@ export function createUdsClient({
     }
     if (msg.event === 'tap') {
       for (const fn of tapListeners) {
+        try { fn(msg.payload); } catch {}
+      }
+    } else if (msg.event === 'automation_preview') {
+      for (const fn of previewListeners) {
         try { fn(msg.payload); } catch {}
       }
     }
@@ -173,35 +191,42 @@ export function createUdsClient({
   }
   async function request(method, params = {}, opts = {}) {
     if (closed) throw new Error('uds_closed');
+    const isPriority = opts.priority === true || isAutomationPriorityStopMethod(method);
     if (!connected || !socket || socket.destroyed) {
-      if (Date.now() < backoffUntil && !opts.forceReconnect) throw new Error('uds_unavailable');
+      if (Date.now() < backoffUntil && !opts.forceReconnect && !isPriority) throw new Error('uds_unavailable');
       await connect().catch(() => { throw new Error('uds_unavailable'); });
     }
     if (!connected || !socket || socket.destroyed) throw new Error('uds_unavailable');
+    if (isPriority) {
+      if (priorityPending >= maxPriorityPending) throw Object.assign(new Error('uds_priority_queue_full'), { code: 'uds_priority_queue_full' });
+    } else if (ordinaryPending >= maxPending) {
+      throw Object.assign(new Error('uds_queue_full'), { code: 'uds_queue_full' });
+    }
     const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : requestTimeoutMs;
     const id = String(nextId++);
-    const isWrite = opts.write === true || REMOTE_WRITE_ACTIONS.has(method);
+    const isWrite = opts.write === true || REMOTE_WRITE_ACTIONS.has(method) || isAutomationPriorityStopMethod(method);
     const token = isWrite ? (opts.udsToken !== undefined ? opts.udsToken : udsWriteToken) : '';
     const frame = { id, method, params };
     if (isWrite && token) frame.udsToken = token;
     const payload = `${JSON.stringify(frame)}\n`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        pending.delete(id);
+        removePending(id);
         reject(new Error(`uds_timeout:${method}`));
       }, timeoutMs);
       timer.unref?.();
-      pending.set(id, { resolve, reject, timer });
+      pending.set(id, { resolve, reject, timer, priority: isPriority });
+      if (isPriority) priorityPending += 1;
+      else ordinaryPending += 1;
       try {
         socket.write(payload, 'utf8', (err) => {
-          if (err && pending.has(id)) {
-            pending.delete(id);
+          if (err && removePending(id)) {
             clearTimeout(timer);
             reject(err);
           }
         });
       } catch (err) {
-        pending.delete(id);
+        removePending(id);
         clearTimeout(timer);
         reject(err);
       }
@@ -211,6 +236,11 @@ export function createUdsClient({
     if (typeof listener !== 'function') return () => {};
     tapListeners.add(listener);
     return () => tapListeners.delete(listener);
+  }
+  function onAutomationPreview(listener) {
+    if (typeof listener !== 'function') return () => {};
+    previewListeners.add(listener);
+    return () => previewListeners.delete(listener);
   }
   function onConnect(listener) {
     if (typeof listener !== 'function') return () => {};
@@ -234,9 +264,13 @@ export function createUdsClient({
     }
     rxBuf = Buffer.alloc(0);
     tapListeners.clear();
+    previewListeners.clear();
     connectListeners.clear();
     disconnectListeners.clear();
   }
   if (autoConnect) connect().catch(() => {});
-  return { sockPath, connect, request, onTap, onConnect, onDisconnect, isConnected: () => connected, close };
+  return {
+    sockPath, connect, request, onTap, onAutomationPreview, onConnect, onDisconnect,
+    isConnected: () => connected, close,
+  };
 }

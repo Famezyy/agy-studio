@@ -56,8 +56,8 @@ function initGitRepo(repoDir) {
   execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' }); execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
 }
 
-test('all 7 managed plugin manifests declare extensions["dev.agy-studio"].pulse cleanly', () => {
-  const discovered = discoverPluginPulseSpecs(join(REPO_ROOT, 'studio', 'plugin')); expectFields(discovered, { declaredCount: 7, statelessCount: 4 });
+test('all 9 managed plugin manifests declare extensions["dev.agy-studio"].pulse cleanly', () => {
+  const discovered = discoverPluginPulseSpecs(join(REPO_ROOT, 'studio', 'plugin')); expectFields(discovered, { declaredCount: 9, statelessCount: 6 });
   const byName = new Map(discovered.specs.map((s) => [s.name, s])); equal(byName.get('maga-opus-gate')?.mode, 'always');
   equal(byName.get('maga-anchors')?.mode, 'always'); equal(byName.get('maga-auto-compact')?.mode, 'conditional');
   equal(byName.get('maga-anchors')?.adoptionMetric?.toolName, 'anchor'); equal(byName.get('maga-anchors')?.adoptionMetric?.file, '_adoption.json');

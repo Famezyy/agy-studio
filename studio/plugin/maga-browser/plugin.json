@@ -1,0 +1,13 @@
+{
+  "name": "maga-browser",
+  "displayName": "AGY Studio · Browser Automation",
+  "version": "1.0.0",
+  "description": "Structured browser automation tools routing isolated named Chrome slots and paired personal Chrome profiles through the local Automation Broker.",
+  "extensions": {
+    "dev.agy-studio": {
+      "pulse": {
+        "mode": "stateless"
+      }
+    }
+  }
+}

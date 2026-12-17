@@ -24,6 +24,8 @@ import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
 import { createStudioSettingsRuntime } from './modules/studio-settings.mjs';
 import { createSubagentFooterRuntime } from './modules/subagent-footer.mjs';
 import { createCodexLiveCapsuleRuntime } from './modules/codex-live-capsule.mjs';
+import { createAutomationPreviewRuntime } from './modules/automation-preview.mjs';
+import { createAutomationPillRuntime } from './modules/automation-pill.mjs';
 import { EFFORT_BAR_CSS, effortEffects, mountEffortBar, mountOrchestratorSwitch } from '../vendor/agy-capsule/effort_bar.mjs';
 import { syncModelPicker } from '../vendor/agy-capsule/model_picker.mjs';
 import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
@@ -44,7 +46,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
 
 /* global ctx */
 
-function registerFeatures(rt, desktop, setCodexJobsNotifier) {
+function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifier) {
   const { ctx, kernel, platform: detectedPlatform, metricsQuota, overviewPanel } = rt;
   // Compose once from the same assets the picker imports, avoiding a second embedded copy.
   const shadowCss = buildPickerShadowCss({ effortBarCss: EFFORT_BAR_CSS, agentEntryCss: AGENT_ENTRY_CSS });
@@ -82,6 +84,12 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier) {
   });
   const codexLive = createCodexLiveCapsuleRuntime({ onLayoutChange: () => kernel.markDirty('composer', false) });
   setCodexJobsNotifier?.(codexLive.notifyChanged);
+  let automationPill = null;
+  const automationPreview = createAutomationPreviewRuntime({
+    onOpenChange: () => { automationPill?.write?.(); },
+  });
+  automationPill = createAutomationPillRuntime({ preview: automationPreview });
+  setAutomationNotifier?.(automationPill.notifyChanged);
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs, openSubagent: subagentFooter.openSubagent, isSubagentOpen: subagentFooter.isSubagentOpen,
     onStateChange: onAutonomySignalChange,
@@ -112,6 +120,8 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier) {
   });
   kernel.register({ id: 'subagent-footer', ...subagentFooter });
   kernel.register({ id: 'codex-live-capsule', ...codexLive });
+  kernel.register({ id: 'automation-pill', ...automationPill });
+  kernel.register({ id: 'automation-preview', topics: [], dispose: automationPreview.dispose });
   kernel.register({ id: 'resume-banner', ...resumeBanner });
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
   kernel.register({ id: 'auto-compact', ...autoCompact });
@@ -132,6 +142,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier) {
   });
   return () => {
     setCodexJobsNotifier?.(null);
+    setAutomationNotifier?.(null);
     offPrefsSync();
     studioPrefs.dispose();
     if (hasDocument() && document.documentElement) {
@@ -250,10 +261,12 @@ function mountDesktop(context) {
 
   let disposeStudio;
   let notifyCodexJobsChanged = null;
+  let notifyAutomationChanged = null;
   function dispose() {
     if (rtState.disposed) return;
     rtState.disposed = true;
     notifyCodexJobsChanged = null;
+    notifyAutomationChanged = null;
     window.__ag_custom_js_mounted = false;
     rt.metrics.dispose();
     kernel.dispose();
@@ -280,6 +293,7 @@ function mountDesktop(context) {
     isUsingKernel: () => !rtState.disposed && kernel.getStats().observerCount === 1,
     dispose, renderMetrics: rt.metrics.render, checkRoute: rt.metrics.checkRoute,
     onCodexJobsChanged: () => notifyCodexJobsChanged?.(),
+    onAutomationChanged: () => notifyAutomationChanged?.(),
     ensureMetricsPill: rt.metrics.ensurePill, getState: rt.getState, setModule: rt.setModule,
     setCjkScale: rt.setCjkScale, getExecutorBaseIds: modelApi.getExecutorBaseIds,
     getProjectModelSelector: modelApi.discoverModelSelectorApi,
@@ -327,7 +341,14 @@ function mountDesktop(context) {
     prepareBody();
     kernel.registerImmediateMutationHandler(handleImmediateMutation);
     kernel.register({ id: 'custom-ux', topics: ['all'], write: ({ topics }) => syncByTopics(topics) });
-    if (studioCssReady) disposeStudio = registerFeatures(rt, window.__agyStudio, (fn) => { notifyCodexJobsChanged = fn; });
+    if (studioCssReady) {
+      disposeStudio = registerFeatures(
+        rt,
+        window.__agyStudio,
+        (fn) => { notifyCodexJobsChanged = fn; },
+        (fn) => { notifyAutomationChanged = fn; }
+      );
+    }
     rt.metrics.start();
     kernel.start();
     if (document.hidden) { syncStepStream(); rt.settingsHost?.reconcileSettingsPanel(); }

@@ -78,6 +78,16 @@ export {
   recordCodexToolClaim, consumeCodexToolClaim, resolveCodexToolClaimsDir, hashCodexPrompt,
 } from './codex-ipc.mjs';`,
   }],
+  'maga-browser': [{
+    output: 'mcp/lib/core.gen.mjs',
+    entry: `export * from './automation-protocol.mjs';
+export * from './automation-ipc.mjs';`,
+  }],
+  'maga-computer-use': [{
+    output: 'mcp/lib/core.gen.mjs',
+    entry: `export * from './automation-protocol.mjs';
+export * from './automation-ipc.mjs';`,
+  }],
 });
 
 export const HOOK_CORE_OUTPUTS = Object.freeze(
