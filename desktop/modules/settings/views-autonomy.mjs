@@ -361,11 +361,11 @@ export function renderL3AutoCompact(p, { L, doc }) {
       ...(longTimerOn
         ? [
             segRow('autoCompactThresholdPct', '等待前占比阈值', 'Context threshold', '长等待且上下文达此比例时触发', 'Triggers before a long wait at this %', customPercentOptions(['40', '50', '60', '70'], threshPct), threshPct),
-            segRow('autoCompactMinWaitSec', '最短等待时长', 'Minimum wait', '定时等待不少于此时长才触发', 'Minimum wait duration before triggering', withCustomOption([['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], waitSec, formatWaitSec), waitSec),
+            segRow('autoCompactMinWaitSec', '最短等待时长', 'Minimum wait', '定时等待不少于此时长才触发', 'Minimum wait duration before triggering', withCustomOption([['300', '5m'], ['360', '6m'], ['480', '8m'], ['600', '10m']], waitSec, formatWaitSec), waitSec),
           ]
         : []),
       switchRow('modelRequest', 'ac-trigger', '允许模型请求压缩', 'Allow agent-requested compaction', '允许模型在阶段收尾时排队压缩', 'Lets the agent queue end-of-turn compaction', tr.modelRequest !== false),
-      switchRow('highWater', 'ac-trigger', '上下文用量达到上限时压缩', 'Compact at a context limit', '达到下方占比或 Token 上限任一条件时触发', 'Triggers when either percentage or token limit is reached', highWaterOn),
+      switchRow('highWater', 'ac-trigger', '上下文用量达到上限时压缩', 'Compact at a context limit', '仅在回合自然结束时趁缓存有效触发，不打断执行过程', 'Compacts only after the turn finishes naturally while cache is warm (never interrupts mid-task)', highWaterOn),
       ...(highWaterOn
         ? [
             hwPctNum <= 0 && hwTokNum <= 0

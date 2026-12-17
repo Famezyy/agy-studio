@@ -116,7 +116,6 @@ function resolvePaths(opts = {}) {
     path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
   return {
     stateDir, conversationsDir,
-    brainDir: opts.brainDir || process.env.ANTI_CLAUDE_BRAIN_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     requestsDir: opts.requestsDir || path.join(stateDir, 'auto-compact-requests'),
@@ -150,7 +149,7 @@ function loadPrefs(prefsFile) {
 function defaultConvState() {
   return {
     autoCount: 0, pendingModelRequest: null,
-    eosLeakPoisonedCpCount: -1, highWaterAdvisedCpCount: -1,
+    eosLeakPoisonedCpCount: -1,
   };
 }
 
@@ -292,77 +291,9 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
 /* ---- Hook & CLI Evaluation ---- */
 
-function isLatestExplicitUserInputCompact(cid, payload, brainDir) {
-  const logs = path.join(brainDir, cid, '.system_generated', 'logs');
-  const file = [payload.transcriptPath, path.join(logs, 'transcript_full.jsonl'), path.join(logs, 'transcript.jsonl')]
-    .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
-  if (!file) return false;
-  let fd;
-  try {
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || !stat.size) return false;
-    fd = fs.openSync(file, 'r');
-    const buffer = Buffer.alloc(Math.min(stat.size, 512 * 1024));
-    const size = fs.readSync(fd, buffer, 0, buffer.length, stat.size - buffer.length);
-    const lines = buffer.toString('utf8', 0, size).split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      let row;
-      try { row = JSON.parse(lines[i]); } catch { continue; }
-      if (row?.type !== 'USER_INPUT' || (row.source && !['USER', 'USER_EXPLICIT'].includes(row.source))) continue;
-      if (typeof row.content !== 'string') return false;
-      const text = row.content.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim();
-      if (/^(?:The following is a )?<SYSTEM_MESSAGE>/i.test(text)) continue;
-      const wrapped = text.match(/^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>$/i);
-      return /^\/compact$/i.test((wrapped?.[1] ?? text).trim());
-    }
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch {}
-    }
-  }
-  return false;
-}
-
-function evaluatePreInvocationBrake(payload, opts) {
-  const cid = getSafeCid(payload.conversationId);
-  if (!cid) return {};
-  if (opts.ctxSnapshot === undefined) {
-    if (payload.isSubagent === true) return {};
-    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
-    if (rawParent && rawParent !== cid) return {};
-  }
-  const { prefsFile, pluginDataDir, requestsDir, brainDir } = resolvePaths(opts);
-  const prefs = loadPrefs(prefsFile);
-  if (prefs.autoCompactMode === 'off' || !prefs.autoCompactTriggers.highWater) return {};
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, { ...opts, now });
-  if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) return {};
-  const hitPct = prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
-  const hitTokens = prefs.autoCompactHighWaterTokens >= 120000 && Number(ctxSnap.ctx || 0) >= prefs.autoCompactHighWaterTokens;
-  if (!hitPct && !hitTokens) return {};
-  if (isLatestExplicitUserInputCompact(cid, payload, brainDir)) return {};
-  const reqFile = path.join(requestsDir, `${cid}.json`);
-  return withRequestLock(reqFile, () => {
-    const curCpCount = Number(ctxSnap.completedCheckpointCount ?? ctxSnap.checkpointCount ?? 0);
-    const { convFile, conv } = loadConvState(pluginDataDir, cid);
-    if (Number(conv.highWaterAdvisedCpCount ?? -1) === curCpCount) return {};
-    conv.highWaterAdvisedCpCount = curCpCount;
-    persistConvState(convFile, conv, pluginDataDir, now);
-    const ctxLabel = hitTokens
-      ? `${Math.round(Number(ctxSnap.ctx || 0) / 1000)}k tokens (${ctxSnap.ctxPct}%)`
-      : `${ctxSnap.ctxPct}% context`;
-    const systemMessage = `[AGY Studio · Auto-Compact Soft Brake] At ${ctxLabel}, finish the current step, ` +
-      'end this turn without further tool calls, and do not write a handoff summary.';
-    return { injectSteps: [{ systemMessage: { systemMessage } }] };
-  }, { now });
-}
-
 export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   if (!payload || typeof payload !== 'object') return {};
   const eventName = String(payload.hookEventName || '');
-  if (eventName === 'PreInvocation') return evaluatePreInvocationBrake(payload, opts);
   if (eventName !== 'Stop') return {};
   if (String(payload.terminationReason || '') !== 'NO_TOOL_CALL') return {};
 

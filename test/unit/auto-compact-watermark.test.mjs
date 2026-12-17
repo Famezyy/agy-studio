@@ -115,28 +115,27 @@ function makeTempDirs(prefix = 'ac-wm-') {
   };
 }
 
-test('Soft Brake advances only on status 3 while Stop still counts active checkpoints', t => {
+test('readConversationContextSnapshot distinguishes valid and completed checkpoints while PreInvocation stays silent', t => {
   const dirs = makeTempDirs();
   t.after(dirs.cleanup);
-  const cid = 'brake_epoch_1', opts = { ...dirs, brainDir: path.join(dirs.root, 'brain') };
+  const cid = 'conv_checkpoint_status';
   fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({
     autoCompactMode: 'auto', autoCompactHighWaterPct: 80, autoCompactTriggers: { highWater: true },
   }));
   const file = createFixtureDb(dirs.conversationsDir, cid, { steps: [
     { idx: 1, step_type: 23, status: 0 }, { idx: 2, step_type: 15, status: 3 },
   ] });
-  const brake = () => evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: cid }, opts);
+  const event = { hookEventName: 'PreInvocation', conversationId: cid };
   for (const status of [0, 1, 2, 4, 3]) {
     const db = new DatabaseSync(file);
     try {
       if (!status) db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, encodeGenMeta({ inTok: 900000 }));
       db.prepare('UPDATE steps SET status = ? WHERE idx = 1').run(status);
     } finally { db.close(); }
-    const snap = readConversationContextSnapshot(cid, opts);
+    const snap = readConversationContextSnapshot(cid, dirs);
     assert.equal(snap.checkpointCount, [1, 2, 3].includes(status) ? 1 : 0);
     assert.equal(snap.completedCheckpointCount, status === 3 ? 1 : 0);
-    if (status === 0 || status === 3) assert.equal(brake().injectSteps?.length, 1);
-    assert.deepEqual(brake(), {}, `status ${status}`);
+    assert.deepEqual(evaluateCompactHookEvent(event, dirs), {}, `status ${status}`);
   }
 });
 
