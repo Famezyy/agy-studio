@@ -49,6 +49,15 @@ function populateSyntheticCodexPluginSrc(srcDir) {
     const abs = path.join(srcDir, rel); fs.mkdirSync(path.dirname(abs), { recursive: true });
     if (rel === 'mcp_config.json') {
       fs.writeFileSync(abs, JSON.stringify({ mcpServers: { 'maga-codex': { command: 'node', args: ['${PLUGIN_ROOT}/mcp/codex-mcp-server.mjs'], env: { PLUGIN_DIR: '${PLUGIN_ROOT}' } } } }, null, 2), 'utf8');
+    } else if (rel === 'hooks.json') {
+      fs.writeFileSync(abs, JSON.stringify({
+        'maga-codex': {
+          PreToolUse: [{
+            matcher: 'call_mcp_tool|codex_review|codex_exec|codex_resume',
+            hooks: [{ type: 'command', command: 'node ./hooks/codex-claim.mjs', timeout: 3 }],
+          }],
+        },
+      }, null, 2), 'utf8');
     } else { fs.writeFileSync(abs, `// synthetic ${rel}\n`, 'utf8'); }
   }
 }
@@ -80,7 +89,10 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
   for (const rel of CODEX_PLUGIN_FILES) { assert.equal(fs.existsSync(path.join(targetDir, rel)), true, `missing synced file ${rel}`); }
   assert.equal(fs.existsSync(path.join(targetDir, 'auth.json')), false); const mcpText = fs.readFileSync(path.join(targetDir, 'mcp_config.json'), 'utf8');
   assert.equal(mcpText.includes(['sk', 'secret-do-not-copy'].join('-')), false); const mcpParsed = JSON.parse(mcpText); assert.equal(mcpParsed.mcpServers['maga-codex'].command, '/usr/local/bin/node');
-  assert.equal(mcpParsed.mcpServers['maga-codex'].args[0], path.join(targetDir, 'mcp/codex-mcp-server.mjs')); const rmRes = syncCodexPlugin({ remove: true }, { pluginsDir: dirs.pluginsDir });
+  assert.equal(mcpParsed.mcpServers['maga-codex'].args[0], path.join(targetDir, 'mcp/codex-mcp-server.mjs'));
+  const hooksParsed = JSON.parse(fs.readFileSync(path.join(targetDir, 'hooks.json'), 'utf8'));
+  assert.match(hooksParsed['maga-codex'].PreToolUse[0].hooks[0].command, /\/usr\/local\/bin\/node.*hooks\/codex-claim\.mjs/);
+  const rmRes = syncCodexPlugin({ remove: true }, { pluginsDir: dirs.pluginsDir });
   assert.equal(rmRes.ok, true); assert.equal(rmRes.installed, false); assert.equal(fs.existsSync(targetDir), false);
 });
 
@@ -160,6 +172,7 @@ test('prefs-schema, install-manifest, and remote studio-bridge handle codex fiel
   assert.equal(sanitizeStudioPrefs({ codexExecEnabled: 'yes' }).codexExecEnabled, false); assert.equal(sanitizeStudioPrefs({ opusGateModel: 'bogus' }).opusGateModel, 'opus');
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
   assert.ok(STATE_REGISTRY.some(item => item.name === 'codex-review-receipts.jsonl' && item.status === 'active'), 'codex-review-receipts.jsonl must be registered as active in STATE_REGISTRY');
+  assert.ok(STATE_REGISTRY.some(item => item.name === 'codex-tool-claims' && item.kind === 'dir' && item.status === 'active'), 'codex-tool-claims dir must be registered as active in STATE_REGISTRY');
   assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false); assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-fast-io'), true); assert.deepEqual([...MANAGED_PLUGINS_OPTIONAL], ['maga-codex']);
   assert.equal(buildInstallPlan({ withRules: true }).plugins.default.includes('maga-fast-io'), true); assert.deepEqual(buildInstallPlan({ withRules: true }).plugins.optionalEnabled, []);
   assert.deepEqual(buildInstallPlan({ codexPluginEnabled: true }).plugins.optionalEnabled, ['maga-codex']); const dirs = makeTempWorkspace(t, 'codex-bridge-');

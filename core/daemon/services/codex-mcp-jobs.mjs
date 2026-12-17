@@ -12,12 +12,14 @@ import { HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { isPathWithin } from '../../shared/codex-core.mjs';
 import { findGitRootsNoSpawn } from '../../shared/git-paths.mjs';
 import {
-  MAX_CODEX_IPC_LINE_BYTES, isCodexWindowsNamedPipe, resolveCodexMcpIpcPaths,
-  verifyCodexIpcToken,
+  MAX_CODEX_IPC_LINE_BYTES, SAFE_CODEX_CID_RE, isCodexWindowsNamedPipe,
+  resolveCodexMcpIpcPaths, verifyCodexIpcToken,
 } from '../../shared/codex-ipc.mjs';
 import { inspectWorktreeLease } from '../../shared/codex-lease.mjs';
 import { resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
 import { parseJsonRecord, writeAtomicUtf8 } from '../../shared/fs-atomic.mjs';
+import { parseProtoFieldsLast, readUtf8 } from '../../shared/proto-wire.mjs';
+import { getDatabaseSync, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 
 export const MAX_BROKER_JOBS = 48;
 export const CONTROL_REPLY_TIMEOUT_MS = 6000;
@@ -83,8 +85,17 @@ export function normalizeJobSnapshot(raw, forcedInstanceId = '') {
   const canInterrupt = status === 'starting' || status === 'running';
   const canSteer = status === 'running' && engine === 'warm_app_server' && Boolean(turnId);
 
+  const normCid = (val) => {
+    const s = typeof val === 'string' ? val.trim() : '';
+    return SAFE_CODEX_CID_RE.test(s) ? s : '';
+  };
+
   return {
-    instanceId, jobId, kind, mode, status, engine,
+    instanceId, jobId,
+    conversationId: normCid(raw.conversationId),
+    parentConversationId: normCid(raw.parentConversationId),
+    rootConversationId: normCid(raw.rootConversationId),
+    kind, mode, status, engine,
     cwd: typeof raw.cwd === 'string' ? raw.cwd.trim().slice(0, 1024) : '',
     branch: typeof raw.branch === 'string' ? raw.branch.trim().slice(0, 256) : '',
     model: typeof raw.model === 'string' ? raw.model.trim().slice(0, 128) : '',
@@ -239,7 +250,7 @@ export async function openCodexTuiStateless(payload = {}, opts = {}) {
 export async function initCodexMcpJobsBroker({
   stateDir = STATE_DIR, homeDir = HOME, locksDir, env = process.env, platform = process.platform,
   fsImpl = fs, netImpl = net, maxJobs = MAX_BROKER_JOBS, controlTimeoutMs = CONTROL_REPLY_TIMEOUT_MS,
-  launchTerminalFn = null, isPidAlive = null,
+  launchTerminalFn = null, isPidAlive = null, onChange = null, conversationsDir,
 } = {}) {
   const paths = resolveCodexMcpIpcPaths({ stateDir, homeDir, env, platform });
   const ipcToken = crypto.randomBytes(32).toString('hex');
@@ -251,12 +262,87 @@ export async function initCodexMcpJobsBroker({
     safeUnlinkSocketFile(paths.sockPath, fsImpl);
   }
 
+  const effectiveConversationsDir = conversationsDir !== undefined
+    ? (typeof conversationsDir === 'string' ? conversationsDir.trim() : '')
+    : (path.resolve(stateDir) === path.resolve(STATE_DIR)
+      ? (env?.ANTI_CLAUDE_CONVERSATIONS_DIR || path.join(homeDir || HOME, '.gemini', 'antigravity', 'conversations'))
+      : '');
+
   const jobsMap = new Map();
+  const lineageCache = new Map();
   const socketsByInstance = new Map();
   const allSockets = new Set();
   const pendingControls = new Map();
   let controlSeq = 0;
   let closed = false;
+  let onChangeTimer = null;
+
+  function clearOnChangeTimer() {
+    if (onChangeTimer) {
+      clearTimeout(onChangeTimer);
+      onChangeTimer = null;
+    }
+  }
+
+  function scheduleOnChange() {
+    if (closed || typeof onChange !== 'function' || onChangeTimer) return;
+    onChangeTimer = setTimeout(() => {
+      onChangeTimer = null;
+      if (closed) return;
+      try { onChange(); } catch {}
+    }, 30);
+    onChangeTimer.unref?.();
+  }
+
+  function readConversationLineage(cid) {
+    const empty = { parentConversationId: '', rootConversationId: '' };
+    if (!cid || !SAFE_CODEX_CID_RE.test(cid) || !effectiveConversationsDir) return empty;
+    if (lineageCache.has(cid)) {
+      const hit = lineageCache.get(cid);
+      lineageCache.delete(cid);
+      lineageCache.set(cid, hit);
+      return hit;
+    }
+    const dbCtor = getDatabaseSync();
+    if (!dbCtor) return empty;
+    const dbPath = path.join(effectiveConversationsDir, `${path.basename(cid)}.db`);
+    try {
+      if (!fsImpl.existsSync(dbPath)) return empty;
+    } catch {
+      return empty;
+    }
+    let result = empty;
+    let hasRow = false;
+    try {
+      const read = withReadOnlySqlite(
+        dbPath,
+        (db) => {
+          const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+          if (!row?.data) return null;
+          const fields = parseProtoFieldsLast(row.data);
+          const rawParent = readUtf8(fields.get(5)).trim();
+          const rawRoot = readUtf8(fields.get(6)).trim();
+          return {
+            parentConversationId: SAFE_CODEX_CID_RE.test(rawParent) ? rawParent : '',
+            rootConversationId: SAFE_CODEX_CID_RE.test(rawRoot) ? rawRoot : '',
+          };
+        },
+        { timeoutMs: 25, platform, DatabaseSyncImpl: dbCtor },
+      );
+      if (read) {
+        result = read;
+        hasRow = true;
+      }
+    } catch {}
+    if (hasRow) {
+      if (lineageCache.size >= 64) {
+        const oldestKey = lineageCache.keys().next().value;
+        if (oldestKey !== undefined) lineageCache.delete(oldestKey);
+      }
+      lineageCache.set(cid, result);
+    }
+    return result;
+  }
 
   function pruneJobsRing() {
     while (jobsMap.size > maxJobs) {
@@ -290,6 +376,7 @@ export async function initCodexMcpJobsBroker({
         pending.resolve({ ok: false, code: 'mcp_disconnected', message: 'MCP worker disconnected before replying.' });
       }
     }
+    let cancelledCount = 0;
     for (const [key, job] of jobsMap.entries()) {
       if (job.instanceId === instanceId && (job.status === 'starting' || job.status === 'running')) {
         jobsMap.set(key, {
@@ -297,8 +384,10 @@ export async function initCodexMcpJobsBroker({
           canOpenTui: !job.ephemeral && Boolean(job.threadId), finishedAt: job.finishedAt || nowMs,
           updatedAt: nowMs,
         });
+        cancelledCount += 1;
       }
     }
+    if (cancelledCount > 0) scheduleOnChange();
   }
 
   const server = netImpl.createServer((socket) => {
@@ -343,8 +432,28 @@ export async function initCodexMcpJobsBroker({
       if (msg.type === 'job_update') {
         const snap = normalizeJobSnapshot(msg.job, clientInstanceId);
         if (!snap) return;
-        jobsMap.set(`${clientInstanceId}:${snap.jobId}`, snap);
+        const jobKey = `${clientInstanceId}:${snap.jobId}`;
+        const prev = jobsMap.get(jobKey) || null;
+        if (!snap.conversationId && prev?.conversationId) {
+          snap.conversationId = prev.conversationId;
+          snap.parentConversationId = snap.parentConversationId || prev.parentConversationId || '';
+          snap.rootConversationId = snap.rootConversationId || prev.rootConversationId || '';
+        }
+        if (snap.conversationId && !snap.parentConversationId && !snap.rootConversationId) {
+          const lineage = readConversationLineage(snap.conversationId);
+          if (lineage.parentConversationId) snap.parentConversationId = lineage.parentConversationId;
+          if (lineage.rootConversationId) snap.rootConversationId = lineage.rootConversationId;
+        }
+        jobsMap.set(jobKey, snap);
         pruneJobsRing();
+        const materialChanged =
+          !prev ||
+          prev.status !== snap.status ||
+          prev.scopeClean !== snap.scopeClean ||
+          prev.conversationId !== snap.conversationId ||
+          prev.parentConversationId !== snap.parentConversationId ||
+          prev.rootConversationId !== snap.rootConversationId;
+        if (materialChanged) scheduleOnChange();
         return;
       }
 
@@ -408,6 +517,8 @@ export async function initCodexMcpJobsBroker({
   }
 
   function list(payload = {}) {
+    const filterCid = typeof payload?.conversationId === 'string' ? payload.conversationId.trim() : '';
+    const strictCid = Boolean(payload?.strictConversation);
     const rawFilter = typeof payload?.cwd === 'string' ? payload.cwd.trim() : '';
     const filterDir = rawFilter ? resolveCanonicalDirMaybe(rawFilter, fsImpl, platform) : '';
     const repoKeyCache = new Map();
@@ -424,7 +535,23 @@ export async function initCodexMcpJobsBroker({
     const out = [];
 
     for (const job of jobsMap.values()) {
-      if (filterDir) {
+      let checkDir = true;
+      if (filterCid) {
+        const jobHasCid = Boolean(job.conversationId || job.parentConversationId || job.rootConversationId);
+        if (jobHasCid) {
+          const matchedCid =
+            job.conversationId === filterCid ||
+            job.parentConversationId === filterCid ||
+            job.rootConversationId === filterCid;
+          if (!matchedCid) continue;
+          checkDir = false;
+        } else if (strictCid) {
+          continue;
+        }
+      } else if (strictCid) {
+        continue;
+      }
+      if (checkDir && filterDir) {
         const jobDir = resolveCanonicalDirMaybe(job.cwd, fsImpl, platform);
         const within = jobDir && (isPathWithin(jobDir, filterDir, platform) || isPathWithin(filterDir, jobDir, platform));
         const sameRepo = !within && filterRepoKey && jobDir && repoKeyFor(jobDir) === filterRepoKey;
@@ -560,6 +687,7 @@ export async function initCodexMcpJobsBroker({
 
   function disconnectClients() {
     closed = true;
+    clearOnChangeTimer();
     for (const [, pending] of pendingControls.entries()) {
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, code: 'broker_closed', message: 'Broker closed.' });

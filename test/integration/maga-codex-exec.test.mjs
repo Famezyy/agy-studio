@@ -17,7 +17,7 @@ import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mj
 import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
 import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
 import net from 'node:net';
-import { cancelJob, closeSharedCodexRuntime, runCodexReview } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
+import { cancelJob, closeSharedCodexRuntime, dispatchControlCommandToJobs, runCodexReview } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
 import { createCodexAppPool } from '../../core/shared/codex-app-client.mjs';
 import { acquireWorktreeLease, inspectWorktreeLease, resolveWorktreeLeasePath, releaseWorktreeLease } from '../../core/shared/codex-lease.mjs';
 import { initCodexMcpJobsBroker, MAX_BROKER_JOBS } from '../../core/daemon/services/codex-mcp-jobs.mjs';
@@ -100,7 +100,7 @@ function makeFakeExecRunner({ writeFiles, threadId, pid = 79401 }) {
     return child;
   } };
 }
-const FROZEN_SNAPSHOT_KEYS = ['instanceId', 'jobId', 'kind', 'mode', 'status', 'engine', 'cwd', 'branch', 'model', 'effort', 'threadId', 'turnId', 'ephemeral', 'startedAt',
+const FROZEN_SNAPSHOT_KEYS = ['instanceId', 'jobId', 'kind', 'mode', 'status', 'engine', 'cwd', 'branch', 'model', 'effort', 'conversationId', 'parentConversationId', 'rootConversationId', 'threadId', 'turnId', 'ephemeral', 'startedAt',
   'updatedAt', 'finishedAt', 'ownedFiles', 'touchedFiles', 'scopeClean', 'liveViolationReason', 'lastCommand', 'commandsCount', 'steerCount', 'lastSteerText', 'usage', 'canSteer',
   'canInterrupt', 'canOpenTui'].sort();
 function makeSandbox(prefix = 'cdx-warm-eng-') {
@@ -1474,4 +1474,26 @@ test('End-to-end Spec-First TDD untracked test file tamper audit via runCodexExe
   fs.rmSync(caseC.testPath, { force: true }); });
   expectFields(resC, { ok: true, status: 'DONE', scope_clean: false, needs_audit: true });
   ok(resC.out_of_scope_files.includes('test/spec-first.test.mjs'), `deleting untracked test must flag out_of_scope_files, got: ${JSON.stringify(resC.out_of_scope_files)}`);
+});
+
+test('interrupting codex_exec while pool.acquire is pending aborts cleanly without runTurn, fallback spawn, or edits', async (t) => {
+  const sb = makeSandbox('cdx-pre-acq-int-'); t.after(sb.cleanup); const { wtDir } = warmRepo(t);
+  const jobReg = new Map(), ownedBefore = fs.readFileSync(join(wtDir, 'src', 'owned.mjs'), 'utf8');
+  let releaseAcquire, acquireStarted, runTurnCalls = 0, fallbackSpawnCalls = 0, released = false;
+  const acquireStartedP = new Promise((r) => { acquireStarted = r; });
+  const fakePool = { acquire: () => { acquireStarted(); return new Promise((resolve) => { releaseAcquire = () => resolve({
+    worker: { pid: 69999, runTurn: async () => { runTurnCalls += 1; throw new Error('must not runTurn'); }, close: async () => {} },
+    release: () => { released = true; },
+  }); }); } };
+  const pExec = runCodexExec({ cwd: wtDir, prompt: 'Edit owned', owned_files: ['src/owned.mjs'] }, {
+    ...codexOptions(sb), jobId: 'cdx-pre-acq-1', jobRegistry: jobReg, appPool: fakePool, useAppServer: true, disableIpc: true,
+    execFileSyncFn: execWithFakeVersion, spawnFn: () => { fallbackSpawnCalls += 1; throw new Error('must not fallback spawn'); },
+  });
+  await acquireStartedP;
+  expectFields(await dispatchControlCommandToJobs({ cmd: 'interrupt', jobId: 'cdx-pre-acq-1', reason: 'user_stop' }, jobReg), { ok: true, status: 'interrupted' });
+  releaseAcquire();
+  expectFields(await pExec, { ok: false, error: 'codex_interrupted', changed_files: [] });
+  equal(runTurnCalls, 0); equal(fallbackSpawnCalls, 0); equal(released, true);
+  equal(fs.readFileSync(join(wtDir, 'src', 'owned.mjs'), 'utf8'), ownedBefore);
+  equal(inspectWorktreeLease(wtDir, { stateDir: sb.stateDir, homeDir: sb.homeDir }).active, false);
 });

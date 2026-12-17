@@ -13,7 +13,8 @@ import { createSubagentFooterRuntime } from '../../desktop/modules/subagent-foot
 import { OWN_ATTR, setAttr, setLeafText } from '../../desktop/core/dom.mjs';
 import { createDomFlagsFeature } from '../../desktop/core/dom-flags.mjs';
 import { createMagaKernel } from '../../desktop/core/kernel.mjs';
-import { renderSpeedSlots } from '../../desktop/core/metrics-bus.mjs';
+import { parseSpeedFromPayload, renderSpeedSlots } from '../../desktop/core/metrics-bus.mjs';
+import { getActiveCascadeId } from '../../desktop/core/composer-dom.mjs';
 import { motionThemes } from '../../vendor/agy-capsule/motion_themes.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 
@@ -421,6 +422,26 @@ test('MetricsBus renders permanent speed slots via setLeafText with zero childLi
     equal(textEl.querySelector('[data-agy-speed-num="1"]').textContent, '0.4 tok/s');
     equal(textEl.querySelector('[data-agy-speed-slot="extra"]').textContent, 'Hold 2m 5s'); equal(setAttr(pill, 'data-test', '1'), true);
     equal(setAttr(pill, 'data-test', '1'), false); equal(setLeafText(textEl.querySelector('[data-agy-speed-num="1"]'), '0.4 tok/s'), false);
+    // Strict empty-cid isolation: brand-new chat / (cid === '') must reject payloads carrying another chat's cascadeId
+    const oldChatPayload = { cascadeId: 'conv-metrics-1', hasData: true, metrics: { displayTps: 108, useStream: true, ttft: 9.4 } };
+    equal(parseSpeedFromPayload(oldChatPayload, ''), null);
+    equal(parseSpeedFromPayload(oldChatPayload, 'conv-other'), null);
+    equal(parseSpeedFromPayload({ hasData: true, metrics: { displayTps: 42, useStream: true, ttft: 1.2 } }, '')?.speedNumText, '42 tok/s');
+    pill.title = '108 tok/s · TTFT 9.4s';
+    const homeRes = renderSpeedSlots(pill, textEl, oldChatPayload, { cid: '', running: false, isZh: false });
+    equal(homeRes.validMetrics, false); equal(homeRes.parsed, null); equal(pill.style.display, 'none'); equal(pill.title, '');
+    equal(textEl.querySelector('[data-agy-speed-num="1"]').textContent, '');
+    equal(textEl.querySelector('[data-agy-speed-slot="extra"]').textContent, '');
+    equal(pill.getAttribute('data-agy-has-speed-num'), '0');
+    // getActiveCascadeId() must return '' on home / even if __ag_watched_cascade_id or a sidebar row is still selected
+    dom.window.history.pushState({}, '', '/');
+    dom.window.__ag_watched_cascade_id = 'conv-metrics-1';
+    const staleRow = doc.createElement('div');
+    staleRow.setAttribute('data-testid', 'conversation-row-sidebar');
+    staleRow.setAttribute('data-selected', 'true');
+    staleRow.setAttribute('data-cascade-id', 'conv-metrics-1');
+    doc.body.appendChild(staleRow);
+    equal(getActiveCascadeId(), '');
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

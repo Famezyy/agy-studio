@@ -14,20 +14,6 @@ export const NAV_WRAP_ID = 'ag-claude-ux-settings-nav';
 export const PANEL_ID = 'ag-claude-ux-settings-panel';
 
 export const STUDIO_BRAND_NAME = 'AGY Studio';
-export const PREVIEW_THINKING_SAMPLE = Object.freeze([
-  '思考 · 正在检查鉴权中间件与会话过期逻辑…', 'Thinking · Checking auth middleware & session expiry…',
-]);
-export const PREVIEW_NEW_BADGE_LABEL = Object.freeze(['新', 'New']);
-export const CJK_SCALE_COPY = Object.freeze({
-  title: Object.freeze(['中文字号比例', 'Chinese text scale']),
-  desc: Object.freeze([ '调整中文与英文混排时的视觉字号比例（95% 为默认）', 'Balances Chinese glyph size alongside Latin text (95% default)', ]),
-});
-export const REPO_PATH_PLACEHOLDER = Object.freeze(['输入仓库文件夹路径', 'Enter repository folder path']);
-export const CONFIG_DIR_LABEL = Object.freeze(['本地应用配置目录', 'local app data directory']);
-
-export function formatBrandVersionLabel(version) {
-  return version && version !== '0.0.0' ? `${STUDIO_BRAND_NAME} v${version}` : STUDIO_BRAND_NAME;
-}
 
 const pathShape = (d) => ['path', { d }];
 const circleShape = (cx, cy, r, filled) => [
@@ -37,34 +23,20 @@ const circleShape = (cx, cy, r, filled) => [
 const VIEWBOX_16 = '0 0 16 16';
 
 function buildStrokeSvg(attrs, shapes, doc) {
-  return svgEl(
-    'svg',
-    {
-      doc, fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-      'aria-hidden': 'true', ...attrs,
-    },
-    shapes.map(([tag, shapeAttrs]) => svgEl(tag, { doc, ...shapeAttrs }))
-  );
+  const base = { doc, fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+  return svgEl('svg', { ...base, ...attrs }, shapes.map(([tag, shapeAttrs]) => svgEl(tag, { doc, ...shapeAttrs })));
 }
 
-const strokeIcon16 = (size, strokeWidth, d, doc, className) =>
-  buildStrokeSvg(
-    { ...(className ? { className } : {}), width: size, height: size, viewBox: VIEWBOX_16, 'stroke-width': strokeWidth },
-    [pathShape(d)], doc
-  );
+const strokeIcon16 = (size, strokeWidth, d, doc, className) => buildStrokeSvg(
+  { ...(className ? { className } : {}), width: size, height: size, viewBox: VIEWBOX_16, 'stroke-width': strokeWidth }, [pathShape(d)], doc,
+);
 
 export function createStudioSidebarIcon(doc) {
-  return buildStrokeSvg(
-    { width: '16', height: '16', viewBox: VIEWBOX_16, 'stroke-width': '1.35' },
-    [
-      circleShape('8', '8', '1.9', true),
-      pathShape('M3.24 5.25A5.5 5.5 0 0 1 11.68 3.91'),
-      circleShape('11.7', '3.9', '1.15', true),
-      pathShape('M12.76 10.75A5.5 5.5 0 0 1 4.32 12.09'),
-      circleShape('4.3', '12.1', '1.15', true),
-    ],
-    doc
-  );
+  return buildStrokeSvg({ width: '16', height: '16', viewBox: VIEWBOX_16, 'stroke-width': '1.35' }, [
+    circleShape('8', '8', '1.9', true), pathShape('M3.24 5.25A5.5 5.5 0 0 1 11.68 3.91'),
+    circleShape('11.7', '3.9', '1.15', true), pathShape('M12.76 10.75A5.5 5.5 0 0 1 4.32 12.09'),
+    circleShape('4.3', '12.1', '1.15', true),
+  ], doc);
 }
 
 export const createCloseIcon = (doc) => strokeIcon16('14', '1.6', 'M4 4l8 8M12 4l-8 8', doc);
@@ -73,14 +45,8 @@ export const createChevRightIcon = (doc) => strokeIcon16('13', '1.6', 'M6 3.5L10
 export const createCheckSmIcon = (doc) => strokeIcon16('13', '1.8', 'M3.5 8.5l3 3 6-6.5', doc);
 
 export function createDownSmIcon(doc) {
-  return svgEl(
-    'svg',
-    {
-      doc, width: '12', height: '12', viewBox: '0 -960 960 960', fill: 'currentColor', 'aria-hidden': 'true',
-      style: { opacity: '0.75' },
-    },
-    svgEl('path', { doc, d: 'M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z' })
-  );
+  const attrs = { doc, width: '12', height: '12', viewBox: '0 -960 960 960', fill: 'currentColor', 'aria-hidden': 'true', style: { opacity: '0.75' } };
+  return svgEl('svg', attrs, svgEl('path', { doc, d: 'M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z' }));
 }
 
 const CAT_ICON_SHAPES = {
@@ -101,25 +67,19 @@ export function createCategoryIcon(id, doc) {
 }
 
 const ORCH_MINI_ICON_SPECS = {
-  prism: [
-    '1.35',
-    [pathShape('M1.2 8H4.6'), pathShape('M7.6 4.4L10.6 8L7.6 11.6L4.6 8Z'), pathShape('M11.6 4.8H14.8M11.9 8H14.8M11.6 11.2H14.8')],
-  ],
-  gravity: [
-    '1.3',
-    [
-      circleShape('8', '8', '2.05', true), pathShape('M3.4 4.8A5.6 5.6 0 0 1 11.2 3.4'),
-      circleShape('11.6', '3.8', '1.1', true), pathShape('M12.6 11.2A5.6 5.6 0 0 1 4.8 12.6'),
-      circleShape('4.4', '12.2', '1.1', true),
-    ],
-  ],
-  semicircle: [
-    '1.2',
-    [
-      circleShape('8', '12.2', '1.8', true), circleShape('2.2', '8.7', '1.12'), circleShape('4.5', '5.8', '1.12'),
-      circleShape('8', '4.7', '1.12'), circleShape('11.5', '5.8', '1.12'), circleShape('13.8', '8.7', '1.12'),
-    ],
-  ],
+  prism: ['1.35', [
+    pathShape('M1.2 8H4.6'), pathShape('M7.6 4.4L10.6 8L7.6 11.6L4.6 8Z'),
+    pathShape('M11.6 4.8H14.8M11.9 8H14.8M11.6 11.2H14.8'),
+  ]],
+  gravity: ['1.3', [
+    circleShape('8', '8', '2.05', true), pathShape('M3.4 4.8A5.6 5.6 0 0 1 11.2 3.4'),
+    circleShape('11.6', '3.8', '1.1', true), pathShape('M12.6 11.2A5.6 5.6 0 0 1 4.8 12.6'),
+    circleShape('4.4', '12.2', '1.1', true),
+  ]],
+  semicircle: ['1.2', [
+    circleShape('8', '12.2', '1.8', true),
+    ...[['2.2', '8.7'], ['4.5', '5.8'], ['8', '4.7'], ['11.5', '5.8'], ['13.8', '8.7']].map(([cx, cy]) => circleShape(cx, cy, '1.12')),
+  ]],
 };
 
 export function createOrchMiniIcon(kind, doc) {
@@ -161,13 +121,10 @@ export const PREVIEW_MODEL_LIST = [
 
 const TIERS_3 = ['Low', 'Medium', 'High'], TIERS_4 = [...TIERS_3, 'XHigh'];
 export const PREVIEW_SAMPLE_GROUPS = Object.fromEntries(
-  PREVIEW_MODEL_LIST.map(([name], idx) => [
-    name,
-    {
-      name, isMultiTier: true,
-      items: (idx === 0 || idx === 3 ? TIERS_4 : TIERS_3).map((tier) => ({ label: `${name} (${tier})`, tier })),
-    },
-  ])
+  PREVIEW_MODEL_LIST.map(([name], idx) => [name, {
+    name, isMultiTier: true,
+    items: (idx === 0 || idx === 3 ? TIERS_4 : TIERS_3).map((tier) => ({ label: `${name} (${tier})`, tier })),
+  }]),
 );
 
 export { escapeHtml as esc } from '../../core/dom.mjs';
@@ -182,27 +139,24 @@ export function buildDefaultPreviewSelectionMap(tierOverrides) {
   for (const [name, , fallbackTier] of PREVIEW_MODEL_LIST) {
     const items = PREVIEW_SAMPLE_GROUPS[name].items;
     const prefTier = isString(map[name]) ? map[name].toLowerCase() : fallbackTier;
-    out[name] = (
-      items.find((it) => it.tier.toLowerCase() === prefTier) || items.find((it) => it.tier.toLowerCase() === fallbackTier) ||
-      items[0]
-    ).label;
+    const matchTier = (tier) => items.find((it) => it.tier.toLowerCase() === tier);
+    out[name] = (matchTier(prefTier) || matchTier(fallbackTier) || items[0]).label;
   }
   return out;
 }
 
 export function computeSettingsDrawerTopInset(ovBtn = null, auxBtn = null) {
   if (!hasDocument()) return 48;
-  const getRect = (el) => rectOf(el);
-  const hr = getRect(findOne(document, SEL_OVERVIEW_PANEL_HOST));
+  const hr = rectOf(findOne(document, SEL_OVERVIEW_PANEL_HOST));
   if (hr && hr.top >= 32 && hr.top <= 140) return Math.max(48, Math.round(hr.top + 8));
-  const br = getRect(ovBtn || auxBtn);
+  const br = rectOf(ovBtn || auxBtn);
   if (br && br.bottom >= 32 && br.bottom <= 130) return Math.max(48, Math.round(br.bottom + 14));
   const winW = hasWindow() && window.innerWidth ? window.innerWidth : 0;
   const bar = Array.from(findAll(document, SEL_BG_SIDEBAR) || []).find((node) => {
-    const r = getRect(node);
+    const r = rectOf(node);
     return r && r.top >= -1 && r.top <= 4 && r.height >= 16 && r.height <= 56 && winW > 200 && r.width >= winW - 160;
   });
-  return bar ? Math.max(48, Math.round(getRect(bar).bottom + 48)) : 48;
+  return bar ? Math.max(48, Math.round(rectOf(bar).bottom + 48)) : 48;
 }
 
 export function computeSettingsDrawerDock() {

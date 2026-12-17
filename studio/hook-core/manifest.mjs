@@ -73,7 +73,10 @@ export {
   stripUnquotedGroupDelimiters, tokenizeSegment, parseCommandWrapper,
 } from './shell-parser.mjs';
 export { shellHereInputs } from './shell-remote.mjs';
-export { createCodexMcpIpcClient, resolveCodexMcpIpcPaths } from './codex-ipc.mjs';`,
+export {
+  CODEX_TOOL_CLAIMS_DIR, createCodexMcpIpcClient, resolveCodexMcpIpcPaths,
+  recordCodexToolClaim, consumeCodexToolClaim, resolveCodexToolClaimsDir, hashCodexPrompt,
+} from './codex-ipc.mjs';`,
   }],
 });
 

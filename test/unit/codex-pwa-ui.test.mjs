@@ -613,13 +613,13 @@ test('Pure-DOM JSDOM lifecycle: minimal running pill with inline stop button, ze
   const rt = createCodexLiveCapsuleRuntime({ rpcClient, getActiveCwd: () => '/work/wt-a', now: () => 112_000 });
   try {
     await rt.poll(); equal(document.getElementById('agy-codex-live-pill'), null); equal(rt.computePollDelayMs(), 12000);
-    equal(calls[0][1].includeRecent, false); listState = { ok: true, activeCount: 1, serverOnline: true, jobs: [makeJob({ scopeClean: false })] }; await rt.poll();
+    equal(calls[0][1].includeRecent, false); listState = { ok: true, activeCount: 1, serverOnline: true, jobs: [makeJob({ conversationId: 'conv-1', scopeClean: false })] }; await rt.poll();
     const pill = document.getElementById('agy-codex-live-pill'); check(pill); equal(pill.dataset.scope, 'violation');
     equal(query(pill, '.cxl-lb')?.textContent, 'Codex 越界'); equal(document.getElementById('agy-codex-live-drawer'), null); equal(rt.computePollDelayMs(), 1200);
     const stopBtn = query(pill, '.cxl-stop'); check(stopBtn); stopBtn.click();
     equal(stopBtn.disabled, true); equal(query(pill, '.cxl-lb')?.textContent, 'Codex 急停中…');
     deepEqual(calls.find((c) => c[0] === 'interrupt')?.[1], { instanceId: 'mcp-1', jobId: 'job-1', reason: 'user_interrupt' });
-    listState = { ok: true, activeCount: 0, serverOnline: true, jobs: [makeJob({ status: 'interrupted', finishedAt: 113_000 })] }; resolveInterrupt({ ok: true }); await delay(15);
+    listState = { ok: true, activeCount: 0, serverOnline: true, jobs: [makeJob({ conversationId: 'conv-1', status: 'interrupted', finishedAt: 113_000 })] }; resolveInterrupt({ ok: true }); await delay(15);
     equal(document.getElementById('agy-codex-live-pill'), null); equal(rt.computePollDelayMs(), 12000);
   } finally { rt.dispose(); }
 });

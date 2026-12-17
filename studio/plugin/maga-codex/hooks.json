@@ -1,0 +1,16 @@
+{
+  "maga-codex": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|codex_review|codex_exec|codex_resume|mcp_maga-codex_codex_review|mcp_maga-codex_codex_exec|mcp_maga-codex_codex_resume|mcp_maga-codex_maga-codex_codex_review|mcp_maga-codex_maga-codex_codex_exec|mcp_maga-codex_maga-codex_codex_resume|default_api:mcp_maga-codex_maga-codex_codex_review|default_api:mcp_maga-codex_maga-codex_codex_exec|default_api:mcp_maga-codex_maga-codex_codex_resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/codex-claim.mjs",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

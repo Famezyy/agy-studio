@@ -9,7 +9,7 @@ import {
   markOwn, findAll, findOne, reactFiberKey, readAttr, ATTR_ARIA_LABEL, ATTR_TESTID, SEL_CONVERSATION_VIEW_AGENT_INPUT_BOX,
   SEL_LEXICAL_EDITOR_TRUE,
 } from './dom.mjs';
-import { visitHostFibers, providerValues, extractWorkspaceRootFromSummary, loadJsonSet, saveJson, hasDocument, hasWindow, isCallable } from './env.mjs';
+import { getActiveRouteCid, visitHostFibers, providerValues, extractWorkspaceRootFromSummary, loadJsonSet, saveJson, hasDocument, hasWindow, isCallable } from './env.mjs';
 import { h } from '../../studio/shared/dom-kit.mjs';
 
 const SEND_BUTTON_SELECTOR =
@@ -35,8 +35,16 @@ export function isComposerEditorEmpty(box = getMainComposerBox()) {
 
 export function getActiveCascadeId() {
   if (hasWindow()) {
-    const m = (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i);
-    if (m) return m[1];
+    const routeCid = getActiveRouteCid();
+    if (routeCid) return routeCid;
+    const pathname = window.location?.pathname;
+    if (typeof pathname === 'string') {
+      try {
+        const q = new URLSearchParams(window.location?.search || '').get('cascadeId');
+        if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
+      } catch {}
+      if (pathname === '/' || pathname === '') return '';
+    }
     if (window.__ag_watched_cascade_id) return String(window.__ag_watched_cascade_id);
   }
   const sel = hasDocument() ? pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE) : null;
@@ -191,17 +199,9 @@ export function createDismissedStore(storageKey, maxItems = 120) {
   const persist = () => saveJson(storageKey, [...set].slice(-maxItems));
   return {
     has: (key) => Boolean(key && set.has(key)),
-    add(key) {
-      if (key) set.add(key);
-    },
-    delete(key) {
-      if (key) set.delete(key);
-    },
-    mark(key) {
-      if (!key) return;
-      set.add(key);
-      persist();
-    },
+    add: (key) => { if (key) set.add(key); },
+    delete: (key) => { if (key) set.delete(key); },
+    mark(key) { if (key) { set.add(key); persist(); } },
     persist,
   };
 }

@@ -228,9 +228,11 @@ export async function attachTarget(page, endpoint, opts = {}) {
     },
     updateTargetUrl(nextUrl) {
       entry.url = nextUrl;
-      const m = String(nextUrl || '').match(/\/c\/([0-9a-f-]{36})/i);
-      if (m && m[1] !== entry.watchedCascadeId) {
-        entry.watchedCascadeId = m[1];
+      const raw = String(nextUrl || '');
+      const m = raw.match(/\/c\/([0-9a-f-]{36})/i) || raw.match(/[?&]cascadeId=([0-9a-f-]{36})/i);
+      const nextCid = m ? m[1] : '';
+      if (nextCid !== entry.watchedCascadeId) {
+        entry.watchedCascadeId = nextCid;
         entry.lastMetricsSig = '';
       }
     }
@@ -290,6 +292,11 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (entry.watchedCascadeId) {
       await pushMetricsToTarget(entry.watchedCascadeId, force);
     }
+  };
+
+  entry.notifyCodexJobsChanged = () => {
+    if (!entry.hostConfirmed || page.type === 'iframe') return;
+    evalInHostContext('window.__agyStudio?.onCodexJobsChanged?.()', false).catch(() => {});
   };
 
   const runUpdateNewDocScriptOnce = async () => {
@@ -541,10 +548,15 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (msg.method === 'Runtime.bindingCalled') {
       const { name, payload, executionContextId } = msg.params || {};
       if (!entry.isAuthorizedBindingCaller(executionContextId)) return;
-      if (name === '__agRequestMetrics' && payload && UUID_RE.test(payload)) {
-        entry.watchedCascadeId = payload;
-        entry.lastMetricsSig = '';
-        pushMetricsToTarget(payload, true).catch(() => {});
+      if (name === '__agRequestMetrics') {
+        if (payload === '') {
+          entry.watchedCascadeId = '';
+          entry.lastMetricsSig = '';
+        } else if (payload && UUID_RE.test(payload)) {
+          entry.watchedCascadeId = payload;
+          entry.lastMetricsSig = '';
+          pushMetricsToTarget(payload, true).catch(() => {});
+        }
       } else if (name === '__agSyncHostThemeMode' && (payload === 'dark' || payload === 'light')) {
         targetThemeModes.set(page.id, payload);
         for (const [, other] of attachedTargets.entries()) {

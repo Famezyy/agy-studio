@@ -22,6 +22,7 @@ import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, cl
 import {
   defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec, computeCodexConfigFingerprint,
   createCodexAppPool, createCodexMcpIpcClient, normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
+  consumeCodexToolClaim,
 } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
@@ -68,6 +69,9 @@ export function buildJobSnapshot(job, instanceId = '') {
   const u = job.usage || {};
   return {
     instanceId: instanceId || job.instanceId || `mcp-${process.pid}`, jobId: job.jobId,
+    conversationId: job.conversationId || '',
+    parentConversationId: job.parentConversationId || '',
+    rootConversationId: job.rootConversationId || '',
     kind: job.kind || 'review', mode: job.mode || 'code_review', status, engine, cwd: job.cwd || '',
     branch: job.branch || '', model: job.model || '', effort: job.effort || DEFAULT_REASONING_EFFORT,
     threadId, turnId, ephemeral, startedAt: job.startedAt, updatedAt: job.updatedAt || job.startedAt,
@@ -94,8 +98,8 @@ export async function dispatchControlCommandToJobs(msg, registry = LIVE_CONTROL_
   if (msg.cmd === 'interrupt') {
     const reason = typeof msg.reason === 'string' && msg.reason.trim() ? msg.reason.trim().slice(0, 120) : 'user_interrupt';
     if (typeof job.interruptFn === 'function') return job.interruptFn(reason);
-    job.interruptReason = reason; job.snapshotStatus = 'interrupted'; job.publishSnapshot?.();
-    await triggerJobKill(job);
+    job.interruptReason = job.interruptReason || reason; job.snapshotStatus = 'interrupted'; job.publishSnapshot?.();
+    if (job.pid || job.child) await triggerJobKill(job);
     return { ok: true, jobId, status: 'interrupted' };
   }
   return { ok: false, code: 'unsupported_control_cmd', message: `Unsupported control cmd: ${String(msg?.cmd || '')}` };
@@ -158,6 +162,7 @@ export async function closeSharedCodexRuntime() {
 
 export function registerLiveControlJob(job, ipcClient, nowFn = Date.now) {
   job.instanceId = ipcClient?.instanceId || job.instanceId || `mcp-${process.pid}`;
+  job.snapshotStatus = job.snapshotStatus || 'starting';
   Object.assign(job, {
     steersApplied: job.steersApplied || [], steerCount: job.steerCount || 0,
     lastSteerText: job.lastSteerText || '',
@@ -168,43 +173,50 @@ export function registerLiveControlJob(job, ipcClient, nowFn = Date.now) {
   });
   job.publishSnapshot = () => { job.updatedAt = nowFn(); try { ipcClient?.publishJobUpdate(buildJobSnapshot(job, job.instanceId)); } catch {} };
   LIVE_CONTROL_JOBS.set(job.jobId, job);
+  job.publishSnapshot();
 }
 export const unregisterLiveControlJob = (jobId) => { LIVE_CONTROL_JOBS.delete(jobId); };
 
 export async function runWarmCodexTurn({ job, pool, turnSpec, opts = {}, nowFn = Date.now, onProgress = null, onEventExtra = null, onCommandCompletedExtra = null }) {
+  const earlyInterrupted = () => ({
+    ok: false, interrupted: true, timedOut: false, threadId: job.threadId || null, turnId: null,
+    finalText: '', usage: normalizeAppServerTokenUsage(job.usage), commands_run: [], error_messages: [],
+  });
+  if (job.interruptReason || job.cancelReason) return earlyInterrupted();
   const configFingerprint = computeCodexConfigFingerprint({ codexBin: opts.codexBin || 'codex', codexHome: opts.codexHome || '', providerId: turnSpec.providerId || '', baseUrl: turnSpec.baseUrl || '' });
   const { worker, release } = await pool.acquire({ configFingerprint });
-  job.engine = 'warm_app_server';
-  job.pid = Number.isInteger(worker?.pid) ? worker.pid : null;
-  if (job.pid) recordActivePid(job.jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt: job.startedAt, platform: job.platform }, opts);
-  let activeHandle = null, pendingCancel = null, pendingInterrupt = null;
-  const seenCmds = new Set();
-  const safeProgress = (info) => { try { onProgress?.(info); } catch {} };
-
-  job.cancelFn = async (reason) => {
-    pendingCancel = reason || 'cancelled';
-    if (activeHandle) { await activeHandle.interrupt(pendingCancel); return { killed: true, method: 'app_server_interrupt' }; }
-    await worker.close();
-    return { killed: true, method: 'app_server_close' };
-  };
-  job.interruptFn = async (reason) => {
-    pendingInterrupt = reason || 'user_interrupt'; job.interruptReason = pendingInterrupt; job.snapshotStatus = 'interrupted'; job.publishSnapshot?.();
-    await Promise.race([activeHandle ? activeHandle.interrupt(pendingInterrupt) : worker.close(), new Promise((r) => { const t = setTimeout(r, 4000); t.unref?.(); })]);
-    return { ok: true, jobId: job.jobId, status: 'interrupted' };
-  };
-  job.steerFn = async (text, expectedTurnId) => {
-    if (!activeHandle) return { ok: false, code: 'turn_not_active', activeTurnId: job.turnId || null, message: 'Turn is not active yet.' };
-    const res = await activeHandle.steer(text, expectedTurnId);
-    if (!res?.ok) return { ok: false, code: res?.code || 'steer_failed', activeTurnId: res?.activeTurnId ?? job.turnId ?? null, message: res?.message || 'Steer rejected.' };
-    const clean = redactMaskedOutput(text).trim();
-    job.steersApplied.push({ ts: nowFn(), turn_id: res.turnId || job.turnId, text: clean.slice(0, 500) });
-    job.steerCount = job.steersApplied.length; job.lastSteerText = clean.slice(0, 160); job.publishSnapshot?.();
-    safeProgress({ progress: job.commandsCount + job.steerCount, message: `Steer applied (${job.steerCount})` });
-    return { ok: true, turnId: res.turnId || job.turnId };
-  };
-
-  job.snapshotStatus = 'starting'; job.publishSnapshot?.();
   try {
+    if (job.interruptReason || job.cancelReason) return earlyInterrupted();
+    job.engine = 'warm_app_server';
+    job.pid = Number.isInteger(worker?.pid) ? worker.pid : null;
+    if (job.pid) recordActivePid(job.jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt: job.startedAt, platform: job.platform }, opts);
+    let activeHandle = null, pendingCancel = null, pendingInterrupt = null;
+    const seenCmds = new Set();
+    const safeProgress = (info) => { try { onProgress?.(info); } catch {} };
+
+    job.cancelFn = async (reason) => {
+      pendingCancel = reason || 'cancelled';
+      if (activeHandle) { await activeHandle.interrupt(pendingCancel); return { killed: true, method: 'app_server_interrupt' }; }
+      await worker.close();
+      return { killed: true, method: 'app_server_close' };
+    };
+    job.interruptFn = async (reason) => {
+      pendingInterrupt = reason || 'user_interrupt'; job.interruptReason = pendingInterrupt; job.snapshotStatus = 'interrupted'; job.publishSnapshot?.();
+      await Promise.race([activeHandle ? activeHandle.interrupt(pendingInterrupt) : worker.close(), new Promise((r) => { const t = setTimeout(r, 4000); t.unref?.(); })]);
+      return { ok: true, jobId: job.jobId, status: 'interrupted' };
+    };
+    job.steerFn = async (text, expectedTurnId) => {
+      if (!activeHandle) return { ok: false, code: 'turn_not_active', activeTurnId: job.turnId || null, message: 'Turn is not active yet.' };
+      const res = await activeHandle.steer(text, expectedTurnId);
+      if (!res?.ok) return { ok: false, code: res?.code || 'steer_failed', activeTurnId: res?.activeTurnId ?? job.turnId ?? null, message: res?.message || 'Steer rejected.' };
+      const clean = redactMaskedOutput(text).trim();
+      job.steersApplied.push({ ts: nowFn(), turn_id: res.turnId || job.turnId, text: clean.slice(0, 500) });
+      job.steerCount = job.steersApplied.length; job.lastSteerText = clean.slice(0, 160); job.publishSnapshot?.();
+      safeProgress({ progress: job.commandsCount + job.steerCount, message: `Steer applied (${job.steerCount})` });
+      return { ok: true, turnId: res.turnId || job.turnId };
+    };
+
+    job.snapshotStatus = 'starting'; job.publishSnapshot?.();
     const outcome = await worker.runTurn(turnSpec, {
       onTurnActive: (handle) => {
         activeHandle = handle;
@@ -443,7 +455,7 @@ export async function cancelJob(jobId, reason = 'cancelled', opts = {}) {
   const registry = opts.jobRegistry || defaultActiveJobs, job = registry.get(jobId);
   if (!job) return { ok: false, error: 'job_not_found', job_id: jobId };
   job.cancelReason = job.cancelReason || reason; job.status = 'cancelling'; job.snapshotStatus = 'cancelled'; job.publishSnapshot?.();
-  const killResult = typeof job.cancelFn === 'function' ? await job.cancelFn(job.cancelReason) : await triggerJobKill(job, opts);
+  const killResult = typeof job.cancelFn === 'function' ? await job.cancelFn(job.cancelReason) : ((job.pid || job.child) ? await triggerJobKill(job, opts) : { killed: true, method: 'pre_start' });
   return { ok: true, job_id: jobId, pid: job.pid, reason: job.cancelReason, kill: killResult };
 }
 
@@ -613,8 +625,24 @@ export async function runCodexReview(params = {}, opts = {}) {
   let tmpDir = null, spawnError = null, timedOut = false;
   const processState = {};
   if (isResume) activeSessions.add(sessionId);
+  const claimStateDir = opts.stateDir
+    || (typeof env?.AGY_STUDIO_STATE_DIR === 'string' && env.AGY_STUDIO_STATE_DIR.trim())
+    || resolvePolicyPaths(opts).stateDir;
+  const claim = opts.conversationId
+    ? {
+      conversationId: opts.conversationId,
+      parentConversationId: opts.parentConversationId || '',
+      rootConversationId: opts.rootConversationId || '',
+    }
+    : consumeCodexToolClaim(
+      { tool: 'codex_review', cwd: access.cwd, prompt: params.prompt, sessionId: sessionId || '' },
+      { stateDir: claimStateDir, homeDir: opts.homeDir, env, platform, fsImpl: fsMod, now: nowFn },
+    );
   const job = {
     jobId, pid: null, cwd: access.cwd, branch: '', kind: reviewMode === 'analysis' ? 'analysis' : 'review',
+    conversationId: claim?.conversationId || '',
+    parentConversationId: claim?.parentConversationId || '',
+    rootConversationId: claim?.rootConversationId || '',
     mode: reviewMode,
     engine: tryWarm ? 'warm_app_server' : 'fallback_exec', model, effort, threadId: sessionId || null,
     turnId: null, ephemeral: isEphemeral,
@@ -627,7 +655,7 @@ export async function runCodexReview(params = {}, opts = {}) {
 
   try {
     let parsedEvents = null, checked = null, exitInfo = { code: 0, signal: null }, ranWarm = false;
-    if (tryWarm) {
+    if (tryWarm && !job.interruptReason && !job.cancelReason) {
       let outputSchema = null;
       try { outputSchema = JSON.parse(fsMod.readFileSync(schemaPath, 'utf8')); } catch {}
       try {
@@ -649,7 +677,7 @@ export async function runCodexReview(params = {}, opts = {}) {
       }
     }
 
-    if (!ranWarm) {
+    if (!ranWarm && !job.interruptReason && !job.cancelReason) {
       job.engine = 'fallback_exec'; job.snapshotStatus = 'running'; job.publishSnapshot();
       tmpDir = fsMod.mkdtempSync(path.join(opts.tmpBaseDir || os.tmpdir(), `maga-codex-job-${jobId}-`));
       const outPath = path.join(tmpDir, 'result.json');
@@ -669,6 +697,10 @@ export async function runCodexReview(params = {}, opts = {}) {
       ));
       parsedEvents._stderr = stderrBuf;
       if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) checked = readAndValidateOutputFile(outPath, fsMod, validateReview);
+    }
+
+    if (!parsedEvents) {
+      parsedEvents = { thread_id: job.threadId, usage: normalizeAppServerTokenUsage(job.usage), commands_run: [], error_messages: [] };
     }
 
     const { usage } = parsedEvents;

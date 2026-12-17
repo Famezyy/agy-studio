@@ -44,7 +44,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
 
 /* global ctx */
 
-function registerFeatures(rt, desktop) {
+function registerFeatures(rt, desktop, setCodexJobsNotifier) {
   const { ctx, kernel, platform: detectedPlatform, metricsQuota, overviewPanel } = rt;
   // Compose once from the same assets the picker imports, avoiding a second embedded copy.
   const shadowCss = buildPickerShadowCss({ effortBarCss: EFFORT_BAR_CSS, agentEntryCss: AGENT_ENTRY_CSS });
@@ -81,6 +81,7 @@ function registerFeatures(rt, desktop) {
     onLayoutChange: () => kernel.markDirty('composer', false),
   });
   const codexLive = createCodexLiveCapsuleRuntime({ onLayoutChange: () => kernel.markDirty('composer', false) });
+  setCodexJobsNotifier?.(codexLive.notifyChanged);
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs, openSubagent: subagentFooter.openSubagent, isSubagentOpen: subagentFooter.isSubagentOpen,
     onStateChange: onAutonomySignalChange,
@@ -130,6 +131,7 @@ function registerFeatures(rt, desktop) {
     } else if (reason === 'patch') { kernel.markDirty(['sidebar', 'stream', 'prefs'], false); }
   });
   return () => {
+    setCodexJobsNotifier?.(null);
     offPrefsSync();
     studioPrefs.dispose();
     if (hasDocument() && document.documentElement) {
@@ -247,9 +249,11 @@ function mountDesktop(context) {
   }
 
   let disposeStudio;
+  let notifyCodexJobsChanged = null;
   function dispose() {
     if (rtState.disposed) return;
     rtState.disposed = true;
+    notifyCodexJobsChanged = null;
     window.__ag_custom_js_mounted = false;
     rt.metrics.dispose();
     kernel.dispose();
@@ -275,6 +279,7 @@ function mountDesktop(context) {
     get settings() { return rt.settings; }, studioCssReady, version: context.version || 'agy-studio', kernel,
     isUsingKernel: () => !rtState.disposed && kernel.getStats().observerCount === 1,
     dispose, renderMetrics: rt.metrics.render, checkRoute: rt.metrics.checkRoute,
+    onCodexJobsChanged: () => notifyCodexJobsChanged?.(),
     ensureMetricsPill: rt.metrics.ensurePill, getState: rt.getState, setModule: rt.setModule,
     setCjkScale: rt.setCjkScale, getExecutorBaseIds: modelApi.getExecutorBaseIds,
     getProjectModelSelector: modelApi.discoverModelSelectorApi,
@@ -322,7 +327,7 @@ function mountDesktop(context) {
     prepareBody();
     kernel.registerImmediateMutationHandler(handleImmediateMutation);
     kernel.register({ id: 'custom-ux', topics: ['all'], write: ({ topics }) => syncByTopics(topics) });
-    if (studioCssReady) disposeStudio = registerFeatures(rt, window.__agyStudio);
+    if (studioCssReady) disposeStudio = registerFeatures(rt, window.__agyStudio, (fn) => { notifyCodexJobsChanged = fn; });
     rt.metrics.start();
     kernel.start();
     if (document.hidden) { syncStepStream(); rt.settingsHost?.reconcileSettingsPanel(); }

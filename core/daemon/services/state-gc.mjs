@@ -44,6 +44,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-session-bindings.json', 'file', 'core/shared/codex-core.mjs', 'codex-session-bindings@1'),
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
+  def('codex-tool-claims', 'dir', 'core/shared/codex-ipc.mjs', 'codex-tool-claims@1'),
   def('rule-proposals.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'rule-proposals@1'),
   def('memory-journal.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'memory-journal@1'),
   def('rule-snapshots', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'rule-snapshots@1'),

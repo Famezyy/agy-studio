@@ -352,7 +352,7 @@ export function createMetricsQuotaModule(rt) {
 
     /* Fast structured path when daemon provides payload.metrics */
     if (
-      payload.hasData && payload.metrics && typeof payload.metrics === 'object' && (!curCid || payload.cascadeId === curCid)
+      payload.hasData && payload.metrics && typeof payload.metrics === 'object' && (!payload.cascadeId || (Boolean(curCid) && payload.cascadeId === curCid))
     ) {
       const m = payload.metrics, ratioText = asText(m.ctxRatioStr);
       const pct = Math.max(0, Math.min(100, Number(m.ctxPct || 0)));
@@ -398,7 +398,7 @@ export function createMetricsQuotaModule(rt) {
       });
     }
 
-    if (payload.hasData && rawInline && (!curCid || payload.cascadeId === curCid)) {
+    if (payload.hasData && rawInline && (!payload.cascadeId || (Boolean(curCid) && payload.cascadeId === curCid))) {
       const parsedTt = parseMetricsTooltipData(rawTooltip);
       const tokens = splitTopLevelSpans(rawInline).map((tok) => ({ ...tok, removed: false }));
       let ratioText = '', pct = 0, outText = '';

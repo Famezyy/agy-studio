@@ -992,6 +992,22 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
     equal(rw.__ag_last_metrics.cascadeId, cid2); rw.history.pushState({}, '', `/c/${cid1}`); rw.__agyStudio.checkRoute();
     equal(rw.__ag_last_metrics.cascadeId, cid1); equal(rw.document.getElementById('ag-live-metrics-pill').style.display, 'inline-flex');
     equal(requestedCids.at(-1), cid1);
+    // Navigating from /c/<cid1> to brand-new chat / must clear metrics, unwatch daemon, hide pill & ignore late pushes
+    rw.history.pushState({}, '', '/'); rw.__agyStudio.checkRoute();
+    equal(rw.__ag_last_metrics, null); equal(rw.__ag_watched_cascade_id, ''); equal(requestedCids.at(-1), '');
+    const homePill = rw.document.getElementById('ag-live-metrics-pill');
+    equal(homePill.style.display, 'none'); equal(homePill.querySelector('[data-agy-speed-num="1"]')?.textContent || '', '');
+    rw.__agyStudio.renderMetrics({ ...m1, tooltipHtml: '<div>A-late-on-home</div>' });
+    equal(rw.__ag_last_metrics, null); equal(homePill.style.display, 'none');
+    equal(homePill.querySelector('[data-agy-speed-num="1"]')?.textContent || '', '');
+    // Navigating to an uncached /c/<cid3> must also clear stale metrics instead of leaking cid1
+    const cid3 = '33333333-3333-4333-8333-333333333333';
+    rw.history.pushState({}, '', `/c/${cid1}`); rw.__agyStudio.checkRoute();
+    equal(rw.__ag_last_metrics.cascadeId, cid1); equal(homePill.style.display, 'inline-flex');
+    rw.history.pushState({}, '', `/c/${cid3}`); rw.__agyStudio.checkRoute();
+    equal(rw.__ag_last_metrics, null); equal(homePill.style.display, 'none');
+    equal(homePill.querySelector('[data-agy-speed-num="1"]')?.textContent || '', '');
+    equal(requestedCids.at(-1), cid3);
   } finally { rtDom.window.close(); }
   const subEnv = makeMockDomEnv({ pathname: '/c/main-chat', lang: 'en', width: 640 }); subEnv.loc.search = '?tab=subagent_convo__sub-A';
   await withGlobals(subEnv, async () => {

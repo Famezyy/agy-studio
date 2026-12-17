@@ -151,7 +151,14 @@ if (isMainModule) {
           shutdownRemoteBridgeSync();
         } catch {}
       });
-      await initDefaultCodexMcpJobsBroker({ stateDir: STATE_DIR }).catch((err) => {
+      await initDefaultCodexMcpJobsBroker({
+        stateDir: STATE_DIR,
+        onChange: () => {
+          for (const entry of attachedTargets.values()) {
+            if (entry.hostConfirmed && entry.type === 'page') entry.notifyCodexJobsChanged?.();
+          }
+        },
+      }).catch((err) => {
         console.warn(`[Anti-Claude Daemon] Codex MCP jobs broker init failed: ${err?.message || err}`);
       });
       await initRemoteBridge().catch((err) => {

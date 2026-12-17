@@ -35,9 +35,14 @@ function stripHtmlInlineSegments(rawHtml) {
     .filter(Boolean);
 }
 
+export function matchesMetricsCid(payload, cid = getActiveRouteCid()) {
+  if (!payload || !payload.hasData) return false;
+  if (payload.cascadeId) return Boolean(cid) && payload.cascadeId === cid;
+  return true;
+}
+
 export function parseSpeedFromPayload(payload, cid = getActiveRouteCid()) {
-  if (!payload || !payload.hasData) return null;
-  if (cid && payload.cascadeId && payload.cascadeId !== cid) return null;
+  if (!matchesMetricsCid(payload, cid)) return null;
   let displayTps = NaN, useStream = true, ttft = NaN;
   const m = payload.metrics;
   if (m && typeof m === 'object') {
@@ -49,14 +54,11 @@ export function parseSpeedFromPayload(payload, cid = getActiveRouteCid()) {
     for (const seg of segs) {
       const tm = seg.match(/^([\d.]+)\s*tok\/s$/i);
       if (tm) { displayTps = parseFloat(tm[1]); continue; }
-      const dm = seg.match(/^(TTFT|Hold)\s+([\d.]+)\s*s$/i);
+      const dm = seg.match(/^(TTFT|Hold)\s+(?:(\d+)m\s*(\d+)s|([\d.]+)\s*s)$/i);
       if (dm) {
         useStream = dm[1].toUpperCase() === 'TTFT';
-        ttft = parseFloat(dm[2]);
-        continue;
+        ttft = dm[4] ? parseFloat(dm[4]) : Number(dm[2]) * 60 + Number(dm[3]);
       }
-      const hm = seg.match(/^(TTFT|Hold)\s+(\d+)m\s*(\d+)s$/i);
-      if (hm) { useStream = hm[1].toUpperCase() === 'TTFT'; ttft = Number(hm[2]) * 60 + Number(hm[3]); }
     }
   }
   const tps = isFiniteNumber(displayTps) && displayTps > 0 ? displayTps : NaN;
@@ -117,7 +119,7 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
     }
   }
   const validMetrics = Boolean(
-    payload ? payload.hasData && (!cid || !payload.cascadeId || payload.cascadeId === cid) : hasValidMetricsForCurrentChat(cid)
+    payload ? matchesMetricsCid(payload, cid) : hasValidMetricsForCurrentChat(cid)
   );
   const effectivePayload = validMetrics ? payload || (hasWindow() ? window.__ag_last_metrics : null) : null;
   const parsed = effectivePayload ? parseSpeedFromPayload(effectivePayload, cid) : null;
@@ -125,21 +127,17 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   const showWorking = Boolean(running && !hasRealContent), slots = ensureSpeedSlots(textEl);
   const hasSpeedNum = Boolean(hasRealContent && parsed.speedNumText);
   if (slots) {
-    const hideShort = !hasRealContent || !parsed.speedShortText;
-    setLeafText(slots.short, hideShort ? '' : parsed.speedShortText);
-    if (slots.short.hidden !== hideShort) slots.short.hidden = hideShort;
-    setLeafText(slots.num, hasRealContent ? parsed.speedNumText : '');
-    const hideNum = !hasRealContent || !parsed.speedNumText;
-    if (slots.num.hidden !== hideNum) slots.num.hidden = hideNum;
-    setLeafText(slots.sep, hasRealContent ? parsed.sepText : '');
-    const hideSep = !hasRealContent || !parsed.sepText;
-    if (slots.sep.hidden !== hideSep) slots.sep.hidden = hideSep;
-    setLeafText(slots.extra, hasRealContent ? parsed.extraText : '');
-    const hideExtra = !hasRealContent || !parsed.extraText;
-    if (slots.extra.hidden !== hideExtra) slots.extra.hidden = hideExtra;
-    const workingLabel = showWorking ? (isZh ? '生成中…' : 'Working…') : '';
-    setLeafText(slots.working, workingLabel);
-    if (slots.working.hidden !== !showWorking) slots.working.hidden = !showWorking;
+    for (const [slot, text] of [
+      [slots.short, hasRealContent ? parsed.speedShortText : ''],
+      [slots.num, hasRealContent ? parsed.speedNumText : ''],
+      [slots.sep, hasRealContent ? parsed.sepText : ''],
+      [slots.extra, hasRealContent ? parsed.extraText : ''],
+      [slots.working, showWorking ? (isZh ? '生成中…' : 'Working…') : ''],
+    ]) {
+      setLeafText(slot, text);
+      const hide = !text;
+      if (slot.hidden !== hide) slot.hidden = hide;
+    }
   }
   const nextHasNum = hasSpeedNum ? '1' : '0';
   if (readAttr(pill, ATTR_AGY_HAS_SPEED_NUM) !== nextHasNum) { writeAttr(pill, ATTR_AGY_HAS_SPEED_NUM, nextHasNum); }
@@ -147,7 +145,12 @@ export function renderSpeedSlots(pill, textEl, payload, { cid = getActiveRouteCi
   if (nextWp) {
     if (readAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER) !== 'true') { writeAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER, 'true'); }
   } else if (hasAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER)) { dropAttr(pill, ATTR_AGY_WORKING_PLACEHOLDER); }
-  if (validMetrics && hasRealContent) { if (pill.style.display !== 'inline-flex') { pill.style.display = 'inline-flex'; } } else if (!showWorking) { if (pill.style.display !== 'none') { pill.style.display = 'none'; } }
+  if (validMetrics && hasRealContent) {
+    if (pill.style.display !== 'inline-flex') { pill.style.display = 'inline-flex'; }
+  } else if (!showWorking) {
+    if (pill.style.display !== 'none') { pill.style.display = 'none'; }
+    if (pill.title) pill.title = '';
+  }
   return { parsed, validMetrics, showWorking };
 }
 
@@ -211,17 +214,10 @@ export function createDesktopMetrics(rt) {
     if (!box) return null;
     const directFooter = findOne(box, SEL_AGY_COMPOSER_FOOTER);
     if (directFooter && directFooter.children.length >= 2) return directFooter;
-    const rows = findAll(box, 'div.flex.w-full.items-center.justify-between');
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i];
-      if (readAttr(r, ATTR_TESTID) === 'input-box-bottom-toolbar') continue;
-      if (findOne(r, '[data-testid="model-selector-trigger"], [data-testid="send-button"]')) return r;
-    }
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i];
-      if (readAttr(r, ATTR_TESTID) !== 'input-box-bottom-toolbar') return r;
-    }
-    return directFooter || null;
+    const rows = Array.from(findAll(box, 'div.flex.w-full.items-center.justify-between') || [])
+      .filter((r) => readAttr(r, ATTR_TESTID) !== 'input-box-bottom-toolbar');
+    const primary = rows.findLast((r) => findOne(r, '[data-testid="model-selector-trigger"], [data-testid="send-button"]'));
+    return primary || rows.at(-1) || directFooter || null;
   }
 
   function measureNaturalLeftWidth(leftGroup) {
@@ -311,10 +307,12 @@ export function createDesktopMetrics(rt) {
       });
     }
 
+    const setRowMode = (mode) => {
+      for (const el of [bottomRow, pill]) if (readAttr(el, ATTR_AG_ROW_MODE) !== mode) writeAttr(el, ATTR_AG_ROW_MODE, mode);
+    };
     if (isStudioManagedFooter(bottomRow)) {
       disconnectMetricsResizeObserver();
-      if (readAttr(bottomRow, ATTR_AG_ROW_MODE) !== 'middle') { writeAttr(bottomRow, ATTR_AG_ROW_MODE, 'middle'); }
-      if (readAttr(pill, ATTR_AG_ROW_MODE) !== 'middle') { writeAttr(pill, ATTR_AG_ROW_MODE, 'middle'); }
+      setRowMode('middle');
       if (pill.parentElement !== leftGroup) { appendNode(leftGroup, pill); }
       return pill;
     }
@@ -330,9 +328,7 @@ export function createDesktopMetrics(rt) {
     const availMiddleW = rowW - leftW - rightW - 8;
     const prevMode = resetHysteresis ? 'middle' : readAttr(pill, ATTR_AG_ROW_MODE) || 'middle';
     const useBottomRow = prevMode === 'bottom' ? availMiddleW < MIDDLE_EXIT_BOTTOM_PX : availMiddleW < MIDDLE_ENTER_BOTTOM_PX;
-    const rowMode = useBottomRow ? 'bottom' : 'middle';
-    if (readAttr(bottomRow, ATTR_AG_ROW_MODE) !== rowMode) { writeAttr(bottomRow, ATTR_AG_ROW_MODE, rowMode); }
-    if (readAttr(pill, ATTR_AG_ROW_MODE) !== rowMode) { writeAttr(pill, ATTR_AG_ROW_MODE, rowMode); }
+    setRowMode(useBottomRow ? 'bottom' : 'middle');
     if (useBottomRow) {
       const cardParent = bottomRow.parentElement;
       if (cardParent && (pill.parentElement !== cardParent || pill.previousElementSibling !== bottomRow)) {
@@ -359,7 +355,7 @@ export function createDesktopMetrics(rt) {
       if (cache.size > 64) cache.delete(cache.keys().next().value);
     }
     const current = extractCascadeId();
-    if (cid && current && cid !== current) return;
+    if (cid && cid !== current) return;
     rawMetrics = payload;
     const data = FEAT.contextRing ? metricsQuota.parseAndSlimMetricsPayload(payload) : payload;
     window.__ag_last_metrics = data;
@@ -379,10 +375,23 @@ export function createDesktopMetrics(rt) {
     return true;
   }
 
+  function clearActiveMetrics(pill, ttEl, cid = '', running, notify = true) {
+    window.__ag_last_metrics = null;
+    clearTooltip(ttEl);
+    if (pill) {
+      const opts = running === undefined ? { cid } : { cid, running };
+      renderSpeedSlots(pill, findOne(pill, SEL_AG_LIVE_METRICS_TEXT), null, opts);
+      if (running === false && pill.style.display !== 'none') pill.style.display = 'none';
+    }
+    if (notify) {
+      metricsQuota.onMetrics(null);
+      kernel.markDirty('metrics', true);
+    }
+  }
+
   function checkRoute() {
     try {
-      if (state.disposed) return;
-      if (document.hidden) return;
+      if (state.disposed || document.hidden) return;
       const pathname = window.location.pathname, isChatRoute = pathname.startsWith('/c/');
       const cid = extractCascadeId();
       const isHome = pathname === '/' || (!isChatRoute && !cid) || (!isChatRoute && Boolean(SELECTORS.homeGreeting && pageElement(SELECTORS.homeGreeting)));
@@ -402,11 +411,12 @@ export function createDesktopMetrics(rt) {
         return;
       }
       if (!cid) {
+        const prevWatched = window.__ag_watched_cascade_id || '';
+        const hadStale = Boolean(prevWatched || rawMetrics || window.__ag_last_metrics);
         rawMetrics = null;
         window.__ag_watched_cascade_id = '';
-        const pill = elementById(UI_AG_LIVE_METRICS_PILL);
-        if (pill && pill.style.display !== 'none') pill.style.display = 'none';
-        clearTooltip(elementById(UI_AG_LIVE_METRICS_TOOLTIP));
+        if (prevWatched && isCallable(window.__agRequestMetrics)) { try { window.__agRequestMetrics(''); } catch {} }
+        clearActiveMetrics(elementById(UI_AG_LIVE_METRICS_PILL), elementById(UI_AG_LIVE_METRICS_TOOLTIP), '', false, hadStale);
         return;
       }
 
@@ -416,9 +426,11 @@ export function createDesktopMetrics(rt) {
         const ttEl = elementById(UI_AG_LIVE_METRICS_TOOLTIP), pill = ensureMetricsPill(true, true);
         rawMetrics = cache.get(cid) || null;
         if (rawMetrics) {
-          if (ttEl) { dropAttr(ttEl, ATTR_VISIBLE); dropAttr(ttEl, ATTR_AG_PINNED); }
+          hideMetricsTooltip(ttEl);
           render(rawMetrics);
-        } else { clearTooltip(ttEl); if (pill) pill.style.display = 'none'; }
+        } else {
+          clearActiveMetrics(pill, ttEl, cid);
+        }
         if (isCallable(window.__agRequestMetrics)) { try { window.__agRequestMetrics(cid); } catch {} }
       } else if (rawMetrics?.cascadeId === cid) {
         const pill = ensureMetricsPill();
@@ -443,8 +455,8 @@ export function createDesktopMetrics(rt) {
     bindEvent(window, 'popstate', checkRoute);
     bindEvent(document, 'visibilitychange', checkRoute);
     kernel.register({ id: 'metrics-route', topics: ['route'], sync: checkRoute });
-    const initial = window.__ag_last_metrics;
-    if (initial?.cascadeId === extractCascadeId()) render(initial);
+    const initial = window.__ag_last_metrics, initialCid = extractCascadeId();
+    if (initial && initialCid && initial.cascadeId === initialCid) render(initial);
     checkRoute();
   }
 

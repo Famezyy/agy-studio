@@ -23,7 +23,7 @@ import {
   sanitizeEffortToken, shouldUseWarmAppServer, unregisterLiveControlJob, validateModelId,
 } from './codex-runner.mjs';
 import {
-  acquireWorktreeLease, readJsonSafe, extractCommandSubstitutions,
+  acquireWorktreeLease, consumeCodexToolClaim, readJsonSafe, extractCommandSubstitutions,
   extractGitInvocationsDetailed, extractInlineShellString, parseCommandWrapper, shellHereInputs,
   splitShellSegmentsWithOffsets, splitShellSegmentsWithOps, stripUnquotedGroupDelimiters, tokenizeSegment,
 } from './core.gen.mjs';
@@ -690,8 +690,24 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   let tmpDir;
   if (isResume) activeSessions.add(sessionId);
   execCwds.add(cwdKey);
+  const claimStateDir = merged.stateDir
+    || (typeof env?.AGY_STUDIO_STATE_DIR === 'string' && env.AGY_STUDIO_STATE_DIR.trim())
+    || resolvedStateDir;
+  const claim = merged.conversationId
+    ? {
+      conversationId: merged.conversationId,
+      parentConversationId: merged.parentConversationId || '',
+      rootConversationId: merged.rootConversationId || '',
+    }
+    : consumeCodexToolClaim(
+      { tool: isResume ? 'codex_resume' : 'codex_exec', cwd: params.cwd || wt.worktreeRoot, prompt: params.prompt, sessionId: sessionId || '' },
+      { stateDir: claimStateDir, homeDir: merged.homeDir, env, platform: merged.platform, fsImpl: fsMod, now: nowFn },
+    );
   const job = {
     jobId, pid: null, cwd: wt.worktreeRoot, branch: wt.branch || '', kind: isResume ? 'resume' : 'exec',
+    conversationId: claim?.conversationId || '',
+    parentConversationId: claim?.parentConversationId || '',
+    rootConversationId: claim?.rootConversationId || '',
     mode: 'exec', engine: tryWarm ? 'warm_app_server' : 'fallback_exec', model, effort,
     threadId: sessionId || null, turnId: null, ephemeral: isEphemeral,
     ownedFiles: [...ownedCheck.normalized], touchedFiles: [], scopeClean: true, liveViolationReason: '',
@@ -745,7 +761,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
     let parsedEvents = null, checked = null, exitInfo = { code: 0, signal: null }, stderrBuf = '', ranWarm = false;
 
-    if (tryWarm) {
+    if (tryWarm && !job.interruptReason && !job.cancelReason) {
       let outputSchema = null;
       try { outputSchema = JSON.parse(fsMod.readFileSync(schemaPath, 'utf8')); } catch {}
       try {
@@ -803,7 +819,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       }
     }
 
-    if (!ranWarm) {
+    if (!ranWarm && !job.interruptReason && !job.cancelReason) {
       job.engine = 'fallback_exec';
       job.snapshotStatus = 'running';
       job.publishSnapshot();
@@ -839,6 +855,11 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       if (!spawnError && !timedOut && !job.cancelReason && !job.interruptReason && exitInfo.code === 0) {
         checked = readAndValidateOutputFile(outPath, fsMod, validateExecPayload);
       }
+    }
+
+    if (!parsedEvents) {
+      parsedEvents = { thread_id: job.threadId, usage: job.usage, commands_run: [], error_messages: [] };
+      if (job.interruptReason) warmInterrupted = true;
     }
 
     const postSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });

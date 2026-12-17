@@ -24,16 +24,16 @@ import {
 export const CODEX_PLUGIN_NAME = 'maga-codex';
 
 export const CODEX_PLUGIN_FILES = Object.freeze([
-  'plugin.json', 'mcp_config.json', 'rules/AGENTS.md', 'skills/codex-review/SKILL.md',
-  'skills/codex-exec/SKILL.md', 'mcp/codex-mcp-server.mjs', 'mcp/lib/codex-policy.mjs',
-  'mcp/lib/codex-review-modes.mjs', 'mcp/lib/codex-review-output.mjs', 'mcp/lib/codex-runner.mjs',
-  'mcp/lib/codex-sessions.mjs', 'mcp/lib/codex-exec.mjs', 'mcp/lib/codex-quota.mjs',
-  'mcp/lib/core.gen.mjs', 'mcp/lib/review-schema.json', 'mcp/lib/analysis-schema.json',
-  'mcp/lib/exec-schema.json',
+  'plugin.json', 'hooks.json', 'hooks/codex-claim.mjs', 'mcp_config.json', 'rules/AGENTS.md',
+  'skills/codex-review/SKILL.md', 'skills/codex-exec/SKILL.md', 'mcp/codex-mcp-server.mjs',
+  'mcp/lib/codex-policy.mjs', 'mcp/lib/codex-review-modes.mjs', 'mcp/lib/codex-review-output.mjs',
+  'mcp/lib/codex-runner.mjs', 'mcp/lib/codex-sessions.mjs', 'mcp/lib/codex-exec.mjs',
+  'mcp/lib/codex-quota.mjs', 'mcp/lib/core.gen.mjs', 'mcp/lib/review-schema.json',
+  'mcp/lib/analysis-schema.json', 'mcp/lib/exec-schema.json',
 ]);
 
 const REQUIRED_PLUGIN_FILES = CODEX_PLUGIN_FILES;
-const EXECUTABLE_PLUGIN_FILES = new Set(['mcp/codex-mcp-server.mjs']);
+const EXECUTABLE_PLUGIN_FILES = new Set(['mcp/codex-mcp-server.mjs', 'hooks/codex-claim.mjs']);
 const QUOTA_CACHE_TTL_MS = 60_000;
 const OAUTH_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const AUTH_FILE = 'auth.json';
