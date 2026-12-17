@@ -1,7 +1,4 @@
-/**
- * Shared environment & host-state readers for MAGA browser modules.
- * Single source of truth for locale, active route cid, running state & metrics validity.
- */
+/** Shared readers for the host locale, active route, Redux summaries and conversation activity. */
 import {
   reactFiberKey, isVisibleFast, elementById, findAll, findOne, nearest, readAttr, ATTR_AG_UX_LANG,
   SEL_AGY_COMPOSER_FOOTER_BUTTON_INPUT_CANCEL_BUTTON, SEL_BG_SIDEBAR, SEL_CONVERSATION_LIST_SIDEBAR,
@@ -55,7 +52,7 @@ export function findLiveTrajectoryStore() {
   if (cachedTrajectoryDoc === document && isCallable(cachedTrajectoryStore?.getState)) {
     try {
       const st = cachedTrajectoryStore.getState();
-      if (st && st.trajectorySummaries && typeof st.trajectorySummaries.summaries === 'object') { return cachedTrajectoryStore; }
+      if (isRecord(summariesOf(st))) { return cachedTrajectoryStore; }
     } catch {}
   }
   const rootEl = elementById('root');
@@ -72,7 +69,7 @@ export function findLiveTrajectoryStore() {
       if (isCallable(candStore?.getState)) {
         try {
           const st = candStore.getState();
-          if (st && st.trajectorySummaries && typeof st.trajectorySummaries.summaries === 'object') {
+          if (isRecord(summariesOf(st))) {
             cachedTrajectoryDoc = document;
             cachedTrajectoryStore = candStore;
             return candStore;
@@ -87,7 +84,7 @@ export function findLiveTrajectoryStore() {
 export function readLiveSummaryFromStore(store, cid) {
   if (!store || !cid) return null;
   try {
-    const st = store.getState?.(), sum = summariesOf(st)?.[cid];
+    const st = store.getState?.(), sum = summaryGet(st, cid);
     if (!isRecord(sum)) return null;
     const status = Number(sum.status ?? 0), notFullyIdle = Boolean(sum.notFullyIdle);
     const killed = Boolean(sum.killed);
@@ -199,6 +196,7 @@ export function extractWorkspaceRootFromSummary(summary) {
 }
 
 export function resolveActiveWorkspacePath(cid = getActiveRouteCid()) {
+  if (/^rc~/i.test(trimText(cid))) return '';
   if (typeof window === 'object' && window) {
     try {
       const ctx = window.__agyStudio?.resolveActiveConversationContext?.(cid || '');
@@ -207,7 +205,7 @@ export function resolveActiveWorkspacePath(cid = getActiveRouteCid()) {
   }
   if (!cid) return '';
   try {
-    const st = findLiveTrajectoryStore()?.getState?.(), sum = summariesOf(st)?.[cid];
+    const st = findLiveTrajectoryStore()?.getState?.(), sum = summaryGet(st, cid);
     return extractWorkspaceRootFromSummary(sum);
   } catch {}
   return '';
@@ -288,6 +286,26 @@ export const isRecord = value => value != null && typeof value === 'object';
 
 export const summariesOf = state => state?.trajectorySummaries?.summaries;
 export const indexesOf = state => state?.trajectorySummaries?.indexes;
+
+// Redux may expose a native Map from a different renderer realm.
+function summaryContainer(source) {
+  return isRecord(source) && 'trajectorySummaries' in source ? summariesOf(source) : source;
+}
+
+export function summaryGet(source, cid) {
+  if (!cid) return undefined;
+  const container = summaryContainer(source);
+  const tag = Object.prototype.toString.call(container);
+  if (tag === '[object Map]') return container.get(cid);
+  return tag === '[object Object]' && Object.prototype.hasOwnProperty.call(container, cid) ? container[cid] : undefined;
+}
+
+export function summaryEntries(source) {
+  const container = summaryContainer(source);
+  const tag = Object.prototype.toString.call(container);
+  if (tag === '[object Map]') return Array.from(container.entries());
+  return tag === '[object Object]' ? Object.entries(container) : [];
+}
 
 export function formatSmallTokenCount(n, empty = '0') {
   const v = Number(n || 0);

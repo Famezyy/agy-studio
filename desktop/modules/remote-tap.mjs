@@ -1,11 +1,7 @@
-/**
- * Dormant-by-default Renderer Tap for MAGA Remote Control.
- * zero DOM mutations. Discovers Redux store & lsClient
- * via duck-typed BFS from #root only when queried or enabled.
- */
+/** Read-only DOM access. Discover Redux and the language service from the React root only on demand. */
 import {
   visitHostFibers, COLLAPSED_PROJS_KEY, loadJsonSet, saveJsonSet, providerValues, asList, asText, hasDocument, hasWindow,
-  isArray, isCallable, isFiniteNumber, isRecord, isString, readText, trimText, summariesOf,
+  isArray, isCallable, isFiniteNumber, isRecord, isString, readText, trimText, summariesOf, summaryGet, summaryEntries,
 } from '../core/env.mjs';
 import { sidebarCap } from './sidebar-project-allocation.mjs';
 import { pageElement, pageElements, readAttr, ATTR_CASCADE_ID, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE } from '../core/dom.mjs';
@@ -175,7 +171,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
       const childRef = parseRemoteConversationRef(childId);
       if (childRef?.hostId !== parentHost) continue;
       visited.add(childId);
-      const childSum = rawSummaries?.[childId];
+      const childSum = summaryGet(rawSummaries, childId);
       if (childSum && !childSum.annotations?.archived) {
         const childTitle = String(childSum.annotations?.title || childSum.summary || childId).trim();
         const childStatus = normalizeSummaryStatus(childSum);
@@ -194,7 +190,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
   }
 
   function summarySnapshot(st, prefStore) {
-    const ts = st.trajectorySummaries || {}, rawSummaries = ts.summaries || {};
+    const ts = st.trajectorySummaries || {}, rawSummaries = summariesOf(st);
     const { globalPreset, adminControls } = readPresetInfo(st, prefStore);
     const hasWaitingSteps = normalizeIndexKeys(ts.indexes?.hasWaitingSteps);
     const pinnedKeys = normalizeIndexKeys(ts.indexes?.pinned);
@@ -209,8 +205,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const enrichedProjects = enrichDesktopProjects(projectCtx.projects, sbState);
     const byParent = normalizeByParent(ts.indexes?.byParent);
 
-    function itemFor(cid, includeEmptyChildren = false) {
-      const item = normalizeSummaryItem(cid, rawSummaries[cid], pinnedRankMap, projectCtx, readCtx);
+    function itemFor(cid, raw, includeEmptyChildren = false) {
+      const item = normalizeSummaryItem(cid, raw, pinnedRankMap, projectCtx, readCtx);
       const { waitingSubagents, runningSubagents } = collectSubagentStates(cid, rawSummaries, byParent);
       const clear = includeEmptyChildren && isArray(byParent[cid]) && byParent[cid].length > 0;
       if (waitingSubagents.length || clear) item.waitingSubagents = waitingSubagents;
@@ -234,11 +230,10 @@ export function createRemoteTapModule(rt, modelApi = null) {
       .map((p) => `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedMore ? 1 : 0}:${p.visibleLimit || 0}`)
       .join(',')}`;
     const changed = [], removed = [], seen = new Set();
-    for (const cid of Object.keys(rawSummaries)) {
-      const raw = rawSummaries[cid];
+    for (const [cid, raw] of summaryEntries(rawSummaries)) {
       if (!raw || raw.annotations?.archived) continue;
       seen.add(cid);
-      const norm = itemFor(cid, true), sig = computeSummarySig(norm);
+      const norm = itemFor(cid, raw, true), sig = computeSummarySig(norm);
       if (forceAll || lastSummarySigs.get(cid) !== sig) { lastSummarySigs.set(cid, sig); changed.push(norm); }
     }
     for (const prevId of Array.from(lastSummarySigs.keys())) {
@@ -474,11 +469,10 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!st) return errorResult('state_unavailable');
     const { rawSummaries, globalPreset, adminControls, hasWaitingSteps, projectCtx, sbState, enrichedProjects, byParent, itemFor } = summarySnapshot(st, prefStore);
     const conversations = [];
-    for (const cid of Object.keys(rawSummaries)) {
-      const sum = rawSummaries[cid];
+    for (const [cid, sum] of summaryEntries(rawSummaries)) {
       if (!sum || sum.annotations?.archived) continue;
       if (!includeSubagents && (sum.trajectoryMetadata?.parentConversationId || sum.parentConversationId)) continue;
-      conversations.push(itemFor(cid));
+      conversations.push(itemFor(cid, sum));
     }
     conversations.sort((a, b) => {
       const wa = a.waitingSteps.length > 0 || (a.waitingSubagents && a.waitingSubagents.length > 0) ? 1 : 0;
@@ -507,7 +501,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!UUID_RE.test(asText(cid))) return errorResult('invalid_cascade_id');
     const { store } = locateHandles();
     const st = store ? safeCall(() => store.getState()) : null;
-    const sum = summariesOf(st)?.[cid] || null;
+    const sum = summaryGet(st, cid) || null;
     if (!sum) return errorResult('summary_not_found');
     const status = normalizeSummaryStatus(sum), turnActive = isSummaryTurnActive(sum);
     const backgroundRunning = isSummaryBackgroundRunning(sum);
@@ -536,7 +530,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
       try { traj = await lsClient.getCascadeTrajectory({ cascadeId: cid }); } catch (err) { return errorResult(String(err?.message || err || 'trajectory_fetch_failed')); }
     }
     const st = store ? safeCall(() => store.getState()) : null;
-    const sum = summariesOf(st)?.[cid] || null;
+    const sum = summaryGet(st, cid) || null;
     const waitingSteps = sum ? normalizeWaitingSteps(cid, sum.waitingSteps) : [];
     const rawSteps = asList(traj?.trajectory?.steps), total = rawSteps.length;
     const beforeIdx = Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0 ? opts.beforeIdx : null;

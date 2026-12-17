@@ -1,13 +1,4 @@
-/**
- * Active Conversation Topbar Project Breadcrumb & Quick Actions (`#agy-conv-project-bar`)
- *
- * Mounts inside the native `@container/titlebar` left slot whenever viewing a conversation
- * (`/c/<id>`) or project-scoped draft (`/?project=<id>`) belonging to a Project:
- * - Clickable `Projects / 📁 <Project> ▾` breadcrumb (1-click return to Project Cockpit)
- * - Portal switcher menu `#agy-conv-project-menu` on `document.body` (immune to titlebar overflow-hidden)
- * - Git branch / remote badge (click opens Finder or remote repository URL)
- * - `+ New chat` button scoped directly to the active Project
- */
+/** Project breadcrumb and quick actions for conversations and project drafts. The switcher mounts on document.body to avoid titlebar clipping. */
 import {
   consumeAction, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, nearest, newElement, pageElement,
   pageElements, readAttr, rectOf, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan,
@@ -15,7 +6,7 @@ import {
   EVENT_VERIFY_LAND_STATUS, UI_AG_CPB_MENU_SEP, h, setChildren, strokeSvg, iconChevronDown16,
 } from '../../core/dom.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
-import { asList, asText, hasWindow, isArray, isCallable, isString, trimText, summariesOf } from '../../core/env.mjs';
+import { asList, asText, hasWindow, isArray, isCallable, isString, trimText, summaryGet } from '../../core/env.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { conversationProjectId, conversationWorkspaceUris } from '../../core/runtime-ctx.mjs';
 
@@ -125,10 +116,11 @@ export function createConvProjectTopbar(ctx) {
     const isConvRoute = pathname.startsWith('/c/') || Boolean(curCid && !hasRouterLoc && pathname === '/');
     const isHomeRoute = pathname === '/' || pathname === '';
     if (!isConvRoute && !isHomeRoute) return null;
-    const allProjects = collectNativeProjects();
+    if (/^rc~/i.test(curCid)) return null;
+    const allProjects = collectNativeProjects().filter(p => !p.isRemoteHost);
     if (!allProjects.length) return null;
     const state = isCallable(store?.getState) ? store.getState() : null;
-    const summaries = (summariesOf(state)) || {}, sum = curCid ? summaries[curCid] : null;
+    const sum = summaryGet(state, curCid);
     const norm = (p) => asText(p).replace(/\/+$/, '').toLowerCase();
     const pid = sum ? conversationProjectId(state, curCid, sum) : isHomeRoute ? urlPid : '';
     let project = pid && pid !== 'outside-of-project' ? allProjects.find((p) => p.id === pid) || null : null;
@@ -180,7 +172,7 @@ export function createConvProjectTopbar(ctx) {
           const pid = readAttr(newInBtn, 'data-ag-cpb-new-in-proj');
           const target = collectNativeProjects().find((p) => p.id === pid);
           closeMenu();
-          if (target) focusOrStartNewChat(target);
+          if (target && !target.isRemoteHost) focusOrStartNewChat(target);
           return;
         }
         const pickBtn = consumeAction(ev, '[data-ag-cpb-pick-proj]');

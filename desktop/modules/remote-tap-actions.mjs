@@ -1,9 +1,6 @@
-/**
- * Write & interaction action handlers for Remote Tap.
- * zero DOM mutations.
- */
+/** Remote Tap writes and interactions without DOM mutations. */
 import { isComposerEditorEmpty } from '../core/composer-dom.mjs';
-import { visitHostFibers, providerValues, asList, hasDocument, hasWindow, isArray, isCallable, isString, lowerText, readText, trimText, summariesOf } from '../core/env.mjs';
+import { visitHostFibers, providerValues, asList, hasDocument, hasWindow, isArray, isCallable, isString, lowerText, readText, trimText, summaryGet, summaryEntries } from '../core/env.mjs';
 import { findAll, findOne, readAttr, ATTR_CASCADE_ID, SEL_CONVERSATION_VIEW, SEL_CONVERSATION_VIEW_AGENT_INPUT_BOX } from '../core/dom.mjs';
 import { editQueueText, groupQueueText, isTurboPreset, validQueueImageEdit, validateMediaItems, MAX_MEDIA_ITEMS } from '../../remote/shared/protocol.mjs';
 import {
@@ -70,7 +67,7 @@ export function createTapWriteActions({
   function checkOwnsConversation(payload, cid) {
     const { store } = locateHandles();
     const st = store ? safeCall(() => store.getState()) : null;
-    const owned = Boolean(summariesOf(st)?.[cid]);
+    const owned = Boolean(summaryGet(st, cid));
     const active = Boolean(hasWindow() && isString(window.location?.pathname) && window.location.pathname.includes(cid));
     const visible = hasDocument() ? !document.hidden : true;
     return { ok: true, owned, active, visible };
@@ -97,7 +94,7 @@ export function createTapWriteActions({
     try {
       const built = buildMessageItemsWithSlashCommands(text, discoverSlashCommandItems());
       const rawSendMode = isString(payload?.sendMode) ? payload.sendMode.trim().toLowerCase() : '';
-      const sum = summariesOf(st)?.[cid] || null, streamEntry = streams.get(cid) || null;
+      const sum = summaryGet(st, cid) || null, streamEntry = streams.get(cid) || null;
       const sumStatus = sum ? normalizeSummaryStatus(sum) : '';
       const isBusy = queueManager
         ? queueManager.isBusyForQueue(cid)
@@ -322,7 +319,7 @@ export function createTapWriteActions({
     if (!store || !isCallable(store.getState)) return errorResult('store_unavailable');
     if (!lsClient || !isCallable(lsClient.handleCascadeUserInteraction)) { return errorResult('approval_not_supported'); }
     const st = safeCall(() => store.getState());
-    const sum = summariesOf(st)?.[cid] || null;
+    const sum = summaryGet(st, cid) || null;
     if (!sum) return errorResult('conversation_not_found');
     const waiting = normalizeWaitingSteps(cid, sum.waitingSteps);
     let matched = null;
@@ -433,7 +430,7 @@ export function createTapWriteActions({
     let { store, lsClient } = locateHandles();
     if (!lsClient || !store) { ({ store, lsClient } = locateHandles(true)); }
     const st = store ? safeCall(() => store.getState()) : null;
-    const sum = summariesOf(st)?.[cid] || null;
+    const sum = summaryGet(st, cid) || null;
     if (sum) {
       const sumStatus = normalizeSummaryStatus(sum);
       const hasWaiting = isArray(sum.waitingSteps) && sum.waitingSteps.length > 0;
@@ -473,15 +470,15 @@ export function createTapWriteActions({
     if (blocked) return blocked;
     const starter = rt?.projects?.startNewChatInProjectById ?? globalThis.window?.__agyStudio?.startNewChatInProjectById;
     if (!starter) { return errorResult('create_not_supported'); }
-    const beforeIds = new Set(Object.keys(summariesOf(st) || {}));
+    const beforeIds = new Set(summaryEntries(st).map(([id]) => id));
     try { const started = starter(projectId || '', text); if (started === false) { return errorResult('project_not_found'); } } catch (err) { return errorResult(String(err?.message || err || 'create_failed')); }
     let createdCid = '';
     if (isCallable(store?.getState)) {
       const deadline = Date.now() + 3200;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 140));
-        const cur = safeCall(() => store.getState()?.trajectorySummaries?.summaries) || {};
-        for (const id of Object.keys(cur)) { if (uuidRe.test(id) && !beforeIds.has(id)) { createdCid = id; break; } }
+        const cur = safeCall(() => store.getState());
+        for (const [id] of summaryEntries(cur)) { if (uuidRe.test(id) && !beforeIds.has(id)) { createdCid = id; break; } }
         if (createdCid) break;
       }
     }
@@ -504,7 +501,7 @@ export function createTapWriteActions({
       if (isCallable(store?.dispatch)) {
         safeCall(() => store.dispatch({ type: 'conversation/markViewedLocally', payload: { cascadeId: cid } }));
       }
-      const rawSum = store ? safeCall(() => store.getState()?.trajectorySummaries?.summaries?.[cid]) : null;
+      const rawSum = store ? safeCall(() => summaryGet(store.getState(), cid)) : null;
       const readPatch = buildMarkReadAnnotationPatch(rawSum);
       if (readPatch) Object.assign(cleanPatch, readPatch);
     } else if (rawPatch.unread === true) { cleanPatch.markedAsUnread = true; }

@@ -1,13 +1,5 @@
-/**
- * Renderer-side Milestone Handoff Launcher (`desktop/modules/projects/handoff-launch.mjs`).
- *
- * - Pure `verifyResourceSelectorScope` guarantees project/local-folder scope before native submission.
- * - `launchMilestoneHandoffChat` enforces preconditions, snapshots summaries `beforeIds`, handles
- *   outcome plumbing (`submitted` vs `scope_mismatch`/`nav_fail`/`submit_threw`), rolls back + restores
- *   unsent source draft ONLY on pre-submit failures, and surfaces `uncertain` on 4s postcondition timeout
- *   without ever double-submitting.
- */
-import { decodeFileUri, asList, asText, hasDocument, hasWindow, isCallable, isRecord, isString, lowerText, trimText, summariesOf } from '../../core/env.mjs';
+/** Verify the target before submitting a handoff. Restore drafts only on pre-submit failure and never resubmit after an uncertain result. */
+import { decodeFileUri, asList, asText, hasDocument, hasWindow, isCallable, isRecord, isString, lowerText, trimText, summaryGet, summaryEntries } from '../../core/env.mjs';
 import {
   elementById, findOne, nearest, pageElement, pageElements, SEL_AGY_COMPOSER_FOOTER_BUTTON_INPUT_CANCEL_BUTTON,
   SEL_CONVERSATION_VIEW_AGENT_INPUT_BOX, SEL_LEXICAL_EDITOR_TRUE, SEL_SIDE_PANEL_COMPOSER_SUBAGENT_TAB_COMPOSER,
@@ -243,12 +235,12 @@ export function createHandoffLaunchHelper(deps) {
     const routeMatch = (rPath || winPath).match(/^\/c\/([^/?#]+)/);
     const cid = trimText(cidOverride || (routeMatch ? decodeURIComponent(routeMatch[1]) : '') || getActiveCascadeId());
     const state = isCallable(store?.getState) ? store.getState() : null;
-    const summaries = summariesOf(state) || {}, sum = cid ? summaries[cid] : null;
-    const allProjects = collectNativeProjects() || [];
-    const pid = sum ? conversationProjectId(state, cid, sum) : '';
+    const sum = summaryGet(state, cid), remote = /^rc~/i.test(cid);
+    const allProjects = remote ? [] : (collectNativeProjects() || []).filter(p => !p.isRemoteHost);
+    const pid = sum && !remote ? conversationProjectId(state, cid, sum) : '';
     let project = pid && pid !== 'outside-of-project' ? allProjects.find((p) => p.id === pid) || null : null;
     let repoRoot = project?.dirPath || '';
-    if (sum) {
+    if (sum && !remote) {
       for (const rawUri of conversationWorkspaceUris(sum)) {
         if (!isString(rawUri) || !rawUri.trim()) continue;
         const decoded = (decodeFileUriToPath || decodeFileUri)(rawUri).replace(/\/+$/, '');
@@ -301,7 +293,10 @@ export function createHandoffLaunchHelper(deps) {
     const targetProj = targetPid ? (collectNativeProjects() || []).find((p) => p.id === targetPid) || null : null;
     if (targetPid && !targetProj) { return { ok: false, status: 'failed', phase: 'precondition', error: 'project_not_found' }; }
     const fromCid = trimText(expectedFromCid || getActiveCascadeId());
-    const beforeIds = new Set(Object.keys((store && store.getState?.()?.trajectorySummaries?.summaries) || {}));
+    if (targetProj?.isRemoteHost || /^rc~/i.test(fromCid)) {
+      return { ok: false, status: 'failed', phase: 'precondition', error: 'remote_project_read_only' };
+    }
+    const beforeIds = new Set(summaryEntries(store?.getState?.()).map(([id]) => id));
     if (excludeIds) { for (const ex of excludeIds) { if (ex) beforeIds.add(String(ex)); } }
     const savedDraft = readLiveComposerDraft();
 
@@ -372,14 +367,14 @@ export function createHandoffLaunchHelper(deps) {
         bindings?.router?.state?.location?.pathname || (hasWindow() && window.location ? asText(window.location.pathname) : '');
       const routeMatch = curPath.match(/^\/c\/([^/?#]+)/);
       const routeCid = routeMatch ? decodeURIComponent(routeMatch[1]) : '';
-      const summaries = (isCallable(store?.getState) ? store.getState()?.trajectorySummaries?.summaries : null) || {};
-      const addedIds = Object.keys(summaries).filter((id) => !beforeIds.has(id) && id !== fromCid);
+      const current = store?.getState?.();
+      const addedIds = summaryEntries(current).map(([id]) => id).filter(id => !/^rc~/i.test(id) && !beforeIds.has(id) && id !== fromCid);
 
       // Prefer exact route match when a new conversation has been navigated to
-      if (routeCid && !beforeIds.has(routeCid) && routeCid !== fromCid) { newCid = routeCid; break; }
+      if (routeCid && !/^rc~/i.test(routeCid) && !beforeIds.has(routeCid) && routeCid !== fromCid) { newCid = routeCid; break; }
       if (addedIds.length === 1) { newCid = addedIds[0]; break; }
       if (addedIds.length > 1 && cleanToken) {
-        const matchedByToken = addedIds.find((id) => extractSummarySearchText(summaries[id]).toLowerCase().includes(cleanToken) );
+        const matchedByToken = addedIds.find((id) => extractSummarySearchText(summaryGet(current, id)).toLowerCase().includes(cleanToken) );
         if (matchedByToken) { newCid = matchedByToken; break; }
       }
       await new Promise((r) => setTimeout(r, stepMs));

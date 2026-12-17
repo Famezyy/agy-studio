@@ -1,11 +1,5 @@
-/**
- * Sequential 1-by-1 Queue Manager for AGY Remote Tap.
- * Holds queued follow-up messages on the host PC and dispatches strictly ONE item
- * at a time whenever the conversation transitions to idle (no active run / waiting step).
- * Sending item #1 transitions the conversation to RUNNING; remaining items stay queued
- * until that turn finishes and becomes idle again.
- */
-import { asList, asText, hasWindow, isArray, isCallable, isRecord, trimText, summariesOf } from '../core/env.mjs';
+/** Dispatch one queued follow-up per transition to idle. Running turns and pending approvals hold the queue. */
+import { asList, asText, hasWindow, isArray, isCallable, isRecord, trimText, summaryGet } from '../core/env.mjs';
 import { isTurboPreset } from '../../remote/shared/protocol.mjs';
 import {
   DELIVERY_STRATEGY_NEXT_INVOCATION, DELIVERY_STRATEGY_WHEN_IDLE, MAX_QUEUED_MESSAGES, buildMessageItemsWithSlashCommands,
@@ -71,7 +65,7 @@ export function createTapQueueManager({
   function readConvoRunState(cid) {
     const { store } = locateHandles();
     const st = store ? safeCall(() => store.getState()) : null;
-    const sum = summariesOf(st)?.[cid] || null, streamEntry = streams?.get?.(cid) || null;
+    const sum = summaryGet(st, cid) || null, streamEntry = streams?.get?.(cid) || null;
     const sumStatus = sum ? normalizeSummaryStatus(sum) : '';
     const waitingCount = isArray(sum?.waitingSteps) ? sum.waitingSteps.length : 0;
     const liveAs = streamEntry?.ap ? safeCall(() => streamEntry.ap.getState()) : null;

@@ -1,14 +1,11 @@
-/**
- * Worktree UI Controller for Single Topbar Switcher (#agy-wt-menu)
- * and Cached Per-Conversation Branch Badges (Zero per-row RPCs).
- */
+/** Worktree switcher and cached conversation branch badges without per-row RPCs. */
 import {
   consumeAction, appendNode, bindEvent, elementById, findOne, nearest, newElement, pageElement, readAttr, rectOf,
   stopEvent, unbindEvent, actionButton, classDiv, classSpan, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_VERIFY_LAND_STATUS,
   UI_AGY_WT_MENU, UI_AG_CPB_MENU_SEP, h, setChildren, strokeSvg,
 } from '../../core/dom.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
-import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, lowerText, trimText, summariesOf } from '../../core/env.mjs';
+import { asList, asText, hasWindow, isArray, isCallable, isRecord, isString, lowerText, trimText, summaryGet } from '../../core/env.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 const WT_MENU_ID = UI_AGY_WT_MENU, CONV_MAP_TTL_MS = 8000, REPO_WT_TTL_MS = 10000;
@@ -217,12 +214,12 @@ export function createWorktreeUiController(ctx) {
     if (!isArray(rawCids) || rawCids.length < 2) return [];
     const { store } = resolveProjectsStoreAndBindings();
     const state = isCallable(store?.getState) ? store.getState() : null;
-    const summaries = (summariesOf(state)) || {}, curSum = curCid ? summaries[curCid] : null;
+    const curSum = summaryGet(state, curCid);
     const curParent = (curSum && (curSum.parentConversationId || curSum.trajectoryMetadata?.parentConversationId)) || '';
     return rawCids.filter((otherCid) => {
       if (!otherCid || otherCid === curCid) return false;
       if (curParent && otherCid === curParent) return false;
-      const otherSum = summaries[otherCid];
+      const otherSum = summaryGet(state, otherCid);
       const otherParent =
         (otherSum && (otherSum.parentConversationId || otherSum.trajectoryMetadata?.parentConversationId)) || '';
       if (otherParent && (otherParent === curCid || (curParent && otherParent === curParent))) return false;

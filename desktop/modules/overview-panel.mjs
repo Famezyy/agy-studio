@@ -1,6 +1,4 @@
-/**
- * Enhanced Right Overview Panel (compact shortcuts, live context & cache, dual-window quotas, subagents & skills).
- */
+/** Overview panel with live workspace, context, quota and connector data. */
 import {
   consumeAction, appendNode, bindEvent, dropAttr, elementById, findOne, hasAttr, nearest, newElement, pageElement,
   pageElements, readAttr, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, setAttr,
@@ -9,7 +7,7 @@ import {
   UI_AG_OV_CARD, UI_AG_OV_CARD_BODY, UI_AG_OV_CARD_HDR, UI_AG_OV_HDR_TOGGLE, UI_AG_OV_MUTED_AG_OV_TABULAR,
   UI_AG_OV_SPINNING, setChildren, strokeSvg, renderIcon,
 } from '../core/dom.mjs';
-import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber, isString, lowerText, trimText, isRecord, summariesOf } from '../core/env.mjs';
+import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber, isString, lowerText, trimText, isRecord, summariesOf, summaryGet } from '../core/env.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
 import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
@@ -41,14 +39,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   const openProjectInstructionsModal = (...args) => rt.projects?.openProjectInstructionsModal?.(...args);
   const openProjectsView = (...args) => rt.projects?.openProjectsView?.(...args);
 
-  /* ==========================================================================
-   * 11. Enhanced Right Overview Panel (`claudeUxOverviewPanel`)
-   *     - Re-styles native quick shortcuts into a 4-tile toolbar via CSS `order: 0`
-   *     - Keeps native Artifact section right below shortcuts (`order: 1`)
-   *     - Appends `#ag-claude-ov-sections` as last DOM child (`order: 2`, React-safe)
-   *     - Combines Environment, T3 Context/Cache breakdown + Compact, Google Blue
-   *       dual-window Used-% Quotas + time cursor, Side chats, and Connectors list
-   * ========================================================================== */
+  // Append #ag-claude-ov-sections after native shortcuts and artifacts so React retains its children.
   const OV_COLLAPSE_STORAGE_KEY = 'ag_claude_ov_collapse_v2';
   const OV_DEFAULT_OPEN = {
     environment: true, context: true, quota: true, otherPools: true, connectors: false, invMemory: false,
@@ -138,12 +129,14 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     try { urlPid = new URLSearchParams(locSearch).get('project') || ''; } catch {}
     const { store } = resolveProjectsStoreAndBindings();
     const state = isCallable(store?.getState) ? store.getState() : null;
-    const summaries = (summariesOf(state)) || {}, sum = curCid ? summaries[curCid] : null;
+    const summaries = summariesOf(state), sum = summaryGet(summaries, curCid);
+    if (/^rc~/i.test(curCid)) return { cid: curCid, dirPath: '', project: null, state, summaries };
     const projects = isCallable(collectNativeProjects) ? collectNativeProjects() : [];
     const norm = (p) => asText(p).replace(/\/+$/, '').toLowerCase();
     const pid = (sum && (sum.projectId || (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId))) || urlPid || '';
     let wsDir = '';
-    if (sum) {
+    let matchedProj = pid ? projects.find((p) => p.id === pid) : null;
+    if (sum && !matchedProj?.isRemoteHost) {
       const wsList = (sum.workspaces || []).concat(sum.trajectoryMetadata?.workspaces || []);
       for (const ws of wsList) {
         const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
@@ -153,7 +146,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         }
       }
     }
-    let matchedProj = pid ? projects.find((p) => p.id === pid) : null;
     if (!matchedProj && wsDir) { matchedProj = projects.find((p) => norm(p.dirPath) === norm(wsDir)) || null; }
     const dirPath = (matchedProj && matchedProj.dirPath) || wsDir || '';
     const project = matchedProj || (dirPath ? { id: '', name: dirPath.split(/[\\/]/).filter(Boolean).pop() || dirPath, dirPath } : null);

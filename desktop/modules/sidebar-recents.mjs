@@ -1,7 +1,4 @@
-/**
- * Sidebar Enhancements: Collapsed project folder status badges, top Recents section,
- * pinned drag-to-composer, and native sidebar Projects hiding.
- */
+/** Collapsed project badges, Recents, pinned drag-to-composer and native project visibility. */
 import {
   consumeAction, eventGroup, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement,
   pageElement, pageElements, readAttr, rectOf, writeAttr, actionButton, classDiv, classSpan, setAttr, ATTR_AG_I18N_IGNORE,
@@ -11,17 +8,20 @@ import {
   iconRecentRename, iconRecentArchive, iconRecentTrash, iconRecentCopy, iconPendingGlyph,
 } from '../core/dom.mjs';
 import { bindPinnedDrag } from './sidebar/pinned-drag.mjs';
-import { asText, isArray, isCallable, isNumeric, isString, trimText, indexesOf, summariesOf } from '../core/env.mjs';
+import { asText, isArray, isCallable, isNumeric, isString, trimText, indexesOf, summariesOf, summaryGet, summaryEntries } from '../core/env.mjs';
+import { isReadOnlyProject, isRemoteProjectId, sameConversationMachine } from './projects/projection.mjs';
+import { parseRemoteConversationRef } from '../../remote/shared/protocol.mjs';
+import { isSummaryDesktopUnread, toEpochSeconds as protoSeconds } from './remote-tap-helpers.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import {
-  classifyRunningSubkind, createBgTaskStatusClient, formatRunningBreakdownTooltip, formatRunningPillText,
+  liveChildren, classifyRunningSubkind, createBgTaskStatusClient, formatRunningBreakdownTooltip, formatRunningPillText,
   formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphEl, renderConversationRow,
   bindConversationRows, syncRowMeta,
 } from './sidebar-status.mjs';
 import { attachConversationDragTransfer as attachConversationDragTransferRaw, attachFileDragTransfer, extractDroppedContextMentions, hasDroppedContextPayload } from './sidebar-dnd.mjs';
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
 import { createSidebarHideNativeProjects } from './sidebar/hide-native-projects.mjs';
-import { hasIndexKey } from '../core/runtime-ctx.mjs';
+import { conversationProjectId, hasIndexKey } from '../core/runtime-ctx.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
 
@@ -37,12 +37,7 @@ export function createSidebarRecentsModule(rt) {
   const openProjectsView = (...args) => rt.projects?.openProjectsView?.(...args);
   const closeProjectsView = (...args) => rt.projects?.closeProjectsView?.(...args);
 
-  /* ==========================================================================
-   * 8. Sidebar Enhancements: Collapsed Project Status Badges + Top Recents
-   *    - Purely reads in-memory Redux `trajectorySummaries` (0 network calls).
-   *    - Badges automatically fade on hover to yield to native `+ / ⋯` actions.
-   *    - Top `最近对话` sorts `pending > running > recent` with 0ms router switch.
-   * ========================================================================== */
+  // Recents prioritize pending approvals, then running turns, then recency.
   const SIDEBAR_IGNORED_TYPES = new Set([21, 22, 23]), RECENT_PIN_SVG = iconRecentPin;
   const RECENT_FOLDER_SVG = iconRecentFolder, RECENT_RENAME_SVG = iconRecentRename;
   const RECENT_ARCHIVE_SVG = iconRecentArchive, RECENT_TRASH_SVG = iconRecentTrash;
@@ -84,18 +79,11 @@ export function createSidebarRecentsModule(rt) {
   rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
   rtState.unifiedRecentCollapsed = Boolean(CFG_UI_STATE.unifiedRecentCollapsed);
 
-  function protoSeconds(ts) {
-    if (!ts) return 0;
-    if (isNumeric(ts)) return ts;
-    if (ts.seconds !== undefined && ts.seconds !== null) return Number(ts.seconds) || 0;
-    return 0;
-  }
-
   function pendingSubkindOf(waitingStep) {
     const tool = asText(waitingStep?.metadata?.toolCall?.name) .split(':') .pop();
     if (tool === 'ask_permission') {
       try {
-        const args = JSON.parse((waitingStep.metadata && waitingStep.metadata.toolCall && waitingStep.metadata.toolCall.argumentsJson) || '{}');
+        const args = JSON.parse((waitingStep.metadata?.toolCall?.argumentsJson) || '{}');
         if (args.command || args.CommandLine) return 'terminal';
         if (args.read_file || args.write_file || args.Path || args.AbsolutePath || args.TargetFile) return 'lock';
       } catch {}
@@ -121,19 +109,16 @@ export function createSidebarRecentsModule(rt) {
 
   function isSidebarVisibleSummary(id, summary, state) {
     if (!id || !summary) return false;
-    if (summary.annotations && summary.annotations.archived) return false;
-    if (summary.trajectoryMetadata && summary.trajectoryMetadata.parentConversationId) return false;
-    if (summary.trajectoryMetadata && summary.trajectoryMetadata.isBattleModeFork) return false;
-    if (
-      summary.trajectoryMetadata && summary.trajectoryMetadata.sourceMetadata &&
-      summary.trajectoryMetadata.sourceMetadata.hideFromConversationList
-    ) { return false; }
+    const meta = summary.trajectoryMetadata;
+    if (summary.annotations?.archived || meta?.isBattleModeFork || meta?.sourceMetadata?.hideFromConversationList) return false;
+    const parent = meta?.parentConversationId || summary.parentConversationId;
+    if (parent && sameConversationMachine(id, parent)) return false;
     if (SIDEBAR_IGNORED_TYPES.has(summary.trajectoryType)) return false;
     /* Antigravity partitions top-level conversations between `indexes.pinned` and `indexes.sidebar`
      * (`indexes.sidebar` excludes pinned conversations). Pinned items and external summaries are still visible. */
     if (isSummaryPinned(id, summary, state)) return true;
     const primarySummaries = summariesOf(state);
-    if (primarySummaries && !Object.hasOwn(primarySummaries, id)) { return true; }
+    if (primarySummaries && summaryGet(primarySummaries, id) === undefined) { return true; }
     const idxSidebar = indexesOf(state)?.sidebar;
     if (idxSidebar && getIndexSize(idxSidebar) > 0 && !hasIndexKey(idxSidebar, id)) { return false; }
     return true;
@@ -155,16 +140,11 @@ export function createSidebarRecentsModule(rt) {
   }
 
   function classifySidebarConversation(id, summary, state, activeId, hasFocus) {
-    if (!isSidebarVisibleSummary(id, summary, state)) return null;
-    const summaries = (summariesOf(state)) || {}, byParent = indexesOf(state)?.byParent;
-    let waitingStep = (summary.waitingSteps && summary.waitingSteps[0]) || null;
-    const rawChildren = byParent && byParent[id];
-    if (!waitingStep && rawChildren) {
-      const childIds =
-        isCallable(rawChildren[Symbol.iterator]) ? rawChildren : typeof rawChildren === 'object' ? Object.keys(rawChildren) : [];
-      for (const cid of childIds) {
-        const ch = summaries[cid];
-        if (ch?.waitingSteps?.length) { waitingStep = ch.waitingSteps[0]; break; }
+    if (!isSidebarVisibleSummary(id, summary, state) || summary.offlineRemoteControlCache) return null;
+    let waitingStep = summary.waitingSteps?.[0];
+    if (!waitingStep) {
+      for (const child of liveChildren(id, state)) {
+        if (child.waitingSteps?.length) { waitingStep = child.waitingSteps[0]; break; }
       }
     }
     const title = String(summary.annotations?.title || summary.summary || id);
@@ -173,18 +153,9 @@ export function createSidebarRecentsModule(rt) {
     if (runCls) {
       return { kind: 'running', subkind: runCls.subkind, detail: runCls.detail, needsBgLookup: runCls.needsBgLookup, title, };
     }
-    if (!summary.notFullyIdle) {
-      const marked = Boolean(summary.annotations && summary.annotations.markedAsUnread);
-      const isFocusedHere = activeId === id && hasFocus;
-      if (marked || !isFocusedHere) {
-        const lastMod = protoSeconds(summary.lastModifiedTime);
-        const remoteView = protoSeconds(summary.annotations && summary.annotations.lastUserViewTime);
-        const localView = Number((state?.conversation?.localLastViewedTimes && state.conversation.localLastViewedTimes[id]) || 0);
-        if (marked || (lastMod > 0 && lastMod > Math.max(remoteView, localView))) {
-          return { kind: 'unread', subkind: 'dot', title };
-        }
-      }
-    }
+    if (isSummaryDesktopUnread(id, summary, {
+      activeDesktopCid: activeId, windowFocused: hasFocus, localLastViewedTimes: state?.conversation?.localLastViewedTimes,
+    })) return { kind: 'unread', subkind: 'dot', title };
     return null;
   }
 
@@ -246,7 +217,7 @@ export function createSidebarRecentsModule(rt) {
         if (groupsOnly) { if (entry.groupsById.size) break; continue; }
         for (let dep = cur.dependencies && cur.dependencies.firstContext; dep; dep = dep.next) {
           const mv = dep.memoizedValue;
-          if (!entry.store && mv && mv.store && isCallable(mv.store.getState) && mv.store.getState()?.trajectorySummaries?.summaries) entry.store = mv.store;
+          if (!entry.store && mv && mv.store && isCallable(mv.store.getState) && summariesOf(mv.store.getState())) entry.store = mv.store;
           if (!entry.router && isCallable(mv?.navigate) && mv.state && mv.state.location) entry.router = mv;
           if (!entry.stepHandler && mv && mv.stepHandler && isCallable(mv.stepHandler.openConversation)) entry.stepHandler = mv.stepHandler;
           if (!entry.actionsCtx && mv && (isCallable(mv.updateConversationAnnotations) || isCallable(mv.deleteCascadeTrajectory))) entry.actionsCtx = mv;
@@ -264,11 +235,11 @@ export function createSidebarRecentsModule(rt) {
     };
     if (bindingsCache && bindingsCache.sidebar === sidebar && sidebar.isConnected && bindingsCache.store) {
       retryActionsRow(bindingsCache);
-      const ts = bindingsCache.store.getState?.()?.trajectorySummaries;
-      if (ts && (ts.summaries !== bindingsCache.groupsSummariesRef || ts.indexes !== bindingsCache.groupsIndexesRef)) {
+      const state = bindingsCache.store.getState?.();
+      if (state && (summariesOf(state) !== bindingsCache.groupsSummariesRef || indexesOf(state) !== bindingsCache.groupsIndexesRef)) {
         bindingsCache.groupsById.clear(); bindingsCache.fiberLabels.clear();
         readGroupsFromFiber(activeReactFiber(sidebar.firstElementChild || sidebar) || activeReactFiber(sidebar), 36, bindingsCache, true);
-        bindingsCache.groupsSummariesRef = ts.summaries; bindingsCache.groupsIndexesRef = ts.indexes;
+        bindingsCache.groupsSummariesRef = summariesOf(state); bindingsCache.groupsIndexesRef = indexesOf(state);
         bindingsCache.labelsSeeded = false;
       }
       populateBindingsProjectLabels(bindingsCache, sidebar);
@@ -283,8 +254,8 @@ export function createSidebarRecentsModule(rt) {
     retryActionsRow(entry);
     if (!entry.store) { bindingsCache = null; return null; }
     if (entry.actionsCtx) cachedSidebarActionsCtx = entry.actionsCtx;
-    const initTs = entry.store.getState?.()?.trajectorySummaries;
-    entry.groupsSummariesRef = initTs?.summaries || null; entry.groupsIndexesRef = initTs?.indexes || null;
+    const initial = entry.store.getState?.();
+    entry.groupsSummariesRef = summariesOf(initial) || null; entry.groupsIndexesRef = indexesOf(initial) || null;
     populateBindingsProjectLabels(entry, sidebar);
     bindingsCache = entry;
     return entry;
@@ -316,7 +287,6 @@ export function createSidebarRecentsModule(rt) {
 
   function syncFolderStatusBadges(bindings, state, activeId, hasFocus) {
     if (!FEAT.folderStatus || !bindings) { clearAllFolderBadges(); return; }
-    const summaries = (summariesOf(state)) || {};
     const headers = findAll(bindings.sidebar, SEL_BUTTON_PROJECT_HEADER);
     for (const btn of headers) {
       const host = nearest(btn, '.group\\/header') || btn.parentElement;
@@ -341,7 +311,7 @@ export function createSidebarRecentsModule(rt) {
       for (const cid of convIds) {
         if (!cid || seen.has(cid)) continue;
         seen.add(cid);
-        const cls = classifySidebarConversation(cid, summaries[cid], state, activeId, hasFocus);
+        const cls = classifySidebarConversation(cid, summaryGet(state, cid), state, activeId, hasFocus);
         if (!cls) continue;
         const b = buckets[cls.kind];
         b.count += 1;
@@ -425,38 +395,24 @@ export function createSidebarRecentsModule(rt) {
   }
 
   function resolveSummaryProjectInfo(id, summary, projectLabels, state) {
-    const meta = (summary && summary.trajectoryMetadata) || {};
-    let pid = asText(meta.projectId || (summary && summary.projectId));
-    if ((!pid || pid === 'outside-of-project') && id && state) {
-      const byProject = indexesOf(state)?.byProject;
-      if (byProject && typeof byProject === 'object') {
-        for (const [candPid, rawIds] of Object.entries(byProject)) {
-          if (!candPid || candPid === 'outside-of-project') continue;
-          if (hasIndexKey(rawIds, id)) { pid = candPid; break; }
-        }
-      }
+    const meta = summary.trajectoryMetadata || {};
+    const host = parseRemoteConversationRef(id)?.hostId;
+    let pid = conversationProjectId(state, id, summary);
+    if (host && pid && !isRemoteProjectId(pid)) pid = 'rc~' + host + '~' + pid;
+    if (isRemoteProjectId(id) || isRemoteProjectId(pid)) {
+      return host && pid.startsWith('rc~' + host + '~') ? { id: pid, name: projectLabels?.get(pid) || '' } : { id: '', name: '' };
     }
-    const rawProjects = (state?.sidebarProjects?.projects) || [];
-    if (pid && pid !== 'outside-of-project') {
-      if (projectLabels && projectLabels.has(pid)) return { id: pid, name: projectLabels.get(pid) };
-      const found = rawProjects.find((p) => p && p.id === pid);
-      if (found) {
-        const nm = found.id === 'default-cli-project' ? L('CLI 项目', 'CLI Project') : trimText(found.name);
-        if (nm) return { id: pid, name: nm };
-      }
-      const uri = (meta.workspaceUris && meta.workspaceUris[0]) || '';
-      const fallback = decodeURIComponent(String(uri).split('/').filter(Boolean).pop() || '');
-      return { id: pid, name: fallback };
+    const projects = state?.sidebarProjects?.projects || [];
+    const uri = meta.workspaceUris?.[0];
+    if (!pid || pid === 'outside-of-project') {
+      const match = uri && projects.find(p => !isReadOnlyProject(p) && p?.folderUris?.includes(uri));
+      pid = match?.id;
     }
-    const wsUri = (meta.workspaceUris && meta.workspaceUris[0]) || '';
-    if (wsUri) {
-      const found = rawProjects.find((p) => isArray(p?.folderUris) && p.folderUris.includes(wsUri));
-      if (found && found.id && found.id !== 'outside-of-project') {
-        const nm = found.id === 'default-cli-project' ? L('CLI 项目', 'CLI Project') : trimText(found.name);
-        if (nm) return { id: found.id, name: nm };
-      }
-    }
-    return { id: '', name: '' };
+    if (!pid || pid === 'outside-of-project') return { id: '', name: '' };
+    const project = projects.find(p => p?.id === pid);
+    if (isReadOnlyProject(project)) return { id: '', name: '' };
+    const name = projectLabels?.get(pid) || (pid === 'default-cli-project' ? L('CLI 项目', 'CLI Project') : trimText(project?.name));
+    return { id: pid, name: name || decodeURIComponent(String(uri || '').split('/').filter(Boolean).pop() || '') };
   }
 
   function navigateSidebarConversation(id, bindings) {
@@ -529,8 +485,8 @@ export function createSidebarRecentsModule(rt) {
     if ((!isUnified && !FEAT.recentSection) || !bindings) { removeRecentSection(); return; }
     const { host: sbParent, container: sbGrand } = getSidebarListHost(bindings.sidebar);
     if (!sbParent || !sbGrand) return;
-    const summaries = (summariesOf(state)) || {}, list = [];
-    for (const [id, summary] of Object.entries(summaries)) {
+    const list = [];
+    for (const [id, summary] of summaryEntries(state)) {
       if (!isSidebarVisibleSummary(id, summary, state)) continue;
       if (isSummaryPinned(id, summary, state)) continue;
       const status = classifySidebarConversation(id, summary, state, activeId, hasFocus);
@@ -741,9 +697,9 @@ export function createSidebarRecentsModule(rt) {
     }
     const state = bindings.store.getState(), activeId = getActiveCascadeId();
     const hasFocus = isCallable(document.hasFocus) ? document.hasFocus() : true;
-    const bgCandidates = [], summaries = (summariesOf(state)) || {};
-    for (const [cid, sum] of Object.entries(summaries)) {
-      if (!sum || sum.killed || !isSidebarVisibleSummary(cid, sum, state)) continue;
+    const bgCandidates = [];
+    for (const [cid, sum] of summaryEntries(state)) {
+      if (!sum || sum.killed || isRemoteProjectId(cid) || !isSidebarVisibleSummary(cid, sum, state)) continue;
       const runCls = classifyRunningSubkind(cid, sum, state, null);
       if (runCls && runCls.needsBgLookup) {
         bgCandidates.push({

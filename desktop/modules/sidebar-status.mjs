@@ -1,13 +1,6 @@
-/**
- * Shared 5-State Running Status Classifier, Icons, Tooltips & On-Demand Background RPC Client.
- * Differentiates:
- *   1. orbit    : Primary agent active (status in {2, 3, 4})
- *   2. subagent : Waiting on subagent / Swarm / workflow
- *   3. command  : Background run_command active
- *   4. timer    : Waiting on schedule timer / Cron
- *   5. bg-wait  : Other background wait / fallback when SQLite unavailable
- */
-import { asList, asText, isArray, isCallable, isRecord, isString, trimText, indexesOf, summariesOf } from '../core/env.mjs';
+/** Sidebar activity classification and rendering. Use bg-wait when SQLite cannot identify a background task. */
+import { sameConversationMachine } from './projects/projection.mjs';
+import { asList, asText, isArray, isCallable, isRecord, isString, trimText, indexesOf, summaryGet } from '../core/env.mjs';
 import {
   bindEvent, dropAttr, findAll, findOne, nearest, readAttr, stopEvent, writeAttr, actionButton, classDiv, classSpan,
   ATTR_ACTIVE, ATTR_DRAGGING, ATTR_MODE, UI_AG_CLAUDE_FOLDER_BADGE, UI_AG_CLAUDE_UNREAD_DOT, h, strokeSvg, iconRecentPin,
@@ -105,26 +98,25 @@ export function renderRunningGlyphEl(subkind, doc = null) {
   return h('span', { ...p, className: 'ag-folder-orbit', 'aria-hidden': 'true' });
 }
 
+export function* liveChildren(id, state) {
+  const raw = summaryGet(indexesOf(state)?.byParent, id);
+  if (!raw) return;
+  for (const cid of isCallable(raw[Symbol.iterator]) ? raw : Object.keys(raw)) {
+    const ch = summaryGet(state, cid);
+    if (!ch || ch.killed || ch.offlineRemoteControlCache || ch.annotations?.archived) continue;
+    if (sameConversationMachine(id, cid)) yield ch;
+  }
+}
+
 function hasActiveChildInRedux(id, state) {
-  const summaries = summariesOf(state), byParent = indexesOf(state)?.byParent;
-  const rawChildren = byParent && byParent[id];
-  if (!rawChildren || !summaries) return false;
-  const childIds =
-    isCallable(rawChildren[Symbol.iterator]) ? rawChildren : typeof rawChildren === 'object' ? Object.keys(rawChildren) : [];
-  for (const cid of childIds) {
-    const ch = summaries[cid];
-    if (!ch || ch.killed) continue;
-    const cs = ch.status ?? 0;
-    if (
-      cs === 2 || cs === 3 || cs === 4 || Boolean(ch.hasRunningSubagents) || Boolean(ch.hasActiveChildren) ||
-      Boolean(ch.notFullyIdle)
-    ) { return true; }
+  for (const ch of liveChildren(id, state)) {
+    if ([2, 3, 4].includes(ch.status) || ch.hasRunningSubagents || ch.hasActiveChildren || ch.notFullyIdle) return true;
   }
   return false;
 }
 
 export function classifyRunningSubkind(id, summary, state, bgTaskState = null) {
-  if (!summary || summary.killed) return null;
+  if (!summary || summary.killed || summary.offlineRemoteControlCache) return null;
   const status = summary.status ?? 0;
   if (status === 2 || status === 3 || status === 4) { return { subkind: 'orbit', detail: '', needsBgLookup: false }; }
   if (

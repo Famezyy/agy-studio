@@ -1,10 +1,9 @@
-/**
- * Native Redux/Fiber store bindings, project CRUD RPCs, context/file deltas & project action menu.
- */
+/** Native project discovery, local mutations, context updates and action menu. */
 import {
-  findAncestorProvider, decodeFileUri as decodeFileUriToPath, asList, asText, hasDocument, isArray, isCallable, isRecord,
-  isString, trimText, indexesOf, summariesOf,
+  findAncestorProvider, providerValues, decodeFileUri as decodeFileUriToPath, asList, asText, hasDocument, isArray, isCallable, isRecord,
+  isString, trimText, summaryGet,
 } from '../../core/env.mjs';
+import { buildSummariesProjectIndex, isReadOnlyProject, isRemoteProjectId, projectIdentity } from './projection.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
 import {
   appendNode, bindEvent, dropAttr, elementById, findOne, nearest, newElement, pageElement, pageElements, readAttr,
@@ -17,7 +16,7 @@ import { ensureModalHost, modalCloseButton, bindModalClose } from './shared.mjs'
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export function createProjectNativeStore(ctx) {
-  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, setLeafText, pState, ICONS, pHooks, activeReactFiber, invalidateOverviewSnapshotCache, isSidebarVisibleSummary, isSummaryPinned, classifySidebarConversation, pickDominantRunningSubkind, protoSeconds, findSidebarBindings, scheduleSidebarSync, closeRecentRowMenu, getActiveCascadeId } = ctx;
+  const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, pState, ICONS, pHooks, activeReactFiber, invalidateOverviewSnapshotCache, isSidebarVisibleSummary, classifySidebarConversation, pickDominantRunningSubkind, findSidebarBindings, scheduleSidebarSync, closeRecentRowMenu, getActiveCascadeId } = ctx;
   const { SVG_CLAUDE_PROJECTS_ICON, SVG_PROJ_SETTINGS, RECENT_FOLDER_SVG, RECENT_RENAME_SVG, RECENT_ARCHIVE_SVG, RECENT_TRASH_SVG } = ICONS;
   const renderProjectsView = (...args) => pHooks.renderProjectsView?.(...args);
   const closeProjectsModal = (...args) => pHooks.closeProjectsModal?.(...args);
@@ -111,30 +110,26 @@ export function createProjectNativeStore(ctx) {
     return FEAT.i18n ? `${dt.getMonth() + 1}月${dt.getDate()}日` : `${dt.getMonth() + 1}/${dt.getDate()}`;
   }
 
+  function projectAnchors() {
+    return [
+      pageElement(SEL_PROJECT_HEADER), pageElement(SEL_AUTOMATIONS_BUTTON),
+      pageElement(SEL_CONVERSATION_LIST_SIDEBAR), pageElement(SEL_BG_SIDEBAR), elementById('root')?.firstElementChild,
+    ];
+  }
+
   function resolveProjectsStoreAndBindings() {
     let bindings = findSidebarBindings();
-    let store = (bindings && bindings.store) || rtState.sidebarStoreRef || null;
-    let router = (bindings && bindings.router) || null;
-    if (!store || !router) {
-      const rootEl = elementById('root');
-      const anchors = [
-        pageElement(SEL_PROJECT_HEADER), pageElement(SEL_AUTOMATIONS_BUTTON),
-        pageElement(SEL_CONVERSATION_LIST_SIDEBAR), pageElement(SEL_BG_SIDEBAR),
-        rootEl && rootEl.firstElementChild
-      ];
-      for (const anchor of anchors) {
-        let f = anchor ? activeReactFiber(anchor) : null;
+    let store = bindings?.store || rtState.sidebarStoreRef || null, router = bindings?.router || null;
+    if (hasDocument() && (!store || !router)) {
+      for (const anchor of projectAnchors()) {
+        let f = anchor && activeReactFiber(anchor);
         for (let d = 0; f && d < 42 && (!store || !router); d++, f = f.return) {
           const mp = f.memoizedProps;
-          if (!store && mp && mp.sidebarStore && isCallable(mp.sidebarStore.getState)) { store = mp.sidebarStore; }
-          if (!router && mp && mp.sidebarRouter && isCallable(mp.sidebarRouter.navigate)) { router = mp.sidebarRouter; }
-          if (!router && mp && mp.value && isCallable(mp.value.navigate) && mp.value.state && mp.value.state.location) {
-            router = mp.value;
-          }
-          for (let dep = f.dependencies && f.dependencies.firstContext; dep; dep = dep.next) {
-            const mv = dep.memoizedValue;
-            if (!store && mv && mv.store && isCallable(mv.store.getState)) { store = mv.store; }
-            if (!router && isCallable(mv?.navigate) && mv.state && mv.state.location) { router = mv; }
+          if (!store && isCallable(mp?.sidebarStore?.getState)) store = mp.sidebarStore;
+          if (!router && isCallable(mp?.sidebarRouter?.navigate)) router = mp.sidebarRouter;
+          for (const value of providerValues(f)) {
+            if (!store && isCallable(value?.store?.getState)) store = value.store;
+            if (!router && value?.state?.location && isCallable(value.navigate)) router = value;
           }
         }
         if (store && router) break;
@@ -146,102 +141,28 @@ export function createProjectNativeStore(ctx) {
     return { store, bindings };
   }
 
-  function buildSummariesProjectIndex(summaries) {
-    const byProjectId = new Map(), byNormDir = new Map();
-    if (!isRecord(summaries)) return { byProjectId, byNormDir };
-    for (const [cid, sum] of Object.entries(summaries)) {
-      if (!sum) continue;
-      const pid = sum.projectId || sum.trajectoryMetadata?.projectId || '';
-      if (pid) {
-        let set = byProjectId.get(pid);
-        if (!set) { set = new Set(); byProjectId.set(pid, set); }
-        set.add(cid);
-      }
-      const wsList = (sum.workspaces || []).concat(sum.trajectoryMetadata?.workspaces || []);
-      for (const ws of wsList) {
-        const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
-        const norm = isString(rawUri) ? decodeFileUriToPath(rawUri).replace(/\/+$/, '') : '';
-        if (norm) {
-          let set = byNormDir.get(norm);
-          if (!set) { set = new Set(); byNormDir.set(norm, set); }
-          set.add(cid);
-        }
-      }
-    }
-    return { byProjectId, byNormDir };
+  function indexConversations(state, projects) {
+    return buildSummariesProjectIndex(state, projects, {
+      activeCid: getActiveCascadeId?.() || '',
+      windowFocused: !hasDocument() || !isCallable(document.hasFocus) || document.hasFocus(),
+      classifyConversation: classifySidebarConversation,
+    });
   }
 
   function collectProjectConversations(project, state, prebuiltIndex = null) {
     if (!project || !state) return [];
-    const summaries = (summariesOf(state)) || {}, byProject = indexesOf(state)?.byProject;
-    const rawIds = byProject && byProject[project.id], candidateIds = new Set();
-    if (rawIds) {
-      const arr =
-        isCallable(rawIds[Symbol.iterator]) ? Array.from(rawIds) : typeof rawIds === 'object' ? Object.keys(rawIds) : [];
-      for (const id of arr) candidateIds.add(id);
-    }
-    const normDir = asText(project.dirPath).replace(/\/+$/, '');
-    if (prebuiltIndex) {
-      const pidSet = prebuiltIndex.byProjectId.get(project.id);
-      if (pidSet) { for (const cid of pidSet) candidateIds.add(cid); }
-      if (normDir) {
-        const dirSet = prebuiltIndex.byNormDir.get(normDir);
-        if (dirSet) { for (const cid of dirSet) candidateIds.add(cid); }
-      }
-    } else {
-      for (const [cid, sum] of Object.entries(summaries)) {
-        if (!sum) continue;
-        const pid = sum.projectId || sum.trajectoryMetadata?.projectId || '';
-        if (pid === project.id) { candidateIds.add(cid); continue; }
-        if (normDir) {
-          const wsList = (sum.workspaces || []).concat(sum.trajectoryMetadata?.workspaces || []);
-          for (const ws of wsList) {
-            const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
-            const norm = isString(rawUri) ? decodeFileUriToPath(rawUri).replace(/\/+$/, '') : '';
-            if (norm && norm === normDir) { candidateIds.add(cid); break; }
-          }
-        }
-      }
-    }
-    const items = [], activeCid = getActiveCascadeId?.() || '';
-    const hasFocus = hasDocument() && isCallable(document.hasFocus) ? document.hasFocus() : true;
-    for (const cid of candidateIds) {
-      const sum = summaries[cid];
-      if (!sum || !isSidebarVisibleSummary(cid, sum, state)) continue;
-      const title = trimText(sum.annotations?.title || sum.summary);
-      if (!title) continue;
-      const lastSec = protoSeconds(sum.lastModifiedTime), status = sum.status ?? 0;
-      const cls = classifySidebarConversation ? classifySidebarConversation(cid, sum, state, activeCid, hasFocus) : null;
-      const waiting = cls ? cls.kind === 'pending' : Boolean(sum.waitingSteps && sum.waitingSteps.length);
-      const running = cls
-        ? cls.kind === 'running'
-        : !sum.killed &&
-          (status === 2 || status === 3 || status === 4 || Boolean(sum.hasRunningSubagents) || Boolean(sum.notFullyIdle));
-      const runningSubkind = running
-        ? cls?.subkind ||
-          (status === 2 || status === 3 || status === 4
-            ? 'orbit'
-            : sum.hasRunningSubagents || sum.hasActiveChildren ? 'subagent' : 'bg-wait')
-        : '';
-      const runningDetail = running ? asText(cls?.detail) : '';
-      const unread = Boolean(!waiting && !running && cls && cls.kind === 'unread');
-      items.push({
-        id: cid, title, lastSec, pinned: isSummaryPinned(cid, sum, state), waiting, running, runningSubkind,
-        runningDetail, unread,
-      });
-    }
-    items.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.lastSec - a.lastSec));
-    return items;
+    const index = prebuiltIndex || indexConversations(state, [project]);
+    const items = index.chatsByProject.get(project) || [];
+    return items.filter(chat => {
+      if (chat.isRemote) return true;
+      const sum = summaryGet(state, chat.id);
+      return trimText(sum?.annotations?.title || sum?.summary) && isSidebarVisibleSummary(chat.id, sum, state);
+    }).sort((a, b) => b.pinned - a.pinned || b.lastSec - a.lastSec);
   }
 
   function resolveProjectManagementService() {
-    if (pState.projectMgmtSvcRef && isCallable(pState.projectMgmtSvcRef.deleteProject)) { return pState.projectMgmtSvcRef; }
-    const rootEl = elementById('root');
-    const anchors = [
-      pageElement(SEL_CONVERSATION_LIST_SIDEBAR), pageElement(SEL_AUTOMATIONS_BUTTON),
-      pageElement(SEL_PROJECT_HEADER), pageElement(SEL_BG_SIDEBAR), rootEl && rootEl.firstElementChild
-    ];
-    return pState.projectMgmtSvcRef = findAncestorProvider(anchors, activeReactFiber, value => {
+    if (isCallable(pState.projectMgmtSvcRef?.deleteProject)) return pState.projectMgmtSvcRef;
+    return pState.projectMgmtSvcRef = findAncestorProvider(projectAnchors(), activeReactFiber, value => {
       if (!isRecord(value)) return;
       const service = value.core?.projectManagementService;
       return isCallable(service?.deleteProject) ? service : isCallable(value.deleteProject) && value;
@@ -249,48 +170,53 @@ export function createProjectNativeStore(ctx) {
   }
 
   function getRawNativeProjectRecord(projectId, svc) {
+    if (isRemoteProjectId(projectId) || isReadOnlyProject(projectId)) return null;
     const pm = svc || resolveProjectManagementService();
-    if (isCallable(pm?.getProjectStateProvider)) {
-      try {
-        const prov = pm.getProjectStateProvider(projectId);
-        const st = isCallable(prov?.getState) ? prov.getState() : null;
-        if (st && st.project && typeof st.project === 'object') return st.project;
-      } catch {}
-    }
-    if (pm && pm.projectsStateProvider && isCallable(pm.projectsStateProvider.getState)) {
-      try {
-        const list = pm.projectsStateProvider.getState() || [];
-        const hit = list.find((item) => item?.project?.id === projectId);
-        if (hit && hit.project) return hit.project;
-      } catch {}
-    }
-    return null;
+    try {
+      const record = pm?.getProjectStateProvider?.(projectId)?.getState?.()?.project;
+      if (isRecord(record)) return record;
+    } catch {}
+    try {
+      const list = pm?.projectsStateProvider?.getState?.();
+      return list?.find(item => item?.project?.id === projectId)?.project || null;
+    } catch { return null; }
+  }
+
+  function canManage(project) {
+    return project?.id && !project.isBuiltin && !isReadOnlyProject(project);
+  }
+
+  function syncProjects(success) {
+    if (rtState.disposed) return;
+    if (rtState.projectsViewOpen) renderProjectsView();
+    if (success) scheduleSidebarSync();
   }
 
   async function renameNativeProject(project, nextName) {
+    if (isReadOnlyProject(project)) return { ok: false, error: 'remote_project_read_only' };
     const trimmed = trimText(nextName);
-    if (!project || !project.id || project.isBuiltin || !trimmed) return { ok: false, error: 'invalid_name' };
+    if (!project?.id || project.isBuiltin || !trimmed) return { ok: false, error: 'invalid_name' };
     const pm = resolveProjectManagementService();
-    if (!pm || !isCallable(pm.updateProject)) return { ok: false, error: 'service_unavailable' };
+    if (!isCallable(pm?.updateProject)) return { ok: false, error: 'service_unavailable' };
     const raw = getRawNativeProjectRecord(project.id, pm);
     if (!raw) return { ok: false, error: 'project_record_unavailable' };
     pState.optimisticProjectNames.set(project.id, trimmed);
     if (rtState.projectsViewOpen) renderProjectsView();
     try {
       await pm.updateProject(Object.assign({}, raw, { name: trimmed }));
-      if (!rtState.disposed) { if (rtState.projectsViewOpen) renderProjectsView(); scheduleSidebarSync(); }
+      syncProjects(true);
       return { ok: true };
     } catch (err) {
       pState.optimisticProjectNames.delete(project.id);
-      if (!rtState.disposed && rtState.projectsViewOpen) renderProjectsView();
+      syncProjects(false);
       return { ok: false, error: String((err && err.message) || err || 'rename_failed') };
     }
   }
 
   async function archiveNativeProject(project) {
-    if (!project || !project.id || project.isBuiltin) return false;
+    if (!canManage(project)) return false;
     const pm = resolveProjectManagementService();
-    if (!pm || !isCallable(pm.updateProject)) return false;
+    if (!isCallable(pm?.updateProject)) return false;
     const raw = getRawNativeProjectRecord(project.id, pm);
     if (!raw) return false;
     pState.optimisticallyArchivedProjectIds.set(project.id, Date.now());
@@ -298,19 +224,19 @@ export function createProjectNativeStore(ctx) {
     if (rtState.projectsViewOpen) renderProjectsView();
     try {
       await pm.updateProject(Object.assign({}, raw, { archived: true }));
-      if (!rtState.disposed) { if (rtState.projectsViewOpen) renderProjectsView(); scheduleSidebarSync(); }
+      syncProjects(true);
       return true;
     } catch {
       pState.optimisticallyArchivedProjectIds.delete(project.id);
-      if (!rtState.disposed && rtState.projectsViewOpen) renderProjectsView();
+      syncProjects(false);
       return false;
     }
   }
 
   async function deleteNativeProject(project) {
-    if (!project || !project.id || project.isBuiltin) return false;
+    if (!canManage(project)) return false;
     const pm = resolveProjectManagementService();
-    if (!pm || !isCallable(pm.deleteProject)) return false;
+    if (!isCallable(pm?.deleteProject)) return false;
     const { bindings } = resolveProjectsStoreAndBindings();
     pState.optimisticallyDeletedProjectIds.add(project.id);
     pState.optimisticProjectNames.delete(project.id);
@@ -324,7 +250,7 @@ export function createProjectNativeStore(ctx) {
     if (rtState.projectsViewOpen) renderProjectsView();
     try {
       await pm.deleteProject(project.id);
-      const router = bindings && bindings.router, loc = router?.state?.location;
+      const router = bindings?.router, loc = router?.state?.location;
       if (isCallable(router?.navigate) && loc?.search?.project === project.id) {
         try {
           router.navigate({
@@ -338,19 +264,19 @@ export function createProjectNativeStore(ctx) {
           });
         } catch {}
       }
-      if (!rtState.disposed) { if (rtState.projectsViewOpen) renderProjectsView(); scheduleSidebarSync(); }
+      syncProjects(true);
       return true;
     } catch {
       pState.optimisticallyDeletedProjectIds.delete(project.id);
-      if (!rtState.disposed && rtState.projectsViewOpen) renderProjectsView();
+      syncProjects(false);
       return false;
     }
   }
 
   function openNativeProjectSettings(project) {
-    if (!project || !project.id || project.isBuiltin) return;
+    if (!canManage(project)) return;
     const { bindings } = resolveProjectsStoreAndBindings();
-    const router = bindings && bindings.router;
+    const router = bindings?.router;
     if (isCallable(router?.navigate)) {
       try {
         router.navigate({
@@ -385,7 +311,7 @@ export function createProjectNativeStore(ctx) {
 
   function renderProjectActionMenu() {
     const st = pState.projectMenuState;
-    if (!st || !st.project) { closeProjectActionMenu(); return; }
+    if (!st?.project || isReadOnlyProject(st.project)) { closeProjectActionMenu(); return; }
     let menu = elementById(UI_AG_PROJECT_ACTION_MENU);
     if (!menu) {
       menu = newElement('div', { id: UI_AG_PROJECT_ACTION_MENU, 'role': 'menu', [ATTR_AG_I18N_IGNORE]: '1' });
@@ -394,6 +320,7 @@ export function createProjectNativeStore(ctx) {
         if (!btn || !pState.projectMenuState) return;
         stopEvent(ev);
         const act = readAttr(btn, 'data-ag-pm-act'), cur = pState.projectMenuState, proj = cur.project;
+        if (isReadOnlyProject(proj)) return;
         if (act === 'rename') {
           closeProjectActionMenu();
           openRenameProjectModal(proj);
@@ -460,7 +387,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   function openProjectActionMenu(project, x, y, triggerBtn = null) {
-    if (!project || !project.id || project.isBuiltin) return;
+    if (!canManage(project)) return;
     closeRecentRowMenu();
     if (pState.projectMenuState && pState.projectMenuState.project && pState.projectMenuState.project.id === project.id && triggerBtn) {
       closeProjectActionMenu();
@@ -473,7 +400,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   function openRenameProjectModal(project) {
-    if (!project || !project.id || project.isBuiltin) return;
+    if (!canManage(project)) return;
     closeProjectsModal();
     rtState.projectsModalState = { kind: 'renameProject', project, name: project.name || '', saving: false, error: '', };
     renderRenameProjectModal();
@@ -548,9 +475,6 @@ export function createProjectNativeStore(ctx) {
     const state = store ? store.getState() : null;
     const rawProjects = (state?.sidebarProjects?.projects) || [];
     const presentRawIds = new Set(), out = [], nowArchMs = Date.now();
-    const pm = includeConversations ? resolveProjectManagementService() : null;
-    const summaries = includeConversations ? (summariesOf(state)) || {} : null;
-    const sumIndex = includeConversations ? buildSummariesProjectIndex(summaries) : null;
     for (const p of rawProjects) {
       if (!p || !p.id) continue;
       presentRawIds.add(p.id);
@@ -565,22 +489,33 @@ export function createProjectNativeStore(ctx) {
         pState.optimisticallyArchivedProjectIds.delete(p.id);
       }
       if (pState.optimisticallyDeletedProjectIds.has(p.id)) continue;
-      const rawName = trimText(p.name);
+      const rawName = trimText(p.name) || (isReadOnlyProject(p) ? p.id : '');
       if (!rawName || rawName === 'swarm/swarm_board' || p.id === 'outside-of-project') continue;
-      const isCliProject = p.id === 'default-cli-project', uris = asList(p.folderUris);
-      const firstLocalUri = uris.find((u) => /^file:\/\//i.test(trimText(u)) || (isString(u) && u.startsWith('/')));
-      const dirPath = firstLocalUri ? decodeFileUriToPath(firstLocalUri) : '';
+      const identity = projectIdentity(p);
+      if (identity.remoteProjectId === 'outside-of-project') continue;
+      const isCliProject = (identity.remoteProjectId || p.id) === 'default-cli-project';
       const optName = pState.optimisticProjectNames.get(p.id);
       if (optName && optName === rawName) pState.optimisticProjectNames.delete(p.id);
       const name = isCliProject ? L('CLI 项目', 'CLI Project') : optName || rawName;
-      if (!includeConversations) { out.push({ id: p.id, name, dirPath, isCliProject, isBuiltin: isCliProject }); continue; }
-      const rawRec = !dirPath && !uris.some((u) => /^https?:\/\//i.test(asText(u))) ? getRawNativeProjectRecord(p.id, pm) : null;
-      const remoteInfo = isCliProject ? { remoteUrl: '', remoteLabel: '' } : extractProjectRemoteInfo(p, rawRec);
-      const base = {
-        id: p.id, name, dirPath, shortPath: formatShortHomePath(dirPath), remoteUrl: remoteInfo.remoteUrl,
-        remoteLabel: remoteInfo.remoteLabel, isRemote: Boolean(!dirPath && remoteInfo.remoteUrl),
-        isVirtual: !dirPath && !remoteInfo.remoteUrl, isCliProject, isBuiltin: isCliProject
-      };
+      const base = { ...identity, name, isCliProject, isBuiltin: isCliProject };
+      if (includeConversations && !identity.isRemoteHost) {
+        const { dirPath } = identity;
+        const needsRecord = !dirPath && !asList(p.folderUris).some(u => /^https?:\/\//i.test(asText(u)));
+        const rawRec = needsRecord && !isCliProject ? getRawNativeProjectRecord(p.id) : null;
+        const git = isCliProject ? { remoteUrl: '', remoteLabel: '' } : extractProjectRemoteInfo(p, rawRec);
+        Object.assign(base, git, {
+          shortPath: formatShortHomePath(dirPath), isRemote: Boolean(!dirPath && git.remoteUrl),
+          isVirtual: !dirPath && !git.remoteUrl,
+        });
+      }
+      out.push(base);
+    }
+    for (const delId of pState.optimisticallyDeletedProjectIds) {
+      if (!presentRawIds.has(delId)) pState.optimisticallyDeletedProjectIds.delete(delId);
+    }
+    if (!includeConversations) return out;
+    const sumIndex = indexConversations(state, out);
+    for (const base of out) {
       const chats = collectProjectConversations(base, state, sumIndex);
       const runningChats = [];
       let waitingCount = 0, runningCount = 0, unreadCount = 0;
@@ -602,20 +537,17 @@ export function createProjectNativeStore(ctx) {
         waitingCount > 0
           ? 'pending'
           : runningCount > 0 ? 'running' : unreadCount > 0 ? 'unread' : chats.length === 0 ? 'empty' : 'idle';
-      out.push({
-        ...base,
+      Object.assign(base, {
         chats, chatCount: chats.length, lastSec: latestChat ? latestChat.lastSec : 0, latestChat, waitingCount,
         runningCount, runningSubkind, runningMixed, runningChats, unreadCount, statusKind,
       });
-    }
-    for (const delId of [...pState.optimisticallyDeletedProjectIds]) {
-      if (!presentRawIds.has(delId)) pState.optimisticallyDeletedProjectIds.delete(delId);
     }
     return out;
   }
 
   async function saveProjectContextDelta(project, mutator) {
-    if (!project || !project.dirPath || !rpcReady()) { return { ok: false, error: 'unavailable' }; }
+    if (isReadOnlyProject(project)) return { ok: false, error: 'remote_project_read_only' };
+    if (!project?.dirPath || !rpcReady()) { return { ok: false, error: 'unavailable' }; }
     const dirKey = project.dirPath;
     const prevTail = pState.projectsContextQueueByDir.get(dirKey) || Promise.resolve();
     const runTask = async () => {
@@ -681,7 +613,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function pickAndAddFolderToProject(project) {
-    if (!project || !project.dirPath || !rpcReady()) return;
+    if (isReadOnlyProject(project) || !project?.dirPath || !rpcReady()) return;
     const picked = await desktopRpc.host.folder.pick();
     if (rtState.disposed || !picked || !picked.ok || picked.canceled || !picked.folderPath) return;
     const fp = picked.folderPath;
@@ -704,7 +636,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function removeExtraFolderFromProject(project, absPath) {
-    if (!project || !absPath) return;
+    if (!project || isReadOnlyProject(project) || !absPath) return;
     if (pState.projectSelectedFolderPath === absPath) pState.projectSelectedFolderPath = project.dirPath;
     await saveProjectContextDelta(project, (draft) =>
       Object.assign({}, draft, { extraFolders: draft.extraFolders.filter((f) => f.absPath !== absPath) })
@@ -712,7 +644,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   function openInstantNativeFilePicker(project) {
-    if (!project || !project.dirPath || !document.body) return;
+    if (isReadOnlyProject(project) || !project?.dirPath || !document.body) return;
     const input = newElement('input', { type: 'file' });
     input.multiple = true;
     input.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none';
@@ -731,7 +663,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function pickAndAddFilesToProject(project) {
-    if (!project || !project.dirPath) return;
+    if (isReadOnlyProject(project) || !project?.dirPath) return;
     const en = window.electronNative;
     if (isCallable(en?.getPathForFile)) { openInstantNativeFilePicker(project); return; }
     if (rpcReady()) {
@@ -755,7 +687,7 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function addDroppedFilesToProject(project, fileList) {
-    if (!project || !project.dirPath || !fileList || !fileList.length) return;
+    if (isReadOnlyProject(project) || !project?.dirPath || !fileList || !fileList.length) return;
     const en = window.electronNative, additions = [];
     for (const f of Array.from(fileList)) {
       if (!f) continue;
@@ -788,14 +720,15 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function removeFileFromProject(project, relPath) {
-    if (!project || !relPath) return;
+    if (!project || isReadOnlyProject(project) || !relPath) return;
     await saveFilesDeltaForProject(project, (ops) => ops.filter((x) => x.relPath !== relPath));
   }
 
   async function refreshProjectsContexts(projects) {
-    if (!rpcReady()) return;
-    const paths = projects.map((p) => p.dirPath).filter(Boolean);
-    const projectIds = projects.map((p) => p.id).filter(Boolean);
+    const local = projects.filter(p => !isReadOnlyProject(p));
+    if (!local.length || !rpcReady()) return;
+    const paths = local.map(p => p.dirPath).filter(Boolean);
+    const projectIds = local.map(p => p.id).filter(Boolean);
     if (!paths.length && !projectIds.length) return;
     const res = await desktopRpc.project.context.list({ paths, projectIds });
     if (rtState.disposed || !res || !res.ok) return;

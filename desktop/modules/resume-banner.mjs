@@ -1,8 +1,4 @@
-/**
- * Headless Interrupted-Task Resume Controller & Subtle Timeline Divider:
- * Detects abnormal mid-task termination via daemon RPC `conversation.resumeState.get`, suppresses
- * waiting-state false positives, and renders Style B timeline divider (`─── ▸ Resumed ───`).
- */
+/** Detect interrupted turns through conversation.resumeState.get, suppress waiting states and mark resumed turns. */
 import {
   createDismissedStore, createGenerationRpcGuard, createTimerBag, findAgentHandleSubmit, findComposerSendButton,
   getMainComposerBox, insertComposerText, isComposerEditorEmpty,
@@ -10,7 +6,7 @@ import {
 import { setAttr, dropAttr, findOne, pageElements, readAttr, SEL_USER_MESSAGE_CONTENT } from '../core/dom.mjs';
 import {
   findLiveTrajectoryStore, getActiveRouteCid, hasRunningSubagentFromMetrics, hasVisibleIdleStatusText, isComposerRunning,
-  isZhUi, L, readLiveSummaryFromStore, asList, asText, hasWindow, isCallable, isRecord, summariesOf,
+  isZhUi, L, readLiveSummaryFromStore, asList, asText, hasWindow, isCallable, isRecord, summariesOf, summaryGet,
 } from '../core/env.mjs';
 import { bindVisibilityChange, createSignalEmitter, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
@@ -63,7 +59,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       const st = store.getState?.();
       if (!isRecord(st)) return null;
       const summaries = summariesOf(st);
-      return { root: st, cid, summaries, sum: cid ? summaries?.[cid] : undefined };
+      return { root: st, cid, summaries, sum: summaryGet(summaries, cid) };
     };
     lastSubStoreSnap = readSubSnap(getActiveRouteCid());
     try {
@@ -74,7 +70,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         const st = store.getState?.(), prev = lastSubStoreSnap;
         if (
           st && prev && st !== prev.root && curCid === prev.cid &&
-          (summariesOf(st) === prev.summaries || summariesOf(st)?.[curCid] === prev.sum)
+          (summariesOf(st) === prev.summaries || summaryGet(st, curCid) === prev.sum)
         ) { prev.root = st; return; }
         lastSubStoreSnap = readSubSnap(curCid);
         const summary = readLiveSummaryFromStore(store, curCid);
