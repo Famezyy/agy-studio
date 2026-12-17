@@ -67,14 +67,25 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
   const hasOffloadSignal = hasRemoteSignal || hasTestLoopSignal;
 
   const hint = codexDelegationHint(prefs, quota, now);
-  const paths = hint ? trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) : [];
-  const showLane = new Set(paths).size >= 3;
-  const needsDelegation = showLane || isComplexPlanText(trimmed, exitPlanCalls) || hasOffloadSignal;
+  const paths = trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) || [];
+  const hasMultiPath = new Set(paths).size >= 3;
+  const showLane = Boolean(hint) && hasMultiPath;
+  const needsDelegation = hasMultiPath || isComplexPlanText(trimmed, exitPlanCalls) || hasOffloadSignal;
   if (!isMultiStep && !needsDelegation) return null;
 
   let suffix = '\n\n---\nExecution license: Resolve routine path, directory, command, and harness errors locally within approved scope (<=2 attempts). ' +
     'Call `enter_plan_mode` only when scope, acceptance criteria, safety, or a material assumption changes, or after 2 failed approaches.';
   if (fleetActive && needsDelegation && !PLAN_MENTIONS_DELEGATION_RE.test(trimmed) && !NO_DELEGATION_RE.test(trimmed)) {
+    const fields = [
+      ['Execution owner', 'High | Codex'],
+      ['Parallel', 'none | invoke_subagent (1-4) | swarm (>=3 shared-board)'],
+      ['Verify', 'exact host/test command or live observation'],
+    ];
+    for (const [label, value] of fields) {
+      if (!new RegExp(`^\\s*(?:[-*+]\\s+)?(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:`, 'im').test(trimmed)) {
+        suffix += `\n${label}: ${value}`;
+      }
+    }
     suffix += '\n`invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
     if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
     suffix += hint;

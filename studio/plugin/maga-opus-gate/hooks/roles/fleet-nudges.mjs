@@ -15,11 +15,6 @@ export const EXPLORE_MIN_CALLS = 8;
 export const EXPLORE_FAST_STEPS = 3;
 export const EXPLORE_FAST_FILES = 8;
 export const EXPLORE_FAST_TOKEN_GROWTH = 40_000;
-export const EDIT_MIN_FILES = 4;
-export const EDIT_MIN_CLUSTERS = 2;
-export const EDIT_MIN_CLUSTER_FILES = 2;
-export const FIX_LOOP_MIN_FAILS = 2;
-export const FIX_LOOP_MIN_MIXED_TURNS = 3;
 export const CONTEXT_OFFLOAD_TOKENS = 200_000;
 export const COOLDOWN_PLANNER_STEPS = 5;
 export const MAX_EMITS_PER_TURN = 3;
@@ -37,17 +32,6 @@ const CHILD_SENDER_RE = /\bsender=[0-9a-f-]{8,}(?=\s|$)/i;
 const BG_TASK_SENDER_RE = /\bsender=[0-9a-f-]{8,}\/task-/i;
 const SWARM_MSG_RE = /\[swarm\]|\[board\]/i;
 const CODEX_DONE_RE = /finished with result[\s\S]{0,600}"job_id"\s*:\s*"cdx-/i;
-const CMD_NONZERO_RE = /(?:^|\r?\n)Command exited with code [1-9]\d*(?:\.|\s|$)/i;
-const CMD_ZERO_RE = /(?:^|\r?\n)Command exited with code 0(?:\.|\s|$)/i;
-const READ_FILE_OUTPUT_RE = /(?:^|\r?\n)Showing lines \d+-\d+ of \d+/;
-const ROOT_META_FILES = new Set(['changelog.md', 'package.json', 'package-lock.json', 'readme.md']);
-
-function extractCmdStatusHead(content) {
-  const s = String(content || '');
-  if (!s || READ_FILE_OUTPUT_RE.test(s.slice(0, 200))) return '';
-  return s.split(/\r?\nCommand output:/i, 1)[0].slice(0, 800);
-}
-
 const unwrapToolName = (tc) => {
   const n = String(tc?.name || '').trim();
   return n === 'call_mcp_tool' ? String(tc?.args?.ToolName ?? tc?.args?.tool_name ?? tc?.args?.name ?? '').trim() : n;
@@ -115,51 +99,6 @@ const isReceiptMessage = (row) => {
 };
 const promptTokens = (row) => (Number(row?.input_tokens ?? row?.inputTokens) || 0) + (Number(row?.cache_read_tokens ?? row?.cacheReadTokens) || 0);
 const rowStep = (row, fallback) => (Number.isInteger(row?.step_index) ? row.step_index : fallback);
-
-function commonPrefix(segLists) {
-  if (!segLists.length) return [];
-  let len = segLists[0].length;
-  for (let i = 1; i < segLists.length && len > 0; i += 1) {
-    let j = 0;
-    while (j < len && j < segLists[i].length && segLists[i][j] === segLists[0][j]) j += 1;
-    len = j;
-  }
-  return segLists[0].slice(0, len);
-}
-
-export function clusterEditedPaths(relPaths) {
-  const cleaned = [...new Set(relPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '')).filter(Boolean))]
-    .filter((p) => p.includes('/') && !PLAN_EDIT_PATH_RE.test(p) && !ROOT_META_FILES.has(path.posix.basename(p).toLowerCase()));
-  if (cleaned.length < EDIT_MIN_FILES) return { total: cleaned.length, clusters: [] };
-  const groupByDivergent = (list) => {
-    const dirs = list.map((p) => p.split('/').slice(0, -1));
-    const pfx = commonPrefix(dirs);
-    const map = new Map();
-    for (let i = 0; i < list.length; i += 1) {
-      const seg = dirs[i][pfx.length] || pfx[pfx.length - 1] || dirs[i][0];
-      const key = pfx.length ? `${pfx.join('/')}/${seg}` : seg;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(list[i]);
-    }
-    return map;
-  };
-  const finalMap = new Map();
-  for (const [k, files] of groupByDivergent(cleaned).entries()) {
-    if (files.length >= 4) {
-      const sub = groupByDivergent(files);
-      if ([...sub.values()].filter((v) => v.length >= EDIT_MIN_CLUSTER_FILES).length >= 2) {
-        for (const [sk, sf] of sub.entries()) finalMap.set(sk, sf);
-        continue;
-      }
-    }
-    finalMap.set(k, files);
-  }
-  const clusters = [...finalMap.entries()]
-    .map(([name, files]) => ({ name, count: files.length }))
-    .filter((c) => c.count >= EDIT_MIN_CLUSTER_FILES)
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  return { total: cleaned.length, clusters };
-}
 
 function stepNumOfKey(key, prefix) {
   if (typeof key !== 'string' || !key.startsWith(prefix)) return -1;
@@ -306,9 +245,14 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     if (subsequentPlanners < COOLDOWN_PLANNER_STEPS) return null;
   }
 
-  // Receipt grace window (<=3 planner responses after any child/swarm/codex receipt).
-  const graceStart = plannerIndices[Math.max(0, plannerIndices.length - RECEIPT_GRACE_WINDOW)];
-  for (let i = graceStart; i < rows.length; i += 1) if (isReceiptMessage(rows[i])) return null;
+  const phaseBoundaryRow = Math.max(lastCpRow, lastUserRow, lastReceiptRow);
+  let exploreFloorRow = phaseBoundaryRow;
+  if (lastReceiptRow >= 0 && lastReceiptRow === phaseBoundaryRow) {
+    const postReceiptPlanners = plannerIndices.filter((idx) => idx > lastReceiptRow);
+    if (postReceiptPlanners.length <= RECEIPT_GRACE_WINDOW) return null;
+    // Grace probes count toward context pressure only.
+    exploreFloorRow = postReceiptPlanners[RECEIPT_GRACE_WINDOW - 1];
+  }
   if (conv.lastVerdict === 'REVISE' && lastUserRow > lastCpRow && /revise|审查|review/i.test(String(rows[lastUserRow]?.content || ''))) return null;
 
   const rootCache = new Map();
@@ -317,35 +261,21 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     return Boolean(cmd && isNonDelegatableParentCmd(cmd, cwd, process.platform, repoPolicy));
   };
 
-  const phaseBoundaryRow = Math.max(lastCpRow, lastUserRow, lastReceiptRow);
   let exploreSteps = 0, exploreCalls = 0, exploreBroken = false;
   let streakLatestTok = 0, streakEarliestTok = 0;
-  let mixedEditCmdTurns = 0, earliestEditRow = -1;
-  let failedCmds = 0, latestFailRow = -1, latestCmdExitKnown = false, lastCmdSucceeded = false;
-  const exploreFiles = new Set(), editedFiles = new Set();
+  let hasPhaseEdit = false;
+  const exploreFiles = new Set();
   const phasePlannerRows = [];
 
   for (let i = rows.length - 1; i > phaseBoundaryRow; i -= 1) {
     const r = rows[i];
-    if (r.type === 'USER_INPUT' || r.type === 'CHECKPOINT' || isReceiptMessage(r)) break;
-    if (r.type === 'GENERIC' || r.type === 'SYSTEM_MESSAGE') {
-      const head = extractCmdStatusHead(r.content);
-      if (head && CMD_NONZERO_RE.test(head)) {
-        failedCmds += 1;
-        if (latestFailRow < 0) latestFailRow = i;
-        if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = false; }
-      } else if (head && CMD_ZERO_RE.test(head)) {
-        if (!latestCmdExitKnown) { latestCmdExitKnown = true; lastCmdSucceeded = true; }
-      }
-      continue;
-    }
     if (r.type !== 'PLANNER_RESPONSE') continue;
     const tcs = rowTools(r);
     if (tcs.some((tc) => isDelegationCall(tc) || ['enter_plan_mode', 'exit_plan_mode'].includes(unwrapToolName(tc)))) break;
     phasePlannerRows.push(r);
     if (!tcs.length || tcs.every(isNeutralCall)) continue;
 
-    let hasEdit = false, hasExplore = false, hasDiagCmd = false, hasOther = false, hasParentOp = false;
+    let hasEdit = false, hasExplore = false, hasOther = false, hasParentOp = false;
     let rowExploreCalls = 0;
     const rowExplorePaths = [];
     for (const tc of tcs) {
@@ -355,12 +285,11 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         const p = extractExplicitPath(tc, cwd, rootCache);
         if (tc.args?.ArtifactMetadata?.RequestFeedback || PLAN_EDIT_PATH_RE.test(p)) continue;
         hasEdit = true;
-        if (p) editedFiles.add(p);
+        hasPhaseEdit = true;
       } else if (EXPLORE_TOOLS.has(n)) {
         if (n === 'run_command') {
           if (isParentOpCmd(tc)) { hasParentOp = true; continue; }
           hasExplore = true;
-          hasDiagCmd = true;
           rowExploreCalls += 1;
         } else {
           hasExplore = true;
@@ -372,8 +301,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         hasOther = true;
       }
     }
-    if (hasEdit) earliestEditRow = i;
-    if (hasEdit && hasDiagCmd) mixedEditCmdTurns += 1;
+    if (i <= exploreFloorRow) continue;
     if (hasEdit || hasOther || (hasParentOp && !hasExplore)) {
       exploreBroken = true;
     } else if (!exploreBroken && hasExplore) {
@@ -389,25 +317,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   }
 
   let kind = '', message = '';
-  if (!codexUsedThisTurn && editedFiles.size >= EDIT_MIN_FILES) {
-    const { total, clusters } = clusterEditedPaths([...editedFiles]);
-    if (total >= EDIT_MIN_FILES && clusters.length >= EDIT_MIN_CLUSTERS) {
-      const summary = clusters.slice(0, 4).map((c) => `${c.name} (${c.count})`).join(', ');
-      kind = 'parallel-workers';
-      message = `[MAGA Fleet · Parallel Workers] Edited ${total} files serially across ${clusters.length} independent areas (${summary}). After scope approval, fan out remaining disjoint slices to 2–3 parallel \`worker\` subagents via \`invoke_subagent\` (non-overlapping owned files).`;
-    }
-  }
-  const hasFailAfterEdit = earliestEditRow >= 0 && latestFailRow > earliestEditRow;
-  if (!message && ((failedCmds >= FIX_LOOP_MIN_FAILS && hasFailAfterEdit && !lastCmdSucceeded) || mixedEditCmdTurns >= FIX_LOOP_MIN_MIXED_TURNS)) {
-    kind = 'fix-loop';
-    const detail = failedCmds >= FIX_LOOP_MIN_FAILS
-      ? `${failedCmds} failed command/CI runs after inline edits in this phase`
-      : `${mixedEditCmdTurns} inline edit+run cycles in this phase`;
-    message = codexUsedThisTurn
-      ? `[MAGA Fleet · Fix Loop] ${detail}. Offload read-only failure/log triage to \`scout\` via \`invoke_subagent\` (keep Codex as single writer).`
-      : `[MAGA Fleet · Fix Loop] ${detail}. Offload the remaining run→fix loop to a \`runner\` subagent (or CI log triage to \`scout\`) via \`invoke_subagent\`.`;
-  }
-  if (!message && st.lastCtxEpoch !== epochKey && phasePlannerRows.length >= 7) {
+  if (st.lastCtxEpoch !== epochKey && phasePlannerRows.length >= 7) {
     const latestTok = promptTokens(lastRow);
     const recentPhase10 = phasePlannerRows.slice(0, 10);
     const isDelegatableInlineRow = (row) => rowTools(row).some((tc) => {
@@ -419,7 +329,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     if (latestTok >= CONTEXT_OFFLOAD_TOKENS && inlineCount >= 7 && recentActive) {
       kind = 'context-offload';
       const ctxK = Math.round(latestTok / 1000);
-      const advice = codexUsedThisTurn || earliestEditRow < 0
+      const advice = codexUsedThisTurn || !hasPhaseEdit
         ? 'Offload read-only lookups to `scout` via `invoke_subagent`.' + (codexUsedThisTurn ? ' Keep Codex as single writer.' : '')
         : 'Offload further lookups to `scout`, repetitive build/test loops to `runner`, or disjoint edits to `worker` via `invoke_subagent`.';
       message = `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). ${advice}`;

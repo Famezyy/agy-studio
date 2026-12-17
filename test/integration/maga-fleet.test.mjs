@@ -148,6 +148,12 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   for (const pattern of [/subagent or swarm worker.*do NOT spawn/i, /opus-gate[^\n]*skill/i, /user `\/swarm`/, /gemini-4-neon-high/, /gemini-4-carbon-high/,
     /runner.*worker.*inherit/i, /Orchestrator Split/i]) match(rulesText, pattern);
   match(rulesText, /workspace:"share"/);
+  for (const text of [delegateSkill, rulesText]) {
+    match(text, /Step-0.*Gemini 4 Neon \(High\).*clear fixes.*Orchestrator.*only for unconverged architecture/i);
+    match(text, /topology.*1-4.*one-way.*invoke_subagent.*>=3.*shared-board/i);
+    match(text, /gemini-4-neon-low/);
+    match(text, /review-carbon.*strictly for Codex-authored.*review.*never.*routine audits/i);
+  }
   const gateHooks = readJson(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'));
   const preMatcher = String(gateHooks?.['maga-opus-gate']?.PreToolUse?.[0]?.matcher || '');
   const preMatcherTools = new Set(preMatcher.split('|'));
@@ -392,6 +398,18 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus' }); equal(buildPlanDelegationOverwrite('Run npm test and report.'), null);
     const delegatedRes = buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.');
     match(delegatedRes?.plan || '', /Execution license:/); doesNotMatch(delegatedRes?.plan || '', /Offload hint:|counts as execution/);
+    const multi = 'Update a.js, b.js and c.js';
+    const header = 'Execution owner: High | Codex\nParallel: none | invoke_subagent (1-4) | swarm (>=3 shared-board)\nVerify: exact host/test command or live observation';
+    const full = buildPlanDelegationOverwrite(multi).plan;
+    ok(full.includes(header));
+    doesNotMatch(full, /Lane:/);
+    const partial = buildPlanDelegationOverwrite(multi + '\n- **execution OWNER:** High\n**Verify**: npm test').plan;
+    equal(partial.match(/execution owner:|verify\**:|parallel:/gi).length, 3);
+    match(partial, /^Parallel: none/m);
+    equal(buildPlanDelegationOverwrite(partial), null);
+    const local = buildPlanDelegationOverwrite(multi + '. Do not delegate.').plan;
+    match(local, /Execution license:/);
+    doesNotMatch(local, /Execution owner:|Parallel:|Verify:/);
     const researchBarePlan = '# RL Reward & Eval Plan\n' + '1. Update train/dataloader.py DataLoader worker batch size.\n' + '2. Adjust eval/verifier.py reward verifier threshold.\n' + '3. Run scripts/eval_runner.py eval runner on baseline checkpoint.\n' + '4. Compare scores in docs/report.md.';
     const bareRes = buildPlanDelegationOverwrite(researchBarePlan); match(bareRes?.plan || '', /Execution license:/);
     const smokePlan = '1. Modify smoke_w2.py\n2. ssh ascend64-0 docker exec levi-npu python smoke_w2.py\n3. Report green command.';
@@ -408,6 +426,17 @@ test('exit_plan_mode Execution License overwrite works across modes and research
       args: { plan: smokePlan } } }, { ...opts, pluginsDir: dirs.pluginsDir });
     equal(offNoFleet.decision, 'allow'); match(offNoFleet.overwrite?.plan || '', /Execution license:/);
     doesNotMatch(offNoFleet.overwrite?.plan || '', /Offload hint:|invoke_subagent/);
+
+    writeJson(dirs.prefsFile, { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
+    const plan = '# Plan\n1. Update a.js\n2. Update b.js\n3. Cover c.js\n4. Run npm test';
+    const exit = () => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_auto_retry',
+      cwd: dirs.root, toolCall: { name: 'exit_plan_mode', args: { plan } } }, { ...opts, now: 900_000, fleetEnabled: true });
+    equal(exit().decision, 'deny');
+    const retry = exit();
+    equal(retry.decision, 'allow');
+    match(retry.overwrite.plan, /Execution license:/);
+    ok(retry.overwrite.plan.includes(header));
   } finally { fs.rmSync(researchRepo, { recursive: true, force: true }); dirs.cleanup(); }
 });
 
@@ -702,7 +731,7 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
       model: 'gemini-4-neon-high' } });
     for (const verifierName of ['verifier', 'verifier-1', 'audit', 'auditor-2', 'checker_1']) {
       deepEqual(evaluateSwarmModelDecl({ action: 'add', name: verifierName, brief: 'Verify diff' }, { parentModelName: 'Gemini 4 Carbon (High)' }), {
-        decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } }, `${verifierName} defaults to gemini-4-carbon-high`);
+        decision: 'allow', overwrite: { model: 'gemini-4-neon-high' } }, `${verifierName} defaults to gemini-4-neon-high`);
     }
     deepEqual(evaluateSwarmModelDecl({ action: 'add', name: 'worker-1', model: 'gemini-4-hydrogen-high', brief: 'Edit files' }, {
       parentModelName: 'Claude Opus 5.5 (High)', fleetActive: true }), { decision: 'allow' });
@@ -715,7 +744,7 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
       model: 'gemini-4-neon-high' } });
     deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_swarm_unpinned_opus', modelName: 'Claude Opus 5.5 (High)', toolCall: {
       name: 'swarm', args: { action: 'add', name: 'verifier-1', brief: 'Verify tests' } } }, hookOpts({ fleetEnabled: false })), { decision: 'allow', overwrite: {
-      model: 'gemini-4-carbon-high' } });
+      model: 'gemini-4-neon-high' } });
     deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_swarm_pinned_fleet', modelName: 'Gemini 4 Carbon (High)', toolCall: {
       name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'gemini-4-neon-high', brief: 'Implement' } } }, hookOpts({ fleetEnabled: true })), {
       decision: 'allow' });
