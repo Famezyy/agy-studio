@@ -218,6 +218,19 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-row-status-glyph[data-
   color: #E5994B;
 }
 
+/* Single-line standalone sidebar rows (hide bulky machine-only 2nd line, keep tiny host pill on remote rows) */
+[data-testid="conversation-row-sidebar"][data-ag-compact-standalone="1"] {
+  align-items: center;
+}
+[data-testid="conversation-row-sidebar"][data-ag-compact-standalone="1"] .flex-col > span.text-muted-foreground {
+  display: none;
+}
+.ag-standalone-host {
+  order: 1; font-size: 10.5px; line-height: 15px; padding: 0 5px; border-radius: 6px;
+  background: rgb(128 128 128 / 11%); color: var(--agy-sidebar-label); max-width: 82px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
+}
+
 #ag-claude-recent-section {
   padding: 0 8px; margin-bottom: 18px; border-bottom: none; flex-shrink: 0;
   font-family: var(--font-sans);

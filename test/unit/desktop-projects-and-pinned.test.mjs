@@ -457,11 +457,16 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
     const envBar = doc.getElementById('ag-sb-env-bar');
     assert.ok(envBar, 'mounts #ag-sb-env-bar when sibling Rhe + deep locationsProvider expose >=2 machines');
     const pills = [...envBar.querySelectorAll('.ag-sb-env-pill')];
+    assert.ok(envBar.querySelector('.ag-sb-env-top [data-env=""]'), 'renders All pill in top strip');
+    assert.equal(envBar.querySelectorAll('.ag-sb-env-grid .ag-sb-env-pill').length, 3, 'renders machine pills in multi-row grid under All');
     assert.equal(pills.length, 4, 'renders All + 3 machine pills (excluding cloud)');
     assert.match(envBar.textContent, /home-5080/);
     assert.match(envBar.textContent, /lab-6750gre/);
     assert.match(pills.find(p => p.dataset.env === 'env:rc~home-5080').title, /miracleli-home-5080/);
     pills.find(p => p.dataset.env === 'env:rc~home-5080').click();
     assert.deepEqual(toggled, ['env:rc~home-5080']);
+
+    const { machineLabel } = await import('../../desktop/modules/projects/workspace-ui.mjs');
+    assert.equal(machineLabel({ label: 'guoxintaodemacbook-pro-local-frozen-quasar', isLocal: false }, (z, e) => e), 'guoxintaodemacbook-pro');
   } finally { window.close(); }
 });

@@ -930,3 +930,75 @@ test('AGY 2.41.1 native sidebar rows replace native spinners/dots with 5-state r
   assert.equal(doc.querySelector('.ag-row-status-glyph'), null);
   assert.equal(doc.querySelector('[data-ag-native-status-hidden]'), null);
 });
+
+test('AGY 2.41.1 standalone rows hide machine-only 2nd line and show compact remote host pill only in All mode', async t => {
+  const cLocal = '11111111-1111-4111-8111-111111111111';
+  const cRemote = 'rc~home-5080~22222222-2222-4222-8222-222222222222';
+  const cWorktree = '33333333-3333-4333-8333-333333333333';
+  const dom = new JSDOM(`<!doctype html><html><body><div class="bg-sidebar">
+    <button data-testid="customize-sidebar-button"></button>
+    <div data-testid="conversation-list-sidebar"><div class="sb-inner">
+      <div data-sidebar-section-id="standalone">
+        <div data-testid="conversation-row-sidebar" data-cascade-id="${cLocal}" data-subtext="This computer" title="Local Chat">
+          <div class="flex-col"><div><span>Local Chat</span></div><span class="flex text-muted-foreground"><span>This computer</span></span></div>
+          <div class="agy-row-status"><span>4m</span></div>
+        </div>
+        <div data-testid="conversation-row-sidebar" data-cascade-id="${cRemote}" data-subtext="miracleli-home-5080" title="Remote Chat">
+          <div class="flex-col"><div><span>Remote Chat</span></div><span class="flex text-muted-foreground"><span>miracleli-home-5080</span></span></div>
+          <div class="agy-row-status"><span>9h</span></div>
+        </div>
+        <div data-testid="conversation-row-sidebar" data-cascade-id="${cWorktree}" data-subtext="feat/demo" title="WT Chat">
+          <div class="flex-col"><div><span>WT Chat</span></div><span class="flex text-muted-foreground"><svg></svg><span>feat/demo</span></span></div>
+          <div class="agy-row-status"><span>1d</span></div>
+        </div>
+      </div>
+    </div></div>
+  </div></body></html>`, { url: 'https://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  setupDom(t, dom);
+  const { window } = dom, doc = window.document;
+  const cssEl = doc.createElement('style');
+  cssEl.textContent = fs.readFileSync(path.join(REPO, 'studio/styles/sidebar-recents-settings.css'), 'utf8');
+  doc.head.appendChild(cssEl);
+  window.TextEncoder = TextEncoder;
+  const filterBy = [];
+  const controls = {
+    locations: [{ id: 'local', kind: 'machine', label: 'This computer' }, { id: 'rc~home-5080', kind: 'machine', label: 'miracleli-home-5080' }],
+    filterBy,
+    toggleFilter(k) { const i = filterBy.indexOf(k); if (i >= 0) filterBy.splice(i, 1); else filterBy.push(k); },
+  };
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = { memoizedProps: controls };
+  const storeState = {
+    sidebarProjects: { projects: [] },
+    trajectorySummaries: {
+      summaries: {
+        [cLocal]: { summary: 'Local Chat', status: 1 },
+        [cRemote]: { summary: 'Remote Chat', status: 1 },
+        [cWorktree]: { summary: 'WT Chat', status: 1 },
+      },
+      indexes: { sidebar: [cLocal, cRemote, cWorktree] },
+    },
+  };
+  const fakeStore = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$st = { memoizedProps: { sidebarStore: fakeStore }, return: null };
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true, claudeUxFolderStatus: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  await delay(60);
+
+  const rowLocal = doc.querySelector(`[data-cascade-id="${cLocal}"]`);
+  const rowRemote = doc.querySelector(`[data-cascade-id="${cRemote}"]`);
+  const rowWt = doc.querySelector(`[data-cascade-id="${cWorktree}"]`);
+  assert.equal(rowLocal.getAttribute('data-ag-compact-standalone'), '1');
+  assert.equal(window.getComputedStyle(rowLocal.querySelector('.flex-col > span.text-muted-foreground')).display, 'none');
+  assert.equal(rowLocal.querySelector('.ag-standalone-host'), null, 'local standalone row gets zero host tag');
+  assert.equal(rowRemote.getAttribute('data-ag-compact-standalone'), '1');
+  assert.equal(rowRemote.querySelector('.ag-standalone-host')?.textContent, 'home-5080');
+  assert.equal(rowWt.getAttribute('data-ag-compact-standalone'), null, 'preserves worktree SVG subtitle');
+
+  // Switch machine filter to home-5080 -> compact remote host tag hides automatically
+  doc.querySelector('#ag-sb-env-bar [data-env="env:rc~home-5080"]').click();
+  await waitFor(() => rowRemote.querySelector('.ag-standalone-host') === null, 1000);
+
+  window.__agyStudio.dispose();
+  assert.equal(doc.querySelector('[data-ag-compact-standalone]'), null);
+  assert.equal(doc.querySelector('.ag-standalone-host'), null);
+});

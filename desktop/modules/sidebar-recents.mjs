@@ -242,12 +242,6 @@ export function createSidebarRecentsModule(rt) {
     }
     if (!bar) {
       bar = h('div', { id: envBarId, ...owned, role: 'group' });
-      bindEvent(bar, 'wheel', e => {
-        if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
-        const before = bar.scrollLeft;
-        bar.scrollLeft += e.deltaY;
-        if (before !== bar.scrollLeft) e.preventDefault();
-      }, { passive: false });
       envSignature = '';
     }
     if (bar.nextElementSibling !== host) host.parentElement.insertBefore(bar, host);
@@ -255,6 +249,7 @@ export function createSidebarRecentsModule(rt) {
     const signature = JSON.stringify([FEAT.i18n, active, machines.map(m => [m.id, m.label, m.online, m.readOnlyReason, m.counts.waiting])]);
     if (signature === envSignature) return;
     envSignature = signature;
+    const onlineCount = machines.filter(m => m.online).length;
     const pill = machine => {
       const key = machine ? 'env:' + machine.id : '';
       const text = machine ? machineLabel(machine, L) : L('全部', 'All');
@@ -265,8 +260,11 @@ export function createSidebarRecentsModule(rt) {
       }, machine && machineDot(machine), h('span', { className: 'ag-proj-truncate' }, text),
       machine?.counts.waiting > 0 && h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') }));
     };
+    const topRow = h('div', { className: 'ag-sb-env-top' }, pill(null),
+      h('span', { className: 'ag-sb-env-summary' }, L(`${onlineCount}/${machines.length} 在线`, `${onlineCount}/${machines.length} online`)));
+    const grid = h('div', { className: 'ag-sb-env-grid' }, machines.map(pill));
     setAttr(bar, 'aria-label', L('机器筛选', 'Filter by machine'));
-    setChildren(bar, pill(null), machines.map(pill));
+    setChildren(bar, topRow, grid);
   }
 
   function resetExpandedPaginationGroup(listCtrl, groupId) {
@@ -606,7 +604,10 @@ export function createSidebarRecentsModule(rt) {
     bgStatusClient.syncCandidates(candidates);
     syncNativePaginationReset(nativeSidebar);
     syncFolderStatusBadges(FEAT.folderStatus && bindings, statuses, L, ancestors);
-    syncSidebarRowStatuses(FEAT.folderStatus && bindings, statuses, L);
+    const activeEnvKeys = native.controls ? activeEnvironments(native.controls) : [];
+    syncSidebarRowStatuses(FEAT.folderStatus && bindings, statuses, L, {
+      environments: activity?.environments, activeEnvKeys,
+    });
     syncRecentSection(list, activeId, host);
     rt.projects?.syncConvProjectTopbar?.();
   }

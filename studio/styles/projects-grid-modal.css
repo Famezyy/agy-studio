@@ -139,18 +139,26 @@
 }
 #ag-claude-projects-nav-btn .ag-proj-nav-badge[hidden] { display: none; }
 #ag-sb-env-bar {
-  display: flex; align-items: center; gap: 3px; overflow-x: auto; scrollbar-width: none;
-  overscroll-behavior-inline: contain; flex: none; min-width: 0; padding: 4px 10px 6px;
-  white-space: nowrap; -webkit-app-region: no-drag;
+  display: flex; flex-direction: column; gap: 4px; flex: none; min-width: 0;
+  padding: 4px 10px 6px; -webkit-app-region: no-drag;
 }
-#ag-sb-env-bar::-webkit-scrollbar { display: none; }
+#ag-sb-env-bar .ag-sb-env-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+}
+#ag-sb-env-bar .ag-sb-env-summary {
+  font: 500 10.5px/14px var(--font-sans); color: var(--agy-caption); font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#ag-sb-env-bar .ag-sb-env-grid {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;
+}
 :is(#ag-sb-env-bar, #ag-claude-projects-view) button {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; min-width: 0;
   background: transparent; border: 0; border-radius: 7px; color: inherit; font: inherit; cursor: pointer;
 }
 #ag-sb-env-bar button {
-  flex: none; max-width: 145px; font: 500 11.5px/15px var(--font-sans);
-  color: var(--agy-secondary); border-radius: 16px; padding: 4px 8px;
+  flex: none; max-width: 120px; font: 500 11.5px/15px var(--font-sans);
+  color: var(--agy-secondary); background: rgb(128 128 128 / 7%); border-radius: 16px; padding: 3px 8px;
 }
 :is(#ag-sb-env-bar, #ag-claude-projects-view) button:hover { background: var(--agy-item-hover); }
 :is(#ag-sb-env-bar, #ag-claude-projects-view) button[aria-pressed="true"] {

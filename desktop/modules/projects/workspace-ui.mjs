@@ -8,6 +8,7 @@ import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphEl } from '../sidebar-status.mjs';
 import { isReadOnlyProject, projectMultideviceState } from './projection.mjs';
+import { parseRemoteConversationRef } from '../../../remote/shared/protocol.mjs';
 
 export function fetchProjectWorkspaceStatus(project, pState, { force = false } = {}) {
   if (!project?.dirPath || project.isRemoteHost || isReadOnlyProject(project) || !rpcReady()) return null;
@@ -43,8 +44,12 @@ export function fetchProjectWorkspaceStatus(project, pState, { force = false } =
 
 export function machineLabel(machine, L) {
   if (machine.isLocal) return L('本机', 'Local');
-  return machine.label.replace(/^[\w.]+-(?=mac|imac|desktop|laptop|thinkpad|workstation|windows|pc\b|[a-z]+-\d)/i, '')
-    .replace(/\.local$/i, '') || machine.label;
+  const raw = String(machine.label || '').trim();
+  const stripped = raw
+    .replace(/^[\w.]+-(?=mac|imac|desktop|laptop|thinkpad|workstation|windows|pc\b|[a-z]+-\d)/i, '')
+    .replace(/-local(?:-[a-z0-9]+){1,2}$/i, '')
+    .replace(/\.local$/i, '');
+  return stripped || raw;
 }
 
 export function machineDot(machine) {
@@ -121,7 +126,8 @@ const NATIVE_STATUS_TESTIDS = new Set([
 
 function isNativeStatusNode(el) {
   if (!el || el.nodeType !== 1) return false;
-  if (readAttr(el, 'data-maga-own') === '1' || el.classList?.contains('ag-row-status-glyph')) return false;
+  if (readAttr(el, 'data-maga-own') === '1' || el.classList?.contains('ag-row-status-glyph') ||
+      el.classList?.contains('ag-standalone-host')) return false;
   const testid = readAttr(el, 'data-testid');
   if (NATIVE_META_TESTIDS.has(testid)) return false;
   if (NATIVE_STATUS_TESTIDS.has(testid) || readAttr(el, 'data-screenshot-volatile') === 'true') return true;
@@ -139,22 +145,56 @@ function restoreRowTitle(row) {
   dropAttr(row, 'data-ag-orig-row-title');
 }
 
-export function syncSidebarRowStatuses(bindings, statuses, L) {
+export function syncSidebarRowStatuses(bindings, statuses, L, { environments = null, activeEnvKeys = [] } = {}) {
   if (!bindings?.sidebar) {
-    pageElements('.ag-row-status-glyph[data-maga-own="1"]').forEach(el => el.remove());
+    pageElements('.ag-row-status-glyph[data-maga-own="1"], .ag-standalone-host[data-maga-own="1"]').forEach(el => el.remove());
     pageElements('.agy-row-status[data-ag-row-status]').forEach(slot => {
       dropAttr(slot, 'data-ag-row-status');
       dropAttr(slot, 'data-ag-row-subkind');
     });
     pageElements('[data-ag-native-status-hidden="1"]').forEach(el => dropAttr(el, 'data-ag-native-status-hidden'));
+    pageElements('[data-testid="conversation-row-sidebar"][data-ag-compact-standalone="1"]').forEach(row => {
+      dropAttr(row, 'data-ag-compact-standalone');
+    });
     pageElements('[data-testid="conversation-row-sidebar"][data-ag-row-tip]').forEach(restoreRowTitle);
     return;
   }
   const pendingLabel = L('待处理', 'pending');
+  const machineByHost = new Map();
+  for (const m of environments || []) {
+    if (m?.id) machineByHost.set(m.id, m);
+  }
+  const filteredSingleMachine = Array.isArray(activeEnvKeys) && activeEnvKeys.length > 0;
   for (const row of findAll(bindings.sidebar, '[data-testid="conversation-row-sidebar"][data-cascade-id]')) {
     const cid = readAttr(row, 'data-cascade-id');
     const slot = findOne(row, '.agy-row-status');
+    // Compact standalone rows that only carry a machine subtitle (no worktree/project SVG icon)
+    const sectionWrap = nearest(row, '[data-sidebar-section-id]');
+    const inStandalone = readAttr(sectionWrap, 'data-sidebar-section-id') === 'standalone';
+    const subtext = inStandalone ? readAttr(row, 'data-subtext') : '';
+    const titleCol = inStandalone && subtext ? findOne(row, '.flex-col') : null;
+    const subSpan = titleCol?.children?.length === 2 ? titleCol.children[1] : null;
+    const isMachineOnlySub = Boolean(subSpan && !findOne(subSpan, 'svg') && subSpan.classList?.contains('text-muted-foreground'));
+    if (isMachineOnlySub) setAttr(row, 'data-ag-compact-standalone', '1');
+    else dropAttr(row, 'data-ag-compact-standalone');
+
     if (!slot) continue;
+    let hostTag = findOne(slot, ':scope > .ag-standalone-host[data-maga-own="1"]');
+    const parsedRemote = parseRemoteConversationRef(cid);
+    const remoteHostId = parsedRemote?.hostId || '';
+    if (isMachineOnlySub && remoteHostId && !filteredSingleMachine) {
+      const hostMachine = machineByHost.get('rc~' + remoteHostId) || { id: 'rc~' + remoteHostId, label: subtext || remoteHostId, isLocal: false };
+      const shortHost = machineLabel(hostMachine, L);
+      if (!hostTag) {
+        hostTag = h('span', { className: 'ag-standalone-host', 'data-maga-own': '1', 'data-ag-i18n-ignore': '1', title: hostMachine.label || subtext });
+        slot.appendChild(hostTag);
+      }
+      if (hostTag.textContent !== shortHost) hostTag.textContent = shortHost;
+      setAttr(hostTag, 'title', hostMachine.label || subtext);
+    } else {
+      hostTag?.remove();
+    }
+
     const status = cid ? statuses.get(cid) : null;
     let own = findOne(slot, ':scope > .ag-row-status-glyph[data-maga-own="1"]');
     if (!status) {
@@ -162,14 +202,24 @@ export function syncSidebarRowStatuses(bindings, statuses, L) {
       dropAttr(slot, 'data-ag-row-status');
       dropAttr(slot, 'data-ag-row-subkind');
       for (const child of slot.children) dropAttr(child, 'data-ag-native-status-hidden');
-      restoreRowTitle(row);
+      if (isMachineOnlySub) {
+        if (!hasAttr(row, 'data-ag-row-tip')) {
+          setAttr(row, 'data-ag-orig-row-title', readAttr(row, 'title'));
+          setAttr(row, 'data-ag-row-tip', '1');
+        }
+        const rawTitle = readAttr(row, 'data-ag-orig-row-title') || readAttr(row, 'aria-label') || '';
+        const tipHost = remoteHostId ? (machineByHost.get('rc~' + remoteHostId)?.label || subtext) : L('本机', 'This computer');
+        if (tipHost && rawTitle) setAttr(row, 'title', rawTitle + ' · ' + tipHost);
+      } else {
+        restoreRowTitle(row);
+      }
       continue;
     }
     const subkind = status.subkind || '';
     setAttr(slot, 'data-ag-row-status', status.kind);
     setAttr(slot, 'data-ag-row-subkind', subkind);
     for (const child of slot.children) {
-      if (child === own) continue;
+      if (child === own || child === hostTag) continue;
       if (isNativeStatusNode(child)) setAttr(child, 'data-ag-native-status-hidden', '1');
       else dropAttr(child, 'data-ag-native-status-hidden');
     }
