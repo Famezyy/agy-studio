@@ -89,22 +89,25 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
     if (file === 'scout.md') {
       equal(fm.model, 'flash'); equal(fm.tools.includes('search_web'), true);
-      for (const pattern of [/Bounded Command & Read Discipline/i, /NotificationTimeoutSeconds/i, /does not terminate a hung process/i, /6144/]) match(raw,
-        pattern);
+      for (const pattern of [/Bounded Command & Read Discipline/i, /NotificationTimeoutSeconds/i, /does not terminate a hung process/i, /6144/, /3500/,
+        /Question-Bounded Stop/i, /compound script/i, /assigning parent/i]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
     } else { equal(fm.model, 'inherit', `${file} must declare model: inherit`); }
     ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
     if (file === 'runner.md') {
       equal(fm.commandExecutionPolicy, 'auto');
-      for (const pattern of [/Harness-Only Editable Scope/i, /Bounded Wait & Heartbeat Discipline/i, /notification timeout alone does not kill hung commands/i,
-        /file size before full reads/i, /6144/]) match(raw, pattern);
+      for (const pattern of [/Harness-Only Editable Scope/i, /Early Scope Triage/i, /Verify \/ Smoke Mode/i, /Iterative \/ Multi-Probe \/ Live E2E Mode/i,
+        /Bounded Wait & Heartbeat Discipline/i, /notification timeout alone does not kill hung commands/i, /file size before full reads/i, /6144/, /3500/,
+        /assigning parent/i]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
     }
     if (file === 'verifier.md') {
-      match(raw, /6144/); doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write bulky output to scratch/i);
+      for (const pattern of [/6144/, /3500/, /Diff-First/i, /Suite Non-Duplication/i, /Already-Green/i, /assigning parent/i]) match(raw, pattern);
+      doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write bulky output to scratch/i);
     }
     if (file === 'worker.md') {
-      for (const pattern of [/Shared-Worktree Slice Mode/i, /Dedicated-Worktree Lane Mode/i, /Single-Pass Implementation Hygiene/i, /6144/]) match(raw, pattern);
+      for (const pattern of [/Shared-Worktree Slice Mode/i, /Dedicated-Worktree Lane Mode/i, /Single-Pass Implementation Hygiene/i, /Already Verified/i,
+        /BRIEF_GAP/, /git diff --stat/, /6144/, /3500/, /assigning parent/i]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
     }
     for (const tool of fm.tools) {
@@ -113,8 +116,9 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     }
   }
   const delegateSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'skills', 'maga-delegate', 'SKILL.md'), 'utf8');
-  match(delegateSkill, /6144/); doesNotMatch(delegateSkill, /\b4096\b/);
-  for (const pattern of [/Two-Mode Worker Contract/i, /Anchor-Rich Worker Briefs/i, /Fatal Child Cleanup Hygiene/i, /Pre-Compact Receipt Index/i,
+  match(delegateSkill, /6144/); match(delegateSkill, /3500/); doesNotMatch(delegateSkill, /\b4096\b/);
+  for (const pattern of [/Two-Mode Worker Contract/i, /Anchor-Rich Worker Briefs/i, /Compact Context Pack/i, /Shared-Wave Receipt Reuse/i,
+    /Already Verified \(Do Not Re-Read\)/i, /Soft checkpoint \(advisory\)/i, /Fatal Child Cleanup Hygiene/i, /Pre-Compact Receipt Index/i,
     /Final-Report Translation/i]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');

@@ -14,7 +14,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 | `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
 | `runner` | `inherit` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
 | `worker` | `inherit` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
-| `verifier` | `inherit` | `1` | Mechanical read-only scope/`run_id`/uncovered-AC check; skip when `runner` is green and `codex_review`/`review-opus` reviews the diff; never re-run `runner` suites. |
+| `verifier` | `inherit` | `1` | Mechanical read-only scope/`run_id`/uncovered-AC check; skip when `runner` is green on the unchanged rev/working tree/env and `codex_review`/`review-opus` covers the diff; never re-run matching green `runner` suites. |
 
 > **Routing & Opus Guard**: `runner`, `worker`, and `verifier` inherit the parent frontier model on Gemini sessions. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy workers under Opus main sessions (pass an explicit Gemini model for mechanical checks or use `codex_review` for deep cross-family backend audits when `maga-codex` is enabled).
 
@@ -25,7 +25,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 1. **First-Turn Parallel Fan-Out**: When a task spans `>= 2` independent clusters (each `>= 3` files or `>= 10m` independent work), fan out `2–4` parallel `scout`/`worker`s on Turn 1 rather than serial `[1, 1]` dispatches; keep small coupled edits local.
 2. **Plan-Time Delegation (Dual-Model Alignment)**: When in Plan Mode (`exit_plan_mode`), write `scout` (research), `worker` (disjoint parallel edits), and `runner` (smoke/CI/compile loops) directly into the plan steps with explicit target paths and pass criteria so the execution model treats delegation as executing the plan.
    - **Plan-Time Owner Lane Split**: When a plan spans `>= 3` files across disjoint tracks and Pro-tier Codex exec is available, declare a compact single-line `Lane: Single | Dual(--base)` field (default `Single`; keep `<3`-file glue, UI/CSS, and `AGENTS.md` on Gemini).
-3. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (up to **6 iterations / 25 min**) and return only the green command, harness diff, and **Learned Env Facts**.
+3. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (stuck-loop guard: **6 stuck iterations / 25 min** without forward stage progress; multi-stage probes continue while producing new evidence) and return only the green command, harness diff, and **Learned Env Facts**.
    - **Re-dispatch cap**: If `runner` fails `BLOCKED`, parent may adjust the brief using its `Learned Env Facts` and re-dispatch **at most once** before deciding inline or escalating to the user.
    - **Context pressure / research offload**: When main context grows heavy (`>= 200k` / `300k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
 4. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
@@ -50,10 +50,15 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 ## 4. Anchor-Rich Brief & Receipt Contract
 
 Include in every brief: workspace/worktree path, `Owned files` / `Editable harness files`, `Do NOT touch` boundary, and `"You are not alone in this workspace; never revert edits made by others."`
-- **Anchor-Rich Worker Briefs**: Pre-supply known `file:line` symbols, acceptance probes, reusable helpers, explicit exclusions (`Do NOT touch`), and a clear stop condition so workers execute targeted `edit_file` changes in one clean implementation + verify pass (no mandatory `scout` pass and no arbitrary file-count ceiling).
+- **Anchor-Rich Worker Briefs & Compact Context Pack** (keep to ~4 compact lines; skip ceremony on 1-file trivial tasks):
+  - **Shared-Wave Receipt Reuse**: whenever `>= 2` children inspect or touch overlapping files in a wave (e.g., `scout` -> `worker`), paste the earlier receipt's verified `file:line` anchors, signatures, and `<rev>` directly into later briefs under `Already Verified (Do Not Re-Read)` so downstream children skip redundant full reads.
+  - **`worker`**: `Owned / Do-NOT-touch`, `Already Verified (Do Not Re-Read)` (`<rev>` + `file:line`/signatures/reusable helpers), exact targeted verify command, and any known contract/size/invariant constraints (no mandatory `scout` pass and no arbitrary file-count ceiling).
+  - **`runner`**: mode (`Verify/Smoke` vs `Iterative/Multi-Probe/E2E`), `Editable harness files` + explicit `Exit-on-Core-Failure` boundary (excluding env/dependency/harness issues the runner owns), host/repro/env gotchas, and stage/done criteria.
+  - **`scout`**: numbered questions + explicit stop condition; prefer a **fresh `scout`** per independent patrol wave (retaining closely related follow-ups within the Reuse Cap), and never route file edits to `scout`.
+  - **`verifier`**: worktree + tested `<rev>`/working-tree status, `Already-Green` suites/commands/env (do NOT ask `verifier` to re-run matching green suites), compact AC list, and uncovered live/cold-start probes or `run_id`s to audit.
 - Never ask `scout` for long prose (`<= 150`w target, `250`w hard ceiling).
-- Require structured receipts from `worker` (`<= 150`w) and `verifier`/`runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line`), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
-- **Receipt Size Cap (`<= 6144` chars) & Delivery**: Keep every `send_message` receipt `<= 6144` chars:
+- Require structured receipts from `worker` (`<= 150`w) and `verifier`/`runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line` or symbol/hunk), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
+- **Receipt Size Cap (`<= 3500` target / `<= 6144` hard cap) & Delivery**: Target `<= 3500` chars on first `send_message` (`<= 6144` chars hard cap; on Receipt Cap deny, rewrite once to `<= 3500` chars — never micro-trim repeatedly or split `[1/2][2/2]`). Address `Recipient` to the assigning parent's exact UUID and send one terminal `send_message` per assignment:
   - Read-only roles (`scout`, `verifier`) NEVER write scratch files; cite existing paths and reproducible read-only commands/queries instead of pasting raw dumps.
   - Writer roles (`worker`, `runner`) write bulky logs or raw JSON to scratch and pass only the path + concise summary.
   - Do not repeat a successfully sent `send_message` receipt in the final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.
@@ -61,9 +66,9 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
 ## 5. Two-Stage Relay Handoff, Reuse Cap & Lifecycle Hygiene
 
 1. **Two-Stage Context & Turn Thresholds**:
-   - **Soft landing**: at `300k` context (or `25` read-only / `50` writer turns), finish the current atomic check/edit and prepare to hand off cleanly.
+   - **Soft checkpoint (advisory)**: at `300k` context (or `25` read-only / `50` writer turns), avoid expanding scope and finish the assignment normally if feasible within remaining context; prepare `HANDOFF_NEEDED` only if unfinished work cannot complete before `420k`.
    - **Hard handoff**: at `420k` context, a 3-call grace window opens before mutating tools are denied while reads and `send_message` remain open.
-2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child hits soft/hard handoff, it returns via `send_message` (`<= 6144` chars) with:
+2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child cannot finish before the `420k` hard handoff gate, it returns via `send_message` (`<= 3500` target / `<= 6144` hard cap) with:
    - `Status`: `HANDOFF_NEEDED` (or `PARTIAL` / `BLOCKED`; never combine two failing runs into a stitched `PASS`).
    - `Completed & Verified + paths`: verified outputs, `file:line` changes, and scratch log/JSON paths.
    - `Workspace/Remote State`: modified files, running processes/PIDs, or remote host state.

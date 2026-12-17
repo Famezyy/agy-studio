@@ -388,15 +388,17 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
           const k = Math.round(telemetry.latestTokens / 1000);
           return injectSystemMsg(
             `[MAGA Fleet · Subagent Context ${k}k] Subagent context reached ${k}k (>=300k). ` +
-              'Finish only the current atomic step and prepare a concise 5-field HANDOFF_NEEDED receipt with modified files, observed results, and remaining steps for the parent session.'
+              'Advisory checkpoint: finish the assignment if feasible within the remaining context; avoid expanding scope and prefer ranged reads. ' +
+              'If unfinished work cannot fit before 420k, return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.'
           );
         }
 
         const childRole = String(ctx.childTypeName || '').trim().toLowerCase();
+        const isReadOnlyRole = childRole === 'scout' || childRole === 'verifier';
         const turnLimit =
           childRole === 'runner' || childRole === 'worker'
             ? CHILD_TURNS_SOFT_WRITER
-            : childRole === 'scout' || childRole === 'verifier'
+            : isReadOnlyRole
               ? CHILD_TURNS_SOFT_READONLY
               : state.hasEdited ? CHILD_TURNS_SOFT_WRITER : CHILD_TURNS_SOFT_READONLY;
         const turns = telemetry.plannerTurns > 0 ? telemetry.plannerTurns : state.toolCallCount;
@@ -404,9 +406,12 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
           state.turnWarnSent = true;
           recordDedupKey(state, dedupKey);
           persistChildState(budgetsDir, stateFile, state, now);
+          const handoffTail = isReadOnlyRole
+            ? 'If unfinished work cannot fit before 420k, return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.'
+            : 'If unfinished work cannot fit before 420k, leave files clean/compilable and return the 5-field HANDOFF_NEEDED receipt; if complete, send the normal result once.';
           return injectSystemMsg(
             `[MAGA Fleet · Subagent Turn Budget] Subagent reached ${turns} turns (soft limit: ${turnLimit}). ` +
-              'Finish only the current atomic step, leave files clean/compilable, and prepare a concise HANDOFF_NEEDED receipt (advisory only).'
+              `Advisory checkpoint: continue if converging; avoid expanding scope. ${handoffTail}`
           );
         }
 

@@ -558,7 +558,10 @@ test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_messa
     const tpTwoStage = path.join(dirs.root, 'child-two-stage.jsonl');
     fs.writeFileSync(tpTwoStage, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 15_000, cache_read_tokens: 290_000 })}\n`, 'utf8');
     const stage1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0, { transcriptPath: tpTwoStage }));
-    assert.match(stage1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Context 305k\]/);
+    const stage1Msg = stage1.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(stage1Msg, /\[MAGA Fleet · Subagent Context 305k\]/);
+    assert.match(stage1Msg, /Advisory checkpoint:.*send the normal result once/i);
+    assert.match(stage1Msg, /cannot fit before 420k/i);
     fs.appendFileSync(tpTwoStage, `${JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', input_tokens: 25_000, cache_read_tokens: 400_000 })}\n`, 'utf8');
     const stage2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0 + 1000, { transcriptPath: tpTwoStage }));
     const stage2Msg = stage2.injectSteps?.[0]?.systemMessage?.systemMessage || ''; assert.match(stage2Msg, /\[MAGA Fleet · Context 425k Handoff Gate\]/);
@@ -719,11 +722,18 @@ test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role tu
   assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0)), {}, 'runner at 49 turns without edits must stay under 50 soft limit');
   fs.appendFileSync(tpRunner, `${JSON.stringify({ step_index: 50, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })}\n`, 'utf8');
   const runnerWarn = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0 + 1000));
-  assert.match(runnerWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '', /50 turns \(soft limit: 50\)/); const tpScout = path.join(dirs.root, 'scout-turns.jsonl');
+  const runnerWarnMsg = runnerWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+  assert.match(runnerWarnMsg, /50 turns \(soft limit: 50\)/);
+  assert.match(runnerWarnMsg, /Advisory checkpoint: continue if converging.*leave files clean\/compilable.*send the normal result once/i);
+  const tpScout = path.join(dirs.root, 'scout-turns.jsonl');
   fs.writeFileSync(tpScout, Array.from({ length: 25 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +
   '\n', 'utf8');
   const scoutWarn = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: scoutCid, transcriptPath: tpScout }, makeOpts(t0 + 2000));
-  assert.match(scoutWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '', /25 turns \(soft limit: 25\)/); const dualCid = 'conv_child_dual_track';
+  const scoutWarnMsg = scoutWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+  assert.match(scoutWarnMsg, /25 turns \(soft limit: 25\)/);
+  assert.match(scoutWarnMsg, /Advisory checkpoint: continue if converging.*send the normal result once/i);
+  assert.doesNotMatch(scoutWarnMsg, /clean\/compilable/i, 'read-only scout turn warning must not instruct leaving files clean/compilable');
+  const dualCid = 'conv_child_dual_track';
   const dualEvent = (toolName, args, stepIdx) => ({ hookEventName: 'PreToolUse', conversationId: dualCid, isSubagent: true, stepIdx, toolCall: { name: toolName, args } }); let ts = t0;
   for (let i = 1; i <= 8; i += 1) { ts += 5000; assert.deepEqual(evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't1' }, i), makeOpts(ts)), { decision: 'allow' }); }
   ts += 5000;
