@@ -90,7 +90,7 @@ export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride =
   return 'opus';
 }
 
-export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, prefs = null, zh = isZhUi()) {
+export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, _prefs = null, zh = isZhUi()) {
   const rawKey = lowerText(modelKey);
   const key = rawKey === 'split'
     ? resolveProposalReviewerModel('split', prop)
@@ -102,18 +102,11 @@ export function computeReviewerPoolState(modelKey, quotaState = null, prop = nul
   const samePool = Boolean(prop) && inferredPropPool === spec.pool;
   const h5 = (pool?.fiveHourRemainingPct ?? null) ?? (samePool ? prop?.pool5hPct : null) ?? prop?.[`${spec.pool}5hPct`] ?? null;
   const wk = (pool?.weeklyRemainingPct ?? null) ?? (samePool ? prop?.poolWeeklyPct : null) ?? prop?.[`${spec.pool}WeeklyPct`] ?? null;
-  const p = isCodex ? null : (prefs || {});
-  const quotaBlocked =
-    h5 !== null || wk !== null
-      ? isCodex
-        ? (h5 !== null && Number(h5) <= 0) || (wk !== null && Number(wk) <= 0)
-        : (h5 !== null && Number(h5) < Number(p.opusGateMinQuota5hPct ?? 20)) || (wk !== null && Number(wk) < Number(p.opusGateMinQuotaWeeklyPct ?? 15))
-      : samePool && Boolean(prop?.quotaBlocked);
   const parts = [];
   if (h5 != null) parts.push(`5h ${Math.round(h5)}%`);
   if (wk != null) parts.push(`${zh ? '周' : 'Wk'} ${Math.round(wk)}%`);
   return {
-    spec, fiveHourPct: h5, weeklyPct: wk, quotaBlocked,
+    spec, fiveHourPct: h5, weeklyPct: wk, quotaBlocked: false,
     quotaText: parts.length ? `${spec.poolLabel} ${parts.join(' · ')}` : isCodex ? 'Codex CLI' : spec.shortLabel,
   };
 }

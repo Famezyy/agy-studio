@@ -920,13 +920,13 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
   gitIn(wtChild, ['commit', '-m', 'feat: codex daemon seam']); gitIn(wtParent, ['merge', '--no-ff', 'feat/seam-codex', '-m', "Merge branch 'feat/seam-codex'"]);
   equal(fs.existsSync(wtChild), true);
   const preRes = evaluatePreflight({ kind: 'risk', files: 'core/daemon/seam.mjs,ui/seam.mjs', cid, cwd: wtParent, model: 'gemini-4-neon-xhigh' }, envOpts);
-  expectFields(preRes, { action: 'propose', reviewerModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true });
+  expectFields(preRes, { action: 'propose', reviewerModel: 'carbon', authorOverride: 'codex_authored', codexAuthored: true, quotaBlocked: false, useFallback: false });
   ok(Array.isArray(preRes.codexAuthoredFiles) && preRes.codexAuthoredFiles.includes('core/daemon/seam.mjs')); equal(preRes.quotaPool, 'gemini');
   const propFilePath = join(sb.proposalsDir, `${cid}.json`); equal(fs.existsSync(propFilePath), true); const writtenProp = readJson(propFilePath);
   equal(realNative(writtenProp.worktreeRoot), wtParent);
   const briefRes = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', dirPath: wtParent }, { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir,
     proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile, pluginsDir, allowAnyDir: true, now: now + 2_500 });
-  expectFields(briefRes, { ok: true, reviewerModel: 'carbon' });
+  expectFields(briefRes, { ok: true, reviewerModel: 'carbon', quotaBlocked: false, useFallback: false });
   ok(briefRes.swarmPrompt.includes(wtParent.replace(/\\/g, '/'))); equal(briefRes.swarmPrompt.includes(wtChild.replace(/\\/g, '/')), false);
   const daemonOpts = { stateDir: sb.stateDir, conversationsDir: sb.conversationsDir, proposalsDir: sb.proposalsDir, quotaStateFile: sb.quotaStateFile, studioPrefsFile: sb.prefsFile,
     pluginsDir, now: now + 3_000 };

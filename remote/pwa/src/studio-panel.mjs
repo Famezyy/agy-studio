@@ -184,19 +184,8 @@ export function buildOpusReviewPrompt(prop, reviewerModel = 'opus') {
   return `请加载 opus-gate 技能，直接发起一次只读 ${target}审查（<= 3 轮批量读/核验 + 1 轮 post_message，禁止执行 npm test / node --test 或写入文件；中间 REVISE/HOLD 保持 waiting 复用不 kill，不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 和可落地的修复建议。`;
 }
 
-export function isReviewPoolBlocked(modelKey, quota, prop, studioPrefs) {
-  const pool = modelKey === 'codex' ? 'codex' : modelKey === 'carbon' ? 'gemini' : 'claude';
-  const samePool = pool === 'claude' ? !prop?.quotaPool || prop.quotaPool === 'claude' : prop?.quotaPool === pool;
-  const live = quota?.[pool] || null;
-  const h5 = live?.fiveHourRemainingPct ?? prop?.[`${pool}5hPct`] ?? (samePool ? prop?.pool5hPct : null) ?? null;
-  const wk = live?.weeklyRemainingPct ?? prop?.[`${pool}WeeklyPct`] ?? (samePool ? prop?.poolWeeklyPct : null) ?? null;
-  if (h5 !== null || wk !== null) {
-    if (pool === 'codex') return (h5 !== null && Number(h5) <= 0) || (wk !== null && Number(wk) <= 0);
-    const min5h = Number(studioPrefs?.opusGateMinQuota5hPct ?? 20);
-    const minWk = Number(studioPrefs?.opusGateMinQuotaWeeklyPct ?? 15);
-    return (h5 !== null && Number(h5) < min5h) || (wk !== null && Number(wk) < minWk);
-  }
-  return samePool && Boolean(prop?.quotaBlocked);
+export function isReviewPoolBlocked(_modelKey, _quota, _prop, _studioPrefs) {
+  return false;
 }
 
 export function renderOpusGateBanner(container, { opusGate, canWrite = false, online = true, busy = false, reviewerModel = 'opus', studioPrefs = null, quota = null, onReview = null, onDismiss } = {}) {

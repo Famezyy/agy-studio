@@ -110,7 +110,7 @@ test('Review Gate banner matches Desktop title, Chinese reason, 2-way Opus/Codex
   match(host.textContent, /工作区较大改动 · 5 个文件，约 200 行/); match(query(host, '.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
   match(query(host, '.rc-opus-alt-btn').textContent, /改用 Codex/); query(host, '.rc-opus-review-btn').click(); query(host, '.rc-opus-alt-btn').click();
   deepEqual(picked, ['opus', 'codex']); run('opus', 10, 'stop'); match(host.textContent, /✦ 收尾终审/);
-  match(host.textContent, /Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）/); equal(query(host, '.rc-pill')?.getAttribute('data-tone'), 'danger');
+  equal(host.textContent.includes('熔断水位'), false); equal(query(host, '.rc-pill')?.getAttribute('data-tone'), 'info');
   match(query(host, '.rc-opus-review-btn').textContent, /发起 Opus High 审查/); match(query(host, '.rc-opus-alt-btn').textContent, /改用 Codex/); query(host, '.rc-opus-review-btn').click();
   query(host, '.rc-opus-alt-btn').click(); deepEqual(picked, ['opus', 'codex']); run('codex', 5, 'risk');
   equal(query(host, '.rc-pill')?.getAttribute('data-tone'), 'info'); match(query(host, '.rc-opus-review-btn').textContent, /发起 Codex 审查/);

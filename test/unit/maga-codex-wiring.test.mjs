@@ -182,17 +182,21 @@ test('prefs-schema, install-manifest, and remote studio-bridge handle codex fiel
   const remoteSplitPrefs = readRemoteStudioPrefs({ studioPrefsFile: dirs.studioPrefsFile }); assert.equal(remoteSplitPrefs.opusGateModel, 'split');
 });
 
-test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex to codex_review without Claude/Gemini quota blocking', async t => {
+test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex to codex_review at zero remaining quota', async t => {
   const dirs = makeTempWorkspace(t, 'codex-gate-'); const spec = resolveReviewerSpec('codex');
   assert.deepEqual(spec, { key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)', pool: 'codex' });
   assert.equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false); assert.equal(isSelfOrHigherModel('codex', 'Gemini 4 Carbon (High)'), false);
   fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'codex', codexPluginEnabled: true, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 }));
-  fs.writeFileSync(dirs.quotaStateFile, JSON.stringify({ schema: 1, updatedAt: 500_000, claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 }, gemini: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } }));
+  const emptyPool = { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 };
+  fs.writeFileSync(dirs.quotaStateFile, JSON.stringify({ schema: 1, updatedAt: 500_000, claude: emptyPool, gemini: emptyPool, codex: emptyPool }));
   const loadedPrefs = loadPrefs(dirs.studioPrefsFile); assert.equal(loadedPrefs.opusGateModel, 'codex');
   const qp = evaluateQuotaPolicy(loadedPrefs, { claude5hPct: 0, claudeWeeklyPct: 0, gemini5hPct: 0, geminiWeeklyPct: 0 });
   checkFields(qp, { healthy: true, reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex', pool5hPct: null, poolWeeklyPct: null });
+  const zeroCodex = evaluateQuotaPolicy(loadedPrefs, { codexFiveHourPct: 0, codexWeeklyPct: 0 });
+  checkFields(zeroCodex, { healthy: true, quotaBlocked: false, useFallback: false, reason: undefined, reviewerModel: 'codex', pool5hPct: 0, poolWeeklyPct: 0 });
   const hookOpts = { stateDir: dirs.stateDir, studioPrefsFile: dirs.studioPrefsFile, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, pluginDataDir: dirs.pluginDataDir, now: 500_000 };
   const pre = evaluatePreflight({ kind: 'risk', model: 'Claude Opus 5.5 (High)', reason: 'Cross-family Codex verification', cid: 'conv_codex_pre_1' }, hookOpts);
+  checkFields(pre, { pool5hPct: 0, poolWeeklyPct: 0, useFallback: false, downgradedReason: undefined });
   checkFields(pre, { action: 'run_swarm', reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex', dispatchTool: 'codex_review' }); assert.match(pre.dispatchGuidance || '', /codex_review/);
   assert.doesNotMatch(pre.dispatchGuidance || '', /swarm add/); const complexPlan = `# Refactor\n${'- step item\n'.repeat(8)}${'x'.repeat(1300)}`;
   const planGate = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_codex_plan_1', modelName: 'Claude Opus 5.5 (High)', toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } } }, hookOpts);
@@ -205,7 +209,9 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
   assert.equal(stopGate.decision, 'continue'); assert.match(stopGate.reason, /codex_review/); assert.doesNotMatch(stopGate.reason, /invoke `swarm`/);
   const status = getOpusGateStatus({ cascadeId: 'conv_codex_status_1' }, { studioPrefs: loadedPrefs, pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 500_000 });
   assert.equal(status.ok, true);
+  checkFields(status.budgetAdvice, { effectiveModel: 'codex', quotaBlocked: false, useFallback: false });
   const brief = await buildOpusHandoffBrief({ cascadeId: 'conv_codex_brief_1', kind: 'risk' }, { studioPrefs: loadedPrefs, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 500_000 });
+  checkFields(brief, { quotaBlocked: false, useFallback: false });
   checkFields(brief, { ok: true, reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex' }); assert.match(brief.swarmPrompt, /codex_review/); assert.doesNotMatch(brief.swarmPrompt, /via `swarm`/);
 });
 
@@ -228,11 +234,11 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.doesNotMatch(l3CodexHtml, /data-ms-codex-refresh="1"/);
   assert.equal(l3CodexHtml.includes('<script>'), false); assert.match(l3CodexHtml, /\/Users\/alice\/repo-a/);
   const l2AutoCodexHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { state: { reviewGuardrailsOpen: true }, L: (zh, en) => en, doc: viewDoc }));
-  for (const pattern of [/data-ms-seg-key="opusGateModel"/, /data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /Codex rate limits/]) assert.match(l2AutoCodexHtml, pattern);
+  for (const pattern of [/data-ms-seg-key="opusGateModel"/, /data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /4\/4 triggers · 2\/chat/]) assert.match(l2AutoCodexHtml, pattern);
   for (const pattern of [/opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/, /data-ms-seg-val="carbon"/, /opusGateCarbonFallback/, /codexPluginEnabled/, /data-ms-codex-channel/]) assert.doesNotMatch(l2AutoCodexHtml, pattern);
   const l2AutoSplitHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: viewDoc }));
   assert.match(l2AutoSplitHtml, /data-ms-seg-key="opusGateModel"/); assert.match(l2AutoSplitHtml, /Route automatically/);
-  assert.match(l2AutoSplitHtml, /plans use Opus High below; risky changes &amp; errors use Codex/);
+  assert.match(l2AutoSplitHtml, /Opus High; Codex local read-only; Route automatically splits plans &amp; code/);
   const l2RelayTelHtml = renderToHtml(renderL2Models({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, { executors: [], families: [] }, {
     studioPrefs: mockStudioPrefs,
     state: { codexStatus: {

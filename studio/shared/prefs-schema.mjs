@@ -136,8 +136,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Review Gate (Opus High / Codex)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
-  opusGateMinQuota5hPct: 20,
-  opusGateMinQuotaWeeklyPct: 15,
+  opusGateMinQuota5hPct: 0,
+  opusGateMinQuotaWeeklyPct: 0,
   opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
   // Optional Codex CLI Plugin (Review & Phase 2 Worktree Exec)

@@ -4,13 +4,12 @@
 import { actionButton } from '../../core/dom.mjs';
 import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
 import {
-  settingsElement, percentOptions, pickReviewModel, renderDescRow, renderSectionL, renderSegRowL,
+  settingsElement, percentOptions, pickReviewModel, renderSectionL, renderSegRowL,
   renderSwitchList, renderSwitchRow, valueOptions,
 } from './ui-primitives.mjs';
 
 const MODE_OFF_SUGGEST_AUTO = [['off', '关闭', 'Off'], ['semi', '提示', 'Suggest'], ['auto', '自动', 'Automatic']];
 const REVIEWER_OPTIONS = [['opus', 'Opus High'], ['codex', 'Codex'], ['split', '自动分配', 'Route automatically']];
-const OPT_ZERO_OFF = ['0', '关闭', 'Off'];
 const formatPct = (v) => `${v}%`;
 
 function withCustomOption(options, curVal, formatVal = (v) => v) {
@@ -49,17 +48,10 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
   const cp = p?.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
   const cpCount = ['plan', 'risk', 'debug', 'stop'].filter((k) => cp[k] !== false).length;
   const selectedModel = pickReviewModel(p);
-  const q5h = String(p?.opusGateMinQuota5hPct ?? 20);
-  const qWeek = String(p?.opusGateMinQuotaWeeklyPct ?? 15);
   const maxAuto = String(p?.opusGateMaxAutoPerSession ?? 2);
   const guardrailsOpen = state?.reviewGuardrailsOpen === true;
-  const pauseZh = '低于此值暂停自动审查，手动仍可用';
 
-  const q5hSummary = Number(q5h) > 0 ? `5h ≥ ${q5h}%` : L('5h 不限', '5h off');
-  const qWeekSummary = Number(qWeek) > 0 ? `${L('周', 'Wk')} ≥ ${qWeek}%` : L('周不限', 'Wk off');
-  const guardrailsSummary = selectedModel === 'codex'
-    ? L(`${cpCount}/4 触发 · Codex 自带限额`, `${cpCount}/4 triggers · Codex rate limits`)
-    : `${L(`${cpCount}/4 触发`, `${cpCount}/4 triggers`)} · ${q5hSummary} · ${qWeekSummary} · ${L(`${maxAuto}次/对话`, `${maxAuto}/chat`)}`;
+  const guardrailsSummary = `${L(`${cpCount}/4 触发`, `${cpCount}/4 triggers`)} · ${L(`${maxAuto}次/对话`, `${maxAuto}/chat`)}`;
 
   const guardrailsBody = guardrailsOpen
     ? h(
@@ -76,15 +68,6 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
           ],
           doc
         ),
-        ...(selectedModel === 'codex'
-          ? []
-          : [
-              selectedModel === 'split'
-                ? renderDescRow(L('自动分配：方案走 Opus High（受下方配额限制），风险改动与连续报错走 Codex。', 'Route automatically: plans use Opus High below; risky changes & errors use Codex.'), doc)
-                : null,
-              segRow('opusGateMinQuota5hPct', '最低剩余配额（5 小时）', 'Minimum remaining quota (5h)', pauseZh, 'Pauses auto reviews below this 5h %; manual stays open', customPercentOptions(['10', '20', '30', '40'], q5h, [OPT_ZERO_OFF]), q5h),
-              segRow('opusGateMinQuotaWeeklyPct', '最低剩余配额（每周）', 'Minimum remaining quota (weekly)', pauseZh, 'Pauses auto reviews below this weekly %; manual stays open', customPercentOptions(['10', '15', '25'], qWeek, [OPT_ZERO_OFF]), qWeek),
-            ]),
         segRow('opusGateMaxAutoPerSession', '每次会话最多自动审查', 'Automatic reviews per chat', '限制单对话内自动审查次数', 'Caps automatic reviews per chat', withCustomOption(valueOptions(['1', '2', '3']), maxAuto), maxAuto)
       )
     : null;
@@ -119,7 +102,7 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
       '交叉审查',
       'Cross-review',
       [
-        segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；提示在底栏建议；自动在配额充足时自动审查', 'Off disables; Suggest prompts in dock; Automatic runs when quota allows', MODE_OFF_SUGGEST_AUTO, p?.opusGateMode || 'semi', 'studio'),
+        segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；提示在底栏建议；自动在触发条件满足时自动审查', 'Off disables; Suggest prompts in dock; Automatic runs when triggers match', MODE_OFF_SUGGEST_AUTO, p?.opusGateMode || 'semi', 'studio'),
         segRow('opusGateModel', '审查模型', 'Reviewer', 'Opus 固定 High；Codex 本地只读；自动分配按方案与代码路由', 'Opus High; Codex local read-only; Route automatically splits plans & code', REVIEWER_OPTIONS, selectedModel, 'studio', true),
         h(
           'div',
@@ -130,7 +113,7 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
             span(
               'agy-ms-adv-left',
               span({ className: 'agy-ms-adv-chev', 'aria-hidden': 'true' }, guardrailsOpen ? '▾' : '▸'),
-              span('agy-ms-adv-title', L('触发条件与配额护栏', 'Triggers & quota guardrails'))
+              span('agy-ms-adv-title', L('触发条件与次数限制', 'Triggers & session cap'))
             ),
             span('agy-ms-adv-sum', guardrailsSummary)
           ),

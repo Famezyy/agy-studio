@@ -24,7 +24,7 @@ process.env.ANTI_CLAUDE_STATE_DIR = HERMETIC_STATE;
 process.on('exit', () => { try { fs.rmSync(HERMETIC_STATE, { recursive: true, force: true }); } catch {} });
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
 const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
-const { saveQuotaState, loadQuotaState, syncOpusGatePlugin, isOpusGatePluginInstalled, extractOpusGateHookNodeBin, verifyOpusGateHookNodeRuntime,
+const { saveQuotaState, loadQuotaState, evaluateLivePoolQuota, syncOpusGatePlugin, isOpusGatePluginInstalled, extractOpusGateHookNodeBin, verifyOpusGateHookNodeRuntime,
   getOpusGateStatus, dismissOpusGateProposal, buildOpusHandoffBrief, buildBoostHandoffBrief, writeOpusGateProposal, readOpusGateProposal,
   handleOpusGateRpc } = await import('../../core/daemon/services/opus-gate-service.mjs');
 const { computeReviewRepoFingerprint, appendReviewReceipt } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
@@ -78,8 +78,8 @@ async function withDom(html, url, fn) {
 }
 
 test('prefs defaults and sanitization handle Review Gate fields, parity, and bounds', () => {
-  expectFields(DEFAULT_STUDIO_PREFS, { opusGateMode: 'semi', opusGateModel: 'opus', opusGatePreferredTier: undefined, opusGateMinQuota5hPct: 20,
-    opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2 });
+  expectFields(DEFAULT_STUDIO_PREFS, { opusGateMode: 'semi', opusGateModel: 'opus', opusGatePreferredTier: undefined, opusGateMinQuota5hPct: 0,
+    opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2 });
   deepEqual(DEFAULT_STUDIO_PREFS.opusGateCheckpoints, { plan: true, risk: true, debug: true, stop: true });
   for (const field of ['opusGateMode', 'opusGateModel', 'opusGateMinQuota5hPct', 'opusGateMinQuotaWeeklyPct',
     'opusGateMaxAutoPerSession', 'opusGateCheckpoints']) {
@@ -90,11 +90,6 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
   expectFields(clamped, { opusGateMode: 'semi', opusGateModel: 'opus', opusGatePreferredTier: undefined, opusGateMinQuota5hPct: 0, opusGateMinQuotaWeeklyPct: 60,
     opusGateMaxAutoPerSession: 5, codexExecMinQuotaPct: 0 });
   equal(DEFAULT_STUDIO_PREFS.codexExecMinQuotaPct, 5);
-  const zeroFloor = evaluateQuotaPolicy(
-    { opusGateModel: 'opus', opusGateMinQuota5hPct: 0, opusGateMinQuotaWeeklyPct: 0 },
-    { claude5hPct: 1, claudeWeeklyPct: 1 }
-  );
-  expectFields(zeroFloor, { healthy: true, quotaBlocked: false });
   deepEqual(clamped.opusGateCheckpoints, { plan: false, risk: true, debug: true, stop: true });
   const configuredOpus = sanitizeStudioPrefs({ opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 35, opusGateMinQuotaWeeklyPct: 25,
     opusGateMaxAutoPerSession: 3, opusGateCheckpoints: { plan: true, risk: false, debug: true, stop: false } });
@@ -110,6 +105,37 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
     equal(rt.get().opusGateModel, 'codex');
     deepEqual(rt.get().opusGateCheckpoints, { plan: true, risk: true, debug: false, stop: true });
   } finally { rt.dispose(); }
+});
+
+test('Review routing ignores legacy floors at 5% and 0% without substituting reviewers', () => {
+  const prefs = { opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
+  for (const [kind, codexAuthored, reviewerModel, quotaPool, workerName, recommendedModelId] of [
+    ['plan', false, 'opus', 'claude', 'review-opus', 'claude-opus-5-5-high'],
+    ['risk', true, 'carbon', 'gemini', 'review-carbon', 'gemini-4-carbon-high'],
+    ['risk', false, 'codex', 'codex', 'codex_review', 'codex-cli'],
+  ]) {
+    const stale = { quotaPool, quotaBlocked: true, blocked: true, healthy: false };
+    const live = evaluateLivePoolQuota(prefs, null, reviewerModel, stale);
+    expectFields(live, { reviewerModel, quotaPool, fiveHourPct: null, weeklyPct: null,
+      healthy: true, blocked: false, quotaBlocked: false, useFallback: false });
+    for (const pct of [5, 0]) {
+      const quota = { [`${quotaPool}5hPct`]: pct, [`${quotaPool}WeeklyPct`]: pct };
+      const policy = evaluateQuotaPolicy(prefs, quota, { kind, codexAuthored });
+      expectFields(policy, { healthy: true, quotaBlocked: false, useFallback: false, reason: undefined,
+        configuredModel: 'split', effectiveKind: kind, reviewerModel, effectiveModel: reviewerModel,
+        workerName, recommendedModelId, recommendedTier: 'high', quotaPool, pool5hPct: pct, poolWeeklyPct: pct,
+        dispatchTool: reviewerModel === 'codex' ? 'codex_review' : 'swarm' });
+    }
+  }
+});
+
+test('Review skill dispatches the selected reviewer without a live quota check', () => {
+  const skill = fs.readFileSync(join(REPO, 'studio/plugin/maga-opus-gate/skills/opus-gate/SKILL.md'), 'utf8');
+  match(skill, /^description: Plan, UI, debugging, and code reviews/m);
+  match(skill, /^1\. \*\*Spawn or reuse one model-scoped worker/m);
+  match(skill, /never auto-substitute Opus with Carbon or Codex/i);
+  match(skill, /quota exhaustion or a model error, report it directly to the user/i);
+  doesNotMatch(skill, /action: "models"|quota floor|quota threshold|quota-guarded|live quota check/i);
 });
 
 test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, recomputes live tier & dispatches RPC', async () => {
@@ -180,16 +206,19 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const briefInvalidOverride = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk', model: 'invalid-model' }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS,
       opusGateModel: 'codex' }, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, allowAnyDir: true, now: 120_000 });
     expectFields(briefInvalidOverride, { reviewerModel: 'codex', recommendedModelId: 'codex-cli' });
-    saveQuotaState({ claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 }, gemini: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } }, {
+    saveQuotaState({ claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 0 }, gemini: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } }, {
       quotaStateFile: dirs.quotaStateFile });
-    const blockedStatus = getOpusGateStatus({ cascadeId: cid }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, pluginsDir: dirs.pluginsDir,
-      quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 120_000 });
-    expectFields(blockedStatus.proposal, { reviewerModel: 'opus', effectiveModel: 'opus', quotaBlocked: true, useFallback: false, fallbackModel: null });
-    expectFields(blockedStatus.budgetAdvice, { carbonAvailable: false, useFallback: false, fallbackModel: null });
-    const blockedBrief = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk' }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
-      quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, allowAnyDir: true, now: 120_000 });
-    expectFields(blockedBrief, { reviewerModel: 'opus', effectiveModel: 'opus', recommendedModelId: 'claude-opus-5-5-high', quotaBlocked: true, useFallback: false,
-      fallbackModel: null });
+    const lowQuotaOpts = { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
+      pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, allowAnyDir: true, now: 120_000 };
+    const lowStatus = getOpusGateStatus({ cascadeId: cid }, lowQuotaOpts);
+    const lowBrief = await buildOpusHandoffBrief({ cascadeId: cid, kind: 'risk' }, lowQuotaOpts);
+    for (const result of [lowStatus.proposal, lowStatus.budgetAdvice, lowBrief]) {
+      expectFields(result, { effectiveModel: 'opus', recommendedModelId: 'claude-opus-5-5-high',
+        healthy: true, blocked: false, quotaBlocked: false, useFallback: false, fallbackModel: null });
+    }
+    expectFields(lowStatus.proposal, { reviewerModel: 'opus', pool5hPct: 5, poolWeeklyPct: 0 });
+    equal(lowStatus.budgetAdvice.carbonAvailable, false);
+    expectFields(lowBrief, { reviewerModel: 'opus', budgetDecision: lowStatus.budgetAdvice.claudeBudget });
     const casMiss = dismissOpusGateProposal({ cascadeId: cid, diffHash: 'stale_hash_000' }, { proposalsDir: dirs.proposalsDir });
     expectFields(casMiss, { ok: true, matched: false }); equal(readOpusGateProposal(cid, { proposalsDir: dirs.proposalsDir })?.dismissed, false);
     const dis = dismissOpusGateProposal({ cascadeId: cid, diffHash: 'abc123def456' }, { proposalsDir: dirs.proposalsDir });
@@ -206,7 +235,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
   } finally { dirs.cleanup(); }
 });
 
-test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, auto cap, quota breaker & prompt sanitization', (t) => {
+test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, auto cap, low-quota dispatch & prompt sanitization', (t) => {
   const dirs = gateDirs('og-hook-'), cid = 'conv_hook_987654', hookOpts = gateOptions(dirs, 500_000);
   try {
     writePrefs(dirs, { opusGateMode: 'semi', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2 });
@@ -263,13 +292,15 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     const auto3 = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: { changedFiles: 5,
       changedLines: 210, gitHighRisk: ['desktop/core/auth.mjs', 'desktop/core/security.mjs'], diffHash: 'hash_auto_3' } }));
     deepEqual(auto3, {}); prop = readProposal(dirs, cid); equal(prop?.kind, 'risk');
-    const cidBreaker = 'conv_breaker_1111';
+    const cidLowQuota = 'conv_lowquota_1111';
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 12, weeklyRemainingPct: 60 }, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 92 } }, 500_000);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidBreaker, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: join(REPO,
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidLowQuota, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: join(REPO,
       'desktop/core/auth.mjs') } } }, hookOpts());
-    const blockedRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidBreaker, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: {
+    const lowQuotaRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidLowQuota, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: {
       changedFiles: 1, changedLines: 20, gitHighRisk: ['desktop/core/auth.mjs'], diffHash: 'hash_brk_1' } }));
-    deepEqual(blockedRes, {}); prop = readProposal(dirs, cidBreaker); expectFields(prop, { quotaBlocked: true, quotaPool: 'claude' });
+    equal(lowQuotaRes.decision, 'continue');
+    match(lowQuotaRes.reason, /review-opus/);
+    equal(readProposal(dirs, cidLowQuota), null);
     equal(isSelfOrHigherModel('opus', 'Claude Opus 5.5 (High)'), true); equal(isSelfOrHigherModel('opus', 'Gemini 4 Carbon (High)'), false);
     equal(isSelfOrHigherModel('carbon', 'Claude Opus 5.5 (High)'), true); equal(isSelfOrHigherModel('carbon', 'Gemini 4 Carbon (High)'), false);
     equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false);
@@ -279,10 +310,10 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
       args: { Path: join(REPO, 'desktop/core/auth.mjs') } } }, hookOpts());
     const noSubRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidNoSub, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
       hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['desktop/core/auth.mjs'], diffHash: 'hash_nosub_1' } }));
-    deepEqual(noSubRes, {});
-    const noSubProp = readProposal(dirs, cidNoSub);
-    expectFields(noSubProp, { reviewerModel: 'opus', effectiveModel: 'opus', quotaPool: 'claude', quotaBlocked: true, useFallback: false, fallbackModel: null });
-    equal(noSubProp?.downgradedTo, null);
+    equal(noSubRes.decision, 'continue');
+    match(noSubRes.reason, /review-opus.*claude-opus-5-5-high/);
+    doesNotMatch(noSubRes.reason, /review-carbon|codex_review/);
+    equal(readProposal(dirs, cidNoSub), null);
     const cidCodexFailClosed = 'conv_codex_failclosed_3333'; writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'codex', opusGateMinQuota5hPct: 20 });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 } }, 500_000);
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidCodexFailClosed, cwd: REPO, modelName: 'Gemini 4 Hydrogen (Low)', toolCall: {
@@ -391,7 +422,7 @@ test('gate-check sentinel detects plan artifacts while ignoring exit_plan_mode n
   } finally { dirs.cleanup(); }
 });
 
-test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quota, dedup & cap', () => {
+test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, dedup & cap independently of quota', () => {
   const dirs = gateDirs('og-preflight-'), cid = 'conv_preflight_1234', pfOpts = gateOptions(dirs, 800_000);
   try {
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 800_000);
@@ -419,12 +450,12 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
     const capped = evaluatePreflight({ kind: 'stop', reason: 'Final sanity check', cid }, pfOpts());
     expectFields(capped, { action: 'propose', mode: 'auto', downgradedReason: 'auto_cap_reached', proposalPublished: true });
     const cidQuota = 'conv_preflight_quota_999'; writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } }, 800_000);
-    const blocked = evaluatePreflight({ kind: 'risk', reason: 'Auth flow edit', cid: cidQuota }, pfOpts());
-    expectFields(blocked, { action: 'propose', downgradedReason: 'quota_blocked', quotaBlocked: true });
+    const lowQuota = evaluatePreflight({ kind: 'risk', reason: 'Auth flow edit', cid: cidQuota }, pfOpts());
+    expectFields(lowQuota, { action: 'run_swarm', downgradedReason: undefined, pool5hPct: 10, useFallback: false });
     const cidPrefNoFallback = 'conv_preflight_nosub_777'; writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 20 });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 5 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 800_000);
     const noFallbackPre = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'State machine edge', cid: cidPrefNoFallback }, pfOpts());
-    expectFields(noFallbackPre, { action: 'propose', downgradedReason: 'quota_blocked', quotaBlocked: true, reviewerModel: 'opus', effectiveModel: 'opus',
+    expectFields(noFallbackPre, { action: 'run_swarm', downgradedReason: undefined, quotaReason: undefined, reviewerModel: 'opus', effectiveModel: 'opus',
       useFallback: false });
     expectFields(noFallbackPre, { fallbackModel: null, downgradedTo: null });
     const cidPrefCodex = 'conv_preflight_codex_777';
@@ -517,7 +548,7 @@ test('Repo review gate config adds high-risk paths and recognizes custom deploy 
   deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pnpm-lock.yaml']);
 });
 
-test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded auto-review in auto mode', () => {
+test('PreToolUse never blocks landing in semi mode, and offers optional review in auto mode', () => {
   const dirs = gateDirs('og-prelanding-'), cid = 'conv_prelanding_1111', hookOpts = gateOptions(dirs, 910_000);
   try {
     writePrefs(dirs, { opusGateMode: 'semi', opusGateModel: 'opus' });
@@ -634,7 +665,7 @@ test('PostToolUse(swarm kill) does NOT advance audit baselines; --clear advances
   } finally { dirs.cleanup(); }
 });
 
-test('PreToolUse never blocks post-plan edits in semi mode, and enforces quota-guarded auto plan review in auto mode', () => {
+test('PreToolUse never blocks post-plan edits in semi mode, and preserves the plan proposal in auto mode', () => {
   const dirs = gateDirs('og-plan-pause-'), cidSemi = 'conv_planpause_semi_5555', cidAuto = 'conv_planpause_auto_5555';
   const hookOpts = gateOptions(dirs, 940_000);
   try {
@@ -895,13 +926,15 @@ test('Semi approval advances only the reviewed hash and permits a fresh suggesti
   equal(readProposal(dirs, cid).diffHash, planHash(detailedPlan(2)));
 });
 
-test('Plan license respects swarm, quota, self-review and child exclusions', t => {
+test('Plan license dispatches at zero quota and respects swarm, self-review and child exclusions', t => {
   const { dirs, hook, exit, allow } = planSession(t, 'auto');
   for (const action of ['add', 'kill']) hook('PostToolUse', 'swarm', { action, name: 'review-opus' });
   allow(planV1);
-  writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } });
-  allow(planV1, { conversationId: 'conv_quota' });
-  expectFields(readProposal(dirs, 'conv_quota'), { kind: 'plan', quotaBlocked: true });
+  writeQuota(dirs, { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } });
+  const review = exit(planV1, { conversationId: 'conv_quota' });
+  equal(review.decision, 'deny');
+  match(review.reason, /review-opus/);
+  equal(readProposal(dirs, 'conv_quota'), null);
   allow(planV1, { conversationId: 'conv_self', modelName: 'Claude Opus 5.5 (High)' });
   equal(readProposal(dirs, 'conv_self'), null);
   deepEqual(exit(planV1, { conversationId: 'conv_child', isSubagent: true }), { decision: 'allow' });
@@ -1037,7 +1070,7 @@ test('gate-check.mjs lazy role dispatch loads ONLY active event roles', async (t
   equal(cliOut.decision, 'deny');
 });
 
-test('split routing, proposal preservation, unified quota boundaries, Codex exhaustion & pill/PWA alignment', async () => {
+test('split routing, proposal preservation, zero-quota Codex review & pill/PWA alignment', async () => {
   equal(normalizeServiceReviewerModel('split'), 'split'); equal(normalizeServiceReviewerModel('unknown', 'codex'), 'codex');
   equal(normalizeServiceReviewerModel('codex'), 'codex');
   for (const opusKind of ['plan', 'brainstorm', 'architect', 'ui-review', 'review', 'stop']) { equal(resolveCheckpointReviewer('split', opusKind), 'opus',
@@ -1063,7 +1096,7 @@ test('split routing, proposal preservation, unified quota boundaries, Codex exha
       proposalsDir: dirs.proposalsDir, now: 210_000 });
     equal(riskStatus.configuredModel, 'split');
     expectFields(riskStatus.proposal, { configuredModel: 'split', reviewerModel: 'codex', effectiveModel: 'codex', workerName: 'codex_review',
-      recommendedModelId: 'codex-cli', quotaBlocked: true });
+      recommendedModelId: 'codex-cli', pool5hPct: 0, quotaBlocked: false, useFallback: false });
     equal(riskStatus.proposal?.fallbackModel, null);
     const planStatus = getOpusGateStatus({ cascadeId: cidPlan }, { studioPrefs: splitPrefs, pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile,
       proposalsDir: dirs.proposalsDir, now: 210_000 });
@@ -1071,7 +1104,7 @@ test('split routing, proposal preservation, unified quota boundaries, Codex exha
       quotaBlocked: false });
     const riskBrief = await buildOpusHandoffBrief({ cascadeId: cidRisk }, { studioPrefs: splitPrefs, quotaStateFile: dirs.quotaStateFile,
       proposalsDir: dirs.proposalsDir, now: 210_000 });
-    expectFields(riskBrief, { configuredModel: 'split', reviewerModel: 'codex', workerName: 'codex_review', quotaBlocked: true, fallbackModel: null });
+    expectFields(riskBrief, { configuredModel: 'split', reviewerModel: 'codex', workerName: 'codex_review', quotaBlocked: false, useFallback: false, fallbackModel: null });
     const archBrief = await buildOpusHandoffBrief({ cascadeId: 'conv_split_none', kind: 'architect' }, { studioPrefs: splitPrefs,
       quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 210_000 });
     expectFields(archBrief, { reviewerModel: 'opus', workerName: 'review-opus' });

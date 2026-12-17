@@ -423,9 +423,9 @@ test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch
     try {
       equal(typeof window.__agyOpusGateTrigger, 'function'); runtime.sync(); await tick(30);
       const pill = document.getElementById('agy-autonomy-pill'); ok(pill); equal(document.getElementById('agy-opus-gate-pill'), null);
-      for (const [input, expected] of [['data-maga-own', '1'], ['data-state', 'review'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '1']]) equal(
+      for (const [input, expected] of [['data-maga-own', '1'], ['data-state', 'review'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '0']]) equal(
         pill.getAttribute(input), expected);
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '审查配额紧'); studioPrefs.patch({ opusGateModel: 'codex' });
+      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'codex' });
       equal(pill.getAttribute('data-reviewer-model'), 'codex'); equal(pill.getAttribute('data-quota-blocked'), '0');
       equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'opus' });
       const editor = box.querySelector('[data-lexical-editor="true"]'); editor.textContent = 'draft text'; runtime.sync(); equal(pill.hidden, true);
@@ -591,9 +591,9 @@ test('JSDOM Autonomy Pill reflects Opus quota-blocked status without substitutio
       reviewRt.sync(); autonomy.sync(); await new Promise((r) => setTimeout(r, 40));
       const pill = dom.window.document.getElementById('agy-autonomy-pill'); ok(pill && !pill.hidden);
       equal(dom.window.document.getElementById('agy-autonomy-menu'), null);
-      for (const [input, expected] of [['data-state', 'review'], ['data-tone', 'danger'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '1']]) equal(
+      for (const [input, expected] of [['data-state', 'review'], ['data-tone', 'review'], ['data-reviewer-model', 'opus'], ['data-quota-blocked', '0']]) equal(
         pill.getAttribute(input), expected);
-      equal(pill.querySelector('.agy-auto-label')?.textContent, '审查配额紧'); studioPrefs.patch({ opusGateModel: 'codex' });
+      equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'codex' });
       for (const [input, expected] of [['data-reviewer-model', 'codex'], ['data-quota-blocked', '0'], ['data-tone', 'review']]) equal(pill.getAttribute(input),
         expected);
       equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查'); studioPrefs.patch({ opusGateModel: 'opus' });

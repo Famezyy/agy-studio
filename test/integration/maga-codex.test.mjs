@@ -982,17 +982,17 @@ test('isSelfOrHigherModel allows Gemini Neon/Carbon coordinators to summon carbo
   ]) equal(isSelfOrHigherModel(reviewer, coordinator), skip, coordinator);
 });
 
-test('Symmetric fail-closed Gemini quota blocks carbon cleanly with zero Opus or Codex fallback', (t) => {
+test('Low or zero Gemini quota keeps Carbon as reviewer without Opus or Codex fallback', (t) => {
   const env = routingEnv('codex-w3-quota-'); t.after(env.cleanup);
   const prefs = { opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 };
   const low5h = evaluateQuotaPolicy(prefs, { claude5hPct: 90, claudeWeeklyPct: 90, gemini5hPct: 10, geminiWeeklyPct: 80, codexFiveHourPct: 95, codexWeeklyPct: 95 }, { kind: 'risk',
     codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'] });
-  expectFields(low5h, { healthy: false, quotaBlocked: true, reviewerModel: 'carbon', effectiveModel: 'carbon', workerName: 'review-carbon',
+  expectFields(low5h, { healthy: true, quotaBlocked: false, reviewerModel: 'carbon', effectiveModel: 'carbon', workerName: 'review-carbon',
     recommendedModelId: 'gemini-4-carbon-high' });
-  expectFields(low5h, { quotaPool: 'gemini', pool5hPct: 10, useFallback: false, reason: 'quota_blocked', authorOverride: 'codex_authored' });
-  const lowWk = evaluateQuotaPolicy(prefs, { claude5hPct: 90, claudeWeeklyPct: 90, gemini5hPct: 80, geminiWeeklyPct: 10, codexFiveHourPct: 95, codexWeeklyPct: 95 }, { kind: 'diff',
+  expectFields(low5h, { quotaPool: 'gemini', pool5hPct: 10, useFallback: false, reason: undefined, authorOverride: 'codex_authored' });
+  const lowWk = evaluateQuotaPolicy(prefs, { claude5hPct: 90, claudeWeeklyPct: 90, gemini5hPct: 80, geminiWeeklyPct: 0, codexFiveHourPct: 95, codexWeeklyPct: 95 }, { kind: 'diff',
     codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'] });
-  expectFields(lowWk, { healthy: false, quotaBlocked: true, reviewerModel: 'carbon', useFallback: false });
+  expectFields(lowWk, { poolWeeklyPct: 0, healthy: true, quotaBlocked: false, reviewerModel: 'carbon', useFallback: false });
   const lowClaude = evaluateQuotaPolicy(prefs, { claude5hPct: 5, claudeWeeklyPct: 5, gemini5hPct: 80, geminiWeeklyPct: 80, codexFiveHourPct: 0, codexWeeklyPct: 0 }, { kind: 'risk',
     codexAuthored: true, codexAuthoredFiles: ['core/daemon/auth.mjs'] });
   expectFields(lowClaude, { healthy: true, quotaBlocked: false, reviewerModel: 'carbon', useFallback: false });
@@ -1007,7 +1007,7 @@ test('Symmetric fail-closed Gemini quota blocks carbon cleanly with zero Opus or
   const pre = evaluatePreflight({ kind: 'diff', cwd: wtDir, files: ['core/daemon/auth.mjs'], model: 'Gemini 4 Neon (XHigh)', cid: 'cid-low-gemini-1' }, { stateDir: env.stateDir,
     conversationsDir: env.conversationsDir, proposalsDir: env.proposalsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile, quotaStateFile: env.quotaStateFile,
     now: nowMs }, () => false);
-  expectFields(pre, { action: 'propose', downgradedReason: 'quota_blocked', reviewerModel: 'carbon', workerName: 'review-carbon', quotaPool: 'gemini', quotaBlocked: true });
+  expectFields(pre, { action: 'run_swarm', downgradedReason: undefined, reviewerModel: 'carbon', workerName: 'review-carbon', quotaPool: 'gemini', quotaReason: undefined });
   expectFields(pre, { useFallback: false, gemini5hPct: 10, authorOverride: 'codex_authored' });
 });
 
@@ -1046,7 +1046,7 @@ test('Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectSt
   deepEqual(bridgeProp.codexAuthoredFiles, ['core/daemon/auth.mjs']);
 });
 
-test('Remote PWA handles concrete carbon, fail-closed Gemini quota, mobile triggerReview, and suppresses Codex alt on codex_authored', async () => {
+test('Remote PWA handles concrete carbon, low Gemini quota, mobile triggerReview, and suppresses Codex alt on codex_authored', async () => {
   for (const [input, expected] of [['carbon', 'carbon'], ['codex', 'codex'], ['opus', 'opus']]) equal(resolveConcreteReviewModel(input), expected);
   equal(resolveConcreteReviewModel('split', { kind: 'risk', reviewerModel: 'carbon', authorOverride: 'codex_authored' }), 'carbon');
   equal(resolveConcreteReviewModel('split', { kind: 'risk', reviewerModel: 'opus', authorOverride: 'codex_authored' }), 'carbon');
@@ -1063,8 +1063,8 @@ test('Remote PWA handles concrete carbon, fail-closed Gemini quota, mobile trigg
   equal(isReviewPoolBlocked('carbon', { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 }, gemini: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 } }, carbonProp,
     prefs), false);
   equal(isReviewPoolBlocked('carbon', { claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 } }, carbonProp,
-    prefs), true);
-  equal(isReviewPoolBlocked('carbon', null, { ...carbonProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, prefs), true);
+    prefs), false);
+  equal(isReviewPoolBlocked('carbon', null, { ...carbonProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, prefs), false);
   equal(isReviewPoolBlocked('carbon', null, { ...carbonProp, quotaPool: 'claude', quotaBlocked: true }, prefs), false);
   const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', { url: 'https://remote.example.test/' });
   const [prevWin, prevDoc] = [globalThis.window, globalThis.document]; globalThis.window = dom.window; globalThis.document = dom.window.document;
@@ -1080,8 +1080,8 @@ test('Remote PWA handles concrete carbon, fail-closed Gemini quota, mobile trigg
     renderOpusGateBanner(host, { opusGate: { enabled: true, proposal: { ...carbonProp, gemini5hPct: 10, geminiWeeklyPct: 80, quotaPool: 'gemini', quotaBlocked: true } },
       canWrite: true, online: true, studioPrefs: prefs, quota: { claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 }, gemini: { fiveHourRemainingPct: 10,
       weeklyRemainingPct: 80 } }, onReview: (_p, m) => picked.push(m), onDismiss: () => {} });
-    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'danger');
-    match(host.textContent, /Gemini 配额低于熔断水位/); match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/);
+    equal(host.querySelector('.rc-pill')?.textContent, 'Carbon High'); equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
+    doesNotMatch(host.textContent, /Gemini 配额低于熔断水位/); match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Carbon High 审查/);
     match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/); host.querySelector('.rc-opus-review-btn').click(); deepEqual(picked, ['carbon']);
     const escEnv = routingEnv('codex-routing-esc-');
     try {
@@ -1143,17 +1143,17 @@ test('Desktop opus-gate-pill & autonomy/viewmodel handle concrete carbon, Gemini
     fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } };
   const poolOk = computeReviewerPoolState('carbon', healthyGeminiLowClaude, codexAuthoredProp, splitPrefs, false); expectFields(poolOk.spec, { key: 'carbon', pool: 'gemini' });
   expectFields(poolOk, { quotaBlocked: false, fiveHourPct: 75, weeklyPct: 70 }); match(poolOk.quotaText, /Gemini 5h 75%.*70%/);
-  const poolBlocked = computeReviewerPoolState('carbon', lowGeminiHealthyClaude, codexAuthoredProp, splitPrefs, false); equal(poolBlocked.spec.pool, 'gemini');
-  expectFields(poolBlocked, { quotaBlocked: true, fiveHourPct: 10 });
+  const lowPool = computeReviewerPoolState('carbon', lowGeminiHealthyClaude, codexAuthoredProp, splitPrefs, false); equal(lowPool.spec.pool, 'gemini');
+  expectFields(lowPool, { quotaBlocked: false, fiveHourPct: 10 });
   equal(computeReviewerPoolState('carbon', null, { ...codexAuthoredProp, quotaPool: 'claude', quotaBlocked: true }, splitPrefs, false).quotaBlocked, false);
-  equal(computeReviewerPoolState('carbon', null, { ...codexAuthoredProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, splitPrefs, false).quotaBlocked, true);
+  equal(computeReviewerPoolState('carbon', null, { ...codexAuthoredProp, gemini5hPct: 12, geminiWeeklyPct: 70 }, splitPrefs, false).quotaBlocked, false);
   const vmCarbonOk = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus', quotaState: healthyGeminiLowClaude,
     proposal: codexAuthoredProp } });
   expectFields(vmCarbonOk, { state: 'review', tone: 'review', reviewerModel: 'carbon', reviewerLabel: 'Carbon', quotaPool: 'gemini', quotaBlocked: false });
   equal(vmCarbonOk.alternateReviewerModel, 'opus'); match(vmCarbonOk.quotaText, /Gemini 5h 75%.*70%/);
-  const vmCarbonBlocked = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus',
+  const vmCarbonLow = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus',
     quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, gemini5hPct: 10, geminiWeeklyPct: 80, quotaPool: 'gemini', quotaBlocked: true } } });
-  expectFields(vmCarbonBlocked, { state: 'review', tone: 'danger', reviewerModel: 'carbon', quotaPool: 'gemini', quotaBlocked: true, alternateReviewerModel: 'opus' });
+  expectFields(vmCarbonLow, { state: 'review', tone: 'review', reviewerModel: 'carbon', quotaPool: 'gemini', quotaBlocked: false, alternateReviewerModel: 'opus' });
   const vmDeadlockOpus = resolveAutonomyPillViewModel({ cid, isZh: false, prefs: splitPrefs, review: { configuredModel: 'split', defaultModel: 'opus',
     quotaState: lowGeminiHealthyClaude, proposal: { ...codexAuthoredProp, codexEscalationRequired: true } } });
   expectFields(vmDeadlockOpus, { state: 'review', reviewerModel: 'opus', quotaPool: 'claude', quotaBlocked: false, alternateReviewerModel: null });
@@ -1206,9 +1206,9 @@ test('resolveCheckpointReviewer & evaluateQuotaPolicy enforce Author != Reviewer
   expectFields(forced, { reviewerModel: 'carbon', workerName: 'review-carbon', dispatchTool: 'swarm', authorOverride: 'codex_authored', codexAuthoredFiles: [
     'core/daemon/worker.mjs'] });
   const lowGeminiQuota = { claude5hPct: 80, claudeWeeklyPct: 80, gemini5hPct: 10, geminiWeeklyPct: 80, codexFiveHourPct: 90, codexWeeklyPct: 90 };
-  const blocked = evaluateQuotaPolicy(prefs, lowGeminiQuota, { kind: 'risk', changedRelPaths: ['core/daemon/worker.mjs'], codexAuthored: true, codexAuthoredFiles: [
+  const lowGemini = evaluateQuotaPolicy(prefs, lowGeminiQuota, { kind: 'risk', changedRelPaths: ['core/daemon/worker.mjs'], codexAuthored: true, codexAuthoredFiles: [
     'core/daemon/worker.mjs'] });
-  expectFields(blocked, { reviewerModel: 'carbon', healthy: false, quotaBlocked: true, useFallback: false, authorOverride: 'codex_authored' });
+  expectFields(lowGemini, { reviewerModel: 'carbon', healthy: true, quotaBlocked: false, useFallback: false, authorOverride: 'codex_authored' });
 });
 
 test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolUse/Stop hooks force review-carbon in split mode', async (t) => {

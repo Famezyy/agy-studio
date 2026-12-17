@@ -1,41 +1,23 @@
 /**
  * AGY Studio — Opus Quota Budget & Surgical Scalpel Brief Builder
  *
- * Extracted from the retired `gold-receipt.mjs` module to decouple Claude Opus
- * budget guarding and claim-anchored surgical briefs cleanly. Zero CoT inspection (I12).
+ * Zero CoT inspection (I12).
  */
 import { normalizePosixRel } from '../../shared/platform-paths.mjs';
 
-/**
- * Evaluates Claude Opus weekly quota floor without substituting another model.
- * Uses strict `<` (`weeklyRemainingPct < floor` blocks; equality passes) and treats
- * missing/null weekly telemetry as `unknown` (non-blocking).
- */
+/** Report whether weekly telemetry is known without restricting review dispatch. */
 export function checkOpusBudget(quotaState, opts = {}) {
-  const minWeeklyFloorPct = Number(opts.minWeeklyFloorPct ?? 15);
-  const priorityTier = String(opts.priorityTier || 'high_risk_boundary');
-  const blindspotMatch = Boolean(opts.blindspotMatch);
-
   const rawWeekly = quotaState?.claude?.weeklyRemainingPct;
   const weeklyPct =
     rawWeekly === null || rawWeekly === undefined || rawWeekly === '' || !Number.isFinite(Number(rawWeekly))
       ? null
       : Number(rawWeekly);
 
-  const reasons = [];
-  if (weeklyPct !== null && weeklyPct < minWeeklyFloorPct) {
-    reasons.push(`claude_weekly_floor_reached (${weeklyPct}% < ${minWeeklyFloorPct}%)`);
-  }
-  if (priorityTier === 'premortem_escalation' && !blindspotMatch && weeklyPct !== null && weeklyPct < 25) {
-    reasons.push(`premortem_requires_blindspot_below_25pct (${weeklyPct}%)`);
-  }
-
-  const allowed = reasons.length === 0;
   return {
-    allowed,
+    allowed: true,
     quotaUnknown: weeklyPct === null,
-    recommendedModel: allowed ? 'claude-opus-5-5-high' : null,
-    reasons,
+    recommendedModel: 'claude-opus-5-5-high',
+    reasons: [],
   };
 }
 

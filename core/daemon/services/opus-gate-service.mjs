@@ -224,6 +224,9 @@ export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
   );
 }
 
+// Override stale flags on proposals written by earlier hooks.
+const REVIEW_QUOTA_FLAGS = Object.freeze({ healthy: true, blocked: false, quotaBlocked: false, useFallback: false });
+
 export function getOpusGateStatus(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const now = resolveNow(opts);
@@ -236,12 +239,9 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     Boolean(typeof payload?.parentConversationId === 'string' && payload.parentConversationId.trim()) ||
     Boolean(cid && SAFE_CID_RE.test(cid) && isSubagentConversationFromDb(cid, opts));
   const rawProp = !isSubagent && cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
-  const claudeBudget = checkOpusBudget(quotaState, {
-    minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
-  });
+  const claudeBudget = checkOpusBudget(quotaState);
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
-  const primaryConcrete = resolveCheckpointReviewer(configuredModel, 'review');
-  const primaryLive = evaluateLivePoolQuota(prefs, quotaState, primaryConcrete);
+  const primary = resolveReviewerSpec(configuredModel);
   let proposal = rawProp;
   if (rawProp) {
     const proposalReviewer =
@@ -264,7 +264,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       codex5hPct: quotaState?.codex?.fiveHourRemainingPct ?? rawProp.codex5hPct ?? null,
       codexWeeklyPct: quotaState?.codex?.weeklyRemainingPct ?? rawProp.codexWeeklyPct ?? null,
-      quotaBlocked: live.quotaBlocked, useFallback: false, fallbackAvailable: false,
+      ...REVIEW_QUOTA_FLAGS, fallbackAvailable: false,
       fallbackModel: null, fallbackModelId: '', fallbackWorkerName: '', fallbackFrom: '',
     };
   }
@@ -275,9 +275,8 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     quotaState,
     configuredModel,
     budgetAdvice: {
-      claudeBudget, carbonAvailable: false, useFallback: false, fallbackModel: null,
-      configuredModel, effectiveModel: primaryLive.reviewerModel, quotaBlocked: primaryLive.quotaBlocked,
-      recommendedModelId: primaryLive.recommendedModelId,
+      claudeBudget, carbonAvailable: false, ...REVIEW_QUOTA_FLAGS, fallbackModel: null,
+      configuredModel, effectiveModel: primary.key, recommendedModelId: primary.modelId,
     },
     proposal,
   };
@@ -380,7 +379,7 @@ export function resolveReviewerSpec(rawModel, kind = 'review', opts = {}) {
   return REVIEWER_MODELS[key] || REVIEWER_MODELS.opus;
 }
 
-function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal = null) {
+export function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal = null) {
   const spec = resolveReviewerSpec(reviewerKey);
   const pool = quotaState?.[spec.pool];
   const samePool = proposal?.quotaPool === spec.pool;
@@ -388,18 +387,11 @@ function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal = null) 
     pool?.fiveHourRemainingPct ?? (samePool ? proposal.pool5hPct : null) ?? proposal?.[`${spec.pool}5hPct`] ?? null;
   const weeklyPct =
     pool?.weeklyRemainingPct ?? (samePool ? proposal.poolWeeklyPct : null) ?? proposal?.[`${spec.pool}WeeklyPct`] ?? null;
-  const min5h = Number(prefs?.opusGateMinQuota5hPct ?? 20);
-  const minWeekly = Number(prefs?.opusGateMinQuotaWeeklyPct ?? 15);
-  const quotaBlocked = fiveHourPct === null && weeklyPct === null
-    ? samePool && Boolean(proposal.quotaBlocked)
-    : spec.key === 'codex'
-      ? (fiveHourPct !== null && fiveHourPct <= 0) || (weeklyPct !== null && weeklyPct <= 0)
-      : (fiveHourPct !== null && fiveHourPct < min5h) || (weeklyPct !== null && weeklyPct < minWeekly);
   return {
     reviewerModel: spec.key, recommendedModelId: spec.modelId, recommendedTier: 'high',
     workerName: spec.workerName,
     dispatchTool: spec.key === 'codex' ? 'codex_review' : 'swarm', quotaPool: spec.pool,
-    fiveHourPct, weeklyPct, quotaBlocked,
+    fiveHourPct, weeklyPct, ...REVIEW_QUOTA_FLAGS,
   };
 }
 
@@ -434,9 +426,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
       ? payload.auditSubtype.trim().toLowerCase()
       : typeof prop?.auditSubtype === 'string' ? prop.auditSubtype.trim().toLowerCase() : '';
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
-  const claudeBudget = checkOpusBudget(quotaState, {
-    minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
-  });
+  const claudeBudget = checkOpusBudget(quotaState);
   const matchingProp = !rawKind || rawKind === String(prop?.kind || '').trim().toLowerCase() ? prop : null;
   // Carbon is a concrete split reviewer.
   const requested = normalizeConcreteReviewerModel(payload?.model);
@@ -626,8 +616,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   return {
     ok: true, kind, configuredModel, reviewerModel: spec.key, effectiveModel: spec.key,
     workerName: spec.workerName, dispatchTool: liveSelected.dispatchTool, quotaPool: spec.pool,
-    recommendedTier, recommendedModelId, quotaBlocked: liveSelected.quotaBlocked,
-    useFallback: false, fallbackModel: null, fallbackFrom: '',
+    recommendedTier, recommendedModelId, ...REVIEW_QUOTA_FLAGS, fallbackModel: null, fallbackFrom: '',
     antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat }, budgetDecision: claudeBudget,
     quotaState, swarmPrompt,
   };

@@ -256,9 +256,13 @@ test('auditTestDiffAntiCheat catches all JS/TS & Python pytest/unittest cheat ve
   equal(renameRes.passed, false); ok(renameRes.violations.some((v) => v.code === 'readonly_test_modified'));
 });
 
-test('checkOpusBudget enforces daily cap & 15% weekly floor, and buildOpusScalpelBrief omits conclusion', () => {
-  const blocked = checkOpusBudget({ claude: { weeklyRemainingPct: 12 } }); expectFields(blocked, { allowed: false, recommendedModel: null });
-  ok(blocked.reasons.some((r) => r.includes('claude_weekly_floor_reached')));
+test('checkOpusBudget allows low and zero weekly snapshots, and buildOpusScalpelBrief omits conclusion', () => {
+  for (const weeklyRemainingPct of [5, 0]) {
+    const budget = checkOpusBudget({ claude: { weeklyRemainingPct } }, {
+      minWeeklyFloorPct: 15, priorityTier: 'premortem_escalation', blindspotMatch: false,
+    });
+    deepEqual(budget, { allowed: true, quotaUnknown: false, recommendedModel: 'claude-opus-5-5-high', reasons: [] });
+  }
   const okBudget = checkOpusBudget({ claude: { weeklyRemainingPct: 45 } }, { dailyCallsUsed: 1, dailyCap: 3 });
   expectFields(okBudget, { allowed: true, recommendedModel: 'claude-opus-5-5-high' });
   const brief = buildOpusScalpelBrief({ userPromptVerbatim: 'Audit ports', unverifiedUpstreamClaims: ['Listen on 127.0.0.1:18791 at 10:30',
@@ -468,12 +472,12 @@ test('v3.1 buildOpusScalpelBrief preserves claim-cited diff hunks ahead of earli
   for (const pattern of [/diff --git a\/studio\/z-critical\.mjs/, /criticalGuard/]) match(brief.markdown, pattern);
 });
 
-test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
+test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quota dispatch without auto-substitution', async () => {
   equal(sanitizeStudioPrefs({ opusGateModel: 'carbon' }, { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }).opusGateModel, 'codex');
   equal('opusGateCarbonFallback' in sanitizeStudioPrefs({ opusGateCarbonFallback: true }), false);
   equal(sanitizeStudioPrefs({ opusGateModel: 'codex' }).opusGateModel, 'codex'); equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
   equal(checkOpusBudget({ claude: { weeklyRemainingPct: 15 } }, { minWeeklyFloorPct: 15 }).allowed, true);
-  equal(checkOpusBudget({ claude: { weeklyRemainingPct: 14.9 } }, { minWeeklyFloorPct: 15 }).allowed, false);
+  equal(checkOpusBudget({ claude: { weeklyRemainingPct: 14.9 } }, { minWeeklyFloorPct: 15 }).allowed, true);
   const unknownBudget = checkOpusBudget({ claude: {} }, { minWeeklyFloorPct: 15 }); expectFields(unknownBudget, { allowed: true, quotaUnknown: true });
   equal(checkOpusBudget({ claude: { weeklyRemainingPct: 40 } }, { dailyCallsUsed: 99, dailyCap: 3 }).allowed, true);
   const settingsDom = new JSDOM('<!doctype html><html><body></body></html>'), settingsDoc = settingsDom.window.document;
@@ -487,16 +491,17 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, unified quot
   equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
   const cpKeys = [...settingsHost.querySelectorAll('[data-ms-kind="opus-cp"]')].map((b) => b.getAttribute('data-ms-key'));
   deepEqual(cpKeys, ['plan', 'risk', 'debug', 'stop']);
-  ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'));
-  ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'));
+  ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"]'));
   const splitHost = settingsDoc.createElement('div');
   splitHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: settingsDoc }));
   equal(splitHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="split"]')?.getAttribute('aria-checked'), 'true');
-  match(splitHost.textContent || '', /Route automatically/); match(splitHost.textContent || '', /plans use Opus High below; risky changes & errors use Codex/);
+  match(splitHost.textContent || '', /Route automatically/);
+  match(splitHost.textContent || '', /Opus High; Codex local read-only; Route automatically splits plans & code/);
+  equal(splitHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
   settingsDom.window.close();
   const dirs = makeTempWorkspace('agy-pw-gate-');
   try {
-    saveQuotaState({ claude: { fiveHourRemainingPct: 12, weeklyRemainingPct: 14 }, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 91 } }, {
+    saveQuotaState({ claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 0 }, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 91 } }, {
       quotaStateFile: dirs.quotaStateFile });
     const repoDir = join(dirs.root, 'repo'); initGitRepo(repoDir);
     fs.writeFileSync(join(repoDir, 'test', 'app.test.mjs'), "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest.skip('ok', () => { assert.ok(true); });\n");
@@ -505,17 +510,17 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, unified quot
       proposalsDir: dirs.proposalsDir });
     const statusDefault = getOpusGateStatus({ cascadeId: cidDefault }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
       pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 125_000 });
-    expectFields(statusDefault.proposal, { reviewerModel: 'opus', quotaBlocked: true, quotaPool: 'claude', useFallback: false, fallbackAvailable: false,
+    expectFields(statusDefault.proposal, { reviewerModel: 'opus', quotaBlocked: false, quotaPool: 'claude', useFallback: false, fallbackAvailable: false,
       fallbackModel: null });
-    expectFields(statusDefault.budgetAdvice, { carbonAvailable: false, useFallback: false, effectiveModel: 'opus', quotaBlocked: true });
+    expectFields(statusDefault.budgetAdvice, { carbonAvailable: false, useFallback: false, effectiveModel: 'opus', quotaBlocked: false });
     writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus', opusGateMinQuota5hPct: 20,
       opusGateMinQuotaWeeklyPct: 15 });
     const hookOpts = { stateDir: dirs.stateDir, studioPrefsFile: dirs.studioPrefsFile, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir,
       pluginDataDir: dirs.pluginDataDir, conversationsDir: dirs.convDir, now: 125_000 };
-    const preBlocked = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_1' }, hookOpts);
-    expectFields(preBlocked, { action: 'propose', downgradedReason: 'quota_blocked', reviewerModel: 'opus', recommendedModelId: 'claude-opus-5-5-high',
-      quotaBlocked: true, useFallback: false });
-    expectFields(preBlocked, { fallbackAvailable: false, fallbackModel: null });
+    const preOpus = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_1' }, hookOpts);
+    expectFields(preOpus, { action: 'run_swarm', downgradedReason: undefined, reviewerModel: 'opus', recommendedModelId: 'claude-opus-5-5-high',
+      pool5hPct: 5, poolWeeklyPct: 0, useFallback: false });
+    expectFields(preOpus, { fallbackAvailable: false, fallbackModel: null });
     writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'codex', opusGateMinQuota5hPct: 20,
       opusGateMinQuotaWeeklyPct: 15 });
     const preCodex = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_codex' }, hookOpts);
@@ -527,13 +532,14 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, unified quot
     const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)',
       terminationReason: 'NO_TOOL_CALL' }, { ...hookOpts, gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: [
       'core/daemon/services/receipt-service.mjs'], diffHash: 'd1' } });
-    deepEqual(stopRes, {});
-    const stopProp = getOpusGateStatus({ cascadeId: 'conv_pw_stop_1' }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' },
+    equal(stopRes.decision, 'continue');
+    match(stopRes.reason, /review-opus.*claude-opus-5-5-high/);
+    const stopStatus = getOpusGateStatus({ cascadeId: 'conv_pw_stop_1' }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' },
       pluginsDir: dirs.pluginsDir, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, now: 125_000 });
-    expectFields(stopProp.proposal, { reviewerModel: 'opus', quotaBlocked: true, fallbackModel: null });
+    equal(stopStatus.proposal, null);
     const brief = await buildOpusHandoffBrief({ cascadeId: cidDefault, dirPath: repoDir, kind: 'stop' }, { studioPrefs: { ...DEFAULT_STUDIO_PREFS,
       opusGateModel: 'opus' }, quotaStateFile: dirs.quotaStateFile, proposalsDir: dirs.proposalsDir, allowAnyDir: true, now: 125_000 });
-    expectFields(brief, { ok: true, reviewerModel: 'opus', recommendedModelId: 'claude-opus-5-5-high', quotaBlocked: true, useFallback: false,
+    expectFields(brief, { ok: true, reviewerModel: 'opus', recommendedModelId: 'claude-opus-5-5-high', quotaBlocked: false, useFallback: false,
       fallbackModel: null });
     equal(brief.fallbackFrom, ''); expectFields(brief.antiCheat, { available: true, passed: false });
     ok(brief.antiCheat?.violations?.some((v) => v.code === 'test_skipped_or_only'));

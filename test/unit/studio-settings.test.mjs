@@ -383,30 +383,23 @@ test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/
     assert.ok(toggleBtn);
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(collapsedHost.querySelector('[data-ms-guardrails-body="1"]'), null);
-    assert.match(toggleBtn.textContent || '', /4\/4 triggers · 5h ≥ 20% · Wk ≥ 15% · 2\/chat/);
+    assert.match(toggleBtn.textContent || '', /4\/4 triggers · 2\/chat/);
 
     const collapsedZhHost = doc.createElement('div');
     collapsedZhHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: false }, L: Lzh, doc }));
-    assert.match(collapsedZhHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /4\/4 触发 · 5h ≥ 20% · 周 ≥ 15% · 2次\/对话/);
+    assert.match(collapsedZhHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /4\/4 触发 · 2次\/对话/);
 
     const expandedHost = doc.createElement('div');
     expandedHost.appendChild(renderL2Automation({
-      ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateMinQuota5hPct: 27, opusGateMinQuotaWeeklyPct: 19, opusGateMaxAutoPerSession: 5,
+      ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateMaxAutoPerSession: 5,
       autoCompactHighWaterPct: 72, autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
     }, { state: { reviewGuardrailsOpen: true }, L, doc }));
     const guardBody = expandedHost.querySelector('[data-ms-guardrails-body="1"]');
     assert.ok(guardBody);
     assert.deepEqual(Array.from(guardBody.querySelectorAll('[data-ms-kind="opus-cp"]')).map(el => el.getAttribute('data-ms-key')), ['plan', 'risk', 'debug', 'stop']);
-    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"][data-ms-seg-val="27"]')?.textContent, 'Custom (27%)');
-    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"][data-ms-seg-val="19"]')?.textContent, 'Custom (19%)');
+    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
+    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'), null);
     assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"][data-ms-seg-val="5"]')?.textContent, 'Custom (5)');
-
-    // Codex reviewer collapses Opus quota floors
-    const codexAutoHost = doc.createElement('div');
-    codexAutoHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { state: { reviewGuardrailsOpen: true }, L, doc }));
-    assert.equal(codexAutoHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
-    assert.equal(codexAutoHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'), null);
-    assert.match(codexAutoHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /Codex rate limits/);
 
     // 2-trigger Auto-Compact: 65/70/75/80/85% + Custom(72%), only longTimer & highWater
     const hwVals = Array.from(expandedHost.querySelectorAll('[data-ms-seg-key="autoCompactHighWaterPct"]')).map(el => el.getAttribute('data-ms-seg-val'));

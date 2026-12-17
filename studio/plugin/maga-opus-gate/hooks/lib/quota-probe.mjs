@@ -15,8 +15,8 @@ let DatabaseSync = null;
 try { const req = createRequire(import.meta.url); ({ DatabaseSync } = req('node:sqlite')); } catch {}
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi', opusGateModel: 'opus', opusGateCarbonFallback: false, opusGateMinQuota5hPct: 20,
-  opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2,
+  opusGateMode: 'semi', opusGateModel: 'opus', opusGateCarbonFallback: false, opusGateMinQuota5hPct: 0,
+  opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
   fleetDelegationEnabled: true, codexPluginEnabled: true, codexExecEnabled: false,
   commandGuardMode: 'catastrophic',
@@ -198,36 +198,14 @@ export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
   const spec = resolveReviewerSpec(targetModel);
   const dispatchTool = spec.key === 'codex' ? 'codex_review' : 'swarm';
 
-  if (spec.key === 'codex') {
-    const pool5hPct = quota?.codexFiveHourPct ?? quota?.codex5hPct ?? null;
-    const poolWeeklyPct = quota?.codexWeeklyPct ?? null;
-    const codexExhausted =
-      (pool5hPct !== null && pool5hPct <= 0) || (poolWeeklyPct !== null && poolWeeklyPct <= 0);
-    const healthy = !codexExhausted, quotaBlocked = codexExhausted;
-    const reason = codexExhausted ? 'codex_quota_exhausted' : '';
-    return {
-      healthy, quotaBlocked, useFallback: false, ...(reason ? { reason } : {}), configuredModel, effectiveKind,
-      ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
-      recommendedTier: 'high', reviewerModel: spec.key, effectiveModel: spec.key,
-      recommendedModelId: spec.modelId, workerName: spec.workerName, dispatchTool, label: spec.label,
-      quotaPool: 'codex', pool5hPct, poolWeeklyPct,
-    };
-  }
-  const pool5hPct = (spec.pool === 'gemini' ? quota?.gemini5hPct : quota?.claude5hPct) ?? null;
-  const poolWeeklyPct = (spec.pool === 'gemini' ? quota?.geminiWeeklyPct : quota?.claudeWeeklyPct) ?? null;
-  const min5h = Number.isFinite(Number(prefs?.opusGateMinQuota5hPct))
-    ? Number(prefs.opusGateMinQuota5hPct)
-    : DEFAULT_PREFS.opusGateMinQuota5hPct;
-  const minWeekly = Number.isFinite(Number(prefs?.opusGateMinQuotaWeeklyPct))
-    ? Number(prefs.opusGateMinQuotaWeeklyPct)
-    : DEFAULT_PREFS.opusGateMinQuotaWeeklyPct;
-  const blocked5h = pool5hPct !== null && pool5hPct < min5h;
-  const blockedWeekly = poolWeeklyPct !== null && poolWeeklyPct < minWeekly;
-  const primaryHealthy = !blocked5h && !blockedWeekly, quotaBlocked = !primaryHealthy;
+  // Snapshots are for display only. The selected reviewer reports runtime errors.
+  const pool5hPct = spec.pool === 'codex'
+    ? quota?.codexFiveHourPct ?? quota?.codex5hPct ?? null
+    : quota?.[`${spec.pool}5hPct`] ?? null;
+  const poolWeeklyPct = quota?.[`${spec.pool}WeeklyPct`] ?? null;
 
   return {
-    healthy: primaryHealthy, quotaBlocked, useFallback: false,
-    ...(quotaBlocked ? { reason: 'quota_blocked' } : {}), configuredModel, effectiveKind,
+    healthy: true, quotaBlocked: false, useFallback: false, configuredModel, effectiveKind,
     ...(authorOverride ? { authorOverride } : {}),
     ...(codexAuthored ? { codexAuthored: true, codexAuthoredFiles } : {}),
     recommendedTier: 'high', reviewerModel: spec.key, effectiveModel: spec.key,
