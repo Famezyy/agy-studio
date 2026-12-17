@@ -143,12 +143,9 @@
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `conversationMemoryEnabled` | `true` | `boolean` |
-| `learnFromCorrectionsEnabled` | `true` | `boolean` |
-| `ruleHealthChecksEnabled` | `true` | `boolean` |
 | `fleetDelegationEnabled` | `true` | `boolean` |
 | `fastIoRulesEnabled` | `true` | `boolean` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
-| `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
 | `appearanceWallpaper` | `none` | `none` · `wp-01` · `wp-02` · `wp-03` · `wp-04` · `wp-05` · `wp-06` · `wp-07` · `wp-08` · `wp-09` · `wp-10` · `custom` |
 | `appearanceWallpaperOpacity` | `35` | `number` |
@@ -171,5 +168,5 @@
 - **用户术语 ↔ 源码内部概念对照**：
   - 桌面驾驶舱与外观工坊：`desktop/*`、`studio/styles/*`、单一 `MagaKernel` 根观察者及 `~/.gemini/antigravity/anti-claude/wallpapers/`。
   - 顶栏核验与碰撞雷达：`verify-land-service.mjs`、`receipt-service.mjs`、`test-anticheat.mjs`、`inbox-git-scan.mjs`。
-  - 长会话工作记忆 v4：`lineage-anchors-v4.mjs`、`lineage-charter.mjs` 与 `maga-anchors` `anchor_record` MCP（`lineage-v4/`）。
-  - 工作区整理 v2 与经验提炼：`maintenance-service.mjs`、`maintenance-hygiene.mjs`、`learn-harvest.mjs`、`learn-pack-service.mjs`。
+  - 工作记忆与跨对话交接 v2：`core/daemon/services/{memory-rules-service,handoff-assembler}.mjs`、`maga-anchors`（`anchor` / `memory_note` / `rule_propose`）、`sessions/<cid>.md` 与 `handoff-nonces.json`。
+  - 工作区整理：`core/daemon/services/{maintenance-service,maintenance-hygiene}.mjs`。

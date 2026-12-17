@@ -8,14 +8,14 @@ import {
   resolveProjectShellLocksMode, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
 import {
-  appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, singleLine, transcriptStats,
+  appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, seedInheritedAnchorsIfNeeded, singleLine, transcriptStats,
 } from './lib/reanchor.mjs';
 import { collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
 
 export { evaluatePostCompactionReanchor, evaluateRuleWhyPinGuard, resolveAnchorPaths };
 export {
-  readCompactionGenerationCount, redactSensitiveText, renameWithWinRetry, sha1Short,
+  redactSensitiveText, renameWithWinRetry, sha1Short,
 } from './lib/anchor-paths.mjs';
 
 const allow = { decision: 'allow' };
@@ -206,6 +206,7 @@ export function evaluateHookEvent(payload, opts = {}) {
   if (event === 'PostToolUse') {
     if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
   } else if (event === 'PreInvocation') {
+    seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { step, nudge, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
     if (checkpointAdvanced) state.attachedPathRules = [];
     const injectSteps = [step, nudge].filter(Boolean);
@@ -214,9 +215,10 @@ export function evaluateHookEvent(payload, opts = {}) {
     writeAtomicJson(stateFile, state);
     if (injectSteps.length) return { injectSteps };
   } else if (event === 'Stop') {
+    const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { checkpoints } = transcriptStats(cid, payload, paths);
-    if (checkpoints > state.transcriptCheckpoints) {
-      state.transcriptCheckpoints = checkpoints;
+    if (inherited || checkpoints > state.transcriptCheckpoints) {
+      if (checkpoints > state.transcriptCheckpoints) state.transcriptCheckpoints = checkpoints;
       writeAtomicJson(stateFile, state);
     }
   }

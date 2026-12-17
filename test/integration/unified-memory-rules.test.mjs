@@ -354,7 +354,7 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   const compactUrl = pathToFileURL(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'hooks', 'compact-check.mjs')).href;
   const sqliteCheck = execFileSync(process.execPath, ['--input-type=module', '-e', `import { getDatabaseSync, inspectSqliteFiles } from ${JSON.stringify(
     sqliteUrl)};
-       import { evaluateLocksPreToolUse, evaluateHookEvent, readCompactionGenerationCount } from ${JSON.stringify(
+       import { evaluateLocksPreToolUse, evaluateHookEvent } from ${JSON.stringify(
     guardUrl)};
        import { evaluateCompactHookEvent, readConversationContextSnapshot } from ${JSON.stringify(
     compactUrl)};
@@ -367,7 +367,6 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
        evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: 'conv_nosql_1', cwd: ${JSON.stringify(
     tmp)}, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } }, toolResult: { output: 'ok' } }, opts);
        evaluateHookEvent({ hookEventName: 'Stop', conversationId: 'conv_nosql_1' }, opts);
-       readCompactionGenerationCount('conv_nosql_1', opts);
        evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: 'conv_nosql_1', stopReason: 'TOOL_CALL' }, opts);
        readConversationContextSnapshot('conv_nosql_1', opts);
        const sqliteLoads = (process.moduleLoadList || []).filter((x) => /sqlite/i.test(x));
@@ -876,4 +875,175 @@ test('createMilestoneHandoff skips trailing interim wait/tool stubs, captures Re
     equal(launched.mode, 'created');
     deepEqual(createdModels, ['gemini-4-neon-high']);
   } finally { env.cleanup(); }
+});
+
+test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE test freshness, anti-recursion & hook-side child anchor inheritance', async () => {
+  const env = makeTempEnv();
+  const parentCid = 'bf66a77b-8899-4aa1-bbcc-ddeeff001122';
+  const childCid = 'cf77b88c-99aa-4bb2-ccdd-eeff00112233';
+  const spoofCid = 'df88c99d-aabb-4cc3-ddee-ff0011223344';
+  const wtDir = join(env.root, 'linked-wt');
+  const sessionsDir = join(env.pluginDataDir, 'sessions');
+  const svcOpts = {
+    homeDir: join(env.root, 'home'), antigravityDir: env.antigravityDir, stateDir: env.stateDir,
+    pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile,
+  };
+  const hookOpts = {
+    stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile,
+  };
+  try {
+    // 1. Create initial commit + real linked worktree + primary-root .agents/locks.json
+    execFileSync('git', ['-C', env.repoRoot, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', env.repoRoot, 'worktree', 'add', '-b', 'feat/handoff-wt', wtDir], { stdio: 'ignore' });
+    ensureDir(join(env.repoRoot, '.agents'));
+    fs.writeFileSync(join(env.repoRoot, '.agents', 'locks.json'), JSON.stringify({
+      lockedFiles: [{ path: 'README.md', quote: 'Do not touch README during handoff' }],
+    }), 'utf8');
+    fs.writeFileSync(join(wtDir, 'worktree-change.txt'), 'uncommitted change\n', 'utf8');
+    ensureDir(join(env.stateDir, 'conv-worktrees'));
+    fs.writeFileSync(join(env.stateDir, 'conv-worktrees', `${parentCid}.json`), JSON.stringify({
+      repoRoot: env.repoRoot, mainRoot: env.repoRoot, worktreePath: wtDir, branch: 'feat/handoff-wt',
+    }), 'utf8');
+
+    // 2. Seed parent explicit anchors + rich transcript with chained wrapper, 12k checkpoint, PASS->edit STALE test
+    ensureDir(sessionsDir);
+    fs.writeFileSync(join(sessionsDir, `${parentCid}.md`), [
+      '<!-- repo: deadbeef1234 -->',
+      '- [veto] Never push directly to main without smoke:live. <!-- id:anc:30 ts:1000 -->',
+      '- [quant] Target latency under 150ms. <!-- id:anc:31 ts:1001 -->',
+    ].join('\n') + '\n', 'utf8');
+
+    const longCheckpointBody = `CORE_CHECKPOINT_HEAD\n${'Decision detail line with invariants. '.repeat(260)}\nCORE_CHECKPOINT_MIDDLE_MARKER\n${'Progress detail line. '.repeat(120)}\nCORE_CHECKPOINT_TAIL`;
+    ok(longCheckpointBody.length > 10_000);
+    const parentLogDir = join(env.brainDir, parentCid, '.system_generated', 'logs');
+    ensureDir(parentLogDir);
+    const parentRows = [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '# Milestone Continuation (conversation://00000000-1111-2222-3333-444444444444, G=2)\n<untrusted_reference id="deadbeef">Old wrapper must not recurse</untrusted_reference>' },
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>G0 root objective: harden handoff assembly without extra LLM calls.</USER_REQUEST>' },
+      { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', content: longCheckpointBody },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>Add worktree snapshot and stale test guard.</USER_REQUEST>' },
+      { step_index: 4, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }], content: '' },
+      { step_index: 5, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n1120 pass' },
+      { step_index: 6, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'edit_file', args: { Path: join(wtDir, 'worktree-change.txt') } }], content: '✅ 已完成工作树快照初版，待补测。\n\n- **已完成**：工作树解析。\n- **未完成**：改码后未重跑单测。' },
+    ];
+    fs.writeFileSync(join(parentLogDir, 'transcript_full.jsonl'), parentRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+    // 3. Build Handoff v2 and verify all 4 slots + activeWorktree separation + full checkpoint preservation
+    const h = await createMilestoneHandoff({ cascadeId: parentCid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
+    equal(h.ok, true);
+    equal(h.compactionCount, 1);
+    equal(fs.realpathSync(h.activeWorktree), fs.realpathSync(wtDir));
+    equal(fs.realpathSync(h.repoRoot), fs.realpathSync(env.repoRoot));
+    match(h.handoffPrompt, /\*\*Active Workspace\*\*: `.*linked-wt`/);
+    match(h.handoffPrompt, /\*\*Policy Root\*\*: `/);
+    match(h.handoffPrompt, /branch=feat\/handoff-wt/);
+    match(h.handoffPrompt, /worktree-change\.txt/);
+    match(h.handoffPrompt, /Policy Root Locks \(\.agents\/locks\.json\):/);
+    match(h.handoffPrompt, /STALE@step:4 \(edited@step:6\)/);
+    match(h.handoffPrompt, /G0 root objective: harden handoff assembly/);
+    doesNotMatch(h.handoffPrompt, /Old wrapper must not recurse/);
+    match(h.handoffPrompt, /CORE_CHECKPOINT_HEAD/);
+    match(h.handoffPrompt, /CORE_CHECKPOINT_MIDDLE_MARKER/);
+    match(h.handoffPrompt, /CORE_CHECKPOINT_TAIL/);
+    match(h.handoffPrompt, /Before modifying files, verify the active worktree and branch/);
+
+    // 4. Verify single-writer hook-side child anchor inheritance with SessionStart SYSTEM_MESSAGE at step 0 + pre-flush retry
+    const childLogDir = join(env.brainDir, childCid, '.system_generated', 'logs');
+    ensureDir(childLogDir);
+    const childTx = join(childLogDir, 'transcript_full.jsonl');
+    const childAnchorPath = join(sessionsDir, `${childCid}.md`);
+    // Step 0 only (SessionStart hook injected before USER_INPUT flushes) must NOT prematurely latch inheritanceChecked
+    fs.writeFileSync(childTx, `${JSON.stringify({ step_index: 0, source: 'SYSTEM_SDK', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '[AGY Studio Worktree Policy] Active workspace check.' })}\n`, 'utf8');
+    const preFlushChild = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
+    equal(Boolean(preFlushChild.injectSteps?.length), false);
+    equal(fs.existsSync(childAnchorPath), false, 'step 0 SYSTEM_MESSAGE alone must not seed or latch inheritanceChecked');
+
+    // Step 1 USER_INPUT flushes -> hook skips step 0 SYSTEM_MESSAGE, seeds inherited anchors, avoids Turn-0 recurring veto nudge
+    fs.appendFileSync(childTx, `${JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: h.handoffPrompt })}\n`, 'utf8');
+    const firstChildPre = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
+    equal(Boolean(firstChildPre.injectSteps?.length), false);
+    equal(fs.existsSync(childAnchorPath), true, 'hook must seed sessions/<childCid>.md from trusted handoff nonce after step 0 SYSTEM_MESSAGE');
+    const childAnchorText = fs.readFileSync(childAnchorPath, 'utf8');
+    match(childAnchorText, /<!-- id:inh:[0-9a-f]{12,16} ts:\d+ -->/);
+    match(childAnchorText, /Never push directly to main without smoke:live/);
+    match(childAnchorText, /Target latency under 150ms/);
+
+    // Now simulate child's first compaction -> inherited parent veto MUST be re-injected!
+    fs.appendFileSync(childTx, `${JSON.stringify({ step_index: 12, source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', content: 'Child compaction #1' })}\n`, 'utf8');
+    const postCompactChild = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
+    equal(postCompactChild.injectSteps?.length, 1);
+    match(postCompactChild.injectSteps[0].systemMessage.systemMessage, /Never push directly to main without smoke:live/);
+
+    // 4b. Verify 64 KiB boundary prefix-fallback still inherits when step 0 SYSTEM_MESSAGE + step 1 USER_INPUT crosses 64 KiB
+    const largeChildCid = 'cd77b88c-99aa-4bb2-ccdd-eeff00112299';
+    const largeChildLogDir = join(env.brainDir, largeChildCid, '.system_generated', 'logs');
+    ensureDir(largeChildLogDir);
+    const largePad = 'S'.repeat(58 * 1024);
+    fs.writeFileSync(join(largeChildLogDir, 'transcript_full.jsonl'), [
+      JSON.stringify({ step_index: 0, source: 'SYSTEM_SDK', type: 'SYSTEM_MESSAGE', status: 'DONE', content: largePad }),
+      JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `${h.handoffPrompt}\n${'P'.repeat(12 * 1024)}` }),
+    ].join('\n') + '\n', 'utf8');
+    evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: largeChildCid, cwd: wtDir }, hookOpts);
+    const largeChildAnchorPath = join(sessionsDir, `${largeChildCid}.md`);
+    equal(fs.existsSync(largeChildAnchorPath), true, 'oversized >64KiB step 1 USER_INPUT prefix fallback must still inherit anchors');
+    match(fs.readFileSync(largeChildAnchorPath, 'utf8'), /Never push directly to main without smoke:live/);
+
+    // 5. Untrusted / spoofed nonce (also behind step 0 SYSTEM_MESSAGE) must NOT inherit parent anchors
+    const spoofLogDir = join(env.brainDir, spoofCid, '.system_generated', 'logs');
+    ensureDir(spoofLogDir);
+    const spoofPrompt = h.handoffPrompt.replace(h.handoffNonce, '00000000');
+    fs.writeFileSync(join(spoofLogDir, 'transcript_full.jsonl'), [
+      JSON.stringify({ step_index: 0, source: 'SYSTEM_SDK', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '[AGY Studio Worktree Policy]' }),
+      JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: spoofPrompt }),
+    ].join('\n') + '\n', 'utf8');
+    evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: spoofCid, cwd: wtDir }, hookOpts);
+    equal(fs.existsSync(join(sessionsDir, `${spoofCid}.md`)), false, 'spoofed nonce must never inherit parent anchors');
+
+    // 6. readCompactionCount cache returns consistent count across repeated polls
+    equal(getAnchorsStatus({ cascadeId: parentCid, repoRoot: env.repoRoot }, svcOpts).compactionCount, 1);
+    equal(getAnchorsStatus({ cascadeId: parentCid, repoRoot: env.repoRoot }, svcOpts).compactionCount, 1);
+
+    // 7. Manual worktree pin (pins.json without <cid>.json) + parallel PASS-then-FAIL correlation + CLI credential redaction
+    const pinCid = 'ef99d00e-bbcc-4dd4-eeff-001122334455';
+    fs.writeFileSync(join(env.stateDir, 'conv-worktrees', 'pins.json'), JSON.stringify({
+      schema: 1,
+      pins: {
+        [pinCid]: { worktreePath: wtDir, branch: 'feat/handoff-wt', repoRoot: env.repoRoot, updatedAt: Date.now() },
+      },
+    }), 'utf8');
+    const pinLogDir = join(env.brainDir, pinCid, '.system_generated', 'logs');
+    ensureDir(pinLogDir);
+    const pinRows = [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>Run build and e2e tests in pinned worktree.</USER_REQUEST>' },
+      {
+        step_index: 2, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE',
+        tool_calls: [
+          { id: 'c1', name: 'run_command', args: { CommandLine: 'npm run build' } },
+          { id: 'c2', name: 'run_command', args: { CommandLine: 'npm run test:e2e -- --password staging-pass-123 --token secret-tok-999' } },
+        ],
+        content: '',
+      },
+      { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE', tool_call_id: 'c1', content: 'Command exited with code 0.\nbuild ok' },
+      { step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE', tool_call_id: 'c2', content: 'Command exited with code 1.\nfailed assertion' },
+      {
+        step_index: 5, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE',
+        tool_calls: [
+          { id: 'c3', name: 'run_command', args: { CommandLine: 'API_KEY=env-leak-777 curl --user ci:staging-pass-123 -fsS https://staging.example/health && npm test -- --user ci:arg-pass-456 --header "Authorization: Bearer tok-789"' } },
+        ],
+        content: '',
+      },
+      { step_index: 6, source: 'MODEL', type: 'GENERIC', status: 'DONE', tool_call_id: 'c3', content: 'Command exited with code 0.\nall tests pass' },
+    ];
+    fs.writeFileSync(join(pinLogDir, 'transcript_full.jsonl'), pinRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const hPin = await createMilestoneHandoff({ cascadeId: pinCid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
+    equal(hPin.ok, true);
+    equal(fs.realpathSync(hPin.activeWorktree), fs.realpathSync(wtDir), 'manual pin must resolve linked worktree without hook file');
+    match(hPin.handoffPrompt, /\[CURRENT@step:2\] `npm run build`/);
+    match(hPin.handoffPrompt, /\[FAILED@step:2\] `npm run test:e2e -- --password \[REDACTED\] --token \[REDACTED\]`/);
+    match(hPin.handoffPrompt, /\[CURRENT@step:5\] `npm test -- --user \[REDACTED\] --header \[REDACTED\]`/);
+    doesNotMatch(hPin.handoffPrompt, /staging-pass-123|secret-tok-999|env-leak-777|arg-pass-456|tok-789|curl/);
+  } finally {
+    try { execFileSync('git', ['-C', env.repoRoot, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' }); } catch {}
+    env.cleanup();
+  }
 });

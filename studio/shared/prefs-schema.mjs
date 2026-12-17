@@ -150,13 +150,10 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Compaction Handoff, Unified Memory/Rules Tree & Deterministic Locks
   anchorsMode: 'semi',
   conversationMemoryEnabled: true,
-  learnFromCorrectionsEnabled: true,
-  ruleHealthChecksEnabled: true,
   // Fleet Delegation & Verify/Land Signal
   fleetDelegationEnabled: true,
   fastIoRulesEnabled: true,
   fleetVerifyMode: 'semi',
-  maintenanceDigestEnabled: true,
   // Appearance & Motion
   motionLevel: 'full',
   appearanceWallpaper: 'none',
@@ -504,12 +501,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactTriggers,
     anchorsMode,
     conversationMemoryEnabled: boolOr('conversationMemoryEnabled', def.conversationMemoryEnabled !== false),
-    learnFromCorrectionsEnabled: boolOr('learnFromCorrectionsEnabled', def.learnFromCorrectionsEnabled !== false),
-    ruleHealthChecksEnabled: boolOr('ruleHealthChecksEnabled', def.ruleHealthChecksEnabled !== false),
     fleetDelegationEnabled: boolOr('fleetDelegationEnabled', def.fleetDelegationEnabled !== false),
     fastIoRulesEnabled: boolOr('fastIoRulesEnabled', def.fastIoRulesEnabled !== false),
     fleetVerifyMode,
-    maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),
     appearanceWallpaper: enumOr('appearanceWallpaper', def.appearanceWallpaper ?? 'none'),
     appearanceWallpaperOpacity: clampOptInt(src.appearanceWallpaperOpacity, 0, 100, def.appearanceWallpaperOpacity ?? 35),

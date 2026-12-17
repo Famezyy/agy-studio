@@ -250,12 +250,14 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     for (const pattern of [/\[MAGA Review Gate · risk\]/, /claude-opus-5-5-high/, /review-opus/]) match(auto1.reason, pattern);
     deepEqual(evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: { changedFiles: 4,
       changedLines: 180, gitHighRisk: ['desktop/core/auth.mjs'], diffHash: 'hash_auto_2' } })), {});
-    ensureDir(join(dirs.stateDir, 'lineage-v4'));
-    writeJson(join(dirs.stateDir, 'lineage-v4', `${cid}.json`), { schema: 4, cid, rootCid: cid, phase: 'DISCUSS_PENDING', revision: 2 });
+    const planFile = join(dirs.root, 'brain', cid, 'implementation_plan.md');
+    ensureDir(join(dirs.root, 'brain', cid));
+    fs.writeFileSync(planFile, '# Implementation Plan\nStep 1: harden auth.\n');
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'write_file', args: { Path: planFile } } }, hookOpts());
     const auto2 = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: { changedFiles: 4,
       changedLines: 180, gitHighRisk: ['desktop/core/auth.mjs'], diffHash: 'hash_auto_2b' } }));
     equal(auto2.decision, 'continue');
-    for (const pattern of [/\[MAGA Review Gate · plan\]/, /DISCUSS_PENDING/]) match(auto2.reason, pattern);
+    for (const pattern of [/\[MAGA Review Gate · plan\]/, /implementation_plan\.md/]) match(auto2.reason, pattern);
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: join(REPO,
       'desktop/core/security.mjs') } } }, hookOpts());
     const auto3 = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: { changedFiles: 5,
@@ -959,37 +961,25 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
   } finally { fs.rmSync(tempRepo, { recursive: true, force: true }); dirs.cleanup(); }
 });
 
-test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 charter fields & PreToolUse malformed JSON fail-open', async () => {
+test('gate-check ignores retired lineage stores, detects plan DISCUSS_PENDING, builds boost handoff brief & fails open on malformed JSON', async () => {
   const dirs = gateDirs('og-shadow-e2e-');
   try {
-    const hop0 = 'conv_hop0_root', hop1 = 'conv_hop1_mid', hop2 = 'conv_hop2_tip', hookOpts = gateOptions(dirs, 996_000);
+    const hop0 = 'conv_hop0_root', hop2 = 'conv_hop2_tip', hookOpts = gateOptions(dirs, 996_000);
     writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' }); writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } }, 996_000);
-    ensureDir(join(dirs.stateDir, 'lineage-v4')); ensureDir(dirs.proposalsDir);
-    writeJson(join(dirs.stateDir, 'handoff-lineage.json'), { schema: 1, byFrom: { [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000, nonce: 'aaaa1111',
-      compactionCount: 0 }], [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000, nonce: 'bbbb2222', compactionCount: 1 }] }, byTo: { [hop1]: { fromCid: hop0,
-      fromTitle: 'Root', ts: 1000, nonce: 'aaaa1111' }, [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000, nonce: 'bbbb2222' } } });
-    writeJson(join(dirs.stateDir, 'lineage-v4', `${hop0}.json`), { schema: 4, cid: hop0, rootCid: hop0, phase: 'DISCUSS_PENDING', revision: 4,
-      userGoalOverride: 'Keep multi-hop lineage charter aligned across handoffs', v4Items: [{ id: 'v4:user_veto:1', kind: 'user_veto',
-      statement: 'Never skip hermetic worktree tests' }, { id: 'v4:user_veto:2', kind: 'user_veto', statement: 'Preserve zero-CoT privacy' }] });
-    const stopRes = evaluateHookEvent({ hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' }, hookOpts());
-    equal(stopRes.decision, 'continue'); match(stopRes.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
-    const cidV4Preview = 'conv_v4_preview_discuss';
-    writeJson(join(dirs.stateDir, 'lineage-v4', `${cidV4Preview}--wt1234.json`), { schema: 4, cid: cidV4Preview, rootCid: cidV4Preview, revision: 1,
-      cachedStatusPreview: { summary: { phase: 'DISCUSS_PENDING' } } });
-    const stopPreview = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidV4Preview, terminationReason: 'NO_TOOL_CALL' }, hookOpts());
-    equal(stopPreview.decision, 'continue'); match(stopPreview.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
-    const cidLegacyIgnored = 'conv_legacy_ignored_dp'; ensureDir(join(dirs.stateDir, 'lineage-charter'));
-    writeJson(join(dirs.stateDir, 'lineage-charter', `${cidLegacyIgnored}.json`), { schema: 1, rootCid: cidLegacyIgnored, phase: 'DISCUSS_PENDING', revision: 3 });
-    deepEqual(evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidLegacyIgnored, terminationReason: 'NO_TOOL_CALL' }, hookOpts()), {});
-    const cidEdgeRoot = 'conv_edge_root_nodoc', cidEdgeDiscuss = 'conv_edge_discuss_dp';
-    writeJson(join(dirs.stateDir, 'handoff-lineage.json'), { schema: 1, byFrom: { [cidEdgeRoot]: [{ toCid: cidEdgeDiscuss, ts: 3000, phase: 'DISCUSS_PENDING' }] },
-      byTo: { [cidEdgeDiscuss]: { fromCid: cidEdgeRoot, ts: 3000, phase: 'DISCUSS_PENDING' } } });
-    const stopEdge = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidEdgeDiscuss, terminationReason: 'NO_TOOL_CALL' }, hookOpts());
-    equal(stopEdge.decision, 'continue'); match(stopEdge.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
-    const cycleA = 'conv_cycle_a', cycleB = 'conv_cycle_b';
-    writeJson(join(dirs.stateDir, 'handoff-lineage.json'), { schema: 1, byFrom: { [cycleA]: [{ toCid: cycleB, ts: 1 }], [cycleB]: [{ toCid: cycleA, ts: 2 }] },
-      byTo: { [cycleA]: { fromCid: cycleB, ts: 2 }, [cycleB]: { fromCid: cycleA, ts: 1 } } });
-    deepEqual(evaluateHookEvent({ hookEventName: 'Stop', conversationId: cycleA, terminationReason: 'NO_TOOL_CALL' }, hookOpts()), {});
+    ensureDir(dirs.proposalsDir);
+    // Retired handoff-lineage.json / lineage-v4 / lineage-charter stores must be ignored
+    ensureDir(join(dirs.stateDir, 'lineage-v4'));
+    writeJson(join(dirs.stateDir, 'lineage-v4', `${hop0}.json`), { schema: 4, cid: hop0, rootCid: hop0, phase: 'DISCUSS_PENDING', revision: 4 });
+    deepEqual(evaluateHookEvent({ hookEventName: 'Stop', conversationId: hop0, terminationReason: 'NO_TOOL_CALL' }, hookOpts()), {});
+    // Active plan artifact marked DISCUSS_PENDING triggers the plan review gate after initial plan update dispatch
+    const activePlan = join(dirs.root, 'brain', hop2, 'implementation_plan.md');
+    ensureDir(join(dirs.root, 'brain', hop2));
+    fs.writeFileSync(activePlan, '# Plan\nDISCUSS_PENDING: confirm auth boundary\n');
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: hop2, cwd: REPO, toolCall: { name: 'write_file', args: { Path: activePlan } } }, hookOpts());
+    const firstPlanStop = evaluateHookEvent({ hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' }, hookOpts());
+    equal(firstPlanStop.decision, 'continue'); match(firstPlanStop.reason || '', /\[MAGA Review Gate · plan\].*implementation_plan\.md/);
+    const discussStop = evaluateHookEvent({ hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' }, hookOpts());
+    equal(discussStop.decision, 'continue'); match(discussStop.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
     const anchorsDataDir = join(dirs.root, 'anchors-plugin-data'); ensureDir(join(anchorsDataDir, 'sessions'));
     fs.writeFileSync(join(anchorsDataDir, 'sessions', `${hop2}.md`),
       '<!-- repo: none -->\n- [veto] Never skip hermetic worktree tests\n- [veto] Preserve zero-CoT privacy\n');

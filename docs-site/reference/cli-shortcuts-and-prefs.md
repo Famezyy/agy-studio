@@ -143,12 +143,9 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `conversationMemoryEnabled` | `true` | `boolean` |
-| `learnFromCorrectionsEnabled` | `true` | `boolean` |
-| `ruleHealthChecksEnabled` | `true` | `boolean` |
 | `fleetDelegationEnabled` | `true` | `boolean` |
 | `fastIoRulesEnabled` | `true` | `boolean` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
-| `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
 | `appearanceWallpaper` | `none` | `none` · `wp-01` · `wp-02` · `wp-03` · `wp-04` · `wp-05` · `wp-06` · `wp-07` · `wp-08` · `wp-09` · `wp-10` · `custom` |
 | `appearanceWallpaperOpacity` | `35` | `number` |
@@ -171,5 +168,5 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 - **Internal Architecture Terms**:
   - *Desktop Cockpit & Appearance Studio*: `desktop/*`, `studio/styles/*`, `MagaKernel` single root observer, `~/.gemini/antigravity/anti-claude/wallpapers/`.
   - *Verify & Land / Collision Radar*: `verify-land-service.mjs`, `receipt-service.mjs`, `test-anticheat.mjs`, `inbox-git-scan.mjs`.
-  - *Lineage Working Memory v4*: `lineage-anchors-v4.mjs`, `lineage-charter.mjs`, `maga-anchors` `anchor_record` MCP (`lineage-v4/`).
-  - *Workspace Hygiene v2 & Rule Distillation*: `maintenance-service.mjs`, `maintenance-hygiene.mjs`, `learn-harvest.mjs`, `learn-pack-service.mjs`.
+  - *Working Memory & Milestone Handoff v2*: `core/daemon/services/{memory-rules-service,handoff-assembler}.mjs`, `maga-anchors` (`anchor` / `memory_note` / `rule_propose`), `sessions/<cid>.md`, `handoff-nonces.json`.
+  - *Workspace Hygiene*: `core/daemon/services/{maintenance-service,maintenance-hygiene}.mjs`.

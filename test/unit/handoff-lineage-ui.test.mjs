@@ -96,6 +96,7 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
     const renamed = [];
     const notices = [];
     const rpcCalls = [];
+    const launchedArgs = [];
     let statusOverride = {
       ok: true,
       compactionCount: 0,
@@ -144,8 +145,9 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
         convStore[cid].customTitle = title;
         return true;
       },
-      launchMilestoneHandoffChat: async () => {
+      launchMilestoneHandoffChat: async (args) => {
         convStore['conv-new-2'] = { exists: true, archived: false, title: '', customTitle: '', storeReady: true };
+        launchedArgs.push(args);
         return { ok: true, status: 'created', newConversationId: 'conv-new-2' };
       },
       showProjectsFloatingNotice: (msg) => notices.push(msg),
@@ -197,6 +199,7 @@ test('JSDOM lifecycle: manual-only anchors-pill keeps Autonomy Pill quiet at G>=
       assert.deepEqual(archived, [{ cid: 'conv-old-1', flag: true }]);
       assert.equal(renamed.some((r) => r.cid === 'conv-new-2' && r.title === '认证重构任务 · 续'), true);
       assert.ok(notices.length >= 1);
+      assert.equal(launchedArgs[0]?.matchToken, 'nonce-abc', 'renderer launch receives handoffNonce as matchToken');
       assert.deepEqual(opened, []);
 
       autonomyRt.sync();

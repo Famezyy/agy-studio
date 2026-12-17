@@ -16,7 +16,7 @@ Antigravity prompt caches expire quickly after idle pauses, forcing a full conte
 
 - **Runs when safe**: normal turn-end pauses above your context threshold, long-running daemon processes (`isDaemon: true`), and unconditional long timers or cron waits (`>= autoCompactMinWaitSec`, default `300s`, automatically skipping if a scheduled cron is due within `360s`).
 - **Skips when busy (fail-closed)**: active foreground shell commands, running subagents or workflows, pending tool/plan/question approvals, short or conditional timers, and child subagent threads.
-- **Absolute Token Cap (`autoCompactHighWaterTokens`)**: For `512k` / `1M` context windows where a percentage threshold fires too late, set an explicit token cap (`120k–800k`; automatically set to `300k` under the `Fleet` preset when unset). When enabled, `maga-anchors` nudges you to save key decisions at `85%` of your cap so they carry past compaction.
+- **Absolute Token Cap (`autoCompactHighWaterTokens`)**: For `512k` / `1M` context windows where a percentage threshold fires too late, set an explicit token cap (`120k–800k`; automatically set to `300k` under the `Fleet` preset when unset). When context reaches the cap mid-loop, a one-shot quiet-boundary nudge lets the turn settle cleanly so native `/compact` runs while the prompt cache is still hot.
 - **Automatic watermark rollback**: If no new compaction checkpoint appears within 60 seconds, the request rolls back automatically without skewing cooldowns.
 
 ---

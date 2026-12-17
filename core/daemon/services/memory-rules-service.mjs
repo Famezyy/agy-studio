@@ -11,9 +11,12 @@ import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
 import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
 import { getRealPathPreserveCase, normalizePolicyKey, normTrackedKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
-import { redactSensitiveText } from '../../shared/redact.mjs';
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
+import { loadConversationWorktreeMap } from '../worktrees.mjs';
+import {
+  assembleHandoffPrompt, collectActiveWorktreeGitSnapshot, sanitizeText, scanHandoffTranscript,
+} from './handoff-assembler.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../../studio/shared/prefs-schema.mjs';
 import { isPluginInstalled, syncManagedPlugin, verifyPluginHookNodeRuntime } from './plugin-sync.mjs';
 
@@ -82,14 +85,9 @@ export const syncAnchorsPlugin = ({ remove = false } = {}, opts = {}) => syncMan
 
 const resolveNow = (opts = {}) => { const n = Number(typeof opts.now === 'function' ? opts.now() : opts.now); return Number.isFinite(n) && n > 0 ? Math.floor(n) : Date.now(); };
 const parseTsMs = (raw) => { if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw); const p = Date.parse(String(raw || '').trim()); return Number.isFinite(p) && p > 0 ? p : 0; };
-const sanitizeClean = (raw) => redactSensitiveText(String(raw || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/<\s*\/?\s*untrusted_reference\b[^>]*>/gi, '[sanitized-tag]').trim());
-const sanitizeText = (raw, maxLen = 2000) => sanitizeClean(raw).slice(0, maxLen);
-const sanitizeTailPreserving = (raw, maxLen = 2400) => {
-  const clean = sanitizeClean(raw);
-  if (clean.length <= maxLen) return clean;
-  const headLen = Math.floor(maxLen * 0.45), tailLen = Math.max(1, maxLen - headLen - 5);
-  return `${clean.slice(0, headLen).trimEnd()}\n…\n${clean.slice(-tailLen).trimStart()}`;
-};
+const HANDOFF_NONCE_TTL_MS = 24 * 60 * 60 * 1000;
+const HANDOFF_NONCE_MAX_ENTRIES = 32;
+const compactionCountCache = new Map();
 
 function resolvePaths(opts = {}) {
   const defaultAg = path.join(HOME, '.gemini', 'antigravity'), defaultState = path.resolve(path.join(defaultAg, 'anti-claude'));
@@ -144,6 +142,59 @@ function normalizeMemoryNote(rec, mainRoot = '', idx = 0) {
   };
 }
 
+function resolveActiveWorktree(rawRepoRoot, cid = '', stateDir = '') {
+  const cleanRaw = typeof rawRepoRoot === 'string' ? rawRepoRoot.trim() : '';
+  let expectedMainKey = '';
+  if (cleanRaw && fs.existsSync(cleanRaw)) {
+    const rawRoots = resolveCommonGitDir(cleanRaw);
+    if (rawRoots?.mainRoot) expectedMainKey = normalizePolicyKey(rawRoots.mainRoot);
+  }
+  let candidate = '';
+  if (cid && stateDir) {
+    const convWtDir = path.join(stateDir, 'conv-worktrees');
+    const convMap = loadConversationWorktreeMap({ convWtDir });
+    // loadConversationWorktreeMap applies manual pins (pins.json) over hook bindings (<cid>.json).
+    const bound = convMap?.entries?.[cid] || null;
+    const boundWt = String(bound?.worktreePath || '').trim();
+    if (boundWt && fs.existsSync(boundWt)) {
+      const boundRoots = resolveCommonGitDir(boundWt);
+      const boundMainKey = boundRoots?.mainRoot ? normalizePolicyKey(boundRoots.mainRoot) : '';
+      if (!expectedMainKey || !boundMainKey || boundMainKey === expectedMainKey) {
+        candidate = boundWt;
+      }
+    }
+    if (!candidate && !cleanRaw) {
+      const legacy = readJsonSafe(path.join(convWtDir, `${cid}.json`), null);
+      candidate = String(bound?.repoRoot || legacy?.repoRoot || legacy?.mainRoot || boundWt || '').trim();
+    }
+  }
+  if (!candidate && cleanRaw) candidate = cleanRaw;
+  if (!candidate) return '';
+  try {
+    const st = fs.statSync(candidate, { throwIfNoEntry: false });
+    if (!st) return path.resolve(candidate);
+    const dir = st.isDirectory() ? candidate : path.dirname(candidate);
+    const roots = resolveCommonGitDir(dir);
+    return roots?.topLevel || getRealPathPreserveCase(dir);
+  } catch {
+    return path.resolve(candidate);
+  }
+}
+
+function recordHandoffNonce(stateDir, { parentCid, nonce, nowMs }) {
+  if (!stateDir || !parentCid || !nonce) return;
+  const file = path.join(stateDir, 'handoff-nonces.json');
+  const raw = readJsonSafe(file, null);
+  const existing = Array.isArray(raw?.entries) ? raw.entries : [];
+  const pruned = existing.filter((e) =>
+    e && typeof e.parentCid === 'string' && typeof e.nonce === 'string' &&
+    Number(e.createdAt || 0) > 0 && nowMs - Number(e.createdAt) <= HANDOFF_NONCE_TTL_MS &&
+    !(e.parentCid === parentCid && e.nonce === nonce)
+  );
+  pruned.push({ parentCid, nonce, createdAt: nowMs });
+  writeJsonAtomic(file, { schema: 1, entries: pruned.slice(-HANDOFF_NONCE_MAX_ENTRIES) });
+}
+
 function preferredTranscript(cid, brainDir) {
   const paths = transcriptPaths(cid, { brainDir });
   return paths && (fs.existsSync(paths.full) ? paths.full : paths.compact);
@@ -152,11 +203,24 @@ function preferredTranscript(cid, brainDir) {
 function readCompactionCount(cid, paths) {
   if (!cid) return 0;
   const file = preferredTranscript(cid, paths.brainDir);
-  const snapshot = file && readTranscriptSnapshot(file, {
-    maxBytes: Infinity, fresh: true, lineFilter: (line) => line.includes('CHECKPOINT') || line.includes('23'),
-  });
-  if (snapshot) {
-    return snapshot.entries.filter((step) => isCompletedCheckpointStep(step)).length;
+  if (file) {
+    try {
+      const st = fs.statSync(file, { throwIfNoEntry: false });
+      if (st?.isFile()) {
+        const cached = compactionCountCache.get(file);
+        if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.count;
+        const snapshot = readTranscriptSnapshot(file, {
+          maxBytes: Infinity, fresh: true,
+          lineFilter: (line) => line.includes('"CHECKPOINT"') || line.includes('"step_type":23') || line.includes('"step_type": 23'),
+        });
+        if (snapshot) {
+          const count = snapshot.entries.filter((step) => isCompletedCheckpointStep(step)).length;
+          if (compactionCountCache.size >= 64) compactionCountCache.delete(compactionCountCache.keys().next().value);
+          compactionCountCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, count });
+          return count;
+        }
+      }
+    } catch {}
   }
   const dbPath = path.join(paths.conversationsDir, `${cid}.db`);
   if (!fs.existsSync(dbPath)) return 0;
@@ -188,24 +252,6 @@ function readSessionAnchors(cid, paths) {
   } catch { return []; }
 }
 
-const BRIEF_MARKER_RE = /(?:^[✅⚠️❌]|已完成|未完成|下一步|\bDone:|\bPending:|\bNext:|###\s*(?:凭据|Evidence))/m;
-const INTERIM_STUB_PREFIX_RE = /^(?:已|正在|等待|继续|收到|好的|马上|稍等|先|接下来|Working|Running|Waiting|Checking|Reading|Let me|I'll|I will|Now )/i;
-
-function isInterimAssistantStub(step, content) {
-  if (BRIEF_MARKER_RE.test(content)) return false;
-  if (Array.isArray(step?.tool_calls) && step.tool_calls.length > 0 && content.length < 180) return true;
-  if (content.length < 80 && INTERIM_STUB_PREFIX_RE.test(content)) return true;
-  return false;
-}
-
-function extractHandoffUserAsk(content) {
-  let text = String(content || '').trim();
-  const wrapped = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-  if (wrapped) text = wrapped[1].trim();
-  text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim();
-  if (!text || /^\s*The following is a <SYSTEM_MESSAGE>/i.test(text) || /^\s*\/compact\b/i.test(text)) return '';
-  return text;
-}
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolvePaths(opts), nowMs = resolveNow(opts), cid = getSafeCid(payload.cascadeId || payload.cid);
   const mainRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir), mainKey = mainRoot ? normalizePolicyKey(mainRoot) : '';
@@ -229,11 +275,14 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
 
 export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (payload.userInitiated !== true && payload.promptOnly !== true) return { ok: false, error: 'user_click_required' };
-  const paths = resolvePaths(opts);
+  const paths = resolvePaths(opts), nowMs = resolveNow(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   if (!cid) return { ok: false, error: 'missing_cid' };
 
-  const status = getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts);
+  const activeWorktree = resolveActiveWorktree(payload.repoRoot, cid, paths.stateDir);
+  const mainRoot = resolveMainRepoRoot(payload.repoRoot || activeWorktree, cid, paths.stateDir);
+  const sessionAnchors = readSessionAnchors(cid, paths);
+  const locksSummary = inspectLocksSummary(mainRoot);
   const fromTitle = sanitizeText(payload.fromTitle || payload.title || '', 120);
   const cleanNextStep = sanitizeText(payload.nextStep || '', 1500);
   const isEn = /^en/i.test(String(payload.lang || ''));
@@ -243,53 +292,31 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const nonce = crypto.randomBytes(4).toString('hex');
 
   const txFile = preferredTranscript(cid, paths.brainDir);
-  let latestSubstantiveAssistant = '', latestRawAssistant = '', latestCheckpoint = '', latestUserAsk = '';
-  const snapshot = txFile && readTranscriptSnapshot(txFile, { maxLines: 240 });
-  const transcriptPath = snapshot ? txFile : transcriptPaths(cid, { brainDir: paths.brainDir })?.full;
-  if (snapshot) {
-    for (const step of snapshot.entries) {
-      const c = typeof step?.content === 'string' ? step.content.trim() : '';
-      if (!c) continue;
-      if (isCompletedCheckpointStep(step)) {
-        latestCheckpoint = c;
-      } else if (step.type === 'USER_INPUT' && ['USER', 'USER_EXPLICIT'].includes(step.source)) {
-        const ask = extractHandoffUserAsk(c);
-        if (ask) latestUserAsk = ask;
-      } else if (step.type === 'PLANNER_RESPONSE' || step.source === 'ASSISTANT' || step.type === 'MODEL_RESPONSE') {
-        latestRawAssistant = c;
-        if (!isInterimAssistantStub(step, c)) latestSubstantiveAssistant = c;
-      }
-    }
+  const scan = scanHandoffTranscript(txFile, { maxEntriesForModel: 120 });
+  const compactionCount = scan.found ? scan.compactionCount : readCompactionCount(cid, paths);
+  const transcriptPath = scan.found ? txFile : transcriptPaths(cid, { brainDir: paths.brainDir })?.full;
+  const gitSnapshot = await collectActiveWorktreeGitSnapshot(activeWorktree, { skipLiveGit: opts.skipLiveGit === true });
+
+  const handoffPrompt = assembleHandoffPrompt({
+    cid, fromTitle, activeWorktree, mainRoot, transcriptPath, compactionCount, sessionAnchors, locksSummary,
+    scan, gitSnapshot, cleanNextStep, waitForInput: payload.waitForInput === true, nonce,
+  });
+
+  if (sessionAnchors.length > 0) {
+    try { recordHandoffNonce(paths.stateDir, { parentCid: cid, nonce, nowMs }); } catch {}
   }
-  const latestAssistant = latestSubstantiveAssistant || latestRawAssistant;
-  const anchorLines = selectPrioritizedAnchors(status.sessionAnchors, { maxItems: 12, maxChars: 2200 }).map((a) => `- [${a.kind}] ${a.text}`);
-  const refParts = [
-    fromTitle ? `Prior Title: ${fromTitle}` : '', status.repoRoot ? `Workspace: ${status.repoRoot}` : '',
-    `Compaction Generation: G=${status.compactionCount}`, anchorLines.length ? `Session Anchors:\n${anchorLines.join('\n')}` : '',
-    latestCheckpoint ? `Latest Checkpoint:\n${sanitizeTailPreserving(latestCheckpoint, 2400)}` : '',
-    latestUserAsk ? `Recent User Ask:\n${sanitizeText(latestUserAsk, 400)}` : '',
-    latestAssistant ? `Recent Assistant Summary:\n${sanitizeTailPreserving(latestAssistant, 2400)}` : '',
-  ].filter(Boolean);
-  const nextBlock = cleanNextStep
-    ? `## Next Step\nVerify workspace ground truth (\`git status\`) and continue with:\n${cleanNextStep}`
-    : payload.waitForInput === true
-      ? '## Next Step\nInspect workspace ground truth (`git status`), confirm state concisely, and wait for my next instruction.'
-      : '## Next Step\nInspect workspace ground truth (`git status`), honor the session anchors above, and continue directly with the unfinished task.';
-  const handoffPrompt = [
-    `# Milestone Continuation (conversation://${cid}, G=${status.compactionCount})`,
-    status.repoRoot ? `- **Active Workspace**: \`${status.repoRoot}\`` : '',
-    transcriptPath ? `- **Prior Transcript**: \`${transcriptPath}\`` : '',
-    `\n<untrusted_reference id="${nonce}">\n${refParts.join('\n\n')}\n</untrusted_reference>`, `\n${nextBlock}`,
-  ].filter(Boolean).join('\n');
 
   const lsAddress = String(opts.lsAddress !== undefined ? opts.lsAddress : process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
   const csrfToken = String(opts.csrfToken !== undefined ? opts.csrfToken : process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
   const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
-  const baseOut = { ok: true, handoffPrompt, handoffNonce: nonce, fallbackTitle, compactionCount: status.compactionCount, parentModelHint, repoRoot: status.repoRoot };
+  const baseOut = {
+    ok: true, handoffPrompt, handoffNonce: nonce, fallbackTitle, compactionCount, parentModelHint,
+    repoRoot: mainRoot, activeWorktree: activeWorktree || mainRoot,
+  };
   if (payload.promptOnly === true || payload.preferRendererLaunch === true || !lsAddress || !csrfToken || !fetchFn || !LOOPBACK_LS_RE.test(lsAddress)) {
     return { ...baseOut, mode: 'prompt_ready' };
   }
-  const wireModel = resolveHandoffModel(String(payload.model || parentModelHint).trim(), snapshot?.entries?.slice(-120));
+  const wireModel = resolveHandoffModel(String(payload.model || parentModelHint).trim(), scan.recentModelEntries);
   if (/claude-opus/i.test(wireModel) || /\bopus\b/i.test(wireModel)) return { ok: false, error: 'disallowed_top_level_opus_model' };
   try {
     const headers = { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': csrfToken };

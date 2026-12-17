@@ -7,6 +7,11 @@ import {
 } from './anchor-paths.mjs';
 
 const priority = ANCHOR_KIND_PRIORITY;
+const HANDOFF_NONCE_TTL_MS = 24 * 60 * 60 * 1000;
+const HANDOFF_SCAN_BYTES = 64 * 1024;
+const HANDOFF_SCAN_MAX_LINES = 16;
+const HANDOFF_HEADER_RE = /#\s*Milestone Continuation\s*\(conversation:\/\/([A-Za-z0-9_-]{8,64}),\s*G=\d+\)/;
+const HANDOFF_NONCE_RE = /<untrusted_reference\s+id="([0-9a-f]{8,32})">/i;
 const sessionFile = (paths, cid) => path.join(paths.pluginDataDir, 'sessions', cid + '.md');
 export const singleLine = text => redactSensitiveText(text).replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 export const messageStep = systemMessage => ({ systemMessage: { systemMessage } });
@@ -15,6 +20,122 @@ function parseAnchors(markdown) {
   return Array.from(markdown.matchAll(/^- \[(veto|quant|dead_end)\] (.+)$/gm), ([, kind, line]) => ({
     kind, text: line.replace(/\s*<!-- id:.*? -->\s*$/, '').trim(),
   }));
+}
+
+function readTranscriptHeadLines(cid, payload, paths) {
+  const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
+  const file = [payload.transcriptPath, path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')]
+    .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
+  if (!file) return null;
+  let fd;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    fd = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(Math.min(stat.size, HANDOFF_SCAN_BYTES));
+    const size = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    const nonEmpty = buffer.toString('utf8', 0, size).split('\n').filter((line) => line.trim());
+    return { lines: nonEmpty.slice(0, HANDOFF_SCAN_MAX_LINES), truncated: stat.size > size };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function parseInitialUserInput(lines, truncated) {
+  for (const line of lines) {
+    try {
+      const row = JSON.parse(line);
+      if (row && typeof row === 'object' && row.type === 'USER_INPUT' &&
+          (!row.source || row.source === 'USER' || row.source === 'USER_EXPLICIT')) {
+        return { found: true, content: typeof row.content === 'string' ? row.content : '' };
+      }
+    } catch {
+      if (/"type"\s*:\s*"USER_INPUT"/.test(line) &&
+          (!/"source"\s*:/.test(line) || /"source"\s*:\s*"USER(?:_EXPLICIT)?"/.test(line))) {
+        const unescaped = line.replace(/\\"/g, '"').replace(/\\n/g, '\n');
+        if (truncated || (HANDOFF_HEADER_RE.test(unescaped) && HANDOFF_NONCE_RE.test(unescaped))) {
+          return { found: true, content: unescaped };
+        }
+        return { found: false, exhausted: false };
+      }
+    }
+  }
+  return { found: false, exhausted: lines.length >= HANDOFF_SCAN_MAX_LINES || truncated };
+}
+
+function isTrustedHandoffNonce(paths, parentCid, nonce, now) {
+  if (!paths?.stateDir || !parentCid || !nonce) return false;
+  const raw = readJsonSafe(path.join(paths.stateDir, 'handoff-nonces.json'), null);
+  const entries = Array.isArray(raw?.entries) ? raw.entries : [];
+  return entries.some((entry) =>
+    entry && entry.parentCid === parentCid && entry.nonce === nonce &&
+    Number(entry.createdAt || 0) > 0 && now - Number(entry.createdAt) <= HANDOFF_NONCE_TTL_MS
+  );
+}
+
+/**
+ * Single-writer hook-side child anchor inheritance (Opus P1-2 + #24 P0):
+ * Scans up to 16 leading lines / 64 KiB for the first USER_INPUT (skipping SessionStart
+ * SYSTEM_MESSAGE steps), verifies a trusted daemon-recorded (parentCid, nonce) pair,
+ * and idempotently merges parent explicit anchors into sessions/<cid>.md.
+ */
+export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = Date.now()) {
+  if (!getSafeCid(cid) || state.inheritanceChecked === true) return false;
+  const head = readTranscriptHeadLines(cid, payload, paths);
+  if (!head || !head.lines.length) return false;
+
+  const parsed = parseInitialUserInput(head.lines, head.truncated);
+  if (!parsed.found) {
+    if (parsed.exhausted) {
+      state.inheritanceChecked = true;
+      return true;
+    }
+    return false;
+  }
+
+  state.inheritanceChecked = true;
+  const content = parsed.content;
+  if (!content) return true;
+  const parentMatch = HANDOFF_HEADER_RE.exec(content);
+  const nonceMatch = HANDOFF_NONCE_RE.exec(content);
+  if (!parentMatch || !nonceMatch) return true;
+
+  const parentCid = getSafeCid(parentMatch[1]);
+  const nonce = nonceMatch[1].toLowerCase();
+  if (!parentCid || parentCid === cid || !isTrustedHandoffNonce(paths, parentCid, nonce, now)) return true;
+
+  const parentFile = [
+    path.join(paths.pluginDataDir, 'sessions', `${parentCid}.md`),
+    paths.anchorsDataDir ? path.join(paths.anchorsDataDir, 'sessions', `${parentCid}.md`) : '',
+  ].find((fp) => fp && fs.existsSync(fp));
+  if (!parentFile) return true;
+
+  let parentMd = '';
+  try { parentMd = fs.readFileSync(parentFile, 'utf8'); } catch { return true; }
+  const parentAnchors = parseAnchors(parentMd);
+  if (!parentAnchors.length) return true;
+
+  const childFile = sessionFile(paths, cid);
+  const parentHeader = parentMd.split(/\r?\n/, 1)[0];
+  const fallbackHeader = /^<!-- repo: [\w-]+ -->$/.test(parentHeader) ? parentHeader : '<!-- repo: none -->';
+  const before = fs.existsSync(childFile) ? fs.readFileSync(childFile, 'utf8') : `${fallbackHeader}\n`;
+  const existing = parseAnchors(before);
+  const additions = [];
+  for (const item of parentAnchors) {
+    const clean = singleLine(item.text);
+    if (!clean || existing.some((e) => e.kind === item.kind && e.text === clean)) continue;
+    existing.push({ kind: item.kind, text: clean });
+    additions.push(`- [${item.kind}] ${clean} <!-- id:inh:${sha1Short(`${parentCid}:${item.kind}:${clean}`, 12)} ts:${now} -->`);
+  }
+  if (additions.length) {
+    writeAtomicText(childFile, `${before.trimEnd()}\n${additions.join('\n')}\n`);
+  }
+  state.inheritedFromCid = parentCid;
+  return true;
 }
 
 export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, now = Date.now() }) {
@@ -100,8 +221,9 @@ function recurrence(file, markdown, anchors, state) {
   const candidates = anchors.filter(a => a.kind === 'veto' && sha1Short(a.text) !== state.lastRecurrenceNudgeHash
     && !state.recurrenceHashes?.includes(sha1Short(a.text)));
   if (!candidates.length) return;
+  const inheritedFile = state.inheritedFromCid ? `${state.inheritedFromCid}.md` : '';
   for (const entry of fs.readdirSync(path.dirname(file), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name === path.basename(file)) continue;
+    if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name === path.basename(file) || entry.name === inheritedFile) continue;
     let other;
     try { other = fs.readFileSync(path.join(path.dirname(file), entry.name), 'utf8'); } catch { continue; }
     if (other.split(/\r?\n/, 1)[0] !== header) continue;

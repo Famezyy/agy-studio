@@ -79,24 +79,6 @@ export const AUTONOMY_ICON_SPECS = Object.freeze({
     ]),
   }),
 
-  // Contextual: Handed Off Lineage (origin node -> forward continuation arrow)
-  handed_off: Object.freeze({
-    strokeWidth: '1.5',
-    shapes: Object.freeze([
-      Object.freeze(['circle', Object.freeze({ cx: '3.6', cy: '4.2', r: '1.6' })]),
-      Object.freeze(['path', Object.freeze({ d: 'M3.6 5.8v1.8a3.2 3.2 0 0 0 3.2 3.2h5.6' })]),
-      Object.freeze(['path', Object.freeze({ d: 'M10.3 8.6l2.4 2.4-2.4 2.4', 'data-agy-arrow': '1' })]),
-    ]),
-  }),
-
-  // Contextual: Right chevron for Lineage CTA buttons
-  chevron_right: Object.freeze({
-    strokeWidth: '1.8',
-    shapes: Object.freeze([
-      Object.freeze(['path', Object.freeze({ d: 'M6 3.5l4.5 4.5L6 12.5' })]),
-    ]),
-  }),
-
   // Contextual: Verify & Land ready / collision branch merge glyph
   verify_land: Object.freeze({
     strokeWidth: '1.5',

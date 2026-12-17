@@ -274,7 +274,7 @@ export function createHandoffLaunchHelper(deps) {
 
     return {
       cid, projectId: project?.id || '', projectName: project?.name || '',
-      repoRoot: repoRoot || project?.dirPath || '', composerDraft: readLiveComposerDraft(),
+      repoRoot: repoRoot || project?.dirPath || '',
       title: trimText((sum?.annotations && sum.annotations.title) || sum?.summary),
       archived: Boolean(sum?.annotations && sum.annotations.archived), activeModelLabel, activeModelId,
     };
@@ -283,7 +283,7 @@ export function createHandoffLaunchHelper(deps) {
   async function launchMilestoneHandoffChat({
     projectId = '', repoRoot = '', prompt = '', expectedFromCid = '', modelHint = '', postconditionTimeoutMs = 4000,
     pollIntervalMs = 120, navTimeoutMs = 6000, skipRunningCheck = false, excludeIds = null, beforeSubmit = null,
-    matchToken = '', skipAutoNavigateOnSuccess = false,
+    matchToken = '',
   } = {}) {
     const cleanPrompt = trimText(prompt);
     if (!cleanPrompt) { return { ok: false, status: 'failed', phase: 'precondition', error: 'empty_prompt' }; }
@@ -385,11 +385,9 @@ export function createHandoffLaunchHelper(deps) {
       await new Promise((r) => setTimeout(r, stepMs));
     }
     if (!newCid) { return { ok: false, status: 'uncertain', phase: 'submitted', error: 'postcondition_timeout' }; }
-    if (!skipAutoNavigateOnSuccess) {
-      const activePath =
-        bindings?.router?.state?.location?.pathname || (hasWindow() && window.location ? asText(window.location.pathname) : '');
-      if (!activePath.includes(`/c/${newCid}`)) { openConversationFromProject(newCid); }
-    }
+    const activePath =
+      bindings?.router?.state?.location?.pathname || (hasWindow() && window.location ? asText(window.location.pathname) : '');
+    if (!activePath.includes(`/c/${newCid}`)) { openConversationFromProject(newCid); }
     return { ok: true, status: 'created', newConversationId: newCid, projectId: targetPid };
   }
 

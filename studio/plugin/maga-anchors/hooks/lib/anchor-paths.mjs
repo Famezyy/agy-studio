@@ -13,8 +13,6 @@ export {
   writeAtomicJson,
   getSafeCid,
   resolveAnchorPaths,
-  isZhUiConfigured,
-  isAnchorsEnabled,
   isDeterministicLocksEnabled,
   isConversationMemoryEnabled,
   isSafeBoundedRegex,
@@ -27,7 +25,5 @@ export {
   resolveProjectShellLocksMode,
   matchesShellScope,
   hasValidLockedFileConsent,
-  isReadOnlyShellInspection,
   loadConvAnchorState,
-  readCompactionGenerationCount,
 } from './core.gen.mjs';

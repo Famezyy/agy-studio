@@ -6,7 +6,6 @@ import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } fr
 import { resolveExistingPrefixRealpath, isInsideDir as isInsideDirPath, CASE_INSENSITIVE_FS, findGitRootsNoSpawn } from './git-paths.mjs';
 import { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 import { redactSensitiveText } from './redact.mjs';
-import { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';
 
 export { resolveExistingPrefixRealpath, isInsideDirPath, CASE_INSENSITIVE_FS, getSafeCid, readJsonSafe, redactSensitiveText, renameWithWinRetry };
 export { writeAtomicUtf8 as writeAtomicText, writeJsonAtomic as writeAtomicJson };
@@ -100,8 +99,6 @@ export function resolveAnchorPaths(opts = {}) {
     annotationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
-    proposalsDir: opts.proposalsDir || path.join(stateDir, 'anchor-proposals'),
-    pendingWritesDir: opts.pendingWritesDir || path.join(stateDir, 'anchor-pending-writes'),
     anchorsDataDir:
       opts.anchorsDataDir ||
       (opts.pluginDataDir && !opts.stateDir ? opts.pluginDataDir : path.join(stateDir, 'anchors-data')),
@@ -109,44 +106,7 @@ export function resolveAnchorPaths(opts = {}) {
       opts.pluginDataDir ||
       (hasExplicitAntigravityDir ? '' : process.env.PLUGIN_DATA) ||
       path.join(stateDir, 'anchors-data'),
-    opusProposalsDir: opts.opusProposalsDir || path.join(stateDir, 'opus-gate-proposals'),
   };
-}
-
-export function isZhUiConfigured(paths, opts = {}) {
-  if (opts?.lang === 'zh') return true;
-  if (opts?.lang === 'en') return false;
-  const prefsFile =
-    opts?.studioPrefsFile ||
-    paths?.prefsFile ||
-    (paths?.stateDir ? path.join(paths.stateDir, 'studio-prefs.json') : '');
-  const prefs = prefsFile ? readJsonSafe(prefsFile, null) : null;
-  const userConfigFile =
-    opts?.userConfigFile ||
-    paths?.userConfigFile ||
-    (paths?.stateDir ? path.join(paths.stateDir, 'user', 'config.json') : '');
-  const cfg = userConfigFile ? readJsonSafe(userConfigFile, null) : null;
-  const hasPrefsI18n = typeof prefs?.uiModules?.i18n === 'boolean';
-  const hasCfgI18n = typeof cfg?.modules?.i18n === 'boolean';
-  if (hasPrefsI18n && hasCfgI18n) {
-    const uiUpdatedAt = Number(prefs?.uiPrefsUpdatedAt || 0);
-    if (uiUpdatedAt > 0) {
-      try {
-        const st = fs.statSync(userConfigFile, { throwIfNoEntry: false });
-        if (st && st.mtimeMs > uiUpdatedAt + 500) return Boolean(cfg.modules.i18n);
-      } catch {}
-      return Boolean(prefs.uiModules.i18n);
-    }
-    return Boolean(cfg.modules.i18n);
-  }
-  if (hasPrefsI18n) return Boolean(prefs.uiModules.i18n);
-  if (hasCfgI18n) return Boolean(cfg.modules.i18n);
-  return false;
-}
-
-export function isAnchorsEnabled(prefsFile) {
-  const raw = readJsonSafe(prefsFile, null);
-  return raw?.anchorsMode !== 'off';
 }
 
 export function isDeterministicLocksEnabled(prefsFile) {
@@ -294,89 +254,9 @@ export function hasValidLockedFileConsent(state, lockKey, now) {
   return ts > 0 && now - ts < CONSENT_TTL_MS;
 }
 
-const READONLY_INSPECTION_BINS = new Set([
-  'ls',
-  'cat',
-  'head',
-  'tail',
-  'wc',
-  'grep',
-  'egrep',
-  'fgrep',
-  'rg',
-  'diff',
-  'stat',
-  'du',
-  'pwd',
-  'which',
-  'jq',
-]);
-
-export function isReadOnlyShellInspection(rawCmd) {
-  const cmd = String(rawCmd || '').trim();
-  if (!cmd) return true;
-  // Reject output redirects, subshells, backgrounding, or remote execution during DISCUSS_PENDING
-  if (/[>`]|(?:\$\()|&\s*$/.test(cmd)) return false;
-  const parts = cmd
-    .split(/&&|\|\||;|\|/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return true;
-  for (const seg of parts) {
-    const tokens = seg.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
-    const bin = path.basename(tokens[0]).toLowerCase();
-    if (bin === 'git') {
-      const sub = tokens.find((t, idx) => idx > 0 && !t.startsWith('-')) || '';
-      if (!/^(?:status|diff|log|show|ls-files|rev-parse|branch|worktree)$/.test(sub)) return false;
-      if (sub === 'branch' && tokens.some((t) => /^-[dDmMcC]/.test(t))) return false;
-      if (sub === 'worktree' && !tokens.includes('list')) return false;
-      continue;
-    }
-    if (!READONLY_INSPECTION_BINS.has(bin)) return false;
-  }
-  return true;
-}
-
-export function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = '') {
-  const defaultState = {
-    byteOffset: 0,
-    transcriptCheckpoints: 0,
-    lastNudgedCompactionGen: 0,
-    loopSig: '',
-    loopCount: 0,
-    escalatedLoopSigs: [],
-  };
-  if (!cid) return { stateFile: '', state: defaultState };
+export function loadConvAnchorState(pluginDataDir, cid) {
+  if (!cid) return { stateFile: '', state: {} };
   const stateFile = path.join(pluginDataDir, `${cid}.json`);
   const existing = readJsonSafe(stateFile, null);
-  const merged = existing && typeof existing === 'object' ? { ...defaultState, ...existing } : { ...defaultState };
-  if (fallbackAnchorsDataDir && path.resolve(fallbackAnchorsDataDir) !== path.resolve(pluginDataDir)) {
-    const daemonData = readJsonSafe(path.join(fallbackAnchorsDataDir, `${cid}.json`), null);
-    if (daemonData && typeof daemonData === 'object') {
-      if (!merged.retiredParentSchedules?.toCid && daemonData.retiredParentSchedules?.toCid) {
-        merged.retiredParentSchedules = daemonData.retiredParentSchedules;
-      }
-    }
-  }
-  return { stateFile, state: merged };
-}
-
-export function readCompactionGenerationCount(cid, opts = {}) {
-  const safeCid = getSafeCid(cid);
-  if (!safeCid) return 0;
-  const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath) || !getDatabaseSync()) return 0;
-  try {
-    return withReadOnlyDb(dbPath, (db) => {
-      try {
-        return Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23 AND status > 0 AND status <= 3').get()?.cnt || 0);
-      } catch {
-        return Number(db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23').get()?.cnt || 0);
-      }
-    }, { timeoutMs: 40 });
-  } catch {
-    return 0;
-  }
+  return { stateFile, state: existing && typeof existing === 'object' ? { ...existing } : {} };
 }

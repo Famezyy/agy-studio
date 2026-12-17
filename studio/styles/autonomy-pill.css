@@ -31,44 +31,6 @@
   background-color: color-mix(in srgb, var(--foreground, #EFEFED) 11%, var(--agy-pill-bg-hover));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground, #EFEFED) 32%, var(--agy-pill-border-hover));
 }
-#agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"] {
-  --agy-auto-accent: var(--agy-lineage-accent, #B83A6B);
-  background-color: color-mix(in srgb, var(--agy-auto-accent) 10%, var(--agy-pill-bg));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 30%, var(--agy-pill-border));
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"] {
-  --agy-auto-accent: var(--agy-lineage-accent, #F28AB3);
-  background-color: color-mix(in srgb, var(--agy-auto-accent) 14%, var(--agy-pill-bg));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 38%, var(--agy-pill-border));
-}
-#agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"]:is(:hover, [data-menu-open="1"]) {
-  background-color: color-mix(in srgb, var(--agy-auto-accent) 16%, var(--agy-pill-bg-hover));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 46%, var(--agy-pill-border-hover));
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"]:is(:hover, [data-menu-open="1"]) {
-  background-color: color-mix(in srgb, var(--agy-auto-accent) 22%, var(--agy-pill-bg-hover));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 56%, var(--agy-pill-border-hover));
-}
-#agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"] .agy-auto-main {
-  color: var(--agy-lineage-fg, #9A2C58); font-weight: 550;
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"] .agy-auto-main {
-  color: var(--agy-lineage-fg, #F7B3CE);
-}
-#agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"]:is(:hover, [data-menu-open="1"]) .agy-auto-main {
-  color: color-mix(in srgb, var(--agy-auto-accent) 76%, var(--foreground, #1C1C1A));
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-state="handed_off"]:is(:hover, [data-menu-open="1"]) .agy-auto-main {
-  color: color-mix(in srgb, var(--agy-auto-accent) 38%, #FFFFFF);
-}
-#agy-autonomy-pill[data-state="handed_off"] .agy-auto-main:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--agy-lineage-accent, #B83A6B) 42%, transparent);
-  outline-offset: -2px; border-radius: 7px;
-}
-#agy-autonomy-pill[data-state="handed_off"] .agy-auto-svg [data-agy-arrow="1"] {
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-#agy-autonomy-pill[data-state="handed_off"]:hover .agy-auto-svg [data-agy-arrow="1"] { transform: translateX(1.5px); }
 #agy-autonomy-pill#agy-autonomy-pill[data-state="idle"][data-profile="guarded"] {
   --agy-auto-accent: #2563EB;
   background-color: color-mix(in srgb, var(--agy-auto-accent) 10%, var(--agy-pill-bg));
@@ -258,13 +220,11 @@
 .agy-composer-footer[data-agy-dock-tier="icon"] #agy-autonomy-pill .agy-auto-main { padding: 0 7px; gap: 3px; }
 @media (prefers-reduced-motion: reduce) {
   #agy-autonomy-pill#agy-autonomy-pill,
-  #agy-autonomy-pill :is(.agy-auto-main, .agy-auto-badge, .agy-auto-dismiss),
-  #agy-autonomy-pill[data-state="handed_off"] .agy-auto-svg [data-agy-arrow="1"] {
+  #agy-autonomy-pill :is(.agy-auto-main, .agy-auto-badge, .agy-auto-dismiss) {
     transition: none;
   }
 }
 html[data-agy-motion="off"] #agy-autonomy-pill#agy-autonomy-pill,
-html[data-agy-motion="off"] #agy-autonomy-pill :is(.agy-auto-main, .agy-auto-badge, .agy-auto-dismiss),
-html[data-agy-motion="off"] #agy-autonomy-pill[data-state="handed_off"] .agy-auto-svg [data-agy-arrow="1"] {
+html[data-agy-motion="off"] #agy-autonomy-pill :is(.agy-auto-main, .agy-auto-badge, .agy-auto-dismiss) {
   transition: none;
 }

@@ -12,8 +12,8 @@ import {
   EVENT_GUIDELINES_UPDATED, SEL_AGENTS_MEMORY_MEMORY_MD, UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR,
 } from '../core/dom.mjs';
 import {
-  getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L, asList, asText, hasDocument,
-  hasWindow, isArray, isCallable, trimText,
+  getActiveRouteCid, isComposerRunning, isHandoffBusy, isZhUi, L, asList, asText, hasDocument,
+  hasWindow, isCallable, trimText,
 } from '../core/env.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
@@ -21,7 +21,6 @@ export const RULE_PROPOSAL_BAR_ID = UI_AGY_RULE_PROPOSAL_BAR;
 
 export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange } = {}) {
   let disposed = false, prevCid = '', prevBusy = null, barEl = null, chipBusy = false, handoffInFlight = false;
-  let handoffFeedback = { cid: '', tone: '', text: '' };
   const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
   const timers = createTimerBag(() => disposed);
   const dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
@@ -48,18 +47,11 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     return !m || (m.cascadeId && m.cascadeId !== cid) ? 0 : Math.max(0, Number(m.metrics?.compactionCount || m.stats?.compactions || 0));
   }
 
-  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.feedback ? `${s.feedback.tone || ''}:${s.feedback.text || ''}` : ''}`;
+  const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({ isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange });
 
   const removeBar = () => { (barEl || (hasDocument() ? elementById(RULE_PROPOSAL_BAR_ID) : null))?.remove(); barEl = null; };
   const toast = (msg) => { if (msg) getBridge()?.showProjectsFloatingNotice?.(msg); };
-
-  function setHandoffFeedback(cid, tone, text, ttlMs = 5000) {
-    timers.clear('feedback');
-    handoffFeedback = { cid: cid || '', tone: tone || 'ok', text: text || '' };
-    if (text) { toast(text); if (ttlMs > 0) timers.schedule('feedback', () => { handoffFeedback = { cid: '', tone: '', text: '' }; emitChange(); }, ttlMs); }
-    emitChange();
-  }
 
   function fetchStatus(cid, force = false) {
     if (disposed || !cid || !rpcReady()) return null;
@@ -167,8 +159,8 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   async function executeHandoff({ cid: cidArg = getActiveRouteCid(), copyOnly = false, onSuccessClose = null } = {}) {
     const cid = cidArg || getActiveRouteCid();
     if (disposed || handoffInFlight || !cid || !rpcReady()) return false;
-    if (!copyOnly && isComposerRunning()) { setHandoffFeedback(cid, 'warn', L('当前对话仍在生成中，请等待完成后再继续。', 'Wait for the active reply to finish before continuing in a new chat.')); return false; }
-    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    if (!copyOnly && isHandoffBusy(cid)) { toast(L('当前对话仍在执行中，请等待完成后再继续。', 'Wait for active tasks to finish before continuing in a new chat.')); return false; }
+    const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), repoRoot = hCtx.repoRoot || cached?.repoRoot || '';
     const archiveParent = !copyOnly, parentModelHint = trimText(hCtx.activeModelLabel || hCtx.activeModelId), bridge = getBridge();
     handoffInFlight = true; emitChange();
 
@@ -190,37 +182,37 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
         promptOnly: Boolean(copyOnly), preferRendererLaunch: Boolean(!copyOnly && isCallable(bridge?.launchMilestoneHandoffChat)),
       }, { timeoutMs: 6000 });
       if (disposed) return false;
-      const promptText = daemonRes?.handoffPrompt || daemonRes?.handoffMarkdown || '';
-      if (!daemonRes?.ok || !promptText) { setHandoffFeedback(cid, 'error', L(`生成交接摘要失败：${daemonRes?.error || 'unknown'}`, `Failed to build handoff brief: ${daemonRes?.error || 'unknown'}`)); return false; }
+      const promptText = daemonRes?.handoffPrompt || '';
+      if (!daemonRes?.ok || !promptText) { toast(L(`生成交接摘要失败：${daemonRes?.error || 'unknown'}`, `Failed to build handoff brief: ${daemonRes?.error || 'unknown'}`)); return false; }
       if (copyOnly) {
         const copied = await copyTextToClipboard(promptText);
-        setHandoffFeedback(cid, copied ? 'ok' : 'warn', copied ? L('已复制交接摘要到剪贴板 ✓', 'Copied handoff brief to clipboard ✓') : L('交接摘要已生成，但剪贴板写入受限。', 'Handoff brief built, but clipboard write failed.'));
+        toast(copied ? L('已复制交接摘要到剪贴板 ✓', 'Copied handoff brief to clipboard ✓') : L('交接摘要已生成，但剪贴板写入受限。', 'Handoff brief built, but clipboard write failed.'));
         return copied;
       }
-      const createdCid = daemonRes.newConversationId || daemonRes.newCid || '';
+      const createdCid = daemonRes.newConversationId || '';
       if (createdCid) { await copyTextToClipboard(promptText); return finishSuccess(createdCid, daemonRes, '已在新对话继续', 'Continued in new chat', true); }
-      if (!isCallable(bridge?.launchMilestoneHandoffChat)) { await copyTextToClipboard(promptText); setHandoffFeedback(cid, 'warn', L('桌面建窗不可用，已复制交接摘要到剪贴板 ✓', 'Desktop launcher unavailable; copied handoff brief ✓')); return false; }
-      const launchRes = await bridge.launchMilestoneHandoffChat({ projectId: hCtx.projectId || '', repoRoot: repoRoot || daemonRes.repoRoot || '', prompt: promptText, expectedFromCid: cid, modelHint: parentModelHint || daemonRes.parentModelHint || '' });
+      if (!isCallable(bridge?.launchMilestoneHandoffChat)) { await copyTextToClipboard(promptText); toast(L('桌面建窗不可用，已复制交接摘要到剪贴板 ✓', 'Desktop launcher unavailable; copied handoff brief ✓')); return false; }
+      const launchRes = await bridge.launchMilestoneHandoffChat({ projectId: hCtx.projectId || '', repoRoot: repoRoot || daemonRes.repoRoot || '', prompt: promptText, expectedFromCid: cid, modelHint: parentModelHint || daemonRes.parentModelHint || '', matchToken: daemonRes.handoffNonce || '' });
       if (disposed) return false;
       if (launchRes?.ok && launchRes?.status === 'created') return finishSuccess(launchRes.newConversationId, daemonRes, '已新建并切换到新对话', 'Switched to new chat', false);
       await copyTextToClipboard(promptText);
-      setHandoffFeedback(cid, 'warn', L(`自动新建未完成（${launchRes?.error || 'unknown'}），已复制交接摘要到剪贴板 ✓`, `Auto-launch fell back (${launchRes?.error || 'unknown'}); handoff brief copied ✓`), 6000);
+      toast(L(`自动新建未完成（${launchRes?.error || 'unknown'}），已复制交接摘要到剪贴板 ✓`, `Auto-launch fell back (${launchRes?.error || 'unknown'}); handoff brief copied ✓`));
       return false;
     } catch (err) {
-      setHandoffFeedback(cid, 'error', L(`新建对话失败：${String(err?.message || err)}`, `Handoff error: ${String(err?.message || err)}`));
+      toast(L(`新建对话失败：${String(err?.message || err)}`, `Handoff error: ${String(err?.message || err)}`));
       return false;
     } finally { handoffInFlight = false; if (!disposed) emitChange(); }
   }
 
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled(), cid = cidArg || '';
-    const base = { enabled, statusReady: false, cid, compactionCount: 0, repoRoot: '', projectName: '', inFlight: false, feedback: null };
+    const base = { enabled, statusReady: false, cid, compactionCount: 0, repoRoot: '', projectName: '', inFlight: false };
     if (!enabled || !cid) return base;
     const cached = getCachedStatusData(cid), hCtx = resolveHandoffContext(cid), compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     return {
       ...base, statusReady: Boolean(cached), compactionCount,
       repoRoot: cached?.repoRoot || hCtx.repoRoot || '', projectName: hCtx.projectName || '',
-      inFlight: handoffInFlight, feedback: handoffFeedback.cid === cid && handoffFeedback.text ? { ...handoffFeedback } : null,
+      inFlight: handoffInFlight,
     };
   }
 
@@ -234,7 +226,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
 
   function read(snapshot) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid(), running = snapshot ? snapshot.isRunning : isComposerRunning();
-    return { cid, running, isZh: snapshot ? snapshot.isZh : isZhUi(), mainBox: snapshot ? snapshot.mainBox : getMainComposerBox(), busy: snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running }), handoffBusy: snapshot ? Boolean(snapshot.isHandoffBusy || running) : isHandoffBusy(cid, { isRunning: running }) };
+    return { cid, running, isZh: snapshot ? snapshot.isZh : isZhUi(), mainBox: snapshot ? snapshot.mainBox : getMainComposerBox(), handoffBusy: snapshot ? Boolean(snapshot.isHandoffBusy || running) : isHandoffBusy(cid, { isRunning: running }) };
   }
 
   function write(snapshot, planArg) {
@@ -255,8 +247,8 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     disposed = true;
     offGuidelinesUpdated(); offStudioPrefs?.();
     handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
-    handoffFeedback = { cid: '', tone: '', text: '' }; timers.clearAll(); removeBar();
+    timers.clearAll(); removeBar();
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, executeHandoff, triggerHandoff: executeHandoff, renameConversationWithRetry };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, executeHandoff, renameConversationWithRetry };
 }
