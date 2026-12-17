@@ -126,7 +126,7 @@ export function createCustomRuntime(ctxArg) {
     for (const el of desiredSet) { if (el && readAttr(el, attr) !== '1') writeAttr(el, attr, '1'); }
   }
 
-  const extraOwned = '.ag-claude-inline-editor, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, .ag-code-fold-toggle, .ag-code-fold-bar, .ag-leak-fold-bar';
+  const extraOwned = '.ag-claude-inline-editor, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, .ag-code-fold-toggle, .ag-code-fold-bar, .ag-leak-fold-bar, .ag-evidence-fold-bar';
   const isOwnNode = node => isManagedNode(node, extraOwned);
   const CLASS_WATCH_SEL =
     '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';

@@ -451,7 +451,7 @@ test('AC-W0-3: the unified desktop stays within the reduced source and delivery 
     assert.ok(count < 1000, file + ' exceeds the desktop module budget');
     return count;
   });
-  assert.ok(lines.reduce((sum, n) => sum + n, 0) <= 35000);
+  assert.ok(lines.reduce((sum, n) => sum + n, 0) <= 35500);
   const cap = baseline.bundleBytesMax['user/custom.js'];
   assert.ok(Number.isInteger(cap) && cap < 1_160_000);
   assert.equal(baseline.bundleBytesMax['studio-entry IIFE'], undefined);

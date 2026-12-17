@@ -111,7 +111,7 @@ export function renderL2WorkingGuidelines(p = {}, { state = {}, L, doc } = {}) {
       L, 'studio',
       [
         ['conversationMemoryEnabled', '对话记忆', 'Conversation memory', '长对话压缩或换窗后继续遵守已确认决定，并记录项目备忘。', 'Keep honoring confirmed anchors across compactions and record project memory notes.', p?.conversationMemoryEnabled !== false],
-        ['fastIoRulesEnabled', '通用行为准则', 'Agent conduct rules', '优先说明结果、明确验证范围，计划变化前先告知。', 'Lead with outcomes, state what was verified, and flag plan changes first.', p?.fastIoRulesEnabled !== false],
+        ['fastIoRulesEnabled', '通用行为准则', 'Agent conduct rules', '优先用大白话给结论、未完成项与下一步，技术细节收进末尾凭据。', 'Lead with plain-language outcomes, gaps, and next steps; tuck proof into Evidence.', p?.fastIoRulesEnabled !== false],
       ],
       doc
     ),

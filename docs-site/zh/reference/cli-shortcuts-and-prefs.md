@@ -113,6 +113,7 @@
 | `collapseToolDetails` | `true` | `boolean` |
 | `stepPlanDockEnabled` | `true` | `boolean` |
 | `quarantineEosLeaks` | `true` | `boolean` |
+| `autoFoldEvidence` | `true` | `boolean` |
 | `resumeBannerEnabled` | `true` | `boolean` |
 | `overviewUsageEnabled` | `true` | `boolean` |
 | `overviewUsageDefaultPeriod` | `day` | `day` · `week` · `month` |

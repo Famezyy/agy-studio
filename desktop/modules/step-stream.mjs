@@ -13,6 +13,7 @@ import {
 import { visitHostFibers, asText, hasDocument, hasWindow, isArray, isCallable, isNumeric, isString, trimText } from '../core/env.mjs';
 import { createStreamIndicators } from './step-indicators.mjs';
 import { createEosLeakQuarantine } from './eos-leak-quarantine.mjs';
+import { createEvidenceFold } from './evidence-fold.mjs';
 import { createCodeFoldController } from './step-stream-code-fold.mjs';
 
 const ATTR_AG_HAS_PLAN_CHIP = 'data-ag-has-plan-chip', ATTR_AG_HAS_SUMMARY = 'data-ag-has-summary';
@@ -53,6 +54,7 @@ export function createStepStreamModule(rt) {
     if (workedBtn) settledWorkedCache.delete(workedBtn);
     codeFold.invalidateCodeBlock(el);
     eosLeakQuarantine?.invalidateNode?.(el);
+    evidenceFold?.invalidateNode?.(el);
   }
 
   function resolveScopeBucket(el, panes) {
@@ -93,8 +95,12 @@ export function createStepStreamModule(rt) {
   }
   const isCollapseToolDetailsEnabled = () => featureEnabled('data-agy-collapse-tool-details', 'collapseToolDetails');
   const isQuarantineEosLeaksEnabled = () => featureEnabled('data-agy-quarantine-eos-leaks', 'quarantineEosLeaks');
+  const isAutoFoldEvidenceEnabled = () => featureEnabled('data-agy-auto-fold-evidence', 'autoFoldEvidence');
   const eosLeakQuarantine = createEosLeakQuarantine({
     isEnabled: isQuarantineEosLeaksEnabled, L, hasDomInvalidator: () => Boolean(rtState.hasDomInvalidator),
+  });
+  const evidenceFold = createEvidenceFold({
+    isEnabled: isAutoFoldEvidenceEnabled, L, hasDomInvalidator: () => Boolean(rtState.hasDomInvalidator),
   });
 
   function findToolGroupFiberSteps(btn) {
@@ -815,10 +821,12 @@ export function createStepStreamModule(rt) {
     syncInlinePillBoundaries();
     syncCodeBlocks(activeLastTurns);
     eosLeakQuarantine.sync({ activeLastTurns });
+    evidenceFold.sync({ activeLastTurns, compactMode: !FEAT.stepUnfold });
   }
 
   function dispose() {
     try { eosLeakQuarantine.dispose(); } catch {}
+    try { evidenceFold.dispose(); } catch {}
     try { teardownCodeBlocks(); } catch {}
     stopTimers();
     autoCollapsedToolGroupRefs.clear();

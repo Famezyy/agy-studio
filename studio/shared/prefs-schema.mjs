@@ -115,6 +115,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   collapseToolDetails: true,
   stepPlanDockEnabled: true,
   quarantineEosLeaks: true,
+  autoFoldEvidence: true,
   resumeBannerEnabled: true,
   // Workspace & Panels
   overviewUsageEnabled: true,
@@ -466,6 +467,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     collapseToolDetails: boolOr('collapseToolDetails', def.collapseToolDetails),
     stepPlanDockEnabled: boolOr('stepPlanDockEnabled', def.stepPlanDockEnabled),
     quarantineEosLeaks: boolOr('quarantineEosLeaks', def.quarantineEosLeaks !== false),
+    autoFoldEvidence: boolOr('autoFoldEvidence', def.autoFoldEvidence !== false),
     resumeBannerEnabled,
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),

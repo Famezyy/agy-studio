@@ -337,6 +337,7 @@ export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
           ['collapseToolDetails', '收起工具详情', 'Collapse tool details', '工具调用默认收起为单行；点击可展开，审批提示不受影响', 'Keeps tool groups collapsed to one line; approvals stay open', p.collapseToolDetails !== false],
           ['stepPlanDockEnabled', '固定任务计划', 'Pin task plan', '将任务计划固定在输入框上方单行进度条，点击展开', 'Pins the task plan above the composer; click to expand', p.stepPlanDockEnabled !== false],
           ['quarantineEosLeaks', '折叠异常系统消息', 'Collapse unexpected system messages', '自动折叠回复末尾异常系统消息，保留正常正文', 'Collapses unexpected trailing system messages in replies', p.quarantineEosLeaks !== false],
+          ['autoFoldEvidence', '自动折叠验证详情', 'Auto-collapse evidence details', '自动收起回复末尾的「凭据 / Evidence」区块，点击可展开', 'Collapses trailing "Evidence / 凭据" sections in replies; click to expand', p.autoFoldEvidence !== false],
         ],
         doc
       ),

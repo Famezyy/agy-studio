@@ -41,6 +41,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     apply('show-thinking', cur.hideThinkingProse === false ? '1' : null);
     apply('collapse-tool-details', cur.collapseToolDetails === false ? '0' : null);
     apply('quarantine-eos-leaks', cur.quarantineEosLeaks === false ? '0' : null);
+    apply('auto-fold-evidence', cur.autoFoldEvidence === false ? '0' : null);
     apply('motion', cur.motionLevel || 'full');
     const sidebar = {
       cap: cur.sidebarProjectCapEnabled !== false ? '1' : '0', 'cap-per': cur.sidebarProjectMaxPerProject ?? 4,
