@@ -5,6 +5,11 @@ All notable changes to **AGY Studio (`agy-studio`, formerly MAGA)** will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **[cross] Earlier `scout` Interception & Scout-First Guidance**: Tightened `PreInvocation` Fleet exploration detection to catch broad surveys (`>= 3` turns & `>= 8` files), giant-log context burns (`>= 3` turns & `>= +40k` token growth), and command-heavy multi-source lookups (`>= 4` turns & `>= 8` read/search calls or `>= 5` files); treated read-only metadata tools (`list_plugin_accounts`, `list_resources`, `read_resource`) as neutral so they never reset exploration streaks; and sharpened `maga-fleet` `scout` rule/agent wording toward dispatch-first exploration.
+
 ## [2.7.1] - 2026-12-15
 
 Maintenance and developer-experience patch release for **AGY Studio**: introduces **verified-SHA tag CI reuse & single-build release verification** (`release:check`, `verify:release`, and fail-closed GitHub Actions reuse on already-verified `main` commits), **phase-scoped Fleet delegation nudges with earlier `runner` escalation**, and **POSIX multiline landing detection & background task receipt parsing fixes**.

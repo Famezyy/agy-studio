@@ -9,10 +9,12 @@ import path from 'node:path';
 import { FILE_EDIT_TOOLS_SET, PLAN_EDIT_PATH_RE, rowTools, transcriptRows } from '../lib/escalation.mjs';
 import { findGitRootSync, isNonDelegatableParentCmd, normalizeRelPath } from '../lib/git-landing.mjs';
 
-export const EXPLORE_MIN_STEPS = 6;
+export const EXPLORE_MIN_STEPS = 4;
 export const EXPLORE_MIN_FILES = 5;
+export const EXPLORE_MIN_CALLS = 8;
 export const EXPLORE_FAST_STEPS = 3;
-export const EXPLORE_FAST_FILES = 10;
+export const EXPLORE_FAST_FILES = 8;
+export const EXPLORE_FAST_TOKEN_GROWTH = 40_000;
 export const EDIT_MIN_FILES = 4;
 export const EDIT_MIN_CLUSTERS = 2;
 export const EDIT_MIN_CLUSTER_FILES = 2;
@@ -26,7 +28,9 @@ const RECEIPT_GRACE_WINDOW = 3;
 const ACTIVE_CHILD_STALE_TURNS = 15;
 
 const EXPLORE_TOOLS = new Set(['read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir', 'search_web', 'run_command']);
-const NEUTRAL_TOOLS = new Set(['update_focus', 'update_steps']);
+const NEUTRAL_TOOLS = new Set([
+  'update_focus', 'update_steps', 'list_plugin_accounts', 'list_resources', 'read_resource',
+]);
 const NEUTRAL_CODEX_RE = /(?:^|[_:/.-])codex_(?:status|quota)$/i;
 const CODEX_WRITE_RE = /(?:^|[_:/.-])codex_(?:exec|resume)$/i;
 const CHILD_SENDER_RE = /\bsender=[0-9a-f-]{8,}(?=\s|$)/i;
@@ -314,7 +318,8 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   };
 
   const phaseBoundaryRow = Math.max(lastCpRow, lastUserRow, lastReceiptRow);
-  let exploreSteps = 0, exploreBroken = false;
+  let exploreSteps = 0, exploreCalls = 0, exploreBroken = false;
+  let streakLatestTok = 0, streakEarliestTok = 0;
   let mixedEditCmdTurns = 0, earliestEditRow = -1;
   let failedCmds = 0, latestFailRow = -1, latestCmdExitKnown = false, lastCmdSucceeded = false;
   const exploreFiles = new Set(), editedFiles = new Set();
@@ -341,6 +346,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     if (!tcs.length || tcs.every(isNeutralCall)) continue;
 
     let hasEdit = false, hasExplore = false, hasDiagCmd = false, hasOther = false, hasParentOp = false;
+    let rowExploreCalls = 0;
     const rowExplorePaths = [];
     for (const tc of tcs) {
       if (isNeutralCall(tc)) continue;
@@ -354,8 +360,10 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
           if (isParentOpCmd(tc)) { hasParentOp = true; continue; }
           hasExplore = true;
           hasDiagCmd = true;
+          rowExploreCalls += 1;
         } else {
           hasExplore = true;
+          rowExploreCalls += 1;
           const p = extractExplicitPath(tc, cwd, rootCache);
           if (p) rowExplorePaths.push(p);
         }
@@ -369,7 +377,13 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       exploreBroken = true;
     } else if (!exploreBroken && hasExplore) {
       exploreSteps += 1;
+      exploreCalls += rowExploreCalls;
       for (const p of rowExplorePaths) exploreFiles.add(p);
+      const tok = promptTokens(r);
+      if (tok > 0) {
+        if (!streakLatestTok) streakLatestTok = tok;
+        streakEarliestTok = tok;
+      }
     }
   }
 
@@ -409,9 +423,20 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         : `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). Offload further lookups to \`scout\`, repetitive build/test loops to \`runner\`, or disjoint edits to \`worker\` via \`invoke_subagent\`.`;
     }
   }
-  if (!message && ((exploreSteps >= EXPLORE_MIN_STEPS && exploreFiles.size >= EXPLORE_MIN_FILES) || (exploreSteps >= EXPLORE_FAST_STEPS && exploreFiles.size >= EXPLORE_FAST_FILES))) {
+  const streakTokenGrowth = streakLatestTok > streakEarliestTok && streakEarliestTok > 0
+    ? streakLatestTok - streakEarliestTok
+    : 0;
+  const exploreHit =
+    (exploreSteps >= EXPLORE_MIN_STEPS && (exploreFiles.size >= EXPLORE_MIN_FILES || exploreCalls >= EXPLORE_MIN_CALLS)) ||
+    (exploreSteps >= EXPLORE_FAST_STEPS && (exploreFiles.size >= EXPLORE_FAST_FILES || streakTokenGrowth >= EXPLORE_FAST_TOKEN_GROWTH));
+  if (!message && exploreHit) {
     kind = 'exploration';
-    message = `[MAGA Fleet · Exploration] ${exploreSteps} consecutive read/command steps across ${exploreFiles.size} files without delegation. Offload multi-file or parallel codebase tracing to 1–2 targeted \`flash\` \`scout\` subagents via \`invoke_subagent\`.`;
+    const scopeParts = [];
+    if (exploreFiles.size > 0) scopeParts.push(`${exploreFiles.size} ${exploreFiles.size === 1 ? 'file' : 'files'}`);
+    if (exploreCalls >= EXPLORE_MIN_CALLS) scopeParts.push(`${exploreCalls} read/search calls`);
+    if (streakTokenGrowth >= EXPLORE_FAST_TOKEN_GROWTH) scopeParts.push(`+${Math.round(streakTokenGrowth / 1000)}k tokens`);
+    const scopeDetail = scopeParts.length ? ` (${scopeParts.join(', ')})` : '';
+    message = `[MAGA Fleet · Exploration] ${exploreSteps} consecutive read/command steps${scopeDetail} without delegation. Offload multi-file, log/transcript, or command-heavy tracing to 1–2 targeted \`flash\` \`scout\` subagents via \`invoke_subagent\`.`;
   }
   if (!message) return null;
   conv.fleetNudge = {

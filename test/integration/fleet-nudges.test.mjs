@@ -64,21 +64,23 @@ test('clusterEditedPaths splits >=4 files across >=2 clusters and rejects 3+1 or
   equal(denseUi.clusters.length, 1);
 });
 
-test('exploration supports 6/5 and 3/10 fast-path, checks boundaries, and ignores reads before a streak break', () => {
+test('exploration supports 4/5, 4/8-calls, 3/8-files, 3/+40k-tokens, preserves streaks across read-only metadata tools, and ignores pre-break reads', () => {
   const cwd = '/repo';
-  // 6 read steps touching only 4 files -> must NOT fire.
+  // 6 single-call read steps touching only 4 files (6 calls < 8, no token growth) -> must NOT fire.
   const narrow = [{ step_index: 1, type: 'USER_INPUT', content: 'inspect' }];
   for (let i = 0; i < 6; i += 1) {
     narrow.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 4}.mjs` } }]));
   }
   equal(evaluateFleetNudge(mkConv(), narrow, { cwd }), null);
 
-  // 5 steps / 5 files -> below 6/5 and below 3/10 -> must NOT fire.
-  const fiveFive = [{ step_index: 1, type: 'USER_INPUT', content: 'inspect' }];
-  for (let i = 0; i < 5; i += 1) {
-    fiveFive.push(planner(i + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i}.mjs` } }]));
-  }
-  equal(evaluateFleetNudge(mkConv(), fiveFive, { cwd }), null);
+  // 3 single-call steps / 3 files -> below all thresholds -> must NOT fire.
+  const smallThree = [
+    { step_index: 1, type: 'USER_INPUT', content: 'inspect' },
+    planner(2, [{ name: 'read_file', args: { Path: '/repo/src/f0.mjs' } }]),
+    planner(3, [{ name: 'read_file', args: { Path: '/repo/src/f1.mjs' } }]),
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/src/f2.mjs' } }]),
+  ];
+  equal(evaluateFleetNudge(mkConv(), smallThree, { cwd }), null);
 
   // 2 batched steps / 10 files -> below 3-step fast-path -> must NOT fire.
   const twoTen = [
@@ -88,47 +90,80 @@ test('exploration supports 6/5 and 3/10 fast-path, checks boundaries, and ignore
   ];
   equal(evaluateFleetNudge(mkConv(), twoTen, { cwd }), null);
 
-  // 3 batched steps / 9 files -> below 10 files -> must NOT fire.
-  const threeNine = [
+  // 3 batched steps / 7 files -> below 8 files -> must NOT fire.
+  const threeSeven = [
     { step_index: 1, type: 'USER_INPUT', content: 'survey' },
     planner(2, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/a/f${i}.mjs` } }))),
-    planner(3, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/b/f${i}.mjs` } }))),
+    planner(3, Array.from({ length: 2 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/b/f${i}.mjs` } }))),
+    planner(4, Array.from({ length: 2 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/c/f${i}.mjs` } }))),
+  ];
+  equal(evaluateFleetNudge(mkConv(), threeSeven, { cwd }), null);
+
+  // 3 batched steps / 8 files -> fast-path fires!
+  const threeEight = [
+    ...threeSeven.slice(0, 3),
     planner(4, Array.from({ length: 3 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/c/f${i}.mjs` } }))),
   ];
-  equal(evaluateFleetNudge(mkConv(), threeNine, { cwd }), null);
-
-  // 3 batched steps / 10 files -> fast-path fires!
-  const threeTen = [
-    ...threeNine.slice(0, 3),
-    planner(4, Array.from({ length: 4 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/c/f${i}.mjs` } }))),
-  ];
-  const fastRes = evaluateFleetNudge(mkConv(), threeTen, { cwd });
+  const fastRes = evaluateFleetNudge(mkConv(), threeEight, { cwd });
   ok(fastRes);
   equal(fastRes.kind, 'exploration');
-  match(fastRes.injectSteps[0].systemMessage.systemMessage, /3 consecutive read\/command steps across 10 files/);
+  match(fastRes.injectSteps[0].systemMessage.systemMessage, /3 consecutive read\/command steps \(8 files, 8 read\/search calls\)/);
 
-  // 6 steps / 5 files + neutral bookkeeping -> fires once; same phase dedupes.
-  const broad = [{ step_index: 1, type: 'USER_INPUT', content: 'investigate' }];
-  for (let i = 0; i < 6; i += 1) {
-    broad.push(planner(i * 2 + 2, [{ name: 'read_file', args: { Path: `/repo/src/f${i % 5}.mjs` } }]));
-    if (i === 3) broad.push(planner(i * 2 + 3, [{ name: 'update_focus', args: { focus: 'reading' } }]));
-  }
+  // 3 steps reading chunks of ONE huge log file: +35k stays silent, +40k fires!
+  const logBurnSmall = [
+    { step_index: 1, type: 'USER_INPUT', content: 'audit big log' },
+    planner(2, [{ name: 'read_file', args: { Path: '/repo/notes/big.md' } }], { input_tokens: 28_000 }),
+    planner(3, [{ name: 'read_file', args: { Path: '/repo/notes/big.md' } }], { input_tokens: 45_000 }),
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/notes/big.md' } }], { input_tokens: 63_000 }),
+  ];
+  equal(evaluateFleetNudge(mkConv(), logBurnSmall, { cwd }), null);
+  const logBurnLarge = [
+    ...logBurnSmall.slice(0, 3),
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/notes/big.md' } }], { input_tokens: 68_000 }),
+  ];
+  const logRes = evaluateFleetNudge(mkConv(), logBurnLarge, { cwd });
+  ok(logRes);
+  equal(logRes.kind, 'exploration');
+  match(logRes.injectSteps[0].systemMessage.systemMessage, /3 consecutive read\/command steps \(1 file, \+40k tokens\)/);
+
+  // 4 command-heavy turns (8 delegatable run_command calls, 0 read_file) + list_plugin_accounts neutral tool -> fires!
+  const cmdHeavy = [
+    { step_index: 1, type: 'USER_INPUT', content: 'locate key and metrics' },
+    planner(2, [{ name: 'run_command', args: { CommandLine: 'rg foo notes/' } }, { name: 'run_command', args: { CommandLine: 'ls logs/' } }]),
+    planner(3, [{ name: 'run_command', args: { CommandLine: 'rg bar logs/' } }, { name: 'run_command', args: { CommandLine: 'git log -n 5' } }]),
+    planner(4, [{ name: 'list_plugin_accounts', args: {} }, { name: 'run_command', args: { CommandLine: 'rg baz scripts/' } }, { name: 'run_command', args: { CommandLine: 'ls data/' } }]),
+    planner(5, [{ name: 'run_command', args: { CommandLine: 'rg qux data/' } }, { name: 'run_command', args: { CommandLine: 'head -n 20 data/a.json' } }]),
+  ];
+  const cmdRes = evaluateFleetNudge(mkConv(), cmdHeavy, { cwd });
+  ok(cmdRes);
+  equal(cmdRes.kind, 'exploration');
+  match(cmdRes.injectSteps[0].systemMessage.systemMessage, /4 consecutive read\/command steps \(8 read\/search calls\)/);
+
+  // 4 steps / 5 files + neutral bookkeeping -> fires once; same phase dedupes.
+  const broad = [
+    { step_index: 1, type: 'USER_INPUT', content: 'investigate' },
+    planner(2, [{ name: 'read_file', args: { Path: '/repo/src/f0.mjs' } }, { name: 'read_file', args: { Path: '/repo/src/f1.mjs' } }]),
+    planner(3, [{ name: 'read_file', args: { Path: '/repo/src/f2.mjs' } }]),
+    planner(4, [{ name: 'update_focus', args: { focus: 'reading' } }]),
+    planner(5, [{ name: 'read_file', args: { Path: '/repo/src/f3.mjs' } }]),
+    planner(6, [{ name: 'read_file', args: { Path: '/repo/src/f4.mjs' } }]),
+  ];
   const conv = mkConv();
   const res = evaluateFleetNudge(conv, broad, { cwd });
   ok(res);
   equal(res.kind, 'exploration');
-  match(res.injectSteps[0].systemMessage.systemMessage, /6 consecutive read\/command steps across 5 files/);
+  match(res.injectSteps[0].systemMessage.systemMessage, /4 consecutive read\/command steps \(5 files\)/);
   equal(conv.fleetNudge.totalEmits, 1);
   equal(evaluateFleetNudge(conv, [...broad, planner(40, [{ name: 'read_file', args: { Path: '/repo/src/f9.mjs' } }])], { cwd }), null);
 
   // Reads BEFORE an edit break MUST NOT inflate the post-edit read streak (Astra regression).
   const separatedByEdit = [
     { step_index: 1, type: 'USER_INPUT', content: 'investigate' },
-    planner(2, Array.from({ length: 8 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/old/f${i}.mjs` } }))),
-    planner(3, [{ name: 'edit_file', args: { Path: '/repo/old/f0.mjs' } }, { name: 'read_file', args: { Path: '/repo/old/f9.mjs' } }]),
-    planner(4, [{ name: 'read_file', args: { Path: '/repo/new/a.mjs' } }]),
-    planner(5, [{ name: 'read_file', args: { Path: '/repo/new/b.mjs' } }]),
-    planner(6, [{ name: 'read_file', args: { Path: '/repo/new/c.mjs' } }]),
+    planner(2, Array.from({ length: 8 }, (_, i) => ({ name: 'read_file', args: { Path: `/repo/old/f${i}.mjs` } })), { input_tokens: 20_000 }),
+    planner(3, [{ name: 'edit_file', args: { Path: '/repo/old/f0.mjs' } }, { name: 'read_file', args: { Path: '/repo/old/f9.mjs' } }], { input_tokens: 75_000 }),
+    planner(4, [{ name: 'read_file', args: { Path: '/repo/new/a.mjs' } }], { input_tokens: 78_000 }),
+    planner(5, [{ name: 'read_file', args: { Path: '/repo/new/b.mjs' } }], { input_tokens: 80_000 }),
+    planner(6, [{ name: 'read_file', args: { Path: '/repo/new/c.mjs' } }], { input_tokens: 82_000 }),
   ];
   equal(evaluateFleetNudge(mkConv(), separatedByEdit, { cwd }), null);
 });

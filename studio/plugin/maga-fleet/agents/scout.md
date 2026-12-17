@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Use PROACTIVELY for unknown-location or multi-file (>=5 files) codebase exploration, cross-branch research, log/metric/CI failure triage, and external docs/reference lookups via search_web. Strictly read-only; returns <=150-word file:line receipts.
+description: Dispatch FIRST (before multi-chunk log reads or >=3 exploratory lookups) for unknown-location/multi-file (>=5 files) codebase exploration, past transcript or large-log mining, multi-source/CI failure triage, and external docs via search_web. Strictly read-only; returns <=150-word file:line receipts.
 tools:
   - read_file
   - run_command
