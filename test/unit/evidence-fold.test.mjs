@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 
 import { createEvidenceFold } from '../../desktop/modules/evidence-fold.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
-import { renderL2Stream } from '../../desktop/modules/settings/views.mjs';
+import { renderL2Chat } from '../../desktop/modules/settings/views.mjs';
 
 function withDom(html, fn) {
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
@@ -37,7 +37,7 @@ test('autoFoldEvidence preference defaults true, sanitizes booleans, and renders
   withDom('<div id="host"></div>', (dom) => {
     const L = (zh, en) => `${zh}|${en}`;
     const studioPrefs = { getStepStreamMode: () => 'compact' };
-    const card = renderL2Stream(
+    const card = renderL2Chat(
       { ...DEFAULT_STUDIO_PREFS, autoFoldEvidence: false },
       { modules: {} },
       { studioPrefs, L, doc: dom.window.document }

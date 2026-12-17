@@ -9,9 +9,12 @@ import { createSettingsHostModule, createStudioSettingsRuntime } from '../../des
 import { handleRemoteSettingsClick, handleRemoteSettingsInput, stopRemotePairingTimer } from '../../desktop/modules/settings/remote-events.mjs';
 import { renderL2Remote } from '../../desktop/modules/settings/remote-view.mjs';
 import { handleUpdateSettingsClick, loadStudioVersionInfoIfNeeded, startUpdateStatusPolling, stopUpdateStatusPolling } from '../../desktop/modules/settings/update-events.mjs';
-import { renderL3AutoCompact, renderL3OpusGate } from '../../desktop/modules/settings/views-autonomy.mjs';
-import { renderL2WorkingGuidelines } from '../../desktop/modules/settings/views-guidelines.mjs';
-import { renderL2Workspace } from '../../desktop/modules/settings/views-workspace.mjs';
+import { LEGACY_VIEW_ALIASES, SETTINGS_CATEGORIES, SETTINGS_VIEWS, resolveCanonicalView } from '../../desktop/modules/settings/nav-registry.mjs';
+import { renderL1, renderSettingsRail, renderSettingsViewBody } from '../../desktop/modules/settings/views.mjs';
+import { renderL2Automation } from '../../desktop/modules/settings/views-autonomy.mjs';
+import { renderL2Chat } from '../../desktop/modules/settings/views-chat.mjs';
+import { renderL2Models, renderL3ModelsCatalog } from '../../desktop/modules/settings/views-models.mjs';
+import { renderL2Rules, renderL3GitWorkflow } from '../../desktop/modules/settings/views-rules.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 
 function withDom(t, html, { url = 'http://127.0.0.1/c/conv-settings-1', rpc = async () => ({ ok: true }) } = {}) {
@@ -37,8 +40,8 @@ const flush = async (n = 6) => { for (let i = 0; i < n; i += 1) await Promise.re
 test('Dual-host isolation, single active root, dynamic breadcrumbs, inert drawer, credential wipe & export/brand hygiene', async t => {
   const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body> <div data-testid="overview-panel"><div><button type="button" data-testid="overview-panel-customize-trigger">C</button></div></div>
     <div id="ag-claude-ux-settings-nav"><button type="button"><span>Old</span></button></div> <div id="ag-claude-ux-settings-panel"></div> <button id="prev-focus-btn" type="button">Prev</button> </body></html>`, { rpc: async action => {
-    if (action === 'project.suggestionsConfig.get') {
-      return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://generativelanguage.googleapis.com', hasApiKey: false, apiKeySource: 'none' };
+    if (action === 'codex.status') {
+      return { ok: true, codexAvailable: true, installed: true, authenticated: false, channel: { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', baseUrl: 'https://relay.example.com/v1', hasApiKeyCredential: false } };
     }
     return { ok: true };
   } });
@@ -46,49 +49,172 @@ test('Dual-host isolation, single active root, dynamic breadcrumbs, inert drawer
   const downloaded = []; const origAnchorClick = env.window.HTMLAnchorElement.prototype.click;
   try {
     rt.sync(); const panel = doc.getElementById('ag-claude-ux-settings-panel'); const find = selector => panel.querySelector(selector);
-    assert.equal(doc.querySelectorAll('#agy-maga-settings-root').length, 1); assert.ok(find('#agy-maga-settings-root'));
-    assert.equal(doc.querySelector('#ag-claude-ux-settings-nav button span')?.textContent, 'AGY Studio'); find('[data-ms-nav="workspace"]').click(); await flush();
-    assert.equal(find('.agy-ms-title')?.textContent, 'Workspace & Panels'); assert.equal(find('.agy-ms-crumb')?.textContent, 'AGY Studio Settings');
+    assert.equal(doc.querySelectorAll('#agy-maga-settings-root').length, 1); assert.ok(find('#agy-maga-settings-root.is-page'));
+    assert.equal(doc.querySelector('#ag-claude-ux-settings-nav button span')?.textContent, 'AGY Studio');
+    assert.equal(find('.agy-ms-title')?.textContent, 'Chat & Interface');
+    find('[data-ms-rail-cat="models"]').click(); await flush();
+    assert.equal(find('.agy-ms-title')?.textContent, 'Models & Tools');
+    find('[data-ms-rail-cat="chat"]').click(); await flush();
+    assert.equal(find('.agy-ms-title')?.textContent, 'Chat & Interface');
     const prevBtn = doc.getElementById('prev-focus-btn'); prevBtn.focus(); rt.openDrawer(); const drawer = doc.getElementById('agy-maga-settings-drawer');
     assert.equal(doc.querySelectorAll('#agy-maga-settings-root').length, 1, 'only one settings root may exist across drawer and page');
     assert.equal(find('#agy-maga-settings-root'), null, 'page root unmounted while drawer is open'); assert.equal(drawer.getAttribute('role'), 'dialog');
     assert.equal(drawer.getAttribute('aria-label'), 'AGY Studio Settings'); assert.equal(drawer.hasAttribute('aria-hidden'), false);
     assert.equal(drawer.hasAttribute('inert'), false); assert.equal(drawer.inert, false); const toast = drawer.querySelector('.agy-ms-toast');
-    assert.equal(toast?.getAttribute('role'), 'status'); assert.equal(toast?.getAttribute('aria-live'), 'polite'); URL.createObjectURL = () => 'blob:test-export';
-    URL.revokeObjectURL = () => {}; env.window.HTMLAnchorElement.prototype.click = function clickSpy() { downloaded.push(this.download); };
+    assert.equal(toast?.getAttribute('role'), 'status'); assert.equal(toast?.getAttribute('aria-live'), 'polite');
+    const l1Navs = Array.from(drawer.querySelectorAll('.agy-ms-cat[data-ms-nav]')).map(el => el.getAttribute('data-ms-nav'));
+    assert.deepEqual(l1Navs, ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system'], 'L1 renders all 7 canonical categories in order');
+    assert.equal(drawer.querySelectorAll('[data-ms-profile]').length, 0);
+    URL.createObjectURL = () => 'blob:test-export'; URL.revokeObjectURL = () => {};
+    env.window.HTMLAnchorElement.prototype.click = function clickSpy() { downloaded.push(this.download); };
+    drawer.querySelector('[data-ms-nav="system"]').click(); await flush();
     drawer.querySelector('[data-ms-action="export"]').click(); await flush(); assert.equal(downloaded.length, 1);
     assert.match(downloaded[0], /^agy-studio-config-\d{4}-\d{2}-\d{2}\.json$/);
-    const l1Navs = Array.from(drawer.querySelectorAll('.agy-ms-cat[data-ms-nav]')).map(el => el.getAttribute('data-ms-nav'));
-    assert.equal(l1Navs[0], 'working-guidelines', 'working-guidelines must be the first L1 module row');
-    drawer.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click(); await flush();
-    assert.equal(drawer.querySelector('[data-ms-adv-body="1"] [data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled consolidated under working-guidelines');
-    drawer.querySelector('[data-ms-adv-body="1"] [data-ms-nav="models-opus-gate"]').click(); await flush();
-    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings'); drawer.querySelector('[data-ms-action="back"]').click(); await flush();
-    drawer.querySelector('[data-ms-nav="models"]').click(); await flush(); drawer.querySelector('[data-ms-nav="models-opus-gate"]').click(); await flush();
-    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings / Models & Agents'); rt.pushView('workspace-ai-suggestions'); await flush();
-    assert.match(drawer.textContent || '', /recent chat excerpts, project paths, and Git workspace information/i);
-    const keyInp = drawer.querySelector('[data-ms-ai-input="apiKey"]'); keyInp.value = 'AIza-transient-secret-999';
+    drawer.querySelector('[data-ms-action="back"]').click(); await flush();
+    drawer.querySelector('[data-ms-nav="automation"]').click(); await flush();
+    drawer.querySelector('[data-ms-action="toggle-review-guardrails"]').click(); await flush();
+    assert.equal(drawer.querySelector('[data-ms-seg-key="commandGuardMode"]'), null, 'commandGuardMode lives only in rules');
+    drawer.querySelector('[data-ms-action="back"]').click(); await flush();
+    drawer.querySelector('[data-ms-nav="models"]').click(); await flush();
+    drawer.querySelector('[data-ms-nav="models-catalog"]').click(); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Model Catalog');
+    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings / Models & Tools');
+    drawer.querySelector('[data-ms-action="back"]').click(); await flush();
+    drawer.querySelector('[data-ms-nav="models-codex"]').click(); await flush();
+    const keyInp = drawer.querySelector('[data-ms-codex-input="apiKey"]');
+    assert.ok(keyInp, 'apiKey input renders in models-codex api_key mode');
+    keyInp.value = 'test-transient-draft-999';
     keyInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); keyInp.focus(); rt.closeDrawer({ restore: true });
     assert.equal(drawer.getAttribute('aria-hidden'), 'true'); assert.equal(drawer.hasAttribute('inert'), true); assert.equal(drawer.inert, true);
     assert.equal(doc.activeElement, prevBtn, 'closing drawer restores focus out of inert drawer'); assert.equal(doc.querySelectorAll('#agy-maga-settings-root').length, 1);
-    assert.ok(find('#agy-maga-settings-root')); assert.equal(find('.agy-ms-title')?.textContent, 'Workspace & Panels'); rt.openDrawer();
-    rt.pushView('workspace-ai-suggestions'); await flush();
-    assert.equal(drawer.querySelector('[data-ms-ai-input="apiKey"]')?.value, '', 'transient API key draft must be cleared on drawer close');
+    assert.ok(find('#agy-maga-settings-root')); assert.equal(find('.agy-ms-title')?.textContent, 'Chat & Interface'); rt.openDrawer();
+    rt.pushView('models'); rt.pushView('models-codex'); await flush();
+    assert.equal(drawer.querySelector('[data-ms-codex-input="apiKey"]')?.value, '', 'transient API key draft must be cleared on drawer close');
   } finally {
     URL.createObjectURL = prevCreateObjUrl; URL.revokeObjectURL = prevRevokeObjUrl; env.window.HTMLAnchorElement.prototype.click = origAnchorClick; rt.dispose();
     studioPrefs.dispose();
   }
 });
 
-test('AI Suggestions preserves unsaved draft across Test Connection, toasts fail honestly, and keyboard radio/tab arrows restore focus', async t => {
-  let testResolver = null; const testPayloads = []; let failSyncs = true;
+test('Flattened 7-category rail/drawer navigation, legacy route aliases, and zero duplicate entry points', async t => {
   const env = withDom(t, panelHtml, {
-    rpc: async (action, payload) => {
-      if (action === 'project.suggestionsConfig.get') {
-        return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://generativelanguage.googleapis.com', hasApiKey: false, apiKeySource: 'none' };
+    rpc: async action => {
+      if (action === 'codex.status') {
+        return { ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } };
       }
-      if (action === 'project.suggestionsConfig.test') { testPayloads.push(payload); return new Promise(resolve => { testResolver = resolve; }); }
-      if (action === 'studio.fastIo.sync' || action === 'opus.plugin.sync' || action === 'fleet.plugin.sync') { return failSyncs ? { ok: false, error: 'sync_failed' } : { ok: true, installed: true }; }
+      if (action === 'studio.guidelines.get') {
+        return { ok: true, repoRoot: '/tmp/demo', projectName: 'demo', rootAgents: { exists: false }, onDemandRules: [], memory: { exists: false, recentNotes: [] }, pendingProposals: [], deterministicLocks: { present: false } };
+      }
+      if (action === 'git.policy.get') return { ok: true, guardActive: true, policy: { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false }, projectsSummary: [], staleProjects: [], recentEvents: [] };
+      if (action === 'remote.status.get') return { ok: true, config: { enabled: false, port: 18791, transport: 'loopback', allowedHosts: ['127.0.0.1'], allowedOrigins: [] }, gateway: { running: false, port: 18791, healthStatus: 'off' }, devices: [] };
+      if (action === 'studio.update.status') return { ok: true, local: { version: '2.7.0' }, status: { inProgress: false } };
+      return { ok: true };
+    }
+  });
+  const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
+  try {
+    // Legacy route aliasing unit checks
+    const expectedAliases = {
+      workspace: 'chat', stream: 'chat', 'stream-auto-compact': 'automation', 'models-opus-gate': 'automation',
+      'models-theme': 'models', 'models-tiers': 'models-catalog', 'models-hidden': 'models-catalog',
+      'working-guidelines': 'rules', 'workspace-git-workflow': 'rules-git-repos', 'appearance-studio': 'appearance-wallpaper',
+    };
+    assert.deepEqual(LEGACY_VIEW_ALIASES, expectedAliases);
+    for (const [legacy, canonical] of Object.entries(expectedAliases)) {
+      assert.equal(resolveCanonicalView(legacy), canonical, `${legacy} aliases to ${canonical}`);
+    }
+    assert.equal(resolveCanonicalView('workspace-ai-suggestions'), 'l1');
+    assert.equal(resolveCanonicalView('workspace-ai-suggestions', 'chat'), 'chat');
+
+    // Page rail mode: all 7 categories + L3 drill + rail switch reset
+    rt.sync(); const panel = doc.getElementById('ag-claude-ux-settings-panel'); const find = s => panel.querySelector(s);
+    const root = find('#agy-maga-settings-root.is-page'); assert.ok(root);
+    assert.ok(find('.agy-ms-rail'));
+    assert.ok(find('.agy-ms-rail-btn.is-active[data-ms-rail-cat="chat"]'));
+    assert.ok(find('.agy-ms-rail-btn[data-ms-rail-cat="chat"] .agy-ms-rail-lbl'));
+    assert.equal(find('[data-ms-rail-cat="chat"]')?.hasAttribute('data-ms-nav'), false);
+    assert.equal(find('[data-ms-rail-cat="chat"]')?.getAttribute('aria-current'), 'page');
+    const pageAssertions = [
+      ['chat', 'Chat & Interface', '[data-ms-key="hideThinkingProse"]'],
+      ['models', 'Models & Tools', '[data-ms-key="modelEffortPicker"]'],
+      ['automation', 'Workflow & Automation', '[data-ms-action="toggle-review-guardrails"]'],
+      ['rules', 'Rules & Safety', '[data-ms-seg-key="commandGuardMode"]'],
+      ['appearance', 'Appearance & Language', '[data-ms-seg-key="appearanceAccent"]'],
+      ['remote', 'Remote Control', '[data-ms-remote-toggle="enabled"]'],
+      ['system', 'General & Updates', '[data-ms-action="export"]'],
+    ];
+    for (const [catId, title, marker] of pageAssertions) {
+      find(`[data-ms-rail-cat="${catId}"]`).click(); await flush();
+      assert.equal(find('.agy-ms-title')?.textContent, title);
+      assert.equal(find('[data-ms-rail-cat][aria-current="page"]')?.getAttribute('data-ms-rail-cat'), catId);
+      assert.equal(find('[data-ms-action="back"]'), null, `page L2 ${catId} has no back button`);
+      assert.ok(find(marker), `page L2 ${catId} renders ${marker}`);
+    }
+    // Drill to L3 in page mode, then back, then click rail to replace pane cleanly
+    find('[data-ms-rail-cat="models"]').click(); await flush();
+    find('[data-ms-nav="models-catalog"]').click(); await flush();
+    assert.equal(find('.agy-ms-title')?.textContent, 'Model Catalog');
+    assert.ok(find('[data-ms-action="back"]'));
+    assert.equal(find('[data-ms-rail-cat="models"]')?.classList.contains('is-active'), true);
+    find('[data-ms-rail-cat="rules"]').click(); await flush();
+    assert.equal(find('.agy-ms-title')?.textContent, 'Rules & Safety');
+    assert.equal(find('[data-ms-action="back"]'), null, 'rail click from L3 resets stack cleanly');
+
+    // Drawer stack mode: l1 -> category -> L3 -> Back + legacy runtime routing
+    rt.openDrawer(); const drawer = doc.getElementById('agy-maga-settings-drawer');
+    assert.ok(drawer.querySelector('#agy-maga-settings-root.is-drawer'));
+    assert.equal(drawer.querySelector('.agy-ms-rail'), null);
+    drawer.querySelector('[data-ms-nav="models"]').click(); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Tools');
+    drawer.querySelector('[data-ms-nav="models-catalog"]').click(); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Model Catalog');
+    drawer.querySelector('[data-ms-action="back"]').click(); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Tools');
+    drawer.querySelector('[data-ms-action="back"]').click(); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'AGY Studio Settings');
+    rt.openDrawer('models-opus-gate'); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Workflow & Automation');
+    rt.closeDrawer({ immediate: true }); await flush();
+    rt.openDrawer('workspace-ai-suggestions'); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'AGY Studio Settings');
+    rt.closeDrawer({ immediate: true }); await flush();
+
+    // Zero duplicate entry points across every canonical view
+    const allViews = ['l1', ...SETTINGS_CATEGORIES.map(c => c.id), ...Object.keys(SETTINGS_VIEWS).filter(k => SETTINGS_VIEWS[k].level === 3)];
+    const commandGuardViews = []; const effortPickerViews = [];
+    const host = doc.createElement('div');
+    for (const viewName of allViews) {
+      host.replaceChildren(renderSettingsViewBody(viewName, {
+        p: { ...studioPrefs.get(), autoCompactMode: 'semi' },
+        base: { modules: {} },
+        catalog: { families: [], executors: [] },
+        state: { reviewGuardrailsOpen: true, remoteStatus: { ok: true, config: { enabled: false, port: 18791, transport: 'loopback', allowedHosts: ['127.0.0.1'], allowedOrigins: [] }, gateway: { running: false, healthStatus: 'off' }, devices: [] } },
+        viewCtx: { studioPrefs, state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc },
+      }));
+      if (host.querySelector('[data-ms-seg-key="commandGuardMode"]')) commandGuardViews.push(viewName);
+      if (host.querySelector('[data-ms-key="modelEffortPicker"]')) effortPickerViews.push(viewName);
+      assert.equal(host.querySelector('[data-ms-seg-key="autoCompactMinWaitSec"]'), null, `${viewName} must not render autoCompactMinWaitSec`);
+      assert.equal(host.querySelector('[data-ms-kind="ac-trigger"][data-ms-key="modelRequest"]'), null, `${viewName} must not render modelRequest`);
+      for (const retiredAction of ['sync-opus-plugin', 'sync-auto-compact-plugin', 'trigger-opus-gate', 'trigger-compact-now', 'toggle-autonomy-advanced', 'reset-autonomy-profile']) {
+        assert.equal(host.querySelector(`[data-ms-action="${retiredAction}"]`), null, `${viewName} must not render retired ${retiredAction}`);
+      }
+      assert.equal(host.querySelector('[data-ms-profile]'), null, `${viewName} must not render legacy profile cards`);
+    }
+    assert.deepEqual(commandGuardViews, ['rules']);
+    assert.deepEqual(effortPickerViews, ['models']);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});
+
+test('Toasts fail honestly on sync errors, keyboard radio arrows restore focus, and Back wipes Codex API key draft', async t => {
+  let failSyncs = true;
+  const env = withDom(t, panelHtml, {
+    rpc: async action => {
+      if (action === 'codex.status') {
+        return { ok: true, codexAvailable: true, installed: true, authenticated: false, channel: { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', baseUrl: '', hasApiKeyCredential: false } };
+      }
+      if (action === 'studio.fastIo.sync' || action === 'opus.plugin.sync' || action === 'fleet.plugin.sync') {
+        return failSyncs ? { ok: false, error: 'sync_failed' } : { ok: true, installed: true };
+      }
       return { ok: true };
     }
   });
@@ -96,38 +222,38 @@ test('AI Suggestions preserves unsaved draft across Test Connection, toasts fail
   const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'solo', opusGateMode: 'off', motionLevel: 'off', updatedAt: 1 } });
   const rt = createStudioSettingsRuntime({ studioPrefs });
   try {
-    rt.sync(); const panel = doc.getElementById('ag-claude-ux-settings-panel'); const find = selector => panel.querySelector(selector); rt.pushView('workspace');
-    rt.pushView('workspace-ai-suggestions'); await flush();
-    const setInput = (k, v) => { const el = find(`[data-ms-ai-input="${k}"]`); el.value = v; el.dispatchEvent(new env.window.Event('input', { bubbles: true })); };
-    setInput('apiKey', 'AIza-unsaved-draft-key'); setInput('model', 'gemini-2.5-flash'); setInput('baseUrl', 'https://custom-proxy.example.com');
-    find('[data-ms-action="ai-sugg-test"]').click(); await flush(); assert.equal(testPayloads.length, 1);
-    assert.deepEqual(testPayloads[0], { apiKey: 'AIza-unsaved-draft-key', model: 'gemini-2.5-flash', baseUrl: 'https://custom-proxy.example.com' });
-    assert.equal(find('[data-ms-action="ai-sugg-test"]')?.disabled, true, 'Test button disables while in flight');
-    assert.equal(find('[data-ms-ai-input="apiKey"]')?.value, 'AIza-unsaved-draft-key', 'unsaved apiKey survives busy re-render');
-    assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash', 'unsaved model survives busy re-render');
-    assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://custom-proxy.example.com', 'unsaved baseUrl survives busy re-render');
-    testResolver({ ok: false, error: 'invalid_key' }); await flush(); assert.equal(find('[data-ms-action="ai-sugg-test"]')?.disabled, false);
-    assert.equal(find('[data-ms-ai-input="apiKey"]')?.value, 'AIza-unsaved-draft-key', 'unsaved apiKey survives failed test re-render');
-    assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash');
-    assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://custom-proxy.example.com'); assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
-    find('[data-ms-action="back"]').click(); await flush(); rt.pushView('workspace-ai-suggestions'); await flush();
-    assert.equal(find('[data-ms-ai-input="apiKey"]')?.value, '', 'navigating back wipes sensitive AI key draft'); rt.popView(); rt.popView();
-    rt.pushView('working-guidelines'); await flush(); find('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click(); await flush();
-    assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error'); assert.match(find('.agy-ms-toast')?.textContent || '', /Plugin sync failed/); rt.popView();
-    rt.pushView('stream'); find('[data-ms-seg-kind="step"][data-ms-seg-val="verbose"]').click(); await flush();
-    assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error'); assert.match(find('.agy-ms-toast')?.textContent || '', /Some settings could not be applied/);
-    rt.popView(); failSyncs = false; const soloCard = find('[data-ms-profile="solo"]'); soloCard.focus();
-    soloCard.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); await flush();
-    assert.equal(studioPrefs.get().autonomyProfile, 'guarded');
-    assert.equal(doc.activeElement?.getAttribute('data-ms-profile'), 'guarded', 'ArrowRight must restore focus to newly rendered radio'); rt.pushView('models-opus-gate');
+    rt.sync(); const panel = doc.getElementById('ag-claude-ux-settings-panel'); const find = selector => panel.querySelector(selector);
+    rt.selectCategory('rules'); await flush();
+    find('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click(); await flush();
+    assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
+    assert.match(find('.agy-ms-toast')?.textContent || '', /Plugin sync failed/);
+
+    rt.selectCategory('chat'); await flush();
+    find('[data-ms-seg-kind="step"][data-ms-seg-val="verbose"]').click(); await flush();
+    assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
+    assert.match(find('.agy-ms-toast')?.textContent || '', /Some settings could not be applied/);
+
+    failSyncs = false;
+    rt.selectCategory('automation'); await flush();
     const offRadio = find('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]'); offRadio.focus();
     offRadio.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); await flush();
     assert.equal(studioPrefs.get().opusGateMode, 'auto');
-    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'auto', 'ArrowRight restores focus on segmented studio radio'); rt.popView();
-    rt.pushView('models-theme'); const capTab = find('[role="tab"][data-ms-studio-tab="capsule"]'); capTab.focus();
-    capTab.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); await flush();
-    assert.equal(find('[role="tab"][data-ms-studio-tab="slider"]')?.getAttribute('aria-selected'), 'true');
-    assert.equal(doc.activeElement?.getAttribute('data-ms-studio-tab'), 'slider', 'ArrowRight on tablist moves selection and focus');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'auto', 'ArrowRight restores focus on segmented studio radio');
+
+    rt.selectCategory('rules'); await flush();
+    const guardCat = find('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'); guardCat.focus();
+    guardCat.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); await flush();
+    assert.equal(studioPrefs.get().commandGuardMode, 'strict');
+    assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'strict', 'ArrowRight restores focus on commandGuardMode radio');
+
+    rt.selectCategory('models'); await flush();
+    rt.pushView('models-codex'); await flush();
+    const keyInp = find('[data-ms-codex-input="apiKey"]');
+    keyInp.value = 'test-draft-wipe-back';
+    keyInp.dispatchEvent(new env.window.Event('input', { bubbles: true }));
+    find('[data-ms-action="back"]').click(); await flush();
+    rt.pushView('models-codex'); await flush();
+    assert.equal(find('[data-ms-codex-input="apiKey"]')?.value, '', 'navigating back wipes sensitive Codex API key draft');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
@@ -229,39 +355,132 @@ test('Update polling tolerates bounded bridge drops, times out cleanly, guards d
   } finally { t.mock.timers.reset(); }
 });
 
-test('Wave 2 views show Custom badges for imported out-of-preset values, collapse Opus quotas for Codex, and warn on empty high-water limits', () => {
-  const dom = new JSDOM('<!doctype html><html><body></body></html>'); const doc = dom.window.document; const L = (_zh, en) => en;
+test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/MCP & merged L3 models-catalog', async t => {
+  const dom = new JSDOM(panelHtml, { url: 'http://127.0.0.1/c/conv-wave1-views' });
+  const { window } = dom; const doc = window.document;
+  withDomGlobals(t, { window, navigator: window.navigator, MouseEvent: window.MouseEvent, KeyboardEvent: window.KeyboardEvent });
+  t.after(() => window.close());
+  const L = (_zh, en) => en;
+  const Lzh = zh => zh;
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { motionLevel: 'off', updatedAt: 1 } });
+  const openMcpCalls = [];
+  const rt = createStudioSettingsRuntime({
+    studioPrefs,
+    runtime: {
+      FEAT: {},
+      L,
+      state: { disposed: false },
+      setLeafText: () => {},
+      scheduleSync: () => {},
+      customizations: { openCustomizationsCategory: cat => openMcpCalls.push(cat) },
+    },
+  });
   try {
-    const gateHost = doc.createElement('div');
-    gateHost.appendChild(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateMinQuota5hPct: 27, opusGateMinQuotaWeeklyPct: 19, opusGateMaxAutoPerSession: 5 }, { L, doc }));
-    assert.equal(gateHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"][data-ms-seg-val="27"]')?.textContent, 'Custom (27%)');
-    assert.equal(gateHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"][data-ms-seg-val="19"]')?.textContent, 'Custom (19%)');
-    assert.equal(gateHost.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"][data-ms-seg-val="5"]')?.textContent, 'Custom (5)');
-    const codexGateHost = doc.createElement('div'); codexGateHost.appendChild(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { L, doc }));
-    assert.equal(codexGateHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
-    assert.equal(codexGateHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'), null);
-    assert.match(codexGateHost.textContent || '', /Codex uses its own rate limits/); const acCustomHost = doc.createElement('div');
-    acCustomHost.appendChild(renderL3AutoCompact({
-      ...DEFAULT_STUDIO_PREFS, autoCompactThresholdPct: 55, autoCompactMinWaitSec: 420, autoCompactHighWaterPct: 72, autoCompactHighWaterTokens: 275000,
-      autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true }
-    }, { L, doc }));
-    assert.equal(acCustomHost.querySelector('[data-ms-seg-key="autoCompactThresholdPct"][data-ms-seg-val="55"]')?.textContent, 'Custom (55%)');
-    assert.equal(acCustomHost.querySelector('[data-ms-seg-key="autoCompactMinWaitSec"][data-ms-seg-val="420"]')?.textContent, 'Custom (7m)');
-    assert.equal(acCustomHost.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="72"]')?.textContent, 'Custom (72%)');
-    assert.equal(acCustomHost.querySelector('[data-ms-seg-key="autoCompactHighWaterTokens"][data-ms-seg-val="275000"]')?.textContent, 'Custom (275k)');
-    assert.equal(acCustomHost.querySelector('[data-ms-ac-hw-warn="1"]'), null); const acWarnHost = doc.createElement('div');
-    acWarnHost.appendChild(renderL3AutoCompact({ ...DEFAULT_STUDIO_PREFS, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0, autoCompactTriggers: { longTimer: false, modelRequest: false, highWater: true } }, { L, doc }));
-    assert.ok(acWarnHost.querySelector('[data-ms-ac-hw-warn="1"]'), 'zero-limit highWater warning must render'); const wsHost = doc.createElement('div');
-    wsHost.appendChild(renderL2Workspace(DEFAULT_STUDIO_PREFS, { modules: {} }, { state: {}, L, doc }));
-    assert.ok(wsHost.querySelector('[data-ms-key="claudeUxProjects"]'));
-    assert.ok(wsHost.querySelector('[data-ms-nav="workspace-git-workflow"]'));
-    assert.equal(wsHost.querySelector('[data-ms-key="claudeUxHideSidebarProjects"], [data-ms-key^="sidebarProject"], [data-ms-seg-key^="sidebarProject"]'), null);
-    assert.equal(wsHost.querySelector('[data-ms-nav="workspace-ai-suggestions"]'), null, 'workspace-ai-suggestions drill pruned from L2 Workspace');
-    assert.equal(wsHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'), null, 'maintenanceDigestEnabled pruned from L2 Workspace');
-  } finally { dom.window.close(); }
+    // 1. Collapsible Review guardrails (collapsed by default -> inline expand) + Custom badges
+    const collapsedHost = doc.createElement('div');
+    collapsedHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: false }, L, doc }));
+    const toggleBtn = collapsedHost.querySelector('[data-ms-action="toggle-review-guardrails"]');
+    assert.ok(toggleBtn);
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(collapsedHost.querySelector('[data-ms-guardrails-body="1"]'), null);
+    assert.match(toggleBtn.textContent || '', /4\/4 triggers · 5h ≥ 20% · Wk ≥ 15% · 2\/chat/);
+
+    const collapsedZhHost = doc.createElement('div');
+    collapsedZhHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: false }, L: Lzh, doc }));
+    assert.match(collapsedZhHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /4\/4 触发 · 5h ≥ 20% · 周 ≥ 15% · 2次\/对话/);
+
+    const expandedHost = doc.createElement('div');
+    expandedHost.appendChild(renderL2Automation({
+      ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateMinQuota5hPct: 27, opusGateMinQuotaWeeklyPct: 19, opusGateMaxAutoPerSession: 5,
+      autoCompactHighWaterPct: 72, autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
+    }, { state: { reviewGuardrailsOpen: true }, L, doc }));
+    const guardBody = expandedHost.querySelector('[data-ms-guardrails-body="1"]');
+    assert.ok(guardBody);
+    assert.deepEqual(Array.from(guardBody.querySelectorAll('[data-ms-kind="opus-cp"]')).map(el => el.getAttribute('data-ms-key')), ['plan', 'risk', 'debug', 'stop']);
+    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"][data-ms-seg-val="27"]')?.textContent, 'Custom (27%)');
+    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"][data-ms-seg-val="19"]')?.textContent, 'Custom (19%)');
+    assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"][data-ms-seg-val="5"]')?.textContent, 'Custom (5)');
+
+    // Codex reviewer collapses Opus quota floors
+    const codexAutoHost = doc.createElement('div');
+    codexAutoHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { state: { reviewGuardrailsOpen: true }, L, doc }));
+    assert.equal(codexAutoHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
+    assert.equal(codexAutoHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'), null);
+    assert.match(codexAutoHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /Codex rate limits/);
+
+    // 2-trigger Auto-Compact: 65/70/75/80/85% + Custom(72%), only longTimer & highWater
+    const hwVals = Array.from(expandedHost.querySelectorAll('[data-ms-seg-key="autoCompactHighWaterPct"]')).map(el => el.getAttribute('data-ms-seg-val'));
+    assert.deepEqual(hwVals, ['65', '70', '75', '80', '85', '72']);
+    assert.equal(expandedHost.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="72"]')?.textContent, 'Custom (72%)');
+    assert.deepEqual(Array.from(expandedHost.querySelectorAll('[data-ms-kind="ac-trigger"]')).map(el => el.getAttribute('data-ms-key')), ['longTimer', 'highWater']);
+    assert.equal(expandedHost.querySelector('[data-ms-seg-key="autoCompactMinWaitSec"]'), null);
+    assert.equal(expandedHost.querySelector('[data-ms-seg-key="autoCompactThresholdPct"]'), null);
+    assert.equal(expandedHost.querySelector('[data-ms-seg-key="autoCompactHighWaterTokens"]'), null);
+
+    // Runtime interactions on Automation, Models & Models-Catalog
+    rt.sync(); const panel = doc.getElementById('ag-claude-ux-settings-panel'); const find = s => panel.querySelector(s);
+    rt.selectCategory('automation'); await flush();
+    assert.equal(find('[data-ms-action="toggle-review-guardrails"]')?.getAttribute('aria-expanded'), 'false');
+    find('[data-ms-action="toggle-review-guardrails"]').click(); await flush();
+    assert.equal(find('[data-ms-action="toggle-review-guardrails"]')?.getAttribute('aria-expanded'), 'true');
+    find('[data-ms-kind="opus-cp"][data-ms-key="plan"]').click(); await flush();
+    assert.equal(studioPrefs.get().opusGateCheckpoints.plan, false);
+    assert.match(find('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /3\/4 triggers/);
+    find('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="75"]').click(); await flush();
+    assert.equal(studioPrefs.get().autoCompactHighWaterPct, 75);
+    assert.equal(studioPrefs.get().autoCompactThresholdPct, 75, 'thresholdPct syncs with unified autoCompactHighWaterPct');
+    studioPrefs.patch({ autoCompactHighWaterTokens: 300000 });
+    find('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="85"]').click(); await flush();
+    assert.equal(studioPrefs.get().autoCompactHighWaterPct, 85);
+    assert.equal(studioPrefs.get().autoCompactThresholdPct, 85);
+    assert.equal(studioPrefs.get().autoCompactHighWaterTokens, 0, 'selecting percentage clears hidden legacy token limit');
+    find('[data-ms-kind="ac-trigger"][data-ms-key="highWater"]').click(); await flush();
+    assert.equal(studioPrefs.get().autoCompactTriggers.highWater, false);
+
+    // Models L2: inline effort preview, simplified effortTheme, open-mcp-servers
+    const modelsHost = doc.createElement('div');
+    modelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
+      studioPrefs, state: {}, L, doc,
+      renderCapsulePreview: (_p, d) => Object.assign((d || doc).createElement('div'), { className: 'agy-ms-inline-preview' }),
+    }));
+    assert.ok(modelsHost.querySelector('.agy-ms-inline-preview'));
+    assert.deepEqual(
+      Array.from(modelsHost.querySelectorAll('[data-ms-seg-key="effortTheme"]')).map(el => el.getAttribute('data-ms-seg-val')),
+      ['auto', 'gemini', 'claude', 'codex']
+    );
+    rt.openDrawer('models'); await flush();
+    doc.querySelector('#agy-maga-settings-drawer [data-ms-action="open-mcp-servers"]').click(); await flush();
+    assert.deepEqual(openMcpCalls, ['mcp']);
+    assert.equal(rt.isDrawerOpen(), false, 'open-mcp-servers closes drawer before opening Customizations -> MCP');
+
+    // Merged L3 models-catalog: tiers + hidden models on one page
+    const sampleCatalog = {
+      families: [
+        { name: 'Gemini 4 Neon', displayName: 'Gemini 4 Neon', isMultiTier: true, items: [{ tier: 'low' }, { tier: 'medium' }, { tier: 'high' }] },
+        { name: 'Claude Opus 5.5', displayName: 'Claude Opus 5.5', isMultiTier: false, items: [{ tier: 'medium' }] },
+      ],
+      executors: [],
+    };
+    const catHost = doc.createElement('div');
+    catHost.appendChild(renderL3ModelsCatalog({ ...DEFAULT_STUDIO_PREFS, customizeModelList: true, hiddenModels: ['Claude Opus 5.5'] }, sampleCatalog, { L, doc }));
+    assert.ok(catHost.querySelector('[data-ms-seg-kind="tier"][data-ms-seg-key="Gemini 4 Neon"][data-ms-seg-val="high"]'));
+    assert.ok(catHost.querySelector('[data-ms-action="reset-tiers"]'));
+    assert.ok(catHost.querySelector('[data-ms-key="customizeModelList"]'));
+    assert.equal(catHost.querySelector('[data-ms-hide-model="Claude Opus 5.5"]')?.getAttribute('aria-pressed'), 'true');
+    assert.ok(catHost.querySelector('[data-ms-action="show-all-models"]'));
+
+    // Runtime interactions on models-catalog (hide-model + show-all-models + customizeModelList)
+    rt.selectCategory('models'); await flush();
+    rt.pushView('models-catalog'); await flush();
+    find('[data-ms-kind="studio"][data-ms-key="customizeModelList"]').click(); await flush();
+    assert.equal(studioPrefs.get().customizeModelList, true);
+    find('[data-ms-action="show-all-models"]').click(); await flush();
+    assert.equal(studioPrefs.get().customizeModelList, false);
+    assert.deepEqual(studioPrefs.get().hiddenModels, []);
+  } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Working guidelines view renders EN/ZH 3-layer rule & memory tree, pending rule proposals, switches & read-only locks', () => {
+test('Rules & Safety view (renderL2Rules) renders EN/ZH 3-layer rule & memory tree, proposals, switches, command guard, Git overrides & read-only locks', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>'); const doc = dom.window.document;
   const sampleData = {
     ok: true, repoRoot: '/tmp/demo-repo', projectName: 'demo-repo', rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, lineCount: 42 },
@@ -283,28 +502,46 @@ test('Working guidelines view renders EN/ZH 3-layer rule & memory tree, pending 
   };
   try {
     const enHost = doc.createElement('div');
-    enHost.appendChild(renderL2WorkingGuidelines({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, fastIoRulesEnabled: true }, { state: { guidelinesData: sampleData }, L: (_zh, en) => en, doc }));
+    enHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, fastIoRulesEnabled: true }, { state: { guidelinesData: sampleData }, L: (_zh, en) => en, doc }));
     assert.ok(enHost.querySelector('[data-ms-gl-view="1"]')); assert.equal(enHost.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'demo-repo');
     assert.ok(enHost.querySelector('[data-ms-gl-proposal="prop-1"]'), 'pending rule proposal card renders');
     assert.match(enHost.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Avoid child processes/);
     assert.ok(enHost.querySelector('[data-ms-action="gl-apply-proposal"]')); assert.ok(enHost.querySelector('[data-ms-action="gl-dismiss-proposal"]'));
     assert.equal(enHost.querySelector('[data-ms-key="conversationMemoryEnabled"]')?.getAttribute('aria-checked'), 'true');
     assert.equal(enHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'true');
+    assert.ok(enHost.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'));
+    assert.ok(enHost.querySelector('[data-ms-seg-key="defaultMode"][data-ms-seg-val="observe"]'));
+    assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockForcePushProtected"]'));
+    assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockPushTags"]'));
     assert.match(enHost.textContent || '', /Layer 1 · Root AGENTS\.md/); assert.match(enHost.textContent || '', /Layer 2 · On-demand rules/);
     assert.match(enHost.textContent || '', /Layer 3 · Project memory/); assert.ok(enHost.querySelector('[data-ms-action="gl-undo-note"][data-ms-gl-note-id="note-1"]'));
     const zhHost = doc.createElement('div');
-    zhHost.appendChild(renderL2WorkingGuidelines({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, fastIoRulesEnabled: false }, { state: { guidelinesData: sampleData }, L: zh => zh, doc }));
+    zhHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, fastIoRulesEnabled: false }, { state: { guidelinesData: sampleData }, L: zh => zh, doc }));
     assert.match(zhHost.textContent || '', /工作规范/); assert.match(zhHost.textContent || '', /对话记忆/); assert.match(zhHost.textContent || '', /通用行为准则/);
-    assert.match(zhHost.textContent || '', /三层规则与备忘/); assert.equal(zhHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
+    assert.match(zhHost.textContent || '', /命令与 Git 安全/); assert.equal(zhHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
     assert.ok(zhHost.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/AGENTS.md"]')); assert.ok(zhHost.querySelector('[data-ms-gl-git-block="1"]'));
     assert.equal(zhHost.querySelector('[data-ms-wf-proj-mode="protect-main"]')?.getAttribute('aria-checked'), 'true');
     assert.equal(zhHost.querySelector('[data-ms-wf-proj-remote-kill="guarded"]')?.getAttribute('aria-checked'), 'true');
-    assert.ok(zhHost.querySelector('[data-ms-nav="workspace-git-workflow"]')); const locksBox = zhHost.querySelector('[data-ms-gl-locks="present"]');
+    const dedicatedHost = doc.createElement('div');
+    dedicatedHost.appendChild(renderL2Rules(DEFAULT_STUDIO_PREFS, {
+      state: {
+        guidelinesData: { ...sampleData, gitProtection: { repoRoot: '/tmp/demo-repo', effectiveMode: 'protect-main', overrideMode: 'protect-main', remoteKill: 'guarded', localGuardrailActive: false } },
+        gitWorkflowStatus: { guardActive: true, policy: { defaultMode: 'observe', projects: {} }, projectsSummary: [{ name: 'demo-repo', dirPath: '/tmp/demo-repo', mode: 'protect-main', gates: { remoteKill: 'dedicated' } }] },
+      },
+      L: (_zh, en) => en, doc,
+    }));
+    assert.equal(dedicatedHost.querySelector('[data-ms-wf-proj-remote-kill="dedicated"]')?.getAttribute('aria-checked'), 'true');
+    const dedicatedL3Host = doc.createElement('div');
+    dedicatedL3Host.appendChild(renderL3GitWorkflow({
+      gitWorkflowStatus: { guardActive: true, policy: { defaultMode: 'observe', projects: {} }, projectsSummary: [{ name: 'demo-repo', dirPath: '/tmp/demo-repo', mode: 'protect-main', gates: { remoteKill: 'dedicated' } }] },
+    }, { L: (_zh, en) => en, doc }));
+    assert.equal(dedicatedL3Host.querySelector('[data-ms-wf-proj-remote-kill="dedicated"]')?.getAttribute('aria-checked'), 'true');
+    assert.ok(zhHost.querySelector('[data-ms-nav="rules-git-repos"]')); const locksBox = zhHost.querySelector('[data-ms-gl-locks="present"]');
     assert.ok(locksBox, 'Deterministic locks renders read-only box when present');
     assert.equal(locksBox.querySelectorAll('input, textarea, select').length, 0, 'Deterministic locks must stay strictly read-only');
     assert.match(locksBox.textContent || '', /只读展示/); assert.ok(locksBox.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]'));
     const quietHost = doc.createElement('div');
-    quietHost.appendChild(renderL2WorkingGuidelines(DEFAULT_STUDIO_PREFS, { state: { guidelinesData: { ...sampleData, pendingProposals: [], deterministicLocks: { present: false } } }, L: (_zh, en) => en, doc }));
+    quietHost.appendChild(renderL2Rules(DEFAULT_STUDIO_PREFS, { state: { guidelinesData: { ...sampleData, pendingProposals: [], deterministicLocks: { present: false } } }, L: (_zh, en) => en, doc }));
     assert.equal(quietHost.querySelector('[data-ms-gl-proposal]'), null); assert.equal(quietHost.querySelector('[data-ms-gl-locks="present"]'), null);
     assert.match(quietHost.textContent || '', /No \.agents\/locks\.json configured/);
   } finally { dom.window.close(); }
@@ -343,8 +580,8 @@ test('Working guidelines runtime: openDrawer(working-guidelines), apply/dismiss 
   });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
-    rt.openDrawer('working-guidelines'); await flush(10); const drawer = doc.getElementById('agy-maga-settings-drawer');
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
+    rt.openDrawer('rules'); await flush(10); const drawer = doc.getElementById('agy-maga-settings-drawer');
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Rules & Safety');
     assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings'); assert.ok(drawer.querySelector('[data-ms-gl-proposal="prop-p1"]'));
     drawer.querySelector('[data-ms-action="gl-apply-proposal"][data-ms-gl-proposal-id="prop-p1"]').click(); await flush(10);
     assert.ok(rpcCalls.some(c => c.action === 'studio.guidelines.save' && c.payload?.proposalId === 'prop-p1'));
@@ -360,8 +597,8 @@ test('Working guidelines runtime: openDrawer(working-guidelines), apply/dismiss 
     await flush(); assert.equal(studioPrefs.get().conversationMemoryEnabled, true); assert.ok(rpcCalls.some(c => c.action === 'anchors.plugin.sync'));
     drawer.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]').click(); await flush();
     assert.ok(rpcCalls.some(c => c.action === 'host.file.reveal' && c.payload?.targetPath === '/tmp/demo-repo/.agents/locks.json')); rt.pushView('models'); await flush();
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Agents'); rt.openDrawer('working-guidelines'); await flush(10);
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Working guidelines');
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Tools'); rt.openDrawer('working-guidelines'); await flush(10);
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Rules & Safety');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
@@ -410,8 +647,8 @@ test('Native settings host removal and recreation disposes stale root and wipes 
     splitRoot.append(sidebar, rightOuter); doc.body.appendChild(splitRoot);
   };
   const env = withDom(t, '<!doctype html><html data-ag-ux-lang="en"><body></body></html>', { rpc: async action => {
-    if (action === 'project.suggestionsConfig.get') {
-      return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://generativelanguage.googleapis.com', hasApiKey: false, apiKeySource: 'none' };
+    if (action === 'codex.status') {
+      return { ok: true, codexAvailable: true, installed: true, authenticated: false, channel: { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', baseUrl: 'https://relay.example.com/v1', hasApiKeyCredential: false } };
     }
     return { ok: true };
   } });
@@ -423,10 +660,10 @@ test('Native settings host removal and recreation disposes stale root and wipes 
     doc.querySelector('#ag-claude-ux-settings-nav [data-testid="settings-nav-item-ClaudeUX"]').click(); rt.sync(); await flush();
     const oldPanel = doc.getElementById('ag-claude-ux-settings-panel'); const oldRoot = oldPanel?.querySelector('#agy-maga-settings-root');
     assert.ok(oldRoot, 'embedded native settings root must mount'); assert.equal(typeof oldRoot.__agyMsDispose, 'function'); let disposeCalls = 0;
-    const origDispose = oldRoot.__agyMsDispose; oldRoot.__agyMsDispose = () => { disposeCalls += 1; origDispose(); }; rt.pushView('workspace');
-    rt.pushView('workspace-ai-suggestions'); await flush(); const oldKeyInput = oldRoot.querySelector('[data-ms-ai-input="apiKey"]');
-    assert.ok(oldKeyInput, 'workspace-ai-suggestions apiKey input must exist'); oldKeyInput.value = 'AIza-unsaved-native-secret-123';
-    oldKeyInput.dispatchEvent(new env.window.Event('input', { bubbles: true })); assert.equal(oldKeyInput.value, 'AIza-unsaved-native-secret-123');
+    const origDispose = oldRoot.__agyMsDispose; oldRoot.__agyMsDispose = () => { disposeCalls += 1; origDispose(); }; rt.selectCategory('models');
+    rt.pushView('models-codex'); await flush(); const oldKeyInput = oldRoot.querySelector('[data-ms-codex-input="apiKey"]');
+    assert.ok(oldKeyInput, 'models-codex apiKey input must exist'); oldKeyInput.value = 'test-unsaved-native-draft-123';
+    oldKeyInput.dispatchEvent(new env.window.Event('input', { bubbles: true })); assert.equal(oldKeyInput.value, 'test-unsaved-native-draft-123');
     doc.body.replaceChildren(); settingsHost.reconcileSettingsPanel(); rt.sync(); await flush();
     assert.equal(disposeCalls, 1, 'old root __agyMsDispose must be called on native host removal');
     assert.equal(oldRoot.__agyMsDispose, null, 'old root __agyMsDispose must be cleared after disposal');
@@ -434,8 +671,8 @@ test('Native settings host removal and recreation disposes stale root and wipes 
     doc.querySelector('#ag-claude-ux-settings-nav [data-testid="settings-nav-item-ClaudeUX"]').click(); rt.sync(); await flush();
     const newPanel = doc.getElementById('ag-claude-ux-settings-panel'); const newRoot = newPanel?.querySelector('#agy-maga-settings-root');
     assert.ok(newRoot && newRoot !== oldRoot, 'recreated native host must mount a fresh settings root');
-    const newKeyInput = newRoot.querySelector('[data-ms-ai-input="apiKey"]');
-    assert.ok(newKeyInput && newKeyInput !== oldKeyInput, 'recreated workspace-ai-suggestions apiKey input must mount');
+    const newKeyInput = newRoot.querySelector('[data-ms-codex-input="apiKey"]');
+    assert.ok(newKeyInput && newKeyInput !== oldKeyInput, 'recreated models-codex apiKey input must mount');
     assert.equal(newKeyInput.value, '', 'no plaintext API key may leak across close/reopen');
   } finally {
     if (prevRafDesc) Object.defineProperty(globalThis, 'requestAnimationFrame', prevRafDesc); else delete globalThis.requestAnimationFrame;
@@ -551,78 +788,48 @@ test('Remote save-config & gateway toggle revoke active pairing, and delayed ste
   } finally { stopRemotePairingTimer(state); }
 });
 
-test('Removing native panel before openDrawer, Escape popView, and stale ai-sugg-test across panel replacement wipe secrets & stay isolated', async t => {
-  let resolveOldTest = null;
+test('Removing native panel before openDrawer, Escape popView, and stale codex-save-config across panel replacement wipe secrets & stay isolated', async t => {
+  let resolveOldSave = null;
   const env = withDom(t, panelHtml, {
     rpc: async action => {
-      if (action === 'project.suggestionsConfig.get') {
-        return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://generativelanguage.googleapis.com', hasApiKey: false, apiKeySource: 'none' };
+      if (action === 'codex.status') {
+        return { ok: true, codexAvailable: true, installed: true, authenticated: false, channel: { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', baseUrl: 'https://relay.example.com/v1', hasApiKeyCredential: false } };
       }
-      if (action === 'project.suggestionsConfig.test') { return new Promise(resolve => { resolveOldTest = resolve; }); }
+      if (action === 'codex.config.save') { return new Promise(resolve => { resolveOldSave = resolve; }); }
       return { ok: true };
     }
   });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
     rt.sync(); const oldPanel = doc.getElementById('ag-claude-ux-settings-panel'); const oldRoot = oldPanel.querySelector('#agy-maga-settings-root'); assert.ok(oldRoot);
-    let disposeCalls = 0; const origDispose = oldRoot.__agyMsDispose; oldRoot.__agyMsDispose = () => { disposeCalls += 1; origDispose(); }; rt.pushView('workspace');
-    rt.pushView('workspace-ai-suggestions'); await flush(); const oldKeyInput = oldRoot.querySelector('[data-ms-ai-input="apiKey"]');
-    oldKeyInput.value = 'AIza-removed-before-drawer'; oldKeyInput.dispatchEvent(new env.window.Event('input', { bubbles: true })); oldPanel.remove(); rt.openDrawer();
+    let disposeCalls = 0; const origDispose = oldRoot.__agyMsDispose; oldRoot.__agyMsDispose = () => { disposeCalls += 1; origDispose(); };
+    rt.selectCategory('models'); rt.pushView('models-codex'); await flush();
+    const oldKeyInput = oldRoot.querySelector('[data-ms-codex-input="apiKey"]');
+    oldKeyInput.value = 'test-removed-before-drawer'; oldKeyInput.dispatchEvent(new env.window.Event('input', { bubbles: true })); oldPanel.remove(); rt.openDrawer();
     await flush(); assert.equal(disposeCalls, 1, 'openDrawer must dispose stale mountedPageRoot even without rt.sync()'); assert.equal(oldRoot.__agyMsDispose, null);
     assert.equal(oldKeyInput.value, '', 'detached apiKey input must be wiped by openDrawer()'); const drawer = doc.getElementById('agy-maga-settings-drawer');
-    rt.pushView('workspace-ai-suggestions'); await flush(); const drawerKeyInput = drawer.querySelector('[data-ms-ai-input="apiKey"]');
-    assert.equal(drawerKeyInput?.value, '', 'drawer workspace-ai-suggestions apiKey input must start empty'); drawerKeyInput.value = 'AIza-escape-draft';
+    rt.pushView('models'); rt.pushView('models-codex'); await flush(); const drawerKeyInput = drawer.querySelector('[data-ms-codex-input="apiKey"]');
+    assert.equal(drawerKeyInput?.value, '', 'drawer models-codex apiKey input must start empty'); drawerKeyInput.value = 'test-escape-draft';
     drawerKeyInput.dispatchEvent(new env.window.Event('input', { bubbles: true })); escapeFrom(drawerKeyInput); await flush();
-    assert.equal(rt.isDrawerOpen(), true, 'Escape on nested drawer view pops view instead of closing drawer'); rt.pushView('workspace-ai-suggestions'); await flush();
-    assert.equal(drawer.querySelector('[data-ms-ai-input="apiKey"]')?.value, '', 'Escape from workspace-ai-suggestions must wipe draft'); rt.closeDrawer({ restore: false });
+    assert.equal(rt.isDrawerOpen(), true, 'Escape on nested drawer view pops view instead of closing drawer'); rt.pushView('models-codex'); await flush();
+    assert.equal(drawer.querySelector('[data-ms-codex-input="apiKey"]')?.value, '', 'Escape from models-codex must wipe draft'); rt.closeDrawer({ restore: false });
     await flush(); const panelA = doc.createElement('div'); panelA.id = 'ag-claude-ux-settings-panel'; doc.body.appendChild(panelA); rt.sync(); await flush();
-    const keyInputA = panelA.querySelector('[data-ms-ai-input="apiKey"]'); assert.ok(keyInputA, 'page stack resumes on workspace-ai-suggestions');
-    keyInputA.value = 'AIza-inflight-old'; keyInputA.dispatchEvent(new env.window.Event('input', { bubbles: true }));
-    panelA.querySelector('[data-ms-action="ai-sugg-test"]').click(); await flush(); assert.equal(typeof resolveOldTest, 'function');
-    assert.equal(panelA.querySelector('[data-ms-action="ai-sugg-test"]')?.disabled, true); const activeKeyInputA = panelA.querySelector('[data-ms-ai-input="apiKey"]');
-    assert.equal(activeKeyInputA?.value, 'AIza-inflight-old'); panelA.remove(); const panelB = doc.createElement('div'); panelB.id = 'ag-claude-ux-settings-panel';
+    const keyInputA = panelA.querySelector('[data-ms-codex-input="apiKey"]'); assert.ok(keyInputA, 'page stack resumes on models-codex');
+    keyInputA.value = 'test-inflight-old'; keyInputA.dispatchEvent(new env.window.Event('input', { bubbles: true }));
+    panelA.querySelector('[data-ms-action="codex-save-config"]').click(); await flush(); assert.equal(typeof resolveOldSave, 'function');
+    assert.equal(panelA.querySelector('[data-ms-action="codex-save-config"]')?.disabled, true); const activeKeyInputA = panelA.querySelector('[data-ms-codex-input="apiKey"]');
+    assert.equal(activeKeyInputA?.value, 'test-inflight-old'); panelA.remove(); const panelB = doc.createElement('div'); panelB.id = 'ag-claude-ux-settings-panel';
     doc.body.appendChild(panelB); rt.sync(); await flush(); assert.equal(activeKeyInputA.value, '', 'old detached apiKey input must be wiped on panel replacement');
-    const testBtnB = panelB.querySelector('[data-ms-action="ai-sugg-test"]'); assert.ok(testBtnB);
-    assert.equal(testBtnB.disabled, false, 'replacement panel Test Connection button must be enabled');
-    const keyInputB = panelB.querySelector('[data-ms-ai-input="apiKey"]'); keyInputB.value = 'new-draft';
-    keyInputB.dispatchEvent(new env.window.Event('input', { bubbles: true })); resolveOldTest({ ok: true, model: 'gemini-3.8-flash', latencyMs: 42 }); await flush();
-    assert.equal(activeKeyInputA.value, '', 'old detached input must stay empty after stale test resolves');
-    assert.equal(panelB.querySelector('[data-ms-ai-input="apiKey"]')?.value, 'new-draft', 'replacement panel draft must stay intact');
-    assert.equal(panelB.querySelector('[data-ms-action="ai-sugg-test"]')?.disabled, false);
-    assert.doesNotMatch(panelB.querySelector('.agy-ms-status-line')?.textContent || '', /Connected|42ms/, 'stale test result must not leak into replacement status line');
-    const toastB = panelB.querySelector('.agy-ms-toast'); assert.notEqual(toastB?.getAttribute('data-visible'), '1', 'stale test toast must not leak');
+    const saveBtnB = panelB.querySelector('[data-ms-action="codex-save-config"]'); assert.ok(saveBtnB);
+    assert.equal(saveBtnB.disabled, false, 'replacement panel Save button must be enabled');
+    const keyInputB = panelB.querySelector('[data-ms-codex-input="apiKey"]'); keyInputB.value = 'test-new-draft';
+    keyInputB.dispatchEvent(new env.window.Event('input', { bubbles: true })); resolveOldSave({ ok: false, error: 'invalid_api_key' }); await flush();
+    assert.equal(activeKeyInputA.value, '', 'old detached input must stay empty after stale save resolves');
+    assert.equal(panelB.querySelector('[data-ms-codex-input="apiKey"]')?.value, 'test-new-draft', 'replacement panel draft must stay intact');
+    assert.equal(panelB.querySelector('[data-ms-action="codex-save-config"]')?.disabled, false);
+    assert.equal(panelB.querySelector('[data-ms-codex-msg]'), null, 'stale save result must not leak into replacement status line');
+    const toastB = panelB.querySelector('.agy-ms-toast'); assert.notEqual(toastB?.getAttribute('data-visible'), '1', 'stale save toast must not leak');
     assert.equal(toastB?.textContent || '', '');
-  } finally { rt.dispose(); studioPrefs.dispose(); }
-});
-
-test('In-flight ai-sugg-save reconciles after Escape, blocks stale-URL Test Connection while pending, and updates reopened form on completion', async t => {
-  const savePayloads = []; const testPayloads = []; let resolveSave = null;
-  const env = withDom(t, panelHtml, {
-    rpc: async (action, payload) => {
-      if (action === 'project.suggestionsConfig.get') {
-        return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://old.example.com', hasApiKey: false, apiKeySource: 'none' };
-      }
-      if (action === 'project.suggestionsConfig.save') { savePayloads.push(JSON.parse(JSON.stringify(payload || {}))); return new Promise(resolve => { resolveSave = resolve; }); }
-      if (action === 'project.suggestionsConfig.test') { testPayloads.push(JSON.parse(JSON.stringify(payload || {}))); return { ok: true, model: payload?.model || 'gemini-3.8-flash', latencyMs: 18 }; }
-      return { ok: true };
-    }
-  });
-  const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
-  try {
-    const { panel, find } = openPanel(rt, doc, 'workspace', 'workspace-ai-suggestions'); await flush(); const baseInp = find('[data-ms-ai-input="baseUrl"]');
-    const keyInp = find('[data-ms-ai-input="apiKey"]'); assert.equal(baseInp?.value, 'https://old.example.com'); baseInp.value = 'https://new.example.com';
-    baseInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); keyInp.value = 'AIza-new';
-    keyInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); find('[data-ms-action="ai-sugg-save"]').click(); await flush();
-    assert.equal(savePayloads.length, 1); assert.equal(savePayloads[0].baseUrl, 'https://new.example.com'); assert.equal(savePayloads[0].apiKey, 'AIza-new');
-    assert.equal(typeof resolveSave, 'function'); escapeFrom(baseInp); await flush();
-    assert.equal(find('[data-ms-ai-input="baseUrl"]'), null, 'Escape must pop workspace-ai-suggestions'); rt.pushView('workspace-ai-suggestions'); await flush();
-    assert.equal(find('[data-ms-ai-input="apiKey"]')?.value, '', 'reopened apiKey input must stay empty'); find('[data-ms-action="ai-sugg-test"]').click(); await flush();
-    assert.equal(testPayloads.length, 0, 'project.suggestionsConfig.test must not fire while save is pending');
-    resolveSave({ ok: true, enabled: true, autoRefresh: true, baseUrl: 'https://new.example.com', model: 'gemini-3.8-flash', hasApiKey: true, apiKeySource: 'config' });
-    await flush();
-    assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://new.example.com', 'reopened baseUrl input must update to reconciled saved URL');
-    find('[data-ms-action="ai-sugg-test"]').click(); await flush(); assert.equal(testPayloads.length, 1);
-    assert.equal(testPayloads[0].baseUrl, 'https://new.example.com', 'Test Connection must send updated baseUrl, not stale cached URL');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
@@ -654,41 +861,7 @@ test('In-flight codex-save-config reconciles into state.codexStatus after Escape
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Reopened workspace-ai-suggestions serializes overlapping toggles and reconciles untouched baseUrl from pending save while preserving clicked model preset', async t => {
-  const savePayloads = []; const testPayloads = []; let resolveSave = null;
-  const env = withDom(t, panelHtml, {
-    rpc: async (action, payload) => {
-      if (action === 'project.suggestionsConfig.get') {
-        return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://old.example.com', hasApiKey: false, apiKeySource: 'none' };
-      }
-      if (action === 'project.suggestionsConfig.save') { savePayloads.push(JSON.parse(JSON.stringify(payload || {}))); return new Promise(resolve => { resolveSave = resolve; }); }
-      if (action === 'project.suggestionsConfig.test') { testPayloads.push(JSON.parse(JSON.stringify(payload || {}))); return { ok: true, model: payload?.model || 'gemini-2.5-flash', latencyMs: 12 }; }
-      return { ok: true };
-    }
-  });
-  const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
-  try {
-    const { panel, find } = openPanel(rt, doc, 'workspace', 'workspace-ai-suggestions'); await flush(); const baseInp = find('[data-ms-ai-input="baseUrl"]');
-    const keyInp = find('[data-ms-ai-input="apiKey"]'); assert.equal(baseInp?.value, 'https://old.example.com'); baseInp.value = 'https://new.example.com';
-    baseInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); keyInp.value = 'AIza-new-endpoint-key';
-    keyInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); find('[data-ms-action="ai-sugg-save"]').click(); await flush();
-    assert.equal(savePayloads.length, 1); assert.equal(savePayloads[0].baseUrl, 'https://new.example.com'); assert.equal(savePayloads[0].apiKey, 'AIza-new-endpoint-key');
-    assert.equal(typeof resolveSave, 'function'); escapeFrom(baseInp); await flush(); assert.equal(find('[data-ms-ai-input="baseUrl"]'), null);
-    rt.pushView('workspace-ai-suggestions'); await flush(); assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://old.example.com');
-    find('[data-ms-ai-model-preset="gemini-2.5-flash"]').click(); await flush(); assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash');
-    assert.equal(find('[data-ms-ai-model-preset="gemini-2.5-flash"]')?.getAttribute('aria-checked'), 'true');
-    find('[data-ms-kind="ai-sugg"][data-ms-key="autoRefresh"]').click(); await flush();
-    assert.equal(savePayloads.length, 1, 'overlapping project.suggestionsConfig.save must be blocked while save is pending');
-    assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'warn');
-    resolveSave({ ok: true, enabled: true, autoRefresh: true, baseUrl: 'https://new.example.com', model: 'gemini-3.8-flash', hasApiKey: true, apiKeySource: 'config' });
-    await flush(); assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://new.example.com');
-    assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash');
-    assert.equal(find('[data-ms-ai-model-preset="gemini-2.5-flash"]')?.getAttribute('aria-checked'), 'true'); find('[data-ms-action="ai-sugg-test"]').click(); await flush();
-    assert.equal(testPayloads.length, 1);
-    assert.equal(testPayloads[0].baseUrl, 'https://new.example.com', 'Test Connection must use reconciled saved baseUrl, not stale old URL');
-    assert.equal(testPayloads[0].model, 'gemini-2.5-flash', 'Test Connection must preserve chosen model preset');
-  } finally { rt.dispose(); studioPrefs.dispose(); }
-});
+
 
 test('Saving Codex model during delayed initial codex.status does not leave Refresh disabled or overwrite saved model', async t => {
   const savePayloads = []; let resolveInitialStatus = null; let resolveSave = null; let statusCalls = 0;
@@ -701,8 +874,11 @@ test('Saving Codex model during delayed initial codex.status does not leave Refr
   });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
-    const { panel, find } = openPanel(rt, doc, 'models', 'models-codex'); await flush(); assert.equal(statusCalls, 1); assert.equal(typeof resolveInitialStatus, 'function');
+    rt.sync(); rt.selectCategory('models'); await flush();
+    const find = s => doc.getElementById('ag-claude-ux-settings-panel').querySelector(s);
+    assert.equal(statusCalls, 1); assert.equal(typeof resolveInitialStatus, 'function');
     assert.equal(find('[data-ms-codex-refresh]')?.disabled, true, 'Refresh starts disabled while initial codex.status is pending');
+    rt.pushView('models-codex'); await flush();
     find('[data-ms-codex-model="gpt-6.2-astra"]').click(); await flush(); find('[data-ms-action="codex-save-config"]').click(); await flush();
     assert.equal(savePayloads.length, 1); assert.equal(savePayloads[0].model, 'gpt-6.2-astra'); assert.equal(typeof resolveSave, 'function');
     const astraBtn = find('[data-ms-codex-model="gpt-6.2-astra"]'); escapeFrom(astraBtn); await flush(); assert.equal(find('[data-ms-codex-model="gpt-6.2-astra"]'), null);
@@ -710,33 +886,44 @@ test('Saving Codex model during delayed initial codex.status does not leave Refr
     await flush();
     assert.equal(find('[data-ms-codex-refresh]')?.disabled, false, 'save reconciliation must clear codexLoading even before old status settles');
     resolveInitialStatus({ ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } });
-    await flush(); rt.pushView('models-codex'); await flush();
+    await flush();
     assert.equal(find('[data-ms-codex-refresh]')?.disabled, false, 'Refresh must not remain permanently disabled');
+    rt.pushView('models-codex'); await flush();
     assert.equal(find('[data-ms-codex-model="gpt-6.2-astra"]')?.getAttribute('aria-checked'), 'true');
     assert.equal(find('[data-ms-codex-model="gpt-6.2-sol"]')?.getAttribute('aria-checked'), 'false');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Failed codex-save-config during delayed initial codex.status re-enables Refresh once stale status settles', async t => {
+test('Failed codex-save-config during delayed initial codex.status fences stale status and re-enables Refresh on models view', async t => {
   const savePayloads = []; let resolveInitialStatus = null; let resolveSave = null; let statusCalls = 0;
   const env = withDom(t, panelHtml, {
     rpc: async (action, payload) => {
-      if (action === 'codex.status') { statusCalls += 1; return new Promise(resolve => { resolveInitialStatus = resolve; }); }
+      if (action === 'codex.status') {
+        statusCalls += 1;
+        if (statusCalls === 1) return new Promise(resolve => { resolveInitialStatus = resolve; });
+        return { ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } };
+      }
       if (action === 'codex.config.save') { savePayloads.push(JSON.parse(JSON.stringify(payload || {}))); return new Promise(resolve => { resolveSave = resolve; }); }
       return { ok: true };
     }
   });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
-    const { panel, find } = openPanel(rt, doc, 'models', 'models-codex'); await flush(); assert.equal(statusCalls, 1); assert.equal(typeof resolveInitialStatus, 'function');
+    rt.sync(); rt.selectCategory('models'); await flush();
+    const find = s => doc.getElementById('ag-claude-ux-settings-panel').querySelector(s);
+    assert.equal(statusCalls, 1); assert.equal(typeof resolveInitialStatus, 'function');
     assert.equal(find('[data-ms-codex-refresh]')?.disabled, true, 'Refresh starts disabled while initial codex.status is pending');
+    rt.pushView('models-codex'); await flush();
     find('[data-ms-codex-model="gpt-6.2-astra"]').click(); await flush(); find('[data-ms-action="codex-save-config"]').click(); await flush();
     assert.equal(savePayloads.length, 1); assert.equal(savePayloads[0].model, 'gpt-6.2-astra'); assert.equal(typeof resolveSave, 'function');
     resolveSave({ ok: false, error: 'rpc_call_failed' }); await flush(); assert.equal(find('.agy-ms-toast')?.getAttribute('data-tone'), 'error');
     resolveInitialStatus({ ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } });
     await flush();
-    assert.equal(find('[data-ms-codex-refresh]')?.disabled, false, 'Refresh must re-enable immediately once obsolete status settles');
+    assert.equal(statusCalls, 1);
     assert.equal(find('[data-ms-codex-model="gpt-6.2-astra"]')?.getAttribute('aria-checked'), 'true', 'stale initial codex.status must not overwrite dirty model selection');
+    rt.popView(); await flush();
+    assert.equal(statusCalls, 2, 'returning to models after fenced initial status fetches fresh status');
+    assert.equal(find('[data-ms-codex-refresh]')?.disabled, false, 'Refresh must be enabled once status settles');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
@@ -761,34 +948,12 @@ test('Completed codex-oauth-login after Escape fences delayed pre-login codex.st
     const loginBtn = find('[data-ms-action="codex-oauth-login"]'); escapeFrom(loginBtn); await flush(); assert.equal(find('[data-ms-action="codex-oauth-login"]'), null);
     resolveLogin({ ok: true, completed: true }); await flush(); assert.equal(statusCalls, 2, 'completed OAuth login must trigger a fresh codex.status fetch');
     resolveFirstStatus({ ok: true, codexAvailable: true, installed: true, authenticated: false, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high', hasOauthCredential: false } });
-    await flush(); rt.pushView('models-codex'); await flush(); assert.equal(find('[data-ms-codex-oauth-status]')?.getAttribute('data-ms-codex-oauth-status'), 'ready');
-    assert.match(find('[data-ms-codex-oauth-status]')?.textContent || '', /Ready/); assert.equal(find('[data-ms-codex-refresh]')?.disabled, false);
+    await flush();
+    assert.equal(find('[data-ms-codex-refresh]')?.disabled, false);
+    rt.pushView('models-codex'); await flush(); assert.equal(find('[data-ms-codex-oauth-status]')?.getAttribute('data-ms-codex-oauth-status'), 'ready');
+    assert.match(find('[data-ms-codex-oauth-status]')?.textContent || '', /Ready/);
     assert.equal(find('[data-ms-action="codex-oauth-login"]')?.disabled, false);
     assert.equal(find('[data-ms-codex-msg]'), null, 'obsolete OAuth login progress message must be cleared');
-  } finally { rt.dispose(); studioPrefs.dispose(); }
-});
-
-test('In-place model preset edit during pending ai-sugg-save survives completion while untouched baseUrl reconciles', async t => {
-  const savePayloads = []; let resolveSave = null;
-  const env = withDom(t, panelHtml, {
-    rpc: async (action, payload) => {
-      if (action === 'project.suggestionsConfig.get') {
-        return { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://old.example.com', hasApiKey: false, apiKeySource: 'none' };
-      }
-      if (action === 'project.suggestionsConfig.save') { savePayloads.push(JSON.parse(JSON.stringify(payload || {}))); return new Promise(resolve => { resolveSave = resolve; }); }
-      return { ok: true };
-    }
-  });
-  const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
-  try {
-    const { panel, find } = openPanel(rt, doc, 'workspace', 'workspace-ai-suggestions'); await flush(); const baseInp = find('[data-ms-ai-input="baseUrl"]');
-    baseInp.value = 'https://new.example.com'; baseInp.dispatchEvent(new env.window.Event('input', { bubbles: true })); find('[data-ms-action="ai-sugg-save"]').click();
-    await flush(); assert.equal(savePayloads.length, 1); assert.equal(savePayloads[0].baseUrl, 'https://new.example.com'); assert.equal(typeof resolveSave, 'function');
-    find('[data-ms-ai-model-preset="gemini-2.5-flash"]').click(); await flush(); assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash');
-    resolveSave({ ok: true, baseUrl: 'https://new.example.com', model: 'gemini-3.8-flash', hasApiKey: true }); await flush();
-    assert.equal(find('[data-ms-ai-input="model"]')?.value, 'gemini-2.5-flash', 'post-submit model preset edit must be preserved after save resolves');
-    assert.equal(find('[data-ms-ai-model-preset="gemini-2.5-flash"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(find('[data-ms-ai-input="baseUrl"]')?.value, 'https://new.example.com', 'reconciled baseUrl must be preserved');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
@@ -797,8 +962,8 @@ test('Delayed codex.status started on embedded page re-renders active drawer and
   const env = withDom(t, panelHtml, { rpc: async action => { if (action === 'codex.status') { statusCalls += 1; return new Promise(resolve => { resolveStatus = resolve; }); } return { ok: true }; } });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
-    rt.sync(); rt.pushView('models'); rt.pushView('models-codex'); await flush(); assert.equal(statusCalls, 1); assert.equal(typeof resolveStatus, 'function');
-    rt.openDrawer(); rt.pushView('models'); rt.pushView('models-codex'); await flush(); const drawer = doc.getElementById('agy-maga-settings-drawer');
+    rt.sync(); rt.pushView('models'); await flush(); assert.equal(statusCalls, 1); assert.equal(typeof resolveStatus, 'function');
+    rt.openDrawer('models'); await flush(); const drawer = doc.getElementById('agy-maga-settings-drawer');
     assert.equal(statusCalls, 1, 'drawer should reuse the in-flight codex.status request');
     assert.equal(drawer.querySelector('[data-ms-codex-refresh]')?.disabled, true, 'drawer Refresh must start disabled while status is pending');
     resolveStatus({ ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } });

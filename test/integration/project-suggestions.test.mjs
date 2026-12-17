@@ -159,7 +159,7 @@ test('getProjectSuggestions & testProjectSuggestionsConfig: Gemini 3.8 Flash pay
   } finally { sb.cleanup(); }
 });
 
-test('Studio settings integration for AI suggestions config (save & test)', async () => {
+test('Studio settings falls back cleanly when legacy workspace-ai-suggestions view is requested', async () => {
   const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/c/conv-sugg', runScripts: 'outside-only' });
   const win = dom.window, doc = win.document;
@@ -173,34 +173,25 @@ test('Studio settings integration for AI suggestions config (save & test)', asyn
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: (cb) => setTimeout(cb, 0) });
   Object.defineProperty(globalThis, 'cancelAnimationFrame', { configurable: true, value: (id) => clearTimeout(id) });
   try {
-    const rpcCalls = [];
-    let cfgState = { ok: true, enabled: true, autoRefresh: true, model: 'gemini-3.8-flash', baseUrl: 'https://generativelanguage.googleapis.com', hasApiKey: false,
-      apiKeySource: 'none', apiKeyMask: '' };
-    win.__agProjectCall = async (action, payload) => {
-      rpcCalls.push({ action, payload });
-      if (action === 'project.suggestionsConfig.get') return cfgState;
-      if (action === 'project.suggestionsConfig.save') {
-        cfgState = { ...cfgState, enabled: typeof payload.enabled === 'boolean' ? payload.enabled : cfgState.enabled,
-          autoRefresh: typeof payload.autoRefresh === 'boolean' ? payload.autoRefresh : cfgState.autoRefresh, model: payload.model || cfgState.model,
-          hasApiKey: payload.clearApiKey ? false : Boolean(payload.apiKey || cfgState.hasApiKey),
-          apiKeySource: payload.clearApiKey ? 'none' : payload.apiKey ? 'config' : cfgState.apiKeySource,
-          apiKeyMask: payload.clearApiKey ? '' : payload.apiKey ? 'AIza••••9999' : cfgState.apiKeyMask };
-        return cfgState;
-      }
-      if (action === 'project.suggestionsConfig.test') { return { ok: true, model: payload.model || cfgState.model, latencyMs: 120 }; }
-      return { ok: true };
-    };
     const studioPrefs = { get: () => ({ overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day', subagentFooterEnabled: true, motionLevel: 'off',
       defaultTierByFamily: {} }), getBaseState: () => ({ modules: { claudeUxProjects: true } }), getModelCatalog: () => ({ executors: [], planners: [],
       families: [] }), getHostPref: () => 0, getStepStreamMode: () => 'compact', subscribe: () => () => {} };
-    const settingsRt = createStudioSettingsRuntime({ studioPrefs }); settingsRt.openDrawer(); settingsRt.pushView('workspace');
+    const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+    settingsRt.openDrawer('workspace-ai-suggestions');
     await new Promise((r) => setTimeout(r, 20));
-    const drawer = doc.getElementById('agy-maga-settings-drawer'); equal(drawer.querySelector('[data-ms-nav="workspace-ai-suggestions"]'), null);
-    settingsRt.pushView('workspace-ai-suggestions'); await new Promise((r) => setTimeout(r, 20));
-    const keyInput = drawer.querySelector('[data-ms-ai-input="apiKey"]'); ok(keyInput); keyInput.value = 'AIzaLiveKey9999';
-    drawer.querySelector('[data-ms-action="ai-sugg-save"]').click(); await new Promise((r) => setTimeout(r, 20)); equal(cfgState.hasApiKey, true);
-    ok(rpcCalls.some((c) => c.action === 'project.suggestionsConfig.save')); drawer.querySelector('[data-ms-action="ai-sugg-test"]').click();
-    await new Promise((r) => setTimeout(r, 20)); match(drawer.querySelector('.agy-ms-status-line')?.textContent || '', /Connected/); settingsRt.dispose();
+    const drawer = doc.getElementById('agy-maga-settings-drawer');
+    ok(drawer);
+    equal(drawer.getAttribute('data-open'), '1');
+    equal(drawer.querySelector('.agy-ms-back'), null);
+    deepEqual([...drawer.querySelectorAll('[data-ms-nav]')].map((b) => b.getAttribute('data-ms-nav')), [
+      'chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system',
+    ]);
+    equal(drawer.querySelector('[data-ms-nav="workspace-ai-suggestions"]'), null);
+    equal(drawer.querySelectorAll('[data-ms-ai-input], input[type="password"]').length, 0);
+    settingsRt.pushView('workspace-ai-suggestions');
+    await new Promise((r) => setTimeout(r, 20));
+    equal(drawer.querySelectorAll('[data-ms-ai-input], input[type="password"]').length, 0);
+    settingsRt.dispose();
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

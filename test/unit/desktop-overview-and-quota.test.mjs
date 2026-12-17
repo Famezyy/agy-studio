@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { waitFor } from '../helpers/wait.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
-import { getHostExecutorSummary, renderL2Models, renderL2Workspace } from '../../desktop/modules/settings/views.mjs';
+import { getHostExecutorSummary, renderL2Chat, renderL2Models } from '../../desktop/modules/settings/views.mjs';
 import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 import { createMetricsQuotaModule } from '../../desktop/modules/metrics-quota.mjs';
 import { createOverviewPanelModule } from '../../desktop/modules/overview-panel.mjs';
@@ -461,11 +461,11 @@ test('quotaDisplayMode defaults to used and sanitizes invalid values', () => {
   assert.equal(sanitizeStudioPrefs({ quotaDisplayMode: 'bogus' }).quotaDisplayMode, 'used');
 });
 
-test('renderL2Workspace includes quotaDisplayMode segmented control', () => {
+test('renderL2Chat includes quotaDisplayMode segmented control', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>'); const doc = dom.window.document;
   try {
     const host = doc.createElement('div');
-    host.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, quotaDisplayMode: 'remaining' }, { modules: { claudeUxContextRing: true } }, { state: {}, L: zh => zh, doc }));
+    host.appendChild(renderL2Chat({ ...DEFAULT_STUDIO_PREFS, quotaDisplayMode: 'remaining' }, { modules: { claudeUxContextRing: true } }, { state: {}, L: zh => zh, doc }));
     assert.ok(host.querySelector('[data-ms-seg-key="quotaDisplayMode"][data-ms-seg-val="used"]'));
     assert.ok(host.querySelector('[data-ms-seg-key="quotaDisplayMode"][data-ms-seg-val="remaining"][aria-checked="true"]'));
     assert.match(host.textContent || '', /额度显示方式/);

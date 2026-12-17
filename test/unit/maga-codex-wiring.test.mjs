@@ -27,7 +27,7 @@ const { evaluateHookEvent, evaluatePreflight } = await import('../../studio/plug
 const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../../core/daemon/services/opus-gate-service.mjs');
 const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
 const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../../desktop/modules/settings/events.mjs');
-const { renderL1, renderL2Models, renderL3Codex, renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
+const { renderL1, renderL2Automation, renderL2Models, renderL3Codex } = await import('../../desktop/modules/settings/views.mjs');
 const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import('../../desktop/modules/opus-gate-pill.mjs');
 const { createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import('../../desktop/modules/autonomy-pill.mjs');
 
@@ -220,28 +220,30 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     }
   };
   const l2ModelsHtml = renderToHtml(renderL2Models({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true, codexExecEnabled: true }, { executors: [], families: [] }, { studioPrefs: mockStudioPrefs, state: directState, L: (zh, en) => en, doc: viewDoc }));
-  assert.match(l2ModelsHtml, /data-ms-nav="models-opus-gate"/); assert.match(l2ModelsHtml, /Suggest · Codex/); assert.doesNotMatch(l2ModelsHtml, /data-ms-seg-key="opusGateModel"/);
-  assert.doesNotMatch(l2ModelsHtml, /data-ms-seg-val="carbon"/);
-  for (const pattern of [/data-ms-key="codexPluginEnabled"/, /data-ms-key="codexExecEnabled"/, /data-ms-nav="models-codex"/, /OAuth · gpt-6\.2-sol/, /data-ms-codex-refresh="1"/, /84%/, /62%/, /openai · Direct/]) assert.match(l2ModelsHtml, pattern);
+  assert.doesNotMatch(l2ModelsHtml, /data-ms-nav="models-opus-gate"|data-ms-seg-key="opusGateModel"|data-ms-seg-val="carbon"/);
+  for (const pattern of [/data-ms-key="codexPluginEnabled"/, /data-ms-key="codexExecEnabled"/, /data-ms-nav="models-codex"/, /data-ms-action="open-mcp-servers"/, /OAuth · gpt-6\.2-sol/, /data-ms-codex-refresh="1"/, /84%/, /62%/, /openai · Direct/]) assert.match(l2ModelsHtml, pattern);
   assert.equal(l2ModelsHtml.includes('<script>'), false);
   const l3CodexHtml = renderToHtml(renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexRelayAllowedRepos: ['/Users/alice/repo-a'] }, { state: directState, L: (zh, en) => en, doc: viewDoc }));
-  for (const pattern of [/data-ms-codex-refresh="1"/, /data-ms-codex-channel="1"/, /84%/, /62%/, /openai · Direct/]) assert.match(l3CodexHtml, pattern);
+  for (const pattern of [/data-ms-codex-channel="1"/, /data-ms-codex-mode="oauth"/, /data-ms-action="codex-save-config"/]) assert.match(l3CodexHtml, pattern);
+  assert.doesNotMatch(l3CodexHtml, /data-ms-codex-refresh="1"/);
   assert.equal(l3CodexHtml.includes('<script>'), false); assert.match(l3CodexHtml, /\/Users\/alice\/repo-a/);
-  const l3GateHtml = renderToHtml(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { L: (zh, en) => en, doc: viewDoc }));
-  for (const pattern of [/data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /Codex uses its own rate limits/]) assert.match(l3GateHtml, pattern);
-  for (const pattern of [/opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/, /data-ms-seg-val="carbon"/, /opusGateCarbonFallback/, /codexPluginEnabled/, /data-ms-codex-channel/]) assert.doesNotMatch(l3GateHtml, pattern);
-  const l1SplitHtml = renderToHtml(renderL1({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { modules: {}, cjkFontScale: '95' }, { executors: [] }, { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }));
-  assert.match(l1SplitHtml, /data-ms-nav="models-opus-gate"/); assert.match(l1SplitHtml, /Route automatically/); assert.doesNotMatch(l1SplitHtml, /data-ms-seg-key="opusGateModel"/);
-  const l3RelayTelHtml = renderToHtml(renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, {
+  const l2AutoCodexHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { state: { reviewGuardrailsOpen: true }, L: (zh, en) => en, doc: viewDoc }));
+  for (const pattern of [/data-ms-seg-key="opusGateModel"/, /data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /Codex rate limits/]) assert.match(l2AutoCodexHtml, pattern);
+  for (const pattern of [/opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/, /data-ms-seg-val="carbon"/, /opusGateCarbonFallback/, /codexPluginEnabled/, /data-ms-codex-channel/]) assert.doesNotMatch(l2AutoCodexHtml, pattern);
+  const l2AutoSplitHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: viewDoc }));
+  assert.match(l2AutoSplitHtml, /data-ms-seg-key="opusGateModel"/); assert.match(l2AutoSplitHtml, /Route automatically/);
+  assert.match(l2AutoSplitHtml, /plans use Opus High below; risky changes &amp; errors use Codex/);
+  const l2RelayTelHtml = renderToHtml(renderL2Models({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, { executors: [], families: [] }, {
+    studioPrefs: mockStudioPrefs,
     state: { codexStatus: {
       ok: true, codexAvailable: true, codexVersion: 'codex-cli 0.26.0', provider: 'crs', isThirdPartyRelay: true, officialQuota: { available: false, reason: 'third_party_relay' },
       telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 }
     } },
     L: (zh, en) => en, doc: viewDoc
   }));
-  assert.match(l3RelayTelHtml, /crs · Relay/); assert.match(l3RelayTelHtml, /Last 7 days: 4 runs · ~\$1\.25/); assert.doesNotMatch(l3RelayTelHtml, /19 runs/);
-  const l1Html = renderToHtml(renderL1({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { modules: {}, cjkFontScale: '95' }, { executors: [] }, { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (zh, en) => `${zh}|${en}`, doc: viewDoc }));
-  assert.match(l1Html, /data-ms-nav="models-opus-gate"/); assert.match(l1Html, /Codex/); assert.doesNotMatch(l1Html, /data-ms-seg-val="carbon"/); assert.match(l1Html, /模型与协同\|Models &amp; Agents/);
+  assert.match(l2RelayTelHtml, /crs · Relay/); assert.match(l2RelayTelHtml, /Last 7 days: 4 runs · ~\$1\.25/); assert.doesNotMatch(l2RelayTelHtml, /19 runs/);
+  const l1Html = renderToHtml(renderL1({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { modules: {}, cjkFontScale: '95' }, { executors: [] }, { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: directState, L: (zh, en) => `${zh}|${en}`, doc: viewDoc }));
+  assert.match(l1Html, /data-ms-nav="models"/); assert.match(l1Html, /data-ms-nav="automation"/); assert.match(l1Html, /OAuth · gpt-6\.2-sol/); assert.doesNotMatch(l1Html, /data-ms-seg-val="carbon"|data-ms-nav="models-opus-gate"/); assert.match(l1Html, /模型与工具\|Models &amp; Tools/);
   const vm = resolveAutonomyPillViewModel({ cid: 'c1', isZh: false, prefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, review: { activeReview: { id: 'sub1', model: 'codex' }, defaultModel: 'codex' } });
   assert.equal(vm.reviewerModel, 'codex'); assert.equal(vm.label, 'Codex Reviewing');
   const vmSplitCodex = resolveAutonomyPillViewModel({
@@ -307,13 +309,12 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
         if (action === 'codex.login.start') return { ok: true, launched: true, authUrl: 'https://auth.openai.com/oauth/authorize?client_id=ui_test' };
         return { ok: true };
       };
-      rpcCalls.length = 0; loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderSettings('/tmp/active-ws', 'models-opus-gate')); await tick();
-      assert.equal(rpcCalls.length, 0, 'models-opus-gate must not trigger loadCodexStatusIfNeeded'); loadCodexStatusIfNeeded(state, 'models', () => renderSettings('/tmp/active-ws', 'models')); await tick();
+      rpcCalls.length = 0; loadCodexStatusIfNeeded(state, 'automation', () => renderSettings('/tmp/active-ws', 'automation')); await tick();
+      assert.equal(rpcCalls.length, 0, 'automation must not trigger loadCodexStatusIfNeeded'); loadCodexStatusIfNeeded(state, 'models', () => renderSettings('/tmp/active-ws', 'models')); await tick();
       assert.equal(state.codexStatus?.ok, true); assert.ok(rpcCalls.some(c => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false && c.timeoutMs === 15000));
       await clickSetting('[data-ms-codex-refresh]'); assert.ok(rpcCalls.some(c => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === true && c.timeoutMs === 15000));
       state.codexStatus = null; rpcCalls.length = 0; loadCodexStatusIfNeeded(state, 'models-codex', () => renderSettings('/tmp/active-ws', 'models-codex')); await tick(); assert.equal(state.codexStatus?.ok, true);
       assert.ok(rpcCalls.some(c => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false)); renderSettings('/tmp/active-ws', 'models-codex');
-      await clickSetting('[data-ms-codex-refresh]'); assert.ok(rpcCalls.some(c => c.action === 'codex.status' && c.payload.forceRefresh === true));
       assert.ok(findSetting('[data-ms-codex-mode="oauth"][aria-checked="true"]')); assert.ok(findSetting('[data-ms-action="codex-oauth-login"]')); await clickSetting('[data-ms-codex-mode="api_key"]');
       assert.equal(findSetting('[data-ms-codex-input="baseUrl"]').value, ''); const fillRelayBtn = findSetting('[data-ms-action="codex-fill-saved-relay"]');
       assert.ok(fillRelayBtn, 'must show explicit saved relay fill button when baseUrl is blank'); fillRelayBtn.click(); await tick();

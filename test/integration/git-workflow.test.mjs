@@ -265,11 +265,14 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
       if (node) box.appendChild(node);
       return box.innerHTML;
     };
-    const { renderL2Workspace, renderL3GitWorkflow } = await import('../../desktop/modules/settings/views.mjs');
+    const { renderL2Rules, renderL3GitWorkflow } = await import('../../desktop/modules/settings/views.mjs');
     const L = (_zh, en) => en;
-    const l2Html = renderDomToHtml(renderL2Workspace({ overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day', subagentFooterEnabled: true }, {
-      modules: {} }, { state: {}, L, doc: viewDom.window.document }));
-    match(l2Html, /data-ms-nav="workspace-git-workflow"/);
+    const l2Html = renderDomToHtml(renderL2Rules({ conversationMemoryEnabled: true, fastIoRulesEnabled: true, commandGuardMode: 'catastrophic' }, {
+      state: {}, L, doc: viewDom.window.document }));
+    match(l2Html, /data-ms-nav="rules-git-repos"/);
+    match(l2Html, /data-ms-seg-key="commandGuardMode"/);
+    match(l2Html, /data-ms-seg-key="defaultMode"/);
+    match(l2Html, /data-ms-key="blockForcePushProtected"/);
     const l3InactiveHtml = renderDomToHtml(renderL3GitWorkflow({ gitWorkflowStatus: { ok: true, pluginInstalled: false, hookNode: { ok: false,
       nodeBin: '/missing/node' }, guardActive: false, policy: { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false, projects: {} },
       projectsSummary: [{ name: 'pyRepo', dirPath: pyRepo, mode: 'protect-main', overrideMode: 'protect-main', localGuardrailActive: false }, { name: 'magaRepo',
@@ -285,6 +288,10 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
       nativeProjectsDir: nativeProjDir });
     equal(setRes1.ok, true);
     const pyEntry1 = Object.values(setRes1.policy.projects)[0]; deepEqual(pyEntry1.localOnlyPaths, ['scratch', 'analysis', 'ENV.md', 'GEMINI.md']);
+    await setGitWorkflowPolicy({ dirPath: pyRepo, gatesPatch: { remoteKill: 'dedicated' } }, { stateDir: polStateDir, nativeProjectsDir: nativeProjDir });
+    const { getWorkingGuidelines } = await import('../../core/daemon/services/memory-rules-service.mjs');
+    const glOut = getWorkingGuidelines({ repoRoot: pyRepo }, { stateDir: polStateDir, homeDir: tmpRoot });
+    equal(glOut.gitProtection?.remoteKill, 'dedicated', 'getWorkingGuidelines reads nested gates.remoteKill');
     writePolicy(polStateDir, { schema: 1, defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false, projects: {
       [pyEntry1.commonDir ? normalizePolicyKey(pyEntry1.commonDir) : Object.keys(setRes1.policy.projects)[0]]: { mode: 'worktree-only', displayRoot: pyRepo,
       localOnlyPaths: ['.', './', '**', '/etc', 'ENV.md'] } } });

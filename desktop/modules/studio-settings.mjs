@@ -20,16 +20,21 @@ import {
 } from './settings/constants.mjs';
 import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
-  bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAiSuggestionsConfigIfNeeded, loadAppearancePresetsIfNeeded,
+  bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAppearancePresetsIfNeeded,
   loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
   loadWorkingGuidelinesIfNeeded, stopUpdateStatusPolling,
 } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import {
-  applyToastAria, buildBreadcrumbTrail, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus,
+  applyToastAria, dismissSettingsPopovers, resolveSettingsScrollEl, restoreDrawerFocus,
   restoreSettingsScroll, setDrawerAccessibility,
 } from './settings/ui-primitives.mjs';
-import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
+import {
+  SETTINGS_CATEGORIES, SETTINGS_VIEWS, buildBreadcrumbTrail, getViewMeta, getViewRequiredLoaders, resolveCanonicalView,
+} from './settings/nav-registry.mjs';
+import { renderSettingsHeader, renderSettingsRail, renderSettingsViewBody } from './settings/views.mjs';
+
+export { resolveCanonicalView };
 
 const ATTR_AG_CLAUDE_NAV_OPEN = 'data-ag-claude-nav-open';
 const ATTR_AG_CLAUDE_SETTINGS_OPEN = 'data-ag-claude-settings-open';
@@ -41,6 +46,7 @@ const ATTR_DOCK = 'data-dock', ATTR_INSTANT = 'data-instant', PANEL_DURATION_FUL
 const SEL_BUTTON_SETTINGS_NAV_ITEM_APPEARANCE = 'button[data-testid="settings-nav-item-Appearance"]';
 const SEL_BUTTON_SETTINGS_NAV_ITEM_NOT_SETTINGS_NAV_ITEM_STATS = 'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Stats"])';
 const SEL_SPLIT_ROOT_TRUE_SPLIT_ROOT = '[data-split-root="true"], [data-split-root]';
+const CATEGORY_IDS = new Set(SETTINGS_CATEGORIES.map((cat) => cat.id));
 
 export function createStudioSettingsRuntime({
   runtime, studioPrefs, appearance = null, mountEffortBar, mountOrchestratorSwitch, motionThemes, shadowCss = '',
@@ -53,12 +59,12 @@ export function createStudioSettingsRuntime({
   let restoreTimer = 0, resizeRaf = 0, lastDrawerTopPx = -1, lastDrawerDockTopPx = -2;
   let dockRo = null, dockRoTarget = null;
   let lastRoutePath = typeof location === 'object' ? asText(location.pathname) : '';
-  const mkHost = () => ({ stack: [{ view: 'l1' }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
-  const hosts = { drawer: mkHost(), page: mkHost() };
+  const mkHost = (initialView) => ({ stack: [{ view: initialView }], navDir: '', toastTimer: 0, toastVisible: false, toastText: '', toastTone: 'ok', lastFocus: null });
+  const hosts = { drawer: mkHost('l1'), page: mkHost('chat') };
   const state = {
-    autonomyAdvancedOpen: false, resetArmed: false, updateArmed: false, updateVersionInfo: null, updateCheck: null, updateJob: null, fxStudioTab: 'capsule', fxPreviewModel: 'Gemini 4 Neon', fxPreviewActiveModel: 'Gemini 4 Neon',
+    reviewGuardrailsOpen: false, resetArmed: false, updateArmed: false, updateVersionInfo: null, updateCheck: null, updateJob: null, fxPreviewModel: 'Gemini 4 Neon', fxPreviewActiveModel: 'Gemini 4 Neon',
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
-    fxPreviewOrchOn: true, aiSuggestionsCfg: null, aiSuggestionsLoading: false, aiSuggestionsTestStatus: null, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
+    fxPreviewOrchOn: true, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null, remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
     guidelinesData: null, guidelinesLoading: false, guidelinesBusy: false,
   };
@@ -118,24 +124,59 @@ export function createStudioSettingsRuntime({
 
   function currentView(mode = getActiveMode() || 'drawer') {
     const s = hosts[mode].stack;
-    return s[s.length - 1] || { view: 'l1' };
+    const raw = s[s.length - 1];
+    const fallback = mode === 'page' ? 'chat' : 'l1';
+    const canonical = resolveCanonicalView(raw?.view, fallback);
+    const resolved = mode === 'page' && canonical === 'l1' ? 'chat' : canonical;
+    if (!raw) return { view: fallback };
+    return resolved === raw.view ? raw : { ...raw, view: resolved };
+  }
+
+  function selectCategory(catId, mode = getActiveMode() || 'page') {
+    const fallback = mode === 'page' ? 'chat' : 'l1';
+    let canonical = resolveCanonicalView(catId, fallback);
+    if (mode === 'page' && canonical === 'l1') canonical = 'chat';
+    const host = hosts[mode];
+    const prev = currentView(mode).view;
+    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote')) clearTransientCredentials();
+    host.stack = [{ view: canonical }];
+    host.navDir = '';
+    state.resetArmed = state.updateArmed = false;
+    renderHost(mode, false);
   }
 
   function pushView(view, meta = null, mode = getActiveMode() || 'drawer') {
+    const fallback = mode === 'page' ? 'chat' : 'l1';
+    let canonical = resolveCanonicalView(view, fallback);
+    if (mode === 'page' && canonical === 'l1') canonical = 'chat';
+    const metaEntry = SETTINGS_VIEWS?.[canonical] || null;
+    if (mode === 'page' && (!metaEntry || metaEntry.level <= 2)) {
+      selectCategory(canonical, mode);
+      return;
+    }
     const host = hosts[mode];
+    const prev = currentView(mode).view;
+    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote')) clearTransientCredentials();
     host.navDir = 'forward';
     state.resetArmed = state.updateArmed = false;
-    host.stack.push(meta ? { view, meta } : { view });
+    const entry = meta ? { view: canonical, meta } : { view: canonical };
+    if (mode === 'page' && metaEntry?.level === 3 && metaEntry.parent && host.stack[0]?.view !== metaEntry.parent) {
+      host.stack = [{ view: metaEntry.parent }, entry];
+    } else {
+      host.stack.push(entry);
+    }
     renderHost(mode, false);
   }
 
   function popView(mode = getActiveMode() || 'drawer') {
     const host = hosts[mode];
     if (host.stack.length <= 1) return false;
+    const prev = currentView(mode).view;
     host.navDir = 'back';
     state.resetArmed = state.updateArmed = false;
     const popped = host.stack.pop();
-    if (popped?.view === 'workspace-ai-suggestions' || popped?.view === 'models-codex') clearTransientCredentials();
+    const poppedView = resolveCanonicalView(popped?.view, mode === 'page' ? 'chat' : 'l1');
+    if (prev === 'models-codex' || prev === 'remote' || poppedView === 'models-codex' || poppedView === 'remote') clearTransientCredentials();
     renderHost(mode, false);
     return true;
   }
@@ -230,14 +271,15 @@ export function createStudioSettingsRuntime({
   const clrRaf = () => { if (resizeRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(resizeRaf); resizeRaf = 0; } };
   function openDrawer(initialView = null, opts = null) {
     if (disposed) return;
-    const targetView = isString(initialView) && initialView && initialView !== 'l1' ? initialView : '';
+    const resolvedInit = isString(initialView) && initialView ? resolveCanonicalView(initialView, 'l1') : 'l1';
+    const targetView = resolvedInit && resolvedInit !== 'l1' ? resolvedInit : '';
     const nextRepoOverride = readText(opts?.repoRoot);
-    state.guidelinesRepoOverride = targetView === 'working-guidelines' ? nextRepoOverride : '';
+    state.guidelinesRepoOverride = targetView === 'rules' ? nextRepoOverride : '';
     if (drawerOpen) {
       if (targetView) {
         hosts.drawer.stack = [{ view: 'l1' }, { view: targetView }];
         hosts.drawer.navDir = 'forward';
-        if (targetView === 'working-guidelines') state._guidelinesLoadedKey = '';
+        if (targetView === 'rules') state._guidelinesLoadedKey = '';
         if (drawerEl) renderInto(drawerEl, 'drawer', false);
       }
       return;
@@ -258,7 +300,7 @@ export function createStudioSettingsRuntime({
     drawerOpen = true;
     hosts.drawer.stack = targetView ? [{ view: 'l1' }, { view: targetView }] : [{ view: 'l1' }];
     hosts.drawer.navDir = '';
-    state.autonomyAdvancedOpen = state.resetArmed = state.updateArmed = false;
+    state.reviewGuardrailsOpen = state.resetArmed = state.updateArmed = false;
     state._guidelinesLoadedKey = '';
     disposeStalePageRoot(null);
     clearTransientCredentials();
@@ -360,18 +402,18 @@ export function createStudioSettingsRuntime({
     const p = studioPrefs.get(), base = studioPrefs.getBaseState(), catalog = studioPrefs.getModelCatalog();
     const cur = currentView(mode);
     const onLoaded = () => renderActiveHost(true);
-    loadAiSuggestionsConfigIfNeeded(state, cur.view, onLoaded);
-    loadGitWorkflowStatusIfNeeded(state, cur.view, onLoaded);
-    loadRemoteControlStatusIfNeeded(state, cur.view, onLoaded);
-    loadStudioVersionInfoIfNeeded(state, cur.view, onLoaded);
-    loadCodexStatusIfNeeded(state, cur.view, onLoaded);
-    loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
-    loadWorkingGuidelinesIfNeeded(state, cur.view, onLoaded);
+    const loaders = getViewRequiredLoaders(cur.view);
+    if (loaders.has('guidelines')) loadWorkingGuidelinesIfNeeded(state, cur.view, onLoaded);
+    if (loaders.has('git')) loadGitWorkflowStatusIfNeeded(state, cur.view, onLoaded);
+    if (loaders.has('remote')) loadRemoteControlStatusIfNeeded(state, cur.view === 'l1' ? 'l1' : 'remote', onLoaded);
+    if (loaders.has('update')) loadStudioVersionInfoIfNeeded(state, 'l1', onLoaded);
+    if (loaders.has('codex')) loadCodexStatusIfNeeded(state, cur.view, onLoaded);
+    if (loaders.has('appearance')) loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
     const baseMeta = getViewMeta(cur.view, L);
-    const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, getViewMeta, L) };
+    const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, L) };
     const doc = root.ownerDocument;
     const viewCtx = { studioPrefs, appearance, state, L, renderCapsulePreview: fxController.renderCapsulePreview, doc };
-    const wantsFx = cur.view === 'models-theme' && (p.showEffortBar || state.fxStudioTab !== 'capsule');
+    const wantsFx = cur.view === 'models' && p.modelEffortPicker !== false && p.showEffortBar !== false;
     const bodyContent = renderSettingsViewBody(cur.view, { p, base, catalog, state, viewCtx });
     const headerEl = renderSettingsHeader(meta, {
       canBack: host.stack.length > 1, mode, toastText: host.toastText, toastTone: host.toastTone, toastVisible: host.toastVisible, L, doc,
@@ -380,13 +422,22 @@ export function createStudioSettingsRuntime({
     const dir = host.navDir;
     host.navDir = '';
     const bodyEl = h('div', { doc, className: 'agy-ms-body', 'data-nav-dir': dir || null }, bodyContent);
-    const nextSig = `${domSignature(headerEl)}|${domSignature(bodyEl)}`;
+    const curMetaEntry = SETTINGS_VIEWS?.[cur.view];
+    const activeCategoryId = curMetaEntry?.level === 3 && curMetaEntry?.parent
+      ? curMetaEntry.parent
+      : CATEGORY_IDS.has(cur.view) ? cur.view : (host.stack[0]?.view || 'chat');
+    const shellEl = mode === 'page'
+      ? h('div', { doc, className: 'agy-ms-shell is-rail' },
+          renderSettingsRail({ activeCategoryId, L, doc }),
+          h('div', { doc, className: 'agy-ms-main' }, headerEl, bodyEl))
+      : h('div', { doc, className: 'agy-ms-shell is-stack' }, headerEl, bodyEl);
+    const nextSig = domSignature(shellEl);
     if (!dir && root.__agyLastSig === nextSig && findOne(root, '.agy-ms-body') && (!wantsFx || findOne(root, '.agy-ms-prev-fx-host [data-agy-fx-preview]'))) {
       return;
     }
     fxController.detachBeforeRebuild(wantsFx);
     root.__agyLastSig = nextSig;
-    root.replaceChildren(headerEl, bodyEl);
+    root.replaceChildren(shellEl);
     if (wantsFx) fxController.mountFxPreviewInto(root, '.agy-ms-prev-fx-host');
     restoreSettingsScroll(hostEl, bodyEl, prevScrollEl, prevScrollTop, mode, preserveScroll);
   }
@@ -396,7 +447,13 @@ export function createStudioSettingsRuntime({
   function bindRootEvents(root, mode) {
     bindSettingsRootEvents(root, {
       studioPrefs, appearance, state, closeDrawer, pushView: (view, meta = null) => pushView(view, meta, mode),
-      popView: () => popView(mode), renderActiveHost: (preserve = true) => renderActiveHost(preserve),
+      popView: () => popView(mode), selectCategory: (catId) => selectCategory(catId, mode),
+      openMcpServers: () => {
+        if (drawerOpen) closeDrawer({ restore: false, immediate: true });
+        if (isCallable(runtime?.customizations?.openCustomizationsCategory)) runtime.customizations.openCustomizationsCategory('mcp');
+        else pageElement('[data-testid="plugins-button"], a[href^="/customizations"]')?.click?.();
+      },
+      renderActiveHost: (preserve = true) => renderActiveHost(preserve),
       flashToast: (zh, en, tone = 'ok') => flashToast(zh, en, tone, mode),
     });
   }
@@ -452,9 +509,9 @@ export function createStudioSettingsRuntime({
   const onGuidelinesUpdated = () => {
     if (disposed) return;
     const mode = getActiveMode();
-    if (mode && currentView(mode)?.view === 'working-guidelines') {
+    if (mode && currentView(mode)?.view === 'rules') {
       state._guidelinesLoadedKey = '';
-      loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', () => renderActiveHost(true), { force: true });
+      loadWorkingGuidelinesIfNeeded(state, 'rules', () => renderActiveHost(true), { force: true });
     }
   };
   const onWinResize = () => {
@@ -543,7 +600,7 @@ export function createStudioSettingsRuntime({
   }
 
   const api = {
-    topics: ['settings', 'sidebar', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, refreshIfOpen, read, write, sync, dispose, isDrawerOpen: () => drawerOpen,
+    topics: ['settings', 'sidebar', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, selectCategory, refreshIfOpen, read, write, sync, dispose, isDrawerOpen: () => drawerOpen, isOpen: () => drawerOpen,
   };
   return api;
 }

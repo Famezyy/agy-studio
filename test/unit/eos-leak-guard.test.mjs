@@ -26,8 +26,8 @@ import {
 } from '../../studio/plugin/maga-auto-compact/hooks/compact-check.mjs';
 import { createEosLeakQuarantine } from '../../desktop/modules/eos-leak-quarantine.mjs';
 import { extractStepRecord } from '../../desktop/modules/remote-tap-helpers.mjs';
-import { renderL3AutoCompact } from '../../desktop/modules/settings/views-autonomy.mjs';
-import { renderL2Stream } from '../../desktop/modules/settings/views.mjs';
+import { formatCompactionSummary, renderL2Automation } from '../../desktop/modules/settings/views-autonomy.mjs';
+import { renderL2Chat } from '../../desktop/modules/settings/views.mjs';
 import { renderDetailTimeline, renderStepCard } from '../../remote/pwa/src/timeline-view.mjs';
 import { readConversationSnapshotFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import { createAutoCompactRuntime } from '../../desktop/modules/auto-compact.mjs';
@@ -154,9 +154,9 @@ test('L0 eos-leak-guard detects real role-crossover leaks while ignoring quoted 
   assert.equal(findHallucinatedSystemTailIndex(crlfClosedInline).matched, false);
 });
 
-test('prefs-schema sanitizes autoCompactHighWaterTokens, autoCompactEosLeakGuard, and quarantineEosLeaks', () => {
+test('prefs-schema sanitizes autoCompactHighWaterTokens, normalizes autoCompactEosLeakGuard to false, and keeps quarantineEosLeaks true', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.autoCompactHighWaterTokens, 0);
-  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactEosLeakGuard, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactEosLeakGuard, false);
   assert.equal(DEFAULT_STUDIO_PREFS.quarantineEosLeaks, true);
 
   assert.equal(sanitizeHighWaterTokens(0, 0), 0);
@@ -167,12 +167,13 @@ test('prefs-schema sanitizes autoCompactHighWaterTokens, autoCompactEosLeakGuard
 
   const sanitized = sanitizeStudioPrefs({
     autoCompactHighWaterTokens: 280000,
-    autoCompactEosLeakGuard: false,
+    autoCompactEosLeakGuard: true,
     quarantineEosLeaks: false,
   });
   assert.equal(sanitized.autoCompactHighWaterTokens, 280000);
   assert.equal(sanitized.autoCompactEosLeakGuard, false);
   assert.equal(sanitized.quarantineEosLeaks, false);
+  assert.equal(sanitizeStudioPrefs({}).quarantineEosLeaks, true);
 
   const fleetSeed = buildAutonomyProfilePatch('fleet', { ...DEFAULT_STUDIO_PREFS, autoCompactHighWaterTokens: 0 });
   assert.equal(fleetSeed.autoCompactHighWaterTokens, 300000);
@@ -198,7 +199,7 @@ test('extractPlannerResponseTextFromStepPayload reads response/modifiedResponse 
   assert.equal(extractPlannerResponseTextFromStepPayload(fallbackField1), 'only field 1');
 });
 
-test('compact-check triggers high_water on absolute token cap and sticky eos_leak contagion breaker', () => {
+test('compact-check triggers high_water on clean Stop token cap while eos_leak does not queue compaction', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-eos-compact-'));
   try {
     const cid = '11111111-2222-3333-4444-555555555555';
@@ -217,7 +218,7 @@ test('compact-check triggers high_water on absolute token cap and sticky eos_lea
       CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
     `);
 
-    // 1. Absolute token cap: 310k / 512k = 61% (< 75% pct threshold, >= 300k token cap)
+    // 1. Absolute token cap: 310k / 512k = 61% (< 75% pct threshold, >= 300k token cap) fires on clean Stop (NO_TOOL_CALL)
     fs.writeFileSync(
       prefsFile,
       JSON.stringify({
@@ -250,16 +251,16 @@ test('compact-check triggers high_water on absolute token cap and sticky eos_lea
     assert.equal(req1.kind, 'high_water');
     assert.match(req1.reason, /310k tokens.*300k cap/i);
 
-    // 2. EOS leak triggers even when highWater is disabled and ctx is low (150k / 512k = 29%)
+    // 2. EOS leak is still detected by readConversationContextSnapshot, but NEVER queues automatic compaction
     fs.rmSync(path.join(reqDir, `${cid}.json`), { force: true });
     fs.writeFileSync(
       prefsFile,
       JSON.stringify({
         autoCompactMode: 'auto',
-        autoCompactHighWaterPct: 0,
+        autoCompactHighWaterPct: 80,
         autoCompactHighWaterTokens: 0,
         autoCompactEosLeakGuard: true,
-        autoCompactTriggers: { longTimer: false, modelRequest: false, highWater: false },
+        autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
       })
     );
     db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)').run(
@@ -278,42 +279,6 @@ test('compact-check triggers high_water on absolute token cap and sticky eos_lea
     evaluateCompactHookEvent(
       { hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', conversationId: cid },
       { stateDir, conversationsDir: convDir, studioPrefsFile: prefsFile, requestsDir: reqDir, pluginDataDir, now: 200000 }
-    );
-    const req2 = JSON.parse(fs.readFileSync(path.join(reqDir, `${cid}.json`), 'utf8'));
-    assert.equal(req2.kind, 'eos_leak');
-
-    // 3. Even if the initial request expires (TTL > 5m) and the next turn is clean, sticky poison latch re-queues eos_leak in same epoch!
-    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)').run(
-      30,
-      buildPlannerStepPayload({ response: '本轮输出正常，但上下文未压缩仍含污染样本。' })
-    );
-    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
-      3,
-      buildGenMetadataBlob({ inTok: 5000, cacheRead: 155000, maxCtx: 512000 })
-    );
-
-    evaluateCompactHookEvent(
-      { hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', conversationId: cid },
-      { stateDir, conversationsDir: convDir, studioPrefsFile: prefsFile, requestsDir: reqDir, pluginDataDir, now: 200000 + 6 * 60 * 1000 }
-    );
-    const req3 = JSON.parse(fs.readFileSync(path.join(reqDir, `${cid}.json`), 'utf8'));
-    assert.equal(req3.kind, 'eos_leak');
-    assert.equal(req3.genIdx, 3);
-
-    // 4. Once a completed checkpoint lands (checkpointCount advances 0 -> 1), poison latch clears cleanly!
-    fs.rmSync(path.join(reqDir, `${cid}.json`), { force: true });
-    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 23, 3, NULL)').run(35);
-    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)').run(
-      40,
-      buildPlannerStepPayload({ response: '压缩后的干净回复。' })
-    );
-    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
-      4,
-      buildGenMetadataBlob({ inTok: 3000, cacheRead: 35000, maxCtx: 512000 })
-    );
-    evaluateCompactHookEvent(
-      { hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', conversationId: cid },
-      { stateDir, conversationsDir: convDir, studioPrefsFile: prefsFile, requestsDir: reqDir, pluginDataDir, now: 900000 }
     );
     assert.equal(fs.existsSync(path.join(reqDir, `${cid}.json`)), false);
     db.close();
@@ -569,7 +534,7 @@ test('Remote extractStepRecord splits PLANNER_RESPONSE eosLeak & Settings UI exp
   const doc = dom.window.document;
   const L = (zh) => zh;
 
-  const acFrag = renderL3AutoCompact(
+  const autoFrag = renderL2Automation(
     {
       ...DEFAULT_STUDIO_PREFS,
       autoCompactMode: 'auto',
@@ -581,32 +546,39 @@ test('Remote extractStepRecord splits PLANNER_RESPONSE eosLeak & Settings UI exp
     { L, doc }
   );
   const acWrap = doc.createElement('div');
-  acWrap.appendChild(acFrag);
+  acWrap.appendChild(autoFrag);
   assert.ok(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="65"]'));
-  assert.ok(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="70"]'));
-  assert.ok(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterTokens"][data-ms-seg-val="300000"]'));
-  assert.ok(acWrap.querySelector('[data-ms-key="autoCompactEosLeakGuard"]'));
+  assert.ok(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="75"][aria-checked="true"]'));
+  assert.ok(acWrap.querySelector('[data-ms-key="longTimer"][data-ms-kind="ac-trigger"]'));
+  assert.ok(acWrap.querySelector('[data-ms-key="highWater"][data-ms-kind="ac-trigger"]'));
+  assert.equal(acWrap.querySelector('[data-ms-seg-key="autoCompactHighWaterTokens"]'), null);
+  assert.equal(acWrap.querySelector('[data-ms-key="autoCompactEosLeakGuard"]'), null);
 
-  const streamCardInactive = renderL2Stream(
-    { ...DEFAULT_STUDIO_PREFS, autoCompactHighWaterTokens: 300000, quarantineEosLeaks: true },
-    { modules: { claudeUxCodeFold: true } },
-    { studioPrefs: { getStepStreamMode: () => 'inline' }, L, doc }
-  );
-  assert.ok(streamCardInactive.querySelector('[data-ms-key="quarantineEosLeaks"]'));
-  assert.doesNotMatch(streamCardInactive.textContent, /300k/, 'inactive highWater token cap must not appear in summary badge');
-
-  const streamCard = renderL2Stream(
+  const summary = formatCompactionSummary(
     {
       ...DEFAULT_STUDIO_PREFS,
+      autoCompactMode: 'auto',
+      autoCompactHighWaterPct: 75,
       autoCompactHighWaterTokens: 300000,
-      autoCompactTriggers: { ...DEFAULT_STUDIO_PREFS.autoCompactTriggers, highWater: true },
-      quarantineEosLeaks: true,
+      autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: true },
     },
-    { modules: { claudeUxCodeFold: true } },
-    { studioPrefs: { getStepStreamMode: () => 'inline' }, L, doc }
+    L
   );
-  assert.ok(streamCard.querySelector('[data-ms-key="quarantineEosLeaks"]'));
-  assert.match(streamCard.textContent, /300k/);
+  assert.match(summary, /≥75%/);
+  assert.match(summary, /长等待/);
+  assert.match(summary, /汇报后/);
+  assert.doesNotMatch(summary, /300k/);
+
+  const chatFrag = renderL2Chat(
+    { ...DEFAULT_STUDIO_PREFS, quarantineEosLeaks: true },
+    { modules: { claudeUxCodeFold: true } },
+    { studioPrefs: { getStepStreamMode: () => 'compact' }, L, doc }
+  );
+  const chatWrap = doc.createElement('div');
+  chatWrap.appendChild(chatFrag);
+  const leakSwitch = chatWrap.querySelector('[data-ms-key="quarantineEosLeaks"]');
+  assert.ok(leakSwitch);
+  assert.equal(leakSwitch.getAttribute('aria-checked'), 'true');
 });
 
 test('Auto-compact controller formats distinct Chinese/English tooltips & labels for eos_leak and token-cap high_water (Finding #2)', async () => {

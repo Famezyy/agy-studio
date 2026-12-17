@@ -131,7 +131,7 @@ test('startup migrates each retired sidebar switch on disk and retains companion
 test('studio-prefs supports 3-mode stepStreamMode (compact default) without sidebar cap controls', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
   const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
-  const { renderL2Stream } = await import('../../desktop/modules/settings/views.mjs');
+  const { renderL2Chat } = await import('../../desktop/modules/settings/views.mjs');
   checkFields(DEFAULT_STUDIO_PREFS, { sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 4, sidebarProjectMaxTotal: 8 });
   assert.equal(DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold, false);
   assert.equal(sanitizeStudioPrefs({}).uiModules.claudeUxStepUnfold, false);
@@ -159,13 +159,13 @@ test('studio-prefs supports 3-mode stepStreamMode (compact default) without side
   assert.equal(baseStepUnfold, false); assert.equal(verbose, false);
   prefsRt.patch({ sidebarProjectMaxPerProject: 5, sidebarProjectMaxTotal: 10 }, { skipDaemon: true });
   for (const key of capAttrs) assert.equal(root.hasAttribute(key), false);
-  const compactDefaultEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+  const compactDefaultEl = renderL2Chat(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   assert.equal(compactDefaultEl.querySelector('[data-ms-seg-val="compact"]')?.getAttribute('aria-checked'), 'true');
   assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="inline"]')); assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="verbose"]'));
   assert.equal(compactDefaultEl.querySelector('.agy-ms-stream-preview')?.getAttribute('data-mode'), 'compact');
   assert.ok(compactDefaultEl.querySelector('.agy-ms-sp-folded-tag')); assert.equal(compactDefaultEl.querySelector('.agy-ms-sp-detail-box'), null);
   await prefsRt.setStepStreamMode('inline');
-  const streamEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+  const streamEl = renderL2Chat(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   assert.equal(streamEl.querySelector('[data-ms-seg-val="inline"]')?.getAttribute('aria-checked'), 'true');
   assert.doesNotMatch(streamEl.textContent || '', /对齐 Remote|Remote-like|matches Remote/i); const prevEl = streamEl.querySelector('.agy-ms-stream-preview');
   assert.equal(prevEl?.getAttribute('data-mode'), 'inline'); assert.equal(prevEl?.getAttribute('data-hide-thinking'), '1');
@@ -173,7 +173,7 @@ test('studio-prefs supports 3-mode stepStreamMode (compact default) without side
   assert.match(streamEl.textContent || '', /Explored, edited, ran command · 28s/);
   assert.doesNotMatch(streamEl.textContent || '', /Worked for 28s · Explored/); assert.equal(streamEl.querySelector('.agy-ms-sp-think'), null);
   await prefsRt.setStepStreamMode('verbose'); prefsRt.patch({ hideThinkingProse: false }, { skipDaemon: true });
-  const verboseEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+  const verboseEl = renderL2Chat(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   const verbosePrev = verboseEl.querySelector('.agy-ms-stream-preview'); assert.equal(verbosePrev?.getAttribute('data-mode'), 'verbose');
   assert.equal(verbosePrev?.getAttribute('data-hide-thinking'), '0'); assert.ok(verboseEl.querySelector('.agy-ms-sp-detail-box'));
   assert.ok(verboseEl.querySelector('.agy-ms-sp-think')); prefsRt.patch({ hideThinkingProse: true }, { skipDaemon: true });

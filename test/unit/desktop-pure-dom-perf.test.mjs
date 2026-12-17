@@ -80,9 +80,15 @@ test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-hos
   const catBar = doc.getElementById('ag-cust-cat-bar');
   assert.ok(catBar, '#ag-cust-cat-bar mounted');
   const tabs = Array.from(catBar.querySelectorAll('[data-ag-cust-cat]')).map(b => b.getAttribute('data-ag-cust-cat'));
-  assert.deepEqual(tabs, ['skills', 'agents', 'all']);
+  assert.deepEqual(tabs, ['all', 'skills', 'agents']);
+  assert.equal(catBar.querySelector('[data-ag-cust-cat="all"]').getAttribute('data-active'), 'true');
+  assert.equal(doc.querySelector('[data-ag-cust-sec="skills"]').hasAttribute('data-ag-cust-hidden'), false);
+  assert.equal(doc.querySelector('[data-ag-cust-sec="agents"]').hasAttribute('data-ag-cust-hidden'), false);
   assert.ok(doc.querySelector('#ag-cust-skill-actions #ag-cust-add-skill-btn svg'), 'skill action Pure-DOM SVG');
   assert.ok(doc.querySelector('#ag-cust-agent-actions #ag-cust-add-agent-btn svg'), 'agent action Pure-DOM SVG');
+  catBar.querySelector('[data-ag-cust-cat="skills"]').click();
+  assert.equal(doc.querySelector('[data-ag-cust-sec="skills"]').hasAttribute('data-ag-cust-hidden'), false);
+  assert.equal(doc.querySelector('[data-ag-cust-sec="agents"]').getAttribute('data-ag-cust-hidden'), '1');
   catBar.querySelector('[data-ag-cust-cat="agents"]').click();
   assert.equal(doc.querySelector('[data-ag-cust-sec="skills"]').getAttribute('data-ag-cust-hidden'), '1');
   assert.equal(doc.querySelector('[data-ag-cust-sec="agents"]').hasAttribute('data-ag-cust-hidden'), false);
@@ -102,6 +108,43 @@ test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-hos
   assert.ok(sb.querySelectorAll('.ag-settings-subhdr-chev svg').length >= 2, 'Stats subheader chevrons rendered as Pure-DOM SVGs');
   settingsHost.detachSettingsPanel();
   assert.equal(doc.getElementById('ag-claude-ux-settings-nav'), null);
+});
+
+test('desktop pure-dom: openCustomizationsCategory("mcp") navigates from browse to installed MCP section', async t => {
+  const { createCustomizationsModule } = await import('../../desktop/modules/customizations.mjs');
+  const dom = new JSDOM(`<!doctype html><html><body><div id="cust-scroll"><div class="sticky"><div>
+    <input data-testid="customizations-search" value="" /><a data-testid="plugins-tab-installed" aria-current="false">Installed</a>
+    <a data-testid="plugins-tab-browse" aria-current="page">Browse</a></div></div><div id="cust-body">
+    <section><div><h3>Skills &amp; Rules</h3><span data-testid="customization-section-count">4</span><button data-testid="skills-rules-filter" type="button">Filter</button></div></section>
+    <section><div><h3>MCP Servers</h3><span data-testid="customization-section-count">2</span><button data-testid="add-mcp-button" type="button">+</button></div></section>
+    </div></div></body></html>`, { url: 'http://127.0.0.1/customizations/browse' });
+  setupDom(t, dom);
+  const doc = dom.window.document;
+  const inst = doc.querySelector('[data-testid="plugins-tab-installed"]');
+  const browse = doc.querySelector('[data-testid="plugins-tab-browse"]');
+  inst.addEventListener('click', () => { inst.setAttribute('aria-current', 'page'); browse.setAttribute('aria-current', 'false'); });
+  const cust = createCustomizationsModule({
+    FEAT: { customizations: true, i18n: false }, L: (_zh, en) => en, FILE_MANAGER_ZH: '访达', FILE_MANAGER_EN: 'Finder',
+    state: { disposed: false, projectsModalState: null, projectsModalEl: null }, hooks: {},
+  });
+  cust.openCustomizationsCategory('mcp');
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(doc.querySelector('#ag-cust-cat-bar [data-ag-cust-cat="mcp"]')?.getAttribute('data-active'), 'true');
+  assert.equal(doc.querySelector('[data-ag-cust-sec="mcp"]')?.hasAttribute('data-ag-cust-hidden'), false);
+  assert.equal(doc.querySelector('[data-ag-cust-sec="skills"]')?.getAttribute('data-ag-cust-hidden'), '1');
+
+  // Incremental mount: Skills arrives before MCP section mounts
+  const mcpSec = doc.querySelector('section[data-ag-cust-sec="mcp"]');
+  mcpSec.remove();
+  cust.openCustomizationsCategory('mcp');
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(doc.querySelector('#ag-cust-cat-bar [data-ag-cust-cat="skills"]')?.getAttribute('data-active'), 'false');
+  doc.getElementById('cust-body').appendChild(mcpSec);
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(doc.querySelector('#ag-cust-cat-bar [data-ag-cust-cat="mcp"]')?.getAttribute('data-active'), 'true');
+  assert.equal(doc.querySelector('[data-ag-cust-sec="mcp"]')?.hasAttribute('data-ag-cust-hidden'), false);
+  assert.equal(doc.querySelector('[data-ag-cust-sec="skills"]')?.getAttribute('data-ag-cust-hidden'), '1');
+  cust.dispose();
 });
 
 test('desktop perf: i18n.mjs batches bursts into rAF/throttled flush, fast-skips prose/code & cleans up on dispose()', async t => {

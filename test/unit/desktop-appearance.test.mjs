@@ -16,7 +16,7 @@ import { STATE_REGISTRY } from '../../core/daemon/services/state-gc.mjs';
 import { APPEARANCE_BG_ID, APPEARANCE_BG_IMG_ID, APPEARANCE_BG_SCRIM_ID, applyAppearanceRootTokens, createAppearanceRuntime } from '../../desktop/modules/appearance.mjs';
 import { APPEARANCE_RESET_PATCH } from '../../desktop/modules/settings/constants.mjs';
 import { bindSettingsRootEvents, loadAppearancePresetsIfNeeded } from '../../desktop/modules/settings/events.mjs';
-import { getAccentLabel, getAppearanceEntrySummary, getWallpaperLabel, renderL3AppearanceStudio } from '../../desktop/modules/settings/views-appearance.mjs';
+import { getAccentLabel, getAppearanceEntrySummary, getWallpaperLabel, renderL3AppearanceWallpaper } from '../../desktop/modules/settings/views-appearance.mjs';
 import { getViewMeta, renderL2Appearance, renderSettingsViewBody } from '../../desktop/modules/settings/views.mjs';
 import { APPEARANCE_ACCENT_IDS, APPEARANCE_RADIUS_SCALES, APPEARANCE_WALLPAPER_IDS, DEFAULT_STUDIO_PREFS, STUDIO_PREFS_ENUMS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import { createRpcClient } from '../../studio/shared/rpc-client.mjs';
@@ -299,14 +299,16 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
   const dom = new JSDOM('<!doctype html><html><body><div id="settings-root"></div></body></html>');
   const { FileReader } = dom.window; withDomGlobals(t, { window: dom.window, FileReader });
   t.after(() => dom.window.close()); const doc = dom.window.document; const root = doc.getElementById('settings-root');
-  const L = (_zh, en) => en; assert.equal(getViewMeta('appearance-studio', L).title, 'Desktop Appearance');
+  const L = (_zh, en) => en; assert.equal(getViewMeta('appearance-wallpaper', L).title, 'Wallpaper Studio');
   assert.equal(getWallpaperLabel('none', L), 'Default Solid');
   assert.equal(getWallpaperLabel('wp-01', L), 'Starlight Neon'); assert.equal(getAccentLabel('emerald', L), 'Emerald');
   assert.equal(getAppearanceEntrySummary({ appearanceWallpaper: 'wp-02', appearanceAccent: 'rose', appearanceRadiusScale: 'default' }, L), 'Sakura Dusk · Rose');
   assert.equal(getAppearanceEntrySummary({ appearanceWallpaper: 'none', appearanceAccent: 'default', appearanceRadiusScale: 'rounded' }, L), 'Solid · Rounded');
   const l2Frag = renderL2Appearance(DEFAULT_STUDIO_PREFS, { modules: {}, cjkFontScale: '95' }, { L, doc });
   const l2Host = doc.createElement('div'); l2Host.appendChild(l2Frag);
-  assert.ok(l2Host.querySelector('[data-ms-nav="appearance-studio"]'), 'L2 Appearance must expose appearance-studio drill row');
+  assert.ok(l2Host.querySelector('[data-ms-nav="appearance-wallpaper"]'), 'L2 Appearance must expose appearance-wallpaper drill row');
+  assert.equal(l2Host.querySelectorAll('[data-ms-seg-key="appearanceRadiusScale"]').length, 3);
+  assert.equal(l2Host.querySelectorAll('[data-ms-seg-key="appearanceAccent"]').length, 7);
   const studioPrefs = makeMockStudioPrefs({
     appearanceWallpaper: 'wp-01', appearanceWallpaperOpacity: 40, appearanceWallpaperBlur: 10, appearanceWallpaperDim: 30, appearanceRadiusScale: 'default',
     appearanceAccent: 'terracotta'
@@ -330,22 +332,20 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
     },
     resetAppearance: () => { resetCalls += 1; studioPrefs.patch({ ...APPEARANCE_RESET_PATCH }, { immediate: true }); }
   };
-  const state = {}; const toasts = []; let renders = 0;
+  const state = {}; const toasts = []; let renders = 0; let activeView = 'appearance-wallpaper';
   const render = () => {
     renders += 1;
-    root.replaceChildren(renderSettingsViewBody('appearance-studio', { p: studioPrefs.get(), base: { modules: {}, cjkFontScale: '95' }, catalog: {}, state, viewCtx: { state, appearance, L, doc } }));
+    root.replaceChildren(renderSettingsViewBody(activeView, { p: studioPrefs.get(), base: { modules: {}, cjkFontScale: '95' }, catalog: {}, state, viewCtx: { state, appearance, L, doc } }));
   };
   bindSettingsRootEvents(root, {
     studioPrefs, state, appearance, pushView: () => {}, popView: () => {}, closeDrawer: () => {}, renderActiveHost: () => render(),
     flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone })
   });
   let loadedCb = 0;
-  loadAppearancePresetsIfNeeded(state, 'appearance-studio', appearance, () => { loadedCb += 1; }); await delay(10);
+  loadAppearancePresetsIfNeeded(state, 'appearance-wallpaper', appearance, () => { loadedCb += 1; }); await delay(10);
   assert.equal(loadedCb, 1); assert.equal(state.appearanceCache?.loaded, true); render();
   assert.equal(root.querySelectorAll('[data-ms-wp]').length, 12);
   assert.equal(root.querySelectorAll('input[data-ms-ap-range]').length, 3);
-  assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceRadiusScale"]').length, 3);
-  assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceAccent"]').length, 7);
   assert.ok(root.querySelector('[data-ap-preview="1"]'));
   assert.ok(root.querySelector('[data-ms-action="appearance-clear-custom"]'));
   assert.equal(root.querySelectorAll('[data-ms-action="appearance-reset"]').length, 1, 'only one Reset button must render');
@@ -360,10 +360,14 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
   assert.equal(studioPrefs.get().appearanceWallpaperBlur, 10, 'input event must not commit prefs before change');
   blurInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.equal(studioPrefs.get().appearanceWallpaperBlur, 18);
+  activeView = 'appearance'; render();
+  assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceRadiusScale"]').length, 3);
+  assert.equal(root.querySelectorAll('[data-ms-seg-key="appearanceAccent"]').length, 7);
   root.querySelector('[data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="rounded"]').click();
   root.querySelector('[data-ms-seg-key="appearanceAccent"][data-ms-seg-val="indigo"]').click(); await delay(10);
   assert.equal(studioPrefs.get().appearanceRadiusScale, 'rounded');
   assert.equal(studioPrefs.get().appearanceAccent, 'indigo');
+  activeView = 'appearance-wallpaper'; render();
   const fileInput = root.querySelector('input[data-ms-ap-file]');
   const triggerFileChange = async fileObj => {
     Object.defineProperty(fileInput, 'files', { value: [fileObj], configurable: true });
@@ -383,7 +387,7 @@ test('views-appearance + events: L2/L3 settings rendering, preset selection, liv
   root.querySelector('[data-ms-action="appearance-reset"]').click(); await delay(10); assert.equal(resetCalls, 1);
   assert.ok(renders > rendersBeforeReset);
   for (const [k, v] of Object.entries(APPEARANCE_RESET_PATCH)) { assert.equal(studioPrefs.get()[k], v); }
-  const resetFrag = renderL3AppearanceStudio(studioPrefs.get(), { state, appearance, L, doc });
+  const resetFrag = renderL3AppearanceWallpaper(studioPrefs.get(), { state, appearance, L, doc });
   const resetWrap = doc.createElement('div'); resetWrap.appendChild(resetFrag);
   assert.equal(resetWrap.querySelectorAll('[data-ms-wp]').length, 11, 'none + 10 presets when hasCustom is false');
   assert.equal(resetWrap.querySelector('[data-ms-action="appearance-clear-custom"]'), null);
@@ -478,9 +482,9 @@ test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboar
       return { ok: true, id: 'custom', dataUrl, hasCustom: true };
     }
   };
-  const state = {}; const toasts = [];
+  const state = {}; const toasts = []; let activeView = 'appearance-wallpaper';
   const render = () => {
-    root.replaceChildren(renderSettingsViewBody('appearance-studio', { p: studioPrefs.get(), base: { modules: {}, cjkFontScale: '95' }, catalog: {}, state, viewCtx: { state, appearance, L, doc } }));
+    root.replaceChildren(renderSettingsViewBody(activeView, { p: studioPrefs.get(), base: { modules: {}, cjkFontScale: '95' }, catalog: {}, state, viewCtx: { state, appearance, L, doc } }));
   };
   studioPrefs.subscribe(() => render());
   const disposeEvents = bindSettingsRootEvents(root, {
@@ -489,7 +493,7 @@ test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboar
   });
   render();
   assert.equal(root.querySelector('[data-ap-drop-hint]')?.textContent, 'Drop / Paste image');
-  const zhFrag = renderL3AppearanceStudio(studioPrefs.get(), { state, appearance, L: zh => zh, doc });
+  const zhFrag = renderL3AppearanceWallpaper(studioPrefs.get(), { state, appearance, L: zh => zh, doc });
   const zhWrap = doc.createElement('div'); zhWrap.appendChild(zhFrag);
   assert.equal(zhWrap.querySelector('[data-ap-drop-hint]')?.textContent, '拖拽 / 粘贴图片');
   const preview = root.querySelector('.agy-ap-preview'); const previewCard = root.querySelector('.agy-ap-preview-card');
@@ -551,6 +555,7 @@ test('v3 polish: drag-and-drop upload, non-image drop rejection, scoped clipboar
   assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'none'); pressKey(doc.activeElement, 'End');
   assert.equal(studioPrefs.get().appearanceWallpaper, 'wp-10');
   assert.equal(doc.activeElement?.getAttribute('data-ms-wp'), 'wp-10');
+  activeView = 'appearance'; render();
   pressKey(root.querySelector('[data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="default"]'), 'ArrowRight');
   assert.equal(studioPrefs.get().appearanceRadiusScale, 'rounded');
   assert.equal(doc.activeElement?.getAttribute('data-ms-seg-val'), 'rounded'); pressKey(doc.activeElement, 'ArrowRight');

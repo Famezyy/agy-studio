@@ -19,7 +19,7 @@ import {
   getRpcTimeoutMs,
 } from '../../studio/shared/rpc-client.mjs';
 import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
-import { renderL2Models, renderL3ModelsTheme } from '../../desktop/modules/settings/views.mjs';
+import { renderL2Models } from '../../desktop/modules/settings/views.mjs';
 import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -243,45 +243,42 @@ test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestra
       });
 
       try {
-        // 1. renderL2Models exposes models-theme drill button; renderL3ModelsTheme exposes modelEffortPicker on capsule tab and 3 styles on orch tab
+        // 1. renderL2Models exposes modelEffortPicker, showEffortBar, effortTheme options & models-catalog drill button
         const host = doc.createElement('div');
         const L = (_zh, en) => en;
         host.appendChild(
           renderL2Models(
-            { ...studioPrefs.get(), modelEffortPicker: true },
+            { ...studioPrefs.get(), modelEffortPicker: true, showEffortBar: true, effortTheme: 'auto' },
             { families: [], executors: [] },
             { studioPrefs, state: {}, L, doc }
           )
         );
-        const themeDrill = host.querySelector('[data-ms-nav="models-theme"]');
-        assert.ok(themeDrill, 'renderL2Models must expose models-theme drill button');
-
-        host.replaceChildren(
-          renderL3ModelsTheme(
-            { ...studioPrefs.get(), modelEffortPicker: true },
-            { state: { fxStudioTab: 'capsule' }, L, renderCapsulePreview: () => null, doc }
-          )
-        );
+        assert.ok(host.querySelector('[data-ms-nav="models-catalog"]'), 'renderL2Models must expose models-catalog drill button');
         const pickerToggle = host.querySelector('[data-ms-kind="studio"][data-ms-key="modelEffortPicker"]');
-        assert.ok(pickerToggle, 'modelEffortPicker toggle must be visible in L3 Models Theme Capsule tab');
+        assert.ok(pickerToggle, 'modelEffortPicker toggle must be visible in renderL2Models');
         assert.equal(pickerToggle.getAttribute('aria-checked'), 'true');
-
-        host.replaceChildren(
-          renderL3ModelsTheme(
-            { ...studioPrefs.get(), orchestratorMode: 'custom3d', orchestrator3dStyle: 'nebula' },
-            { state: { fxStudioTab: 'orch' }, L, renderCapsulePreview: () => null, doc }
-          )
-        );
-        const styleBtns = Array.from(host.querySelectorAll('[data-ms-seg-key="orchestrator3dStyle"]'));
+        const effortBarToggle = host.querySelector('[data-ms-kind="studio"][data-ms-key="showEffortBar"]');
+        assert.ok(effortBarToggle, 'showEffortBar toggle must be visible when modelEffortPicker is enabled');
+        assert.equal(effortBarToggle.getAttribute('aria-checked'), 'true');
+        const themeBtns = Array.from(host.querySelectorAll('[data-ms-seg-key="effortTheme"]'));
         assert.deepEqual(
-          styleBtns.map((b) => b.getAttribute('data-ms-seg-val')),
-          ['chamber', 'helix', 'orbital']
+          themeBtns.map((b) => b.getAttribute('data-ms-seg-val')),
+          ['auto', 'gemini', 'claude', 'codex']
         );
         assert.equal(
-          host.querySelector('[data-ms-seg-key="orchestrator3dStyle"][data-ms-seg-val="helix"]')?.getAttribute('aria-checked'),
-          'true',
-          'legacy orchestrator3dStyle outside 3 choices maps to helix'
+          host.querySelector('[data-ms-seg-key="effortTheme"][data-ms-seg-val="auto"]')?.getAttribute('aria-checked'),
+          'true'
         );
+
+        host.replaceChildren(
+          renderL2Models(
+            { ...studioPrefs.get(), modelEffortPicker: false, showEffortBar: true },
+            { families: [], executors: [] },
+            { studioPrefs, state: {}, L, doc }
+          )
+        );
+        assert.equal(host.querySelector('[data-ms-kind="studio"][data-ms-key="showEffortBar"]'), null);
+        assert.equal(host.querySelectorAll('[data-ms-seg-key="effortTheme"]').length, 0);
 
         // 2. Patching motionLevel drives sidecar effortMotion without storing/sending effortMotion in patch
         sidecarInputs.length = 0;

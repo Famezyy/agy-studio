@@ -33,12 +33,31 @@ export function createCustomizationsModule(rt) {
    *       on `/customizations/installed`, crisp sticky header border (no clipped cards),
    *       framed Claude card rows for Skills & Rules, and local `+ Add skill` + Open Folder.
    * ========================================================================== */
-  let custActiveCat = 'skills', custUserPickedCat = false, custSearchInputRef = null;
+  let custActiveCat = 'all', custUserPickedCat = false, custSearchInputRef = null;
+  let pendingRequestedCat = '';
   let custEnhancementActive = false;
+  let openCatRaf = 0, openCatTimer = 0;
+
+  function clearOpenCatTimers() {
+    if (openCatRaf) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(openCatRaf);
+      openCatRaf = 0;
+    }
+    if (openCatTimer) {
+      clearTimeout(openCatTimer);
+      openCatTimer = 0;
+    }
+  }
 
   function onCustSearchInput() { syncCustomizationsEnhancement(); }
 
   function teardownCustomizationsEnhancement(force = false) {
+    if (force) {
+      clearOpenCatTimers();
+      custActiveCat = 'all';
+      custUserPickedCat = false;
+      pendingRequestedCat = '';
+    }
     if (!force && !custEnhancementActive && !custSearchInputRef) return;
     custEnhancementActive = false;
     if (custSearchInputRef) { unbindEvent(custSearchInputRef, 'input', onCustSearchInput); custSearchInputRef = null; }
@@ -576,7 +595,18 @@ export function createCustomizationsModule(rt) {
     }
     const orderedCats = ['skills', 'plugins', 'mcp', 'agents'].filter((c) => foundByCat.has(c));
     if (orderedCats.length === 0) return;
-    if (!custUserPickedCat && foundByCat.has('skills')) { custActiveCat = 'skills'; } else if (custActiveCat !== 'all' && !foundByCat.has(custActiveCat)) { custActiveCat = orderedCats[0] || 'all'; }
+    if (pendingRequestedCat && foundByCat.has(pendingRequestedCat)) {
+      custActiveCat = pendingRequestedCat;
+      custUserPickedCat = true;
+      pendingRequestedCat = '';
+    } else if (pendingRequestedCat) {
+      custActiveCat = pendingRequestedCat;
+      custUserPickedCat = true;
+    } else if (!custUserPickedCat) {
+      custActiveCat = 'all';
+    } else if (custActiveCat !== 'all' && !foundByCat.has(custActiveCat)) {
+      custActiveCat = orderedCats[0] || 'all';
+    }
     const catLabels = {
       all: L('全部', 'All'), skills: L('技能与规则', 'Skills & Rules'), plugins: L('已安装插件', 'Plugins'),
       mcp: L('MCP 服务器', 'MCP Servers'), agents: L('自定义 Agent', 'Agents'),
@@ -588,7 +618,7 @@ export function createCustomizationsModule(rt) {
       catBar = newElement('div', { id: UI_AG_CUST_CAT_BAR, [ATTR_AG_I18N_IGNORE]: '1', 'role': 'tablist' });
       appendNode(hdrInner, catBar);
     }
-    const tabsSpec = [...orderedCats, 'all'];
+    const tabsSpec = ['all', ...orderedCats];
     const sig = tabsSpec.map((k) => `${k}:${k === custActiveCat ? 1 : 0}:${foundByCat.get(k)?.countTxt || ''}:${FEAT.i18n ? 1 : 0}`).join('|');
     if (catBar.dataset.agSig !== sig) {
       catBar.dataset.agSig = sig;
@@ -604,6 +634,7 @@ export function createCustomizationsModule(rt) {
       );
       findAll(catBar, '[data-ag-cust-cat]').forEach((b) => {
         bindEvent(b, 'click', () => {
+          pendingRequestedCat = '';
           custUserPickedCat = true;
           custActiveCat = readAttr(b, 'data-ag-cust-cat') || 'all';
           syncCustomizationsEnhancement();
@@ -693,8 +724,98 @@ export function createCustomizationsModule(rt) {
     }
   }
 
+  function syncAndScrollCategory(targetCat) {
+    if (rtState.disposed) return false;
+    syncCustomizationsEnhancement();
+    const searchInput = pageElement(SEL_CUSTOMIZATIONS_SEARCH);
+    const stickyHdr = searchInput && nearest(searchInput, '.sticky');
+    const scrollRoot = stickyHdr && stickyHdr.parentElement;
+    if (!scrollRoot) return false;
+    const targetSec = targetCat !== 'all'
+      ? Array.from(findAll(scrollRoot, 'section[data-ag-cust-sec]') || [])
+        .find((sec) => readAttr(sec, 'data-ag-cust-sec') === targetCat)
+      : null;
+    if (targetCat !== 'all' && !targetSec) return false;
+    try {
+      const searching = Boolean((searchInput.value || '').trim());
+      if (searching && targetSec && typeof targetSec.scrollIntoView === 'function') {
+        targetSec.scrollIntoView({ block: 'start' });
+      } else {
+        scrollRoot.scrollTop = 0;
+      }
+    } catch {}
+    return true;
+  }
+
+  function scheduleOpenCategorySync(targetCat) {
+    clearOpenCatTimers();
+    const runAttempt = (attempt) => {
+      if (rtState.disposed) { clearOpenCatTimers(); return; }
+      if (syncAndScrollCategory(targetCat) || attempt >= 2) {
+        clearOpenCatTimers();
+        return;
+      }
+      openCatTimer = setTimeout(() => {
+        openCatTimer = 0;
+        runAttempt(attempt + 1);
+      }, attempt === 0 ? 60 : 140);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      openCatRaf = requestAnimationFrame(() => {
+        openCatRaf = 0;
+        runAttempt(0);
+      });
+    } else {
+      openCatTimer = setTimeout(() => {
+        openCatTimer = 0;
+        runAttempt(0);
+      }, 0);
+    }
+  }
+
+  function openCustomizationsCategory(cat = 'mcp') {
+    if (rtState.disposed) return;
+    clearOpenCatTimers();
+    const targetCat = String(cat || '').trim() || 'all';
+    custUserPickedCat = true;
+    custActiveCat = targetCat;
+    pendingRequestedCat = targetCat !== 'all' ? targetCat : '';
+
+    const pathname = typeof window !== 'undefined' && window.location ? String(window.location.pathname || '') : '';
+    const searchEl = pageElement(SEL_CUSTOMIZATIONS_SEARCH);
+    const instTab = pageElement('[data-testid="plugins-tab-installed"]');
+    const browseTab = pageElement('[data-testid="plugins-tab-browse"]');
+    const isBrowse = Boolean(browseTab && readAttr(browseTab, ATTR_ARIA_CURRENT) === 'page');
+    const isInstalledPath = /^\/customizations\/installed\/?$/.test(pathname);
+    const hasInstalledRoot = Boolean(searchEl) && !isBrowse;
+
+    if (hasInstalledRoot || (!isBrowse && isInstalledPath)) {
+      if (!syncAndScrollCategory(targetCat)) scheduleOpenCategorySync(targetCat);
+      return;
+    }
+
+    if (isBrowse && instTab && typeof instTab.click === 'function') {
+      instTab.click();
+    } else {
+      const navTrigger = typeof document !== 'undefined'
+        ? (findOne(document, '[data-testid="plugins-button"]')
+          || findOne(document, 'a[href="/customizations"]')
+          || findOne(document, 'a[href="/customizations/installed"]')
+          || findOne(document, 'a[href^="/customizations"]:not([data-testid="plugins-tab-browse"])'))
+        : null;
+      if (navTrigger && typeof navTrigger.click === 'function') {
+        navTrigger.click();
+      } else if (typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
+        window.history.pushState(null, '', '/customizations/installed');
+        if (typeof PopStateEvent === 'function') window.dispatchEvent(new PopStateEvent('popstate'));
+        else if (typeof Event === 'function') window.dispatchEvent(new Event('popstate'));
+      }
+    }
+    scheduleOpenCategorySync(targetCat);
+  }
+
   return {
-    syncCustomizationsEnhancement, teardownCustomizationsEnhancement,
+    syncCustomizationsEnhancement, teardownCustomizationsEnhancement, openCustomizationsCategory,
     dispose: () => teardownCustomizationsEnhancement(true),
   };
 }

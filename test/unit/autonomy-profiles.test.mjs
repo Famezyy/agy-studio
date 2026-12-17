@@ -14,7 +14,7 @@ const { AUTONOMY_PILL_ID, LEGACY_ROW1_NODE_IDS, cleanupLegacyRow1Pills, createAu
 const { createFooterUnifiedRuntime } = await import('../../desktop/modules/footer-unified.mjs');
 const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import('../../desktop/core/dom.mjs');
 const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
-const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
+const { renderL1, renderL2Automation, renderL2Chat, renderL2Models, renderL2Rules, renderL3ModelsCatalog } = await import('../../desktop/modules/settings/views.mjs');
 const { createMagaKernel } = await import('../../desktop/core/kernel.mjs');
 const { createResumeBannerRuntime } = await import('../../desktop/modules/resume-banner.mjs');
 const { createOpusGatePillRuntime } = await import('../../desktop/modules/opus-gate-pill.mjs');
@@ -35,6 +35,11 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal(DEFAULT_STUDIO_PREFS.autonomyProfile, 'guarded');
   assert.equal(DEFAULT_STUDIO_PREFS.fastIoRulesEnabled, true);
   assert.equal(DEFAULT_STUDIO_PREFS.commandGuardMode, 'catastrophic');
+  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactHighWaterPct, 80);
+  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactThresholdPct, 80);
+  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactMinWaitSec, 360);
+  assert.equal(DEFAULT_STUDIO_PREFS.autoCompactEosLeakGuard, false);
+  assert.deepEqual(DEFAULT_STUDIO_PREFS.autoCompactTriggers, { longTimer: true, modelRequest: false, highWater: true });
   assert.equal(sanitizeStudioPrefs({}).commandGuardMode, 'catastrophic');
   assert.equal(sanitizeStudioPrefs({ commandGuardMode: 'off' }).commandGuardMode, 'off');
   assert.equal(sanitizeStudioPrefs({ commandGuardMode: 'strict' }).commandGuardMode, 'strict');
@@ -63,7 +68,7 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal('autoCompactHighWaterPct' in soloPatch, false);
   const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0 });
   checkFields(fleetFromZero, { autonomyProfile: 'fleet', opusGateMode: 'semi', autoCompactMode: 'auto', fleetVerifyMode: 'auto' });
-  assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: true, highWater: true });
+  assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: false, highWater: true });
   assert.equal(fleetFromZero.autoCompactHighWaterPct, 80); assert.equal(fleetFromZero.autoCompactHighWaterTokens, 300000);
   const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75, autoCompactHighWaterTokens: 250000 });
   assert.equal('autoCompactHighWaterPct' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterPct');
@@ -209,105 +214,117 @@ test('Unified #agy-autonomy-pill DOM invariants, direct-click actions, dismiss f
   } finally { footerRt.dispose(); rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, collapsed Advanced Overrides, Custom badge/reset & denoised L2 pages', async t => {
+test('Studio Settings flattened 7-category L1, zero profile cards, and clean automation/rules/models/chat views', async t => {
   const dom = new JSDOM(`<!doctype html><html data-ag-ux-lang="en"><body> <div id="ag-claude-ux-settings-panel"></div> </body></html>`, { url: 'http://127.0.0.1/c/conv-settings-test' });
   setupDom(t, dom);
   const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
   const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const fleetSyncCalls = []; const fastIoSyncCalls = [];
+  const prevProjectCall = window.__agProjectCall;
+  window.__agProjectCall = async (action, payload) => {
+    if (action === 'fleet.plugin.sync') fleetSyncCalls.push(payload);
+    if (action === 'studio.fastIo.sync') { fastIoSyncCalls.push(payload); return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true }; }
+    return { ok: true };
+  };
   try {
     settingsRt.sync(); const root = document.getElementById('agy-maga-settings-root'); assert.ok(root);
-    const cards = root.querySelectorAll('[data-ms-profile]'); assert.equal(cards.length, 3);
-    assert.equal(root.querySelector('[data-ms-profile="guarded"]').getAttribute('aria-checked'), 'true');
-    assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'false');
-    assert.equal(root.querySelector('[data-ms-adv-body="1"]'), null, 'Advanced Overrides is collapsed by default');
-    assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'no custom badge on clean preset');
-    root.querySelector('[data-ms-profile="solo"]').click(); assert.equal(studioPrefs.get().autonomyProfile, 'solo');
-    assert.equal(studioPrefs.get().opusGateMode, 'off');
-    assert.equal(root.querySelector('[data-ms-profile="solo"]').getAttribute('aria-checked'), 'true');
-    const tick = () => new Promise(r => setTimeout(r, 0)); const fleetSyncCalls = []; const fastIoSyncCalls = [];
-    const prevProjectCall = window.__agProjectCall;
-    window.__agProjectCall = async (action, payload) => {
-      if (action === 'fleet.plugin.sync') fleetSyncCalls.push(payload);
-      if (action === 'studio.fastIo.sync') { fastIoSyncCalls.push(payload); return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true }; }
-      return { ok: true };
-    };
-    try {
-      root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click(); await tick();
-      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
-      const advBody = root.querySelector('[data-ms-adv-body="1"]'); assert.ok(advBody);
-      assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
-      const fleetSw = advBody.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]');
-      assert.ok(fleetSw, 'fleetDelegationEnabled switch must render in Advanced Overrides');
-      assert.equal(fleetSw.getAttribute('aria-checked'), 'true', 'fleetDelegationEnabled defaults ON'); fleetSw.click();
-      await tick(); assert.equal(studioPrefs.get().fleetDelegationEnabled, false);
-      assert.deepEqual(fleetSyncCalls.at(-1), { remove: true });
-      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fleet toggle must not trigger Custom badge');
-      root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]').click(); await tick();
-      assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
-      assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
-      assert.equal(advBody.querySelector('[data-ms-key="fastIoRulesEnabled"]'), null, 'fastIoRulesEnabled moved to working-guidelines');
-      assert.equal(advBody.querySelector('[data-ms-seg-key="anchorsMode"]'), null, 'legacy anchorsMode moved out of Autonomy Advanced');
-      root.querySelector('[data-ms-nav="working-guidelines"]').click(); await tick();
-      const fastIoSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
-      assert.ok(fastIoSw, 'fastIoRulesEnabled switch must render in Working guidelines');
-      assert.equal(fastIoSw.getAttribute('aria-checked'), 'true', 'fastIoRulesEnabled defaults ON'); fastIoSw.click();
-      await tick(); assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
-      assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
-      root.querySelector('[data-ms-action="back"]').click(); await tick();
-      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'independent fastIo toggle must not trigger Custom badge');
-      root.querySelector('[data-ms-profile="fleet"]').click(); await tick();
-      assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching autonomyProfile must not clobber fastIoRulesEnabled');
-      root.querySelector('[data-ms-profile="solo"]').click(); await tick();
-      assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
-      root.querySelector('[data-ms-nav="working-guidelines"]').click(); await tick();
-      root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]').click(); await tick();
-      assert.equal(studioPrefs.get().fastIoRulesEnabled, true);
-      assert.deepEqual(fastIoSyncCalls.at(-1), { remove: false, enabled: true });
-      root.querySelector('[data-ms-action="back"]').click(); await tick();
-      const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
-      assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');
-      assert.equal(studioPrefs.get().fastIoRulesEnabled, false); studioPrefs.applyAutonomyProfile('solo');
-      studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true }); await tick();
-      const liveAdv = root.querySelector('[data-ms-adv-body="1"]'); assert.match(liveAdv.textContent, /Controlled by preset/);
-      assert.match(liveAdv.textContent, /Independent agent preferences/);
-      assert.ok(liveAdv.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'), 'commandGuardMode picker rendered in Advanced');
-      liveAdv.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="off"]').click(); await tick();
-      assert.equal(studioPrefs.get().commandGuardMode, 'off');
-      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'commandGuardMode must stay independent of autonomyProfile Custom badge');
-      root.querySelector('[data-ms-adv-body="1"] [data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]').click(); await tick();
-      assert.equal(studioPrefs.get().commandGuardMode, 'catastrophic');
-      const refreshedAdv = root.querySelector('[data-ms-adv-body="1"]');
-      assert.equal(refreshedAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
-      refreshedAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
-      root.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click(); await tick();
-      root.querySelector('[data-ms-action="back"]').click(); await tick();
-      assert.equal(studioPrefs.get().autonomyProfile, 'solo'); assert.equal(studioPrefs.get().opusGateMode, 'semi');
-      assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
-    } finally { window.__agProjectCall = prevProjectCall; }
-    root.querySelector('[data-ms-action="reset-autonomy-profile"]').click(); await tick();
-    assert.equal(studioPrefs.get().opusGateMode, 'off');
-    assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
-    document.documentElement.setAttribute('data-ag-ux-lang', 'zh'); const zhHost = document.createElement('div');
-    zhHost.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: zh => zh }));
-    assert.match(zhHost.textContent, /自治档位/); assert.match(zhHost.textContent, /高级设置/);
-    assert.match(zhHost.textContent, /审查: 关闭 · 压缩: 提示/); assert.match(zhHost.textContent, /模型与协同/);
+    assert.equal(root.classList.contains('is-page'), true);
+    const railCats = Array.from(root.querySelectorAll('[data-ms-rail-cat]')).map(el => el.getAttribute('data-ms-rail-cat'));
+    assert.deepEqual(railCats, ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system']);
+    assert.equal(root.querySelectorAll('[data-ms-profile]').length, 0, 'legacy autonomy profile cards removed');
+    assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]'), null);
+    assert.equal(root.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
+
+    // Chat L2 default in page mode
+    assert.ok(root.querySelector('[data-ms-key="hideThinkingProse"]'));
+    assert.ok(root.querySelector('[data-ms-seg-kind="step"]'));
+
+    // Automation L2: fleet delegation, collapsible review guardrails, 2-trigger auto-compact
+    root.querySelector('[data-ms-rail-cat="automation"]').click(); await tick();
+    const fleetSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]');
+    assert.ok(fleetSw, 'fleetDelegationEnabled switch renders in automation');
+    assert.equal(fleetSw.getAttribute('aria-checked'), 'true');
+    fleetSw.click(); await tick();
+    assert.equal(studioPrefs.get().fleetDelegationEnabled, false);
+    assert.deepEqual(fleetSyncCalls.at(-1), { remove: true });
+    root.querySelector('[data-ms-kind="studio"][data-ms-key="fleetDelegationEnabled"]').click(); await tick();
+    assert.equal(studioPrefs.get().fleetDelegationEnabled, true);
+    assert.deepEqual(fleetSyncCalls.at(-1), { remove: false });
+
+    const guardrailsBtn = root.querySelector('[data-ms-action="toggle-review-guardrails"]');
+    assert.equal(guardrailsBtn?.getAttribute('aria-expanded'), 'false');
+    assert.equal(root.querySelector('[data-ms-guardrails-body="1"]'), null);
+    guardrailsBtn.click(); await tick();
+    assert.equal(root.querySelector('[data-ms-action="toggle-review-guardrails"]')?.getAttribute('aria-expanded'), 'true');
+    assert.ok(root.querySelector('[data-ms-guardrails-body="1"]'));
+    assert.equal(root.querySelectorAll('[data-ms-kind="opus-cp"]').length, 4);
+
+    assert.equal(root.querySelector('[data-ms-seg-key="autoCompactMinWaitSec"]'), null);
+    assert.equal(root.querySelector('[data-ms-kind="ac-trigger"][data-ms-key="modelRequest"]'), null);
+    assert.ok(root.querySelector('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="80"]'));
+    assert.ok(root.querySelector('[data-ms-kind="ac-trigger"][data-ms-key="longTimer"]'));
+    assert.ok(root.querySelector('[data-ms-kind="ac-trigger"][data-ms-key="highWater"]'));
+
+    // Rules L2: fastIoRulesEnabled, commandGuardMode, independent of applyAutonomyProfile
+    root.querySelector('[data-ms-rail-cat="rules"]').click(); await tick();
+    const fastIoSw = root.querySelector('[data-ms-kind="studio"][data-ms-key="fastIoRulesEnabled"]');
+    assert.ok(fastIoSw, 'fastIoRulesEnabled switch renders in rules');
+    assert.equal(fastIoSw.getAttribute('aria-checked'), 'true');
+    fastIoSw.click(); await tick();
+    assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
+    assert.deepEqual(fastIoSyncCalls.at(-1), { remove: true, enabled: false });
+    assert.ok(root.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'));
+    root.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="off"]').click(); await tick();
+    assert.equal(studioPrefs.get().commandGuardMode, 'off');
+    root.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]').click(); await tick();
+    assert.equal(studioPrefs.get().commandGuardMode, 'catastrophic');
+
+    const importedStandalone = await studioPrefs.importConfig({ fastIoRulesEnabled: false });
+    assert.equal(importedStandalone.ok, true, 'importConfig must recognize standalone { fastIoRulesEnabled: false }');
+    assert.equal(studioPrefs.get().fastIoRulesEnabled, false);
+    studioPrefs.applyAutonomyProfile('fleet');
+    assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching autonomyProfile must not clobber fastIoRulesEnabled');
+    studioPrefs.applyAutonomyProfile('solo');
+    assert.equal(studioPrefs.get().fastIoRulesEnabled, false, 'switching back to solo must not clobber fastIoRulesEnabled');
+    studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true });
+
+    // Standalone L1 + L2 view renders
+    const zhHost = document.createElement('div');
+    zhHost.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: {}, L: zh => zh }));
+    assert.equal(zhHost.querySelectorAll('[data-ms-profile]').length, 0);
+    assert.equal(zhHost.querySelector('[data-ms-action="toggle-autonomy-advanced"]'), null);
+    assert.equal(zhHost.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
+    assert.deepEqual(Array.from(zhHost.querySelectorAll('.agy-ms-cat[data-ms-nav]')).map(el => el.getAttribute('data-ms-nav')), ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system']);
+    assert.match(zhHost.textContent, /对话与界面/); assert.match(zhHost.textContent, /模型与工具/);
+    assert.match(zhHost.textContent, /协作与自动化/); assert.match(zhHost.textContent, /规范与安全/);
+
     const l2ModelsHost = document.createElement('div');
-    l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, { studioPrefs, state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en }));
-    for (const nav of ['models-opus-gate', 'models-codex', 'models-tiers', 'models-hidden', 'models-theme']) { assert.ok(l2ModelsHost.querySelector(`[data-ms-nav="${nav}"]`)); }
-    assert.equal(l2ModelsHost.querySelector('.agy-ms-preview-stage'), null);
-    assert.equal(l2ModelsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="carbon"]'), null);
-    const l3ThemeHost = Object.assign(document.createElement('div'), {});
-    l3ThemeHost.appendChild(renderL3ModelsTheme(studioPrefs.get(), {
-      state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en,
+    l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
+      studioPrefs, state: {}, L: (_zh, en) => en,
       renderCapsulePreview: (_p, d) => Object.assign((d || document).createElement('div'), { className: 'agy-ms-preview-stage' })
     }));
-    assert.ok(l3ThemeHost.querySelector('.agy-ms-preview-stage')); const l3GateHost = document.createElement('div');
-    l3GateHost.appendChild(renderL3OpusGate(studioPrefs.get(), { L: (_zh, en) => en }));
-    assert.equal(l3GateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
-    const l2StreamHost = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs, L: (_zh, en) => en });
-    assert.ok(l2StreamHost.querySelector('[data-ms-nav="stream-auto-compact"]'));
-    assert.equal(l2StreamHost.querySelector('[data-ms-key="anchorsProposalsEnabled"], [data-ms-seg-key="anchorsMode"], [data-ms-key="resumeBannerEnabled"]'), null);
-  } finally { settingsRt.dispose(); studioPrefs.dispose(); }
+    for (const nav of ['models-catalog', 'models-codex']) { assert.ok(l2ModelsHost.querySelector(`[data-ms-nav="${nav}"]`)); }
+    assert.ok(l2ModelsHost.querySelector('[data-ms-action="open-mcp-servers"]'));
+    assert.ok(l2ModelsHost.querySelector('.agy-ms-preview-stage'));
+    for (const retired of ['models-opus-gate', 'models-tiers', 'models-hidden', 'models-theme']) { assert.equal(l2ModelsHost.querySelector(`[data-ms-nav="${retired}"]`), null); }
+    assert.equal(l2ModelsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="carbon"]'), null);
+
+    const l3CatalogHost = document.createElement('div');
+    l3CatalogHost.appendChild(renderL3ModelsCatalog(studioPrefs.get(), { families: [], executors: [] }, { L: (_zh, en) => en }));
+    assert.ok(l3CatalogHost.querySelector('[data-ms-key="customizeModelList"]'));
+    assert.ok(l3CatalogHost.querySelector('[data-ms-action="show-all-models"]'));
+
+    const l2ChatHost = renderL2Chat(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs, L: (_zh, en) => en });
+    assert.ok(l2ChatHost.querySelector('[data-ms-key="hideThinkingProse"]'));
+    assert.equal(l2ChatHost.querySelector('[data-ms-nav="stream-auto-compact"]'), null);
+    assert.equal(l2ChatHost.querySelector('[data-ms-key="anchorsProposalsEnabled"], [data-ms-seg-key="anchorsMode"], [data-ms-key="resumeBannerEnabled"]'), null);
+
+    const l2AutoHost = renderL2Automation(studioPrefs.get(), { state: {}, L: (_zh, en) => en });
+    assert.ok(l2AutoHost.querySelector('[data-ms-action="toggle-review-guardrails"]'));
+    const l2RulesHost = renderL2Rules(studioPrefs.get(), { state: {}, L: (_zh, en) => en });
+    assert.ok(l2RulesHost.querySelector('[data-ms-nav="rules-git-repos"]'));
+  } finally { window.__agProjectCall = prevProjectCall; settingsRt.dispose(); studioPrefs.dispose(); }
 });
 
 test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => { assert.equal(cleanupLegacyRow1Pills(null), 0); });
@@ -356,10 +373,13 @@ test('Anti-flicker regressions: zero MagaKernel idle flush loop, zero idle DOM f
     try {
       autonomyPill.openMenu(); const drawer = document.getElementById('agy-maga-settings-drawer');
       assert.equal(drawer?.getAttribute('data-open'), '1', 'openMenu delegates to Studio Settings drawer');
-      const resetBtn = drawer.querySelector('[data-ms-action="reset-autonomy-profile"]');
-      assert.ok(resetBtn, 'Settings L1 exposes Reset button when guarded preset is customized'); resetBtn.click();
+      assert.equal(drawer.querySelector('[data-ms-profile]'), null);
+      assert.equal(drawer.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
+      assert.equal(drawer.querySelectorAll('.agy-ms-cat[data-ms-nav]').length, 7);
+      drawer.querySelector('[data-ms-nav="automation"]').click();
+      drawer.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
       await new Promise(r => setTimeout(r, 20)); assert.equal(studioPrefs.get().opusGateMode, 'semi');
-      assert.ok(rpcCalls.some(c => c.action === 'opus.plugin.sync'), 'resetting autonomy profile via Studio Settings must sync activated managed plugins');
+      assert.ok(rpcCalls.some(c => c.action === 'opus.plugin.sync'), 'enabling opusGateMode via Studio Settings must sync managed plugin');
     } finally { delete window.__agyStudio; settingsRt.dispose(); }
   } finally { kernel.dispose(); studioPrefs.dispose(); }
 });
@@ -382,10 +402,13 @@ test('Autonomy pill & Settings L1 render distinct Pure-DOM SVG icons', async t =
     compactOn = true; rt.sync();
     assert.equal(pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon'), 'compact');
     const l1Host = document.createElement('div');
-    l1Host.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: { autonomyAdvancedOpen: false }, L: zh => zh }));
-    assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
-    assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
-    assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
+    l1Host.appendChild(renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, { studioPrefs, state: {}, L: zh => zh }));
+    assert.equal(l1Host.querySelectorAll('[data-ms-profile]').length, 0);
+    assert.equal(l1Host.querySelector('[data-ms-action="toggle-autonomy-advanced"]'), null);
+    assert.equal(l1Host.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
+    for (const cat of ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system']) {
+      assert.ok(l1Host.querySelector(`[data-ms-nav="${cat}"] .agy-ms-cat-ico svg`), `L1 ${cat} row renders SVG icon`);
+    }
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 

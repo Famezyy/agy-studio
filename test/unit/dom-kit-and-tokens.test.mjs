@@ -11,8 +11,7 @@ import { buildChevronSvg, buildRefreshIconSvg, buildUsageBody, createSharedUsage
 import { createOverviewUsageRuntime } from '../../desktop/modules/overview-usage.mjs';
 import { buildSubagentMenu, renderMainSubagentPill, renderSubCtxPill, renderSubModelPill, renderSubSpeedPill, renderSubTaskPill, renderSubagentMenu } from '../../desktop/modules/subagent/pills.mjs';
 import { createStudioSettingsRuntime } from '../../desktop/modules/studio-settings.mjs';
-import { REVIEW_MODELS } from '../../desktop/modules/settings/ui-primitives.mjs';
-import { getViewMeta, renderL3OpusGate } from '../../desktop/modules/settings/views.mjs';
+import { getViewMeta, renderL2Automation } from '../../desktop/modules/settings/views.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../../studio/shared/prefs-schema.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -248,39 +247,41 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
   assert.equal(trigger.querySelector('svg')?.namespaceURI, SVG_NS);
   rt.openDrawer();
   const drawer = doc.getElementById('agy-maga-settings-drawer');
-  assert.ok(drawer.querySelector('.agy-ms-profile-grid'));
-  assert.match(drawer.querySelector('[data-ms-nav="models"]')?.textContent || '', /Models & Agents/);
+  assert.equal(drawer.querySelectorAll('.agy-ms-cat').length, 7);
+  assert.match(drawer.querySelector('[data-ms-nav="models"]')?.textContent || '', /Models & Tools/);
   const viewRoutes = [
-    ['models', '[data-ms-nav="models-codex"]'], ['models-codex', '[data-ms-codex-channel="1"]'], ['models-tiers', '[data-ms-action="reset-tiers"]'],
-    ['models-hidden', '[data-ms-action="show-all-models"]'], ['models-opus-gate', '[data-ms-seg-key="opusGateMode"]'],
-    ['models-theme', '.agy-ms-preview-stage'], ['stream', '[data-ms-nav="stream-auto-compact"]'],
-    ['stream-auto-compact', '[data-ms-seg-key="autoCompactMode"]'], ['workspace', '[data-ms-key="overviewUsageEnabled"]'],
-    ['workspace-ai-suggestions', '[data-ms-ai-input="apiKey"]'], ['workspace-git-workflow', '[data-ms-seg-key="defaultMode"]'],
-    ['remote', '[data-ms-remote-toggle="enabled"]'], ['appearance', '[data-ms-key="i18n"]']
+    ['chat', '.agy-ms-stream-preview'], ['models', '[data-ms-nav="models-codex"]'],
+    ['models-catalog', '[data-ms-action="reset-tiers"]'], ['models-codex', '[data-ms-codex-channel="1"]'],
+    ['automation', '[data-ms-seg-key="opusGateMode"]'], ['rules', '[data-ms-nav="rules-git-repos"]'],
+    ['rules-git-repos', '.agy-ms-wf-proj-row, .agy-ms-row-desc'], ['appearance', '[data-ms-key="i18n"]'],
+    ['appearance-wallpaper', '[data-ap-preview="1"]'], ['remote', '[data-ms-remote-toggle="enabled"]'],
+    ['system', '[data-ms-action="export"]'],
   ];
   for (const [viewName, expectedSel] of viewRoutes) {
     rt.pushView(viewName);
     assert.ok(drawer.querySelector(expectedSel), `view ${viewName} should render ${expectedSel}`);
     if (viewName === 'models') {
-      assert.equal(drawer.querySelector('.agy-ms-preview-stage'), null, 'models L2 should not mount FX preview stage');
-      assert.ok(drawer.querySelector('[data-ms-nav="models-opus-gate"]'));
-      assert.ok(drawer.querySelector('[data-ms-nav="models-theme"]'));
+      assert.ok(drawer.querySelector('[data-ms-nav="models-catalog"]'));
+      assert.ok(drawer.querySelector('[data-ms-action="open-mcp-servers"]'));
+      assert.ok(drawer.querySelector('[data-agy-fx-preview="1"]'), 'models L2 mounts live FX preview');
     }
-    if (viewName === 'models-theme') { assert.ok(drawer.querySelector('[data-agy-fx-preview="1"]'), 'models-theme L3 mounts live FX preview'); }
-    if (viewName === 'stream') { assert.ok(drawer.querySelector('.agy-ms-stream-preview')); }
+    if (viewName === 'automation') {
+      assert.ok(drawer.querySelector('[data-ms-seg-key="autoCompactMode"]'));
+      assert.ok(drawer.querySelector('[data-ms-action="toggle-review-guardrails"]'));
+    }
+    if (viewName === 'chat') { assert.ok(drawer.querySelector('.agy-ms-stream-preview')); }
     assert.ok(rt.popView(), `view ${viewName} should pop cleanly`);
   }
-  assert.equal(REVIEW_MODELS.length, 3);
-  assert.deepEqual(REVIEW_MODELS, [['opus', 'Opus High'], ['codex', 'Codex'], ['split', '智能分流', 'Split (Opus + Codex)']]);
-  assert.deepEqual(getViewMeta('models', zh => zh), { title: '模型与协同', parent: 'AGY Studio 设置' });
-  assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'GPT / Codex Connection & Sign-in', parent: 'Models & Agents' });
-  assert.deepEqual(getViewMeta('models-theme', (_z, en) => en), { title: 'Capsule & Effort Bar UI', parent: 'Models & Agents' });
-  assert.deepEqual(getViewMeta('models-opus-gate', (_z, en) => en), { title: 'Review Settings', parent: 'Models & Agents' });
-  assert.deepEqual(getViewMeta('stream-auto-compact', (_z, en) => en), { title: 'Context Compaction', parent: 'Conversation and steps' });
+  assert.deepEqual(getViewMeta('models', zh => zh), { title: '模型与工具', parent: 'AGY Studio 设置' });
+  assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'Codex Connection & Relay', parent: 'Models & Tools' });
+  assert.deepEqual(getViewMeta('models-catalog', (_z, en) => en), { title: 'Model Catalog', parent: 'Models & Tools' });
+  assert.deepEqual(getViewMeta('automation', (_z, en) => en), { title: 'Workflow & Automation', parent: 'AGY Studio Settings' });
+  assert.deepEqual(getViewMeta('rules-git-repos', (_z, en) => en), { title: 'Repository Policies & Blocks', parent: 'Rules & Safety' });
   const gateHost = doc.createElement('div');
-  gateHost.appendChild(renderL3OpusGate({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
+  gateHost.appendChild(renderL2Automation({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
   assert.equal(gateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
   assert.equal(gateHost.querySelector('[data-ms-seg-val="carbon"]'), null);
+  assert.equal(gateHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]').length, 3);
   rt.dispose();
 });
 

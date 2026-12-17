@@ -50,15 +50,29 @@ export function createDownSmIcon(doc) {
 }
 
 const CAT_ICON_SHAPES = {
-  'working-guidelines': [
-    ['rect', { x: '3', y: '2.2', width: '10', height: '11.6', rx: '1.8' }],
-    pathShape('M5.6 6h4.8M5.6 8.8h4.8M5.6 11.4h3'),
+  chat: [
+    pathShape('M3.5 2.5h9A1.5 1.5 0 0 1 14 4v5.5a1.5 1.5 0 0 1-1.5 1.5H6.6L4 13.2V11h-.5A1.5 1.5 0 0 1 2 9.5V4a1.5 1.5 0 0 1 1.5-1.5z'),
+    pathShape('M5 5.8h6M5 8.2h4'),
   ],
   models: [pathShape('M8 2l5 2.8v6.4L8 14l-5-2.8V4.8L8 2z'), pathShape('M8 14V7.6M13 4.8L8 7.6 3 4.8')],
-  stream: [pathShape('M3 4.5h10M3 8h7.5M3 11.5h5.5')],
-  workspace: [['rect', { x: '2.5', y: '3', width: '11', height: '10', rx: '1.8' }], pathShape('M10 3v10')],
-  remote: [['rect', { x: '4.5', y: '1.8', width: '7', height: '12.4', rx: '1.6' }], pathShape('M7.2 11.8h1.6')],
+  automation: [
+    circleShape('4', '4.2', '1.6'),
+    circleShape('12', '4.2', '1.6'),
+    circleShape('8', '12', '1.6'),
+    pathShape('M5.6 4.2h4.8M4.8 5.6L7.2 10.6M11.2 5.6L8.8 10.6'),
+  ],
+  rules: [
+    pathShape('M8 2L3 4.2v3.6c0 3.1 2.1 5.3 5 6.2 2.9-.9 5-3.1 5-6.2V4.2L8 2z'),
+    pathShape('M5.8 8l1.6 1.6 3-3.2'),
+  ],
   appearance: [circleShape('8', '8', '5.5'), pathShape('M8 2.5v11M8 8h5.5')],
+  remote: [['rect', { x: '4.5', y: '1.8', width: '7', height: '12.4', rx: '1.6' }], pathShape('M7.2 11.8h1.6')],
+  system: [
+    pathShape('M3 4.5h10M3 8h10M3 11.5h10'),
+    circleShape('5.5', '4.5', '1.3', true),
+    circleShape('10.5', '8', '1.3', true),
+    circleShape('6.5', '11.5', '1.3', true),
+  ],
 };
 
 export function createCategoryIcon(id, doc) {

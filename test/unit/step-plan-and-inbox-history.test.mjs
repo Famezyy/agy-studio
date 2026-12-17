@@ -50,7 +50,7 @@ function makePlannerToolPayloadBlob(name, argsObj) {
 test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and stepPlanDockEnabled', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
   const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
-  const { renderL2Stream } = await import('../../desktop/modules/settings/views.mjs');
+  const { renderL2Chat } = await import('../../desktop/modules/settings/views.mjs');
   assert.equal(DEFAULT_STUDIO_PREFS.collapseToolDetails, true);
   assert.equal(DEFAULT_STUDIO_PREFS.stepPlanDockEnabled, true);
   const offPrefs = sanitizeStudioPrefs({ collapseToolDetails: false, stepPlanDockEnabled: false });
@@ -62,7 +62,7 @@ test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and
   assert.equal(dom.window.document.documentElement.getAttribute('data-agy-collapse-tool-details'), '0');
   rt.patch({ collapseToolDetails: true }, { skipDaemon: true });
   assert.equal(dom.window.document.documentElement.hasAttribute('data-agy-collapse-tool-details'), false);
-  const streamCard = renderL2Stream(rt.get(), { modules: {} }, { studioPrefs: rt, L: zh => zh });
+  const streamCard = renderL2Chat(rt.get(), { modules: {} }, { studioPrefs: rt, L: zh => zh });
   assert.ok(streamCard.querySelector('[data-ms-key="collapseToolDetails"]'));
   assert.ok(streamCard.querySelector('[data-ms-key="stepPlanDockEnabled"]')); rt.dispose();
 });

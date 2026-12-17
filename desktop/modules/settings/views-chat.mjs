@@ -1,0 +1,195 @@
+/**
+ * Pure-DOM Views for AGY Studio Settings -> Chat & Interface (L2).
+ */
+import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
+import {
+  settingsElement, renderSectionL, renderSegRowL, renderSwitchList, renderSwitchRow,
+} from './ui-primitives.mjs';
+
+const STEP_MODE_OPTIONS = [
+  ['compact', '紧凑折叠', 'Compact'],
+  ['inline', '保留简报', 'Inline briefs'],
+  ['verbose', '全量详细', 'Verbose'],
+];
+
+const optionLabel = (opts, val, L) => {
+  const hit = opts.find((opt) => opt[0] === val) || opts[0];
+  return L(hit[1], hit[2]);
+};
+
+export function formatChatSummary(p, { studioPrefs, L } = {}) {
+  const stepMode = studioPrefs?.getStepStreamMode?.() || 'inline';
+  const normMode = stepMode === 'expanded' ? 'inline' : stepMode;
+  const thinkLbl = p?.hideThinkingProse !== false ? L('隐藏思考', 'Thinking hidden') : L('显示思考', 'Thinking shown');
+  return `${thinkLbl} · ${optionLabel(STEP_MODE_OPTIONS, normMode, L)}`;
+}
+
+export function renderStepStreamPreview(mode, hideThinking, L, doc) {
+  const div = settingsElement(doc, 'div');
+  const span = settingsElement(doc, 'span', true);
+  const normMode = mode === 'compact' || mode === 'verbose' ? mode : 'inline';
+  const modeSub = optionLabel(STEP_MODE_OPTIONS, normMode, L);
+  const thinkEl = !hideThinking && normMode !== 'compact'
+    ? div('agy-ms-sp-think', L('思考中 · 检查登录态刷新逻辑…', 'Thinking · Checking session refresh…'))
+    : null;
+  const briefEl = div('agy-ms-sp-prose', L('已定位过期原因并修复，开始运行测试。', 'Patched session refresh; running tests next.'));
+  const finalEl = div('agy-ms-sp-prose is-final', L('问题已修复，18 项测试通过。', 'Fixed; all 18 tests pass.'));
+  const detailItem = (fn, arg) => div('agy-ms-sp-detail-item', span('', fn), h('code', { doc }, arg));
+  const workedTxt = L('已工作 28s', 'Worked 28s');
+  const actionSum = L('探索、编辑并运行命令', 'Explored, edited, ran command');
+  const canvasNodes =
+    normMode === 'compact'
+      ? [div('agy-ms-sp-action', span('', `▸ ${workedTxt}`), span('agy-ms-sp-folded-tag', L('已收起 1 段说明 · 3 项操作', '1 note · 3 actions'))), finalEl]
+      : normMode === 'verbose'
+        ? [
+            div('agy-ms-sp-action is-open', span('', `▾ ${workedTxt}`)),
+            thinkEl,
+            briefEl,
+            div(
+              'agy-ms-sp-detail-box',
+              div('agy-ms-sp-detail-hdr', `▾ ${actionSum}`),
+              detailItem('read_file', 'src/auth/session.ts'),
+              detailItem('edit_file', 'src/auth/refresh.ts'),
+              detailItem('run_command', 'npm test → 18 passed')
+            ),
+            finalEl,
+          ]
+        : [thinkEl, briefEl, div('agy-ms-sp-action is-summary', span('', `▸ ${actionSum} · 28s`)), finalEl];
+
+  return div(
+    { className: 'agy-ms-stream-preview', 'data-mode': normMode, 'data-hide-thinking': hideThinking ? '1' : '0' },
+    div('agy-ms-preview-hdr', span('agy-ms-preview-cap', L('效果预览', 'Live preview')), span('agy-ms-preview-sub', modeSub)),
+    div('agy-ms-sp-canvas', canvasNodes)
+  );
+}
+
+export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
+  const stepMode = studioPrefs?.getStepStreamMode?.() || 'inline';
+  const hideThinking = p?.hideThinkingProse !== false;
+  const normStep = stepMode === 'expanded' ? 'inline' : stepMode;
+  const mods = base?.modules || {};
+
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
+      L,
+      '对话阅读',
+      'Conversation reading',
+      [
+        ...renderSwitchList(
+          L,
+          'studio',
+          [
+            ['hideThinkingProse', '隐藏思考内容', 'Hide thinking', '隐藏思考正文与展开箭头，可随时关闭查看', 'Hides thinking prose and arrows; toggle off anytime', hideThinking],
+            ['collapseToolDetails', '收起工具详情', 'Collapse tool details', '工具调用默认收起为单行；点击可展开，审批提示不受影响', 'Keeps tool groups collapsed to one line; approvals stay open', p?.collapseToolDetails !== false],
+            ['stepPlanDockEnabled', '固定任务计划', 'Pin task plan', '将任务计划固定在输入框上方单行进度条，点击展开', 'Pins the task plan above the composer; click to expand', p?.stepPlanDockEnabled !== false],
+            ['quarantineEosLeaks', '折叠异常系统消息', 'Collapse unexpected system messages', '自动折叠回复末尾异常系统消息，保留正常正文', 'Collapses unexpected trailing system messages in replies', p?.quarantineEosLeaks !== false],
+            ['autoFoldEvidence', '自动折叠验证详情', 'Auto-collapse evidence details', '自动收起回复末尾的「凭据 / Evidence」区块，点击可展开', 'Collapses trailing "Evidence / 凭据" sections in replies; click to expand', p?.autoFoldEvidence !== false],
+          ],
+          doc
+        ),
+        renderSegRowL(
+          L,
+          'stepStream',
+          '步骤显示方式',
+          'Step display mode',
+          '控制每轮结束后过程说明与工具的展开方式',
+          'Controls how notes and tool calls appear after each turn',
+          STEP_MODE_OPTIONS,
+          normStep,
+          'step',
+          false,
+          doc
+        ),
+        renderStepStreamPreview(stepMode, hideThinking, L, doc),
+        renderSwitchRow(
+          'claudeUxCodeFold',
+          'base',
+          L('折叠长代码块（>40 行）', 'Collapse long code (>40 lines)'),
+          L('自动折叠长代码块，保持语言与复制栏吸顶', 'Collapses long code blocks with sticky header'),
+          mods.claudeUxCodeFold !== false,
+          doc
+        ),
+      ],
+      '',
+      doc
+    ),
+    renderSectionL(
+      L,
+      '工作区面板',
+      'Workspace panels',
+      [
+        renderSwitchRow(
+          'overviewUsageEnabled',
+          'studio',
+          L('概览用量卡片', 'Overview usage card'),
+          L('展示日 / 周 / 月 Token 与模型用量', 'Daily, weekly & monthly usage charts'),
+          Boolean(p?.overviewUsageEnabled),
+          doc
+        ),
+        p?.overviewUsageEnabled
+          ? renderSegRowL(
+              L,
+              'overviewUsageDefaultPeriod',
+              '默认统计周期',
+              'Default period',
+              '',
+              '',
+              [['day', '日', 'Day'], ['week', '周', 'Week'], ['month', '月', 'Month']],
+              p?.overviewUsageDefaultPeriod || 'day',
+              'studio',
+              false,
+              doc
+            )
+          : null,
+        renderSegRowL(
+          L,
+          'quotaDisplayMode',
+          '额度显示方式',
+          'Quota display',
+          '按「已用」或「可用」显示百分比',
+          'Display quotas as Used or Available',
+          [['used', '已用（默认）', 'Used'], ['remaining', '可用（剩余）', 'Available']],
+          p?.quotaDisplayMode || 'used',
+          'studio',
+          false,
+          doc
+        ),
+        renderSwitchRow(
+          'subagentFooterEnabled',
+          'studio',
+          L('子代理底栏与分屏', 'Subagent footer & split pane'),
+          L('按需展示活跃子代理胶囊与分屏状态栏', 'Shows active subagent pill and split-pane stats'),
+          Boolean(p?.subagentFooterEnabled),
+          doc
+        ),
+        renderSwitchRow(
+          'claudeUxContextRing',
+          'base',
+          L('上下文圆环与限额', 'Context ring & quotas'),
+          L('显示实时上下文占比、限额与快捷压缩', 'Live context usage, quotas & quick compact'),
+          mods.claudeUxContextRing !== false,
+          doc
+        ),
+        renderSwitchRow(
+          'claudeUxProjects',
+          'base',
+          L('项目工作区', 'Projects workspace'),
+          L('项目卡片视图、本地指令与上下文文件', 'Projects view, local rules & context files'),
+          mods.claudeUxProjects !== false,
+          doc
+        ),
+        renderSwitchRow(
+          'claudeUxCustomizations',
+          'base',
+          L('技能与自定义页优化', 'Customizations layout'),
+          L('分类标签与本地技能快捷导入', 'Category tabs & quick local skill import'),
+          mods.claudeUxCustomizations !== false,
+          doc
+        ),
+      ],
+      '',
+      doc
+    )
+  );
+}

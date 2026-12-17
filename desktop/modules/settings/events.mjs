@@ -2,10 +2,10 @@
  * Delegated DOM Click & Change Event Wiring for AGY Studio Unified Settings Root.
  */
 import {
-  SEL_MS_CODEX_INPUT_API_KEY, qAi, loadAppearancePresetsIfNeeded, loadAiSuggestionsConfigIfNeeded,
-  loadGitWorkflowStatusIfNeeded, resolveGuidelinesRepoRoot, loadWorkingGuidelinesIfNeeded, buildCodexFormDraft,
-  ensureCodexForm, captureCodexFormInputs, restoreCodexApiKey, clearSensitiveSettingsDrafts, formatCodexSaveError,
-  loadCodexStatusIfNeeded, captureAiDraft, readAiInputs, restoreAiDraft,
+  SEL_MS_CODEX_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
+  resolveGuidelinesRepoRoot, loadWorkingGuidelinesIfNeeded, buildCodexFormDraft, ensureCodexForm,
+  captureCodexFormInputs, restoreCodexApiKey, clearSensitiveSettingsDrafts, formatCodexSaveError,
+  loadCodexStatusIfNeeded,
 } from './form-state.mjs';
 import { callGuidelinesRpc, dispatchWindowCustomEvent as emitWindowEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import {
@@ -27,7 +27,7 @@ const ATTR_MS_SEG_VAL = 'data-ms-seg-val', ATTR_MS_WP = 'data-ms-wp';
 const UI_AGY_AP_DROP_ACTIVE = 'agy-ap-drop-active';
 
 export {
-  loadAppearancePresetsIfNeeded, loadAiSuggestionsConfigIfNeeded, loadGitWorkflowStatusIfNeeded, loadWorkingGuidelinesIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
+  loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, loadWorkingGuidelinesIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
   loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopRemotePairingTimer, stopUpdateStatusPolling,
 };
 
@@ -37,10 +37,9 @@ const RADIO_NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp
 const TAB_NAV_KEYS = new Set(['ArrowRight', 'ArrowLeft', 'Home', 'End']);
 const previewControls = [
   ['data-ms-fx-model', 'fxPreviewModel', value => value && PREVIEW_SAMPLE_GROUPS[value]],
-  ['data-ms-studio-tab', 'fxStudioTab', value => ['capsule', 'slider', 'orch'].includes(value)],
 ];
 const SINGLE_FOCUS_ATTRS = [
-  ATTR_MS_WP, 'data-ms-profile', 'data-ms-fx-model', 'data-ms-studio-tab', ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL,
+  ATTR_MS_WP, 'data-ms-fx-model', ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL,
   ATTR_MS_CODEX_EFFORT, ATTR_MS_REMOTE_TRANSPORT, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_PAIR_ROLE,
   ATTR_MS_REMOTE_PAIR_TTL,
 ];
@@ -129,7 +128,7 @@ async function syncChangedPlugins(prev, after, { includeRemovals = false } = {})
     checks.push((desktopRpc.anchors?.plugin?.sync?.() || Promise.resolve(null)).then((r) => Boolean(r?.ok), () => false));
   }
   const pFleet = prev?.fleetDelegationEnabled !== false, aFleet = after?.fleetDelegationEnabled !== false;
-  if ((includeRemovals && pFleet !== aFleet) || (prev?.autonomyProfile === 'solo' && after?.autonomyProfile !== 'solo' && aFleet)) {
+  if (includeRemovals && pFleet !== aFleet) {
     checks.push(syncFleet(aFleet).then((r) => Boolean(r?.ok), () => false));
   }
   if (includeRemovals && (prev?.fastIoRulesEnabled !== false) !== (after?.fastIoRulesEnabled !== false)) {
@@ -147,46 +146,20 @@ function isWriteFailed(res) {
   return Boolean(res.ok === false || res.hostOk === false || res.partial || res.hostWriteFailed || res.failedHostKeys?.length || res.failedHostPrefs?.length);
 }
 
-export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, pushView, popView, closeDrawer, renderActiveHost, flashToast }) {
+export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, pushView, popView, selectCategory, openMcpServers, closeDrawer, renderActiveHost, flashToast }) {
   if (!root || root.__agyMsBound) return root?.__agyMsDispose;
   root.__agyMsBound = true;
   const doc = root.ownerDocument || (typeof document === 'object' ? document : null);
   const rootGen = (state._eventsRootGen = (state._eventsRootGen || 0) + 1);
   let rootDisposed = false;
   const isRootActive = () => !rootDisposed && state._eventsRootGen === rootGen;
-  const formGuard = () => { const g = state._aiFormGen || 0; return () => isRootActive() && (state._aiFormGen || 0) === g; };
+  const formGuard = () => { const g = state._formGen || 0; return () => isRootActive() && (state._formGen || 0) === g; };
   const hasRpc = () => rpcReady();
   const rerender = () => renderActiveHost(true);
   const attr = (el, k) => readAttr(el, k);
   const qs = (s) => findOne(root, s);
   const getP = () => studioPrefs.get();
   const patchP = (o, opt) => studioPrefs.patch(o, opt);
-  const reconcileAiDraft = (res) => {
-    if (!state.aiSuggestionsDraft || !res) return;
-    const dirty = state.aiSuggestionsDirty || {};
-    if (!dirty.baseUrl && isString(res.baseUrl)) state.aiSuggestionsDraft.baseUrl = res.baseUrl;
-    if (!dirty.model && isString(res.model)) state.aiSuggestionsDraft.model = res.model;
-  };
-  async function saveSuggestions(payload, edits) {
-    const isValid = formGuard(), seq = state._aiCfgSeq = (state._aiCfgSeq || 0) + 1;
-    state._aiCfgPending = (state._aiCfgPending || 0) + 1;
-    if (edits) state._aiPostSaveDirty = edits;
-    let res;
-    try { res = await desktopRpc.project.suggestionsConfig.save(payload); }
-    finally {
-      state._aiCfgPending = Math.max(0, (state._aiCfgPending || 1) - 1);
-      if (edits && state._aiPostSaveDirty === edits) state._aiPostSaveDirty = null;
-    }
-    const current = res?.ok && seq === state._aiCfgSeq;
-    if (current) state.aiSuggestionsCfg = res;
-    if (isValid()) return { res };
-    if (current) {
-      reconcileAiDraft(res);
-      rerender();
-      const activeRoot = doc?.getElementById?.('agy-maga-settings-root');
-      if (activeRoot && state.aiSuggestionsDraft) restoreAiDraft(activeRoot, state);
-    }
-  }
   let everConnected = Boolean(root.isConnected), kbFocusGen = 0, activeKbClick = null;
 
   const flashLocal = () => flashToast('已在本机更新', 'Updated locally');
@@ -216,7 +189,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       state.gitWorkflowStatus = res;
       if (state.guidelinesData) {
         state._guidelinesLoadedKey = '';
-        if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
+        if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
       }
       rerender();
       flashToast(okZh, okEn);
@@ -276,20 +249,10 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         if (valid(value)) { state[field] = value; rerender(); }
         return;
       }
-      const profBtn = nearest(target, '[data-ms-profile]');
-      if (profBtn) {
-        const np = attr(profBtn, 'data-ms-profile');
-        if (np === 'solo' || np === 'guarded' || np === 'fleet') {
-          const prev = getP();
-          if (isCallable(studioPrefs.applyAutonomyProfile)) studioPrefs.applyAutonomyProfile(np);
-          else patchP({ autonomyProfile: np });
-          const syncRes = await syncChangedPlugins(prev, getP());
-          if (syncRes.failed) flashSyncFail();
-          else {
-            const names = { solo: ['✓ 已切换至 Solo · 专注', '✓ Switched to Solo'], guarded: ['✓ 已切换至 Guarded · 护航', '✓ Switched to Guarded'], fleet: ['✓ 已切换至 Fleet · 并行', '✓ Switched to Fleet'] };
-            flashToast(...names[np]);
-          }
-        }
+      const railBtn = nearest(target, '[data-ms-rail-cat]');
+      if (railBtn) {
+        const catId = attr(railBtn, 'data-ms-rail-cat');
+        if (catId && isCallable(selectCategory)) selectCategory(catId);
         return;
       }
       const wpBtn = nearest(target, '[data-ms-wp]');
@@ -332,7 +295,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       if (actionBtn) {
         const act = attr(actionBtn, 'data-ms-action');
         if (act === 'back') {
-          if (qs('[data-ms-ai-input="apiKey"], [data-ms-codex-input="apiKey"]')) clearSensitiveSettingsDrafts(state, root);
+          if (qs('[data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) clearSensitiveSettingsDrafts(state, root);
           popView();
         } else if (act === 'appearance-upload' || act === 'import') {
           const inp = qs(act === 'import' ? '[data-ms-file-input]' : 'input[data-ms-ap-file]');
@@ -349,7 +312,13 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           appearance?.resetAppearance?.();
           rerender();
           flashToast('✓ 已恢复默认外观', '✓ Appearance reset to default');
-        } else if (act === 'toggle-autonomy-advanced') { state.autonomyAdvancedOpen = !state.autonomyAdvancedOpen; rerender(); } else if (act === 'gl-apply-proposal' || act === 'gl-dismiss-proposal') {
+        } else if (act === 'toggle-review-guardrails') {
+          state.reviewGuardrailsOpen = !state.reviewGuardrailsOpen;
+          rerender();
+        } else if (act === 'open-mcp-servers') {
+          if (isCallable(openMcpServers)) openMcpServers();
+          else doc?.querySelector?.('[data-testid="plugins-button"], a[href^="/customizations"]')?.click?.();
+        } else if (act === 'gl-apply-proposal' || act === 'gl-dismiss-proposal') {
           if (!hasRpc()) { flashPartial(); return; }
           if (state.guidelinesBusy) return;
           const proposalId = attr(actionBtn, 'data-ms-gl-proposal-id') || '';
@@ -373,7 +342,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             state._guidelinesLoadedKey = '';
             emitWindowEvent(EVENT_GUIDELINES_UPDATED);
             rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
+            loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
             flashToast(isApply ? '✓ 已采纳规则更新' : '已忽略规则建议', isApply ? '✓ Rule update applied' : 'Proposal dismissed');
           } else {
             rerender();
@@ -402,14 +371,9 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             state._guidelinesLoadedKey = '';
             emitWindowEvent(EVENT_GUIDELINES_UPDATED);
             rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
+            loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
             flashToast('✓ 已撤销项目备忘', '✓ Memory note undone');
           } else { rerender(); flashToast('撤销失败，请重试', 'Undo failed. Try again.', 'error'); }
-        } else if (act === 'reset-autonomy-profile') {
-          const prev = getP();
-          studioPrefs.resetAutonomyProfile?.();
-          const s = await syncChangedPlugins(prev, getP());
-          if (s.failed) flashSyncFail(); else flashToast('✓ 已还原档位预设', '✓ Preset restored');
         } else if (act === 'close-drawer') { clearSensitiveSettingsDrafts(state, root); closeDrawer({ restore: true }); } else if (act === 'export') {
           const url = URL.createObjectURL(new Blob([JSON.stringify(studioPrefs.exportConfig(), null, 2) + '\n'], { type: 'application/json' }));
           const a = newElement('a');
@@ -437,29 +401,19 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           state.fxPreviewSelectedByModel = buildDefaultPreviewSelectionMap({ 'Gemini 4 Neon': 'high' });
           patchP({ defaultTierByFamily: { 'Gemini 4 Neon': 'high' } });
           flashToast('✓ 已恢复推荐档位', '✓ Tier defaults restored');
-        } else if (act === 'sync-opus-plugin' || act === 'sync-auto-compact-plugin' || act === 'sync-git-workflow-plugin') {
+        } else if (act === 'wf-sync' || act === 'wf-repair') {
           if (!hasRpc()) flashSyncFail();
           else {
-            const ns = act === 'sync-opus-plugin' ? 'opus' : act === 'sync-auto-compact-plugin' ? 'compact' : 'git';
-            const res = await desktopRpc[ns].plugin.sync();
+            const res = await desktopRpc.git.plugin.sync();
             if (res?.ok) {
-              if (ns === 'git') {
-                const st = await desktopRpc.git.policy.get();
-                if (st?.ok) state.gitWorkflowStatus = st;
-                rerender();
-              }
-              const lbl = ns === 'opus' ? ['✓ 已同步审查插件', '✓ Review plugin synced'] : ns === 'compact' ? ['✓ 已同步压缩插件', '✓ Compaction plugin synced'] : ['✓ 已同步 Git 工作流插件', '✓ Git workflow plugin synced'];
-              flashToast(...lbl);
+              const st = await desktopRpc.git.policy.get();
+              if (st?.ok) state.gitWorkflowStatus = st;
+              rerender();
+              flashToast('✓ 已同步 Git 工作流插件', '✓ Git workflow plugin synced');
             } else flashSyncFail();
           }
-        } else if (act === 'trigger-opus-gate') { closeDrawer({ restore: false }); window.__agyOpusGateTrigger?.('manual'); } else if (act === 'prune-git-workflow-stale') {
+        } else if (act === 'prune-git-workflow-stale') {
           await applyGitPolicy({ pruneStale: true }, '✓ 已清理失效项目策略', '✓ Pruned stale entries', '清理失败', 'Prune failed');
-        } else if (act === 'trigger-compact-now') {
-          closeDrawer({ restore: false });
-          const fn = window.__agyStudio?.triggerConversationCompact;
-          if (isCallable(fn) && !(await Promise.resolve(fn()).catch(() => false))) {
-            flashToast('当前会话暂不可压缩', 'Cannot compact right now', 'error');
-          }
         } else if (act === 'codex-toggle-current-repo' || act === 'codex-add-repo') {
           const inp = act === 'codex-add-repo' ? qs('[data-ms-codex-repo-input]') : null;
           const repo = normalizeRepoAllowlistPath(inp ? inp.value : attr(actionBtn, 'data-ms-repo') || resolveActiveWorkspacePath());
@@ -562,63 +516,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           }
         } else if (act === 'codex-open-login-url' && hasRpc()) {
           if (state.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl)) await desktopRpc.host.url.open({ url: state.codexLoginUrl });
-        } else if (act === 'ai-sugg-save' || act === 'ai-sugg-clear-key') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state._aiCfgPending > 0) {
-            flashToast('正在保存配置，请稍后再试', 'Config save in progress; try again shortly', 'warn');
-            return;
-          }
-          const isClear = act === 'ai-sugg-clear-key';
-          captureAiDraft(root, state);
-          const payload = isClear ? { clearApiKey: true } : readAiInputs(root, state);
-          const postSaveDirty = isClear ? null : {};
-          const result = await saveSuggestions(payload, postSaveDirty);
-          if (!result) return;
-          const { res } = result;
-          if (res?.ok) {
-            state.aiSuggestionsTestStatus = null;
-            const hasPostEdits = Boolean(postSaveDirty && Object.keys(postSaveDirty).length > 0);
-            if (isClear || hasPostEdits) {
-              if (hasPostEdits) {
-                state.aiSuggestionsDirty = { ...postSaveDirty };
-                if (!postSaveDirty.apiKey && state.aiSuggestionsDraft) state.aiSuggestionsDraft.apiKey = '';
-              } else {
-                if (state.aiSuggestionsDraft) state.aiSuggestionsDraft.apiKey = '';
-                if (state.aiSuggestionsDirty) delete state.aiSuggestionsDirty.apiKey;
-              }
-              reconcileAiDraft(res);
-            } else { state.aiSuggestionsDraft = null; state.aiSuggestionsDirty = null; }
-            if (!postSaveDirty?.apiKey) { const k = qAi(root, 'apiKey'); if (k) k.value = ''; }
-            rerender();
-            if (isClear || hasPostEdits) restoreAiDraft(root, state);
-            flashToast(isClear ? '✓ 已清除 API Key' : '✓ 已保存 API 配置', isClear ? '✓ API key cleared' : '✓ API config saved');
-          } else flashToast(isClear ? '清除失败' : '保存配置失败', isClear ? 'Failed to clear key' : 'Failed to save config', 'error');
-        } else if (act === 'ai-sugg-test') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state.aiSuggestionsTesting) return;
-          if (state._aiCfgPending > 0) {
-            flashToast('正在保存配置，请稍后再测试', 'Config save in progress; try again shortly', 'warn');
-            return;
-          }
-          captureAiDraft(root, state);
-          const inputs = readAiInputs(root, state), isZh = isZhLangDoc(), isValid = formGuard();
-          state.aiSuggestionsTesting = true;
-          state.aiSuggestionsTestStatus = { busy: true, ok: false, message: isZh ? '正在测试连接…' : 'Testing connection…' };
-          rerender();
-          restoreAiDraft(root, state);
-          let res = null;
-          try { res = await desktopRpc.project.suggestionsConfig.test(inputs); } finally { if (isValid()) state.aiSuggestionsTesting = false; }
-          if (!isValid()) return;
-          if (res?.ok) {
-            state.aiSuggestionsTestStatus = { busy: false, ok: true, message: isZh ? `✓ 连接成功 (${res.model} · ${res.latencyMs || 0}ms)` : `✓ Connected (${res.model} · ${res.latencyMs || 0}ms)` };
-            flashToast('✓ 连接测试成功', '✓ Connection ok');
-          } else {
-            const err = res?.error || 'request_failed';
-            state.aiSuggestionsTestStatus = { busy: false, ok: false, message: isZh ? `连接失败：${err}` : `Connection failed: ${err}` };
-            flashToast('连接测试失败', 'Connection failed', 'error');
-          }
-          rerender();
-          restoreAiDraft(root, state);
         }
         return;
       }
@@ -642,18 +539,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         );
         return;
       }
-      const aiPresetBtn = nearest(target, '[data-ms-ai-model-preset]');
-      if (aiPresetBtn) {
-        const preset = attr(aiPresetBtn, 'data-ms-ai-model-preset') || '';
-        if (preset) {
-          captureAiDraft(root, state, 'model').model = preset;
-          state.aiSuggestionsTestStatus = null;
-          rerender();
-          restoreAiDraft(root, state);
-          flashToast('已选择模型，点击「保存配置」生效', 'Model selected. Click Save to apply.');
-        }
-        return;
-      }
       const swBtn = nearest(target, '[data-ms-kind][data-ms-key]');
       if (swBtn) {
         const kind = attr(swBtn, 'data-ms-kind'), key = attr(swBtn, 'data-ms-key');
@@ -670,7 +555,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             else if (isFastIoOk(await syncFastIo(nextVal), nextVal)) {
               if (state.guidelinesData) {
                 state._guidelinesLoadedKey = '';
-                if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'working-guidelines', rerender, { force: true });
+                if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
               }
               flashToast(nextVal ? '已启用通用行为准则，新对话生效' : '已关闭通用行为准则，重启后完全生效', nextVal ? 'General agent conduct enabled for new chats' : 'General agent conduct disabled. Restart to apply fully.');
             } else flashSyncFail();
@@ -685,19 +570,21 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           patchP({ opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true, ...(getP().opusGateCheckpoints || {}), [key]: nextVal } });
           flashLocal();
         } else if (kind === 'ac-trigger') {
-          patchP({ autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false, ...(getP().autoCompactTriggers || {}), [key]: nextVal } });
-          flashLocal();
-        } else if (kind === 'ai-sugg') {
-          if (!hasRpc()) flashPartial();
-          else if (state._aiCfgPending > 0) flashToast('正在保存配置，请稍后再试', 'Config save in progress; try again shortly', 'warn');
-          else {
-            captureAiDraft(root, state);
-            const result = await saveSuggestions({ [key]: nextVal });
-            if (!result) return;
-            const { res } = result;
-            if (res?.ok) { reconcileAiDraft(res); rerender(); restoreAiDraft(root, state); flashToast('✓ 已保存', '✓ Saved'); }
-            else flashToast('保存配置失败', 'Failed to save config', 'error');
+          const cur = getP();
+          const patch = {
+            autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false, ...(cur.autoCompactTriggers || {}), [key]: nextVal },
+          };
+          if (
+            nextVal &&
+            (key === 'longTimer' || key === 'highWater') &&
+            (cur.autoCompactHighWaterPct ?? 0) <= 0 &&
+            (cur.autoCompactHighWaterTokens ?? 0) < 120000
+          ) {
+            patch.autoCompactHighWaterPct = 80;
+            patch.autoCompactThresholdPct = 80;
           }
+          patchP(patch);
+          flashLocal();
         } else if (kind === 'wf-global') { await applyGitPolicy({ [key]: nextVal }, '✓ 已保存', '✓ Saved'); }
         return;
       }
@@ -707,7 +594,11 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         const val = attr(segBtn, ATTR_MS_SEG_VAL);
         if (kind === 'wf-global') { await applyGitPolicy({ [key]: val }, '✓ 已保存', '✓ Saved'); } else if (kind === 'studio') { await applyStudioSeg(key, val); } else if (kind === 'studio-num') {
           const n = Number(val);
-          if (isFiniteNumber(n)) { patchP({ [key]: n }); flashLocal(); }
+          if (isFiniteNumber(n)) {
+            if (key === 'autoCompactHighWaterPct') patchP({ autoCompactHighWaterPct: n, autoCompactThresholdPct: n, autoCompactHighWaterTokens: 0 });
+            else patchP({ [key]: n });
+            flashLocal();
+          }
         } else if (kind === 'cjk') { studioPrefs.setCjkScale(val); flashLocal(); } else if (kind === 'step') {
           const res = await studioPrefs.setStepStreamMode(val);
           const vFail = val === 'verbose' && isCallable(studioPrefs.getStepStreamMode) && studioPrefs.getStepStreamMode() !== 'verbose';
@@ -748,7 +639,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       return;
     }
     if (handleRemoteSettingsInput(target, root, { state })) return;
-    if (target?.matches?.('[data-ms-ai-input]')) { captureAiDraft(root, state, attr(target, 'data-ms-ai-input')); return; }
     if (!target?.matches?.('[data-ms-codex-input]')) return;
     const key = attr(target, 'data-ms-codex-input'), form = ensureCodexForm(state);
     if (key === 'baseUrl') { form.baseUrl = target.value.trim(); form.baseUrlCleared = !form.baseUrl; }

@@ -375,11 +375,19 @@ function inspectLocksSummary(mainRoot) {
 function inspectGitPolicy(mainRoot, policyFile) {
   if (!mainRoot || !fs.existsSync(path.join(mainRoot, '.git'))) return null;
   const policy = readJsonSafe(policyFile, {}) || {}, key = normalizePolicyKey(mainRoot);
-  const matched = Object.entries(policy.projects || {}).find(([k, e]) => normalizePolicyKey(k) === key || (e?.dirPath && normalizePolicyKey(e.dirPath) === key))?.[1] || null;
+  const roots = resolveCommonGitDir(mainRoot);
+  const commonKey = roots?.commonDir ? normalizePolicyKey(roots.commonDir) : normalizePolicyKey(path.join(mainRoot, '.git'));
+  const matched = Object.entries(policy.projects || {}).find(([k, e]) => {
+    const nk = normalizePolicyKey(k);
+    return nk === key || nk === commonKey ||
+      (e?.displayRoot && normalizePolicyKey(e.displayRoot) === key) ||
+      (e?.dirPath && normalizePolicyKey(e.dirPath) === key) ||
+      (e?.commonDir && normalizePolicyKey(e.commonDir) === commonKey);
+  })?.[1] || null;
   const localHooks = readJsonSafe(path.join(mainRoot, '.agents', 'hooks.json'), null);
   const localGuardrailActive = Boolean(localHooks && typeof localHooks === 'object' && localHooks['maga-git-guardrail']);
   const overrideMode = typeof matched?.mode === 'string' ? matched.mode : '';
-  return { repoRoot: mainRoot, effectiveMode: localGuardrailActive ? 'worktree-only' : overrideMode || policy.defaultMode || 'observe', overrideMode, localGuardrailActive, remoteKill: matched?.remoteKill === 'dedicated' ? 'dedicated' : 'guarded' };
+  return { repoRoot: mainRoot, effectiveMode: localGuardrailActive ? 'worktree-only' : overrideMode || policy.defaultMode || 'observe', overrideMode, localGuardrailActive, remoteKill: (matched?.gates?.remoteKill || matched?.remoteKill) === 'dedicated' ? 'dedicated' : 'guarded' };
 }
 
 export function getWorkingGuidelines(payload = {}, opts = {}) {

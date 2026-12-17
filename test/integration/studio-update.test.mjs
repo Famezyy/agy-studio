@@ -390,11 +390,15 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
       updateAvailable: true, latestVersion: '1.7.0', latestTag: 'v1.7.0', notes: ['<img src=x onerror=alert(1)> safe note'],
       releasePageUrl: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0' } }, updateJob: null, updateChecking: false, updatePollTimer: 0,
       updateDisconnectCount: 0 };
+    const l1Host = dom.window.document.createElement('div');
+    l1Host.appendChild(viewsMod.renderL1({ customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true,
+      motionLevel: 'full' }, { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' }, { executors: [] }, { studioPrefs: {
+      getHostPref: () => 0, getStepStreamMode: () => 'compact' }, state, L, doc: dom.window.document }));
+    ok(l1Host.querySelector('[data-ms-nav="system"]'));
     const root = dom.window.document.getElementById('root');
     const rerender = () => {
-      root.replaceChildren(viewsMod.renderL1({ customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true,
-        motionLevel: 'full' }, { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' }, { executors: [] }, { studioPrefs: {
-        getHostPref: () => 0, getStepStreamMode: () => 'compact' }, state, L }));
+      root.replaceChildren(viewsMod.renderL2System({ customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true,
+        motionLevel: 'full' }, { state, L, doc: dom.window.document }));
     };
     rerender(); equal(root.querySelector('img'), null); equal(root.innerHTML.includes('<img src=x'), false);
     ok(root.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;')); ok(root.textContent.includes('Update to v1.7.0'));

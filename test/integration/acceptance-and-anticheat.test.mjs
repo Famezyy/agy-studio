@@ -33,7 +33,7 @@ function buildUnifiedDiff(relPath, removedLines = [], addedLines = [], { deleted
     ' # ctx', ...removedLines.map((l) => `-${l}`), ...addedLines.map((l) => `+${l}`)].join('\n');
 }
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
-const { renderL3OpusGate } = await import('../../desktop/modules/settings/views.mjs');
+const { renderL2Automation } = await import('../../desktop/modules/settings/views.mjs');
 const { buildOpusScalpelBrief, checkOpusBudget } = await import('../../core/daemon/services/opus-budget.mjs');
 const { evaluateHookEvent, evaluatePreflight } = await import('../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel: normalizeServiceReviewerModel, resolveCheckpointReviewer, saveQuotaState,
@@ -468,7 +468,7 @@ test('v3.1 buildOpusScalpelBrief preserves claim-cited diff hunks ahead of earli
   for (const pattern of [/diff --git a\/studio\/z-critical\.mjs/, /criticalGuard/]) match(brief.markdown, pattern);
 });
 
-test('Opus/Codex/Split pref parity, Settings L3 gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
+test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, unified quota comparison, and zero Opus auto-substitution', async () => {
   equal(sanitizeStudioPrefs({ opusGateModel: 'carbon' }, { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }).opusGateModel, 'codex');
   equal('opusGateCarbonFallback' in sanitizeStudioPrefs({ opusGateCarbonFallback: true }), false);
   equal(sanitizeStudioPrefs({ opusGateModel: 'codex' }).opusGateModel, 'codex'); equal(sanitizeStudioPrefs({ opusGateModel: 'split' }).opusGateModel, 'split');
@@ -478,13 +478,19 @@ test('Opus/Codex/Split pref parity, Settings L3 gate UI, unified quota compariso
   equal(checkOpusBudget({ claude: { weeklyRemainingPct: 40 } }, { dailyCallsUsed: 99, dailyCap: 3 }).allowed, true);
   const settingsDom = new JSDOM('<!doctype html><html><body></body></html>'), settingsDoc = settingsDom.window.document;
   const settingsHost = settingsDoc.createElement('div');
-  settingsHost.appendChild(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }));
+  settingsHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: true }, L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }));
   equal(settingsHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
+  const segModes = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateMode"]')].map((b) => b.getAttribute('data-ms-seg-val'));
+  deepEqual(segModes, ['off', 'semi', 'auto']);
   const segModels = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]')].map((b) => b.getAttribute('data-ms-seg-val'));
   deepEqual(segModels, ['opus', 'codex', 'split']);
   equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
+  const cpKeys = [...settingsHost.querySelectorAll('[data-ms-kind="opus-cp"]')].map((b) => b.getAttribute('data-ms-key'));
+  deepEqual(cpKeys, ['plan', 'risk', 'debug', 'stop']);
+  ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'));
+  ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'));
   const splitHost = settingsDoc.createElement('div');
-  splitHost.appendChild(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { L: (_zh, en) => en, doc: settingsDoc }));
+  splitHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: settingsDoc }));
   equal(splitHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="split"]')?.getAttribute('aria-checked'), 'true');
   match(splitHost.textContent || '', /Route automatically/); match(splitHost.textContent || '', /plans use Opus High below; risky changes & errors use Codex/);
   settingsDom.window.close();

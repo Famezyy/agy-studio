@@ -85,18 +85,14 @@ For large refactors and overnight runs, AGY Studio keeps long sessions steady, a
 ### Reliable Long-Running Sessions
 
 - **Auto-resume**: detects interrupted streams or timeouts and continues automatically.
-- **Cache-aware compaction**: compacts before prompt cache expires when context approaches high water or enters a long wait.
+- **Cache-aware compaction**: shares one `80%` threshold across two `Stop`-only triggers — before waits of `>= 6m` while prompt cache is warm, or after a clean reply with no active timer or task — without interrupting mid-task execution.
 - **Persistent working memory**: decisions, ruled-out paths, and key metrics carry across multiple compactions so you don't repeat yourself.
 
 ### Cross-Model Review & Autonomy Modes
 
 Call in **Claude Opus 5.5 (High)** or local **Codex CLI** for cross-model review on plans, high-risk diffs, or releases. Once local Codex CLI is connected, its remaining quota appears alongside your existing quotas in the main view.
 
-Switch between three autonomy presets from the bottom bar:
-
-- `Solo`: minimal prompts for freeform exploration and writing.
-- `Guarded` *(default)*: day-to-day guardrails that notify without interrupting.
-- `Fleet`: built for unattended multi-repo runs with automatic compaction and end-of-task verification.
+Configure reviews, compaction, and workspace controls in the flattened **7-category AGY Studio Settings** (`Chat & Interface`, `Models & Tools`, `Workflow & Automation`, `Rules & Safety`, `Appearance & Language`, `Remote Control`, and `General & Updates` — left rail inside native Settings, stacked drawer from the sidebar) or switch bottom-bar autonomy presets (`Solo`, `Guarded`, `Fleet`). On Customizations, the `All` tab shows every section by default with direct MCP Servers discovery and refresh from `Models & Tools`.
 
 ![Autonomy Presets](./docs/images/demo-autonomy-capsule-v2.webp)
 
