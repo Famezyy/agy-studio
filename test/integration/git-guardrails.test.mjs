@@ -339,14 +339,41 @@ test('PreToolUse run_command enforces commit, force-push, and --tags guardrails'
       );
     }
 
-    // Force-push to main blocked
-    for (const cmd of ['git push --force origin main', 'git push -f', 'git push origin +HEAD:main']) {
+    // Force-push to main blocked by default; MAGA_ALLOW_LEASE_PUSH=1 unlocks only --force-with-lease (never blind force or branch deletion)
+    for (const cmd of [
+      'git push --force origin main',
+      'git push -f',
+      'git push origin +HEAD:main',
+      'git push --force-with-lease origin main',
+      'git push --delete origin main',
+      'git push origin :main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push --force origin main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push -f',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push origin +HEAD:main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push --force-with-lease --force origin main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push --delete origin main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push origin :main',
+    ]) {
       const res = evaluateHookPayload({
         hookEventName: 'PreToolUse',
         cwd: repo,
         toolCall: { name: 'run_command', args: { CommandLine: cmd } },
       });
       assert.equal(res.decision, 'deny', `expected deny for: ${cmd}`);
+    }
+    for (const cmd of [
+      'MAGA_ALLOW_LEASE_PUSH=1 git push --force-with-lease origin main',
+      'MAGA_ALLOW_LEASE_PUSH=1 git push --force-with-lease=main:deadbeef origin main',
+    ]) {
+      assert.deepEqual(
+        evaluateHookPayload({
+          hookEventName: 'PreToolUse',
+          cwd: repo,
+          toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+        }),
+        { decision: 'allow' },
+        `expected allow for: ${cmd}`
+      );
     }
 
     // --tags blocked on any branch; explicit tag allowed
@@ -496,10 +523,17 @@ test('Git .githooks pre-commit and pre-push enforce branch, merge, force-push, a
     assert.notEqual(forcePush.status, 0);
     assert.match(forcePush.stderr, /Non-fast-forward/);
 
-    // Deleting main blocked
+    // Deleting main blocked even with MAGA_ALLOW_LEASE_PUSH=1
     const deletePush = gitResult(repo, ['push', 'origin', ':main']);
     assert.notEqual(deletePush.status, 0);
     assert.match(deletePush.stderr, /Deleting protected branch/);
+    const deleteOverridePush = gitResult(repo, ['push', 'origin', ':main'], { MAGA_ALLOW_LEASE_PUSH: '1' });
+    assert.notEqual(deleteOverridePush.status, 0);
+    assert.match(deleteOverridePush.stderr, /Deleting protected branch/);
+
+    // Explicit MAGA_ALLOW_LEASE_PUSH=1 allows --force-with-lease history consolidation without --no-verify
+    const leasePush = gitResult(repo, ['push', '--force-with-lease', 'origin', 'main'], { MAGA_ALLOW_LEASE_PUSH: '1' });
+    assert.equal(leasePush.status, 0, leasePush.stderr);
 
     // Re-sync main with origin before tag checks
     git(repo, ['reset', '--hard', 'origin/main']);

@@ -36,4 +36,4 @@ node "$WT" clean feat/my-task --repo "$(pwd)" --delete-branch
 ## Notes & Boundaries
 - **Dependency handling**: When a repo contains `node_modules`, creating a worktree symlinks `node_modules` and writes `/node_modules` into untracked repo metadata (`.git/info/exclude`); Python/Rust/Go/LaTeX repos are left completely untouched.
 - **Soft safety rail**: Client-side hooks prevent accidental local edits and force-pushes; keep remote server branch protection enabled on critical repositories.
-- **Emergency escape hatches**: `MAGA_ALLOW_MAIN_COMMIT=1` (explicit commit on protected branch) and `MAGA_ALLOW_PRIMARY_CHECKOUT=1` (e.g., `git bisect` on primary checkout).
+- **Emergency escape hatches**: `MAGA_ALLOW_MAIN_COMMIT=1` (explicit commit on protected branch), `MAGA_ALLOW_PRIMARY_CHECKOUT=1` (e.g., `git bisect` on primary checkout), and `MAGA_ALLOW_LEASE_PUSH=1` (explicit user-approved `--force-with-lease` history consolidation on protected branches; never unlocks blind `--force`/`-f`/`+refspec` or branch deletion).

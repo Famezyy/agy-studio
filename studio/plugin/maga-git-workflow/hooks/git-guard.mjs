@@ -275,9 +275,8 @@ export function recordGuardDenyEvent(event, { stateDir = '', lockMaxWaitMs = 300
 }
 
 const PUSH_VALUES = new Set(['--repo', '--receive-pack', '--exec', '-o', '--push-option']);
-const FORCE_FLAGS = new Set(['--force', '--force-with-lease', '--force-if-includes']);
 function analyzePushArgs(args) {
-  let force = false, hasTagsFlag = false, literal = false;
+  let hasBlindForce = false, hasLeaseForce = false, hasDeleteFlag = false, hasTagsFlag = false, literal = false;
   const positional = [];
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
@@ -285,10 +284,14 @@ function analyzePushArgs(args) {
     else if (tok === '--') literal = true;
     else if (tok === '--tags') hasTagsFlag = true;
     else if (PUSH_VALUES.has(tok)) i++;
-    else if (FORCE_FLAGS.has(tok) || tok.startsWith('--force-with-lease=') || /^-[A-Za-z]*f[A-Za-z]*$/.test(tok)) force = true;
+    else if (tok === '--force' || /^-[A-Za-z]*f[A-Za-z]*$/.test(tok)) hasBlindForce = true;
+    else if (tok === '--force-with-lease' || tok.startsWith('--force-with-lease=') || tok === '--force-if-includes') hasLeaseForce = true;
+    else if (tok === '--delete' || /^-[A-Za-z]*d[A-Za-z]*$/.test(tok)) hasDeleteFlag = true;
   }
   const refspecs = positional.slice(1);
-  return { isForce: force || refspecs.some(spec => spec.startsWith('+')), hasTagsFlag, refspecs };
+  if (refspecs.some(spec => spec.startsWith('+'))) hasBlindForce = true;
+  const isDeleteRef = hasDeleteFlag || refspecs.some(spec => /^\+?:/.test(spec));
+  return { isForce: hasBlindForce || hasLeaseForce, hasBlindForce, hasLeaseForce, isDeleteRef, hasTagsFlag, refspecs };
 }
 
 function refspecTargetsProtectedBranch(spec, protectedBranches) {
@@ -641,11 +644,16 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           : "Blocked by AGY Studio Git Guardrail: never pass '--no-verify' / '-n' to 'git commit'. Fix hook/secret issues instead.");
       }
       if (push) {
-        const { isForce, hasTagsFlag, refspecs } = analyzePushArgs(subArgs);
+        const { hasBlindForce, hasLeaseForce, isDeleteRef, hasTagsFlag, refspecs } = analyzePushArgs(subArgs);
         if (hasTagsFlag && eff.blockPushTags) return deny("Blocked by AGY Studio Git Guardrail: never run 'git push --tags'. Push explicit tags instead: git push origin vX.Y.Z.");
         if (!ctx) continue;
         const targets = refspecs.length ? refspecs.some(spec => refspecTargetsProtectedBranch(spec, prot)) : onProtected;
-        if (isForce && targets && eff.blockForcePushProtected) return deny(`Blocked by AGY Studio Git Workflow: force-pushing to protected branch '${ctx.branch || 'main/master'}' is forbidden.`);
+        if (targets && eff.blockForcePushProtected) {
+          const branchLabel = ctx.branch || 'main/master';
+          if (isDeleteRef) return deny(`Blocked by AGY Studio Git Workflow: deleting protected branch '${branchLabel}' is forbidden.`);
+          if (hasBlindForce) return deny(`Blocked by AGY Studio Git Workflow: blind force-pushing to protected branch '${branchLabel}' (--force/-f/+refspec) is forbidden. Use MAGA_ALLOW_LEASE_PUSH=1 with --force-with-lease for intentional history consolidation.`);
+          if (hasLeaseForce && env.MAGA_ALLOW_LEASE_PUSH !== '1') return deny(`Blocked by AGY Studio Git Workflow: force-pushing to protected branch '${branchLabel}' requires explicit confirmation. For intentional history consolidation, prefix with MAGA_ALLOW_LEASE_PUSH=1 git push --force-with-lease ...`);
+        }
       }
       if (!opts.skipSecretScan) {
         const options = { sanitizeExclude: eff.sanitizeExclude };

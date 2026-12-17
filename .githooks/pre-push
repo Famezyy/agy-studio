@@ -31,8 +31,10 @@ ${local_ref} ${local_sha} ${remote_ref} ${remote_sha}"
       fi
       if [ "$remote_sha" != "$ZERO_SHA" ]; then
         if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
-          echo "[MAGA pre-push] Non-fast-forward (force) push to protected branch '$remote_ref' is blocked." >&2
-          exit 1
+          if [ "${MAGA_ALLOW_LEASE_PUSH:-0}" != "1" ]; then
+            echo "[MAGA pre-push] Non-fast-forward (force) push to protected branch '$remote_ref' is blocked. For intentional commit history consolidation with --force-with-lease: MAGA_ALLOW_LEASE_PUSH=1 git push --force-with-lease origin main" >&2
+            exit 1
+          fi
         fi
       fi
       ;;
