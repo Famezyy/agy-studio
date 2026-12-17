@@ -1,6 +1,9 @@
+import { isRemoteConversationRef } from '../shared/protocol.mjs';
 import { isInternalCodexThread } from './codex-thread-visibility.mjs';
 
 // Only project identifiers and action types. Commands, prompts and answers stay in the source frame.
+const remoteRow = row => isRemoteConversationRef(row?.cid || row?.id || row?.cascadeId) ||
+  isRemoteConversationRef(row?.parentConversationId) || isRemoteConversationRef(row?.remoteRef);
 const rows = value => Array.isArray(value) ? value : [];
 function legacyFields(snapshot = {}) {
   const actions = new Map();
@@ -10,6 +13,7 @@ function legacyFields(snapshot = {}) {
     if (!previous || updatedAt > previous.updatedAt) actions.set(key, { engine, cid, id, kind, updatedAt });
   }
   function conversation(c) {
+    if (remoteRow(c)) return;
     const cid = c?.id || c?.cascadeId || '';
     for (const step of rows(c?.waitingSteps)) {
       if (!step) continue;
@@ -19,11 +23,12 @@ function legacyFields(snapshot = {}) {
     }
   }
   for (const c of [snapshot, ...rows(snapshot.conversations || snapshot.changed)]) {
+    if (remoteRow(c)) continue;
     conversation(c);
     for (const child of rows(c?.waitingSubagents)) conversation(child);
   }
   for (const item of [...rows(snapshot.items), ...rows(snapshot.codexInbox || snapshot.inboxItems)]) {
-    if (!item || (item.state && item.state !== 'pending')) continue;
+    if (!item || remoteRow(item) || (item.state && item.state !== 'pending')) continue;
     const engine = item.threadId || item.provider === 'codex' ? 'codex' : 'agy';
     add(engine, item.threadId || item.cid || '', item.meta?.waitingStepHash || item.requestId || item.id || '',
       item.kind || 'inbox', item.updatedAtMs || item.updatedAt || item.createdAtMs);
@@ -54,6 +59,7 @@ function action(engine, cid, id, kind, time) {
   return { engine, cid, id, kind, detail, updatedAt: timestamp(time), isSubagent: false };
 }
 function steps(c, parentId = '') {
+  if (remoteRow(c)) return [];
   const cid = c.id || c.cascadeId || parentId;
   return rows(c.waitingSteps).flatMap((w, i) => {
     if (!w) return [];
@@ -87,7 +93,7 @@ export function createNotificationProjection(isInternal = () => false, state = {
   }
   function update(engine, row) {
     const cid = String(row?.id || row?.cascadeId || '');
-    if (!cid) return;
+    if (!cid || remoteRow(row)) return;
     const codex = engine === 'codex', key = target(engine, cid);
     if (codex && (row.isSubagent || isInternalCodexThread(row))) hidden.add(cid);
     if (!codex && row.isSubagent && !row.parentConversationId) return remove(engine, cid);
@@ -106,7 +112,7 @@ export function createNotificationProjection(isInternal = () => false, state = {
       projectId: row.projectId ?? old?.projectId, projectName: label(row.projectName) || old?.projectName,
       parent: row.parentConversationId ?? old?.parent ?? '',
       background: row.backgroundRunning ?? old?.background ?? false,
-      childActive: runningChildren ? rows(runningChildren).some(c => /RUN|BUSY|PEND/i.test(c?.status)) : old?.childActive,
+      childActive: runningChildren ? rows(runningChildren).some(c => !remoteRow(c) && /RUN|BUSY|PEND/i.test(c?.status)) : old?.childActive,
       stepCount: row.stepCount ?? old?.stepCount ?? 0,
       unread: row.readStateCleared ? false : row.unread ?? old?.unread ?? false,
       waiting: row.waitingCount ?? row.pendingCount ?? (row.waitingSteps ? 0 : old?.waiting ?? 0),
@@ -125,7 +131,7 @@ export function createNotificationProjection(isInternal = () => false, state = {
       if (id != null) inbox.delete('codex:' + inboxId({ id }));
     }
     for (const item of rows(data.upsert || data.items || [data.item])) {
-      if (!item) continue;
+      if (!item || remoteRow(item)) continue;
       const provider = engine || (item.threadId || item.provider === 'codex' ? 'codex' : 'agy');
       const cx = provider === 'codex', cid = String(item.threadId || item.cid || '');
       const id = cx ? inboxId(item) : item.meta?.waitingStepHash || item.id;

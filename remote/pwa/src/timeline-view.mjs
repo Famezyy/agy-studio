@@ -2,7 +2,7 @@
  * AGY Studio Remote PWA — Conversation Timeline, Step Cards & Waiting Step Cards
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { SILENT_RESUME_SENTINEL } from '../../shared/protocol.mjs';
+import { SILENT_RESUME_SENTINEL, allowsConversationAction } from '../../shared/protocol.mjs';
 import { splitHallucinatedSystemTail } from '../../../studio/shared/eos-leak-guard.mjs';
 import { resolveConversationProjectInfo } from './sidebar-view.mjs';
 import {
@@ -289,14 +289,16 @@ export function renderDetailTimeline({
   if (prevCid === cid) captureOpenDetailsFromDom(tl, cid);
   const wasNearBottom = prevCid !== cid || tl.scrollHeight - tl.scrollTop - tl.clientHeight < 110;
   const activeEl = tl.ownerDocument?.activeElement || null;
-  if (activeEl?.classList?.contains('rc-ask-writein') && tl.contains(activeEl) && prevCid === cid) return;
+  const steer = ['steer', 'admin'].includes(state.identity?.role);
+  const canApprove = steer && allowsConversationAction('canApprove', { cid }, convo, snap);
+  if (canApprove && activeEl?.classList?.contains('rc-ask-writein') && tl.contains(activeEl) && prevCid === cid) return;
   tl.setAttribute('data-rendered-cid', cid);
 
   if (state.snapshotLoading && !snap && !streamText && !streamThinking) { clearNode(tl); resetTimelineSlots(cache); tl.appendChild(buildTimelineLoadingSkeleton()); return; }
   if (state.snapshotError && !snap) { clearNode(tl); resetTimelineSlots(cache); tl.appendChild(div('rc-error-banner', state.snapshotError)); return; }
 
   const { historyEl, streamEl, liveEl } = ensureTimelineSlots(tl, cache);
-  const role = state.identity?.role || 'observe', canWrite = role === 'steer' || role === 'admin';
+  const canWrite = steer && allowsConversationAction('canSend', { cid }, convo, snap);
   const waiting = snap?.waitingSteps?.length ? snap.waitingSteps : convo?.waitingSteps || [];
   const subWaitingList = Array.isArray(convo?.waitingSubagents) ? convo.waitingSubagents : [];
   const studioPrefs = state.studioOverview?.studioPrefs || state.modelCatalog?.studioPrefs || {};
@@ -391,13 +393,14 @@ export function renderDetailTimeline({
         !canWrite ? span('rc-artifact-card-hint', '只读模式无法执行') : !hostOnline ? span('rc-artifact-card-hint', '桌面端离线') : null) : null));
   }
 
-  for (const card of renderWaitingCards(waiting, { canWrite, hostAttached: hostOnline, busyHash: (state.approvingByCid instanceof Map ? state.approvingByCid.get(cid) : '') || state.approvingHash || '', onApprove })) frag.appendChild(card);
+  for (const card of renderWaitingCards(waiting, { cid, convo, snap, canWrite: canApprove, hostAttached: hostOnline, busyHash: (state.approvingByCid instanceof Map ? state.approvingByCid.get(cid) : '') || state.approvingHash || '', onApprove })) frag.appendChild(card);
   for (const sub of subWaitingList) {
     if (!sub?.id || !sub.waitingSteps?.length) continue;
     frag.appendChild(div('rc-waiting-card',
       div('rc-waiting-head', span('', `⏳ 子代理等待审批 · ${sub.title || sub.summary || sub.id.slice(0, 8)}`), pill(`${sub.waitingSteps.length} 项`, 'warn')),
       sub.waitingSteps[0]?.commandLine ? preEl(String(sub.waitingSteps[0].commandLine)) : null,
-      div('rc-dock-group', btnSm('', '查看并实时跟踪该子代理', () => onSelectConversation(sub.id)))));
+      allowsConversationAction('canWatch', { cid }, convo, snap, sub) && sub.capabilities?.canJump !== false
+        ? div('rc-dock-group', btnSm('', '查看并实时跟踪该子代理', () => onSelectConversation(sub.id))) : null));
   }
   clearNode(liveEl); liveEl.appendChild(frag);
   if (wasNearBottom) tl.scrollTop = tl.scrollHeight;

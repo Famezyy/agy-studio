@@ -15,7 +15,7 @@ import { buildAgyAttachItems, buildAgyFooterStatusPills, openCodexQueueModal } f
 import { createCodexController } from './codex-controller.mjs';
 import { extractLatestStepPlan, renderMediaPreviewStrip } from './composer-bar.mjs';
 import { syncUnifiedComposer } from './composer-sync.mjs';
-import { createConvoActionHandlers, createConvoActionSheetController } from './convo-actions.mjs';
+import { canActOnConversation, createConvoActionHandlers, createConvoActionSheetController } from './convo-actions.mjs';
 import { clearDeviceIdentity, loadDeviceIdentity } from './crypto-store.mjs';
 import { downloadRemoteFile } from './file-transfer.mjs';
 import { agyInboxFilter } from './inbox-filters.mjs';
@@ -93,6 +93,11 @@ const state = createInitialAppState();
 const isCodex = () => state.activeEngine === 'codex';
 const canSteer = () => ['steer', 'admin'].includes(state.identity?.role || 'observe');
 const rootEl = document.getElementById('app');
+const allows = (cid, capability) => canActOnConversation(state, cid, capability);
+function selectLocalConversation(cid, opts) {
+  if (!UUID_RE.test(cid) || !allows(cid, 'canJump') || !allows(cid, 'canWatch')) return false;
+  return tapSession.selectConversation(cid, opts);
+}
 
 let inboxReqSeq = 0, modelReqSeq = 0, actionNoticeTimer = null, swReloading = false;
 let activeProjectModal = null, workspaceRefs = null, globalListenersBound = false;
@@ -252,7 +257,7 @@ const viewerCtrl = createViewerController({
   onDownloadFile: handleDownloadFile,
   onInsertQuickReply: (text) => {
     if (isCodex()) return codexCtrl.insertQuickReply(text);
-    if (!state.selectedId || !text) return;
+    if (!state.selectedId || !text || !allows(state.selectedId, 'canSend')) return;
     state.draftText = text;
     saveConversationDraft(state.selectedId, text);
     state.draftIdempotencyKey = createIdempotencyKey();
@@ -266,7 +271,7 @@ const convoActions = createConvoActionHandlers({
   getActiveEngine: () => state.activeEngine, getCodexCtrl: () => codexCtrl,
   createIdempotencyKey, setActionNotice, syncComposerControls: () => syncComposerControls(),
   renderDetailTimeline: () => renderDetailTimeline(),
-  fetchAndRenderSnapshot: (cid) => tapSession.fetchAndRenderSnapshot(cid),
+  fetchAndRenderSnapshot: (cid) => allows(cid, 'canWatch') && tapSession.fetchAndRenderSnapshot(cid),
   refreshAllData: () => tapSession.refreshAllData(),
   renderSidebar: () => { renderFilterChips(); renderSidebarList(); },
   onArchivedSelected: () => {
@@ -297,7 +302,7 @@ const convoActionSheet = createConvoActionSheetController({
 const newChatCtrl = createNewChatController({
   state, getRefs: () => workspaceRefs, getWsClient: () => tapSession.getWsClient(),
   canSteer, isTurboPreset: requiresTurboAck, createIdempotencyKey, uuidRe: UUID_RE, setActionNotice,
-  selectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
+  selectConversation: selectLocalConversation,
   refreshAllData: () => tapSession.refreshAllData(),
   onCreatedWithTurbo: (cid) => { if (!cid) return; state.turboConfirmedCids.add(cid); saveTurboConfirmedCid(state.identity, cid, true); },
   onRequestClose: (opts) => mobileHistory.leaveModal(opts),
@@ -315,7 +320,7 @@ const mobileHistory = createMobileHistoryController({
   },
   onNavigateToDetail: (cid) => {
     if (isCodex()) return codexCtrl.selectThread(cid, { skipHistoryPush: true });
-    if (cid && UUID_RE.test(cid)) tapSession.selectConversation(cid, { skipHistoryPush: true });
+    selectLocalConversation(cid, { skipHistoryPush: true });
   },
   onCloseOverlays: () => {
     state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
@@ -342,7 +347,7 @@ const mobileHistory = createMobileHistoryController({
 
 function refreshModels(cascadeId = state.selectedId) {
   const ws = tapSession.getWsClient();
-  if (!ws) return;
+  if (!ws || !allows(cascadeId, 'canWatch')) return;
   const seq = ++modelReqSeq, reqCid = cascadeId || '';
   ws.fetchModels(reqCid).then((res) => {
     if (!res?.ok || !tapSession.getWsClient() || seq !== modelReqSeq || (reqCid && state.selectedId !== reqCid)) return;
@@ -409,7 +414,7 @@ function syncComposerControls() {
     return codexCtrl.syncComposerControls();
   }
   const refs = ensureWorkspaceShell();
-  const writable = canSteer(), online = Boolean(state.hostAttached && state.wsStatus === 'connected');
+  const writable = canSteer() && allows(state.selectedId, 'canSend'), online = Boolean(state.hostAttached && state.wsStatus === 'connected');
   const cid = state.selectedId || '', hasSelection = Boolean(cid);
   const needTurboConfirm = requiresTurboAck(state.globalPreset);
   const activeConvo = hasSelection ? state.conversations.find((c) => c.id === cid) || null : null;
@@ -434,7 +439,7 @@ function syncComposerControls() {
   if (activeAgyQueueModal?.cid && activeAgyQueueModal.cid !== cid) { activeAgyQueueModal.close(); activeAgyQueueModal = null; }
   const runAgyQueueOp = (fn) => Promise.resolve(fn()).catch((err) => { state.actionError = formatWriteError(err); syncComposerControls(); });
   const openAgyQueueSheet = (initialSelectAll = false) => {
-    if (!cid) return;
+    if (!cid || !writable) return;
     activeAgyQueueModal?.close?.();
     const modal = openCodexQueueModal({
       threadTitle: activeConvo?.title || activeConvo?.summary || cid.slice(0, 12),
@@ -548,7 +553,8 @@ function syncComposerControls() {
 }
 
 const opusGateActions = createOpusGateActions({
-  state, getWsClient: () => tapSession.getWsClient(), canSteer, requiresTurboAck, createIdempotencyKey,
+  state, getWsClient: () => tapSession.getWsClient(),
+  canSteer: () => canSteer() && allows(state.selectedId, 'canSend'), requiresTurboAck, createIdempotencyKey,
   buildPrompt: buildOpusReviewPrompt, setActionNotice, syncComposerControls,
   refreshStudioOverview: (cid) => tapSession.refreshStudioOverview(cid),
   refreshAllData: () => tapSession.refreshAllData(),
@@ -588,11 +594,12 @@ function buildAgyInboxOpts(containerEl) {
     onSelectFilter: (f) => { state.inboxFilter = agyInboxFilter.save(f); renderSidebarList(); },
     onRefresh: () => refreshDecisionInbox(),
     onJumpToConversation: (cid, parentCid) => {
+      if (!allows(cid, 'canJump')) return;
       const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
       if (!target) return;
-      tapSession.selectConversation(target);
+      selectLocalConversation(target);
     },
-    onOpenReceipt: (cid) => { if (!cid || !UUID_RE.test(cid)) return; viewerCtrl.openReceipt(cid); },
+    onOpenReceipt: (cid) => { if (!cid || !UUID_RE.test(cid) || !allows(cid, 'canReceipt')) return; viewerCtrl.openReceipt(cid); },
     onDismissItem: handleDismissInboxItem,
     onRestoreDismissed: handleRestoreInboxDismissals,
   };
@@ -661,7 +668,7 @@ function renderSidebarList() {
     state, refs,
     unreadIds: new Set(alertManager.getUnreadIds()),
     draftIds: collectEngineDraftIds({ engine: 'agy', activeId: state.selectedId, activeText: state.draftText, activeMedia: state.draftMedia, mediaById: state.draftMediaByCid }),
-    onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
+    onSelectConversation: selectLocalConversation,
     onToggleCollapsePinned: () => { state.pinnedCollapsed = !state.pinnedCollapsed; renderSidebarList(); },
     onToggleCollapseProject: (projKey) => toggleAgyProjectGroup(projKey, 'collapsed'),
     onToggleExpandGroup: (projKey) => toggleAgyProjectGroup(projKey, 'expandedMore'),
@@ -682,7 +689,7 @@ function renderDetailTimeline() {
   const cid = state.selectedId || '';
   renderTimelineView({
     state, refs: ensureWorkspaceShell(),
-    onSelectConversation: (id, opts) => tapSession.selectConversation(id, opts),
+    onSelectConversation: selectLocalConversation,
     onApprove: handleApproveStep, onProceedArtifact: handleProceedArtifact,
     onOpenArtifact: (id, fileName) => viewerCtrl.openArtifacts(id, fileName),
     ...buildMarkdownPreviewOpts({
@@ -690,7 +697,7 @@ function renderDetailTimeline() {
       onDownloadFile: (href) => handleDownloadFile(cid, href),
     }),
     onOpenGitDiff: ({ cascadeId, projectId }) => viewerCtrl.openGit({ cascadeId, projectId }),
-    onLoadOlder: (id, beforeIdx) => tapSession.handleLoadOlderMessages(id, beforeIdx),
+    onLoadOlder: (id, beforeIdx) => allows(id, 'canWatch') && tapSession.handleLoadOlderMessages(id, beforeIdx),
     loadingOlder: Boolean(cid && state.loadingOlderCid === cid),
     onTapConnStatus: toggleMoreMenu,
     onTapProject: (name) => { setActionNotice(name); syncComposerControls(); },
@@ -752,7 +759,7 @@ function focusNotificationTarget(rawCid, rawEngine = '') {
     renderMoreMenu(); renderDecisionInbox(); viewerCtrl.render();
   }
   state.mobileTab = 'chats';
-  return id.startsWith('__') ? tapSession.focusConversationTarget(id) : id ? tapSession.selectConversation(id) : false;
+  return id.startsWith('__') ? tapSession.focusConversationTarget(id) : id ? selectLocalConversation(id) : false;
 }
 
 async function boot() {
@@ -767,7 +774,7 @@ async function boot() {
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state, canSteer, createIdempotencyKey, uuidRe: UUID_RE,
-    selectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
+    selectConversation: selectLocalConversation,
     onFocusTarget: (target) => tapSession.focusConversationTarget(target),
     onFocusConversation: (cid, engine) => focusNotificationTarget(cid, engine),
     syncComposerControls, setActionNotice, isConvoActionOpen: () => convoActionSheet.isOpen(),

@@ -1,4 +1,37 @@
 export const PROTOCOL_VERSION = 'maga-remote/1';
+
+export const LOCAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const REMOTE_HOST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+export const REMOTE_CONVO_REF_RE = /^rc~([A-Za-z0-9][A-Za-z0-9._:-]{0,63})~([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export function parseRemoteConversationRef(raw) {
+  const match = typeof raw === 'string' && REMOTE_CONVO_REF_RE.exec(raw.trim());
+  if (!match || match[1].includes('..')) return null;
+  // The host character class excludes all controls and path separators.
+  const [, hostId, remoteUuid] = match;
+  return { ref: `rc~${hostId}~${remoteUuid}`, hostId, remoteUuid };
+}
+
+export const isRemoteConversationRef = raw => Boolean(parseRemoteConversationRef(raw));
+export const isLocalConversationId = raw => typeof raw === 'string' && LOCAL_UUID_RE.test(raw.trim());
+
+export const REMOTE_READONLY_CAPABILITIES = Object.freeze({
+  readOnly: true, canSend: false, canApprove: false, canCancel: false, canCompact: false,
+  canAnnotate: false, canWatch: false, canJump: false, canReceipt: false,
+});
+
+export function isReadOnlyRemoteEntry(entry) {
+  return Boolean(entry && typeof entry === 'object' && (
+    entry.readOnly === true || entry.isRemote === true || entry.capabilities?.readOnly === true ||
+    isRemoteConversationRef(entry.cid || entry.id || entry.cascadeId || entry.remoteRef)
+  ));
+}
+
+// A denied capability on either a summary or a cached snapshot takes precedence.
+export function allowsConversationAction(capability, ...entries) {
+  return entries.every(entry => !isReadOnlyRemoteEntry(entry) && entry?.capabilities?.[capability] !== false);
+}
+
 export const MAX_MEDIA_ITEMS = 4;
 export const MAX_MEDIA_B64_ITEM = 620_000;
 export const MAX_MEDIA_B64_TOTAL = 1_400_000;

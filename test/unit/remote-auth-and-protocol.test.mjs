@@ -830,3 +830,36 @@ test('Android Kotlin reliability invariants: Throwable finally reset, WAIT exclu
   assert.match(backBlock, /window\.__agyNativeBack/);
   assert.match(backBlock, /"2"\s*->\s*handleExitConfirmation\(\)/);
 });
+
+test('Remote refs retain the host and fail closed at RPC, disk and receipt boundaries', async () => {
+  const protocol = await import('../../remote/shared/protocol.mjs');
+  const { READ_PASSTHROUGH_SPECS, validateAndBuildWriteSpec } = await import('../../remote/gateway/ws-rpc-specs.mjs');
+  const { createConversationHandlers } = await import('../../core/daemon/remote/conversation-handlers.mjs');
+  const { getRemoteResumeState, getRemoteConversationReceipt } = await import('../../core/daemon/remote/studio-bridge.mjs');
+  const { readConversationSnapshotFromDisk } = await import('../../core/daemon/remote/disk-fallback.mjs');
+  const uuid = '11111111-1111-4111-8111-111111111111', cascadeId = 'rc~Desk:2~' + uuid;
+  assert.deepEqual(protocol.parseRemoteConversationRef(' RC~Desk:2~' + uuid + ' '), {
+    ref: cascadeId, hostId: 'Desk:2', remoteUuid: uuid,
+  });
+  for (const host of ['', 'a..b', '../bad', 'a\nb', 'x'.repeat(65)]) {
+    assert.equal(protocol.isRemoteConversationRef('rc~' + host + '~' + uuid), false);
+  }
+  assert.equal(protocol.isLocalConversationId(uuid), true);
+  assert.equal(protocol.isLocalConversationId(cascadeId), false);
+  assert.ok(protocol.isReadOnlyRemoteEntry({ cascadeId }));
+  assert.ok(Object.isFrozen(protocol.REMOTE_READONLY_CAPABILITIES));
+  const touched = [], record = id => touched.push(id);
+  const handlers = createConversationHandlers({ getBridgeState: record, invokeTapOnHost: record, resolveHostForCascade: record });
+  const params = { cascadeId }, code = 'invalid_cascade_id';
+  for (const method of ['send', 'approve', 'cancel', 'compact', 'annotate', 'resume', 'queue.delete']) {
+    assert.equal(validateAndBuildWriteSpec('convo.' + method, params).error, code);
+  }
+  for (const [name, handler] of Object.entries(handlers)) {
+    if (name.startsWith('handleConvo') && name !== 'handleConvoCreate') await assert.rejects(handler(params), { code });
+  }
+  assert.equal(READ_PASSTHROUGH_SPECS['convo.receipt'].build(params).error, code);
+  await assert.rejects(getRemoteConversationReceipt(params, { buildEvidenceReceipt: record }), { code });
+  assert.equal(getRemoteResumeState(cascadeId).error, code);
+  assert.equal(readConversationSnapshotFromDisk(cascadeId).error, code);
+  assert.deepEqual(touched, []);
+});

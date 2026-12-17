@@ -18,9 +18,9 @@
   "legacyUserSrcFilesMax": 0,
   "bundleBytesMax": {
     "studio/styles/*.css": 430000,
-    "user/custom.js": 1151000,
-    "remote/pwa/dist/app.js": 655000,
-    "remote/pwa/dist/styles.css": 190000
+    "user/custom.js": 1155000,
+    "remote/pwa/dist/app.js": 628000,
+    "remote/pwa/dist/styles.css": 180000
   },
   "authoredMjsLineExceptions": {
     "test/integration/windows.test.mjs": 1726,

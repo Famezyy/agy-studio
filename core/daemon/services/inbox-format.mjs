@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { clampNonNegInt } from '../../shared/sanitize.mjs';
+import { isReadOnlyRemoteEntry, parseRemoteConversationRef, REMOTE_READONLY_CAPABILITIES } from '../../../remote/shared/protocol.mjs';
+import { normalizeWaitingStepsWithSha } from '../remote/disk-fallback.mjs';
 import { HOME } from '../env.mjs';
 import { WORKTREE_CID_RE as SAFE_CID_RE } from '../../shared/git-paths.mjs';
 import { isSensitiveRepoPath } from '../remote/git-bridge.mjs';
@@ -29,6 +32,178 @@ function sanitizeRemoteSafeText(rawText, homeDir = HOME, maxLen = 180) {
   const redacted = redactCommandPreview(redactCommandText(String(rawText || ''), maxLen + 60), maxLen + 40);
   const scrubbed = scrubEmbeddedHostPaths(redacted, homeDir);
   return sanitizeInline(scrubbed, maxLen);
+}
+
+export const MAX_RAW_LIVE_SCAN = 5000;
+const MAX_REMOTE_CONVERSATIONS = 200;
+const MAX_REMOTE_ITEMS = 60;
+const rows = list => Array.isArray(list) ? list : [];
+
+function relatedRef(raw, owner) {
+  const other = parseRemoteConversationRef(raw);
+  return other?.hostId === owner.hostId && other.ref !== owner.ref ? other.ref : '';
+}
+
+function remoteTime(value) {
+  const ms = Number(value) || (typeof value === 'string' ? Date.parse(value) : 0);
+  return ms > 0 && ms <= 8640000000000000 ? Math.floor(ms) : 0;
+}
+
+function remoteText(value, limit, homeDir) {
+  if (typeof value !== 'string') return '';
+  return sanitizeRemoteSafeText(value.replace(/(?:[a-z]:)?[\\/]Users[\\/][^\\/\s"'`]+|\/home\/[^/\s"'`]+/gi, '~'), homeDir, limit);
+}
+
+// This is a display projection. Never resolve a project, path or UUID on this machine.
+function remoteSummary(raw, ref, parent = null) {
+  const { hostId, ref: id } = ref;
+  const parentConversationId = relatedRef(raw.parentConversationId, ref) || parent?.ref || '';
+  const steps = rows(raw.waitingSteps).slice(0, 12).filter(Boolean).map(step => ({
+    stepIndex: clampNonNegInt(step.stepIndex), toolName: remoteText(step.toolName, 64),
+    action: remoteText(step.action, 220), commandLine: remoteText(step.commandLine, 240),
+    trajectoryId: remoteText(step.trajectoryId, 96), interactionCase: remoteText(step.interactionCase, 48),
+    questions: rows(step.questions).slice(0, 6).map(q => ({ question: remoteText(q?.question || q?.title, 140) })),
+  }));
+  const children = list => {
+    if (parent) return [];
+    const result = [];
+    for (const child of rows(list)) {
+      const childRef = parseRemoteConversationRef(child?.id);
+      if (childRef?.hostId !== hostId || childRef.ref === id) continue;
+      result.push(remoteSummary(child, childRef, ref));
+      if (result.length >= 16) break;
+    }
+    return result;
+  };
+  return {
+    id, remoteRef: id, remoteHostId: hostId, isRemote: true, readOnly: true,
+    capabilities: { ...REMOTE_READONLY_CAPABILITIES }, offlineCache: Boolean(raw.offlineCache || raw.offlineRemoteControlCache),
+    title: remoteText(raw.title || raw.summary, 120) || id, summary: remoteText(raw.summary, 180),
+    status: remoteText(raw.status, 32).toUpperCase() || 'IDLE', stepCount: clampNonNegInt(raw.stepCount),
+    turnActive: Boolean(raw.turnActive), backgroundRunning: Boolean(raw.backgroundRunning || raw.notFullyIdle || raw.hasActiveChildren),
+    hasRunningSubagents: Boolean(raw.hasRunningSubagents), backgroundTaskCount: clampNonNegInt(raw.backgroundTaskCount),
+    parentConversationId, isSubagent: Boolean(parentConversationId || raw.isSubagent), subagentLabel: remoteText(raw.subagentLabel, 64),
+    projectId: '', projectName: remoteText(raw.projectName, 80), remoteProjectPath: remoteText(raw.remoteProjectPath, 160),
+    remoteProjectId: remoteText(raw.remoteProjectId, 128),
+    createdTime: remoteTime(raw.createdTime), lastModifiedTime: remoteTime(raw.lastModifiedTime),
+    waitingSteps: normalizeWaitingStepsWithSha(id, steps),
+    waitingSubagents: children(raw.waitingSubagents), runningSubagents: children(raw.runningSubagents),
+  };
+}
+
+function remotePriority(c) {
+  if (c.waitingSteps.length || c.waitingSubagents.length || c.status === 'WAITING') return 2;
+  if (/^(KILLED|CANCELED|COMPLETED)$/.test(c.status)) return 0;
+  return Number(c.turnActive || c.backgroundRunning || c.hasRunningSubagents || c.backgroundTaskCount > 0 ||
+    c.runningSubagents.length > 0 || /^(RUNNING|ACTIVE|IN_PROGRESS|BUSY)$/.test(c.status));
+}
+
+export function sanitizeRemoteConversationsInput(rawList) {
+  const candidates = new Map();
+  for (const raw of rows(rawList).slice(0, MAX_RAW_LIVE_SCAN)) {
+    const ref = parseRemoteConversationRef(raw?.id || raw?.cascadeId);
+    if (!ref || candidates.has(ref.ref) || raw.archived) continue;
+    candidates.set(ref.ref, remoteSummary(raw, ref));
+  }
+  return [...candidates.values()].sort((a, b) => remotePriority(b) - remotePriority(a) ||
+    b.lastModifiedTime - a.lastModifiedTime).slice(0, MAX_REMOTE_CONVERSATIONS);
+}
+
+// Both the aggregator and the wire boundary construct cards through this allowlist.
+function projectRemoteItem(raw, homeDir) {
+  const ref = parseRemoteConversationRef(raw?.cid);
+  if (!ref || !['approval', 'question', 'running'].includes(raw.kind)) return null;
+  const { hostId, ref: cid } = ref;
+  const { kind } = raw, parentCid = relatedRef(raw.parentCid, ref);
+  const text = (value, limit) => remoteText(value, limit, homeDir);
+  const offlineCache = Boolean(raw.offlineCache), hasRunningSubagents = Boolean(raw.hasRunningSubagents);
+  const backgroundTaskCount = clampNonNegInt(raw.backgroundTaskCount);
+  const src = raw.meta || {};
+  const meta = {
+    isRemote: true, readOnly: true, hostId, offlineCache, isSubagent: Boolean(parentCid || src.isSubagent),
+    backgroundTaskCount, hasRunningSubagents,
+  };
+  if (parentCid) {
+    meta.rootCid = relatedRef(src.rootCid, ref) || parentCid;
+    if (src.parentTitle) meta.parentTitle = text(src.parentTitle, 100);
+  }
+  for (const [key, limit] of Object.entries({ subagentLabel: 64, toolName: 64, interactionCase: 48 })) {
+    if (src[key]) meta[key] = text(src[key], limit);
+  }
+  for (const key of ['stepIndex', 'questionCount', 'runningSubagentCount', 'waitingCount']) {
+    if (Number.isSafeInteger(src[key]) && src[key] >= 0) meta[key] = src[key];
+  }
+  if (typeof src.waitingStepHash === 'string' && /^[a-f0-9]{16}$/i.test(src.waitingStepHash)) {
+    meta.waitingStepHash = src.waitingStepHash;
+  }
+  const running = kind === 'running';
+  return {
+    schema: INBOX_SCHEMA_VERSION, id: `remote:${kind}:${cid}:${meta.waitingStepHash || (running ? 'active' : 'waiting')}`,
+    kind, origin: 'remote', isRemote: true, readOnly: true, hostId, cid, remoteRef: cid, parentCid,
+    title: text(raw.title, 120), project: text(raw.project, 80), remoteProjectPath: text(raw.remoteProjectPath, 160),
+    status: text(raw.status, 32), waiting: !running, running, offlineCache, backgroundTaskCount, hasRunningSubagents,
+    summary: text(raw.summary, 180), updatedAt: remoteTime(raw.updatedAt), createdAt: remoteTime(raw.createdAt),
+    actions: [], capabilities: { ...REMOTE_READONLY_CAPABILITIES }, meta,
+  };
+}
+
+export function collectRemoteInboxItems(conversations, now) {
+  const byId = new Map(conversations.map(c => [c.id, c]));
+  for (const parent of conversations) {
+    for (const child of parent.waitingSubagents) {
+      const direct = byId.get(child.id);
+      if (!direct?.waitingSteps.length) byId.set(child.id, child);
+      else if (!direct.parentConversationId) byId.set(child.id, { ...direct, parentConversationId: parent.id });
+    }
+  }
+  const items = [], seen = new Set();
+  for (const c of byId.values()) {
+    if (!remotePriority(c)) continue;
+    const parent = byId.get(c.parentConversationId);
+    const steps = c.waitingSteps;
+    if (!steps.length && c.waitingSubagents.length && c.status !== 'RUNNING' &&
+        !c.backgroundRunning && !c.hasRunningSubagents && !c.backgroundTaskCount) continue;
+    for (const step of steps.length ? steps : [null]) {
+      if (step && seen.has(step.waitingStepHash)) continue;
+      if (step) seen.add(step.waitingStepHash);
+      const question = step && (step.questions?.length || step.interactionCase === 'askQuestion' || /^ask_?question$/i.test(step.toolName));
+      const kind = question ? 'question' : step || c.status === 'WAITING' ? 'approval' : 'running';
+      items.push(projectRemoteItem({
+        cid: c.id, parentCid: c.parentConversationId, kind, title: c.title, status: c.status,
+        project: c.projectName || parent?.projectName, remoteProjectPath: c.remoteProjectPath || parent?.remoteProjectPath,
+        summary: step?.questions?.[0]?.question || step?.commandLine || step?.action || step?.toolName || c.summary,
+        offlineCache: c.offlineCache || parent?.offlineCache, backgroundTaskCount: c.backgroundTaskCount,
+        hasRunningSubagents: c.hasRunningSubagents || c.runningSubagents.length > 0,
+        updatedAt: c.lastModifiedTime || parent?.lastModifiedTime || c.createdTime || now, createdAt: c.createdTime,
+        meta: {
+          isSubagent: c.isSubagent, subagentLabel: c.subagentLabel, parentTitle: parent?.title,
+          rootCid: parent?.parentConversationId || c.parentConversationId,
+          toolName: step?.toolName, stepIndex: step?.stepIndex, waitingStepHash: step?.waitingStepHash,
+          interactionCase: step?.interactionCase, questionCount: step?.questions?.length,
+          runningSubagentCount: c.runningSubagents.length, waitingCount: steps.length,
+        },
+      }));
+    }
+  }
+  return items.sort((a, b) => Number(b.waiting) - Number(a.waiting) || b.updatedAt - a.updatedAt).slice(0, MAX_REMOTE_ITEMS);
+}
+
+export function remoteInboxFields(remoteItems) {
+  const hosts = new Map();
+  const remoteCounts = { total: remoteItems.length, waiting: 0, approval: 0, question: 0, running: 0, offline: 0, hosts: 0 };
+  for (const item of remoteItems) {
+    const { hostId } = item;
+    const host = hosts.get(hostId) || { hostId, total: 0, waiting: 0, running: 0, offline: 0 };
+    hosts.set(hostId, host);
+    host.total++;
+    remoteCounts[item.kind]++;
+    if (item.waiting) { host.waiting++; remoteCounts.waiting++; }
+    if (item.running) host.running++;
+    if (item.offlineCache) { host.offline++; remoteCounts.offline++; }
+  }
+  remoteCounts.hosts = hosts.size;
+  const remoteHosts = [...hosts.values()].sort((a, b) => a.hostId.localeCompare(b.hostId));
+  return { remoteItems, remoteCounts, remoteHosts };
 }
 
 export function formatCollisionBranchesSummary(branches = []) {
@@ -62,7 +237,7 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
   const items = [];
 
   for (const raw of rawItems) {
-    if (!raw || typeof raw !== 'object' || !VALID_INBOX_KINDS.has(raw.kind)) continue;
+    if (!raw || typeof raw !== 'object' || !VALID_INBOX_KINDS.has(raw.kind) || isReadOnlyRemoteEntry(raw)) continue;
 
     const safeActions = [];
     for (const act of Array.isArray(raw.actions) ? raw.actions : []) {
@@ -185,5 +360,6 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
       blocking: Number(rawCounts.blocking || 0),
     },
     items,
+    ...remoteInboxFields(rows(inbox.remoteItems).slice(0, MAX_REMOTE_ITEMS).map(item => projectRemoteItem(item, homeDir)).filter(Boolean)),
   };
 }

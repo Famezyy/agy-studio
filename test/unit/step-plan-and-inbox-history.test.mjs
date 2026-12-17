@@ -360,3 +360,22 @@ test('History pages ignore stale requests across project switches, reconnects an
   assert.equal(view().clear, null); invalidateHistory(state); jobs[2]({ items: [], total: 0 }); await Promise.resolve();
   assert.equal(renders, 1);
 });
+
+test('Remote rows never enter local notification counts or SQLite history', async t => {
+  const { buildNotificationProjection } = await import('../../remote/gateway/notifications.mjs');
+  const f = createInboxFixture(t), cid = 'rc~desk~' + INBOX_CID;
+  const remote = { id: cid, status: 'RUNNING', waitingSteps: [{ waitingStepHash: INBOX_WAITING_HASH }] };
+  const local = { id: INBOX_CID, waitingSteps: [], waitingSubagents: [remote], runningSubagents: [remote] };
+  const items = [INBOX_QUESTION, { ...INBOX_QUESTION, cid, kind: 'approval', id: 'remote:approval:' + cid }];
+  const conversations = [local, remote];
+  const result = buildNotificationProjection({ conversations, items });
+  assert.deepEqual([result.waiting, result.approvals, result.waitingCount, result.runningCount], [1, 0, 1, 0]);
+  assert.deepEqual(result.pendingItems.map(row => row.cid), [INBOX_CID]);
+  f.db.agyConversations(conversations);
+  f.db.agySnapshot({ ok: true, items });
+  f.db.agyAnswer({ cascadeId: cid, waitingStepHash: INBOX_WAITING_HASH, decision: 'allow_once' });
+  const db = new DatabaseSync(path.join(f.remoteDir, 'inbox-history.sqlite'), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare('SELECT cid FROM history').all().map(row => row.cid), [INBOX_CID]);
+  } finally { db.close(); }
+});

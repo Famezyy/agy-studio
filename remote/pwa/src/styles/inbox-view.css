@@ -9,6 +9,9 @@
 .rc-inbox-filters{flex-wrap:wrap;gap:6px;padding:8px 14px}
 .rc-inbox-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 14px;gap:10px}
 .rc-inbox-card{gap:7px;padding:11px 12px;background:var(--rc-bg);& .is-mono{font-family:var(--rc-mono)}}
+.rc-inbox-remote{border-inline-start:3px solid var(--rc-blue);overflow-wrap:anywhere}
+.rc-inbox-remote .rc-inbox-readonly-hint{margin-left:0;line-height:1.5}
+.rc-inbox-remote .rc-inbox-tag{max-width:100%}
 .rc-inbox-card-top,.rc-inbox-files,.rc-inbox-receipt-row,.rc-inbox-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .rc-inbox-kind-pill,.rc-inbox-tag,.rc-inbox-file-chip{display:inline-flex;align-items:center;font-size:11px;line-height:1.25;padding:2px 7px;border-radius:999px;background:var(--rc-subtle);color:var(--rc-muted)}
 :is(.rc-inbox-kind-pill,.rc-inbox-tag){&[data-tone="danger"]{background:var(--rc-red-soft);color:var(--rc-red)}&[data-tone="warn"]{background:var(--rc-amber-soft);color:var(--rc-amber)}&[data-tone="info"]{background:var(--rc-blue-soft);color:var(--rc-blue)}&[data-tone="alert"]{background:var(--rc-accent-soft);color:var(--rc-accent)}&[data-tone="review"]{background:var(--rc-review-bg,rgba(109,40,217,.12));color:var(--rc-review-fg,#6d28d9)}&[data-tone="ok"]{background:var(--rc-green-soft);color:var(--rc-green)}}

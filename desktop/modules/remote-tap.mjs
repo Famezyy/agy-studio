@@ -9,7 +9,7 @@ import {
 } from '../core/env.mjs';
 import { sidebarCap } from './sidebar-project-allocation.mjs';
 import { pageElement, pageElements, readAttr, ATTR_CASCADE_ID, SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE } from '../core/dom.mjs';
-import { REMOTE_WRITE_ACTIONS } from '../../remote/shared/protocol.mjs';
+import { REMOTE_WRITE_ACTIONS, parseRemoteConversationRef } from '../../remote/shared/protocol.mjs';
 import {
   buildProjectLookupFromState, computeQueuedMessagesSig, computeSummarySig, extractPendingAgentMessages,
   extractStepRecord, isSummaryBackgroundRunning, isSummaryTurnActive, isValidActionsCtx, normalizeByParent,
@@ -166,21 +166,25 @@ export function createRemoteTapModule(rt, modelApi = null) {
   }
 
   function collectSubagentStates(parentId, rawSummaries, byParent) {
+    const parentHost = parseRemoteConversationRef(parentId)?.hostId;
     const waitingOut = [], runningOut = [], visited = new Set([parentId]);
     const queue = isArray(byParent?.[parentId]) ? [...byParent[parentId]] : [];
     while (queue.length > 0) {
       const childId = queue.shift();
       if (!childId || visited.has(childId)) continue;
+      const childRef = parseRemoteConversationRef(childId);
+      if (childRef?.hostId !== parentHost) continue;
       visited.add(childId);
       const childSum = rawSummaries?.[childId];
       if (childSum && !childSum.annotations?.archived) {
         const childTitle = String(childSum.annotations?.title || childSum.summary || childId).trim();
         const childStatus = normalizeSummaryStatus(childSum);
+        const remoteChild = childRef ? normalizeSummaryItem(childId, childSum) : null;
         if (isArray(childSum.waitingSteps) && childSum.waitingSteps.length > 0) {
-          waitingOut.push({ id: childId, title: childTitle, waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps) });
+          waitingOut.push(remoteChild || { id: childId, title: childTitle, waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps) });
         }
         if (childStatus === 'RUNNING' || childStatus === 'WAITING' || isSummaryBackgroundRunning(childSum)) {
-          runningOut.push({ id: childId, title: childTitle, status: childStatus, stepCount: Number(childSum.stepCount || 0), });
+          runningOut.push(remoteChild || { id: childId, title: childTitle, status: childStatus, stepCount: Number(childSum.stepCount || 0), });
         }
       }
       const grand = byParent?.[childId];
@@ -473,7 +477,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     for (const cid of Object.keys(rawSummaries)) {
       const sum = rawSummaries[cid];
       if (!sum || sum.annotations?.archived) continue;
-      if (!includeSubagents && sum.trajectoryMetadata?.parentConversationId) continue;
+      if (!includeSubagents && (sum.trajectoryMetadata?.parentConversationId || sum.parentConversationId)) continue;
       conversations.push(itemFor(cid));
     }
     conversations.sort((a, b) => {
@@ -737,6 +741,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (rtState.disposed) return errorResult('disposed');
     if (!isString(method) || !INVOKE_METHODS.has(method)) { return errorResult('disallowed_invoke_method'); }
     if (!isRecord(payload) || isArray(payload)) { return errorResult('invalid_invoke_payload'); }
+    if (payload.cascadeId && !UUID_RE.test(readText(payload.cascadeId))) return errorResult('invalid_cascade_id');
     if (method === 'convo.owns') return checkOwnsConversation(payload);
     if (method === 'convo.create') return createConversation(payload);
     if (method === 'convo.send') return sendMessage(payload);

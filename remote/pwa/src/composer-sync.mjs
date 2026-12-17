@@ -2,6 +2,7 @@
  * AGY Studio Remote PWA — Unified Composer Sync Engine (AGY + Codex)
  * Pure-DOM, strict CSSOM, zero import cycles.
  */
+import { canActOnConversation } from './convo-actions.mjs';
 import { renderCodexComposerExtras } from './codex-composer.mjs';
 import {
   autoResizeTextarea,
@@ -62,6 +63,9 @@ export function syncUnifiedComposer({
   renderCustomActionBanner = null,
 }) {
   if (!refs) return;
+  const allows = capability => provider === 'codex' || canActOnConversation(state, selectedId || state.selectedId, capability);
+  const canSend = allows('canSend');
+  writable = writable && canSend;
   const wStr = writable ? 'true' : 'false';
   const showCancel = Boolean(isBusy || cancelBusy || cancelArmed);
   attrs(refs.composerCard, {
@@ -109,8 +113,8 @@ export function syncUnifiedComposer({
   });
 
   if (!skipBanners) {
-    renderResumeBanner(refs.resumeBanner, resumeProps || { resumeState: null });
-    renderOpusGateBanner(refs.opusBanner, opusProps || { opusGate: null });
+    renderResumeBanner(refs.resumeBanner, (canSend && resumeProps) || { resumeState: null });
+    renderOpusGateBanner(refs.opusBanner, (canSend && opusProps) || { opusGate: null });
   }
 
   if (!skipMediaStrip) {
@@ -152,7 +156,9 @@ export function syncUnifiedComposer({
     onPick: onPickSlash,
   });
 
-  if (queueBarProps) renderCodexComposerExtras({ queueBarEl: refs.codexQueueBar, ...queueBarProps });
+  if (queueBarProps) renderCodexComposerExtras({
+    queueBarEl: refs.codexQueueBar, ...queueBarProps, ...(!canSend ? { canWrite: false } : {}),
+  });
 
   if (refs.sendBtn) {
     refs.sendBtn.textContent = sendBusy ? '发送中…' : isBusy ? busySendLabel : '发送';
@@ -167,7 +173,7 @@ export function syncUnifiedComposer({
   }
   if (refs.cancelBtn) {
     refs.cancelBtn.textContent = cancelBusy ? '停止中…' : cancelArmed ? '确认停止？' : '停止';
-    refs.cancelBtn.disabled = !writable || !online || !hasSelection || cancelBusy;
+    refs.cancelBtn.disabled = !writable || !allows('canCancel') || !online || !hasSelection || cancelBusy;
   }
 
   renderComposerFooterBar(refs, {
@@ -217,6 +223,8 @@ export function syncUnifiedComposer({
     onPickFiles: () => refs.mediaFileInput?.click(),
     ...(onScrollBottom ? { onScrollBottom } : {}),
     ...(footerProps || {}),
+    ...(!writable ? { canWrite: false } : {}),
+    ...(!allows('canCompact') ? { compactSupported: false, onCompact: null } : {}),
   });
 
   if (refs.actionBanner) {

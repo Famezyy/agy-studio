@@ -26,8 +26,9 @@ import {
 import {
   AUTOMATION_TASK_ID_RE, MAX_AUTOMATION_PREVIEW_BYTES, MAX_AUTOMATION_PREVIEW_REMOTE_FPS,
   MCP_JOB_WRITES, REMOTE_WRITE_ACTIONS, formatAutomationPreviewPayload,
-  isAutomationPriorityStopMethod, projectSidebarPatch,
+  isAutomationPriorityStopMethod, projectSidebarPatch, parseRemoteConversationRef, isReadOnlyRemoteEntry,
 } from '../../remote/shared/protocol.mjs';
+import { sanitizeRemoteConversationsInput } from './services/inbox-format.mjs';
 import { getDefaultAutomationBroker } from './services/automation/index.mjs';
 import { handleCodexMcpJobsInterrupt, handleCodexMcpJobsList, handleCodexMcpJobsSteer } from './services/codex-mcp-jobs.mjs';
 import { createConversationHandlers, requireCascadeId } from './remote/conversation-handlers.mjs';
@@ -110,6 +111,33 @@ async function setTapActive(active, opts = {}) {
   return bridgeState.tapController.setDesiredActive(Boolean(active), opts);
 }
 
+// Reserve malformed rc~ identifiers too. They must never enter the legacy list.
+const localId = id => typeof id === 'string' && !/^rc~/i.test(id.trim());
+const localSummary = row => localId(row?.id) && !isReadOnlyRemoteEntry(row);
+
+function localParentIndex(index) {
+  return Object.fromEntries(Object.entries(index).filter(([id]) => localId(id))
+    .map(([id, children]) => [id, Array.isArray(children) ? children.filter(localId) : []]));
+}
+
+export function partitionTapSummaries(rows) {
+  const conversations = [], remote = [];
+  for (const row of rows) {
+    if (parseRemoteConversationRef(row?.id)) {
+      remote.push(row);
+      continue;
+    }
+    if (!localSummary(row)) continue;
+    const c = { ...row };
+    if (c.parentConversationId && !localId(c.parentConversationId)) c.parentConversationId = '';
+    for (const key of ['waitingSubagents', 'runningSubagents']) {
+      if (Array.isArray(c[key])) c[key] = c[key].filter(localSummary);
+    }
+    conversations.push(c);
+  }
+  return { conversations, remoteConversations: sanitizeRemoteConversationsInput(remote) };
+}
+
 async function handleConvoList(params = {}) {
   const includeSubagents = Boolean(params?.includeSubagents), primary = await resolvePrimaryHostEntry();
   if (primary) {
@@ -119,9 +147,10 @@ async function handleConvoList(params = {}) {
       4500
     );
     if (r.ok && r.value?.ok && Array.isArray(r.value.conversations)) {
-      const hasTapPinned = r.value.conversations.some((c) => typeof c?.pinned === 'boolean');
-      const diskPinnedSet = hasTapPinned ? null : readPinnedConversationSetFromDisk();
-      const conversations = r.value.conversations.map((c) => {
+      const { conversations: local, remoteConversations } = partitionTapSummaries(r.value.conversations);
+      const hasTapPinned = local.some((c) => typeof c?.pinned === 'boolean');
+      const diskPinnedSet = hasTapPinned || !local.length ? null : readPinnedConversationSetFromDisk();
+      const conversations = local.map((c) => {
         const cid = String(c.id || ''), pinned = hasTapPinned ? Boolean(c.pinned) : Boolean(diskPinnedSet?.has(cid));
         return {
           id: cid, title: String(c.title || ''), summary: String(c.summary || ''), status: String(c.status || 'IDLE'),
@@ -153,10 +182,11 @@ async function handleConvoList(params = {}) {
       const mergedProjects = mergeDiskProjects(r.value.projects);
       return {
         source: 'cdp', globalPreset: r.value.globalPreset ?? readDiskGlobalPreset(), conversations,
+        ...(remoteConversations.length ? { remoteConversations } : {}),
         ...(mergedProjects.length > 0 ? { projects: mergedProjects } : {}),
         ...(r.value.sidebarCap && typeof r.value.sidebarCap === 'object' ? { sidebarCap: r.value.sidebarCap } : {}),
         ...(r.value.projectSortMode ? { projectSortMode: String(r.value.projectSortMode) } : {}),
-        ...(r.value.byParent ? { byParent: r.value.byParent } : {})
+        ...(r.value.byParent ? { byParent: localParentIndex(r.value.byParent) } : {})
       };
     }
   }
@@ -511,7 +541,7 @@ const UDS_RPC_HANDLERS = Object.assign(Object.create(null), {
       ...getBridgeStudioOpts(),
       getLiveConversations: async () => {
         const list = await handleConvoList({ includeSubagents: true });
-        return Array.isArray(list?.conversations) ? list.conversations : [];
+        return [...(list.remoteConversations || []), ...list.conversations];
       },
     }),
   'fs.listDirs': (params) => listHostDirectories(params, bridgeState?.studioOpts || {}),
@@ -549,6 +579,10 @@ async function dispatchUdsRpc(client, req) {
   }
   if (isWriteMethod && !isPriorityStop && getActiveConfig()?.safeModeActive === true) {
     reply(false, null, 'safe_mode_active');
+    return;
+  }
+  if (typeof params?.cascadeId === 'string' && !localId(params.cascadeId)) {
+    reply(false, null, 'invalid_cascade_id');
     return;
   }
   const handler = UDS_RPC_HANDLERS[method];
@@ -630,6 +664,26 @@ function createUdsServer(sockPath, remoteDir) {
   });
 }
 
+export function projectTapSummaryDelta(data) {
+  const { changed, removed, hasWaitingSteps, byParent, remoteChanged, remoteRemoved, ...rest } = data;
+  const result = { ...rest };
+  if (Array.isArray(changed)) {
+    const { conversations, remoteConversations } = partitionTapSummaries(changed);
+    result.changed = conversations.map(c => ({
+      ...c, waitingSteps: normalizeWaitingStepsWithSha(c.id, c.waitingSteps),
+    }));
+    if (remoteConversations.length) result.remoteChanged = remoteConversations;
+  }
+  if (Array.isArray(removed)) {
+    result.removed = removed.filter(localId);
+    const refs = removed.map(id => parseRemoteConversationRef(id)?.ref).filter(Boolean);
+    if (refs.length) result.remoteRemoved = refs;
+  }
+  if (Array.isArray(hasWaitingSteps)) result.hasWaitingSteps = hasWaitingSteps.filter(localId);
+  if (byParent) result.byParent = localParentIndex(byParent);
+  return result;
+}
+
 function handleTapBindingEvent(parsed, entry = null) {
   if (!bridgeState || !parsed || typeof parsed !== 'object') return;
   const kind = parsed.kind;
@@ -641,15 +695,7 @@ function handleTapBindingEvent(parsed, entry = null) {
       if (kind === 'host_status' || hostEntry._remoteCap?.globalPreset !== data.globalPreset) hostEntry._remoteCapAt = 0;
     }
   }
-  if (kind === 'summaries' && Array.isArray(data.changed)) {
-    data = {
-      ...data,
-      changed: data.changed.map((c) => ({
-        ...c,
-        waitingSteps: normalizeWaitingStepsWithSha(c.id, c.waitingSteps)
-      }))
-    };
-  }
+  if (kind === 'summaries') data = projectTapSummaryDelta(data);
   broadcastTapEvent(kind, data);
 }
 

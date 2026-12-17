@@ -637,3 +637,53 @@ test('startWorkspaceSession resets activeDesiredCid and overtaken syncWatchOnSer
     await waitFor(() => state.snapshots.get(CID_1)?.totalSteps === 1010, { timeout: 2000 });
   } finally { controller.dispose(); env.restore(); }
 });
+
+test('Remote tap keeps opaque project and subagent metadata and rejects operations on a matching local UUID', async t => {
+  const { normalizeSummaryItem } = await import('../../desktop/modules/remote-tap-helpers.mjs');
+  const { mountPwa } = await import('../helpers/dom.mjs');
+  mountPwa(t);
+  const id = 'rc~desk~' + CID_1, parent = 'rc~desk~22222222-2222-4222-8222-222222222222';
+  const raw = {
+    parentConversationId: parent, subagentSpec: { role: 'Reviewer' }, offlineRemoteControlCache: true,
+    projectId: 'same-project', createdTime: { seconds: 1700000000 }, hasRunningSubagents: true, backgroundTaskCount: 2.9,
+    trajectoryMetadata: { workspaceUris: ['file:///home/desk/Shared%20Repo'] },
+    waitingSteps: [{ stepIndex: 4, step: { metadata: { toolCall: { name: 'run_command' } } } }],
+  };
+  const item = normalizeSummaryItem(id, raw, null, new Proxy({}, { get() { assert.fail('local project lookup'); } }));
+  deepEqual([item.id, item.remoteHostId, item.remoteRef, item.status, item.subagentLabel, item.parentConversationId],
+    [id, 'desk', id, 'WAITING', 'Reviewer', parent]);
+  deepEqual([item.projectId, item.projectName, item.remoteProjectPath, item.remoteProjectId],
+    ['', 'Shared Repo', '/home/desk/Shared Repo', 'same-project']);
+  check(item.offlineCache && item.isSubagent && item.isRemote && item.readOnly && item.backgroundRunning);
+  equal(item.backgroundTaskCount, 2);
+  equal(item.createdTime, '2023-11-14T22:13:20.000Z');
+  equal(item.capabilities.canWatch, false);
+  assert.notEqual(computeSummarySig(item), computeSummarySig({ ...item, offlineCache: false }));
+  for (const local of [CID_1, 'cid-pin-2']) equal(normalizeSummaryItem(local, {}).isRemote, undefined);
+
+  const touched = [], touch = arg => touched.push(arg);
+  const summaries = { [CID_1]: { summary: 'Local' }, [parent]: { status: 2 }, [id]: raw };
+  const store = { subscribe: () => () => {}, getState: () => ({
+    trajectorySummaries: { summaries, indexes: { byParent: { [parent]: [id], [CID_1]: [id] } } },
+  }) };
+  const lsClient = { sendUserCascadeMessage: touch, handleCascadeUserInteraction: touch, getCascadeTrajectory: touch,
+    createAgentStateProviderForConvo: touch, cancelCascadeInvocation: touch };
+  document.getElementById('root').__reactContainer$test = { memoizedProps: { store, lsClient } };
+  const mod = tapMod.createRemoteTapModule({ state: { disposed: false } });
+  t.after(() => mod.dispose());
+  const tap = window.__agRemoteTap, list = tap.listSummaries().conversations;
+  equal(list.length, 2);
+  equal(list.find(c => c.id === parent).waitingSubagents[0].remoteRef, id);
+  equal(list.find(c => c.id === CID_1).waitingSubagents, undefined);
+  for (const read of [tap.watch, tap.unwatch, tap.getSnapshot, tap.getSummaryMeta]) equal((await read(id)).error, 'invalid_cascade_id');
+  for (const method of ['owns', 'send', 'approve', 'cancel', 'compact', 'annotate', 'queue.delete']) {
+    equal((await tap.invoke('convo.' + method, { cascadeId: id })).error, 'invalid_cascade_id');
+  }
+  const { createTapWriteActions } = await import('../../desktop/modules/remote-tap-actions.mjs');
+  const { LOCAL_UUID_RE } = await import('../../remote/shared/protocol.mjs');
+  const actions = createTapWriteActions({ uuidRe: LOCAL_UUID_RE, locateHandles: touch });
+  for (const action of [actions.sendMessage, actions.approveInteraction, actions.cancelConversation, actions.annotateConversation]) {
+    equal((await action({ cascadeId: id })).error, 'invalid_cascade_id');
+  }
+  deepEqual(touched, []);
+});

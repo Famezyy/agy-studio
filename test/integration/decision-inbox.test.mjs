@@ -674,3 +674,60 @@ test('Worktree collisions: stacked/sibling/identical/auto-mergeable emit 0 alarm
     equal(afterExpand.counts.swarm_alert, 1);
   } finally { resetInboxGitCache(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('Cross-machine inbox isolates local readers, hashes full refs and rebuilds redacted host counts', async t => {
+  const { computeWaitingStepHash } = await import('../../core/daemon/remote/disk-fallback.mjs');
+  const root = fixtureDir('rc-inbox-', t), now = 1700000000000;
+  const uuid = '11111111-1111-4111-8111-111111111111', local = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const parent = 'rc~a~' + uuid, child = 'rc~a~22222222-2222-4222-8222-222222222222', other = 'rc~b~' + uuid;
+  const question = { stepIndex: 2, toolName: 'ask_question', questions: [{ question: 'Which branch?' }] };
+  const sub = { id: child, subagentLabel: 'Tester', waitingSteps: [question] };
+  const liveConversations = [
+    { id: local, status: 'RUNNING' },
+    ...Array.from({ length: 2100 }, (_, index) => ({ id: 'rc~idle' + index + '~' + uuid })),
+    { id: parent, title: 'Parent', offlineCache: true, waitingSubagents: [sub], projectName: 'Repo',
+      remoteProjectPath: '/Users/alice/Repo', repoRoot: root, worktreePath: root },
+    { ...sub, parentConversationId: parent },
+    { id: other, parentConversationId: parent, status: 'RUNNING', hasRunningSubagents: true, backgroundTaskCount: 3,
+      createdTime: now - 40, lastModifiedTime: now, summary: 'API_KEY=secret-value' },
+    { id: 'rc~c~' + uuid, waitingSteps: [{ stepIndex: 1, toolName: 'run_command', commandLine: 'echo ok' }] },
+  ];
+  const calls = [], scans = [];
+  const opts = {
+    stateDir: root, convWtDir: join(root, 'wt'), brainDir: join(root, 'brain'), conversationsDir: join(root, 'db'),
+    nativeProjectsDir: root, authorizedDirs: [root], quotaStateFile: join(root, 'quota.json'), now, liveConversations,
+    inspectBgState: cid => { calls.push(cid); return null; },
+    readConversationListFromDisk: () => { calls.push('disk'); return {}; },
+    scanGitLayer: async options => { scans.push(JSON.stringify(options)); return { collisions: [], landables: [] }; },
+  };
+  writeJson(join(root, 'local.json'), { id: 'local', folderUris: [pathToFileURL(root).href] });
+  const raw = await buildDecisionInbox({}, opts);
+  deepEqual(calls, [local]);
+  equal(scans.length, 1);
+  ok(!scans[0].includes('rc~') && !scans[0].includes(uuid));
+  equal(raw.counts.total, 0);
+  deepEqual(raw.items, []);
+  const expected = { total: 3, waiting: 2, question: 1, approval: 1, running: 1, offline: 1, hosts: 3 };
+  deepEqual(raw.remoteCounts, expected);
+  const q = raw.remoteItems.find(row => row.cid === child);
+  equal(q.meta.waitingStepHash, computeWaitingStepHash(child, question));
+  equal(q.meta.parentTitle, 'Parent');
+  equal(q.meta.subagentLabel, 'Tester');
+  ok(q.meta.isSubagent && q.offlineCache);
+  const running = raw.remoteItems.find(row => row.cid === other);
+  expectFields(running, { parentCid: '', running: true, hasRunningSubagents: true, backgroundTaskCount: 3, createdAt: now - 40 });
+  Object.assign(q, { actions: [{ id: 'jump' }], capabilities: { canApprove: true }, repoRoot: root,
+    worktreePath: root, receiptSummary: { branch: 'private' }, title: 'TOKEN=secret-value', remoteProjectPath: '/Users/alice/Repo' });
+  const safe = sanitizeInboxForRemote({ ...raw, remoteCounts: {}, remoteHosts: [], remoteItems: [...raw.remoteItems, { ...q, cid: local }] });
+  deepEqual(safe.remoteCounts, expected);
+  deepEqual(safe.remoteHosts.map(host => host.hostId), ['a', 'b', 'c']);
+  equal(safe.remoteItems.find(item => item.cid === child).remoteProjectPath, '~/Repo');
+  for (const item of safe.remoteItems) {
+    expectFields(item, { isRemote: true, readOnly: true, actions: [], origin: 'remote' });
+    equal(item.capabilities.canApprove, false);
+    equal(item.capabilities.canReceipt, false);
+  }
+  ok(!/secret-value|alice|repoRoot|worktreePath|receiptSummary/.test(JSON.stringify(safe)));
+  const filtered = await buildDecisionInbox({ projectId: 'local' }, opts);
+  deepEqual(filtered.remoteItems, []);
+});

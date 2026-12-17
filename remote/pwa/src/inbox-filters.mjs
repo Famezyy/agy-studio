@@ -24,6 +24,7 @@ export const codexInboxFilter = inboxFilter('rc:codexInboxFilter', [
 export const agyInboxFilter = inboxFilter('agy_remote_inbox_filter_v1', [
   { id: 'all', label: '全部' },
   { id: 'pending', label: '待处理' },
+  { id: 'remote', label: '跨机' },
   { id: 'blocking', label: '阻塞决策' },
   { id: 'alerts', label: '告警与审查' },
   { id: 'landable', label: '可合入回执' },

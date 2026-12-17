@@ -141,7 +141,8 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     const mockStore = { subscribe: () => () => {},
       getState: () => ({ userStatus: { permissionSettings: { globalPreset: currentPreset } },
         trajectorySummaries: { summaries: { [cid]: { summary: 'Interrupted Task', status: cidStatus, waitingSteps: cidWaitingSteps },
-            [otherCid]: { summary: 'Background Chat', status: 1, waitingSteps: [] } } } }),
+            [otherCid]: { summary: 'Background Chat', status: 1, waitingSteps: [] },
+            ['rc~desk~' + cid]: { summary: 'Other machine', status: 2, offlineRemoteControlCache: true } } } }),
     };
     const mockLsClient = { sendUserCascadeMessage: async (arg) => sentMessages.push(arg), handleCascadeUserInteraction: async () => {},
       cancelCascadeInvocation: async () => {},
@@ -166,6 +167,13 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     gw = await serverMod.createGatewayServer({ remoteDir, port: 0, writePid: false, udsWriteToken: bootToken });
     const callRpc = async (c, reqId, method, params) => { sendWsJson(c.ws.socket, { type: 'req', reqId, method, params }); return await readJson(c.reader); };
     const cObs = await enroll(gw, openSockets, 'observe', 'ObsP2'), cSteer = await enroll(gw, openSockets, 'steer', 'SteerP2');
+    const remoteId = 'rc~desk~' + cid;
+    const list = (await callRpc(cObs, 'rc-list', 'convo.list', {})).result;
+    assert.deepEqual(list.conversations.map(c => c.id).sort(), [cid, otherCid]);
+    assert.deepEqual(list.remoteConversations.map(c => c.id), [remoteId]);
+    const inbox = (await callRpc(cObs, 'rc-inbox', 'studio.inbox', {})).result;
+    assert.deepEqual(inbox.remoteItems.map(c => c.cid), [remoteId]);
+    assert.ok(inbox.items.every(item => item.cid !== remoteId));
     const ovObs = await callRpc(cObs, 'o-1', 'studio.overview', { cascadeId: cid });
     assert.deepEqual([ovObs.ok, ovObs.result.activeCascade.opusGate.proposal.id], [true, 'planhash0001']);
     const rsObs = await callRpc(cObs, 'o-2', 'convo.resumeState', { cascadeId: cid });
@@ -487,3 +495,33 @@ test('Phase 2 v1.4.1 live role promotion push (ws-server -> ws-client) and epoch
     for (const s of openSockets) s.destroy();
     await gw?.close().catch(() => {});
   } });
+
+test('Legacy list and delta isolate remote summaries before caps and studio.inbox keeps local counts', async t => {
+  const { partitionTapSummaries, projectTapSummaryDelta } = await import('../../core/daemon/remote-bridge.mjs');
+  const root = makeTmpDir(t, 'rc-delta-'), id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const remote = { id: 'rc~pc~' + id, waitingSteps: [{ stepIndex: 1, toolName: 'run_command' }] };
+  const local = { id, waitingSteps: [{ stepIndex: 2 }], waitingSubagents: [remote] };
+  const list = partitionTapSummaries([
+    local, ...Array.from({ length: 1535 }, (_, n) => ({ id: 'rc~host' + n + '~' + id, lastModifiedTime: Date.now() })),
+    remote,
+  ]);
+  assert.equal(list.remoteConversations.length, 200);
+  assert.equal(list.remoteConversations[0].id, remote.id);
+  assert.equal(list.remoteConversations[0].capabilities.canSend, false);
+  assert.deepEqual(list.conversations, [{ ...local, waitingSubagents: [] }]);
+  const ids = [id, remote.id];
+  const delta = projectTapSummaryDelta({ changed: [remote, local], removed: ids, hasWaitingSteps: ids, byParent: { [id]: ids, [remote.id]: ids } });
+  const { remoteChanged, remoteRemoved, ...legacy } = delta;
+  assert.doesNotMatch(JSON.stringify(legacy), /rc~/);
+  assert.equal(remoteChanged[0].id, remote.id);
+  assert.deepEqual(remoteRemoved, [remote.id]);
+  const inbox = await studioBridgeMod.getRemoteDecisionInbox({}, {
+    getLiveConversations: async () => [...list.conversations, ...list.remoteConversations],
+    stateDir: root, nativeProjectsDir: root, convWtDir: root, conversationsDir: root, brainDir: root,
+    authorizedDirs: [], quotaOpts: { quotaStateFile: path.join(root, 'quota.json') }, skipGitScan: true,
+  });
+  assert.deepEqual(inbox.items.map(row => row.cid), [id]);
+  assert.equal(inbox.counts.blocking, 1);
+  assert.deepEqual(inbox.remoteItems.map(row => row.cid), [remote.id]);
+  assert.notEqual(inbox.remoteItems[0].meta.waitingStepHash, inbox.items[0].meta.waitingStepHash);
+});

@@ -722,3 +722,64 @@ test('composer footer attachment safety, model and context popovers, quota and r
     equal(refs.modelPopover.classList.contains('rc-hidden'), false); doc.body.click(); equal(popOpen, false);
   } finally { doc.removeEventListener('click', onOutsideClick); cardHost.remove(); }
 });
+
+test('跨机 filter and badges show remote waiting and running cards without controls', t => {
+  mountPwa(t);
+  const containerEl = document.getElementById('root'), uuid = '11111111-1111-4111-8111-111111111111';
+  const remoteItems = [
+    { cid: 'rc~desk~' + uuid, hostId: 'desk', kind: 'question', offlineCache: true, project: 'Demo',
+      meta: { isSubagent: true, subagentLabel: 'Tester', parentTitle: 'Build' }, remoteProjectPath: '~/Repo',
+      summary: '<button>unsafe</button>', actions: [{ id: 'jump' }] },
+    { cid: 'rc~laptop~' + uuid, hostId: 'laptop', kind: 'running' },
+  ];
+  const items = [{ id: 'local', cid: uuid, kind: 'approval' }], inboxData = { ok: true, items, remoteItems };
+  const render = activeFilter => renderDecisionInboxView({ containerEl, inboxData, activeFilter });
+  equal(computeRemoteInboxBadgeCount({ ok: true, items }), 1);
+  equal(computeRemoteInboxBadgeCount(inboxData), 2);
+  render('all');
+  equal(queryAll(containerEl, '.rc-inbox-card').length, 3);
+  render('pending');
+  equal(queryAll(containerEl, '.rc-inbox-card').length, 2);
+  render('remote');
+  equal(queryAll(containerEl, '.rc-inbox-card').length, 2);
+  for (const label of ['跨机', '只读', 'desk', '离线缓存', '子代理 Tester', '父会话：Build', 'Demo', '~/Repo', '待回复', '运行中', 'Remote Control']) {
+    check(containerEl.textContent.includes(label), label);
+  }
+  equal(queryAll(containerEl, '.rc-inbox-card button, .rc-inbox-card a').length, 0);
+});
+
+test('Cached waiting steps and conversation writes respect explicit capability denial for steer devices', async t => {
+  const refs = mountTimeline(t), uuid = '11111111-1111-4111-8111-111111111111';
+  const step = { stepIndex: 1, waitingStepHash: '0123456789abcdef' };
+  const waitingSteps = [step, { ...step, interactionCase: 'askQuestion', questions: [{ question: 'Continue?', options: [{ id: 'yes', text: 'Yes' }] }] }];
+  for (const gate of [{ readOnly: true }, { isRemote: true }, { capabilities: { canApprove: false } }, { capabilities: { readOnly: true } }]) {
+    const cards = tlMod.renderWaitingCards(waitingSteps, { canWrite: true, hostAttached: true, ...gate });
+    equal(cards.length, 2);
+    for (const card of cards) equal(card.querySelector('button:not([disabled])'), null);
+  }
+  const snap = { waitingSteps, steps: [] }, convo = { id: uuid, title: 'Local' };
+  const state = { selectedId: uuid, identity: { role: 'steer' }, wsStatus: 'connected', hostAttached: true,
+    conversations: [convo], snapshots: new Map([[uuid, snap]]), streams: new Map() };
+  const render = () => tlMod.renderDetailTimeline({ state, refs });
+  render();
+  check(query(refs.timeline, '.rc-waiting-actions button'));
+  query(refs.timeline, '.rc-ask-writein')?.focus();
+  snap.capabilities = { canApprove: false };
+  render();
+  equal(query(refs.timeline, '.rc-waiting-actions button'), null);
+  const { createConvoActionHandlers } = await import('../../remote/pwa/src/convo-actions.mjs');
+  const calls = [], ws = new Proxy({}, { get: (_, key) => () => calls.push(key) });
+  const actions = createConvoActionHandlers({ state, canSteer: () => true, getWsClient: () => ws });
+  await actions.handleApproveStep(step, 'allow_once');
+  state.selectedId = 'rc~desk~' + uuid;
+  const { syncUnifiedComposer } = await import('../../remote/pwa/src/composer-sync.mjs');
+  const controls = { sendBtn: document.createElement('button'), cancelBtn: document.createElement('button') };
+  syncUnifiedComposer({ refs: controls, state, online: true, writable: true, hasSelection: true, draftText: 'draft' });
+  check(controls.sendBtn.disabled && controls.cancelBtn.disabled);
+  await actions.handleSendDraft();
+  await actions.handleCancelConvo();
+  await actions.handleCompactConvo();
+  await actions.handleAnnotateConvo(state.selectedId, { pinned: true });
+  await actions.handleCopyConvoTranscript({ id: state.selectedId });
+  deepEqual(calls, []);
+});

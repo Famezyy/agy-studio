@@ -6,7 +6,7 @@ import { decodeFileUri, asList, asText, hasWindow, isArray, isCallable, isFinite
 import { messageChunk, scopeItem } from '../core/runtime-ctx.mjs';
 import {
   ALLOWED_MEDIA_MIMES, MAX_MEDIA_B64_ITEM, MAX_MEDIA_B64_TOTAL, MAX_MEDIA_ITEMS, REMOTE_WRITE_ACTIONS,
-  isSafeNonTurboPreset, isTurboPreset, validateMediaItems,
+  REMOTE_READONLY_CAPABILITIES, parseRemoteConversationRef, isSafeNonTurboPreset, isTurboPreset, validateMediaItems,
 } from '../../remote/shared/protocol.mjs';
 import { splitHallucinatedSystemTail } from '../../studio/shared/eos-leak-guard.mjs';
 import {
@@ -105,7 +105,7 @@ export function isSummaryDesktopUnread(
   if (!isRecord(sum)) return false;
   if (turnActive || backgroundRunning || sum.notFullyIdle) return false;
   if (isArray(waitingSteps) && waitingSteps.length > 0) return false;
-  if (asText(sum.trajectoryMetadata?.parentConversationId)) return false;
+  if (asText(sum.trajectoryMetadata?.parentConversationId || sum.parentConversationId)) return false;
   const annotations = sum.annotations || {};
   if (annotations.markedAsUnread) return true;
   if (activeDesktopCid && activeDesktopCid === cid && windowFocused) return false;
@@ -303,16 +303,27 @@ export function buildProjectLookupFromState(st, orderOverride = null) {
 
 export function resolveSummaryProjectMeta(cid, sum, projectCtx = null) {
   const meta = sum?.trajectoryMetadata || {};
-  let pid = trimText(meta.projectId || sum?.projectId);
+  const remote = parseRemoteConversationRef(cid);
+  let pid = trimText((remote && sum?.projectId) || meta.projectId || sum?.projectId);
   if (pid === 'outside-of-project') pid = '';
-  if (!pid && projectCtx?.projByCid?.has(cid)) { pid = trimText(projectCtx.projByCid.get(cid)); }
   const wsUris = [];
   if (isArray(meta.workspaceUris)) { for (const u of meta.workspaceUris) if (isString(u) && u.trim()) wsUris.push(u.trim()); }
   const rawWsList = asList(sum?.workspaces).concat(asList(meta.workspaces));
   for (const ws of rawWsList) {
-    const rawUri = isString(ws) ? ws : ws?.workspaceFolderAbsoluteUri || ws?.uri || '';
+    const rawUri = isString(ws) ? ws : ws?.workspaceFolderAbsoluteUri || ws?.uri || (remote && ws?.path) || '';
     if (isString(rawUri) && rawUri.trim()) wsUris.push(rawUri.trim());
   }
+  if (remote) {
+    let displayPath = trimText(wsUris[0] || sum?.workspaceUris?.[0]).replace(/^file:\/\//i, '');
+    try { displayPath = decodeURIComponent(displayPath); } catch {}
+    displayPath = displayPath.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+    const remoteProjectId = pid.slice(0, 128);
+    return {
+      projectId: '', projectName: (displayPath.split(/[\\/]/).filter(Boolean).pop() || remoteProjectId).slice(0, 160),
+      remoteProjectPath: displayPath.slice(0, 160), remoteProjectId,
+    };
+  }
+  if (!pid && projectCtx?.projByCid?.has(cid)) { pid = trimText(projectCtx.projByCid.get(cid)); }
   if (!pid && wsUris.length > 0 && projectCtx?.uriToProj) {
     for (const u of wsUris) {
       const key = trimText(u).replace(/\/+$/, '').toLowerCase();
@@ -344,12 +355,27 @@ export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx 
     ...(isRecord(readCtx) ? readCtx : {}),
   });
   const projMeta = resolveSummaryProjectMeta(cid, sum, projectCtx);
+  const remote = parseRemoteConversationRef(cid), createdTime = toIsoTime(sum.createdTime);
+  const parentConversationId = asText(meta.parentConversationId || sum.parentConversationId);
+  const spec = sum.subagentSpec;
+  const subagentLabel = trimText(isString(spec) ? spec : spec?.role || spec?.type || spec?.name || spec?.label).slice(0, 64);
+  const tasks = Number(sum.backgroundTaskCount || 0);
   return {
-    id: cid, title, summary: trimText(sum.summary), status: normalizeSummaryStatus(sum), turnActive,
+    id: remote?.ref || cid, title, summary: trimText(sum.summary), status: normalizeSummaryStatus(sum), turnActive,
+    ...(remote ? {
+      isRemote: true, readOnly: true, remoteHostId: remote.hostId, remoteRef: remote.ref,
+      offlineCache: Boolean(sum.offlineRemoteControlCache), capabilities: { ...REMOTE_READONLY_CAPABILITIES },
+      ...(projMeta.remoteProjectPath ? { remoteProjectPath: projMeta.remoteProjectPath } : {}),
+      ...(projMeta.remoteProjectId ? { remoteProjectId: projMeta.remoteProjectId } : {}),
+    } : {}),
+    ...(createdTime ? { createdTime } : {}),
+    hasRunningSubagents: Boolean(sum.hasRunningSubagents),
+    backgroundTaskCount: isFiniteNumber(tasks) ? Math.max(0, Math.floor(tasks)) : 0,
+    isSubagent: Boolean(parentConversationId || spec), ...(subagentLabel ? { subagentLabel } : {}),
     backgroundRunning, unread, stepCount: Number(sum.stepCount || 0),
     lastModifiedTime: toIsoTime(sum.lastModifiedTime), projectId: projMeta.projectId,
     ...(projMeta.projectName ? { projectName: projMeta.projectName } : {}),
-    parentConversationId: asText(meta.parentConversationId), pinned,
+    parentConversationId, pinned,
     ...(pinnedOrder !== null ? { pinnedOrder } : {}),
     ...(archived ? { archived: true } : {}),
     waitingSteps,
@@ -384,7 +410,9 @@ export function computeSummarySig(item) {
   const rSubSig = (asList(item.runningSubagents)) .map((s) => `${s.id}:${s.status}`) .join(',');
   const wSubSig = (asList(item.waitingSubagents)) .map((s) => `${s.id}:${isArray(s.waitingSteps) ? s.waitingSteps.length : 0}`)
     .join(',');
-  return `${item.status}|${item.turnActive ? 1 : 0}|${item.backgroundRunning ? 1 : 0}|${item.unread ? 1 : 0}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${item.projectName || ''}|${item.pinned ? 1 : 0}|${item.pinnedOrder ?? ''}|${item.archived ? 1 : 0}|${wSig}|${rSubSig}|${wSubSig}`;
+  const remoteSig = [item.isRemote, item.remoteHostId, item.offlineCache, item.hasRunningSubagents,
+    item.backgroundTaskCount, item.remoteProjectPath, item.remoteProjectId, item.isSubagent, item.subagentLabel].join('|');
+  return `${remoteSig}|${item.status}|${item.turnActive ? 1 : 0}|${item.backgroundRunning ? 1 : 0}|${item.unread ? 1 : 0}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${item.projectName || ''}|${item.pinned ? 1 : 0}|${item.pinnedOrder ?? ''}|${item.archived ? 1 : 0}|${wSig}|${rSubSig}|${wSubSig}`;
 }
 
 export function extractStepRecord(s, idx) {

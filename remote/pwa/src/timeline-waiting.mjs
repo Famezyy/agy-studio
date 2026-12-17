@@ -2,6 +2,7 @@
  * AGY Studio Remote PWA — Waiting Approval, AskQuestion & Error Group Cards
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { allowsConversationAction } from '../../shared/protocol.mjs';
 import { btn, el, formatTime } from './ui-helpers.mjs';
 import { makeTrackedDetails } from './timeline-tools.mjs';
 
@@ -20,7 +21,12 @@ function getAskQuestionDraft(draftKey, count) {
   return arr;
 }
 
-function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBusy = false, onApprove = null } = {}) {
+function renderAskQuestionCard(w, { canWrite, hostAttached, isBusy, onApprove, restricted }) {
+  if (restricted) {
+    return el('div.rc-waiting-card.rc-ask-card',
+      ...w.questions.map(q => el('div.rc-ask-q-title', q.question)),
+      el('div.rc-convo-meta', '只读 · 请在桌面端答复'));
+  }
   const hash = String(w.waitingStepHash || '');
   const questions = Array.isArray(w.questions) ? w.questions : [];
   const draftKey = hash || `step:${w.stepIndex ?? 0}:${questions.length}`;
@@ -141,19 +147,22 @@ function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBu
   );
 }
 
-export function renderWaitingCards(waitingSteps, { canWrite = false, hostAttached = false, busyHash = '', onApprove = null } = {}) {
+export function renderWaitingCards(waitingSteps, options = {}) {
+  const { hostAttached = false, busyHash = '', onApprove = null } = options;
   if (!Array.isArray(waitingSteps) || waitingSteps.length === 0) return [];
   return waitingSteps.map((w) => {
+    const restricted = !allowsConversationAction('canApprove', options, options.convo, options.snap, w);
+    const canWrite = options.canWrite && !restricted;
     const hash = String(w.waitingStepHash || '');
     const isBusy = Boolean(busyHash && hash && busyHash === hash);
     if (w.interactionCase === 'askQuestion' && Array.isArray(w.questions) && w.questions.length > 0) {
-      return renderAskQuestionCard(w, { canWrite, hostAttached, isBusy, onApprove });
+      return renderAskQuestionCard(w, { canWrite, hostAttached, isBusy, onApprove, restricted });
     }
     const isPermission = !w.interactionCase || w.interactionCase === 'permission';
     const hashTail = hash ? ` · hash:${hash.slice(0, 8)}` : '';
     const dis = !hostAttached || isBusy || !hash;
 
-    const footerEl = !canWrite
+    const footerEl = restricted ? el('div.rc-convo-meta', '只读 · 请在桌面端审批') : !canWrite
       ? el('div.rc-convo-meta', `只读观察模式 (observe)：请在电脑桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hashTail}`)
       : !isPermission
         ? el('div.rc-convo-meta', `该交互类型 (${w.interactionCase}) 暂请在桌面端完成${hashTail}`)

@@ -26,7 +26,12 @@ import {
   resolveNow,
 } from '../env.mjs';
 import { normalizeWaitingStepsWithSha, readConversationListFromDisk } from '../remote/disk-fallback.mjs';
-import { INBOX_SCHEMA_VERSION, VALID_COLLISION_MODES, formatCollisionBranchesSummary } from './inbox-format.mjs';
+import { isRemoteConversationRef, isReadOnlyRemoteEntry } from '../../../remote/shared/protocol.mjs';
+import {
+  INBOX_SCHEMA_VERSION, MAX_RAW_LIVE_SCAN, VALID_COLLISION_MODES, collectRemoteInboxItems,
+  formatCollisionBranchesSummary, remoteInboxFields, sanitizeRemoteConversationsInput,
+} from './inbox-format.mjs';
+export { collectRemoteInboxItems, sanitizeRemoteConversationsInput };
 export { INBOX_SCHEMA_VERSION, VALID_INBOX_KINDS, sanitizeInboxForRemote } from './inbox-format.mjs';
 import {
   CONV_WORKTREES_DIR, SAFE_CID_RE, loadConversationWorktreeMap, normalizeRealPath,
@@ -44,7 +49,6 @@ export { invalidateInboxGitCache, resetInboxGitCache };
 export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
 
 const MAX_LIVE_CONVERSATIONS = 200;
-const MAX_RAW_LIVE_SCAN = 2000;
 const MAX_WAITING_PER_CONVO = 12;
 const MAX_STALL_INSPECTIONS = 24;
 const MAX_PROPOSAL_FILES = 32;
@@ -190,7 +194,7 @@ export function sanitizeLiveConversationsInput(rawList) {
       typeof raw.id === 'string' && raw.id.trim()
         ? raw.id.trim()
         : typeof raw.cascadeId === 'string' && raw.cascadeId.trim() ? raw.cascadeId.trim() : '';
-    if (!id || !SAFE_CID_RE.test(id) || seen.has(id)) continue;
+    if (!id || isRemoteConversationRef(id) || isReadOnlyRemoteEntry(raw) || !SAFE_CID_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
 
     const rawParent = typeof raw.parentConversationId === 'string' ? raw.parentConversationId.trim() : '';
@@ -208,7 +212,7 @@ export function sanitizeLiveConversationsInput(rawList) {
     for (const sub of rawWaitingSubs) {
       if (!sub || typeof sub !== 'object') continue;
       const subId = typeof sub.id === 'string' ? sub.id.trim() : '';
-      if (!subId || !SAFE_CID_RE.test(subId) || subId === id) continue;
+      if (!subId || isReadOnlyRemoteEntry(sub) || !SAFE_CID_RE.test(subId) || subId === id) continue;
       const subCleaned = (Array.isArray(sub.waitingSteps) ? sub.waitingSteps.slice(0, MAX_WAITING_PER_CONVO) : [])
         .map(sanitizeWaitingStepInput)
         .filter(Boolean);
@@ -903,9 +907,11 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   const convWtMap = loadConversationWorktreeMap({ convWtDir });
 
   // Fast Layer conversations: prefer caller-provided liveConversations (sanitized!), else disk fallback
+  // Keep caller-supplied summaries out of options forwarded to local readers.
+  const { liveConversations, ...localOpts } = opts;
   let rawConversations = Array.isArray(params?.liveConversations)
     ? params.liveConversations
-    : Array.isArray(opts.liveConversations) ? opts.liveConversations : null;
+    : Array.isArray(liveConversations) ? liveConversations : null;
   if (!rawConversations) {
     try {
       const diskRes = (opts.readConversationListFromDisk || readConversationListFromDisk)({
@@ -916,6 +922,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
     } catch { rawConversations = []; }
   }
   const conversations = sanitizeLiveConversationsInput(rawConversations);
+  const remoteItems = filterProjectId ? [] : collectRemoteInboxItems(sanitizeRemoteConversationsInput(rawConversations), now);
   const convoById = new Map(conversations.map((c) => [c.id, c]));
 
   // Fast Layer (uncached — never collides across Desktop & Remote snapshots)
@@ -924,10 +931,10 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   const { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms } =
     buildActiveStateMaps(conversations, blockingCids, convWtMap);
   const reviewItems = collectReviewItems(convoById, convWtMap, catalog, {
-    ...opts, activeChildrenByParent, parentByCid, now,
+    ...localOpts, activeChildrenByParent, parentByCid, now,
   });
   const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, {
-    ...opts, childrenByParent, now,
+    ...localOpts, childrenByParent, now,
   });
 
   // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
@@ -935,7 +942,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   if (opts.skipGitScan !== true) {
     try {
       gitScan = await (opts.scanGitLayer || scanInboxGitLayerAsync)({
-        ...opts, projectCatalog: catalog, force: Boolean(params?.force),
+        ...localOpts, projectCatalog: catalog, force: Boolean(params?.force),
         fastOnly: Boolean(params?.fastOnly), now,
       });
     } catch {
@@ -946,7 +953,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
     activeConversationCids, activeWorktreeNorms, now,
   });
 
-  const dismissals = loadInboxDismissals({ ...opts, now });
+  const dismissals = loadInboxDismissals({ ...localOpts, now });
 
   let merged = [...blockingItems, ...reviewItems, ...stallItems, ...gitItems].filter(
     (item) => !isItemDismissed(dismissals, item)
@@ -973,6 +980,6 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
 
   return {
     ok: true, schema: INBOX_SCHEMA_VERSION, generatedAt: now, gitScannedAt: gitScan.scannedAt || now,
-    gitFromCache: Boolean(gitScan.fromCache), counts, items: merged,
+    gitFromCache: Boolean(gitScan.fromCache), counts, items: merged, ...remoteInboxFields(remoteItems),
   };
 }

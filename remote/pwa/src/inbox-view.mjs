@@ -2,6 +2,7 @@
  * AGY Studio Remote PWA — Decision Inbox & Shared Inbox Shell
  * Pure-DOM, strict CSSOM, read-only landing invariant (I11).
  */
+import { isReadOnlyRemoteEntry, parseRemoteConversationRef } from '../../shared/protocol.mjs';
 import { agyInboxFilter } from './inbox-filters.mjs';
 import { appendHistory } from './inbox-history.mjs';
 import { btn, btnSm, clearNode, div, el, formatRelativeTime, pill, span } from './ui-helpers.mjs';
@@ -9,7 +10,7 @@ import { btn, btnSm, clearNode, div, el, formatRelativeTime, pill, span } from '
 const BLOCKING_KINDS = new Set(['lock', 'approval', 'question']);
 const DISMISSED_KEY = 'maga.remote.inboxDismissed.v1';
 
-export const isInboxItemDismissible = (item) => Boolean(item && typeof item.id === 'string' && item.id.trim() && !BLOCKING_KINDS.has(item.kind));
+export const isInboxItemDismissible = (item) => Boolean(item && !isReadOnlyRemoteEntry(item) && typeof item.id === 'string' && item.id.trim() && !BLOCKING_KINDS.has(item.kind));
 
 export function computeRemoteInboxItemFingerprint(item) {
   if (!item || typeof item !== 'object') return '';
@@ -91,12 +92,17 @@ const VERIFY_META = {
   unverified_after_edit: ['warn', '⚠ 改后未测'], no_tests: ['neutral', '○ 无测试记录'],
 };
 
+const remoteRows = data => data?.ok && Array.isArray(data.remoteItems) ? data.remoteItems.filter(Boolean) : [];
+const remoteWaiting = item => item.kind === 'approval' || item.kind === 'question' || item.waiting;
+
 export function computeRemoteInboxBadgeCount(inboxData, fallbackPendingCount = 0, dismissedMap = null) {
-  if (inboxData?.ok && Array.isArray(inboxData.items)) return Math.max(0, Math.min(99, applyRemoteInboxDismissals(inboxData.items, dismissedMap).visibleItems.length));
+  const waiting = remoteRows(inboxData).filter(remoteWaiting).length;
+  const badge = local => Math.min(99, Math.max(0, Math.floor(local)) + waiting);
+  if (inboxData?.ok && Array.isArray(inboxData.items)) return badge(applyRemoteInboxDismissals(inboxData.items, dismissedMap).visibleItems.length);
   const srv = Number(inboxData?.counts?.total);
-  if (Number.isFinite(srv) && inboxData?.ok) return Math.max(0, Math.min(99, Math.floor(srv)));
+  if (Number.isFinite(srv) && inboxData?.ok) return badge(srv);
   const fb = Number(fallbackPendingCount || 0);
-  return Number.isFinite(fb) && fb > 0 ? Math.min(99, Math.floor(fb)) : 0;
+  return badge(Number.isFinite(fb) ? fb : 0);
 }
 
 export function renderInboxShell(containerEl, {
@@ -121,13 +127,37 @@ export function renderInboxShell(containerEl, {
   containerEl.appendChild(panel);
 }
 
+function renderRemoteInboxCard(item) {
+  const [tone, label] = KIND_META[item.kind] || ['info', '▶ 运行中'];
+  const host = parseRemoteConversationRef(item.cid || item.remoteRef)?.hostId || item.hostId || item.meta?.hostId;
+  const parent = item.meta?.parentTitle || item.parentCid;
+  return el('article', {
+    className: 'rc-inbox-card rc-inbox-remote', 'data-inbox-kind': item.kind, 'data-inbox-id': item.id,
+  },
+  div('rc-inbox-card-top',
+    span('rc-inbox-kind-pill', label, { 'data-tone': tone }),
+    span('rc-inbox-tag', '只读'),
+    host ? span('rc-inbox-tag', `🖥️ ${host}`, { 'data-tone': 'info' }) : null,
+    item.offlineCache ? span('rc-inbox-tag', '离线缓存', { 'data-tone': 'warn' }) : null,
+    item.meta?.isSubagent || parent ? span('rc-inbox-tag', `子代理 ${item.meta?.subagentLabel || ''}`, { 'data-tone': 'review' }) : null,
+    item.updatedAt ? span('rc-inbox-time', formatRelativeTime(item.updatedAt)) : null),
+  div('rc-inbox-card-title', item.title || item.cid),
+  parent ? div('rc-inbox-card-parent', `父会话：${parent}`) : null,
+  item.project || item.remoteProjectPath ? div('rc-inbox-mono-dim', [item.project, item.remoteProjectPath].filter(Boolean).join(' · ')) : null,
+  item.summary ? div('rc-inbox-card-summary', String(item.summary)) : null,
+  div('rc-inbox-readonly-hint', '跨机只读摘要 · 请在桌面端 Remote Control 处理'));
+}
+
 function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed = false }) {
+  if (isReadOnlyRemoteEntry(item) || item.capabilities?.canJump === false || item.capabilities?.canApprove === false) {
+    return renderRemoteInboxCard(item);
+  }
   const [tone, label] = KIND_META[item.kind] || KIND_META.approval;
   const cid = String(item.cid || item.cascadeId || '').trim(), mode = item.kind === 'swarm_alert' && item.meta?.alertType === 'collision' ? item.meta.collisionMode : '';
   const rs = item.receiptSummary, [vTone, vLabel] = (rs && VERIFY_META[rs.verificationState]) || VERIFY_META.no_tests;
   const actions = [
     cid ? btnSm('is-primary', BLOCKING_KINDS.has(item.kind) ? '跳转审批 / 回复' : '打开会话', () => onJumpToConversation?.(cid, item.parentCid || ''), { 'data-rc-inbox-action': 'jump' }) : null,
-    cid && ['landable', 'review', 'swarm_alert'].includes(item.kind) ? btnSm('', '查看回执', () => onOpenReceipt?.(cid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }) : null,
+    cid && item.capabilities?.canReceipt !== false && ['landable', 'review', 'swarm_alert'].includes(item.kind) ? btnSm('', '查看回执', () => onOpenReceipt?.(cid, item.meta?.projectId || ''), { 'data-rc-inbox-action': 'receipt' }) : null,
     isDismissed && onRestoreDismissed ? btnSm('rc-inbox-restore-btn', '恢复显示', () => onRestoreDismissed(item), { 'data-rc-inbox-action': 'restore', title: '恢复显示到收件箱' })
       : !isDismissed && isInboxItemDismissible(item) && onDismissItem ? btnSm('rc-inbox-dismiss-btn', '移除', () => onDismissItem(item), { 'data-rc-inbox-action': 'dismiss', title: '从收件箱移除（仅隐藏展示，不删除本机分支或文件；有新变化会自动重现）' }) : null,
     item.kind === 'landable' ? span('rc-inbox-readonly-hint', '仅 Antigravity 桌面客户端 (Ctrl+J / ⌘J) 可执行合入') : null,
@@ -162,9 +192,15 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
         meta: { isSubagent: Boolean(p.parentTitle), ...(p.parentTitle ? { parentTitle: String(p.parentTitle) } : {}), ...(p.toolName ? { toolName: String(p.toolName) } : {}) },
       }));
   const { visibleItems: items, dismissedItems, dismissedCount } = applyRemoteInboxDismissals(rawItems, dismissedMap);
-  const blocking = items.filter((i) => BLOCKING_KINDS.has(i.kind)).length;
   const past = history?.ready ? history.total : 0, isDismissedTab = activeFilter === 'dismissed';
-  const filtered = activeFilter === 'handled' ? [] : isDismissedTab ? dismissedItems : activeFilter === 'blocking' ? items.filter((i) => BLOCKING_KINDS.has(i.kind)) : activeFilter === 'alerts' ? items.filter((i) => i.kind === 'swarm_alert' || i.kind === 'review') : activeFilter === 'landable' ? items.filter((i) => i.kind === 'landable') : items;
+  const remote = remoteRows(inboxData), pending = remote.filter(remoteWaiting);
+  const groups = {
+    all: [...items, ...remote], pending: [...items, ...pending], remote, handled: [], dismissed: dismissedItems,
+    blocking: items.filter(i => BLOCKING_KINDS.has(i.kind)),
+    alerts: items.filter(i => i.kind === 'swarm_alert' || i.kind === 'review'),
+    landable: items.filter(i => i.kind === 'landable'),
+  };
+  const filtered = Object.hasOwn(groups, activeFilter) ? groups[activeFilter] : groups.all;
   const gitAge = inboxData?.ok && Number(inboxData.gitScannedAt) > 0 ? `Git ${formatRelativeTime(inboxData.gitScannedAt)}` : '';
   const headerRight = [
     gitAge ? el('span', { className: 'rc-pill', 'data-tone': 'neutral', title: '最近一次只读 Git 扫描时间', text: gitAge }) : null,
@@ -176,15 +212,22 @@ export function renderDecisionInboxView({ containerEl, inboxData = null, history
   else if (!filtered.length && !(history && (activeFilter === 'handled' || (activeFilter === 'all' && (past || history.loading))))) {
     listWrap.appendChild(div('rc-empty rc-inbox-empty', div('rc-inbox-empty-text', isDismissedTab ? '暂无已隐藏条目。' : activeFilter === 'all' ? '当前没有待处理决策或可合入回执。' : '当前分类下暂无条目。')));
   } else {
-    for (const item of filtered) listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed: isDismissedTab }));
+    for (const item of filtered) {
+      listWrap.appendChild(remote.includes(item) ? renderRemoteInboxCard(item) : renderInboxCard(item, {
+        onJumpToConversation, onOpenReceipt, onDismissItem, onRestoreDismissed, isDismissed: isDismissedTab,
+      }));
+    }
     if (isDismissedTab && dismissedCount > 1 && typeof onRestoreDismissed === 'function') {
       listWrap.appendChild(div('rc-inbox-dismissed-bar', span('rc-inbox-dismissed-text', `共隐藏 ${dismissedCount} 条`), btn('rc-inbox-restore-btn', '全部恢复', () => onRestoreDismissed(), { 'data-rc-inbox-action': 'restore-all' })));
     }
   }
   appendHistory(listWrap, history, activeFilter, onJumpToConversation);
   renderInboxShell(containerEl, {
-    title: '决策收件箱', ariaLabel: '决策与合入收件箱', badgeText: `${items.length} 项`, badgeTone: blocking > 0 ? 'warn' : 'info',
+    title: '决策收件箱', ariaLabel: '决策与合入收件箱', badgeText: `${groups.all.length} 项`, badgeTone: groups.blocking.length || pending.length ? 'warn' : 'info',
     headerRight, filters: agyInboxFilter.options, activeFilter, onSelectFilter, listEl: listWrap, filterAttr: 'data-rc-inbox-filter',
-    counts: { all: items.length + past, pending: items.length, handled: past, blocking, alerts: items.filter((i) => i.kind === 'swarm_alert' || i.kind === 'review').length, dismissed: dismissedCount, landable: items.filter((i) => i.kind === 'landable').length },
+    counts: {
+      all: groups.all.length + past, pending: groups.pending.length, remote: remote.length, handled: past,
+      blocking: groups.blocking.length, alerts: groups.alerts.length, dismissed: dismissedCount, landable: groups.landable.length,
+    },
   });
 }

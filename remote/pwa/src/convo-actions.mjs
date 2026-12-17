@@ -2,6 +2,7 @@
  * AGY Studio Remote PWA — Conversation Write & Model Action Handlers
  * Pure logic controller; avoids any HTML injection or DOM globals beyond callbacks.
  */
+import { allowsConversationAction } from '../../shared/protocol.mjs';
 import { composeTextWithUploadedFiles, rememberQueueImages } from './file-transfer.mjs';
 import { formatWriteError, resolveAgyBusySendMode, saveConversationDraft } from './mobile-enhancements.mjs';
 import { attachDraftFiles, createCancelArmer, formatTranscriptMarkdown } from './session-engine.mjs';
@@ -11,11 +12,17 @@ import { copyPlainText, isConversationTurnActive, requiresTurboAck } from './ui-
 const TURBO_ACK_ERR = '请先勾选 TURBO / 未知权限高危确认框';
 const DISCONNECT_OR_RO_ERR = '连接已断开或没有写入权限';
 
+export function canActOnConversation(state, cid, capability, entry = null) {
+  return allowsConversationAction(capability, { cid }, entry,
+    state.conversations?.find?.(c => c?.id === cid), state.snapshots?.get?.(cid));
+}
+
 export function createConvoActionHandlers({
   state, getWsClient, canSteer, createIdempotencyKey, setActionNotice, syncComposerControls,
   renderDetailTimeline, fetchAndRenderSnapshot, refreshAllData, renderSidebar = null,
   onArchivedSelected = null, getActiveEngine = null, getCodexCtrl = null,
 }) {
+  const canWrite = (cid, capability = 'canSend', entry) => canSteer() && canActOnConversation(state, cid, capability, entry);
   const codexTarget = () => (getActiveEngine?.() === 'codex' ? getCodexCtrl?.() || null : null);
   const cancelArmer = createCancelArmer({
     getArmedId: () => state.cancelConfirmArmedCid,
@@ -44,7 +51,7 @@ export function createConvoActionHandlers({
     const targetCid = state.selectedId || '';
     return attachDraftFiles({
       files,
-      canWrite: canSteer(),
+      canWrite: canWrite(targetCid),
       getText: () => state.draftText,
       getMedia: () => state.draftMedia,
       setMedia: (next) => { state.draftMedia = next; },
@@ -66,7 +73,7 @@ export function createConvoActionHandlers({
     const codex = codexTarget();
     if (codex) return codex.selectModelOption(opt);
     const ws = getWsClient();
-    if (!ws || !canSteer() || state.modelSelectBusy || !opt) return;
+    if (!ws || !canWrite(state.selectedId) || state.modelSelectBusy || !opt) return;
     state.modelSelectBusy = true;
     state.modelPopoverOpen = false;
     state.actionError = state.actionNotice = '';
@@ -89,7 +96,7 @@ export function createConvoActionHandlers({
     const codex = codexTarget();
     if (codex) return codex.sendDraft();
     const ws = getWsClient();
-    if (!ws || !state.selectedId || !canSteer() || state.sendBusy) return;
+    if (!ws || !state.selectedId || !canWrite(state.selectedId) || state.sendBusy) return;
     if (!state.draftText.trim() && state.draftMedia.length === 0) return;
     const confirmed = checkTurboConfirmed();
     if (confirmed === null) return;
@@ -146,7 +153,7 @@ export function createConvoActionHandlers({
 
   async function handleApproveStep(w, decision, extra = null) {
     const ws = getWsClient();
-    if (!ws || !state.selectedId || !canSteer()) return;
+    if (!ws || !state.selectedId || !canWrite(state.selectedId, 'canApprove', w)) return;
     if (!(state.approvingByCid instanceof Map)) state.approvingByCid = new Map();
     const targetCid = state.selectedId;
     if (state.approvingByCid.has(targetCid)) return;
@@ -203,14 +210,14 @@ export function createConvoActionHandlers({
     const codex = codexTarget();
     if (codex) return codex.interruptTurn();
     const ws = getWsClient(), targetCid = state.selectedId;
-    if (!ws || !targetCid || !canSteer() || state.cancelBusy) return;
+    if (!ws || !targetCid || !canWrite(targetCid, 'canCancel') || state.cancelBusy) return;
     if (!cancelArmer.armOrConsume(targetCid)) return;
     return runSimpleCidOp('cancelBusy', targetCid, () => ws.cancelConversation(targetCid, { killBackgroundTasks: false }), '已发送停止指令');
   }
 
   async function handleResumeConvo(rs) {
     const ws = getWsClient(), targetCid = state.selectedId, expectedLastIdx = rs?.lastIdx;
-    if (!ws || !targetCid || !canSteer() || state.resumeBusy || !Number.isInteger(expectedLastIdx) || expectedLastIdx < 0) return;
+    if (!ws || !targetCid || !canWrite(targetCid, 'canSend', rs) || state.resumeBusy || !Number.isInteger(expectedLastIdx) || expectedLastIdx < 0) return;
     const confirmed = checkTurboConfirmed();
     if (confirmed === null) return;
     const mapKey = `${targetCid}:${expectedLastIdx}`;
@@ -239,7 +246,7 @@ export function createConvoActionHandlers({
     const codex = codexTarget();
     if (codex) return codex.compactThread();
     const ws = getWsClient(), targetCid = state.selectedId;
-    if (!ws || !targetCid || !canSteer() || state.compactBusy) return;
+    if (!ws || !targetCid || !canWrite(targetCid, 'canCompact') || state.compactBusy) return;
     state.contextPopoverOpen = false;
     return runSimpleCidOp('compactBusy', targetCid, () => ws.compactConversation(targetCid), '已触发上下文压缩 (/compact)');
   }
@@ -256,7 +263,7 @@ export function createConvoActionHandlers({
   async function handleCopyConvoTranscript(convo) {
     const codex = codexTarget();
     if (codex) return codex.copyTranscript(convo);
-    if (!convo?.id) return false;
+    if (!convo?.id || !canActOnConversation(state, convo.id, 'canWatch', convo)) return false;
     const ws = getWsClient();
     let snap = state.snapshots?.get?.(convo.id) || null;
     if ((!snap || !Array.isArray(snap.steps) || snap.steps.length === 0) && ws) {
@@ -273,7 +280,7 @@ export function createConvoActionHandlers({
     const codex = codexTarget();
     if (codex) return codex.annotateThread(targetCid, patch);
     const ws = getWsClient();
-    if (!ws || !targetCid || !canSteer() || !patch || typeof patch !== 'object') return false;
+    if (!ws || !targetCid || !canWrite(targetCid, 'canAnnotate') || !patch || typeof patch !== 'object') return false;
     state.actionError = '';
     try {
       await ws.annotateConversation(targetCid, patch, { idempotencyKey: createIdempotencyKey() });
@@ -309,7 +316,7 @@ export function createConvoActionHandlers({
     const ws = getWsClient();
     const cid = String(cascadeId || state.selectedId || '').trim();
     const messageId = requireId ? String(item?.id || '').trim() : '';
-    if (!ws || !cid || !canSteer() || (requireId && !messageId) || (ids && !ids.length)) {
+    if (!ws || !cid || !canWrite(cid) || (requireId && !messageId) || (ids && !ids.length)) {
       if (silentGuard) return;
       throw new Error(DISCONNECT_OR_RO_ERR);
     }
@@ -374,7 +381,7 @@ export function createConvoActionHandlers({
 
   async function handleProceedArtifact(cascadeId, artifact) {
     const ws = getWsClient(), targetCid = String(cascadeId || state.selectedId || '').trim(), uri = String(artifact?.uri || '').trim();
-    if (!ws || !targetCid || !uri || !canSteer() || state.proceedingArtifactUri) return;
+    if (!ws || !targetCid || !uri || !canWrite(targetCid) || state.proceedingArtifactUri) return;
     const confirmed = checkTurboConfirmed();
     if (confirmed === null) return;
     state.proceedingArtifactUri = uri;
@@ -428,7 +435,7 @@ export function createConvoActionSheetController({
   }
   function open(convoOrCid) {
     const cid = typeof convoOrCid === 'string' ? convoOrCid : convoOrCid?.id || '';
-    if (!cid) return;
+    if (!cid || (getActiveEngine?.() !== 'codex' && !canActOnConversation(state, cid, 'canJump', convoOrCid))) return;
     sheet.open = true; sheet.cid = cid; resetModes(); onEnterModal?.(); render();
   }
   async function runSheetAction(fn) {
@@ -449,7 +456,7 @@ export function createConvoActionSheetController({
     renderConvoActionSheet(refs.convoActionModal, {
       open: sheet.open, convo, engine,
       projects: isCx ? (typeof getCodexProjects === 'function' ? getCodexProjects() : state.codex?.projects) || [] : [],
-      canWrite: canSteer(),
+      canWrite: canSteer() && (isCx || canActOnConversation(state, sheet.cid, 'canAnnotate', convo)),
       online: isCx ? Boolean(typeof isCodexOnline === 'function' ? isCodexOnline() : state.wsStatus === 'connected') : Boolean(state.hostAttached && state.wsStatus === 'connected'),
       busy: sheet.busy, confirmArchive: sheet.confirmArchive, confirmDelete: sheet.confirmDelete,
       isUnread: isCx && convo ? Boolean(typeof isConvoUnread === 'function' ? isConvoUnread(convo) : convo.unread) : false,

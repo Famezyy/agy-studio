@@ -1,3 +1,4 @@
+import { isRemoteConversationRef } from '../shared/protocol.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -145,7 +146,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
       const seen = new Set();
       let changed = false;
       for (const it of result.items) {
-        if (!it?.id) continue;
+        if (!it?.id || isRemoteConversationRef(it.cid || it.id) || isRemoteConversationRef(it.remoteRef)) continue;
         const token = blocking.has(it.kind) ? it.meta?.waitingStepHash || it.id.split(':').at(-1) : it.id;
         const key = agyKey(it.cid || '', token);
         seen.add(key);
@@ -160,7 +161,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
   }
   function agyConversations(conversations) {
     if (!Array.isArray(conversations)) return;
-    const valid = conversations.filter((c) => c?.id && Array.isArray(c.waitingSteps));
+    const valid = conversations.filter((c) => c?.id && !isRemoteConversationRef(c.id) && Array.isArray(c.waitingSteps));
     if (!valid.length) return;
     record('agy', () => {
       let changed = false;
@@ -187,6 +188,7 @@ export function createInboxHistory({ remoteDir, now = Date.now, onChanged, audit
     });
   }
   function agyAnswer(params) {
+    if (isRemoteConversationRef(params?.cascadeId)) return;
     record('agy', () => {
       const key = agyKey(params.cascadeId, params.waitingStepHash);
       const old = db.prepare('SELECT * FROM history WHERE key=?').get(key);
