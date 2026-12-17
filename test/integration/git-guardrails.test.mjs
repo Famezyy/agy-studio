@@ -1174,94 +1174,45 @@ test('studio/smoke-live evaluates doctor + CDP invariants across OSes and format
   assert.equal(resolveSmokeContext('win32'), 'smoke/win32');
 
   const sha = '1234567890abcdef1234567890abcdef12345678';
-  const okDarwin = evaluateLiveSmokeResult({
-    platform: 'darwin',
-    targetSha: sha,
-    doctorReport: {
-      ok: true,
-      cdpStatus: 'ready',
-      daemonAlignedWithDeploy: true,
-      deployedFrom: { sha, dirty: false },
-    },
-    cdpResult: {
-      ok: true,
-      value: { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 0, winTopBarCssPx: 0 },
-    },
+  const doctorReport = {
+    ok: true, cdpStatus: 'ready', daemonAlignedWithDeploy: true, deployedFrom: { sha, dirty: false },
+  };
+  const value = { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 0, winTopBarCssPx: 0 };
+  const evaluate = (opts = {}) => evaluateLiveSmokeResult({
+    platform: 'darwin', targetSha: sha, doctorReport, cdpResult: { ok: true, value }, ...opts,
   });
+  const okDarwin = evaluate();
   assert.equal(okDarwin.ok, true);
-  assert.equal(okDarwin.failures.length, 0);
+  assert.deepEqual(okDarwin.failures, []);
   assert.ok(okDarwin.description.length <= 140);
 
-  // Win32 top bar CSS var mismatch must fail smoke
-  const badWinTopBar = evaluateLiveSmokeResult({
-    platform: 'win32',
-    targetSha: sha,
-    doctorReport: {
-      ok: true,
-      cdpStatus: 'ready',
-      daemonAlignedWithDeploy: true,
-      deployedFrom: { sha, dirty: false },
-    },
-    cdpResult: {
-      ok: true,
-      value: { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 30, winTopBarCssPx: 0 },
-    },
+  const win = (detectedTopBarPx, winTopBarCssPx) => evaluate({
+    platform: 'win32', cdpResult: { ok: true, value: { ...value, detectedTopBarPx, winTopBarCssPx } },
   });
-  assert.equal(badWinTopBar.ok, false);
-  assert.ok(badWinTopBar.failures.some((f) => f.includes('win_top_bar_mismatch')));
+  const missingBar = win(0, 0);
+  assert.equal(missingBar.ok, false);
+  assert.equal(missingBar.checks.winTopBarDetected, false);
+  assert.equal(missingBar.checks.winTopBarAligned, false);
+  assert.deepEqual(missingBar.failures, ['win_top_bar_not_detected']);
+  assert.deepEqual(win(30, 0).failures, ['win_top_bar_mismatch(css=0px,detected=30px)']);
+  assert.equal(win(30, 30).ok, true);
+  const disconnected = evaluate({ platform: 'win32', cdpResult: { ok: false, error: 'offline' } });
+  assert.deepEqual(disconnected.failures, ['cdp_probe_failed(offline)']);
 
-  // Deployed SHA mismatch fails unless allowShaMismatch=true
-  const shaMismatch = evaluateLiveSmokeResult({
-    platform: 'darwin',
-    targetSha: sha,
-    doctorReport: {
-      ok: true,
-      cdpStatus: 'ready',
-      daemonAlignedWithDeploy: true,
-      deployedFrom: { sha: 'fedcba0987654321fedcba0987654321fedcba09', dirty: false },
-    },
-    cdpResult: {
-      ok: true,
-      value: { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 0, winTopBarCssPx: 0 },
-    },
+  const unknownDaemon = evaluate({ doctorReport: { ...doctorReport, daemonAlignedWithDeploy: undefined } });
+  assert.equal(unknownDaemon.ok, false);
+  assert.deepEqual(unknownDaemon.failures, ['daemon_split_brain']);
+
+  const shaMismatch = evaluate({
+    doctorReport: { ...doctorReport, deployedFrom: { sha: 'fedcba0987654321fedcba0987654321fedcba09', dirty: false } },
   });
   assert.equal(shaMismatch.ok, false);
-  assert.ok(shaMismatch.failures.some((f) => f.includes('deployed_sha_mismatch')));
-
-  // Missing deploy-meta SHA fails closed unless allowShaMismatch=true
-  const shaMissing = evaluateLiveSmokeResult({
-    platform: 'darwin',
-    targetSha: sha,
-    doctorReport: {
-      ok: true,
-      cdpStatus: 'ready',
-      daemonAlignedWithDeploy: true,
-      deployedFrom: null,
-    },
-    cdpResult: {
-      ok: true,
-      value: { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 0, winTopBarCssPx: 0 },
-    },
-  });
+  assert.ok(shaMismatch.failures.some(f => f.includes('deployed_sha_mismatch')));
+  const missingDeploy = { doctorReport: { ...doctorReport, deployedFrom: null } };
+  const shaMissing = evaluate(missingDeploy);
   assert.equal(shaMissing.ok, false);
   assert.ok(shaMissing.failures.includes('deployed_sha_missing'));
-
-  const shaMissingAllowed = evaluateLiveSmokeResult({
-    platform: 'darwin',
-    targetSha: sha,
-    allowShaMismatch: true,
-    doctorReport: {
-      ok: true,
-      cdpStatus: 'ready',
-      daemonAlignedWithDeploy: true,
-      deployedFrom: null,
-    },
-    cdpResult: {
-      ok: true,
-      value: { observerCount: 1, isUsingKernel: true, ownHasCount: 0, detectedTopBarPx: 0, winTopBarCssPx: 0 },
-    },
-  });
-  assert.equal(shaMissingAllowed.ok, true);
+  assert.equal(evaluate({ ...missingDeploy, allowShaMismatch: true }).ok, true);
 
   // postGitHubCommitStatus truncates description <= 140 chars
   let capturedArgs = null;

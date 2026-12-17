@@ -72,6 +72,13 @@ export function resolveSmokeContext(platform = process.platform) {
   return `smoke/${platform}`;
 }
 
+function smokeDescription(platform, failures) {
+  const text = failures.length
+    ? `AGY Studio live smoke failed on ${platform}: ${failures.join(', ')}`
+    : `AGY Studio live smoke passed on ${platform} (doctor ok, observer=1, kernel=true, :has=0)`;
+  return text.length > 140 ? `${text.slice(0, 137)}...` : text;
+}
+
 export function evaluateLiveSmokeResult({
   doctorReport = null, cdpResult = null, pluginPulses = null, platform = process.platform, targetSha = '',
   allowShaMismatch = false,
@@ -86,14 +93,15 @@ export function evaluateLiveSmokeResult({
   const val = cdpResult?.ok && cdpResult.value && typeof cdpResult.value === 'object' ? cdpResult.value : null;
   const detectedTopBarPx = Number(val?.detectedTopBarPx || 0);
   const winTopBarCssPx = Number(val?.winTopBarCssPx || 0);
-  const winTopBarAligned = platform !== 'win32' || detectedTopBarPx <= 0 || winTopBarCssPx === detectedTopBarPx;
   const pluginPulsesHealthy = pluginPulses === null || pluginPulses === undefined ? true : Boolean(pluginPulses.ok);
 
   const checks = {
     doctorOk: Boolean(doctorReport?.ok), cdpReady: doctorReport?.cdpStatus === 'ready',
-    daemonAligned: doctorReport?.daemonAlignedWithDeploy !== false, deployMatchesSha,
+    daemonAligned: doctorReport?.daemonAlignedWithDeploy === true, deployMatchesSha,
     cdpConnected: Boolean(cdpResult?.ok), observerCount: val?.observerCount === 1,
-    isUsingKernel: val?.isUsingKernel === true, ownHasCount: val?.ownHasCount === 0, winTopBarAligned,
+    isUsingKernel: val?.isUsingKernel === true, ownHasCount: val?.ownHasCount === 0,
+    winTopBarDetected: platform !== 'win32' || detectedTopBarPx > 0,
+    winTopBarAligned: platform !== 'win32' || (detectedTopBarPx > 0 && winTopBarCssPx === detectedTopBarPx),
     pluginPulsesHealthy,
   };
 
@@ -115,7 +123,8 @@ export function evaluateLiveSmokeResult({
     if (!checks.observerCount) failures.push(`observer_count_${String(val?.observerCount)}`);
     if (!checks.isUsingKernel) failures.push(`using_kernel_${String(val?.isUsingKernel)}`);
     if (!checks.ownHasCount) failures.push(`own_has_count_${String(val?.ownHasCount)}`);
-    if (!checks.winTopBarAligned) {
+    if (!checks.winTopBarDetected) failures.push('win_top_bar_not_detected');
+    else if (!checks.winTopBarAligned) {
       failures.push(`win_top_bar_mismatch(css=${winTopBarCssPx}px,detected=${detectedTopBarPx}px)`);
     }
   }
@@ -125,13 +134,7 @@ export function evaluateLiveSmokeResult({
     else if (!checks.pluginPulsesHealthy) failures.push('plugin_pulses_unhealthy');
   }
 
-  const ok = failures.length === 0;
-  const rawDesc = ok
-    ? `AGY Studio live smoke passed on ${platform} (doctor ok, observer=1, kernel=true, :has=0)`
-    : `AGY Studio live smoke failed on ${platform}: ${failures.join(', ')}`;
-  const description = rawDesc.length > 140 ? `${rawDesc.slice(0, 137)}...` : rawDesc;
-
-  return { ok, checks, failures, description };
+  return { ok: failures.length === 0, checks, failures, description: smokeDescription(platform, failures) };
 }
 
 export function postGitHubCommitStatus({ slug, sha, context, state, description, execFile = execFileSync } = {}) {
@@ -163,7 +166,7 @@ function readGitOutput(cwd, args, execFile) {
 export async function runLiveSmoke({
   cwd = REPO_ROOT, platform = process.platform, sha = '', remote = 'origin', noReport = false,
   dryRun = false, reportFailure = false, allowShaMismatch = false, skipPulse = false, pulseSkewHours = 24,
-  requireFreshSinceDeploy = false, timeoutMs = 5000, doctorFn = runDoctor,
+  requireFreshSinceDeploy = false, requireReport = false, timeoutMs = 5000, doctorFn = runDoctor,
   evaluateCdpFn = evaluateOnAntigravityPage, inspectPluginPulsesFn = inspectPluginPulses, pluginsDir,
   pluginDataDir, execFile = execFileSync,
 } = {}) {
@@ -204,7 +207,14 @@ export async function runLiveSmoke({
       reportError = String(err?.stderr || err?.message || err || 'gh api failed').trim();
       evaluated.failures.push(`github_status_report_failed(${reportError})`);
       evaluated.ok = false;
+      evaluated.description = smokeDescription(platform, evaluated.failures);
     }
+  }
+  if (!noReport && !dryRun && requireReport && !reported &&
+      !evaluated.failures.some(f => f.startsWith('github_status_report_failed('))) {
+    evaluated.failures.push('github_status_not_reported');
+    evaluated.ok = false;
+    evaluated.description = smokeDescription(platform, evaluated.failures);
   }
 
   return {
@@ -223,7 +233,7 @@ export async function runLiveSmoke({
 
 export function parseArgs(argv) {
   const opts = {
-    sha: '', remote: 'origin', noReport: false, dryRun: false, reportFailure: false,
+    sha: '', remote: 'origin', noReport: false, dryRun: false, reportFailure: false, requireReport: false,
     allowShaMismatch: false, skipPulse: false, pulseSkewHours: 24, requireFreshSinceDeploy: false,
     timeoutMs: 5000,
   };
@@ -232,6 +242,7 @@ export function parseArgs(argv) {
     if (a === '--no-report') opts.noReport = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--report-failure') opts.reportFailure = true;
+    else if (a === '--require-report') opts.requireReport = true;
     else if (a === '--allow-sha-mismatch') opts.allowShaMismatch = true;
     else if (a === '--skip-pulse') opts.skipPulse = true;
     else if (a === '--require-fresh-since-deploy') opts.requireFreshSinceDeploy = true;

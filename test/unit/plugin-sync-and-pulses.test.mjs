@@ -111,6 +111,63 @@ test('smoke-live exports plugin pulse defaults and CLI flag parser', () => {
   checkFields(parsedDefault, { skipPulse: false, pulseSkewHours: 24, requireFreshSinceDeploy: false });
   const parsedCustom = parseArgs(['--skip-pulse', '--pulse-skew-hours', '48', '--require-fresh-since-deploy']);
   checkFields(parsedCustom, { skipPulse: true, pulseSkewHours: 48, requireFreshSinceDeploy: true });
+  assert.equal(parsedDefault.requireReport, false);
+  checkFields(parseArgs(['--report-failure', '--require-report']), { reportFailure: true, requireReport: true });
+});
+
+test('runLiveSmoke requires a GitHub status unless dry-run or no-report is explicit', async () => {
+  const { doctorReport, cdpResult } = makeHealthyDoctorAndCdp();
+  const opts = {
+    sha: SAMPLE_SHA, platform: 'darwin', requireReport: true, skipPulse: true,
+    doctorFn: () => doctorReport, evaluateCdpFn: () => cdpResult, execFile: () => '/local/repo',
+  };
+  const result = await runLiveSmoke(opts);
+  assert.equal(result.repoSlug, null);
+  assert.equal(result.ok, false);
+  assert.equal(result.reported, false);
+  assert.deepEqual(result.failures, ['github_status_not_reported']);
+  assert.match(result.description, /github_status_not_reported/);
+  assert.ok(result.description.length <= 140);
+  assert.equal((await runLiveSmoke({ ...opts, dryRun: true })).ok, true);
+  assert.equal((await runLiveSmoke({ ...opts, noReport: true })).ok, true);
+
+  const denied = await runLiveSmoke({
+    ...opts, execFile: cmd => {
+      if (cmd === 'git') return 'git@github.com:Acme/agy-studio.git';
+      throw new Error('denied');
+    },
+  });
+  assert.equal(denied.ok, false);
+  assert.deepEqual(denied.failures, ['github_status_report_failed(denied)']);
+  assert.match(denied.description, /github_status_report_failed/);
+});
+
+test('runLiveSmoke reportFailure posts state=failure on missing Windows top bar and success on alignment', async () => {
+  const { doctorReport, cdpResult } = makeHealthyDoctorAndCdp();
+  const posts = [];
+  const opts = {
+    platform: 'win32', sha: SAMPLE_SHA, requireReport: true, reportFailure: true,
+    doctorFn: () => doctorReport, evaluateCdpFn: () => cdpResult, inspectPluginPulsesFn: () => ({ ok: true }),
+    execFile(cmd, args) {
+      if (cmd === 'git') return 'https://github.com/Acme/agy-studio.git';
+      posts.push({ cmd, args });
+      return '{}';
+    },
+  };
+  const report = await runLiveSmoke(opts);
+  assert.equal(report.ok, false);
+  assert.equal(report.reported, true);
+  assert.deepEqual(report.failures, ['win_top_bar_not_detected']);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].cmd, 'gh');
+  assert.ok(posts[0].args.includes('state=failure'));
+  assert.ok(posts[0].args.includes('context=smoke/win32'));
+  Object.assign(cdpResult.value, { detectedTopBarPx: 30, winTopBarCssPx: 30 });
+  const success = await runLiveSmoke(opts);
+  assert.equal(success.ok, true);
+  assert.equal(success.reported, true);
+  assert.ok(posts[1].args.includes('state=success'));
+  assert.ok(posts[1].args.includes('context=smoke/win32'));
 });
 
 test('inspectPluginPulses Case 1: both maga-opus-gate & maga-anchors fresh -> ok: true', () => {
