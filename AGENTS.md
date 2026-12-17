@@ -28,4 +28,4 @@ Zero-invasive **macOS & Windows 10/11** suite + Remote Control companion for **G
 ```bash
 npm run build && npm run test:invariants && npm test && npm run test:smoke
 ```
-Add `[Unreleased]` in `CHANGELOG.md`. Verify UI/CSS/host PRs live (`npm run probe:host`, Chrome E2E, or screenshot). Never claim Windows live verification without real Windows runs. See `CONTRIBUTING.md`.
+Add `[Unreleased]` in `CHANGELOG.md`. Use Conventional Commits (with a brief bullet body for multi-file changes), consolidate unpushed fixups and merge bubbles into linear logical commits (`--ff-only`/`--squash`) before `git push origin main` or release tags, and never rewrite already-pushed `origin/main` history. Verify UI/CSS/host PRs live (`npm run probe:host`, Chrome E2E, or screenshot). Never claim Windows live verification without real Windows runs. See `CONTRIBUTING.md`.

@@ -23,10 +23,15 @@ node "$WT" list --repo "$(pwd)"
 # Create an isolated worktree (supports feat/<slug> or custom branch names)
 node "$WT" new feat/my-task --repo "$(pwd)"
 
-# After merging cleanly via `git merge --no-ff <branch>`, remove clean worktree + merged branch
+# After squashing/rebasing into clean Conventional Commits and landing via `git merge --ff-only <branch>` (or `--squash`), remove clean worktree + merged branch
 node "$WT" clean feat/my-task --repo "$(pwd)" --delete-branch
 # If clean is refused only because THIS session was just active there, re-run with --force-active
 ```
+
+## Commit Hygiene & Pre-Push Consolidation
+- **Conventional Commits**: Format headers as `<type>(<scope>): <imperative summary>` (`<= 72` chars) and add a brief 2–5 bullet body explaining what changed and why for multi-file or behavioral changes.
+- **Linear Landing**: Rebase/squash follow-up fixups, review tweaks, and CI adjustments into their parent logical commit and land linearly via `git merge --ff-only` (or `git merge --squash`). Reserve `--no-ff` strictly for external contributor PRs whose authorship must be preserved.
+- **Pre-Push & Pre-Release Gate**: Before `git push origin main` or tagging a release, inspect `git log --oneline origin/main..HEAD`, consolidate any unpushed fixups or repeated merge bubbles, and verify tree identity (`git diff <old-sha> HEAD`) — never rewrite commits already pushed to remote.
 
 ## Notes & Boundaries
 - **Dependency handling**: When a repo contains `node_modules`, creating a worktree symlinks `node_modules` and writes `/node_modules` into untracked repo metadata (`.git/info/exclude`); Python/Rust/Go/LaTeX repos are left completely untouched.

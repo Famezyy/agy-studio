@@ -35,10 +35,20 @@ Read [`AGENTS.md`](./AGENTS.md) for the full layered architecture, host redlines
 
 ---
 
+## Commit Hygiene & History
+
+Keep `main` readable so `git log` immediately communicates what changed and why:
+
+- **Conventional Commits**: Use `<type>(<scope>): <imperative summary>` (`<= 72` chars; `feat|fix|refactor|perf|docs|test|chore|ci|build`). For multi-file or behavioral changes, add a concise 2–5 bullet body explaining what changed and why in audience-facing prose (no `wip`/`fixup` noise or internal PR/sprint labels).
+- **One Logical Change per Commit**: Squash follow-up fixups, review tweaks, and CI/budget adjustments into their parent logical commit before landing; avoid repetitive `--no-ff` merge bubbles.
+- **Pre-Push & Pre-Release Consolidation**: Before pushing `origin/main` or tagging a release, review `git log --oneline origin/main..HEAD` so unpushed history is linear and self-explanatory. Never rewrite commits already pushed to `origin/main`.
+
+---
+
 ## Maintainer Workflow
 
 Maintainers running the live local daemon from the primary `main` checkout follow a stricter local workflow:
 
-- **Isolated Worktrees**: Create sibling worktrees (`npm run wt:new -- <type>/<slug>`) and keep the primary checkout permanently on clean `main`. Merge maintainer branches with `git merge --no-ff`.
+- **Isolated Worktrees**: Create sibling worktrees (`npm run wt:new -- <type>/<slug>`) and keep the primary checkout permanently on clean `main`. Rebase/squash each maintainer branch into 1–2 clean Conventional Commits and land linearly with `git merge --ff-only` (or `git merge --squash`); reserve `--no-ff` strictly for external contributor PRs whose commit authorship must be preserved for GitHub auto-merge detection.
 - **Live Deploy & Smoke**: After merging to clean `main`, run `npm run deploy`, restart the local daemon if `core/daemon/` or `core/shared/` changed, and run `npm run doctor && npm run smoke:live` (`smoke/darwin` / `smoke/win32`).
 - **Releases & Hotfixes**: Align `package.json` and `CHANGELOG.md`, push an explicit annotated tag `git push origin vX.Y.Z` (never `git push --tags`). If cherry-picking a hotfix onto a historical release branch (`release/vX.Y.x`), delete the remote hotfix branch before pushing the tag so `stranded-branches` stays green.
