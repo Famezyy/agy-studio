@@ -16,6 +16,8 @@ export const EXPLORE_FAST_STEPS = 3;
 export const EXPLORE_FAST_FILES = 8;
 export const EXPLORE_FAST_TOKEN_GROWTH = 40_000;
 export const CONTEXT_OFFLOAD_TOKENS = 200_000;
+export const GENERATED_OUTPUT_PATH_RE = /(?:^|\/)\.system_generated\/steps\/[^/]+\/output\.txt$/i;
+export const OUTPUT_DUMP_MIN_READS = 2;
 export const COOLDOWN_PLANNER_STEPS = 5;
 export const MAX_EMITS_PER_TURN = 3;
 export const MAX_EMITS_PER_EPOCH = 4;
@@ -63,6 +65,11 @@ function isNeutralCall(tc) {
   if (!n || NEUTRAL_TOOLS.has(n) || NEUTRAL_CODEX_RE.test(n)) return true;
   const act = unquoteArg(tc?.args?.Action ?? tc?.args?.action).toLowerCase();
   return (n === 'manage_task' && (act === 'status' || act === 'list')) || (n === 'manage_subagents' && act === 'list');
+}
+
+function extractRawNormalizedPath(tc) {
+  const a = tc?.args;
+  return unquoteArg(a?.Path ?? a?.TargetFile ?? a?.path ?? a?.AbsolutePath ?? '').replace(/\\/g, '/');
 }
 
 function extractExplicitPath(tc, cwd, rootCache) {
@@ -212,6 +219,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     lastTurnKey: prev.lastTurnKey || '',
     lastSeenTurnKey: turnKey,
     lastPhaseKey: prevLastPhaseKey,
+    lastEscalationPhaseKey: prev.lastEscalationPhaseKey || '',
     lastSeenPhaseKey: phaseKey,
     lastEmitStep: Number.isInteger(prev.lastEmitStep) ? prev.lastEmitStep : -1,
     lastCtxEpoch: prev.lastCtxEpoch || '',
@@ -225,6 +233,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   const trackingChanged =
     trackedState.lastSeenTurnKey !== (prev.lastSeenTurnKey || '') ||
     trackedState.lastPhaseKey !== (prev.lastPhaseKey || '') ||
+    trackedState.lastEscalationPhaseKey !== (prev.lastEscalationPhaseKey || '') ||
     trackedState.lastSeenPhaseKey !== (prev.lastSeenPhaseKey || '') ||
     trackedState.lastSeenEpochKey !== (prev.lastSeenEpochKey || '') ||
     trackedState.epochKey !== (prev.epochKey || '') ||
@@ -239,7 +248,10 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
 
   const activeChild = pendingChildren > 0 && (plannerIndices.length - 1 - lastSubagentPlannerPos) < ACTIVE_CHILD_STALE_TURNS;
   if (swarmBusy || runningAsync || activeChild) return null;
-  if (st.lastPhaseKey === phaseKey || turnEmits >= MAX_EMITS_PER_TURN || epochEmits >= MAX_EMITS_PER_EPOCH) return null;
+  if (turnEmits >= MAX_EMITS_PER_TURN || epochEmits >= MAX_EMITS_PER_EPOCH) return null;
+  const ordinaryBlocked = st.lastPhaseKey === phaseKey;
+  const escalationBlocked = st.lastEscalationPhaseKey === phaseKey;
+  if (ordinaryBlocked && escalationBlocked) return null;
   if (Number.isInteger(st.lastEmitStep) && st.lastEmitStep >= 0) {
     const subsequentPlanners = plannerIndices.filter((idx, pos) => rowStep(rows[idx], pos) > st.lastEmitStep).length;
     if (subsequentPlanners < COOLDOWN_PLANNER_STEPS) return null;
@@ -262,21 +274,24 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   };
 
   let exploreSteps = 0, exploreCalls = 0, exploreBroken = false;
+  let outputReadCallsSinceEmit = 0;
+  const lastEmitStepForDump = ordinaryBlocked && Number.isInteger(st.lastEmitStep) ? st.lastEmitStep : -1;
   let streakLatestTok = 0, streakEarliestTok = 0;
   let hasPhaseEdit = false;
   const exploreFiles = new Set();
   const phasePlannerRows = [];
 
-  for (let i = rows.length - 1; i > phaseBoundaryRow; i -= 1) {
+  for (let plannerPos = plannerIndices.length - 1; plannerPos >= 0; plannerPos -= 1) {
+    const i = plannerIndices[plannerPos];
+    if (i <= phaseBoundaryRow) break;
     const r = rows[i];
-    if (r.type !== 'PLANNER_RESPONSE') continue;
     const tcs = rowTools(r);
     if (tcs.some((tc) => isDelegationCall(tc) || ['enter_plan_mode', 'exit_plan_mode'].includes(unwrapToolName(tc)))) break;
     phasePlannerRows.push(r);
     if (!tcs.length || tcs.every(isNeutralCall)) continue;
 
     let hasEdit = false, hasExplore = false, hasOther = false, hasParentOp = false;
-    let rowExploreCalls = 0;
+    let rowExploreCalls = 0, rowOutputDumpCalls = 0;
     const rowExplorePaths = [];
     for (const tc of tcs) {
       if (isNeutralCall(tc)) continue;
@@ -294,6 +309,9 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
         } else {
           hasExplore = true;
           rowExploreCalls += 1;
+          if ((n === 'read_file' || n === 'view_file') && GENERATED_OUTPUT_PATH_RE.test(extractRawNormalizedPath(tc))) {
+            rowOutputDumpCalls += 1;
+          }
           const p = extractExplicitPath(tc, cwd, rootCache);
           if (p) rowExplorePaths.push(p);
         }
@@ -307,6 +325,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     } else if (!exploreBroken && hasExplore) {
       exploreSteps += 1;
       exploreCalls += rowExploreCalls;
+      if (rowStep(r, plannerPos) > lastEmitStepForDump) outputReadCallsSinceEmit += rowOutputDumpCalls;
       for (const p of rowExplorePaths) exploreFiles.add(p);
       const tok = promptTokens(r);
       if (tok > 0) {
@@ -317,7 +336,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   }
 
   let kind = '', message = '';
-  if (st.lastCtxEpoch !== epochKey && phasePlannerRows.length >= 7) {
+  if (!escalationBlocked && st.lastCtxEpoch !== epochKey && phasePlannerRows.length >= 7) {
     const latestTok = promptTokens(lastRow);
     const recentPhase10 = phasePlannerRows.slice(0, 10);
     const isDelegatableInlineRow = (row) => rowTools(row).some((tc) => {
@@ -330,10 +349,14 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       kind = 'context-offload';
       const ctxK = Math.round(latestTok / 1000);
       const advice = codexUsedThisTurn || !hasPhaseEdit
-        ? 'Offload read-only lookups to `scout` via `invoke_subagent`.' + (codexUsedThisTurn ? ' Keep Codex as single writer.' : '')
-        : 'Offload further lookups to `scout`, repetitive build/test loops to `runner`, or disjoint edits to `worker` via `invoke_subagent`.';
+        ? 'Split remaining independent lookups across 2–6 parallel `flash` `scout` slices via `invoke_subagent`.' + (codexUsedThisTurn ? ' Keep Codex as single writer.' : '')
+        : 'Split remaining independent lookups across 2–6 parallel `flash` `scout` slices, repetitive loops to `runner`, or disjoint edits to `worker` slices via `invoke_subagent`.';
       message = `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). ${advice}`;
     }
+  }
+  if (!message && !escalationBlocked && outputReadCallsSinceEmit >= OUTPUT_DUMP_MIN_READS) {
+    kind = 'output-offload';
+    message = `[MAGA Fleet · Output Dump] ${outputReadCallsSinceEmit} inline reads of generated step output. Split remaining independent questions into 2–6 parallel \`flash\` \`scout\` slices via \`invoke_subagent\` (or 1 if inseparable). Return file:line findings only and keep live probes in the parent.`;
   }
   const streakTokenGrowth = streakLatestTok > streakEarliestTok && streakEarliestTok > 0
     ? streakLatestTok - streakEarliestTok
@@ -341,20 +364,21 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
   const exploreHit =
     (exploreSteps >= EXPLORE_MIN_STEPS && (exploreFiles.size >= EXPLORE_MIN_FILES || exploreCalls >= EXPLORE_MIN_CALLS)) ||
     (exploreSteps >= EXPLORE_FAST_STEPS && (exploreFiles.size >= EXPLORE_FAST_FILES || streakTokenGrowth >= EXPLORE_FAST_TOKEN_GROWTH));
-  if (!message && exploreHit) {
+  if (!message && !ordinaryBlocked && exploreHit) {
     kind = 'exploration';
     const scopeParts = [];
     if (exploreFiles.size > 0) scopeParts.push(`${exploreFiles.size} ${exploreFiles.size === 1 ? 'file' : 'files'}`);
     if (exploreCalls >= EXPLORE_MIN_CALLS) scopeParts.push(`${exploreCalls} read/search calls`);
     if (streakTokenGrowth >= EXPLORE_FAST_TOKEN_GROWTH) scopeParts.push(`+${Math.round(streakTokenGrowth / 1000)}k tokens`);
     const scopeDetail = scopeParts.length ? ` (${scopeParts.join(', ')})` : '';
-    message = `[MAGA Fleet · Exploration] ${exploreSteps} consecutive read/command steps${scopeDetail} without delegation. Offload multi-file, log/transcript, or command-heavy tracing to 1–2 targeted \`flash\` \`scout\` subagents via \`invoke_subagent\`.`;
+    message = `[MAGA Fleet · Exploration] ${exploreSteps} consecutive read/command steps${scopeDetail} without delegation. Split remaining independent questions into 2–6 parallel \`flash\` \`scout\` slices via \`invoke_subagent\` (or 1 if inseparable); return file:line findings only and keep live probes in the parent.`;
   }
   if (!message) return null;
   conv.fleetNudge = {
     ...trackedState,
     lastTurnKey: turnKey,
     lastPhaseKey: phaseKey,
+    lastEscalationPhaseKey: (kind === 'context-offload' || kind === 'output-offload') ? phaseKey : (st.lastEscalationPhaseKey || ''),
     lastEmitStep: curStep,
     lastCtxEpoch: kind === 'context-offload' ? epochKey : (st.lastCtxEpoch || ''),
     turnEmits: turnEmits + 1,

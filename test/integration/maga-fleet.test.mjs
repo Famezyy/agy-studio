@@ -150,10 +150,18 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   match(rulesText, /workspace:"share"/);
   for (const text of [delegateSkill, rulesText]) {
     match(text, /Step-0.*Gemini 4 Neon \(High\).*clear fixes.*Orchestrator.*only for unconverged architecture/i);
-    match(text, /topology.*1-4.*one-way.*invoke_subagent.*>=3.*shared-board/i);
+    match(text, /topology.*one-way.*invoke_subagent.*>=3.*shared-board/i);
     match(text, /gemini-4-neon-low/);
     match(text, /review-carbon.*strictly for Codex-authored.*review.*never.*routine audits/i);
   }
+  match(rulesText, /Parallel Fan-Out.*soft cap 8/i);
+  doesNotMatch(rulesText, /Single-Agent First|max 5/i);
+  const scoutDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'scout.md'), 'utf8');
+  const workerDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'worker.md'), 'utf8');
+  match(scoutDesc, /2–6 independent flash scouts/i);
+  match(workerDesc, /2–6 small disjoint slices/i);
+  match(delegateSkill, /Soft total concurrency cap.*8/i);
+  doesNotMatch(delegateSkill, /at most `5` active subagents/i);
   const gateHooks = readJson(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'));
   const preMatcher = String(gateHooks?.['maga-opus-gate']?.PreToolUse?.[0]?.matcher || '');
   const preMatcherTools = new Set(preMatcher.split('|'));
@@ -399,7 +407,7 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     const delegatedRes = buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.');
     match(delegatedRes?.plan || '', /Execution license:/); doesNotMatch(delegatedRes?.plan || '', /Offload hint:|counts as execution/);
     const multi = 'Update a.js, b.js and c.js';
-    const header = 'Execution owner: High\nParallel: none | invoke_subagent (1-4) | swarm (>=3 shared-board)\nVerify: exact host/test command or live observation';
+    const header = 'Execution owner: High\nParallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)\nVerify: exact host/test command or live observation';
     const full = buildPlanDelegationOverwrite(multi).plan;
     ok(full.includes(header));
     doesNotMatch(full, /Lane:/);

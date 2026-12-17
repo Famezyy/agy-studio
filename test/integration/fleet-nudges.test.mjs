@@ -84,6 +84,7 @@ test('exploration supports 4/5, 4/8-calls, 3/8-files, 3/+40k-tokens, preserves s
   ok(fastRes);
   equal(fastRes.kind, 'exploration');
   match(fastRes.injectSteps[0].systemMessage.systemMessage, /3 consecutive read\/command steps \(8 files, 8 read\/search calls\)/);
+  match(fastRes.injectSteps[0].systemMessage.systemMessage, /2–6 parallel `flash` `scout` slices/);
 
   // 3 steps reading chunks of ONE huge log file: +35k stays silent, +40k fires!
   const logBurnSmall = [
@@ -142,6 +143,102 @@ test('exploration supports 4/5, 4/8-calls, 3/8-files, 3/+40k-tokens, preserves s
     planner(6, [{ name: 'read_file', args: { Path: '/repo/new/c.mjs' } }], { input_tokens: 82_000 }),
   ];
   equal(evaluateFleetNudge(mkConv(), separatedByEdit, { cwd }), null);
+});
+
+const readFile = (Path) => ({ name: 'read_file', args: { Path } });
+const dumpRead = (id) => readFile(`/external/.system_generated/steps/${id}/output.txt`);
+const userStart = { type: 'USER_INPUT', step_index: 0 };
+
+test('same-phase exploration escalates once at 200k after cooldown and suppresses ordinary repeats', () => {
+  const conv = mkConv();
+  const rows = [userStart];
+  const addRead = (tokens) => rows.push(planner(rows.length, [readFile(`src/${rows.length}.mjs`)], { input_tokens: tokens }));
+  for (let i = 0; i < 5; i++) addRead(100_000);
+  equal(evaluateFleetNudge(conv, rows)?.kind, 'exploration');
+  equal(conv.fleetNudge.lastPhaseKey, 'u:0');
+  equal(conv.fleetNudge.lastEscalationPhaseKey, '');
+  for (let i = 1; i < COOLDOWN_PLANNER_STEPS; i++) addRead(200_000);
+  equal(evaluateFleetNudge(conv, rows), null);
+  addRead(199_999);
+  equal(evaluateFleetNudge(conv, rows), null);
+  addRead(200_000);
+  const result = evaluateFleetNudge(conv, rows);
+  equal(result?.kind, 'context-offload');
+  match(result.injectSteps[0].systemMessage.systemMessage, /2–6 parallel `flash` `scout` slices/);
+  equal(conv.fleetNudge.lastEscalationPhaseKey, 'u:0');
+  equal(conv.fleetNudge.lastCtxEpoch, 'start');
+  for (let i = 0; i < COOLDOWN_PLANNER_STEPS; i++) {
+    rows.push(planner(rows.length, [dumpRead(i)], { input_tokens: 210_000 }));
+    equal(evaluateFleetNudge(conv, rows), null);
+  }
+  equal(conv.fleetNudge.totalEmits, 2);
+});
+
+test('output-offload counts repeated or distinct generated reads below 200k and blocks further escalation', () => {
+  const conv = mkConv();
+  const rows = [userStart, planner(1, [dumpRead(1)])];
+  equal(evaluateFleetNudge(conv, rows, { cwd: '/repo' }), null);
+  rows.push(planner(2, [dumpRead(1)]));
+  const result = evaluateFleetNudge(conv, rows, { cwd: '/repo' });
+  equal(result?.kind, 'output-offload');
+  match(result.injectSteps[0].systemMessage.systemMessage, /Output Dump\] 2 inline reads.*2–6 parallel `flash` `scout` slices/);
+  equal(conv.fleetNudge.lastEscalationPhaseKey, 'u:0');
+  equal(conv.fleetNudge.lastCtxEpoch, '');
+  for (let i = 3; i <= 7; i++) rows.push(planner(i, [dumpRead(i)], { input_tokens: 200_000 }));
+  equal(evaluateFleetNudge(conv, rows), null);
+  equal(conv.fleetNudge.turnEmits, 1);
+  // With no prior nudge all three triggers qualify, and context wins.
+  equal(evaluateFleetNudge(mkConv(), rows)?.kind, 'context-offload');
+
+  const pair = [
+    { name: 'view_file', args: { TargetFile: JSON.stringify('C:\\temp\\.system_generated\\steps\\a\\OUTPUT.TXT') } },
+    { name: 'read_file', args: { AbsolutePath: '.system_generated/steps/b/output.txt' } },
+  ];
+  equal(evaluateFleetNudge(mkConv(), [userStart, planner(1, pair)])?.kind, 'output-offload');
+});
+
+test('output-offload excludes lookalikes, broken streaks and receipt grace reads', () => {
+  const first = planner(1, [dumpRead(1)]);
+  const unrelated = planner(2, [
+    readFile('src/output.txt'), readFile('.system_generated/steps/a/output.txt.bak'),
+    { ...dumpRead(2), name: 'grep_search' },
+  ]);
+  equal(evaluateFleetNudge(mkConv(), [userStart, first, unrelated]), null);
+  for (const name of ['edit_file', 'enter_plan_mode', 'exit_plan_mode']) {
+    const boundary = planner(2, [{ name, args: { Path: 'src/a.mjs' } }]);
+    equal(evaluateFleetNudge(mkConv(), [userStart, first, boundary, planner(3, [dumpRead(2)])]), null);
+  }
+  const receipt = { type: 'SYSTEM_MESSAGE', step_index: 2, content: '[Message] sender=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee done' };
+  const rows = [userStart, first, receipt, ...[3, 4, 5, 6].map(i => planner(i, [dumpRead(i)]))];
+  equal(evaluateFleetNudge(mkConv(), rows), null);
+  rows.push(planner(7, [dumpRead(7)]));
+  equal(evaluateFleetNudge(mkConv(), rows)?.kind, 'output-offload');
+});
+
+test('same-phase output-offload requires two new reads after exploration with or without step indices', () => {
+  for (const indexed of [true, false]) {
+    const conv = mkConv();
+    const rows = [userStart];
+    const add = (tool) => {
+      rows.push({ type: 'GENERIC' });
+      rows.push(planner(indexed ? rows.length : undefined, [tool]));
+    };
+    for (let i = 0; i < 4; i++) add(readFile(`src/${i}.mjs`));
+    add(dumpRead('old'));
+    equal(evaluateFleetNudge(conv, rows)?.kind, 'exploration');
+    equal(conv.fleetNudge.lastEmitStep, indexed ? 10 : 4);
+    for (let i = 1; i < COOLDOWN_PLANNER_STEPS; i++) add(readFile('src/a.mjs'));
+    add(dumpRead('new'));
+    equal(evaluateFleetNudge(conv, rows), null);
+    add({ name: 'view_file', args: { path: '.system_generated/steps/next/output.txt' } });
+    const result = evaluateFleetNudge(conv, rows);
+    equal(result?.kind, 'output-offload');
+    match(result.injectSteps[0].systemMessage.systemMessage, /2 inline reads/);
+    equal(conv.fleetNudge.lastEscalationPhaseKey, 'u:0');
+    for (let i = 0; i < COOLDOWN_PLANNER_STEPS; i++) add(dumpRead(i));
+    equal(evaluateFleetNudge(conv, rows), null);
+    equal(conv.fleetNudge.epochEmits, 2);
+  }
 });
 
 test('scout receipt excludes three full grace turns from exploration but keeps them for context-offload', () => {
@@ -302,31 +399,35 @@ test('rolling 512 KiB tails & real disk reload preserve phase/turn/epoch state a
     fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
 
     const opts = { stateDir, pluginDataDir, proposalsDir, prefsFile, quotaStateFile: quotaFile, fleetEnabled: true };
-    const out = await evaluateHookEventAsync(
-      { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath },
-      opts
-    );
+    const event = { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath };
+    const out = await evaluateHookEventAsync(event, opts);
     ok(Array.isArray(out.injectSteps) && out.injectSteps.length === 1);
     match(out.injectSteps[0].systemMessage.systemMessage, /\[MAGA Fleet · Exploration\]/);
 
-    // Reload from disk in same phase -> persisted lastPhaseKey dedupes.
-    const out2 = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath },
-      opts
-    );
-    deepEqual(out2, {});
+    deepEqual(evaluateHookEvent(event, opts), {});
+
+    // Reload after a full cooldown with fresh dumps and unused turn/epoch budget.
+    const appendDumps = (start) => {
+      for (let i = start; i < start + COOLDOWN_PLANNER_STEPS; i++) rows.push(planner(i, [dumpRead(i)]));
+      fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    };
+    appendDumps(8);
+    const escalation = evaluateHookEvent(event, opts);
+    match(escalation.injectSteps[0].systemMessage.systemMessage, /\[MAGA Fleet · Output Dump\]/);
+    const saved = JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${event.conversationId}.json`), 'utf8'));
+    equal(saved.fleetNudge.lastEscalationPhaseKey, 'u:1');
+    equal(saved.fleetNudge.turnEmits, 2);
+    appendDumps(13);
+    deepEqual(await evaluateHookEventAsync(event, opts), {});
 
     // A fresh phase can emit again after grace and five distinct reads.
-    rows.push(planner(10, [{ name: 'invoke_subagent', args: { TypeName: 'scout' } }]));
-    rows.push({ step_index: 11, type: 'SYSTEM_MESSAGE', content: '[Message] sender=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee done' });
+    rows.push(planner(20, [{ name: 'invoke_subagent', args: { TypeName: 'scout' } }]));
+    rows.push({ step_index: 21, type: 'SYSTEM_MESSAGE', content: '[Message] sender=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee done' });
     for (let i = 0; i < 8; i++) {
-      rows.push(planner(12 + i, [{ name: 'read_file', args: { Path: `/repo/a/${i}.mjs` } }]));
+      rows.push(planner(22 + i, [{ name: 'read_file', args: { Path: `/repo/a/${i}.mjs` } }]));
     }
     fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
-    const out3 = evaluateHookEvent(
-      { hookEventName: 'PreInvocation', conversationId: 'conv_fleet_nudge_1', cwd: '/repo', transcriptPath },
-      opts
-    );
+    const out3 = evaluateHookEvent(event, opts);
     ok(Array.isArray(out3.injectSteps) && out3.injectSteps.length === 1);
     match(out3.injectSteps[0].systemMessage.systemMessage, /\[MAGA Fleet · Exploration\]/);
 

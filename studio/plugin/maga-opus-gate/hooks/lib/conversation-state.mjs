@@ -27,7 +27,7 @@ function defaultConvState() {
     },
     childWakeups: {},
     fleetNudge: {
-      lastTurnKey: '', lastSeenTurnKey: '', lastPhaseKey: '', lastSeenPhaseKey: '',
+      lastTurnKey: '', lastSeenTurnKey: '', lastPhaseKey: '', lastEscalationPhaseKey: '', lastSeenPhaseKey: '',
       lastEmitStep: -1, lastCtxEpoch: '', epochKey: '', lastSeenEpochKey: '',
       turnEmits: 0, epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
     },
@@ -59,6 +59,7 @@ export function loadConvState(pluginDataDir, cid) {
     lastTurnKey: typeof fn.lastTurnKey === 'string' ? fn.lastTurnKey : '',
     lastSeenTurnKey: typeof fn.lastSeenTurnKey === 'string' ? fn.lastSeenTurnKey : '',
     lastPhaseKey: typeof fn.lastPhaseKey === 'string' ? fn.lastPhaseKey : '',
+    lastEscalationPhaseKey: typeof fn.lastEscalationPhaseKey === 'string' ? fn.lastEscalationPhaseKey : '',
     lastSeenPhaseKey: typeof fn.lastSeenPhaseKey === 'string' ? fn.lastSeenPhaseKey : '',
     lastEmitStep: Number.isInteger(fn.lastEmitStep) && fn.lastEmitStep >= 0 ? fn.lastEmitStep : -1,
     lastCtxEpoch: typeof fn.lastCtxEpoch === 'string' ? fn.lastCtxEpoch : '',

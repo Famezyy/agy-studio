@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Use PROACTIVELY for parallel implementation of independent modules, tests, or batch configs with disjoint owned files in repo-permitted paths (feature worktree for protected repos; active workspace for observe repos).
+description: Parallel implementation army with disjoint Owned files. After plan approval on a Neon executor, decompose independent UI, glue, test, or config work into 2–6 small disjoint slices and launch them in ONE parallel invoke_subagent turn (low blast radius, fast rollback) rather than serializing in parent or 1 broad worker. Keep bounded non-UI logic on codex_exec.
 tools:
   - read_file
   - edit_file

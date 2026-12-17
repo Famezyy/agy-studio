@@ -5,7 +5,7 @@ description: Seamless parallel & clean-context subagent playbook (scout, runner,
 
 # MAGA Seamless Subagent Delegation (`maga-delegate`)
 
-Choose by communication topology. For `1-4` independent one-way lanes returning to the coordinator, use `invoke_subagent`. Open `swarm` for `>=3` lanes needing shared-board cross-pollination or architecture synthesis, for `opus-gate` checkpoints, or on explicit user `/swarm`. Pin `model: "gemini-4-neon-high"` by default or `model: "gemini-4-neon-low"` for lightweight read-only research waves. Avoid `workspace: "share"` on repos with gitignored `.env`, datasets, checkpoints, or local venvs.
+Choose by communication topology: route independent one-way parallel fan-out returning to the coordinator through `invoke_subagent` (normally `2–6` parallel slices, soft cap `8`; independent lane count alone never switches topology). Open `swarm` for `>=3` lanes needing shared-board cross-pollination or architecture synthesis, for `opus-gate` checkpoints, or on explicit user `/swarm`. Pin `model: "gemini-4-neon-high"` by default or `model: "gemini-4-neon-low"` for lightweight read-only research waves. Avoid `workspace: "share"` on repos with gitignored `.env`, datasets, checkpoints, or local venvs.
 
 Follow the review rules. Keep a single warm `review-carbon` (`model: "gemini-4-carbon-high"`) strictly for Codex-authored code review. Reuse it for follow-ups. Never use Carbon for routine audits or checks.
 
@@ -13,9 +13,9 @@ Follow the review rules. Keep a single warm `review-carbon` (`model: "gemini-4-c
 
 | Role | Model | Max Concurrent | Purpose |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, `search_web` external docs/references, and mechanical post-run provenance facts (git status/diff, `run_id` excerpts, unverified AC gaps — **never** `PASS`/`✅`/`APPROVE` verdicts). |
+| `scout` | `flash` | `6–8` (`2–6` typical) | Read-only Turn-1 parallel recon (paths, styles, callers, history, logs, `search_web` docs, RO SSH) and mechanical provenance facts — one question per scout, **never** `PASS`/`✅`/`APPROVE` verdicts. |
 | `runner` | `inherit` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
-| `worker` | `inherit` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
+| `worker` | `inherit` | `2–6` parallel | Disjoint parallel implementation of UI, glue, tests, or configs with small blast radius and non-overlapping `Owned files`. |
 
 > **Routing & Model Inheritance**: Custom agent YAML `model:` is authoritative (`scout` stays on `flash`; `runner` and `worker` inherit the active parent/executor model). Do **not** rely on `invoke_subagent(Model)` to override a custom agent's declared `model:`. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy `inherit` workers under Opus main sessions, and use `codex_review` for cross-family backend audits when `maga-codex` is enabled.
 
@@ -25,16 +25,13 @@ Follow the review rules. Keep a single warm `review-carbon` (`model: "gemini-4-c
 - **Execution Phase**: `worker` and `runner` inherit the active Executor tier (e.g. `Gemini 4 Neon (High)`) cleanly with no nested plan-mode wrapper.
 - **Quality & Final Sign-Off**: Rely on `runner` for real test/environment evidence, `scout` for mechanical read-only provenance facts (never verdicts), cross-family review (`codex_review` / `review-opus`) for code/architecture quality, and optional **Orchestrator Planner Review** (the Planner explicitly writes a hand-back checkpoint in high-stakes plans so the warm-cached Planner verifies results and replies directly).
 
-**Hard total concurrency ceiling**: at most `5` active subagents per turn (`max_depth = 1`). Never `fork` or dump full chat history; write a self-contained scoped brief.
+**Soft total concurrency cap**: `8` active subagents across turns (`max_depth = 1`; queue excess slices in a follow-up wave when capacity is reached). Never `fork` or dump full chat history; write a self-contained scoped brief.
 
 ## 2. Clean-Context Offload & Plan-Time Delegation
 
-1. **Single-Agent Immediate Offload First**: Do not wait for multi-agent fan-out or failures when a single clean-context lane fits upfront:
-   - Unknown paths, `>=5`-file surveys, broad logs, or doc searches -> `1 scout` (`flash`) immediately.
-   - Predictable build/test/env/SSH loops or verbose output -> `1 runner` (`inherit`) proactively before failure.
-   - Bounded, test-backed non-UI logic/refactor/eval -> `codex_exec` (when `codexExecEnabled`), or `1 worker` for an independently owned UI/glue slice after plan sign-off.
-2. **Multi-Agent Parallel Fan-Out**: When a task spans `>= 2` independent clusters (each `>= 3` files or `>= 10m` independent work), fan out `2–4` parallel `scout`/`worker`s on Turn 1 rather than serial `[1, 1]` dispatches; keep small coupled edits local.
-3. **Plan-Time Delegation** — At `exit_plan_mode`, declare `Execution owner: High` (or `High | Codex` when `codexExecEnabled` is active), `Parallel: none | invoke_subagent (1-4) | swarm (>=3 shared-board)`, and `Verify: exact host/test command or live observation`. Name each delegated role, target paths, and pass criteria in the steps; mentioning `scout` or `runner` never replaces assigning `Execution owner`.
+1. **Independence-Based Fan-Out First (Turn 1)**: Before the first exploratory read, split unknowns into independent questions and dispatch `2–6` orthogonal `flash` `scout`s in ONE parallel `invoke_subagent` turn (one question/boundary/stop-condition per scout — never serialize multiple independent angles into `1` mega-scout). Run any single bounded live localhost probe in the parent concurrently with static `scout`s. Use `1` child only when the remaining work is genuinely one inseparable investigation.
+2. **Certainty Fast-Path & Execution Fan-Out**: Work inline only when the answer is already known or the exact `1–2` target files, change, and verification are deterministic upfront (no unresolved callers, history, logs, or multi-cause bugs; reclassify immediately if an unknown appears). After plan approval on a Neon executor, split disjoint UI/glue/test/config edits into `2–6` parallel `worker` slices in ONE turn (low blast radius, easy rollback), offload predictable test/env/SSH loops to `runner` before failure, and route bounded non-UI logic to `codex_exec` (single writer per worktree).
+3. **Plan-Time Delegation** — At `exit_plan_mode`, declare `Execution owner: High` (or `High | Codex` when `codexExecEnabled` is active), `Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)`, and `Verify: exact host/test command or live observation`. Name each delegated role, target paths, and pass criteria in the steps; mentioning `scout` or `runner` never replaces assigning `Execution owner`.
    - **Plan-Time Owner Lane Split**: Separate owner from parallelism. A single Codex writer is a valid `Single` lane (`Lane: Single (High | Codex) | Dual(--base)`); use `Dual(--base)` when `>= 3` files split across genuinely independent Codex backend and Gemini UI/glue tracks (keep `<3`-file glue, UI/CSS, and `AGENTS.md` on Gemini).
 4. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (stuck-loop guard: **6 stuck iterations / 25 min** without forward stage progress; multi-stage probes continue while producing new evidence) and return only the green command, harness diff, and **Learned Env Facts**.
    - **Re-dispatch cap**: If `runner` fails `BLOCKED`, parent may adjust the brief using its `Learned Env Facts` and re-dispatch **at most once** before deciding inline or escalating to the user.

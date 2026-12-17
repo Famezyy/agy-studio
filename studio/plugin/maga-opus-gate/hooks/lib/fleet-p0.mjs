@@ -91,7 +91,7 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
     if (!hasFleetOffload) {
       const fields = [
         ['Execution owner', ownerOptions],
-        ['Parallel', 'none | invoke_subagent (1-4) | swarm (>=3 shared-board)'],
+        ['Parallel', 'none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)'],
         ['Verify', 'exact host/test command or live observation'],
       ];
       for (const [label, value] of fields) {
@@ -99,7 +99,7 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
           suffix += `\n${label}: ${value}`;
         }
       }
-      suffix += '\n`invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
+      suffix += '\n`invoke_subagent` for parallel `scout` recon (`2-6` orthogonal slices), disjoint `worker` slices, or `runner` loops counts as execution.';
       if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
       if (!hasWriteOwner && hint) {
         suffix += hint;

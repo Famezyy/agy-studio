@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Dispatch FIRST (before multi-chunk log reads or >=3 exploratory lookups) for unknown-location/multi-file (>=5 files) codebase exploration, past transcript or large-log mining, multi-source/CI failure triage, mechanical read-only evidence/provenance collection, and external docs via search_web. Strictly read-only; returns <=150-word file:line receipts without verdicts.
+description: Coordinator/Planner default parallel recon army (fast, cheap flash). On Turn 1 before exploratory reads, batch 2–6 independent flash scouts via invoke_subagent (one question each: paths, styles/config, callers/tests, git history, logs/transcripts, or search_web docs)—never bundle multiple orthogonal angles into 1 serial scout. Keep only trivial Q&A or a known 1–2-file deterministic lookup inline; run any live localhost probe in parent concurrently. Strictly read-only; returns <=150-word file:line receipts without verdicts.
 tools:
   - read_file
   - run_command
