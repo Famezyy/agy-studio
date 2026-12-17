@@ -710,3 +710,170 @@ test('Path rules deduplicate identically across linked worktrees and reset clean
     env.cleanup();
   }
 });
+
+test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors past over-budget items, and truncate lone huge anchor', async () => {
+  const env = makeTempEnv(), cid = '8e33d44e-5566-4778-99aa-bbccddeeff01';
+  const hookOpts = { antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile };
+  const svcOpts = { ...hookOpts, homeDir: join(env.root, 'home') };
+  try {
+    const sessionsDir = join(env.pluginDataDir, 'sessions');
+    ensureDir(sessionsDir);
+    const longVeto = 'VETO_BIG ' + 'A'.repeat(2150);
+    const shortQuant = 'QUANT_FIT_LOCK=32';
+    const shortDeadEnd = 'DEAD_END_FIT_SKIP_WS';
+    const shortVeto = 'VETO_FIT_NEVER_FORCE_PUSH';
+    fs.writeFileSync(
+      join(sessionsDir, `${cid}.md`),
+      [
+        '<!-- repo: abcdef123456 -->',
+        `- [dead_end] ${shortDeadEnd} <!-- id:anc:1 ts:1000 -->`,
+        `- [veto] ${longVeto} <!-- id:anc:2 ts:1001 -->`,
+        `- [quant] ${shortQuant} <!-- id:anc:3 ts:1002 -->`,
+        `- [veto] ${shortVeto} <!-- id:anc:4 ts:1003 -->`,
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    writeCheckpointTranscript(env.brainDir, cid, 1);
+
+    const pre = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    equal(pre.injectSteps?.length, 1);
+    const reanchorText = pre.injectSteps[0].systemMessage.systemMessage;
+    match(reanchorText, /VETO_FIT_NEVER_FORCE_PUSH/);
+    match(reanchorText, /QUANT_FIT_LOCK=32/);
+    match(reanchorText, /DEAD_END_FIT_SKIP_WS/);
+    ok(reanchorText.indexOf('VETO_FIT_NEVER_FORCE_PUSH') < reanchorText.indexOf('QUANT_FIT_LOCK=32'));
+    ok(reanchorText.indexOf('QUANT_FIT_LOCK=32') < reanchorText.indexOf('DEAD_END_FIT_SKIP_WS'));
+
+    const handoff = await createMilestoneHandoff({ cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
+    equal(handoff.ok, true);
+    match(handoff.handoffPrompt, /VETO_FIT_NEVER_FORCE_PUSH/);
+    match(handoff.handoffPrompt, /QUANT_FIT_LOCK=32/);
+    ok(handoff.handoffPrompt.indexOf('VETO_FIT_NEVER_FORCE_PUSH') < handoff.handoffPrompt.indexOf('QUANT_FIT_LOCK=32'));
+
+    // Lone oversized anchor truncates cleanly instead of emitting an empty header.
+    const cidLone = '8e33d44e-5566-4778-99aa-bbccddeeff02';
+    fs.writeFileSync(join(sessionsDir, `${cidLone}.md`), `<!-- repo: none -->\n- [veto] LONE_BIG_${'Z'.repeat(2600)} <!-- id:anc:9 ts:2000 -->\n`, 'utf8');
+    writeCheckpointTranscript(env.brainDir, cidLone, 1);
+    const preLone = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidLone, cwd: env.repoRoot }, hookOpts);
+    equal(preLone.injectSteps?.length, 1);
+    const loneMsg = preLone.injectSteps[0].systemMessage.systemMessage;
+    match(loneMsg, /- \[veto\] LONE_BIG_Z+…$/);
+    ok(loneMsg.length <= 2200);
+  } finally { env.cleanup(); }
+});
+
+test('Reanchor and readCompactionCount ignore incomplete checkpoints, detect unindexed checkpoints past 512 KiB, and retry after transient read errors', async () => {
+  const env = makeTempEnv(), cid = '9f44e55f-6677-4889-aabb-ccddeeff0011';
+  const hookOpts = { antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile };
+  const svcOpts = { ...hookOpts, homeDir: join(env.root, 'home') };
+  try {
+    const sessionsDir = join(env.pluginDataDir, 'sessions');
+    const logDir = join(env.brainDir, cid, '.system_generated', 'logs');
+    ensureDir(sessionsDir); ensureDir(logDir);
+    const anchorFile = join(sessionsDir, `${cid}.md`);
+    fs.writeFileSync(anchorFile, '<!-- repo: none -->\n- [veto] Keep strict checkpoint filtering. <!-- id:anc:10 ts:1000 -->\n', 'utf8');
+
+    const txPath = join(logDir, 'transcript_full.jsonl');
+    const cp1 = JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T01:00:00Z', content: 'Compaction #1' });
+    const cpPending = JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'RUNNING', created_at: '2026-12-16T01:05:00Z', content: 'Pending compaction' });
+    fs.writeFileSync(txPath, `${cp1}\n${cpPending}\n`, 'utf8');
+
+    equal(getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts).compactionCount, 1);
+    const handoff1 = await createMilestoneHandoff({ cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
+    match(handoff1.handoffPrompt, /Compaction #1/);
+    doesNotMatch(handoff1.handoffPrompt, /Pending compaction/);
+
+    // Transient unreadable anchor file must NOT advance checkpoint state so next invocation retries cleanly.
+    const cidRetry = '9f44e55f-6677-4889-aabb-ccddeeff0012';
+    const retryLogDir = join(env.brainDir, cidRetry, '.system_generated', 'logs');
+    ensureDir(retryLogDir);
+    writeCheckpointTranscript(env.brainDir, cidRetry, 1);
+    const dirAsFile = join(sessionsDir, `${cidRetry}.md`);
+    fs.mkdirSync(dirAsFile); // reading a directory throws EISDIR
+    const failedTry = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
+    equal(Boolean(failedTry.injectSteps?.length), false);
+    fs.rmdirSync(dirAsFile);
+    fs.writeFileSync(dirAsFile, '<!-- repo: none -->\n- [veto] Retry succeeded after transient read error. <!-- id:anc:11 ts:1000 -->\n', 'utf8');
+    const recoveredTry = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidRetry, cwd: env.repoRoot }, hookOpts);
+    equal(recoveredTry.injectSteps?.length, 1);
+    match(recoveredTry.injectSteps[0].systemMessage.systemMessage, /Retry succeeded after transient read error/);
+
+    // Compaction #1 re-anchors; then >512 KiB of padding pushes cp1 out of tail before unindexed cp2 arrives.
+    const pre1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    equal(pre1.injectSteps?.length, 1);
+    const padLine = JSON.stringify({ source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'P'.repeat(4000) });
+    const padding = Array.from({ length: 150 }, () => padLine).join('\n');
+    const cp2 = JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T02:00:00Z', content: 'Compaction #1' });
+    fs.appendFileSync(txPath, `${padding}\n${cp2}\n`, 'utf8');
+    const pre2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: env.repoRoot }, hookOpts);
+    equal(pre2.injectSteps?.length, 1);
+    match(pre2.injectSteps[0].systemMessage.systemMessage, /Keep strict checkpoint filtering/);
+
+    // Indexed checkpoint followed by a newer unindexed checkpoint in the same 512 KiB window must still advance once.
+    const cidMixed = '9f44e55f-6677-4889-aabb-ccddeeff0013';
+    const mixedLogDir = join(env.brainDir, cidMixed, '.system_generated', 'logs');
+    ensureDir(mixedLogDir);
+    fs.writeFileSync(join(sessionsDir, `${cidMixed}.md`), '<!-- repo: none -->\n- [veto] Mixed checkpoint anchor. <!-- id:anc:12 ts:1000 -->\n', 'utf8');
+    const mixedTx = join(mixedLogDir, 'transcript_full.jsonl');
+    fs.writeFileSync(mixedTx, `${JSON.stringify({ step_index: 42, source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T03:00:00Z', content: 'Indexed cp 42' })}\n`, 'utf8');
+    equal(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length, 1);
+    fs.appendFileSync(mixedTx, `${JSON.stringify({ source: 'SYSTEM', type: 'CHECKPOINT', step_type: 23, status: 'DONE', created_at: '2026-12-16T03:10:00Z', content: 'Unindexed cp after 42' })}\n`, 'utf8');
+    equal(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length, 1);
+    equal(Boolean(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidMixed, cwd: env.repoRoot }, hookOpts).injectSteps?.length), false);
+  } finally { env.cleanup(); }
+});
+
+test('createMilestoneHandoff skips trailing interim wait/tool stubs, captures Recent User Ask, and reads stateDir fallback anchors', async () => {
+  const env = makeTempEnv(), cid = 'af55f66a-7788-4990-bbcc-ddeeff001122';
+  const fallbackAnchorDir = join(env.stateDir, 'anchors-data', 'sessions');
+  const logDir = join(env.brainDir, cid, '.system_generated', 'logs');
+  const svcOpts = {
+    homeDir: join(env.root, 'home'), antigravityDir: env.antigravityDir, stateDir: env.stateDir,
+    pluginDataDir: join(env.root, 'empty-plugin-data'), brainDir: env.brainDir, prefsFile: env.prefsFile,
+  };
+  try {
+    ensureDir(fallbackAnchorDir); ensureDir(logDir);
+    fs.writeFileSync(join(fallbackAnchorDir, `${cid}.md`), '<!-- repo: none -->\n- [veto] Fallback anchor path must be read by daemon. <!-- id:anc:20 ts:1000 -->\n', 'utf8');
+    const rows = [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>Please finish the compaction anti-drift fix without pushing to main.</USER_REQUEST>' },
+      { step_index: 2, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE', content: '✅ 已完成核心锚点排序与续接过滤，剩余回归单测待收尾。\n\n- **已完成**：统一检查点状态过滤与锚点优先级。\n- **未完成**：尚未推送远端。' },
+      { step_index: 3, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command' }], content: '正在运行全量测试。' },
+      { step_index: 4, source: 'ASSISTANT', type: 'PLANNER_RESPONSE', status: 'DONE', content: '等待测试收尾。' },
+    ];
+    fs.writeFileSync(join(logDir, 'transcript_full.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+    const handoff = await createMilestoneHandoff({ cascadeId: cid, repoRoot: env.repoRoot, userInitiated: true, promptOnly: true }, svcOpts);
+    equal(handoff.ok, true);
+    match(handoff.handoffPrompt, /Fallback anchor path must be read by daemon/);
+    match(handoff.handoffPrompt, /Recent User Ask:\nPlease finish the compaction anti-drift fix without pushing to main\./);
+    match(handoff.handoffPrompt, /已完成核心锚点排序与续接过滤/);
+    doesNotMatch(handoff.handoffPrompt, /Recent Assistant Summary:\n等待测试收尾。/);
+
+    // Historical Opus planner outside the last 120 rows must NOT block a newer Neon launch even though handoff reads 240 rows.
+    const cidModel = 'af55f66a-7788-4990-bbcc-ddeeff001123';
+    const modelLogDir = join(env.brainDir, cidModel, '.system_generated', 'logs');
+    ensureDir(modelLogDir);
+    const modelRows = [
+      { step_index: 1, type: 'PLANNER_RESPONSE', model: 'claude-opus-5-5-high', content: 'Old opus plan.' },
+      ...Array.from({ length: 130 }, (_, idx) => ({ step_index: idx + 2, type: 'GENERIC', status: 'DONE', content: `step ${idx}` })),
+      { step_index: 140, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: 'Recent neon plan.' },
+    ];
+    fs.writeFileSync(join(modelLogDir, 'transcript_full.jsonl'), modelRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const createdModels = [];
+    const launched = await createMilestoneHandoff(
+      { cascadeId: cidModel, repoRoot: env.repoRoot, userInitiated: true, model: 'Orchestrator' },
+      {
+        ...svcOpts,
+        lsAddress: '127.0.0.1:43210',
+        csrfToken: 'fixture',
+        fetchImpl: async (_url, init) => {
+          createdModels.push(JSON.parse(init.body).model);
+          return { ok: true, json: async () => ({ conversation: { id: '7a11b22c-3344-4556-8778-99aabbccddee' } }) };
+        },
+      }
+    );
+    equal(launched.ok, true);
+    equal(launched.mode, 'created');
+    deepEqual(createdModels, ['gemini-4-neon-high']);
+  } finally { env.cleanup(); }
+});

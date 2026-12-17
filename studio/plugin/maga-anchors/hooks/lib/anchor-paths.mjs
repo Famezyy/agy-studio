@@ -1,7 +1,11 @@
 export {
+  ANCHOR_KIND_PRIORITY,
   CHARTER_ID_PREFIXES,
+  COMPLETED_CHECKPOINT_STATUSES,
   CONSENT_TTL_MS,
   CASE_INSENSITIVE_FS,
+  isCompletedCheckpointStep,
+  selectPrioritizedAnchors,
   sha1Short,
   redactSensitiveText,
   readJsonSafe,

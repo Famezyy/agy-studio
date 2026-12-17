@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  CASE_INSENSITIVE_FS, findGitRootsNoSpawn, getSafeCid, loadConvAnchorState, readJsonSafe,
-  redactSensitiveText, sha1Short, writeAtomicJson, writeAtomicText,
+  ANCHOR_KIND_PRIORITY, CASE_INSENSITIVE_FS, findGitRootsNoSpawn, getSafeCid, isCompletedCheckpointStep,
+  loadConvAnchorState, readJsonSafe, redactSensitiveText, selectPrioritizedAnchors, sha1Short,
+  writeAtomicJson, writeAtomicText,
 } from './anchor-paths.mjs';
 
-const priority = ['veto', 'quant', 'dead_end'];
+const priority = ANCHOR_KIND_PRIORITY;
 const sessionFile = (paths, cid) => path.join(paths.pluginDataDir, 'sessions', cid + '.md');
 export const singleLine = text => redactSensitiveText(text).replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 export const messageStep = systemMessage => ({ systemMessage: { systemMessage } });
@@ -45,7 +46,7 @@ export function transcriptStats(cid, payload, paths) {
   const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
   const file = [payload.transcriptPath, path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')]
     .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
-  const stats = { found: false, turns: 0, checkpoints: 0, latest: -1 };
+  const stats = { found: false, turns: 0, checkpoints: 0, latest: -1, latestHasIndex: false, latestOffset: -1, latestSig: '' };
   if (!file) return stats;
   let fd;
   try {
@@ -54,17 +55,28 @@ export function transcriptStats(cid, payload, paths) {
     fd = fs.openSync(file, 'r');
     const buffer = Buffer.alloc(Math.min(stat.size, 512 * 1024));
     const size = fs.readSync(fd, buffer, 0, buffer.length, stat.size - buffer.length);
+    const tailStart = stat.size - size;
+    let lineByteOffset = tailStart;
     for (const line of buffer.toString('utf8', 0, size).split('\n')) {
+      const currentOffset = lineByteOffset;
+      lineByteOffset += Buffer.byteLength(line, 'utf8') + 1;
       let row;
       try { row = JSON.parse(line); } catch { continue; }
       if (!row || typeof row !== 'object') continue;
       stats.found = true;
       if (row.type === 'USER_INPUT' && ['USER', 'USER_EXPLICIT'].includes(row.source) &&
           !/^\s*The following is a <SYSTEM_MESSAGE>/i.test(row.content)) stats.turns++;
-      if (row.step_type !== 23 && row.type !== 'CHECKPOINT') continue;
-      if (!['DONE', 'COMPLETED', 'COMPLETE', 'SUCCESS', 3].includes(row.status)) continue;
+      if (!isCompletedCheckpointStep(row)) continue;
       stats.checkpoints++;
-      stats.latest = Math.max(stats.latest, Number.isInteger(row.step_index) ? row.step_index : stats.checkpoints);
+      if (Number.isInteger(row.step_index)) {
+        stats.latest = Math.max(stats.latest, row.step_index);
+        stats.latestHasIndex = true;
+      } else {
+        stats.latestHasIndex = false;
+        if (stats.latest < 0) stats.latest = stats.checkpoints;
+      }
+      stats.latestOffset = currentOffset;
+      stats.latestSig = sha1Short(`${row.created_at || row.timestamp || ''}|${String(row.content || '').slice(0, 256)}`);
     }
   } catch { stats.found = false; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
@@ -105,24 +117,38 @@ function recurrence(file, markdown, anchors, state) {
 export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts = {}) {
   const result = { dirty: false, checkpointAdvanced: false };
   if (!getSafeCid(cid)) return result;
-  const { latest } = transcriptStats(cid, payload, paths);
-  if (latest >= 0 && Number(state.lastReanchoredCheckpointStep ?? -1) < latest) {
-    state.lastReanchoredCheckpointStep = latest;
+  const stats = transcriptStats(cid, payload, paths);
+  const prevStep = Number(state.lastReanchoredCheckpointStep ?? -1);
+  const prevOffset = Number(state.lastReanchoredCheckpointOffset ?? -1);
+  const prevSig = String(state.lastReanchoredCheckpointSig || '');
+  const advancedByStep = stats.latestHasIndex && stats.latest >= 0 && prevStep < stats.latest;
+  const advancedByFallback = !stats.latestHasIndex && stats.checkpoints > 0 &&
+    (stats.latestOffset > prevOffset || (stats.latestSig && stats.latestSig !== prevSig));
+  const hasNewCheckpoint = advancedByStep || advancedByFallback;
+
+  const file = sessionFile(paths, cid);
+  const fileExists = fs.existsSync(file);
+  let markdown = '';
+  if (fileExists) {
+    try { markdown = fs.readFileSync(file, 'utf8'); } catch { return result; }
+  }
+  if (hasNewCheckpoint) {
+    if (stats.latestHasIndex) {
+      state.lastReanchoredCheckpointStep = stats.latest;
+    }
+    state.lastReanchoredCheckpointOffset = stats.latestOffset;
+    state.lastReanchoredCheckpointSig = stats.latestSig;
     result.dirty = true;
     result.checkpointAdvanced = true;
   }
-  const file = sessionFile(paths, cid);
-  if (!fs.existsSync(file)) return result;
-  const markdown = fs.readFileSync(file, 'utf8'), anchors = parseAnchors(markdown);
-  if (result.dirty && anchors.length) {
-    let text = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
-    anchors.sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind));
-    for (const item of anchors.slice(0, 12)) {
-      const bullet = `\n- [${item.kind}] ${item.text}`;
-      if (text.length + bullet.length > 2200) break;
-      text += bullet;
+  if (!fileExists) return result;
+  const anchors = parseAnchors(markdown);
+  if (result.checkpointAdvanced && anchors.length) {
+    const header = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
+    const selected = selectPrioritizedAnchors(anchors, { maxItems: 12, maxChars: 2200, prefixLen: header.length });
+    if (selected.length) {
+      result.step = messageStep(header + selected.map((item) => `\n- [${item.kind}] ${item.text}`).join(''));
     }
-    result.step = messageStep(text);
   }
   const nudge = recurrence(file, markdown, anchors, state);
   if (nudge) {

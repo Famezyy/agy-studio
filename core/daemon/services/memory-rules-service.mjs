@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isCompletedCheckpointStep, selectPrioritizedAnchors } from '../../shared/anchor-paths.mjs';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
 import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
@@ -155,15 +156,25 @@ function readCompactionCount(cid, paths) {
     maxBytes: Infinity, fresh: true, lineFilter: (line) => line.includes('CHECKPOINT') || line.includes('23'),
   });
   if (snapshot) {
-    return snapshot.entries.filter((step) => step.type === 'CHECKPOINT' || Number(step.step_type) === 23).length;
+    return snapshot.entries.filter((step) => isCompletedCheckpointStep(step)).length;
   }
   const dbPath = path.join(paths.conversationsDir, `${cid}.db`);
   if (!fs.existsSync(dbPath)) return 0;
-  try { return withReadOnlyDb(dbPath, (db) => Number(db.prepare('SELECT COUNT(*) AS c FROM steps WHERE step_type = 23').get()?.c || 0), { timeoutMs: 40, walTolerant: true }); } catch { return 0; }
+  try {
+    return withReadOnlyDb(dbPath, (db) => {
+      try { return Number(db.prepare('SELECT COUNT(*) AS c FROM steps WHERE step_type = 23 AND status = 3').get()?.c || 0); }
+      catch { return Number(db.prepare('SELECT COUNT(*) AS c FROM steps WHERE step_type = 23').get()?.c || 0); }
+    }, { timeoutMs: 40, walTolerant: true });
+  } catch { return 0; }
 }
 function readSessionAnchors(cid, paths) {
   if (!cid) return [];
-  const filePath = [path.join(paths.pluginDataDir, 'sessions', `${cid}.md`), path.join(paths.pluginDataDir, ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`), path.join(paths.antigravityDir, 'plugin_data', ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`)].find((fp) => fs.existsSync(fp));
+  const filePath = [
+    path.join(paths.pluginDataDir, 'sessions', `${cid}.md`),
+    path.join(paths.pluginDataDir, ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`),
+    path.join(paths.antigravityDir, 'plugin_data', ANCHORS_PLUGIN_NAME, 'sessions', `${cid}.md`),
+    path.join(paths.stateDir, 'anchors-data', 'sessions', `${cid}.md`),
+  ].find((fp) => fs.existsSync(fp));
   if (!filePath) return [];
   try {
     const out = [];
@@ -173,8 +184,27 @@ function readSessionAnchors(cid, paths) {
       const k = m[1].toLowerCase(), text = sanitizeText(m[2], 320);
       if (text) out.push({ kind: k.includes('veto') ? 'veto' : k.includes('dead') ? 'dead_end' : 'quant', text });
     }
-    return out;
+    return selectPrioritizedAnchors(out, { maxItems: Math.max(out.length, 1), maxChars: Infinity });
   } catch { return []; }
+}
+
+const BRIEF_MARKER_RE = /(?:^[✅⚠️❌]|已完成|未完成|下一步|\bDone:|\bPending:|\bNext:|###\s*(?:凭据|Evidence))/m;
+const INTERIM_STUB_PREFIX_RE = /^(?:已|正在|等待|继续|收到|好的|马上|稍等|先|接下来|Working|Running|Waiting|Checking|Reading|Let me|I'll|I will|Now )/i;
+
+function isInterimAssistantStub(step, content) {
+  if (BRIEF_MARKER_RE.test(content)) return false;
+  if (Array.isArray(step?.tool_calls) && step.tool_calls.length > 0 && content.length < 180) return true;
+  if (content.length < 80 && INTERIM_STUB_PREFIX_RE.test(content)) return true;
+  return false;
+}
+
+function extractHandoffUserAsk(content) {
+  let text = String(content || '').trim();
+  const wrapped = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (wrapped) text = wrapped[1].trim();
+  text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim();
+  if (!text || /^\s*The following is a <SYSTEM_MESSAGE>/i.test(text) || /^\s*\/compact\b/i.test(text)) return '';
+  return text;
 }
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolvePaths(opts), nowMs = resolveNow(opts), cid = getSafeCid(payload.cascadeId || payload.cid);
@@ -213,22 +243,31 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const nonce = crypto.randomBytes(4).toString('hex');
 
   const txFile = preferredTranscript(cid, paths.brainDir);
-  let latestAssistant = '', latestCheckpoint = '';
-  const snapshot = txFile && readTranscriptSnapshot(txFile, { maxLines: 120 });
+  let latestSubstantiveAssistant = '', latestRawAssistant = '', latestCheckpoint = '', latestUserAsk = '';
+  const snapshot = txFile && readTranscriptSnapshot(txFile, { maxLines: 240 });
   const transcriptPath = snapshot ? txFile : transcriptPaths(cid, { brainDir: paths.brainDir })?.full;
   if (snapshot) {
     for (const step of snapshot.entries) {
       const c = typeof step?.content === 'string' ? step.content.trim() : '';
       if (!c) continue;
-      if (step.type === 'CHECKPOINT' || Number(step.step_type) === 23) latestCheckpoint = c;
-      else if (step.type === 'PLANNER_RESPONSE' || step.source === 'ASSISTANT' || step.type === 'MODEL_RESPONSE') latestAssistant = c;
+      if (isCompletedCheckpointStep(step)) {
+        latestCheckpoint = c;
+      } else if (step.type === 'USER_INPUT' && ['USER', 'USER_EXPLICIT'].includes(step.source)) {
+        const ask = extractHandoffUserAsk(c);
+        if (ask) latestUserAsk = ask;
+      } else if (step.type === 'PLANNER_RESPONSE' || step.source === 'ASSISTANT' || step.type === 'MODEL_RESPONSE') {
+        latestRawAssistant = c;
+        if (!isInterimAssistantStub(step, c)) latestSubstantiveAssistant = c;
+      }
     }
   }
-  const anchorLines = status.sessionAnchors.slice(0, 12).map((a) => `- [${a.kind}] ${a.text}`);
+  const latestAssistant = latestSubstantiveAssistant || latestRawAssistant;
+  const anchorLines = selectPrioritizedAnchors(status.sessionAnchors, { maxItems: 12, maxChars: 2200 }).map((a) => `- [${a.kind}] ${a.text}`);
   const refParts = [
     fromTitle ? `Prior Title: ${fromTitle}` : '', status.repoRoot ? `Workspace: ${status.repoRoot}` : '',
     `Compaction Generation: G=${status.compactionCount}`, anchorLines.length ? `Session Anchors:\n${anchorLines.join('\n')}` : '',
     latestCheckpoint ? `Latest Checkpoint:\n${sanitizeTailPreserving(latestCheckpoint, 2400)}` : '',
+    latestUserAsk ? `Recent User Ask:\n${sanitizeText(latestUserAsk, 400)}` : '',
     latestAssistant ? `Recent Assistant Summary:\n${sanitizeTailPreserving(latestAssistant, 2400)}` : '',
   ].filter(Boolean);
   const nextBlock = cleanNextStep
@@ -250,7 +289,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (payload.promptOnly === true || payload.preferRendererLaunch === true || !lsAddress || !csrfToken || !fetchFn || !LOOPBACK_LS_RE.test(lsAddress)) {
     return { ...baseOut, mode: 'prompt_ready' };
   }
-  const wireModel = resolveHandoffModel(String(payload.model || parentModelHint).trim(), snapshot?.entries);
+  const wireModel = resolveHandoffModel(String(payload.model || parentModelHint).trim(), snapshot?.entries?.slice(-120));
   if (/claude-opus/i.test(wireModel) || /\bopus\b/i.test(wireModel)) return { ok: false, error: 'disallowed_top_level_opus_model' };
   try {
     const headers = { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': csrfToken };

@@ -26,6 +26,47 @@ export const CHARTER_ID_PREFIXES = Object.freeze({
 });
 
 export const CONSENT_TTL_MS = 30 * 60 * 1000;
+export const ANCHOR_KIND_PRIORITY = Object.freeze(['veto', 'quant', 'dead_end']);
+export const COMPLETED_CHECKPOINT_STATUSES = Object.freeze(new Set(['DONE', 'COMPLETED', 'COMPLETE', 'SUCCESS', 3]));
+
+export function isCompletedCheckpointStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  if (step.type !== 'CHECKPOINT' && Number(step.step_type) !== 23) return false;
+  if (step.status === undefined || step.status === null) {
+    return typeof step.content === 'string' && step.content.trim().length > 0;
+  }
+  return COMPLETED_CHECKPOINT_STATUSES.has(step.status);
+}
+
+export function selectPrioritizedAnchors(anchors, { maxItems = 12, maxChars = 2200, prefixLen = 0 } = {}) {
+  const valid = (Array.isArray(anchors) ? anchors : []).filter(
+    (item) => item && typeof item.kind === 'string' && typeof item.text === 'string' && item.text.trim().length > 0
+  );
+  if (!valid.length || maxItems <= 0) return [];
+  const rankOf = (kind) => {
+    const idx = ANCHOR_KIND_PRIORITY.indexOf(kind);
+    return idx >= 0 ? idx : ANCHOR_KIND_PRIORITY.length;
+  };
+  const sorted = [...valid].sort((a, b) => rankOf(a.kind) - rankOf(b.kind));
+  const selected = [];
+  let used = Math.max(0, Number(prefixLen) || 0);
+  for (const item of sorted) {
+    if (selected.length >= maxItems) break;
+    const bulletLen = `\n- [${item.kind}] ${item.text}`.length;
+    if (used + bulletLen > maxChars) continue;
+    selected.push(item);
+    used += bulletLen;
+  }
+  if (selected.length === 0 && Number.isFinite(maxChars)) {
+    const first = sorted[0];
+    const headLen = `\n- [${first.kind}] `.length;
+    const avail = maxChars - Math.max(0, Number(prefixLen) || 0) - headLen;
+    if (avail >= 24) {
+      selected.push({ ...first, text: `${first.text.slice(0, avail - 1).trimEnd()}…` });
+    }
+  }
+  return selected;
+}
 
 export function sha1Short(text) {
   return hashShort(text || '', 16);
