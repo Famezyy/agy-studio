@@ -175,13 +175,24 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     const archiveParent = !copyOnly, parentModelHint = trimText(hCtx.activeModelLabel || hCtx.activeModelId), bridge = getBridge();
     handoffInFlight = true; emitChange();
 
-    const finishSuccess = (newCid, daemonRes, baseZh, baseEn, openNew) => {
+    const nonceWarning = (res) => res?.handoffNonceWriteFailed === true
+      ? L('，锚点继承写入失败', ', anchor inheritance write failed') : '';
+    const finishSuccess = async (newCid, daemonRes, baseZh, baseEn, openNew) => {
+      const cleanNewCid = trimText(newCid);
+      if (!cleanNewCid) return false;
       const nextTitle = trimText(daemonRes?.title || daemonRes?.fallbackTitle);
-      if (newCid && nextTitle) void renameConversationWithRetry(newCid, nextTitle);
-      if (openNew && newCid) bridge?.openConversationFromProject?.(newCid);
-      if (archiveParent) void bridge?.archiveConversation?.(cid, true);
+      if (nextTitle) void renameConversationWithRetry(cleanNewCid, nextTitle);
+      if (openNew) bridge?.openConversationFromProject?.(cleanNewCid);
+      let archiveNotice = '';
+      if (archiveParent) {
+        let archivedOk = daemonRes?.parentArchived === true;
+        if (!archivedOk && isCallable(bridge?.archiveConversation)) {
+          try { archivedOk = Boolean(await bridge.archiveConversation(cid, true)); } catch { archivedOk = false; }
+        }
+        archiveNotice = archivedOk ? L('（已归档原对话）', ' (parent archived)') : L('（原对话未归档）', ' (parent not archived)');
+      }
       onSuccessClose?.();
-      toast(`${L(baseZh, baseEn)}${archiveParent ? L('（已归档原对话）', ' (parent archived)') : ''} ✓`);
+      toast(L(baseZh, baseEn) + archiveNotice + nonceWarning(daemonRes));
       fetchStatus(cid, true);
       return true;
     };
@@ -195,20 +206,38 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
       if (disposed) return false;
       const promptText = daemonRes?.handoffPrompt || '';
       if (!daemonRes?.ok || !promptText) { toast(L(`生成交接摘要失败：${daemonRes?.error || 'unknown'}`, `Failed to build handoff brief: ${daemonRes?.error || 'unknown'}`)); return false; }
-      if (copyOnly) {
-        const copied = await copyTextToClipboard(promptText);
-        toast(copied ? L('已复制交接摘要到剪贴板 ✓', 'Copied handoff brief to clipboard ✓') : L('交接摘要已生成，但剪贴板写入受限。', 'Handoff brief built, but clipboard write failed.'));
-        return copied;
+      const createdCid = trimText(daemonRes.newConversationId);
+      if (!copyOnly && createdCid) {
+        await copyTextToClipboard(promptText);
+        return await finishSuccess(createdCid, daemonRes, '已在新对话继续', 'Continued in new chat', true);
       }
-      const createdCid = daemonRes.newConversationId || '';
-      if (createdCid) { await copyTextToClipboard(promptText); return finishSuccess(createdCid, daemonRes, '已在新对话继续', 'Continued in new chat', true); }
-      if (!isCallable(bridge?.launchMilestoneHandoffChat)) { await copyTextToClipboard(promptText); toast(L('桌面建窗不可用，已复制交接摘要到剪贴板 ✓', 'Desktop launcher unavailable; copied handoff brief ✓')); return false; }
-      const launchRes = await bridge.launchMilestoneHandoffChat({ projectId: hCtx.projectId || '', repoRoot: repoRoot || daemonRes.repoRoot || '', prompt: promptText, expectedFromCid: cid, modelHint: parentModelHint || daemonRes.parentModelHint || '', matchToken: daemonRes.handoffNonce || '' });
-      if (disposed) return false;
-      if (launchRes?.ok && launchRes?.status === 'created') return finishSuccess(launchRes.newConversationId, daemonRes, '已新建并切换到新对话', 'Switched to new chat', false);
-      await copyTextToClipboard(promptText);
-      toast(L(`自动新建未完成（${launchRes?.error || 'unknown'}），已复制交接摘要到剪贴板 ✓`, `Auto-launch fell back (${launchRes?.error || 'unknown'}); handoff brief copied ✓`));
-      return false;
+      let fallback = '';
+      if (!copyOnly && isCallable(bridge?.launchMilestoneHandoffChat)) {
+        let launchRes;
+        try {
+          launchRes = await bridge.launchMilestoneHandoffChat({
+            projectId: hCtx.projectId || '', repoRoot: repoRoot || daemonRes.repoRoot || '', prompt: promptText,
+            expectedFromCid: cid, modelHint: parentModelHint || daemonRes.parentModelHint || '', matchToken: daemonRes.handoffNonce || '',
+          });
+        } catch (err) {
+          launchRes = { error: err?.message || 'launch_failed' };
+        }
+        if (disposed) return false;
+        const created = launchRes?.ok && launchRes?.status === 'created';
+        const launchedCid = trimText(launchRes?.newConversationId);
+        if (created && launchedCid) {
+          return await finishSuccess(launchedCid, daemonRes, '已新建并切换到新对话', 'Switched to new chat', false);
+        }
+        const reason = created ? 'missing_conversation_id' : launchRes?.error || 'unknown';
+        fallback = L(`自动新建未完成（${reason}），`, `Auto-launch failed (${reason}). `);
+      } else if (!copyOnly) {
+        fallback = L('桌面建窗不可用，', 'Desktop launcher unavailable. ');
+      }
+      const copied = await copyTextToClipboard(promptText);
+      const copyNotice = copied === true ? L('已复制交接摘要到剪贴板 ✓', 'Copied handoff brief to clipboard ✓')
+        : L('剪贴板写入失败', 'Clipboard write failed');
+      toast(fallback + copyNotice + nonceWarning(daemonRes));
+      return copyOnly && copied === true;
     } catch (err) {
       toast(L(`新建对话失败：${String(err?.message || err)}`, `Handoff error: ${String(err?.message || err)}`));
       return false;

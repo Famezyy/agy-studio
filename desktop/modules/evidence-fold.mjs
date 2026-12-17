@@ -34,7 +34,7 @@ const EXCLUDE_ROOT_ANCESTOR_SEL = [
 const HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
 const BOLD_TAGS = new Set(['STRONG', 'B']);
 const VISUAL_MEDIA_SEL = 'code, pre, kbd, samp, img, svg, table, video, canvas, iframe';
-const EVIDENCE_HEADING_RE = /^(?:凭据|验证详情|Evidence|Proof|Provenance)\s*[:：]?$/i;
+const EVIDENCE_HEADING_RE = /^(?:凭据(?:与记忆存档)?|验证详情|Evidence|Proof|Provenance)\s*[:：]?$/i;
 
 function isVisibleBlock(el) {
   if (!el || el.nodeType !== 1 || el.tagName === 'HR') return false;
@@ -42,19 +42,30 @@ function isVisibleBlock(el) {
   return Boolean(el.querySelector && findOne(el, VISUAL_MEDIA_SEL));
 }
 
-function isEvidenceHeadingElement(el) {
-  if (!el || el.nodeType !== 1) return false;
-  const label = trimText(el.textContent || '');
-  if (!label || !EVIDENCE_HEADING_RE.test(label)) return false;
-  if (HEADING_TAGS.has(el.tagName)) return true;
-  if (el.tagName !== 'P') return false;
-  const elChildren = [];
-  for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
-    if (ch.nodeType === 1) { elChildren.push(ch); }
-    else if (ch.nodeType === 3 && trimText(ch.nodeValue || '').length > 0) { return false; }
+function evidenceKind(el) {
+  if (HEADING_TAGS.has(el.tagName)) {
+    return EVIDENCE_HEADING_RE.test(trimText(el.textContent)) ? 'standalone' : '';
   }
-  if (elChildren.length !== 1 || !BOLD_TAGS.has(elChildren[0].tagName)) return false;
-  return trimText(elChildren[0].textContent || '') === label;
+  if (el.tagName !== 'P') return '';
+  let bold = el.firstChild;
+  while (bold?.nodeType === 3 && !trimText(bold.nodeValue)) bold = bold.nextSibling;
+  if (!BOLD_TAGS.has(bold?.tagName)) return '';
+  const label = trimText(bold.textContent);
+  if (!EVIDENCE_HEADING_RE.test(label)) return '';
+
+  let next = bold.nextSibling;
+  while (next?.nodeType === 3 && !trimText(next.nodeValue)) next = next.nextSibling;
+  if (!next) return 'standalone';
+  if (!/[:：]$/.test(label)) {
+    if (next !== bold.nextSibling || next.nodeType !== 3 || !/^[:：]/.test(next.nodeValue)) return '';
+    if (trimText(next.nodeValue.slice(1))) return 'inline';
+    next = next.nextSibling;
+  }
+  for (; next; next = next.nextSibling) {
+    if (next.nodeType === 3 && trimText(next.nodeValue)) return 'inline';
+    if (next.nodeType === 1 && (isVisibleBlock(next) || next.matches(VISUAL_MEDIA_SEL + ', a'))) return 'inline';
+  }
+  return '';
 }
 
 function countEvidenceLines(contentEls) {
@@ -121,21 +132,28 @@ function findTrailingEvidenceSection(root, preResolved = null) {
   const children = collectEligibleChildren(container);
   if (children.length < 2) return null;
 
-  let matchIdx = -1;
+  let matchIdx = -1, inline = false, hasTail = false, listsOnly = true;
   for (let i = children.length - 1; i >= 0; i -= 1) {
-    if (isEvidenceHeadingElement(children[i])) {
+    const el = children[i], kind = evidenceKind(el);
+    // Keep looking above an inline label for an enclosing standalone section.
+    if (kind === 'standalone' && hasTail) {
       matchIdx = i;
+      inline = false;
       break;
+    }
+    if (HEADING_TAGS.has(el.tagName)) break;
+    if (kind === 'inline' && listsOnly) {
+      matchIdx = i;
+      inline = true;
+    }
+    if (isVisibleBlock(el)) {
+      hasTail = true;
+      if (el.tagName !== 'UL' && el.tagName !== 'OL') listsOnly = false;
     }
   }
   if (matchIdx < 0) return null;
 
-  const contentEls = children.slice(matchIdx + 1);
-  if (!contentEls.length || !contentEls.some(isVisibleBlock)) return null;
-  for (let i = 0; i < contentEls.length; i += 1) {
-    if (HEADING_TAGS.has(contentEls[i].tagName)) return null;
-  }
-
+  const contentEls = children.slice(inline ? matchIdx : matchIdx + 1);
   const hasLeadingHr = matchIdx > 0 && children[matchIdx - 1].tagName === 'HR';
   const startIdx = hasLeadingHr ? matchIdx - 1 : matchIdx;
   let hasPrecedingVisible = false;
@@ -149,7 +167,7 @@ function findTrailingEvidenceSection(root, preResolved = null) {
 
   const chromeEls = new Set();
   if (hasLeadingHr) chromeEls.add(children[matchIdx - 1]);
-  chromeEls.add(children[matchIdx]);
+  if (!inline) chromeEls.add(children[matchIdx]);
   const tailEls = new Set(contentEls);
   return { container, firstTailEl: children[startIdx], chromeEls, tailEls, lineCount: countEvidenceLines(contentEls) };
 }

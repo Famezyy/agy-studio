@@ -182,7 +182,7 @@ function resolveActiveWorktree(rawRepoRoot, cid = '', stateDir = '') {
 }
 
 function recordHandoffNonce(stateDir, { parentCid, nonce, nowMs }) {
-  if (!stateDir || !parentCid || !nonce) return;
+  if (!stateDir || !parentCid || !nonce) return false;
   const file = path.join(stateDir, 'handoff-nonces.json');
   const raw = readJsonSafe(file, null);
   const existing = Array.isArray(raw?.entries) ? raw.entries : [];
@@ -193,6 +193,7 @@ function recordHandoffNonce(stateDir, { parentCid, nonce, nowMs }) {
   );
   pruned.push({ parentCid, nonce, createdAt: nowMs });
   writeJsonAtomic(file, { schema: 1, entries: pruned.slice(-HANDOFF_NONCE_MAX_ENTRIES) });
+  return true;
 }
 
 function preferredTranscript(cid, brainDir) {
@@ -304,10 +305,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     scan, gitSnapshot, cleanNextStep, waitForInput: payload.waitForInput === true, nonce,
   });
 
-  if (sessionAnchors.length > 0) {
-    try { recordHandoffNonce(paths.stateDir, { parentCid: cid, nonce, nowMs }); } catch {}
-  }
-
   const lsAddress = String(opts.lsAddress !== undefined ? opts.lsAddress : process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
   const csrfToken = String(opts.csrfToken !== undefined ? opts.csrfToken : process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
   const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
@@ -315,6 +312,17 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     ok: true, handoffPrompt, handoffNonce: nonce, fallbackTitle, compactionCount, parentModelHint,
     repoRoot: mainRoot, activeWorktree: activeWorktree || mainRoot,
   };
+  if (sessionAnchors.length > 0) {
+    try {
+      if (!recordHandoffNonce(paths.stateDir, { parentCid: cid, nonce, nowMs })) {
+        baseOut.handoffNonceWriteFailed = true;
+        baseOut.handoffNonceWriteError = 'missing_nonce_parameters';
+      }
+    } catch (err) {
+      baseOut.handoffNonceWriteFailed = true;
+      baseOut.handoffNonceWriteError = sanitizeText(err?.code || 'nonce_write_failed', 120);
+    }
+  }
   if (payload.promptOnly === true || payload.preferRendererLaunch === true || !lsAddress || !csrfToken || !fetchFn || !LOOPBACK_LS_RE.test(lsAddress)) {
     return { ...baseOut, mode: 'prompt_ready' };
   }
@@ -333,7 +341,12 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     const newId = String((await res.json())?.conversation?.id || '').trim();
     if (!SAFE_CID_RE.test(newId)) return { ...baseOut, mode: 'prompt_ready', wireFallbackReason: 'missing_conversation_id' };
     if (payload.archiveParent === true) {
-      try { await fetchFn(`http://${lsAddress}/product.v1.ConversationService/UpdateConversation`, { method: 'POST', headers, body: JSON.stringify({ conversationId: cid, annotations: { archived: true } }) }); } catch {}
+      try {
+        const archiveRes = await fetchFn(`http://${lsAddress}/product.v1.ConversationService/UpdateConversation`, {
+          method: 'POST', headers, body: JSON.stringify({ conversationId: cid, annotations: { archived: true } }),
+        });
+        baseOut.parentArchived = Boolean(archiveRes?.ok);
+      } catch { baseOut.parentArchived = false; }
     }
     return { ...baseOut, mode: 'created', newConversationId: newId };
   } catch (err) { return { ...baseOut, mode: 'prompt_ready', wireFallbackReason: String(err?.message || err).slice(0, 120) }; }

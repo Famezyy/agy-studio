@@ -29,12 +29,12 @@ export const sanitizeTailPreserving = (raw, maxLen = 2400) => clipMiddle(sanitiz
 
 // Keep original lines for rendering. Only interpret syntax on unfenced lines.
 function markdownLines(text) {
-  let fence = 0;
+  let fence = '';
   return text.split(/\r?\n/).map(line => {
-    const marker = line.match(/^\s*(`{3,})(.*)$/);
+    const marker = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     const fenced = !!fence || !!marker;
-    if (marker && !fence) fence = marker[1].length;
-    else if (marker && marker[1].length >= fence && !marker[2].trim()) fence = 0;
+    if (marker && !fence) fence = marker[1];
+    else if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
     return { line, fenced };
   });
 }
@@ -163,7 +163,10 @@ export function trimCleanedCheckpointSectionAware(text, maxChars) {
   return { text: trimmed, omittedChars: text.length - trimmed.length };
 }
 
-const EVIDENCE = /^###\s+(?:凭据|Evidence)\s*$/i;
+const EVIDENCE_LABEL = '(?:凭据(?:与记忆存档)?|验证详情|Evidence|Proof|Provenance)';
+const EVIDENCE = new RegExp(String.raw`^#{1,6}\s+${EVIDENCE_LABEL}\s*[:：]?\s*$`, 'i');
+const BOLD_EVIDENCE = new RegExp(String.raw`^\s*(\*\*|__)${EVIDENCE_LABEL}\s*[:：]?\1\s*[:：]?\s*$`, 'i');
+const INLINE_EVIDENCE = new RegExp(String.raw`^\s*(\*\*|__)${EVIDENCE_LABEL}(?:[:：]\1|\1[:：])\s*\S`, 'i');
 const STRUCTURED = /^(?:(?:已完成|未完成|结论)\s*[:：]?|(?:Decision|Done|Pending|Fixed|Merged|Deployed|Verdict|Result|Conclusion|Committed)\s*[:：])\s*\S/i;
 const EMPTY_PENDING = /^(?:无|暂无|none)[.。!！\s]*$/i;
 const SHA = /\b[0-9a-f]{7,40}\b/ig;
@@ -208,11 +211,30 @@ function compactCommits(lines, tierOne) {
 }
 
 function markedLines(content) {
-  let evidence = false;
-  return markdownLines(content).map(({ line, fenced }) => {
-    if (!fenced && /^#{1,3}\s/.test(line)) evidence = EVIDENCE.test(line);
-    return { line, evidence, fenced };
-  });
+  const rows = markdownLines(content);
+  let evidence = false, hasBody = false, inlineStart = -1, inList = false;
+  for (const [i, row] of rows.entries()) {
+    const { line, fenced } = row;
+    if (!fenced && /^#{1,6}\s+/.test(line)) evidence = EVIDENCE.test(line);
+    else if (!fenced && hasBody && i + 1 < rows.length && BOLD_EVIDENCE.test(line)) evidence = true;
+    row.evidence = evidence;
+    if (!line.trim()) continue;
+
+    // Defer inline marking until the entire suffix is known to be a list or empty.
+    if (inlineStart >= 0) {
+      if (!fenced && /^\s*(?:[-*+]|\d+\.)\s+\S/.test(line)) inList = true;
+      else if (fenced || !inList || !/^\s+/.test(line)) inlineStart = -1;
+    }
+    if (!evidence && !fenced && hasBody && INLINE_EVIDENCE.test(line)) {
+      inlineStart = i;
+      inList = false;
+    }
+    if (!/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) hasBody = true;
+  }
+  if (inlineStart >= 0) {
+    for (let i = inlineStart; i < rows.length; i++) rows[i].evidence = true;
+  }
+  return rows;
 }
 
 export function trimPostCpReply(text, budget) {

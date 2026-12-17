@@ -69,7 +69,7 @@ test('setComposerText handles 40 KB multi-line prompt injection without truncati
   }
 });
 
-test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual handoff and resurfaces at G4 for one-click launch', async () => {
+test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual handoff and resurfaces at G4 for one-click launch', async t => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
@@ -97,6 +97,7 @@ test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual ha
     const notices = [];
     const rpcCalls = [];
     const launchedArgs = [];
+    const handoffOverrides = {};
     let statusOverride = {
       ok: true,
       compactionCount: 0,
@@ -115,6 +116,7 @@ test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual ha
           handoffNonce: 'nonce-abc',
           fallbackTitle: '认证重构任务 · 续',
           repoRoot: '/tmp/repo',
+          ...handoffOverrides,
         };
       }
       return { ok: true };
@@ -262,6 +264,64 @@ test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual ha
       assert.deepEqual(clicks, [{ cid: 'conv-old-1', copyOnly: false }]);
       await new Promise((resolve) => setTimeout(resolve, 35));
       assert.equal(launchedArgs.length, launchesBefore + 1);
+
+      const bridge = dom.window.__agyStudio;
+      const run = (copyOnly = false) => execute({ cid: 'conv-old-1', copyOnly });
+      handoffOverrides.handoffNonceWriteFailed = true;
+      const warning = /锚点继承写入失败|anchor inheritance write failed/i;
+      await t.test('Missing IDs never archive and clipboard fallbacks report writes and nonce failures', async () => {
+        const before = archived.length;
+        handoffOverrides.newConversationId = '   ';
+        bridge.launchMilestoneHandoffChat = async () => ({ ok: true, status: 'created', newConversationId: '  ' });
+        const copies = copiedTexts.length;
+        assert.equal(await run(), false);
+        assert.equal(copiedTexts.length, copies + 1);
+        assert.match(notices.at(-1), /missing_conversation_id/);
+        assert.match(notices.at(-1), /已复制交接摘要|copied handoff brief/i);
+        assert.match(notices.at(-1), warning);
+        dom.window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+        for (const launch of [
+          bridge.launchMilestoneHandoffChat, async () => ({ ok: false, error: 'offline' }),
+          async () => { throw new Error('offline'); }, undefined,
+        ]) {
+          bridge.launchMilestoneHandoffChat = launch;
+          assert.equal(await run(), false);
+          assert.match(notices.at(-1), /剪贴板写入失败|clipboard write failed/i);
+          assert.doesNotMatch(notices.at(-1), /已复制|copied|已归档|parent archived/i);
+          assert.match(notices.at(-1), warning);
+        }
+        assert.equal(await run(true), false);
+        assert.match(notices.at(-1), warning);
+        assert.equal(archived.length, before);
+        assert.deepEqual(opened, []);
+      });
+
+      await t.test('Handoff awaits archive refusal or rejection and honors daemon archive confirmation', async () => {
+        bridge.launchMilestoneHandoffChat = async () => ({ ok: true, status: 'created', newConversationId: ' conv-new-2 ' });
+        let attempts = 0;
+        for (const reject of [false, true]) {
+          let settled = false;
+          bridge.archiveConversation = async () => {
+            attempts++;
+            await new Promise(resolve => setTimeout(resolve, 5));
+            settled = true;
+            if (reject) throw new Error('offline');
+            return false;
+          };
+          assert.equal(await run(), true);
+          assert.equal(settled, true);
+          assert.match(notices.at(-1), /原对话未归档|parent not archived/i);
+          assert.doesNotMatch(notices.at(-1), /已归档原对话|parent archived/i);
+          assert.match(notices.at(-1), warning);
+          assert.equal(renamed.at(-1).cid, 'conv-new-2');
+        }
+        Object.assign(handoffOverrides, { newConversationId: ' conv-new-3 ', parentArchived: true });
+        assert.equal(await run(), true);
+        assert.deepEqual(opened, ['conv-new-3']);
+        assert.equal(attempts, 2);
+        assert.match(notices.at(-1), /已归档原对话|parent archived/i);
+        assert.match(notices.at(-1), warning);
+      });
     } finally {
       autonomyRt.dispose();
       anchorsRt.dispose();

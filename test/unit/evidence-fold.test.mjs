@@ -158,6 +158,55 @@ test('createEvidenceFold places toggle bar BEFORE evidence section for downward 
   });
 });
 
+test('Evidence folding prefers standalone headings and counts inline labels with list tails', () => {
+  const zh = '<p><strong>凭据</strong>：commit abc</p>';
+  const en = '<p> <strong>Evidence:</strong> <code>abc</code></p>';
+  const list = '<ul><li>one</li><li>two</li></ul>';
+  const cases = [
+    ['<h3>凭据与记忆存档</h3>' + list, ['H3'], ['UL'], 2],
+    [zh, [], ['P'], 1], [en, [], ['P'], 1],
+    ['<hr>' + zh + list, ['HR'], ['P', 'UL'], 3],
+    [en + list, [], ['P', 'UL'], 3],
+    ['<h3>凭据</h3>' + en, ['H3'], ['P'], 1],
+    ['<p><b>Proof</b>:<a href="#">link</a></p><ol><li>one</li></ol>', [], ['P', 'OL'], 2],
+  ];
+  const html = cases.map(([tail]) =>
+    `<div data-testid="agent-response"><div data-markdown-root><p>Summary</p>${tail}</div></div>`).join('');
+  withDom(html, () => {
+    const fold = createEvidenceFold({ L: zh => zh });
+    fold.sync();
+    document.querySelectorAll('[data-markdown-root]').forEach((root, i) => {
+      const [tail, chrome, body, count] = cases[i];
+      const tags = attr => Array.from(root.querySelectorAll(`[data-ag-evidence-${attr}]`), el => el.tagName);
+      assert.deepEqual(tags('chrome'), chrome, tail);
+      assert.deepEqual(tags('tail'), body, tail);
+      const bar = root.querySelector('.ag-evidence-fold-bar');
+      assert.equal(bar.previousElementSibling, root.firstElementChild);
+      assert.equal(bar.textContent, `▸ 凭据 · ${count} 行`);
+    });
+    fold.dispose();
+  });
+});
+
+test('Evidence folding leaves prose, code and non-list inline continuations visible', () => {
+  const inline = '<p><strong>Evidence</strong>: commit abc</p>';
+  const tails = [
+    '<p><strong>注意</strong>：abc</p>', '<p><strong>Evidence</strong> shows abc</p>',
+    '<p>See <strong>Evidence</strong>: abc</p>', '<p><i></i><b>Proof</b>: abc</p>',
+    '<p><strong>凭据</strong>：  </p>', '<h3>凭据与其他</h3><p>abc</p>',
+    '<pre><code><strong>Evidence</strong>: abc</code></pre>',
+    ...['<p>more</p>', '<h3>Next</h3>', '<pre>code</pre>', '<blockquote>quote</blockquote>'].map(el => inline + el),
+  ];
+  const html = tails.map(tail =>
+    `<div data-testid="agent-response"><div data-markdown-root><p>Summary</p>${tail}</div></div>`).join('');
+  withDom(html, () => {
+    const fold = createEvidenceFold();
+    fold.sync();
+    assert.equal(document.querySelector('.ag-evidence-fold-bar'), null);
+    fold.dispose();
+  });
+});
+
 test('createEvidenceFold preserves scroll anchor on expand and respects streaming, fail-safe, and leak coexistence', () => {
   const html = `
     <div id="scroller" style="overflow-y: auto; height: 200px;">

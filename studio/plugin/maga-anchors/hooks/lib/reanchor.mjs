@@ -18,7 +18,8 @@ export const messageStep = systemMessage => ({ systemMessage: { systemMessage } 
 
 function parseAnchors(markdown) {
   return Array.from(markdown.matchAll(/^- \[(veto|quant|dead_end)\] (.+)$/gm), ([, kind, line]) => ({
-    kind, text: line.replace(/\s*<!-- id:.*? -->\s*$/, '').trim(),
+    kind, inherited: /<!--\s*id:inh:[^\s>]+/.test(line),
+    text: line.replace(/\s*<!--\s*id:.*?-->\s*$/, '').trim(),
   }));
 }
 
@@ -218,7 +219,7 @@ function similar(a, b) {
 function recurrence(file, markdown, anchors, state) {
   const header = markdown.split(/\r?\n/, 1)[0];
   if (!/^<!-- repo: (?!none )[\w-]+ -->$/.test(header)) return;
-  const candidates = anchors.filter(a => a.kind === 'veto' && sha1Short(a.text) !== state.lastRecurrenceNudgeHash
+  const candidates = anchors.filter(a => a.kind === 'veto' && !a.inherited && sha1Short(a.text) !== state.lastRecurrenceNudgeHash
     && !state.recurrenceHashes?.includes(sha1Short(a.text)));
   if (!candidates.length) return;
   const inheritedFile = state.inheritedFromCid ? `${state.inheritedFromCid}.md` : '';
@@ -227,7 +228,7 @@ function recurrence(file, markdown, anchors, state) {
     let other;
     try { other = fs.readFileSync(path.join(path.dirname(file), entry.name), 'utf8'); } catch { continue; }
     if (other.split(/\r?\n/, 1)[0] !== header) continue;
-    const previous = parseAnchors(other).filter(a => a.kind === 'veto');
+    const previous = parseAnchors(other).filter(a => a.kind === 'veto' && !a.inherited);
     const match = candidates.find(a => previous.some(b => similar(a.text, b.text)));
     if (!match) continue;
     state.lastRecurrenceNudgeHash = sha1Short(match.text);

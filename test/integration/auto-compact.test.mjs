@@ -846,10 +846,83 @@ test('compact-check.mjs fast-exits before prefs/SQLite on non-NO_TOOL_CALL, inva
   equal(fs.existsSync(requestsDir), false);
 });
 
+function brakeFixture(t) {
+  const env = hookSandbox('brake-');
+  t.after(env.cleanup);
+  const cid = 'conv_brake_2', requestsDir = join(env.stateDir, 'auto-compact-requests');
+  ensureDir(requestsDir);
+  ensureDir(env.pluginDataDir);
+  writeJson(env.prefsFile, { autoCompactMode: 'auto', autoCompactHighWaterPct: 80, autoCompactTriggers: { highWater: true } });
+  const ctxSnapshot = { ctxPct: 90, checkpointCount: 2, completedCheckpointCount: 1 };
+  const opts = { ...env, requestsDir, ctxSnapshot };
+  const brake = transcriptPath => evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath }, opts);
+  const stop = (snapshot = ctxSnapshot) => evaluateCompactHookEvent({
+    hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL',
+  }, { ...opts, ctxSnapshot: snapshot });
+  return { cid, env, brake, stop, ctxSnapshot, convFile: join(env.pluginDataDir, cid + '.json'), reqFile: join(requestsDir, cid + '.json') };
+}
+
+test('Busy CID lock skips Soft Brake and Stop including cleanup without changing state', t => {
+  const { brake, stop, convFile, reqFile } = brakeFixture(t);
+  const initial = { pendingModelRequest: { ts: Date.now() }, highWaterAdvisedCpCount: 0 };
+  writeJson(convFile, initial);
+  fs.writeFileSync(reqFile + '.lock', `99999:${Date.now()}\n`);
+  deepEqual(brake(), {});
+  deepEqual(stop(), {});
+  deepEqual(stop({ alreadyCompacted: true }), {});
+  deepEqual(JSON.parse(fs.readFileSync(convFile, 'utf8')), initial);
+  equal(fs.existsSync(reqFile), false);
+  equal(fs.existsSync(reqFile + '.lock'), true);
+});
+
+test('Stop preserves a Soft Brake written just before lock acquisition', t => {
+  const { brake, stop, convFile, reqFile } = brakeFixture(t);
+  const open = fs.openSync;
+  let interleave = true, advice;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === reqFile + '.lock' && interleave) {
+      interleave = false;
+      advice = brake();
+    }
+    return open(file, ...args);
+  });
+  stop();
+  equal(advice?.injectSteps?.length, 1);
+  equal(JSON.parse(fs.readFileSync(reqFile, 'utf8')).preCommitCpCount, 2);
+  equal(JSON.parse(fs.readFileSync(convFile, 'utf8')).highWaterAdvisedCpCount, 1);
+  deepEqual(brake(), {});
+});
+
+test('Only the latest explicit standalone /compact silences Soft Brake without consuming the epoch', t => {
+  const { cid, env, brake, convFile, ctxSnapshot } = brakeFixture(t);
+  const dir = join(env.brainDir, cid, '.system_generated', 'logs');
+  ensureDir(dir);
+  const log = join(dir, 'transcript.jsonl'), full = join(dir, 'transcript_full.jsonl');
+  const input = (content, source) => ({ type: 'USER_INPUT', content, source });
+  const write = (file, rows) => fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  write(log, [input('/compact')]);
+  deepEqual(brake(), {});
+  write(log, [input('ordinary prompt')]);
+  write(full, [
+    input('<USER_REQUEST>\n/compact \n</USER_REQUEST>', 'USER_EXPLICIT'),
+    input('automated', 'SYSTEM'), input('<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>', 'USER'),
+    input('The following is a <SYSTEM_MESSAGE> not actually sent by the user.'),
+  ]);
+  deepEqual(brake(), {});
+  write(log, [input('/COMPACT\n<ADDITIONAL_METADATA>opaque</ADDITIONAL_METADATA>', 'USER')]);
+  deepEqual(brake(log), {});
+  equal(fs.existsSync(convFile), false);
+  for (const prompt of ['please fix /compact', '/compact is broken', 'first\n/compact\nlast', 'resume work']) {
+    write(log, [input('/compact'), input(prompt, 'USER_EXPLICIT')]);
+    equal(brake(log).injectSteps?.length, 1, prompt);
+    ctxSnapshot.completedCheckpointCount++;
+  }
+});
+
 test('PreInvocation high-water soft brake fires once per checkpoint epoch, stays silent in subagents, and resets after compaction', (t) => {
   const env = hookSandbox('compact-preinv-brake-'); t.after(env.cleanup);
   const requestsDir = join(env.stateDir, 'auto-compact-requests');
-  const opts = { stateDir: env.stateDir, conversationsDir: env.conversationsDir, requestsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile };
+  const opts = { ...env, requestsDir, studioPrefsFile: env.prefsFile };
   writeJson(env.prefsFile, { autoCompactMode: 'auto', autoCompactHighWaterPct: 80, autoCompactHighWaterTokens: 400000, autoCompactTriggers: { highWater: true } });
 
   // Below threshold -> silent.
@@ -868,6 +941,7 @@ test('PreInvocation high-water soft brake fires once per checkpoint epoch, stays
   equal(first.injectSteps?.length, 1);
   const brakeMsg = first.injectSteps[0].systemMessage.systemMessage;
   match(brakeMsg, /Auto-Compact Soft Brake/);
+  match(brakeMsg, /^\[AGY Studio · Auto-Compact Soft Brake\] [^.!?\n]+420k tokens \(84%\)[^.!?\n]+\.$/);
   match(brakeMsg, /Do not write a handoff summary/i);
   doesNotMatch(brakeMsg, /persist progress\/handoff summary/i);
   equal(fs.existsSync(join(requestsDir, 'conv_brake_1.json')), false);

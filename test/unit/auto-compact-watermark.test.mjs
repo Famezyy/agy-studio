@@ -115,6 +115,31 @@ function makeTempDirs(prefix = 'ac-wm-') {
   };
 }
 
+test('Soft Brake advances only on status 3 while Stop still counts active checkpoints', t => {
+  const dirs = makeTempDirs();
+  t.after(dirs.cleanup);
+  const cid = 'brake_epoch_1', opts = { ...dirs, brainDir: path.join(dirs.root, 'brain') };
+  fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({
+    autoCompactMode: 'auto', autoCompactHighWaterPct: 80, autoCompactTriggers: { highWater: true },
+  }));
+  const file = createFixtureDb(dirs.conversationsDir, cid, { steps: [
+    { idx: 1, step_type: 23, status: 0 }, { idx: 2, step_type: 15, status: 3 },
+  ] });
+  const brake = () => evaluateCompactHookEvent({ hookEventName: 'PreInvocation', conversationId: cid }, opts);
+  for (const status of [0, 1, 2, 4, 3]) {
+    const db = new DatabaseSync(file);
+    try {
+      if (!status) db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, encodeGenMeta({ inTok: 900000 }));
+      db.prepare('UPDATE steps SET status = ? WHERE idx = 1').run(status);
+    } finally { db.close(); }
+    const snap = readConversationContextSnapshot(cid, opts);
+    assert.equal(snap.checkpointCount, [1, 2, 3].includes(status) ? 1 : 0);
+    assert.equal(snap.completedCheckpointCount, status === 3 ? 1 : 0);
+    if (status === 0 || status === 3) assert.equal(brake().injectSteps?.length, 1);
+    assert.deepEqual(brake(), {}, `status ${status}`);
+  }
+});
+
 test('readCompletedCheckpointWatermark handles absent, malformed, active, failed & idx=0 completed checkpoints', () => {
   const dirs = makeTempDirs('ac-wm-read-');
   try {

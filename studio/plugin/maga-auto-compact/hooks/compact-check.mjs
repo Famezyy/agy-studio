@@ -37,7 +37,7 @@ const SLEEP_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(new S
 function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}) {
   if (!reqFile) return fn();
   const lockPath = `${reqFile}.lock`;
-  fs.mkdirSync(path.dirname(reqFile), { recursive: true });
+  try { fs.mkdirSync(path.dirname(reqFile), { recursive: true }); } catch { return {}; }
   let acquired = false;
   const deadline = Date.now() + maxWaitMs;
   for (let attempt = 0; attempt < 25; attempt++) {
@@ -61,12 +61,11 @@ function withRequestLock(reqFile, fn, { now = Date.now(), maxWaitMs = 200 } = {}
       }
     }
   }
+  if (!acquired) return {};
   try {
     return fn();
   } finally {
-    if (acquired) {
-      try { fs.rmSync(lockPath, { force: true }); } catch {}
-    }
+    try { fs.rmSync(lockPath, { force: true }); } catch {}
   }
 }
 
@@ -117,6 +116,7 @@ function resolvePaths(opts = {}) {
     path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
   return {
     stateDir, conversationsDir,
+    brainDir: opts.brainDir || process.env.ANTI_CLAUDE_BRAIN_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     requestsDir: opts.requestsDir || path.join(stateDir, 'auto-compact-requests'),
@@ -207,6 +207,7 @@ export function readConversationContextSnapshot(cid, opts = {}) {
              MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
              MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
              SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount,
+             SUM(CASE WHEN step_type = 23 AND status = 3 THEN 1 ELSE 0 END) AS completedCheckpointCount,
              MAX(idx) AS lastStepIdx
            FROM steps`
         )
@@ -214,11 +215,12 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       const lastValidCpIdx = stepStat?.lastValidCpIdx ?? null;
       const lastPlannerIdx = stepStat?.lastPlannerIdx ?? -1;
       const checkpointCount = Number(stepStat?.checkpointCount || 0);
+      const completedCheckpointCount = Number(stepStat?.completedCheckpointCount || 0);
       const lastStepIdx = Number(stepStat?.lastStepIdx ?? -1);
       if (lastValidCpIdx !== null && lastValidCpIdx > lastPlannerIdx) {
         return {
           isChild: false, alreadyCompacted: true, lastCpIdx: lastValidCpIdx, lastPlannerIdx,
-          checkpointCount, lastStepIdx,
+          checkpointCount, completedCheckpointCount, lastStepIdx,
         };
       }
 
@@ -279,7 +281,7 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
       return {
         isChild: false, alreadyCompacted: false, ctx: matchedGen.ctx, limit, ctxPct, lastGenIdx: matchedGen.idx,
-        checkpointCount, lastStepIdx, activeTimer, eosLeakDetected, eosLeakLines,
+        checkpointCount, completedCheckpointCount, lastStepIdx, activeTimer, eosLeakDetected, eosLeakLines,
         ...(Number.isFinite(minScheduleRemainingSec) ? { minScheduleRemainingSec } : {}),
       };
     }, { timeoutMs: 30 });
@@ -290,6 +292,39 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
 /* ---- Hook & CLI Evaluation ---- */
 
+function isLatestExplicitUserInputCompact(cid, payload, brainDir) {
+  const logs = path.join(brainDir, cid, '.system_generated', 'logs');
+  const file = [payload.transcriptPath, path.join(logs, 'transcript_full.jsonl'), path.join(logs, 'transcript.jsonl')]
+    .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
+  if (!file) return false;
+  let fd;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || !stat.size) return false;
+    fd = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(Math.min(stat.size, 512 * 1024));
+    const size = fs.readSync(fd, buffer, 0, buffer.length, stat.size - buffer.length);
+    const lines = buffer.toString('utf8', 0, size).split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let row;
+      try { row = JSON.parse(lines[i]); } catch { continue; }
+      if (row?.type !== 'USER_INPUT' || (row.source && !['USER', 'USER_EXPLICIT'].includes(row.source))) continue;
+      if (typeof row.content !== 'string') return false;
+      const text = row.content.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim();
+      if (/^(?:The following is a )?<SYSTEM_MESSAGE>/i.test(text)) continue;
+      const wrapped = text.match(/^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>$/i);
+      return /^\/compact$/i.test((wrapped?.[1] ?? text).trim());
+    }
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+  return false;
+}
+
 function evaluatePreInvocationBrake(payload, opts) {
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return {};
@@ -298,7 +333,7 @@ function evaluatePreInvocationBrake(payload, opts) {
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
     if (rawParent && rawParent !== cid) return {};
   }
-  const { prefsFile, pluginDataDir } = resolvePaths(opts);
+  const { prefsFile, pluginDataDir, requestsDir, brainDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.autoCompactMode === 'off' || !prefs.autoCompactTriggers.highWater) return {};
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
@@ -307,24 +342,21 @@ function evaluatePreInvocationBrake(payload, opts) {
   const hitPct = prefs.autoCompactHighWaterPct >= 65 && ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct;
   const hitTokens = prefs.autoCompactHighWaterTokens >= 120000 && Number(ctxSnap.ctx || 0) >= prefs.autoCompactHighWaterTokens;
   if (!hitPct && !hitTokens) return {};
-  const curCpCount = Number(ctxSnap.checkpointCount || 0);
-  const { convFile, conv } = loadConvState(pluginDataDir, cid);
-  if (Number(conv.highWaterAdvisedCpCount ?? -1) === curCpCount) return {};
-  conv.highWaterAdvisedCpCount = curCpCount;
-  persistConvState(convFile, conv, pluginDataDir, now);
-  const ctxLabel = hitTokens
-    ? `${Math.round(Number(ctxSnap.ctx || 0) / 1000)}k tokens (${ctxSnap.ctxPct}%)`
-    : `${ctxSnap.ctxPct}% context`;
-  return {
-    injectSteps: [{
-      systemMessage: {
-        systemMessage:
-          `[AGY Studio · Auto-Compact Soft Brake] Context reached ${ctxLabel} (high-water threshold). ` +
-          'Finish the current atomic step and end this turn without more tool calls so Auto-Compact can run cleanly at the quiet boundary. ' +
-          'Do not write a handoff summary or repeat progress; /compact summarizes the transcript.',
-      },
-    }],
-  };
+  if (isLatestExplicitUserInputCompact(cid, payload, brainDir)) return {};
+  const reqFile = path.join(requestsDir, `${cid}.json`);
+  return withRequestLock(reqFile, () => {
+    const curCpCount = Number(ctxSnap.completedCheckpointCount ?? ctxSnap.checkpointCount ?? 0);
+    const { convFile, conv } = loadConvState(pluginDataDir, cid);
+    if (Number(conv.highWaterAdvisedCpCount ?? -1) === curCpCount) return {};
+    conv.highWaterAdvisedCpCount = curCpCount;
+    persistConvState(convFile, conv, pluginDataDir, now);
+    const ctxLabel = hitTokens
+      ? `${Math.round(Number(ctxSnap.ctx || 0) / 1000)}k tokens (${ctxSnap.ctxPct}%)`
+      : `${ctxSnap.ctxPct}% context`;
+    const systemMessage = `[AGY Studio · Auto-Compact Soft Brake] At ${ctxLabel}, finish the current step, ` +
+      'end this turn without further tool calls, and do not write a handoff summary.';
+    return { injectSteps: [{ systemMessage: { systemMessage } }] };
+  }, { now });
 }
 
 export function evaluateCompactHookEvent(payload = {}, opts = {}) {
@@ -347,27 +379,21 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
   if (prefs.autoCompactMode === 'off') return {};
 
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const { convFile, conv } = loadConvState(pluginDataDir, cid);
   const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, { ...opts, now });
-
-  if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) {
-    let convDirty = false;
-    if (conv.pendingModelRequest) {
-      conv.pendingModelRequest = null;
-      convDirty = true;
-    }
-    if (ctxSnap?.alreadyCompacted && Number(conv.eosLeakPoisonedCpCount ?? -1) >= 0) {
-      conv.eosLeakPoisonedCpCount = -1;
-      convDirty = true;
-    }
-    if (convDirty) persistConvState(convFile, conv, pluginDataDir, now);
-    return {};
-  }
-
   const reqFile = path.join(requestsDir, `${cid}.json`);
   return withRequestLock(
     reqFile,
     () => {
+      const { convFile, conv } = loadConvState(pluginDataDir, cid);
+      if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) {
+        const clearPoison = ctxSnap?.alreadyCompacted && Number(conv.eosLeakPoisonedCpCount ?? -1) >= 0;
+        if (conv.pendingModelRequest || clearPoison) {
+          conv.pendingModelRequest = null;
+          if (clearPoison) conv.eosLeakPoisonedCpCount = -1;
+          persistConvState(convFile, conv, pluginDataDir, now);
+        }
+        return {};
+      }
       const curCpCount = Number(ctxSnap.checkpointCount || 0);
       let poisonedCp =
         typeof conv.eosLeakPoisonedCpCount === 'number' && Number.isFinite(conv.eosLeakPoisonedCpCount)

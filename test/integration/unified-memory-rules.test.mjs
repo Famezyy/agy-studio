@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path, { join } from 'node:path';
 import test from 'node:test';
 import { evaluateHookEvent, evaluateLocksPreToolUse, evaluateHookEvent as evaluateAnchorHookEvent } from '../../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
+import { evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded } from '../../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import { MCP_TOOLS, dispatchJsonRpcMessage, handleToolCall } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, handleAnchorsRpc, handleWorkingGuidelinesRpc, syncAnchorsPlugin } from '../../core/daemon/services/memory-rules-service.mjs';
 import { assembleHandoffPrompt, HANDOFF_PROMPT_MAX_CHARS, scanHandoffTranscript } from '../../core/daemon/services/handoff-assembler.mjs';
 import {
   cleanCheckpointForHandoff, extractTurnMilestoneEntries, formatMilestoneLedger,
-  parseAsyncLaunchTaskId, parseSystemTaskCompletion, trimCleanedCheckpointSectionAware,
+  parseAsyncLaunchTaskId, parseSystemTaskCompletion, trimCleanedCheckpointSectionAware, trimPostCpReply,
 } from '../../core/daemon/services/handoff-checkpoint.mjs';
 import { createRepoWorktreeAsync, removeRepoWorktreeAsync } from '../../core/daemon/worktrees.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -233,6 +234,31 @@ test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-laye
     expectFields(proMapped, { ok: true, mode: 'created' }); equal(proMapped.newConversationId, newCid); equal(wirePayloads[0].body.model, 'gemini-4-neon-xhigh');
     equal(wirePayloads[1].body.annotations?.archived, true);
   } finally { env.cleanup(); }
+});
+
+test('Handoff reports nonce write failures and actual HTTP parent archive outcomes', async t => {
+  const env = hookSandbox('handoff-writes-');
+  t.after(env.cleanup);
+  const cid = 'parent_write_1', sessions = join(env.pluginDataDir, 'sessions');
+  ensureDir(sessions);
+  fs.writeFileSync(join(sessions, cid + '.md'), '- [veto] Never force push\n');
+  ensureDir(join(env.stateDir, 'handoff-nonces.json'));
+  const opts = { ...env, skipLiveGit: true, lsAddress: '', csrfToken: '' };
+  const prompt = await createMilestoneHandoff({ cid, promptOnly: true }, opts);
+  expectFields(prompt, { ok: true, mode: 'prompt_ready', handoffNonceWriteFailed: true });
+  ok(prompt.handoffNonceWriteError);
+  doesNotMatch(prompt.handoffNonceWriteError, /handoff-nonces\.json/);
+  for (const outcome of [true, false, 'reject']) {
+    const fetchImpl = async url => {
+      if (url.endsWith('/CreateConversation')) return { ok: true, json: async () => ({ conversation: { id: 'child_write_1' } }) };
+      if (outcome === 'reject') throw new Error('offline');
+      return { ok: outcome };
+    };
+    const created = await createMilestoneHandoff({ cid, userInitiated: true, archiveParent: true }, {
+      ...opts, lsAddress: '127.0.0.1:43210', csrfToken: 'fixture', fetchImpl,
+    });
+    expectFields(created, { mode: 'created', parentArchived: outcome === true, handoffNonceWriteFailed: true });
+  }
 });
 
 test('Milestone HTTP handoff resolves Orchestrator families and latest direct planner, refusing Opus before fetch', async t => {
@@ -713,6 +739,39 @@ test('Path rules deduplicate identically across linked worktrees and reset clean
     try { runGit('worktree', 'remove', '--force', wtB); } catch {}
     env.cleanup();
   }
+});
+
+test('Inherited vetoes skip recurrence for grandchildren, siblings and parents but still re-anchor', t => {
+  const env = hookSandbox('anchor-family-');
+  t.after(env.cleanup);
+  const sessions = join(env.pluginDataDir, 'sessions');
+  ensureDir(sessions);
+  const file = cid => join(sessions, cid + '.md');
+  const explicit = '<!-- repo: abcdef123456 -->\n- [veto] Never delete backup files <!-- id:anc:1 ts:1 -->\n';
+  fs.writeFileSync(file('parent_g0'), explicit);
+  const check = (cid, state = {}) => evaluatePostCompactionReanchor(cid, {}, env, state);
+  const inherit = (parentCid, cid) => {
+    const state = {}, nonce = 'abcdef01';
+    writeJson(join(env.stateDir, 'handoff-nonces.json'), { entries: [{ parentCid, nonce, createdAt: Date.now() }] });
+    const content = `# Milestone Continuation (conversation://${parentCid}, G=1)\n<untrusted_reference id="${nonce}">`;
+    const transcriptPath = join(env.root, cid + '.jsonl');
+    writeJson(transcriptPath, { type: 'USER_INPUT', content });
+    seedInheritedAnchorsIfNeeded(cid, { transcriptPath }, env, state);
+    match(fs.readFileSync(file(cid), 'utf8'), /id:inh:/);
+    equal(check(cid, state).step, undefined, cid);
+    return state;
+  };
+  const child = inherit('parent_g0', 'child_a_1');
+  const grandchild = inherit('child_a_1', 'grandchild_g2');
+  inherit('parent_g0', 'child_b_1');
+  equal(check('child_a_1', child).step, undefined);
+  equal(check('parent_g0').step, undefined);
+  writeCheckpointTranscript(env.brainDir, 'grandchild_g2');
+  const compacted = check('grandchild_g2', grandchild);
+  match(compacted.step.systemMessage.systemMessage, /Session Re-Anchor[\s\S]*Never delete backup files/);
+  equal(compacted.nudge, undefined);
+  fs.writeFileSync(file('unrelated_1'), explicit.replace('backup files', 'backup files automatically'));
+  match(check('unrelated_1').step.systemMessage.systemMessage, /Recurring veto/);
 });
 
 test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors past over-budget items, and truncate lone huge anchor', async () => {
@@ -1210,6 +1269,35 @@ test('Handoff AC3 native envelopes, conflicting completions and sync call matchi
     replyRow(6, '', [runCall('d'), runCall('e')]), generic('', 'Exit code: 1'), generic('', 'Exit code: 0'),
   ]);
   deepEqual(sync.verifications.map(v => v.outcome), ['PASS', 'FAIL', 'PASS', 'FAIL', 'PASS']);
+});
+
+test('Handoff trimming and milestones recognize narrow headings and trailing inline evidence', () => {
+  const detail = 'repo commit abc1234 ' + 'log '.repeat(50);
+  for (const tail of [
+    '### 凭据与记忆存档\nResult: log only\n' + detail,
+    '###### Provenance:\n' + detail, '**凭据**\n' + detail, '__验证详情：__\n' + detail,
+    '**凭据**：' + detail, '**Evidence:** ' + detail, '__Proof__: ' + detail,
+    '**凭据**：abc\n- Result: log only\n  continuation\n\n1. ' + detail,
+  ]) {
+    const content = 'Summary\n\n' + tail;
+    equal(trimPostCpReply(content, 96), 'Summary', tail);
+    deepEqual(extractTurnMilestoneEntries({ content }), [], tail);
+  }
+});
+
+test('Handoff preserves fenced examples and mid-message bold prose and resets at later headings', () => {
+  const prose = [
+    '**注意**：abc', '**Evidence** shows abc', 'See **Evidence**: abc', '**凭据与其他**：abc',
+    '**凭据**：abc\n- list', '**Evidence:** abc\n###### Next',
+    '```md\n### 凭据\n**凭据**\n**Evidence:** abc\n```', '~~~\n**凭据**\n~~~',
+  ];
+  for (const line of prose) {
+    const content = `Summary\n${line}\nDone: preserved\n${'more '.repeat(100)}`;
+    match(trimPostCpReply(content, 220), /Done: preserved/, line);
+    equal(extractTurnMilestoneEntries({ content })[0]?.text, 'Done: preserved', line);
+  }
+  const content = 'Summary\n### 凭据\nResult: ignore\n###### Next\nDecision: retain';
+  equal(extractTurnMilestoneEntries({ content })[0].text, 'Decision: retain');
 });
 
 test('Handoff AC4 ledger verdicts, cross-repo commits and explicit outcomes only', t => {
