@@ -5,8 +5,10 @@ import { extractRemoteSubcommands } from './escalation.mjs';
 import { MAX_SUBAGENT_WAIT_SEC, estimateWaitCommandSeconds } from './wait-estimator.mjs';
 import { isComplexPlanText, matchesLongRunning } from './git-landing.mjs';
 
-const PLAN_MENTIONS_DELEGATION_RE =
-  /(?:\binvoke_subagent\b|(?:\b|_)codex_(?:exec|resume)\b|\bsub-?agents?\b|子代理|`(?:runner|scout|worker)`)/i;
+const PLAN_MENTIONS_FLEET_OFFLOAD_RE =
+  /(?:\binvoke_subagent\b|\bsub-?agents?\b|子代理|`(?:runner|scout|worker)`|\bswarm\b)/i;
+const PLAN_MENTIONS_CODEX_WRITE_RE = /(?:\b|_)codex_(?:exec|resume)\b/i;
+const PLAN_MENTIONS_WORKER_WRITE_RE = /`worker`/i;
 const NO_DELEGATION_RE =
   /(?:do not|don't|never|without|no)\s+(?:use\s+|spawn\s+|invoke\s+)?(?:sub-?agents?|invoke_subagent|delegat\w*|workers?|runners?|scouts?)|不(?:要|用|得|需)(?:使用|派发|调用)?子代理|无需子代理/i;
 const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|smoke|benchmark|container|cluster)\b/i;
@@ -52,7 +54,7 @@ export function setChildWakeupEntry(state, cid, entry) {
 
 function codexDelegationHint(prefs, quota, now) {
   return isCodexProHintEligible(prefs, quota, { now })
-    ? ' For one bounded logic/backend/math module with tests, use `codex_exec` (single writer per worktree, never parallel with `worker`).'
+    ? '\nCapability split: route bounded, test-backed non-UI implementation/refactor/debug work to `codex_exec` (single writer per worktree, never parallel with `worker`); keep UI, glue, and host checks on Gemini.'
     : '';
 }
 
@@ -69,28 +71,44 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
   const hint = codexDelegationHint(prefs, quota, now);
   const paths = trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) || [];
   const hasMultiPath = new Set(paths).size >= 3;
-  const showLane = Boolean(hint) && hasMultiPath;
   const needsDelegation = hasMultiPath || isComplexPlanText(trimmed, exitPlanCalls) || hasOffloadSignal;
   if (!isMultiStep && !needsDelegation) return null;
 
+  const hasExplicitOwnerField = /^\s*(?:[-*+]\s+)?(?:\*\*)?Execution owner(?:\*\*)?\s*:/im.test(trimmed);
+  const hasExplicitLaneField = /^\s*(?:[-*+]\s+)?(?:\*\*)?Lane(?:\*\*)?\s*:/im.test(trimmed);
+  const hasCodexWrite = PLAN_MENTIONS_CODEX_WRITE_RE.test(trimmed);
+  const hasWorkerWrite = PLAN_MENTIONS_WORKER_WRITE_RE.test(trimmed);
+  const hasFleetOffload = PLAN_MENTIONS_FLEET_OFFLOAD_RE.test(trimmed) || hasCodexWrite;
+  const hasWriteOwner = hasExplicitOwnerField || hasCodexWrite || hasWorkerWrite;
+  const codexEnabled = prefs?.codexPluginEnabled !== false && prefs?.codexExecEnabled === true;
+  const ownerOptions = codexEnabled ? 'High | Codex' : 'High';
+  const showLane = Boolean(hint) && hasMultiPath && !hasExplicitLaneField;
+  const laneLine = '\nLane: Single (High | Codex) | Dual(--base) — single Codex writer is a valid Single lane; use Dual(--base) when disjoint UI/glue runs on Gemini in parallel (keep AGENTS.md on parent).';
+
   let suffix = '\n\n---\nExecution license: Resolve routine path, directory, command, and harness errors locally within approved scope (<=2 attempts). ' +
     'Call `enter_plan_mode` only when scope, acceptance criteria, safety, or a material assumption changes, or after 2 failed approaches.';
-  if (fleetActive && needsDelegation && !PLAN_MENTIONS_DELEGATION_RE.test(trimmed) && !NO_DELEGATION_RE.test(trimmed)) {
-    const fields = [
-      ['Execution owner', 'High | Codex'],
-      ['Parallel', 'none | invoke_subagent (1-4) | swarm (>=3 shared-board)'],
-      ['Verify', 'exact host/test command or live observation'],
-    ];
-    for (const [label, value] of fields) {
-      if (!new RegExp(`^\\s*(?:[-*+]\\s+)?(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:`, 'im').test(trimmed)) {
-        suffix += `\n${label}: ${value}`;
+  if (fleetActive && needsDelegation && !NO_DELEGATION_RE.test(trimmed)) {
+    if (!hasFleetOffload) {
+      const fields = [
+        ['Execution owner', ownerOptions],
+        ['Parallel', 'none | invoke_subagent (1-4) | swarm (>=3 shared-board)'],
+        ['Verify', 'exact host/test command or live observation'],
+      ];
+      for (const [label, value] of fields) {
+        if (!new RegExp(`^\\s*(?:[-*+]\\s+)?(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:`, 'im').test(trimmed)) {
+          suffix += `\n${label}: ${value}`;
+        }
       }
-    }
-    suffix += '\n`invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
-    if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
-    suffix += hint;
-    if (showLane) {
-      suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
+      suffix += '\n`invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
+      if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
+      if (!hasWriteOwner && hint) {
+        suffix += hint;
+        if (showLane) suffix += laneLine;
+      }
+    } else if (!hasWriteOwner && hint) {
+      suffix += `\nExecution owner: ${ownerOptions}`;
+      suffix += hint;
+      if (showLane) suffix += laneLine;
     }
   }
   return { plan: `${text.trimEnd()}${suffix}` };

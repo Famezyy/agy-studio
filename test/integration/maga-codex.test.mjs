@@ -145,10 +145,19 @@ function makeTempDir(prefix = 'agy-codex-author-') { return fixtureDir(prefix); 
 function writeJsonl(filePath, rows) { fs.writeFileSync(filePath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`); }
 
 test('Plugin registration, concurrency and review schema', () => {
-  const pluginJson = readJson(join(PLUGIN_DIR, 'plugin.json')); equal(pluginJson.name, 'maga-codex'); equal(DEFAULT_MODEL, 'gpt-6.2-sol'); equal(MAX_CONCURRENT_JOBS, 2);
+  const pluginJson = readJson(join(PLUGIN_DIR, 'plugin.json')); equal(pluginJson.name, 'maga-codex'); equal(DEFAULT_MODEL, 'gpt-6.2-sol'); equal(MAX_CONCURRENT_JOBS, 4);
   const mcpCfg = readJson(join(PLUGIN_DIR, 'mcp_config.json'));
   deepEqual(Object.keys(mcpCfg.mcpServers['maga-codex'].tools).sort(), ['codex_cancel', 'codex_exec', 'codex_quota', 'codex_resume', 'codex_review', 'codex_status']);
   equal(mcpCfg.mcpServers['maga-codex'].tools.codex_review.background, 'always');
+  const review = MCP_TOOLS.find(tool => tool.name === 'codex_review');
+  const exec = MCP_TOOLS.find(tool => tool.name === 'codex_exec');
+  match(review.description, /read-only cross-family code review/);
+  match(review.description, /Proactively review material non-UI logic diffs authored by another model family/);
+  match(exec.description, /Proactively delegate bounded, test-backed non-UI implementation/);
+  match(exec.description, /Keep UI\/CSS, scaffolding, multi-file glue, trivial edits, and host\/cluster loops with the parent or Fleet/);
+  match(exec.description, /Requires explicit owned_files; single writer per worktree, never parallel with worker/);
+  deepEqual(review.inputSchema.required, ['cwd', 'prompt']);
+  deepEqual(exec.inputSchema.required, ['cwd', 'prompt', 'owned_files']);
   const schema = readJson(DEFAULT_REVIEW_SCHEMA_PATH); expectFields(schema, { additionalProperties: false, required: ['verdict', 'summary', 'findings', 'commands_run'] });
 });
 
@@ -264,7 +273,7 @@ test('codex-runner: stdin prompt, provider pin, file containment, model validati
   } finally { sb.cleanup(); }
 });
 
-test('codex-runner: timeout, Win32 taskkill, cancelJob, concurrency limit=2 & SIGKILL PID ledger reaper', async () => {
+test('codex-runner: timeout, Win32 taskkill, cancelJob, concurrency limit=4 & SIGKILL PID ledger reaper', async () => {
   const sb = makeTempSandbox();
   try {
     const execFn = makeMockExec({ [sb.allowedRepo]: sb.allowedRepo }), registry = new Map(), killSignals = [];
@@ -275,16 +284,23 @@ test('codex-runner: timeout, Win32 taskkill, cancelJob, concurrency limit=2 & SI
     const winRes = await killProcessTree(73001, { platform: 'win32', spawnFn: (bin, args, opts) => { winCalls.push({ bin, args, opts }); const k = new EventEmitter(); setImmediate(
       () => k.emit('close', 0)); return k; } });
     equal(winRes.method, 'taskkill'); deepEqual(winCalls[0].args, ['/PID', '73001', '/T', '/F']);
-    const c1 = makeFakeChild(65001), c2 = makeFakeChild(65002);
+    const children = [65001, 65002, 65003, 65004].map(makeFakeChild);
     const baseOpts = { ...codexPaths(sb), platform: 'darwin', execFileSyncFn: execFn, timeoutMs: 10_000, killGraceMs: 25, jobRegistry: registry, env: {},
-      killFn: (pidArg, sig) => { const t = Math.abs(pidArg) === 65001 ? c1 : c2; setImmediate(() => t.emit('close', null, sig)); } };
-    const p1 = runCodexReview({ cwd: sb.allowedRepo, prompt: 'J1' }, { ...baseOpts, jobId: 'j1', spawnFn: () => c1 });
-    const p2 = runCodexReview({ cwd: sb.allowedRepo, prompt: 'J2' }, { ...baseOpts, jobId: 'j2', spawnFn: () => c2 }); await new Promise((r) => setTimeout(r, 15));
-    equal(listActiveJobs(registry).length, 2);
-    const thirdRes = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'J3' }, { ...baseOpts, jobId: 'j3', spawnFn: () => makeFakeChild(65003) });
-    expectFields(thirdRes, { ok: false, error: 'codex_concurrency_limit', max_concurrent_jobs: 2 });
-    equal((await cancelJob('j1', 'user_cancelled', { jobRegistry: registry })).ok, true); equal((await p1).error, 'codex_cancelled');
-    await killAllActiveJobs('mcp_disconnect', { jobRegistry: registry }); equal((await p2).error, 'codex_aborted');
+      killFn: (pidArg, sig) => {
+        const child = children.find(c => c.pid === Math.abs(pidArg));
+        setImmediate(() => child.emit('close', null, sig));
+      } };
+    const jobs = children.map((child, i) => runCodexReview({ cwd: sb.allowedRepo, prompt: `J${i + 1}` },
+      { ...baseOpts, jobId: `j${i + 1}`, spawnFn: () => child }));
+    await new Promise(resolve => setImmediate(resolve));
+    equal(listActiveJobs(registry).length, 4);
+    const fifthRes = await runCodexReview({ cwd: sb.allowedRepo, prompt: 'J5' }, { ...baseOpts, jobId: 'j5', spawnFn: () => makeFakeChild(65005) });
+    expectFields(fifthRes, { ok: false, error: 'codex_concurrency_limit', max_concurrent_jobs: 4 });
+    equal((await cancelJob('j1', 'user_cancelled', { jobRegistry: registry })).ok, true);
+    equal((await jobs[0]).error, 'codex_cancelled');
+    await killAllActiveJobs('mcp_disconnect', { jobRegistry: registry });
+    for (const result of await Promise.all(jobs.slice(1))) equal(result.error, 'codex_aborted');
+    equal(listActiveJobs(registry).length, 0);
     const ledgerPath = join(sb.stateDir, 'codex-active-pids.json'), nowTs = 1_800_000_000_000;
     writeJson(ledgerPath, { schema: 1, entries: { orphanCodex: { jobId: 'orphanCodex', pid: 91001, pgid: 91001, serverPid: 90001, startedAt: nowTs - 60_000, platform: 'darwin' },
       liveOtherServer: { jobId: 'liveOtherServer', pid: 91002, pgid: 91002, serverPid: 90002, startedAt: nowTs - 60_000, platform: 'darwin' }, alreadyDead: { jobId: 'alreadyDead',
@@ -299,6 +315,25 @@ test('codex-runner: timeout, Win32 taskkill, cancelJob, concurrency limit=2 & SI
     equal(reapRes.skipped.some((s) => s.jobId === 'reusedNonCodexPid' && s.reason === 'non_codex_pid_reused'), true);
     const remainingEntries = readJson(ledgerPath).entries; deepEqual(Object.keys(remainingEntries), ['liveOtherServer']);
   } finally { sb.cleanup(); }
+});
+
+test('codex-mcp-server: warm pool defaults to MAX_CONCURRENT_JOBS and honors explicit limits', async () => {
+  for (const [options, expected] of [[{}, MAX_CONCURRENT_JOBS], [{ maxConcurrentJobs: 3 }, 3], [{ maxConcurrentJobs: 1 }, 2]]) {
+    const input = new PassThrough(), sizes = [];
+    const server = createMcpServer({
+      ...options, input, output: new PassThrough(), jobRegistry: new Map(), disableIpc: true, skipStartupReap: true,
+      createCodexAppPoolFn: ({ maxWorkers }) => {
+        sizes.push(maxWorkers);
+        return { closeAll: async () => {} };
+      },
+      runCodexReviewFn: async () => ({ ok: true }),
+    });
+    try {
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'codex_review', arguments: {} } }) + '\n');
+      await server.waitIdle();
+      deepEqual(sizes, [expected]);
+    } finally { await server.shutdown(); }
+  }
 });
 
 test('codex-mcp-server: JSON-RPC initialize, tools/list, tools/call, relay denial, concurrent cancel & disconnect reaper', async () => {
@@ -481,11 +516,15 @@ test('Plan-Time single-field Lane reminder in buildPlanDelegationOverwrite (gate
     '3. Add regression cases in test/unit/parser.test.mjs and run npm test.'].join('\n');
   const freshRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: freshPrefs, quota: freshQuota, now });
   ok(freshRes && typeof freshRes.plan === 'string');
-  for (const pattern of [/Lane:\s*Single[^|\n]*\|\s*Dual\(--base\)/i, /default[^\n]*Single|Single[^\n]*default/i]) match(freshRes.plan, pattern);
+  match(freshRes.plan, /Lane:\s*Single\s*\(High\s*\|\s*Codex\)\s*\|\s*Dual\(--base\)/i);
+  match(freshRes.plan, /single Codex writer/i);
+  doesNotMatch(freshRes.plan, /default\s+Single/i);
   const staleRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: freshPrefs, quota: { ...freshQuota, updatedAt: now - 31 * 60_000 }, now });
   ok(staleRes && typeof staleRes.plan === 'string'); equal(/\bLane:/i.test(staleRes.plan), false); equal(/Dual\(--base\)/i.test(staleRes.plan), false);
   const disabledRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: { codexPluginEnabled: true, codexExecEnabled: false }, quota: freshQuota, now });
   ok(disabledRes && typeof disabledRes.plan === 'string'); equal(/\bLane:/i.test(disabledRes.plan), false); equal(/Dual\(--base\)/i.test(disabledRes.plan), false);
+  match(disabledRes.plan, /^Execution owner: High$/m);
+  doesNotMatch(disabledRes.plan, /High \| Codex|codex_exec/);
   const smallPlan = ['1. Fix regex boundary in core/shared/parser.mjs.', '2. Run npm test to verify the parser fix passes cleanly.'].join('\n');
   const smallRes = buildPlanDelegationOverwrite(smallPlan, 0, null, { prefs: freshPrefs, quota: freshQuota, now });
   ok(smallRes && typeof smallRes.plan === 'string'); equal(/Dual\(--base\)/i.test(smallRes.plan), false); equal(/\bLane:/i.test(smallRes.plan), false);

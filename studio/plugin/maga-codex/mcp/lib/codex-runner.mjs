@@ -35,7 +35,7 @@ export {
 };
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000, MIN_TIMEOUT_MS = 5_000, MAX_TIMEOUT_MS = 30 * 60 * 1000;
-export const DEFAULT_MODEL = 'gpt-6.2-sol', DEFAULT_REASONING_EFFORT = 'high', MAX_CONCURRENT_JOBS = 2, DEFAULT_WARM_IDLE_TTL_MS = 600_000;
+export const DEFAULT_MODEL = 'gpt-6.2-sol', DEFAULT_REASONING_EFFORT = 'high', MAX_CONCURRENT_JOBS = 4, DEFAULT_WARM_IDLE_TTL_MS = 600_000;
 export const MODEL_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/, PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 

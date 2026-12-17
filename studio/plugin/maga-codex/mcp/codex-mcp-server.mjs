@@ -14,7 +14,7 @@ import {
 } from './lib/codex-policy.mjs';
 import {
   cancelJob, closeSharedCodexRuntime, createManagedIpcClient, defaultActiveJobs, killAllActiveJobs,
-  listActiveJobs, probeCodexBinary, reapStaleRecordedPids, runCodexReview, VALID_EFFORTS, isValidDiffBase,
+  listActiveJobs, MAX_CONCURRENT_JOBS, probeCodexBinary, reapStaleRecordedPids, runCodexReview, VALID_EFFORTS, isValidDiffBase,
 } from './lib/codex-runner.mjs';
 import { createCodexAppPool } from './lib/core.gen.mjs';
 import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
@@ -79,7 +79,8 @@ function tool(name, description, properties, required) {
 
 export const MCP_TOOLS = Object.freeze([
   tool('codex_review',
-    'Run an optional read-only cross-family backend code review or architecture/design analysis via local OpenAI Codex CLI (--sandbox read-only) with relay repo allowlist enforcement, strict schema output, and optional read-only session resume.', {
+    'Run a read-only cross-family code review or architecture/design analysis via local OpenAI Codex CLI (--sandbox read-only) with relay repo allowlist enforcement, strict schema output, and optional read-only session resume. ' +
+    'Proactively review material non-UI logic diffs authored by another model family (skip trivial edits and UI/style nits).', {
       cwd: field('Absolute repository or worktree directory path.'),
       prompt: field('Focused review or analysis instructions, diff scope, and invariants (no secrets).'),
       diff_base: field('Git ref for the compact code review diff (default HEAD). Set none to disable injection.'),
@@ -90,9 +91,9 @@ export const MCP_TOOLS = Object.freeze([
       ...modelFields('Optional reasoning effort override (default from config or high).'),
     }, ['cwd', 'prompt']),
   tool('codex_exec',
-    'Delegate one bounded parser, concurrency, state-machine, security, or eval-math module with tests. ' +
-    'Keep UI, scaffolding, host/cluster loops, and <30-line edits with the parent or Fleet. ' +
-    'Requires codexExecEnabled and explicit owned_files. Single writer per worktree, never parallel with worker.', {
+    'Proactively delegate bounded, test-backed non-UI implementation, surgical refactoring, complex bug fixes, or self-contained backend/algorithm/eval scripts in a linked Git worktree when codexExecEnabled is active. ' +
+    'Keep UI/CSS, scaffolding, multi-file glue, trivial edits, and host/cluster loops with the parent or Fleet. ' +
+    'Requires explicit owned_files; single writer per worktree, never parallel with worker.', {
       cwd: field('Linked Git worktree directory path.'),
       prompt: field('Clear implementation spec and verification instructions (no secrets).'),
       owned_files: paths('Worktree-relative file paths or directory prefixes Codex may edit or create.'),
@@ -271,8 +272,8 @@ export function createMcpServer(opts = {}) {
   const registry = opts.jobRegistry || defaultActiveJobs, fsUse = opts.fsMod || opts.fsImpl || fs;
 
   const ensureServerWarmRuntime = () => {
-    const appPool = opts.appPool || (ownedAppPool ||= createCodexAppPool({
-      maxWorkers: Math.max(2, Number.isFinite(opts.maxConcurrentJobs) ? Math.floor(opts.maxConcurrentJobs) : 2),
+    const appPool = opts.appPool || (ownedAppPool ||= (opts.createCodexAppPoolFn || createCodexAppPool)({
+      maxWorkers: Math.max(2, Number.isFinite(opts.maxConcurrentJobs) ? Math.floor(opts.maxConcurrentJobs) : MAX_CONCURRENT_JOBS),
       idleTtlMs: opts.idleTtlMs ?? 600_000, codexBin: opts.codexBin || 'codex', codexHome: opts.codexHome,
       env: opts.env || process.env, platform: opts.platform || process.platform,
       spawnFn: opts.spawnFn, killFn: opts.killFn, killGraceMs: opts.killGraceMs,

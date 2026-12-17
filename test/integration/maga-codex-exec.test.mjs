@@ -183,7 +183,7 @@ test('Exec schema, background policy and JSONL redaction', () => {
   equal(srv.timeoutSeconds, -1);
   for (const [background, tools] of [['always', ['exec', 'resume', 'review']], ['off', ['quota', 'status', 'cancel']]]) { for (const name of tools) equal(
     srv.tools['codex_' + name].background, background, name); }
-  equal(typeof DEFAULT_MODEL, 'string'); ok(DEFAULT_TIMEOUT_MS > 0 && MAX_TIMEOUT_MS >= DEFAULT_TIMEOUT_MS); equal(MAX_CONCURRENT_JOBS, 2); ok(ACTIVE_JOBS instanceof Map);
+  equal(typeof DEFAULT_MODEL, 'string'); ok(DEFAULT_TIMEOUT_MS > 0 && MAX_TIMEOUT_MS >= DEFAULT_TIMEOUT_MS); equal(MAX_CONCURRENT_JOBS, 4); ok(ACTIVE_JOBS instanceof Map);
   ok(MODEL_ID_RE.test('gpt-6.2-sol')); equal(validateModelId('-c bad').ok, false); equal(typeof recordActivePid, 'function'); equal(typeof removeActivePid, 'function');
   equal(typeof appendTelemetryReceipt, 'function');
   const parsed = parseJsonlEvents([JSON.stringify({ type: 'thread.started', thread_id: 'thr_123456' }), JSON.stringify({ type: 'item.completed', item: { type: 'reasoning',
@@ -310,9 +310,9 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     const pBusy = runCodexExec({ cwd: wtDir, prompt: 'Hold', owned_files: ['src/app.mjs'] }, { ...commonDeps, jobId: 'hold-1', spawnFn: holdSpawn });
     await new Promise((r) => setTimeout(r, 20)); const g5Busy = await runCodexExec({ cwd: wtDir, prompt: 'Second', owned_files: ['src/app.mjs'] }, commonDeps);
     equal(g5Busy.code, 'worktree_busy');
-    sharedReg.set('other-1', { jobId: 'other-1', pid: 1, cwd: '/tmp/o', model: DEFAULT_MODEL, startedAt: Date.now(), status: 'running' });
-    const g5Max = await runCodexExec({ cwd: wtDir, prompt: 'Third', owned_files: ['src/app.mjs'] }, commonDeps); equal(g5Max.code, 'too_many_concurrent_jobs');
-    sharedReg.delete('other-1'); holdChild.emit('close', 1, null); await pBusy; equal(sharedCwds.has(wtDir), false); let execArgs = null; let execStdin = '';
+    for (const pid of [1, 2, 3]) sharedReg.set(`other-${pid}`, { jobId: `other-${pid}`, pid, cwd: `/tmp/o-${pid}`, model: DEFAULT_MODEL, startedAt: Date.now(), status: 'running' });
+    expectFields(await runCodexExec({ cwd: wtDir, prompt: 'Fifth', owned_files: ['src/app.mjs'] }, commonDeps), { code: 'too_many_concurrent_jobs', active_jobs: 4, max_concurrent_jobs: 4 });
+    for (const pid of [1, 2, 3]) sharedReg.delete(`other-${pid}`); holdChild.emit('close', 1, null); await pBusy; equal(sharedCwds.has(wtDir), false); let execArgs = null; let execStdin = '';
     const execStartMs = 1_790_000_000_000;
     const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Update app.mjs cleanly', owned_files: ['src/app.mjs'], ephemeral: false, reasoning_effort: 'high', ...codexOptions(sb),
       now: () => execStartMs, execFileSyncFn: execWithFakeVersion, spawnFn: (_bin, args) => {

@@ -1,16 +1,16 @@
 ---
 name: codex-review
-description: Optional read-only cross-family backend code review via local OpenAI Codex CLI (`codex_review`) with relay repo allowlist and orphan-proof cleanup.
+description: Read-only cross-family code review and design analysis via local OpenAI Codex CLI (`codex_review`) with relay repo allowlist and orphan-proof cleanup.
 ---
 
 # MAGA Codex Review (`codex-review`)
 
 Run an independent, read-only cross-family backend code review via the `maga-codex` MCP tools (`codex_status`, `codex_review`, `codex_cancel`).
 
-## When to Use (Strictly Opt-In)
-- Only invoke `codex_review` when the user explicitly asks for a Codex / OpenAI review, or when Codex is selected as the Review Gate reviewer.
+## When to Use (Proactive Cross-Family Review)
+- Proactively invoke `codex_review` before landing material non-UI code diffs authored by another model family, when Codex is selected as the Review Gate reviewer, or on explicit user request (review policy stays independent of write permission `codexExecEnabled`).
 - **Best-fit scope**: backend logic, concurrency, state machines, security boundaries, and narrow code/math fact-checks.
-- **Avoid**: using Codex for open-ended strategy/ideation, or demanding production-level defensive hardening on exploratory, prototype, or one-off experiment scripts.
+- **Avoid**: trivial edits, UI/style nits, open-ended strategy/ideation, or demanding production-level defensive hardening on exploratory, prototype, or one-off experiment scripts.
 - **NEVER** substitute `codex_review` for routine `maga-fleet` delegation (`scout`, `runner`, `worker`).
 
 ## Author != Reviewer, Signal Filter & Plain-Language Translation
@@ -20,8 +20,8 @@ Run an independent, read-only cross-family backend code review via the `maga-cod
 - **Residual read risk**: `--sandbox read-only` blocks writes only (it can still read files outside `cwd` at the OS level), so the relay repo allowlist and cwd-contained `files` scoping remain essential.
 
 ## Workflow
-1. **Preflight (`codex_status`)**:
-   - Call `codex_status` with `{ cwd }` to check `codex` CLI availability, auth configuration (`configured`), active provider transport (`isThirdPartyRelay`), and `repo_access`.
+1. **Diagnostic Preflight (`codex_status`, only on gate/relay/freshness failures)**:
+   - Dispatch `codex_review` directly without a pre-call to `codex_status`. Use `codex_status({ cwd })` only when diagnosing a failed gate, CLI availability, `isThirdPartyRelay` / `repo_access`, or stale MCP server checks.
    - If `isThirdPartyRelay` is `true` and `repo_access.allowed` is `false` (`relay_repo_not_allowlisted`), stop and surface the exact denied repo path and active relay to the user: add that repo path to `codexRelayAllowedRepos` in AGY Studio Settings (or `AGY_CODEX_ALLOWED_REPOS`), or switch `~/.codex/config.toml` to an official OpenAI direct endpoint.
    - **Never** expect unlisted repos or unrelated local paths to be auto-allowed on third-party relays.
 2. **Dispatch (`codex_review`)**:

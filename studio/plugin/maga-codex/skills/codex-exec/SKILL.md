@@ -1,16 +1,16 @@
 ---
 name: codex-exec
-description: Opt-in worktree-isolated coding execution (`codex_exec` / `codex_resume`) via local OpenAI Codex CLI under `--sandbox workspace-write`, explicit `owned_files` fencing, and post-run git delta audit.
+description: Proactive worktree-isolated coding execution (`codex_exec` / `codex_resume`) via local OpenAI Codex CLI under `--sandbox workspace-write`, explicit `owned_files` fencing, and post-run git delta audit.
 ---
 
 # Codex Exec (`codex-exec`)
 
 ## Routing & Safety Boundaries
 
-- **Use for** bounded implementation or surgical refactoring with clear acceptance tests and a narrow file scope. Dispatch only on explicit user request or when the user's policy authorizes Pro-tier delegation.
-- **Not for** routine scouting, scaffolding, UI work, small edits, read-only review or host-dependent verification. Keep those tasks with the appropriate local role.
+- **Use proactively** before editing whenever `codexExecEnabled` is active and a task is a bounded, test-backed non-UI implementation, surgical refactoring, hard non-UI debugging, or self-contained backend/algorithm/eval script — route by capability directly with no pre-call to `codex_quota` or `codex_status` and no arbitrary line-count cutoff.
+- **Not for** routine scouting, scaffolding, UI/CSS work, multi-file glue, trivial edits, read-only review, or host-dependent verification. Keep those tasks with the parent or `maga-fleet`.
 - **Hard gate.** Both `codex_exec` and `codex_resume` require `codexPluginEnabled: true` and `codexExecEnabled: true` in preferences or the existing `AGY_CODEX_EXEC_ENABLED=1` override. An explicit request cannot bypass a closed gate.
-- **Single writer per worktree.** Never run Codex in parallel with a `worker` in the same checkout, even for disjoint files. Wait for the writer to finish on `worktree_busy`. The default global limit is two concurrent jobs.
+- **Single writer per worktree.** Never run Codex in parallel with a `worker` in the same checkout, even for disjoint files. Wait for the writer to finish on `worktree_busy`. The default global limit is four concurrent jobs across distinct worktrees or read-only reviews.
 - Use a linked Git worktree on a feature branch. Detached HEAD, `main`, `master` and `release/*` are blocked. Third-party relays require explicit repository access through `codexRelayAllowedRepos`. Keep `--sandbox workspace-write` and `approval_policy="never"`.
 
 ## Dispatch & Built-In Quota Floor

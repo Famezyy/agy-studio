@@ -399,10 +399,12 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     const delegatedRes = buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.');
     match(delegatedRes?.plan || '', /Execution license:/); doesNotMatch(delegatedRes?.plan || '', /Offload hint:|counts as execution/);
     const multi = 'Update a.js, b.js and c.js';
-    const header = 'Execution owner: High | Codex\nParallel: none | invoke_subagent (1-4) | swarm (>=3 shared-board)\nVerify: exact host/test command or live observation';
+    const header = 'Execution owner: High\nParallel: none | invoke_subagent (1-4) | swarm (>=3 shared-board)\nVerify: exact host/test command or live observation';
     const full = buildPlanDelegationOverwrite(multi).plan;
     ok(full.includes(header));
     doesNotMatch(full, /Lane:/);
+    const enabled = buildPlanDelegationOverwrite(multi, 0, null, { prefs: { codexPluginEnabled: true, codexExecEnabled: true } });
+    match(enabled.plan, /^Execution owner: High \| Codex$/m);
     const partial = buildPlanDelegationOverwrite(multi + '\n- **execution OWNER:** High\n**Verify**: npm test').plan;
     equal(partial.match(/execution owner:|verify\**:|parallel:/gi).length, 3);
     match(partial, /^Parallel: none/m);
@@ -841,4 +843,31 @@ test('Fleet defaults and explicit v3 overrides, research-cluster opus-gate suppr
     equal(handoff.ok, true);
     for (const pattern of [/CRITICAL_TAIL_NEXT_STEP_KEEP_ME/, /continue directly with the unfinished task/i]) match(handoff.handoffPrompt, pattern);
   } finally { fs.rmSync(repo, { recursive: true, force: true }); fs.rmSync(stateDir, { recursive: true, force: true }); }
+});
+
+test('Plan routing preserves Codex hints for Fleet lookups and respects writers, lanes and opt-outs', () => {
+  const now = Date.parse('2026-12-14T04:00:00.000Z');
+  const prefs = { codexPluginEnabled: true, codexExecEnabled: true };
+  const quota = { codexPlanType: 'prolite', codexFiveHourPct: null, codexWeeklyPct: 80, updatedAt: now - 60_000 };
+  const plan = '1. Update a.js, b.js and c.js.\n2. Run smoke tests.';
+  const route = instruction => buildPlanDelegationOverwrite(`${plan}\n${instruction}`, 0, null, { prefs, quota, now }).plan;
+  for (const helper of ['`scout`', '`runner`', 'swarm', 'invoke_subagent']) {
+    const routed = route(`Use ${helper} for logs.`);
+    match(routed, /^Execution owner: High \| Codex$/m);
+    match(routed, /Capability split: route bounded, test-backed non-UI .* to `codex_exec`/);
+    match(routed, /^Lane:/m);
+    doesNotMatch(routed, /Offload hint:|counts as execution|^Parallel:/m);
+  }
+  const owned = route('Execution owner: High');
+  equal(owned.match(/Execution owner:/gi).length, 1);
+  doesNotMatch(owned, /codex_exec|Lane:/);
+  for (const writer of ['`worker`', '`codex_exec`', 'mcp_codex_resume']) {
+    doesNotMatch(route(`Assign changes to ${writer}.`), /Execution owner:|Capability split:|Lane:|counts as execution/);
+  }
+  const lane = route('- **Lane**: Single');
+  match(lane, /codex_exec/);
+  doesNotMatch(lane, /^Lane:/m);
+  const local = route('Do not delegate.');
+  match(local, /Execution license:/);
+  doesNotMatch(local, /Execution owner:|codex_exec|Lane:/);
 });
