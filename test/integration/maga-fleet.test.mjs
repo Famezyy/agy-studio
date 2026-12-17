@@ -411,13 +411,14 @@ test('exit_plan_mode Execution License overwrite works across modes and research
   } finally { fs.rmSync(researchRepo, { recursive: true, force: true }); dirs.cleanup(); }
 });
 
-test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-control remote SSH while allowing parent & safe remote smoke', () => {
-  const dirs = makeTempDirs('fleet-cluster-guard-'), opts = makeHookOpts(dirs); writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus' });
+test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-control remote SSH in strict mode and allows under default catastrophic/off', () => {
+  const dirs = makeTempDirs('fleet-cluster-guard-'), opts = makeHookOpts(dirs); writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus', commandGuardMode: 'strict' });
   try {
     equal(checkSubagentClusterGuard('read_file', { Path: '/tmp/a' }), null);
     for (const cmd of ["ssh ascend64-0 'pkill -f native_caption_alignment'", "ssh -o ConnectTimeout=10 host 'rm -rf /mnt/shared/exp1'",
       "ssh host 'rm -r -f /mnt/shared/x'", "ssh host 'rm --recursive --force /mnt/shared/x'", "ssh host 'rm -rf /tmp/../mnt/shared/x'",
       "ssh host 'find /mnt/shared -delete'", "ssh host 'docker compose down'", "ssh host 'docker container rm c1'", "ssh host 'kubectl delete pod p1'",
+      "ssh host 'kubectl delete pod p1 --dry-run=\"${DRY_RUN:-none}\"'", "ssh host 'kubectl delete pod p1 --dry-run=server --dry-run=none'",
       "ssh host 'docker restart levi-npu'", "ssh host 'shutdown now'", "timeout 120 ssh h 'pkill -f train'",
       "timeout -s KILL -k 5 60s ssh h 'rm -rf /mnt/shared/x'", "setsid -f stdbuf -oL nice -n 10 ssh h 'killall worker'", "ssh h 'pgrep python | xargs kill -9'",
       "ssh h \"pgrep python | xargs -I {} sh -c 'kill -9 {}'\"", "ssh ascend64-0 <<'EOF'\nexport X=1\npkill -f train\nEOF", 'ssh h <<< "pkill -f train"']) {
@@ -425,19 +426,29 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
         args: { CommandLine: cmd } } }, opts);
       equal(guarded.decision, 'ask', `expected ask for subagent cmd: ${cmd}`); match(guarded.reason, /Cluster Guard/);
     }
-    writeJson(dirs.prefsFile, { opusGateMode: 'off', opusGateModel: 'opus' });
+    writeJson(dirs.prefsFile, { opusGateMode: 'off', opusGateModel: 'opus', commandGuardMode: 'strict' });
     equal(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_child_off_guard', isSubagent: true, toolCall: { name: 'run_command', args: {
       CommandLine: "ssh host 'pkill -f train'" } } }, opts).decision, 'ask');
-    writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus' });
+    writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus', commandGuardMode: 'strict' });
     for (const safeCmd of ["ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'",
       "ssh -o ConnectTimeout=15 ascend64-0 'docker exec -i levi-npu python scripts/train/smoke.py --cpu'", 'ssh h "grep -n kill log"',
       'task-launch -- python worker.py', "ssh h 'rm -rf /tmp/verify_anyres_8bvit'", "ssh h 'kill -0 12345'", "timeout 120 ssh h 'docker exec c python smoke.py'",
+      "ssh h 'kubectl delete pod p1 --dry-run=server'", "ssh h 'kubectl delete pod p1 --dry-run=client'",
       "ssh h <<'EOF'\npython smoke.py\nEOF", "cat <<'EOF'\nssh h pkill -f train\nEOF", "ssh h \"grep '<<< kill' log\""]) {
       deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_child_safe_2', parentConversationId: 'conv_parent_0', toolCall: {
         name: 'run_command', args: { CommandLine: safeCmd } } }, opts), { decision: 'allow' }, `unexpected guard prompt for safe subagent cmd: ${safeCmd}`);
     }
     deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_parent_0', toolCall: { name: 'run_command', args: {
       CommandLine: "ssh ascend64-0 'pkill -f train'" } } }, opts), { decision: 'allow' });
+    // Default (catastrophic) and off modes never prompt on subagent SSH cluster commands
+    for (const modePrefs of [{ opusGateMode: 'semi', opusGateModel: 'opus' }, { opusGateMode: 'semi', opusGateModel: 'opus', commandGuardMode: 'catastrophic' },
+      { opusGateMode: 'semi', opusGateModel: 'opus', commandGuardMode: 'off' }]) {
+      writeJson(dirs.prefsFile, modePrefs);
+      for (const cmd of ["ssh host 'kubectl delete pod p1'", "ssh host 'pkill -f train'", "ssh host 'rm -rf /mnt/shared/x'"]) {
+        deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_child_cat_1', isSubagent: true, toolCall: { name: 'run_command',
+          args: { CommandLine: cmd } } }, opts), { decision: 'allow' }, `expected allow under ${modePrefs.commandGuardMode || 'default'} for ${cmd}`);
+      }
+    }
   } finally { dirs.cleanup(); }
 });
 
@@ -447,11 +458,13 @@ test('Repo review policy extends fleet licensing, launcher grouping and remote h
   const repoPolicy = loadReviewGateConfig(dirs.root), plan = 'Use task-launch to check the package.'; equal(buildPlanDelegationOverwrite(plan), null);
   match(buildPlanDelegationOverwrite(plan, 0, repoPolicy).plan, /Execution license/);
   equal(extractCmdFamily('task-launch --pool workers -- python worker.py', 0, repoPolicy), 'launcher:python:worker.py');
-  writeJson(dirs.prefsFile, { opusGateMode: 'off' });
+  writeJson(dirs.prefsFile, { opusGateMode: 'off', commandGuardMode: 'strict' });
   const evaluate = (command, isSubagent) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_repo_policy', cwd: dirs.root, isSubagent,
     toolCall: isSubagent ? { name: 'run_command', args: { CommandLine: command } } : { name: 'exit_plan_mode', args: { plan: command } } }, makeHookOpts(dirs));
   match(evaluate(plan, false).overwrite.plan, /Execution license/); equal(evaluate("ssh host 'job-admin cancel 123'", true).decision, 'ask');
   equal(evaluate("ssh host 'job-admin cancel 123; sleep 130'", true).decision, 'deny'); equal(evaluate("ssh host 'job-status 123'", true).decision, 'allow');
+  writeJson(dirs.prefsFile, { opusGateMode: 'off', commandGuardMode: 'catastrophic' });
+  equal(evaluate("ssh host 'job-admin cancel 123'", true).decision, 'allow');
 });
 
 test('Unwrapped SSH/Docker command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {

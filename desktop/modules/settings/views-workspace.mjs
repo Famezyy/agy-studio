@@ -129,7 +129,7 @@ export function renderL3AiSuggestions(state, { L, doc }) {
   );
 }
 
-export function renderL3GitWorkflow(state, { L, doc }) {
+export function renderL3GitWorkflow(state, { L, doc, p = null }) {
   const div = settingsElement(doc, 'div'), span = settingsElement(doc, 'span');
   const section = (zh, en, ch) => renderSectionL(L, zh, en, ch, '', doc);
   const projSeg = (label, dir, attr, opts, isActive) =>
@@ -190,13 +190,20 @@ export function renderL3GitWorkflow(state, { L, doc }) {
         [['observe', '观察', 'Observe'], ['protect-main', '保护主分支', 'Protect main'], ['worktree-only', '仅允许在工作树中编辑', 'Edit only in worktrees']],
         policy.defaultMode || 'observe', 'wf-global', true, doc
       ),
+      renderSegRowL(
+        L, 'commandGuardMode', '高危命令确认弹窗', 'Command safety prompts',
+        '仅灾难兜底（默认）：仅拦截删系统/主目录/仓库根与永久删对话；严格模式额外拦截集群与远端删杀',
+        'Catastrophic only (default): prompts only on system/home/repo wipes & permanent chat deletion; Strict also guards cluster & remote kills',
+        [['off', '关闭', 'Off'], ['catastrophic', '仅灾难兜底', 'Catastrophic only'], ['strict', '严格', 'Strict']],
+        p?.commandGuardMode || 'catastrophic', 'studio', true, doc
+      ),
       ...renderSwitchList(L, 'wf-global', [
         ['blockForcePushProtected', '禁止强推受保护主分支', 'Block force-push to main', '拦截针对 main / master / origin/HEAD 的 --force', 'Blocks --force pushes to main, master, or origin/HEAD', policy.blockForcePushProtected !== false],
         ['blockPushTags', '禁止批量推送标签（--tags）', 'Block git push --tags', '显式推送单个标签不受影响', 'Single-tag pushes stay allowed', policy.blockPushTags === true],
       ], doc),
     ]),
     section('分项目策略', 'Per-project policies', [
-      renderDescRow(L('远端安全守卫：共享护栏拦截宽泛 pkill、rsync --delete 及远端 reset/clean；独占自主仅对根目录/数据清空、系统进程终止、删任务与永久删会话弹窗确认。', 'Remote guard: Shared blocks broad pkill, rsync --delete & remote reset/clean; Dedicated prompts only on destructive wipes, system kills, job deletes & permanent chat deletion.'), doc),
+      renderDescRow(L('远端安全守卫（仅在「高危命令确认弹窗 = 严格」时生效）：共享护栏拦截宽泛 pkill、rsync --delete 及远端 reset/clean；独占自主放宽单租户清理。', 'Remote guard (applies in Strict command safety mode): Shared blocks broad pkill, rsync --delete & remote reset/clean; Dedicated relaxes single-tenant cleanup.'), doc),
       ...projectNodes,
       staleEl,
     ]),

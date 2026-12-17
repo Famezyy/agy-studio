@@ -544,6 +544,20 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
   return null;
 }
 
+const VALID_COMMAND_GUARD_MODES = new Set(['off', 'catastrophic', 'strict']);
+
+function readCommandGuardMode(opts = {}) {
+  const direct = typeof opts?.commandGuardMode === 'string' ? opts.commandGuardMode.trim() : '';
+  if (VALID_COMMAND_GUARD_MODES.has(direct)) return direct;
+  try {
+    const prefsPath = opts?.studioPrefsFile || path.join(getDefaultStateDir(opts?.stateDir), 'studio-prefs.json');
+    const raw = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
+    const mode = typeof raw?.commandGuardMode === 'string' ? raw.commandGuardMode.trim() : '';
+    if (VALID_COMMAND_GUARD_MODES.has(mode)) return mode;
+  } catch {}
+  return 'catastrophic';
+}
+
 function resolveProjectRemoteKillMode(initialCwd, policy, opts = {}) {
   if (opts?.forcedPolicy?.gates?.remoteKill === 'dedicated') return 'dedicated';
   if (opts?.forcedPolicy?.gates?.remoteKill === 'guarded') return 'guarded';
@@ -571,15 +585,18 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 
   // T0 Irreversible Blast-Radius Guards (run once in global plugin only — skip in repo-local wrappers to prevent double prompt/telemetry)
   if (!opts.skipT0Guards && !opts.isLocalRepoHook) {
-    const remoteKillMode = resolveProjectRemoteKillMode(initialCwd, policy, opts);
-    const t0Mod = loadLazyModSync('t0-guards');
-    const t0Hit = t0Mod.evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
-    if (t0Hit) {
-      const cid = resolveConversationId(payload);
-      return {
-        ...outcome({ decision: t0Hit.decision, reason: t0Hit.reason }),
-        forceAskEvent: { cid, ruleId: t0Hit.ruleId, tool: 'run_command', repo: initialCwd },
-      };
+    const commandGuardMode = readCommandGuardMode(opts);
+    if (commandGuardMode !== 'off') {
+      const remoteKillMode = resolveProjectRemoteKillMode(initialCwd, policy, opts);
+      const t0Mod = loadLazyModSync('t0-guards');
+      const t0Hit = t0Mod.evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode, commandGuardMode });
+      if (t0Hit) {
+        const cid = resolveConversationId(payload);
+        return {
+          ...outcome({ decision: t0Hit.decision, reason: t0Hit.reason }),
+          forceAskEvent: { cid, ruleId: t0Hit.ruleId, tool: 'run_command', repo: initialCwd },
+        };
+      }
     }
   }
 
@@ -880,7 +897,9 @@ export async function runGuardCliAsync(opts = {}) {
     if ((eventName === 'PreToolUse' || (!eventName && payload?.toolCall)) && toolName === 'run_command') {
       const cmd = String(payload?.toolCall?.args?.CommandLine || payload?.toolCall?.args?.command || '');
       const loads = [];
-      if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook) loads.push(loadLazyModAsync('t0-guards'));
+      if (!cliOpts.skipT0Guards && !cliOpts.isLocalRepoHook && readCommandGuardMode(cliOpts) !== 'off') {
+        loads.push(loadLazyModAsync('t0-guards'));
+      }
       if (/\bgit\b/.test(cmd) && /\b(?:commit|push)\b/.test(cmd)) loads.push(loadLazyModAsync('secret-scanner'));
       if (loads.length > 0) await Promise.all(loads);
     }

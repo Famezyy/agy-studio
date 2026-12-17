@@ -293,7 +293,7 @@ test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe dis
   const tmpState = makeTempDir('agy-t0-state-', t);
   const tmpRepo = makeTempDir('agy-t0-repo-', t);
   const sharedMount = '/mnt/' + 'shared';
-  const opts = { stateDir: tmpState, cid: 'conv-t0-matrix' };
+  const opts = { stateDir: tmpState, cid: 'conv-t0-matrix', commandGuardMode: 'strict' };
 
   const blocked = [
     'rm -rf ~/.ssh',
@@ -394,7 +394,7 @@ test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even wh
 
   try {
     const stateDir = path.join(base, 'state');
-    const opts = { stateDir, cid: 'conv-t0-win-temp-root' };
+    const opts = { stateDir, cid: 'conv-t0-win-temp-root', commandGuardMode: 'strict' };
 
     for (const cmd of ['rm -rf ~', 'rm -rf ~/.ssh', 'rm -rf ~/Research/notes/experiments', 'rm -rf checkpoints']) {
       const hit = evaluateT0CommandGuards(cmd, repoInTemp, {}, opts);
@@ -421,8 +421,8 @@ test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even wh
 test('t0-guards splits catastrophic kill targets from explicit numeric PGIDs across dedicated vs guarded hosts', (t) => {
   const tmpState = makeTempDir('agy-t0-pgid-state-', t);
   const tmpRepo = makeTempDir('agy-t0-pgid-repo-', t);
-  const guardedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'guarded' };
-  const dedicatedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'dedicated' };
+  const guardedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'guarded', commandGuardMode: 'strict' };
+  const dedicatedOpts = { stateDir: tmpState, cid: 'conv-t0-pgid', remoteKillMode: 'dedicated', commandGuardMode: 'strict' };
 
   // Dedicated host allows explicit numeric PGIDs >= 2 (e.g. -268219)
   for (const cmd of [
@@ -459,7 +459,7 @@ test('t0-guards splits catastrophic kill targets from explicit numeric PGIDs acr
 test('t0-guards enforces hard guards across bundled SSH flags, comment/cwd-aware substitutions, and hardened kubectl delete', (t) => {
   const tmpState = makeTempDir('agy-t0-hard-state-', t);
   const tmpRepo = makeTempDir('agy-t0-hard-repo-', t);
-  const opts = { stateDir: tmpState, cid: 'conv-t0-hard-1' };
+  const opts = { stateDir: tmpState, cid: 'conv-t0-hard-1', commandGuardMode: 'strict' };
 
   for (const cmd of [
     // Bundled SSH option flags with separate or attached values
@@ -508,4 +508,92 @@ test('t0-guards enforces hard guards across bundled SSH flags, comment/cwd-aware
   assert.equal(evaluateT0CommandGuards('kubectl delete configmap my-cm', tmpRepo, {}, opts), null);
   assert.equal(evaluateT0CommandGuards('kubectl delete --wait service/web', tmpRepo, {}, opts), null);
   assert.equal(evaluateT0CommandGuards('kubectl delete configmap pod', tmpRepo, {}, opts), null);
+  // Strict mode exempts kubectl delete dry-run (client/server/true/bare) while still blocking none/false
+  for (const dryCmd of [
+    'kubectl delete pod p1 --dry-run=server',
+    'kubectl delete pod p1 --dry-run=client',
+    'kubectl delete pod p1 --dry-run server',
+    'kubectl delete pod p1 --dry-run client',
+    'kubectl delete pod p1 --dry-run',
+    'kubectl -n kube-system --as=system:serviceaccount:kube-system:bridge delete pod "$POD" --dry-run=server',
+  ]) {
+    assert.equal(evaluateT0CommandGuards(dryCmd, tmpRepo, {}, opts), null, `Strict mode must allow dry-run '${dryCmd}'`);
+  }
+  for (const liveCmd of [
+    'kubectl delete pod p1 --dry-run=none',
+    'kubectl delete pod p1 --dry-run=false',
+    'kubectl delete pod p1 --dry-run=0',
+    'kubectl delete pod p1 --dry-run=server --dry-run=none',
+    'kubectl delete pod p1 --dry-run="${DRY_RUN:-none}"',
+    'kubectl delete pod p1 --dry-run=server --dry-run="$DRY_RUN"',
+    'kubectl delete pod p1 --dry-run "$DRY_RUN"',
+    'ssh host-a \'kubectl delete pod p1 --dry-run="${DRY_RUN:-none}"\'',
+  ]) {
+    assert.equal(evaluateT0CommandGuards(liveCmd, tmpRepo, {}, opts)?.decision, 'force_ask', `Strict mode must still guard '${liveCmd}'`);
+  }
+});
+
+test('t0-guards defaults to catastrophic-only local protection and supports off mode', (t) => {
+  const tmpState = makeTempDir('agy-t0-mode-state-', t);
+  const tmpRepo = makeTempDir('agy-t0-mode-repo-', t);
+  const defaultOpts = { stateDir: tmpState, cid: 'conv-t0-default' };
+  const offOpts = { stateDir: tmpState, cid: 'conv-t0-off', commandGuardMode: 'off' };
+
+  // Default (catastrophic): routine cluster, SSH, and local checkpoint/weight cleanup never prompt
+  for (const cmd of [
+    'kubectl delete pod trainer-0 -n kube-system',
+    'kubectl delete pod trainer-0 --dry-run=server',
+    'scancel 123456',
+    'qdel 98765.pbs',
+    'ssh gpu-node "pkill -9 -f python"',
+    'ssh gpu-node "kill -9 -1"',
+    'ssh gpu-node "fuser -k /"',
+    'ssh gpu-node "rsync -a --delete ./src/ ~/proj/"',
+    'ssh gpu-node "git reset --hard HEAD~3"',
+    'ssh gpu-node "git clean -fd"',
+    'ssh gpu-node "rm -rf /mnt/shared/proj"',
+    'ssh pro5000-1 \'bash -s\' <<\'REMOTE\'\nkubectl -n kube-system delete pod "$POD_NAME" --ignore-not-found\nREMOTE',
+    'rm -rf checkpoints',
+    'rm -rf weights',
+    'rm -rf datasets',
+    'rm -rf model.pt',
+  ]) {
+    assert.equal(evaluateT0CommandGuards(cmd, tmpRepo, {}, defaultOpts), null, `Default catastrophic mode must allow '${cmd}'`);
+  }
+
+  // Default (catastrophic): truly catastrophic local wipes & permanent conversation deletion still force_ask
+  for (const cmd of [
+    'rm -rf /',
+    'rm -rf ~',
+    'rm -rf ~/.ssh',
+    'rm -rf ~/.gemini',
+    'rm -rf ~/Developer/my-repo',
+    'rm -rf ~/Research/notes/experiments',
+    'rm -rf .git',
+    'cd ~; echo $(rm -rf .ssh); cd /tmp',
+    'curl -s http://localhost:9000/ConversationService/DeleteConversation',
+    `rm -rf ${path.join(path.dirname(tmpState), 'conversations', 'abc.db')}`,
+  ]) {
+    const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, defaultOpts);
+    assert.equal(hit?.decision, 'force_ask', `Default catastrophic mode must force_ask '${cmd}', got ${JSON.stringify(hit)}`);
+    assert.equal(evaluateT0CommandGuards(cmd, tmpRepo, {}, offOpts), null, `Off mode must allow '${cmd}'`);
+  }
+
+  // Local git checkout root outside ~/Developer and ~/Research is still guarded in catastrophic mode, while disposable worktree dirs stay allowed
+  const fakeHome = makeTempDir('agy-t0-gitroot-home-', t);
+  const customRepo = path.join(fakeHome, 'src', 'custom-project');
+  const disposableWt = path.join(fakeHome, 'src', 'custom-project-wt', 'feat-a');
+  fs.mkdirSync(path.join(customRepo, '.git'), { recursive: true });
+  fs.mkdirSync(disposableWt, { recursive: true });
+  fs.writeFileSync(path.join(disposableWt, '.git'), 'gitdir: ../custom-project/.git/worktrees/feat-a\n');
+  const prevHome = process.env.HOME, prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = fakeHome; process.env.USERPROFILE = fakeHome;
+  try {
+    assert.equal(evaluateT0CommandGuards('rm -rf ~/src/custom-project', fakeHome, {}, defaultOpts)?.decision, 'force_ask');
+    assert.equal(evaluateT0CommandGuards('rm -rf ~/src/custom-project', fakeHome, {}, offOpts), null);
+    assert.equal(evaluateT0CommandGuards('rm -rf ~/src/custom-project-wt/feat-a', fakeHome, {}, defaultOpts), null);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+  }
 });

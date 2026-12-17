@@ -161,6 +161,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   fleetDelegationEnabled: true,
   fastIoRulesEnabled: true,
   fleetVerifyMode: 'semi',
+  commandGuardMode: 'catastrophic',
   // Appearance & Motion
   motionLevel: 'full',
   appearanceWallpaper: 'none',
@@ -193,6 +194,7 @@ export const STUDIO_PREFS_ENUMS = {
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
+  commandGuardMode: new Set(['off', 'catastrophic', 'strict']),
   motionLevel: new Set(['full', 'reduced', 'off']),
   appearanceWallpaper: new Set(APPEARANCE_WALLPAPER_IDS),
   appearanceRadiusScale: new Set(APPEARANCE_RADIUS_SCALES),
@@ -600,6 +602,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     fleetDelegationEnabled: boolOr('fleetDelegationEnabled', def.fleetDelegationEnabled !== false),
     fastIoRulesEnabled: boolOr('fastIoRulesEnabled', def.fastIoRulesEnabled !== false),
     fleetVerifyMode,
+    commandGuardMode: enumOr('commandGuardMode', def.commandGuardMode ?? 'catastrophic'),
     motionLevel: enumOr('motionLevel', def.motionLevel),
     appearanceWallpaper: enumOr('appearanceWallpaper', def.appearanceWallpaper ?? 'none'),
     appearanceWallpaperOpacity: clampOptInt(src.appearanceWallpaperOpacity, 0, 100, def.appearanceWallpaperOpacity ?? 35),

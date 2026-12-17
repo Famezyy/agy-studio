@@ -26,6 +26,14 @@ const MAX_SUB_EXTRACT = 24;
 const FATIGUE_EVENTS_MAX = 200;
 const FATIGUE_WINDOW_MS = 60 * 60 * 1000;
 
+export const VALID_COMMAND_GUARD_MODES = Object.freeze(['off', 'catastrophic', 'strict']);
+const VALID_COMMAND_GUARD_MODE_SET = new Set(VALID_COMMAND_GUARD_MODES);
+
+export function normalizeCommandGuardMode(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return VALID_COMMAND_GUARD_MODE_SET.has(s) ? s : 'catastrophic';
+}
+
 const HTTP_OR_SCRIPT_RUNNERS = new Set([
   'curl', 'wget', 'http', 'node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'sh', 'bash', 'zsh', 'pwsh',
   'powershell', 'invoke-restmethod', 'invoke-webrequest', 'irm', 'iwr',
@@ -47,7 +55,8 @@ const KUBECTL_VALUE_FLAGS = new Set([
   '--password', '--client-certificate', '--client-key', '--certificate-authority', '--tls-server-name',
 ]);
 const KUBECTL_BULK_VALUE_FLAGS = new Set(['-f', '--filename', '-k', '--kustomize', '-l', '--selector', '--field-selector']);
-const KUBECTL_DRY_RUN_VAL_RE = /^(?:none|server|client|true|false)$/i;
+const KUBECTL_DRY_RUN_VAL_RE = /^(?:none|server|client|true|false|1|0)$/i;
+const KUBECTL_DRY_RUN_ON_RE = /^(?:server|client|true|1)$/i;
 const KUBECTL_CASCADE_VAL_RE = /^(?:background|orphan|foreground|true|false)$/i;
 
 const MKTEMP_ASSIGN_RE = /^(?:["']?\$\(\s*mktemp\b|\s*`\s*mktemp\b)/;
@@ -185,7 +194,7 @@ function isCatastrophicClusterMount(absPosixLower) {
   return false;
 }
 
-function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false } = {}) {
+function isCatastrophicLocalRmTarget(rawTarget, absPath) {
   const raw = String(rawTarget || '').trim(), cmp = normPathCmp(absPath).replace(/\/+$/, '') || '/';
   const cmpLow = cmp.toLowerCase();
   const homeCmp = (normPathCmp(os.homedir()).replace(/\/+$/, '') || '/').toLowerCase();
@@ -208,7 +217,19 @@ function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false
     if (segs.length === 2 && ['code', 'notes', 'writing', 'papers'].includes(segs[0])) return true;
   }
   if (isCatastrophicClusterMount(cmpLow)) return true;
-  if (hasHighValuePathComponent(cmp, raw, { allowWeightFiles })) return true;
+  const segs = cmp.split('/').filter(Boolean);
+  if (segs.length > 0 && (segs[segs.length - 1] === '.git' || segs.includes('.git'))) return true;
+  try {
+    const st = fs.lstatSync(path.join(absPath, '.git'), { throwIfNoEntry: false });
+    if (st && (st.isDirectory() || st.isFile())) return true;
+  } catch {}
+  return false;
+}
+
+function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false } = {}) {
+  if (isCatastrophicLocalRmTarget(rawTarget, absPath)) return true;
+  const cmp = normPathCmp(absPath).replace(/\/+$/, '') || '/';
+  if (hasHighValuePathComponent(cmp, rawTarget, { allowWeightFiles })) return true;
   return false;
 }
 
@@ -579,12 +600,29 @@ function operands(tokens, { values, option, terminator = 'literal', keepEmpty = 
   return args;
 }
 
-const optionalKubectlValues = new Map([['--dry-run', KUBECTL_DRY_RUN_VAL_RE], ['--cascade', KUBECTL_CASCADE_VAL_RE]]);
+const optionalKubectlValues = new Map([['--cascade', KUBECTL_CASCADE_VAL_RE]]);
 function evaluateKubectlKill(tokens) {
-  let bulk = false;
+  let bulk = false, dryRun = false;
   const [verb, ...args] = operands(tokens, {
     values: KUBECTL_VALUE_FLAGS,
-    option(tok, next) {
+    option(tok, next, hasNext) {
+      if (tok === '--dry-run') {
+        if (hasNext && KUBECTL_DRY_RUN_VAL_RE.test(next)) {
+          dryRun = KUBECTL_DRY_RUN_ON_RE.test(next);
+          return 'value';
+        }
+        if (hasNext && /[$`]/.test(next)) {
+          dryRun = false;
+          return;
+        }
+        dryRun = true;
+        return;
+      }
+      if (/^--dry-run=/i.test(tok)) {
+        const val = tok.slice('--dry-run='.length).trim();
+        dryRun = KUBECTL_DRY_RUN_ON_RE.test(val);
+        return;
+      }
       if (KUBECTL_BULK_VALUE_FLAGS.has(tok)) { bulk = true; return 'value'; }
       if (optionalKubectlValues.get(tok)?.test(next)) return 'value';
       if (['-A', '--all-namespaces', '--all'].includes(tok) || /^--all(?:-namespaces)?=(?:true|1)$/i.test(tok) ||
@@ -592,7 +630,7 @@ function evaluateKubectlKill(tokens) {
           (!/^-[\-nso]/.test(tok) && tok.includes('A'))) bulk = true;
     },
   }).map(tok => tok.toLowerCase());
-  if (verb !== 'delete') return null;
+  if (verb !== 'delete' || dryRun) return null;
   const kinds = (args[0] || '').split('/')[0].split(',');
   for (const arg of args.slice(1)) if (arg.indexOf('/') > 0) kinds.push(arg.split('/')[0]);
   const matchedKind = kinds.map(k => k.trim()).find(k => KUBECTL_KIND_CANON[k]);
@@ -712,6 +750,10 @@ function extractRsyncDestTarget(cmdTokens, currentDir) {
 
 function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote = false, depth = 0 } = {}) {
   if (!commandLine || typeof commandLine !== 'string' || depth > MAX_EVAL_DEPTH) return null;
+  const guardMode = normalizeCommandGuardMode(opts?.commandGuardMode);
+  if (guardMode === 'off') return null;
+  const strict = guardMode === 'strict';
+  if (isRemote && !strict) return null;
   const platform = isRemote ? 'linux' : (opts.platform || process.platform);
   const parsed = stripAndExtractHeredocs(commandLine, platform);
 
@@ -802,26 +844,33 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
             `Prefer archiving conversations via \`UpdateConversation\` unless permanent deletion was explicitly requested.`, 't0_delete_conversation');
         }
         if (!(recursive && force) && bin !== 'shred') continue;
+        if (isRemote && !strict) continue;
         if (isSafeDisposableRmPath(t.resolved, { isRemote, ownBrainDir })) continue;
-        const highValue = isRemote ? isHighValueRemoteRmTarget : isHighValueLocalRmTarget;
-        if (!highValue(t.raw, t.resolved, { allowWeightFiles: isDedicated })) continue;
+        const blocked = isRemote
+          ? isHighValueRemoteRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })
+          : strict
+            ? isHighValueLocalRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })
+            : isCatastrophicLocalRmTarget(t.raw, t.resolved);
+        if (!blocked) continue;
         return isRemote
           ? ask(`Destructive remote recursive delete on high-value path '${t.raw}'. Verify host and target before approving.`)
           : ask(`Irreversible recursive delete on high-value path '${t.raw}'. Verify target before approving.`, 't0_destructive_rm');
       }
     }
 
-    // 3. Direct cluster job killers (`scancel`, `qdel`, `kubectl delete pod/job/...`)
-    if (bin === 'scancel' || bin === 'qdel') {
-      return ask(`Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`);
-    }
-    if (bin === 'kubectl') {
-      const kHit = evaluateKubectlKill(cmdTokens);
-      if (kHit) return kHit;
+    // 3. Direct cluster job killers (`scancel`, `qdel`, `kubectl delete pod/job/...`) — strict mode only
+    if (strict) {
+      if (bin === 'scancel' || bin === 'qdel') {
+        return ask(`Cluster job termination (\`${bin}\`) will kill active compute. Confirm target job ID before approving.`);
+      }
+      if (bin === 'kubectl') {
+        const kHit = evaluateKubectlKill(cmdTokens);
+        if (kHit) return kHit;
+      }
     }
 
-    // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
-    if (isRemote) {
+    // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean — strict mode only
+    if (isRemote && strict) {
       const killHit = remoteKillers.get(bin)?.(cmdTokens, isDedicated, inPipeline);
       if (killHit) return killHit;
 
@@ -869,8 +918,8 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
       }
     }
 
-    // 5. SSH inline remote invocation (`ssh host 'cmd'` or jump `ssh` inside remote script)
-    if (bin === 'ssh' && depth < MAX_EVAL_DEPTH) {
+    // 5. SSH inline remote invocation (`ssh host 'cmd'` or jump `ssh` inside remote script) — strict mode only
+    if (strict && bin === 'ssh' && depth < MAX_EVAL_DEPTH) {
       const inlineRemote = extractSshRemoteCommand(cmdTokens, platform);
       if (inlineRemote) {
         const sshHit = nestedGuard(inlineRemote, '', true);
@@ -909,14 +958,17 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
         if (subsHit) return subsHit;
       }
     }
-    const remoteHit = nestedGuard(sshEntry.body, '', true);
-    if (remoteHit) return remoteHit;
+    if (strict) {
+      const remoteHit = nestedGuard(sshEntry.body, '', true);
+      if (remoteHit) return remoteHit;
+    }
   }
 
   return null;
 }
 
 export function evaluateT0CommandGuards(commandLine, initialCwd, payload = {}, opts = {}, depth = 0) {
+  if (normalizeCommandGuardMode(opts?.commandGuardMode) === 'off') return null;
   return evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote: false, depth });
 }
 

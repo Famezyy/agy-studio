@@ -125,6 +125,29 @@ function isDestructiveRemoteRm(tokens) {
   return !targets.every((p) => SAFE_REMOTE_TMP_TARGET_RE.test(p) && !p.includes('..') && !/(?:^|\/)\.\.?$/.test(p));
 }
 
+function isKubectlDryRun(tokens) {
+  let dryRun = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = String(tokens[i] || '');
+    if (tok === '--') break;
+    if (tok === '--dry-run') {
+      const next = String(tokens[i + 1] || '');
+      if (i + 1 < tokens.length && /^(?:none|server|client|true|false|1|0)$/i.test(next)) {
+        dryRun = /^(?:server|client|true|1)$/i.test(next);
+        i += 1;
+      } else if (i + 1 < tokens.length && /[$`]/.test(next)) {
+        dryRun = false;
+      } else {
+        dryRun = true;
+      }
+    } else if (/^--dry-run=/i.test(tok)) {
+      const val = tok.slice('--dry-run='.length).trim();
+      dryRun = /^(?:server|client|true|1)$/i.test(val);
+    }
+  }
+  return dryRun;
+}
+
 function isRemoteSubcommandHazardous({ bin, tokens }, repoPolicy) {
   if (!bin) return false;
   if (HAZARD_PROC_BINS.has(bin) || repoPolicy?.hazardBins.has(bin)) return true;
@@ -139,7 +162,9 @@ function isRemoteSubcommandHazardous({ bin, tokens }, repoPolicy) {
     if (t1 === 'compose' && t2 === 'down') return true;
     return false;
   }
-  if (bin === 'kubectl') return tokens.slice(1).some((t) => String(t).toLowerCase() === 'delete');
+  if (bin === 'kubectl') {
+    return tokens.slice(1).some((t) => String(t).toLowerCase() === 'delete') && !isKubectlDryRun(tokens);
+  }
   return false;
 }
 

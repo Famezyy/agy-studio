@@ -34,6 +34,11 @@ function checkFields(actual, expected) { for (const [key, value] of Object.entri
 test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user opusGateModel, and seed fleet highWaterPct only from 0', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.autonomyProfile, 'guarded');
   assert.equal(DEFAULT_STUDIO_PREFS.fastIoRulesEnabled, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.commandGuardMode, 'catastrophic');
+  assert.equal(sanitizeStudioPrefs({}).commandGuardMode, 'catastrophic');
+  assert.equal(sanitizeStudioPrefs({ commandGuardMode: 'off' }).commandGuardMode, 'off');
+  assert.equal(sanitizeStudioPrefs({ commandGuardMode: 'strict' }).commandGuardMode, 'strict');
+  assert.equal(sanitizeStudioPrefs({ commandGuardMode: 'bogus' }).commandGuardMode, 'catastrophic');
   assert.equal(sanitizeStudioPrefs({}).fastIoRulesEnabled, true);
   assert.equal(sanitizeStudioPrefs({ fastIoRulesEnabled: false }).fastIoRulesEnabled, false);
   assert.equal(sanitizeStudioPrefs({ fastIoRulesEnabled: 'no' }).fastIoRulesEnabled, true);
@@ -47,6 +52,7 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal(resolveAutonomyProfileState(quietSafety).isCustom, false);
   for (const profileId of ['solo', 'guarded', 'fleet']) {
     assert.equal('fastIoRulesEnabled' in buildAutonomyProfilePatch(profileId, quietSafety), false, `${profileId} patch preserves fastIoRulesEnabled`);
+    assert.equal('commandGuardMode' in buildAutonomyProfilePatch(profileId, quietSafety), false, `${profileId} patch preserves commandGuardMode`);
   }
   const soloPatch = buildAutonomyProfilePatch('solo', quietSafety);
   checkFields(soloPatch, { autonomyProfile: 'solo', opusGateMode: 'off', autoCompactMode: 'semi', fleetVerifyMode: 'off' });
@@ -264,8 +270,15 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
       studioPrefs.patch({ fastIoRulesEnabled: true }, { skipDaemon: true }); await tick();
       const liveAdv = root.querySelector('[data-ms-adv-body="1"]'); assert.match(liveAdv.textContent, /Controlled by preset/);
       assert.match(liveAdv.textContent, /Independent agent preferences/);
-      assert.equal(liveAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
-      liveAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
+      assert.ok(liveAdv.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'), 'commandGuardMode picker rendered in Advanced');
+      liveAdv.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="off"]').click(); await tick();
+      assert.equal(studioPrefs.get().commandGuardMode, 'off');
+      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'commandGuardMode must stay independent of autonomyProfile Custom badge');
+      root.querySelector('[data-ms-adv-body="1"] [data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]').click(); await tick();
+      assert.equal(studioPrefs.get().commandGuardMode, 'catastrophic');
+      const refreshedAdv = root.querySelector('[data-ms-adv-body="1"]');
+      assert.equal(refreshedAdv.querySelector('[data-ms-seg-key="opusGateMode"]'), null, 'no duplicate opusGateMode picker in Advanced');
+      refreshedAdv.querySelector('[data-ms-nav="models-opus-gate"]').click(); await tick();
       root.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click(); await tick();
       root.querySelector('[data-ms-action="back"]').click(); await tick();
       assert.equal(studioPrefs.get().autonomyProfile, 'solo'); assert.equal(studioPrefs.get().opusGateMode, 'semi');

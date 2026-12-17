@@ -396,7 +396,7 @@ export function renderSettingsViewBody(viewName, { p, base, catalog, state, view
     'models-theme': () => renderL3ModelsTheme(p, ctx), stream: () => renderL2Stream(p, base, ctx),
     'stream-auto-compact': () => renderL3AutoCompact(p, ctx), workspace: () => renderL2Workspace(p, base, ctx),
     'workspace-ai-suggestions': () => renderL3AiSuggestions(state, ctx),
-    'workspace-git-workflow': () => renderL3GitWorkflow(state, ctx), remote: () => renderL2Remote(state, ctx),
+    'workspace-git-workflow': () => renderL3GitWorkflow(state, { ...ctx, p }), remote: () => renderL2Remote(state, ctx),
     appearance: () => renderL2Appearance(p, base, ctx),
     'appearance-studio': () => renderL3AppearanceStudio(p, ctx),
   };

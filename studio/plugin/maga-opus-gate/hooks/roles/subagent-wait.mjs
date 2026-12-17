@@ -65,7 +65,9 @@ export function evaluate(event, ctx) {
     }
     const waitDeny = checkSubagentRunCommandWaitGuard(toolName, args);
     if (waitDeny) return waitDeny;
-    const clusterAsk = checkSubagentClusterGuard(toolName, args, repoPolicy);
+    const clusterAsk = ctx.commandGuardMode === 'strict'
+      ? checkSubagentClusterGuard(toolName, args, repoPolicy)
+      : null;
     const budgetRes = evaluateChildBudget(event, ctx);
     return budgetRes || clusterAsk;
   }

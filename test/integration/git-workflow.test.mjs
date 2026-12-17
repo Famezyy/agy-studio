@@ -369,7 +369,7 @@ test('git-guard.mjs fast-path lazy dispatch skips t0-guards & secret-scanner on 
   fs.copyFileSync(join(srcPluginDir, 'lib', 't0-guards.mjs'), join(libDir, 't0-guards.mjs'));
   deepEqual(runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'git status', Cwd: tmp } } }), {
     decision: 'allow' });
-  equal(runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'kubectl delete pod trainer-0',
+  equal(runGuard({ hookEventName: 'PreToolUse', cwd: tmp, toolCall: { name: 'run_command', args: { CommandLine: 'rm -rf ~/.ssh',
     Cwd: tmp } } }).decision, 'force_ask');
 });
 
@@ -394,6 +394,7 @@ test('git-guard.mjs emits platform-aware wt.mjs hints (no ~ on Windows, concise 
 
 test('git-guard.mjs enforces hard T0 guards without PostToolUse consent cache and keeps hooks.json macOS/Windows parity', (t) => {
   const tmp = makeTempDir(t, 'agy-t0-hard-e2e-'), stateDir = join(tmp, 'state'), repoDir = join(tmp, 'repo'); ensureDir(stateDir); initGitRepo(repoDir);
+  writeJson(join(stateDir, 'studio-prefs.json'), { commandGuardMode: 'strict' });
   const cid = 'conv_t0_hard_e2e_1';
   const runCmd = (hookEventName, commandLine, extra = {}) => evaluateHookPayloadDetailed({ hookEventName, conversationId: extra.cid ?? cid, cwd: repoDir,
     toolCall: { name: 'run_command', args: { CommandLine: commandLine, Cwd: repoDir } } }, { stateDir, ...(extra.opts || {}) });
@@ -498,6 +499,7 @@ test('T0 Irreversible Guards: DeleteConversation, high-value rm -rf, cluster kil
   const stateDir = fixtureDir('maga-lfg-t0-'), agRoot = path.dirname(stateDir), cid = 'conv-self-9999';
   const ownScratch = join(agRoot, 'brain', cid, 'scratch', 'tmp');
   try {
+    writeJson(join(stateDir, 'studio-prefs.json'), { commandGuardMode: 'strict' });
     const delAsk = evaluateHookPayload({ hookEventName: 'PreToolUse', conversationId: cid, cwd: stateDir, toolCall: { name: 'run_command', args: {
       CommandLine: `curl -s -X POST http://127.0.0.1:4242/product.v1.ConversationService/DeleteConversation -d '{"cascadeId":"11111111-1111-1111-1111-111111111111"}'` } } },
       { stateDir, agRoot });
@@ -529,6 +531,7 @@ test('Relaxed T0 guards & heredoc-aware parsing: real levi/sscl script creation 
   const evalCmd = (CommandLine, cwd = researchCwd) => evaluateHookPayload({ hookEventName: 'PreToolUse', conversationId: cid, cwd, toolCall: { name: 'run_command',
     args: { CommandLine } } }, { stateDir, agRoot });
   try {
+    writeJson(join(stateDir, 'studio-prefs.json'), { commandGuardMode: 'strict' });
     const safeCorpus = [`ssh -o BatchMode=yes -o ConnectTimeout=10 host-a bash -s <<'REMOTE'\nset -euo pipefail\ncd ${sharedProj}\ncat <<'EOF' > scripts/eval/run_dp_task.sh\n#!/bin/bash\nBASE_CACHE="/tmp/lmms_eval_hf_datasets_dp_\${MASTER_PORT}"\nif [ ! -f "$BASE_CACHE/.ready" ]; then\n  rm -rf "$BASE_CACHE"\nfi\nEOF\nchmod +x scripts/eval/run_dp_task.sh\nREMOTE`,
       `ssh -o BatchMode=yes host-b 'bash -s' <<'EOF'\nset -euo pipefail\ncat > scripts/eval/run_eval.sh <<'EOS'\n#!/bin/bash\nrm -rf "$out_path"\nmkdir -p "$out_path"\nEOS\nEOF`,
       `rm -rf ${localWtCache} 2>/dev/null`, `ssh -o BatchMode=yes host-a bash -s <<'REMOTE'\ndocker exec -i npu-box bash -s <<'DOCKER'\nBASE_CACHE="/tmp/lmms_eval_hf_datasets_dp_base"\nrm -rf "$BASE_CACHE"\nDOCKER\nREMOTE`,
@@ -619,6 +622,7 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
   const evalCmd = (CommandLine, cwd = parentRepo) => evaluateHookPayload({ hookEventName: 'PreToolUse', conversationId: cid, cwd, toolCall: { name: 'run_command',
     args: { CommandLine } } }, { stateDir, agRoot });
   try {
+    writeJson(join(stateDir, 'studio-prefs.json'), { commandGuardMode: 'strict' });
     ensureDir(nestedRepo); execFileSync('git', ['-C', nestedRepo, 'init', '-b', 'main'], { stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync('git', ['-C', nestedRepo, 'config', 'user.email', 'test@example.com'], { stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync('git', ['-C', nestedRepo, 'config', 'user.name', 'Test User'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -661,4 +665,29 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
     fs.rmSync(wtDir, { recursive: true, force: true }); fs.rmSync(parentRepo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+test('git-guard.mjs honors commandGuardMode (default catastrophic vs off) while keeping locks and hard deny guards intact', (t) => {
+  const { dir: repo, git } = policyRepo(t);
+  const stateDir = makeTempDir(t, 'agy-cgm-state-'), cid = 'conv-cgm-1';
+  ensureDir(join(repo, '.agents'));
+  writeJson(join(repo, '.agents', 'locks.json'), { schema: 1 });
+  git('add', '.agents/locks.json'); git('commit', '-m', 'add locks');
+
+  const runCmd = (CommandLine) => evaluateHookPayload({ hookEventName: 'PreToolUse', conversationId: cid, cwd: repo,
+    toolCall: { name: 'run_command', args: { CommandLine, Cwd: repo } } }, { stateDir });
+  const editLocks = () => evaluateHookPayload({ hookEventName: 'PreToolUse', conversationId: cid, cwd: repo,
+    toolCall: { name: 'edit_file', args: { Path: join(repo, '.agents', 'locks.json') } } }, { stateDir });
+
+  // Default (no studio-prefs.json -> catastrophic): cluster & SSH commands allowed; catastrophic local rm & locks still force_ask
+  deepEqual(runCmd("ssh pro5000-1 'bash -se' <<'REMOTE'\nkubectl -n kube-system delete pod \"$POD\" --ignore-not-found\nREMOTE"), { decision: 'allow' });
+  deepEqual(runCmd("ssh pro5000-1 'bash -se' <<'REMOTE'\nkubectl -n kube-system delete pod \"$POD\" --dry-run=server\nREMOTE"), { decision: 'allow' });
+  equal(runCmd('rm -rf ~/.ssh').decision, 'force_ask');
+  equal(editLocks().decision, 'force_ask');
+
+  // Off mode: disables T0 command force_ask while keeping locks.json force_ask & --no-verify hard deny
+  writeJson(join(stateDir, 'studio-prefs.json'), { commandGuardMode: 'off' });
+  deepEqual(runCmd('rm -rf ~/.ssh'), { decision: 'allow' });
+  equal(editLocks().decision, 'force_ask');
+  equal(runCmd('git commit --no-verify -m "bypass"').decision, 'deny');
 });

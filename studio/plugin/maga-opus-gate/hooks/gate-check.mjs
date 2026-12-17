@@ -142,7 +142,7 @@ function prepareDispatch(payload, opts) {
       return { done: true, result: fallback };
     }
     if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return { done: true, result: fallback };
-    Object.assign(ctx, { cid, childParentId: childCtx.parentId, childTypeName: childCtx.typeName, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
+    Object.assign(ctx, { cid, childParentId: childCtx.parentId, childTypeName: childCtx.typeName, commandGuardMode: basePrefs.commandGuardMode, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
     return { event, fallback, ctx, roles: ['subagent-wait'], swallowErrors: true };
   }
   if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };

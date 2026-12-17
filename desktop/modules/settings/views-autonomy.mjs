@@ -81,6 +81,13 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
         renderDrillRow('stream-auto-compact', L('上下文压缩', 'Context compaction'), L('压缩模式、触发条件与上下文上限', 'Mode, triggers & context limits'), formatCompactionSummary(p, L), doc),
         renderSegRowL(L, 'fleetVerifyMode', '工作树检查与合并提醒', 'Worktree checks and merge reminders', '提示合并与冲突；自动额外检查未验证分支', 'Suggests merge/conflict cues; Automatic also checks unverified branches', MODE_OFF_SUGGEST_AUTO, p.fleetVerifyMode || 'semi', 'studio', false, doc),
         subhead('独立 Agent 偏好', 'Independent agent preferences', true),
+        renderSegRowL(
+          L, 'commandGuardMode', '高危命令确认弹窗', 'Command safety prompts',
+          '仅灾难兜底（默认）：仅拦截删系统/主目录/仓库根与永久删对话；严格模式额外拦截集群与远端删杀',
+          'Catastrophic only (default): prompts only on system/home/repo wipes & permanent chat deletion; Strict also guards cluster & remote kills',
+          [['off', '关闭', 'Off'], ['catastrophic', '仅灾难兜底', 'Catastrophic only'], ['strict', '严格', 'Strict']],
+          p.commandGuardMode || 'catastrophic', 'studio', true, doc
+        ),
         ...renderSwitchList(
           L, 'studio',
           [
