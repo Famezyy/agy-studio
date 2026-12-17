@@ -131,6 +131,16 @@ function prepareDispatch(payload, opts) {
   if (!cid) return { done: true, result: fallback };
   const childCtx = resolveChildContext(cid, payload, { conversationsDir: paths.conversationsDir, includeMeta: true });
   if (childCtx.isChild) {
+    if (event === 'PostToolUse') {
+      const role = childCtx.typeName.toLowerCase();
+      const parentId = getSafeCid(childCtx.parentId);
+      if ((role === 'worker' || role === 'runner') && parentId && parentId !== cid) {
+        try {
+          loadModSync('conversation-state').forwardDelegatedEdit(ctx, paths, parentId, cid, role);
+        } catch {} // Missing or unwritable parent storage must never fail a child tool.
+      }
+      return { done: true, result: fallback };
+    }
     if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return { done: true, result: fallback };
     Object.assign(ctx, { cid, childParentId: childCtx.parentId, childTypeName: childCtx.typeName, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
     return { event, fallback, ctx, roles: ['subagent-wait'], swallowErrors: true };
@@ -138,7 +148,7 @@ function prepareDispatch(payload, opts) {
   if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);
   const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' && (basePrefs.opusGateModel === 'split' || !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName));
-  if (!opusReviewEnabled && !ctx.fleetActive) {
+  if (!opusReviewEnabled && !ctx.fleetActive && !(event === 'PreToolUse' && lowerTool === 'exit_plan_mode')) {
     const roles = event === 'PreToolUse' && lowerTool === 'run_command' ? ['fleet-guards'] : event === 'PostToolUse' && lowerTool === 'swarm' ? ['swarm-model-guard'] : [];
     return roles.length ? { event, fallback, ctx, roles } : { done: true, result: fallback };
   }
@@ -155,7 +165,7 @@ function attachConvContext(plan, convState) {
     now: Number(plan.ctx.opts.now) > 0 ? Number(plan.ctx.opts.now) : Date.now(),
     quota: resolveQuotaSnapshot(paths.quotaFile),
   });
-  if (plan.event === 'PreToolUse' && !opusReviewEnabled && plan.ctx.hadLog) plan.ctx.persistAfterInvocation = true;
+  if (plan.event === 'PreToolUse' && plan.ctx.toolName !== 'exit_plan_mode' && !opusReviewEnabled && plan.ctx.hadLog) plan.ctx.persistAfterInvocation = true;
 }
 /** Evaluate a lifecycle hook synchronously, lazily loading only the active event's role(s). */
 export function evaluateHookEvent(payload = {}, opts = {}) {

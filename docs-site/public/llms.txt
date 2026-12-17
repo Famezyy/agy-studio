@@ -22,7 +22,7 @@
 
 ### 3. Autonomy & Evolution
 - Autonomy & Review Gates (`Solo`/`Guarded`/`Fleet` Presets, Auto-Resume, Cache-Aware Auto-Compact & Cross-Model Review with Claude Opus 5.5 High or Local Codex CLI): `/workflows/autonomy-and-gates` (`/zh/workflows/autonomy-and-gates`)
-- Parallel Subagents (`maga-fleet` Roles: `scout`, `worker`, `runner`, `verifier`, Relay Handoffs & Live Dock Progress): `/workflows/parallel-subagents` (`/zh/workflows/parallel-subagents`)
+- Parallel Subagents (`maga-fleet` Roles: `scout`, `worker`, `runner`, Orchestrator Two-Phase Split, Relay Handoffs & Live Dock Progress): `/workflows/parallel-subagents` (`/zh/workflows/parallel-subagents`)
 - Working Memory, Hygiene & Learn (`anchor_record` Persistent Memory Across Compactions, Workspace Hygiene & Cross-Session `Learn` Rule Distillation): `/workflows/lineage-and-learn` (`/zh/workflows/lineage-and-learn`)
 
 ### 4. Remote Control

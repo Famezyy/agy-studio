@@ -15,7 +15,7 @@ import { readJsonSafe } from '../lib/git-landing.mjs';
 export const MODEL_GUARD_CONFIG = Object.freeze({
   DEFAULT_MAIN_SESSION_MODEL: 'gemini-4-neon-xhigh', DISALLOWED_CREATE_CONV_ALIASES: new Set(['pro']),
   OPUS_MODEL_RE: /claude[-_\s]?opus|\bopus\b/i,
-  INHERITING_SUBAGENT_TYPES: new Set(['worker', 'runner', 'verifier']),
+  INHERITING_SUBAGENT_TYPES: new Set(['worker', 'runner']),
 });
 
 const HTTP_INVOKE_RE = /\b(?:curl|fetch|wget|axios|urllib|requests|httpx|Invoke-RestMethod|Invoke-WebRequest)\b|\bhttps?\.request\b/i;
@@ -104,8 +104,7 @@ export function evaluate(event, ctx) {
   if (lowerTool === 'invoke_subagent') {
     const typeName = String(args?.TypeName ?? args?.typeName ?? '').trim();
     if (MODEL_GUARD_CONFIG.INHERITING_SUBAGENT_TYPES.has(typeName.toLowerCase())) {
-      const parentModel =
-        String(payload?.modelName || '').trim() || readLatestPlannerModel(payload?.transcriptPath);
+      const parentModel = readLatestPlannerModel(payload?.transcriptPath) || String(payload?.modelName || '').trim();
       if (MODEL_GUARD_CONFIG.OPUS_MODEL_RE.test(parentModel)) {
         return {
           decision: 'ask',

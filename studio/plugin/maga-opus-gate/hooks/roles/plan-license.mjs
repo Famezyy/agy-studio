@@ -9,8 +9,7 @@ export function evaluate(event, ctx) {
   if (event !== 'PreToolUse' || ctx.toolName !== 'exit_plan_mode') return null;
   const { args, payload, fleetActive, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, quota, now, repoPolicy } = ctx;
   const allowWithExitPlanLicense = (rawPlan, exitCalls) => {
-    if (!fleetActive) return null;
-    const overwrite = buildPlanDelegationOverwrite(rawPlan, exitCalls, repoPolicy, { prefs, quota, now });
+    const overwrite = buildPlanDelegationOverwrite(rawPlan, exitCalls, repoPolicy, { prefs, quota, now, fleetActive });
     return overwrite ? { decision: 'allow', overwrite } : null;
   };
 
@@ -28,28 +27,45 @@ export function evaluate(event, ctx) {
     return res;
   }
   const planHash = sha1Short(`exit_plan_mode:${rawPlan.slice(0, 8000)}`);
-  if (
-    conv.planGateDeniedEpoch === conv.execEpoch || conv.lastAuditedPlanHash === planHash ||
-    conv.acknowledgedPlanHash === planHash
-  ) {
-    const effCalls = conv.planGateDeniedEpoch === conv.execEpoch ? 0 : conv.exitPlanCalls;
-    conv.blockingPlanHash = '';
-    conv.acknowledgedPlanHash = planHash;
-    if (conv.planGateDeniedEpoch === conv.execEpoch && conv.pendingPlanHash) {
-      conv.lastAuditedPlanHash = conv.pendingPlanHash;
-      conv.pendingPlanHash = '';
-      conv.pendingPlanReason = '';
+  const auto = prefs.opusGateMode === 'auto';
+  const sameEpoch = auto && conv.planGateDeniedEpoch === conv.execEpoch;
+  const clearPending = () => {
+    if (conv.pendingPlanHash && conv.pendingPlanHash !== planHash &&
+        conv.lastPlanFile === path.join(pluginDataDir, `${cid}.plan-${conv.pendingPlanHash}.md`)) {
+      conv.planFiles = conv.planFiles.filter(file => file !== conv.lastPlanFile);
+      conv.lastPlanFile = '';
     }
+    conv.blockingPlanHash = '';
+    conv.pendingPlanHash = '';
+    conv.pendingPlanReason = '';
+  };
+  // Clearing the block consumes the retry. Keep the epoch closed until a real edit,
+  // including across a return to planning. Only a review receipt can advance audit state.
+  if (sameEpoch || conv.lastAuditedPlanHash === planHash || conv.acknowledgedPlanHash === planHash) {
+    const effCalls = sameEpoch ? 0 : conv.exitPlanCalls;
+    clearPending();
+    conv.acknowledgedPlanHash = planHash;
     conv.exitPlanCalls += 1;
     dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     return allowWithExitPlanLicense(rawPlan, effCalls);
   }
-  if (!isComplexPlanText(rawPlan, conv.exitPlanCalls)) {
-    const res = allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls);
-    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return res;
+
+  const revisingSuggestion = !auto && Boolean(conv.pendingPlanHash);
+  const exitCalls = revisingSuggestion ? 0 : conv.exitPlanCalls;
+  if (!isComplexPlanText(rawPlan, exitCalls)) {
+    if (!auto) {
+      clearPending();
+      dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
+    }
+    if (hadLog || !auto) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    return allowWithExitPlanLicense(rawPlan, exitCalls);
   }
+  if (revisingSuggestion && conv.pendingPlanHash === planHash && conv.lastSuggestedPlanHash === planHash) {
+    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    return allowWithExitPlanLicense(rawPlan, exitCalls);
+  }
+  clearPending();
   let planFilePath = '';
   try {
     fs.mkdirSync(pluginDataDir, { recursive: true });
@@ -60,7 +76,7 @@ export function evaluate(event, ctx) {
     if (!conv.planFiles.includes(planFilePath)) conv.planFiles = conv.planFiles.concat(planFilePath).slice(-10);
   } catch {}
 
-  if (prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
+  if (auto && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
     conv.autoCalls += 1;
     conv.exitPlanCalls += 1;
     conv.planGateDeniedEpoch = conv.execEpoch;
@@ -84,11 +100,10 @@ export function evaluate(event, ctx) {
     };
   }
 
-  const prevExitCalls = conv.exitPlanCalls;
   conv.exitPlanCalls += 1;
   conv.pendingPlanHash = planHash;
   conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
-  if (prefs.opusGateMode === 'auto') conv.acknowledgedPlanHash = planHash;
+  if (auto) conv.acknowledgedPlanHash = planHash;
   const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
   if (
     conv.lastSuggestedPlanHash !== planHash &&
@@ -104,5 +119,5 @@ export function evaluate(event, ctx) {
     conv.lastSuggestedPlanHash = planHash;
   }
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-  return allowWithExitPlanLicense(rawPlan, prevExitCalls);
+  return allowWithExitPlanLicense(rawPlan, exitCalls);
 }

@@ -27,6 +27,51 @@ const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RULE_SLUG_RE = /^\.agents\/rules\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.md$/;
 const TOPIC_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LOOPBACK_LS_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
+const ORCHESTRATOR_MODEL_RE = /^(?:orchestrator(?:\s*\(([^)]+)\))?|gemini-pro-coordinator|gemini-pro-orchestrator(?:-(.+))?)$/i;
+const HANDOFF_MODELS = new Map([
+  ['neon', 'gemini-4-neon-xhigh'],
+  ['carbon', 'gemini-4-carbon-xhigh'],
+  ['argon', 'gemini-4-argon-xhigh'],
+  ['hydrogen', 'gemini-4-hydrogen-tiered-xhigh'],
+]);
+
+function resolveHandoffModel(model, entries = []) {
+  const fallback = HANDOFF_MODELS.get('neon');
+  const match = model.match(ORCHESTRATOR_MODEL_RE);
+  if (!match) return !model || /^pro$/i.test(model) ? fallback : model;
+  const family = (match[1] || match[2] || '').trim().toLowerCase();
+  if (/\bopus\b/i.test(family)) return 'claude-opus';
+
+  let phase = 'plan', sawPhaseSignal = false;
+  const phasePlanners = [], allDirects = [];
+  for (const step of entries) {
+    if (step?.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+      if (/\bPlan mode is off\b/i.test(step.content)) { phase = 'exec'; sawPhaseSignal = true; }
+      else if (/\bPlan mode is on\b/i.test(step.content)) { phase = 'plan'; sawPhaseSignal = true; }
+      continue;
+    }
+    if (step?.type !== 'PLANNER_RESPONSE' || typeof step.model !== 'string') continue;
+    const direct = step.model.trim();
+    if (!direct || ORCHESTRATOR_MODEL_RE.test(direct) || /^pro$/i.test(direct)) continue;
+    const toolNames = Array.isArray(step.tool_calls) ? step.tool_calls.map((t) => String(typeof t === 'string' ? t : t?.name || '')) : [];
+    const hasExit = toolNames.includes('exit_plan_mode'), hasEnter = toolNames.includes('enter_plan_mode');
+    if (hasExit || hasEnter) sawPhaseSignal = true;
+    const isPlannerStep = hasExit ? true : hasEnter ? false : phase === 'plan';
+    allDirects.push(direct);
+    if (isPlannerStep) phasePlanners.push(direct);
+    if (hasExit) phase = 'exec';
+    else if (hasEnter) phase = 'plan';
+  }
+  const hasOpus = (list) => list.find((d) => /claude-opus|\bopus\b/i.test(d)) || '';
+  if (family) {
+    const famPool = (sawPhaseSignal && phasePlanners.length ? phasePlanners : allDirects).filter((d) => d.toLowerCase().includes(family));
+    return (sawPhaseSignal ? famPool[famPool.length - 1] : famPool[0]) || HANDOFF_MODELS.get(family) || fallback;
+  }
+  if (sawPhaseSignal && phasePlanners.length) {
+    return hasOpus(phasePlanners) || phasePlanners[phasePlanners.length - 1];
+  }
+  return hasOpus(allDirects) || allDirects[0] || fallback;
+}
 
 export const isAnchorsPluginInstalled = (opts = {}) => isPluginInstalled(ANCHORS_PLUGIN_NAME, ANCHORS_REQUIRED_FILES, opts);
 export const verifyAnchorsHookNodeRuntime = (opts = {}) => verifyPluginHookNodeRuntime(ANCHORS_PLUGIN_NAME, { requireSqlite: false }, opts);
@@ -205,9 +250,8 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   if (payload.promptOnly === true || payload.preferRendererLaunch === true || !lsAddress || !csrfToken || !fetchFn || !LOOPBACK_LS_RE.test(lsAddress)) {
     return { ...baseOut, mode: 'prompt_ready' };
   }
-  let wireModel = String(payload.model || parentModelHint || 'gemini-4-neon-xhigh').trim() || 'gemini-4-neon-xhigh';
-  if (wireModel.toLowerCase() === 'pro') wireModel = 'gemini-4-neon-xhigh';
-  if (/claude-opus/i.test(wireModel)) return { ok: false, error: 'disallowed_top_level_opus_model' };
+  const wireModel = resolveHandoffModel(String(payload.model || parentModelHint).trim(), snapshot?.entries);
+  if (/claude-opus/i.test(wireModel) || /\bopus\b/i.test(wireModel)) return { ok: false, error: 'disallowed_top_level_opus_model' };
   try {
     const headers = { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': csrfToken };
     const res = await fetchFn(`http://${lsAddress}/product.v1.ConversationService/CreateConversation`, {

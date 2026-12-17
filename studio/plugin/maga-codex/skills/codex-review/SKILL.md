@@ -11,7 +11,7 @@ Run an independent, read-only cross-family backend code review via the `maga-cod
 - Only invoke `codex_review` when the user explicitly asks for a Codex / OpenAI review, or when Codex is selected as the Review Gate reviewer.
 - **Best-fit scope**: backend logic, concurrency, state machines, security boundaries, and narrow code/math fact-checks.
 - **Avoid**: using Codex for open-ended strategy/ideation, or demanding production-level defensive hardening on exploratory, prototype, or one-off experiment scripts.
-- **NEVER** substitute `codex_review` for routine `maga-fleet` delegation (`scout`, `runner`, `worker`, `verifier`).
+- **NEVER** substitute `codex_review` for routine `maga-fleet` delegation (`scout`, `runner`, `worker`).
 
 ## Author != Reviewer, Signal Filter & Plain-Language Translation
 - Treat Codex findings as an external peer review, never as ground truth.

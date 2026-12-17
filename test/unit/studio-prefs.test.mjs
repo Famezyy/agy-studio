@@ -416,3 +416,77 @@ test('studio-prefs propagates host-write failures honestly across setHostPref, s
     harness.cleanup(studioPrefs);
   }
 });
+
+test('studio-prefs getModelCatalog includes non-XHigh Neon executors on cold start and lets Mendel execSet override & overwrite stale cache', async (t) => {
+  const harness = setupDomHarness(t, async () => ({ ok: true }));
+  const doc = harness.dom.window.document;
+  let mendelExecutors = null;
+  const modelOptions = [
+    { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535 },
+    { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532 },
+    { label: 'Gemini 4 Neon (Medium)', modelId: 'gemini-4-neon-medium', value: 1533 },
+    { label: 'Gemini 4 Neon (Low)', modelId: 'gemini-4-neon-low', value: 1534 },
+    { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', value: 1427 },
+    { label: 'Gemini 4 Hydrogen (XHigh)', modelId: 'gemini-4-hydrogen-xhigh', value: 1604 },
+    { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 1603 },
+    { label: 'Claude 4.5 Sonnet (High)', modelId: 'claude-4-5-sonnet-high', value: 1703 },
+    { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 1537 },
+  ];
+  const trigger = doc.createElement('button');
+  trigger.setAttribute('data-testid', 'model-selector-trigger');
+  trigger.__reactFiber$cat = {
+    memoizedProps: { setSelectedModel() {}, modelOptions, orchestratorPlanners: [modelOptions[0], modelOptions[1]] },
+    return: null,
+  };
+  doc.body.appendChild(trigger);
+
+  const studioPrefs = createStudioPrefsRuntime({
+    desktop: { getExecutorBaseIds: () => mendelExecutors },
+  });
+  try {
+    // 1. Cold start (before Mendel loads): Neon High/Medium/Low included, XHigh/Carbon/Orchestrator excluded
+    const coldCat = studioPrefs.getModelCatalog();
+    assert.deepEqual(
+      coldCat.executors.map((e) => e.label),
+      [
+        'Gemini 4 Neon (High)',
+        'Gemini 4 Neon (Medium)',
+        'Gemini 4 Neon (Low)',
+        'Gemini 4 Hydrogen (XHigh)',
+        'Gemini 4 Hydrogen (High)',
+        'Claude 4.5 Sonnet (High)',
+      ]
+    );
+
+    // 2. Simulate stale cold-start cache read after Mendel resolves while selector is unmounted
+    trigger.remove();
+    mendelExecutors = ['gemini-4-neon', 'gemini-4-hydrogen'];
+    const authFromCache = studioPrefs.getModelCatalog();
+    assert.deepEqual(
+      authFromCache.executors.map((e) => e.label),
+      [
+        'Gemini 4 Neon (XHigh)',
+        'Gemini 4 Neon (High)',
+        'Gemini 4 Neon (Medium)',
+        'Gemini 4 Neon (Low)',
+        'Gemini 4 Hydrogen (XHigh)',
+        'Gemini 4 Hydrogen (High)',
+      ]
+    );
+    const persistedAfterAuth = JSON.parse(harness.dom.window.localStorage.getItem('agy_studio_model_catalog_v1'));
+    assert.equal(persistedAfterAuth.execRoleSig, 'gemini-4-hydrogen,gemini-4-neon');
+    assert.ok(persistedAfterAuth.executors.some((e) => e.label === 'Gemini 4 Neon (XHigh)'));
+    assert.equal(persistedAfterAuth.executors.some((e) => e.label === 'Claude 4.5 Sonnet (High)'), false);
+
+    // 3. Authoritative Mendel excluding Neon overrides cold-start fallback and overwrites persisted cache
+    doc.body.appendChild(trigger);
+    mendelExecutors = ['gemini-4-hydrogen'];
+    const restricted = studioPrefs.getModelCatalog();
+    assert.deepEqual(restricted.executors.map((e) => e.label), ['Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)']);
+    const persistedRestricted = JSON.parse(harness.dom.window.localStorage.getItem('agy_studio_model_catalog_v1'));
+    assert.equal(persistedRestricted.execRoleSig, 'gemini-4-hydrogen');
+    assert.deepEqual(persistedRestricted.executors.map((e) => e.label), ['Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)']);
+  } finally {
+    harness.cleanup(studioPrefs);
+  }
+});

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { waitFor } from '../helpers/wait.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import { createStudioPrefsRuntime } from '../../desktop/modules/studio-prefs.mjs';
-import { renderL2Workspace } from '../../desktop/modules/settings/views.mjs';
+import { getHostExecutorSummary, renderL2Models, renderL2Workspace } from '../../desktop/modules/settings/views.mjs';
 import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 import { createMetricsQuotaModule } from '../../desktop/modules/metrics-quota.mjs';
 import { createOverviewPanelModule } from '../../desktop/modules/overview-panel.mjs';
@@ -730,4 +730,35 @@ test('codex quota race & daemon sync: agy:codex-status-updated invalidates stale
     assert.equal(savedPayloads[2].codex.fiveHourRemainingPct, null); assert.equal(savedPayloads[2].codex.weeklyRemainingPct, null);
     assert.equal(savedPayloads[2].codex.fiveHourResetSec, null); assert.equal(savedPayloads[2].codexPlanType, '');
   } finally { mq.dispose(); dom.window.close(); }
+});
+
+test('Settings executor summary matches unknown saved model IDs and renderL2Models shows updated Orchestrator subtitle', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const doc = dom.window.document;
+  try {
+    const LEn = (_zh, en) => en;
+    const LZh = (zh) => zh;
+    const catalog = { families: [], planners: [], executors: [{ value: 1532, label: 'Gemini 4 Neon (High)' }] };
+    assert.equal(getHostExecutorSummary(catalog, 1532, LEn), 'Neon (High)');
+    assert.equal(getHostExecutorSummary(catalog, 9999, LEn), 'Model #9999');
+    assert.equal(getHostExecutorSummary(catalog, 9999, LZh), '模型 #9999');
+    assert.equal(getHostExecutorSummary(catalog, 0, LEn), 'Default execution model');
+    assert.equal(getHostExecutorSummary(catalog, undefined, LZh), '默认执行模型');
+
+    const studioPrefs = { discoverHostPrefStore: () => ({}), getHostPref: () => 9999 };
+    const hostEn = doc.createElement('div');
+    hostEn.appendChild(renderL2Models(DEFAULT_STUDIO_PREFS, catalog, { studioPrefs, state: {}, L: LEn, doc }));
+    assert.match(hostEn.textContent || '', /Model used for execution steps in new Orchestrator conversations/);
+    assert.equal((hostEn.textContent || '').includes('Faster model for routine steps'), false);
+    const selectedEn = hostEn.querySelector('select[data-ms-host="orchestratorExecutorModel"] option[value="9999"]');
+    assert.equal(selectedEn?.textContent, 'Model #9999');
+
+    const hostZh = doc.createElement('div');
+    hostZh.appendChild(renderL2Models(DEFAULT_STUDIO_PREFS, catalog, { studioPrefs, state: {}, L: LZh, doc }));
+    assert.match(hostZh.textContent || '', /新开 Orchestrator 对话时执行步骤与子代理所使用的模型/);
+    const selectedZh = hostZh.querySelector('select[data-ms-host="orchestratorExecutorModel"] option[value="9999"]');
+    assert.equal(selectedZh?.textContent, '模型 #9999');
+  } finally {
+    dom.window.close();
+  }
 });

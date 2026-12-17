@@ -230,6 +230,69 @@ test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-laye
   } finally { env.cleanup(); }
 });
 
+test('Milestone HTTP handoff resolves Orchestrator families and latest direct planner, refusing Opus before fetch', async t => {
+  const env = hookSandbox('handoff-model-');
+  t.after(env.cleanup);
+  const cid = '7a11b22c-3344-4556-8778-99aabbccddee';
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    sent.push([url, JSON.parse(init.body).model]);
+    return { ok: true, json: async () => ({ conversation: { id: cid } }) };
+  };
+  const opts = { ...env, lsAddress: '127.0.0.1:43210', csrfToken: 'fixture' };
+  const launch = model => createMilestoneHandoff({ cid, userInitiated: true, model }, { ...opts, fetchImpl });
+  const expectModel = async (label, expected) => {
+    equal((await launch(label)).mode, 'created', label);
+    deepEqual(sent.splice(0), [['http://127.0.0.1:43210/product.v1.ConversationService/CreateConversation', expected]]);
+  };
+  for (const [label, expected] of [
+    ['Orchestrator (Neon)', 'gemini-4-neon-xhigh'],
+    ['gemini-pro-orchestrator-neon', 'gemini-4-neon-xhigh'],
+    ['Orchestrator (Carbon)', 'gemini-4-carbon-xhigh'],
+    ['gemini-pro-orchestrator-argon', 'gemini-4-argon-xhigh'],
+    ['Orchestrator (Hydrogen)', 'gemini-4-hydrogen-tiered-xhigh'],
+    ['Orchestrator', 'gemini-4-neon-xhigh'],
+  ]) await expectModel(label, expected);
+
+  const refused = { ok: false, error: 'disallowed_top_level_opus_model' };
+  deepEqual(await launch('Orchestrator (Claude Opus)'), refused);
+  writeCheckpointTranscript(env.brainDir, cid);
+  const file = join(env.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const appendRow = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
+  const planner = (model, tool_calls) => appendRow({ type: 'PLANNER_RESPONSE', model, ...(tool_calls ? { tool_calls } : {}) });
+  // Higher-tier executor (Hydrogen XHigh) & equal-tier executor (Hydrogen High) must NOT hijack Neon High planner.
+  planner('gemini-4-neon-high', [{ name: 'exit_plan_mode' }]);
+  appendRow({ type: 'SYSTEM_MESSAGE', content: 'Plan mode is off: this turn runs on the execution model.' });
+  planner('gemini-4-hydrogen-tiered-xhigh');
+  planner('gemini-4-hydrogen-tiered-high');
+  planner('gemini-pro-orchestrator');
+  await expectModel('gemini-pro-coordinator', 'gemini-4-neon-high');
+  await expectModel('Orchestrator', 'gemini-4-neon-high');
+  await expectModel('Orchestrator (Carbon)', 'gemini-4-carbon-xhigh');
+  // Tool-call-only transitions (no SYSTEM_MESSAGE rows) must also advance phase to exec/plan.
+  planner('gemini-4-neon-high', [{ name: 'exit_plan_mode' }]);
+  planner('gemini-4-hydrogen-tiered-xhigh');
+  await expectModel('gemini-pro-coordinator', 'gemini-4-neon-high');
+  planner('gemini-4-hydrogen-tiered-xhigh', [{ name: 'enter_plan_mode' }]);
+  planner('gemini-4-argon-high', [{ name: 'exit_plan_mode' }]);
+  planner('gemini-4-neon-xhigh');
+  await expectModel('Orchestrator', 'gemini-4-argon-high');
+  // Returning to Plan mode via SYSTEM_MESSAGE updates planner identity; subsequent executor turns stay ignored.
+  appendRow({ type: 'SYSTEM_MESSAGE', content: '[plan review] Plan mode is on: this turn runs on the planning model.' });
+  planner('gemini-4-carbon-high', [{ name: 'exit_plan_mode' }]);
+  appendRow({ type: 'SYSTEM_MESSAGE', content: 'Plan mode is off: this turn runs on the execution model.' });
+  planner('gemini-4-neon-xhigh');
+  await expectModel('gemini-pro-coordinator', 'gemini-4-carbon-high');
+  await expectModel('Orchestrator (Carbon)', 'gemini-4-carbon-high');
+  // Opus planner followed by Neon executor still refuses top-level Opus handoff.
+  appendRow({ type: 'SYSTEM_MESSAGE', content: 'Plan mode is on: this turn runs on the planning model.' });
+  planner('claude-opus-5-5-high');
+  appendRow({ type: 'SYSTEM_MESSAGE', content: 'Plan mode is off: this turn runs on the execution model.' });
+  planner('gemini-4-neon-high');
+  deepEqual(await launch('gemini-pro-orchestrator'), refused);
+  deepEqual(sent, []);
+});
+
 test('AC5: wt:new creates cross-worktree .agents/{rules,memory} symlinks/junctions sharing live edits, and wt:clean removes worktrees without touching mainRoot files',
   async () => {
   const env = makeTempEnv(), mainRepo = join(env.root, 'wt-main-repo'), convWtDir = join(env.stateDir, 'conv-worktrees');

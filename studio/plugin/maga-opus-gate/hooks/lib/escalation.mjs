@@ -4,7 +4,7 @@
  * State machine (within an active episode):
  * - Failures 1..2: silent (no interruption)
  * - Rung 1 (3x same errorSig, OR 3x failures in same unwrapped cmdFamily within 15m, OR 3x edit(X)->run->fail loop):
- *   queue one-shot `PreInvocation` subagent offload hint (`runner` / `scout` / `verifier`, explicit execution license)
+ *   queue one-shot `PreInvocation` subagent offload hint (`runner` / `scout`, explicit execution license)
  * - Rung 2 (>= Rung1+2 or >= 5 same-signature fallback): emit `debug` proposal with `recommendBoost: true`
  * - Benign read-only inspection commands (including unwrapped `ssh:ls`, `ssh:npu-smi`, `ps`, ...) preserve counts
  * - Matching unwrapped command-family success (or unprefixed test-suite pass / clearGateState) resolves the episode
@@ -464,7 +464,7 @@ export function consumePreInvocationEscalationHint(conv) {
     }
     const safeErr = sanitizePromptText(entry.sigLabel || 'command failure', 120);
     const isLoopCmd = /^(?:ssh:|docker:|launcher:|python|pytest|cargo|go|npm|pnpm|yarn|node)/.test(entry.cmdFamily || '');
-    const roleHint = isLoopCmd ? '`runner` (or `scout`/`verifier` if read-only)' : '`scout`, `runner`, or `verifier`';
+    const roleHint = isLoopCmd ? '`runner` (or `scout` if read-only)' : '`scout` or `runner`';
     return {
       injectSteps: [
         {

@@ -43,6 +43,16 @@ export function readReduxModelOptions(st) {
   return { modelOptions, customModels };
 }
 
+function isOrchestratorOption(opt, modelApi = null) {
+  if (!opt) return false;
+  if (isCallable(modelApi?.isOrchestratorModelOpt)) return Boolean(modelApi.isOrchestratorModelOpt(opt));
+  const id = isString(opt.modelId) ? opt.modelId : '';
+  if (id === 'gemini-pro-coordinator' || id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')) {
+    return true;
+  }
+  return /orchestrator|编排器/i.test(asText(opt.label));
+}
+
 export function createTapModelController({ modelApi, locateHandles, safeCall, discoverSlashCommandItems, uuidRe }) {
   function normalizeModelCatalog(store, cid = '') {
     const st = safeCall(() => store.getState()) || {};
@@ -195,26 +205,15 @@ export function createTapModelController({ modelApi, locateHandles, safeCall, di
       .concat(isArray(api?.customModels) ? api.customModels : reduxOpts.customModels)
       .filter((o) => o && !o.disabled);
 
-    const findMatch = (val, prefCustom) => {
-      if (prefCustom) {
-        const byCustom = allOpts.find(
-          (o) =>
-            (o.value === val || String(o.value) === String(val) || o.modelId === val) &&
-            (o.customLabel === prefCustom || o.label === prefCustom)
-        );
-        if (byCustom) return byCustom;
-      }
-      return allOpts.find((o) => o.value === val || String(o.value) === String(val) || o.modelId === val) || null;
-    };
-    const matched = findMatch(targetModel, customLabel);
+    const sameModel = (o, val) => o.value === val || String(o.value) === String(val) || o.modelId === val;
+    const matched = (customLabel && allOpts.find((o) => sameModel(o, targetModel) && (o.customLabel === customLabel || o.label === customLabel)))
+      || allOpts.find((o) => sameModel(o, targetModel)) || null;
     if (!matched) return errorResult('model_not_found');
     let matchedPlanner = null;
     if (hasPlanner) {
+      if (!isOrchestratorOption(matched, modelApi)) return errorResult('incompatible_planner_model');
       const plannerPool = isArray(api?.orchestratorPlanners) ? api.orchestratorPlanners.filter((o) => o && !o.disabled) : allOpts;
-      matchedPlanner =
-        plannerPool.find(
-          (o) => o.value === plannerTarget || String(o.value) === String(plannerTarget) || o.modelId === plannerTarget
-        ) || null;
+      matchedPlanner = plannerPool.find((o) => sameModel(o, plannerTarget)) || null;
       if (!matchedPlanner) return errorResult('model_not_found');
     }
     const selCid = hasDocument() ? readAttr(pageElement(SEL_CONVERSATION_ROW_SIDEBAR_SELECTED_TRUE), ATTR_CASCADE_ID) : '';

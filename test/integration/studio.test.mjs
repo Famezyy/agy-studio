@@ -605,7 +605,7 @@ test('studio-prefs getModelCatalog sorts executor & planner tiers monotonically 
       trigger.__reactFiber$test = { memoizedProps: { setSelectedModel() {}, modelOptions, orchestratorPlanners }, return: null };
       env.doc.body.append(trigger); prefsRt = createStudioPrefsRuntime({});
       const cat = prefsRt.getModelCatalog();
-      deepEqual(cat.executors.map((e) => e.label), ['Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)', 'Gemini 4 Hydrogen (Medium)',
+      deepEqual(cat.executors.map((e) => e.label), ['Gemini 4 Neon (High)', 'Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)', 'Gemini 4 Hydrogen (Medium)',
         'Gemini 4 Hydrogen (Low)', 'Claude 4.5 Sonnet (High)', 'Claude 4.5 Sonnet (Medium)', 'Claude 4.5 Sonnet (Low)']);
       deepEqual(cat.planners.map((p) => p.label), ['Gemini 4 Neon (XHigh)', 'Gemini 4 Neon (High)', 'Gemini 4 Neon (Low)']);
       const hyd = cat.families.find((f) => f.name === 'Gemini 4 Hydrogen'); deepEqual(hyd?.items.map((i) => i.tier), ['low', 'medium', 'high', 'xhigh']);
@@ -1069,4 +1069,186 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
     equal(Boolean(revRt.getSignal('swr-A').proposal), true); equal(acRt.getSignal('swr-A').available, true); resolveDelayedA.forEach((r) => r({ ok: false }));
     resRt.dispose(); revRt.dispose(); acRt.dispose();
   });
+});
+
+test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners, Mendel refreshes open Settings, mid-chat toast fires once, and remote rejects mismatched planner', async () => {
+  const { createModelApi } = await import('../../desktop/core/model-api.mjs');
+  const { createStudioSettingsRuntime } = await import('../../desktop/modules/studio-settings.mjs');
+  const { createTapModelController } = await import('../../desktop/modules/remote-tap-models.mjs');
+
+  // 1. Overlapping gemini-4-neon in partial executor roles + open Settings refresh on Mendel load
+  {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div><button data-testid="model-selector-trigger">Gemini 4 Neon (High)</button></body></html>', {
+      url: 'http://127.0.0.1/c/conv-overlap',
+    });
+    const w = dom.window, d = w.document;
+    const keys = ['window', 'document', 'location', 'localStorage'];
+    const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+    globalThis.window = w; globalThis.document = d; globalThis.location = w.location; globalThis.localStorage = w.localStorage;
+    try {
+      const modelOptions = [
+        { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535 },
+        { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532 },
+        { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 1603 },
+        { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high', value: 1402 },
+        { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 1537 },
+      ];
+      const reduxStore = {
+        getState: () => ({
+          userStatus: {
+            cascadeModelConfigData: {
+              clientModelConfigs: modelOptions.map((o) => ({ label: o.label, modelId: o.modelId, modelOrAlias: { choice: { value: o.value } } })),
+            },
+          },
+          modelSelection: { default: { model: 1532 }, orchestratorByConversation: {} },
+        }),
+        dispatch() {},
+      };
+      w.__ag_test_executor_roles = ['gemini-4-neon', 'gemini-4-hydrogen'];
+      const modelApiPartial = createModelApi({
+        L: (_zh, en) => en, later: (fn) => fn(), state: { disposed: false },
+        projects: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
+      });
+      const rxApi = modelApiPartial.buildReduxModelSelectorApi();
+      deepEqual(
+        (rxApi?.orchestratorPlanners || []).map((p) => p.label),
+        ['Gemini 4 Neon (XHigh)', 'Gemini 4 Neon (High)', 'Claude Opus 5.5 (High)']
+      );
+      modelApiPartial.dispose();
+      delete w.__ag_test_executor_roles;
+
+      // Async Mendel role arrival refreshes an already-open Settings Models view
+      const trig = d.querySelector('button[data-testid="model-selector-trigger"]');
+      trig.__reactFiber$t = { memoizedProps: { setSelectedModel() {}, modelOptions, orchestratorPlanners: [modelOptions[0], modelOptions[1]] }, return: null };
+      let resolveMendel;
+      d.getElementById('root').__reactContainer$m = {
+        memoizedProps: { value: { getMendelFlags: () => new Promise((r) => { resolveMendel = r; }) } },
+        child: null, sibling: null,
+      };
+      w.__ag_test_pref_store = { getState: () => ({ getPrefValue: () => 0, setPrefValue: async () => true }) };
+      const rt = { L: (_zh, en) => en, later: (fn) => fn(), state: { disposed: false }, settings: null };
+      const modelApi = createModelApi(rt);
+      const studioPrefs = createStudioPrefsRuntime({ desktop: { getExecutorBaseIds: modelApi.getExecutorBaseIds } });
+      const settings = rt.settings = createStudioSettingsRuntime({ studioPrefs });
+      settings.openDrawer('models');
+      const optsBefore = [...d.querySelectorAll('select[data-ms-host="orchestratorExecutorModel"] option')].map((o) => o.textContent);
+      equal(optsBefore.includes('Gemini 4 Neon (XHigh)'), false);
+      resolveMendel({
+        experimentConfig: {
+          experiments: [{ keyString: 'orchestrator-model-roles', payload: { value: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-neon', 'gemini-4-hydrogen'] }) } }],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      const optsAfter = [...d.querySelectorAll('select[data-ms-host="orchestratorExecutorModel"] option')].map((o) => o.textContent);
+      equal(optsAfter.includes('Gemini 4 Neon (XHigh)'), true);
+      settings.dispose(); studioPrefs.dispose(); modelApi.dispose();
+    } finally {
+      for (const k of keys) {
+        const desc = prev.get(k);
+        if (desc) Object.defineProperty(globalThis, k, desc); else delete globalThis[k];
+      }
+      w.close();
+    }
+  }
+
+  // 2. Mid-conversation non-Orch -> Orch toast gating & one-shot action
+  {
+    const env = makeMockDomEnv({ pathname: '/c/conv-started', lang: 'en', width: 720 });
+    await withGlobals(env, () => {
+      const summaries = { 'conv-started': { stepCount: 3 }, 'conv-empty': { stepCount: 0 }, 'conv-orch': { stepCount: 5 } };
+      const rootDiv = env.createEl('div'); rootDiv.id = 'root';
+      const rootChild = env.createEl('div');
+      rootChild.__reactFiber$store = { memoizedProps: { store: { getState: () => ({ trajectorySummaries: { summaries } }) } }, return: null };
+      rootDiv.append(rootChild);
+      const convView = env.createEl('div'); convView.setAttribute('data-testid', 'conversation-view');
+      const footer = env.createEl('div'); footer.className = 'agy-composer-footer';
+      const leftGroup = env.createEl('div'), triggerWrap = env.createEl('div'), trigger = env.createEl('button');
+      trigger.setAttribute('data-testid', 'model-selector-trigger'); trigger.textContent = 'Gemini 4 Neon High';
+      triggerWrap.append(trigger); leftGroup.append(triggerWrap); footer.append(leftGroup); convView.append(footer);
+      env.doc.body.append(rootDiv, convView);
+      leftGroup.checkVisibility = () => true; footer.checkVisibility = () => true;
+      const origCreate = env.doc.createElement;
+      env.doc.createElement = (tag) => {
+        const el = origCreate(tag);
+        el.attachShadow = () => {
+          const sr = origCreate('shadow-root'); sr.getElementById = (id) => sr.querySelector(`#${id}`); el.shadowRoot = sr; return sr;
+        };
+        return el;
+      };
+      const notices = [], startedProjects = [];
+      const projectsStub = {
+        showProjectsFloatingNotice: (msg, opts) => notices.push({ msg, opts }),
+        resolveActiveConversationContext: (cid) => ({ cid, projectId: 'proj-42' }),
+        startNewChatInProjectById: (pid) => startedProjects.push(pid),
+      };
+      const picker = createCapsulePickerRuntime({
+        prefs: { modelEffortPicker: true }, projects: projectsStub,
+        labelsByLang: { en: { modelEffortPicker: 'Enhanced model capsule' }, 'zh-CN': { modelEffortPicker: '优化模型胶囊' } },
+        shadowCss: '',
+        syncModelPicker: (root) => {
+          let btn = root.querySelector('button.dk-pill[data-el="modelPicker"]');
+          if (!btn) {
+            btn = origCreate('button'); btn.className = 'dk-pill'; btn.setAttribute('data-el', 'modelPicker');
+            const tw = origCreate('span'); tw.className = 'dk-mp-text';
+            const nm = origCreate('span'); nm.className = 'dk-mp-name'; tw.append(nm); btn.append(tw); root.append(btn);
+          }
+          btn.querySelector('.dk-mp-name').textContent = trigger.textContent;
+        },
+        effortEffects: () => ({ applySidecarPrefs() {} }), motionThemes, shortenModelName, shortenEffortBadge,
+      });
+
+      // Started conversation: non-Orch -> Orch fires ONCE, action launches new chat in project
+      picker.sync(() => {}); equal(notices.length, 0);
+      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
+      equal(notices[0].msg, 'Start a new conversation to activate Orchestrator');
+      equal(notices[0].opts.actionLabel, 'New chat');
+      notices[0].opts.onAction(); deepEqual(startedProjects, ['proj-42']);
+      // Repeated toggle in same conversation does NOT spam
+      trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
+      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
+      // Navigating directly into an existing Orchestrator chat NEVER triggers a toast
+      env.loc.pathname = '/c/conv-orch'; trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
+      // Empty draft conversation (stepCount === 0) stays quiet
+      env.loc.pathname = '/c/conv-empty'; trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
+      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
+      // Home route '/' stays quiet
+      env.loc.pathname = '/'; trigger.textContent = 'Gemini 4 Neon High'; picker.sync(() => {});
+      trigger.textContent = 'Orchestrator'; picker.sync(() => {}); equal(notices.length, 1);
+      picker.dispose();
+    });
+  }
+
+  // 3. Remote selectModel rejects plannerModel paired with non-Orchestrator target
+  {
+    const dispatched = [];
+    const modelOptions = [
+      { label: 'Gemini 4 Neon (High)', value: 1532, modelId: 'gemini-4-neon-high' },
+      { label: 'Claude Opus 5.5 (High)', value: 1402, modelId: 'claude-opus-5-5-high' },
+      { label: 'Orchestrator (Neon)', value: 1537, modelId: 'gemini-pro-orchestrator-neon' },
+    ];
+    const mockStore = {
+      getState: () => ({
+        userStatus: { cascadeModelConfigData: { clientModelConfigs: modelOptions } },
+        modelSelection: { default: { model: 1532 }, orchestratorByConversation: {} },
+      }),
+      dispatch: (a) => dispatched.push(a),
+    };
+    const ctrl = createTapModelController({
+      modelApi: {
+        isOrchestratorModelOpt: (o) => o?.modelId?.startsWith('gemini-pro-orchestrator'),
+        discoverModelSelectorApi: () => ({ modelOptions, orchestratorPlanners: [modelOptions[0], modelOptions[1]] }),
+      },
+      locateHandles: () => ({ store: mockStore }),
+      safeCall: (fn) => { try { return fn(); } catch { return undefined; } },
+      discoverSlashCommandItems: () => [],
+      uuidRe: /^[0-9a-f-]{36}$/i,
+    });
+    const rejected = ctrl.selectModel({ model: 1532, plannerModel: 1402 });
+    deepEqual(rejected, { ok: false, error: 'incompatible_planner_model' });
+    equal(dispatched.length, 0);
+    const accepted = ctrl.selectModel({ model: 1537, plannerModel: 1532 });
+    equal(accepted.ok, true);
+    equal(dispatched.some((a) => a.type === 'modelSelection/orchestratorModelPicked' && a.payload.model === 1532), true);
+    equal(dispatched.some((a) => a.type === 'modelSelection/modelPicked' && a.payload.model === 1537), true);
+  }
 });

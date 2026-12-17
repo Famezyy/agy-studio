@@ -55,8 +55,9 @@ const VIEW_META = {
 
 export function getHostExecutorSummary(catalog, val, L) {
   if (val && val !== 0) {
-    const hit = catalog.executors.find((e) => e.value === val);
+    const hit = asList(catalog?.executors).find((e) => e.value === val);
     if (hit) return hit.label.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '');
+    return `${L('模型', 'Model')} #${val}`;
   }
   return L('默认执行模型', 'Default execution model');
 }
@@ -203,7 +204,7 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
     section('模型目录与执行模型', 'Model catalog & executor', [
       drill('models-tiers', '按家族默认思考档位', 'Default tier by family', '切换模型家族时的默认思考强度', 'Initial effort tier for each model family', L(`已设 ${tierCount} 项`, `${tierCount} set`)),
       drill('models-hidden', '隐藏不常用模型', 'Hide unused models', '勾选以在底部选择器中隐藏', 'Hide rarely used models from the picker', hiddenSum),
-      renderStackRow(L('默认执行模型（Orchestrator）', 'Default execution model (Orchestrator)'), L('开启 Orchestrator 时执行常规步骤的轻量模型', 'Faster model for routine steps when Orchestrator is on'), execSelect, doc),
+      renderStackRow(L('默认执行模型（Orchestrator）', 'Default execution model (Orchestrator)'), L('新开 Orchestrator 对话时执行步骤与子代理所使用的模型', 'Model used for execution steps in new Orchestrator conversations'), execSelect, doc),
     ]),
     section('模型选择器', 'Model picker', [
       switchRow('modelEffortPicker', L('优化模型选择器', 'Enhanced model picker'), L('使用分家族胶囊与思考强度条替代原生选择器', 'Replaces the native picker with grouped families and an effort bar'), p.modelEffortPicker !== false),

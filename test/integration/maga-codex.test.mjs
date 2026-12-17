@@ -1342,11 +1342,14 @@ test('Unified Delegation Classifier (isCodexWriteDelegationTool)', () => {
   for (const [name, args] of negativeCases) { equal(isCodexWriteDelegationTool(name, args), false, `expected false for (${name}, ${JSON.stringify(args)})`); }
 });
 
-test('execution license skips plans that already delegate to Codex', () => {
+test('execution license keeps local autonomy but skips Fleet delegation hints on plans that already delegate to Codex', () => {
   const basePlan = '1. Refactor core/parser.mjs and core/validator.mjs\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
-  const controlOverwrite = buildPlanDelegationOverwrite(basePlan); match(controlOverwrite?.plan || '', /Execution license:/);
+  const controlOverwrite = buildPlanDelegationOverwrite(basePlan);
+  match(controlOverwrite?.plan || '', /Execution license:/); match(controlOverwrite?.plan || '', /invoke_subagent/);
   const codexPlan = '1. Delegate core/parser.mjs refactor to `codex_exec` in isolated worktree\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
-  equal(buildPlanDelegationOverwrite(codexPlan), null);
+  const codexOverwrite = buildPlanDelegationOverwrite(codexPlan);
+  match(codexOverwrite?.plan || '', /Execution license:/);
+  doesNotMatch(codexOverwrite?.plan || '', /invoke_subagent|Offload hint:/i);
 });
 
 test('Plan license Codex hint gated on isCodexProHintEligible (zero new hooks)', (t) => {

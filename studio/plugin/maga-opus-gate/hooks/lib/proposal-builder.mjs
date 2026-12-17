@@ -53,7 +53,12 @@ export function dismissProposalIfActive(proposalsDir, cid, predicate) {
 export function persistConvState(convFile, conv, touchLogFile, pluginDataDir, pruneOpts = {}) {
   if (!convFile) return;
   writeAtomicJson(convFile, conv);
-  clearTouchLog(touchLogFile);
+  if (Array.isArray(conv?._drainedTouchLogs)) {
+    for (const detached of conv._drainedTouchLogs) clearTouchLog(detached);
+    conv._drainedTouchLogs = [];
+  } else {
+    clearTouchLog(touchLogFile);
+  }
   pruneDirFiles(pluginDataDir, pruneOpts);
 }
 

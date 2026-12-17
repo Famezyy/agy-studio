@@ -74,14 +74,17 @@ function withJsdom(t, html, url, fn) {
 
 function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
-test('fleetDelegationEnabled defaults ON and controls the plan license and Rung-1 delegation independently of Rung-2 review', t => {
+test('fleetDelegationEnabled controls delegation while local recovery and Rung-2 review stay active', t => {
   assert.equal(DEFAULT_STUDIO_PREFS.fleetDelegationEnabled, true); assert.equal(sanitizeStudioPrefs({}).fleetDelegationEnabled, true);
   assert.equal(sanitizeStudioPrefs({ fleetDelegationEnabled: false }).fleetDelegationEnabled, false); const dirs = makeTempDirs('fleet-toggle-', t); const opts = makeHookOpts(dirs);
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi' }), 'utf8'); assert.equal(loadPrefs(dirs.prefsFile).fleetDelegationEnabled, true);
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: false }), 'utf8'); assert.equal(loadPrefs(dirs.prefsFile).fleetDelegationEnabled, false);
   const cidOff = 'conv_fleet_toggle_off_1';
   const exitPlan = conversationId => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId, toolCall: { name: 'exit_plan_mode', args: { plan: 'Run a remote smoke test.' } } }, opts);
-  assert.deepEqual(exitPlan(cidOff), { decision: 'allow' });
+  const local = exitPlan(cidOff);
+  assert.equal(local.decision, 'allow');
+  assert.match(local.overwrite.plan, /Execution license: Resolve routine/);
+  assert.doesNotMatch(local.overwrite.plan, /invoke_subagent|Offload hint|Lane:/);
   for (let i = 1; i <= 3; i += 1) {
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidOff, toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/demo.test.mjs' } }, error: `ERR_TOGGLE_OFF: attempt ${i}` }, opts);
   }
@@ -91,7 +94,7 @@ test('fleetDelegationEnabled defaults ON and controls the plan license and Rung-
   }
   assert.equal(fs.existsSync(path.join(dirs.proposalsDir, `${cidOff}.json`)), true, 'Rung-2 debug proposal still fires when opusGateMode is semi');
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: true }), 'utf8');
-  assert.match(exitPlan('conv_fleet_toggle_on_1').overwrite?.plan || '', /Execution license:/);
+  assert.match(exitPlan('conv_fleet_toggle_on_1').overwrite.plan, /invoke_subagent/);
 });
 
 test('Hook source exclusion: opus-gate & anchor-guard skip subagents for reviews/handoffs while keeping locks.json protection', t => {
@@ -634,6 +637,29 @@ test('Escalation selectPrimaryErrorLine strips Node warning preamble across dire
   } finally { dirs.cleanup(); }
 });
 
+test('Opus guard follows the active executor and planning exploration recommends only scout', t => {
+  const dirs = makeTempDirs('fleet-executor-', t);
+  const opts = budgetOpts(dirs, { conversationsDir: path.join(dirs.root, 'conversations') });
+  const transcriptPath = path.join(dirs.root, 'turns.jsonl');
+  const opus = 'claude-opus-5-5-high', neon = 'gemini-4-neon-high';
+  const rows = [];
+  function turn(model, name) {
+    rows.push({ step_index: rows.length, type: 'PLANNER_RESPONSE', model, input_tokens: 210000, tool_calls: [{ name }] });
+    fs.writeFileSync(transcriptPath, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  }
+  const parent = { conversationId: 'conv_executor', transcriptPath };
+  const invoke = modelName => evaluateHookEvent({ ...parent, modelName, hookEventName: 'PreToolUse',
+    toolCall: { name: 'invoke_subagent', args: { TypeName: 'worker' } } }, opts);
+  turn(opus, 'enter_plan_mode');
+  assert.equal(invoke(neon).decision, 'ask');
+  for (let i = 0; i < 7; i++) turn(neon, 'view_file');
+  assert.equal(invoke(opus).decision, 'allow');
+  const hint = evaluateHookEvent({ ...parent, hookEventName: 'PreInvocation' }, opts);
+  const message = hint.injectSteps[0].systemMessage.systemMessage;
+  assert.match(message, /Context .*scout/);
+  assert.doesNotMatch(message, /worker|runner/);
+});
+
 test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subagent ask & send_message reuse cap', t => {
   const dirs = makeTempDirs('fleet-parent-guards-'); t.after(dirs.cleanup); const opts = budgetOpts(dirs);
   const pre = (cid, name, args, extra = {}, o = opts) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cid, toolCall: { name, args }, ...extra }, o);
@@ -657,7 +683,7 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
     `grep -rn "CreateConversation" studio/ && echo "claude-opus-5-5-high"`
   ]) { assert.deepEqual(pre('conv_cc_ok', 'run_command', { CommandLine: okCmd }, {}, noFleetOpts), { decision: 'allow' }); }
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');
-  for (const tName of ['worker', 'runner', 'verifier']) {
+  for (const tName of ['worker', 'runner']) {
     const ask = pre('conv_opus_sub_1', 'invoke_subagent', { TypeName: tName }, { modelName: 'claude-opus-5-5-high' }); assert.equal(ask.decision, 'ask');
     assert.match(ask.reason, /\[MAGA Fleet · Opus Subagent Guard\]/);
   }
@@ -699,9 +725,9 @@ test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role tu
   const runnerCid = '44444444-5555-4666-8777-888888888888'; const rootOnlyCid = '55555555-6666-4777-8888-999999999999';
   createChildMetaDb(conversationsDir, scoutCid, { parentId: parentUuid, rootId: rootUuid, typeName: 'scout' });
   createChildMetaDb(conversationsDir, runnerCid, { parentId: parentUuid, rootId: parentUuid, typeName: 'runner' });
-  createChildMetaDb(conversationsDir, rootOnlyCid, { parentId: '', rootId: rootUuid, typeName: 'verifier' });
+  createChildMetaDb(conversationsDir, rootOnlyCid, { parentId: '', rootId: rootUuid, typeName: 'worker' });
   assert.deepEqual(resolveChildContext(scoutCid, null, { conversationsDir, includeMeta: true }), { isChild: true, parentId: parentUuid, typeName: 'scout' });
-  assert.deepEqual(resolveChildContext(rootOnlyCid, null, { conversationsDir, includeMeta: true }), { isChild: true, parentId: '', typeName: 'verifier' }, 'field 6 rootId must never be substituted for immediate field 5 parentId');
+  assert.deepEqual(resolveChildContext(rootOnlyCid, null, { conversationsDir, includeMeta: true }), { isChild: true, parentId: '', typeName: 'worker' }, 'field 6 rootId must never be substituted for immediate field 5 parentId');
   assert.equal(isGateChild('conv_fast_path', { isSubagent: true }, { conversationsDir }), true);
   const sendAs = (cid, recipient, message = 'ok', extra = {}) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cid, toolCall: { name: 'send_message', args: { Recipient: recipient, Message: message } }, ...extra }, makeOpts(t0));
   assert.deepEqual(sendAs(scoutCid, parentUuid), { decision: 'allow' }); assert.deepEqual(sendAs(scoutCid, parentUuid.toUpperCase()), { decision: 'allow' });
@@ -713,8 +739,10 @@ test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role tu
   assert.deepEqual(sendAs(rootOnlyCid, 'parent'), { decision: 'allow' }); const bigBody = 'x'.repeat(6200); const denyScout = sendAs(scoutCid, parentUuid, bigBody);
   assert.equal(denyScout.decision, 'deny'); assert.match(denyScout.reason, /6200\/6144 chars \(over by 56\)/); assert.match(denyScout.reason, /<=3500 chars/);
   assert.match(denyScout.reason, /reproducible read-only commands/); assert.doesNotMatch(denyScout.reason, /scratch file/i, 'read-only scout must not be told to write a scratch file');
-  const denyVerifier = sendAs(rootOnlyCid, rootUuid, bigBody); assert.equal(denyVerifier.decision, 'deny');
-  assert.doesNotMatch(denyVerifier.reason, /scratch file/i, 'read-only verifier must not be told to write a scratch file'); const denyRunner = sendAs(runnerCid, parentUuid, bigBody);
+  const denyWorker = sendAs(rootOnlyCid, rootUuid, bigBody);
+  assert.equal(denyWorker.decision, 'deny');
+  assert.match(denyWorker.reason, /scratch file/i);
+  const denyRunner = sendAs(runnerCid, parentUuid, bigBody);
   assert.equal(denyRunner.decision, 'deny'); assert.match(denyRunner.reason, /6200\/6144 chars \(over by 56\)/);
   assert.match(denyRunner.reason, /write bulky raw logs\/JSON to a scratch file and link the path/); const tpRunner = path.join(dirs.root, 'runner-turns.jsonl');
   fs.writeFileSync(tpRunner, Array.from({ length: 49 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +

@@ -4,8 +4,8 @@ import { checkCreateConversationGuard } from './fleet-guards.mjs';
 
 export const MAX_CHILD_SEND_MESSAGE_CHARS = 6144;
 
-const FLEET_CHILD_TYPES = new Set(['scout', 'worker', 'runner', 'verifier']);
-const READONLY_CHILD_TYPES = new Set(['scout', 'verifier']);
+const FLEET_CHILD_TYPES = new Set(['scout', 'worker', 'runner']);
+const READONLY_CHILD_TYPES = new Set(['scout']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function evaluate(event, ctx) {

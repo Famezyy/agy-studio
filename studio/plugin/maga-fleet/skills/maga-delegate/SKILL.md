@@ -1,22 +1,27 @@
 ---
 name: maga-delegate
-description: Seamless parallel & clean-context subagent playbook (scout, runner, worker, verifier) with Plan-time delegation, clean-context run->fix offloading, workspace boundaries, and concise receipts.
+description: Seamless parallel & clean-context subagent playbook (scout, runner, worker) with Orchestrator two-phase delegation, clean-context run->fix offloading, workspace boundaries, and concise receipts.
 ---
 
 # MAGA Seamless Subagent Delegation (`maga-delegate`)
 
-Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive (primarily on Gemini frontier parents such as `Gemini 4 Neon (XHigh)` and inside `/plan` / Orchestrator; if a parent is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy workers under Opus main sessions). Reserve `swarm` strictly for `opus-gate` checkpoints (using `opus-gate` reviewer models per its skill) or explicit user `/swarm` (best suited for `>=3` cleanly decoupled parallel lanes)—on user `/swarm`, **always pin an explicit `model`** (`gemini-4-neon-high` for authors, `gemini-4-carbon-high` for verifiers; never omit `model` and risk inheriting `Opus`) and avoid `workspace: "share"` on repos that rely on gitignored `.env`, datasets, checkpoints, or local venvs.
+Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive (primarily on Gemini frontier parents such as `Gemini 4 Neon (XHigh)` and inside `/plan` / Orchestrator; if a parent is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy workers under Opus main sessions). Reserve `swarm` strictly for `opus-gate` checkpoints (using `opus-gate` reviewer models per its skill) or explicit user `/swarm` (best suited for `>=3` cleanly decoupled parallel lanes)—on user `/swarm`, **always pin an explicit `model`** (`gemini-4-neon-high` for authors, `gemini-4-carbon-high` for reviewers; never omit `model` and risk inheriting `Opus`) and avoid `workspace: "share"` on repos that rely on gitignored `.env`, datasets, checkpoints, or local venvs.
 
 ## 1. Role Selection & Concurrency Caps
 
 | Role | Model | Max Concurrent | Purpose |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
+| `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, `search_web` external docs/references, and mechanical post-run provenance facts (git status/diff, `run_id` excerpts, unverified AC gaps — **never** `PASS`/`✅`/`APPROVE` verdicts). |
 | `runner` | `inherit` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
 | `worker` | `inherit` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
-| `verifier` | `inherit` | `1` | Mechanical read-only scope/`run_id`/uncovered-AC check; skip when `runner` is green on the unchanged rev/working tree/env and `codex_review`/`review-opus` covers the diff; never re-run matching green `runner` suites. |
 
-> **Routing & Opus Guard**: `runner`, `worker`, and `verifier` inherit the parent frontier model on Gemini sessions. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy workers under Opus main sessions (pass an explicit Gemini model for mechanical checks or use `codex_review` for deep cross-family backend audits when `maga-codex` is enabled).
+> **Routing & Model Inheritance**: Custom agent YAML `model:` is authoritative (`scout` stays on `flash`; `runner` and `worker` inherit the active parent/executor model). Do **not** rely on `invoke_subagent(Model)` to override a custom agent's declared `model:`. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy `inherit` workers under Opus main sessions, and use `codex_review` for cross-family backend audits when `maga-codex` is enabled.
+
+### Orchestrator Two-Phase Fleet Split
+- **Step-0 Selection**: Select Orchestrator from step 0 of a new conversation (switching mid-conversation is ignored by the host); pair a flagship Planner (e.g. `Gemini 4 Neon (XHigh)`) with a fast-capable Executor (e.g. `Gemini 4 Neon (High)`).
+- **Planning Phase**: Dispatch ONLY `scout` (fixed `flash`, read-only) for broad codebase, log, or documentation exploration — **NEVER** dispatch `inherit` roles (`worker` / `runner`) during planning.
+- **Execution Phase**: `worker` and `runner` inherit the active Executor tier (e.g. `Gemini 4 Neon (High)`) cleanly with no nested plan-mode wrapper.
+- **Quality & Final Sign-Off**: Rely on `runner` for real test/environment evidence, `scout` for mechanical read-only provenance facts (never verdicts), cross-family review (`codex_review` / `review-opus`) for code/architecture quality, and optional **Orchestrator Planner Review** (the Planner explicitly writes a hand-back checkpoint in high-stakes plans so the warm-cached Planner verifies results and replies directly).
 
 **Hard total concurrency ceiling**: at most `5` active subagents per turn (`max_depth = 1`). Never `fork` or dump full chat history; write a self-contained scoped brief.
 
@@ -40,7 +45,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
   1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` repos.
   2. **Shared-Worktree Slice Mode (default)**: assign explicit disjoint `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent; workers run targeted owned-file checks ONLY and NEVER `git` write/commit/checkout/reset, repo-wide bundle builds, or full `npm test`.
   3. **Dedicated-Worktree Lane Mode (explicit parent grant only)**: when a brief explicitly grants an isolated linked worktree path, expected branch, owned paths, and allowed check/commit actions, those branch-local checks/commits are permitted; merge, push, deploy, release, and primary-checkout operations ALWAYS remain parent-only (linked worktrees do not isolate ports, shared services, or external build destinations).
-  4. Parent owns integration, builds, full `npm test`, and landing; spawn `verifier` only when multi-worker scope, `run_id` provenance, or uncovered live ACs need checking without an overlapping `codex_review`/`review-opus` pass.
+  4. Parent owns integration, builds, full `npm test`, and landing; rely on `runner` for real test/environment evidence, `scout` for mechanical read-only provenance facts (never verdicts), and cross-family review (`codex_review` / `review-opus`) or an explicit Orchestrator Planner Review checkpoint for quality sign-off.
 - **Selective 3-Phase Async Dual-Lane** (only for genuinely independent tracks where a bounded Codex backend/logic slice justifies integration):
   1. **Phase 0 (Contract Lock + Failing Seam Test)**: Parent freezes the shared interface contract and writes `>= 1` failing zero-mock producer→consumer seam test on `feat/<slug>` (excluding both contract and seam test from Codex `owned_files`).
   2. **Phase 1 (Async Dual-Track)**: Create a child worktree branched from the feature branch via `wt.mjs new <type>/<slug>-codex --base <type>/<slug>` (or the repo's worktree CLI `--base <type>/<slug>`), then launch `codex_exec` asynchronously on the child worktree while Gemini builds disjoint UI/glue/docs on `<type>/<slug>`. If the contract must change mid-flight, call `codex_cancel` and re-lock.
@@ -54,12 +59,11 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
   - **Shared-Wave Receipt Reuse**: whenever `>= 2` children inspect or touch overlapping files in a wave (e.g., `scout` -> `worker`), paste the earlier receipt's verified `file:line` anchors, signatures, and `<rev>` directly into later briefs under `Already Verified (Do Not Re-Read)` so downstream children skip redundant full reads.
   - **`worker`**: `Owned / Do-NOT-touch`, `Already Verified (Do Not Re-Read)` (`<rev>` + `file:line`/signatures/reusable helpers), exact targeted verify command, and any known contract/size/invariant constraints (no mandatory `scout` pass and no arbitrary file-count ceiling).
   - **`runner`**: mode (`Verify/Smoke` vs `Iterative/Multi-Probe/E2E`), `Editable harness files` + explicit `Exit-on-Core-Failure` boundary (excluding env/dependency/harness issues the runner owns), host/repro/env gotchas, and stage/done criteria.
-  - **`scout`**: numbered questions + explicit stop condition; prefer a **fresh `scout`** per independent patrol wave (retaining closely related follow-ups within the Reuse Cap), and never route file edits to `scout`.
-  - **`verifier`**: worktree + tested `<rev>`/working-tree status, `Already-Green` suites/commands/env (do NOT ask `verifier` to re-run matching green suites), compact AC list, and uncovered live/cold-start probes or `run_id`s to audit.
+  - **`scout`**: numbered questions + explicit stop condition (or exact post-run provenance checklist: git rev/diff/status, `run_id` raw excerpts, unverified AC gaps — facts/paths only, never verdicts); prefer a **fresh `scout`** per independent patrol wave (retaining closely related follow-ups within the Reuse Cap), and never route file edits to `scout`.
 - Never ask `scout` for long prose (`<= 150`w target, `250`w hard ceiling).
-- Require structured receipts from `worker` (`<= 150`w) and `verifier`/`runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line` or symbol/hunk), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
+- Require structured receipts from `worker` (`<= 150`w) and `runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line` or symbol/hunk), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
 - **Receipt Size Cap (`<= 3500` target / `<= 6144` hard cap) & Delivery**: Target `<= 3500` chars on first `send_message` (`<= 6144` chars hard cap; on Receipt Cap deny, rewrite once to `<= 3500` chars — never micro-trim repeatedly or split `[1/2][2/2]`). Address `Recipient` to the assigning parent's exact UUID and send one terminal `send_message` per assignment:
-  - Read-only roles (`scout`, `verifier`) NEVER write scratch files; cite existing paths and reproducible read-only commands/queries instead of pasting raw dumps.
+  - Read-only role (`scout`) NEVER writes scratch files; cite existing paths and reproducible read-only commands/queries instead of pasting raw dumps.
   - Writer roles (`worker`, `runner`) write bulky logs or raw JSON to scratch and pass only the path + concise summary.
   - Do not repeat a successfully sent `send_message` receipt in the final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.
 
@@ -82,5 +86,5 @@ Include in every brief: workspace/worktree path, `Owned files` / `Editable harne
 
 ## 6. Escalation Handoff
 
-- On Rung 1 (`[MAGA Escalation · Rung 1]` from `gate-check`), immediately offload iterative run->fix debugging to `runner` (or read-only trace to `scout`/`verifier`) — delegating the loop IS executing the plan.
+- On Rung 1 (`[MAGA Escalation · Rung 1]` from `gate-check`), immediately offload iterative run->fix debugging to `runner` (or read-only trace to `scout`) — delegating the loop IS executing the plan.
 - Reserve `/boost` for genuinely hard architectural/semantic problems surfaced by the user-confirmed `⚡ Boost` pill.

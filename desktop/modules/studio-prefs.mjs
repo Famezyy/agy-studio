@@ -479,17 +479,31 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
 
   function getModelCatalog() {
     const tierRe = /^(.*?)\s*\((off|low|medium|high|extra|xhigh|max|minimal)(?:\s+thinking)?\)$/i;
-    const isOrchestratorOpt = (opt) => /^(gemini-pro-coordinator|gemini-pro-orchestrator(?:-.+)?)$/.test(opt?.modelId || '');
-    const execSuffixRe = /-(off|minimal|low|medium|high|xhigh|extra|max)$/i;
+    const isOrchestratorOpt = (opt) =>
+      /^(gemini-pro-coordinator|gemini-pro-orchestrator(?:-.+)?)$/.test(opt?.modelId || '') ||
+      /orchestrator|编排器/i.test(asText(opt?.label));
+    const execSuffixRe = /-(off|minimal|low|med|medium|high|xhigh|extra|max)$/i;
     const TIER_RANK = { off: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, extra: 6, max: 7 };
+    const execProvider = desktop || (typeof window === 'object' ? window?.__agyStudio : null);
+    const execBaseLower = asList(execProvider?.getExecutorBaseIds?.()).map((s) => asText(s).trim().toLowerCase()).filter(Boolean);
+    const execSet = execBaseLower.length > 0 ? new Set(execBaseLower) : null;
+    const execRoleSig = execSet ? Array.from(execSet).sort().join(',') : '';
+    const isExecutorOpt = (o) => {
+      if (isOrchestratorOpt(o) || o.isCustom) return false;
+      if (execSet) {
+        const lower = asText(o.modelId).trim().toLowerCase();
+        return Boolean(lower && (execSet.has(lower) || execSet.has(lower.replace(execSuffixRe, ''))));
+      }
+      const hay = `${o.label || ''} ${o.modelId || ''}`;
+      return /\b(?:flash|sonnet|hydrogen|mini|haiku|oss)\b/i.test(hay) || (/\bneon\b/i.test(hay) && !/\b(?:xhigh|extra)\b/i.test(hay));
+    };
 
     const sortGroupItemsAsc = (items) => {
       if (!isArray(items) || items.length <= 1) return asList(items);
       return items
         .map((item, idx) => {
           const t = isString(item?.tier) ? item.tier.toLowerCase() : '';
-          const rank = t && Object.hasOwn(TIER_RANK, t) ? TIER_RANK[t] : 99;
-          return { item, idx, rank };
+          return { item, idx, rank: t && Object.hasOwn(TIER_RANK, t) ? TIER_RANK[t] : 99 };
         })
         .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
         .map((x) => x.item);
@@ -498,17 +512,20 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const sortOptionsByFamilyAndTierDesc = (list) => {
       if (!isArray(list) || list.length <= 1) return asList(list);
       const famOrder = new Map();
-      const annotated = list.map((item, idx) => {
-        const m = tierRe.exec(asText(item?.label));
-        const famName = (m ? m[1] : asText(item?.label)).trim().toLowerCase();
-        const tierKey = m ? m[2].toLowerCase() : '';
-        const rank = tierKey && Object.hasOwn(TIER_RANK, tierKey) ? TIER_RANK[tierKey] : -1;
-        if (!famOrder.has(famName)) famOrder.set(famName, famOrder.size);
-        return { item, idx, famIdx: famOrder.get(famName), rank };
-      });
-      annotated.sort((a, b) => a.famIdx - b.famIdx || b.rank - a.rank || a.idx - b.idx);
-      return annotated.map((x) => x.item);
+      return list
+        .map((item, idx) => {
+          const m = tierRe.exec(asText(item?.label));
+          const famName = (m ? m[1] : asText(item?.label)).trim().toLowerCase();
+          const tierKey = m ? m[2].toLowerCase() : '';
+          if (!famOrder.has(famName)) famOrder.set(famName, famOrder.size);
+          return { item, idx, famIdx: famOrder.get(famName), rank: tierKey && Object.hasOwn(TIER_RANK, tierKey) ? TIER_RANK[tierKey] : -1 };
+        })
+        .sort((a, b) => a.famIdx - b.famIdx || b.rank - a.rank || a.idx - b.idx)
+        .map((x) => x.item);
     };
+    const pickExecutors = (list) => sortOptionsByFamilyAndTierDesc(
+      list.filter(isExecutorOpt).map((o) => ({ label: o.label, modelId: o.modelId || '', value: o.value }))
+    );
     const triggers = typeof document === 'object' ? pageElements(SEL_BUTTON_MODEL_SELECTOR_TRIGGER) : [];
     let selector = null;
     for (const trig of triggers) {
@@ -524,67 +541,53 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (!selector) {
       try {
         const parsed = loadJson(MODEL_CATALOG_CACHE_KEY);
-        if (parsed) {
-          if (isArray(parsed?.families)) {
-            return {
-              families: parsed.families.map((grp) => ({ ...grp, items: sortGroupItemsAsc(grp?.items) })),
-              planners: sortOptionsByFamilyAndTierDesc(parsed.planners),
-              executors: sortOptionsByFamilyAndTierDesc(parsed.executors),
-              orchestratorDefaultPlanner: parsed.orchestratorDefaultPlanner || null,
-            };
+        if (parsed && isArray(parsed?.families)) {
+          const cachedItems = parsed.families.flatMap((g) => asList(g?.items)).filter((i) => i && isString(i.label) && i.label.trim());
+          let cachedExecutors = asList(parsed.executors);
+          const staleAuthCache = Boolean(execSet && parsed.execRoleSig !== execRoleSig);
+          const staleLegacyColdCache = Boolean(!execSet && !parsed.execRoleSig && parsed.cacheVersion !== 2);
+          if ((staleAuthCache || staleLegacyColdCache) && cachedItems.some((i) => isString(i.modelId) && i.modelId)) {
+            cachedExecutors = pickExecutors(cachedItems);
+            saveJson(MODEL_CATALOG_CACHE_KEY, { ...parsed, executors: cachedExecutors, execRoleSig, cacheVersion: 2 });
+          } else if (staleAuthCache) {
+            try { if (typeof localStorage === 'object' && localStorage) localStorage.removeItem(MODEL_CATALOG_CACHE_KEY); } catch {}
           }
+          return {
+            families: parsed.families.map((grp) => ({ ...grp, items: sortGroupItemsAsc(grp?.items) })),
+            planners: sortOptionsByFamilyAndTierDesc(parsed.planners),
+            executors: sortOptionsByFamilyAndTierDesc(cachedExecutors),
+            orchestratorDefaultPlanner: parsed.orchestratorDefaultPlanner || null,
+          };
         }
       } catch {}
       return { families: [], planners: [], executors: [], orchestratorDefaultPlanner: null };
     }
-    const usable = (selector.modelOptions || []).filter(
-      (o) => o && !o.disabled && !o.isDisabled && o.isAvailable !== false && !o.isHidden && isString(o.label) && o.label.trim()
-    );
+    const isUsableOpt = (o) => Boolean(o && !o.disabled && !o.isDisabled && o.isAvailable !== false && !o.isHidden);
+    const usable = (selector.modelOptions || []).filter((o) => isUsableOpt(o) && isString(o.label) && o.label.trim());
     const famMap = new Map();
     for (const opt of usable) {
       if (isOrchestratorOpt(opt)) continue;
       const m = tierRe.exec(opt.label), famName = m ? m[1].trim() : opt.label.trim();
-      const tier = m ? m[2].toLowerCase() : null;
       let grp = famMap.get(famName);
-      if (!grp) {
-        grp = { name: famName, displayName: famName, items: [], isMultiTier: false, tagTitle: opt.tagTitle || '' };
-        famMap.set(famName, grp);
-      }
-      grp.items.push({ label: opt.label, tier, value: opt.value, modelId: opt.modelId || '' });
+      if (!grp) { grp = { name: famName, displayName: famName, items: [], isMultiTier: false, tagTitle: opt.tagTitle || '' }; famMap.set(famName, grp); }
+      grp.items.push({ label: opt.label, tier: m ? m[2].toLowerCase() : null, value: opt.value, modelId: opt.modelId || '' });
     }
-    const families = [];
-    for (const grp of famMap.values()) {
-      const tieredCount = grp.items.filter((i) => Boolean(i.tier)).length;
-      grp.isMultiTier = tieredCount >= 2;
+    const families = Array.from(famMap.values(), (grp) => {
+      grp.isMultiTier = grp.items.filter((i) => Boolean(i.tier)).length >= 2;
       if (grp.isMultiTier) grp.items = sortGroupItemsAsc(grp.items);
       grp.displayName = grp.isMultiTier ? grp.name : grp.items[0].label;
-      families.push(grp);
-    }
-
+      return grp;
+    });
     const planners = sortOptionsByFamilyAndTierDesc(
-      (selector.orchestratorPlanners || [])
-        .filter((o) => o && !o.disabled && !o.isDisabled && o.isAvailable !== false && !o.isHidden)
-        .map((o) => ({ label: o.label, modelId: o.modelId || '', value: o.value }))
+      (selector.orchestratorPlanners || []).filter(isUsableOpt).map((o) => ({ label: o.label, modelId: o.modelId || '', value: o.value }))
     );
-    const execBaseIds = desktop?.getExecutorBaseIds?.() || null;
-    const execSet = isArray(execBaseIds) && execBaseIds.length > 0 ? new Set(execBaseIds) : null;
-    const executors = sortOptionsByFamilyAndTierDesc(
-      usable
-        .filter((o) => {
-          if (isOrchestratorOpt(o) || o.isCustom) return false;
-          if (execSet && o.modelId) { return execSet.has(o.modelId.replace(execSuffixRe, '')); }
-          return /\b(?:flash|sonnet|hydrogen|mini|haiku|oss)\b/i.test(`${o.label} ${o.modelId || ''}`);
-        })
-        .map((o) => ({ label: o.label, modelId: o.modelId || '', value: o.value }))
-    );
-
     const catalog = {
-      families, planners, executors,
+      families, planners, executors: pickExecutors(usable),
       orchestratorDefaultPlanner: selector.orchestratorDefaultPlanner
         ? { label: selector.orchestratorDefaultPlanner.label, value: selector.orchestratorDefaultPlanner.value }
         : null,
     };
-    saveJson(MODEL_CATALOG_CACHE_KEY, catalog);
+    saveJson(MODEL_CATALOG_CACHE_KEY, { ...catalog, execRoleSig, cacheVersion: 2 });
     return catalog;
   }
 

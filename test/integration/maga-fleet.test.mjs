@@ -81,7 +81,7 @@ function policyRepo(t) {
 test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B', () => {
   const agentsDir = join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents');
   const agentFiles = fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort();
-  deepEqual(agentFiles, ['runner.md', 'scout.md', 'verifier.md', 'worker.md']);
+  deepEqual(agentFiles, ['runner.md', 'scout.md', 'worker.md']);
   for (const file of agentFiles) {
     const raw = fs.readFileSync(join(agentsDir, file), 'utf8'), fm = parseSimpleYamlFrontmatter(raw); equal(typeof fm.name, 'string', `${file}: name required`);
     ok(fm.name.length > 0, `${file}: non-empty name required`); equal(typeof fm.description, 'string', `${file}: description required`);
@@ -89,7 +89,8 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
     if (file === 'scout.md') {
       equal(fm.model, 'flash'); equal(fm.tools.includes('search_web'), true);
-      for (const pattern of [/Bounded Command & Read Discipline/i, /NotificationTimeoutSeconds/i, /does not terminate a hung process/i, /6144/, /3500/,
+      for (const pattern of [/Bounded Command & Read Discipline/i, /Mechanical Evidence & Provenance Collection/i, /git diff --name-only/i,
+        /NEVER issue `PASS`.*`APPROVE`/i, /NotificationTimeoutSeconds/i, /does not terminate a hung process/i, /6144/, /3500/,
         /Question-Bounded Stop/i, /compound script/i, /assigning parent/i]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
     } else { equal(fm.model, 'inherit', `${file} must declare model: inherit`); }
@@ -100,10 +101,6 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
         /Bounded Wait & Heartbeat Discipline/i, /notification timeout alone does not kill hung commands/i, /file size before full reads/i, /6144/, /3500/,
         /assigning parent/i]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
-    }
-    if (file === 'verifier.md') {
-      for (const pattern of [/6144/, /3500/, /Diff-First/i, /Suite Non-Duplication/i, /Already-Green/i, /assigning parent/i]) match(raw, pattern);
-      doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write bulky output to scratch/i);
     }
     if (file === 'worker.md') {
       for (const pattern of [/Shared-Worktree Slice Mode/i, /Dedicated-Worktree Lane Mode/i, /Single-Pass Implementation Hygiene/i, /Already Verified/i,
@@ -117,9 +114,10 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   }
   const delegateSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'skills', 'maga-delegate', 'SKILL.md'), 'utf8');
   match(delegateSkill, /6144/); match(delegateSkill, /3500/); doesNotMatch(delegateSkill, /\b4096\b/);
-  for (const pattern of [/Two-Mode Worker Contract/i, /Anchor-Rich Worker Briefs/i, /Compact Context Pack/i, /Shared-Wave Receipt Reuse/i,
-    /Already Verified \(Do Not Re-Read\)/i, /Soft checkpoint \(advisory\)/i, /Fatal Child Cleanup Hygiene/i, /Pre-Compact Receipt Index/i,
-    /Final-Report Translation/i]) match(delegateSkill, pattern);
+  doesNotMatch(delegateSkill, /\bverifier\b/i); doesNotMatch(delegateSkill, /pass an explicit Gemini model/i);
+  for (const pattern of [/Orchestrator Two-Phase Fleet Split/i, /Step-0 Selection/i, /Orchestrator Planner Review/i, /Two-Mode Worker Contract/i,
+    /Anchor-Rich Worker Briefs/i, /Compact Context Pack/i, /Shared-Wave Receipt Reuse/i, /Already Verified \(Do Not Re-Read\)/i,
+    /Soft checkpoint \(advisory\)/i, /Fatal Child Cleanup Hygiene/i, /Pre-Compact Receipt Index/i, /Final-Report Translation/i]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
   for (const pattern of [/Subagent Receipt Index/i, /never in normal or final user delivery reports/i]) match(autoCompactRule, pattern);
@@ -128,8 +126,9 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   const rulesPath = join(REPO, 'studio', 'plugin', 'maga-fleet', 'rules', 'AGENTS.md'), rulesStat = fs.statSync(rulesPath);
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
   ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
+  doesNotMatch(rulesText, /\bverifier\b/i);
   for (const pattern of [/subagent or swarm worker.*do NOT spawn/i, /opus-gate[^\n]*skill/i, /user `\/swarm`/, /gemini-4-neon-high/, /gemini-4-carbon-high/,
-    /verifier.*inherit/i]) match(rulesText, pattern);
+    /runner.*worker.*inherit/i, /Orchestrator Split/i]) match(rulesText, pattern);
   match(rulesText, /workspace:"share"/);
   const gateHooks = readJson(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'));
   const preMatcher = String(gateHooks?.['maga-opus-gate']?.PreToolUse?.[0]?.matcher || '');
@@ -150,6 +149,20 @@ test('fleet-service syncs all maga-fleet files atomically, prunes stale files & 
     const badRpc = await handleFleetRpc('unknownAction', {}, { pluginsDir: dirs.pluginsDir }); equal(badRpc.ok, false);
     const removed = syncFleetPlugin({ remove: true }, { pluginsDir: dirs.pluginsDir }); expectFields(removed, { ok: true, installed: false });
     equal(isFleetPluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
+  } finally { dirs.cleanup(); }
+});
+
+test('fleet-service upgrade sync prunes retired agents/verifier.md and reports it in staleRemoved', () => {
+  const dirs = makeTempDirs('fleet-upgrade-prune-');
+  try {
+    equal(FLEET_PLUGIN_FILES.includes('agents/verifier.md'), false);
+    const staleVerifier = join(dirs.pluginsDir, 'maga-fleet', 'agents', 'verifier.md');
+    ensureDir(path.dirname(staleVerifier));
+    fs.writeFileSync(staleVerifier, '---\nname: verifier\n---\nlegacy verifier\n');
+    const synced = syncFleetPlugin({}, { pluginsDir: dirs.pluginsDir });
+    expectFields(synced, { ok: true, installed: true });
+    equal(fs.existsSync(staleVerifier), false);
+    ok(Array.isArray(synced.staleRemoved) && synced.staleRemoved.includes('agents/verifier.md'));
   } finally { dirs.cleanup(); }
 });
 
@@ -359,7 +372,8 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     writeJson(join(dirs.stateDir, 'git-workflow-policy.json'), { schema: 1, defaultMode: 'observe', projects: { [repoKey]: { mode: 'observe',
       profile: 'research-cluster', displayRoot: researchRepo } } });
     writeJson(dirs.prefsFile, { opusGateMode: 'semi', opusGateModel: 'opus' }); equal(buildPlanDelegationOverwrite('Run npm test and report.'), null);
-    equal(buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.'), null);
+    const delegatedRes = buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.');
+    match(delegatedRes?.plan || '', /Execution license:/); doesNotMatch(delegatedRes?.plan || '', /Offload hint:|counts as execution/);
     const researchBarePlan = '# RL Reward & Eval Plan\n' + '1. Update train/dataloader.py DataLoader worker batch size.\n' + '2. Adjust eval/verifier.py reward verifier threshold.\n' + '3. Run scripts/eval_runner.py eval runner on baseline checkpoint.\n' + '4. Compare scores in docs/report.md.';
     const bareRes = buildPlanDelegationOverwrite(researchBarePlan); match(bareRes?.plan || '', /Execution license:/);
     const smokePlan = '1. Modify smoke_w2.py\n2. ssh ascend64-0 docker exec levi-npu python smoke_w2.py\n3. Report green command.';
@@ -372,8 +386,10 @@ test('exit_plan_mode Execution License overwrite works across modes and research
       args: { plan: smokePlan } } }, opts);
     equal(offWithFleet.decision, 'allow'); match(offWithFleet.overwrite?.plan || '', /Execution license:/);
     equal(fs.existsSync(join(dirs.proposalsDir, 'conv_off_plan_2.json')), false);
-    deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_no_fleet_3', cwd: researchRepo, toolCall: { name: 'exit_plan_mode',
-      args: { plan: smokePlan } } }, { ...opts, pluginsDir: dirs.pluginsDir }), { decision: 'allow' });
+    const offNoFleet = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_no_fleet_3', cwd: researchRepo, toolCall: { name: 'exit_plan_mode',
+      args: { plan: smokePlan } } }, { ...opts, pluginsDir: dirs.pluginsDir });
+    equal(offNoFleet.decision, 'allow'); match(offNoFleet.overwrite?.plan || '', /Execution license:/);
+    doesNotMatch(offNoFleet.overwrite?.plan || '', /Offload hint:|invoke_subagent/);
   } finally { fs.rmSync(researchRepo, { recursive: true, force: true }); dirs.cleanup(); }
 });
 

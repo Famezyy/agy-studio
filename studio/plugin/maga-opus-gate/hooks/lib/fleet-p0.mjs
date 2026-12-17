@@ -6,7 +6,9 @@ import { MAX_SUBAGENT_WAIT_SEC, estimateWaitCommandSeconds } from './wait-estima
 import { isComplexPlanText, matchesLongRunning } from './git-landing.mjs';
 
 const PLAN_MENTIONS_DELEGATION_RE =
-  /(?:Execution license:|\binvoke_subagent\b|(?:\b|_)codex_(?:exec|resume)\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
+  /(?:\binvoke_subagent\b|(?:\b|_)codex_(?:exec|resume)\b|\bsub-?agents?\b|子代理|`(?:runner|scout|worker)`)/i;
+const NO_DELEGATION_RE =
+  /(?:do not|don't|never|without|no)\s+(?:use\s+|spawn\s+|invoke\s+)?(?:sub-?agents?|invoke_subagent|delegat\w*|workers?|runners?|scouts?)|不(?:要|用|得|需)(?:使用|派发|调用)?子代理|无需子代理/i;
 const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|smoke|benchmark|container|cluster)\b/i;
 const TEST_LOOP_SIGNAL_RE = /\b(?:pytest|npm\s+test|cargo\s+test|go\s+test|vitest|jest)\b/i;
 
@@ -54,15 +56,12 @@ function codexDelegationHint(prefs, quota, now) {
     : '';
 }
 
-/**
- * Append a concise `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
- * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
- */
-export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now } = {}) {
+/** Local recovery applies independently of Fleet and its optional delegation hints. */
+export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy, { prefs, quota, now, fleetActive = true } = {}) {
   const text = typeof rawPlan === 'string' ? rawPlan : '', trimmed = text.trim();
-  if (!trimmed || PLAN_MENTIONS_DELEGATION_RE.test(trimmed)) return null;
+  if (!trimmed || /^Execution license:/im.test(trimmed)) return null;
 
-  const isMultiStep = (trimmed.match(/(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\S/g) || []).length >= 2;
+  const isMultiStep = (trimmed.match(/^[ \t]*(?:\d+[.)]|[-*])[ \t]+\S/gm) || []).length >= 2;
   const hasRemoteSignal = REMOTE_OR_LOOP_SIGNAL_RE.test(trimmed) || matchesLongRunning(trimmed, repoPolicy);
   const hasTestLoopSignal = TEST_LOOP_SIGNAL_RE.test(trimmed) && (trimmed.length >= 220 || isMultiStep);
   const hasOffloadSignal = hasRemoteSignal || hasTestLoopSignal;
@@ -70,14 +69,18 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPol
   const hint = codexDelegationHint(prefs, quota, now);
   const paths = hint ? trimmed.replace(/\\/g, '/').match(/(?:[\w.-]+\/)+[\w.-]*[\w-]|\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]\w*\b/g) : [];
   const showLane = new Set(paths).size >= 3;
-  if (!showLane && !isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
+  const needsDelegation = showLane || isComplexPlanText(trimmed, exitPlanCalls) || hasOffloadSignal;
+  if (!isMultiStep && !needsDelegation) return null;
 
-  let suffix =
-    '\n\n---\nExecution license: `invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
-  if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
-  suffix += hint;
-  if (showLane) {
-    suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
+  let suffix = '\n\n---\nExecution license: Resolve routine path, directory, command, and harness errors locally within approved scope (<=2 attempts). ' +
+    'Call `enter_plan_mode` only when scope, acceptance criteria, safety, or a material assumption changes, or after 2 failed approaches.';
+  if (fleetActive && needsDelegation && !PLAN_MENTIONS_DELEGATION_RE.test(trimmed) && !NO_DELEGATION_RE.test(trimmed)) {
+    suffix += '\n`invoke_subagent` for remote tests or >=3-step run-fix loops (`runner`) and file/log lookups (`scout`) counts as execution.';
+    if (hasOffloadSignal) suffix += '\nOffload hint: prefer `runner`/`scout`.';
+    suffix += hint;
+    if (showLane) {
+      suffix += '\nLane: Single | Dual(--base) (default Single; assign Codex Lane only for bounded heavy logic/tests, keep <3-file glue & AGENTS.md on Gemini).';
+    }
   }
   return { plan: `${text.trimEnd()}${suffix}` };
 }

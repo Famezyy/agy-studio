@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveAbsPath, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
-import { getActiveRung2Escalation, FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS, PLAN_EDIT_PATH_RE as PLAN_PATH_RE } from '../lib/escalation.mjs';
-import { detectDiscussPendingMarker } from '../lib/conversation-state.mjs';
+import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
+import { getActiveRung2Escalation, FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS } from '../lib/escalation.mjs';
+import { detectDiscussPendingMarker, editFailed, resolveEditTarget } from '../lib/conversation-state.mjs';
 import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
 import { syncTranscriptEscalation } from './escalation.mjs';
@@ -42,9 +42,7 @@ export function evaluate(event, ctx) {
     if (!opusReviewEnabled) return finish();
 
     if (FILE_EDIT_TOOLS.has(toolName)) {
-      const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
-      const absPath = resolveAbsPath(rawFile, payload.cwd || '');
-      const isPlanTarget = Boolean(args.ArtifactMetadata?.RequestFeedback) || (absPath ? PLAN_PATH_RE.test(absPath) : false);
+      const { isPlan: isPlanTarget } = resolveEditTarget(args, payload);
       if (!prefs.opusGateCheckpoints.plan || !conv.pendingPlanHash) {
         if (!isPlanTarget) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
         return finish();
@@ -242,10 +240,8 @@ export function evaluate(event, ctx) {
     }
 
     if (FILE_EDIT_TOOLS.has(toolName)) {
-      const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-      const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
-      const absPath = resolveAbsPath(rawFile, payload.cwd || '');
-      const isPlan = Boolean(args.ArtifactMetadata?.RequestFeedback) || (absPath ? PLAN_PATH_RE.test(absPath) : false);
+      if (editFailed(payload)) return finish();
+      const { absPath, isPlan } = resolveEditTarget(args, payload);
       if (!absPath && !isPlan) return null;
 
       const planBody = isPlan
@@ -298,7 +294,8 @@ export function evaluate(event, ctx) {
     if (!opusReviewEnabled) return null;
     if (payload.terminationReason !== 'NO_TOOL_CALL' || payload.continuationActive === true) return finish();
 
-    let justPausedLanding = false, justPausedPlan = false;
+    let justPausedLanding = false;
+    const pausedPlan = conv.blockingPlanHash;
     if (conv.blockingLandingHash) {
       conv.acknowledgedLandingHash = conv.blockingLandingHash;
       conv.blockingLandingHash = '';
@@ -308,7 +305,6 @@ export function evaluate(event, ctx) {
       conv.acknowledgedPlanHash = conv.blockingPlanHash;
       conv.blockingPlanHash = '';
       if (prefs.opusGateMode === 'semi') conv.lastSuggestedPlanHash = conv.acknowledgedPlanHash;
-      justPausedPlan = true;
     }
     if (conv.pendingPlanHash) conv.acknowledgedPlanHash = conv.pendingPlanHash;
 
@@ -334,7 +330,11 @@ export function evaluate(event, ctx) {
       persist();
     }
 
-    if (justPausedLanding || justPausedPlan) {
+    if (justPausedLanding || pausedPlan) {
+      if (pausedPlan && conv.pendingPlanHash === pausedPlan) {
+        conv.pendingPlanHash = '';
+        conv.pendingPlanReason = '';
+      }
       if (justPausedLanding) {
         if (riskHash) conv.lastSuggestedRiskHash = riskHash;
         conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);

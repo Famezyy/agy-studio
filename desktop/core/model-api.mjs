@@ -149,8 +149,9 @@ export function createModelApi(rt) {
     }
 
     // 3. Cold-start deterministic fallback before async Mendel resolves:
-    //    match family tokens advertised by Orchestrator (<Family>) entries + Claude Opus,
-    //    while excluding known executors (Hydrogen / Flash / Sonnet / GPT-OSS / Mendel executors).
+    //    match family tokens advertised by Orchestrator (<Family>) entries + Claude Opus
+    //    (never dropping advertised overlapping families like Neon just because partial executor roles loaded),
+    //    while excluding strictly lightweight executors or non-advertised executor-only models.
     const advertisedTokens = new Set();
     for (const o of orchOpts) {
       const m = asText(o.label).match(/\(([^)]+)\)/);
@@ -158,17 +159,17 @@ export function createModelApi(rt) {
       const idMatch = asText(o.modelId).match(/^gemini-pro-orchestrator-(.+)$/i);
       if (idMatch && idMatch[1]) advertisedTokens.add(idMatch[1].trim().toLowerCase());
     }
-    const isLikelyExecutor = (o) =>
-      matchModelBaseId(o.modelId, cachedExecutorRoleBaseIds) ||
-      /\b(hydrogen|flash|sonnet|gpt-oss)\b/i.test(`${o.modelId || ''} ${o.label || ''}`);
-    const inferred = usableNonOrch.filter((o) => {
-      if (isLikelyExecutor(o)) return false;
+    const isStrictLightExecutor = (o) => /\b(hydrogen|flash|sonnet|gpt-oss)\b/i.test(`${o.modelId || ''} ${o.label || ''}`);
+    const isAdvertisedPlanner = (o) => {
       const hay = `${o.modelId || ''} ${o.label || ''}`.toLowerCase();
       if (/\bopus\b/.test(hay)) return true;
       for (const tok of advertisedTokens) { if (tok && hay.includes(tok)) return true; }
       return false;
-    });
-    return inferred.length ? inferred : usableNonOrch.filter((o) => !isLikelyExecutor(o));
+    };
+    const isExecutorOnly = (o) =>
+      isStrictLightExecutor(o) || (matchModelBaseId(o.modelId, cachedExecutorRoleBaseIds) && !isAdvertisedPlanner(o));
+    const inferred = usableNonOrch.filter((o) => !isStrictLightExecutor(o) && isAdvertisedPlanner(o));
+    return inferred.length ? inferred : usableNonOrch.filter((o) => !isExecutorOnly(o));
   }
 
   function getReduxCascadeConfigData() {
@@ -663,6 +664,7 @@ export function createModelApi(rt) {
             if (rolesChanged) {
               try { syncProjectDetailModelTrigger(); } catch {}
               try { if (isCallable(rt.scheduleSync)) rt.scheduleSync('composer'); } catch {}
+              try { rt.settings?.refreshIfOpen?.(); } catch {}
             }
           }
         })

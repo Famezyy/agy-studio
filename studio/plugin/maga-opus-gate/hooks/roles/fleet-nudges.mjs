@@ -341,7 +341,7 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     }
     if (r.type !== 'PLANNER_RESPONSE') continue;
     const tcs = rowTools(r);
-    if (tcs.some((tc) => isDelegationCall(tc) || unwrapToolName(tc) === 'exit_plan_mode')) break;
+    if (tcs.some((tc) => isDelegationCall(tc) || ['enter_plan_mode', 'exit_plan_mode'].includes(unwrapToolName(tc)))) break;
     phasePlannerRows.push(r);
     if (!tcs.length || tcs.every(isNeutralCall)) continue;
 
@@ -352,8 +352,9 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
       if (isNeutralCall(tc)) continue;
       const n = unwrapToolName(tc);
       if (FILE_EDIT_TOOLS_SET.has(n)) {
-        hasEdit = true;
         const p = extractExplicitPath(tc, cwd, rootCache);
+        if (tc.args?.ArtifactMetadata?.RequestFeedback || PLAN_EDIT_PATH_RE.test(p)) continue;
+        hasEdit = true;
         if (p) editedFiles.add(p);
       } else if (EXPLORE_TOOLS.has(n)) {
         if (n === 'run_command') {
@@ -418,9 +419,10 @@ export function evaluateFleetNudge(conv, rows, { cwd = '', repoPolicy = null, on
     if (latestTok >= CONTEXT_OFFLOAD_TOKENS && inlineCount >= 7 && recentActive) {
       kind = 'context-offload';
       const ctxK = Math.round(latestTok / 1000);
-      message = codexUsedThisTurn
-        ? `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). Offload read-only lookups to \`scout\` via \`invoke_subagent\` (keep Codex as single writer).`
-        : `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). Offload further lookups to \`scout\`, repetitive build/test loops to \`runner\`, or disjoint edits to \`worker\` via \`invoke_subagent\`.`;
+      const advice = codexUsedThisTurn || earliestEditRow < 0
+        ? 'Offload read-only lookups to `scout` via `invoke_subagent`.' + (codexUsedThisTurn ? ' Keep Codex as single writer.' : '')
+        : 'Offload further lookups to `scout`, repetitive build/test loops to `runner`, or disjoint edits to `worker` via `invoke_subagent`.';
+      message = `[MAGA Fleet · Context ${ctxK}k] Main context is heavy (${inlineCount}/${recentPhase10.length} recent turns inline). ${advice}`;
     }
   }
   const streakTokenGrowth = streakLatestTok > streakEarliestTok && streakEarliestTok > 0

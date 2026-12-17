@@ -4,7 +4,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path, { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inspectGitSummary } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
+import { inspectGitSummary, sha1Short } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
+import { buildPlanDelegationOverwrite } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
 import { JSDOM } from 'jsdom';
 import { evaluateHookEventAsync } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
@@ -728,83 +729,181 @@ test('isComplexPlanText separates trivial follow-ups from complex multi-file or 
     isComplexPlanText(input), expected);
 });
 
-test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mode, saves plan snapshot, and surfaces non-blocking pills in semi/downgrade',
-  () => {
-  const dirs = gateDirs('og-exit-plan-'), hookOpts = gateOptions(dirs, 980_000);
-  const complexPlan1 = '# Plan v1\n1. Update studio/plugin/maga-opus-gate/hooks.json\n2. Update studio/plugin/maga-opus-gate/hooks/gate-check.mjs\n3. Update desktop/modules/settings/views.mjs\n4. Run npm test';
-  const complexPlan1Revised = '# Plan v1 Revised\n1. Update studio/plugin/maga-opus-gate/hooks.json\n2. Update studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs\n3. Update desktop/modules/settings/views.mjs\n4. Run npm test';
-  const shortFollowUp = '# Minor tweak\n1. Touch studio/a.mjs\n2. Touch studio/b.mjs\n3. Touch test/c.test.mjs\n4. Run test';
-  const complexPlan2 = '# Plan v2\n1. Refactor core/daemon/services/git-workflow-service.mjs\n2. Update studio/plugin/maga-git-workflow/lib/repo-profile.mjs\n3. Update test/adaptive-governance.test.mjs\n4. Verify suites\n\nDetails: ' + 'Ensure project-level governance entries created by auto-evolution use inherit unless explicitly pinned by the user, and keep full backward compatibility with observe/research-cluster repos while aligning Settings copy. '.repeat(
-    3);
-  const complexPlan3 = '# Plan v3\n1. Tune core/daemon.mjs\n2. Update core/runtime.js\n3. Update user/custom.css\n4. Run tests\n\nDetails: ' + 'Audit rendering invalidation, synchronize host configuration safely across daemon restarts, and verify Windows and macOS layout geometry regression tests remain green across all suites. '.repeat(
-    3);
-  try {
-    writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 980_000);
-    writePrefs(dirs, { opusGateMode: 'auto', opusGateMaxAutoPerSession: 2 });
-    const cidAuto = 'conv_exit_auto_1';
-    const trivialRes = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: 'Run npm test and report.' } } }, hookOpts());
-    deepEqual(trivialRes, { decision: 'allow' }); equal(fs.readdirSync(dirs.pluginDataDir).filter((f) => f.endsWith('.md')).length, 0);
-    const deny1 = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1 } } }, hookOpts());
-    equal(deny1.decision, 'deny'); match(deny1.reason, /\[MAGA Review Gate · plan\]/);
-    const mdFiles = fs.readdirSync(dirs.pluginDataDir).filter((f) => f.startsWith(`${cidAuto}.plan-`) && f.endsWith('.md'));
-    equal(mdFiles.length, 1);
-    const savedPlanPath = join(dirs.pluginDataDir, mdFiles[0]); equal(fs.readFileSync(savedPlanPath, 'utf8'), complexPlan1);
-    ok(deny1.reason.includes(savedPlanPath.replace(/\\/g, '/')));
-    equal(sanitizePathDisplay('D:\\a\\_temp\\测试 用户 (x64)\\plan.md'), 'D:/a/_temp/测试 用户 (x64)/plan.md');
-    equal(sanitizePathDisplay('path/with`cmd`\n$VAR;rm'), 'path/withcmd_VAR_rm');
-    const stateAfterDeny1 = readJson(join(dirs.pluginDataDir, `${cidAuto}.json`)); equal(stateAfterDeny1.autoCalls, 1);
-    const assertAllowWithLicense = (res, msg) => { equal(res?.decision, 'allow', msg); match(res?.overwrite?.plan || '', /Execution license:/, msg); };
-    const allowRevised = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1Revised } } }, hookOpts());
-    assertAllowWithLicense(allowRevised, 'revised complex plan receives execution license overwrite');
-    const stopAfterPlan = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidAuto, cwd: REPO, terminationReason: 'NO_TOOL_CALL' }, hookOpts({
-      gitSummary: { gitRoot: REPO, changedAbsFiles: [], changedFiles: 0, changedLines: 0, gitHighRisk: [], diffHash: 'empty' } }));
-    deepEqual(stopAfterPlan, {});
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: join(REPO, 'src',
-      'app.mjs') } } }, hookOpts());
-    deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: shortFollowUp } } }, hookOpts()), { decision: 'allow' });
-    const deny2 = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan2 } } }, hookOpts());
-    equal(deny2.decision, 'deny');
-    assertAllowWithLicense(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan2 } } }, hookOpts()), 'complexPlan2 re-call receives execution license overwrite');
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: join(REPO, 'src',
-      'app2.mjs') } } }, hookOpts());
-    const allowCapped = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan3 } } }, hookOpts());
-    assertAllowWithLicense(allowCapped, 'capped complexPlan3 receives execution license overwrite');
-    const cappedProp = readProposal(dirs, cidAuto); expectFields(cappedProp, { kind: 'plan', dismissed: false });
-    const cidSwarm = 'conv_exit_swarm_2';
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidSwarm, cwd: REPO, toolCall: { name: 'swarm', args: { action: 'add',
-      name: 'review-opus' } } }, hookOpts());
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidSwarm, cwd: REPO, toolCall: { name: 'swarm', args: { action: 'kill',
-      name: 'review-opus' } } }, hookOpts());
-    assertAllowWithLicense(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidSwarm, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1 } } }, hookOpts()), 'swarm-reviewed complexPlan1 receives execution license overwrite');
-    const cidQuota = 'conv_exit_quota_3';
-    writeJson(dirs.quotaStateFile, { schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } });
-    assertAllowWithLicense(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidQuota, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1 } } }, hookOpts()), 'quota-blocked complexPlan1 receives execution license overwrite');
-    equal(readProposal(dirs, cidQuota)?.kind, 'plan'); equal(readProposal(dirs, cidQuota)?.quotaBlocked, true);
-    const cidSelf = 'conv_exit_self_4';
-    assertAllowWithLicense(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidSelf, cwd: REPO, modelName: 'Claude Opus 5.5 (High)', toolCall: {
-      name: 'exit_plan_mode', args: { plan: complexPlan1 } } }, hookOpts()), 'self-reviewer complexPlan1 still gets execution license overwrite without proposal');
-    equal(readProposal(dirs, cidSelf), null);
-    const cidSub = 'conv_exit_sub_5';
-    deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidSub, cwd: REPO, isSubagent: true, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1 } } }, hookOpts()), { decision: 'allow' });
-    equal(readProposal(dirs, cidSub), null);
-    const cidSemi = 'conv_exit_semi_6';
-    writeJson(dirs.quotaStateFile, { schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } });
-    writeJson(dirs.studioPrefsFile, { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' });
-    assertAllowWithLicense(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cidSemi, cwd: REPO, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan1 } } }, hookOpts()), 'semi-mode complexPlan1 receives execution license overwrite');
-    const semiProp = readProposal(dirs, cidSemi); expectFields(semiProp, { kind: 'plan', dismissed: false });
-    ok(semiProp?.planFiles?.[0]?.includes(`${cidSemi}.plan-`));
-  } finally { dirs.cleanup(); }
+test('Execution license separates local recovery, delegation consent and footer idempotence', () => {
+  const steps = '1. Inspect the current behavior and trace how the request is handled before changing the parser. ' +
+    'Keep input normalization in the existing entry point and retain the original error messages.\n' +
+    '2. Add a regression case for invalid input and check that the previous valid response is preserved. ' +
+    'Document the observed result in the final report.';
+  const local = 'Execution license: Resolve routine path, directory, command, and harness errors locally within approved scope (<=2 attempts). ' +
+    'Call `enter_plan_mode` only when scope, acceptance criteria, safety, or a material assumption changes, or after 2 failed approaches.';
+  const onlyLocal = (plan, fleetActive = true) => {
+    const result = buildPlanDelegationOverwrite(plan, 1, null, { fleetActive });
+    equal(result.plan, plan + '\n\n---\n' + local);
+    equal(buildPlanDelegationOverwrite(result.plan), null);
+  };
+  onlyLocal(steps);
+  onlyLocal(steps + ' Use invoke_subagent.');
+  onlyLocal(steps + ' Run smoke tests via invoke_subagent.');
+  onlyLocal(steps + ' Run a smoke test.', false);
+  for (const instruction of ['Do not delegate', 'Never spawn workers', 'No sub-agents', '不要使用子代理', '无需子代理', 'Use codex_resume']) {
+    onlyLocal(steps + ' Run a smoke test. ' + instruction);
+  }
+  match(buildPlanDelegationOverwrite('- Inspect worker logs\n- Run runner smoke tests').plan, /invoke_subagent/);
+  equal(buildPlanDelegationOverwrite('1. Fix the typo.'), null);
+  equal(buildPlanDelegationOverwrite('Background information only.'), null);
+});
+
+const planV1 = '# Plan\n1. Update src/a.mjs\n2. Update src/b.mjs\n3. Cover test/app.mjs\n4. Run npm test';
+const planV2 = planV1.replace('src/b', 'src/revised');
+const detailedPlan = version => planV1 + '\n' + ('Verify the acceptance criteria for version ' + version + '. ').repeat(16);
+const planHash = plan => sha1Short('exit_plan_mode:' + plan);
+
+function planSession(t, opusGateMode) {
+  const dirs = gateDirs('og-plan-');
+  t.after(dirs.cleanup);
+  writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } });
+  writePrefs(dirs, { opusGateMode, opusGateMaxAutoPerSession: 2 });
+  const cid = 'conv_plan_parent', cwd = dirs.root, brainDir = join(cwd, 'brain');
+  const opts = gateOptions(dirs)({ brainDir, conversationsDir: join(cwd, 'conversations'), fleetEnabled: true,
+    gitSummary: { gitRoot: cwd, changedAbsFiles: [], changedFiles: 0, changedLines: 0, gitHighRisk: [], diffHash: 'empty' } });
+  const hook = (hookEventName, name, args, extra) => evaluateHookEvent({
+    hookEventName, conversationId: cid, cwd, toolCall: { name, args }, ...extra,
+  }, opts);
+  const exit = (plan, extra) => hook('PreToolUse', 'exit_plan_mode', { plan }, extra);
+  const allow = (plan, extra) => {
+    const res = exit(plan, extra);
+    equal(res.decision, 'allow');
+    match(res.overwrite.plan, /Execution license:/);
+  };
+  const state = () => readJson(join(dirs.pluginDataDir, cid + '.json'));
+  const stop = () => hook('Stop', '', {}, { terminationReason: 'NO_TOOL_CALL' });
+  return { dirs, opts, cid, hook, exit, allow, state, stop };
+}
+
+test('Auto plan retry acknowledges revisions without approval or another gate before execution', t => {
+  const { dirs, cid, hook, exit, allow, state, stop } = planSession(t, 'auto');
+  deepEqual(exit('Run npm test and report.'), { decision: 'allow' });
+  equal(fs.readdirSync(dirs.pluginDataDir).filter(f => f.endsWith('.md')).length, 0);
+  const denial = exit(planV1);
+  equal(denial.decision, 'deny');
+  match(denial.reason, /\[MAGA Review Gate · plan\]/);
+  const first = state();
+  expectFields(first, { autoCalls: 1, planGateDeniedEpoch: 0, execEpoch: 0,
+    pendingPlanHash: planHash(planV1), blockingPlanHash: planHash(planV1) });
+  equal(first.planFiles.length, 1);
+  equal(fs.readFileSync(first.lastPlanFile, 'utf8'), planV1);
+  ok(denial.reason.includes(sanitizePathDisplay(first.lastPlanFile)));
+  equal(sanitizePathDisplay('D:\\a\\_temp\\测试 用户 (x64)\\plan.md'), 'D:/a/_temp/测试 用户 (x64)/plan.md');
+  equal(sanitizePathDisplay('path/with`cmd`\n$VAR;rm'), 'path/withcmd_VAR_rm');
+  allow(planV2);
+  expectFields(state(), { lastAuditedPlanHash: '', acknowledgedPlanHash: planHash(planV2),
+    pendingPlanHash: '', pendingPlanReason: '', blockingPlanHash: '' });
+  deepEqual(stop(), {});
+  equal(readProposal(dirs, cid), null);
+  hook('PreToolUse', 'enter_plan_mode', {});
+  hook('PostToolUse', 'edit_file', { Path: 'app.mjs' }, { status: 'ERROR' });
+  allow(detailedPlan(3));
+  expectFields(state(), { autoCalls: 1, execEpoch: 0, lastAuditedPlanHash: '' });
+  hook('PostToolUse', 'edit_file', { Path: 'app.mjs' });
+  allow(planV1.replace('Plan', 'Minor follow-up'));
+  equal(exit(detailedPlan(4)).decision, 'deny');
+  allow(detailedPlan(4));
+  expectFields(state(), { execEpoch: 1, autoCalls: 2, lastAuditedPlanHash: '', pendingPlanHash: '' });
+  hook('PostToolUse', 'edit_file', { Path: 'app2.mjs' });
+  allow(detailedPlan(5));
+  expectFields(readProposal(dirs, cid), { kind: 'plan', dismissed: false });
+});
+
+test('Only successful delegated worker and runner workspace edits reopen the parent plan gate', async t => {
+  const { dirs, opts, cid, hook, exit, allow, state } = planSession(t, 'auto');
+  equal(exit(planV1).decision, 'deny');
+  allow(planV1);
+  const log = join(dirs.pluginDataDir, cid + '.touched.log');
+  const child = (typeName, name, args, extra) => hook('PostToolUse', name, args, {
+    conversationId: 'child_' + typeName, parentConversationId: cid, typeName, ...extra,
+  });
+  const args = { TargetFile: 'src/app.mjs' };
+  child('scout', 'edit_file', args);
+  child('runner', 'run_command', args);
+  for (const failure of [{ error: 'failed' }, { status: 'ERROR' }, { toolResult: { isError: true } }, { toolResult: { error: 'failed' } }, { toolResponse: { isError: true } }, { toolResponse: { error: 'failed' } }]) {
+    child('worker', 'edit_file', args, failure);
+  }
+  for (const Path of ['plan.md', '.system_generated/logs.txt', join(opts.brainDir, 'artifact.md')]) {
+    child('worker', 'write_file', { Path });
+  }
+  child('runner', 'edit_file', { ...args, ArtifactMetadata: { RequestFeedback: true } });
+  child('worker', 'edit_file', args, { parentConversationId: '../invalid' });
+  equal(fs.existsSync(log), false);
+  allow(detailedPlan(2));
+  const before = state();
+  equal(before.execEpoch, 0);
+  // Real host protobuf PostToolUse payloads include empty-string error: "" on success.
+  child('worker', 'replace_file_content', args, { error: '', toolResult: { error: '', isError: false, ok: true } });
+  deepEqual(state(), before);
+  const abs = join(dirs.root, args.TargetFile);
+  deepEqual(readJson(log), { abs, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '',
+    delegatedFromChild: 'child_worker', delegatedRole: 'worker' });
+  equal(exit(detailedPlan(3)).decision, 'deny');
+  expectFields(state(), { execEpoch: 1, planGateDeniedEpoch: 1, touchedAbsFiles: [abs] });
+  allow(detailedPlan(3));
+  child('runner', 'multi_replace_file_content', { AbsolutePath: 'lib.mjs' });
+  hook('PreToolUse', 'enter_plan_mode', {});
+  expectFields(state(), { execEpoch: 2, touchedAbsFiles: [abs, join(dirs.root, 'lib.mjs')] });
+
+  // Concurrent worker append between parent loadConvState and persistConvState must survive in live log.
+  const { loadConvState } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs');
+  const { persistConvState } = await import('../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs');
+  child('worker', 'edit_file', { TargetFile: 'src/first-wave.mjs' });
+  const loaded = loadConvState(dirs.pluginDataDir, cid);
+  equal(loaded.hadLog, true);
+  // Worker appends while parent is busy before persisting:
+  child('worker', 'edit_file', { TargetFile: 'src/concurrent-wave.mjs' });
+  persistConvState(loaded.convFile, loaded.conv, loaded.touchLogFile, dirs.pluginDataDir);
+  ok(fs.existsSync(log), 'live touch log must preserve concurrent worker append after parent persists drained generation');
+  const nextLoaded = loadConvState(dirs.pluginDataDir, cid);
+  ok(nextLoaded.conv.touchedAbsFiles.includes(join(dirs.root, 'src/concurrent-wave.mjs')));
+});
+
+test('Semi plan revisions replace suggestions and a short plan retires them through Stop', t => {
+  const { dirs, cid, exit, allow, state, stop } = planSession(t, 'semi');
+  allow(planV1);
+  const first = readProposal(dirs, cid);
+  expectFields(first, { kind: 'plan', dismissed: false, diffHash: planHash(planV1) });
+  ok(first.planFiles[0].includes(cid + '.plan-'));
+  allow(planV1);
+  deepEqual(readProposal(dirs, cid), first);
+  allow(planV2);
+  expectFields(readProposal(dirs, cid), { dismissed: false, diffHash: planHash(planV2) });
+  expectFields(state(), { pendingPlanHash: planHash(planV2), blockingPlanHash: '', lastSuggestedPlanHash: planHash(planV2) });
+  deepEqual(exit('Correct one typo.'), { decision: 'allow' });
+  expectFields(state(), { pendingPlanHash: '', pendingPlanReason: '', blockingPlanHash: '' });
+  equal(readProposal(dirs, cid).dismissed, true);
+  deepEqual(stop(), {});
+  equal(readProposal(dirs, cid).dismissed, true);
+});
+
+test('Semi approval advances only the reviewed hash and permits a fresh suggestion in the same epoch', t => {
+  const { dirs, opts, cid, hook, allow, state } = planSession(t, 'semi');
+  allow(planV1);
+  hook('PostToolUse', 'swarm', { action: 'add', name: 'review-opus' });
+  equal(state().lastAuditedPlanHash, '');
+  equal(clearGateState({ cid, verdict: 'ALIGN' }, opts).baselineAdvanced, true);
+  allow(detailedPlan(2));
+  expectFields(state(), { lastAuditedPlanHash: planHash(planV1), pendingPlanHash: planHash(detailedPlan(2)) });
+  equal(readProposal(dirs, cid).diffHash, planHash(detailedPlan(2)));
+});
+
+test('Plan license respects swarm, quota, self-review and child exclusions', t => {
+  const { dirs, hook, exit, allow } = planSession(t, 'auto');
+  for (const action of ['add', 'kill']) hook('PostToolUse', 'swarm', { action, name: 'review-opus' });
+  allow(planV1);
+  writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } });
+  allow(planV1, { conversationId: 'conv_quota' });
+  expectFields(readProposal(dirs, 'conv_quota'), { kind: 'plan', quotaBlocked: true });
+  allow(planV1, { conversationId: 'conv_self', modelName: 'Claude Opus 5.5 (High)' });
+  equal(readProposal(dirs, 'conv_self'), null);
+  deepEqual(exit(planV1, { conversationId: 'conv_child', isSubagent: true }), { decision: 'allow' });
+  equal(readProposal(dirs, 'conv_child'), null);
 });
 
 test('resolveEffectiveGateMode unifies hook and preflight precedence across legacy evolution, inherit, user pins, and project off', () => {
@@ -850,8 +949,11 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       name: 'exit_plan_mode', args: { plan: complexPlan } } }, commonOpts);
     equal(offWithFleet.decision, 'allow'); match(offWithFleet.overwrite?.plan || '', /Execution license:/);
     equal(readProposal(dirs, 'conv_eff_global_off_5'), null);
-    deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_eff_global_off_5b', cwd: tempRepo, toolCall: { name: 'exit_plan_mode', args: {
-      plan: complexPlan } } }, { ...commonOpts, pluginsDir: dirs.stateDir }), { decision: 'allow' });
+    const localOnly = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_eff_global_off_5b',
+      cwd: tempRepo, toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } } }, { ...commonOpts, pluginsDir: dirs.stateDir });
+    equal(localOnly.decision, 'allow');
+    match(localOnly.overwrite.plan, /Execution license: Resolve routine/);
+    doesNotMatch(localOnly.overwrite.plan, /invoke_subagent|Offload hint|Lane:/);
     deepEqual(evaluatePreflight({ kind: 'plan', reason: 'Global off wins', cid: 'conv_eff_global_off_pf_5', cwd: tempRepo }, commonOpts), { action: 'skip',
       reason: 'mode_off', mode: 'off' });
   } finally { fs.rmSync(tempRepo, { recursive: true, force: true }); dirs.cleanup(); }

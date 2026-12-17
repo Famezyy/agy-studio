@@ -394,7 +394,7 @@ export function evaluateChildBudget(event, ctx, { fsModule = fs } = {}) {
         }
 
         const childRole = String(ctx.childTypeName || '').trim().toLowerCase();
-        const isReadOnlyRole = childRole === 'scout' || childRole === 'verifier';
+        const isReadOnlyRole = childRole === 'scout';
         const turnLimit =
           childRole === 'runner' || childRole === 'worker'
             ? CHILD_TURNS_SOFT_WRITER

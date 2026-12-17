@@ -327,6 +327,7 @@ export function createStudioSettingsRuntime({
   }
 
   function renderActiveHost(preserveScroll = true) { const mode = getActiveMode(); if (mode) renderHost(mode, preserveScroll); }
+  function refreshIfOpen() { if (disposed) return false; const mode = getActiveMode(); if (!mode) return false; renderHost(mode, true); return true; }
 
   function renderInto(hostEl, mode, preserveScroll = true) {
     if (!hostEl || disposed) return;
@@ -542,7 +543,7 @@ export function createStudioSettingsRuntime({
   }
 
   const api = {
-    topics: ['settings', 'sidebar', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, read, write, sync, dispose, isDrawerOpen: () => drawerOpen,
+    topics: ['settings', 'sidebar', 'overview', 'route', 'prefs'], openDrawer, closeDrawer, pushView, popView, refreshIfOpen, read, write, sync, dispose, isDrawerOpen: () => drawerOpen,
   };
   return api;
 }

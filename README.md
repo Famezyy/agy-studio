@@ -102,7 +102,7 @@ Switch between three autonomy presets from the bottom bar:
 
 ### Parallel Subagents & Rule Distillation
 
-Split complex work across `scout` (research), `worker` (coding), `runner` (test loops), and `verifier` (independent checks). Search dumps and test logs stay inside subagents instead of crowding your main context, with live progress shown in the bottom bar.
+Split complex work across `scout` (read-only research and provenance gathering), `worker` (disjoint coding), and `runner` (iterative test and environment loops), pairing them with cross-model review (`codex_review` / `review-opus`) or Orchestrator Planner Review for quality sign-off. Search dumps and test logs stay inside subagents instead of crowding your main context, with live progress shown in the bottom bar.
 
 Use `Learn` to distill recurring fixes and conventions across sessions back into project rules.
 

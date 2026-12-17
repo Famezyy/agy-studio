@@ -1,6 +1,6 @@
 /**
  * Managed `maga-fleet` Antigravity Plugin Service:
- * - Idempotently syncs/removes `maga-fleet` (rules + `maga-delegate` skill + `scout`/`runner`/`worker`/`verifier` agents).
+ * - Idempotently syncs/removes `maga-fleet` (rules + `maga-delegate` skill + `scout`/`runner`/`worker` agents).
  * - Zero hooks of its own: all escalation signals live in single-arbiter `maga-opus-gate`.
  */
 import { isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
@@ -14,7 +14,6 @@ export const FLEET_PLUGIN_FILES = Object.freeze([
   'agents/scout.md',
   'agents/runner.md',
   'agents/worker.md',
-  'agents/verifier.md',
 ]);
 
 const REQUIRED_PLUGIN_FILES = Object.freeze([
@@ -24,7 +23,6 @@ const REQUIRED_PLUGIN_FILES = Object.freeze([
   'agents/scout.md',
   'agents/runner.md',
   'agents/worker.md',
-  'agents/verifier.md',
 ]);
 
 export const FLEET_ACTIONS = new Set(['fleet.plugin.sync']);

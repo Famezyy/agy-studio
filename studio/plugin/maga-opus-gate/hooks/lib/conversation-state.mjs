@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureEscalationState, recordFileEditForEscalation } from './escalation.mjs';
+import { ensureEscalationState, FILE_EDIT_TOOLS_SET, PLAN_EDIT_PATH_RE, recordFileEditForEscalation } from './escalation.mjs';
 import { normalizeChildWakeups } from './fleet-p0.mjs';
-import { getSafeCid, jsonRows, readJsonSafe, sha1Short } from './git-landing.mjs';
+import { getSafeCid, jsonRows, readJsonSafe, resolveAbsPath, sha1Short } from './git-landing.mjs';
 
 export { getSafeCid };
 
@@ -73,35 +73,89 @@ export function loadConvState(pluginDataDir, cid) {
   return { convFile, touchLogFile, conv, hadLog };
 }
 
+export function resolveEditTarget(args, payload) {
+  const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
+  const absPath = typeof rawFile === 'string' ? resolveAbsPath(rawFile, payload.cwd || '') : '';
+  const isPlan = Boolean(args.ArtifactMetadata?.RequestFeedback) || PLAN_EDIT_PATH_RE.test(absPath);
+  return { absPath, isPlan };
+}
+
+const hasErrorValue = (v) => (typeof v === 'string' ? v.trim().length > 0 : Boolean(v));
+
+export function editFailed(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (hasErrorValue(payload.error) || payload.isError === true || payload.status === 'ERROR') return true;
+  for (const res of [payload.toolResult, payload.toolResponse]) {
+    if (!res || typeof res !== 'object') continue;
+    if (res.isError === true || res.ok === false || res.success === false || hasErrorValue(res.error)) return true;
+  }
+  return false;
+}
+
+// Children append evidence only. The parent owns its JSON state and folds the log on load.
+export function forwardDelegatedEdit(ctx, paths, parentId, cid, delegatedRole) {
+  const { toolName, payload, args, opts } = ctx;
+  if (!FILE_EDIT_TOOLS_SET.has(toolName) || editFailed(payload)) return;
+  const { absPath, isPlan } = resolveEditTarget(args, payload);
+  if (!absPath || isPlan || /(?:^|[\\/])\.system_generated(?:[\\/]|$)/i.test(absPath)) return;
+  const brainDir = opts.brainDir || process.env.ANTI_CLAUDE_BRAIN_DIR || path.join(paths.conversationsDir, '..', 'brain');
+  const rel = path.relative(resolveAbsPath(brainDir), absPath);
+  if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)) return;
+  const record = {
+    abs: absPath, isPlan: false, hasCodeEdit: true, planHash: '', planReason: '', suggestedPlanHash: '',
+    delegatedFromChild: cid, delegatedRole,
+  };
+  fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+  fs.appendFileSync(path.join(paths.pluginDataDir, `${parentId}.touched.log`), JSON.stringify(record) + '\n', 'utf8');
+}
+
+let drainSeq = 0;
+
+function detachTouchLogs(touchLogFile) {
+  if (!touchLogFile) return [];
+  const dir = path.dirname(touchLogFile), base = path.basename(touchLogFile), prefix = `${base}.drain-`;
+  if (fs.existsSync(touchLogFile)) {
+    const detached = path.join(dir, `${prefix}${process.pid}-${Date.now()}-${++drainSeq}`);
+    try { fs.renameSync(touchLogFile, detached); } catch {}
+  }
+  let entries = [];
+  try { entries = fs.readdirSync(dir); } catch { return []; }
+  return entries.filter((name) => name.startsWith(prefix)).sort().map((name) => path.join(dir, name));
+}
+
 function foldTouchLog(conv, touchLogFile) {
-  if (!touchLogFile || !fs.existsSync(touchLogFile)) return false;
-  let raw = '';
-  try { raw = fs.readFileSync(touchLogFile, 'utf8'); } catch { return false; }
-  if (!raw) return false;
+  const drained = detachTouchLogs(touchLogFile);
+  Object.defineProperty(conv, '_drainedTouchLogs', { value: drained, enumerable: false, configurable: true, writable: true });
+  if (!drained.length) return false;
   let dirty = false;
   const seen = new Set(conv.touchedAbsFiles);
-  for (const rec of jsonRows(raw.split(/\r?\n/))) {
-    try {
-      if (typeof rec.abs === 'string' && rec.abs) {
-        if (!seen.has(rec.abs)) {
-          seen.add(rec.abs);
-          conv.touchedAbsFiles.push(rec.abs);
+  for (const file of drained) {
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (!raw) continue;
+    for (const rec of jsonRows(raw.split(/\r?\n/))) {
+      try {
+        if (typeof rec.abs === 'string' && rec.abs) {
+          if (!seen.has(rec.abs)) {
+            seen.add(rec.abs);
+            conv.touchedAbsFiles.push(rec.abs);
+          }
+          dirty = true;
         }
-        dirty = true;
-      }
-      if (rec.isPlan && rec.planHash) {
-        if (rec.abs && !conv.planFiles.includes(rec.abs)) conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
-        conv.pendingPlanHash = rec.planHash;
-        if (rec.planReason) conv.pendingPlanReason = rec.planReason;
-        if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
-        dirty = true;
-      }
-      if (rec.hasCodeEdit === true) {
-        if (rec.abs) recordFileEditForEscalation(conv, rec.abs, { isPlan: Boolean(rec.isPlan) });
-        if (conv.execEpoch <= conv.planGateDeniedEpoch) conv.execEpoch = conv.planGateDeniedEpoch + 1;
-        dirty = true;
-      }
-    } catch {}
+        if (rec.isPlan && rec.planHash) {
+          if (rec.abs && !conv.planFiles.includes(rec.abs)) conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
+          conv.pendingPlanHash = rec.planHash;
+          if (rec.planReason) conv.pendingPlanReason = rec.planReason;
+          if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
+          dirty = true;
+        }
+        if (rec.hasCodeEdit === true && !rec.isPlan && typeof rec.abs === 'string' && rec.abs) {
+          recordFileEditForEscalation(conv, rec.abs, { isPlan: false });
+          if (conv.execEpoch <= conv.planGateDeniedEpoch) conv.execEpoch = conv.planGateDeniedEpoch + 1;
+          dirty = true;
+        }
+      } catch {}
+    }
   }
   if (conv.touchedAbsFiles.length > 120) conv.touchedAbsFiles = conv.touchedAbsFiles.slice(-120);
   return dirty;
