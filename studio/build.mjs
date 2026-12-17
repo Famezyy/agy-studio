@@ -71,7 +71,6 @@ export const STYLE_FILES = [
   'studio-settings.css',
   'anchors-pill.css',
   'step-plan-bar.css',
-  'sidebar-projects.css',
   'projects-overview.css',
   'appearance.css',
   'automation.css',

@@ -6,7 +6,7 @@ import { asList, isArray, isString } from '../../core/env.mjs';
 import {
   settingsElement, renderActionBtn, renderCard, renderDescRow, renderDrillRow, renderField, renderNote, renderRowText,
   renderSection, renderSectionL, renderSegBtn, renderSegGroup, renderSegRowL, renderSwitchList, renderSwitchRow,
-  renderTools, valueOptions,
+  renderTools,
 } from './ui-primitives.mjs';
 import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
 
@@ -16,8 +16,6 @@ const WF_MODE_LABELS = {
   observe: ['观察', 'Observe'], 'protect-main': ['保护主分支', 'Protect main'],
   'worktree-only': ['仅工作树', 'Worktree only'],
 };
-const withCustomNumOption = (opts, val) => (opts.some((o) => o[0] === val) ? opts : [...opts, [val, `自定义 (${val})`, `Custom (${val})`]]);
-const capOptions = (vals, val) => withCustomNumOption([...valueOptions(vals), ['0', '不限', 'All']], val);
 
 export function renderL2Workspace(p, base, { state, L, doc }) {
   const section = (zh, en, ch) => renderSectionL(L, zh, en, ch, '', doc);
@@ -29,24 +27,6 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
   const wfModePair = WF_MODE_LABELS[wfSt?.policy?.defaultMode] || WF_MODE_LABELS.observe;
   const wfModeLbl = L(...wfModePair);
   const wfSum = !wfSt ? L('默认观察', 'Observe') : !wfSt.guardActive ? L('插件未生效', 'Inactive') : wfProtectedCnt > 0 ? `${wfModeLbl} · ${L(`${wfProtectedCnt} 受保护`, `${wfProtectedCnt} protected`)}` : wfModeLbl;
-  const maxPerProj = String(p.sidebarProjectMaxPerProject ?? 4);
-  const maxTotal = String(p.sidebarProjectMaxTotal ?? 8);
-  const capNodes =
-    base.modules?.claudeUxHideSidebarProjects !== true
-      ? [
-          switchRow('sidebarProjectCapEnabled', 'studio', '侧栏项目对话上限', 'Cap sidebar project chats', '优先展示活跃、未读与近期对话', 'Prioritizes active, unread & recent chats', p.sidebarProjectCapEnabled !== false),
-          ...(p.sidebarProjectCapEnabled !== false
-            ? [
-                segRow('sidebarProjectMaxPerProject', '单项目最多显示', 'Max per project', '', '', capOptions(['3', '4', '5', '8'], maxPerProj), maxPerProj, 'studio-num'),
-                segRow('sidebarProjectMaxTotal', '项目区总计上限', 'Total chats cap', '', '', capOptions(['6', '8', '10', '12'], maxTotal), maxTotal, 'studio-num'),
-                segRow('sidebarProjectSortMode', '保持项目顺序稳定', 'Keep project order stable', '选择侧栏项目排序方式，减少列表跳动', 'Controls sidebar project order to reduce jumping', [['recent', '最近活跃', 'Recent'], ['fixed', '固定顺序', 'Fixed'], ['name', '按名称', 'Name'], ['usage', '按用量', 'Usage']], p.sidebarProjectSortMode || 'recent', 'studio', true),
-                (p.sidebarProjectSortMode || 'recent') === 'recent'
-                  ? segRow('sidebarProjectSortCooldownSec', '重排冷却时长', 'Reorder cooldown', '冷却期内保持项目顺序不变', 'Holds project order during cooldown', [['60', '1m'], ['300', '5m'], ['0', '仅手动刷新', 'Manual only']], String(p.sidebarProjectSortCooldownSec ?? 300), 'studio-num')
-                  : null,
-              ]
-            : []),
-        ]
-      : [];
 
   return fragmentWithDoc(
     doc,
@@ -57,9 +37,7 @@ export function renderL2Workspace(p, base, { state, L, doc }) {
       switchRow('claudeUxContextRing', 'base', '上下文圆环与限额', 'Context ring & quotas', '显示实时上下文占比、限额与快捷压缩', 'Live context usage, quotas & quick compact', base.modules?.claudeUxContextRing !== false),
       segRow('quotaDisplayMode', '额度显示方式', 'Quota display', '按「已用」或「可用」显示百分比', 'Display quotas as Used or Available', [['used', '已用（默认）', 'Used'], ['remaining', '可用（剩余）', 'Available']], p.quotaDisplayMode || 'used'),
     ]),
-    section('侧边栏与工作区', 'Sidebar & workspace', [
-      switchRow('claudeUxHideSidebarProjects', 'base', '侧栏统一「最近对话」', 'Unified sidebar recents', '合并项目与普通对话，按时间混排', 'Combines project and standalone chats chronologically', base.modules?.claudeUxHideSidebarProjects === true),
-      ...capNodes,
+    section('工作区', 'Workspace', [
       switchRow('claudeUxProjects', 'base', '项目工作区', 'Projects workspace', '项目卡片视图、本地指令与上下文文件', 'Projects view, local rules & context files', base.modules?.claudeUxProjects !== false),
       renderDrillRow('workspace-git-workflow', L('Git 工作流', 'Git workflow'), L('主分支保护、工作树隔离与拦截记录', 'Branch protection, worktree isolation & blocks'), wfSum, doc),
       switchRow('claudeUxCustomizations', 'base', '技能与自定义页优化', 'Customizations layout', '分类标签与本地技能快捷导入', 'Category tabs & quick local skill import', base.modules?.claudeUxCustomizations !== false),

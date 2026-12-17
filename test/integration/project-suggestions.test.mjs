@@ -577,10 +577,9 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
   }
 });
 
-test('extracted projects detail-view and sidebar submodule factories load hermetically and clean up listeners/observers on dispose', async () => {
+test('extracted projects detail-view and sidebar submodule factories load hermetically and clean up listeners on dispose', async () => {
   const { createProjectDetailView } = await import('../../desktop/modules/projects/detail-view.mjs');
   const { createSidebarRecentRowMenu } = await import('../../desktop/modules/sidebar/recent-row-menu.mjs');
-  const { createSidebarHideNativeProjects } = await import('../../desktop/modules/sidebar/hide-native-projects.mjs');
   const { createSidebarRecentsModule } = await import('../../desktop/modules/sidebar-recents.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/c/chat-test', runScripts: 'outside-only',
     pretendToBeVisual: true });
@@ -659,49 +658,20 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     ok(d.getElementById('ag-recent-row-menu')); recentRowMenu.dispose(); equal(d.getElementById('ag-recent-row-menu'), null);
     equal(recentRowMenu.getRecentRenamingId(), ''); equal(docRemoved.some((x) => x.type === 'mousedown' && x.fn === docAdded[0].fn), true);
     equal(docRemoved.some((x) => x.type === 'keydown' && x.fn === docAdded[1].fn), true);
-    equal(winRemoved.some((x) => x.type === 'resize' && x.fn === winAdded[0].fn), true); d.addEventListener = origDocAdd; d.removeEventListener = origDocRemove;
-    w.addEventListener = origWinAdd; w.removeEventListener = origWinRemove;
-    const sbWrap = d.createElement('div'), scrollBox = d.createElement('div'); scrollBox.setAttribute('data-testid', 'conversation-list-sidebar');
-    const vList = d.createElement('div'), row0 = d.createElement('div'); row0.setAttribute('data-index', '0');
-    row0.innerHTML = '<div data-testid="section-header" data-title="Pinned">Pinned</div>';
-    const row1 = d.createElement('div'); row1.setAttribute('data-index', '1'); row1.setAttribute('style', 'transform: translateY(0px)');
-    row1.innerHTML = '<button data-testid="sidebar-add-project-button"></button>'; vList.appendChild(row0); vList.appendChild(row1); scrollBox.appendChild(vList);
-    sbWrap.appendChild(scrollBox);
-    const customRecentSec = d.createElement('section'); customRecentSec.id = 'ag-claude-recent-section'; sbWrap.appendChild(customRecentSec);
-    d.body.appendChild(sbWrap);
-    let scheduledTimerId = 0;
-    const cancelledTimers = [];
-    let nextTimerId = 100;
-    let watchedList = null;
-    const kernel = { observeTarget(node, options) {
-      watchedList = node; deepEqual(options.attributeFilter, ['style', 'data-subtext', 'data-index']);
-      return () => { watchedList = null; };
-    } };
-    const scrollAdded = [], scrollRemoved = [], origSbAdd = scrollBox.addEventListener.bind(scrollBox);
-    const origSbRemove = scrollBox.removeEventListener.bind(scrollBox);
-    scrollBox.addEventListener = (t, fn, opts) => { if (t === 'scroll') scrollAdded.push(fn); return origSbAdd(t, fn, opts); };
-    scrollBox.removeEventListener = (t, fn, opts) => { if (t === 'scroll') scrollRemoved.push(fn); return origSbRemove(t, fn, opts); };
-    const hideNativeProjects = createSidebarHideNativeProjects({ kernel, FEAT: { hideSidebarProjects: true }, L: (_zh, en) => en, state: { disposed: false },
-      frame: (fn) => fn(), later: (_fn, _ms) => { scheduledTimerId = ++nextTimerId; return scheduledTimerId; }, cancelLater: (id) => { cancelledTimers.push(id);
-    }, syncAttrTargetSet: () => {}, hooks: {} }, { findSidebarBindings: () => ({ store: { getState: () => ({ trajectorySummaries: { summaries: { cPin: {
-      annotations: { pinned: true } } }, indexes: { pinned: ['cPin'] } } }) } }), getSidebarListHost: (sb) => ({ host: sb?.parentElement || null,
-      container: d.body }), getActiveCascadeId: () => '', syncRecentSection: () => {} });
-    equal(typeof hideNativeProjects.isNativeProjectsHidden, 'function'); equal(typeof hideNativeProjects.scheduleSidebarHideSync, 'function');
-    equal(typeof hideNativeProjects.syncSidebarHideNativeProjects, 'function'); equal(typeof hideNativeProjects.clearSidebarHideNativeProjects, 'function');
-    equal(typeof hideNativeProjects.syncPinnedSidebarRowTooltips, 'function'); equal(typeof hideNativeProjects.clearPinnedSidebarRowTooltips, 'function');
-    equal(typeof hideNativeProjects.clearPinnedMeasureRetry, 'function'); equal(typeof hideNativeProjects.dispose, 'function');
-    hideNativeProjects.syncSidebarHideNativeProjects(); equal(sbWrap.getAttribute('data-ag-sb-unified'), 'pinned');
-    equal(row1.getAttribute('data-ag-sb-hide-proj'), '1'); ok(scheduledTimerId > 0); equal(watchedList, scrollBox.firstElementChild); equal(scrollAdded.length, 1);
-    hideNativeProjects.dispose(); ok(cancelledTimers.includes(scheduledTimerId)); equal(watchedList, null); equal(scrollRemoved.length, 1);
-    equal(scrollRemoved[0], scrollAdded[0]); equal(sbWrap.getAttribute('data-ag-sb-unified'), null); equal(row1.getAttribute('data-ag-sb-hide-proj'), null);
-    const parentRecents = createSidebarRecentsModule({ FEAT: { i18n: false, projects: false, folderStatus: false, recentSection: false,
-      hideSidebarProjects: false }, L: (_zh, en) => en, CFG_UI_STATE: { recentCollapsed: false, unifiedRecentCollapsed: false }, docRoot: d.documentElement,
+    equal(winRemoved.some((x) => x.type === 'resize' && x.fn === winAdded[0].fn), true);
+    const parentRecents = createSidebarRecentsModule({ FEAT: { i18n: false, projects: false, folderStatus: false, recentSection: false },
+      L: (_zh, en) => en, CFG_UI_STATE: { recentCollapsed: false }, docRoot: d.documentElement,
       state: { disposed: false }, frame: (fn) => fn(), later: (fn, ms) => setTimeout(fn, ms), cancelLater: (id) => clearTimeout(id), escapeHtml: (s) => String(
       s ?? ''), persistUiPrefsToDaemon: () => {}, syncAttrTargetSet: () => {}, hooks: {} });
     equal(typeof parentRecents.syncSidebarEnhancements, 'function'); equal(typeof parentRecents.openRecentRowMenu, 'function');
-    equal(typeof parentRecents.closeRecentRowMenu, 'function'); equal(typeof parentRecents.syncSidebarHideNativeProjects, 'function');
-    equal(typeof parentRecents.dispose, 'function'); parentRecents.openRecentRowMenu({ id: 'conv-parent', title: 'Parent Chat' }, 10, 10, 'sbp');
+    equal(typeof parentRecents.closeRecentRowMenu, 'function');
+    const pinnedDrag = docAdded.find(x => x.type === 'pointerdown');
+    ok(pinnedDrag, 'native pinned drag listener attached');
+    equal(typeof parentRecents.dispose, 'function'); parentRecents.openRecentRowMenu({ id: 'conv-parent', title: 'Parent Chat' }, 10, 10);
     ok(d.getElementById('ag-recent-row-menu')); parentRecents.dispose(); equal(d.getElementById('ag-recent-row-menu'), null);
+    ok(docRemoved.some(x => x.type === 'pointerdown' && x.fn === pinnedDrag.fn && x.cap === pinnedDrag.cap));
+    d.addEventListener = origDocAdd; d.removeEventListener = origDocRemove;
+    w.addEventListener = origWinAdd; w.removeEventListener = origWinRemove;
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

@@ -79,11 +79,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   const stepMode = studioPrefs.getStepStreamMode();
   const streamSummary = `${p.hideThinkingProse !== false ? L('隐藏思考内容', 'Thinking hidden') : L('显示思考内容', 'Thinking shown')} · ${optionLabel(STEP_MODE_OPTIONS, stepMode, L)}`;
   const wsSummary = `${p.overviewUsageEnabled ? L('用量开', 'Usage on') : L('用量关', 'Usage off')} · ${
-    base.modules?.claudeUxHideSidebarProjects === true
-      ? L('最近对话', 'Recents')
-      : p.sidebarProjectCapEnabled !== false
-        ? L(`上限 ${p.sidebarProjectMaxPerProject || '∞'}/${p.sidebarProjectMaxTotal || '∞'}`, `Cap ${p.sidebarProjectMaxPerProject || '∞'}/${p.sidebarProjectMaxTotal || '∞'}`)
-        : L('原生分组', 'Native')
+    L('原生侧栏', 'Native sidebar')
   }`;
   const wpSummary = p.appearanceWallpaper && p.appearanceWallpaper !== 'none' ? L('壁纸开', 'Wallpaper') : optionLabel(MOTION_OPTIONS, p.motionLevel, L);
   const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${wpSummary}`;

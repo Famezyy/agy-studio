@@ -234,8 +234,12 @@ test('AGY overview token usage stays fresh: WAL-index SHM stamp, MVCC mid-read p
 test('AGY desktop sidebar collapsed/expandedMore/cap sync, water-filling, urgent protection, show-more/less toggle & local override preservation', async t => {
   const { readRemoteStudioPrefs } = await import('../../core/daemon/remote/studio-bridge.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
   const { createTapSessionController } = await import('../../remote/pwa/src/tap-session.mjs'); const tmpDir = makeTempDir('sb-prefs-'); const prefsFile = path.join(tmpDir, 'studio-prefs.json');
-  fs.writeFileSync(prefsFile, JSON.stringify({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 3, sidebarProjectMaxTotal: 6, sidebarProjectSortCooldownSec: 60 }));
+  fs.writeFileSync(prefsFile, JSON.stringify({
+    sidebarProjectCapEnabled: true, uiModules: { claudeUxHideSidebarProjects: true }, sidebarProjectSortMode: 'usage',
+    sidebarProjectMaxPerProject: 3, sidebarProjectMaxTotal: 6, sidebarProjectSortCooldownSec: 60,
+  }));
   const prefs = readRemoteStudioPrefs({ studioPrefsFile: prefsFile }); equal(prefs.sidebarProjectCapEnabled, false); equal(prefs.sidebarProjectMaxPerProject, 3);
+  equal(prefs.desktopSidebarListStyle, 'project'); equal(prefs.sidebarProjectSortMode, 'usage');
   equal(prefs.sidebarProjectMaxTotal, 6); equal(prefs.sidebarProjectSortCooldownSec, 60); fs.rmSync(tmpDir, { recursive: true, force: true });
   mountPwa(t, '<div id="root"></div><div id="list"></div>'); const noop = () => {};
   document.getElementById('root').__reactContainer$t = { memoizedProps: {
@@ -398,54 +402,40 @@ test('sendNativeNotification uses notifyWithEngine with legacy codex:<id> fallba
   } finally { delete window.__agyNative; }
 });
 
-test('AGY Desktop convo.project.state: sidebar-projects control, remote-tap invoke + fallback', async t => {
-  const { createSidebarProjectsModule } = await import('../../desktop/modules/sidebar-projects.mjs'); const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
-  mountPwa(t, '<div id="root"></div><div class="sb-grand"><div class="sb-parent"><div class="sb-scroll"><div class="sb-list" data-ag-cut-idx="1"></div></div></div></div>', { url: 'http://localhost/' });
-  let sbp = null; let tap = null;
+test('AGY Desktop convo.project.state rejects unavailable fold control without writes and preserves project order', async t => {
+  const { createRemoteTapModule } = await import('../../desktop/modules/remote-tap.mjs');
+  mountPwa(t);
+  const state = {
+    sidebarProjects: { projects: [{ id: 'p-a', name: 'Alpha' }, { id: 'p-b', name: 'Beta' }] },
+    trajectorySummaries: { summaries: {}, indexes: {} },
+  };
+  const noop = () => {};
+  document.getElementById('root').__reactContainer$t = { memoizedProps: {
+    store: { getState: () => state, subscribe: () => noop },
+    lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop },
+  } };
+  window.__agySidebarProjectOrder = { mode: 'usage', orderIds: ['p-b', 'p-a'] };
+  const tap = createRemoteTapModule({ state: { disposed: false } });
   try {
-    const noop = () => {}; const nowSec = Math.floor(Date.now() / 1000); const summaries = {};
-    const byProject = { 'p-a': [], 'p-b': [] };
-    for (let i = 0; i < 6; i += 1) {
-      const cid = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
-      summaries[cid] = { summary: `Alpha chat ${i}`, lastModifiedTime: new Date((nowSec - i * 10) * 1000).toISOString(), status: 'IDLE' }; byProject['p-a'].push(cid);
+    const api = window.__agRemoteTap;
+    equal(api.enable({ token: 'tok-proj-1', throttleMs: 100 }).ok, true);
+    equal(window.__agySidebarProjectControl, undefined);
+    const before = api.listSummaries();
+    equal(before.projectSortMode, 'usage');
+    deepEqual(before.projects.map(p => p.id), ['p-b', 'p-a']);
+    const writes = t.mock.method(window.Storage.prototype, 'setItem');
+    const invoke = payload => api.invoke('convo.project.state', payload);
+    deepEqual(await invoke({ collapsed: true }), { ok: false, error: 'invalid_project_key' });
+    deepEqual(await invoke({ projectKey: 'p-b' }), { ok: false, error: 'invalid_project_state' });
+    for (const payload of [{ projectKey: 'p-b', collapsed: true }, { projectName: 'Alpha', expandedMore: true }]) {
+      deepEqual(await invoke(payload), { ok: false, error: 'sidebar_project_control_unavailable' });
     }
-    const bCid = '00000000-0000-4000-8000-000000000099'; summaries[bCid] = { summary: 'Beta chat 1', lastModifiedTime: new Date((nowSec - 100) * 1000).toISOString(), status: 'IDLE' };
-    byProject['p-b'].push(bCid);
-    const storeState = {
-      sidebarProjects: { projects: [{ id: 'p-a', name: 'Alpha', folderUris: ['file:///C:/repo/alpha'], archived: false }, { id: 'p-b', name: 'Beta', folderUris: ['file:///C:/repo/beta'], archived: false }] },
-      trajectorySummaries: { summaries, indexes: { byProject } }
-    };
-    const sbEl = query(document, '.sb-scroll'); const bindings = { sidebar: sbEl };
-    document.getElementById('root').__reactContainer$t = { memoizedProps: {
-      store: { getState: () => storeState, subscribe: () => noop },
-      lsClient: { sendUserCascadeMessage: noop, handleCascadeUserInteraction: noop, createAgentStateProviderForConvo: noop, getCascadeTrajectory: noop }
-    } };
-    const tapEvents = []; window.__agRemoteTapEvent = (raw) => tapEvents.push(JSON.parse(raw)); tap = createRemoteTapModule({ state: { disposed: false } });
-    equal(window.__agRemoteTap.enable({ token: 'tok-proj-1', throttleMs: 100 }).ok, true); let scheduleCount = 0;
-    sbp = createSidebarProjectsModule({
-      FEAT: { i18n: true, projects: false, folderStatus: false }, L: (zh) => zh, docRoot: document.documentElement, state: { disposed: false },
-      escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), frame: (fn) => setTimeout(fn, 0),
-      sidebarRecents: {
-        getSidebarListHost: (sb) => ({ host: sb?.parentElement, container: sb?.parentElement?.parentElement }), isSidebarVisibleSummary: () => true, isSummaryPinned: () => false,
-        scheduleSidebarSync: () => { scheduleCount += 1; sbp.sync(bindings, storeState, '', true); }
-      }
-    });
-    equal(sbp.sync(bindings, storeState, '', true), true); equal(typeof window.__agySidebarProjectControl?.setProjectState, 'function');
-    const r1 = window.__agySidebarProjectControl.setProjectState({ projectKey: 'p-b', collapsed: true }); deepEqual(r1, { ok: true, projectKey: 'p-b', collapsed: true, expandedMore: false });
-    check(scheduleCount >= 1); equal(query(document, '[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'false');
-    deepEqual(JSON.parse(window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-b']);
-    const r2 = window.__agySidebarProjectControl.setProjectState({ projectName: 'beta', collapsed: false }); deepEqual(r2, { ok: true, projectKey: 'p-b', collapsed: false, expandedMore: false });
-    equal(query(document, '[data-ag-sbp-proj-toggle="p-b"]')?.getAttribute('aria-expanded'), 'true');
-    const r3 = window.__agySidebarProjectControl.setProjectState({ projectKey: 'C:\\repo\\alpha\\', expandedMore: true });
-    deepEqual(r3, { ok: true, projectKey: 'p-a', collapsed: false, expandedMore: true }); equal(queryAll(document, '[data-proj-id="p-a"] .ag-sbp-row').length, 6);
-    check(query(document, '[data-ag-sbp-less-proj="p-a"]')); tapEvents.length = 0; const invBadKey = await window.__agRemoteTap.invoke('convo.project.state', { collapsed: true });
-    equal(invBadKey.ok, false); const invBadState = await window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b' }); equal(invBadState.ok, false);
-    const invOk = await window.__agRemoteTap.invoke('convo.project.state', { projectKey: 'p-b', projectName: 'Beta', collapsed: true }); equal(invOk.ok, true); equal(invOk.collapsed, true);
-    const sumEvt = tapEvents.filter((e) => e.kind === 'summaries').at(-1); equal(sumEvt?.data?.projects?.find((p) => p.id === 'p-b')?.collapsed, true); sbp.dispose();
-    sbp = null; delete window.__agySidebarProjectState; window.localStorage.setItem('agy_sbp_collapsed_v1', '[]');
-    const invFb = await window.__agRemoteTap.invoke('convo.project.state', { projectName: 'Alpha', collapsed: true }); equal(invFb.ok, true); equal(invFb.projectKey, 'p-a');
-    deepEqual(JSON.parse(window.localStorage.getItem('agy_sbp_collapsed_v1') || '[]'), ['p-a']);
-  } finally { sbp?.dispose?.(); tap?.dispose?.(); }
+    equal(writes.mock.callCount(), 0);
+    equal(window.localStorage.getItem('agy_sbp_collapsed_v1'), null);
+    const after = api.listSummaries();
+    deepEqual(after.projects, before.projects);
+    equal(after.projectSortMode, before.projectSortMode);
+  } finally { tap.dispose(); }
 });
 
 test('AGY folder toggles coalesce, lock in flight, retry and preserve steps', async () => {

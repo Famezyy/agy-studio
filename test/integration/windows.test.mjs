@@ -1562,7 +1562,6 @@ test('studio/tar-gz.mjs pure-Node ustar+PAX round-trips under non-ASCII paths an
 test('Windows perf lite mode keeps visible sidebar status icons animating while stopping motion-off, hidden containers, outer halos, and win32 backdrop blurs', async () => {
   const { JSDOM } = await import('jsdom');
   const entrySrc = fs.readFileSync(path.join(REPO, 'desktop', 'entry.mjs'), 'utf8');
-  const sidebarProjCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
   const sidebarRecentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
   const pickersTasksCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-pickers-tasks.css'), 'utf8');
   const overviewCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'overview-panel.css'), 'utf8');
@@ -1573,9 +1572,8 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
   assert.match(entrySrc, /detectedPlatform === 'win32'[\s\S]*?setAttribute\('data-agy-perf', 'lite'\)/);
   assert.match(entrySrc, /removeAttribute\('data-agy-perf'\)/);
   assert.doesNotMatch(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
-  assert.doesNotMatch(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-folder-orbit/);
-  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;[\s\S]*?opacity:\s*0(?:\s*!important)?;/);
-  assert.match(sidebarProjCss, /html\[data-agy-motion="off"\]\s+\.ag-folder-orbit[\s\S]*?html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
+  assert.match(sidebarRecentsCss, /html\[data-agy-perf="lite"\]\s+\.ag-run-bg-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;[\s\S]*?opacity:\s*0(?:\s*!important)?;/);
+  assert.match(sidebarRecentsCss, /html\[data-agy-motion="off"\]\s+\.ag-folder-orbit[\s\S]*?html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
   assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
   assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none(?:\s*!important)?;\s*\}/);
   assert.match(footerCapsulesCss, /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none(?:\s*!important)?;/);
@@ -1584,7 +1582,7 @@ test('Windows perf lite mode keeps visible sidebar status icons animating while 
 
   const dom = new JSDOM(
     `<!doctype html><html data-agy-platform="win32" data-agy-perf="lite">
-      <head><style>svg[data-testid="status-task-running"]{animation:nativeSpin 1s linear infinite;}\n${sidebarRecentsCss}\n${sidebarProjCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
+      <head><style>svg[data-testid="status-task-running"]{animation:nativeSpin 1s linear infinite;}\n${sidebarRecentsCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
       <body>
         <div data-testid="conversation-list-sidebar">
           <div data-ag-sb-hide-proj="1"><span class="rounded-full bg-current"></span><svg data-testid="status-task-running"><path></path></svg></div>

@@ -1,11 +1,10 @@
-/** Collapsed project badges, Recents, pinned drag-to-composer and native project visibility. */
+/** Collapsed native project badges, compact Recents and pinned drag-to-composer. */
 import {
   consumeAction, eventGroup, appendNode, bindEvent, dropAttr, elementById, findAll, findOne, hasAttr, nearest, newElement,
-  pageElement, pageElements, readAttr, rectOf, writeAttr, actionButton, classDiv, classSpan, setAttr, ATTR_AG_I18N_IGNORE,
+  pageElement, pageElements, readAttr, rectOf, writeAttr, actionButton, classDiv, classSpan, setAttr, stopEvent, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN,
   ATTR_ARIA_EXPANDED, ATTR_ARIA_HIDDEN, ATTR_ARIA_LABEL, ATTR_COLLAPSED, ATTR_MODE, ATTR_SIDEBAR_SECTION_DROP_ID,
   SEL_BUTTON_PROJECT_HEADER, SEL_CONVERSATION_LIST_SIDEBAR, SEL_SIDEBAR_SECTION_DROP_ID, UI_AG_CLAUDE_FOLDER_BADGE,
-  UI_AG_CLAUDE_RECENT_SECTION, UI_AG_CLAUDE_UNREAD_DOT, setChildren, iconPlus16, iconRecentPin, iconRecentFolder,
-  iconRecentRename, iconRecentArchive, iconRecentTrash, iconRecentCopy, iconPendingGlyph,
+  UI_AG_CLAUDE_RECENT_SECTION, UI_AG_CLAUDE_UNREAD_DOT, setChildren, iconPendingGlyph,
 } from '../core/dom.mjs';
 import { bindPinnedDrag } from './sidebar/pinned-drag.mjs';
 import { asText, isArray, isCallable, isNumeric, isString, trimText, indexesOf, summariesOf, summaryGet, summaryEntries } from '../core/env.mjs';
@@ -20,7 +19,6 @@ import {
 } from './sidebar-status.mjs';
 import { attachConversationDragTransfer as attachConversationDragTransferRaw, attachFileDragTransfer, extractDroppedContextMentions, hasDroppedContextPayload } from './sidebar-dnd.mjs';
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
-import { createSidebarHideNativeProjects } from './sidebar/hide-native-projects.mjs';
 import { conversationProjectId, hasIndexKey } from '../core/runtime-ctx.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -30,7 +28,7 @@ const ATTR_AG_ORIG_FOLDER_TITLE = 'data-ag-orig-folder-title';
 const SEL_AG_RECENT_RENAME_INPUT = '[data-ag-recent-rename-input]';
 
 export function createSidebarRecentsModule(rt) {
-  const { FEAT, L, CFG_UI_STATE, docRoot, state: rtState, frame, later, persistUiPrefsToDaemon, setLeafText } = rt;
+  const { FEAT, L, CFG_UI_STATE, state: rtState, later, persistUiPrefsToDaemon, setLeafText } = rt;
   const activeReactFiber = (...args) => rt.inlineUndo?.activeReactFiber?.(...args);
   const getActiveCascadeId = (...args) => rt.metricsQuota?.getActiveCascadeId?.(...args) || '';
   const appendDroppedMentionsToPdComposer = (...args) => rt.projects?.appendDroppedMentionsToPdComposer?.(...args);
@@ -38,30 +36,18 @@ export function createSidebarRecentsModule(rt) {
   const closeProjectsView = (...args) => rt.projects?.closeProjectsView?.(...args);
 
   // Recents prioritize pending approvals, then running turns, then recency.
-  const SIDEBAR_IGNORED_TYPES = new Set([21, 22, 23]), RECENT_PIN_SVG = iconRecentPin;
-  const RECENT_FOLDER_SVG = iconRecentFolder, RECENT_RENAME_SVG = iconRecentRename;
-  const RECENT_ARCHIVE_SVG = iconRecentArchive, RECENT_TRASH_SVG = iconRecentTrash;
-  const RECENT_COPY_SVG = iconRecentCopy;
+  const SIDEBAR_IGNORED_TYPES = new Set([21, 22, 23]);
   rtState.sidebarStoreRef = null;
   let sidebarStoreUnsub = null, lastStoreSnap = null, sidebarSyncTimer = 0;
   let cachedSidebarActionsCtx = null, bindingsCache = null, recentExpanded = false;
-  let recentPageLimit = 50;
   rtState.recentLastSig = '';
   let lastRecentAgeSig = '', recentItemsById = new Map(), recentLastDragEndTs = 0;
   let lastRecentActiveId = '';
   const recentRowMenu = createSidebarRecentRowMenu(rt, {
-    icons: { RECENT_PIN_SVG, RECENT_FOLDER_SVG, RECENT_RENAME_SVG, RECENT_ARCHIVE_SVG, RECENT_TRASH_SVG, RECENT_COPY_SVG },
     findSidebarBindings, getSidebarActionsCtx, openProjectsView, mutateRecentConversationAnnotation,
     deleteRecentConversation, syncSidebarEnhancements,
   });
   const { getRecentRenamingId, clearRecentRenamingId, closeRecentRowMenu, openRecentRowMenu, commitRecentInlineRename } = recentRowMenu;
-  const hideNativeProjects = createSidebarHideNativeProjects(rt, {
-    findSidebarBindings, getSidebarListHost, getActiveCascadeId, syncRecentSection,
-  });
-  const {
-    isNativeProjectsHidden, scheduleSidebarHideSync, syncSidebarHideNativeProjects, clearSidebarHideNativeProjects,
-    syncPinnedSidebarRowTooltips, clearPinnedSidebarRowTooltips, clearPinnedMeasureRetry,
-  } = hideNativeProjects;
   const bgStatusClient = createBgTaskStatusClient({
     onUpdated: () => {
       if (rtState.disposed) return;
@@ -77,7 +63,6 @@ export function createSidebarRecentsModule(rt) {
     attachConversationDragTransferRaw(dt, id, title, L('对话', 'Conversation'));
   const disposePinnedDrag = bindPinnedDrag(rt, { findSidebarBindings, attachConversationDragTransfer, appendDroppedMentionsToPdComposer });
   rtState.recentCollapsed = Boolean(CFG_UI_STATE.recentCollapsed);
-  rtState.unifiedRecentCollapsed = Boolean(CFG_UI_STATE.unifiedRecentCollapsed);
 
   function pendingSubkindOf(waitingStep) {
     const tool = asText(waitingStep?.metadata?.toolCall?.name) .split(':') .pop();
@@ -124,20 +109,41 @@ export function createSidebarRecentsModule(rt) {
     return true;
   }
 
-  /* Left sidebar & Recents rely on native CSS `text-autospace: normal` (1/8em optical boundary, matching right-pane prose
-   * without mutating DOM text nodes or polluting copied conversation titles with extra ASCII spaces). */
-  let legacySidebarCjkRestored = false;
-  function restoreLegacySidebarCjkNodes(force = false) {
-    if (!force && legacySidebarCjkRestored) return;
-    legacySidebarCjkRestored = true;
-    pageElements('[data-ag-orig-cjk]').forEach((el) => {
-      const orig = readAttr(el, 'data-ag-orig-cjk');
-      dropAttr(el, 'data-ag-orig-cjk');
-      if (orig !== null && el.childNodes.length === 1 && el.firstChild && el.firstChild.nodeType === 3) {
-        el.firstChild.nodeValue = orig;
+  // Older injected bundles may have left the native list hidden across a hot reload.
+  function clearLegacySidebar() {
+    elementById('ag-claude-sidebar-projects')?.remove();
+    elementById('ag-sbp-sort-menu')?.remove();
+    for (const node of pageElements('[data-ag-sb-hide-proj], [data-ag-sb-shift-up], [data-ag-sb-unified]')) {
+      dropAttr(node, 'data-ag-sb-hide-proj');
+      dropAttr(node, 'data-ag-sb-shift-up');
+      dropAttr(node, 'data-ag-sb-unified');
+      node.style?.removeProperty?.('--ag-sb-pinned-height');
+    }
+  }
+  let nativeSidebar, stopWatchingSidebar;
+  function syncNativeSidebar() {
+    const sidebar = pageElement(SEL_CONVERSATION_LIST_SIDEBAR);
+    if (nativeSidebar === sidebar) return;
+    stopWatchingSidebar?.();
+    nativeSidebar = sidebar;
+    clearLegacySidebar();
+    if (!sidebar || !rt.kernel?.observeTarget) return;
+    // React can attach the store after the first sync. A standalone list has
+    // no sidebar ancestor to route its child mutations through the kernel.
+    stopWatchingSidebar = rt.kernel.observeTarget(sidebar, {
+      childList: true, subtree: true, attributes: true, attributeFilter: [ATTR_ARIA_EXPANDED],
+    }, records => {
+      if (!FEAT.folderStatus && !FEAT.recentSection) return;
+      const needsBinding = !rtState.sidebarStoreRef || bindingsCache?.sidebar !== sidebar;
+      if (records.some(m => m.type === 'attributes'
+        ? FEAT.folderStatus && m.target.matches(SEL_BUTTON_PROJECT_HEADER)
+        : needsBinding && !rt.isOwnChildListMutation(m))) {
+        rt.kernel.markDirty('sidebar', true);
       }
     });
   }
+  syncNativeSidebar();
+  elementById(UI_AG_CLAUDE_RECENT_SECTION)?.remove();
 
   function classifySidebarConversation(id, summary, state, activeId, hasFocus) {
     if (!isSidebarVisibleSummary(id, summary, state) || summary.offlineRemoteControlCache) return null;
@@ -452,7 +458,6 @@ export function createSidebarRecentsModule(rt) {
       await act.updateConversationAnnotations(id, patch, true);
       rtState.recentLastSig = '';
       scheduleSidebarSync();
-      if (patch && Object.hasOwn(patch, 'pinned') && isNativeProjectsHidden()) { scheduleSidebarHideSync(); }
       return true;
     } catch { return false; }
   }
@@ -481,8 +486,7 @@ export function createSidebarRecentsModule(rt) {
   }
 
   function syncRecentSection(bindings, state, activeId, hasFocus) {
-    const isUnified = Boolean(FEAT.hideSidebarProjects);
-    if ((!isUnified && !FEAT.recentSection) || !bindings) { removeRecentSection(); return; }
+    if (!FEAT.recentSection || !bindings) { removeRecentSection(); return; }
     const { host: sbParent, container: sbGrand } = getSidebarListHost(bindings.sidebar);
     if (!sbParent || !sbGrand) return;
     const list = [];
@@ -502,40 +506,29 @@ export function createSidebarRecentsModule(rt) {
       const projInfo = resolveSummaryProjectInfo(id, summary, bindings.projectLabels, state);
       list.push({ id, title, project: projInfo.name, projectId: projInfo.id, updatedAt, status, priority });
     }
-    if (!list.length && !isUnified) { removeRecentSection(); return; }
+    if (!list.length) { removeRecentSection(); return; }
     list.sort((a, b) => b.priority - a.priority || b.updatedAt - a.updatedAt);
-    recentItemsById = new Map(list.map((it) => [it.id, it]));
-    const limit = isUnified ? recentPageLimit : recentExpanded ? 8 : 4;
-    const items = list.slice(0, limit), total = list.length, nowSec = Math.floor(Date.now() / 1000);
-    const mode = isUnified ? 'unified' : 'compact';
+    const items = list.slice(0, recentExpanded ? 8 : 4), total = list.length, nowSec = Math.floor(Date.now() / 1000);
+    recentItemsById = new Map(items.map((it) => [it.id, it]));
     let sec = elementById(UI_AG_CLAUDE_RECENT_SECTION);
-    const desiredRef = isUnified ? sbParent.nextSibling : sbParent;
-    const wrongParent = !sec || sec.parentElement !== sbGrand;
-    const wrongPosition =
-      sec && sec.parentElement === sbGrand && (isUnified ? sec.previousSibling !== sbParent : sec.nextSibling !== sbParent);
-    if (wrongParent) {
-      if (sec) sec.remove();
-      sec = newElement('section', { id: UI_AG_CLAUDE_RECENT_SECTION, [ATTR_AG_I18N_IGNORE]: '1' });
+    if (!sec || sec.parentElement !== sbGrand || readAttr(sec, ATTR_MODE) !== 'compact') {
+      sec?.remove();
+      sec = newElement('section', {
+        id: UI_AG_CLAUDE_RECENT_SECTION, [ATTR_MODE]: 'compact', [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1',
+      });
       writeAttr(sec, ATTR_ARIA_LABEL, L('最近对话', 'Recents'));
       bindEvent(sec, 'click', (ev) => {
-        if (consumeAction(ev, '[data-ag-recent-new]')) {
-          closeRecentRowMenu();
-          if (rtState.projectsViewOpen) closeProjectsView();
-          triggerNewConversationFromSidebar(findSidebarBindings() || bindings);
-          return;
-        }
         const hdr = nearest(ev.target, '[data-ag-recent-toggle]');
         if (hdr) {
-          const key = readAttr(sec, ATTR_MODE) === 'unified' ? 'unifiedRecentCollapsed' : 'recentCollapsed';
-          rtState[key] = !rtState[key];
-          persistUiPrefsToDaemon({ uiState: { [key]: rtState[key] } });
+          rtState.recentCollapsed = !rtState.recentCollapsed;
+          persistUiPrefsToDaemon({ uiState: { recentCollapsed: rtState.recentCollapsed } });
           rtState.recentLastSig = '';
           syncSidebarEnhancements();
           return;
         }
         const more = nearest(ev.target, '[data-ag-recent-more]');
         if (more) {
-          if (readAttr(sec, ATTR_MODE) === 'unified') { recentPageLimit += 50; } else { recentExpanded = !recentExpanded; }
+          recentExpanded = !recentExpanded;
           rtState.recentLastSig = '';
           syncSidebarEnhancements();
           return;
@@ -567,6 +560,19 @@ export function createSidebarRecentsModule(rt) {
           scheduleSidebarSync();
         }
       });
+      // The shared row handler skips compact Recents for context menus.
+      bindEvent(sec, 'contextmenu', (ev) => {
+        const id = readAttr(nearest(ev.target, '[data-ag-recent-id]'), 'data-ag-recent-id');
+        const item = recentItemsById.get(id);
+        if (!item || getRecentRenamingId() === id) return;
+        stopEvent(ev);
+        openRecentRowMenu(item, ev.clientX + 2, ev.clientY + 2);
+      });
+      bindEvent(sec, 'keydown', (ev) => {
+        if ((ev.key === 'Enter' || ev.key === ' ') && nearest(ev.target, '.ag-recent-act-btn')) {
+          ev.stopImmediatePropagation();
+        }
+      });
       bindConversationRows(sec, 'recent', {
         getItem: id => recentItemsById.get(id), getRenaming: getRecentRenamingId,
         commit: commitRecentInlineRename, menu: openRecentRowMenu, drag: attachConversationDragTransfer,
@@ -577,26 +583,16 @@ export function createSidebarRecentsModule(rt) {
           scheduleSidebarSync();
         },
       });
-      sbGrand.insertBefore(sec, desiredRef);
-      rtState.recentLastSig = '';
-      lastRecentActiveId = '';
-    } else if (wrongPosition) {
-      sbGrand.insertBefore(sec, desiredRef);
       rtState.recentLastSig = '';
       lastRecentActiveId = '';
     }
-
-    if (readAttr(sec, ATTR_MODE) !== mode) {
-      writeAttr(sec, ATTR_MODE, mode);
-      rtState.recentLastSig = '';
-      lastRecentActiveId = '';
-    }
+    if (sec.nextSibling !== sbParent) sbGrand.insertBefore(sec, sbParent);
     const curRenamingId = getRecentRenamingId();
     if (curRenamingId && findOne(sec, SEL_AG_RECENT_RENAME_INPUT)) { return; }
-    const isCollapsed = isUnified ? rtState.unifiedRecentCollapsed : rtState.recentCollapsed;
+    const isCollapsed = rtState.recentCollapsed;
     if (isCollapsed) { setAttr(sec, ATTR_COLLAPSED, '1'); } else if (hasAttr(sec, ATTR_COLLAPSED)) { dropAttr(sec, ATTR_COLLAPSED); }
     const ageById = new Map(), ageParts = [];
-    const structSig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${total}|${items
+    const structSig = `${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${recentExpanded ? 1 : 0}|${curRenamingId}|${total}|${items
       .map((it) => {
         const age = it.status && it.status.kind !== 'unread' ? '' : formatRelativeAge(it.updatedAt, nowSec);
         const hasAgeSpan = !it.status || (it.status.kind === 'unread' && Boolean(age));
@@ -619,34 +615,15 @@ export function createSidebarRecentsModule(rt) {
     const doc = sec.ownerDocument || document;
     const { h: kh } = createDomKit(doc);
     const hdrBtn = actionButton(kh, { className: 'ag-recent-hdr', 'data-ag-recent-toggle': '', 'aria-expanded': !isCollapsed }, kh('span', null, L('最近对话', 'Recents')), classSpan(kh, 'ag-recent-chevron', null, '▾'));
-    const headerEl = isUnified
-      ? classDiv(kh, 'ag-recent-hdr-bar', null, hdrBtn,
-          actionButton(kh, { className: 'ag-recent-new-btn', 'data-ag-recent-new': '', title: L('新建对话', 'New conversation'), 'aria-label': L('新建对话', 'New conversation') }, iconPlus16(13, '1.55', {}, doc))
-        )
-      : hdrBtn;
-    const moreEl = isUnified
-      ? total > items.length
-        ? actionButton(kh, { className: 'ag-recent-more', 'data-ag-recent-more': '' }, FEAT.i18n ? `显示更多（还有 ${total - items.length} 条）` : `Show more (${total - items.length} left)`)
-        : null
-      : total > 4
-        ? actionButton(kh, { className: 'ag-recent-more', 'data-ag-recent-more': '' }, recentExpanded ? L('收起', 'Show less') : L('展开更多', 'Show more'))
-        : null;
-
-    const bodyNodes = isCollapsed
-      ? []
-      : items.length
-        ? [
-            classDiv(kh, 'ag-recent-list', null,
-              items.map(it => renderConversationRow(it, {
-                prefix: 'recent', activeId, age: ageById.get(it.id) || '', kh, doc, L, actions: isUnified,
-                renaming: isUnified && curRenamingId === it.id,
-                branch: rt.projects?.getConversationBranchBadge?.(it.id),
-              }))
-            ),
-            moreEl,
-          ]
-        : [classDiv(kh, 'ag-recent-empty', null, L('暂无最近对话', 'No recent conversations'))];
-    setChildren(sec, headerEl, ...bodyNodes);
+    if (isCollapsed) { setChildren(sec, hdrBtn); return; }
+    const rows = classDiv(kh, 'ag-recent-list', null, items.map(it => renderConversationRow(it, {
+      prefix: 'recent', activeId, age: ageById.get(it.id) || '', kh, doc, L,
+      renaming: curRenamingId === it.id, branch: rt.projects?.getConversationBranchBadge?.(it.id),
+    })));
+    const moreEl = total > 4
+      ? actionButton(kh, { className: 'ag-recent-more', 'data-ag-recent-more': '' }, recentExpanded ? L('收起', 'Show less') : L('展开更多', 'Show more'))
+      : null;
+    setChildren(sec, hdrBtn, rows, moreEl);
   }
 
   function scheduleSidebarSync() {
@@ -656,9 +633,8 @@ export function createSidebarRecentsModule(rt) {
 
   function syncSidebarEnhancements() {
     if (rtState.disposed) return;
-    restoreLegacySidebarCjkNodes();
-    const unifiedRecentsOn = Boolean(FEAT.hideSidebarProjects);
-    if (!FEAT.folderStatus && !FEAT.recentSection && !unifiedRecentsOn) {
+    syncNativeSidebar();
+    if (!FEAT.folderStatus && !FEAT.recentSection) {
       if (sidebarStoreUnsub) {
         sidebarStoreUnsub();
         sidebarStoreUnsub = null;
@@ -667,11 +643,10 @@ export function createSidebarRecentsModule(rt) {
       }
       clearAllFolderBadges();
       removeRecentSection();
-      syncSidebarHideNativeProjects();
       return;
     }
     const bindings = findSidebarBindings();
-    if (!bindings) { syncSidebarHideNativeProjects(); return; }
+    if (!bindings) return;
     if (rtState.sidebarStoreRef !== bindings.store) {
       if (sidebarStoreUnsub) sidebarStoreUnsub();
       rtState.sidebarStoreRef = bindings.store;
@@ -691,7 +666,6 @@ export function createSidebarRecentsModule(rt) {
           }
           lastStoreSnap = readSnap();
           scheduleSidebarSync();
-          if (isNativeProjectsHidden()) scheduleSidebarHideSync();
         });
       } else { sidebarStoreUnsub = null; }
     }
@@ -711,8 +685,6 @@ export function createSidebarRecentsModule(rt) {
     bgStatusClient.syncCandidates(bgCandidates);
     syncFolderStatusBadges(bindings, state, activeId, hasFocus);
     syncRecentSection(bindings, state, activeId, hasFocus);
-    rt.sidebarProjects?.sync?.(bindings, state, activeId, hasFocus);
-    syncSidebarHideNativeProjects();
     rt.projects?.syncConvProjectTopbar?.();
   }
 
@@ -721,7 +693,7 @@ export function createSidebarRecentsModule(rt) {
   sidebarEvents.start();
 
   function dispose() {
-    clearPinnedMeasureRetry();
+    stopWatchingSidebar?.();
     disposePinnedDrag();
     sidebarEvents.stop();
     bgStatusClient.dispose();
@@ -736,13 +708,10 @@ export function createSidebarRecentsModule(rt) {
     clearAllFolderBadges();
     removeRecentSection();
     recentRowMenu.dispose();
-    hideNativeProjects.dispose();
-    restoreLegacySidebarCjkNodes(true);
   }
 
   return {
-    syncSidebarEnhancements, syncSidebarHideNativeProjects, clearSidebarHideNativeProjects, syncPinnedSidebarRowTooltips,
-    clearPinnedSidebarRowTooltips, attachConversationDragTransfer, attachFileDragTransfer, hasDroppedContextPayload,
+    syncSidebarEnhancements, attachConversationDragTransfer, attachFileDragTransfer, hasDroppedContextPayload,
     extractDroppedContextMentions, protoSeconds, isSummaryPinned, isSidebarVisibleSummary, findSidebarBindings,
     getSidebarListHost, navigateSidebarConversation, closeRecentRowMenu, syncRecentSection, scheduleSidebarSync,
     classifySidebarConversation, formatRunningStatusTooltip, formatRunningPillText, formatRunningBreakdownTooltip,

@@ -253,9 +253,10 @@ test('Wave 2 views show Custom badges for imported out-of-preset values, collaps
     assert.equal(acCustomHost.querySelector('[data-ms-ac-hw-warn="1"]'), null); const acWarnHost = doc.createElement('div');
     acWarnHost.appendChild(renderL3AutoCompact({ ...DEFAULT_STUDIO_PREFS, autoCompactHighWaterPct: 0, autoCompactHighWaterTokens: 0, autoCompactTriggers: { longTimer: false, modelRequest: false, highWater: true } }, { L, doc }));
     assert.ok(acWarnHost.querySelector('[data-ms-ac-hw-warn="1"]'), 'zero-limit highWater warning must render'); const wsHost = doc.createElement('div');
-    wsHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, sidebarProjectCapEnabled: true, sidebarProjectMaxPerProject: 7, sidebarProjectMaxTotal: 15 }, { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L, doc }));
-    assert.equal(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxPerProject"][data-ms-seg-val="7"]')?.textContent, 'Custom (7)');
-    assert.equal(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxTotal"][data-ms-seg-val="15"]')?.textContent, 'Custom (15)');
+    wsHost.appendChild(renderL2Workspace(DEFAULT_STUDIO_PREFS, { modules: {} }, { state: {}, L, doc }));
+    assert.ok(wsHost.querySelector('[data-ms-key="claudeUxProjects"]'));
+    assert.ok(wsHost.querySelector('[data-ms-nav="workspace-git-workflow"]'));
+    assert.equal(wsHost.querySelector('[data-ms-key="claudeUxHideSidebarProjects"], [data-ms-key^="sidebarProject"], [data-ms-seg-key^="sidebarProject"]'), null);
     assert.equal(wsHost.querySelector('[data-ms-nav="workspace-ai-suggestions"]'), null, 'workspace-ai-suggestions drill pruned from L2 Workspace');
     assert.equal(wsHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'), null, 'maintenanceDigestEnabled pruned from L2 Workspace');
   } finally { dom.window.close(); }

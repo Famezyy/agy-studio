@@ -2,11 +2,11 @@
  * Studio and base UI preferences use the daemon's studio-prefs.json snapshot.
  * Host settings continue to use Antigravity's native prefStore.
  */
-import { dispatchWindowCustomEvent, rpcReady } from '../core/ui-helpers.mjs';
+import { rpcReady } from '../core/ui-helpers.mjs';
 import { loadJson, saveJson, findHostProvider, isPrefStore, asList, asText, isArray, isCallable, isFiniteNumber, isNumeric, isRecord, isString } from '../core/env.mjs';
 import {
   setAttr, bindEvent, pageElements, reactFiberKey, readAttr, unbindEvent, writeAttr, ATTR_AG_CJK_SCALE,
-  EVENT_SIDEBAR_CAP_PREFS_CHANGED, SEL_BUTTON_MODEL_SELECTOR_TRIGGER,
+  SEL_BUTTON_MODEL_SELECTOR_TRIGGER,
 } from '../core/dom.mjs';
 import { DEFAULT_STUDIO_PREFS, buildAutonomyProfilePatch, resolveAutonomyProfileState, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
@@ -24,7 +24,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   };
   const EFFORT_KEYS = Object.values(EFFORT_LOCAL_TO_PREF);
   const BASE_MODULE_DEFAULTS = {
-    i18n: false, claudeUxStepUnfold: false, claudeUxCodeFold: true, claudeUxHideSidebarProjects: false,
+    i18n: false, claudeUxStepUnfold: false, claudeUxCodeFold: true,
     claudeUxContextRing: true, claudeUxProjects: true, claudeUxCustomizations: true,
   };
   let disposed = false, applyingSidecar = false, saveTimer = 0;
@@ -43,14 +43,11 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     apply('quarantine-eos-leaks', cur.quarantineEosLeaks === false ? '0' : null);
     apply('auto-fold-evidence', cur.autoFoldEvidence === false ? '0' : null);
     apply('motion', cur.motionLevel || 'full');
-    const sidebar = {
-      cap: cur.sidebarProjectCapEnabled !== false ? '1' : '0', 'cap-per': cur.sidebarProjectMaxPerProject ?? 4,
-      'cap-total': cur.sidebarProjectMaxTotal ?? 8, sort: cur.sidebarProjectSortMode || 'recent',
-      'sort-cd': cur.sidebarProjectSortCooldownSec ?? 300,
-    };
-    let changed = false;
-    for (const [key, value] of Object.entries(sidebar)) { if (apply('sb-' + key, value)) changed = true; }
-    if (changed) dispatchWindowCustomEvent(EVENT_SIDEBAR_CAP_PREFS_CHANGED);
+    apply('sb-cap', null);
+    apply('sb-cap-per', null);
+    apply('sb-cap-total', null);
+    apply('sb-sort', null);
+    apply('sb-sort-cd', null);
     const quotaDisplayMode = cur.quotaDisplayMode === 'remaining' ? 'remaining' : 'used';
     if (apply('quota-display', quotaDisplayMode)) { onQuotaDisplayChange?.(quotaDisplayMode); }
   }

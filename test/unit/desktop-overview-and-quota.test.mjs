@@ -165,7 +165,7 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
   } finally { window.close(); }
 });
 
-test('[Native Pass-through · sidebar] Coordinators section above Pinned is never used as the hide cut-off', () => {
+test('[Native Pass-through · sidebar] Coordinators, Pinned and Conversations stay visible with legacy preferences', () => {
   const { window, doc } = desktop(`<!doctype html><html><body> <div class="bg-sidebar"> <div data-testid="conversation-list-sidebar"> <div class="w-full relative" style="height: 400px;">
     <div data-index="0" style="position: sticky; top: 0px;"><div data-testid="section-header" data-title="Coordinators"><div data-testid="coordinator-section-header">协调者</div></div></div>
     <div data-index="1" style="position: absolute; transform: translateY(24px);"><div data-testid="conversation-row-sidebar"><a href="/c/c-coord-1"></a></div></div>
@@ -176,8 +176,9 @@ test('[Native Pass-through · sidebar] Coordinators section above Pinned is neve
     </body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
   window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
   try {
-    const hidden = i => doc.querySelector(`[data-index="${i}"]`).getAttribute('data-ag-sb-hide-proj') === '1';
-    assert.deepEqual([0, 1, 2, 3, 4, 5].map(hidden), [false, false, false, false, true, true], 'Coordinators + Pinned stay visible; only the native Conversations section is folded into Recents');
+    assert.equal(doc.querySelectorAll('[data-index]').length, 6);
+    assert.equal(doc.querySelector('[data-ag-sb-hide-proj], [data-ag-sb-shift-up], [data-ag-sb-unified]'), null);
+    assert.equal(doc.querySelector('[data-index="5"]').style.transform, 'translateY(162px)');
   } finally { window.close(); }
 });
 
@@ -204,10 +205,10 @@ test('[Audit-2026-11-21 · Sidebar & Settings Safety] refuses to hide sidebar or
     <div data-index="1"><div data-testid="conversation-row-sidebar"><a href="/c/c-1">Chat 1</a></div></div> </div> </div> </div> <div data-testid="settings-sidebar">
     <div class="px-4 mt-2"><h2>Renamed Unknown Section</h2></div> <div class="flex flex-col gap-0.5"><button>Item 1</button></div> </div> </div></body></html>`, { url: 'https://127.0.0.1:62683/c/c-1', pretendToBeVisual: true, runScripts: 'outside-only' });
   const scrollBox = doc.querySelector('[data-testid="conversation-list-sidebar"]'); scrollBox.scrollTop = 120;
-  window.ctx = { modules: { i18n: false, claudeUxHideSidebarProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: false, claudeUxRecentSection: true }, onCleanup: () => {} }; window.eval(customJsSrc);
   try {
     assert.equal(doc.querySelector('[data-index="1"]').hasAttribute('data-ag-sb-hide-proj'), false, 'native rows stay visible when Recents cannot mount');
-    assert.equal(scrollBox.scrollTop, 120, 'scrollTop is not locked to 0 when unified Recents is not active');
+    assert.equal(scrollBox.scrollTop, 120, 'native scroll position is preserved');
     assert.equal(doc.querySelector('[data-testid="settings-sidebar"]').hasAttribute('data-ag-stats-ready'), false, 'drifted settings sidebar does not activate CSS hide shield');
   } finally { window.close(); }
 });

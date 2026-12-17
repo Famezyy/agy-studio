@@ -1,6 +1,6 @@
 /** Read-only DOM access. Discover Redux and the language service from the React root only on demand. */
 import {
-  visitHostFibers, COLLAPSED_PROJS_KEY, loadJsonSet, saveJsonSet, providerValues, asList, asText, hasDocument, hasWindow,
+  visitHostFibers, COLLAPSED_PROJS_KEY, loadJsonSet, providerValues, asList, asText, hasDocument, hasWindow,
   isArray, isCallable, isFiniteNumber, isRecord, isString, readText, trimText, summariesOf, summaryGet, summaryEntries,
 } from '../core/env.mjs';
 import { sidebarCap } from './sidebar-project-allocation.mjs';
@@ -680,55 +680,15 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const hasExpandedMore = typeof payload?.expandedMore === 'boolean';
     if (!hasCollapsed && !hasExpandedMore) return errorResult('invalid_project_state');
     const ctl = hasWindow() ? window.__agySidebarProjectControl : null;
-    if (isCallable(ctl?.setProjectState)) {
-      const res = await ctl.setProjectState({
-        projectKey, projectName,
-        ...(hasCollapsed ? { collapsed: payload.collapsed } : {}),
-        ...(hasExpandedMore ? { expandedMore: payload.expandedMore } : {}),
-      });
-      if (res && res.ok === false) return res;
-      flushSummaries(true);
-      return { ok: true, ...(isRecord(res) ? res : {}) };
-    }
-    let resolvedPid = projectKey || projectName;
-    const { store } = locateHandles();
-    const st = store ? safeCall(() => store.getState()) : null;
-    if (st) {
-      const projs = buildProjectLookupFromState(st, readDesktopProjectOrder()).projects || [];
-      const hit =
-        (projectKey && projs.find((p) => p && p.id === projectKey)) ||
-        (projectName && projs.find((p) => p && p.name === projectName)) ||
-        (projectKey && projs.find((p) => p && p.name === projectKey));
-      if (hit?.id) resolvedPid = String(hit.id);
-    }
-
-    if (hasCollapsed) {
-      const set = loadJsonSet(COLLAPSED_PROJS_KEY);
-      if (payload.collapsed) set.add(resolvedPid); else set.delete(resolvedPid);
-      saveJsonSet(COLLAPSED_PROJS_KEY, set);
-    }
-    const rawState =
-      hasWindow() && window.__agySidebarProjectState && typeof window.__agySidebarProjectState === 'object'
-        ? window.__agySidebarProjectState
-        : null;
-    if (rawState) {
-      if (hasCollapsed) {
-        const cSet = new Set(asList(rawState.collapsedKeys));
-        if (payload.collapsed) cSet.add(resolvedPid); else cSet.delete(resolvedPid);
-        rawState.collapsedKeys = Array.from(cSet);
-      }
-      if (hasExpandedMore) {
-        const eSet = new Set(asList(rawState.expandedGroupKeys));
-        if (payload.expandedMore) eSet.add(resolvedPid); else eSet.delete(resolvedPid);
-        rawState.expandedGroupKeys = Array.from(eSet);
-      }
-    }
-    flushSummaries(true);
-    return {
-      ok: true, projectKey: resolvedPid,
+    if (!isCallable(ctl?.setProjectState)) return errorResult('sidebar_project_control_unavailable');
+    const res = await ctl.setProjectState({
+      projectKey, projectName,
       ...(hasCollapsed ? { collapsed: payload.collapsed } : {}),
       ...(hasExpandedMore ? { expandedMore: payload.expandedMore } : {}),
-    };
+    });
+    if (res?.ok === false) return res;
+    flushSummaries(true);
+    return { ok: true, ...(isRecord(res) ? res : {}) };
   }
 
   async function invoke(method, payload) {

@@ -461,33 +461,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
   } finally { window.close(); }
 });
 
-test('[Pinned Sidebar Single-Line] hides redundant project folder subtitle line in Pinned Conversations, exposes project on hover tooltip, and compacts --ag-sb-pinned-height on virtual translateY reflow', async () => {
-  const { window, doc } = desktop(`<!doctype html><html><body> <div class="bg-sidebar"> <div data-testid="conversation-list-sidebar">
-    <div class="w-full relative" style="height: 220px;">
-    <div data-index="0" style="position: sticky; top: 0px;"><div data-testid="section-header">置顶对话</div></div>
-    <div data-index="1" style="position: absolute; transform: translateY(24px);">
-    <div data-testid="conversation-row-sidebar" data-pinned="true" data-subtext="技术（Antigravity）">
-    <a href="/c/c-pin-1" aria-label="Fix Bugs in Chat History"></a> <div class="flex-col"> <span>Fix Bugs in Chat History</span>
-    <span><svg data-project-glyph="folder"></svg>技术（Antigravity）</span> </div> </div> </div>
-    <div data-index="2" style="position: absolute; transform: translateY(159px);">
-    <div data-testid="section-header"><span>项目</span><button data-testid="sidebar-add-project-button"></button></div> </div> </div> </div> </div>
-    </body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true }, onCleanup: () => {} };
-  window.eval(customJsSrc);
-  try {
-    const sb = doc.querySelector('[data-testid="conversation-list-sidebar"]');
-    const pinGlyphSpan = doc.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"] .flex-col > span:nth-child(2)');
-    assert.equal(pinGlyphSpan.getAttribute('data-maga-pin-glyph'), '1', 'marks pinned folder glyph wrapper with O(1) data attribute');
-    const link = doc.querySelector('[data-testid="conversation-row-sidebar"] a[href]');
-    assert.equal(link.getAttribute('title'), 'Fix Bugs in Chat History\n所属项目：技术（Antigravity）', 'preserves owning project name in hover tooltip');
-    assert.equal(sb.style.getPropertyValue('--ag-sb-pinned-height'), '159px');
-    doc.querySelector('[data-index="2"]').setAttribute('style', 'position: absolute; transform: translateY(139px);');
-    await delay(20);
-    assert.equal(sb.style.getPropertyValue('--ag-sb-pinned-height'), '139px', 'automatically shrinks --ag-sb-pinned-height when virtualizer compacts pinned row height');
-  } finally { window.close(); }
-});
-
-test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Unified Recents & Project chats as context-scope-item-cider mentions, styles Lexical/bubble URL links, and preserves clickable skill-scope-item-pill', async () => {
+test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging compact Recents & Project chats as context-scope-item-cider mentions, styles Lexical/bubble URL links, and preserves clickable skill-scope-item-pill', async () => {
   const { window, doc } = desktop(`<!doctype html><html><body> <div id="root"> <div style="display:flex"> <div class="bg-sidebar"> <div class="flex flex-col gap-1.5">
     <a data-testid="new-conversation-button" href="/">New chat</a> <button data-testid="automations-button" class="agy-button">Automations</button>
     <a href="/customizations" class="agy-button">Skills &amp; Customizations</a> </div>
@@ -528,7 +502,7 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Un
     return { ok: false };
   };
   window.ctx = {
-    modules: { i18n: true, claudeUxProjects: true, claudeUxHideSidebarProjects: true }, dict: { Browse: '分类浏览', Skills: '技能' }, onCleanup: () => {}
+    modules: { i18n: true, claudeUxProjects: true, claudeUxRecentSection: true }, dict: { Browse: '分类浏览', Skills: '技能' }, onCleanup: () => {}
   };
   window.eval(customJsSrc);
   try {
@@ -538,7 +512,7 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Un
     skillPill.click();
     assert.equal(skillPillClicks, 1, 'skill pill click propagates cleanly to native side-pane opener');
     const recRow = doc.querySelector('.ag-recent-row[data-ag-recent-id="c-rec-1"]');
-    assert.ok(recRow, 'renders Unified Recents row');
+    assert.ok(recRow, 'renders compact Recents row');
     assert.equal(recRow.getAttribute('draggable'), 'true');
     const dragBag = new Map();
     const dragStartEv = new window.Event('dragstart', { bubbles: true, cancelable: true });
@@ -585,7 +559,7 @@ test('[Pinned Drag Drop Animation] dispatches layout/setDragOverChatCascadeId ac
   pinnedRowEl.getBoundingClientRect = () => ({ left: 8, top: 84, right: 244, bottom: 117, width: 236, height: 33 });
   const viewEl = doc.querySelector('[data-testid="conversation-view"]');
   viewEl.getBoundingClientRect = () => ({ left: 260, top: 40, right: 1200, bottom: 900, width: 940, height: 860 });
-  window.ctx = { modules: { i18n: false, claudeUxHideSidebarProjects: false }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
   window.eval(customJsSrc);
   try {
     const pinnedRow = doc.querySelector('[data-testid="conversation-row-sidebar"][data-cascade-id="c-pin-other"]');
@@ -677,7 +651,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
     if (action === 'host.folder.pick') { return { ok: true, folderPath: otherFolder, name: 'other-folder' }; }
     return { ok: true };
   };
-  window.ctx = { modules: { i18n: false, claudeUxProjects: true, claudeUxCustomizations: true, claudeUxHideSidebarProjects: false }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: false, claudeUxProjects: true, claudeUxCustomizations: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
   try {
     doc.getElementById('ag-claude-projects-nav-btn').click(); await delay(30);

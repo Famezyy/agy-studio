@@ -79,8 +79,13 @@ function getPrefsPaths({ stateDir, studioPrefsFile, daemonOptionsFile } = {}) {
 
 export function loadStudioPrefs(opts = {}) {
   const { studioPrefsFile } = getPrefsPaths(opts);
-  const prefs = sanitizeStudioPrefs(readJsonOrFallback(studioPrefsFile, null));
+  const raw = readJsonOrFallback(studioPrefsFile, null);
+  const prefs = sanitizeStudioPrefs(raw);
   if (!prefs.installEpoch) prefs.installEpoch = computeFreshInstallEpoch(path.dirname(studioPrefsFile));
+  if (raw?.sidebarProjectCapEnabled === true || raw?.uiModules?.claudeUxHideSidebarProjects === true) {
+    // Keep the native sidebar active in memory even on a read-only profile.
+    try { writeJsonAtomic(studioPrefsFile, prefs); } catch {}
+  }
   if (!fs.existsSync(studioPrefsFile)) prefs.freshDiskDefault = true;
   return prefs;
 }

@@ -483,7 +483,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
     <div data-index="5" style="position: absolute; transform: translateY(113px);"><div data-testid="section-header">Conversations</div></div>
     <div data-index="6" style="position: absolute; transform: translateY(137px);"><div data-testid="conversation-row-sidebar">Regular chat</div></div> </div> </div>
     <div data-testid="project-header" data-project-label="Quotation">Quotation</div> </div> `;
-  const h = mount(html, { modules: { claudeUxHideSidebarProjects: true } }); const navigated = [];
+  const h = mount(html, { modules: { claudeUxRecentSection: true } }); const navigated = [];
   const storeState = {
     userStatus: {
       cascadeModelConfigData: {
@@ -548,21 +548,16 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
   assert.equal(projBtn.nextElementSibling, skillsLink, 'Projects nav sits directly before Skills & Customizations');
   assert.ok(projBtn.querySelector('svg path[d*="M5.25 2.75"]'), 'renders Claude stacked-box SVG icon');
   const sbList = h.find('[data-testid="conversation-list-sidebar"] > div');
-  assert.equal(sb.getAttribute('data-ag-sb-unified'), 'pinned', 'keeps Pinned slice visible with exact height');
-  assert.equal(sb.style.getPropertyValue('--ag-sb-pinned-height'), '73px', 'measures exact 73px Pinned height');
-  assert.equal(sbList.querySelector('[data-index="0"]').hasAttribute('data-ag-sb-hide-proj'), false, 'Pinned header stays visible');
-  assert.equal(sbList.querySelector('[data-index="1"]').hasAttribute('data-ag-sb-hide-proj'), false, 'Pinned row stays visible');
-  assert.equal(sbList.querySelector('[data-index="3"]').getAttribute('data-ag-sb-hide-proj'), '1', 'native sidebar Projects header hidden');
-  assert.equal(sbList.querySelector('[data-index="4"]').getAttribute('data-ag-sb-hide-proj'), '1', 'native sidebar Projects spacer hidden');
-  assert.equal(sbList.querySelector('[data-index="5"]').getAttribute('data-ag-sb-hide-proj'), '1', 'native standalone Conversations header hidden');
-  assert.equal(sbList.querySelector('[data-index="6"]').getAttribute('data-ag-sb-hide-proj'), '1', 'native standalone Conversations rows hidden');
-  const unifiedSec = h.byId('ag-claude-recent-section'); assert.ok(unifiedSec, 'unified Recents section mounted below Pinned');
-  assert.equal(unifiedSec.getAttribute('data-mode'), 'unified');
-  assert.equal(sb.nextElementSibling, unifiedSec, 'unified Recents sits directly after Pinned container');
-  const unifiedRows = [...unifiedSec.querySelectorAll('.ag-recent-row')];
-  assert.equal(unifiedRows.length, 2, 'unified Recents surfaces project conversations directly in sidebar');
-  assert.deepEqual(unifiedRows.map(r => r.getAttribute('data-ag-recent-id')), ['c-101', 'c-102'], 'sorted newest-first across projects');
-  assert.match(unifiedRows[0].getAttribute('title') || '', /Project: Quotation/, 'row tooltip exposes owning project name');
+  assert.equal(sbList.querySelectorAll('[data-index]').length, 7);
+  assert.equal(sbList.querySelector('[data-ag-sb-hide-proj], [data-ag-sb-shift-up]'), null);
+  assert.equal(sbList.style.height, '220px');
+  assert.equal(sbList.querySelector('[data-index="3"]').style.transform, 'translateY(73px)');
+  const recents = h.byId('ag-claude-recent-section');
+  assert.equal(recents.getAttribute('data-mode'), 'compact');
+  assert.equal(recents.nextElementSibling, sb);
+  const rows = [...recents.querySelectorAll('.ag-recent-row')];
+  assert.deepEqual(rows.map(r => r.getAttribute('data-ag-recent-id')), ['c-101', 'c-102'], 'sorted newest-first across projects');
+  assert.match(rows[0].getAttribute('title') || '', /Project: Quotation/, 'row tooltip exposes owning project name');
   projBtn.click(); await h.microtasks(); const view = h.byId('ag-claude-projects-view');
   assert.equal(view.getAttribute('data-open'), 'true'); const cards = [...view.querySelectorAll('.ag-proj-card')];
   assert.equal(cards.length, 3, 'renders the 2 local projects plus CLI Project'); assert.match(cards[0].textContent, /Quotation/);
@@ -627,7 +622,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> single-column de
   assert.equal(h.byId('ag-claude-projects-view'), null, 'projects view removed on dispose'); h.close();
 });
 
-test('unified sidebar Recents: mixes project & standalone chats without 8-item cap, supports pin/rename/archive/delete & direct project jump', async () => {
+test('compact Recents above native sidebar: shows four or eight project & standalone chats, supports pin/rename/archive/delete & direct project jump', async () => {
   const html = ` <div class="bg-sidebar"> <div class="flex flex-col gap-1.5"> <a data-testid="new-conversation-button" href="/">New chat</a>
     <button data-testid="automations-button" class="agy-button">Automations</button> <a href="/customizations" class="agy-button">Skills &amp; Customizations</a> </div>
     <div class="sb-grand flex-1 min-h-0 overflow-y-auto flex flex-col"> <div class="sb-parent w-full relative flex-1"> <div data-testid="conversation-list-sidebar">
@@ -635,7 +630,7 @@ test('unified sidebar Recents: mixes project & standalone chats without 8-item c
     <div data-index="0" style="position: absolute; transform: translateY(0px);"><div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div></div>
     <div data-index="1" style="position: absolute; transform: translateY(40px);"><div data-testid="section-header">Conversations</div></div>
     <div data-index="2" style="position: absolute; transform: translateY(64px);"><div data-testid="conversation-row-sidebar">Standalone 1</div></div> </div> </div> </div> </div> </div> `;
-  const h = mount(html, { modules: { claudeUxHideSidebarProjects: true } }); const nowSec = Math.floor(Date.now() / 1000);
+  const h = mount(html, { modules: { claudeUxRecentSection: true } }); const nowSec = Math.floor(Date.now() / 1000);
   const summaries = {};
   for (let i = 1; i <= 10; i++) {
     summaries[`c-${i}`] = {
@@ -653,12 +648,17 @@ test('unified sidebar Recents: mixes project & standalone chats without 8-item c
     }
   };
   h.window.__t.syncStepStream(); await settle(h);
-  assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty', 'collapses empty native wrapper when no Pinned chats exist');
-  const sec = h.byId('ag-claude-recent-section'); assert.ok(sec, 'unified Recents mounted');
-  assert.equal(sec.getAttribute('data-mode'), 'unified');
-  assert.equal(sbParent.nextElementSibling, sec, 'unified Recents sits right after native wrapper inside sbGrand');
+  const sec = h.byId('ag-claude-recent-section');
+  assert.equal(sec.getAttribute('data-mode'), 'compact');
+  assert.equal(sec.nextElementSibling, sbParent);
+  assert.equal(sb.querySelector('[data-testid="conversation-row-sidebar"]').textContent, 'Standalone 1');
+  assert.equal(sb.querySelector('[data-ag-sb-hide-proj]'), null);
+  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 4);
+  sec.querySelector('[data-ag-recent-more]').click();
+  assert.equal(sec.querySelectorAll('.ag-recent-row').length, 8);
+  sec.querySelector('[data-ag-recent-more]').click();
   const rows = [...sec.querySelectorAll('.ag-recent-row')];
-  assert.equal(rows.length, 10, 'renders all 10 mixed project + standalone chats without old 4/8 cap');
+  assert.equal(rows.length, 4);
   assert.equal(rows[0].getAttribute('data-ag-recent-id'), 'c-1');
   assert.match(rows[0].getAttribute('title') || '', /Project: 前端工程重构/, 'shows owning project name in tooltip');
   rows[0].querySelector('[data-ag-recent-pin="c-1"]').click(); await h.microtasks();

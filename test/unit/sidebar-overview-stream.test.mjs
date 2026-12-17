@@ -33,7 +33,7 @@ function setupDom(t, { window }) {
 function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
 test('computeSidebarProjectAllocation balances 4/8 budgets, protects priority chats & honors overrides', async () => {
-  const { computeSidebarProjectAllocation } = await import('../../desktop/modules/sidebar-projects.mjs');
+  const { computeSidebarProjectAllocation } = await import('../../desktop/modules/sidebar-project-allocation.mjs');
   const project = (id, chats, collapsed = false, expandedOverride = false) => ({ id, chats, collapsed, expandedOverride });
   const mkChats = (prefix, count, overrides = {}) => Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i + 1}`, title: `${prefix} Chat ${i + 1}`, updatedAt: 1000 - i * 10, status: overrides[i] || null }));
   const asym = computeSidebarProjectAllocation([project('levi', mkChats('levi', 1)), project('cluster', mkChats('cluster', 1)), project('sscl', mkChats('sscl', 1)), project('maga', mkChats('maga', 25))], { maxPerProject: 4, maxTotal: 8 });
@@ -141,18 +141,41 @@ test('usage tier classification & logarithmic bar spread differentiate 366k / 36
   assert.match(totalEl.textContent, /1\.23B/); rt.dispose();
 });
 
-test('studio-prefs supports 3-mode stepStreamMode (compact default) & sidebar project cap prefs', async t => {
+test('startup migrates each retired sidebar switch on disk and retains companion preferences', async t => {
+  const { loadStudioPrefs } = await import('../../core/daemon/prefs-bundle.mjs');
+  const stateDir = makeTempDir('agy-native-sidebar-', t);
+  const file = path.join(stateDir, 'studio-prefs.json');
+  const companion = {
+    sidebarProjectMaxPerProject: 7, sidebarProjectMaxTotal: 15,
+    sidebarProjectSortMode: 'usage', sidebarProjectSortCooldownSec: 60,
+  };
+  for (const [cap, hide] of [[true, false], [false, true], [true, true]]) {
+    fs.writeFileSync(file, JSON.stringify({
+      ...companion, sidebarProjectCapEnabled: cap,
+      uiModules: { claudeUxHideSidebarProjects: hide, claudeUxRecentSection: true },
+    }));
+    const prefs = loadStudioPrefs({ stateDir });
+    checkFields(prefs, { ...companion, sidebarProjectCapEnabled: false });
+    checkFields(prefs.uiModules, { claudeUxHideSidebarProjects: false, claudeUxRecentSection: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), prefs);
+  }
+});
+
+test('studio-prefs supports 3-mode stepStreamMode (compact default) without sidebar cap controls', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
   const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
-  const { renderL2Stream, renderL2Workspace } = await import('../../desktop/modules/settings/views.mjs');
-  checkFields(DEFAULT_STUDIO_PREFS, { sidebarProjectCapEnabled: true, sidebarProjectMaxPerProject: 4, sidebarProjectMaxTotal: 8 });
+  const { renderL2Stream } = await import('../../desktop/modules/settings/views.mjs');
+  checkFields(DEFAULT_STUDIO_PREFS, { sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 4, sidebarProjectMaxTotal: 8 });
   assert.equal(DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold, false);
   assert.equal(sanitizeStudioPrefs({}).uiModules.claudeUxStepUnfold, false);
   assert.equal(sanitizeStudioPrefs({ uiModules: { claudeUxStepUnfold: true } }).uiModules.claudeUxStepUnfold, true);
-  const sanitized = sanitizeStudioPrefs({ sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 99 });
+  const sanitized = sanitizeStudioPrefs({ sidebarProjectCapEnabled: true, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 99 });
   checkFields(sanitized, { sidebarProjectCapEnabled: false, sidebarProjectMaxPerProject: 0, sidebarProjectMaxTotal: 40 });
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' }); setupDom(t, dom); let verbose = false;
-  let baseStepUnfold = undefined; const events = []; dom.window.addEventListener('agy:sidebar-cap-prefs-changed', () => events.push('cap'));
+  let baseStepUnfold;
+  const root = dom.window.document.documentElement;
+  const capAttrs = ['data-agy-sb-cap', 'data-agy-sb-cap-per', 'data-agy-sb-cap-total'];
+  for (const key of capAttrs) root.setAttribute(key, '1');
   dom.window.__agyStudio = {
     getState: () => ({ modules: baseStepUnfold === undefined ? {} : { claudeUxStepUnfold: baseStepUnfold } }), setModule: (k, v) => { if (k === 'claudeUxStepUnfold') baseStepUnfold = Boolean(v); return true; }, setCjkScale: () => '95'
   };
@@ -161,16 +184,14 @@ test('studio-prefs supports 3-mode stepStreamMode (compact default) & sidebar pr
   rootDiv.__reactFiber$root = dom.window.document.documentElement.__reactFiber$root; dom.window.document.body.appendChild(rootDiv);
   const prefsRt = createStudioPrefsRuntime({}); assert.equal(prefsRt.getStepStreamMode(), 'compact');
   baseStepUnfold = false; assert.equal(prefsRt.getStepStreamMode(), 'compact');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap'), '1');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-per'), '4');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '8'); await prefsRt.setStepStreamMode('inline');
+  for (const key of capAttrs) assert.equal(root.hasAttribute(key), false);
+  await prefsRt.setStepStreamMode('inline');
   assert.equal(prefsRt.getStepStreamMode(), 'inline'); assert.equal(baseStepUnfold, true); assert.equal(verbose, false);
   await prefsRt.setStepStreamMode('verbose'); assert.equal(prefsRt.getStepStreamMode(), 'verbose'); assert.equal(baseStepUnfold, true);
   assert.equal(verbose, true); await prefsRt.setStepStreamMode('compact'); assert.equal(prefsRt.getStepStreamMode(), 'compact');
   assert.equal(baseStepUnfold, false); assert.equal(verbose, false);
   prefsRt.patch({ sidebarProjectMaxPerProject: 5, sidebarProjectMaxTotal: 10 }, { skipDaemon: true });
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-per'), '5');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '10'); assert.ok(events.includes('cap'));
+  for (const key of capAttrs) assert.equal(root.hasAttribute(key), false);
   const compactDefaultEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
   assert.equal(compactDefaultEl.querySelector('[data-ms-seg-val="compact"]')?.getAttribute('aria-checked'), 'true');
   assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="inline"]')); assert.ok(compactDefaultEl.querySelector('[data-ms-seg-val="verbose"]'));
@@ -189,11 +210,8 @@ test('studio-prefs supports 3-mode stepStreamMode (compact default) & sidebar pr
   const verbosePrev = verboseEl.querySelector('.agy-ms-stream-preview'); assert.equal(verbosePrev?.getAttribute('data-mode'), 'verbose');
   assert.equal(verbosePrev?.getAttribute('data-hide-thinking'), '0'); assert.ok(verboseEl.querySelector('.agy-ms-sp-detail-box'));
   assert.ok(verboseEl.querySelector('.agy-ms-sp-think')); prefsRt.patch({ hideThinkingProse: true }, { skipDaemon: true });
-  await prefsRt.setStepStreamMode('compact'); const wsHost = dom.window.document.createElement('div');
-  wsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
-  assert.ok(wsHost.querySelector('[data-ms-key="sidebarProjectCapEnabled"]'));
-  assert.ok(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxPerProject"]'));
-  assert.ok(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxTotal"]')); prefsRt.dispose();
+  await prefsRt.setStepStreamMode('compact');
+  prefsRt.dispose();
 });
 
 test('step-stream keeps prose open while compressing pure-tool worked-for blocks & tagging action cards', async t => {
@@ -338,7 +356,7 @@ test('step-stream unifies standalone l4 div[role="button"] command steps, summar
   assert.equal(doc.querySelector('[data-maga-step-trigger]'), null); assert.equal(doc.querySelector('[data-maga-step-static]'), null);
 });
 
-test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservation & rich project overview cards', async t => {
+test('built user/custom.js preserves native Pinned and Projects rows alongside rich project overview cards', async t => {
   const nowSec = Math.floor(Date.now() / 1000);
   const mkProjChats = (pid, count) => Array.from({ length: count }, (_, i) => [
     `${pid}-c-${i + 1}`,
@@ -369,17 +387,12 @@ test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservat
     }
     return { ok: true };
   };
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
-  await delay(30); const sbProjSec = doc.getElementById('ag-claude-sidebar-projects'); assert.ok(sbProjSec, '#ag-claude-sidebar-projects mounted');
-  const magaBlock = sbProjSec.querySelector('[data-proj-id="p-maga"]');
-  assert.equal(magaBlock.querySelectorAll('.ag-sbp-row').length, 4, 'caps MAGA at 4 rows');
-  assert.match(magaBlock.querySelector('[data-ag-sbp-more-proj]')?.textContent || '', /展开余下 6 条/);
-  assert.equal(sbProjSec.querySelectorAll('.ag-sbp-row').length, 6, '1 Alpha + 4 MAGA + 1 standalone');
-  magaBlock.querySelector('[data-ag-sbp-more-proj]').click(); await delay(110);
-  assert.equal(sbProjSec.querySelectorAll('[data-proj-id="p-maga"] .ag-sbp-row').length, 10);
-  assert.equal(doc.querySelector('.sb-parent').getAttribute('data-ag-sb-unified'), 'pinned');
-  assert.equal(doc.querySelector('[data-index="1"]').hasAttribute('data-ag-sb-hide-proj'), false);
-  assert.equal(doc.querySelector('[data-index="2"]').getAttribute('data-ag-sb-hide-proj'), '1'); doc.getElementById('ag-claude-projects-nav-btn').click();
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  assert.ok(doc.querySelector('[data-pinned="true"] a[href="/c/pin-1"]'));
+  assert.ok(doc.querySelector('[data-testid="sidebar-add-project-button"]'));
+  assert.equal(doc.querySelector('[data-ag-sb-hide-proj], #ag-claude-sidebar-projects, #ag-claude-recent-section'), null);
+  doc.getElementById('ag-claude-projects-nav-btn').click();
   await delay(30); const ovView = doc.getElementById('ag-claude-projects-view'); const alphaCard = ovView.querySelector('[data-ag-proj-id="p-alpha"]');
   const magaCard = ovView.querySelector('[data-ag-proj-id="p-maga"]'); assert.equal(alphaCard.getAttribute('data-status'), 'running');
   assert.ok(alphaCard.getAttribute('data-tone')); assert.equal(alphaCard.querySelector('.ag-proj-card-avatar')?.textContent.trim(), 'A');
@@ -392,49 +405,48 @@ test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservat
   assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
 });
 
-test('sidebar 4/8 cap breaks 0->1 pinned display:none deadlock and transitions 0->1->measured->0 cleanly', async t => {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const summaries = {
-    'p-maga-c-1': { annotations: { title: 'Target Chat', pinned: false }, lastModifiedTime: { seconds: nowSec - 10 }, trajectoryMetadata: { projectId: 'p-maga' }, status: 1 },
-    'p-maga-c-2': { annotations: { title: 'Sibling Chat', pinned: false }, lastModifiedTime: { seconds: nowSec - 60 }, trajectoryMetadata: { projectId: 'p-maga' }, status: 1 }
-  };
-  const dom = new JSDOM(`<!doctype html><html><body><div id="root"> <div class="bg-sidebar"> <button data-testid="automations-button">Automations</button> <a href="/customizations">Skills</a>
-    <div class="sb-grand flex-1 overflow-y-auto flex flex-col"> <div class="sb-parent w-full relative"> <div data-testid="conversation-list-sidebar"> <div class="w-full relative" style="height: 0px;">
-    <div data-index="0" style="position: absolute; transform: translateY(0px);"> <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
-    </div> </div> </div> </div> </div> </div> <div id="antigravity.agentSidePanelInputBox"><textarea></textarea></div> </div></body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
-  setupDom(t, dom); const { window } = dom; const doc = window.document; const listeners = [];
-  const storeState = {
-    sidebarProjects: { projects: [{ id: 'p-maga', name: 'MAGA', folderUris: ['file:///tmp/maga'], archived: false }] },
-    trajectorySummaries: { summaries, indexes: { pinned: [], sidebar: ['p-maga-c-1', 'p-maga-c-2'] } }
-  };
-  const listEl = doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild;
-  listEl.__reactFiber$sb = { memoizedProps: {
-    sidebarStore: { getState: () => storeState, subscribe: fn => { listeners.push(fn); return () => {}; }, dispatch: () => {} },
-    sidebarRouter: { state: { location: { pathname: '/' } }, navigate: () => {} }
+test('compact Recents restores native CUd rows and updates collapsed folder badges on expansion changes', async t => {
+  const dom = new JSDOM(`<!doctype html><body>
+    <section id="ag-claude-sidebar-projects"></section><div id="ag-sbp-sort-menu"></div>
+    <div id="wrap" data-ag-sb-unified="empty" style="--ag-sb-pinned-height: 0px">
+      <div data-testid="conversation-list-sidebar"><div data-sidebar-section-drop-id="p1">
+        <div class="group/header"><button data-testid="project-header" aria-expanded="false" title="Alpha">Alpha</button></div>
+        <div class="CUd" data-index="1" data-ag-sb-hide-proj="1" data-ag-sb-shift-up="1" style="transform: translateY(40px)">
+          <div data-testid="conversation-row-sidebar">Native chat</div>
+        </div>
+      </div></div>
+    </div></body>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
+  setupDom(t, dom);
+  const { window } = dom, doc = window.document;
+  const row = doc.querySelector('.CUd'), header = doc.querySelector('[data-testid="project-header"]');
+  const state = { trajectorySummaries: { summaries: { chat: { summary: 'Native chat', status: 2 } } } };
+  doc.querySelector('[data-sidebar-section-drop-id]').__reactFiber$sb = { memoizedProps: {
+    sidebarStore: { getState: () => state, subscribe: () => () => {} },
+    sidebarGroups: [{ id: 'p1', label: 'Alpha', conversationIds: ['chat'] }],
   } };
-  window.__agProjectCall = async () => ({ ok: true, contexts: {}, projectMtimes: {} });
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
-  await delay(30); const sbParent = doc.querySelector('.sb-parent'); const sbProjSec = doc.getElementById('ag-claude-sidebar-projects');
-  assert.ok(sbProjSec, '#ag-claude-sidebar-projects mounted');
-  assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty', 'starts empty when 0 pinned');
-  assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px'); assert.ok(sbProjSec.querySelector('[data-ag-sbp-id="p-maga-c-1"]'));
-  summaries['p-maga-c-1'].annotations.pinned = true; storeState.trajectorySummaries.indexes.pinned = ['p-maga-c-1'];
-  storeState.trajectorySummaries.indexes.sidebar = ['p-maga-c-2']; const projWrap = listEl.firstElementChild; projWrap.setAttribute('data-index', '3');
-  listeners.forEach(fn => fn()); await delay(120);
-  assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'pinned', 'unlocks empty wrapper in Cap mode when 0->1 pinned');
-  const bootH = Number.parseInt(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), 10);
-  assert.ok(bootH >= 72, `applies positive bootstrap height >= 72px (got ${bootH})`);
-  assert.equal(sbProjSec.querySelector('[data-ag-sbp-id="p-maga-c-1"]'), null, 'pinned chat excluded from sidebar projects list');
-  projWrap.setAttribute('style', 'position: absolute; transform: translateY(73px);'); await delay(30);
-  assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'pinned');
-  assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '73px', 'settles to measured translateY once unhidden');
-  summaries['p-maga-c-1'].annotations.pinned = false; storeState.trajectorySummaries.indexes.pinned = [];
-  storeState.trajectorySummaries.indexes.sidebar = ['p-maga-c-1', 'p-maga-c-2']; projWrap.setAttribute('data-index', '0');
-  projWrap.setAttribute('style', 'position: absolute; transform: translateY(0px);'); listeners.forEach(fn => fn()); await delay(120);
-  assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty', 'collapses cleanly back to empty when 1->0 unpinned');
-  assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
-  assert.ok(sbProjSec.querySelector('[data-ag-sbp-id="p-maga-c-1"]'), 'unpinned chat returns to sidebar projects list'); window.__agyStudio.dispose();
-  assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
+  window.ctx = { modules: { claudeUxRecentSection: true, claudeUxHideSidebarProjects: true } };
+  window.eval(customJsSrc);
+  const wrap = doc.getElementById('wrap');
+  assert.equal(wrap.style.getPropertyValue('--ag-sb-pinned-height'), '');
+  assert.equal(doc.querySelector('#ag-claude-sidebar-projects, #ag-sbp-sort-menu'), null);
+  assert.equal(doc.querySelector('[data-ag-sb-unified], [data-ag-sb-hide-proj], [data-ag-sb-shift-up]'), null);
+  const recent = doc.querySelector('#ag-claude-recent-section[data-mode="compact"]');
+  assert.equal(recent.nextElementSibling, wrap);
+  assert.equal(recent.querySelector('.ag-recent-title').textContent, 'Native chat');
+  const badge = () => header.parentElement.querySelector('.ag-claude-folder-badge[data-kind="running"]');
+  assert.ok(badge().querySelector('.ag-folder-orbit'));
+  header.setAttribute('aria-expanded', 'true');
+  assert.ok(await waitFor(() => !badge()));
+  assert.equal(header.title, 'Alpha');
+  header.setAttribute('aria-expanded', 'false');
+  assert.ok(await waitFor(() => Boolean(badge())));
+  assert.equal(doc.querySelector('.CUd'), row);
+  assert.equal(row.style.transform, 'translateY(40px)');
+  assert.equal(row.hasAttribute('data-ag-sb-hide-proj'), false);
+  window.__agyStudio.dispose();
+  assert.equal(badge(), null);
+  assert.equal(header.title, 'Alpha');
+  assert.ok(row.isConnected);
 });
 
 test('step-stream syncCustomDomFlags caches settled steps on 300-step threads and skips stream scans in composerOnly mode', async t => {
@@ -474,40 +486,31 @@ test('step-stream syncCustomDomFlags caches settled steps on 300-step threads an
   doc.querySelectorAll = origDocQsa; mod.dispose();
 });
 
-test('sidebar hide-native-projects stays empty across multi-round virtual-list collapse when pinned/coordinator count is 0', async t => {
-  const { createSidebarHideNativeProjects } = await import('../../desktop/modules/sidebar/hide-native-projects.mjs');
-  const dom = new JSDOM(`<!doctype html><html><body><div id="root"> <div class="sb-parent"> <div data-testid="conversation-list-sidebar"> <div class="vlist">
-    <div data-index="0" style="position: absolute; transform: translateY(0px);"> <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
-    </div> </div> </div> </div> <section id="ag-claude-sidebar-projects"></section> </div></body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true });
-  setupDom(t, dom); const doc = dom.window.document; const sbParent = doc.querySelector('.sb-parent');
-  const scrollBox = doc.querySelector('[data-testid="conversation-list-sidebar"]'); const vList = scrollBox.firstElementChild;
-  const storeState = { trajectorySummaries: { summaries: { c1: { annotations: { title: 'Chat 1', pinned: false } } }, indexes: { pinned: [], coordinator: [], sidebar: ['c1'] } } };
-  let scheduledRetryCount = 0; let useNullBindings = false;
-  const mod = createSidebarHideNativeProjects({
-    FEAT: { hideSidebarProjects: false }, L: (_zh, en) => en, state: { disposed: false }, frame: fn => fn(), later: () => { scheduledRetryCount += 1; return scheduledRetryCount; },
-    cancelLater: () => {}, syncAttrTargetSet: () => {}, sidebarProjects: { isCapActive: () => true, sync: () => {} }
-  }, {
-    findSidebarBindings: () => useNullBindings ? null : { store: { getState: () => storeState } }, getSidebarListHost: sb => ({ host: sb?.parentElement || null, container: doc.body }),
-    getActiveCascadeId: () => '', syncRecentSection: () => {}
+test('sidebar-recents-settings animates five running and three pending icons and respects motion off', async t => {
+  const { renderRunningGlyphEl } = await import('../../desktop/modules/sidebar-status.mjs');
+  const { iconPendingGlyph } = await import('../../desktop/core/dom.mjs');
+  const css = fs.readFileSync(path.join(REPO, 'studio/styles/sidebar-recents-settings.css'), 'utf8');
+  const { window } = new JSDOM(`<!doctype html><style>${css}</style><body></body>`);
+  t.after(() => window.close());
+  const doc = window.document;
+  const icons = [
+    [renderRunningGlyphEl, 'orbit', '', 'agOrbitSpin'],
+    [renderRunningGlyphEl, 'subagent', '.ag-run-bot-body', 'agRunBotFloat'],
+    [renderRunningGlyphEl, 'command', '.ag-run-term-cursor', 'agRunTermCursor'],
+    [renderRunningGlyphEl, 'timer', '.ag-run-clock-min', 'agRunClockSweep'],
+    [renderRunningGlyphEl, 'bg-wait', '', 'agRunBgCore'],
+    [iconPendingGlyph, 'terminal', '.ag-pend-term-cursor', 'agPendTermCursor'],
+    [iconPendingGlyph, 'lock', '.ag-pend-lock-shackle', 'agPendLockShackle'],
+    [iconPendingGlyph, 'bell', '.ag-pend-bell-body', 'agPendBellRing'],
+  ];
+  const animated = icons.map(([render, kind, selector, name]) => {
+    const icon = doc.body.appendChild(render(kind, doc));
+    const node = selector ? icon.querySelector(selector) : icon;
+    assert.equal(window.getComputedStyle(node).animationName, name, kind);
+    return node;
   });
-  mod.syncSidebarHideNativeProjects(); assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
-  assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
-  vList.innerHTML = '<div data-index="10" style="position: sticky; top: 0px;"><div data-testid="section-header" data-title="对话"><span>对话</span></div></div>';
-  for (let round = 0; round < 5; round += 1) {
-    mod.syncSidebarHideNativeProjects(); assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty', `round ${round} must remain empty`);
-    assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
-    assert.equal(scheduledRetryCount, 0, 'must not schedule bootstrap measure retry when empty');
-  }
-  assert.equal(vList.querySelector('[data-index="10"]').getAttribute('data-ag-sb-hide-proj'), '1');
-  vList.querySelector('[data-index="10"]').setAttribute('style', 'position: sticky; top: 0px; transform: translateY(360px);');
-  mod.syncSidebarHideNativeProjects(); assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
-  assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px'); assert.equal(scheduledRetryCount, 0);
-  vList.querySelector('[data-index="10"]').setAttribute('style', 'position: sticky; top: 0px;'); useNullBindings = true;
-  for (let round = 0; round < 3; round += 1) {
-    mod.syncSidebarHideNativeProjects(); assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
-    assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px'); assert.equal(scheduledRetryCount, 0);
-  }
-  mod.dispose();
+  doc.documentElement.setAttribute('data-agy-motion', 'off');
+  for (const node of animated) assert.equal(window.getComputedStyle(node).animationName, 'none');
 });
 
 function encodeToolMetadata(toolName, argsObj) {
@@ -565,7 +568,7 @@ test('daemon bg-task-status classifies schedule, redacted command, subagent, pri
 });
 
 test('resolveSidebarProjectOrder prevents jumping during cooldown & supports fixed/name/usage/manual refresh', async () => {
-  const { resolveSidebarProjectOrder } = await import('../../desktop/modules/sidebar-projects.mjs');
+  const { resolveSidebarProjectOrder } = await import('../../desktop/modules/sidebar-project-allocation.mjs');
   const mkProjs = times => [
     { id: 'p-a', name: 'Alpha', origIdx: 0, chats: [{ id: 'c-a', updatedAt: times.a }] }, { id: 'p-b', name: 'Beta', origIdx: 1, chats: [{ id: 'c-b', updatedAt: times.b }] },
     { id: 'p-c', name: 'Gamma', origIdx: 2, chats: [{ id: 'c-c', updatedAt: times.c }] }
@@ -594,31 +597,23 @@ test('resolveSidebarProjectOrder prevents jumping during cooldown & supports fix
   assert.deepEqual(rUsage.orderedProjects.map(p => p.id), ['p-m', 'p-a', 'p-z']);
 });
 
-test('prefs-schema, studio-prefs & settings view handle sidebarProjectSortMode and cooldown', async t => {
+test('companion sort mode and cooldown survive sanitization without desktop sorting controls', async t => {
   const { DEFAULT_STUDIO_PREFS, sanitizeSidebarSortCooldownSec, sanitizeStudioPrefs } = await import('../../studio/shared/prefs-schema.mjs');
   const { createStudioPrefsRuntime } = await import('../../desktop/modules/studio-prefs.mjs');
-  const { renderL2Workspace } = await import('../../desktop/modules/settings/views.mjs'); assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortMode, 'recent');
+  assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortMode, 'recent');
   assert.equal(DEFAULT_STUDIO_PREFS.sidebarProjectSortCooldownSec, 300); assert.equal(sanitizeSidebarSortCooldownSec(0, 300), 0);
   assert.equal(sanitizeSidebarSortCooldownSec(60, 300), 60); assert.equal(sanitizeSidebarSortCooldownSec(999, 300), 300);
   const s1 = sanitizeStudioPrefs({ sidebarProjectSortMode: 'usage', sidebarProjectSortCooldownSec: 0 }); assert.equal(s1.sidebarProjectSortMode, 'usage');
   assert.equal(s1.sidebarProjectSortCooldownSec, 0);
   const sBad = sanitizeStudioPrefs({ sidebarProjectSortMode: 'invalid', sidebarProjectSortCooldownSec: 42 });
   assert.equal(sBad.sidebarProjectSortMode, 'recent'); assert.equal(sBad.sidebarProjectSortCooldownSec, 300);
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' }); setupDom(t, dom); const events = [];
-  dom.window.addEventListener('agy:sidebar-cap-prefs-changed', () => events.push('changed')); const prefsRt = createStudioPrefsRuntime({});
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'recent');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '300');
-  const recentWsHost = dom.window.document.createElement('div');
-  recentWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
-  assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
-  assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'));
+  const dom = new JSDOM('<!doctype html><html data-agy-sb-sort="name" data-agy-sb-sort-cd="60"></html>', { url: 'http://127.0.0.1/' });
+  setupDom(t, dom);
+  const prefsRt = createStudioPrefsRuntime({ initialPrefs: s1 });
   prefsRt.patch({ sidebarProjectSortMode: 'fixed', sidebarProjectSortCooldownSec: 60 }, { skipDaemon: true });
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'fixed');
-  assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '60'); assert.ok(events.includes('changed'));
-  const fixedWsHost = dom.window.document.createElement('div');
-  fixedWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
-  assert.ok(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
-  assert.equal(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'), null); prefsRt.dispose();
+  checkFields(prefsRt.get(), { sidebarProjectSortMode: 'fixed', sidebarProjectSortCooldownSec: 60 });
+  assert.equal(dom.window.document.querySelector('[data-agy-sb-sort], [data-agy-sb-sort-cd]'), null);
+  prefsRt.dispose();
 });
 
 test('sidebar-status classifies all 5 running subkinds & client RPC only queries notFullyIdle candidates', async () => {
@@ -652,7 +647,7 @@ test('sidebar-status classifies all 5 running subkinds & client RPC only queries
   assert.equal(updatedCount, 1); assert.equal(client.getCachedState('bg-1')?.kind, 'timer'); client.dispose();
 });
 
-test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state running icons across views', async t => {
+test('compact Recents keeps five running icons, worktree tooltips, row actions and Projects status in sync', async t => {
   const nowSec = Math.floor(Date.now() / 1000); const cidOrbit = '11111111-1111-1111-1111-111111111111';
   const cidSub = '22222222-2222-2222-2222-222222222222'; const cidCmd = '33333333-3333-3333-3333-333333333333';
   const cidTimer = '44444444-4444-4444-4444-444444444444'; const cidBgWait = '55555555-5555-5555-5555-555555555555';
@@ -714,22 +709,24 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
   };
   const copiedTexts = [];
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { copiedTexts.push(String(text)); } }, configurable: true });
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxProjects: true }, onCleanup: () => {} }; window.eval(customJsSrc);
-  await waitFor(() => Boolean(doc.getElementById('ag-claude-sidebar-projects')?.querySelector(`[data-ag-sbp-id="${cidCmd}"] .ag-run-ico-command svg`)));
-  const sbSec = doc.getElementById('ag-claude-sidebar-projects'); assert.ok(sbSec); assert.ok(rpcActions.includes('conversation.backgroundTasks.get'));
-  const getProjOrder = () => Array.from(sbSec.querySelectorAll('.ag-sbp-proj-block')).map(el => el.getAttribute('data-proj-id'));
-  assert.deepEqual(getProjOrder(), ['p-zulu', 'p-alpha', 'p-beta', 'p-gamma']);
-  assert.ok(sbSec.querySelector(`[data-ag-sbp-id="${cidOrbit}"] .ag-folder-orbit`));
-  assert.ok(sbSec.querySelector(`[data-ag-sbp-id="${cidSub}"] .ag-run-ico-subagent svg`));
-  assert.ok(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"] .ag-run-ico-command svg`));
-  assert.ok(sbSec.querySelector(`[data-ag-sbp-id="${cidTimer}"] .ag-run-ico-timer svg`));
-  assert.ok(sbSec.querySelector(`[data-ag-sbp-id="${cidBgWait}"] .ag-run-bg-dot`));
-  assert.match(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`).getAttribute('title'), /后台命令运行中 · npm test/);
-  assert.match(sbSec.querySelector(`[data-ag-sbp-id="${cidTimer}"]`).getAttribute('title'), /等待定时器 \/ Cron · Cron: 0 \* \* \* \*/);
-  await waitFor(() => /Worktree:\s*feat\/cmd-wt/.test(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`)?.getAttribute('title') || ''));
-  assert.equal(sbSec.querySelector('.ag-sbp-branch'), null, 'sidebar rows omit distracting inline worktree branch badges');
-  assert.match(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`).getAttribute('title'), /Worktree:\s*feat\/cmd-wt/);
-  const cmdMenuBtn = sbSec.querySelector(`[data-ag-sbp-menu="${cidCmd}"]`); assert.ok(cmdMenuBtn); cmdMenuBtn.click();
+  window.ctx = { modules: { i18n: true, claudeUxRecentSection: true, claudeUxProjects: true }, onCleanup: () => {} };
+  window.eval(customJsSrc);
+  const sbSec = doc.querySelector('#ag-claude-recent-section[data-mode="compact"]');
+  assert.ok(sbSec);
+  sbSec.querySelector('[data-ag-recent-more]').click();
+  assert.ok(await waitFor(() => Boolean(sbSec.querySelector('.ag-run-ico-command svg'))));
+  assert.ok(rpcActions.includes('conversation.backgroundTasks.get'));
+  assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidOrbit}"] .ag-folder-orbit`));
+  assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidSub}"] .ag-run-ico-subagent svg`));
+  assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidCmd}"] .ag-run-ico-command svg`));
+  assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"] .ag-run-ico-timer svg`));
+  assert.ok(sbSec.querySelector(`[data-ag-recent-id="${cidBgWait}"] .ag-run-bg-dot`));
+  assert.match(sbSec.querySelector(`[data-ag-recent-id="${cidCmd}"]`).getAttribute('title'), /后台命令运行中 · npm test/);
+  assert.match(sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"]`).getAttribute('title'), /等待定时器 \/ Cron · Cron: 0 \* \* \* \*/);
+  await waitFor(() => /Worktree:\s*feat\/cmd-wt/.test(sbSec.querySelector(`[data-ag-recent-id="${cidCmd}"]`)?.getAttribute('title') || ''));
+  assert.equal(sbSec.querySelector('.ag-recent-branch'), null, 'sidebar rows omit distracting inline worktree branch badges');
+  assert.match(sbSec.querySelector(`[data-ag-recent-id="${cidCmd}"]`).getAttribute('title'), /Worktree:\s*feat\/cmd-wt/);
+  const cmdMenuBtn = sbSec.querySelector(`[data-ag-recent-menu="${cidCmd}"]`); assert.ok(cmdMenuBtn); cmdMenuBtn.click();
   const rowMenu = doc.getElementById('ag-recent-row-menu'); assert.ok(rowMenu, 'clicking ⋯ opens #ag-recent-row-menu');
   assert.equal(rowMenu.getAttribute('data-maga-own'), '1'); const copyIdBtn = rowMenu.querySelector('[data-ag-rm-act="copy-id"]');
   assert.ok(copyIdBtn, 'row menu includes Copy Conversation ID item'); assert.equal(copyIdBtn.disabled, false);
@@ -744,28 +741,16 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
   assert.equal(doc.getElementById('ag-recent-row-menu'), null, 'window resize closes row menu via bound onRecentMenuResize'); cmdMenuBtn.click();
   assert.ok(doc.getElementById('ag-recent-row-menu'), 'clicking ⋯ opens row menu before toggle close check'); cmdMenuBtn.click();
   assert.equal(doc.getElementById('ag-recent-row-menu'), null, 'clicking ⋯ again closes row menu');
-  const timerRow = sbSec.querySelector(`[data-ag-sbp-id="${cidTimer}"]`);
+  const timerRow = sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"]`);
   timerRow.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }));
   const ctxMenu = doc.getElementById('ag-recent-row-menu'); assert.ok(ctxMenu, 'right-click opens #ag-recent-row-menu');
   for (const fn of listeners) fn();
   await delay(120); assert.ok(ctxMenu.isConnected, 'context menu stays open across sidebar syncs');
   ctxMenu.querySelector('[data-ag-rm-act="rename"]').click(); assert.equal(doc.getElementById('ag-recent-row-menu'), null);
-  const renameInput = sbSec.querySelector(`[data-ag-sbp-rename-input="${cidTimer}"]`);
-  assert.ok(renameInput, 'clicking Rename renders inline input inside #ag-claude-sidebar-projects'); renameInput.value = 'Timer Renamed';
+  const renameInput = sbSec.querySelector(`[data-ag-recent-rename-input="${cidTimer}"]`);
+  assert.ok(renameInput, 'clicking Rename renders inline input inside compact Recents'); renameInput.value = 'Timer Renamed';
   renameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  await waitFor(() => updatedTitles.some(u => u.id === cidTimer && u.patch?.title === 'Timer Renamed') && sbSec.querySelector(`[data-ag-sbp-id="${cidTimer}"] .ag-sbp-title`)?.textContent === 'Timer Renamed');
-  storeState.trajectorySummaries.summaries[cidTimer].lastModifiedTime = { seconds: nowSec };
-  for (const fn of listeners) fn();
-  await waitFor(() => sbSec.querySelector('[data-ag-sbp-sort-refresh]')?.getAttribute('data-stale') === '1');
-  assert.deepEqual(getProjOrder(), ['p-zulu', 'p-alpha', 'p-beta', 'p-gamma'], 'project order stays locked inside cooldown');
-  const refreshBtn = sbSec.querySelector('[data-ag-sbp-sort-refresh]');
-  assert.equal(refreshBtn.getAttribute('data-stale'), '1', 'refresh icon indicates pending drift'); refreshBtn.click();
-  await waitFor(() => getProjOrder()[0] === 'p-gamma'); assert.deepEqual(getProjOrder(), ['p-gamma', 'p-zulu', 'p-alpha', 'p-beta']);
-  sbSec.querySelector('[data-ag-sbp-sort-toggle]').click(); const sortMenu = doc.getElementById('ag-sbp-sort-menu'); assert.ok(sortMenu);
-  sortMenu.querySelector('[data-ag-sbp-sort-mode="name"]').click(); await waitFor(() => getProjOrder()[0] === 'p-alpha');
-  assert.deepEqual(getProjOrder(), ['p-alpha', 'p-beta', 'p-gamma', 'p-zulu']); sbSec.querySelector('[data-ag-sbp-sort-toggle]').click();
-  doc.getElementById('ag-sbp-sort-menu').querySelector('[data-ag-sbp-sort-mode="usage"]').click(); await waitFor(() => getProjOrder()[0] === 'p-beta');
-  assert.ok(rpcActions.includes('studio.usage.get')); assert.deepEqual(getProjOrder(), ['p-beta', 'p-zulu', 'p-alpha', 'p-gamma']);
+  assert.ok(await waitFor(() => updatedTitles.some(u => u.id === cidTimer && u.patch?.title === 'Timer Renamed') && sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"] .ag-recent-title`)?.textContent === 'Timer Renamed'));
   doc.getElementById('ag-claude-projects-nav-btn').click();
   await waitFor(() => Boolean(doc.getElementById('ag-claude-projects-view')?.querySelector('[data-ag-proj-id="p-alpha"]')));
   const ov = doc.getElementById('ag-claude-projects-view'); const alphaCard = ov.querySelector('[data-ag-proj-id="p-alpha"]');
@@ -777,83 +762,11 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
   await waitFor(() => Boolean(ov.querySelector('.ag-pd-chat-status[data-subkind="timer"] .ag-run-ico-timer svg')));
   assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="timer"] .ag-run-ico-timer svg'));
   assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="bg-wait"] .ag-run-bg-dot'));
-  const rowOrbitBefore = sbSec.querySelector(`[data-ag-sbp-id="${cidOrbit}"]`); const rowCmdBefore = sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`);
-  assert.ok(rowOrbitBefore && rowCmdBefore); window.history.pushState({}, '', `/c/${cidOrbit}`); window.dispatchEvent(new window.PopStateEvent('popstate'));
-  await waitFor(() => rowOrbitBefore.getAttribute('data-active') === 'true');
-  assert.equal(sbSec.querySelector(`[data-ag-sbp-id="${cidOrbit}"]`), rowOrbitBefore, 'sidebar project row node is preserved in-place across activeId switch');
-  assert.equal(rowCmdBefore.getAttribute('data-active'), 'false'); window.history.pushState({}, '', `/c/${cidCmd}`);
-  window.dispatchEvent(new window.PopStateEvent('popstate')); await waitFor(() => rowCmdBefore.getAttribute('data-active') === 'true');
-  assert.equal(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`), rowCmdBefore, 'switching activeId back keeps exact row node without SVG animation restart');
-  assert.equal(rowOrbitBefore.getAttribute('data-active'), 'false'); window.__agyStudio.dispose();
-  assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null); assert.equal(doc.getElementById('ag-sbp-sort-menu'), null);
+  window.__agyStudio.dispose();
+  assert.equal(doc.getElementById('ag-claude-recent-section'), null);
 });
 
-test('built user/custom.js resets expanded projects to compact on collapse, weights active/unread projects, and updates collapsed badges live', async t => {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const mkSummary = (projectId, title, ageSec, extra = {}) => ({
-    annotations: { title, lastUserViewTime: { seconds: extra.unread ? nowSec - ageSec - 300 : nowSec }, ...(extra.unread ? { markedAsUnread: true } : {}) },
-    lastModifiedTime: { seconds: nowSec - ageSec }, trajectoryMetadata: { projectId }, status: extra.status ?? 1, hasRunningSubagents: Boolean(extra.subagent)
-  });
-  const summaries = {
-    'hot-1': mkSummary('p-hot', 'Hot Subagent Chat', 60, { subagent: true }), 'hot-2': mkSummary('p-hot', 'Hot Unread Chat', 120, { unread: true }), 'hot-3': mkSummary('p-hot', 'Hot Recent 3', 600),
-    'hot-4': mkSummary('p-hot', 'Hot Recent 4', 1200), 'hot-5': mkSummary('p-hot', 'Hot Recent 5', 1800), 'hot-6': mkSummary('p-hot', 'Hot Recent 6', 2400),
-    'hot-7': mkSummary('p-hot', 'Hot Older 7', 72 * 3600), 'mid-1': mkSummary('p-mid', 'Mid Chat 1', 30 * 3600), 'mid-2': mkSummary('p-mid', 'Mid Chat 2', 32 * 3600),
-    'mid-3': mkSummary('p-mid', 'Mid Chat 3', 34 * 3600), 'mid-4': mkSummary('p-mid', 'Mid Chat 4', 36 * 3600), 'c1-1': mkSummary('p-cold1', 'Cold1 Chat 1', 72 * 3600),
-    'c1-2': mkSummary('p-cold1', 'Cold1 Chat 2', 80 * 3600), 'c2-1': mkSummary('p-cold2', 'Cold2 Chat 1', 96 * 3600), 'c3-1': mkSummary('p-cold3', 'Cold3 Chat 1', 120 * 3600),
-    'c4-1': mkSummary('p-cold4', 'Cold4 Chat 1', 160 * 3600), 'c5-1': mkSummary('p-cold5', 'Cold5 Chat 1', 240 * 3600), 'c5-2': mkSummary('p-cold5', 'Cold5 Chat 2', 260 * 3600)
-  };
-  const dom = new JSDOM(`<!doctype html><html data-agy-sb-cap="1" data-agy-sb-cap-per="5" data-agy-sb-cap-total="10"><body><div id="root"> <div class="bg-sidebar"> <div class="sb-grand flex-1 overflow-y-auto flex flex-col">
-    <div class="sb-parent w-full relative"> <div data-testid="conversation-list-sidebar"> <div class="w-full relative" style="height: 300px;">
-    <div data-index="0" style="position: absolute; transform: translateY(0px);"> <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
-    </div> </div> </div> </div> </div> </div> <div id="antigravity.agentSidePanelInputBox"><textarea></textarea></div> </div></body></html>`, { url: 'http://127.0.0.1/', pretendToBeVisual: true, runScripts: 'outside-only' });
-  setupDom(t, dom); const { window } = dom; const doc = window.document; const listeners = new Set();
-  const storeState = {
-    sidebarProjects: {
-      projects: [
-        { id: 'p-hot', name: 'HotProj', folderUris: ['file:///tmp/hot'], archived: false }, { id: 'p-mid', name: 'MidProj', folderUris: ['file:///tmp/mid'], archived: false },
-        { id: 'p-cold1', name: 'Cold1', folderUris: ['file:///tmp/c1'], archived: false }, { id: 'p-cold2', name: 'Cold2', folderUris: ['file:///tmp/c2'], archived: false },
-        { id: 'p-cold3', name: 'Cold3', folderUris: ['file:///tmp/c3'], archived: false }, { id: 'p-cold4', name: 'Cold4', folderUris: ['file:///tmp/c4'], archived: false },
-        { id: 'p-cold5', name: 'Cold5', folderUris: ['file:///tmp/c5'], archived: false }
-      ]
-    },
-    trajectorySummaries: { summaries, indexes: { sidebar: Object.keys(summaries) } }
-  };
-  const store = { getState: () => storeState, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); }, dispatch: () => {} };
-  doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$sb = { memoizedProps: { sidebarStore: store, sidebarRouter: { state: { location: { pathname: '/' } }, navigate: () => {} }, sidebarActions: {} } };
-  window.ctx = {
-    studioPrefs: { sidebarProjectMaxPerProject: 5, sidebarProjectMaxTotal: 10 }, modules: { i18n: true, claudeUxHideSidebarProjects: false, claudeUxFolderStatus: true, claudeUxProjects: true },
-    onCleanup: () => {}
-  };
-  window.eval(customJsSrc); await waitFor(() => Boolean(doc.querySelector('#ag-claude-sidebar-projects [data-proj-id="p-hot"]')));
-  const sbSec = doc.getElementById('ag-claude-sidebar-projects');
-  const rowCountOf = pid => sbSec.querySelectorAll(`[data-proj-id="${pid}"] .ag-sbp-row`).length;
-  assert.equal(rowCountOf('p-hot'), 5, 'active project gets full per-project cap (5) under 5/10'); assert.equal(rowCountOf('p-mid'), 1);
-  assert.equal(rowCountOf('p-cold5'), 0); const cold5More = sbSec.querySelector('[data-proj-id="p-cold5"] [data-ag-sbp-more-proj="p-cold5"]');
-  assert.ok(cold5More); assert.match(cold5More.textContent, /展开全部 2 条/);
-  assert.equal(sbSec.querySelector('[data-ag-sbp-id="hot-2"]')?.getAttribute('data-status'), 'unread');
-  sbSec.querySelector('[data-ag-sbp-more-proj="p-mid"]').click(); await waitFor(() => rowCountOf('p-mid') === 4);
-  assert.ok(sbSec.querySelector('[data-ag-sbp-less-proj="p-mid"]'), 'Show less button renders even when chats.length <= maxPerProject');
-  assert.equal(sbSec.querySelector('.ag-sbp-budget-pill')?.getAttribute('data-expanded-override'), '1');
-  sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click();
-  await waitFor(() => rowCountOf('p-mid') === 0 && sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-hdr-wrap')?.getAttribute('data-collapsed') === 'true');
-  sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click(); await waitFor(() => rowCountOf('p-mid') === 1);
-  assert.equal(sbSec.querySelector('[data-ag-sbp-less-proj="p-mid"]'), null); assert.ok(sbSec.querySelector('[data-ag-sbp-more-proj="p-mid"]'));
-  sbSec.querySelector('[data-ag-sbp-more-proj="p-hot"]').click(); await waitFor(() => rowCountOf('p-hot') === 7);
-  sbSec.querySelector('[data-ag-sbp-sec-toggle="projects"]').click();
-  await waitFor(() => sbSec.querySelector('[data-section="projects"]')?.getAttribute('data-collapsed') === '1');
-  sbSec.querySelector('[data-ag-sbp-sec-toggle="projects"]').click(); await waitFor(() => rowCountOf('p-hot') === 5);
-  assert.ok(sbSec.querySelector('[data-ag-sbp-more-proj="p-hot"]')); sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').click();
-  await waitFor(() => sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-hdr-wrap')?.getAttribute('data-collapsed') === 'true');
-  assert.equal(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges'), null);
-  storeState.trajectorySummaries.summaries['mid-1'].hasRunningSubagents = true;
-  storeState.trajectorySummaries.summaries['mid-2'].annotations.markedAsUnread = true;
-  for (const fn of listeners) fn();
-  await waitFor(() => Boolean(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges .ag-run-ico-subagent')));
-  assert.ok(sbSec.querySelector('[data-proj-id="p-mid"] .ag-sbp-proj-badges [data-kind="unread"]'));
-  assert.match(sbSec.querySelector('[data-ag-sbp-proj-toggle="p-mid"]').getAttribute('title'), /1 条未读/); window.__agyStudio.dispose();
-});
-
-test('Unified Recents sidebar updates data-active in-place across conversation switches without innerHTML rebuild', async t => {
+test('Compact Recents sidebar updates data-active in-place across conversation switches without innerHTML rebuild', async t => {
   const nowSec = Math.floor(Date.now() / 1000); const c1 = '33333333-3333-4333-8333-333333333333'; const c2 = '44444444-4444-4444-8444-444444444444';
   const dom = new JSDOM(`<!DOCTYPE html><html><body> <div data-testid="conversation-list-sidebar"><div id="sb-inner"><div id="anchor"></div></div></div> </body></html>`, { url: `https://127.0.0.1/c/${c1}`, pretendToBeVisual: true, runScripts: 'outside-only' });
   setupDom(t, dom); const { window } = dom; const doc = window.document;
@@ -869,7 +782,7 @@ test('Unified Recents sidebar updates data-active in-place across conversation s
   };
   const store = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
   doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$rec = { memoizedProps: { sidebarStore: store, sidebarRouter: { state: { location: { pathname: `/c/${c1}` } }, navigate: () => {} }, sidebarActions: {} } };
-  window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true, claudeUxRecentSection: true }, onCleanup: () => {} }; window.eval(customJsSrc);
+  window.ctx = { modules: { i18n: true, claudeUxRecentSection: true }, onCleanup: () => {} }; window.eval(customJsSrc);
   await waitFor(() => Boolean(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`)), 1200);
   const row1 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`);
   const row2 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`); assert.equal(row1.getAttribute('data-active'), 'true');

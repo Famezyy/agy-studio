@@ -70,8 +70,8 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="conversation-list-sidebar"], .bg-sidebar',
-    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/sidebar-recents.mjs', 'desktop/modules/sidebar/hide-native-projects.mjs'],
-    fallbackBehavior: 'Projects overlay & Unified Recents fall back to stock Antigravity sidebar.',
+    modulePaths: ['desktop/modules/projects/chrome-geometry.mjs', 'desktop/modules/sidebar-recents.mjs'],
+    fallbackBehavior: 'Projects overlay and compact Recents fall back to the native Antigravity sidebar.',
   },
   {
     id: 'dom.overview_panel_controls',

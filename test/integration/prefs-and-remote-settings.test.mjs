@@ -269,18 +269,29 @@ test('only studio-prefs.json supplies preferences and only daemon options gate i
 test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and Remote readers', (t) => {
   const paths = prefsPaths(t), userDir = path.join(paths.dir, 'user'); fs.mkdirSync(userDir);
   fs.writeFileSync(path.join(userDir, 'config.json'), JSON.stringify({ modules: { claudeUxProjects: false } }));
-  const studio = saveStudioPrefs({ motionLevel: 'off' }, paths); assert.equal(studio.ok, true);
+  const studio = saveStudioPrefs({ motionLevel: 'off', sidebarProjectCapEnabled: true }, paths); assert.equal(studio.ok, true);
+  assert.equal(studio.prefs.sidebarProjectCapEnabled, false);
   const first = saveUiPrefs({
     modules: { claudeUxHideSidebarProjects: true, claudeUxCodeFold: false, invalid: false }, cjkFontScale: '100', uiState: { recentCollapsed: true },
   }, paths);
+  assert.equal(first.modules.claudeUxHideSidebarProjects, false);
   const next = saveUiPrefs({ modules: { i18n: true }, uiState: { unifiedRecentCollapsed: false } }, paths); assert.equal(next.ok, true);
   assert.ok(next.updatedAt > first.updatedAt);
   assert.deepEqual([next.modules.claudeUxCodeFold, next.modules.i18n, next.modules.claudeUxProjects], [false, true, true]);
   assert.deepEqual([Object.hasOwn(next.modules, 'invalid'), next.cjkFontScale], [false, '100']);
-  assert.deepEqual([next.uiState, fs.existsSync(paths.uiPrefsFile)], [{ recentCollapsed: true, unifiedRecentCollapsed: false }, false]);
+  assert.deepEqual(next.uiState, { recentCollapsed: true }, 'retain compact Recents state and discard the retired unified flag');
+  assert.equal(fs.existsSync(paths.uiPrefsFile), false);
   const persisted = JSON.parse(fs.readFileSync(paths.studioPrefsFile, 'utf8')); assert.deepEqual([persisted.schemaVersion, persisted.motionLevel], [3, 'off']);
   assert.equal(persisted.updatedAt, studio.prefs.updatedAt);
-  assert.deepEqual([persisted.uiModules, readRemoteStudioPrefs({ stateDir: paths.dir }).desktopSidebarListStyle], [next.modules, 'flat']);
+  assert.deepEqual(persisted.uiModules, next.modules);
+  assert.equal(persisted.sidebarProjectCapEnabled, false);
+  const remote = readRemoteStudioPrefs({ stateDir: paths.dir });
+  assert.deepEqual([remote.desktopSidebarListStyle, remote.sidebarProjectCapEnabled], ['project', false]);
+
+  // Simulate a pre-upgrade profile at daemon startup, before any preference save.
+  fs.writeFileSync(paths.studioPrefsFile, JSON.stringify({
+    ...persisted, sidebarProjectCapEnabled: true, uiModules: { ...persisted.uiModules, claudeUxHideSidebarProjects: true },
+  }));
   const bundleUrl = new URL('../../core/daemon/prefs-bundle.mjs', import.meta.url).href;
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { getActiveConfig, getCachedBootPayload, rebuildBundleIfNeeded } from ${JSON.stringify(bundleUrl)};
@@ -288,9 +299,11 @@ test('saveUiPrefs merges into v3 preferences and serves the existing Desktop and
     console.log(JSON.stringify([getActiveConfig(), getCachedBootPayload().config]));
   `], { env: { ...process.env, ANTI_CLAUDE_STATE_DIR: paths.dir, ANTI_CLAUDE_USER_DIR: path.join(paths.dir, 'user') }, encoding: 'utf8' });
   for (const config of JSON.parse(output)) {
-    assert.deepEqual([config.modules.claudeUxProjects, config.modules.claudeUxCodeFold, config.modules.claudeUxHideSidebarProjects], [true, false, true]);
+    assert.deepEqual([config.modules.claudeUxProjects, config.modules.claudeUxCodeFold, config.modules.claudeUxHideSidebarProjects], [true, false, false]);
     assert.deepEqual([config.cjkFontScale, config.uiState], ['100', next.uiState]);
-  } });
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(paths.studioPrefsFile, 'utf8')), persisted);
+});
 
 test('Remote reads sanitized v3 fields and drops unknown keys', (t) => {
   const paths = prefsPaths(t);

@@ -2,7 +2,7 @@ import {
   hasAttr, ATTR_AGY_PERF, ATTR_AGY_PLATFORM, dropAttr, elementById, nearest, pageElement, pageElements, writeAttr,
   ATTR_AG_CJK_SCALE, ATTR_AG_UX_LANG, ATTR_ARIA_EXPANDED, SEL_SETTINGS_SIDEBAR,
 } from './core/dom.mjs';
-import { hasDocument, isArray, isRecord, trimText } from './core/env.mjs';
+import { hasDocument, isArray, isRecord, summariesOf, summaryGet, trimText } from './core/env.mjs';
 import { AGENT_ENTRY_CSS } from '../vendor/agy-capsule/agent_entry.mjs';
 import { createDomFlagsFeature } from './core/dom-flags.mjs';
 import { CAPSULE_LABELS } from '../studio/shared/capsule-labels.mjs';
@@ -40,7 +40,6 @@ import { createI18nModule } from './modules/i18n.mjs';
 import { createInlineUndoModule } from './modules/inline-undo.mjs';
 import { createMetricsQuotaModule } from './modules/metrics-quota.mjs';
 import { createSidebarRecentsModule } from './modules/sidebar-recents.mjs';
-import { createSidebarProjectsModule } from './modules/sidebar-projects.mjs';
 import { createCustomizationsModule } from './modules/customizations.mjs';
 import { createProjectsModule } from './modules/projects/index.mjs';
 import { createOverviewPanelModule } from './modules/overview-panel.mjs';
@@ -183,7 +182,6 @@ function mountDesktop(context) {
   const inlineUndo = rt.inlineUndo = createInlineUndoModule(rt);
   const metricsQuota = rt.metricsQuota = createMetricsQuotaModule(rt);
   const sidebarRecents = rt.sidebarRecents = createSidebarRecentsModule(rt);
-  const sidebarProjects = rt.sidebarProjects = createSidebarProjectsModule(rt);
   const customizations = rt.customizations = createCustomizationsModule(rt);
   const projects = rt.projects = createProjectsModule(rt, modelApi);
   const overviewPanel = rt.overviewPanel = createOverviewPanelModule(rt, metricsQuota);
@@ -282,7 +280,6 @@ function mountDesktop(context) {
     disposeStudio?.();
     rt.cleanupPendingAsync();
     inlineUndo.dispose();
-    sidebarProjects.dispose();
     sidebarRecents.dispose();
     customizations.dispose();
     projects.dispose();
@@ -334,9 +331,9 @@ function mountDesktop(context) {
       const cleanId = trimText(cid);
       if (!cleanId) return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };
       const bindings = sidebarRecents.findSidebarBindings?.();
-      const summaries = bindings?.store?.getState?.()?.trajectorySummaries?.summaries;
+      const summaries = summariesOf(bindings?.store?.getState?.());
       if (!isRecord(summaries)) { return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' }; }
-      const sum = summaries[cleanId];
+      const sum = summaryGet(summaries, cleanId);
       if (!sum) return { storeReady: true, exists: false, archived: false, title: '', customTitle: '' };
       const customTitle = trimText(sum?.annotations?.title), summaryTitle = trimText(sum?.summary);
       return {

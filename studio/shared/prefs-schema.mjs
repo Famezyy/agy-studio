@@ -122,7 +122,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   overviewUsageDefaultPeriod: 'day',
   quotaDisplayMode: 'used',
   subagentFooterEnabled: true,
-  sidebarProjectCapEnabled: true,
+  sidebarProjectCapEnabled: false,
   sidebarProjectMaxPerProject: 4,
   sidebarProjectMaxTotal: 8,
   sidebarProjectSortMode: 'recent',
@@ -464,7 +464,7 @@ function pickBooleans(raw, keys) {
 export function sanitizeUiPrefsPatch(raw = {}) {
   const patch = {
     uiModules: pickBooleans(raw?.uiModules, UI_MODULE_KEYS),
-    uiState: pickBooleans(raw?.uiState, ['recentCollapsed', 'unifiedRecentCollapsed']),
+    uiState: pickBooleans(raw?.uiState, ['recentCollapsed']),
   };
   const scale = String(raw?.cjkFontScale ?? '').trim().replace(/%$/, '');
   if (VALID_CJK_SCALES.has(scale)) patch.cjkFontScale = scale;
@@ -562,7 +562,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
     quotaDisplayMode: enumOr('quotaDisplayMode', def.quotaDisplayMode ?? 'used'),
     subagentFooterEnabled: boolOr('subagentFooterEnabled', def.subagentFooterEnabled),
-    sidebarProjectCapEnabled: boolOr('sidebarProjectCapEnabled', def.sidebarProjectCapEnabled),
+    sidebarProjectCapEnabled: false,
     sidebarProjectMaxPerProject: sanitizeSidebarCapInt(src.sidebarProjectMaxPerProject, 1, 20, def.sidebarProjectMaxPerProject),
     sidebarProjectMaxTotal: sanitizeSidebarCapInt(src.sidebarProjectMaxTotal, 2, 40, def.sidebarProjectMaxTotal),
     sidebarProjectSortMode: enumOr('sidebarProjectSortMode', def.sidebarProjectSortMode ?? 'recent'),
@@ -610,7 +610,10 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     appearanceWallpaperDim: clampOptInt(src.appearanceWallpaperDim, 0, 85, def.appearanceWallpaperDim ?? 35),
     appearanceRadiusScale: enumOr('appearanceRadiusScale', def.appearanceRadiusScale ?? 'default'),
     appearanceAccent: enumOr('appearanceAccent', def.appearanceAccent ?? 'default'),
-    uiModules: { ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules },
+    uiModules: {
+      ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules,
+      claudeUxHideSidebarProjects: false,
+    },
     cjkFontScale: ui.cjkFontScale ?? DEFAULT_STUDIO_PREFS.cjkFontScale,
     uiState: ui.uiState,
     installEpoch: sanitizeMetaString(src.installEpoch, def.installEpoch ?? ''),

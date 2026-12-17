@@ -38,7 +38,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
 
   function onRecentMenuDocDown(ev) {
     const t = ev && ev.target;
-    if (nearest(t, '#ag-recent-row-menu, [data-ag-recent-menu], [data-ag-sbp-menu]')) return;
+    if (nearest(t, '#ag-recent-row-menu, [data-ag-recent-menu]')) return;
     closeRecentRowMenu();
   }
 
@@ -113,10 +113,7 @@ export function createSidebarRecentRowMenu(rt, deps = {}) {
           return;
         }
         if (act === 'rename') {
-          if (cur.source === 'sbp' && isCallable(rt.sidebarProjects?.startInlineRename)) {
-            closeRecentRowMenu();
-            rt.sidebarProjects?.startInlineRename(cur.id);
-          } else { startRecentInlineRename(cur.id); }
+          startRecentInlineRename(cur.id);
           return;
         }
         if (act === 'copy-id') {
