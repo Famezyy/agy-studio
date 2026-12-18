@@ -1,4 +1,8 @@
-import { findGitRootSync, inspectGitSummary, pruneDirFiles, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { computeReviewCommitSnapshot, computeWorktreeTreeSha, resolveGitCommonDir } from './core.gen.mjs';
+import { findGitRootSync, inspectGitSummary, normalizeRelPath, pruneDirFiles, realpathSafe, resolveEffectiveGateMode, resolveEffectiveGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from './git-landing.mjs';
 import { evaluateQuotaPolicy, isCodexDeadlock, isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot } from './quota-probe.mjs';
 import { applyAuditBaselineSnapshot, buildProposalRecord, computeAttribution, detectCodexAuthoredOverlap, persistConvState, recordNonOpusRevise, removeProposalFile, writeProposalFile } from './proposal-builder.mjs';
 import { getSafeCid, loadConvState } from './conversation-state.mjs';
@@ -172,6 +176,85 @@ export function classifyReviewWorkerFamily(rawName = '', rawModel = '') {
   return '';
 }
 
+const APPROVAL_RECEIPTS_FILENAME = 'review-approvals.jsonl';
+const CLEAN_BASE_CANDIDATES = Object.freeze(['origin/dev', 'dev', 'origin/main', 'main']);
+
+function runGateGit(gitRoot, args) {
+  try {
+    return String(
+      execFileSync('git', ['-C', gitRoot, ...args], {
+        encoding: 'utf8', timeout: 4000, maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }) || ''
+    );
+  } catch {
+    return null;
+  }
+}
+
+function resolveAttributedCleanBase(gitRoot, touchedAbsFiles) {
+  if (!gitRoot || !Array.isArray(touchedAbsFiles) || touchedAbsFiles.length === 0) return '';
+  const headSha = (runGateGit(gitRoot, ['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim();
+  if (!headSha) return '';
+  const touchedRelSet = new Set();
+  for (const abs of touchedAbsFiles) {
+    const rel = normalizeRelPath(realpathSafe(abs), gitRoot);
+    if (rel) touchedRelSet.add(rel.replace(/\\/g, '/'));
+  }
+  if (touchedRelSet.size === 0) return '';
+
+  let bestBase = '';
+  let bestCount = Infinity;
+  for (const ref of CLEAN_BASE_CANDIDATES) {
+    const mb = (runGateGit(gitRoot, ['merge-base', ref, headSha]) || '').trim();
+    if (!mb || mb === headSha) continue;
+    const countRaw = (runGateGit(gitRoot, ['rev-list', '--count', `${mb}..${headSha}`]) || '').trim();
+    const count = parseInt(countRaw, 10);
+    if (Number.isFinite(count) && count > 0 && count < bestCount) {
+      bestCount = count;
+      bestBase = mb;
+    }
+  }
+  if (!bestBase) return '';
+
+  const diffFilesOut = runGateGit(gitRoot, ['diff', '--no-renames', '--name-only', '-z', `${bestBase}..${headSha}`]);
+  if (!diffFilesOut) return '';
+  const changed = diffFilesOut.split('\0').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+  if (changed.length === 0) return '';
+  return changed.every((rel) => touchedRelSet.has(rel)) ? bestBase : '';
+}
+
+function appendGateApprovalReceipt(pluginDataDir, entry) {
+  if (!pluginDataDir) return false;
+  const receiptPath = path.join(pluginDataDir, APPROVAL_RECEIPTS_FILENAME);
+  try {
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    const existed = fs.existsSync(receiptPath);
+    fs.appendFileSync(receiptPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+    if (!existed && process.platform !== 'win32') {
+      try { fs.chmodSync(receiptPath, 0o600); } catch {}
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isStaleSeqRoundId(rawId, currentSeq) {
+  const m = String(rawId || '').trim().match(/^swarm-seq:(\d+)$/);
+  return Boolean(m && Number(m[1]) !== Number(currentSeq));
+}
+
+function appendConsumedRounds(conv, ids) {
+  const consumed = Array.isArray(conv.consumedReviewRoundIds) ? conv.consumedReviewRoundIds.slice() : [];
+  for (const id of ids) {
+    const clean = String(id || '').trim();
+    if (clean && !consumed.includes(clean)) consumed.push(clean);
+  }
+  conv.consumedReviewRoundIds = consumed.slice(-32);
+}
+
 export function clearGateState(params = {}, opts = {}) {
   const cid = getSafeCid(params?.cid);
   if (!cid) return { ok: false, error: 'invalid_cid' };
@@ -182,32 +265,63 @@ export function clearGateState(params = {}, opts = {}) {
   const activeFamily = classifyReviewWorkerFamily(conv.activeReviewWorker);
   const fallbackFamily = !explicitFamily && !activeFamily && conv.lastReviewerModel === 'carbon' ? 'carbon' : '';
   const reviewerFamily = explicitFamily || activeFamily || fallbackFamily;
-  if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
-  conv.activeReviewWorker = '';
+  const activeSnap =
+    conv.activeReviewSnapshot && typeof conv.activeReviewSnapshot === 'object' ? conv.activeReviewSnapshot : null;
+  const activeSeq = Number(conv.activeSwarmReviewSeq) || 0;
+  const seqRoundId = activeSeq > 0 ? `swarm-seq:${activeSeq}` : '';
+  const explicitRoundId = String(params?.reviewRoundId || '').trim();
+  const consumedRounds = Array.isArray(conv.consumedReviewRoundIds) ? conv.consumedReviewRoundIds : [];
 
   const effectiveGitRoot = findGitRootSync(params?.dir || '') || resolveEffectiveGitRoot(conv.touchedAbsFiles, '');
   const rawVerdict = String(params?.verdict || '').trim().toUpperCase();
   const isApproving = !rawVerdict || rawVerdict === 'APPROVE' || rawVerdict === 'ALIGN';
+  const effectiveVerdict = isApproving ? (rawVerdict || 'APPROVE') : rawVerdict;
+  const isActiveSwarm = Boolean(activeFamily && (activeFamily === 'carbon' || activeFamily === 'opus'));
+
+  // Validate active reviewer match, explicit consumed/stale round IDs, and post-drift retries BEFORE any state mutation.
+  if (isActiveSwarm && explicitFamily && explicitFamily !== activeFamily) {
+    return {
+      ok: false, error: 'reviewer_mismatch', cid, worktreeRoot: effectiveGitRoot || '',
+      verdict: effectiveVerdict, outcome: 'rejected_reviewer_mismatch', baselineAdvanced: false,
+    };
+  }
+  if (explicitRoundId && (consumedRounds.includes(explicitRoundId) || isStaleSeqRoundId(explicitRoundId, activeSeq))) {
+    return {
+      ok: false, error: 'stale_review_round', cid, worktreeRoot: effectiveGitRoot || '',
+      verdict: effectiveVerdict, outcome: 'rejected_stale_round', baselineAdvanced: false,
+    };
+  }
+  if (isApproving && !isActiveSwarm && activeSeq > 0 && Number(conv.lastDriftedSwarmSeq) === activeSeq) {
+    return {
+      ok: false, error: 'stale_review_round', cid, worktreeRoot: effectiveGitRoot || '',
+      verdict: effectiveVerdict, outcome: 'rejected_stale_round', baselineAdvanced: false,
+    };
+  }
 
   if (!isApproving) {
+    if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
+    conv.activeReviewWorker = '';
+    conv.activeReviewSnapshot = null;
     let outcome = rawVerdict === 'HOLD' ? 'held' : 'needs_revision';
     const shouldCountRevise =
       rawVerdict === 'REVISE' &&
       (reviewerFamily === 'carbon' || (reviewerFamily === 'codex' && explicitFamily === 'codex'));
     if (shouldCountRevise) {
-      const explicitRoundId = String(params?.reviewRoundId || '').trim();
-      const autoRoundId = !explicitRoundId && conv.activeSwarmReviewSeq > 0 ? `swarm-seq:${conv.activeSwarmReviewSeq}` : '';
-      const roundId = explicitRoundId || autoRoundId;
-      const consumed = Array.isArray(conv.consumedReviewRoundIds) ? conv.consumedReviewRoundIds : [];
+      const roundId = explicitRoundId || seqRoundId;
       const consumedCodex = Array.isArray(conv.consumedCodexReceiptIds) ? conv.consumedCodexReceiptIds : [];
       const duplicateById = Boolean(
-        roundId && (consumed.includes(roundId) || (reviewerFamily === 'codex' && consumedCodex.includes(roundId)))
+        roundId && (consumedRounds.includes(roundId) || (reviewerFamily === 'codex' && consumedCodex.includes(roundId)))
       );
       const duplicateBareFallback = Boolean(!roundId && !explicitFamily && !activeFamily && conv.lastReviewOutcome === 'needs_revision');
       if (!duplicateById && !duplicateBareFallback) {
-        if (roundId) conv.consumedReviewRoundIds = consumed.concat(roundId).slice(-32);
+        appendConsumedRounds(conv, [explicitRoundId, activeFamily ? seqRoundId : '']);
         if (recordNonOpusRevise(conv, effectiveGitRoot)) outcome = 'escalate_opus';
-      } else if (conv.codexEscalationRequired) outcome = 'escalate_opus';
+      } else {
+        if (activeFamily && seqRoundId) appendConsumedRounds(conv, [seqRoundId]);
+        if (conv.codexEscalationRequired) outcome = 'escalate_opus';
+      }
+    } else {
+      appendConsumedRounds(conv, [explicitRoundId, activeFamily ? seqRoundId : '']);
     }
     removeProposalFile(proposalsDir, cid);
     conv.lastVerdict = rawVerdict;
@@ -222,9 +336,46 @@ export function clearGateState(params = {}, opts = {}) {
     };
   }
 
-  const verdict = rawVerdict || 'APPROVE';
+  const verdict = effectiveVerdict;
+  const approveRoundId = explicitRoundId || seqRoundId;
+
+  // Validate active swarm sequence & dispatch snapshot BEFORE advancing audit baselines.
+  if (isActiveSwarm) {
+    if (seqRoundId && consumedRounds.includes(seqRoundId)) {
+      return {
+        ok: false, error: 'stale_review_round', cid, worktreeRoot: effectiveGitRoot || '',
+        verdict, outcome: 'rejected_stale_round', baselineAdvanced: false,
+      };
+    }
+    if (verdict === 'APPROVE' && effectiveGitRoot && activeSnap?.tree_sha && activeSnap?.repo_common_dir) {
+      const liveTree = computeWorktreeTreeSha(effectiveGitRoot);
+      const liveCommon = resolveGitCommonDir(effectiveGitRoot);
+      const seqMatches = Number(activeSnap.seq) === activeSeq;
+      const treeDrifted = !seqMatches || !liveTree || !liveCommon || liveTree !== activeSnap.tree_sha || liveCommon !== activeSnap.repo_common_dir;
+      if (treeDrifted) {
+        conv.lastReviewerModel = activeFamily;
+        conv.activeReviewWorker = '';
+        conv.activeReviewSnapshot = null;
+        conv.lastDriftedSwarmSeq = activeSeq;
+        appendConsumedRounds(conv, [explicitRoundId, seqRoundId]);
+        conv.lastVerdict = 'HOLD';
+        conv.lastReviewOutcome = 'held';
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return {
+          ok: true, cid, clearedProposal: false, worktreeRoot: effectiveGitRoot,
+          verdict: 'HOLD', outcome: 'held', drifted: true, baselineAdvanced: false,
+        };
+      }
+    }
+  }
+
+  if (explicitFamily || activeFamily) conv.lastReviewerModel = explicitFamily || activeFamily;
+  conv.activeReviewWorker = '';
+  conv.activeReviewSnapshot = null;
+  if (isActiveSwarm) appendConsumedRounds(conv, [approveRoundId, seqRoundId]);
   conv.lastVerdict = verdict;
   conv.lastReviewOutcome = 'approved';
+
   const git =
     opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
   let attr = null;
@@ -234,8 +385,51 @@ export function clearGateState(params = {}, opts = {}) {
   }
   applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
   pruneDirFiles(proposalsDir);
+
+  let approvalReceiptRecorded = false;
+  const canMintApprovalReceipt =
+    verdict === 'APPROVE' &&
+    isActiveSwarm &&
+    Boolean(activeSnap?.tree_sha && activeSnap?.repo_common_dir && Number(activeSnap.seq) === activeSeq);
+  if (canMintApprovalReceipt && effectiveGitRoot) {
+    try {
+      const explicitBase = String(params?.diffBase || '').trim();
+      let effectiveBase = explicitBase;
+      if (!effectiveBase) {
+        const statusOut = runGateGit(effectiveGitRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+        if (statusOut && statusOut.length > 0) {
+          effectiveBase = 'HEAD';
+        } else if (statusOut === '') {
+          effectiveBase = resolveAttributedCleanBase(effectiveGitRoot, conv.touchedAbsFiles);
+        }
+      }
+      if (effectiveBase) {
+        const parsedFiles = (Array.isArray(params?.files) ? params.files : String(params?.files || '').split(','))
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        const snap = computeReviewCommitSnapshot(effectiveGitRoot, { diffBase: effectiveBase, files: parsedFiles });
+        const matchesDispatch =
+          snap.tree_sha === activeSnap.tree_sha && snap.repo_common_dir === activeSnap.repo_common_dir;
+        if (matchesDispatch && snap.tree_sha && snap.reviewed_base_sha && snap.reviewed_patch_id) {
+          const tsNow = Number(opts?.now) > 0 ? Number(opts.now) : Date.now();
+          approvalReceiptRecorded = appendGateApprovalReceipt(pluginDataDir, {
+            job_id: approveRoundId || `gate-${cid}-${tsNow}`,
+            reviewer: activeFamily,
+            mode: 'code_review',
+            verdict: 'APPROVE',
+            blocking_count: 0,
+            canonical_cwd: effectiveGitRoot,
+            ...snap,
+            ts: tsNow,
+          });
+        }
+      }
+    } catch {}
+  }
+
   return {
     ok: true, cid, clearedProposal: true, worktreeRoot: effectiveGitRoot || '', verdict, outcome: 'approved',
     baselineAdvanced: true,
+    ...(approvalReceiptRecorded ? { approvalReceiptRecorded: true } : {}),
   };
 }

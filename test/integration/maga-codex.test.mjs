@@ -436,6 +436,36 @@ test('Server-owned review receipts: JSONL fields, 0o600, git HEAD/fingerprint dr
     notEqual(receipts[2].content_fingerprint, receipts[1].content_fingerprint); notEqual(receipts[3].content_fingerprint, receipts[2].content_fingerprint);
     equal(receipts[2].mode, 'analysis'); equal(receipts[2].findings_count, 0); equal(receipts[2].blocking_count, 0); equal(receipts[4].canonical_cwd, realNative(nonGitDir));
     equal(receipts[4].head_sha, ''); equal(receipts[4].content_fingerprint, '');
+    equal(receipts[1].reviewer, 'codex'); equal(receipts[1].reviewed_base_sha, headSha.toLowerCase());
+    match(receipts[1].tree_sha, /^[0-9a-f]{40}$/); match(receipts[1].reviewed_patch_id, /^[0-9a-f]{64}$/);
+    ok(receipts[1].repo_common_dir); notEqual(receipts[3].tree_sha, receipts[1].tree_sha);
+    notEqual(receipts[3].reviewed_patch_id, receipts[1].reviewed_patch_id);
+    // Overflow untracked drift (>256 UNTRACKED_DIGEST_MAX_FILES) must be caught by full-tree pre/post snapshot comparison
+    const overflowDir = join(realRepo, 'many-untracked'); ensureDir(overflowDir);
+    for (let i = 0; i < 270; i += 1) fs.writeFileSync(join(overflowDir, `f-${String(i).padStart(3, '0')}.txt`), `v1-${i}\n`);
+    const driftRes = await runCodexReview({ cwd: realRepo, prompt: 'Audit overflow drift' }, {
+      ...baseOpts, jobId: 'cdx-rcpt-overflow-drift', now: () => 1_797_000_006_000,
+      spawnFn: (_b, args) => {
+        const outFile = outputFile(args), c = makeFakeChild(88002);
+        setImmediate(() => {
+          fs.writeFileSync(join(overflowDir, 'f-269.txt'), 'mutated-during-review\n');
+          writeJson(outFile, { verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] });
+          c.stdout.end(); c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    equal(driftRes.verdict, 'HOLD'); equal(driftRes.receipt_credited, false);
+    fs.rmSync(overflowDir, { recursive: true, force: true });
+    // Subdirectory review with files=['app.mjs'] must normalize scoped_files relative to gitRoot ('src/app.mjs'), NOT root 'app.mjs'
+    fs.writeFileSync(join(realRepo, 'app.mjs'), 'export const rootOnly = 1;\n');
+    await runCodexReview({ cwd: subDir, prompt: 'Audit subdir only', files: ['app.mjs'] }, {
+      ...baseOpts, jobId: 'cdx-rcpt-subdir-scope', now: () => 1_797_000_007_000,
+      spawnFn: makeSpawner({ verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] }),
+    });
+    const receiptsAfterSubdir = fs.readFileSync(rcptPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    equal(receiptsAfterSubdir.length, 6, 'drifted overflow review must NOT append receipt; subdir review appends 6th');
+    deepEqual(receiptsAfterSubdir[5].scoped_files, ['src/app.mjs']);
   } finally { sb.cleanup(); }
 });
 

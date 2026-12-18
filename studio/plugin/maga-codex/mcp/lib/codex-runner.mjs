@@ -22,7 +22,7 @@ import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, cl
 import {
   defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec, computeCodexConfigFingerprint,
   createCodexAppPool, createCodexMcpIpcClient, normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
-  consumeCodexToolClaim, runCodexSessionCliAction,
+  consumeCodexToolClaim, runCodexSessionCliAction, computeReviewCommitSnapshot,
 } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
@@ -639,6 +639,18 @@ export async function runCodexReview(params = {}, opts = {}) {
   const startedAt = nowFn(), schemaPath = resolveReviewSchemaPath(reviewMode, opts);
   const autoDiff = reviewMode === 'code_review' && params.diff_base !== 'none' && opts.skipAutoDiff !== true;
   const preFp = autoDiff ? computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform }) : null;
+  let preCommitSnap = null;
+  if (autoDiff) {
+    try {
+      preCommitSnap = computeReviewCommitSnapshot(preFp?.canonical_cwd || access.cwd, {
+        diffBase: params.diff_base ?? 'HEAD',
+        files: filesCheck.files,
+        scopeBaseDir: access.cwd,
+        fsMod,
+        platform,
+      });
+    } catch {}
+  }
   const diff = autoDiff ? collectCompactDiff(access.cwd, params.diff_base ?? 'HEAD', filesCheck.files, opts) : '';
   const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files, { mode: reviewMode, isResume, sessionId, diff });
   const tryWarm = shouldUseWarmAppServer(opts), { appPool, ipcClient } = resolveSharedCodexRuntime({ ...opts, fsMod, maxConcurrentJobs: maxConcurrent });
@@ -776,15 +788,51 @@ export async function runCodexReview(params = {}, opts = {}) {
       const findingsCount = reviewMode === 'analysis' ? 0 : checked.value.findings.length;
       const blockingCount = reviewMode === 'analysis' ? 0 : countBlockingFindings(checked.value.findings);
       const postFp = computeReviewRepoFingerprint(access.cwd, { ...opts, fsMod, platform });
-      const drifted = preFp?.content_fingerprint && postFp.content_fingerprint &&
-        (preFp.head_sha !== postFp.head_sha || preFp.content_fingerprint !== postFp.content_fingerprint);
+      const fpDrifted = Boolean(
+        preFp?.content_fingerprint && postFp.content_fingerprint &&
+        (preFp.head_sha !== postFp.head_sha || preFp.content_fingerprint !== postFp.content_fingerprint)
+      );
+      let postCommitSnap = null;
+      if (reviewMode === 'code_review' && checked.value.verdict === 'APPROVE' && blockingCount === 0 && params.diff_base !== 'none') {
+        try {
+          postCommitSnap = computeReviewCommitSnapshot(postFp.canonical_cwd || access.cwd, {
+            diffBase: params.diff_base ?? 'HEAD',
+            files: filesCheck.files,
+            scopeBaseDir: access.cwd,
+            fsMod,
+            platform,
+          });
+        } catch {}
+      }
+      const treeDrifted = Boolean(
+        preCommitSnap?.tree_sha && postCommitSnap?.tree_sha &&
+        (preCommitSnap.tree_sha !== postCommitSnap.tree_sha || preCommitSnap.reviewed_base_sha !== postCommitSnap.reviewed_base_sha)
+      );
+      const drifted = fpDrifted || treeDrifted;
       if (drifted) {
         verdictWarnings.push('worktree_drifted_during_review');
       } else {
+        let commitSnap = null;
+        if (
+          postCommitSnap &&
+          preCommitSnap?.tree_sha &&
+          postCommitSnap.tree_sha === preCommitSnap.tree_sha &&
+          postCommitSnap.reviewed_base_sha === preCommitSnap.reviewed_base_sha &&
+          postCommitSnap.reviewed_patch_id
+        ) {
+          commitSnap = {
+            reviewer: 'codex',
+            ...(postCommitSnap.repo_common_dir ? { repo_common_dir: postCommitSnap.repo_common_dir } : {}),
+            ...(postCommitSnap.reviewed_base_sha ? { reviewed_base_sha: postCommitSnap.reviewed_base_sha } : {}),
+            ...(postCommitSnap.tree_sha ? { tree_sha: postCommitSnap.tree_sha } : {}),
+            ...(postCommitSnap.reviewed_patch_id ? { reviewed_patch_id: postCommitSnap.reviewed_patch_id } : {}),
+            ...(Array.isArray(postCommitSnap.scoped_files) && postCommitSnap.scoped_files.length ? { scoped_files: postCommitSnap.scoped_files } : {}),
+          };
+        }
         appendReviewReceipt({
           job_id: jobId, ...postFp, mode: reviewMode, verdict: checked.value.verdict,
           canonical_cwd: postFp.canonical_cwd || access.cwd, findings_count: findingsCount,
-          blocking_count: blockingCount, ts: nowFn(),
+          blocking_count: blockingCount, ...(commitSnap || {}), ts: nowFn(),
         }, { ...opts, fsMod, platform });
       }
       const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);

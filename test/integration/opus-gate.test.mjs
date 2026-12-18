@@ -1229,6 +1229,80 @@ test('Codex codex-review-receipts.jsonl reconciliation (PostToolUse & async Stop
     const fp2 = computeReviewRepoFingerprint(repoDir); notEqual(fp2.content_fingerprint, fp1.content_fingerprint); seedEdit(cidStale);
     const stopStale = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidStale, cwd: repoDir, terminationReason: 'NO_TOOL_CALL' }, hookOpts);
     equal(stopStale.decision, 'continue');
+
+    // Swarm review-carbon APPROVE writes commit-surviving review-approvals.jsonl ONLY for an active, unconsumed, matching swarm round
+    const approvalsPath = path.join(dirs.pluginDataDir, 'review-approvals.jsonl');
+    const blindClear = clearGateState({ cid: 'conv_blind_clear_01', dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts);
+    equal(blindClear.approvalReceiptRecorded, undefined);
+    equal(fs.existsSync(approvalsPath), false);
+
+    // Kill invalidates the active round so subsequent APPROVE clear cannot mint a receipt
+    const cidKilled = 'conv_swarm_killed_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidKilled, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidKilled, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'kill', name: 'review-carbon' } } }, hookOpts);
+    equal(clearGateState({ cid: cidKilled, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts).approvalReceiptRecorded, undefined);
+
+    // REVISE consumes the active round; subsequent APPROVE without a new post_message cannot mint a receipt
+    const cidRevise = 'conv_swarm_revise_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidRevise, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    clearGateState({ cid: cidRevise, dir: repoDir, verdict: 'REVISE', reviewer: 'review-carbon' }, hookOpts);
+    equal(clearGateState({ cid: cidRevise, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts).approvalReceiptRecorded, undefined);
+
+    // Reviewer mismatch (active review-carbon vs explicit review-opus) is rejected WITHOUT clearing live round or advancing baseline
+    const cidMismatch = 'conv_swarm_mismatch_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidMismatch, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    const mismatchRes = clearGateState({ cid: cidMismatch, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-opus' }, hookOpts);
+    equal(mismatchRes.ok, false); equal(mismatchRes.error, 'reviewer_mismatch'); equal(mismatchRes.baselineAdvanced, false);
+    equal(mismatchRes.approvalReceiptRecorded, undefined);
+
+    // Consumed round-id replay: R1 ended with REVISE, R2 is active via post_message -> stale REVISE/HOLD/APPROVE for R1 all rejected and preserve live R2!
+    const cidStaleRound = 'conv_swarm_stale_round_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidStaleRound, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    clearGateState({ cid: cidStaleRound, dir: repoDir, verdict: 'REVISE', reviewer: 'review-carbon', reviewRoundId: 'R1' }, hookOpts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidStaleRound, cwd: repoDir, toolCall: { name: 'post_message', args: { to: 'review-carbon', message: 'Please review R2' } } }, hookOpts);
+    for (const staleVerdict of ['REVISE', 'HOLD', 'APPROVE']) {
+      const staleR1Res = clearGateState({ cid: cidStaleRound, dir: repoDir, verdict: staleVerdict, reviewer: 'review-carbon', reviewRoundId: 'R1' }, hookOpts);
+      equal(staleR1Res.ok, false); equal(staleR1Res.error, 'stale_review_round'); equal(staleR1Res.baselineAdvanced, false);
+      equal(staleR1Res.approvalReceiptRecorded, undefined);
+    }
+    // Live R2 must still be able to complete normally right after stale R1 verdicts were rejected
+    const liveR2Res = clearGateState({ cid: cidStaleRound, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon', reviewRoundId: 'R2' }, hookOpts);
+    equal(liveR2Res.ok, true); equal(liveR2Res.baselineAdvanced, true); equal(liveR2Res.approvalReceiptRecorded, true);
+
+    // Bare HOLD without round-id consumes swarm-seq:1; stale swarm-seq:1 APPROVE during R2 is rejected and preserves R2!
+    const cidHoldSeq = 'conv_swarm_hold_seq_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidHoldSeq, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    clearGateState({ cid: cidHoldSeq, dir: repoDir, verdict: 'HOLD', reviewer: 'review-carbon' }, hookOpts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidHoldSeq, cwd: repoDir, toolCall: { name: 'post_message', args: { to: 'review-carbon', message: 'Re-review seq 2' } } }, hookOpts);
+    const staleSeqRes = clearGateState({ cid: cidHoldSeq, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon', reviewRoundId: 'swarm-seq:1' }, hookOpts);
+    equal(staleSeqRes.ok, false); equal(staleSeqRes.error, 'stale_review_round'); equal(staleSeqRes.baselineAdvanced, false);
+
+    // Dispatch-time drift: modifying a file after dispatching review-carbon returns HOLD without advancing baseline or minting receipt,
+    // and retrying APPROVE (bare or with round-id) for that drifted round MUST stay rejected without advancing baseline
+    const cidDrift = 'conv_swarm_drift_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidDrift, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    fs.writeFileSync(path.join(repoDir, 'extra-after-dispatch.mjs'), 'export const sneaky = 1;\n');
+    const driftClearRes = clearGateState({ cid: cidDrift, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts);
+    equal(driftClearRes.verdict, 'HOLD'); equal(driftClearRes.drifted, true); equal(driftClearRes.baselineAdvanced, false);
+    equal(driftClearRes.approvalReceiptRecorded, undefined);
+    const driftRetryBare = clearGateState({ cid: cidDrift, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts);
+    equal(driftRetryBare.ok, false); equal(driftRetryBare.error, 'stale_review_round'); equal(driftRetryBare.baselineAdvanced, false);
+    const driftRetrySeq = clearGateState({ cid: cidDrift, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon', reviewRoundId: 'swarm-seq:1' }, hookOpts);
+    equal(driftRetrySeq.ok, false); equal(driftRetrySeq.error, 'stale_review_round'); equal(driftRetrySeq.baselineAdvanced, false);
+    fs.rmSync(path.join(repoDir, 'extra-after-dispatch.mjs'));
+
+    // Active matching round mints exactly ONE receipt; repeat APPROVE clear in same session without new post_message mints none
+    const cidSwarm = 'conv_swarm_approve_01';
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidSwarm, cwd: repoDir, toolCall: { name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } } }, hookOpts);
+    const swarmClear = clearGateState({ cid: cidSwarm, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts);
+    equal(swarmClear.approvalReceiptRecorded, true);
+    equal(clearGateState({ cid: cidSwarm, dir: repoDir, verdict: 'APPROVE', reviewer: 'review-carbon' }, hookOpts).approvalReceiptRecorded, undefined);
+    const approvalLines = fs.readFileSync(approvalsPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    equal(approvalLines.length, 2);
+    equal(approvalLines[1].reviewer, 'carbon');
+    equal(approvalLines[1].verdict, 'APPROVE');
+    match(approvalLines[1].tree_sha, /^[0-9a-f]{40}$/);
+    match(approvalLines[1].reviewed_patch_id, /^[0-9a-f]{64}$/);
   } finally { dirs.cleanup(); }
 });
 

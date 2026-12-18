@@ -56,7 +56,8 @@ export {
   ENV_ASSIGNMENT_RE, parseGitArguments, resolveCdTarget, resolveDirectoryChange,
   splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
 } from './shell-parser.mjs';
-export { shellHereInputs, skipOptions } from './shell-remote.mjs';`,
+export { shellHereInputs, skipOptions } from './shell-remote.mjs';
+export { computeDiffPatchId, computeReviewCommitSnapshot, computeWorktreeTreeSha, resolveGitCommonDir } from './review-snapshot.mjs';`,
   }],
   'maga-codex': [{
     output: 'mcp/lib/core.gen.mjs',
@@ -74,7 +75,8 @@ export { shellHereInputs } from './shell-remote.mjs';
 export {
   CODEX_TOOL_CLAIMS_DIR, createCodexMcpIpcClient, resolveCodexMcpIpcPaths,
   recordCodexToolClaim, consumeCodexToolClaim, resolveCodexToolClaimsDir, hashCodexPrompt,
-} from './codex-ipc.mjs';`,
+} from './codex-ipc.mjs';
+export { computeDiffPatchId, computeReviewCommitSnapshot, resolveGitCommonDir } from './review-snapshot.mjs';`,
   }],
   'maga-browser': [{
     output: 'mcp/lib/core.gen.mjs',

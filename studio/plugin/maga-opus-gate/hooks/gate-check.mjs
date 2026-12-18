@@ -219,6 +219,8 @@ if (isDirectCli()) {
         result = (await loadModAsync('gate-preflight')).clearGateState({
           cid: a.cid, dir: a.dir, verdict: a.verdict, reviewer: a.reviewer,
           reviewRoundId: a['round-id'] || a.roundId,
+          diffBase: a.base || a['diff-base'] || '',
+          files: a.files || '',
         });
       } else if (isPreflight) {
         result = (await loadModAsync('gate-preflight')).evaluatePreflight({ kind: a.kind, reason: a.reason, cid: a.cid, files: a.files, model: a.model, cwd: a.cwd || process.cwd(), auditSubtype: a.subtype || a['audit-subtype'] }, {}, isChildConversation);

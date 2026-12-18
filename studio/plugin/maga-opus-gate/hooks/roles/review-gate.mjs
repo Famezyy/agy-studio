@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeWorktreeTreeSha, resolveGitCommonDir } from '../lib/core.gen.mjs';
 import { detectLandingAction, findGitRootSync, inspectGitSummary, isVersionOnlyPackageJsonDiff, normalizeRelPath, readJsonSafe, resolveEffectiveGitRoot, resolveLandingGitRoot, sanitizePathDisplay, sanitizePromptText, sha1Short } from '../lib/git-landing.mjs';
 import { FILE_EDIT_TOOLS_SET as FILE_EDIT_TOOLS, detectDiscussPendingMarker, editFailed, resolveEditTarget } from '../lib/conversation-state.mjs';
 import { applyAuditBaselineSnapshot, computeAttribution, computeAttributionHash, detectCodexAuthoredOverlap, dismissProposalIfActive, evaluateCodexCompletion, extractCodexExecTouchedAbsFiles, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
@@ -25,6 +26,19 @@ function shouldSuppressVersionOnlyPackageJson(attr, gitRoot, repoPolicy, opts, d
   return isVersionOnlyPackageJsonDiff(gitRoot, targetRel, {
     ...diffOpts, repoPolicy, ...(hasInjectedDiff ? { diffText: opts.packageJsonDiff } : {}),
   });
+}
+
+function captureActiveReviewSnapshot(conv, payloadCwd) {
+  try {
+    const gitRoot = resolveEffectiveGitRoot(conv?.touchedAbsFiles || [], payloadCwd || '');
+    if (!gitRoot) return null;
+    const treeSha = computeWorktreeTreeSha(gitRoot);
+    const repoCommonDir = resolveGitCommonDir(gitRoot);
+    if (!treeSha || !repoCommonDir) return null;
+    return { gitRoot, repo_common_dir: repoCommonDir, tree_sha: treeSha, seq: Number(conv?.activeSwarmReviewSeq) || 0 };
+  } catch {
+    return null;
+  }
 }
 
 export function evaluate(event, ctx) {
@@ -129,6 +143,7 @@ export function evaluate(event, ctx) {
             : '';
         if (workerFamily) conv.lastReviewerModel = workerFamily;
         conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
+        conv.activeReviewSnapshot = captureActiveReviewSnapshot(conv, payload.cwd || '');
         removeProposalFile(proposalsDir, cid);
         persist();
         return null;
@@ -136,6 +151,7 @@ export function evaluate(event, ctx) {
 
       // Killing a review worker ONLY clears active tracking; it NEVER advances audit baselines.
       conv.activeReviewWorker = '';
+      conv.activeReviewSnapshot = null;
       persist();
       return null;
     }
@@ -154,6 +170,7 @@ export function evaluate(event, ctx) {
           conv.activeReviewWorker = candidateName;
           conv.lastReviewerModel = targetFamily;
           conv.activeSwarmReviewSeq = (Number(conv.activeSwarmReviewSeq) || 0) + 1;
+          conv.activeReviewSnapshot = captureActiveReviewSnapshot(conv, payload.cwd || '');
           persist();
           return null;
         }

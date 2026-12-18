@@ -31,10 +31,10 @@ function defaultConvState() {
     lastAuditedRiskHash: '', lastDispatchedRiskHash: '',
     lastSuggestedRiskHash: '', lastAuditedStopFiles: 0, lastAuditedStopLines: 0, lastSuggestedStopFiles: 0,
     lastSuggestedStopLines: 0, blockingLandingHash: '', acknowledgedLandingHash: '',
-    lastAuditedLandingHash: '', activeReviewWorker: '', lastVerdict: '', lastReviewerModel: '',
+    lastAuditedLandingHash: '', activeReviewWorker: '', activeReviewSnapshot: null, lastVerdict: '', lastReviewerModel: '',
     lastReviewOutcome: '', consecutiveCodexRevises: 0, lastCodexReviseRoot: '',
     codexEscalationRequired: false, consumedCodexReceiptIds: [], activeSwarmReviewSeq: 0,
-    consumedReviewRoundIds: [], autoCalls: 0,
+    lastDriftedSwarmSeq: 0, consumedReviewRoundIds: [], autoCalls: 0,
     lastPlanFile: '', lastAutoSemanticHash: '', lastSuggestedSemanticHash: '',
   };
 }
@@ -48,7 +48,7 @@ export function loadConvState(pluginDataDir, cid) {
     if (!Array.isArray(conv[key])) conv[key] = [];
   }
   for (const key of ['consumedCodexReceiptIds', 'consumedReviewRoundIds']) conv[key] = conv[key].slice(-32);
-  for (const key of ['autoCalls', 'consecutiveCodexRevises', 'activeSwarmReviewSeq']) {
+  for (const key of ['autoCalls', 'consecutiveCodexRevises', 'activeSwarmReviewSeq', 'lastDriftedSwarmSeq']) {
     const n = conv[key];
     conv[key] = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
