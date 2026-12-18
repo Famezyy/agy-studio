@@ -190,4 +190,6 @@ test('ci.yml isolates tag-reuse read permissions, gates ci-gate & release safely
   );
   assert.match(yml, /release:[\s\S]*?github\.event_name == 'push'[\s\S]*?startsWith\(github\.ref, 'refs\/tags\/v'\)[\s\S]*?needs\.stranded-branches\.result == 'success'[\s\S]*?needs\.preflight\.result == 'success'/);
   assert.match(yml, /needs\.verify-tag-reuse\.result == 'success'[\s\S]*?needs\.verify-tag-reuse\.outputs\.reusable == 'true'[\s\S]*?needs\.test\.result == 'skipped'/);
+  assert.match(yml, /github\.event_name.*== "push" && .*github\.ref.*== "refs\/heads\/dev"[\s\S]*?FULL_MATRIX=false/);
+  assert.match(yml, /github\.event_name.*== "push" && .*github\.ref.*== "refs\/heads\/main"[\s\S]*?FULL_MATRIX=true/);
 });

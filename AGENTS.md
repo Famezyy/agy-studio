@@ -27,7 +27,7 @@ Zero-invasive **macOS & Windows 10/11** suite + Remote Control companion for **G
 ## 4. Dual-OS `dev` → `main` Workflow & Checks
 - **Branches**: `dev` is the unprotected daily integration branch shared by Mac and Windows (pull `--rebase`, verify locally, deploy, and push `origin/dev`; optional `wt:new` worktrees automatically branch from `dev` when the primary checkout is on `dev`). `main` stays protected and strictly release-ready—only dual-OS complete, verified batches merge `dev` → `main` (`--ff-only`) before tagging `v*` releases. `dev` may stay ahead of `main` between releases.
 - **OS-Adapter Handoff**: Write shared cross-platform code once and verify via `npm run test:changed` + dual-OS CI. For true OS-specific adapters (installers, services, CDP bootstrap), define a clean contract on macOS with an explicit unimplemented Windows stub on `dev` (never fake-mock unverified Windows OS code on macOS), then complete and live-verify on real Windows before merging `dev` → `main`.
-- **Platform-Routed Tests**: Pure macOS tests skip on Windows and pure Windows OS/service integration tests skip on macOS; shared cross-platform tests run on both OSes.
+- **Platform-Routed & Tiered Tests**: Pure macOS tests skip on Windows and pure Windows OS/service integration tests skip on macOS; shared cross-platform tests run on both OSes. On `dev`, run fast affected tests (`npm run test:changed` locally; `preflight` + `test-affected` in CI). When promoting `dev` → `main`, run the full dual-OS matrix (`npm test`, Windows Chrome UI E2E, and `npm run test:smoke`).
 ```bash
 npm run build && npm run test:invariants && npm test && npm run test:smoke
 ```
