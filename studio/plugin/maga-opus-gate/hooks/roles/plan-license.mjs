@@ -1,123 +1,88 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPlanDelegationOverwrite } from '../lib/fleet-p0.mjs';
-import { isComplexPlanText, readJsonSafe, resolveEffectiveGitRoot, sanitizePathDisplay, sha1Short } from '../lib/git-landing.mjs';
-import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal, removeProposalFile } from '../lib/proposal-builder.mjs';
+import { isComplexPlanText, readJsonSafe, resolveEffectiveGitRoot, sha1Short } from '../lib/git-landing.mjs';
+import { dismissProposalIfActive, getProposalPath, persistConvState, publishProposal } from '../lib/proposal-builder.mjs';
 import { evaluateQuotaPolicy, isSelfOrHigherModel } from '../lib/quota-probe.mjs';
+
+const NO_DELEGATION_RE =
+  /(?:do not|don't|never|without|no)\s+(?:use\s+|spawn\s+|invoke\s+)?(?:sub-?agents?|invoke_subagent|delegat\w*|workers?|runners?|scouts?)|不(?:要|用|得|需)(?:使用|派发|调用)?子代理|无需子代理/i;
+
+const EXECUTION_LICENSE =
+  'Execution license: Resolve routine path, directory, command, and harness errors locally within approved scope (<=2 attempts). ' +
+  'Call `enter_plan_mode` only when scope, acceptance criteria, safety, or a material assumption changes, or after 2 failed approaches.';
+
+export function buildPlanDelegationOverwrite(rawPlan, { fleetActive, prefs } = {}) {
+  const trimmed = typeof rawPlan === 'string' ? rawPlan.trim() : '';
+  if (!trimmed || /^Execution license:/im.test(trimmed)) return null;
+  let plan = rawPlan + '\n\n' + EXECUTION_LICENSE;
+  if (fleetActive && !NO_DELEGATION_RE.test(trimmed)) {
+    const codexEnabled = prefs?.codexPluginEnabled !== false && prefs?.codexExecEnabled === true;
+    const agent = '`invoke_subagent` (2-6 parallel `worker`/`scout` slices or `runner` loops)';
+    plan += '\nAuthorized delegation: ' + (codexEnabled
+      ? '`codex_exec` (bounded non-UI logic, single writer per worktree) and ' + agent + ' count as executing this plan.'
+      : agent + ' counts as executing this plan.');
+  }
+  return { plan };
+}
+
+function saveSnapshot(pluginDataDir, cid, hash, rawPlan) {
+  const file = path.join(pluginDataDir, `${cid}.plan-${hash}.md`);
+  try {
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.writeFileSync(file, rawPlan, { flag: 'wx', mode: 0o444 });
+  } catch (err) {
+    if (err.code !== 'EEXIST') return '';
+    try {
+      if (fs.readFileSync(file, 'utf8') !== rawPlan) return '';
+    } catch { return ''; }
+  }
+  return file;
+}
 
 export function evaluate(event, ctx) {
   if (event !== 'PreToolUse' || ctx.toolName !== 'exit_plan_mode') return null;
-  const { args, payload, fleetActive, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, quota, now, repoPolicy } = ctx;
-  const allowWithExitPlanLicense = (rawPlan, exitCalls) => {
-    const overwrite = buildPlanDelegationOverwrite(rawPlan, exitCalls, repoPolicy, { prefs, quota, now, fleetActive });
-    return overwrite ? { decision: 'allow', overwrite } : null;
-  };
-
+  const { args, payload, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, quota, now } = ctx;
   const rawPlan = typeof args.plan === 'string' ? args.plan : '';
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { kind: 'plan', currentModelName: payload.modelName });
-  if (!opusReviewEnabled || isSelfOrHigherModel(quotaPolicy.reviewerModel, payload.modelName)) {
-    const res = allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls);
-    conv.exitPlanCalls += 1;
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return res;
-  }
-  if (!prefs.opusGateCheckpoints.plan || !rawPlan.trim()) {
-    const res = rawPlan.trim() ? allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls) : null;
-    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return res;
-  }
-  const planHash = sha1Short(`exit_plan_mode:${rawPlan.slice(0, 8000)}`);
-  const auto = prefs.opusGateMode === 'auto';
-  const sameEpoch = auto && conv.planGateDeniedEpoch === conv.execEpoch;
-  const clearPending = () => {
-    if (conv.pendingPlanHash && conv.pendingPlanHash !== planHash &&
-        conv.lastPlanFile === path.join(pluginDataDir, `${cid}.plan-${conv.pendingPlanHash}.md`)) {
-      conv.planFiles = conv.planFiles.filter(file => file !== conv.lastPlanFile);
-      conv.lastPlanFile = '';
-    }
-    conv.blockingPlanHash = '';
-    conv.pendingPlanHash = '';
-    conv.pendingPlanReason = '';
-  };
-  // Clearing the block consumes the retry. Keep the epoch closed until a real edit,
-  // including across a return to planning. Only a review receipt can advance audit state.
-  if (sameEpoch || conv.lastAuditedPlanHash === planHash || conv.acknowledgedPlanHash === planHash) {
-    const effCalls = sameEpoch ? 0 : conv.exitPlanCalls;
-    clearPending();
-    conv.acknowledgedPlanHash = planHash;
-    conv.exitPlanCalls += 1;
-    dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return allowWithExitPlanLicense(rawPlan, effCalls);
+  const overwrite = buildPlanDelegationOverwrite(rawPlan, ctx);
+  const result = overwrite ? { decision: 'allow', overwrite } : null;
+  const persist = () => persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+  if (!opusReviewEnabled || !prefs.opusGateCheckpoints.plan || !rawPlan.trim()) {
+    if (hadLog) persist();
+    return result;
   }
 
-  const revisingSuggestion = !auto && Boolean(conv.pendingPlanHash);
-  const exitCalls = revisingSuggestion ? 0 : conv.exitPlanCalls;
-  if (!isComplexPlanText(rawPlan, exitCalls)) {
-    if (!auto) {
-      clearPending();
-      dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
-    }
-    if (hadLog || !auto) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return allowWithExitPlanLicense(rawPlan, exitCalls);
+  const planHash = sha1Short('exit_plan_mode:' + rawPlan);
+  const complex = isComplexPlanText(rawPlan);
+  if (conv.lastPlanFile && conv.lastPlanFile !== path.join(pluginDataDir, `${cid}.plan-${planHash}.md`)) {
+    conv.planFiles = conv.planFiles.filter(file => file !== conv.lastPlanFile);
+    conv.lastPlanFile = '';
   }
-  if (revisingSuggestion && conv.pendingPlanHash === planHash && conv.lastSuggestedPlanHash === planHash) {
-    if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return allowWithExitPlanLicense(rawPlan, exitCalls);
-  }
-  clearPending();
-  let planFilePath = '';
-  try {
-    fs.mkdirSync(pluginDataDir, { recursive: true });
-    const candidatePath = path.join(pluginDataDir, `${cid}.plan-${planHash}.md`);
-    fs.writeFileSync(candidatePath, rawPlan, 'utf8');
-    planFilePath = candidatePath;
+  const planFilePath = complex ? saveSnapshot(pluginDataDir, cid, planHash, rawPlan) : '';
+  if (planFilePath) {
     conv.lastPlanFile = planFilePath;
     if (!conv.planFiles.includes(planFilePath)) conv.planFiles = conv.planFiles.concat(planFilePath).slice(-10);
-  } catch {}
+  }
 
-  if (auto && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
-    conv.autoCalls += 1;
-    conv.exitPlanCalls += 1;
-    conv.planGateDeniedEpoch = conv.execEpoch;
+  const policy = evaluateQuotaPolicy(prefs, quota, { kind: 'plan' });
+  if (!complex || prefs.opusGateMode !== 'semi' || conv.lastAuditedPlanHash === planHash ||
+      isSelfOrHigherModel(policy.reviewerModel, payload.modelName)) {
+    conv.pendingPlanHash = '';
+    conv.pendingPlanReason = '';
+    dismissProposalIfActive(proposalsDir, cid, p => p.kind === 'plan' && p.source === 'hook');
+  } else {
     conv.pendingPlanHash = planHash;
     conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
-    conv.blockingPlanHash = planHash;
-    removeProposalFile(proposalsDir, cid);
-    persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    const dispatchInstr =
-      quotaPolicy.reviewerModel === 'codex'
-        ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually).`
-        : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork. Cap to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). Keep \`${quotaPolicy.workerName}\` alive in \`waiting\` state across \`REVISE\`/\`HOLD\` or mid-task checkpoints (never \`kill\` on \`HOLD\`/\`REVISE\`; \`kill\` does NOT approve).`;
-    return {
-      decision: 'deny',
-      reason:
-        `[MAGA Review Gate · plan] Complex plan detected before execution.` +
-        (planFilePath ? ` Plan saved to: ${sanitizePathDisplay(planFilePath)}.` : '') +
-        ` ${dispatchInstr}` +
-        ` Ask the reviewer to verify <=3 user-observable ACs (including 1 empty/cold-start/dirty-real case), their real-environment observation method, and the riskiest unverified external-boundary assumption before execution.` +
-        ` After applying review feedback (or to proceed without review), re-call \`exit_plan_mode\` — it will be allowed through.`,
-    };
+    const current = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+    if (conv.lastSuggestedPlanHash !== planHash && !(current?.dismissed && current.dismissedDiffHash === planHash)) {
+      publishProposal(proposalsDir, cid, {
+        kind: 'plan', source: 'hook', reason: conv.pendingPlanReason, diffHash: planHash,
+        changedFiles: conv.touchedAbsFiles.length, planFiles: planFilePath ? [planFilePath] : [],
+        worktreeRoot: resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || ''),
+        conv, quota, quotaPolicy: policy, now,
+      });
+      conv.lastSuggestedPlanHash = planHash;
+    }
   }
-
-  conv.exitPlanCalls += 1;
-  conv.pendingPlanHash = planHash;
-  conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
-  if (auto) conv.acknowledgedPlanHash = planHash;
-  const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-  if (
-    conv.lastSuggestedPlanHash !== planHash &&
-    !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
-  ) {
-    const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-    publishProposal(proposalsDir, cid, {
-      kind: 'plan', source: 'hook', reason: 'Plan finalized via exit_plan_mode', diffHash: planHash,
-      changedFiles: conv.touchedAbsFiles.length,
-      planFiles: planFilePath ? [planFilePath] : [], worktreeRoot: effectiveGitRoot, conv, quota, quotaPolicy,
-      now,
-    });
-    conv.lastSuggestedPlanHash = planHash;
-  }
-  persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-  return allowWithExitPlanLicense(rawPlan, exitCalls);
+  persist();
+  return result;
 }

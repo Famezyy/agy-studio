@@ -2,29 +2,27 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseProtoFieldsLast as parseProtoFields } from './lib/core.gen.mjs';
+import { parseProtoFieldsLast as parseProtoFields, touchPluginPulse } from './lib/core.gen.mjs';
 import { getSafeCid, loadReviewGateConfig, resolveEffectiveGateMode } from './lib/git-landing.mjs';
 import { isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot, withReadOnlySqliteImmutable } from './lib/quota-probe.mjs';
-import { persistConvState } from './lib/proposal-builder.mjs';
+import { FILE_EDIT_TOOLS_SET, forwardDelegatedEdit, loadConvState } from './lib/conversation-state.mjs';
 
 export { isSelfOrHigherModel, resolveEffectiveGateMode };
 export { detectLandingAction, isComplexPlanText, isVersionOnlyPackageJsonDiff } from './lib/git-landing.mjs';
 export { GATE_DEFAULT_PREFS, isUiOnlyRelPaths, normalizeReviewerModel, resolveCheckpointReviewer, resolveReviewerSpec } from './lib/quota-probe.mjs';
 export { computeAttributionHash, evaluateCodexCompletion } from './lib/proposal-builder.mjs';
 
-const VALID_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PreInvocation', 'Stop']);
+const VALID_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'Stop']);
+const HOOKS_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks.json');
 const DEFAULT_FLEET_PLUGIN_JSON = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'maga-fleet', 'plugin.json');
 const req = createRequire(import.meta.url);
 const modCache = new Map();
 const MODULES = {
   'review-gate': ['./roles/review-gate.mjs', () => import('./roles/review-gate.mjs')],
   'fleet-guards': ['./roles/fleet-guards.mjs', () => import('./roles/fleet-guards.mjs')],
-  'fleet-nudges': ['./roles/fleet-nudges.mjs', () => import('./roles/fleet-nudges.mjs')],
-  escalation: ['./roles/escalation.mjs', () => import('./roles/escalation.mjs')],
   'subagent-wait': ['./roles/subagent-wait.mjs', () => import('./roles/subagent-wait.mjs')],
   'swarm-model-guard': ['./roles/swarm-model-guard.mjs', () => import('./roles/swarm-model-guard.mjs')],
   'plan-license': ['./roles/plan-license.mjs', () => import('./roles/plan-license.mjs')],
-  'conversation-state': ['./lib/conversation-state.mjs', () => import('./lib/conversation-state.mjs')],
   'gate-preflight': ['./lib/gate-preflight.mjs', () => import('./lib/gate-preflight.mjs')],
 };
 
@@ -50,8 +48,8 @@ export function isFleetPluginActive(opts = {}) {
 export function clearGateState(params = {}, opts = {}) {
   return loadModSync('gate-preflight').clearGateState(params, opts);
 }
-export function evaluateSwarmModelDecl(args, opts) {
-  return loadModSync('swarm-model-guard').evaluateSwarmModelDecl(args, opts);
+export function evaluateSwarmModelDecl(args) {
+  return loadModSync('swarm-model-guard').evaluateSwarmModelDecl(args);
 }
 export function resolveChildContext(cid, payload = null, opts = {}) {
   const safeCid = getSafeCid(cid);
@@ -98,22 +96,16 @@ function decisionRank(result) {
       ['overwrite', 'inject', 'continue'].includes(result.decision)) return 2;
   return 1;
 }
-function selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive, hasTranscript = false) {
-  if (event === 'PreInvocation') return fleetActive && hasTranscript ? ['escalation', 'fleet-nudges'] : ['escalation'];
-  if (event === 'Stop') return opusReviewEnabled ? ['review-gate'] : ['escalation'];
-  if (event === 'PreToolUse') {
-    if (lowerTool === 'exit_plan_mode') return ['plan-license'];
-    const roles = [];
-    if (lowerTool === 'run_command' || (fleetActive && ['invoke_subagent', 'send_message'].includes(lowerTool))) roles.push('fleet-guards');
-    if (opusReviewEnabled) roles.push('review-gate');
-    return roles;
-  }
+function selectParentRoles(event, tool, opusReviewEnabled, fleetActive) {
+  if (event === 'Stop') return opusReviewEnabled ? ['review-gate'] : [];
   if (event === 'PostToolUse') {
-    if (lowerTool === 'run_command') return ['escalation'];
-    if (lowerTool === 'swarm') return ['review-gate', 'swarm-model-guard'];
+    if (tool === 'run_command' || (!opusReviewEnabled && !fleetActive)) return [];
     return ['review-gate'];
   }
-  return [];
+  if (tool === 'exit_plan_mode') return ['plan-license'];
+  if (tool === 'invoke_subagent' && fleetActive) return ['fleet-guards'];
+  if (tool === 'run_command') return opusReviewEnabled ? ['fleet-guards', 'review-gate'] : ['fleet-guards'];
+  return opusReviewEnabled && FILE_EDIT_TOOLS_SET.has(tool) ? ['review-gate'] : [];
 }
 function prepareDispatch(payload, opts) {
   const event = String(payload?.hookEventName || '');
@@ -121,13 +113,16 @@ function prepareDispatch(payload, opts) {
   if (!payload || typeof payload !== 'object' || !VALID_EVENTS.has(event)) return { done: true, result: fallback };
 
   const paths = resolvePaths(opts), basePrefs = loadPrefs(paths.prefsFile);
-  const fleetPrefEnabled = opts?.fleetEnabled === true ? true : basePrefs.fleetDelegationEnabled !== false;
+  const fleetPrefEnabled = opts.fleetEnabled === true || basePrefs.fleetDelegationEnabled !== false;
   const fleetActive = isFleetPluginActive(opts) && fleetPrefEnabled;
   const toolName = String(payload.toolCall?.name || '').trim(), lowerTool = toolName.toLowerCase();
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-  const ctx = { payload, toolName, args, opts, fleetActive, fleetPrefEnabled };
-  if (event === 'PreToolUse' && lowerTool === 'swarm') return { event, fallback, ctx, roles: ['swarm-model-guard'] };
+  const ctx = { payload, toolName, args, opts, fleetActive };
   const cid = getSafeCid(payload.conversationId);
+  if (event === 'PreToolUse' && lowerTool === 'swarm') {
+    if (isChildConversation(cid, payload, paths)) return { done: true, result: fallback };
+    return { event, fallback, ctx, roles: ['swarm-model-guard'] };
+  }
   if (!cid) return { done: true, result: fallback };
   const childCtx = resolveChildContext(cid, payload, { conversationsDir: paths.conversationsDir, includeMeta: true });
   if (childCtx.isChild) {
@@ -136,42 +131,37 @@ function prepareDispatch(payload, opts) {
       const parentId = getSafeCid(childCtx.parentId);
       if ((role === 'worker' || role === 'runner') && parentId && parentId !== cid) {
         try {
-          loadModSync('conversation-state').forwardDelegatedEdit(ctx, paths, parentId, cid, role);
+          forwardDelegatedEdit(ctx, paths, parentId, cid, role);
         } catch {} // Missing or unwritable parent storage must never fail a child tool.
       }
       return { done: true, result: fallback };
     }
-    if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return { done: true, result: fallback };
-    Object.assign(ctx, { cid, childParentId: childCtx.parentId, childTypeName: childCtx.typeName, commandGuardMode: basePrefs.commandGuardMode, pluginDataDir: paths.pluginDataDir, now: Number(opts.now) > 0 ? Number(opts.now) : Date.now(), repoPolicy: event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null });
+    if (!fleetActive || event !== 'PreToolUse') return { done: true, result: fallback };
     return { event, fallback, ctx, roles: ['subagent-wait'], swallowErrors: true };
   }
-  if (event === 'PreToolUse' && lowerTool === 'manage_task') return { done: true, result: fallback };
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);
   const opusReviewEnabled = basePrefs.opusGateMode !== 'off' && effectiveGate.mode !== 'off' && (basePrefs.opusGateModel === 'split' || !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName));
-  if (!opusReviewEnabled && !ctx.fleetActive && !(event === 'PreToolUse' && lowerTool === 'exit_plan_mode')) {
-    const roles = event === 'PreToolUse' && lowerTool === 'run_command' ? ['fleet-guards'] : event === 'PostToolUse' && lowerTool === 'swarm' ? ['swarm-model-guard'] : [];
-    return roles.length ? { event, fallback, ctx, roles } : { done: true, result: fallback };
-  }
-  const roles = selectParentRoles(event, lowerTool, opusReviewEnabled, ctx.fleetActive, Boolean(payload.transcriptPath));
+  const roles = selectParentRoles(event, lowerTool, opusReviewEnabled, fleetActive);
   if (!roles.length) return { done: true, result: fallback };
+  touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
+  if (roles.length === 1 && roles[0] === 'fleet-guards') return { event, fallback, ctx, roles };
   return { event, fallback, ctx, roles, loadState: { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } };
 }
-function attachConvContext(plan, convState) {
+function attachConvContext(plan) {
   const { paths, cid, basePrefs, effectiveGate, opusReviewEnabled } = plan.loadState;
-  Object.assign(plan.ctx, paths, convState, {
-    cid, basePrefs, opusReviewEnabled, active: true,
+  Object.assign(plan.ctx, paths, loadConvState(paths.pluginDataDir, cid), {
+    cid, opusReviewEnabled,
     prefs: effectiveGate.mode === basePrefs.opusGateMode ? basePrefs : { ...basePrefs, opusGateMode: effectiveGate.mode },
-    repoPolicy: loadReviewGateConfig(plan.ctx.payload.cwd || ''),
+    repoPolicy: plan.ctx.toolName === 'run_command' ? loadReviewGateConfig(plan.ctx.payload.cwd || '') : null,
     now: Number(plan.ctx.opts.now) > 0 ? Number(plan.ctx.opts.now) : Date.now(),
     quota: resolveQuotaSnapshot(paths.quotaFile),
   });
-  if (plan.event === 'PreToolUse' && plan.ctx.toolName !== 'exit_plan_mode' && !opusReviewEnabled && plan.ctx.hadLog) plan.ctx.persistAfterInvocation = true;
 }
 /** Evaluate a lifecycle hook synchronously, lazily loading only the active event's role(s). */
 export function evaluateHookEvent(payload = {}, opts = {}) {
   const plan = prepareDispatch(payload, opts);
   if (plan.done) return plan.result;
-  if (plan.loadState) attachConvContext(plan, loadModSync('conversation-state').loadConvState(plan.loadState.paths.pluginDataDir, plan.loadState.cid));
+  if (plan.loadState) attachConvContext(plan);
   let winner = null;
   try {
     for (const name of plan.roles) {
@@ -182,14 +172,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     if (plan.swallowErrors) return plan.fallback;
     throw err;
   }
-  if (plan.ctx.persistAfterInvocation) persistConvState(plan.ctx.convFile, plan.ctx.conv, plan.ctx.touchLogFile, plan.ctx.pluginDataDir);
   return winner || plan.fallback;
 }
 /** Evaluate a lifecycle hook asynchronously with dynamic `import()` of only the active role(s). */
 export async function evaluateHookEventAsync(payload = {}, opts = {}) {
   const plan = prepareDispatch(payload, opts);
   if (plan.done) return plan.result;
-  if (plan.loadState) attachConvContext(plan, (await loadModAsync('conversation-state')).loadConvState(plan.loadState.paths.pluginDataDir, plan.loadState.cid));
+  if (plan.loadState) attachConvContext(plan);
   let winner = null;
   try {
     for (const name of plan.roles) {
@@ -200,7 +189,6 @@ export async function evaluateHookEventAsync(payload = {}, opts = {}) {
     if (plan.swallowErrors) return plan.fallback;
     throw err;
   }
-  if (plan.ctx.persistAfterInvocation) persistConvState(plan.ctx.convFile, plan.ctx.conv, plan.ctx.touchLogFile, plan.ctx.pluginDataDir);
   return winner || plan.fallback;
 }
 function parseCliArgs(argv) {

@@ -1,16 +1,5 @@
-/**
- * Parent-side Fleet Guards for `maga-opus-gate`:
- * 1) `CreateConversation` Guard (`PreToolUse(run_command)`): blocks Opus / bare `"pro"` alias in HTTP CreateConversation calls.
- * 2) Opus Parent `invoke_subagent` Guard: asks confirmation before delegating `model: inherit` subagents from Opus.
- * 3) Parent `send_message` Reuse Cap: caps waking exhausted (>=220k / handoff) children.
- */
-import fs from 'node:fs';
-import path from 'node:path';
-import { CHILD_BUDGETS_SUBDIR } from '../lib/child-budget.mjs';
-import { getSafeCid } from '../lib/conversation-state.mjs';
-import { readTranscriptTailUtf8 } from '../lib/escalation.mjs';
-import { setChildWakeupEntry } from '../lib/fleet-p0.mjs';
-import { readJsonSafe } from '../lib/git-landing.mjs';
+import { jsonRows } from '../lib/git-landing.mjs';
+import { readTranscriptTailUtf8 } from '../lib/conversation-state.mjs';
 
 export const MODEL_GUARD_CONFIG = Object.freeze({
   DEFAULT_MAIN_SESSION_MODEL: 'gemini-4-neon-xhigh', DISALLOWED_CREATE_CONV_ALIASES: new Set(['pro']),
@@ -23,7 +12,6 @@ const CREATE_CONV_ENDPOINT_RE = /ConversationService\/CreateConversation\b/;
 const UNESCAPED_MODEL_RE = /(?:["']model["']|\bmodel)\s*:\s*(["'])([^"'\r\n\\{},]+)\1/gi;
 const ESCAPED_MODEL_RE = /\\"model\\"\s*:\s*\\"([^"\\\r\n{},]+)\\"/gi;
 
-const CHILD_REUSE_CTX_LIMIT = 220_000;
 function extractCreateConvModels(cmdLine) {
   const models = [];
   for (const m of cmdLine.matchAll(UNESCAPED_MODEL_RE)) {
@@ -63,30 +51,16 @@ export function checkCreateConversationGuard(cmdLine) {
 }
 
 function readLatestPlannerModel(transcriptPath) {
-  if (!transcriptPath || typeof transcriptPath !== 'string' || !fs.existsSync(transcriptPath)) return '';
-  let text = '';
-  try { text = readTranscriptTailUtf8(transcriptPath); } catch { return ''; }
-  const lines = text.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const t = lines[i].trim();
-    if (!t) continue;
-    try {
-      const row = JSON.parse(t);
-      if (row?.type === 'PLANNER_RESPONSE') {
-        const model = String(row.model || row.modelName || row.model_name || '').trim();
-        if (model) return model;
-      }
-    } catch {}
-  }
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return '';
+  try {
+    const lines = readTranscriptTailUtf8(transcriptPath).split(/\r?\n/);
+    for (const row of jsonRows(lines.reverse())) {
+      if (row.type !== 'PLANNER_RESPONSE') continue;
+      const model = String(row.model || row.modelName || row.model_name || '').trim();
+      if (model) return model;
+    }
+  } catch {}
   return '';
-}
-
-function isChildExhaustedForReuse(childState) {
-  if (!childState || typeof childState !== 'object') return false;
-  if (Number(childState.maxCtxTokens) >= CHILD_REUSE_CTX_LIMIT) return true;
-  if (childState.handoffForced === true) return true;
-  const grace = childState.handoffGraceRemaining;
-  return grace !== undefined && grace !== null && Number.isFinite(Number(grace)) && Number(grace) >= 0;
 }
 
 export function evaluate(event, ctx) {
@@ -99,59 +73,15 @@ export function evaluate(event, ctx) {
     return checkCreateConversationGuard(cmdLine);
   }
 
-  if (!ctx.fleetActive) return null;
-
-  if (lowerTool === 'invoke_subagent') {
-    const typeName = String(args?.TypeName ?? args?.typeName ?? '').trim();
-    if (MODEL_GUARD_CONFIG.INHERITING_SUBAGENT_TYPES.has(typeName.toLowerCase())) {
-      const parentModel = readLatestPlannerModel(payload?.transcriptPath) || String(payload?.modelName || '').trim();
-      if (MODEL_GUARD_CONFIG.OPUS_MODEL_RE.test(parentModel)) {
-        return {
-          decision: 'ask',
-          reason:
-            `[MAGA Fleet · Opus Subagent Guard] Active parent runs on Claude Opus and \`${typeName}\` uses \`model: inherit\`, which will burn Opus quota. ` +
-            'Confirm only if intentional, or switch parent to Gemini Neon before delegating.',
-        };
-      }
-    }
-    return null;
-  }
-
-  if (lowerTool === 'send_message' && ctx.conv) {
-    const targetCid = getSafeCid(args?.Recipient ?? args?.recipient ?? '');
-    if (!targetCid) return null;
-
-    const existing = ctx.conv.childWakeups?.[targetCid] || { count: 0, lastStepIdx: -1, updatedAt: 0 };
-    const entry = { ...existing }, stepIdx = payload?.stepIdx;
-    const stepDedup = Number.isInteger(stepIdx) && entry.lastStepIdx === stepIdx;
-    if (!stepDedup) {
-      entry.count += 1;
-      if (Number.isInteger(stepIdx)) entry.lastStepIdx = stepIdx;
-      entry.updatedAt = ctx.now || Date.now();
-      setChildWakeupEntry(ctx.conv, targetCid, entry);
-      ctx.persistAfterInvocation = true;
-    }
-
-    const childBudgetPath = ctx.pluginDataDir
-      ? path.join(ctx.pluginDataDir, CHILD_BUDGETS_SUBDIR, `${targetCid}.json`)
-      : '';
-    const childState = childBudgetPath ? readJsonSafe(childBudgetPath, null) : null;
-    if (childState?.handoffForced === true) {
-      return {
-        decision: 'deny',
-        reason:
-          '[MAGA Fleet · Relay Handoff] Target subagent already reached its 420k handoff gate (`HANDOFF_NEEDED`). ' +
-          'Do not wake the exhausted child again; spawn a fresh 0k-context Relay subagent with the 5-field HANDOFF_NEEDED brief (or take over >5m waits with `schedule`).',
-      };
-    }
-    if (entry.count >= 2 && isChildExhaustedForReuse(childState)) {
-      return {
-        decision: 'deny',
-        reason:
-          '[MAGA Fleet · Relay Handoff] Target subagent already reached >=2 wakeups with high context/handoff state. ' +
-          'Do not wake the exhausted child again; spawn a fresh 0k-context Relay subagent with the 5-field HANDOFF_NEEDED brief (or take over >5m waits with `schedule`).',
-      };
-    }
-  }
-  return null;
+  if (!ctx.fleetActive || lowerTool !== 'invoke_subagent') return null;
+  const typeName = String(args?.TypeName ?? args?.typeName ?? '').trim();
+  if (!MODEL_GUARD_CONFIG.INHERITING_SUBAGENT_TYPES.has(typeName.toLowerCase())) return null;
+  const parentModel = readLatestPlannerModel(payload?.transcriptPath) || String(payload?.modelName || '').trim();
+  if (!MODEL_GUARD_CONFIG.OPUS_MODEL_RE.test(parentModel)) return null;
+  return {
+    decision: 'ask',
+    reason:
+      `[MAGA Fleet · Opus Subagent Guard] Active parent runs on Claude Opus and \`${typeName}\` uses \`model: inherit\`, which will burn Opus quota. ` +
+      'Confirm only if intentional, or switch parent to Gemini Neon before delegating.',
+  };
 }

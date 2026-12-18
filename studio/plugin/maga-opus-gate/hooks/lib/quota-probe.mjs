@@ -15,11 +15,10 @@ let DatabaseSync = null;
 try { const req = createRequire(import.meta.url); ({ DatabaseSync } = req('node:sqlite')); } catch {}
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi', opusGateModel: 'opus', opusGateCarbonFallback: false, opusGateMinQuota5hPct: 0,
+  opusGateMode: 'semi', opusGateModel: 'opus', opusGateMinQuota5hPct: 0,
   opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2,
-  opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
+  opusGateCheckpoints: Object.freeze({ plan: true, risk: true, stop: true }),
   fleetDelegationEnabled: true, codexPluginEnabled: true, codexExecEnabled: false,
-  commandGuardMode: 'catastrophic',
 });
 const DEFAULT_PREFS = GATE_DEFAULT_PREFS;
 
@@ -139,8 +138,6 @@ export function loadPrefs(prefsPath) {
     fleetDelegationEnabled: typeof raw.fleetDelegationEnabled === 'boolean'
       ? raw.fleetDelegationEnabled : DEFAULT_PREFS.fleetDelegationEnabled !== false,
     codexPluginEnabled: raw.codexPluginEnabled !== false, codexExecEnabled: raw.codexExecEnabled === true,
-    commandGuardMode: ['off', 'catastrophic', 'strict'].includes(raw.commandGuardMode)
-      ? raw.commandGuardMode : DEFAULT_PREFS.commandGuardMode,
   };
 }
 
@@ -161,22 +158,6 @@ export function resolveQuotaSnapshot(quotaPath) {
     gemini5hPct: toPct(gemini.fiveHourRemainingPct), geminiWeeklyPct: toPct(gemini.weeklyRemainingPct),
     codex5hPct: codexFiveHourPct, codexFiveHourPct, codexWeeklyPct,
   };
-}
-
-export function isCodexProHintEligible(
-  prefs,
-  quota,
-  { now = Date.now(), maxAgeMs = 30 * 60 * 1000, minRemainingPct = 20 } = {}
-) {
-  if (prefs?.codexPluginEnabled === false || prefs?.codexExecEnabled !== true) return false;
-  if (typeof quota?.codexPlanType !== 'string' || !/^pro/i.test(quota.codexPlanType)) return false;
-  const { updatedAt, codexFiveHourPct, codexWeeklyPct } = quota;
-  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || !Number.isFinite(now) || now <= 0) return false;
-  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(minRemainingPct)) return false;
-  // Allow at most one minute of clock skew between the quota writer and hook.
-  if (updatedAt > now + 60_000 || now - updatedAt > maxAgeMs) return false;
-  const windows = [codexFiveHourPct, codexWeeklyPct].filter((pct) => pct != null);
-  return windows.length > 0 && windows.every((pct) => Number.isFinite(pct) && pct >= minRemainingPct);
 }
 
 export function evaluateQuotaPolicy(prefs, quota, opts = {}) {

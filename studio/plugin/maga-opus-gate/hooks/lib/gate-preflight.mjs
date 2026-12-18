@@ -20,7 +20,7 @@ function isCheckpointKindEnabled(prefs, kind) {
 
 /**
  * Evaluate a model-initiated semantic checkpoint request before calling `swarm`.
- * Enforces user mode (`off`/`semi`/`auto`), checkpoint switches, quota thresholds & per-session auto cap.
+ * Enforces user mode (`off`/`semi`/`auto`), checkpoint switches & per-session auto cap.
  */
 export function evaluatePreflight(params, opts, isChildConversation) {
   const rawKind = String(params?.kind || '').trim().toLowerCase();
@@ -125,7 +125,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return { action: 'skip', reason: 'already_audited', mode: 'auto', kind: effectiveKind };
     }
-    if (quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
+    if (conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
       conv.autoCalls += 1;
       conv.lastAutoSemanticHash = semanticHash;
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -136,14 +136,11 @@ export function evaluatePreflight(params, opts, isChildConversation) {
       };
     }
 
-    const downgradedReason = !quotaPolicy.healthy
-      ? (quotaPolicy.quotaBlocked ? 'quota_blocked' : quotaPolicy.reason || 'quota_blocked')
-      : 'auto_cap_reached';
     writeSemanticProposal();
     conv.lastSuggestedSemanticHash = semanticHash;
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     return {
-      action: 'propose', mode: 'auto', downgradedReason, ...preflightBase(),
+      action: 'propose', mode: 'auto', downgradedReason: 'auto_cap_reached', ...preflightBase(),
       quotaBlocked: Boolean(quotaPolicy.quotaBlocked), proposalPublished,
     };
   }
@@ -216,7 +213,6 @@ export function clearGateState(params = {}, opts = {}) {
     conv.lastVerdict = rawVerdict;
     conv.lastReviewOutcome = outcome;
     conv.lastDispatchedRiskHash = '';
-    conv.lastDispatchedPlanHash = '';
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     pruneDirFiles(proposalsDir);
     return {

@@ -31,23 +31,6 @@ test('Milestone 1 (W1): maga-codex consolidates warm-core.gen.mjs into a single 
   }
 });
 
-test('Milestone 2 (W1): maga-opus-gate escalation.mjs delegates shell parsing to core/shared/shell-parser.mjs via core.gen.mjs', () => {
-  const gateSpecs = HOOK_CORE_MANIFEST['maga-opus-gate'] || [];
-  assert.ok(gateSpecs.length >= 1, 'Expected maga-opus-gate bundle in HOOK_CORE_MANIFEST');
-  const gateEntry = gateSpecs.map((s) => s.entry).join('\n');
-  assert.match(gateEntry, /shell-parser\.mjs/, 'HOOK_CORE_MANIFEST[maga-opus-gate] must export shared shell-parser.mjs helpers');
-
-  const escRel = 'studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
-  const escSrc = readSrc(escRel);
-  assert.match(escSrc, /from\s+['"]\.\/core\.gen\.mjs['"]/, `${escRel} must import shared shell helpers from ./core.gen.mjs`);
-  assert.doesNotMatch(escSrc, /\bfunction\s+splitPipelineStages\b/, `${escRel} must not duplicate splitPipelineStages`);
-  assert.doesNotMatch(escSrc, /\bfunction\s+extractInlineShellArg\b/, `${escRel} must not duplicate extractInlineShellArg`);
-  assert.doesNotMatch(escSrc, /\bfunction\s+unwrapSshCommand\b/, `${escRel} must not duplicate unwrapSshCommand`);
-
-  const lines = countLines(escRel);
-  assert.ok(lines <= 820, `${escRel} must shrink to <= 820 lines after removing hand-rolled shell tokenizer (got ${lines})`);
-});
-
 test('Milestone 3 (W1): receipt-transcript.mjs reuses core/shared/shell-parser.mjs instead of hand-rolling wrapper stripping', () => {
   const rel = 'core/daemon/services/receipt-transcript.mjs';
   const src = readSrc(rel);
@@ -111,11 +94,9 @@ test('Daemon readers share Git and transcript stores without reversing the found
   }
 });
 
-test('Milestone 7 (W3): slim maga-opus-gate git-landing.mjs (<=850L) and wait-estimator.mjs (<=880L) via shared helpers', () => {
+test('Milestone 7 (W3): slim maga-opus-gate git-landing.mjs (<=850L) via shared helpers', () => {
   const gitLandingLines = countLines('studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs');
-  const waitEstLines = countLines('studio/plugin/maga-opus-gate/hooks/lib/wait-estimator.mjs');
   assert.ok(gitLandingLines <= 850, `git-landing.mjs must shrink to <= 850 lines (got ${gitLandingLines})`);
-  assert.ok(waitEstLines <= 880, `wait-estimator.mjs must shrink to <= 880 lines (got ${waitEstLines})`);
 });
 
 test('Milestone 8 (W3): decouple studio/build.mjs from 843-line vendor/agy-capsule/ui.mjs and delete unused ui.mjs', () => {

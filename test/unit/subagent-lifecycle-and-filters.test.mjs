@@ -2,8 +2,6 @@ import { withDomGlobals } from '../helpers/dom.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { encodeField, encodeLenField as pbBytes } from '../helpers/sqlite-proto.mjs';
 import { MAX_CHILD_SEND_MESSAGE_CHARS } from '../../studio/plugin/maga-opus-gate/hooks/roles/subagent-wait.mjs';
-import { normalizeErrorSignature, parseRunCommandOutcome, selectPrimaryErrorLine } from '../../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
-import { pruneDirFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,7 +72,7 @@ function withJsdom(t, html, url, fn) {
 
 function checkFields(actual, expected) { for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value, key); }
 
-test('fleetDelegationEnabled controls delegation while local recovery and Rung-2 review stay active', t => {
+test('fleetDelegationEnabled controls delegation while local recovery stays active', t => {
   assert.equal(DEFAULT_STUDIO_PREFS.fleetDelegationEnabled, true); assert.equal(sanitizeStudioPrefs({}).fleetDelegationEnabled, true);
   assert.equal(sanitizeStudioPrefs({ fleetDelegationEnabled: false }).fleetDelegationEnabled, false); const dirs = makeTempDirs('fleet-toggle-', t); const opts = makeHookOpts(dirs);
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi' }), 'utf8'); assert.equal(loadPrefs(dirs.prefsFile).fleetDelegationEnabled, true);
@@ -85,14 +83,6 @@ test('fleetDelegationEnabled controls delegation while local recovery and Rung-2
   assert.equal(local.decision, 'allow');
   assert.match(local.overwrite.plan, /Execution license: Resolve routine/);
   assert.doesNotMatch(local.overwrite.plan, /invoke_subagent|Offload hint|Lane:/);
-  for (let i = 1; i <= 3; i += 1) {
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidOff, toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/demo.test.mjs' } }, error: `ERR_TOGGLE_OFF: attempt ${i}` }, opts);
-  }
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidOff }, opts), {}, 'Rung-1 subagent offload hint must stay silent when fleetDelegationEnabled is false');
-  for (let i = 4; i <= 5; i += 1) {
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidOff, toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/demo.test.mjs' } }, error: `ERR_TOGGLE_OFF: attempt ${i}` }, opts);
-  }
-  assert.equal(fs.existsSync(path.join(dirs.proposalsDir, `${cidOff}.json`)), true, 'Rung-2 debug proposal still fires when opusGateMode is semi');
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', fleetDelegationEnabled: true }), 'utf8');
   assert.match(exitPlan('conv_fleet_toggle_on_1').overwrite.plan, /invoke_subagent/);
 });
@@ -455,190 +445,11 @@ test('subagent-footer handles silent state cleanly: clears data-agy-sub-active, 
     } finally { rt.dispose(); }
   });
 });
-const budgetOpts = (dirs, extra) => makeHookOpts(dirs, { fleetEnabled: true, ...extra });
+const fleetOpts = (dirs, extra) => makeHookOpts(dirs, { fleetEnabled: true, ...extra });
 
-test('Child Poll Budget & Context Guard: soft nudge at 10, hard deny at 15/25m active episode, neutral/non-neutral handling, isolation & fail-open', () => {
-  const dirs = makeTempDirs('fleet-child-budget-'); const t0 = 1_700_000_000_000; const makeOpts = (now, extra = {}) => budgetOpts(dirs, { now, ...extra }); const cid = 'conv_child_poll_1';
-  const parentCid = 'conv_parent_poll_0'; const poll = (now, ...args) => evaluateHookEvent(childEvent(...args), makeOpts(now));
-  const childEvent = (toolName, args, extra = {}) => ({ hookEventName: 'PreToolUse', conversationId: cid, parentConversationId: parentCid, isSubagent: true, toolCall: { name: toolName, args }, ...extra });
-  try {
-    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8');
-    assert.deepEqual(poll(t0, 'update_focus', { Focus: 'wait' }), { decision: 'allow' }); assert.deepEqual(poll(t0 + 1000, 'update_steps', { Steps: [] }), { decision: 'allow' });
-    assert.deepEqual(poll(t0 + 2000, 'run_command', { CommandLine: 'sleep 30 && tail -n 10 run.log' }, { stepIdx: 0 }), { decision: 'allow' });
-    assert.deepEqual(poll(t0 + 2100, 'run_command', { CommandLine: 'sleep 30 && tail -n 10 run.log' }, { stepIdx: 0 }), { decision: 'allow' });
-    for (let i = 2; i <= 9; i += 1) { assert.deepEqual(poll(t0 + i * 5000, 'manage_task', { Action: i % 2 === 0 ? 'STATUS' : 'status', TaskId: 't1' }, { stepIdx: i }), { decision: 'allow' }); }
-    assert.deepEqual(poll(t0 + 50_000, 'update_focus', { Focus: 'still waiting' }), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true }, makeOpts(t0 + 51_000)), {}, 'soft poll nudge must not fire before 10 polls');
-    assert.deepEqual(poll(t0 + 60_000, 'manage_task', { Action: 'status', TaskId: 't1' }, { stepIdx: 10 }), { decision: 'allow' });
-    const softNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true }, makeOpts(t0 + 61_000));
-    assert.match(softNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Poll Budget\].*10 times/);
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true }, makeOpts(t0 + 62_000)), {}, 'soft poll nudge must be one-shot per episode');
-    for (let i = 11; i <= 14; i += 1) { assert.deepEqual(poll(t0 + i * 5000, 'manage_task', { Action: 'status', TaskId: 't1' }), { decision: 'allow' }); }
-    const deny15 = poll(t0 + 80_000, 'manage_task', { Action: 'status', TaskId: 't1' }); assert.equal(deny15.decision, 'deny');
-    assert.match(deny15.reason, /\[MAGA Fleet · Subagent Poll Budget\].*15 polls or 25m/);
-    for (const resetCall of [
-      ['run_command', { CommandLine: 'npm run build && node --test', NotificationTimeoutSeconds: 300 }], ['manage_task', { Action: 'kill', TaskId: 't1' }], ['manage_task', { Action: 'list' }],
-      ['manage_task', { Action: 'send_input', TaskId: 't1', Input: 'q' }], ['send_message', { Recipient: parentCid, Message: 'done' }], ['read_file', { Path: '/tmp/run.log' }], ['edit_file', { Path: '/tmp/a.mjs' }],
-      ['write_file', { Path: '/tmp/b.mjs' }], ['run_command', { CommandLine: 'while true; do sleep 30; done', IsDaemon: true }]
-    ]) { const resetRes = poll(t0 + 90_000, resetCall[0], resetCall[1]); assert.equal(resetRes.decision, 'allow', `non-poll tool ${resetCall[0]} must never be denied`); }
-    const laterT = t0 + 40 * 60 * 1000;
-    assert.deepEqual(poll(laterT, 'manage_task', { Action: 'status', TaskId: 't2' }), { decision: 'allow' }, 'idle lifetime before/after reset must not cause false 25m deny');
-    const afterIdleT = laterT + 40 * 60 * 1000;
-    assert.deepEqual(poll(afterIdleT, 'manage_task', { Action: 'status', TaskId: 't2' }), { decision: 'allow' }, 'polling once then idling 40m without hook calls must start a fresh episode and allow');
-    for (const minutes of [8, 16, 24]) {
-      assert.deepEqual(poll(afterIdleT + minutes * 60_000, 'manage_task', { Action: 'status', TaskId: 't2' }), { decision: 'allow' });
-    }
-    const deny25m = poll(afterIdleT + 26 * 60 * 1000, 'manage_task', { Action: 'status', TaskId: 't2' });
-    assert.equal(deny25m.decision, 'deny'); assert.match(deny25m.reason, /15 polls or 25m/);
-    const reuseCid = 'conv_child_reuse_gap';
-    const reuseEvent = idx => ({ hookEventName: 'PreToolUse', conversationId: reuseCid, parentConversationId: parentCid, isSubagent: true, stepIdx: idx, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't3' } } });
-    for (let i = 1; i <= 9; i += 1) { assert.deepEqual(evaluateHookEvent(reuseEvent(i), makeOpts(t0 + i * 5000)), { decision: 'allow' }); }
-    const reuseAfterGap = t0 + 9 * 5000 + 15 * 60 * 1000;
-    for (let i = 1; i <= 6; i += 1) {
-      assert.deepEqual(evaluateHookEvent(reuseEvent(100 + i), makeOpts(reuseAfterGap + i * 5000)), { decision: 'allow' }, `poll #${i} after 15m idle gap must restart from 0 and allow`);
-    }
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: reuseCid, isSubagent: true }, makeOpts(reuseAfterGap + 40_000)), {}, 'reused child at 6 polls in new episode must not fire 10-poll soft nudge');
-    const tpChild = path.join(dirs.root, 'child-transcript.jsonl');
-    fs.writeFileSync(tpChild, [JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 15_000, cache_read_tokens: 310_000, content: 'SECRET_TRANSCRIPT_TEXT_SHOULD_NOT_PERSIST' })].join('\n') +
-    '\n', 'utf8');
-    assert.deepEqual(poll(afterIdleT + 27 * 60 * 1000, 'read_file', { Path: '/tmp/out.log' }), { decision: 'allow' });
-    const ctx325 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, isSubagent: true, transcriptPath: tpChild }, makeOpts(afterIdleT + 27 * 60 * 1000, { transcriptPath: tpChild }));
-    assert.deepEqual(ctx325, {}, '325k context stays silent below 420k hard gate');
-    const childBudgetFile = path.join(dirs.pluginDataDir, 'child-budgets', `${cid}.json`); assert.equal(fs.existsSync(childBudgetFile), true);
-    const persistedRaw = fs.readFileSync(childBudgetFile, 'utf8'); assert.equal(persistedRaw.includes('SECRET_TRANSCRIPT_TEXT_SHOULD_NOT_PERSIST'), false);
-    const parsedBudget = JSON.parse(persistedRaw);
-    assert.equal(parsedBudget.maxCtxTokens, 325_000);
-    assert.equal(parsedBudget.ctx320kSent, undefined);
-    assert.equal(parsedBudget.ctx300kSent, undefined);
-    fs.writeFileSync(path.join(dirs.pluginDataDir, 'parent_a.json'), '{}', 'utf8');
-    fs.writeFileSync(path.join(dirs.pluginDataDir, 'parent_b.json'), '{}', 'utf8'); pruneDirFiles(dirs.pluginDataDir, { maxFiles: 1, pruneNow: laterT + 30 * 60 * 1000 });
-    assert.equal(fs.existsSync(childBudgetFile), true, 'parent pruneDirFiles must ignore child-budgets subdirectory');
-    const childBudgetsDir = path.join(dirs.pluginDataDir, 'child-budgets');
-    for (let i = 0; i < 130; i += 1) {
-      const dummyFile = path.join(childBudgetsDir, `conv_dummy_child_${i}.json`); fs.writeFileSync(dummyFile, '{"pollCount":1}', 'utf8'); const mtime = new Date(laterT + 1000 + i * 10);
-      fs.utimesSync(dummyFile, mtime, mtime);
-    }
-    evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_dummy_child_prune', isSubagent: true, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(laterT + 5000));
-    const remainingBudgetFiles = fs.readdirSync(childBudgetsDir).filter(f => f.endsWith('.json'));
-    assert.equal(remainingBudgetFiles.length, 128, 'child-budgets must prune independently at maxFiles=128'); const parentStatePath = path.join(dirs.pluginDataDir, `${parentCid}.json`);
-    assert.equal(fs.existsSync(parentStatePath), false);
-    for (let i = 0; i < 20; i += 1) {
-      assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: parentCid, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(t0 + i * 1000)), { decision: 'allow' }, 'parent must never be denied by child poll guard');
-    }
-    assert.equal(fs.existsSync(parentStatePath), false, 'parent PreToolUse(manage_task) must fast-path with zero state writes'); const corruptCid = 'conv_child_corrupt_9';
-    const corruptPath = path.join(dirs.pluginDataDir, 'child-budgets', `${corruptCid}.json`); fs.writeFileSync(corruptPath, '{not valid json', 'utf8');
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: corruptCid, isSubagent: true, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(t0)), { decision: 'allow' });
-    const dirCollisionCid = 'conv_child_dir_collision'; fs.mkdirSync(path.join(dirs.pluginDataDir, 'child-budgets', `${dirCollisionCid}.json`), { recursive: true });
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: dirCollisionCid, isSubagent: true, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(t0)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: dirCollisionCid, isSubagent: true, transcriptPath: tpChild }, makeOpts(t0, { transcriptPath: tpChild })), {});
-  } finally { dirs.cleanup(); }
-});
-
-test('Subagent Guardrails: Opus P1-1 interleaved poll clock, depth=1, send_message 6144 cap, silent 300k/turns & 420k 3-call grace', () => {
-  const dirs = makeTempDirs('fleet-child-relay-'); const t0 = 1_750_000_000_000; const makeOpts = (now, extra = {}) => budgetOpts(dirs, { now, ...extra });
-  const parentCid = 'conv_parent_relay_0';
-  const makeChildEvent = (cid, toolName, args, extra = {}) => ({ hookEventName: 'PreToolUse', conversationId: cid, parentConversationId: parentCid, isSubagent: true, toolCall: { name: toolName, args }, ...extra });
-  try {
-    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8'); const interleaveCid = 'conv_child_interleave_1';
-    const poll = (ms, stepIdx) => evaluateHookEvent(makeChildEvent(interleaveCid, 'manage_task', { Action: 'status', TaskId: 't1' }, { stepIdx }), makeOpts(ms));
-    const work = (ms, tool, args, stepIdx) => evaluateHookEvent(makeChildEvent(interleaveCid, tool, args, { stepIdx }), makeOpts(ms)); assert.deepEqual(poll(t0, 1), { decision: 'allow' });
-    assert.deepEqual(work(t0 + 60_000, 'read_file', { Path: '/tmp/a.log' }, 2), { decision: 'allow' }); assert.deepEqual(poll(t0 + 9 * 60_000, 3), { decision: 'allow' });
-    assert.deepEqual(work(t0 + 10 * 60_000, 'edit_file', { Path: '/tmp/a.mjs' }, 4), { decision: 'allow' }); assert.deepEqual(poll(t0 + 18 * 60_000, 5), { decision: 'allow' });
-    assert.deepEqual(work(t0 + 19 * 60_000, 'run_command', { CommandLine: 'node --test' }, 6), { decision: 'allow' });
-    assert.deepEqual(poll(t0 + 27 * 60_000, 7), { decision: 'allow' }, 'interleaved non-poll work must freeze poll clock without false 25m deny');
-    const savedInterleave = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, 'child-budgets', `${interleaveCid}.json`), 'utf8'));
-    checkFields(savedInterleave, { activePollMs: 0, pollCount: 4, hasEdited: true }); let curMs = t0 + 27 * 60_000;
-    for (let p = 5; p <= 14; p += 1) {
-      curMs += 30_000; assert.deepEqual(work(curMs, 'read_file', { Path: '/tmp/a.log' }, p * 10), { decision: 'allow' }); curMs += 30_000;
-      assert.deepEqual(poll(curMs, p * 10 + 1), { decision: 'allow' });
-    }
-    const denyInterleave15 = poll(curMs + 30_000, 999); assert.equal(denyInterleave15.decision, 'deny'); assert.match(denyInterleave15.reason, /15 polls or 25m/);
-    const tpWake = path.join(dirs.root, 'child-wakeup.jsonl');
-    fs.writeFileSync(tpWake, `${JSON.stringify({ step_index: 50, type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${parentCid} content=next check\n</SYSTEM_MESSAGE>` })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(interleaveCid, 'manage_task', { Action: 'status', TaskId: 't2' }, { stepIdx: 1001, transcriptPath: tpWake }), makeOpts(curMs + 60_000, { transcriptPath: tpWake })), { decision: 'allow' }, 'parent wakeup step must reset poll episode');
-    const denyDepth = evaluateHookEvent(makeChildEvent('conv_child_depth_1', 'invoke_subagent', { TypeName: 'scout' }), makeOpts(t0)); assert.equal(denyDepth.decision, 'deny');
-    assert.match(denyDepth.reason, /\[MAGA Fleet · Depth Limit\].*max_depth = 1/); const msgCid = 'conv_child_msg_cap'; assert.equal(MAX_CHILD_SEND_MESSAGE_CHARS, 6144);
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(msgCid, 'send_message', { Recipient: parentCid, Message: 'a'.repeat(6144) }), makeOpts(t0)), { decision: 'allow' });
-    const denyBigMsg = evaluateHookEvent(makeChildEvent(msgCid, 'send_message', { Recipient: parentCid, Message: 'a'.repeat(6145) }), makeOpts(t0));
-    assert.equal(denyBigMsg.decision, 'deny');
-    assert.match(denyBigMsg.reason, /\[MAGA Fleet · Receipt Cap\].*6145\/6144 chars \(over by 1\)/); assert.match(denyBigMsg.reason, /scratch file/); const ctxCid = 'conv_child_two_stage';
-    const tpTwoStage = path.join(dirs.root, 'child-two-stage.jsonl');
-    fs.writeFileSync(tpTwoStage, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 15_000, cache_read_tokens: 290_000 })}\n`, 'utf8');
-    const stage1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0, { transcriptPath: tpTwoStage }));
-    assert.deepEqual(stage1, {}, '305k context must stay silent (no premature 300k handoff warning)');
-    fs.appendFileSync(tpTwoStage, `${JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', input_tokens: 25_000, cache_read_tokens: 400_000 })}\n`, 'utf8');
-    const stage2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: ctxCid, isSubagent: true, transcriptPath: tpTwoStage }, makeOpts(t0 + 1000, { transcriptPath: tpTwoStage }));
-    const stage2Msg = stage2.injectSteps?.[0]?.systemMessage?.systemMessage || ''; assert.match(stage2Msg, /\[MAGA Fleet · Context 425k Handoff Gate\]/);
-    assert.match(stage2Msg, /HANDOFF_NEEDED/);
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'read_file', { Path: '/tmp/x.mjs' }, { stepIdx: 10, transcriptPath: tpTwoStage }), makeOpts(t0 + 2000)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'edit_file', { Path: '/tmp/x.mjs' }, { stepIdx: 11, transcriptPath: tpTwoStage }), makeOpts(t0 + 3000)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'run_command', { CommandLine: 'node --check /tmp/x.mjs' }, { stepIdx: 12, transcriptPath: tpTwoStage }), makeOpts(t0 + 4000)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'write_file', { Path: '/tmp/y.mjs' }, { stepIdx: 13, transcriptPath: tpTwoStage }), makeOpts(t0 + 5000)), { decision: 'allow' });
-    const denyMut4 = evaluateHookEvent(makeChildEvent(ctxCid, 'edit_file', { Path: '/tmp/x.mjs' }, { stepIdx: 14, transcriptPath: tpTwoStage }), makeOpts(t0 + 6000));
-    assert.equal(denyMut4.decision, 'deny'); assert.match(denyMut4.reason, /\[MAGA Fleet · Handoff Required\].*HANDOFF_NEEDED/);
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'read_file', { Path: '/tmp/x.mjs' }, { stepIdx: 15, transcriptPath: tpTwoStage }), makeOpts(t0 + 7000)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(ctxCid, 'send_message', { Recipient: parentCid, Message: 'Status: HANDOFF_NEEDED' }, { stepIdx: 16, transcriptPath: tpTwoStage }), makeOpts(t0 + 8000)), { decision: 'allow' });
-    const preFirstCid = 'conv_child_pre_first_420k'; const tpPreFirst = path.join(dirs.root, 'child-pre-first-420k.jsonl');
-    fs.writeFileSync(tpPreFirst, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 30_000, cache_read_tokens: 400_000 })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(preFirstCid, 'edit_file', { Path: '/tmp/pf.mjs' }, { stepIdx: 2, transcriptPath: tpPreFirst }), makeOpts(t0 + 9000)), { decision: 'allow' });
-    const lateWarn = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: preFirstCid, isSubagent: true, transcriptPath: tpPreFirst }, makeOpts(t0 + 10_000, { transcriptPath: tpPreFirst }));
-    assert.match(lateWarn.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 430k Handoff Gate\].*2 grace tool calls left/);
-    const roGapCid = 'conv_child_read_gap_freeze'; const tpRoGap = path.join(dirs.root, 'child-read-gap.jsonl');
-    fs.writeFileSync(tpRoGap, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: 'status' } }] })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(roGapCid, 'manage_task', { Action: 'status' }, { stepIdx: 1, transcriptPath: tpRoGap }), makeOpts(t0)), { decision: 'allow' });
-    fs.appendFileSync(tpRoGap, `${JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/tmp/a.mjs' } }] })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(roGapCid, 'manage_task', { Action: 'status' }, { stepIdx: 3, transcriptPath: tpRoGap }), makeOpts(t0 + 9 * 60_000)), { decision: 'allow' });
-    const roGapState = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, 'child-budgets', `${roGapCid}.json`), 'utf8')); assert.equal(roGapState.pollCount, 2);
-    assert.equal(roGapState.activePollMs, 0, 'read_file step between polls must freeze activePollMs via transcript telemetry'); const roCid = 'conv_child_turns_ro';
-    const tpRo = path.join(dirs.root, 'child-turns-ro.jsonl'); const roLines = [];
-    for (let i = 1; i <= 24; i += 1) { roLines.push(JSON.stringify({ step_index: i, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })); }
-    fs.writeFileSync(tpRo, `${roLines.join('\n')}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: roCid, isSubagent: true, transcriptPath: tpRo }, makeOpts(t0, { transcriptPath: tpRo })), {}, '24 read-only turns must stay quiet');
-    fs.appendFileSync(tpRo, `${JSON.stringify({ step_index: 25, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: roCid, isSubagent: true, transcriptPath: tpRo }, makeOpts(t0 + 1000, { transcriptPath: tpRo })), {}, '25 read-only turns must stay silent (turn soft warnings removed)');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(roCid, 'read_file', { Path: '/tmp/z.mjs' }), makeOpts(t0 + 2000)), { decision: 'allow' });
-    const wrCid = 'conv_child_turns_wr'; const tpWr = path.join(dirs.root, 'child-turns-wr.jsonl'); const wrLines = [];
-    for (let i = 1; i <= 49; i += 1) { wrLines.push(JSON.stringify({ step_index: i, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })); }
-    fs.writeFileSync(tpWr, `${wrLines.join('\n')}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(wrCid, 'edit_file', { Path: '/tmp/w.mjs' }, { stepIdx: 1 }), makeOpts(t0)), { decision: 'allow' });
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 1000, { transcriptPath: tpWr })), {}, 'writer child at 49 turns must stay quiet');
-    fs.appendFileSync(tpWr, `${JSON.stringify({ step_index: 50, type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 1000 })}\n`, 'utf8');
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: wrCid, isSubagent: true, transcriptPath: tpWr }, makeOpts(t0 + 2000, { transcriptPath: tpWr })), {}, '50 writer turns must stay silent (turn soft warnings removed)');
-    assert.deepEqual(evaluateHookEvent(makeChildEvent(wrCid, 'edit_file', { Path: '/tmp/w.mjs' }, { stepIdx: 2 }), makeOpts(t0 + 3000)), { decision: 'allow' });
-  } finally { dirs.cleanup(); }
-});
-
-test('Escalation selectPrimaryErrorLine strips Node warning preamble across direct hook & transcript paths', () => {
-  const errA = '(node:10) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n' +
-  '(Use `node --trace-warnings ...` to show where the warning was created)\n' +
-  'AssertionError [ERR_ASSERTION]: expected 1 to equal 2';
-  const errB = '(node:20) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n' +
-  '(Use `node --trace-warnings ...` to show where the warning was created)\n' +
-  "TypeError: Cannot read properties of undefined (reading 'id')";
-  assert.equal(selectPrimaryErrorLine(errA), 'AssertionError [ERR_ASSERTION]: expected 1 to equal 2');
-  assert.equal(selectPrimaryErrorLine(errB), "TypeError: Cannot read properties of undefined (reading 'id')");
-  assert.equal(selectPrimaryErrorLine('(node:10) ExperimentalWarning: SQLite...\n(Use `node --trace-warnings ...`)\nMismatch in expected checksum'), 'Mismatch in expected checksum');
-  assert.equal(selectPrimaryErrorLine('(node:10) ExperimentalWarning: SQLite...\n(Use `node --trace-warnings ...`)'), 'command failed');
-  const sigA = normalizeErrorSignature(errA, 'node --test test/a.test.mjs'); const sigB = normalizeErrorSignature(errB, 'node --test test/a.test.mjs');
-  assert.notEqual(sigA.sigHash, sigB.sigHash); assert.doesNotMatch(sigA.sigLabel, /ExperimentalWarning/); assert.doesNotMatch(sigB.sigLabel, /ExperimentalWarning/);
-  const outA = `Created At: 2026-12-08\nCommand exited with code 1.\n\nCommand output:\n${errA}\n`;
-  const outB = `Created At: 2026-12-08\nCommand exited with code 1.\n\nCommand output:\n${errB}\n`;
-  const parsedA = parseRunCommandOutcome(outA); const parsedB = parseRunCommandOutcome(outB);
-  assert.equal(parsedA.errText, 'AssertionError [ERR_ASSERTION]: expected 1 to equal 2'); assert.equal(parsedB.errText, "TypeError: Cannot read properties of undefined (reading 'id')");
-  assert.notEqual(normalizeErrorSignature(parsedA.errText, 'node --test test/a.test.mjs').sigHash, normalizeErrorSignature(parsedB.errText, 'node --test test/a.test.mjs').sigHash);
-  const dirs = makeTempDirs('fleet-esc-warn-'); const opts = budgetOpts(dirs); const cid = 'conv_warn_sig_1';
-  try {
-    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi' }), 'utf8');
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/a.test.mjs' } }, error: errA }, opts);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/a.test.mjs' } }, error: errB }, opts);
-    const saved = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8')); assert.equal(Object.keys(saved.escalation.errorCounts).length, 2);
-    assert.doesNotMatch(saved.lastErrorSig, /ExperimentalWarning/);
-  } finally { dirs.cleanup(); }
-});
-
-test('Opus guard follows the active executor and planning exploration recommends only scout', t => {
+test('Opus guard follows the active executor', t => {
   const dirs = makeTempDirs('fleet-executor-', t);
-  const opts = budgetOpts(dirs, { conversationsDir: path.join(dirs.root, 'conversations') });
+  const opts = fleetOpts(dirs, { conversationsDir: path.join(dirs.root, 'conversations') });
   const transcriptPath = path.join(dirs.root, 'turns.jsonl');
   const opus = 'claude-opus-5-5-high', neon = 'gemini-4-neon-high';
   const rows = [];
@@ -653,17 +464,12 @@ test('Opus guard follows the active executor and planning exploration recommends
   assert.equal(invoke(neon).decision, 'ask');
   for (let i = 0; i < 7; i++) turn(neon, 'view_file');
   assert.equal(invoke(opus).decision, 'allow');
-  const hint = evaluateHookEvent({ ...parent, hookEventName: 'PreInvocation' }, opts);
-  const message = hint.injectSteps[0].systemMessage.systemMessage;
-  assert.match(message, /Context .*scout/);
-  assert.doesNotMatch(message, /worker|runner/);
 });
 
-test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subagent ask & send_message reuse cap', t => {
-  const dirs = makeTempDirs('fleet-parent-guards-'); t.after(dirs.cleanup); const opts = budgetOpts(dirs);
+test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subagent ask and unrestricted parent messages', t => {
+  const dirs = makeTempDirs('fleet-parent-guards-'); t.after(dirs.cleanup); const opts = fleetOpts(dirs);
   const pre = (cid, name, args, extra = {}, o = opts) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cid, toolCall: { name, args }, ...extra }, o);
-  const preInv = (cid, extra = {}, o = opts) => evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, ...extra }, o);
-  fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off' }), 'utf8'); const noFleetOpts = budgetOpts(dirs, { fleetEnabled: false, pluginsDir: dirs.pluginsDir });
+  fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off' }), 'utf8'); const noFleetOpts = fleetOpts(dirs, { fleetEnabled: false, pluginsDir: dirs.pluginsDir });
   for (const badCmd of [
     `curl -s http://127.0.0.1:42000/exa.language_server_pb.ConversationService/CreateConversation -d '{"model": "claude-opus-5-5-high"}'`,
     `curl -s http://127.0.0.1:42000/ConversationService/CreateConversation -d "{\\"model\\":\\"opus\\"}"`,
@@ -693,15 +499,6 @@ test('Parent Fleet Guards: CreateConversation Opus/pro block, Opus invoke_subage
   assert.deepEqual(pre('conv_neon_sub_1', 'invoke_subagent', { TypeName: 'worker' }, { modelName: 'gemini-4-neon-xhigh' }), { decision: 'allow' });
   const sendToChild = (target, stepIdx) => pre('conv_reuse_parent_1', 'send_message', { Recipient: target, Message: 'continue' }, { stepIdx });
   for (const s of [1, 1, 2]) assert.deepEqual(sendToChild('conv_healthy_child_1', s), { decision: 'allow' });
-  assert.deepEqual(preInv('conv_reuse_parent_1'), {}); assert.deepEqual(sendToChild('conv_healthy_child_1', 3), { decision: 'allow' }); assert.deepEqual(preInv('conv_reuse_parent_1'), {});
-  const exhaustedChild = 'conv_exhausted_child_2'; fs.mkdirSync(path.join(dirs.pluginDataDir, 'child-budgets'), { recursive: true });
-  fs.writeFileSync(path.join(dirs.pluginDataDir, 'child-budgets', `${exhaustedChild}.json`), JSON.stringify({ maxCtxTokens: 235_000, handoffForced: false, handoffGraceRemaining: -1 }), 'utf8');
-  assert.deepEqual(sendToChild(exhaustedChild, 10), { decision: 'allow' }); assert.deepEqual(sendToChild(exhaustedChild, 10), { decision: 'allow' }, 'same step must not count twice');
-  const denyReuse = sendToChild(exhaustedChild, 11); assert.equal(denyReuse.decision, 'deny'); assert.match(denyReuse.reason, /\[MAGA Fleet · Relay Handoff\].*>=2 wakeups/);
-  const forcedChild = 'conv_forced_child_3';
-  fs.writeFileSync(path.join(dirs.pluginDataDir, 'child-budgets', `${forcedChild}.json`), JSON.stringify({ maxCtxTokens: 430_000, handoffForced: true, handoffGraceRemaining: 0 }), 'utf8');
-  const denyForcedFirst = sendToChild(forcedChild, 12); assert.equal(denyForcedFirst.decision, 'deny');
-  assert.match(denyForcedFirst.reason, /\[MAGA Fleet · Relay Handoff\].*420k handoff gate/);
 });
 
 function createChildMetaDb(conversationsDir, cid, { parentId = '', rootId = '', typeName = '' } = {}) {
@@ -716,9 +513,9 @@ function createChildMetaDb(conversationsDir, cid, { parentId = '', rootId = '', 
   return dbPath;
 }
 
-test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role turn budget & dual-track poll accounting', t => {
+test('Child metadata preserves parent identity and enforces only depth and the 6144-character receipt boundary', t => {
   const dirs = makeTempDirs('fleet-v2-child-meta-'); t.after(dirs.cleanup); const conversationsDir = path.join(dirs.root, 'conversations'); const t0 = 1_760_000_000_000;
-  const makeOpts = (now, extra = {}) => budgetOpts(dirs, { conversationsDir, now, ...extra });
+  const makeOpts = (now, extra = {}) => fleetOpts(dirs, { conversationsDir, now, ...extra });
   fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }), 'utf8'); const parentUuid = '9985241e-a88d-4478-8d02-eee738ca2ac7';
   const rootUuid = '11111111-2222-4333-8444-555555555555'; const siblingUuid = 'abcdef01-2345-4678-9abc-def012345678'; const scoutCid = '399f86cc-00c6-48a8-badf-0299dd6c9e22';
   const runnerCid = '44444444-5555-4666-8777-888888888888'; const rootOnlyCid = '55555555-6666-4777-8888-999999999999';
@@ -731,46 +528,25 @@ test('resolveChildContext, role-aware receipt cap, UUID corrective deny, role tu
   const sendAs = (cid, recipient, message = 'ok', extra = {}) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: cid, toolCall: { name: 'send_message', args: { Recipient: recipient, Message: message } }, ...extra }, makeOpts(t0));
   assert.deepEqual(sendAs(scoutCid, parentUuid), { decision: 'allow' }); assert.deepEqual(sendAs(scoutCid, parentUuid.toUpperCase()), { decision: 'allow' });
   assert.deepEqual(sendAs(scoutCid, siblingUuid), { decision: 'allow' }, 'different valid sibling UUID must be allowed');
-  for (const badRecip of ['parent', '9985241e', '9985241e-a88d-4478-8d02-eee738ca2ac8', 'not-a-uuid']) {
-    const res = sendAs(scoutCid, badRecip); assert.equal(res.decision, 'deny', `expected deny for invalid recipient "${badRecip}"`);
-    assert.match(res.reason, /\[MAGA Fleet · Invalid Recipient\]/); assert.ok(res.reason.includes(parentUuid), 'deny must include exact parent UUID');
+  for (const recipient of ['parent', '9985241e', '9985241e-a88d-4478-8d02-eee738ca2ac8', 'worker']) {
+    assert.deepEqual(sendAs(scoutCid, recipient), { decision: 'allow' });
   }
-  assert.deepEqual(sendAs(rootOnlyCid, 'parent'), { decision: 'allow' }); const bigBody = 'x'.repeat(6200); const denyScout = sendAs(scoutCid, parentUuid, bigBody);
-  assert.equal(denyScout.decision, 'deny'); assert.match(denyScout.reason, /6200\/6144 chars \(over by 56\)/); assert.match(denyScout.reason, /<=3500 chars/);
-  assert.match(denyScout.reason, /reproducible read-only commands/); assert.doesNotMatch(denyScout.reason, /scratch file/i, 'read-only scout must not be told to write a scratch file');
-  const denyWorker = sendAs(rootOnlyCid, rootUuid, bigBody);
-  assert.equal(denyWorker.decision, 'deny');
-  assert.match(denyWorker.reason, /scratch file/i);
-  const denyRunner = sendAs(runnerCid, parentUuid, bigBody);
-  assert.equal(denyRunner.decision, 'deny'); assert.match(denyRunner.reason, /6200\/6144 chars \(over by 56\)/);
-  assert.match(denyRunner.reason, /write bulky raw logs\/JSON to a scratch file and link the path/); const tpRunner = path.join(dirs.root, 'runner-turns.jsonl');
-  fs.writeFileSync(tpRunner, Array.from({ length: 49 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +
-  '\n', 'utf8');
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0)), {}, 'runner at 49 turns stays silent');
-  fs.appendFileSync(tpRunner, `${JSON.stringify({ step_index: 50, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })}\n`, 'utf8');
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: runnerCid, transcriptPath: tpRunner }, makeOpts(t0 + 1000)), {}, 'runner at 50 turns stays silent (soft turn warning removed)');
-  const tpScout = path.join(dirs.root, 'scout-turns.jsonl');
-  fs.writeFileSync(tpScout, Array.from({ length: 25 }, (_, i) => JSON.stringify({ step_index: i + 1, type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500 })).join('\n') +
-  '\n', 'utf8');
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: scoutCid, transcriptPath: tpScout }, makeOpts(t0 + 2000)), {}, 'scout at 25 turns stays silent (soft turn warning removed)');
-  const dualCid = 'conv_child_dual_track';
-  const dualEvent = (toolName, args, stepIdx) => ({ hookEventName: 'PreToolUse', conversationId: dualCid, isSubagent: true, stepIdx, toolCall: { name: toolName, args } }); let ts = t0;
-  for (let i = 1; i <= 8; i += 1) { ts += 5000; assert.deepEqual(evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't1' }, i), makeOpts(ts)), { decision: 'allow' }); }
-  ts += 5000;
-  assert.deepEqual(evaluateHookEvent(dualEvent('run_command', { CommandLine: 'node --test test/a.test.mjs' }, 20), makeOpts(ts)), { decision: 'allow' });
-  for (let i = 1; i <= 5; i += 1) { ts += 5000; assert.deepEqual(evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't2' }, 20 + i), makeOpts(ts)), { decision: 'allow' }); }
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: dualCid, isSubagent: true }, makeOpts(ts + 1000)), {}, 'soft poll nudge must track consecutivePollCount, not cumulative pollCount');
-  ts += 5000; assert.deepEqual(evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't2' }, 30), makeOpts(ts)), { decision: 'allow' }); ts += 5000;
-  const dualDeny15 = evaluateHookEvent(dualEvent('manage_task', { Action: 'status', TaskId: 't2' }, 31), makeOpts(ts));
-  assert.equal(dualDeny15.decision, 'deny', 'cumulative 15th poll must still hit hard cap'); assert.match(dualDeny15.reason, /15 polls or 25m/); const listCid = 'conv_child_list_no_reset';
-  for (let i = 1; i <= 9; i += 1) {
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: listCid, isSubagent: true, stepIdx: i, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(t0 + i * 5000)), { decision: 'allow' });
+  assert.equal(MAX_CHILD_SEND_MESSAGE_CHARS, 6144);
+  for (const conversationId of [scoutCid, runnerCid, rootOnlyCid]) {
+    assert.deepEqual(sendAs(conversationId, parentUuid, 'x'.repeat(6144)), { decision: 'allow' });
+    const over = sendAs(conversationId, parentUuid, 'x'.repeat(6145));
+    assert.equal(over.decision, 'deny');
+    assert.match(over.reason, /6145\/6144/);
+    const pre = (name, args) => evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId, toolCall: { name, args } }, makeOpts(t0));
+    const nested = pre('invoke_subagent', { TypeName: 'worker' });
+    assert.equal(nested.decision, 'deny');
+    assert.match(nested.reason, /max_depth = 1/);
+    for (const CommandLine of ['sleep 600', 'ssh example.invalid "sleep 300"']) {
+      assert.deepEqual(pre('run_command', { CommandLine }), { decision: 'allow' });
+    }
+    assert.deepEqual(pre('swarm', { action: 'add', name: 'review-opus' }), { decision: 'allow' });
   }
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: listCid, isSubagent: true, stepIdx: 10, toolCall: { name: 'manage_task', args: { Action: 'list' } } }, makeOpts(t0 + 50_000)), { decision: 'allow' });
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: listCid, isSubagent: true, stepIdx: 11, toolCall: { name: 'update_focus', args: { Focus: 'check' } } }, makeOpts(t0 + 51_000)), { decision: 'allow' });
-  assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: listCid, isSubagent: true, stepIdx: 12, toolCall: { name: 'manage_task', args: { Action: 'status', TaskId: 't1' } } }, makeOpts(t0 + 55_000)), { decision: 'allow' });
-  const listSoft = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: listCid, isSubagent: true }, makeOpts(t0 + 56_000));
-  assert.match(listSoft.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Poll Budget\].*10 times/);
+  assert.equal(fs.existsSync(dirs.pluginDataDir), false);
 });
 
 function createMultiStepConvDb(dbPath, steps = [], model = 'Gemini 4 Neon (High)') {

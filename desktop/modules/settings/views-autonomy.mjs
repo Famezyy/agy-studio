@@ -45,13 +45,13 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
   const segRow = (key, zh, en, dz, de, opts, val, kind = 'studio-num', wrap = false) =>
     renderSegRowL(L, key, zh, en, dz, de, opts, val, kind, wrap, doc);
 
-  const cp = p?.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
-  const cpCount = ['plan', 'risk', 'debug', 'stop'].filter((k) => cp[k] !== false).length;
+  const cp = p?.opusGateCheckpoints || { plan: true, risk: true, stop: true };
+  const cpCount = ['plan', 'risk', 'stop'].filter((k) => cp[k] !== false).length;
   const selectedModel = pickReviewModel(p);
   const maxAuto = String(p?.opusGateMaxAutoPerSession ?? 2);
   const guardrailsOpen = state?.reviewGuardrailsOpen === true;
 
-  const guardrailsSummary = `${L(`${cpCount}/4 触发`, `${cpCount}/4 triggers`)} · ${L(`${maxAuto}次/对话`, `${maxAuto}/chat`)}`;
+  const guardrailsSummary = `${L(`${cpCount}/3 触发`, `${cpCount}/3 triggers`)} · ${L(`${maxAuto}次/对话`, `${maxAuto}/chat`)}`;
 
   const guardrailsBody = guardrailsOpen
     ? h(
@@ -63,7 +63,6 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
           [
             ['plan', '方案', 'Plans', '较大改造前评审方案与边界', 'Review plan & scope before large edits', cp.plan !== false],
             ['risk', '风险改动', 'Risky changes', '修改核心、守护进程、构建或安全路径时触发', 'Trigger on core, daemon, build, or security edits', cp.risk !== false],
-            ['debug', '连续报错', 'Repeated errors', '命令连续失败 2 次及以上时定位根因', 'Diagnose root cause after 2+ consecutive errors', cp.debug !== false],
             ['stop', '任务结束', 'Task completion', '较大改动收尾前做只读最终审查', 'Read-only final review on substantial diffs', cp.stop !== false],
           ],
           doc

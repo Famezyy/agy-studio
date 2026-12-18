@@ -1,36 +1,41 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureEscalationState, FILE_EDIT_TOOLS_SET, PLAN_EDIT_PATH_RE, recordFileEditForEscalation } from './escalation.mjs';
-import { normalizeChildWakeups } from './fleet-p0.mjs';
 import { getSafeCid, jsonRows, readJsonSafe, resolveAbsPath, sha1Short } from './git-landing.mjs';
 
 export { getSafeCid };
 
+export const PLAN_EDIT_PATH_RE =
+  /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
+export const FILE_EDIT_TOOLS_SET = new Set([
+  'edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+]);
+
+const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+export function readTranscriptTailUtf8(transcriptPath, fsModule = fs, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES, st = fsModule.statSync(transcriptPath)) {
+  if (st.size <= maxBytes) return fsModule.readFileSync(transcriptPath, 'utf8');
+  const offset = st.size - maxBytes, buf = Buffer.alloc(maxBytes);
+  const fd = fsModule.openSync(transcriptPath, 'r');
+  try {
+    const bytesRead = fsModule.readSync(fd, buf, 0, maxBytes, offset);
+    const slice = buf.subarray(0, bytesRead), firstNl = slice.indexOf(0x0a);
+    return (firstNl >= 0 ? slice.subarray(firstNl + 1) : slice).toString('utf8');
+  } finally {
+    fsModule.closeSync(fd);
+  }
+}
+
 function defaultConvState() {
   return {
-    consecutiveErrors: 0, lastErrorSig: '', touchedAbsFiles: [], planFiles: [], pendingPlanHash: '',
-    pendingPlanReason: '', lastAuditedPlanHash: '', lastDispatchedPlanHash: '', lastSuggestedPlanHash: '',
-    blockingPlanHash: '', acknowledgedPlanHash: '', lastAuditedRiskHash: '', lastDispatchedRiskHash: '',
+    touchedAbsFiles: [], planFiles: [], pendingPlanHash: '',
+    pendingPlanReason: '', lastAuditedPlanHash: '', lastSuggestedPlanHash: '',
+    lastAuditedRiskHash: '', lastDispatchedRiskHash: '',
     lastSuggestedRiskHash: '', lastAuditedStopFiles: 0, lastAuditedStopLines: 0, lastSuggestedStopFiles: 0,
     lastSuggestedStopLines: 0, blockingLandingHash: '', acknowledgedLandingHash: '',
     lastAuditedLandingHash: '', activeReviewWorker: '', lastVerdict: '', lastReviewerModel: '',
     lastReviewOutcome: '', consecutiveCodexRevises: 0, lastCodexReviseRoot: '',
     codexEscalationRequired: false, consumedCodexReceiptIds: [], activeSwarmReviewSeq: 0,
-    consumedReviewRoundIds: [], autoCalls: 0, execEpoch: 0, planGateDeniedEpoch: -1, exitPlanCalls: 0,
+    consumedReviewRoundIds: [], autoCalls: 0,
     lastPlanFile: '', lastAutoSemanticHash: '', lastSuggestedSemanticHash: '',
-    escalation: {
-      errorCounts: {}, familyEpisodes: {},
-      editRunFail: { pendingFile: '', activeFile: '', count: 0, firstAt: 0, lastAt: 0, rung1Injected: false },
-      pendingHintSig: '', pendingHintKind: '',
-      pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' }, lastClearedAt: 0,
-      lastTranscriptStepIdx: -1,
-    },
-    childWakeups: {},
-    fleetNudge: {
-      lastTurnKey: '', lastSeenTurnKey: '', lastPhaseKey: '', lastEscalationPhaseKey: '', lastSeenPhaseKey: '',
-      lastEmitStep: -1, lastCtxEpoch: '', epochKey: '', lastSeenEpochKey: '',
-      turnEmits: 0, epochEmits: 0, totalEmits: 0, codexWriteTurnKey: '',
-    },
   };
 }
 
@@ -43,33 +48,12 @@ export function loadConvState(pluginDataDir, cid) {
     if (!Array.isArray(conv[key])) conv[key] = [];
   }
   for (const key of ['consumedCodexReceiptIds', 'consumedReviewRoundIds']) conv[key] = conv[key].slice(-32);
-  for (const key of ['execEpoch', 'planGateDeniedEpoch', 'exitPlanCalls']) {
-    if (!Number.isFinite(conv[key])) conv[key] = key === 'planGateDeniedEpoch' ? -1 : 0;
-  }
-  for (const key of ['consecutiveCodexRevises', 'activeSwarmReviewSeq']) {
+  for (const key of ['autoCalls', 'consecutiveCodexRevises', 'activeSwarmReviewSeq']) {
     const n = conv[key];
     conv[key] = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
   if (typeof conv.lastCodexReviseRoot !== 'string') conv.lastCodexReviseRoot = '';
   conv.codexEscalationRequired = conv.codexEscalationRequired === true;
-  ensureEscalationState(conv);
-  conv.childWakeups = normalizeChildWakeups(conv.childWakeups);
-  const fn = conv.fleetNudge && typeof conv.fleetNudge === 'object' ? conv.fleetNudge : {};
-  conv.fleetNudge = {
-    lastTurnKey: typeof fn.lastTurnKey === 'string' ? fn.lastTurnKey : '',
-    lastSeenTurnKey: typeof fn.lastSeenTurnKey === 'string' ? fn.lastSeenTurnKey : '',
-    lastPhaseKey: typeof fn.lastPhaseKey === 'string' ? fn.lastPhaseKey : '',
-    lastEscalationPhaseKey: typeof fn.lastEscalationPhaseKey === 'string' ? fn.lastEscalationPhaseKey : '',
-    lastSeenPhaseKey: typeof fn.lastSeenPhaseKey === 'string' ? fn.lastSeenPhaseKey : '',
-    lastEmitStep: Number.isInteger(fn.lastEmitStep) && fn.lastEmitStep >= 0 ? fn.lastEmitStep : -1,
-    lastCtxEpoch: typeof fn.lastCtxEpoch === 'string' ? fn.lastCtxEpoch : '',
-    epochKey: typeof fn.epochKey === 'string' ? fn.epochKey : '',
-    lastSeenEpochKey: typeof fn.lastSeenEpochKey === 'string' ? fn.lastSeenEpochKey : '',
-    turnEmits: Number.isFinite(fn.turnEmits) && fn.turnEmits >= 0 ? Math.floor(fn.turnEmits) : 0,
-    epochEmits: Number.isFinite(fn.epochEmits) && fn.epochEmits >= 0 ? Math.floor(fn.epochEmits) : 0,
-    totalEmits: Number.isFinite(fn.totalEmits) && fn.totalEmits >= 0 ? Math.floor(fn.totalEmits) : 0,
-    codexWriteTurnKey: typeof fn.codexWriteTurnKey === 'string' ? fn.codexWriteTurnKey : '',
-  };
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }
@@ -143,16 +127,13 @@ function foldTouchLog(conv, touchLogFile) {
           }
           dirty = true;
         }
+        if (rec.isPlan && rec.abs && !conv.planFiles.includes(rec.abs)) {
+          conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
+        }
         if (rec.isPlan && rec.planHash) {
-          if (rec.abs && !conv.planFiles.includes(rec.abs)) conv.planFiles = conv.planFiles.concat(rec.abs).slice(-10);
           conv.pendingPlanHash = rec.planHash;
           if (rec.planReason) conv.pendingPlanReason = rec.planReason;
           if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
-          dirty = true;
-        }
-        if (rec.hasCodeEdit === true && !rec.isPlan && typeof rec.abs === 'string' && rec.abs) {
-          recordFileEditForEscalation(conv, rec.abs, { isPlan: false });
-          if (conv.execEpoch <= conv.planGateDeniedEpoch) conv.execEpoch = conv.planGateDeniedEpoch + 1;
           dirty = true;
         }
       } catch {}

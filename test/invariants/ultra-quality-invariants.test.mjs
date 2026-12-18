@@ -88,7 +88,7 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
           prefs: {
             opusGateMode: 'semi',
             opusGateModel: 'carbon',
-            opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
+            opusGateCheckpoints: { plan: true, risk: true, stop: true },
           },
         }
       );

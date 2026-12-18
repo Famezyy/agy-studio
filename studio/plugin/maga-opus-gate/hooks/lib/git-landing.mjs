@@ -96,18 +96,13 @@ function configStrings(value) {
   return Array.isArray(value) ? value.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean) : [];
 }
 
-/** Repo-relative paths/globs, command token prefixes, regex sources and executable basenames. */
+/** Repo-relative paths/globs and deployment command prefixes. */
 export function loadReviewGateConfig(cwd) {
   const root = typeof cwd === 'string' ? findGitRootSync(cwd) : '';
   const config = root ? readJsonSafe(path.join(root, '.agents', 'review-gate.json'), null) : null;
-  const longRunningPatterns = [];
-  for (const pattern of configStrings(config?.longRunningPatterns)) {
-    try { longRunningPatterns.push(new RegExp(pattern, 'i')); } catch {}
-  }
   return {
     highRiskPaths: configStrings(config?.highRiskPaths).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
-    deployCommands: configStrings(config?.deployCommands), longRunningPatterns,
-    hazardBins: new Set(configStrings(config?.hazardBins).map((bin) => bin.toLowerCase())),
+    deployCommands: configStrings(config?.deployCommands),
   };
 }
 
@@ -115,10 +110,6 @@ export function isHighRiskPath(relPath, config) {
   if (HIGH_RISK_PATH_RE.test(relPath)) return true;
   const normalized = relPath.replace(/\\/g, '/');
   return config?.highRiskPaths.some((pattern) => normalized === pattern || path.posix.matchesGlob?.(normalized, pattern)) || false;
-}
-
-export function matchesLongRunning(text, config) {
-  return config?.longRunningPatterns.some((pattern) => pattern.test(text)) || false;
 }
 
 function parsePorcelainZ(bufText) {
@@ -266,47 +257,6 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
     }
   }
   return null;
-}
-
-const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname', '--jq', '--template', '-t', '-q']);
-const PKG_MGR_VALUE_FLAGS = new Set(['--prefix', '-C', '--cwd']);
-
-function collectPositionalArgs(tokens, valueFlags, isWin) {
-  const pos = [];
-  for (let i = 1; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (valueFlags.has(tok) && i + 1 < tokens.length) { i += 1; continue; }
-    if (tok === '--') break;
-    if (tok.startsWith('-')) continue;
-    pos.push(isWin ? tok.toLowerCase() : tok);
-  }
-  return pos;
-}
-
-/**
- * Identify parent-only operational commands (landing merge/push/deploy, CI watching, service restarts,
- * and live host smoke checks) while keeping diagnostic commands like `gh run view --log-failed` delegatable.
- */
-export function isNonDelegatableParentCmd(commandLine, fallbackCwd = '', platform = process.platform, repoPolicy) {
-  const raw = String(commandLine || '');
-  if (!raw.trim()) return false;
-  if (detectLandingAction(raw, fallbackCwd, platform, repoPolicy)) return true;
-  const isWin = platform === 'win32';
-  for (const seg of splitShellSegmentsWithOffsets(stripHeredocBodies(raw), platform, 'landing')) {
-    const tokens = tokenizeLandingSegment(seg.text, platform);
-    if (!tokens.length) continue;
-    const cmdBase = normalizeCmdBase(tokens[0], isWin);
-    if (cmdBase === 'launchctl') return true;
-    if (cmdBase === 'gh') {
-      const pos = collectPositionalArgs(tokens, GH_VALUE_FLAGS, isWin);
-      if (pos[0] === 'run' && pos[1] === 'watch') return true;
-    }
-    if (cmdBase === 'npm' || cmdBase === 'pnpm' || cmdBase === 'yarn' || cmdBase === 'bun') {
-      const pos = collectPositionalArgs(tokens, PKG_MGR_VALUE_FLAGS, isWin);
-      if ((pos[0] === 'run' && pos[1] === 'smoke:live') || pos[0] === 'smoke:live') return true;
-    }
-  }
-  return false;
 }
 
 export function getGitCommonDirNoSpawn(dir) {

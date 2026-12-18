@@ -50,16 +50,13 @@ export { getDatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
     entry: `export { findGitRootsNoSpawn, normalizePolicyKey } from './git-paths.mjs';
 export { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 export { sha1Short } from './cid.mjs';
-export { readJsonSafe } from './fs-atomic.mjs';
+export { readJsonSafe, touchPluginPulse } from './fs-atomic.mjs';
 export { parseProtoFieldsLast } from './proto-wire.mjs';
 export {
-  ENV_ASSIGNMENT_RE, parseGitArguments, resolveCdTarget, resolveDirectoryChange, scanBalancedDollarParen,
-  splitTopStatements, splitPipelineStages, splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
+  ENV_ASSIGNMENT_RE, parseGitArguments, resolveCdTarget, resolveDirectoryChange,
+  splitShellSegmentsWithOffsets, tokenizeSegment, tokenizeSimpleShell,
 } from './shell-parser.mjs';
-export {
-  MAX_UNWRAP_DEPTH, REDIRECT_OPERATOR_RE, REDIRECT_TOKEN_RE, SHELL_ASSIGN_RE, extractRemoteSubcommands,
-  extractBinBase, stripShellWrappers, inlineShellCommand, remoteExecCommand, shellHereInputs, skipOptions,
-} from './shell-remote.mjs';`,
+export { shellHereInputs, skipOptions } from './shell-remote.mjs';`,
   }],
   'maga-codex': [{
     output: 'mcp/lib/core.gen.mjs',

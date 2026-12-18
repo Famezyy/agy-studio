@@ -567,7 +567,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
             flashLocal();
           } else flashLocal();
         } else if (kind === 'base') { studioPrefs.setBaseModule(key, nextVal); flashLocal(); } else if (kind === 'opus-cp') {
-          patchP({ opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true, ...(getP().opusGateCheckpoints || {}), [key]: nextVal } });
+          patchP({ opusGateCheckpoints: { plan: true, risk: true, stop: true, ...(getP().opusGateCheckpoints || {}), [key]: nextVal } });
           flashLocal();
         } else if (kind === 'ac-trigger') {
           const cur = getP();

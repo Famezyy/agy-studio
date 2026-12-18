@@ -383,11 +383,11 @@ test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/
     assert.ok(toggleBtn);
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(collapsedHost.querySelector('[data-ms-guardrails-body="1"]'), null);
-    assert.match(toggleBtn.textContent || '', /4\/4 triggers · 2\/chat/);
+    assert.match(toggleBtn.textContent || '', /3\/3 triggers · 2\/chat/);
 
     const collapsedZhHost = doc.createElement('div');
     collapsedZhHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' }, { state: { reviewGuardrailsOpen: false }, L: Lzh, doc }));
-    assert.match(collapsedZhHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /4\/4 触发 · 2次\/对话/);
+    assert.match(collapsedZhHost.querySelector('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /3\/3 触发 · 2次\/对话/);
 
     const expandedHost = doc.createElement('div');
     expandedHost.appendChild(renderL2Automation({
@@ -396,7 +396,7 @@ test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/
     }, { state: { reviewGuardrailsOpen: true }, L, doc }));
     const guardBody = expandedHost.querySelector('[data-ms-guardrails-body="1"]');
     assert.ok(guardBody);
-    assert.deepEqual(Array.from(guardBody.querySelectorAll('[data-ms-kind="opus-cp"]')).map(el => el.getAttribute('data-ms-key')), ['plan', 'risk', 'debug', 'stop']);
+    assert.deepEqual(Array.from(guardBody.querySelectorAll('[data-ms-kind="opus-cp"]')).map(el => el.getAttribute('data-ms-key')), ['plan', 'risk', 'stop']);
     assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
     assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMinQuotaWeeklyPct"]'), null);
     assert.equal(guardBody.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"][data-ms-seg-val="5"]')?.textContent, 'Custom (5)');
@@ -418,7 +418,7 @@ test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/
     assert.equal(find('[data-ms-action="toggle-review-guardrails"]')?.getAttribute('aria-expanded'), 'true');
     find('[data-ms-kind="opus-cp"][data-ms-key="plan"]').click(); await flush();
     assert.equal(studioPrefs.get().opusGateCheckpoints.plan, false);
-    assert.match(find('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /3\/4 triggers/);
+    assert.match(find('[data-ms-action="toggle-review-guardrails"]')?.textContent || '', /2\/3 triggers/);
     find('[data-ms-seg-key="autoCompactHighWaterPct"][data-ms-seg-val="75"]').click(); await flush();
     assert.equal(studioPrefs.get().autoCompactHighWaterPct, 75);
     assert.equal(studioPrefs.get().autoCompactThresholdPct, 75, 'thresholdPct syncs with unified autoCompactHighWaterPct');

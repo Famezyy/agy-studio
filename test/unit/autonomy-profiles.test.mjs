@@ -258,7 +258,7 @@ test('Studio Settings flattened 7-category L1, zero profile cards, and clean aut
     guardrailsBtn.click(); await tick();
     assert.equal(root.querySelector('[data-ms-action="toggle-review-guardrails"]')?.getAttribute('aria-expanded'), 'true');
     assert.ok(root.querySelector('[data-ms-guardrails-body="1"]'));
-    assert.equal(root.querySelectorAll('[data-ms-kind="opus-cp"]').length, 4);
+    assert.equal(root.querySelectorAll('[data-ms-kind="opus-cp"]').length, 3);
 
     assert.equal(root.querySelector('[data-ms-seg-key="autoCompactMinWaitSec"]'), null);
     assert.equal(root.querySelector('[data-ms-kind="ac-trigger"][data-ms-key="modelRequest"]'), null);

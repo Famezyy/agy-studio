@@ -897,7 +897,7 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
   fs.writeFileSync(join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n');
   const now = Date.parse('2026-12-14T05:30:00.000Z'), cid = '22222222-4b02-4333-8444-555555555555';
   writeJson(sb.prefsFile, { schemaVersion: 3, codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20,
-    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true } });
+    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, stop: true } });
   writeJson(sb.quotaStateFile, { schema: 1, updatedAt: now - 10_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 }, gemini: { fiveHourRemainingPct: 74,
     weeklyRemainingPct: 69 }, codex: { fiveHourRemainingPct: 92, weeklyRemainingPct: 91 } });
   const mainDirRaw = join(sb.root, 'main-seam'), wtParentRaw = join(sb.root, 'wt-seam-parent'); const wtChildRaw = join(sb.root, 'wt-seam-codex');

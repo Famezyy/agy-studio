@@ -139,7 +139,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   opusGateMinQuota5hPct: 0,
   opusGateMinQuotaWeeklyPct: 0,
   opusGateMaxAutoPerSession: 2,
-  opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
+  opusGateCheckpoints: { plan: true, risk: true, stop: true },
   // Optional Codex CLI Plugin (Review & Phase 2 Worktree Exec)
   codexPluginEnabled: false,
   codexExecEnabled: false,
@@ -277,7 +277,6 @@ export function sanitizeOpusCheckpoints(raw, defaults = DEFAULT_STUDIO_PREFS) {
   return {
     plan: typeof src.plan === 'boolean' ? src.plan : def.plan !== false,
     risk: typeof src.risk === 'boolean' ? src.risk : def.risk !== false,
-    debug: typeof src.debug === 'boolean' ? src.debug : def.debug !== false,
     stop: typeof src.stop === 'boolean' ? src.stop : def.stop !== false,
   };
 }

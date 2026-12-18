@@ -2,7 +2,7 @@
   "maga-opus-gate": {
     "PreToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|exit_plan_mode|swarm|manage_task|invoke_subagent|send_message|manage_subagents|schedule",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|exit_plan_mode|swarm|invoke_subagent|send_message",
         "hooks": [
           {
             "type": "command",
@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm|post_message|call_mcp_tool|mcp_maga-codex_maga-codex_codex_review|mcp_maga-codex_maga-codex_codex_exec|mcp_maga-codex_maga-codex_codex_resume",
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|swarm|post_message|call_mcp_tool|mcp_maga-codex_maga-codex_codex_review|mcp_maga-codex_maga-codex_codex_exec|mcp_maga-codex_maga-codex_codex_resume",
         "hooks": [
           {
             "type": "command",
@@ -22,13 +22,6 @@
             "timeout": 5
           }
         ]
-      }
-    ],
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "node ./hooks/gate-check.mjs",
-        "timeout": 5
       }
     ],
     "Stop": [

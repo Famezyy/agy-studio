@@ -200,7 +200,9 @@ test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex t
   checkFields(pre, { action: 'run_swarm', reviewerModel: 'codex', workerName: 'codex_review', quotaPool: 'codex', dispatchTool: 'codex_review' }); assert.match(pre.dispatchGuidance || '', /codex_review/);
   assert.doesNotMatch(pre.dispatchGuidance || '', /swarm add/); const complexPlan = `# Refactor\n${'- step item\n'.repeat(8)}${'x'.repeat(1300)}`;
   const planGate = evaluateHookEvent({ hookEventName: 'PreToolUse', conversationId: 'conv_codex_plan_1', modelName: 'Claude Opus 5.5 (High)', toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } } }, hookOpts);
-  assert.equal(planGate.decision, 'deny'); assert.match(planGate.reason, /codex_review/); assert.doesNotMatch(planGate.reason, /invoke `swarm`/);
+  assert.equal(planGate.decision, 'allow');
+  assert.match(planGate.overwrite.plan, /Execution license:/);
+  assert.equal(planGate.reason, undefined);
   evaluateHookEvent({
     hookEventName: 'PostToolUse', conversationId: 'conv_codex_stop_1', cwd: dirs.root, modelName: 'Claude Opus 5.5 (High)',
     toolCall: { name: 'edit_file', args: { Path: path.join(dirs.root, 'core', 'daemon', 'services', 'codex-service.mjs') } }
@@ -234,7 +236,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.doesNotMatch(l3CodexHtml, /data-ms-codex-refresh="1"/);
   assert.equal(l3CodexHtml.includes('<script>'), false); assert.match(l3CodexHtml, /\/Users\/alice\/repo-a/);
   const l2AutoCodexHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { state: { reviewGuardrailsOpen: true }, L: (zh, en) => en, doc: viewDoc }));
-  for (const pattern of [/data-ms-seg-key="opusGateModel"/, /data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /4\/4 triggers · 2\/chat/]) assert.match(l2AutoCodexHtml, pattern);
+  for (const pattern of [/data-ms-seg-key="opusGateModel"/, /data-ms-seg-val="opus"/, /data-ms-seg-val="codex"/, /data-ms-seg-val="split"/, /3\/3 triggers · 2\/chat/]) assert.match(l2AutoCodexHtml, pattern);
   for (const pattern of [/opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/, /data-ms-seg-val="carbon"/, /opusGateCarbonFallback/, /codexPluginEnabled/, /data-ms-codex-channel/]) assert.doesNotMatch(l2AutoCodexHtml, pattern);
   const l2AutoSplitHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: viewDoc }));
   assert.match(l2AutoSplitHtml, /data-ms-seg-key="opusGateModel"/); assert.match(l2AutoSplitHtml, /Route automatically/);

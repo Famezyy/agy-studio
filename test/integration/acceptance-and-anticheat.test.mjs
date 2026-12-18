@@ -200,17 +200,18 @@ test('probe-organic-trigger dry-run validates prompt hygiene, trigger surface, a
   equal(badModelOpus.ok, false);
 });
 
-test('plan-license & opus-gate prompts nudge observable ACs and assumption falsification without regex format rejection', async (t) => {
+test('Plan license permits execution and the reviewer prompt requests observable evidence', async (t) => {
   const root = makeTempDir(t, 'agy-p2-gate-');
   const planText = `# Architecture Refactor\n${Array.from({ length: 12 }, (_, i) => `- Step ${i + 1}: update module ${i + 1} across daemon and hooks\n`).join(
     '')}`;
   const res = evaluatePlanLicense('PreToolUse', { toolName: 'exit_plan_mode', args: { plan: planText }, payload: { cwd: root }, fleetActive: true,
     opusReviewEnabled: true, prefs: { opusGateMode: 'auto', opusGateCheckpoints: { plan: true }, opusGateMaxAutoPerSession: 3, opusGateModel: 'opus',
-    opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 }, conv: { execEpoch: 1, exitPlanCalls: 0, autoCalls: 0, planFiles: [], touchedAbsFiles: [] },
+    opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 }, conv: { autoCalls: 0, planFiles: [], touchedAbsFiles: [] },
     hadLog: false, convFile: join(root, 'conv.json'), touchLogFile: join(root, 'touch.log'), pluginDataDir: join(root, 'data'), proposalsDir: join(root, 'props'),
     cid: 'conv-p2-plan-1', quota: { claude5hPct: 80, claudeWeeklyPct: 60 }, now: Date.now(), repoPolicy: null });
-  equal(res?.decision, 'deny');
-  for (const pattern of [/<=3|user-observable/i, /boundary assumption/i]) match(res.reason, pattern);
+  equal(res.decision, 'allow');
+  match(res.overwrite.plan, /^Execution license: .*acceptance criteria.*material assumption/m);
+  equal(JSON.parse(fs.readFileSync(join(root, 'conv.json'), 'utf8')).autoCalls, 0);
   const promptRes = await buildOpusHandoffBrief({ kind: 'risk', worktreeRoot: root, reason: 'Check high-risk changes' }, { stateDir: join(root, 'state'),
     quotaState: { claude: { weeklyRemainingPct: 60 } } });
   equal(promptRes.ok, true);
@@ -490,7 +491,9 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
   deepEqual(segModels, ['opus', 'codex', 'split']);
   equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
   const cpKeys = [...settingsHost.querySelectorAll('[data-ms-kind="opus-cp"]')].map((b) => b.getAttribute('data-ms-key'));
-  deepEqual(cpKeys, ['plan', 'risk', 'debug', 'stop']);
+  deepEqual(cpKeys, ['plan', 'risk', 'stop']);
+  const checkpoints = Object.fromEntries(cpKeys.map(key => [key, false]));
+  deepEqual(sanitizeStudioPrefs({ opusGateCheckpoints: { ...checkpoints, debug: true } }).opusGateCheckpoints, { plan: false, risk: false, stop: false });
   ok(settingsHost.querySelector('[data-ms-seg-key="opusGateMaxAutoPerSession"]'));
   const splitHost = settingsDoc.createElement('div');
   splitHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: settingsDoc }));

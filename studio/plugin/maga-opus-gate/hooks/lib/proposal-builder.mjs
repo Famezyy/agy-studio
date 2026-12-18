@@ -1,7 +1,7 @@
 /**
  * Per-Conversation Proposal Lifecycle, Strict Worktree Attribution & Audit Baseline
  * Helpers for `maga-opus-gate`.
- * Standalone hook helper (Node built-ins + `./{git-landing,escalation,quota-probe}.mjs` only).
+ * Standalone hook helper (Node built-ins + `./{git-landing,conversation-state,quota-probe}.mjs` only).
  */
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -12,7 +12,7 @@ import {
   getGitCommonDirNoSpawn, normFsPathKey, normalizeRelPath, pruneDirFiles, readJsonSafe, realpathSafe,
   sanitizePathDisplay, sanitizePromptText, sha1Short,
 } from './git-landing.mjs';
-import { clearEscalationState, readTranscriptTailUtf8 } from './escalation.mjs';
+import { readTranscriptTailUtf8 } from './conversation-state.mjs';
 import { writeAtomicJson } from './quota-probe.mjs';
 
 function clearTouchLog(touchLogFile) {
@@ -144,25 +144,20 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
 
 export function buildProposalRecord({
   kind, source = 'hook', reason, diffHash = '', changedFiles = 0, changedLines = 0, highRiskFiles = [],
-  planFiles = [], worktreeRoot = '', escalationRung = 0, recommendBoost = false, errorSig = '',
-  errorSigCount = 0, conv, quota, quotaPolicy, now,
+  planFiles = [], worktreeRoot = '', conv, quota, quotaPolicy, now,
 }) {
   return {
     kind, source, reason: sanitizePromptText(reason, 220), diffHash, changedFiles, changedLines,
     highRiskFiles: highRiskFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
     planFiles: planFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
     worktreeRoot: worktreeRoot ? sanitizePathDisplay(worktreeRoot) : '',
-    consecutiveErrors: conv.consecutiveErrors,
-    lastErrorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160),
-    ...(escalationRung > 0 ? { escalationRung, recommendBoost: Boolean(recommendBoost), errorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160), errorSigCount: Number(errorSigCount) || 0 } : {}),
     reviewerModel: quotaPolicy.reviewerModel,
     configuredModel: quotaPolicy.configuredModel || quotaPolicy.reviewerModel,
     effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
     recommendedModelId: quotaPolicy.recommendedModelId, workerName: quotaPolicy.workerName,
     quotaPool: quotaPolicy.quotaPool, pool5hPct: quotaPolicy.pool5hPct,
     poolWeeklyPct: quotaPolicy.poolWeeklyPct, recommendedTier: 'high',
-    quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
-    ...(quotaPolicy.reason ? { quotaReason: quotaPolicy.reason } : {}),
+    quotaBlocked: false,
     ...(quotaPolicy.authorOverride ? { authorOverride: quotaPolicy.authorOverride } : {}),
     ...(quotaPolicy.codexAuthored === true || quotaPolicy.authorOverride === 'codex_authored'
       ? { codexAuthored: true, codexAuthoredFiles: quotaPolicy.codexAuthoredFiles || [] }
@@ -650,19 +645,14 @@ export function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginD
   removeProposalFile(proposalsDir, cid);
   if (conv.pendingPlanHash) {
     conv.lastAuditedPlanHash = conv.pendingPlanHash;
-    conv.lastDispatchedPlanHash = conv.pendingPlanHash;
     conv.lastSuggestedPlanHash = conv.pendingPlanHash;
-    conv.acknowledgedPlanHash = conv.pendingPlanHash;
     conv.pendingPlanHash = '';
     conv.pendingPlanReason = '';
   }
-  conv.blockingPlanHash = '';
   conv.blockingLandingHash = '';
   conv.consecutiveCodexRevises = 0;
   conv.lastCodexReviseRoot = '';
   conv.codexEscalationRequired = false;
-  conv.planGateDeniedEpoch = conv.execEpoch;
-  clearEscalationState(conv);
   if (git && attr) {
     if (attr.highRiskRel.length > 0) {
       const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));

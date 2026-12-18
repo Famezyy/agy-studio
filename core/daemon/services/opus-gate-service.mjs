@@ -109,11 +109,10 @@ const MAX_DIFF_SNIPPET_CHARS = 12_000;
 const PLUGIN_NAME = 'maga-opus-gate';
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json', 'hooks.json', 'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs',
-  'hooks/lib/core.gen.mjs', 'hooks/lib/escalation.mjs', 'hooks/lib/wait-estimator.mjs',
-  'hooks/lib/fleet-p0.mjs', 'hooks/lib/child-budget.mjs', 'hooks/lib/quota-probe.mjs',
+  'hooks/lib/core.gen.mjs', 'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs', 'hooks/lib/conversation-state.mjs', 'hooks/lib/gate-preflight.mjs',
-  'hooks/roles/review-gate.mjs', 'hooks/roles/escalation.mjs', 'hooks/roles/subagent-wait.mjs',
-  'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs', 'hooks/roles/fleet-nudges.mjs',
+  'hooks/roles/review-gate.mjs', 'hooks/roles/subagent-wait.mjs',
+  'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs',
 ];
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
@@ -251,7 +250,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer, rawProp);
     proposal = {
       ...rawProp,
-      escalationRung: Number(rawProp.escalationRung || 0), recommendBoost: Boolean(rawProp.recommendBoost),
+      escalationRung: 0, recommendBoost: false,
       errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
       errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
       configuredModel, reviewerModel: live.reviewerModel, effectiveModel: live.reviewerModel,

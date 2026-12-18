@@ -12,7 +12,6 @@ import { runCodexExec } from '../../studio/plugin/maga-codex/mcp/lib/codex-exec.
 import { detectCodexAuthoredOverlap, evaluateCodexCompletion, buildProposalRecord, extractCodexExecTouchedAbsFiles } from '../../studio/plugin/maga-opus-gate/hooks/lib/proposal-builder.mjs';
 import { clearGateState, evaluateHookEvent, evaluatePreflight } from '../../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { loadConvState } from '../../studio/plugin/maga-opus-gate/hooks/lib/conversation-state.mjs';
-import { buildPlanDelegationOverwrite } from '../../studio/plugin/maga-opus-gate/hooks/lib/fleet-p0.mjs';
 import { isCodexWriteDelegationTool } from '../../studio/plugin/maga-opus-gate/hooks/roles/review-gate.mjs';
 import { buildOpusHandoffBrief, getOpusGateStatus, normalizeReviewerModel as daemonNormalizeReviewerModel, resolveCheckpointReviewer as daemonResolveCheckpointReviewer } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
@@ -485,7 +484,7 @@ test('D2 Carbon deadlock parity, duplicate structured REVISE guard, namespace re
   equal(isCodexWriteDelegationTool('maga-codex:codex_exec'), true); equal(isCodexWriteDelegationTool('call_mcp_tool', { ToolName: 'maga-codex/codex_resume' }), true);
   equal(isCodexWriteDelegationTool('maga-codex.codex_exec'), true);
   writeJson(env.prefsFile, { schemaVersion: 3, codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20,
-    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true } });
+    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, stop: true } });
   writeJson(env.quotaStateFile, { schema: 1, updatedAt: now - 10_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 }, gemini: { fiveHourRemainingPct: 85,
     weeklyRemainingPct: 85 }, codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
   const cidNs = 'cid_w4a4_ns_parity';
@@ -507,27 +506,6 @@ test('D2 Carbon deadlock parity, duplicate structured REVISE guard, namespace re
   const controlBrief = await buildOpusHandoffBrief({ cascadeId: cidBrief, kind: 'risk' }, briefOpts); expectFields(controlBrief, { ok: true, reviewerModel: 'codex' });
   const overrideBrief = await buildOpusHandoffBrief({ cascadeId: cidBrief, kind: 'risk', codexAuthored: true }, briefOpts);
   expectFields(overrideBrief, { ok: true, reviewerModel: 'carbon', effectiveModel: 'carbon', workerName: 'review-carbon', dispatchTool: 'swarm' });
-});
-
-test('Plan-Time single-field Lane reminder in buildPlanDelegationOverwrite (gated on fresh Pro cache & >=3 files)', () => {
-  const now = Date.parse('2026-12-14T04:00:00.000Z'), freshPrefs = { codexPluginEnabled: true, codexExecEnabled: true };
-  const freshQuota = { codexPlanType: 'prolite', codexFiveHourPct: null, codexWeeklyPct: 80, updatedAt: now - 60_000 };
-  const multiFilePlan = ['1. Update core/shared/parser.mjs to add structured validation rules.', '2. Wire core/daemon/services/handler.mjs to consume the validator output.',
-    '3. Add regression cases in test/unit/parser.test.mjs and run npm test.'].join('\n');
-  const freshRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: freshPrefs, quota: freshQuota, now });
-  ok(freshRes && typeof freshRes.plan === 'string');
-  match(freshRes.plan, /Lane:\s*Single\s*\(High\s*\|\s*Codex\)\s*\|\s*Dual\(--base\)/i);
-  match(freshRes.plan, /single Codex writer/i);
-  doesNotMatch(freshRes.plan, /default\s+Single/i);
-  const staleRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: freshPrefs, quota: { ...freshQuota, updatedAt: now - 31 * 60_000 }, now });
-  ok(staleRes && typeof staleRes.plan === 'string'); equal(/\bLane:/i.test(staleRes.plan), false); equal(/Dual\(--base\)/i.test(staleRes.plan), false);
-  const disabledRes = buildPlanDelegationOverwrite(multiFilePlan, 0, null, { prefs: { codexPluginEnabled: true, codexExecEnabled: false }, quota: freshQuota, now });
-  ok(disabledRes && typeof disabledRes.plan === 'string'); equal(/\bLane:/i.test(disabledRes.plan), false); equal(/Dual\(--base\)/i.test(disabledRes.plan), false);
-  match(disabledRes.plan, /^Execution owner: High$/m);
-  doesNotMatch(disabledRes.plan, /High \| Codex|codex_exec/);
-  const smallPlan = ['1. Fix regex boundary in core/shared/parser.mjs.', '2. Run npm test to verify the parser fix passes cleanly.'].join('\n');
-  const smallRes = buildPlanDelegationOverwrite(smallPlan, 0, null, { prefs: freshPrefs, quota: freshQuota, now });
-  ok(smallRes && typeof smallRes.plan === 'string'); equal(/Dual\(--base\)/i.test(smallRes.plan), false); equal(/\bLane:/i.test(smallRes.plan), false);
 });
 
 test('Analysis schema, plugin deployment manifest and exec prompt', () => {
@@ -999,7 +977,7 @@ test('Low or zero Gemini quota keeps Carbon as reviewer without Opus or Codex fa
   const { wtDir } = reviewRepo(t);
   const nowMs = Date.parse('2026-12-14T03:00:00.000Z');
   writeJson(env.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'auto', opusGateModel: 'split', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15,
-    opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true } });
+    opusGateCheckpoints: { plan: true, risk: true, stop: true } });
   writeJson(env.quotaStateFile, { schema: 1, updatedAt: nowMs - 10_000, claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 }, gemini: { fiveHourRemainingPct: 10,
     weeklyRemainingPct: 80 }, codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } });
   fs.writeFileSync(join(env.stateDir, 'codex-telemetry.jsonl'), `${JSON.stringify({ ts: new Date(nowMs - 60_000).toISOString(), kind: 'exec', job_id: 'exec-low-gemini', ok: true,
@@ -1016,7 +994,7 @@ test('Full-stack hook -> getOpusGateStatus -> buildOpusHandoffBrief -> collectSt
   const { wtDir } = reviewRepo(t); fs.writeFileSync(join(wtDir, 'core', 'daemon', 'auth.mjs'), 'export const authVersion = 2;\n');
   const nowMs = Date.parse('2026-12-14T03:00:00.000Z'), cid = '11111111-2222-4333-8444-555555555555';
   writeJson(env.prefsFile, { schemaVersion: 3, codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateMinQuota5hPct: 20,
-    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true } });
+    opusGateMinQuotaWeeklyPct: 15, opusGateCheckpoints: { plan: true, risk: true, stop: true } });
   writeJson(env.quotaStateFile, { schema: 1, updatedAt: nowMs - 15_000, claude: { fiveHourRemainingPct: 84, weeklyRemainingPct: 79 }, gemini: { fiveHourRemainingPct: 72,
     weeklyRemainingPct: 68 }, codex: { fiveHourRemainingPct: 91, weeklyRemainingPct: 88 } });
   fs.writeFileSync(join(env.stateDir, 'codex-telemetry.jsonl'), `${JSON.stringify({ ts: new Date(nowMs - 60_000).toISOString(), kind: 'exec', job_id: 'exec-fullstack-1', ok: true,
@@ -1219,7 +1197,7 @@ test('End-to-end: runCodexExec -> codex-telemetry.jsonl -> preflight & PostToolU
     const pluginDataDir = join(tmp, 'plugin-data'), proposalsDir = join(stateDir, 'opus-gate-proposals'); ensureDir(codexHome); ensureDir(stateDir); ensureDir(pluginDataDir);
     fs.writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\n'); writeJson(join(codexHome, 'auth.json'), { auth_mode: 'chatgpt', tokens: { access_token: 'tok' } });
     writeJson(join(stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'auto', opusGateModel: 'split', opusGateCheckpoints: {
-      plan: true, risk: true, debug: true, stop: true } });
+      plan: true, risk: true, stop: true } });
     writeJson(join(stateDir, 'quota-state.json'), { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
       codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
     const nowMs = Date.now();
@@ -1264,7 +1242,7 @@ test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted esc
     const stateDir = join(tmp, 'state'), pluginDataDir = join(tmp, 'plugin-data');
     const proposalsDir = join(stateDir, 'opus-gate-proposals'); ensureDir(stateDir); ensureDir(pluginDataDir);
     writeJson(join(stateDir, 'studio-prefs.json'), { codexPluginEnabled: true, opusGateMode: 'auto', opusGateModel: 'split', opusGateMaxAutoPerSession: 3, opusGateCheckpoints: {
-      plan: true, risk: true, debug: true, stop: true } });
+      plan: true, risk: true, stop: true } });
     writeJson(join(stateDir, 'quota-state.json'), { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 85 },
       codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
     const authAbs = join(wtDir, 'core', 'daemon', 'auth.mjs'); fs.writeFileSync(authAbs, 'export const v = 2;\nexport const guard = true;\n');
@@ -1341,7 +1319,7 @@ test('Codex convergence cap: 2 consecutive REVISE or resume budget exhausted esc
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('Prefs & Quota Snapshot (codexExecEnabled, codexPlanType, updatedAt, isCodexProHintEligible)', (t) => {
+test('Prefs & Quota Snapshot (codexExecEnabled, codexPlanType, updatedAt)', (t) => {
   const env = routingEnv('codex-w1-prefs-'); t.after(env.cleanup);
   const now = Date.parse('2026-12-14T03:00:00.000Z'); equal(quotaProbe.GATE_DEFAULT_PREFS.codexExecEnabled, false);
   equal(quotaProbe.loadPrefs(join(env.stateDir, 'missing.json')).codexExecEnabled, false); writeJson(env.prefsFile, { opusGateMode: 'semi' });
@@ -1356,20 +1334,6 @@ test('Prefs & Quota Snapshot (codexExecEnabled, codexPlanType, updatedAt, isCode
   expectFields(proSnap, { codexFiveHourPct: null, codexWeeklyPct: 97 });
   writeJson(env.quotaStateFile, { schema: 1, codexPlanType: '', codex: { fiveHourRemainingPct: 50, weeklyRemainingPct: 50 } });
   const emptyMetaSnap = quotaProbe.resolveQuotaSnapshot(env.quotaStateFile); expectFields(emptyMetaSnap, { codexPlanType: null, updatedAt: null });
-  equal(typeof quotaProbe.isCodexProHintEligible, 'function');
-  const eligiblePrefs = { codexPluginEnabled: true, codexExecEnabled: true };
-  const eligibleQuota = { codexPlanType: 'prolite', codexFiveHourPct: null, codexWeeklyPct: 97, updatedAt: now - 60_000 };
-  equal(quotaProbe.isCodexProHintEligible(eligiblePrefs, eligibleQuota, { now }), true);
-  equal(quotaProbe.isCodexProHintEligible(eligiblePrefs, { codexPlanType: 'pro', codexFiveHourPct: 20, codexWeeklyPct: 20, updatedAt: now - 60_000 }, { now }), true);
-  const negativeCases = [['codexExecEnabled: false', { ...eligiblePrefs, codexExecEnabled: false }, eligibleQuota], ['codexPluginEnabled: false', { ...eligiblePrefs,
-    codexPluginEnabled: false }, eligibleQuota], ['codexPlanType: plus', eligiblePrefs, { ...eligibleQuota, codexPlanType: 'plus' }], ['codexPlanType: null', eligiblePrefs, {
-    ...eligibleQuota, codexPlanType: null }], ['stale cache (>30m)', eligiblePrefs, { ...eligibleQuota, updatedAt: now - (30 * 60 * 1000 + 1) }], ['missing updatedAt', eligiblePrefs,
-    { ...eligibleQuota, updatedAt: null }], ['no valid window (both null)', eligiblePrefs, { ...eligibleQuota, codexFiveHourPct: null, codexWeeklyPct: null }], ['weekly window < 20',
-    eligiblePrefs, { ...eligibleQuota, codexFiveHourPct: null, codexWeeklyPct: 19 }], ['5h window < 20', eligiblePrefs, { ...eligibleQuota, codexFiveHourPct: 19,
-    codexWeeklyPct: 97 }]];
-  for (const [label, prefsCase, quotaCase] of negativeCases) {
-    equal(quotaProbe.isCodexProHintEligible(prefsCase, quotaCase, { now }), false, `expected isCodexProHintEligible=false for: ${label}`);
-  }
 });
 
 test('Unified Delegation Classifier (isCodexWriteDelegationTool)', () => {
@@ -1381,17 +1345,7 @@ test('Unified Delegation Classifier (isCodexWriteDelegationTool)', () => {
   for (const [name, args] of negativeCases) { equal(isCodexWriteDelegationTool(name, args), false, `expected false for (${name}, ${JSON.stringify(args)})`); }
 });
 
-test('execution license keeps local autonomy but skips Fleet delegation hints on plans that already delegate to Codex', () => {
-  const basePlan = '1. Refactor core/parser.mjs and core/validator.mjs\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
-  const controlOverwrite = buildPlanDelegationOverwrite(basePlan);
-  match(controlOverwrite?.plan || '', /Execution license:/); match(controlOverwrite?.plan || '', /invoke_subagent/);
-  const codexPlan = '1. Delegate core/parser.mjs refactor to `codex_exec` in isolated worktree\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
-  const codexOverwrite = buildPlanDelegationOverwrite(codexPlan);
-  match(codexOverwrite?.plan || '', /Execution license:/);
-  doesNotMatch(codexOverwrite?.plan || '', /invoke_subagent|Offload hint:/i);
-});
-
-test('Plan license Codex hint gated on isCodexProHintEligible (zero new hooks)', (t) => {
+test('Plan license authorizes Codex by opt-in independently of plan tier or quota', (t) => {
   const env = routingEnv('codex-w1-hints-'); t.after(env.cleanup);
   const now = Date.parse('2026-12-14T03:00:00.000Z');
   const rawPlan = '1. Refactor core/parser.mjs and core/validator.mjs\n2. Run npm test across 4 modules\n3. Verify logs across 4 files.';
@@ -1404,41 +1358,20 @@ test('Plan license Codex hint gated on isCodexProHintEligible (zero new hooks)',
     const plan = planRes?.overwrite?.plan || ''; match(plan, /Execution license:/, `[${tag}] baseline Plan-Exit overwrite must fire`);
     return plan;
   }
-  const eligiblePlan = getPlanHint({ tag: 'eligible', prefs: { codexPluginEnabled: true, codexExecEnabled: true }, quota: { schema: 1, updatedAt: now - 60_000,
-    codexPlanType: 'prolite', codex: { fiveHourRemainingPct: null, weeklyRemainingPct: 97 } } });
-  match(eligiblePlan, /\bcodex_exec\b/, `[eligible] hint must mention codex_exec`);
-  match(eligiblePlan, /single[- ]writer|never parallel/i, `[eligible] hint must include single-writer warning`);
-  const ineligibleRuns = [{ tag: 'stale', prefs: { codexPluginEnabled: true, codexExecEnabled: true }, quota: { schema: 1, updatedAt: now - (31 * 60 * 1000),
-    codexPlanType: 'prolite', codex: { fiveHourRemainingPct: null, weeklyRemainingPct: 97 } } }, { tag: 'plus', prefs: { codexPluginEnabled: true, codexExecEnabled: true }, quota: {
-    schema: 1, updatedAt: now - 60_000, codexPlanType: 'plus', codex: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 } } }, { tag: 'disabled', prefs: { codexPluginEnabled: true,
-    codexExecEnabled: false }, quota: { schema: 1, updatedAt: now - 60_000, codexPlanType: 'prolite', codex: { fiveHourRemainingPct: null, weeklyRemainingPct: 97 } } }];
-  for (const run of ineligibleRuns) { doesNotMatch(getPlanHint(run), /\bcodex_exec\b/i, `[${run.tag}] ineligible hint must NOT mention codex_exec`); }
-});
-
-test('Rung-2 escalation proposal in roles/escalation.mjs enforces Author != Reviewer on Codex-authored overlap', (t) => {
-  const env = routingEnv('codex-w1-rung2-'); t.after(env.cleanup);
-  const { wtDir } = reviewRepo(t);
-  const nowMs = Date.parse('2026-12-14T03:00:00.000Z'), authAbs = join(wtDir, 'core', 'daemon', 'auth.mjs'); fs.writeFileSync(authAbs, 'export const authVersion = 2;\n');
-  writeJson(env.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateCheckpoints: { plan: true, risk: true,
-    debug: true, stop: true } });
-  writeJson(env.quotaStateFile, { schema: 1, updatedAt: nowMs - 30_000, claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 85,
-    weeklyRemainingPct: 85 }, codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
-  writeJsonl(join(env.stateDir, 'codex-telemetry.jsonl'), [{ ts: new Date(nowMs - 60_000).toISOString(), kind: 'exec', job_id: 'exec-rung2-1', ok: true, cwd: wtDir,
-    changed_files_count: 1, owned_files: ['core/daemon/auth.mjs'], changed_files: ['core/daemon/auth.mjs'] }]);
-  const cid = 'cid_rung2_codex_overlap';
-  const hookOpts = { stateDir: env.stateDir, conversationsDir: env.conversationsDir, proposalsDir: env.proposalsDir, pluginDataDir: env.pluginDataDir, studioPrefsFile: env.prefsFile,
-    quotaStateFile: env.quotaStateFile, now: nowMs };
-  evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: wtDir, modelName: 'Gemini 4 Neon (XHigh)', toolCall: { name: 'mcp_maga-codex_maga-codex_codex_exec',
-    args: { cwd: wtDir, owned_files: ['core/daemon/auth.mjs'] } }, toolResult: { output: JSON.stringify({ ok: true, changed_files: ['core/daemon/auth.mjs'], files_modified: [
-    'core/daemon/auth.mjs'] }) } }, hookOpts);
-  for (let i = 1; i <= 5; i += 1) {
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: wtDir, stepIdx: i, modelName: 'Gemini 4 Neon (XHigh)', toolCall: { name: 'run_command', args: {
-      CommandLine: 'npm test' } }, error: 'AssertionError: auth handshake failed at core/daemon/auth.mjs:12' }, { ...hookOpts, now: nowMs + i * 1000 });
+  const enabled = { codexPluginEnabled: true, codexExecEnabled: true };
+  for (const [tag, quota] of Object.entries({
+    missing: {}, stale: { updatedAt: now - 3_600_000, codexPlanType: 'pro' },
+    empty: { updatedAt: now, codexPlanType: 'plus', codex: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } },
+  })) {
+    const plan = getPlanHint({ tag, prefs: enabled, quota });
+    match(plan, /^Authorized delegation: `codex_exec` .*single writer per worktree.*`invoke_subagent`/m);
+    doesNotMatch(plan, /Lane:|Execution owner:|Parallel:|Verify:/);
   }
-  const proposalPath = join(env.proposalsDir, `${cid}.json`); equal(fs.existsSync(proposalPath), true);
-  const prop = readJson(proposalPath);
-  expectFields(prop, { kind: 'debug', escalationRung: 2, reviewerModel: 'carbon', workerName: 'review-carbon', authorOverride: 'codex_authored' });
-  ok(Array.isArray(prop.codexAuthoredFiles) && prop.codexAuthoredFiles.includes('core/daemon/auth.mjs'));
+  for (const key of ['codexPluginEnabled', 'codexExecEnabled']) {
+    const plan = getPlanHint({ tag: key, prefs: { ...enabled, [key]: false }, quota: {} });
+    doesNotMatch(plan, /codex_exec/);
+    match(plan, /^Authorized delegation: `invoke_subagent`/m);
+  }
 });
 
 test('gate-preflight.mjs detects Codex-authored overlap beyond the 10-file display cap while keeping proposal bounded', (t) => {
@@ -1446,7 +1379,7 @@ test('gate-preflight.mjs detects Codex-authored overlap beyond the 10-file displ
   const { wtDir } = reviewRepo(t);
   const nowMs = Date.parse('2026-12-14T03:00:00.000Z');
   writeJson(env.prefsFile, { codexPluginEnabled: true, codexExecEnabled: true, opusGateMode: 'semi', opusGateModel: 'split', opusGateCheckpoints: { plan: true, risk: true,
-    debug: true, stop: true } });
+    stop: true } });
   writeJson(env.quotaStateFile, { schema: 1, updatedAt: nowMs - 30_000, claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 85,
     weeklyRemainingPct: 85 }, codex: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } });
   writeJsonl(join(env.stateDir, 'codex-telemetry.jsonl'), [{ ts: new Date(nowMs - 60_000).toISOString(), kind: 'exec', job_id: 'exec-12th-file', ok: true, cwd: wtDir,
