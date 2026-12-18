@@ -14,6 +14,7 @@ import { getHostExecutorSummary, renderL2Chat, renderL2Models } from '../../desk
 import { createCustomRuntime } from '../../desktop/core/runtime-ctx.mjs';
 import { createMetricsQuotaModule } from '../../desktop/modules/metrics-quota.mjs';
 import { createOverviewPanelModule } from '../../desktop/modules/overview-panel.mjs';
+import { createOverviewQuickBar } from '../../desktop/modules/overview-quick-bar.mjs';
 import { saveQuotaState, loadQuotaState } from '../../core/daemon/services/opus-gate-service.mjs';
 import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mjs';
 import { renderOverviewPanel as renderRemoteOverviewPanel } from '../../remote/pwa/src/overview-panel.mjs';
@@ -216,7 +217,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     const bar = panel.querySelector('#ag-ov-quick-bar[data-maga-own="1"][data-ag-i18n-ignore="1"]');
     assert.equal(bar.nextElementSibling, sec);
     assert.deepEqual(Array.from(bar.querySelectorAll('.ag-ov-quick-grid > button.ag-ov-quick-btn[type="button"]'), el => el.textContent),
-      ['Outline', 'Thinking', 'Terminal', 'Export']);
+      ['Outline', 'Memory', 'Terminal', 'Export']);
     assert.ok(doc.querySelector('[data-ag-ov-native-artifact="1"]'), 'native Artifact block promoted to order:1');
     assert.ok(doc.querySelector('[data-ag-ov-native-tail="1"]'), 'native background tasks marked as tail');
     assert.ok(sec && sec.parentElement.lastElementChild === sec, 'custom sections appended safely as last DOM child');
@@ -251,7 +252,92 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   } finally { window.close(); }
 });
 
-test('[Overview quick bar] syncs Thinking, opens Terminal, jumps via Outline and exports Markdown', async t => {
+test('[Overview memory] throttles by workspace, ignores stale responses and handles review, documents and distillation', async t => {
+  const { window, doc } = desktop('<main><section></section></main>');
+  withDomGlobals(t, { window });
+  let project = { id: 'a', dirPath: '/old', name: 'Old' };
+  const first = Promise.withResolvers();
+  const calls = [], notices = [], documents = [], chats = [];
+  let reject = true;
+  let candidates = Array.from({ length: 5 }, (_, i) => ({
+    anchorId: 'a' + i, kind: i ? 'veto' : 'dead_end', text: 'Avoid <b>' + i, when: i ? '' : 'offline',
+    branch: 'dev', rel: 'src', ts: Date.UTC(2026, 4, 20),
+  }));
+  window.__agProjectCall = (name, payload) => {
+    calls.push({ name, payload });
+    if (payload.repoRoot === '/old') return first.promise;
+    if (name === 'anchors.candidates.get') return {
+      ok: true, candidates, threshold: 5, count: candidates.length, ready: candidates.length >= 5,
+      curationPrompt: 'Review these lessons', recentReplacements: [{ noteId: 'n' }],
+    };
+    if (reject) return { ok: false, error: 'card_full' };
+    candidates = candidates.filter(c => c.anchorId !== payload.anchorId);
+    return { ok: true };
+  };
+  const bar = createOverviewQuickBar({ L: (zh, en) => en }, {
+    resolveActiveOverviewWorkspace: () => ({ project, dirPath: project.dirPath }),
+    showNotice: msg => notices.push(msg), openProjectDocModal: (...args) => documents.push(args),
+    openCurationChatInProject: (...args) => chats.push(args),
+  });
+  t.after(() => { bar.dispose(); window.close(); });
+  const find = selector => doc.querySelector(selector);
+  const sync = () => bar.sync(find('main'), find('section'), 'chat', false);
+  sync();
+  project = { id: 'b', dirPath: '/demo', name: 'Demo' };
+  sync();
+  const memory = find('[data-ov-quick="memory"]'), outline = find('[data-ov-quick="outline"]');
+  const badge = find('.ag-ov-quick-badge');
+  await waitFor(() => badge.textContent === '5/5');
+  first.resolve({ ok: true, count: 0 });
+  await delay(0);
+  sync();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], { name: 'anchors.candidates.get', payload: { repoRoot: '/demo', projectName: 'Demo', lang: 'en' } });
+  assert.equal(memory.dataset.ready, '1');
+  assert.equal(badge.hidden, false);
+  outline.click();
+  memory.click();
+  await delay(0);
+  assert.equal(calls.length, 3);
+  assert.equal(find('.ag-ov-outline-drawer'), null);
+  assert.equal(outline.getAttribute('aria-pressed'), 'false');
+  const drawer = find('.ag-ov-memory-drawer');
+  assert.match(drawer.textContent, /Memory · 5\/5.*Dead-end.*2026-05-20 · dev · src.*When: offline.*Avoid <b>0.*Veto/);
+  assert.equal(drawer.querySelector('b'), null);
+  find('.ag-ov-distill[data-ready="1"]').click();
+  assert.deepEqual(chats, [[project, 'Review these lessons']]);
+  find('.ag-ov-memory-header button').click();
+  drawer.lastElementChild.click();
+  assert.deepEqual(documents, [[project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }], [project, { kind: 'curation' }]]);
+  find('[data-ag-pd-promote]').click();
+  await delay(0);
+  assert.match(notices.at(-1), /card_full/);
+  assert.equal(badge.textContent, '5/5');
+  reject = false;
+  find('[data-ag-pd-promote]').click();
+  await waitFor(() => badge.textContent === '4/5');
+  assert.deepEqual(calls.at(-2), { name: 'anchors.candidate.promote',
+    payload: { repoRoot: '/demo', anchorId: 'a0', topic: 'dead-ends', text: '[offline] Avoid <b>0' } });
+  assert.match(notices.at(-1), /Added/);
+  assert.equal(memory.dataset.ready, undefined);
+  find('[data-ag-pd-dismiss]').click();
+  await waitFor(() => badge.textContent === '3/5');
+  assert.deepEqual(calls.at(-2), { name: 'anchors.candidate.dismiss',
+    payload: { repoRoot: '/demo', anchorId: 'a1', reason: 'dismissed_in_ui' } });
+  candidates = [];
+  await bar.refreshMemory(true);
+  assert.equal(badge.hidden, true);
+  assert.match(drawer.textContent, /No pending lessons/);
+  assert.deepEqual(Array.from(drawer.querySelectorAll('button'), b => b.textContent),
+    ['Open MEMORY.md', '1 recent replacements (undoable)']);
+  assert.equal(find('.ag-ov-distill'), null);
+  outline.click();
+  assert.equal(find('.ag-ov-memory-drawer'), null);
+  assert.equal(memory.getAttribute('aria-pressed'), 'false');
+  assert.ok(find('.ag-ov-outline-drawer'));
+});
+
+test('[Overview quick bar] opens Memory and Terminal, jumps via Outline and exports Markdown', async t => {
   const { window, doc } = desktop(`<!doctype html><title>Fallback - Antigravity</title><body>
     <div class="bg-sidebar"></div>
     <main data-testid="conversation-view">
@@ -297,18 +383,12 @@ test('[Overview quick bar] syncs Thinking, opens Terminal, jumps via Outline and
   assert.equal(window.getComputedStyle(find('[data-ag-ov-shortcuts]')).display, 'none');
   assert.equal(window.getComputedStyle(find('.ag-ov-quick-grid')).display, 'grid');
   assert.equal(window.getComputedStyle(tile('outline')).height, '46px');
-  const thinking = tile('thinking');
-  assert.equal(thinking.title, 'Show thinking (hidden)');
-  thinking.click();
-  assert.equal(window.__agyStudioPrefs.get().hideThinkingProse, false);
-  assert.equal(doc.documentElement.dataset.agyShowThinking, '1');
-  assert.equal(thinking.dataset.active, '1');
-  assert.equal(thinking.getAttribute('aria-pressed'), 'true');
-  assert.equal(thinking.title, 'Hide thinking (shown)');
-  window.__agyStudioPrefs.patch({ hideThinkingProse: true }, { skipDaemon: true });
-  assert.equal(thinking.dataset.active, '0');
-  assert.equal(thinking.getAttribute('aria-pressed'), 'false');
-  assert.equal(doc.documentElement.hasAttribute('data-agy-show-thinking'), false);
+  assert.equal(tile('thinking'), null);
+  tile('memory').click();
+  assert.equal(tile('memory').dataset.active, '1');
+  assert.ok(find('.ag-ov-memory-drawer'));
+  tile('memory').click();
+  assert.equal(find('.ag-ov-memory-drawer'), null);
 
   const native = find('[data-testid="overview-panel-row-terminal"]');
   native.onclick = () => native.setAttribute('aria-expanded', 'true');

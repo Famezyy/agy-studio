@@ -1,8 +1,11 @@
 import {
-  ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, SEL_AUTOSCROLL_VIEWPORT, SEL_CONVERSATION_VIEW,
+  ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_GUIDELINES_UPDATED, SEL_AUTOSCROLL_VIEWPORT, SEL_CONVERSATION_VIEW,
   SEL_USER_MESSAGE_CONTENT, UI_AG_OV_QUICK_BAR, dropAttr, findAll, findOne, pageElement, setAttr, setChildren, strokeSvg,
 } from '../core/dom.mjs';
 import { summaryGet, trimText } from '../core/env.mjs';
+import { bindWindowEvent, dispatchWindowCustomEvent } from '../core/ui-helpers.mjs';
+import { curationCards, getCuration, reviewCandidate } from './projects/doc-editor-modal.mjs';
+import { isReadOnlyProject } from './projects/projection.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
 
 const USER_STEP = '[data-testid="user-input-step"]';
@@ -36,10 +39,12 @@ function collectMarkdown(L) {
   return { blocks, turnCount: prompts || blocks.length };
 }
 
-export function createOverviewQuickBar(rt, { getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice }) {
+export function createOverviewQuickBar(rt, {
+  getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice, openProjectDocModal, openCurationChatInProject,
+}) {
   const { L, later, cancelLater } = rt;
   const { h, setLeafText } = createDomKit(document);
-  let cid, unsubscribe, drawer, lastOutline;
+  let cid, drawer, lastOutline, memoryDrawer, workspace;
   let flashTarget, flashTimer = 0, olderTimer = 0;
 
   function clearFlash() {
@@ -98,28 +103,93 @@ export function createOverviewQuickBar(rt, { getActiveCascadeId, resolveActiveOv
 
   function toggleOutline() {
     if (drawer) return closeOutline();
+    closeMemory();
     drawer = h('div', { className: 'ag-ov-outline-drawer' });
     barEl.appendChild(drawer);
     pressed(outline, true);
     refreshOutline();
   }
 
-  function isShowingThinking() {
-    return rt.studioPrefs ? rt.studioPrefs.get()?.hideThinkingProse === false
-      : document.documentElement?.getAttribute('data-agy-show-thinking') === '1';
+  function closeMemory() {
+    memoryDrawer?.remove();
+    memoryDrawer = null;
+    pressed(memory, false);
   }
 
-  function syncThinking() {
-    const showing = isShowingThinking();
-    pressed(thinking, showing);
-    setAttr(thinking, 'title', showing ? L('隐藏思考过程（当前已展开）', 'Hide thinking (shown)')
-      : L('显示思考过程（当前已隐藏）', 'Show thinking (hidden)'));
+  function toggleMemory() {
+    if (memoryDrawer) return closeMemory();
+    closeOutline();
+    memoryDrawer = h('div', { className: 'ag-ov-memory-drawer' });
+    barEl.appendChild(memoryDrawer);
+    pressed(memory, true);
+    const previous = workspace;
+    refreshMemory(true);
+    if (previous === workspace) renderMemory();
   }
 
-  function toggleThinking() {
-    if (rt.studioPrefs?.patch) rt.studioPrefs.patch({ hideThinkingProse: isShowingThinking() });
-    else setAttr(document.documentElement, 'data-agy-show-thinking', isShowingThinking() ? null : '1');
-    syncThinking();
+  async function refreshMemory(force = false) {
+    const { project } = resolveActiveOverviewWorkspace(force);
+    const root = !isReadOnlyProject(project) && project?.dirPath;
+    const lang = L('zh', 'en');
+    if (workspace?.root !== root || workspace?.lang !== lang || workspace?.project?.id !== project?.id ||
+        workspace?.project?.name !== project?.name) {
+      workspace = { root, project, lang, next: 0 };
+      renderMemory();
+    }
+    const current = workspace;
+    if (!root || current.busy || (!force && Date.now() < current.next)) return;
+    current.next = Infinity;
+    const request = getCuration(project, lang);
+    current.request = request;
+    const data = await request;
+    if (current !== workspace || request !== current.request) return;
+    current.next = Date.now() + 5000;
+    if (!force && current.data && JSON.stringify(current.data) === JSON.stringify(data)) return;
+    current.data = data;
+    renderMemory();
+  }
+
+  function renderMemory() {
+    const current = workspace;
+    const { data, project, root, busy } = current;
+    const { count = 0, threshold = 5, recentReplacements = [], curationPrompt } = data || {};
+    const ratio = count + '/' + threshold;
+    const ready = count >= threshold ? '1' : null;
+    setAttr(memory, 'data-ready', ready);
+    setLeafText(badge, count > 0 ? ratio : '');
+    setAttr(badge, 'hidden', count > 0 ? null : '');
+    if (!memoryDrawer) return;
+    const button = (label, onClick, attrs) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label);
+    const openIndex = () => openProjectDocModal(project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' });
+    const n = recentReplacements.length;
+    async function review(item, promote) {
+      if (current !== workspace || current.busy) return;
+      current.busy = true;
+      current.request = null;
+      renderMemory();
+      const res = await reviewCandidate(root, item, promote);
+      current.busy = false;
+      if (current !== workspace) return;
+      if (!res?.ok) showNotice?.(L('操作失败', 'Action failed') + ' · ' + (res?.error || 'unavailable'));
+      else if (promote) showNotice?.(L('已写入项目记忆', 'Added to project memory'));
+      if (res?.ok) dispatchWindowCustomEvent(EVENT_GUIDELINES_UPDATED, { repoRoot: root });
+      else refreshMemory(true);
+    }
+    setChildren(memoryDrawer,
+      h('div', { className: 'ag-ov-memory-header' },
+        h('strong', null, L('记忆提炼', 'Memory') + ' · ' + ratio),
+        root && button(L('打开 MEMORY.md', 'Open MEMORY.md'), openIndex)),
+      root && !data?.ok
+        ? h('div', null, data ? L('读取失败', 'Load failed') : L('读取中…', 'Loading…'))
+        : count > 0 ? [
+          button(L('提炼到记忆', 'Distill to memory'), () => openCurationChatInProject(project, curationPrompt),
+            { className: 'ag-ov-distill', 'data-ready': ready, disabled: busy || !curationPrompt }),
+          curationCards(data, L, busy, review, true),
+        ] : [
+          h('div', null, L('暂无待提炼踩坑（满 5 条将亮起提醒）', 'No pending lessons (lights up at 5)')),
+        ],
+      n > 0 && button(L('最近替换 ' + n + ' 条（可撤销）', n + ' recent replacements (undoable)'),
+        () => openProjectDocModal(project, { kind: 'curation' })));
   }
 
   function syncTerminal() {
@@ -185,26 +255,31 @@ export function createOverviewQuickBar(rt, { getActiveCascadeId, resolveActiveOv
   }
 
   const outline = tile('outline', ['M2 3h1m3 0h8M2 8h1m3 0h8M2 13h1m3 0h8'], toggleOutline);
-  const thinking = tile('thinking', ['M6 11c0-2-3-2.5-3-5a5 5 0 0 1 10 0c0 2.5-3 3-3 5zM6.5 14h3'], toggleThinking);
+  const memory = tile('memory', ['M3 13V3.5a2 2 0 0 1 2-2h8v13H5a1.5 1.5 0 0 1 0-3h8M6 5h4M6 8h2'], toggleMemory);
+  const badge = h('span', { className: 'ag-ov-quick-badge', hidden: true });
+  memory.insertBefore(badge, memory.lastElementChild);
   const terminal = tile('terminal', ['M2 2.5h12v11H2zM4.5 5.5 7 8l-2.5 2.5M9 10.5h2.5'], openTerminal);
   const exportBtn = tile('export', ['M8 1.5v9M4.5 7 8 10.5 11.5 7M2 10v4h12v-4'], exportChat);
   const barEl = h('div', { id: UI_AG_OV_QUICK_BAR, [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' },
-    h('div', { className: 'ag-ov-quick-grid' }, outline, thinking, terminal, exportBtn));
+    h('div', { className: 'ag-ov-quick-grid' }, outline, memory, terminal, exportBtn));
+  const unsubscribe = bindWindowEvent(EVENT_GUIDELINES_UPDATED, () => {
+    if (workspace) refreshMemory(true);
+  });
 
   function sync(scrollBody, sectionsEl, curCid, force) {
     if (cid !== curCid) {
       closeOutline();
+      closeMemory();
       clearFlash();
       cid = curCid;
     }
-    // The preferences runtime is registered after the Overview module.
-    unsubscribe ??= rt.studioPrefs?.subscribe?.(syncThinking);
     setLeafText(outline.lastElementChild, L('大纲', 'Outline'));
-    setLeafText(thinking.lastElementChild, L('思考', 'Thinking'));
+    setLeafText(memory.lastElementChild, L('记忆', 'Memory'));
     setLeafText(terminal.lastElementChild, L('终端', 'Terminal'));
     setLeafText(exportBtn.lastElementChild, L('导出', 'Export'));
     pressed(outline, !!drawer);
-    syncThinking();
+    pressed(memory, !!memoryDrawer);
+    refreshMemory(force);
     syncTerminal();
     refreshOutline(force);
     if (barEl.nextElementSibling !== sectionsEl) scrollBody.insertBefore(barEl, sectionsEl);
@@ -212,6 +287,8 @@ export function createOverviewQuickBar(rt, { getActiveCascadeId, resolveActiveOv
 
   function teardown() {
     closeOutline();
+    closeMemory();
+    workspace = null;
     clearFlash();
     barEl.remove();
     cid = null;
@@ -219,9 +296,8 @@ export function createOverviewQuickBar(rt, { getActiveCascadeId, resolveActiveOv
 
   function dispose() {
     teardown();
-    unsubscribe?.();
-    unsubscribe = null;
+    unsubscribe();
   }
 
-  return { sync, teardown, dispose };
+  return { sync, refreshMemory, teardown, dispose };
 }

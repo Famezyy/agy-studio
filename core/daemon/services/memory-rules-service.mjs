@@ -6,7 +6,10 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isCompletedCheckpointStep, selectPrioritizedAnchors } from '../../shared/anchor-paths.mjs';
+import { activeMemoryNotes, isCompletedCheckpointStep, selectPrioritizedAnchors, withMemoryLock } from '../../shared/anchor-paths.mjs';
+import {
+  dismissAnchorCandidate, getAnchorCurationSummary, listProjectAnchorCandidates, promoteAnchorCandidate, undoMemoryCard,
+} from './anchor-curation-service.mjs';
 import { findMountedMemoryIndexRule } from './project-doc-service.mjs';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
@@ -248,7 +251,7 @@ function readSessionAnchors(cid, paths) {
     for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
       const m = line.match(/^\s*[-*]\s*\*{0,2}\[(veto|user_veto|dead_end|verified_dead_end|quant|quant_anchor)\]\*{0,2}\s*:?\s*(.+)$/i);
       if (!m) continue;
-      const k = m[1].toLowerCase(), text = sanitizeText(m[2], 320);
+      const k = m[1].toLowerCase(), text = sanitizeText(m[2].replace(/\s*<!--\s*id:[^<>]*-->\s*$/, ''), 320);
       if (text) out.push({ kind: k.includes('veto') ? 'veto' : k.includes('dead') ? 'dead_end' : 'quant', text });
     }
     return selectPrioritizedAnchors(out, { maxItems: Math.max(out.length, 1), maxChars: Infinity });
@@ -263,8 +266,8 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && ((cid && p.cid === cid) || (mainKey && repoKeyOf(p.repoRoot) === mainKey)));
   let recentMemoryNote = null;
   if (cid) {
-    const notes = readJsonl(paths.journalFile);
-    for (let i = notes.length - 1; i >= 0; i -= 1) {
+    const notes = activeMemoryNotes(readJsonl(paths.journalFile));
+    for (let i = 0; i < notes.length; i += 1) {
       const norm = normalizeMemoryNote(notes[i], mainRoot, i);
       if (!norm.undone && norm.cid === cid) { recentMemoryNote = norm; break; }
     }
@@ -439,9 +442,10 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
     .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && (!mainKey || repoKeyOf(p.repoRoot) === mainKey));
   const memoryIndexRuleRel = findMountedMemoryIndexRule(mainRoot);
   const memoryIndexMounted = Boolean(memoryIndexRuleRel);
-  const memoryNotes = readJsonl(paths.journalFile).map((rec, idx) => normalizeMemoryNote(rec, mainRoot, idx))
-    .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).reverse().slice(0, 20)
+  const memoryNotes = activeMemoryNotes(readJsonl(paths.journalFile)).map((rec, idx) => normalizeMemoryNote(rec, mainRoot, idx))
+    .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).slice(0, 20)
     .map(note => ({ ...note, createdAt: Number(note.createdAt) || note.ts || 0 }));
+  const anchorCuration = mainRoot ? getAnchorCurationSummary(mainRoot, opts) : null;
   const rootAgents = { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: agentsPath, exists: agentsExists, lineCount: agentsLines, count: agentsLines };
   const memory = {
     layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', path: indexPath, indexPath,
@@ -455,6 +459,7 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
     sources: [{ kind: 'global_agents', label: '~/.gemini/AGENTS.md', path: globalAgentsPath, scope: 'global', exists: globalExists, lineCount: globalLines, count: globalLines }, ...(mainRoot ? [rootAgents, ...rules, memory] : [])],
     deterministicLocks: inspectLocksSummary(mainRoot), gitProtection: inspectGitPolicy(mainRoot, paths.policyFile),
     pendingProposals, memoryNotes, recentNotes: memoryNotes,
+    ...(anchorCuration && { anchorCuration }),
   };
 }
 
@@ -552,41 +557,25 @@ export function dismissWorkingGuideline(payload = {}, opts = {}) {
 export function undoWorkingGuideline(payload = {}, opts = {}) {
   const paths = resolvePaths(opts), nowMs = resolveNow(opts);
   const noteId = String(payload.noteId || '').trim();
-  if (noteId) {
+  if (noteId) return withMemoryLock(paths, () => {
     const notes = readJsonl(paths.journalFile);
-    const idx = notes.findIndex((r, i) => (String(r?.noteId || r?.id || '').trim() || `note-${i}`) === noteId);
+    const key = repoKeyOf(payload.repoRoot);
+    const idx = notes.findLastIndex((row, i) => (row.noteId || row.id || `note-${i}`) === noteId &&
+      (!key || repoKeyOf(row.repoRoot || row.mainRoot || row.cwd || payload.repoRoot) === key));
     if (idx < 0) return { ok: false, error: 'note_not_found' };
     const rec = notes[idx];
+    if (rec.undone || rec.status === 'undone') return { ok: true, kind: 'memory_note', noteId, undone: true };
+    if (!activeMemoryNotes(notes).includes(rec)) return { ok: false, error: 'note_replaced' };
     const repoRoot = resolveMainRepoRoot(rec.repoRoot || rec.mainRoot || rec.cwd || payload.repoRoot, rec.cid, paths.stateDir);
     const topic = String(rec.topic || String(rec.relPath || '').match(/\.agents\/memory\/([A-Za-z0-9._-]+)\.md$/i)?.[1] || '').trim();
-    if (repoRoot && TOPIC_SLUG_RE.test(topic) && topic.toLowerCase() !== 'memory') {
-      const memDir = path.join(repoRoot, '.agents', 'memory'), topicAbs = path.join(memDir, `${topic}.md`);
-      if (fs.existsSync(topicAbs) && !fs.lstatSync(topicAbs, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        const lines = fs.readFileSync(topicAbs, 'utf8').split(/\r?\n/);
-        const filtered = lines.filter((l) => !l.includes(`note:${noteId}`));
-        if (filtered.length === lines.length && rec.text) {
-          const hit = filtered.findLastIndex((l) => l.includes(String(rec.text).trim()));
-          if (hit >= 0) filtered.splice(hit, 1);
-        }
-        const hasBody = filtered.some((l) => { const t = l.trim(); return Boolean(t && !t.startsWith('#') && !/^<!--.*-->$/.test(t)); });
-        if (!hasBody) {
-          fs.rmSync(topicAbs, { force: true });
-          const indexAbs = path.join(memDir, 'MEMORY.md');
-          if (fs.existsSync(indexAbs)) {
-            const name = `${topic.toLowerCase()}.md`;
-            const idxLines = fs.readFileSync(indexAbs, 'utf8').split(/\r?\n/).filter(line => {
-              const lower = line.toLowerCase();
-              return !lower.includes(`](.agents/memory/${name})`) && !lower.includes(`](${name})`) && !line.includes(`note:${noteId}`);
-            });
-            writeAtomicUtf8(indexAbs, `${idxLines.join('\n').trimEnd()}\n`);
-          }
-        } else writeAtomicUtf8(topicAbs, `${filtered.join('\n').trimEnd()}\n`);
-      }
+    if (repoRoot && TOPIC_SLUG_RE.test(topic)) {
+      const result = undoMemoryCard(repoRoot, topic, noteId, rec);
+      if (!result.ok) return result;
     }
     notes[idx] = { ...rec, undone: true, undoneAt: nowMs };
     writeJsonl(paths.journalFile, notes);
     return { ok: true, kind: 'memory_note', noteId, undone: true };
-  }
+  });
 
   const proposalId = String(payload.proposalId || payload.id || '').trim();
   if (!proposalId) return { ok: false, error: 'missing_undo_id' };
@@ -606,6 +595,9 @@ export function undoWorkingGuideline(payload = {}, opts = {}) {
 }
 
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
+  if (action === 'anchors.candidates.get') return listProjectAnchorCandidates(payload, opts);
+  if (action === 'anchors.candidate.dismiss') return dismissAnchorCandidate(payload, opts);
+  if (action === 'anchors.candidate.promote') return promoteAnchorCandidate(payload, opts);
   if (action === 'anchors.status.get') return getAnchorsStatus(payload, opts);
   if (action === 'anchors.handoff.create') return createMilestoneHandoff(payload, opts);
   if (action === 'anchors.plugin.sync') return syncAnchorsPlugin(payload, opts);

@@ -41,6 +41,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
 
   const quickBar = createOverviewQuickBar(rt, {
     getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice: showProjectsFloatingNotice,
+    openProjectDocModal: (...args) => rt.projects?.openProjectDocModal?.(...args),
+    openCurationChatInProject: (...args) => rt.projects?.openCurationChatInProject?.(...args),
   });
 
   const OV_COLLAPSE_STORAGE_KEY = 'ag_claude_ov_collapse_v2';
@@ -232,6 +234,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     } else if (action === 'compact') {
       if (!actionEl.disabled) { ovCompactMemo = { ts: 0, key: '', status: 'idle' }; triggerConversationCompact(); }
     } else if (action === 'refresh-quota') {
+      quickBar.refreshMemory(true);
       ovRefreshSpinUntil = Date.now() + 600;
       const icon = findOne(actionEl, 'svg');
       if (icon) {
@@ -651,6 +654,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         (!isString(document.visibilityState) || document.visibilityState !== 'hidden') &&
         Date.now() - rtState.lastForceQuotaFetchTs >= OV_LIVE_POLL_MS
       ) { if (discoverQuotaService(false)) fetchQuotaSummary(true); }
+      quickBar.refreshMemory();
       renderOverviewPanel(false);
     }, OV_LIVE_POLL_MS);
     if (isCallable(ovMinuteTickerId?.unref)) { ovMinuteTickerId.unref(); }

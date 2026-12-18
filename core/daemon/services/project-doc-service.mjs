@@ -25,6 +25,9 @@ const MEMORY_INDEX_RULE_CONTENT = [
   '',
   '@[Project Memory](../memory/MEMORY.md)',
   '',
+  '记忆仅作线索，采纳前先核查提及的文件或符号在当前仓库是否仍存在；若已过时顺手清理或更新。',
+  '严禁将已从 MEMORY.md 读到的既有条目重复写回 anchor 或 memory_note。',
+  '',
 ].join('\n');
 
 const normalizeLf = (raw) => String(raw ?? '').replace(/\r\n?/g, '\n');

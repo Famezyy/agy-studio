@@ -68,10 +68,10 @@ function policyRepo(t) {
   return { dir, git: (...args) => fixtureGit(dir, args) };
 }
 
-test('MCP server exposes strictly the 3 clean-slate tools (anchor, memory_note, rule_propose) without legacy milestone_record', async () => {
-  const names = MCP_TOOLS.map((t) => t.name); deepEqual(names, ['anchor', 'memory_note', 'rule_propose']);
+test('MCP server exposes the four anchor and memory tools without legacy milestone_record', async () => {
+  const names = MCP_TOOLS.map((t) => t.name); deepEqual(names, ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']);
   const listRes = await dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
-  deepEqual(listRes.result.tools.map((t) => t.name), ['anchor', 'memory_note', 'rule_propose']);
+  deepEqual(listRes.result.tools.map((t) => t.name), ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']);
   const badProp = await handleToolCall('rule_propose', { target: '../outside.md', diff: '+ bad', why: 'escape' });
   equal(badProp.isError, true);
 });
@@ -407,15 +407,15 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   const parsedSqliteCheck = JSON.parse(sqliteCheck); expectFields(parsedSqliteCheck, { hasGetter: true, sqliteLoads: [] });
 });
 
-test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
+test('maga-anchors 4-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
   const hooksCfg = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks.json'));
   const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher, matcherTokens = new Set(postMatcher.split('|'));
   const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
   deepEqual(hooksCfg['maga-anchors'].PreToolUse[0].matcher.split('|'), [...edits, 'run_command']);
   for (const tool of [...edits, 'call_mcp_tool']) ok(matcherTokens.has(tool));
-  equal(matcherTokens.size, edits.length + 1 + 3 * 4);
+  equal(matcherTokens.size, edits.length + 1 + 4 * 4);
   for (const event of ['PreInvocation', 'Stop']) equal(hooksCfg['maga-anchors'][event][0].type, 'command');
-  for (const tool of ['anchor', 'memory_note', 'rule_propose']) {
+  for (const tool of ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']) {
     ok(matcherTokens.has(tool)); ok(matcherTokens.has(`mcp_maga-anchors_${tool}`)); ok(matcherTokens.has(`mcp_maga-anchors_maga-anchors_${tool}`));
     ok(matcherTokens.has(`default_api:mcp_maga-anchors_maga-anchors_${tool}`));
     ok(new RegExp(`^(?:${postMatcher})$`).test(`mcp_maga-anchors_maga-anchors_${tool}`));
@@ -701,7 +701,7 @@ function projectFixture(t) {
 }
 
 test('Project AC4: duplicate writes across sessions leave the journal, index and card untouched and keep MEMORY.md concise', t => {
-  const { env, journal, repoRoot } = projectFixture(t);
+  const { env, journal, repoRoot, pre } = projectFixture(t);
   const save = (conversationId, text) => evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId, cwd: repoRoot,
     toolCall: { name: 'memory_note', args: { topic: 'tips', text } }, toolResult: { ok: true } }, env);
   save('writer1', 'Check logs');
@@ -712,7 +712,9 @@ test('Project AC4: duplicate writes across sessions leave the journal, index and
   const before = snapshot();
   save('writer2', ' CHECK\n  logs ');
   deepEqual(snapshot(), before);
-  equal(fs.existsSync(join(env.pluginDataDir, 'writer2.json')), false);
+  equal(readJson(join(env.pluginDataDir, 'writer2.json')).memoryRejectCount, 1);
+  match(pre('writer2', 1).injectSteps[0].systemMessage.systemMessage, /Memory Notice\]\n- duplicate/);
+  deepEqual(pre('writer2', 2), {});
 });
 
 test('Project docs RPC: read/save allowlists .agents/{rules,memory}, enforces baseHash concurrency, rejects AGENTS.md/symlinks/>64KB, and mounts pure-MD memory index', async t => {
@@ -749,7 +751,10 @@ test('Project docs RPC: read/save allowlists .agents/{rules,memory}, enforces ba
   equal(beforeGl.memoryIndexMounted, false);
   const mounted = await handleProjectDocRpc('project.doc.mountMemoryIndex', { repoRoot }, env);
   expectFields(mounted, { ok: true, mounted: true, memoryIndexMounted: true, relPath: '.agents/rules/local-memory-index.md', excludedInGit: true });
-  match(fs.readFileSync(join(repoRoot, '.agents', 'rules', 'local-memory-index.md'), 'utf8'), /@\[Project Memory\]\(\.\.\/memory\/MEMORY\.md\)/);
+  const rule = fs.readFileSync(join(repoRoot, '.agents', 'rules', 'local-memory-index.md'), 'utf8');
+  match(rule, /记忆仅作线索.*核查.*文件或符号/);
+  match(rule, /严禁将已从 MEMORY.md 读到的既有条目重复写回 anchor 或 memory_note/);
+  match(rule, /@\[Project Memory\]\(\.\.\/memory\/MEMORY\.md\)/);
   match(fs.readFileSync(join(repoRoot, '.git', 'info', 'exclude'), 'utf8'), /\.agents\/rules\/local-memory-index\.md/);
   const afterGl = await handleWorkingGuidelinesRpc('studio.guidelines.get', { repoRoot }, env);
   equal(afterGl.memoryIndexMounted, true);

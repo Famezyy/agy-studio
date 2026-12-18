@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { redactSensitiveText, sha1Short } from './../hooks/lib/anchor-paths.mjs';
+import { ANCHOR_ID_RE, MEMORY_ID_RE, MEMORY_TOPIC_RE, redactSensitiveText, sha1Short } from '../hooks/lib/anchor-paths.mjs';
 
 const kinds = ['veto', 'dead_end', 'quant'];
-const topicPattern = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+const scopes = ['session', 'project'];
+const identifier = re => ({ type: 'string', pattern: re.source, maxLength: 16 });
 // Antigravity compiles tool patterns with RE2. Each dot must precede a non-dot.
 const targetPattern = /^(AGENTS\.md|GEMINI\.md|\.agents\/rules\/[a-z0-9](\.?[a-z0-9_-])*\.md)$/;
 const targetMaxLength = '.agents/rules/'.length + 64 + '.md'.length;
-const limits = { text: 500, diff: 1200, why: 240 };
+const limits = { text: 500, diff: 1200, why: 240, when: 160, reason: 160 };
 const string = maxLength => ({ type: 'string', minLength: 1, maxLength, pattern: '\\S' });
 
 function tool(name, description, properties, required = Object.keys(properties)) {
@@ -15,16 +16,21 @@ function tool(name, description, properties, required = Object.keys(properties))
 }
 
 export const MCP_TOOLS = [
-  tool('anchor', 'Preserve a veto, failed approach or quantitative constraint across session compactions.', {
+  tool('anchor', 'Keep a veto, dead end or quantitative constraint across compactions. Use concise self-contained phrasing (subject + conclusion + reason). Give the applicability precondition in when. Default scope is "session". Use scope "project" only for durable cross-session dead ends or long-term boundaries.', {
     kind: { type: 'string', enum: kinds }, text: string(limits.text),
-  }),
-  tool('memory_note', 'Save a durable project note under a topic. Limit three notes per session.', {
-    topic: { type: 'string', pattern: topicPattern.source }, text: string(limits.text),
-  }),
+    scope: { type: 'string', enum: scopes }, when: string(limits.when),
+  }, ['kind', 'text']),
+  tool('memory_note', 'Save a durable project note. Limit three per session. Use replaces to update an existing note in place and source to resolve a reviewed anchor.', {
+    topic: { type: 'string', pattern: MEMORY_TOPIC_RE.source }, text: string(limits.text),
+    replaces: identifier(MEMORY_ID_RE), source: identifier(ANCHOR_ID_RE),
+  }, ['topic', 'text']),
   tool('rule_propose', 'Queue a rule change for review without editing the target.', {
     target: { type: 'string', pattern: targetPattern.source, maxLength: targetMaxLength },
     diff: string(limits.diff), why: string(limits.why),
   }),
+  tool('anchor_dismiss', 'Mark a reviewed project anchor candidate as discarded so it leaves the curation queue.', {
+    anchorId: identifier(ANCHOR_ID_RE), reason: string(limits.reason),
+  }, ['anchorId']),
 ];
 
 function clean(value, field) {
@@ -37,19 +43,29 @@ function clean(value, field) {
 
 // The hook repeats validation before any persistence, including wrapped MCP calls.
 export function validateCall(name, args) {
-  const { kind, text, topic, target, diff, why } = args ?? {};
-  const id = value => sha1Short(value, 12).slice(0, 12);
+  const { kind, text, scope = 'session', when, topic, replaces, source, anchorId, reason, target, diff, why } = args ?? {};
+  const id = value => sha1Short(value).slice(0, 12);
+  const valid = (value, re) => typeof value === 'string' && re.test(value);
   switch (name) {
     case 'anchor': {
       if (!kinds.includes(kind)) throw new Error('Invalid kind');
-      const cleanText = clean(text, 'text');
-      return { ok: true, anchorId: 'anc:' + id(kind + ':' + text), kind, text: cleanText };
+      if (!scopes.includes(scope)) throw new Error('Invalid scope');
+      const cleanText = clean(text, 'text'), condition = when === undefined ? '' : clean(when, 'when');
+      const key = kind + ':' + cleanText + (condition ? ':' + condition : '');
+      return { ok: true, anchorId: 'anc:' + id(key), kind, text: cleanText, scope, ...(condition && { when: condition }) };
     }
     case 'memory_note': {
-      if (typeof topic !== 'string' || !topicPattern.test(topic)) throw new Error('Invalid topic');
+      if (!valid(topic, MEMORY_TOPIC_RE)) throw new Error('Invalid topic');
+      if (replaces !== undefined && !valid(replaces, MEMORY_ID_RE)) throw new Error('Invalid replaces');
+      if (source !== undefined && !valid(source, ANCHOR_ID_RE)) throw new Error('Invalid source');
       const cleanText = clean(text, 'text');
-      return { ok: true, noteId: 'mem:' + id(topic + ':' + text), topic,
+      return { ok: true, noteId: 'mem:' + id(topic + ':' + cleanText), topic,
+        ...(replaces && { replaces }), ...(source && { source }),
         relPath: `.agents/memory/${topic}.md`, text: cleanText };
+    }
+    case 'anchor_dismiss': {
+      if (!valid(anchorId, ANCHOR_ID_RE)) throw new Error('Invalid anchorId');
+      return { ok: true, anchorId, ...(reason !== undefined && { reason: clean(reason, 'reason') }) };
     }
     case 'rule_propose': {
       if (typeof target !== 'string' || target.length > targetMaxLength || !targetPattern.test(target)) {

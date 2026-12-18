@@ -3,10 +3,12 @@ import {
   appendNode, elementById, eventGroup, findAll, findOne, h, nearest, pageElement, pageElements, rectOf,
   resolveFlatSidebarNavClass, setAttr, stopEvent, ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN,
   EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON, SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_SIDEBAR_ADD_PROJECT_BUTTON,
-  SEL_SIDEBAR_NAVIGATION_ITEMS, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
+  SEL_LEXICAL_EDITOR_TRUE, SEL_SIDEBAR_NAVIGATION_ITEMS, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
 } from '../../core/dom.mjs';
 import { providerValues, summariesOf, trimText, visitHostFibers } from '../../core/env.mjs';
-import { findAgentHandleSubmit } from '../../core/composer-dom.mjs';
+import {
+  discoverComposerContextFromInputBox, findAgentHandleSubmit, getMainComposerBox, isComposerEditorEmpty,
+} from '../../core/composer-dom.mjs';
 import { messageChunk } from '../../core/runtime-ctx.mjs';
 import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
@@ -18,7 +20,7 @@ import { isReadOnlyProject } from './projection.mjs';
 import { createProjectWorkspaceUi, fetchProjectWorkspaceStatus, machineLabel } from './workspace-ui.mjs';
 import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
-import { createHandoffLaunchHelper } from './handoff-launch.mjs';
+import { createHandoffLaunchHelper, verifyResourceSelectorScope } from './handoff-launch.mjs';
 import { createProjectDocModal } from './doc-editor-modal.mjs';
 
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
@@ -33,16 +35,22 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
   } = createProjectNativeStore(ctx);
   const overlay = createOverlayLayout(rtState, pState);
   const worktreeUi = createWorktreeUiController(ctx);
-  const docModal = createProjectDocModal({ rtState, L, closeProjectsModal, showProjectsFloatingNotice });
+  const docModal = createProjectDocModal({
+    rtState, L, closeProjectsModal, showProjectsFloatingNotice, onOpenCurationChat: openCurationChatInProject,
+  });
+
+  function openProjectDocModal(project, target, onUpdated) {
+    if (!project?.dirPath || isReadOnlyProject(project)) return;
+    ensureSharedModalEscBound();
+    docModal.open(project, target, onUpdated);
+  }
+
   const workspace = createProjectWorkspaceUi(ctx, {
     openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo, formatShortHomePath,
     triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, notifyViewChange,
     studioPrefs: () => rt.studioPrefs,
     onOpenDir: openProjectInstructionsModal,
-    onOpenGuidelines(project, target = null, onUpdated = null) {
-      if (!project?.dirPath || isReadOnlyProject(project)) return;
-      docModal.open(project, target, onUpdated);
-    },
+    onOpenGuidelines: openProjectDocModal,
     async onMutateChat(cid, patch) {
       const ok = await ctx.mutateRecentConversationAnnotation(cid, patch, ctx.findSidebarBindings());
       if (ok) refreshProjectsViewIfOpen();
@@ -233,6 +241,53 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     const { bindings } = resolveProjectsStoreAndBindings();
     closeProjectsView();
     if (cid) ctx.navigateSidebarConversation(cid, bindings);
+  }
+
+  // Navigate without passing a prompt to the submission path. Never overwrite a restored home draft.
+  function openCurationChatInProject(project, prompt) {
+    if (!project?.dirPath || isReadOnlyProject(project) || !trimText(prompt)) return;
+    const { store, bindings } = resolveProjectsStoreAndBindings();
+    const router = bindings?.router;
+    const previous = getMainComposerBox();
+    const wasHome = router?.state?.location?.pathname === '/';
+    let tries = 0;
+    async function fallback() {
+      try {
+        await navigator.clipboard.writeText(prompt);
+        showProjectsFloatingNotice(L('提示词已复制，请在目标项目新对话中粘贴', 'Prompt copied. Paste in a new chat in the target project.'));
+      } catch {
+        showProjectsFloatingNotice(L('无法预填或复制提示词，请检查输入框和剪贴板权限', 'Could not fill or copy. Check composer and clipboard access.'));
+      }
+    }
+    function prefill() {
+      if (rtState.disposed) return;
+      const location = router?.state?.location;
+      const box = getMainComposerBox();
+      const editor = findOne(box, SEL_LEXICAL_EDITOR_TRUE);
+      const ready = location?.pathname === '/' && (!project.id || location.search?.project === project.id) &&
+        verifyResourceSelectorScope(store?.getState?.()?.newConvoResourceSelector, {
+          projectId: project.id, repoRoot: project.dirPath, decodeFileUriToPath,
+        }).ok;
+      if (!ready || !editor || (!wasHome && box === previous && tries < 16)) {
+        if (++tries < 35) return later(prefill, 70);
+        return fallback();
+      }
+      try {
+        const context = discoverComposerContextFromInputBox(box) || visitHostFibers(40,
+          f => f.memoizedProps?.inputBoxRef?.current && f.memoizedProps, box, { ancestors: true });
+        if (!isComposerEditorEmpty(box) || rt.inlineUndo.composerHasExistingDraft(context)) return fallback();
+        if (context?.inputBoxRef?.current?.lexicalRef?.current?.getRootElement?.() === editor) {
+          ctx.setComposerText(context, prompt);
+          if (!isComposerEditorEmpty(box)) {
+            editor.focus();
+            return;
+          }
+        }
+      } catch {}
+      return fallback();
+    }
+    if (!startNewChatInProject(project) || !router) return fallback();
+    later(prefill, 250);
   }
 
   // Handoff supplies its guard and completion callback in the sixth argument.
@@ -512,7 +567,8 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     syncProjectsWorkspace, teardownProjectsWorkspace,
     decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
     openConversationFromProject, startNewChatInProjectById, syncConvProjectTopbar, showProjectsFloatingNotice,
-    openProjectInstructionsModal, openProjectsView, closeProjectsView, triggerNativeNewProject, refreshProjectsLanguageUi,
+    openProjectDocModal, openCurationChatInProject, openProjectInstructionsModal, openProjectsView, closeProjectsView,
+    triggerNativeNewProject, refreshProjectsLanguageUi,
     refreshProjectsViewIfOpen, ensureSharedModalEscBound, closeProjectsModal, syncProjectActivity,
     loadConvWorktreeMap: worktreeUi.loadConvWorktreeMap, getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
     ...handoffLaunch, dispose,

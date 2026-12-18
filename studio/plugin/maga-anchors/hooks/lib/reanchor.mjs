@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ANCHOR_KIND_PRIORITY, CASE_INSENSITIVE_FS, findGitRootsNoSpawn, getSafeCid, isCompletedCheckpointStep,
+  ANCHOR_KIND_PRIORITY, computeCanonicalRepoIdentity, getSafeCid, isCompletedCheckpointStep,
+  parseSessionAnchorLines, resolveExistingPrefixRealpath, withFileLock,
   loadConvAnchorState, readJsonSafe, redactSensitiveText, selectPrioritizedAnchors, sha1Short,
   writeAtomicJson, writeAtomicText,
 } from './anchor-paths.mjs';
@@ -16,12 +17,8 @@ const sessionFile = (paths, cid) => path.join(paths.pluginDataDir, 'sessions', c
 export const singleLine = text => redactSensitiveText(text).replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 export const messageStep = systemMessage => ({ systemMessage: { systemMessage } });
 
-function parseAnchors(markdown) {
-  return Array.from(markdown.matchAll(/^- \[(veto|quant|dead_end)\] (.+)$/gm), ([, kind, line]) => ({
-    kind,
-    text: line.replace(/\s*<!--\s*id:.*?-->\s*$/, '').trim(),
-  }));
-}
+const displayText = ({ when, text }) => when ? `[when: ${when}] ${text}` : text;
+const parseAnchors = markdown => parseSessionAnchorLines(markdown).map(item => ({ kind: item.kind, text: displayText(item) }));
 
 function readTranscriptHeadLines(cid, payload, paths) {
   const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
@@ -139,16 +136,36 @@ export function seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now = D
   return true;
 }
 
-export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, now = Date.now() }) {
+function readBranch(gitDir) {
+  if (!gitDir) return '';
+  try {
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    return /^ref:\s*refs\/heads\/([A-Za-z0-9._/-]{1,48})$/.exec(head)?.[1] || '';
+  } catch { return ''; }
+}
+
+export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, when, scope, isSubagent, now = Date.now() }) {
   if (!getSafeCid(cid) || !priority.includes(kind)) return;
-  const roots = findGitRootsNoSpawn(rawCwd || ''), root = roots?.commonDir || roots?.mainRoot;
-  const normalized = root && path.normalize(root).replace(/\\/g, '/');
-  const repoHash = root ? sha1Short(CASE_INSENSITIVE_FS ? normalized.toLowerCase() : normalized, 12).slice(0, 12) : 'none';
+  const { repoHash, mainRoot, topLevel, gitDir } = computeCanonicalRepoIdentity(rawCwd);
+  const effectiveScope = !isSubagent && scope === 'project' ? 'project' : 'session';
+  const branch = readBranch(gitDir);
+  const rel = mainRoot ? path.relative(topLevel || mainRoot, resolveExistingPrefixRealpath(rawCwd))
+    .replace(/\\/g, '/').replace(/[^A-Za-z0-9._/-]/g, '_').slice(0, 80) : '';
   const file = sessionFile(paths, cid);
   const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `<!-- repo: ${repoHash} -->\n`;
-  const clean = singleLine(text);
-  if (!parseAnchors(before).some(item => item.kind === kind && item.text === clean)) {
-    writeAtomicText(file, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- id:${anchorId} ts:${now} -->\n`);
+  const clean = displayText({ text: singleLine(text), when: singleLine(when).replaceAll(']', '］') }).replaceAll('<!--', '&lt;!--');
+  if (!parseSessionAnchorLines(before).some(item => item.kind === kind && displayText(item) === clean &&
+      item.repoHash === repoHash && item.scope === effectiveScope && item.subagent === Boolean(isSubagent) && !item.anchorId.startsWith('inh:'))) {
+    const meta = [`id:${anchorId}`, `ts:${now}`, `repo:${repoHash}`, `scope:${effectiveScope}`,
+      branch && 'branch:' + branch, rel && 'rel:' + rel, isSubagent && 'subagent:1'].filter(Boolean).join(' ');
+    writeAtomicText(file, `${before.trimEnd()}\n- [${kind}] ${clean} <!-- ${meta} -->\n`);
+  }
+  if (repoHash !== 'none' && mainRoot) {
+    const rootsFile = path.join(paths.pluginDataDir, 'repo-roots.json');
+    withFileLock(rootsFile, () => {
+      const roots = readJsonSafe(rootsFile, {});
+      if (roots?.[repoHash] !== mainRoot) writeAtomicJson(rootsFile, { ...roots, [repoHash]: mainRoot });
+    });
   }
 
   const metric = path.join(paths.pluginDataDir, '_adoption.json'), old = readJsonSafe(metric, {});

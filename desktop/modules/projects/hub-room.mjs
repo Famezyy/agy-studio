@@ -1,4 +1,5 @@
-import { h, iconFolder16, iconRecentPin, setAttr, setChildren, setLeafText, strokeSvg } from '../../core/dom.mjs';
+import { EVENT_GUIDELINES_UPDATED, h, iconFolder16, iconRecentPin, setAttr, setChildren, setLeafText, strokeSvg } from '../../core/dom.mjs';
+import { bindWindowEvent } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { createProjectModelMenu } from './model-menu.mjs';
 import { isManualChat, isReadOnlyProject, isRemoteProjectId } from './projection.mjs';
@@ -83,18 +84,19 @@ export function createProjectRoomView({
     }
 
     // The room key includes dirPath. Leaving drops both the cached card and its pending request.
-    let refreshAt = 0;
+    let refreshAt = 0, generation = 0;
     async function refresh(force = false) {
       if (!dirPath || (!force && Date.now() < refreshAt)) return;
+      const request = ++generation;
       refreshAt = Infinity;
       const data = await desktopRpc.studio.guidelines.get({ repoRoot: dirPath });
-      if (current?.rules?.el !== el) return;
+      if (current?.rules?.el !== el || request !== generation) return;
       const root = data?.ok && data.rootAgents;
       // The daemon returns file metadata. Project context supplies the unmanaged AGENTS.md body.
       let content = root?.content;
       if (root?.exists && content == null) {
         const context = await desktopRpc.project.context.read({ dirPath: data.repoRoot || dirPath });
-        if (current?.rules?.el !== el) return;
+        if (current?.rules?.el !== el || request !== generation) return;
         if (context?.ok) content = context.instructions;
       }
       refreshAt = Date.now() + GUIDELINES_TTL;
@@ -127,6 +129,12 @@ export function createProjectRoomView({
           }, { className: 'ag-pd-mem-mount-btn', 'data-ag-pd-mount-inline': '1' })
         : null;
       const pending = data.pendingProposals?.length;
+      const { count, threshold = 5, ready } = data.anchorCuration || {};
+      const progress = count + '/' + threshold;
+      const curation = count > 0 && button(L('待提炼踩坑 ' + progress, 'Pending lessons ' + progress),
+        () => openDoc({ kind: 'curation' }), {
+          'data-ag-pd-curation': count, 'data-ready': ready || count >= threshold ? '1' : null,
+        });
       const locks = data.deterministicLocks;
       const locksTotal = locks?.present
         ? (Number(locks.lockedFilesCount) || 0) + (Number(locks.paramLocksCount) || 0) + (Number(locks.bannedPatternsCount) || 0)
@@ -136,13 +144,16 @@ export function createProjectRoomView({
           pending === 1 ? ' pending proposal · Review →' : ' pending proposals · Review →'), () => openDoc({ kind: 'proposals' }), { className: 'ag-pd-pending', 'data-ag-pd-pending': String(pending) }),
         docRow({ name: 'AGENTS.md', relPath: 'AGENTS.md', lineCount: root.exists ? root.lineCount : null }, { kind: 'agents', name: 'AGENTS.md' }, preview),
         group(ruleGroup, L('项目规则', 'Project rules'), data.onDemandRules ?? data.rules ?? []),
-        group(memoryGroup, L('项目记忆', 'Project memory'), memoryItems, mountChip ? [mountChip] : []),
+        group(memoryGroup, L('项目记忆', 'Project memory'), memoryItems, [curation, mountChip]),
         locks?.present && docRow(
           { name: L('确定性锁', 'Deterministic locks'), relPath: '.agents/locks.json', description: L(`只读查看 ${locksTotal} 项保护`, `Read-only (${locksTotal} guards)`) },
           { kind: 'locks', name: L('确定性锁', 'Deterministic locks') }
         ));
     }
-    return { el, refresh };
+    const unsubscribe = bindWindowEvent(EVENT_GUIDELINES_UPDATED, event => {
+      if (event.detail?.repoRoot === dirPath) refresh(true);
+    });
+    return { el, refresh, unsubscribe };
   }
 
   // The shared shadow picker observes this trigger for changes to the live selection.
@@ -355,7 +366,7 @@ export function createProjectRoomView({
   }
 
   function syncModel(model) { current?.picker?.sync(model); }
-  function leave() { current?.picker?.close?.(); current = null; }
+  function leave() { current?.rules?.unsubscribe(); current?.picker?.close?.(); current = null; }
   function dispose() { leave(); drafts.clear(); }
   return { render, syncModel, leave, dispose };
 }

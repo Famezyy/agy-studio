@@ -10,6 +10,7 @@ import { loadStudioPrefs, saveStudioPrefs } from '../../core/daemon/prefs-bundle
 import { getWorkingGuidelines } from '../../core/daemon/services/memory-rules-service.mjs';
 import { DEFAULT_PROJECT_HUB, validateProjectHubPrefs } from '../../studio/shared/project-hub-schema.mjs';
 import { buildUserCustomJs } from '../../studio/build.mjs';
+import { waitFor } from '../helpers/wait.mjs';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
 const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
@@ -26,7 +27,7 @@ const chat = summary => ({
 const local = { id: 'repo', name: 'MAGA', folderUris: ['file:///repo'] };
 const twin = { id: 'repo', locationId: 'rc~home', name: 'agy-studio' };
 
-function launch(t, { usage, guidelines, rpcHandler, sidebarActions, modelEffortPicker = true,
+function launch(t, { usage, guidelines, rpcHandler, sidebarActions, sidebarRouter, modelEffortPicker = true,
   summaries, projects = [local, twin], savedDismissals,
   stateDir, noStore = false, disconnected = false } = {}) {
   if (!stateDir) {
@@ -60,7 +61,7 @@ function launch(t, { usage, guidelines, rpcHandler, sidebarActions, modelEffortP
   };
   find('[data-testid="customize-sidebar-button"]').__reactFiber$env = { memoizedProps: controls };
   if (!noStore) find('[data-testid="conversation-list-sidebar"]').__reactFiber$store = {
-    memoizedProps: { sidebarStore: { getState: () => state }, sidebarActions },
+    memoizedProps: { sidebarStore: { getState: () => state }, sidebarActions, sidebarRouter },
   };
   const calls = [];
   const requests = name => calls.filter(call => call.name === name).map(call => call.payload);
@@ -370,6 +371,99 @@ test('AC6 local actions reach native annotation store and in-place Project Doc E
   await settle();
   assert.equal(requests('host.file.reveal').at(-1)?.targetPath, '/repo/.agents/locks.json');
   assert.equal(drawer.mock.callCount(), 0, 'generic Settings drawer must never open from Project Page');
+});
+
+test('Memory curation refreshes the room, promotes, dismisses, undoes replacement and prefills without submitting', async t => {
+  let candidates = Array.from({ length: 5 }, (_, i) => ({
+    anchorId: 'item-' + i, kind: 'veto', when: 'release', text: 'Skip ' + i,
+    ts: Date.UTC(2026, 10, 4), branch: 'dev', rel: 'src/ui',
+  }));
+  const replacement = { noteId: 'mem:123456789abc', cid: 'source', topic: 'tips', text: 'new', replacedLine: '- prior lesson' };
+  let recentReplacements = [replacement];
+  const summary = () => ({
+    count: candidates.length, threshold: 5, ready: candidates.length >= 5, candidates, recentReplacements,
+  });
+  const sidebarRouter = {
+    state: { location: { pathname: '/c/old' } },
+    navigate({ to, search }) {
+      this.state.location = { pathname: to, search };
+      state.newConvoResourceSelector = { lastSelectedProjectId: search.project };
+      doc.body.appendChild(box);
+    },
+  };
+  const { click, find, requests, state, doc, window } = launch(t, {
+    sidebarRouter,
+    guidelines: () => ({ ok: true, rootAgents: { exists: false }, anchorCuration: summary() }),
+    rpcHandler(name, payload) {
+      if (name === 'anchors.candidates.get') return { ok: true, ...summary(), curationPrompt: 'Review ' + candidates.length };
+      if (name === 'anchors.candidate.promote' || name === 'anchors.candidate.dismiss') {
+        candidates = candidates.filter(c => c.anchorId !== payload.anchorId);
+        return { ok: true };
+      }
+      if (name === 'studio.guidelines.undo') {
+        recentReplacements = recentReplacements.filter(r => r.noteId !== payload.noteId);
+        return { ok: true, undone: true };
+      }
+    },
+  });
+  const row = '.ag-pd-doc-group [data-ag-pd-curation]';
+  click(localCard);
+  await settle();
+  assert.equal(find(row).textContent, '待提炼踩坑 5/5');
+  assert.equal(find(row).dataset.ready, '1');
+  click(row);
+  await settle();
+  const modal = '#ag-claude-project-modal [data-ag-pd-modal="curation"]';
+  assert.deepEqual(requests('anchors.candidates.get')[0], { repoRoot: '/repo', projectName: 'MAGA', lang: 'zh' });
+  assert.match(find(modal).textContent, /新对话提炼.*长期否决.*2026-11-04 · dev · src\/ui.*语境：release.*Skip 0.*立即写入.*划掉/);
+  assert.match(find(modal).textContent, /最近替换.*prior lesson.*撤销还原/);
+  click('[data-ag-pd-promote="item-0"]');
+  await settle();
+  assert.deepEqual(requests('anchors.candidate.promote'), [
+    { repoRoot: '/repo', anchorId: 'item-0', topic: 'conventions', text: '[release] Skip 0' },
+  ]);
+  assert.equal(find(row).textContent, '待提炼踩坑 4/5');
+  assert.equal(find(row).dataset.ready, undefined);
+  assert.equal(find('[data-ag-pd-candidate="item-0"]'), null);
+  click('[data-ag-pd-dismiss="item-1"]');
+  await settle();
+  assert.deepEqual(requests('anchors.candidate.dismiss'), [
+    { repoRoot: '/repo', anchorId: 'item-1', reason: 'dismissed_in_ui' },
+  ]);
+  assert.equal(find(row).textContent, '待提炼踩坑 3/5');
+  click('[data-ag-pd-undo-note]');
+  await settle();
+  assert.deepEqual(requests('studio.guidelines.undo'), [
+    { repoRoot: '/repo', cascadeId: 'source', noteId: replacement.noteId },
+  ]);
+  assert.equal(find('[data-ag-pd-undo-note]'), null);
+  const box = doc.createElement('div'), editor = doc.createElement('div');
+  box.id = 'antigravity.agentSidePanelInputBox';
+  editor.dataset.lexicalEditor = 'true';
+  box.appendChild(editor);
+  const submit = t.mock.fn(), copied = [];
+  const inputBoxRef = { current: { lexicalRef: { current: { getRootElement: () => editor } }, submit } };
+  box.__reactFiber$input = { memoizedProps: { value: { inputBoxRef }, handleSubmit: submit } };
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => copied.push(text) } });
+  click('[data-ag-pd-distill]');
+  await waitFor(() => editor.textContent === 'Review 3', { label: 'new project draft' });
+  assert.equal(sidebarRouter.state.location.pathname, '/');
+  assert.equal(sidebarRouter.state.location.search.project, 'repo');
+  assert.equal(find(modal), null);
+  assert.equal(submit.mock.callCount(), 0);
+  assert.deepEqual(copied, []);
+
+  editor.textContent = 'personal draft';
+  click('#ag-claude-projects-nav-btn');
+  click(localCard);
+  await settle();
+  click(row);
+  await settle();
+  click('[data-ag-pd-distill]');
+  await waitFor(() => copied.length);
+  assert.equal(editor.textContent, 'personal draft');
+  assert.deepEqual(copied, ['Review 3']);
+  assert.equal(submit.mock.callCount(), 0);
 });
 
 test('W5 linked terminal cards share a room, persist revisions and support undo', async t => {

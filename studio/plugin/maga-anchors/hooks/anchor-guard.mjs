@@ -2,14 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CASE_INSENSITIVE_FS, findFastUpwardLocks, findGitRootsNoSpawn,
+  CASE_INSENSITIVE_FS, findFastUpwardLocks, computeCanonicalRepoIdentity,
   getSafeCid, hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled,
-  isDuplicateProjectMemory, isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
+  MEMORY_REJECT_FUSE_LIMIT, appendAnchorDecision, saveProjectMemory, undecidedRepoAnchors, withMemoryLock,
+  isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
   matchesShellScope, normalizeLocksSchema, normalizeRelCompare, resolveAnchorPaths,
-  resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson, writeAtomicText,
+  resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson,
 } from './lib/anchor-paths.mjs';
 import {
-  appendSessionAnchor, evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded, singleLine, transcriptStats,
+  appendSessionAnchor, evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded, messageStep, transcriptStats,
 } from './lib/reanchor.mjs';
 import { editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
@@ -117,7 +118,7 @@ function parsed(value) {
 function toolIdentity(payload) {
   const { name, args = {} } = payload.toolCall || {};
   const wrapped = name === 'call_mcp_tool', raw = wrapped ? args.ToolName : name;
-  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|rule_propose)$/.exec(raw);
+  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|rule_propose|anchor_dismiss)$/.exec(raw);
   if (!match) return null;
   return { name: match[1], args: wrapped ? parsed(args.Arguments ?? args.ToolArguments ?? args.ToolArgs ?? args.args) : args };
 }
@@ -127,42 +128,39 @@ function appendJournal(paths, file, entry) {
   fs.appendFileSync(path.join(paths.stateDir, file), JSON.stringify(entry) + '\n', { mode: 0o600 });
 }
 
-function saveNote(paths, state, entry) {
-  if (Number(state.memoryNoteCount || 0) >= 3) return;
-  const { repoRoot, topic, cid, createdAt, noteId, relPath } = entry;
-  const text = singleLine(entry.text);
-  if (isDuplicateProjectMemory(paths, repoRoot, topic, text)) return false;
-  const card = path.join(repoRoot, relPath), index = path.join(path.dirname(card), 'MEMORY.md');
-  // Never follow a repository link into an unrelated directory or a protected document.
-  for (const file of [path.join(repoRoot, '.agents'), path.dirname(card), card, index]) {
-    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return;
-  }
-  const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const destinations = [`](${topic.toLowerCase()}.md)`, `](${relPath.toLowerCase()})`];
-  let existingSummary = '';
-  const entries = read(index).split(/\r?\n/).filter(line => {
-    const lower = line.toLowerCase();
-    const link = destinations.find(dest => lower.includes(dest));
-    if (!link) return Boolean(line);
-    const description = line.slice(lower.indexOf(link) + link.length).trim().replace(/^[—–-]\s*/, '');
-    if (description.length > existingSummary.length) existingSummary = description;
-    return false;
+function rejectMemory(state, error, message = '') {
+  const queue = state.pendingMemoryFeedback || [];
+  queue.push({ code: error, message: [error, message].filter(Boolean).join(' — ') });
+  state.pendingMemoryFeedback = queue.slice(-4);
+  state.memoryRejectCount = Number(state.memoryRejectCount || 0) + 1;
+  return true;
+}
+
+function applyMemoryCall(paths, state, name, record, cwd, cid, now) {
+  if (state.memoryRejectCount >= MEMORY_REJECT_FUSE_LIMIT) return rejectMemory(state, 'reject_fuse_tripped', 'Stop retrying this session.');
+  if (!isConversationMemoryEnabled(paths.prefsFile)) return rejectMemory(state, 'disabled');
+  const dismiss = name === 'anchor_dismiss';
+  if (!dismiss && state.memoryNoteCount >= 3) return rejectMemory(state, 'session_cap');
+  const { mainRoot, repoHash } = computeCanonicalRepoIdentity(cwd);
+  const result = withMemoryLock(paths, () => {
+    const anchorId = dismiss ? record.anchorId : record.source;
+    if (anchorId) {
+      let found = false;
+      for (const anchor of undecidedRepoAnchors(paths, repoHash)) {
+        if (anchor.anchorId === anchorId && (dismiss || ['dead_end', 'veto'].includes(anchor.kind))) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return { ok: false, error: 'source_anchor_invalid' };
+    }
+    if (dismiss) return appendAnchorDecision(paths, { anchorId, repoHash, mainRoot, decision: 'discarded',
+      reason: record.reason || '', cid, ts: now });
+    return saveProjectMemory(paths, { ...record, cid, createdAt: now, repoRoot: mainRoot || cwd, repoHash });
   });
-  const summary = existingSummary || text.slice(0, 72);
-  entries.push(`- [${topic}](${topic}.md) — ${summary}`);
-  const date = new Date(createdAt).toISOString().slice(0, 10);
-  const bullet = `- [${date}] ${text} <!-- note:${noteId} cid:${cid.slice(0, 8)} -->\n`;
-  // On case-insensitive volumes the "memory" card and the index share one file.
-  if (topic === 'memory' && !fs.existsSync(index)) writeAtomicText(index, '');
-  if (topic === 'memory' && fs.existsSync(card) && fs.statSync(card).ino === fs.statSync(index).ino) {
-    entries.push(bullet.trimEnd());
-  } else {
-    const previous = read(card).trimEnd();
-    writeAtomicText(card, (previous ? previous + '\n' : '') + bullet);
-  }
-  writeAtomicText(index, entries.slice(-60).join('\n') + '\n');
-  appendJournal(paths, 'memory-journal.jsonl', { ...entry, text, undone: false });
-  state.memoryNoteCount = Number(state.memoryNoteCount || 0) + 1;
+  if (!result.ok) return rejectMemory(state, result.error, result.message);
+  if (!dismiss) state.memoryNoteCount = Number(state.memoryNoteCount || 0) + 1;
+  state.memoryRejectCount = 0;
   return true;
 }
 
@@ -176,17 +174,22 @@ function postTool(payload, paths, cid, state, now) {
   const returned = parsed(output?.content?.[0]?.text ?? output);
   if (returned?.ok === false) return;
   let record;
-  try { record = validateCall(tool.name, tool.args && Object.keys(tool.args).length ? tool.args : returned); } catch { return; }
-  const cwd = cwdOf(payload, payload.toolCall.args || {});
-  if (tool.name === 'anchor') { appendSessionAnchor(paths, cid, cwd, { ...record, now }); return; }
-  const repoRoot = findGitRootsNoSpawn(cwd)?.mainRoot || cwd;
-  const { ok, ...fields } = record;
-  const entry = { ...fields, cid, repoRoot, createdAt: now };
-  if (tool.name === 'memory_note') {
-    if (isConversationMemoryEnabled(paths.prefsFile)) return saveNote(paths, state, entry);
-  } else {
-    appendJournal(paths, 'rule-proposals.jsonl', entry);
+  try { record = validateCall(tool.name, tool.args && Object.keys(tool.args).length ? tool.args : returned); }
+  catch {
+    if (tool.name === 'memory_note' || tool.name === 'anchor_dismiss') return rejectMemory(state, 'invalid_arguments');
+    return;
   }
+  const cwd = cwdOf(payload, payload.toolCall.args || {});
+  if (tool.name === 'anchor') {
+    const isSubagent = payload.isSubagent === true || [payload.parentConversationId, payload.parent_conversation_id]
+      .some(parent => typeof parent === 'string' && parent.trim() && parent.trim() !== cid);
+    appendSessionAnchor(paths, cid, cwd, { ...record, isSubagent, now });
+    return;
+  }
+  if (tool.name !== 'rule_propose') return applyMemoryCall(paths, state, tool.name, record, cwd, cid, now);
+  const repoRoot = computeCanonicalRepoIdentity(cwd).mainRoot || cwd;
+  const { ok, ...fields } = record;
+  appendJournal(paths, 'rule-proposals.jsonl', { ...fields, cid, repoRoot, createdAt: now });
 }
 
 export function evaluateHookEvent(payload, opts = {}) {
@@ -208,8 +211,14 @@ export function evaluateHookEvent(payload, opts = {}) {
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { step, dirty } = evaluatePostCompactionReanchor(cid, payload, paths, state);
-    if (inherited || dirty) writeAtomicJson(stateFile, state);
-    if (step) return { injectSteps: [step] };
+    const injectSteps = step ? [step] : [];
+    const notices = state.pendingMemoryFeedback;
+    if (notices?.length) {
+      injectSteps.push(messageStep('[AGY Studio · Memory Notice]\n' + notices.map(item => '- ' + item.message).join('\n')));
+      state.pendingMemoryFeedback = [];
+    }
+    if (inherited || dirty || notices?.length) writeAtomicJson(stateFile, state);
+    if (injectSteps.length) return { injectSteps };
   } else if (event === 'Stop') {
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { checkpoints } = transcriptStats(cid, payload, paths);

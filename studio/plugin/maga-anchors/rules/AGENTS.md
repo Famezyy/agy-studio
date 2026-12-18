@@ -1,7 +1,8 @@
 <!-- BEGIN maga-anchors-rule -->
 ## AGY Studio · 统一记忆与防漂移规则（`maga-anchors`）
 
-- **`anchor`**（`veto` | `dead_end` | `quant`）：记录未写入 `AGENTS.md` 的高信号会话裁决、已证伪死胡同或锁定指标，确保跨 `/compact`、兄弟 worktree 与嵌套子仓不丢失；跳过常规进度流水账。
-- **`memory_note`**（`topic`、`text`；`<= 3` 条/会话）：开启对话记忆时，将已核实的仓库/环境怪癖或跨会话死胡同追加到 `.agents/memory/<topic>.md`（自动索引至 `MEMORY.md`），并在回复末尾注明路径与可撤销提示。
+- **`anchor`**（`kind`、`text`、可选 `scope: "session" | "project"` 与 `when`）：自包含一句话写清对象、结论与生效前提 `when`；默认 `session` 仅保当前对话防漂移，仅跨对话长期死胡同/边界才标 `project`（进入项目 `k/5` 待提炼池，子智能体不入池）；跳过常规进度流水账。
+- **`memory_note`**（`topic`、`text`、可选 `replaces` / `source`；`<= 3` 条/会话）：开启对话记忆时，将已核实的跨对话死胡同或环境怪癖写入 `.agents/memory/<topic>.md`（单卡 `<= 12` 条、单项目 `<= 15` 卡、`MEMORY.md` `<= 2,500` 字；满额按回执用 `replaces` 替换旧机器行，严禁覆盖手写或 `<!-- pin -->` 行，严禁复写已从 `MEMORY.md` 读到的既有条目），并在回复末尾注明路径与可撤销提示。
+- **`anchor_dismiss`**（`anchorId`、可选 `reason`）：在记忆提炼对话中，对过时、含糊或仅单会话有效的候选锚点显式丢弃结案。
 - **`rule_propose`**（`target`、`diff`、`why`）：用户提出长期流程或行为纠偏时，排队提交 `1–3` 行精简规则建议供人工确认——个人偏好优先落未追踪的 `.agents/rules/local-*.md`，受追踪规则走分支 PR，严禁静默改写规则文件。 <!-- why: 2026-12-15 zero-silent-rule-mutation -->
 <!-- END maga-anchors-rule -->
