@@ -125,6 +125,44 @@ export const SEL_SIDE_PANEL_COMPOSER_SUBAGENT_TAB_COMPOSER = '[data-side-panel-c
 export const SEL_SIDE_QUESTION_TAB_CONTENT_VOICE_DOCK_COMPOSER = '[data-testid="side-question-tab-content"], [data-testid="voice-dock-composer"]';
 export const SEL_SIDEBAR_ADD_PROJECT_BUTTON = '[data-testid="sidebar-add-project-button"]';
 export const SEL_SIDEBAR_NAVIGATION_ITEMS = '[data-testid="sidebar-navigation-items"]';
+export const SEL_FLAT_SIDEBAR_NAV_TEMPLATE =
+  '[data-testid="automations-button"], [data-testid="plugins-button"], a[href="/customizations"], a[href^="/customizations"]';
+export const FLAT_SIDEBAR_NAV_FALLBACK_CLASS =
+  'agy-button agy-button-custom inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer disabled:opacity-50 group/sidebar-button @container/sidebar-button select-none font-normal rounded-lg py-1.5 flex-grow w-full justify-start min-w-0 gap-2 px-2.5 overflow-hidden bg-transparent text-foreground hover:bg-sidebar-muted';
+
+const TRANSIENT_SIDEBAR_NAV_TOKENS = new Set([
+  'agy-sidebar-raised', 'bg-sidebar-secondary', 'bg-secondary', 'bg-background', 'text-secondary-foreground',
+  'shadow', 'shadow-xs', 'shadow-sm', 'shadow-md', 'ring-1', 'ring-2', 'ring-inset', 'ring-border',
+  'border', 'border-border', 'hover:bg-card', 'hover:bg-secondary',
+]);
+
+export function normalizeFlatSidebarNavClass(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return FLAT_SIDEBAR_NAV_FALLBACK_CLASS;
+  const tokens = text.split(/\s+/).filter((t) => t && !TRANSIENT_SIDEBAR_NAV_TOKENS.has(t));
+  if (!tokens.length) return FLAT_SIDEBAR_NAV_FALLBACK_CLASS;
+  if (!tokens.some((t) => t.startsWith('bg-'))) tokens.push('bg-transparent');
+  if (!tokens.some((t) => t.startsWith('hover:bg-'))) tokens.push('hover:bg-sidebar-muted');
+  return tokens.join(' ').trim() || FLAT_SIDEBAR_NAV_FALLBACK_CLASS;
+}
+
+function isSafeFlatTemplate(el) {
+  return Boolean(el) &&
+    el.getAttribute?.('data-testid') !== 'new-conversation-button' &&
+    el.id !== UI_AG_CLAUDE_PROJECTS_NAV_BTN &&
+    el.id !== 'agy-studio-sidebar-entry';
+}
+
+export function resolveFlatSidebarNavClass(navList, preferredBtn) {
+  let tpl = null;
+  if (isSafeFlatTemplate(preferredBtn)) {
+    tpl = preferredBtn;
+  } else if (navList) {
+    const candidate = findOne(navList, SEL_FLAT_SIDEBAR_NAV_TEMPLATE);
+    if (isSafeFlatTemplate(candidate)) tpl = candidate;
+  }
+  return normalizeFlatSidebarNavClass(tpl?.className);
+}
 export const SEL_SIDEBAR_SECTION_DROP_ID = '[data-sidebar-section-drop-id]';
 export const SEL_STEP_ROWS_TRUE = '[data-step-rows="true"]';
 export const SEL_SUBAGENT_TAB_COMPOSER = '[data-testid="subagent-tab-composer"]';

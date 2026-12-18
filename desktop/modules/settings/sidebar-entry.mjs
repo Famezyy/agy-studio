@@ -4,27 +4,21 @@
  * (above the divider & Pinned section), toggles the unified right settings drawer, and syncs active/a11y state.
  */
 import {
-  appendNode, bindEvent, elementById, findOne, hasAttr, markOwn, newElement, pageElement, setAttr, setChildren,
-  setLeafText, stopEvent, writeAttr, classSpan, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AG_I18N_IGNORE, ATTR_ARIA_EXPANDED,
-  ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_TESTID, SEL_AUTOMATIONS_BUTTON, SEL_SIDEBAR_NAVIGATION_ITEMS,
-  UI_AG_CLAUDE_PROJECTS_NAV_BTN,
+  appendNode, bindEvent, elementById, findOne, hasAttr, markOwn, newElement, pageElement, resolveFlatSidebarNavClass,
+  setAttr, setChildren, setLeafText, stopEvent, writeAttr, classSpan, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AG_I18N_IGNORE,
+  ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_NO_DRAG, ATTR_TESTID, SEL_AUTOMATIONS_BUTTON, SEL_FLAT_SIDEBAR_NAV_TEMPLATE,
+  SEL_SIDEBAR_NAVIGATION_ITEMS, UI_AG_CLAUDE_PROJECTS_NAV_BTN,
 } from '../../core/dom.mjs';
 import { h } from '../../../studio/shared/dom-kit.mjs';
 import { SIDEBAR_ENTRY_ID, createStudioSidebarIcon } from './constants.mjs';
 
 const SEL_PLUGINS_ANCHOR = '[data-testid="plugins-button"], a[href="/customizations"], a[href^="/customizations"]';
-const SEL_FALLBACK_CLASS_TPL = '[data-testid="plugins-button"], a[href="/customizations"], button, a';
-
-function normalizeNavButtonClass(raw) {
-  const cls = String(raw || '').replace(/\bbg-sidebar-secondary\b/g, 'bg-transparent').trim();
-  return cls || 'agy-button inline-flex items-center w-full justify-start min-w-0 gap-2 px-2.5 py-1.5 rounded-lg';
-}
 
 function resolveAnchorTarget() {
   const navList = pageElement(SEL_SIDEBAR_NAVIGATION_ITEMS);
   const autoBtn = pageElement(SEL_AUTOMATIONS_BUTTON);
   if (navList) {
-    const tplBtn = autoBtn || findOne(navList, SEL_FALLBACK_CLASS_TPL);
+    const tplBtn = autoBtn || findOne(navList, SEL_FLAT_SIDEBAR_NAV_TEMPLATE);
     return { mode: 'append', parent: navList, anchor: null, tplBtn };
   }
   const parent = autoBtn?.parentElement || null;
@@ -80,7 +74,7 @@ export function createStudioSidebarEntry({ isDrawerOpen, toggleDrawer, getLabel,
     } else {
       markOwn(btn);
     }
-    const nextCls = normalizeNavButtonClass(target.tplBtn?.className);
+    const nextCls = resolveFlatSidebarNavClass(target.parent, target.tplBtn);
     if (btn.className !== nextCls) btn.className = nextCls;
     const wasFocused = typeof document === 'object' && document.activeElement === btn;
     let moved = false;

@@ -1,8 +1,9 @@
 /** Coordinates native project navigation, the Cockpit and conversation chrome. */
 import {
-  elementById, eventGroup, findAll, findOne, h, nearest, pageElement, pageElements, rectOf, setAttr, stopEvent,
-  ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON,
-  SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_SIDEBAR_ADD_PROJECT_BUTTON, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
+  appendNode, elementById, eventGroup, findAll, findOne, h, nearest, pageElement, pageElements, rectOf,
+  resolveFlatSidebarNavClass, setAttr, stopEvent, ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN,
+  EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON, SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_SIDEBAR_ADD_PROJECT_BUTTON,
+  SEL_SIDEBAR_NAVIGATION_ITEMS, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
 } from '../../core/dom.mjs';
 import { providerValues, summariesOf, trimText, visitHostFibers } from '../../core/env.mjs';
 import { findAgentHandleSubmit } from '../../core/composer-dom.mjs';
@@ -415,15 +416,49 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
     syncWinTopBarCssVar(overlay.getCachedTopMenuBarHeight());
     onRoute();
     const auto = pageElement(SEL_AUTOMATIONS_BUTTON);
-    if (auto?.parentElement) {
+    const navList = pageElement(SEL_SIDEBAR_NAVIGATION_ITEMS);
+    const parent = auto?.parentElement || navList;
+    if (parent) {
+      const nextCls = resolveFlatSidebarNavClass(parent, auto);
       const nav = elementById(UI_AG_CLAUDE_PROJECTS_NAV_BTN) || h('button', {
-        id: UI_AG_CLAUDE_PROJECTS_NAV_BTN, type: 'button', className: auto.className, ...owned,
+        id: UI_AG_CLAUDE_PROJECTS_NAV_BTN, type: 'button', className: nextCls, ...owned,
         'data-testid': 'claude-projects-nav-button',
         onClick(e) { stopEvent(e); if (rtState.projectsViewOpen) closeProjectsView(); else openProjectsView(); },
       }, ctx.ICONS.SVG_CLAUDE_PROJECTS_ICON(), h('span', { className: 'truncate ag-proj-nav-label' }),
       h('span', { className: 'ag-proj-nav-badge', hidden: true }),
       h('span', { className: 'ag-proj-nav-report-dot', hidden: true }));
-      if (nav.previousElementSibling !== auto) auto.insertAdjacentElement('afterend', nav);
+      if (nav.className !== nextCls) nav.className = nextCls;
+      const wasFocused = typeof document === 'object' && document.activeElement === nav;
+      let moved = false;
+      if (auto && auto.parentElement === parent) {
+        if (nav.parentElement !== parent || nav.previousElementSibling !== auto) {
+          auto.insertAdjacentElement('afterend', nav);
+          moved = true;
+        }
+      } else {
+        const newBtn = findOne(parent, '[data-testid="new-conversation-button"]');
+        if (newBtn && newBtn.parentElement === parent) {
+          if (nav.parentElement !== parent || nav.previousElementSibling !== newBtn) {
+            newBtn.insertAdjacentElement('afterend', nav);
+            moved = true;
+          }
+        } else {
+          let anchor = findOne(parent, '[data-testid="plugins-button"], a[href^="/customizations"], #agy-studio-sidebar-entry');
+          while (anchor && anchor.parentElement && anchor.parentElement !== parent) anchor = anchor.parentElement;
+          if (anchor && anchor.parentElement === parent) {
+            if (nav.parentElement !== parent || nav.nextElementSibling !== anchor) {
+              anchor.insertAdjacentElement('beforebegin', nav);
+              moved = true;
+            }
+          } else if (nav.parentElement !== parent) {
+            appendNode(parent, nav);
+            moved = true;
+          }
+        }
+      }
+      if (wasFocused && moved && document.activeElement !== nav) {
+        try { nav.focus({ preventScroll: true }); } catch {}
+      }
     }
     if (rtState.projectsViewOpen) {
       syncTopRightAuxControlsHidden(true);

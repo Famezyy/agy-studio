@@ -132,6 +132,7 @@
 #ag-projects-float-toast button { pointer-events: auto; }
 
 /* Shared machine indicators and sidebar navigation */
+#ag-claude-projects-nav-btn { border: 0; box-shadow: none; }
 #ag-claude-projects-nav-btn[data-active="true"] { background: var(--agy-item-hover); color: var(--agy-ink); }
 #ag-claude-projects-nav-btn .ag-proj-nav-badge {
   margin-inline-start: auto; padding: 0 6px; border-radius: 12px; font: 600 11px/17px var(--font-sans);

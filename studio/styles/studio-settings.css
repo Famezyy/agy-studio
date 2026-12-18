@@ -21,6 +21,7 @@
  * - Left sidebar top-nav entry (#agy-studio-sidebar-entry)
  * - Right slide-over drawer (#agy-maga-settings-drawer)
  * - Native Settings embedded host (#ag-claude-ux-settings-panel #agy-maga-settings-root) */
+#agy-studio-sidebar-entry { border: 0; box-shadow: none; }
 body #agy-studio-sidebar-entry[data-active="true"] {
   background-color: #EFEFED; color: var(--agy-strong, var(--foreground, #141413)); font-weight: 500;
 }

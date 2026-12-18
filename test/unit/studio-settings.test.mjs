@@ -935,6 +935,25 @@ test('Sidebar Studio entry mounts once after Extensions group, omits Overview ge
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
+test('Cold-start sidebar with only raised new-conversation-button mounts flat #agy-studio-sidebar-entry', async t => {
+  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body>
+    <aside class="bg-sidebar"><div data-testid="sidebar-navigation-items" class="flex flex-col gap-1">
+      <a data-testid="new-conversation-button" href="/" class="agy-sidebar-raised bg-background shadow-sm ring-1 ring-inset ring-border hover:bg-card">New</a>
+    </div></aside>
+  </body></html>`);
+  const { doc } = env;
+  const { studioPrefs, rt } = settingsRuntime();
+  try {
+    rt.sync();
+    const btn = doc.getElementById('agy-studio-sidebar-entry');
+    assert.ok(btn, 'mounts sidebar entry even when only new-conversation-button is present');
+    assert.equal(btn.classList.contains('bg-transparent'), true);
+    for (const forbidden of ['agy-sidebar-raised', 'ring-1', 'ring-border', 'shadow-sm', 'bg-background']) {
+      assert.equal(btn.classList.contains(forbidden), false, `must not inherit ${forbidden}`);
+    }
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});
+
 test('Settings drawer docks main content card on wide viewports, falls back to overlay when narrow, and un-docks immediately on close', async t => {
   const hostCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'host-overrides.css'), 'utf8');
   const settingsCss = fs.readFileSync(path.join(process.cwd(), 'studio', 'styles', 'studio-settings.css'), 'utf8');
