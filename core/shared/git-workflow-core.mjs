@@ -141,7 +141,6 @@ export function readWorkflowPolicy({ stateDir = '', policyFile = '' } = {}) {
     schema: 1,
     defaultMode: 'observe',
     blockForcePushProtected: true,
-    blockPushTags: false,
     projects: {},
   };
   try {
@@ -154,7 +153,7 @@ export function readWorkflowPolicy({ stateDir = '', policyFile = '' } = {}) {
       schema: 1,
       defaultMode,
       blockForcePushProtected: raw.blockForcePushProtected !== false,
-      blockPushTags: raw.blockPushTags === true,
+      ...(typeof raw.blockPushTags === 'boolean' ? { blockPushTags: raw.blockPushTags } : {}),
       projects,
     };
   } catch {
@@ -190,6 +189,13 @@ export function isForeignRepoForLocalHook(ctx, opts = {}) {
   return false;
 }
 
+// Preserve an omitted setting until the project's effective mode is known.
+function resolveBlockPushTags(mode, entry, policy) {
+  if (typeof entry?.blockPushTags === 'boolean') return entry.blockPushTags;
+  if (typeof policy?.blockPushTags === 'boolean') return policy.blockPushTags;
+  return mode === 'worktree-only';
+}
+
 export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   const forced = opts?.forcedPolicy;
   if (forced && typeof forced === 'object' && !isForeignRepoForLocalHook(ctx, opts)) {
@@ -198,7 +204,7 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
     return {
       mode,
       blockForcePushProtected: forced.blockForcePushProtected !== false,
-      blockPushTags: forced.blockPushTags === true,
+      blockPushTags: resolveBlockPushTags(mode, forced),
       protectedBranches: prot,
       localOnlyPaths: Array.isArray(forced.localOnlyPaths) ? forced.localOnlyPaths : [],
       source: 'local-guardrail',
@@ -218,7 +224,7 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   return {
     mode,
     blockForcePushProtected: policy?.blockForcePushProtected !== false,
-    blockPushTags: typeof matchedEntry?.blockPushTags === 'boolean' ? matchedEntry.blockPushTags : policy?.blockPushTags === true,
+    blockPushTags: resolveBlockPushTags(mode, matchedEntry, policy),
     protectedBranches: prot,
     localOnlyPaths: source === 'project' && Array.isArray(matchedEntry?.localOnlyPaths) ? matchedEntry.localOnlyPaths : [],
     sanitizeExclude: source === 'project' ? sanitizeExcludeList(matchedEntry?.sanitizeExclude) : [],

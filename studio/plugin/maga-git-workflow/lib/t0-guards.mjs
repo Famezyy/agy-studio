@@ -731,6 +731,19 @@ const remoteKillers = new Map([
   ['kill', evaluateKill], ['pkill', evaluatePkill], ['killall', evaluateKillall], ['fuser', evaluateFuser],
 ]);
 
+const DOCKER_VALUE_FLAGS = new Set([
+  '-H', '--host', '-c', '--context', '--config', '-f', '--file', '-p', '--project-name',
+  '--project-directory', '--env-file', '--profile',
+]);
+const DOCKER_DESTRUCTIVE_VERBS = new Set(['rm', 'stop', 'kill', 'restart']);
+
+function isDestructiveDockerCommand(bin, tokens) {
+  const [command, subcommand] = operands(tokens, { values: DOCKER_VALUE_FLAGS }).map(arg => arg.toLowerCase());
+  if (bin === 'docker-compose') return command === 'down';
+  if (command === 'compose') return subcommand === 'down';
+  return DOCKER_DESTRUCTIVE_VERBS.has(command === 'container' ? subcommand : command);
+}
+
 function extractRsyncDestTarget(cmdTokens, currentDir) {
   const positionals = operands(cmdTokens, { values: RSYNC_VALUE_FLAGS });
   if (positionals.length === 0) return { rawDest: '', destPath: '', resolvedDest: '', unresolvedToRoot: false };
@@ -869,8 +882,17 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
       }
     }
 
-    // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean — strict mode only
+    // 4. Remote-only guards for disruptive commands and destructive file operations.
     if (isRemote && strict) {
+      if (bin === 'reboot' || bin === 'shutdown') {
+        return ask(`Remote \`${bin}\` interrupts every workload on the host. Confirm the target host before approving.`);
+      }
+      if (bin === 'find' && cmdTokens.includes('-delete')) {
+        return ask('Remote `find -delete` removes matching files. Confirm the search path and filters before approving.', 't0_destructive_rm');
+      }
+      if ((bin === 'docker' || bin === 'docker-compose') && isDestructiveDockerCommand(bin, cmdTokens)) {
+        return ask('This remote Docker command can interrupt or remove containers. Confirm the host and targets before approving.');
+      }
       const killHit = remoteKillers.get(bin)?.(cmdTokens, isDedicated, inPipeline);
       if (killHit) return killHit;
 

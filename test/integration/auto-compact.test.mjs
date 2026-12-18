@@ -6,6 +6,7 @@ import path, { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { hasActiveChildConversations } from '../../core/shared/auto-compact-core.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 import { createIsolatedHome } from '../helpers/daemon.mjs';
 import { withDomGlobals } from '../helpers/dom.mjs';
@@ -181,6 +182,8 @@ test('high_water requires a clean reply across all active SQLite steps', t => {
     ['question', 100, 2, 'ask_question', {}, true],
     ['plan', 100, 1, 'exit_plan_mode', {}, true],
     ['approval', 100, 8, '', {}, true],
+    ['unknown', 999, 2, '', {}, true],
+    ['queued', 999, 11, '', {}, true],
     ['daemon', 132, 2, 'run_command', { IsDaemon: true }, false],
     ['planner', 15, 2, '', {}, false],
     ['clean', 15, 3, '', {}, false],
@@ -195,6 +198,45 @@ test('high_water requires a clean reply across all active SQLite steps', t => {
     equal(readConversationContextSnapshot(cid, dirs).hasActiveWaitOrWork, busy, name);
     equal(stopAtTurnEnd(cid, dirs)?.kind, busy ? undefined : 'high_water', name);
   }
+});
+
+test('Stop blocks high_water for active children and unreadable summaries but preserves long timers', t => {
+  const dirs = makeTempDirs();
+  t.after(dirs.cleanup);
+  const cid = 'parent_active', timerCid = 'parent_timer', idleCid = 'parent_idle';
+  const genRows = [{ idx: 1, data: encodeGenMetadataRow({ inTok: 204800 }) }];
+  for (const parent of [cid, idleCid]) {
+    createFixtureDb(dirs.conversationsDir, parent, { steps: [{ step_type: 15, status: 2 }], genRows });
+  }
+  createFixtureDb(dirs.conversationsDir, timerCid, {
+    steps: [{ step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('schedule', { durationSeconds: 600 }) }],
+    genRows,
+  });
+  deepEqual(hasActiveChildConversations(cid, dirs), { active: false, count: 0, reason: '' });
+  createSummariesFixtureDb(dirs.root, [
+    { cid: 'child_run', parentCid: cid, status: 'CASCADE_RUN_STATUS_RUNNING' },
+    { cid: 'child_busy', parentCid: cid, status: 'CASCADE_RUN_STATUS_BUSY' },
+    { cid: 'child_cancel', parentCid: cid, status: 'CASCADE_RUN_STATUS_CANCELING' },
+    { cid: 'child_killed', parentCid: idleCid, status: 'CASCADE_RUN_STATUS_RUNNING', killed: true },
+    { cid: 'child_idle', parentCid: idleCid },
+    { cid: 'child_timer', parentCid: timerCid, status: 'CASCADE_RUN_STATUS_RUNNING' },
+  ]);
+  deepEqual(hasActiveChildConversations(cid, dirs), { active: true, count: 3, reason: 'active_child_conversation' });
+  equal(readConversationContextSnapshot(cid, dirs).hasActiveWaitOrWork, true);
+  equal(stopAtTurnEnd(cid, dirs), null);
+  equal(stopAtTurnEnd(timerCid, dirs)?.kind, 'long_timer');
+  const opts = { ...dirs, summariesDbPath: join(dirs.root, 'broken.db') };
+  fs.writeFileSync(opts.summariesDbPath, 'invalid sqlite');
+  deepEqual(hasActiveChildConversations(idleCid, opts), { active: true, count: 0, reason: 'summaries_db_unreadable' });
+  equal(stopAtTurnEnd(idleCid, opts), null);
+  equal(stopAtTurnEnd(idleCid, dirs)?.kind, 'high_water');
+
+  const legacy = new DatabaseSync(join(dirs.root, 'legacy.db'));
+  try {
+    legacy.exec(`CREATE TABLE conversation_summaries (parent_conversation_id TEXT, status TEXT);
+      INSERT INTO conversation_summaries VALUES ('parent_active', 'CASCADE_RUN_STATUS_RUNNING')`);
+  } finally { legacy.close(); }
+  equal(hasActiveChildConversations(cid, { summariesDbPath: join(dirs.root, 'legacy.db') }).count, 1);
 });
 
 test('estimateCronIntervalSec handles standard, wrap-around, and invalid cron expressions', () => {
@@ -655,6 +697,48 @@ test('intent-only Stop hook preserves autoCount across expiry and verifyCommitte
   } finally { dirs.cleanup(); }
 });
 
+test('runner and claim dismiss high_water on child, cascade or cursor progress and defer long_timer', async t => {
+  const dirs = makeTempDirs();
+  t.after(dirs.cleanup);
+  const ts = Date.now(), now = ts + AUTO_COMPACT_SETTLE_GRACE_MS;
+  const opts = { ...dirs, now, requireDb: true, prefs: { autoCompactMode: 'auto' } };
+  const cases = [
+    ['child', 'high_water'], ['cascade', 'high_water'], ['step', 'high_water'], ['generation', 'high_water'],
+    ['waiting', 'long_timer', 'active_child_conversation'], ['offline', 'long_timer', 'host_unavailable'],
+    ['unchanged', 'high_water', 'host_unavailable'],
+  ];
+  createSummariesFixtureDb(dirs.root, [
+    { cid: 'worker', parentCid: 'child', status: 'CASCADE_RUN_STATUS_RUNNING' },
+    { cid: 'worker_timer', parentCid: 'waiting', status: 'CASCADE_RUN_STATUS_BUSY' },
+    { cid: 'cascade', status: 'CASCADE_RUN_STATUS_RUNNING' },
+  ]);
+  for (const [cid, kind, reason] of cases) {
+    createFixtureDb(dirs.conversationsDir, cid, {
+      steps: [{ idx: cid === 'step' ? 1 : 0, step_type: 15, status: 3 }],
+      genRows: [{ idx: cid === 'generation' ? 2 : 1, data: encodeGenMetadataRow({ inTok: 210000 }) }],
+    });
+    const req = { cid, id: 'req_' + cid, ts, kind, lastStepIdx: 0, genIdx: 1, dismissed: false, blockedReason: 'previous' };
+    if (reason !== 'host_unavailable') {
+      writeAutoCompactRequest(cid, req, opts);
+      const claim = claimAutoCompactRequest({ cascadeId: cid, requestId: req.id }, opts);
+      equal(claim.matched, false, cid);
+      if (reason) expectFields(claim, { blocked: true, blockedReason: reason });
+      else equal(claim.dismissed, true, cid);
+      expectFields(readAutoCompactRequest(cid, opts), { dismissed: !reason, blockedReason: reason || '', claimToken: undefined });
+    }
+    writeAutoCompactRequest(cid, req, opts);
+  }
+  const probed = [];
+  const result = await sweepAutoCompactRequests({ ...opts, inspectHostPresence: cid => { probed.push(cid); return null; } });
+  equal(result.dispatched, 0);
+  deepEqual(probed.sort(), ['offline', 'unchanged']);
+  for (const [cid, , reason] of cases) {
+    expectFields(readAutoCompactRequest(cid, opts), {
+      dismissed: !reason, dismissedAt: reason ? undefined : now, blockedReason: reason || '', claimToken: undefined,
+    });
+  }
+});
+
 test('auto-compact-runner dispatches background & hidden chats only after settle grace and quiet boundary', async () => {
   const dirs = makeTempDirs('ac-runner-');
   try {
@@ -683,11 +767,11 @@ test('auto-compact-runner dispatches background & hidden chats only after settle
     const sQuiet = await sweepAutoCompactRequests({ ...dirs, now: t0 + AUTO_COMPACT_SETTLE_GRACE_MS + 500, inspectHostPresence: async (cid) => presenceMap[cid],
       dispatchCompact: async (_host, cid) => { dispatchedCids.push(cid); return { ok: true, value: { ok: true } }; } });
     equal(sQuiet.dispatched, 1); deepEqual(dispatchedCids, [cidHidden]); equal(readAutoCompactRequest(cidHidden, dirs)?.consumed, true);
-    equal(readAutoCompactRequest(cidFg, dirs)?.consumed, false); equal(readAutoCompactRequest(cidBg, dirs)?.blockedReason, 'running_command');
+    equal(readAutoCompactRequest(cidFg, dirs)?.consumed, false); equal(readAutoCompactRequest(cidBg, dirs)?.dismissed, true);
     const dbBg = new DatabaseSync(join(dirs.conversationsDir, `${cidBg}.db`)); dbBg.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run(); dbBg.close();
     const sBg = await sweepAutoCompactRequests({ ...dirs, now: t0 + AUTO_COMPACT_SETTLE_GRACE_MS + 4000, inspectHostPresence: async (cid) => presenceMap[cid],
       dispatchCompact: async (_host, cid) => { dispatchedCids.push(cid); return { ok: true, value: { ok: true } }; } });
-    equal(sBg.dispatched, 1); deepEqual(dispatchedCids, [cidHidden, cidBg]); equal(readAutoCompactRequest(cidBg, dirs)?.consumed, true);
+    equal(sBg.dispatched, 0); deepEqual(dispatchedCids, [cidHidden]); equal(readAutoCompactRequest(cidBg, dirs)?.consumed, false);
     const cidSemi = 'dddddddd-1111-4111-8111-111111111114'; createFixtureDb(dirs.conversationsDir, cidSemi, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
     writeAutoCompactRequest(cidSemi, { schema: 2, id: 'r_semi', cid: cidSemi, kind: 'high_water', ctxPct: 90, genIdx: 13, ts: t0, consumed: false,
       dismissed: false }, { ...dirs, now: t0 });
@@ -842,8 +926,8 @@ test('runner foreground 45s fallback respects requireEmptyDraft, claimAutoCompac
       CommandLine: 'pytest' }));
     dbClaim.close();
     const claimBlocked = claimAutoCompactRequest({ cascadeId: cidClaim, requestId: 'r_toctou' }, { ...dirs, requireDb: true, now: t0 + 1000 });
-    expectFields(claimBlocked, { matched: false, blocked: true, blockedReason: 'running_command' });
-    equal(readAutoCompactRequest(cidClaim, dirs)?.blockedReason, 'running_command');
+    expectFields(claimBlocked, { matched: false, dismissed: true });
+    expectFields(readAutoCompactRequest(cidClaim, dirs), { dismissed: true, blockedReason: '' });
     createFixtureDb(dirs.conversationsDir, cidExactCron, { steps: [{ idx: 0, step_type: 14, status: 3 }, { idx: 1, step_type: 132, status: 2,
       step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '0,30 * * * *', ExactTiming: true }) }, { idx: 2, step_type: 15, status: 3 }],
       genRows: [{ idx: 9, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 200_000, maxCtx: 256_000 }) }] });

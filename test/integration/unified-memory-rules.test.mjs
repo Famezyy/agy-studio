@@ -409,6 +409,11 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
 test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
   const hooksCfg = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks.json'));
   const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher, matcherTokens = new Set(postMatcher.split('|'));
+  const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
+  deepEqual(hooksCfg['maga-anchors'].PreToolUse[0].matcher.split('|'), [...edits, 'run_command']);
+  for (const tool of [...edits, 'call_mcp_tool']) ok(matcherTokens.has(tool));
+  equal(matcherTokens.size, edits.length + 1 + 3 * 4);
+  for (const event of ['PreInvocation', 'Stop']) equal(hooksCfg['maga-anchors'][event][0].type, 'command');
   for (const tool of ['anchor', 'memory_note', 'rule_propose']) {
     ok(matcherTokens.has(tool)); ok(matcherTokens.has(`mcp_maga-anchors_${tool}`)); ok(matcherTokens.has(`mcp_maga-anchors_maga-anchors_${tool}`));
     ok(matcherTokens.has(`default_api:mcp_maga-anchors_maga-anchors_${tool}`));
@@ -683,65 +688,26 @@ test('Why-Pin guard in a linked worktree evaluates branch-effective rules withou
   }
 });
 
-test('Path rules deduplicate identically across linked worktrees and reset cleanly after compaction checkpoints', (t) => {
+test('quiet PreInvocation neither creates nor rewrites state between checkpoint advances', t => {
   const env = makeTempEnv();
-  const { dir: repo, git: runGit } = policyRepo(t);
-  const wtA = join(env.root, 'wt-rule-a'), wtB = join(env.root, 'wt-rule-b');
-  const cid = '7b22c33d-4455-4667-8899-aabbccddeeff';
-  const hookOpts = {
-    antigravityDir: env.antigravityDir, stateDir: env.stateDir,
-    pluginDataDir: env.pluginDataDir, brainDir: env.brainDir, prefsFile: env.prefsFile,
-  };
-  try {
-    ensureDir(join(repo, '.agents', 'rules'));
-    ensureDir(join(repo, 'src'));
-    const ruleBody = '---\ntrigger: model_decision\npaths:\n  - src/**\n---\n# Src Rule\n- Keep src pure.\n';
-    fs.writeFileSync(join(repo, '.agents', 'rules', 'src-rule.md'), ruleBody, 'utf8');
-    fs.writeFileSync(join(repo, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
-    runGit('add', '.agents/rules/src-rule.md', 'src/a.mjs');
-    runGit('commit', '-m', 'add src path rule');
-    runGit('worktree', 'add', '-b', 'feat/rule-a', wtA, 'main');
-    runGit('worktree', 'add', '-b', 'feat/rule-b', wtB, 'main');
+  t.after(env.cleanup);
+  const cid = 'quiet_anchor', stateFile = join(env.pluginDataDir, cid + '.json');
+  const invoke = hookEventName => evaluateHookEvent({ hookEventName, conversationId: cid, cwd: env.repoRoot }, env);
+  deepEqual(invoke('PreInvocation'), {});
+  equal(fs.existsSync(stateFile), false);
 
-    const editEvent = (wt) => ({
-      hookEventName: 'PostToolUse', conversationId: cid, cwd: wt,
-      toolCall: { name: 'edit_file', args: { Path: join(wt, 'src', 'a.mjs'), Target: '1', Replacement: '2' } },
-      toolResult: { ok: true },
-    });
-
-    // Worktree A edit queues rule once.
-    evaluateHookEvent(editEvent(wtA), hookOpts);
-    const pre1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
-    equal(pre1.injectSteps?.length, 1);
-    match(pre1.injectSteps[0].systemMessage.systemMessage, /Keep src pure/);
-
-    // Identical rule in sibling Worktree B must NOT re-inject in the same compaction epoch.
-    evaluateHookEvent(editEvent(wtB), hookOpts);
-    const pre2 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtB }, hookOpts);
-    equal(Boolean(pre2.injectSteps?.length), false);
-
-    // Divergent branch rule content in Worktree B DOES attach.
-    fs.writeFileSync(join(wtB, '.agents', 'rules', 'src-rule.md'), `${ruleBody}- Branch extra rule.\n`, 'utf8');
-    evaluateHookEvent(editEvent(wtB), hookOpts);
-    const pre3 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtB }, hookOpts);
-    equal(pre3.injectSteps?.length, 1);
-    match(pre3.injectSteps[0].systemMessage.systemMessage, /Branch extra rule/);
-
-    // Compaction checkpoint resets attachedPathRules so subsequent edits re-attach cleanly.
-    writeCheckpointTranscript(env.brainDir, cid, 1);
-    evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
-    evaluateHookEvent(editEvent(wtA), hookOpts);
-    const pre4 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: wtA }, hookOpts);
-    equal(pre4.injectSteps?.length, 1);
-    match(pre4.injectSteps[0].systemMessage.systemMessage, /Keep src pure/);
-  } finally {
-    try { runGit('worktree', 'remove', '--force', wtA); } catch {}
-    try { runGit('worktree', 'remove', '--force', wtB); } catch {}
-    env.cleanup();
-  }
+  writeCheckpointTranscript(env.brainDir, cid);
+  invoke('Stop');
+  expectFields(readJson(stateFile), { inheritanceChecked: true, transcriptCheckpoints: 1 });
+  deepEqual(invoke('PreInvocation'), {});
+  equal(readJson(stateFile).lastReanchoredCheckpointStep, 1);
+  fs.utimesSync(stateFile, 100, 100);
+  const before = fs.statSync(stateFile).mtimeMs;
+  deepEqual(invoke('PreInvocation'), {});
+  equal(fs.statSync(stateFile).mtimeMs, before);
 });
 
-test('Inherited vetoes skip recurrence for grandchildren, siblings and parents but still re-anchor', t => {
+test('inherited vetoes survive multiple handoffs and re-anchor once per checkpoint', t => {
   const env = hookSandbox('anchor-family-');
   t.after(env.cleanup);
   const sessions = join(env.pluginDataDir, 'sessions');
@@ -769,9 +735,7 @@ test('Inherited vetoes skip recurrence for grandchildren, siblings and parents b
   writeCheckpointTranscript(env.brainDir, 'grandchild_g2');
   const compacted = check('grandchild_g2', grandchild);
   match(compacted.step.systemMessage.systemMessage, /Session Re-Anchor[\s\S]*Never delete backup files/);
-  equal(compacted.nudge, undefined);
-  fs.writeFileSync(file('unrelated_1'), explicit.replace('backup files', 'backup files automatically'));
-  match(check('unrelated_1').step.systemMessage.systemMessage, /Recurring veto/);
+  equal(check('grandchild_g2', grandchild).step, undefined);
 });
 
 test('Reanchor and handoff prioritize veto>quant>dead_end, pack shorter anchors past over-budget items, and truncate lone huge anchor', async () => {
@@ -1023,7 +987,7 @@ test('Handoff v2: full native CHECKPOINT, linked worktree vs policy root, STALE 
     equal(Boolean(preFlushChild.injectSteps?.length), false);
     equal(fs.existsSync(childAnchorPath), false, 'step 0 SYSTEM_MESSAGE alone must not seed or latch inheritanceChecked');
 
-    // Step 1 USER_INPUT flushes -> hook skips step 0 SYSTEM_MESSAGE, seeds inherited anchors, avoids Turn-0 recurring veto nudge
+    // Step 1 USER_INPUT flushes -> hook skips step 0 SYSTEM_MESSAGE, seeds inherited anchors
     fs.appendFileSync(childTx, `${JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: h.handoffPrompt })}\n`, 'utf8');
     const firstChildPre = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: childCid, cwd: wtDir }, hookOpts);
     equal(Boolean(firstChildPre.injectSteps?.length), false);

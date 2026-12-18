@@ -95,6 +95,24 @@ test('global git-guard enforces 3 tiers (observe, protect-main, worktree-only), 
   }
 });
 
+test('bulk tag push defaults to deny only in worktree-only and honors explicit project and global settings', t => {
+  const repo = projectRepo(t), stateDir = makeTempDir(t, 'tag-policy-');
+  const { commonDirKey } = resolveGitContext(repo);
+  const decision = (mode, global = {}, project = {}) => {
+    writePolicy(stateDir, { ...global, projects: { [commonDirKey]: { mode, ...project } } });
+    return evaluateHookPayloadWithOptions({
+      hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'run_command', args: { CommandLine: 'git push --tags' } },
+    }, { stateDir, skipSecretScan: true }).decision;
+  };
+  equal(decision('observe'), 'allow');
+  equal(decision('protect-main'), 'allow');
+  equal(decision('protect-main', { blockPushTags: true }), 'deny');
+  equal(decision('worktree-only'), 'deny');
+  equal(decision('worktree-only', { blockPushTags: false }), 'allow');
+  equal(decision('worktree-only', { blockPushTags: true }, { blockPushTags: false }), 'allow');
+  equal(decision('worktree-only', { blockPushTags: false }, { blockPushTags: true }), 'deny');
+});
+
 test('Local Worktree-Only guidance uses the documented command and portable worktree tools', (t) => {
   const repo = fixtureDir('workflow-hint-'); t.after(() => fs.rmSync(repo, { recursive: true, force: true })); git(repo, ['init', '-b', 'main']);
   const result = evaluateHookPayloadWithOptions({ hookEventName: 'SessionStart', cwd: repo }, { isLocalRepoHook: true, localRepoRoot: repo, forcedPolicy: {
@@ -671,6 +689,27 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
   } finally {
     fs.rmSync(wtDir, { recursive: true, force: true }); fs.rmSync(parentRepo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('strict SSH guards ask for power commands, find deletion and destructive Docker operations only on remote hosts', t => {
+  const repo = projectRepo(t), stateDir = makeTempDir(t, 'ssh-hazards-');
+  const decision = (CommandLine, commandGuardMode) => evaluateHookPayload({
+    hookEventName: 'PreToolUse', cwd: repo, toolCall: { name: 'run_command', args: { CommandLine } },
+  }, { stateDir, commandGuardMode }).decision;
+  const hazards = ['reboot', 'shutdown -h now', 'find /srv -type f -delete', 'docker compose down',
+    'docker-compose down', 'docker compose -f service.yml down'];
+  for (const verb of ['rm', 'stop', 'kill', 'restart']) {
+    hazards.push(`docker ${verb} app`, `docker container ${verb} app`);
+  }
+  for (const body of hazards) {
+    const remote = `ssh host-a '${body}'`;
+    equal(decision(remote, 'strict'), 'force_ask', remote);
+    equal(decision(remote), 'allow', remote);
+    equal(decision(body, 'strict'), 'allow', body);
+  }
+  for (const body of ['find /srv -print', 'docker ps', 'docker container ls', 'docker compose logs', 'echo reboot']) {
+    equal(decision(`ssh host-a '${body}'`, 'strict'), 'allow', body);
   }
 });
 

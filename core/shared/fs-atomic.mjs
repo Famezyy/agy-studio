@@ -419,3 +419,21 @@ export async function withFileLockAsync(
     await releaseOwnedLockAsync(resolvedLockPath, ownerToken, acquiredAtMs, effectiveStaleMs);
   }
 }
+
+export function touchPluginPulse(pluginDataDir, hooksJsonPath = '', { windowMs = 60 * 60 * 1000, fsImpl = fs } = {}) {
+  if (!pluginDataDir) return;
+  const pulseFile = path.join(pluginDataDir, '_heartbeat.json');
+  try {
+    const pulseSt = fsImpl.statSync(pulseFile, { throwIfNoEntry: false });
+    if (!pulseSt) {
+      fsImpl.mkdirSync(pluginDataDir, { recursive: true });
+      fsImpl.writeFileSync(pulseFile, '{}\n', { encoding: 'utf8', flag: 'wx' });
+      return;
+    }
+    const hooksSt = hooksJsonPath ? fsImpl.statSync(hooksJsonPath, { throwIfNoEntry: false }) : null;
+    if ((hooksSt && pulseSt.mtimeMs < hooksSt.mtimeMs) || Date.now() - pulseSt.mtimeMs >= windowMs) {
+      const dt = new Date();
+      fsImpl.utimesSync(pulseFile, dt, dt);
+    }
+  } catch {}
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CASE_INSENSITIVE_FS, findGitRootsNoSpawn, isInsideDirPath, normalizeRelCompare, sha1Short, writeAtomicText } from './anchor-paths.mjs';
+import { findGitRootsNoSpawn, isInsideDirPath, normalizeRelCompare, writeAtomicText } from './anchor-paths.mjs';
 
 export const CANONICAL_FILE_EDIT_TOOLS = new Set([
   'edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
@@ -122,51 +122,4 @@ export function evaluateRuleWhyPinGuard(payload, paths, opts = {}) {
     try { snapshot(paths, file, before, opts.now ?? Date.now()); } catch { /* Best-effort local history. */ }
   }
   return allow;
-}
-
-function patterns(text) {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
-  if (!header) return [];
-  const result = [];
-  let inList = false;
-  for (const line of header.split(/\r?\n/)) {
-    const key = /^(?:globs|paths):\s*(.*)$/.exec(line), item = inList && /^\s*-\s+(.+)$/.exec(line);
-    inList = Boolean(key || item);
-    if (!inList) continue;
-    const value = (key || item)[1].replace(/^\[(.*)\]$/, '$1');
-    for (const token of value.match(/"[^"]+"|'[^']+'|(?:\{[^}]+\}|[^,{}])+/g) || []) {
-      const glob = token.trim().replace(/^['"]|['"]$/g, '').replace(/^\.?\//, '');
-      if (glob) result.push(glob);
-    }
-  }
-  return result;
-}
-
-export function pathRuleIdentity(mainRoot, root, file, text) {
-  const normMain = path.normalize(mainRoot || root || '').replace(/\\/g, '/');
-  const mainKey = CASE_INSENSITIVE_FS ? normMain.toLowerCase() : normMain;
-  const rel = path.relative(root, file).replace(/\\/g, '/');
-  const relKey = CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
-  return `${mainKey}::${relKey}::${sha1Short(text, 12)}`;
-}
-
-export function collectMatchingPathRuleOnEdit(absTarget, state, paths) {
-  const roots = findGitRootsNoSpawn(path.dirname(absTarget)), root = roots?.topLevel;
-  const mainRoot = roots?.mainRoot || root;
-  if (!root || !isInsideDirPath(absTarget, root)) return false;
-  const relative = path.relative(root, absTarget).replace(/\\/g, '/');
-  let changed = false;
-  for (const file of ruleFiles(root, mainRoot)) {
-    const text = readDoc(file);
-    if (!text) continue;
-    const identity = pathRuleIdentity(mainRoot, root, file, text);
-    if (state.attachedPathRules?.includes(identity) || state.attachedPathRules?.includes(file)) continue;
-    try {
-      if (!patterns(text).some(glob => path.posix.matchesGlob(relative, glob))) continue;
-    } catch { continue; }
-    (state.attachedPathRules ??= []).push(identity);
-    (state.pendingPathRuleInjections ??= []).push(text);
-    changed = true;
-  }
-  return changed;
 }

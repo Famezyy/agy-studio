@@ -28,7 +28,7 @@ const {
   verifyCommittedCompaction,
 } = await import('../../core/daemon/services/auto-compact-service.mjs');
 const { sweepAutoCompactRequests } = await import('../../core/daemon/services/auto-compact-runner.mjs');
-const { extractPlannerResponseTextFromStepPayload } = await import('../../core/shared/auto-compact-core.mjs');
+const { extractPlannerResponseTextFromStepPayload, shouldDismissInvalidatedAutoCompactRequest } = await import('../../core/shared/auto-compact-core.mjs');
 const {
   evaluateCompactHookEvent,
   findHallucinatedSystemTailIndex,
@@ -115,6 +115,25 @@ function makeTempDirs(prefix = 'ac-wm-') {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test('high_water invalidation distinguishes active boundaries, transient failures and unknown cursors', () => {
+  const dismiss = shouldDismissInvalidatedAutoCompactRequest;
+  const high = { kind: 'high_water', lastStepIdx: 0, genIdx: 1 };
+  const timer = { ...high, kind: 'long_timer' };
+  const advanced = { lastStepIdx: 1, lastGenIdx: 2 };
+  for (const reason of ['cascade_running', 'active_child_conversation', 'active_command', 'active_subagent',
+    'active_unknown_step', 'planner_running', 'waiting_approval', 'waiting_question', 'waiting_plan_approval',
+    'short_timer', 'conditioned_timer', 'cron_imminent', 'running_command']) {
+    assert.equal(dismiss(high, { quiet: false, reason }), true, reason);
+    assert.equal(dismiss(timer, { quiet: false, reason }, advanced), false, reason);
+  }
+  for (const reason of ['host_unavailable', 'db_missing', 'db_unreadable', 'summaries_db_unreadable', 'sqlite_unavailable']) {
+    assert.equal(dismiss(high, { quiet: false, reason }, advanced), false, reason);
+  }
+  assert.equal(dismiss(timer, { reason: 'already_compacted' }), true);
+  assert.equal(dismiss({ ...high, lastStepIdx: -1, genIdx: 0 }, { quiet: true }, advanced), false);
+  assert.equal(dismiss(high, { quiet: true }, { lastStepIdx: 0, lastGenIdx: 1 }), false);
+});
 
 test('readConversationContextSnapshot distinguishes valid and completed checkpoints while PreInvocation stays silent', t => {
   const dirs = makeTempDirs();

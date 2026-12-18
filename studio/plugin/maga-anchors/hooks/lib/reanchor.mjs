@@ -18,7 +18,7 @@ export const messageStep = systemMessage => ({ systemMessage: { systemMessage } 
 
 function parseAnchors(markdown) {
   return Array.from(markdown.matchAll(/^- \[(veto|quant|dead_end)\] (.+)$/gm), ([, kind, line]) => ({
-    kind, inherited: /<!--\s*id:inh:[^\s>]+/.test(line),
+    kind,
     text: line.replace(/\s*<!--\s*id:.*?-->\s*$/, '').trim(),
   }));
 }
@@ -205,39 +205,7 @@ export function transcriptStats(cid, payload, paths) {
   return stats;
 }
 
-function similar(a, b) {
-  const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const left = normalize(a), right = normalize(b);
-  if (!left || !right) return false;
-  if (left.includes(right) || right.includes(left)) return true;
-  const words = new Set(right.split(' '));
-  return [...new Set(left.split(' '))].filter(word =>
-    word.length >= 3 && !/^(the|and|for|with|never|not|must|this|that|from)$/.test(word) && words.has(word)
-  ).length >= 3;
-}
-
-function recurrence(file, markdown, anchors, state) {
-  const header = markdown.split(/\r?\n/, 1)[0];
-  if (!/^<!-- repo: (?!none )[\w-]+ -->$/.test(header)) return;
-  const candidates = anchors.filter(a => a.kind === 'veto' && !a.inherited && sha1Short(a.text) !== state.lastRecurrenceNudgeHash
-    && !state.recurrenceHashes?.includes(sha1Short(a.text)));
-  if (!candidates.length) return;
-  const inheritedFile = state.inheritedFromCid ? `${state.inheritedFromCid}.md` : '';
-  for (const entry of fs.readdirSync(path.dirname(file), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name === path.basename(file) || entry.name === inheritedFile) continue;
-    let other;
-    try { other = fs.readFileSync(path.join(path.dirname(file), entry.name), 'utf8'); } catch { continue; }
-    if (other.split(/\r?\n/, 1)[0] !== header) continue;
-    const previous = parseAnchors(other).filter(a => a.kind === 'veto' && !a.inherited);
-    const match = candidates.find(a => previous.some(b => similar(a.text, b.text)));
-    if (!match) continue;
-    state.lastRecurrenceNudgeHash = sha1Short(match.text);
-    (state.recurrenceHashes ??= []).push(state.lastRecurrenceNudgeHash);
-    return messageStep(`Recurring veto across sessions. Consider rule_propose for “${match.text}”`);
-  }
-}
-
-export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts = {}) {
+export function evaluatePostCompactionReanchor(cid, payload, paths, state) {
   const result = { dirty: false, checkpointAdvanced: false };
   if (!getSafeCid(cid)) return result;
   const stats = transcriptStats(cid, payload, paths);
@@ -247,7 +215,7 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   const advancedByStep = stats.latestHasIndex && stats.latest >= 0 && prevStep < stats.latest;
   const advancedByFallback = !stats.latestHasIndex && stats.checkpoints > 0 &&
     (stats.latestOffset > prevOffset || (stats.latestSig && stats.latestSig !== prevSig));
-  const hasNewCheckpoint = advancedByStep || advancedByFallback;
+  if (!advancedByStep && !advancedByFallback) return result;
 
   const file = sessionFile(paths, cid);
   const fileExists = fs.existsSync(file);
@@ -255,29 +223,18 @@ export function evaluatePostCompactionReanchor(cid, payload, paths, state, opts 
   if (fileExists) {
     try { markdown = fs.readFileSync(file, 'utf8'); } catch { return result; }
   }
-  if (hasNewCheckpoint) {
-    if (stats.latestHasIndex) {
-      state.lastReanchoredCheckpointStep = stats.latest;
-    }
-    state.lastReanchoredCheckpointOffset = stats.latestOffset;
-    state.lastReanchoredCheckpointSig = stats.latestSig;
-    result.dirty = true;
-    result.checkpointAdvanced = true;
-  }
-  if (!fileExists) return result;
+  if (stats.latestHasIndex) state.lastReanchoredCheckpointStep = stats.latest;
+  state.lastReanchoredCheckpointOffset = stats.latestOffset;
+  state.lastReanchoredCheckpointSig = stats.latestSig;
+  result.dirty = true;
+  result.checkpointAdvanced = true;
   const anchors = parseAnchors(markdown);
-  if (result.checkpointAdvanced && anchors.length) {
+  if (anchors.length) {
     const header = '[AGY Studio · Session Re-Anchor]\nActive session constraints preserved across compaction:';
     const selected = selectPrioritizedAnchors(anchors, { maxItems: 12, maxChars: 2200, prefixLen: header.length });
     if (selected.length) {
       result.step = messageStep(header + selected.map((item) => `\n- [${item.kind}] ${item.text}`).join(''));
     }
-  }
-  const nudge = recurrence(file, markdown, anchors, state);
-  if (nudge) {
-    result.dirty = true;
-    if (result.step) result.nudge = nudge;
-    else result.step = nudge;
   }
   return result;
 }

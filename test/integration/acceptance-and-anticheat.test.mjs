@@ -145,7 +145,7 @@ test('scratch-only artifact is artifact_only (never fresh_observed), idle doctor
   const pluginDataDir = join(root, 'plugin_data', 'maga-anchors'); ensureDir(stateDir);
   const now = Date.now() + 120_000;
   evaluateAnchorHookEvent({ hookEventName: 'PreInvocation', conversationId: 'sess-lock-1', cwd: repoDir }, { antigravityDir: root, pluginDataDir, stateDir, now });
-  equal(fs.existsSync(join(pluginDataDir, 'sess-lock-1.json')), true); equal(fs.existsSync(join(pluginDataDir, '_adoption.lock')), false);
+  equal(fs.existsSync(join(pluginDataDir, '_heartbeat.json')), true); equal(fs.existsSync(join(pluginDataDir, '_adoption.lock')), false);
   const pluginsDir = join(root, 'plugins'); ensureDir(join(pluginsDir, 'maga-anchors'));
   fs.copyFileSync(join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'plugin.json'), join(pluginsDir, 'maga-anchors', 'plugin.json'));
   const tOld = Date.now() - 48 * 3600 * 1000, tDeploy = Date.now() - 36 * 3600 * 1000, dataRoot = join(root, 'p2_data');

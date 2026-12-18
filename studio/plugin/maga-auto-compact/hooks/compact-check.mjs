@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AUTO_COMPACT_FIXED_MIN_WAIT_SEC as FIXED_MIN_WAIT_SEC, AUTO_COMPACT_DEFAULT_THRESHOLD_PCT,
-  extractToolCallFromStep, extractPlannerResponseTextFromStepPayload, isDaemonCommand, isSubagentStep,
+  extractToolCallFromStep, extractPlannerResponseTextFromStepPayload, hasActiveChildConversations, isDaemonCommand,
   findHallucinatedSystemTailIndex, getDatabaseSync, getSafeCid, parseGenMetadataContextRow,
   parseProtoFieldsLast as parseProto, parseScheduleStepPayload, readJsonSafe, readUtf8,
   resolveScheduleRemainingSec, sanitizeAutoCompactThresholds, sanitizeAutoCompactTriggers, sha1Short, withReadOnlyDb,
@@ -195,10 +195,11 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       const metadata = hasMetadataCol ? 'metadata' : 'NULL AS metadata';
       const payload = stepCols.has('step_payload') ? 'step_payload' : 'NULL AS step_payload';
       const rows = db.prepare(
-        `SELECT idx, step_type, status, ${metadata}, ${payload} FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC`
+        `SELECT idx, step_type, status, ${metadata}, ${payload} FROM steps WHERE status IN (1, 2, 8, 11) ORDER BY idx DESC`
       ).all();
       const sysCache = { loaded: false, rows: [] };
       for (const row of rows) {
+        // Stop can run before the current planner response is marked complete.
         if (row.step_type === 15) continue;
         if (row.status === 8) {
           hasActiveWaitOrWork = true;
@@ -207,10 +208,7 @@ export function readConversationContextSnapshot(cid, opts = {}) {
         const { toolName, argsObj } = extractToolCallFromStep(row.metadata, row.step_payload);
         const tool = toolName.toLowerCase();
         if (tool === 'run_command' && isDaemonCommand(argsObj)) continue;
-        if (row.step_type === 132 || tool === 'schedule' || tool === 'run_command' ||
-            isSubagentStep(row.step_type, tool) || tool === 'ask_question' || tool === 'exit_plan_mode') {
-          hasActiveWaitOrWork = true;
-        }
+        hasActiveWaitOrWork = true;
         if (row.step_type !== 132) continue;
         const parsed = parseScheduleStepPayload(row.step_payload);
         if (!parsed || (parsed.timerCondition && parsed.timerCondition !== 'never')) continue;
@@ -223,6 +221,10 @@ export function readConversationContextSnapshot(cid, opts = {}) {
           activeTimer = { stepIdx: row.idx, ...parsed, remainingSec };
         }
       }
+
+      hasActiveWaitOrWork ||= hasActiveChildConversations(safeCid, {
+        conversationsDir, summariesDbPath: opts.summariesDbPath,
+      }).active;
 
       // 4. Context usage from gen_metadata (inTok + cacheRead, matching metrics-db.mjs:164)
       const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 5').all();

@@ -34,7 +34,8 @@ export {
   'maga-anchors': [{
     output: 'hooks/lib/core.gen.mjs',
     entry: `export * from './anchor-paths.mjs';
-export { findGitRootsNoSpawn } from './git-paths.mjs';`,
+export { findGitRootsNoSpawn } from './git-paths.mjs';
+export { touchPluginPulse } from './fs-atomic.mjs';`,
   }],
   'maga-auto-compact': [{
     output: 'hooks/core.gen.mjs',

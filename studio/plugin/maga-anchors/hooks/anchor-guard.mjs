@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CASE_INSENSITIVE_FS, findFastUpwardLocks, findGitRootsNoSpawn,
   getSafeCid, hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled,
   isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
   matchesShellScope, normalizeLocksSchema, normalizeRelCompare, resolveAnchorPaths,
-  resolveProjectShellLocksMode, writeAtomicJson, writeAtomicText,
+  resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
 import {
-  appendSessionAnchor, evaluatePostCompactionReanchor, messageStep, seedInheritedAnchorsIfNeeded, singleLine, transcriptStats,
+  appendSessionAnchor, evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded, singleLine, transcriptStats,
 } from './lib/reanchor.mjs';
-import { collectMatchingPathRuleOnEdit, editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
+import { editTarget, evaluateRuleWhyPinGuard } from './lib/rule-guard.mjs';
 import { isDirectEntryExecution, validateCall } from './../mcp/anchors-mcp-server.mjs';
 
 export { evaluatePostCompactionReanchor, evaluateRuleWhyPinGuard, resolveAnchorPaths };
@@ -19,6 +20,7 @@ export {
 } from './lib/anchor-paths.mjs';
 
 const allow = { decision: 'allow' };
+const HOOKS_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks.json');
 const cwdOf = (payload, args) => args.Cwd || args.cwd || payload.cwd || process.cwd();
 const pathsFor = opts => resolveAnchorPaths({ ...opts, studioPrefsFile: opts.studioPrefsFile || opts.prefsFile });
 
@@ -168,11 +170,7 @@ function postTool(payload, paths, cid, state, now) {
   const result = payload.toolResult, output = parsed(result?.output ?? result);
   if (result?.isError || result?.error || result?.success === false || output?.isError || output?.ok === false) return;
   const target = editTarget(payload);
-  if (target) {
-    const consented = recordLockedFileConsent(target, state, paths, now);
-    const matchedRule = collectMatchingPathRuleOnEdit(target, state, paths);
-    return consented || matchedRule;
-  }
+  if (target) return recordLockedFileConsent(target, state, paths, now);
   const tool = toolIdentity(payload);
   if (!tool) return;
   const returned = parsed(output?.content?.[0]?.text ?? output);
@@ -196,6 +194,7 @@ export function evaluateHookEvent(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId), now = opts.now ?? Date.now();
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
+    touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
     if (rule.decision !== 'allow') return rule;
     const locks = evaluateDeterministicLocks(payload, paths, cid, opts);
@@ -206,21 +205,17 @@ export function evaluateHookEvent(payload, opts = {}) {
   if (event === 'PostToolUse') {
     if (postTool(payload, paths, cid, state, now)) writeAtomicJson(stateFile, state);
   } else if (event === 'PreInvocation') {
-    seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
-    const { step, nudge, checkpointAdvanced } = evaluatePostCompactionReanchor(cid, payload, paths, state, opts);
-    if (checkpointAdvanced) state.attachedPathRules = [];
-    const injectSteps = [step, nudge].filter(Boolean);
-    for (const text of state.pendingPathRuleInjections || []) injectSteps.push(messageStep(text));
-    delete state.pendingPathRuleInjections;
-    writeAtomicJson(stateFile, state);
-    if (injectSteps.length) return { injectSteps };
+    touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
+    const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
+    const { step, dirty } = evaluatePostCompactionReanchor(cid, payload, paths, state);
+    if (inherited || dirty) writeAtomicJson(stateFile, state);
+    if (step) return { injectSteps: [step] };
   } else if (event === 'Stop') {
     const inherited = seedInheritedAnchorsIfNeeded(cid, payload, paths, state, now);
     const { checkpoints } = transcriptStats(cid, payload, paths);
-    if (inherited || checkpoints > state.transcriptCheckpoints) {
-      if (checkpoints > state.transcriptCheckpoints) state.transcriptCheckpoints = checkpoints;
-      writeAtomicJson(stateFile, state);
-    }
+    const advanced = checkpoints > (state.transcriptCheckpoints ?? 0);
+    if (advanced) state.transcriptCheckpoints = checkpoints;
+    if (inherited || advanced) writeAtomicJson(stateFile, state);
   }
   return {};
 }

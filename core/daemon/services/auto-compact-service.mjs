@@ -18,6 +18,7 @@ import {
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from '../../shared/proto-wire.mjs';
 import {
   classifyQuietBoundary, readCompletedCheckpointWatermark, readValidCheckpointCount,
+  shouldDismissInvalidatedAutoCompactRequest,
 } from '../../shared/auto-compact-core.mjs';
 import { getDatabaseSync, withReadOnlySqlite } from '../../shared/sqlite.mjs';
 import {
@@ -185,10 +186,12 @@ export function claimAutoCompactRequest(payload = {}, opts = {}) {
         conversationsDir: opts.conversationsDir, summariesDbPath: opts.summariesDbPath,
         requireDb: Boolean(opts.requireDb), now,
       });
+      if (shouldDismissInvalidatedAutoCompactRequest(cur, qb, qb.currentSnap)) {
+        writeDismissedRequest(cid, cur, now, opts);
+        return { ok: true, cascadeId: cid, matched: false, dismissed: true };
+      }
       if (!qb.quiet) {
-        if (qb.reason === 'already_compacted') {
-          writeAutoCompactRequest(cid, { ...cur, dismissed: true, dismissedAt: now }, opts);
-        } else if (String(cur.blockedReason || '') !== qb.reason) {
+        if (String(cur.blockedReason || '') !== qb.reason) {
           writeAutoCompactRequest(cid, { ...cur, blockedReason: qb.reason }, opts);
         }
         return { ok: true, cascadeId: cid, matched: false, blocked: true, blockedReason: qb.reason };
@@ -417,6 +420,17 @@ export function releaseAutoCompactRequest(payload = {}, opts = {}) {
   });
 }
 
+function writeDismissedRequest(cid, cur, now, opts) {
+  const next = { ...cur, dismissed: true, dismissedAt: now, blockedReason: '' };
+  delete next.claimToken;
+  delete next.claimedAt;
+  delete next.claimExpiresAt;
+  delete next.preClaimCpWatermark;
+  delete next.preClaimCpCount;
+  delete next.hasClaimCpBaseline;
+  writeAutoCompactRequest(cid, next, opts);
+}
+
 export function dismissAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
@@ -428,14 +442,8 @@ export function dismissAutoCompactRequest(payload = {}, opts = {}) {
     if (requestId && cur.id && cur.id !== requestId) {
       return { ok: true, cascadeId: cid, matched: false };
     }
-    const next = { ...cur, dismissed: true, dismissedAt: now };
-    delete next.claimToken;
-    delete next.claimedAt;
-    delete next.claimExpiresAt;
-    delete next.preClaimCpWatermark;
-    delete next.preClaimCpCount;
-    delete next.hasClaimCpBaseline;
-    writeAutoCompactRequest(cid, next, opts);
+    if (opts.onlyIfActive && !isRequestActive(cur, now)) return { ok: true, cascadeId: cid, matched: false };
+    writeDismissedRequest(cid, cur, now, opts);
     return { ok: true, cascadeId: cid, matched: true };
   }, { now });
 }

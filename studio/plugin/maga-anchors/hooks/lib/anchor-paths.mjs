@@ -26,4 +26,5 @@ export {
   matchesShellScope,
   hasValidLockedFileConsent,
   loadConvAnchorState,
+  touchPluginPulse,
 } from './core.gen.mjs';

@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findHallucinatedSystemTailIndex } from '../../studio/shared/eos-leak-guard.mjs';
-import { SAFE_CID_RE } from './cid.mjs';
+import { getSafeCid, SAFE_CID_RE } from './cid.mjs';
 import { parseProtoFields, parseProtoFieldsLast as parseProto, readUtf8 } from './proto-wire.mjs';
 import { getDatabaseSync, inspectSqliteFiles, withReadOnlyDb } from './sqlite.mjs';
 
@@ -489,6 +490,63 @@ export function isSubagentStep(stepType, toolName) {
   return stepType === 127 || SUBAGENT_BLOCK_TOOLS.has(toolName);
 }
 
+function resolveSummariesDbPath(opts) {
+  return path.resolve(opts.summariesDbPath || path.join(path.dirname(resolveConversationsDir(opts)), 'conversation_summaries.db'));
+}
+
+function readSummaryActivity(safeCid, sumDbPath, checkParent) {
+  const idle = { active: false, count: 0, reason: '' };
+  if (!fs.existsSync(sumDbPath)) return idle;
+  try {
+    return withReadOnlyDb(sumDbPath, db => {
+      const hasTbl = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries' LIMIT 1").get()
+      );
+      if (!hasTbl) return idle;
+      const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name));
+      if (!cols.has('status')) return idle;
+      const active = (cols.has('killed') ? 'killed = 0 AND ' : '') +
+        "status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CASCADE_RUN_STATUS_CANCELING')";
+      if (checkParent && cols.has('conversation_id') && db.prepare(
+        `SELECT 1 FROM conversation_summaries WHERE conversation_id = ? AND ${active} LIMIT 1`
+      ).get(safeCid)) {
+        return { active: true, count: 0, reason: 'cascade_running' };
+      }
+      if (!cols.has('parent_conversation_id')) return idle;
+      const { count } = db.prepare(
+        `SELECT COUNT(*) AS count FROM conversation_summaries WHERE parent_conversation_id = ? AND ${active}`
+      ).get(safeCid);
+      return count ? { active: true, count, reason: 'active_child_conversation' } : idle;
+    });
+  } catch {
+    return { active: true, count: 0, reason: 'summaries_db_unreadable' };
+  }
+}
+
+export function hasActiveChildConversations(cid, opts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return { active: false, count: 0, reason: 'invalid_cid' };
+  return readSummaryActivity(safeCid, resolveSummariesDbPath(opts), false);
+}
+
+const INVALIDATING_BOUNDARIES = new Set([
+  'cascade_running', 'active_child_conversation', 'active_command', 'active_subagent', 'active_unknown_step',
+  'planner_running', 'waiting_approval', 'waiting_question', 'waiting_plan_approval', 'short_timer',
+  'conditioned_timer', 'cron_imminent', 'running_command',
+]);
+const TRANSIENT_BOUNDARIES = new Set([
+  'host_unavailable', 'db_missing', 'db_unreadable', 'summaries_db_unreadable', 'sqlite_unavailable',
+]);
+
+export function shouldDismissInvalidatedAutoCompactRequest(req, qb, currentSnap = null) {
+  if (qb?.reason === 'already_compacted') return true;
+  if (req?.kind !== 'high_water' || TRANSIENT_BOUNDARIES.has(qb?.reason)) return false;
+  if (!qb?.quiet && INVALIDATING_BOUNDARIES.has(qb?.reason)) return true;
+  return (Number.isInteger(req.lastStepIdx) && req.lastStepIdx >= 0 &&
+      Number.isInteger(currentSnap?.lastStepIdx) && currentSnap.lastStepIdx > req.lastStepIdx) ||
+    (Number(req.genIdx) > 0 && Number(currentSnap?.lastGenIdx) > Number(req.genIdx));
+}
+
 const QUIET_BOUNDARY_CACHE_MAX = 120;
 const quietBoundaryCache = new Map(); // cacheKey -> { stamp, result }
 
@@ -503,7 +561,7 @@ function setQuietBoundaryCache(cacheKey, stamp, result) {
 
 /**
  * Strict fail-closed quiet-boundary classifier for Auto-Compact.
- * Allows compaction ONLY when every active step (`status IN (1, 2, 8)`) is either:
+ * Allows compaction ONLY when every active step (`status IN (1, 2, 8, 11)`) is either:
  *   1. `run_command` with `IsDaemon: true`, OR
  *   2. `schedule` with `waitSec >= minWaitSec` and unconditional `timerCondition` (`''` or `'never'`)
  * AND neither the conversation nor any non-killed child conversation is currently running/busy.
@@ -533,7 +591,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
   // A timer can cross the 360s cutoff between adjacent claim checks.
   const timeBucket = Math.floor(nowMs / 1000);
   const minWaitSec = AUTO_COMPACT_FIXED_MIN_WAIT_SEC;
-  const sumDbPath = path.resolve(opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db'));
+  const sumDbPath = resolveSummariesDbPath(opts);
   const sumMeta = inspectSqliteFiles(sumDbPath);
   const cacheKey = `${dbPath}|${sumDbPath}|${opts.requireDb ? 1 : 0}|${minWaitSec}`;
   const stamp = `${meta.stamp}||${sumMeta ? sumMeta.stamp : 'missing'}||${timeBucket}`;
@@ -547,13 +605,13 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
 
   let checkpointCount = 0;
   let activeCount = 0;
+  let currentSnap;
 
   try {
     const dbOutcome = withReadOnlyDb(dbPath, (db) => {
-      const hasSteps = Boolean(
-        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
-      );
-      if (!hasSteps) {
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('steps', 'gen_metadata')")
+        .all().map(row => row.name);
+      if (!tables.includes('steps')) {
         return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
       }
       const cols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
@@ -564,6 +622,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
       const stat = db
         .prepare(
           `SELECT
+             MAX(idx) AS lastStepIdx,
              MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
              MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
              SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount
@@ -587,7 +646,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         cols.has('step_payload') ? 'step_payload' : 'NULL AS step_payload',
       ].join(', ');
       const rows = db
-        .prepare(`SELECT ${selectCols} FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC`)
+        .prepare(`SELECT ${selectCols} FROM steps WHERE status IN (1, 2, 8, 11) ORDER BY idx DESC`)
         .all();
       activeCount = rows.length;
       const sysCache = { loaded: false, rows: [] };
@@ -635,6 +694,11 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         return blocked(row, 'active_unknown_step');
       }
 
+      // Reuse the open conversation DB and the checkpoint scan for the request cursors.
+      currentSnap = {
+        lastStepIdx: stat.lastStepIdx ?? -1,
+        lastGenIdx: tables.includes('gen_metadata') ? db.prepare('SELECT MAX(idx) AS idx FROM gen_metadata').get().idx : null,
+      };
       return null;
     });
 
@@ -648,57 +712,14 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
   }
 
-  if (sumMeta) {
-    try {
-      const sumOutcome = withReadOnlyDb(sumDbPath, (db) => {
-        const hasTbl = Boolean(
-          db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries' LIMIT 1").get()
-        );
-        if (!hasTbl) return null;
-        const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
-        if (!cols.has('conversation_id') || !cols.has('status')) return null;
-
-        const ownSelect = [ 'status', cols.has('killed') ? 'killed' : '0 AS killed' ].join(', ');
-        const ownRow = db
-          .prepare(`SELECT ${ownSelect} FROM conversation_summaries WHERE conversation_id = ?`)
-          .get(safeCid);
-        if (
-          ownRow &&
-          !Number(ownRow.killed || 0) &&
-          ['CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CASCADE_RUN_STATUS_CANCELING'].includes(
-            String(ownRow.status || '')
-          )
-        ) {
-          return { quiet: false, reason: 'cascade_running', activeCount, checkpointCount };
-        }
-
-        if (cols.has('parent_conversation_id')) {
-          const killedClause = cols.has('killed') ? 'killed = 0 AND ' : '';
-          const childRow = db
-            .prepare(
-              `SELECT COUNT(*) AS cnt FROM conversation_summaries WHERE parent_conversation_id = ? AND ${killedClause}status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CASCADE_RUN_STATUS_CANCELING')`
-            )
-            .get(safeCid);
-          const runningChildren = Number(childRow?.cnt || 0);
-          if (runningChildren > 0) {
-            return {
-              quiet: false, reason: 'active_child_conversation', runningChildren, activeCount,
-              checkpointCount,
-            };
-          }
-        }
-        return null;
-      });
-      if (sumOutcome) {
-        setQuietBoundaryCache(cacheKey, stamp, sumOutcome);
-        return { ...sumOutcome };
-      }
-    } catch {
-      return { quiet: false, reason: 'summaries_db_unreadable', activeCount, checkpointCount };
-    }
+  const { active, count, reason } = readSummaryActivity(safeCid, sumDbPath, true);
+  if (active) {
+    const blocked = { quiet: false, reason, activeCount, checkpointCount, ...(count ? { runningChildren: count } : {}) };
+    if (reason !== 'summaries_db_unreadable') setQuietBoundaryCache(cacheKey, stamp, blocked);
+    return { ...blocked };
   }
 
-  const quietRes = { quiet: true, reason: 'quiet', activeCount, checkpointCount };
+  const quietRes = { quiet: true, reason: 'quiet', activeCount, checkpointCount, currentSnap };
   setQuietBoundaryCache(cacheKey, stamp, quietRes);
   return { ...quietRes };
 }

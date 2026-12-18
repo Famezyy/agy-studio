@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AUTO_COMPACT_REQUESTS_DIR, DAEMON_OPTIONS_FILE, readJsonOrFallback } from '../env.mjs';
+import { shouldDismissInvalidatedAutoCompactRequest } from '../../shared/auto-compact-core.mjs';
 import { withCascadeWriteLock } from '../cascade-lease.mjs';
 import { inspectCascadeHostPresence, invokeTapOnHost } from '../host-tap.mjs';
 import {
@@ -180,12 +181,12 @@ export function createAutoCompactRunner(opts = {}) {
           requireDb,
           now: curNow,
         });
+        if (shouldDismissInvalidatedAutoCompactRequest(req, qb, qb.currentSnap)) {
+          dismissAutoCompactRequest({ cascadeId: cid, requestId: reqId }, { ...mergedOpts, now: curNow, onlyIfActive: true });
+          continue;
+        }
         if (!qb.quiet) {
-          if (qb.reason === 'already_compacted') {
-            dismissAutoCompactRequest({ cascadeId: cid, requestId: reqId }, { ...mergedOpts, now: curNow });
-          } else {
-            updateAutoCompactBlockedReason(cid, reqId, qb.reason, { ...mergedOpts, now: curNow });
-          }
+          updateAutoCompactBlockedReason(cid, reqId, qb.reason, { ...mergedOpts, now: curNow });
           deferred += 1;
           continue;
         }
