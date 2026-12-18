@@ -1,6 +1,6 @@
 import { h } from '../../core/dom.mjs';
 import {
-  clusterWorkstreams, createProjectMapCoverage, createProjectMapEdge, createProjectMapNode,
+  createProjectMapCoverage, createProjectMapEdge, createProjectMapNode,
   createProjectMapV1, isProjectMapEdge, isProjectMapNode, isProjectMapV1, projectMapParents,
 } from '../../../studio/shared/project-map-schema.mjs';
 
@@ -22,6 +22,8 @@ function activity(chat) {
   if (chat.offlineCache || status === 'offline') return 'offline';
   if (chat.waiting || chat.waitingSteps?.length || ['pending', 'waiting', 'blocked'].includes(status)) return 'waiting';
   if (chat.running || status === 'active' || status === 'running') return 'running';
+  if (chat.unread) return 'unread';
+  if (status === 'unread' || status === 'updated') return 'unread';
   return status === 'landed' ? 'landed' : 'idle';
 }
 
@@ -64,7 +66,10 @@ export function buildReduxChronologicalMap(logicalProject) {
       id: conversationId(cid), kind: 'conversation', machineKey, label: chat.title?.trim() || cid,
       ts: Number.isFinite(ts) && ts > 0 ? ts : 0, status: activity(chat),
       childCount: Number.isSafeInteger(chat.childCount) ? Math.max(0, chat.childCount) : 0,
-      meta: { cid, waitingSteps: chat.waitingSteps || [], projectId: chat.projectId },
+      meta: {
+        cid, waitingSteps: chat.waitingSteps || [], projectId: chat.projectId,
+        branch: chat.branch, commitCount: chat.commitCount,
+      },
       source: 'renderer', evidenceId: cid, observedAt,
     }));
     connect(chat.parentId || chat.parentConversationId, cid);
@@ -108,30 +113,6 @@ function svg(tag, attrs = {}, label) {
   return el;
 }
 
-function interactive(attrs, label, activate) {
-  const group = svg('g', { role: 'button', tabindex: 0, cursor: 'pointer', 'aria-label': label, ...attrs });
-  group.append(svg('title', {}, label));
-  group.addEventListener('click', activate);
-  group.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    activate();
-  });
-  return group;
-}
-
-const accent = 'var(--vscode-focusBorder, #4087e8)';
-const colors = { running: '#16ad96', active: '#16ad96', waiting: '#db921d', landed: '#329866' };
-const edgeColors = { parentOf: '#8d81d4', boundTo: '#289b98', blockedBy: '#db921d', artifactRef: '#8896aa' };
-
-function pill(parent, x, y, label, width, color) {
-  parent.append(
-    svg('rect', { x: x - width / 2, y: y - 10, width, height: 20, rx: 10, fill: color, 'fill-opacity': 0.17 }),
-    svg('text', { x, y: y + 4, 'text-anchor': 'middle', 'font-size': 11, fill: 'currentColor' }, label),
-  );
-}
-
 function laneLabel(lane, L) {
   if (lane.label) return lane.label;
   if (lane.id === 'local') return L('本机', 'Local');
@@ -142,167 +123,292 @@ function laneLabel(lane, L) {
   return lane.nodes.find(node => node.id === lane.id)?.label || lane.id.replace(/^rc~/, '');
 }
 
+const accent = 'var(--agy-accent-link, #4087e8)';
+const colors = {
+  running: '#16ad96', active: '#16ad96', waiting: '#db921d', unread: '#528cda', landed: '#329866', done: '#8292a7',
+};
+const edgeColors = { parentOf: '#8d81d4', boundTo: '#289b98', blockedBy: '#db921d', artifactRef: '#8896aa' };
+const row = { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 };
+const truncate = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' };
+const badge = { fontSize: '11px', lineHeight: '17px', padding: '0 6px', borderRadius: '6px' };
+const subtle = 'rgb(128 128 128 / 10%)';
+const border = '1px solid rgb(128 128 128 / 20%)';
+const px = value => value + 'px';
+const laneItems = lane => [...(lane.overflow?.hiddenNodes || []), ...lane.nodes];
+
 function statusLabel(status, L) {
   return ({
-    running: L('运行中', 'Running'), active: L('运行中', 'Running'), waiting: L('待处理', 'Waiting'),
-    idle: L('空闲', 'Idle'), landed: L('已落地', 'Landed'), offline: L('离线', 'Offline'),
+    running: L('运行中', 'Running'), active: L('运行中', 'Running'), waiting: L('等你批准', 'Awaiting approval'),
+    unread: L('新汇报', 'New report'), idle: L('已完成', 'Done'), landed: L('已合入', 'Merged'),
+    offline: L('离线', 'Offline'), unknown: L('未标记', 'Unmarked'),
   })[status] || status;
 }
 
-function drawNode(node, selected, L, onSelectNode, room) {
-  const { id, x, y, status, childCount } = node;
-  const tags = node.station?.tags || [];
-  const label = [node.label, statusLabel(status, L), ...tags, childCount ? '+' + childCount : '',
-    node.ts ? new Date(node.ts).toLocaleString() : ''].filter(Boolean).join(' · ');
-  const group = interactive({
-    'data-node-id': id, 'data-status': status, 'data-kind': node.kind,
-    'aria-pressed': selected, 'data-selected': selected, 'data-trunk': node.isTrunk,
-  }, label, () => onSelectNode?.(id));
-  const color = node.isTrunk ? accent : colors[status] || '#8996a8';
-  const filled = node.isTrunk || status === 'landed';
-  if (selected) group.append(svg('circle', { cx: x, cy: y, r: 12, fill: accent, 'fill-opacity': 0.2, stroke: accent }));
-  if ((status === 'running' || status === 'active') && !document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-    const pulse = svg('circle', { cx: x, cy: y, r: 10, fill: color, opacity: 0.2 });
-    pulse.append(svg('animate', { attributeName: 'opacity', values: '0.1;0.45;0.1', dur: '1.8s', repeatCount: 'indefinite' }));
-    group.append(pulse);
+function dot(status) {
+  const el = h('span', {
+    className: 'ag-hub-status-dot', 'aria-hidden': true,
+    style: { width: '7px', height: '7px', borderRadius: '50%', background: colors[status] || colors.done },
+  });
+  if (['running', 'active'].includes(status) && document.documentElement.dataset.agyMotion !== 'off' &&
+      !document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    el.animate?.([{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }], { duration: 1800, iterations: Infinity });
   }
-  group.append(svg('circle', {
-    cx: x, cy: y, r: 6, stroke: color, 'stroke-width': 2.5,
-    fill: filled ? color : 'var(--vscode-editor-background, Canvas)',
+  return el;
+}
+
+function activateButton(attrs, activate, ...children) {
+  return h('button', {
+    ...attrs, type: 'button', role: 'button', tabindex: 0, onClick: activate,
+    onKeyDown(event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      activate();
+    },
+  }, ...children);
+}
+
+function age(ts, formatAge, L) {
+  if (!ts) return '';
+  if (formatAge) return formatAge(ts / 1000);
+  const minutes = Math.floor((Date.now() - ts) / 60000);
+  if (minutes < 1) return L('刚刚', 'now');
+  const value = minutes < 60 ? minutes + 'm' : minutes < 1440 ? Math.floor(minutes / 60) + 'h' : Math.floor(minutes / 1440) + 'd';
+  return value + L(' 前', ' ago');
+}
+
+// Count actual child relationships, not independent chats sharing a checkout.
+function workstreamSummary(node, byId) {
+  const members = node.meta.memberIds && byId ? node.meta.memberIds.map(id => byId.get(id)).filter(Boolean) : [node];
+  const statuses = new Set(members.map(n => n.status === 'updated' ? 'unread' : n.status));
+  const status = ['waiting', 'running', 'active', 'unread'].find(s => statuses.has(s)) || node.status;
+  const children = members.reduce((n, member) => n + member.childCount, 0);
+  return { members, status, children };
+}
+
+function cardData(map, layout, L) {
+  const nodes = map?.nodes || layout.nodes;
+  const byId = map && new Map(nodes.map(n => [n.id, n]));
+  const multi = new Set(nodes.filter(n => n.kind === 'conversation' && n.status !== 'offline').map(n => n.machineKey)).size > 1;
+  const commits = new Set(nodes.filter(n => n.kind === 'commit').map(n => n.meta.sha).filter(Boolean));
+  const links = new Map();
+  for (const edge of map?.edges || []) {
+    if (!isProjectMapEdge(edge) || !['boundTo', 'artifactRef'].includes(edge.kind)) continue;
+    if (!links.has(edge.from)) links.set(edge.from, []);
+    links.get(edge.from).push(byId.get(edge.to));
+  }
+  return node => {
+    const { members, status, children } = workstreamSummary(node, byId);
+    const evidence = new Set(members.flatMap(n => links.get(n.id) || []));
+    const trees = [...evidence].filter(n => n?.kind === 'worktree');
+    const artifacts = [...evidence].filter(n => n?.kind === 'artifact');
+    if (node.kind === 'worktree') trees.push(node);
+    const chips = [];
+    function chip(kind, label, attrs = {}) {
+      chips.push(h('span', {
+        'data-chip': kind, title: label, ...attrs,
+        style: { ...badge, ...truncate, background: subtle, flex: kind === 'children' ? 'none' : '0 1 auto' },
+      }, label));
+    }
+    if (multi || node.machineKey !== 'local') {
+      chip('terminal', node.machineKey === 'local' ? L('本机', 'Local') : '🔒 ' + node.machineKey.replace(/^rc~/, ''));
+    }
+    const branch = trees[0]?.meta.branch || trees[0]?.label || node.meta.branch;
+    if (branch) chip('branch', branch);
+    if (children) chip('children', '+' + children + L(' 子任务', ' subtasks'), { 'data-child-count': children });
+    if (artifacts.length === 1) chip('artifact', artifacts[0].meta.filename || artifacts[0].label);
+    else if (artifacts.length) chip('artifact', artifacts.length + L(' 产物', ' artifacts'));
+    if (node.kind === 'artifact' && node.meta.filename) chip('artifact', node.meta.filename);
+    const count = node.meta.commitCount || new Set(trees.map(n => n.meta.head).filter(sha => commits.has(sha))).size;
+    if (count > 0) chip('commits', count + (count === 1 ? ' commit' : ' commits'));
+    if (node.station) chip('release', node.station.tags.join(' · '), { 'data-station': node.station.tags.join(' ') });
+    if (node.kind === 'commit' && node.meta.sha) chip('sha', node.meta.sha.slice(0, 8));
+    return { status, chips };
+  };
+}
+
+function nodeCard(node, { status, chips }, { selectedNodeId, L, formatAge, onSelectNode }, flow = false) {
+  const selected = node.id === selectedNodeId;
+  const color = colors[status] || colors.done;
+  const position = flow ? {
+    position: 'absolute', left: px(node.cardX), top: px(node.cardY), width: px(node.cardW), height: px(node.cardH),
+    pointerEvents: 'auto',
+  } : { width: '100%', minHeight: '104px' };
+  const pill = node.kind === 'conversation' ? statusLabel(status, L) : ({
+    worktree: L('工作树', 'Worktree'), artifact: L('产物', 'Artifact'), commit: L('提交', 'Commit'), decision: L('决策', 'Decision'),
+  })[node.kind];
+  return activateButton({
+    className: 'ag-hub-node-card', 'data-node-id': node.id, 'data-status': status, 'data-kind': node.kind,
+    'data-selected': String(selected), 'aria-pressed': selected, 'data-trunk': String(!!node.isTrunk),
+    style: {
+      ...position, boxSizing: 'border-box', display: 'grid', gridTemplateRows: '17px 1fr auto',
+      gridTemplateColumns: 'minmax(0, 1fr)', gap: flow ? '3px' : '7px', padding: flow ? '6px 9px' : '11px',
+      textAlign: 'start', whiteSpace: 'normal', cursor: 'pointer', color: 'var(--agy-ink, CanvasText)',
+      border: selected || node.isTrunk ? '1px solid ' + accent : border, borderRadius: '10px',
+      background: 'var(--agy-panel, Canvas)', boxShadow: selected ? '0 0 0 1px ' + accent : '0 2px 4px rgb(0 0 0 / 5%)',
+      transition: 'opacity 120ms, box-shadow 120ms',
+    },
+  }, () => onSelectNode?.(node.id),
+  h('span', { style: row },
+    h('span', { className: 'ag-hub-node-status', style: {
+      ...row, ...badge, background: color + '20', fontWeight: 550,
+    } }, dot(status), pill),
+    h('time', { style: {
+      ...truncate, marginInlineStart: 'auto', fontSize: '11px', fontVariantNumeric: 'tabular-nums', color: 'var(--agy-caption)',
+    } }, age(node.ts, formatAge, L))),
+  h('span', { className: 'ag-hub-node-title', title: node.label, style: {
+    display: '-webkit-box', '-webkit-line-clamp': '2', '-webkit-box-orient': 'vertical', overflow: 'hidden',
+    overflowWrap: 'anywhere', fontSize: '13px', lineHeight: '17px', maxHeight: '34px', fontWeight: 550,
+  } }, node.label),
+  h('span', { className: 'ag-hub-node-chips', style: {
+    ...row, gap: '3px', flexWrap: flow ? 'nowrap' : 'wrap', color: 'var(--agy-secondary)',
+  } }, chips));
+}
+
+export function renderProjectKanbanBoard({ map, layout, selectedNodeId, L = localize, formatAge, onSelectNode }) {
+  const options = { selectedNodeId, L, formatAge, onSelectNode };
+  const describe = cardData(map, layout, L);
+  const columns = [
+    ['waiting', L('等你拍板', 'Your decision')], ['running', L('推进中', 'In progress')],
+    ['unread', L('有新汇报', 'New reports')], ['done', L('近期完成', 'Recently completed')],
+  ];
+  const groups = new Map(columns.map(([id]) => [id, []]));
+  const items = layout.lanes.flatMap(laneItems).filter(n => n.kind === 'conversation' && n.status !== 'offline');
+  for (const node of items.sort((a, b) => b.ts - a.ts)) {
+    const data = describe(node);
+    const key = data.status === 'active' ? 'running' : data.status;
+    const column = groups.get(key) || groups.get('done');
+    column.push(nodeCard(node, data, options));
+  }
+  return h('div', { className: 'ag-hub-kanban', style: {
+    display: 'grid', gridTemplateColumns: 'repeat(4, minmax(218px, 1fr))', gap: '12px', minHeight: '100%',
+  } }, columns.map(([id, title]) => {
+    const cards = groups.get(id);
+    return h('section', { className: 'ag-hub-kb-col', 'data-col': id, 'aria-label': title, style: {
+      display: 'flex', flexDirection: 'column', gap: '9px', padding: '9px', borderRadius: '12px',
+      background: 'rgb(128 128 128 / 5%)',
+    } },
+    h('h3', { style: { ...row, margin: '3px 3px 6px', fontSize: '13px', fontWeight: 600 } },
+      dot(id), title, h('span', { className: 'ag-hub-kb-count', style: {
+        ...badge, fontVariantNumeric: 'tabular-nums', background: subtle,
+      } }, cards.length)),
+    cards.length ? cards : h('span', { style: { textAlign: 'center', opacity: 0.4 } }, '—'));
   }));
-  const side = room < 0 ? -1 : 1;
-  const badge = tags.length ? tags.join(' · ') : childCount ? '+' + childCount : '';
-  let offset = 12;
-  if (badge) {
-    const width = Math.min(126, 16 + badge.length * 7);
-    const holder = svg('g', tags.length ? { 'data-station': tags.join(' ') } : { 'data-child-count': childCount });
-    pill(holder, x + side * (offset + width / 2), y, badge.length > 16 ? badge.slice(0, 15) + '…' : badge, width, color);
-    group.append(holder);
-    offset += width + 4;
-  }
-  const chars = Math.min(20, Math.floor((Math.abs(room) - offset - 10) / 12));
-  if (chars >= 3 && !tags.length && node.kind !== 'commit') {
-    group.append(svg('text', {
-      x: x + side * offset, y: y + 4, 'text-anchor': side > 0 ? 'start' : 'end',
-    }, node.label.length > chars ? node.label.slice(0, chars - 1) + '…' : node.label));
-  }
-  return group;
 }
 
-// Layout reserves space for circles. Give badges and short conversation labels
-// extra rows where necessary, keeping timestamps and edge endpoints aligned.
-function spaceLabels(layout) {
-  const positions = new Map();
-  let extra = 0;
-  const lanes = layout.lanes.map(lane => {
-    const y = lane.y + extra;
-    const rows = new Map();
-    for (const node of lane.nodes) {
-      if (!rows.has(node.y)) rows.set(node.y, []);
-      rows.get(node.y).push(node);
+function highlightPaths(canvas, cards, paths) {
+  let current;
+  function mark(el, highlight) {
+    delete el.dataset.highlight;
+    delete el.dataset.dim;
+    if (current) el.dataset[highlight ? 'highlight' : 'dim'] = 'true';
+    el.style.opacity = current && !highlight ? '0.25' : '';
+    if (el.dataset.edgeKind) el.style.strokeWidth = current && highlight ? '4' : '';
+    else el.style.outline = current && highlight ? '2px solid ' + accent : '';
+  }
+  function show(id) {
+    if (current === id) return;
+    current = id;
+    if (id) canvas.dataset.hoverActive = 'true';
+    else delete canvas.dataset.hoverActive;
+    const neighbors = new Set([id]);
+    for (const path of paths) {
+      const { from, to } = path.dataset;
+      const linked = from === id || to === id;
+      if (linked) neighbors.add(from === id ? to : from);
+      mark(path, linked);
     }
-    const nodes = [];
-    for (const [, row] of [...rows].sort(([a], [b]) => a - b)) {
-      const ends = [];
-      for (const node of row) {
-        const width = node.station ? 154 : node.kind === 'commit' ? 20 : node.childCount ? 144 : 104;
-        const left = node.x + width > layout.nowX + 32 ? node.x - width + 10 : node.x - 10;
-        let index = 0;
-        while (ends[index] > left) index++;
-        ends[index] = left + width;
-        const placed = { ...node, y: node.y + extra + index * 32, labelLeft: left < node.x - 10 };
-        positions.set(node.id, placed);
-        nodes.push(placed);
-      }
-      extra += (ends.length - 1) * 32;
-    }
-    return { ...lane, y, nodes, height: lane.height + lane.y + extra - y };
-  });
-  const edges = layout.edges.map(edge => {
-    const a = positions.get(edge.from), b = positions.get(edge.to);
-    if (!a || !b || (a.y === edge.fromPos.y && b.y === edge.toPos.y)) return edge;
-    const x = (a.x + b.x) / 2;
-    const bends = a.x === b.x || a.y === b.y ? [] : [{ x, y: a.y }, { x, y: b.y }];
-    return { ...edge, fromPos: a, toPos: b, bends };
-  });
-  return { ...layout, lanes, edges, height: layout.height + extra };
+    for (const [key, card] of cards) mark(card, neighbors.has(key));
+  }
+  for (const [id, card] of cards) {
+    const enter = () => show(id);
+    const leave = () => { if (current === id) show(null); };
+    for (const type of ['pointerenter', 'mouseenter', 'focus']) card.addEventListener(type, enter);
+    for (const type of ['pointerleave', 'mouseleave', 'blur']) card.addEventListener(type, leave);
+  }
 }
 
-export function renderProjectMapSvg({ layout, selectedNodeId, L = localize, onSelectNode, onExpandFold }) {
-  layout = spaceLabels(layout);
-  const { width, height, nowX, mode, zoom, laneBy } = layout;
+export function renderProjectMapSvg({ layout, map, selectedNodeId, L = localize, formatAge, onSelectNode, onExpandFold }) {
+  const { width, height, nowX, mode, zoom, laneBy, railWidth } = layout;
+  const attrs = { 'data-mode': mode, 'data-zoom': zoom, 'data-lane-by': laneBy };
+  const canvas = h('div', {
+    className: 'ag-hub-flow-canvas', ...attrs, role: 'group', 'aria-label': L('项目轨道图', 'Project flow'),
+    style: { position: 'relative', isolation: 'isolate', width: px(width), height: px(height) },
+  });
+  const rail = h('div', { className: 'ag-hub-flow-lanes', style: {
+    position: 'sticky', left: 0, width: px(railWidth), height: '100%', zIndex: 2,
+    background: 'var(--agy-canvas, Canvas)', borderRight: border,
+  } });
   const root = svg('svg', {
-    class: 'ag-hub-map', viewBox: '-20 0 ' + (width + 40) + ' ' + height,
-    width: width + 40, height, role: 'group', 'aria-label': L('项目脉络图', 'Project map'),
-    'data-mode': mode, 'data-zoom': zoom, 'data-lane-by': laneBy, fill: 'currentColor', 'font-size': 12,
+    class: 'ag-hub-map', ...attrs, viewBox: '0 0 ' + width + ' ' + height,
+    width, height, fill: 'currentColor', 'font-size': 12,
   });
-  const nodes = svg('g');
-  for (const lane of layout.lanes) {
-    const top = lane.y - 16;
+  root.style.position = 'absolute';
+  root.style.inset = '0';
+  const layer = h('div', { className: 'ag-hub-flow-nodes', style: {
+    position: 'absolute', inset: 0, pointerEvents: 'none',
+  } });
+  const describe = cardData(map, layout, L);
+  const cards = new Map(), paths = [];
+  for (const [index, lane] of layout.lanes.entries()) {
     const trunk = lane.nodes.some(node => node.isTrunk);
-    const band = svg('g', { 'data-lane-id': lane.id });
-    band.append(
-      svg('rect', { x: -16, y: top, width: width + 32, height: lane.height, rx: 8, opacity: 0.045 }),
-      svg('text', { x: -8, y: top - 6, 'font-weight': 600 }, laneLabel(lane, L) + (trunk ? ' · main' : '')),
-    );
-    root.append(band);
+    const title = laneLabel(lane, L) + (trunk ? ' · main' : '');
+    const label = h('div', { 'data-lane-id': lane.id, style: {
+      position: 'absolute', top: px(lane.top), height: px(lane.height), insetInline: 0, padding: '0 12px',
+      display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '8px', fontSize: '12px',
+      background: index % 2 ? 'transparent' : 'rgb(128 128 128 / 5%)',
+    } }, h('strong', { style: truncate, title }, title));
+    rail.append(label);
+    root.append(svg('rect', {
+      x: railWidth, y: lane.top, width: width - railWidth, height: lane.height,
+      fill: index % 2 ? 'currentColor' : accent, opacity: index % 2 ? 0.035 : 0.06,
+    }));
+    if (trunk) root.append(svg('line', {
+      'data-trunk': 'true', x1: railWidth, x2: nowX, y1: lane.y, y2: lane.y, stroke: accent, opacity: 0.4, 'stroke-width': 3,
+    }));
     const count = lane.overflow?.foldedCount ?? lane.foldedCount;
-    if (count) {
-      const label = '+' + count + L(' 更早', ' earlier');
-      const fold = interactive({ 'data-fold-lane': lane.id }, label, () => onExpandFold?.(lane.id));
-      pill(fold, 21, lane.y, label, 76, accent);
-      nodes.append(fold);
-    }
-    const tracks = new Map();
+    if (count) label.append(activateButton({
+      'data-fold-lane': lane.id, style: { ...badge, alignSelf: 'start', background: subtle, color: accent },
+    }, () => onExpandFold?.(lane.id), '+' + count + L(' 更早', ' earlier')));
     for (const node of lane.nodes) {
-      if (!tracks.has(node.y)) tracks.set(node.y, []);
-      tracks.get(node.y).push(node);
-    }
-    for (const track of tracks.values()) {
-      let right = 62;
-      track.forEach((node, i) => {
-        const next = track[i + 1];
-        const ahead = (next ? next.x - (next.labelLeft ? 144 : 0) : width + 16) - node.x;
-        const behind = node.x - right;
-        const room = node.labelLeft ? -behind : ahead;
-        const group = drawNode(node, node.id === selectedNodeId, L, onSelectNode, room);
-        nodes.append(group);
-        right = node.x + (room > 0 ? Math.min(room - 10, 260) : 10);
-      });
+      const card = nodeCard(node, describe(node), { selectedNodeId, L, formatAge, onSelectNode }, true);
+      cards.set(node.id, card);
+      layer.append(card);
     }
   }
   root.append(
-    svg('line', { x1: nowX, x2: nowX, y1: 20, y2: height - 8, stroke: 'currentColor', opacity: 0.38 }),
+    svg('line', { x1: nowX, x2: nowX, y1: 20, y2: height - 8, stroke: 'currentColor', 'stroke-dasharray': '4 5', opacity: 0.45 }),
     svg('text', { x: nowX, y: 16, 'text-anchor': 'middle' }, L('现在', 'Now')),
   );
   for (const edge of layout.edges) {
-    if (!isProjectMapEdge(edge)) continue;
-    const points = [edge.fromPos, ...(edge.bends || []), edge.toPos].map(p => p.x + ',' + p.y).join(' ');
-    const line = svg('polyline', {
-      points, 'data-edge-kind': edge.kind, fill: 'none', stroke: edgeColors[edge.kind] || accent,
-      'stroke-width': edge.isTrunk ? 4 : 2, 'stroke-linejoin': 'round', opacity: edge.isTrunk ? 1 : 0.7,
+    if (!isProjectMapEdge(edge) || !cards.has(edge.from) || !cards.has(edge.to)) continue;
+    const path = svg('path', {
+      d: edge.pathD, 'data-edge-kind': edge.kind, 'data-from': edge.from, 'data-to': edge.to,
+      fill: 'none', stroke: edgeColors[edge.kind] || accent, 'stroke-width': edge.isTrunk ? 4 : 2,
+      'stroke-linecap': 'round', opacity: edge.isTrunk ? 1 : 0.75,
     });
-    line.append(svg('title', {}, [edge.kind, edge.source, edge.evidenceId].join(' · ')));
-    root.append(line);
+    path.append(svg('title', {}, [edge.kind, edge.source, edge.evidenceId].join(' · ')));
+    root.append(path);
+    paths.push(path);
   }
-  root.append(nodes);
-  return root;
+  canvas.append(rail, root, layer);
+  highlightPaths(canvas, cards, paths);
+  return canvas;
 }
 
 export function renderProjectMapAccessibleList({ map, layout, selectedNodeId, L = localize, formatAge, onSelectNode }) {
-  const items = layout.zoom === 'week' ? clusterWorkstreams(map.nodes, map.edges) : map.nodes;
-  const byId = new Map(items.map(node => [node.id, node]));
+  const byId = map && new Map(map.nodes.map(n => [n.id, n]));
   return h('div', { className: 'ag-hub-map-list' }, layout.lanes.map(lane => {
-    const hidden = (lane.overflow?.hiddenIds || []).map(id => byId.get(id)).filter(Boolean);
     const title = laneLabel(lane, L);
     return h('section', { 'data-lane-id': lane.id }, h('h3', null, title),
-      h('ul', { 'aria-label': title }, [...hidden, ...lane.nodes].reverse().map(node => {
-        const age = node.ts && (formatAge?.(node.ts / 1000) || new Date(node.ts).toLocaleString());
+      h('ul', { 'aria-label': title }, laneItems(lane).reverse().map(node => {
+        const selected = node.id === selectedNodeId;
+        const { status, children } = workstreamSummary(node, byId);
         return h('li', null, h('button', {
-          type: 'button', 'data-node-id': node.id, 'data-status': node.status,
-          'aria-pressed': node.id === selectedNodeId, onClick: () => onSelectNode?.(node.id),
-        }, [node.label, statusLabel(node.status, L), ...(node.meta.tags || []),
-          node.childCount && '+' + node.childCount, age].filter(Boolean).join(' · ')));
+          type: 'button', 'data-node-id': node.id, 'data-status': status,
+          'data-selected': String(selected), 'aria-pressed': selected, onClick: () => onSelectNode?.(node.id),
+        }, [node.label, statusLabel(status, L), ...(node.meta.tags || []),
+          children && '+' + children, age(node.ts, formatAge, L)].filter(Boolean).join(' · ')));
       })));
   }));
 }

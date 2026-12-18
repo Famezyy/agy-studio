@@ -94,16 +94,18 @@ const press = (el, key) => el.dispatchEvent(new document.defaultView.KeyboardEve
 
 test('AC1 pure DOM, SVG namespaces, safe labels and keyboard activation', t => {
   setup(t);
-  for (const file of ['hub-map-render', 'hub-room']) {
+  for (const file of ['hub-map-layout', 'hub-map-render', 'hub-room']) {
     const source = readFileSync(new URL('../../desktop/modules/projects/' + file + '.mjs', import.meta.url), 'utf8');
     assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\s*\.\s*write|MutationObserver/);
+    assert.ok(source.trimEnd().split('\n').length < 600);
   }
   const map = buildReduxChronologicalMap({ chats: [{ id: 'x', title: '<img src=x>', status: 'landed' }] });
   assert.ok(isProjectMapV1(map));
   const layout = computeProjectMapLayout(map);
   const selected = [];
   document.body.append(renderProjectMapSvg({ layout, L, onSelectNode: id => selected.push(id) }));
-  assert.ok(find('svg circle'));
+  assert.ok(find('.ag-hub-flow-canvas svg.ag-hub-map'));
+  assert.equal(find('svg circle, svg [data-node-id]'), null);
   for (const el of all('svg, svg *')) assert.equal(el.namespaceURI, 'http://www.w3.org/2000/svg');
   assert.equal(find('img'), null);
   assert.match(getNode('x').textContent, /<img src=x>/);
@@ -114,13 +116,93 @@ test('AC1 pure DOM, SVG namespaces, safe labels and keyboard activation', t => {
   press(getNode('x'), ' ');
   assert.deepEqual(selected, ['conversation:x', 'conversation:x']);
   assert.equal(find('svg line').getAttribute('x1'), String(layout.nowX));
+  assert.ok(find('svg line[stroke-dasharray]'));
+});
+
+test('AC1 card geometry preserves centers, spacing, folds and deterministic edge anchors', () => {
+  const map = mergeDaemonMapOverlay(buildReduxChronologicalMap(repo), overlay());
+  const opts = { zoom: 'day', width: 500, nowMs: now };
+  const layout = computeProjectMapLayout(map, opts);
+  assert.deepEqual(computeProjectMapLayout({ ...map, nodes: [...map.nodes].reverse() }, opts), layout);
+  assert.equal(layout.railWidth, 168);
+  for (const lane of layout.lanes) {
+    assert.ok(lane.height >= 118);
+    for (const [i, node] of lane.nodes.entries()) {
+      assert.deepEqual([node.cardW, node.cardH], [220, 88]);
+      assert.deepEqual([node.x, node.y], [node.cardX + 110, node.cardY + 44]);
+      assert.ok(node.cardX >= layout.railWidth && node.cardX + node.cardW <= layout.width);
+      assert.ok(node.cardY >= lane.top && node.cardY + node.cardH <= lane.top + lane.height);
+      if (i) assert.ok(node.x - lane.nodes[i - 1].x >= 248);
+    }
+  }
+  assert.equal(layout.edges.length, 4);
+  for (const edge of layout.edges) {
+    const a = layout.nodes.find(n => n.id === edge.from), b = layout.nodes.find(n => n.id === edge.to);
+    assert.deepEqual(edge.fromPos, { x: a.x, y: a.y });
+    assert.deepEqual(edge.toPos, { x: b.x, y: b.y });
+    assert.ok(edge.pathD.startsWith(`M ${a.cardX + a.cardW} ${a.y} `));
+    assert.match(edge.pathD, / [CQ] /);
+    assert.ok(edge.pathD.endsWith(` ${b.cardX} ${b.y}`));
+  }
+  const dense = buildReduxChronologicalMap({ chats: Array.from({ length: 16 }, (_, i) => ({ id: 'c' + i, ts: now })) });
+  const [lane] = computeProjectMapLayout(dense, { ...opts, maxNodesPerLane: 100 }).lanes;
+  assert.equal(lane.nodes.length, 12);
+  assert.equal(lane.overflow.foldedCount, 4);
+  assert.ok(lane.nodes.every((n, i) => !i || n.x - lane.nodes[i - 1].x >= 248));
+});
+
+test('AC2 default board groups live workstreams, full titles and chips, and opens the evidence drawer', async t => {
+  const title = '训练实验与部署回归验证 · 保留完整的多行对话标题';
+  const project = { ...repo, chats: [
+    { ...repo.chats[0], title }, ...repo.chats.slice(1),
+    { id: 'report', unread: true, title: '实验报告', lastSec: 14, commitCount: 3 },
+    { id: 'merged', status: 'landed' }, { id: 'cached', offlineCache: true, unread: true },
+  ] };
+  const base = buildReduxChronologicalMap(project);
+  assert.equal(base.nodes.find(n => n.meta.cid === 'report').status, 'unread');
+  const view = setup(t, { callMapRead: overlay });
+  const root = view.render(project);
+  assert.equal(byText('看板').getAttribute('aria-pressed'), 'true');
+  assert.equal(byText('按终端'), undefined);
+  assert.equal(byText('周视图'), undefined);
+  assert.equal(find('svg.ag-hub-map'), null);
+  await settle();
+  const columns = all('.ag-hub-kanban .ag-hub-kb-col');
+  assert.deepEqual(columns.map(el => el.dataset.col), ['waiting', 'running', 'unread', 'done']);
+  assert.deepEqual(columns.map(el => el.querySelector('h3').textContent), ['等你拍板1', '推进中1', '有新汇报1', '近期完成2']);
+  assert.equal(all('.ag-hub-kb-col h3 .ag-hub-status-dot').length, 4);
+  assert.equal(all('.ag-hub-node-card').length, 5);
+  assert.equal(getNode('cached'), null);
+  assert.equal(getNode(worker.id), null);
+  assert.equal(getNode('a').closest('section').dataset.col, 'waiting');
+  assert.equal(getNode('a').querySelector('.ag-hub-node-title').textContent, title);
+  assert.equal(getNode('a').querySelector('.ag-hub-node-status').textContent, '等你批准');
+  assert.match(getNode('a').querySelector('.ag-hub-node-chips').textContent, /本机.*feature.*\+1 子任务.*task\.md.*1 commit/);
+  assert.match(getNode(remoteChat.id).textContent, /已完成.*🔒 home-5080/);
+  assert.match(getNode('merged').textContent, /已合入/);
+  assert.match(getNode('b').textContent, /运行中/);
+  assert.match(getNode('report').textContent, /新汇报.*age-14.*实验报告.*3 commits/);
+  assert.equal(getNode('report').closest('section').dataset.col, 'unread');
+  click(getNode('a'));
+  assert.equal(document.body.firstChild, root);
+  assert.equal(getNode('a').dataset.selected, 'true');
+  assert.equal(find('.ag-hub-kanban').closest('.ag-hub-room-body').querySelector('aside.ag-hub-drawer h3').textContent, title);
+  byText('轨道图').click();
+  assert.equal(getNode('a').dataset.selected, 'true');
+  assert.equal(find('.ag-hub-drawer h3').textContent, title);
 });
 
 test('AC2 remote and non-Git rooms have immediate chronological lanes without local writes', async t => {
   const reads = [];
   const view = setup(t, { callMapRead: args => { reads.push(args); return { ok: false }; } });
+  const pulses = new Set();
+  document.defaultView.HTMLElement.prototype.animate = function (frames, options) {
+    if (options.iterations === Infinity && frames.some(frame => frame.opacity < 1)) pulses.add(this);
+  };
   const remote = { logicalId: 'remote', name: 'Remote', readOnly: true, dirPath: '/remote', chats: [remoteChat] };
   const root = view.render(remote);
+  assert.equal(find('[data-col="waiting"]').lastChild.textContent, '—');
+  byText('轨道图').click();
   assert.equal(find('svg').dataset.mode, 'chronological');
   assert.ok(getNode(remoteChat.id));
   assert.match(root.textContent, /时间泳道.*现在/);
@@ -132,7 +214,8 @@ test('AC2 remote and non-Git rooms have immediate chronological lanes without lo
   view.render({ ...research, primaryLocalProject: local });
   assert.match(document.body.textContent, /LeVi 昇腾适配/);
   assert.equal(getNode('a').dataset.status, 'running');
-  assert.ok(getNode('a').querySelector('animate'));
+  assert.ok(pulses.has(getNode('a').querySelector('.ag-hub-status-dot')));
+  byText('轨道图').click();
   await settle();
   assert.equal(reads.length, 1);
   assert.equal(find('svg').dataset.mode, 'chronological');
@@ -152,6 +235,7 @@ test('AC3 one read per revision upgrades to Git graph, preserving live chats and
   const reads = [];
   const view = setup(t, { callMapRead: args => { reads.push(args); return result; } });
   view.render(repo);
+  byText('轨道图').click();
   assert.equal(find('svg').dataset.mode, 'chronological');
   view.render(repo);
   assert.equal(reads.length, 1);
@@ -160,12 +244,13 @@ test('AC3 one read per revision upgrades to Git graph, preserving live chats and
   assert.equal(reads[0].conversations[2].parentConversationId, 'a');
   await settle();
   assert.equal(find('svg').dataset.mode, 'git-graph');
-  assert.match(find('svg').textContent, /main/);
+  assert.match(find('.ag-hub-flow-lanes').textContent, /main/);
+  assert.ok(find('svg [data-trunk="true"]'));
   assert.equal(find('[data-station]').textContent, 'v2.1');
   assert.ok(getNode(remoteChat.id));
   assert.equal(getNode('b').dataset.status, 'running');
   assert.equal(getNode('a').dataset.status, 'waiting');
-  assert.equal(getNode('a').querySelector('[data-child-count]').textContent, '+1');
+  assert.equal(getNode('a').querySelector('[data-child-count]').textContent, '+1 子任务');
   byText('日视图').click();
   assert.deepEqual(all('[data-edge-kind] title').map(t => t.textContent).sort(), [
     'artifactRef · brain · conversation:a:artifact:a:task.md', 'boundTo · hook · conversation:a:worktree:/feature',
@@ -176,17 +261,75 @@ test('AC3 one read per revision upgrades to Git graph, preserving live chats and
   assert.equal(reads.length, 1);
 });
 
+test('AC3 flow positions cards over SVG and highlights only direct paths on hover and focus', async t => {
+  const view = setup(t, { callMapRead: overlay });
+  view.render(repo);
+  await settle();
+  byText('轨道图').click();
+  byText('日视图').click();
+  const canvas = find('.ag-hub-flow-canvas');
+  assert.equal(canvas.dataset.mode, 'git-graph');
+  assert.equal(canvas.dataset.laneBy, 'machine');
+  assert.equal(find('.ag-hub-flow-lanes').style.position, 'sticky');
+  assert.equal(find('.ag-hub-flow-lanes').style.width, '168px');
+  const cards = all('.ag-hub-flow-nodes .ag-hub-node-card');
+  assert.equal(cards.length, 8);
+  const parent = getNode('a'), child = getNode(worker.id);
+  assert.match(parent.querySelector('.ag-hub-node-chips').textContent, /feature.*\+1 子任务.*task\.md/);
+  for (const card of cards) {
+    assert.equal(card.style.position, 'absolute');
+    assert.equal(card.style.width, '220px');
+    assert.equal(card.style.height, '88px');
+    assert.ok(parseFloat(card.style.left) >= 168 && parseFloat(card.style.top) > 0);
+  }
+  const paths = all('svg.ag-hub-map path[data-edge-kind]');
+  assert.equal(paths.length, 4);
+  for (const path of paths) {
+    assert.equal(path.namespaceURI, 'http://www.w3.org/2000/svg');
+    assert.ok(path.dataset.from && path.dataset.to && path.querySelector('title'));
+    assert.match(path.getAttribute('d'), /^M .* [CQ] /);
+  }
+  const direct = find('path[data-edge-kind="parentOf"]');
+  assert.equal(direct.dataset.from, parent.dataset.nodeId);
+  assert.equal(direct.dataset.to, child.dataset.nodeId);
+  for (const [enter, leave] of [['pointerenter', 'pointerleave'], ['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
+    child.dispatchEvent(new document.defaultView.Event(enter));
+    assert.equal(canvas.dataset.hoverActive, 'true');
+    for (const el of [...cards, ...paths]) {
+      const linked = [parent, child, direct].includes(el);
+      assert.equal(el.dataset[linked ? 'highlight' : 'dim'], 'true');
+      assert.equal(el.dataset[linked ? 'dim' : 'highlight'], undefined);
+    }
+    child.dispatchEvent(new document.defaultView.Event(leave));
+    assert.equal(canvas.dataset.hoverActive, undefined);
+    assert.equal(canvas.querySelector('[data-highlight], [data-dim]'), null);
+  }
+  parent.focus();
+  assert.equal(all('path[data-highlight="true"]').length, 3);
+  assert.equal(all('.ag-hub-node-card[data-highlight="true"]').length, 4);
+  parent.blur();
+  assert.equal(canvas.querySelector('[data-highlight], [data-dim]'), null);
+  click(child);
+  assert.equal(find('.ag-hub-drawer h3').textContent, worker.title);
+  assert.equal(getNode(worker.id).dataset.selected, 'true');
+  byText('列表').click();
+  assert.equal(getNode(worker.id).getAttribute('aria-pressed'), 'true');
+  assert.equal(find('.ag-hub-drawer h3').textContent, worker.title);
+});
+
 test('AC3 stale reads cannot overwrite a newer revision, another room or a disposed view', async t => {
   const pending = [];
   let updates = 0;
   const view = setup(t, { callMapRead: () => new Promise(resolve => pending.push(resolve)) });
   const opts = { onRequestRerender: () => updates++ };
   view.render(repo, opts);
+  byText('轨道图').click();
   view.render({ ...repo, rev: 3 }, opts);
   pending[0](overlay());
   await settle();
   assert.equal(find('svg').dataset.mode, 'chronological');
   view.render(research, opts);
+  byText('轨道图').click();
   pending[1](overlay());
   await settle();
   assert.equal(find('svg').dataset.mode, 'chronological');
@@ -252,11 +395,13 @@ test('AC4 drawer stays in place with child blocker, linked artifact, HEAD, scope
   assert.deepEqual(started[1], [local]);
 });
 
-test('AC5 week/day, machine/branch, fold expansion and semantic list share selection', async t => {
+test('AC4/AC5 week/day, terminal/branch, fold expansion and semantic list share selection', async t => {
   const opened = [];
   const view = setup(t, { callMapRead: overlay, onOpenChat: cid => opened.push(cid) });
   view.render(repo);
   await settle();
+  byText('轨道图').click();
+  assert.equal(document.body.textContent.includes('按' + '机器'), false);
   byText('按分支').click();
   assert.equal(find('svg').dataset.laneBy, 'worktree');
   assert.ok(find('[data-lane-id="worktree:/feature"]'));
@@ -264,10 +409,12 @@ test('AC5 week/day, machine/branch, fold expansion and semantic list share selec
   assert.ok(getNode(worker.id));
   byText('周视图').click();
   assert.equal(getNode(worker.id), null);
-  byText('按机器').click();
+  byText('按终端').click();
   assert.equal(find('svg').dataset.laneBy, 'machine');
   view.render({ ...research, chats: Array.from({ length: 15 }, (_, i) => ({ id: 'item' + i, lastSec: i + 1 })) });
-  assert.equal(all('svg [data-node-id]').length, 12);
+  assert.equal(all('.ag-hub-kanban [data-node-id]').length, 15);
+  byText('轨道图').click();
+  assert.equal(all('.ag-hub-flow-nodes [data-node-id]').length, 12);
   assert.match(find('[data-fold-lane]').textContent, /\+3 更早/);
   press(find('[data-fold-lane]'), 'Enter');
   assert.equal(all('[data-node-id]').length, 15);
@@ -275,13 +422,20 @@ test('AC5 week/day, machine/branch, fold expansion and semantic list share selec
   assert.ok(find('.ag-hub-drawer'));
   byText('列表').click();
   assert.equal(find('svg'), null);
+  assert.ok(byText('按终端'));
+  assert.equal(byText('周视图'), undefined);
+  assert.equal(getNode('item0').getAttribute('aria-pressed'), 'true');
+  assert.equal(find('.ag-hub-drawer h3').textContent, 'item0');
   assert.equal(all('.ag-hub-map-list section ul li button').length, 15);
   assert.match(getNode('item2').textContent, /age-3/);
   getNode('item2').click();
+  assert.equal(find('.ag-hub-drawer h3').textContent, 'item2');
   byText('打开对话').click();
   assert.deepEqual(opened, ['item2']);
-  byText('脉络图').click();
+  byText('轨道图').click();
   assert.ok(find('svg'));
+  byText('看板').click();
+  assert.equal(getNode('item2').dataset.selected, 'true');
 });
 
 test('AC6 disabled makes zero calls, settings save explicitly and cache miss requires generation', async t => {
@@ -322,11 +476,15 @@ test('AC6 cached brief shows provenance and topic lanes without adding model edg
   assert.equal(calls[0].cacheOnly, true);
   assert.doesNotMatch(JSON.stringify(calls[0]), /远程实验|home-5080|private input|训练实验/);
   assert.match(find('.ag-hub-brief-bar').textContent, /已完成适配.*等待数据.*运行实验.*生成于 08:05 · 基于 7 条对话/);
+  byText('轨道图').click();
   byText('按主题').click();
   assert.equal(find('svg').dataset.laneBy, 'topic');
-  assert.match(find('svg').textContent, /性能实验/);
+  assert.match(find('.ag-hub-flow-lanes').textContent, /性能实验/);
   assert.ok(getNode(remoteChat.id));
   assert.equal(all('[data-edge-kind]').length, 0);
+  byText('列表').click();
+  assert.equal(byText('按主题').getAttribute('aria-pressed'), 'true');
+  assert.match(find('.ag-hub-map-list').textContent, /性能实验/);
   byText('刷新').click();
   await settle();
   assert.equal(calls[1].force, true);
@@ -350,6 +508,7 @@ test('AC6 stale cache dims, local refresh fails closed without cloud fallback or
   assert.deepEqual(calls.map(c => [c.provider, c.cacheOnly]), [['openai-compatible', true], ['openai-compatible', false]]);
   assert.match(find('[role=alert]').textContent, /本地模型不可达，已停留在确定性视图/);
   assert.ok(getNode('a'));
+  byText('轨道图').click();
   assert.equal(byText('按主题'), undefined);
   byText('生成简报').click();
   view.render(research, { synthesisConfig: { provider: 'disabled' } });

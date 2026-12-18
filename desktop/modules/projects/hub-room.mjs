@@ -1,7 +1,7 @@
 import { h } from '../../core/dom.mjs';
 import { computeProjectMapLayout } from './hub-map-layout.mjs';
 import {
-  buildReduxChronologicalMap, mergeDaemonMapOverlay, renderProjectMapAccessibleList, renderProjectMapSvg,
+  buildReduxChronologicalMap, mergeDaemonMapOverlay, renderProjectKanbanBoard, renderProjectMapAccessibleList, renderProjectMapSvg,
 } from './hub-map-render.mjs';
 
 const button = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, ...attrs }, label);
@@ -200,7 +200,8 @@ function details(room, layout, L, close, select, onOpenChat, onStartNewChat) {
   }
   const agents = [...(children.get(selected) || [])];
   for (const child of agents) agents.push(...(children.get(child.id) || []));
-  const members = layout.nodes.find(item => item.id === selected)?.meta.memberIds;
+  const members = layout.lanes.flatMap(lane => [...(lane.overflow?.hiddenNodes || []), ...lane.nodes])
+    .find(item => item.id === selected)?.meta.memberIds;
   if (members) {
     const descendants = new Set(agents.map(child => child.id));
     const peers = members.filter(id => id !== selected && !descendants.has(id));
@@ -237,16 +238,6 @@ export function createProjectRoomView({
     }
     const displayMap = room.laneBy === 'topic' ? applyTopics(map, tracks) : map;
     const layout = computeProjectMapLayout(displayMap, { zoom: room.zoom, laneBy: room.laneBy });
-    // Count subagents separately from independent chats sharing a checkout.
-    const childIds = new Set(map.edges.filter(e => e.kind === 'parentOf').map(e => e.to));
-    for (const node of layout.nodes) {
-      const ids = node.meta.memberIds;
-      if (!ids) continue;
-      node.childCount = ids.filter(id => childIds.has(id)).length;
-      const statuses = ids.map(id => room.byId.get(id).status);
-      if (statuses.includes('waiting')) node.status = 'waiting';
-      else if (statuses.includes('running')) node.status = 'running';
-    }
     const machines = new Map();
     if (local) machines.set('local', L('本机', 'Local'));
     for (const machine of project.machines || []) {
@@ -266,8 +257,18 @@ export function createProjectRoomView({
         draw(room);
         root.querySelector('[data-control="' + value + '"]')?.focus({ preventScroll: true });
       }, {
-        'data-control': value, 'aria-pressed': room[key] === value,
+        'data-control': value, 'aria-pressed': room[key] === value, style: {
+          margin: 0, padding: '5px 10px', borderRadius: '7px',
+          background: room[key] === value ? 'var(--agy-panel, Canvas)' : 'transparent',
+          color: room[key] === value ? 'var(--agy-ink)' : 'var(--agy-secondary)',
+          boxShadow: room[key] === value ? '0 1px 3px rgb(0 0 0 / 12%)' : 'none',
+        },
       });
+    }
+    function segment(label, ...controls) {
+      return h('div', { role: 'group', 'aria-label': label, style: {
+        ...rowStyle, gap: '2px', padding: '3px', borderRadius: '9px', background: 'rgb(128 128 128 / 10%)',
+      } }, controls);
     }
     const header = h('header', { className: 'ag-hub-room-header' },
       h('div', { style: rowStyle }, button(L('← 项目总览', '← Projects'), () => onBack?.()),
@@ -275,11 +276,14 @@ export function createProjectRoomView({
         [...machines].map(([key, name]) => h('span', { className: 'ag-hub-machine' }, '● ', name, key === 'local' ? '' : ' 🔒')),
         local && button(L('+ 新建对话', '+ New chat'), () => onStartNewChat?.(local))),
       h('div', { style: rowStyle },
-        control('zoom', 'week', L('周视图', 'Week')), control('zoom', 'day', L('日视图', 'Day')),
-        control('laneBy', 'machine', L('按机器', 'Machine')),
-        map.coverage.hasWorktrees && control('laneBy', 'worktree', L('按分支', 'Branch')),
-        !!tracks?.length && control('laneBy', 'topic', L('按主题', 'Topic')),
-        control('renderer', 'map', L('脉络图', 'Map')), control('renderer', 'list', L('列表', 'List'))));
+        segment(L('视图', 'View'), control('renderer', 'kanban', L('看板', 'Board')),
+          control('renderer', 'map', L('轨道图', 'Flow')), control('renderer', 'list', L('列表', 'List'))),
+        room.renderer !== 'kanban' && segment(L('分组', 'Group by'),
+          control('laneBy', 'machine', L('按终端', 'By terminal')),
+          map.coverage.hasWorktrees && control('laneBy', 'worktree', L('按分支', 'By branch')),
+          !!tracks?.length && control('laneBy', 'topic', L('按主题', 'By topic'))),
+        room.renderer === 'map' && segment(L('缩放', 'Zoom'),
+          control('zoom', 'week', L('周视图', 'Week')), control('zoom', 'day', L('日视图', 'Day')))));
     const strip = renderDecisionStrip?.({ decisions: projectDecisions(room), L, onAction: onDecisionAction });
     const brief = briefBar(room, L, () => synthesize(room, false), async (prefs, key) => {
       const saved = await onSaveSynthesisPrefs?.(prefs);
@@ -297,11 +301,13 @@ export function createProjectRoomView({
       root.querySelector('.ag-hub-drawer button')?.focus({ preventScroll: true });
     }
     const options = { map: displayMap, layout, selectedNodeId: room.selected, L, formatAge, onSelectNode: select };
-    const canvas = h('div', { className: 'ag-hub-canvas ag-hub-map-wrap' },
-      h('div', { className: 'ag-hub-mode' }, layout.mode === 'git-graph' ? L('Git 分支图', 'Git graph') : L('时间泳道', 'Chronological swimlanes')));
-    if (!map.nodes.length) canvas.append(h('p', null, L('暂无对话', 'No conversations yet')));
+    const canvas = h('div', { className: 'ag-hub-canvas ag-hub-map-wrap', 'data-view': room.renderer, 'data-mode': layout.mode });
+    if (room.renderer === 'kanban') canvas.append(renderProjectKanbanBoard(options));
+    else if (!map.nodes.length) canvas.append(h('p', null, L('暂无对话', 'No conversations yet')));
     else if (room.renderer === 'list') canvas.append(renderProjectMapAccessibleList(options));
     else {
+      canvas.append(h('div', { className: 'ag-hub-mode' },
+        layout.mode === 'git-graph' ? L('Git 分支图', 'Git graph') : L('时间泳道', 'Chronological swimlanes')));
       canvas.append(renderProjectMapSvg({ ...options, onExpandFold(id) {
         room.expanded = room.expanded === id ? null : id;
         draw(room);
@@ -320,10 +326,20 @@ export function createProjectRoomView({
       (origin || root.querySelector('[data-control][aria-pressed="true"]'))?.focus({ preventScroll: true });
     }, select, onOpenChat, onStartNewChat));
     const previous = root.querySelector('.ag-hub-canvas');
+    const sameView = previous?.dataset.view === room.renderer;
+    const left = sameView ? previous.scrollLeft : 0;
+    const top = sameView ? previous.scrollTop : 0;
+    const opening = !root.querySelector('.ag-hub-drawer') && body.querySelector('.ag-hub-drawer');
     root.replaceChildren(header, ...(strip ? [strip] : []), brief, body);
-    if (previous) {
-      canvas.scrollLeft = previous.scrollLeft;
-      canvas.scrollTop = previous.scrollTop;
+    if (opening && document.documentElement.dataset.agyMotion !== 'off' &&
+        !document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      opening.animate?.([{ transform: 'translateX(16px)', opacity: 0 }, { transform: 'translateX(0)', opacity: 1 }],
+        { duration: 160, easing: 'ease-out' });
+    }
+    canvas.scrollLeft = left;
+    canvas.scrollTop = top;
+    if (room.selected && (opening || !sameView)) {
+      canvas.querySelector('[data-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
   }
 
@@ -387,7 +403,7 @@ export function createProjectRoomView({
       current = {
         id, entry, dirPath, root: previous?.root || h('section', { className: 'ag-hub-room' }),
         zoom: previous?.zoom || 'week', laneBy: previous?.laneBy || 'machine',
-        renderer: previous?.renderer || 'map', selected: previous?.selected,
+        renderer: previous?.renderer || 'kanban', selected: previous?.selected,
       };
     }
     const config = synthesisConfig?.provider ? synthesisConfig : { provider: 'disabled' };
