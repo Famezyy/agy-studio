@@ -596,7 +596,7 @@ test('t0-guards defaults to catastrophic-only local protection and supports off 
     'rm -rf .git',
     'cd ~; echo $(rm -rf .ssh); cd /tmp',
     'curl -s http://localhost:9000/ConversationService/DeleteConversation',
-    `rm -rf ${path.join(path.dirname(tmpState), 'conversations', 'abc.db')}`,
+    `rm -rf "${path.join(path.dirname(tmpState), 'conversations', 'abc.db')}"`,
   ]) {
     const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, defaultOpts);
     assert.equal(hit?.decision, 'force_ask', `Default catastrophic mode must force_ask '${cmd}', got ${JSON.stringify(hit)}`);

@@ -331,41 +331,30 @@ export function getDesktopScenarios(baseUrl) {
           mkAssert('retired handoff lineage bar absent in narrow split pane', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
         ]);
       }),
-    scenario('projects-grid-light-normal', 'Projects Full-Page Queue & Machines View (1440x900 Light · Normal)', 1440, 900, 'light', 'projects grid light',
+    scenario('projects-grid-light-normal', 'Projects Full-Page Cockpit View (1440x900 Light · Normal)', 1440, 900, 'light', 'projects grid light',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"] .ag-proj-row', { view: 'projects' });
+        await open('#ag-claude-projects-view[data-open="true"] .ag-hub-card', { view: 'projects' });
         await sleep(220);
-        const queueInfo = await page.evalFn(() => {
+        const info = await page.evalFn(() => {
           const view = document.getElementById('ag-claude-projects-view');
           return {
             isOpen: view?.getAttribute('data-open') === 'true',
-            initialView: view?.getAttribute('data-ag-proj-view') || '',
-            queueRows: view ? view.querySelectorAll('.ag-proj-row').length : 0,
-            hasSearch: Boolean(view?.querySelector('#ag-proj-search-input, input[type="search"]')),
-            filterBtns: view ? view.querySelectorAll('[data-filter]').length : 0,
-          };
-        });
-        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
-        await sleep(180);
-        const machinesInfo = await page.evalFn(() => {
-          const view = document.getElementById('ag-claude-projects-view');
-          return {
             activeView: view?.getAttribute('data-ag-proj-view') || '',
-            machineSections: view ? view.querySelectorAll('.ag-proj-machine').length : 0,
-            projectSections: view ? view.querySelectorAll('section[data-ag-proj-id]').length : 0,
+            hasSearch: Boolean(view?.querySelector('#ag-proj-search-input')),
+            hasSort: Boolean(view?.querySelector('#ag-proj-sort')),
+            terminalSections: view ? view.querySelectorAll('section.ag-hub-terminal-section').length : 0,
+            projectCards: view ? view.querySelectorAll('article.ag-hub-card[data-ag-proj-id]').length : 0,
+            menuToggles: view ? view.querySelectorAll('.ag-hub-menu-toggle').length : 0,
           };
         });
-        const info = { ...queueInfo, ...machinesInfo };
         await capture('projects-grid-light-normal', '#ag-claude-projects-view');
         return finish(info, [
-          mkAssert('projects view opened with search input and queue rows', info.isOpen && info.hasSearch && info.initialView === 'queue' && info.queueRows >= 4, { selector: '#ag-claude-projects-view', detail: info }),
-          mkAssert('machines tab renders 4+ project sections', info.activeView === 'machines' && info.machineSections >= 1 && info.projectSections >= 4, { selector: 'section[data-ag-proj-id]', detail: info }),
+          mkAssert('projects cockpit opened with search, sort, terminal section and 4+ cards', info.isOpen && info.activeView === 'hub' && info.hasSearch && info.hasSort && info.terminalSections >= 1 && info.projectCards >= 4 && info.menuToggles >= 4, { selector: '#ag-claude-projects-view', detail: info }),
         ]);
       }),
-    scenario('projects-grid-win32-dark-stress', 'Projects Machines View Win32 --ag-proj-top Clearance & 15 Long Projects (Dark · Stress)', 1280, 800, 'dark', 'projects grid win32 stress',
+    scenario('projects-grid-win32-dark-stress', 'Projects Cockpit Win32 --ag-proj-top Clearance & 15 Long Projects (Dark · Stress)', 1280, 800, 'dark', 'projects grid win32 stress',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"] button[data-view="machines"]', { platform: 'win32', profile: 'stress', view: 'projects' });
-        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
+        await open('#ag-claude-projects-view[data-open="true"] .ag-hub-card', { platform: 'win32', profile: 'stress', view: 'projects' });
         await sleep(220);
         const info = await page.evalFn(() => {
           const view = document.getElementById('ag-claude-projects-view');
@@ -373,54 +362,60 @@ export function getDesktopScenarios(baseUrl) {
           return {
             isOpen: view?.getAttribute('data-open') === 'true', topPx: vr ? Math.round(vr.top) : 0,
             activeView: view?.getAttribute('data-ag-proj-view') || '',
-            projectSections: view ? view.querySelectorAll('section[data-ag-proj-id]').length : 0,
-            chatRows: view ? view.querySelectorAll('.ag-proj-row').length : 0,
+            terminalSections: view ? view.querySelectorAll('section.ag-hub-terminal-section').length : 0,
+            projectCards: view ? view.querySelectorAll('article.ag-hub-card[data-ag-proj-id]').length : 0,
           };
         });
         await capture('projects-grid-win32-dark-stress', { scopeSelector: '#ag-claude-projects-view', checkWin32LiteAnimations: true });
         return finish(info, [
           mkAssert('win32 projects view clears 30px topbar', info.isOpen && info.topPx >= 28, { selector: '#ag-claude-projects-view', detail: info }),
-          mkAssert('15 stress project sections rendered in machines view', info.activeView === 'machines' && info.projectSections >= 15, { selector: 'section[data-ag-proj-id]', detail: info }),
+          mkAssert('15 stress project cards rendered in cockpit', info.activeView === 'hub' && info.terminalSections >= 1 && info.projectCards >= 15, { selector: 'article.ag-hub-card[data-ag-proj-id]', detail: info }),
         ]);
       }),
-    scenario('projects-detail-composer', 'Projects Machines Tree Actions & New-Chat Launch into Main Composer (Light · Normal)', 1440, 900, 'light', 'projects detail',
+    scenario('projects-detail-composer', 'Projects Room Drill-Down & New-Chat Launch into Main Composer (Light · Normal)', 1440, 900, 'light', 'projects detail',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"] button[data-view="machines"]', { view: 'projects' });
-        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
+        await open('#ag-claude-projects-view[data-open="true"] .ag-hub-card', { view: 'projects' });
+        await clickFor(page, '#ag-claude-projects-view article.ag-hub-card[data-ag-proj-id]', '#ag-claude-projects-view .ag-hub-room .ag-pd-chat-row', 5000, false);
         await sleep(200);
-        const treeInfo = await page.evalFn(() => ({
-          hasProjSection: Boolean(document.querySelector('#ag-claude-projects-view section[data-ag-proj-id]')),
-          hasToggle: Boolean(document.querySelector('#ag-claude-projects-view section[data-ag-proj-id] .ag-proj-toggle')),
-          hasNewChatBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-proj-new-chat]')),
-          hasMenuBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-proj-menu]')),
-          chatRows: document.querySelectorAll('#ag-claude-projects-view section[data-ag-proj-id] .ag-proj-row').length,
+        const roomInfo = await page.evalFn(() => ({
+          hasRoom: Boolean(document.querySelector('#ag-claude-projects-view .ag-hub-room')),
+          hasBackBtn: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-back')),
+          hasInlineComposer: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-composer-input')),
+          hasEnvCard: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-env-card')),
+          hasRulesCard: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-rules-card')),
+          chatRows: document.querySelectorAll('#ag-claude-projects-view .ag-hub-room .ag-pd-chat-row').length,
         }));
         await capture('projects-detail-composer', '#ag-claude-projects-view');
-        await clickAndSettle(page, '#ag-claude-projects-view [data-ag-proj-new-chat]', 200);
+        await clickFor(page, '#ag-claude-projects-view .ag-pd-back', '#ag-claude-projects-view article.ag-hub-card[data-ag-proj-id]', 5000, false);
+        await clickFor(page, '#ag-claude-projects-view .ag-hub-menu-toggle', '#ag-claude-projects-view .ag-hub-menu:not([hidden]) button[data-action="new-chat"]', 5000, false);
+        await clickAndSettle(page, '#ag-claude-projects-view .ag-hub-menu:not([hidden]) button[data-action="new-chat"]', 220);
         const afterClick = await page.evalFn(() => ({
           projectsClosed: !document.querySelector('#ag-claude-projects-view[data-open="true"]'),
           hasComposer: Boolean(document.getElementById('antigravity.agentSidePanelInputBox')),
           hasEditor: Boolean(document.querySelector('#antigravity\\.agentSidePanelInputBox [data-lexical-editor="true"]')),
         }));
-        const info = { ...treeInfo, ...afterClick };
+        const info = { ...roomInfo, ...afterClick };
         return finish(info, [
-          mkAssert('machines tree renders project disclosure, new-chat, menu triggers and chat rows', info.hasProjSection && info.hasToggle && info.hasNewChatBtn && info.hasMenuBtn && info.chatRows >= 1, { selector: 'section[data-ag-proj-id]', detail: info }),
+          mkAssert('project room renders inline composer, env card, rules card and chat rows', info.hasRoom && info.hasBackBtn && info.hasInlineComposer && info.hasEnvCard && info.hasRulesCard && info.chatRows >= 1, { selector: '.ag-hub-room', detail: info }),
           mkAssert('clicking project new-chat closes overlay and exposes main composer', info.projectsClosed && info.hasComposer && info.hasEditor, { selector: '#antigravity\\.agentSidePanelInputBox', detail: info }),
         ]);
       }),
-    scenario('projects-empty-cold', 'Projects Grid Cold-Start Empty State (1280x800 Light)', 1280, 800, 'light', 'projects empty cold-start',
+    scenario('projects-empty-cold', 'Projects Cockpit Cold-Start Empty State (1280x800 Light)', 1280, 800, 'light', 'projects empty cold-start',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"]', { profile: 'empty', view: 'projects' });
+        await open('#ag-claude-projects-view[data-open="true"] .ag-hub-portfolio', { profile: 'empty', view: 'projects' });
         await sleep(200);
         const info = await page.evalFn(() => ({
           isOpen: document.getElementById('ag-claude-projects-view')?.getAttribute('data-open') === 'true',
-          rowCount: document.querySelectorAll('#ag-claude-projects-view .ag-proj-row').length,
-          hasEmptyMsg: Boolean(document.querySelector('#ag-claude-projects-view .ag-proj-empty')),
+          activeView: document.getElementById('ag-claude-projects-view')?.getAttribute('data-ag-proj-view') || '',
+          hasPortfolio: Boolean(document.querySelector('#ag-claude-projects-view .ag-hub-portfolio')),
+          cardCount: document.querySelectorAll('#ag-claude-projects-view article.ag-hub-card').length,
+          chatRowCount: document.querySelectorAll('#ag-claude-projects-view .ag-pd-chat-row, #ag-claude-projects-view .ag-proj-row').length,
+          hasNewProjBtn: Boolean(document.querySelector('#ag-claude-projects-view button[data-ag-proj-new]')),
         }));
         await capture('projects-empty-cold', '#ag-claude-projects-view');
         return finish(info, [
-          mkAssert('empty projects view opens cleanly', info.isOpen, { selector: '#ag-claude-projects-view' }),
-          mkAssert('zero project rows with empty state message in empty profile', info.rowCount === 0 && info.hasEmptyMsg, { selector: '.ag-proj-empty', detail: info }),
+          mkAssert('empty projects cockpit opens cleanly with new project trigger', info.isOpen && info.activeView === 'hub' && info.hasPortfolio && info.hasNewProjBtn, { selector: '#ag-claude-projects-view', detail: info }),
+          mkAssert('zero project cards or chat rows in empty profile', info.cardCount === 0 && info.chatRowCount === 0, { selector: '.ag-hub-portfolio', detail: info }),
         ]);
       }),
     scenario('inline-undo-edit', 'Inline Undo & Edit Bubble, File Revert Chips & ESC Cancel (Light · Normal)', 1280, 800, 'light', 'inline-undo editor chat',

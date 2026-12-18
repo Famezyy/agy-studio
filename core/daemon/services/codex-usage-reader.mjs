@@ -47,21 +47,25 @@ function originKey(config) {
 
 function createOriginResolver() {
   const cache = new Map();
-  return dir => {
+  return (dir, cacheKey = normalizeDir(dir)) => {
     try {
-      const marker = path.join(dir, '.git');
+      const rawDir = text(dir);
+      if (!rawDir || !cacheKey) return '';
+      const fsDir = path.resolve(rawDir);
+      const marker = path.join(fsDir, '.git');
       const stat = fs.lstatSync(marker);
-      const common = stat.isDirectory() ? marker : findGitRootsNoSpawn(dir, { maxDepth: 1 })?.commonDir;
+      const common = stat.isDirectory() ? marker : findGitRootsNoSpawn(fsDir, { maxDepth: 1 })?.commonDir;
       if (!common) return '';
       const file = path.join(common, 'config');
       const stamp = fs.lstatSync(file);
       if (!stamp.isFile()) return '';
-      const cached = cache.get(dir);
-      if (cached?.file === file && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
+      const fileKey = normalizeDir(file);
+      const cached = cache.get(cacheKey);
+      if (cached?.fileKey === fileKey && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
         return cached.url;
       }
       const url = originKey(fs.readFileSync(file, 'utf8'));
-      cache.set(dir, { file, mtimeMs: stamp.mtimeMs, size: stamp.size, url });
+      cache.set(cacheKey, { fileKey, mtimeMs: stamp.mtimeMs, size: stamp.size, url });
       return url;
     } catch {
       return '';
@@ -174,7 +178,7 @@ function* sessionFiles(dir) {
 }
 
 export function createCodexUsageHistory({ directories = defaultDirectories(), gitRemoteResolver } = {}) {
-  const resolveOrigin = gitRemoteResolver ? dir => remoteKey(gitRemoteResolver(dir)) : createOriginResolver();
+  const resolveOrigin = gitRemoteResolver ? (_dir, key) => remoteKey(gitRemoteResolver(key)) : createOriginResolver();
   let files = new Map();
   let sessions = [];
   let globalTotalTokens = 0;
@@ -225,7 +229,7 @@ export function createCodexUsageHistory({ directories = defaultDirectories(), gi
   function matching(dir, roots) {
     const projectDir = normalizeDir(dir);
     if (!projectDir || !sessions.length) return [];
-    const remote = resolveOrigin(projectDir);
+    const remote = resolveOrigin(dir, projectDir);
     return sessions.filter(session => matchesProjectDir(session, projectDir, remote, roots));
   }
 
