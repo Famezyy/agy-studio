@@ -12,6 +12,7 @@ import { createCodexCdpClient } from '../../remote/gateway/codex-cdp-client.mjs'
 import { normalizeThreadItem } from '../../remote/gateway/codex-normalizer.mjs';
 import { seedCodexHomeSqlite, pollUntil, createTargetVm } from '../helpers/codex-gateway-fixtures.mjs';
 import { PassThrough } from 'node:stream';
+import { runCodexSessionCliAction } from '../../core/shared/codex-process.mjs';
 import { ALLOWED_APP_SERVER_NOTIFICATIONS, parseUnifiedDiffPaths, normalizeAppServerTokenUsage, sanitizeAppServerNotification, createCodexAppWorker, createCodexAppPool } from '../../core/shared/codex-app-client.mjs';
 import { TestSocket } from '../helpers/dom.mjs';
 import { makeTempDir } from '../helpers/tmp.mjs';
@@ -149,6 +150,78 @@ test('createCodexAppWorker runs handshake, extracts last agentMessage outputSche
   equal(cmdCompletedCount, 1); check(activeHandle); const approvalReply = fakeChild.sentMessages.find((m) => m.id === 9001);
   deepEqual(approvalReply?.result, { decision: 'decline' }); const serialized = JSON.stringify(observedEvents); equal(serialized.includes('TOP_SECRET_COT_TOKEN'), false);
   await worker.close();
+});
+
+test('Archived -32600 resume unarchives and retries the same thread before one turn/start', async t => {
+  const threadId = 'thr-resume';
+  let archived = true;
+  const child = createFakeAppServerProcess({ onRequest({ id, method }, proc) {
+    if (method === 'thread/resume' && archived) {
+      proc.pushWire({ id, error: { code: -32600, message: 'session thr-resume is archived. Run `codex unarchive thr-resume` first.' } });
+    } else if (method === 'thread/unarchive' || method === 'thread/resume') {
+      archived = false;
+      proc.pushWire({ id, result: { thread: { id: threadId } } });
+    } else if (method === 'turn/start') {
+      const turn = { id: 'turn-1', status: 'completed' };
+      proc.pushWire({ id, result: { turn } });
+      proc.pushWire({ method: 'turn/completed', params: { threadId, turn } });
+    }
+  } });
+  const worker = await createCodexAppWorker({ spawnFn: () => child, platform: 'darwin', killFn: () => {}, killGraceMs: 1 });
+  t.after(() => worker.close());
+  const pending = worker.runTurn({ resumeThreadId: threadId, prompt: 'Continue' });
+  deepEqual(await worker.archiveThread(threadId), { ok: false });
+  equal((await pending).ok, true);
+  deepEqual(child.sentMessages.slice(2).map(m => [m.method, m.params.threadId]), [
+    ['thread/resume', threadId], ['thread/unarchive', threadId], ['thread/resume', threadId], ['turn/start', threadId],
+  ]);
+});
+
+test('archiveThread tolerates unsupported RPC and timeout and keeps the worker usable', async () => {
+  const child = createFakeAppServerProcess({ onRequest({ id, method, params }, proc) {
+    if (method !== 'thread/archive') return;
+    if (params.threadId === 'unsupported') proc.pushWire({ id, error: { code: -32601, message: 'Method not found' } });
+    if (params.threadId === 'supported') proc.pushWire({ id, result: {} });
+  } });
+  const worker = await createCodexAppWorker({ spawnFn: () => child, platform: 'darwin', killFn: () => {}, killGraceMs: 1 });
+  deepEqual(await worker.archiveThread(''), { ok: false });
+  const unsupported = await worker.archiveThread('unsupported');
+  equal(unsupported.ok, false);
+  equal(unsupported.error.message, 'Method not found');
+  equal((await worker.archiveThread('slow', { timeoutMs: 5 })).error.timedOut, true);
+  equal(worker.isHealthy(), true);
+  deepEqual(await worker.archiveThread('supported'), { ok: true });
+  await worker.close();
+  deepEqual(await worker.archiveThread('closed'), { ok: false });
+  deepEqual(child.sentMessages.slice(2).map(m => m.params.threadId), ['unsupported', 'slow', 'supported']);
+});
+
+test('runCodexSessionCliAction validates IDs, resolves Windows cmd shims and absorbs CLI errors', async () => {
+  const calls = [];
+  const execFileFn = (bin, args, opts, cb) => { calls.push({ bin, args, opts }); cb(null); };
+  const opts = { platform: 'darwin', env: { CODEX_BIN: '/opt/codex' }, codexHome: '/home/test', execFileFn };
+  deepEqual(await runCodexSessionCliAction('archive', 'thr:1', opts), { ok: true });
+  deepEqual(calls[0], {
+    bin: '/opt/codex', args: ['archive', 'thr:1'],
+    opts: { env: { ...opts.env, CODEX_HOME: '/home/test' }, timeout: 5000, windowsHide: true },
+  });
+  deepEqual(await runCodexSessionCliAction('unarchive', 'thr-2', {
+    platform: 'win32', env: { PATH: 'C:\\My Tools' }, timeoutMs: 123, execFileFn,
+    fsMod: { existsSync: file => file === 'C:\\My Tools\\codex.cmd' },
+  }), { ok: true });
+  equal(calls[1].bin, 'cmd.exe');
+  deepEqual(calls[1].args, ['/d', '/s', '/c', '""C:\\My Tools\\codex.cmd" unarchive thr-2"']);
+  equal(calls[1].opts.windowsVerbatimArguments, true);
+  equal(calls[1].opts.timeout, 123);
+  for (const id of ['', null, '-help', 'id&cmd', 'a'.repeat(129)]) {
+    equal((await runCodexSessionCliAction('archive', id, opts)).ok, false);
+  }
+  equal((await runCodexSessionCliAction('exec', 'thr-1', opts)).ok, false);
+  equal(calls.length, 2);
+  const error = new Error('command failed');
+  for (const fail of [(_bin, _args, _opts, cb) => cb(error), () => { throw error; }]) {
+    deepEqual(await runCodexSessionCliAction('archive', 'thr-1', { ...opts, execFileFn: fail }), { ok: false, error });
+  }
 });
 
 test('createCodexAppWorker marks initialize incompatibility as preSubmission=true and never marks post-turn/start failure as preSubmission', async () => {

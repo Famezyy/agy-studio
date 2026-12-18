@@ -16,7 +16,7 @@ import {
   resolveCodexMcpIpcPaths, verifyCodexIpcToken,
 } from '../../shared/codex-ipc.mjs';
 import { inspectWorktreeLease } from '../../shared/codex-lease.mjs';
-import { resolveCodexSpawnSpec } from '../../shared/codex-process.mjs';
+import { resolveCodexSpawnSpec, runCodexSessionCliAction } from '../../shared/codex-process.mjs';
 import { parseJsonRecord, writeAtomicUtf8 } from '../../shared/fs-atomic.mjs';
 import { parseProtoFieldsLast, readUtf8 } from '../../shared/proto-wire.mjs';
 import { getDatabaseSync, withReadOnlySqlite } from '../../shared/sqlite.mjs';
@@ -236,6 +236,9 @@ export async function openCodexTuiStateless(payload = {}, opts = {}) {
   }
 
   const launchFn = opts.launchTerminalFn;
+  if (typeof opts.execFileFn === 'function' || typeof launchFn !== 'function') {
+    await runCodexSessionCliAction('unarchive', threadId, { platform, env, fsMod: fsImpl, execFileFn: opts.execFileFn });
+  }
   if (typeof launchFn === 'function') {
     const customRes = await launchFn({ cwd: resolvedCwd, threadId, platform });
     if (customRes && customRes.ok === false) return customRes;

@@ -1,13 +1,20 @@
 import test from 'node:test';
-import { deepEqual, equal, ok } from 'node:assert/strict';
+import assert, { deepEqual, equal, ok } from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
+import path, { join } from 'node:path';
+import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
+import { assertContractParity } from '../../core/daemon/rpc/registry.mjs';
+import { isWsWriteMethod } from '../../remote/gateway/ws-router.mjs';
+import { acquireWorktreeLease, inspectWorktreeLease, resolveWorktreeLeasePath, releaseWorktreeLease } from '../../core/shared/codex-lease.mjs';
+import {
+  MAX_SESSION_BINDINGS, resolveSessionBindingsPath, recordCodexSessionBinding, getCodexSessionBinding, verifyCodexSessionBinding,
+} from '../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs';
 import {
   CODEX_TOOL_CLAIMS_DIR, consumeCodexToolClaim, createCodexMcpIpcClient, hashCodexPrompt, recordCodexToolClaim,
   resolveCodexToolClaimsDir,
 } from '../../core/shared/codex-ipc.mjs';
 import { getDatabaseSync } from '../../core/shared/sqlite.mjs';
-import { initCodexMcpJobsBroker } from '../../core/daemon/services/codex-mcp-jobs.mjs';
+import { initCodexMcpJobsBroker, openCodexTuiStateless } from '../../core/daemon/services/codex-mcp-jobs.mjs';
 import { handleCodexRpc } from '../../core/daemon/services/codex-service.mjs';
 import { evaluateCodexClaimHook } from '../../studio/plugin/maga-codex/hooks/codex-claim.mjs';
 import { registerLiveControlJob, unregisterLiveControlJob } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
@@ -23,6 +30,29 @@ async function waitFor(fn, timeoutMs = 4000, stepMs = 25) {
   }
   throw new Error('waitFor timed out');
 }
+
+test('Desktop RPC registry contract parity includes codex.mcpJobs.{list,steer,interrupt,openTui}', async () => {
+  assert.doesNotThrow(() => assertContractParity()); const listRes = await dispatchRpc({ reqId: 'rpc-1', action: 'codex.mcpJobs.list', payload: {} });
+  equal(listRes.result?.ok, true);
+  for (const [input, expected] of [['codex.mcpJobs.steer', true], ['codex.mcpJobs.interrupt', true], ['codex.mcpJobs.list', false]]) equal(isWsWriteMethod(input), expected);
+});
+
+test('openCodexTuiStateless awaits unarchive before launch and tolerates an unarchived session', async t => {
+  const cwd = makeTempDir('cdx-tui-', t);
+  const calls = [];
+  const result = await openCodexTuiStateless({ cwd, threadId: 'thr-tui' }, {
+    homeDir: cwd, stateDir: cwd, env: {},
+    execFileFn(bin, args, opts, cb) {
+      setImmediate(() => {
+        calls.push([bin, ...args]);
+        cb(new Error('not archived'));
+      });
+    },
+    launchTerminalFn({ threadId }) { calls.push(['launch', threadId]); },
+  });
+  equal(result.ok, true);
+  deepEqual(calls, [['codex', 'unarchive', 'thr-tui'], ['launch', 'thr-tui']]);
+});
 
 test('codex.mcpJobs.list matches linked sibling worktrees via Git commonDir, returns activeCount, and IPC client reconnects across broker restart', async (t) => {
   const root = makeTempDir('cdx-wt-match-');
@@ -367,4 +397,83 @@ test('broker never steals pending tool claims for unbound snapshots in the same 
     { stateDir },
   );
   deepEqual(consumed, { conversationId: 'conv-owner-x', parentConversationId: '', rootConversationId: '' });
+});
+
+function expectFields(actual, expected) {
+  for (const [key, value] of Object.entries(expected)) deepEqual(actual[key], value, key);
+}
+
+test('codex-sessions: atomic binding store, 0o600 perms, stale lock recovery, 256-cap & normalization', t => {
+  const root = makeTempDir('maga-cdx-sess-', t);
+  const stateDir = join(root, 'state'), outsideDir = join(root, 'outside');
+  fs.mkdirSync(stateDir);
+  fs.mkdirSync(outsideDir);
+  equal(resolveSessionBindingsPath({ stateDir }), join(stateDir, 'codex-session-bindings.json')); const customPath = join(root, 'custom', 'bindings.json');
+  equal(resolveSessionBindingsPath({ stateDir, sessionBindingsPath: customPath }), customPath);
+  equal(resolveSessionBindingsPath({ platform: 'win32', stateDir: 'C:\\state' }), 'C:\\state\\codex-session-bindings.json');
+  const defaultPath = resolveSessionBindingsPath({ stateDir }), lockPath = `${defaultPath}.lock`; fs.writeFileSync(lockPath, `${process.pid}:1\n`);
+  const pastSec = (Date.now() - 20_000) / 1000; fs.utimesSync(lockPath, pastSec, pastSec);
+  const rec = recordCodexSessionBinding({ session_id: 'sess_alpha_001', canonical_cwd: outsideDir, mode: 'EXEC', provider_id: '  OpenAI ', base_url: null }, {
+    stateDir, lockStaleMs: 500, now: () => 1_790_000_000_000 });
+  equal(rec.ok, true); equal(fs.existsSync(lockPath), false); expectFields(rec.binding, { provider_id: 'openai', base_url: '', mode: 'exec' });
+  if (process.platform !== 'win32') { equal(fs.statSync(defaultPath).mode & 0o777, 0o600); }
+  const winMem = new Map();
+  const winFs = { existsSync: (p) => winMem.has(p), readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
+    writeFileSync: (p, d) => winMem.set(p, String(d)), renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); }, mkdirSync: () => {}, rmSync: (p) => winMem.delete(
+    p), realpathSync: { native: (p) => p } };
+  const winOpts = { platform: 'win32', stateDir: 'C:\\state', fsImpl: winFs };
+  equal(recordCodexSessionBinding({ session_id: 'sess_win_001', canonical_cwd: 'C:\\Repos\\WorkTree-A', mode: 'exec', provider_id: 'SUI',
+    base_url: ' HTTPS://Relay.Example.Test/v1 ' }, winOpts).ok, true);
+  const winOk = verifyCodexSessionBinding({ session_id: 'sess_win_001', cwd: 'c:\\repos\\worktree-a\\', mode: 'exec', provider_id: 'sui',
+    base_url: 'https://relay.example.test/v1' }, winOpts);
+  equal(winOk.ok, true); const darwinDir = join(root, 'CaseMixDir'); fs.mkdirSync(darwinDir);
+  equal(recordCodexSessionBinding({ session_id: 'sess_mac_001', canonical_cwd: darwinDir, mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
+    sessionBindingsPath: customPath }).ok, true);
+  equal(verifyCodexSessionBinding({ session_id: 'sess_mac_001', cwd: darwinDir.toLowerCase(), mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
+    sessionBindingsPath: customPath }).ok, true);
+  let tNow = 1_790_000_100_000;
+  for (let i = 0; i < MAX_SESSION_BINDINGS + 5; i += 1) {
+    tNow += 1000;
+    const r = recordCodexSessionBinding({ session_id: `sess_cap_${String(i).padStart(3, '0')}`, canonical_cwd: outsideDir, mode: 'exec', provider_id: 'openai', base_url: '' }, {
+      stateDir, now: () => tNow });
+    equal(r.ok, true);
+  }
+  const stored = JSON.parse(fs.readFileSync(defaultPath, 'utf8')); equal(Object.keys(stored.sessions).length, MAX_SESSION_BINDINGS);
+  equal(getCodexSessionBinding('sess_alpha_001', { stateDir }), null); equal(getCodexSessionBinding('sess_cap_004', { stateDir }), null);
+  ok(getCodexSessionBinding('sess_cap_005', { stateDir })); ok(getCodexSessionBinding(`sess_cap_${MAX_SESSION_BINDINGS + 4}`, { stateDir }));
+});
+
+test('acquireWorktreeLease blocks concurrent writer across processes and releases strictly by leaseId', t => {
+  const dir = makeTempDir('agy-codex-lease-', t);
+  const locksDir = join(dir, 'leases'), wtRoot = '/Users/example/repo-wt/feat-a'; const leasePath = resolveWorktreeLeasePath(wtRoot, { locksDir, platform: 'darwin' });
+  ok(leasePath.startsWith(locksDir));
+  const first = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-1', instanceId: 'mcp-1', pid: 10001, mode: 'exec' }, { locksDir, platform: 'darwin',
+    isPidAlive: (pid) => pid === 10001 || pid === 10002 });
+  equal(first.ok, true); ok(first.leaseId);
+  const statusDuring = inspectWorktreeLease(wtRoot, { locksDir, platform: 'darwin', isPidAlive: (pid) => pid === 10001 });
+  equal(statusDuring.active, true); equal(statusDuring.holder?.jobId, 'cdx-exec-1');
+  const second = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
+    isPidAlive: (pid) => pid === 10001 || pid === 10002 });
+  expectFields(second, { ok: false, code: 'worktree_busy' }); equal(second.holder?.jobId, 'cdx-exec-1');
+  const badRelease = releaseWorktreeLease(wtRoot, { leaseId: 'wrong-lease-id', pid: 10002 }, { locksDir, platform: 'darwin' });
+  equal(badRelease.released, false); equal(fs.existsSync(leasePath), true); const goodRelease = first.release(); equal(goodRelease.released, true);
+  equal(fs.existsSync(leasePath), false);
+  const retrySecond = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
+    isPidAlive: (pid) => pid === 10002 });
+  equal(retrySecond.ok, true); retrySecond.release();
+});
+
+test('acquireWorktreeLease reaps dead-PID stale lease safely and normalizes win32 case/slashes', t => {
+  const dir = makeTempDir('agy-codex-lease-', t);
+  const locksDir = join(dir, 'leases'), winPathA = 'C:\\Users\\Dev\\Repo-WT\\Feat\\', winPathB = 'c:/users/dev/repo-wt/feat';
+  equal(resolveWorktreeLeasePath(winPathA, { locksDir, platform: 'win32' }), resolveWorktreeLeasePath(winPathB, { locksDir, platform: 'win32' }));
+  const dead = acquireWorktreeLease(winPathA, { jobId: 'cdx-dead', instanceId: 'mcp-dead', pid: 99991, mode: 'exec' }, { locksDir, platform: 'win32', isPidAlive: () => true });
+  equal(dead.ok, true);
+  const inspected = inspectWorktreeLease(winPathB, { locksDir, platform: 'win32', isPidAlive: (pid) => pid !== 99991 });
+  expectFields(inspected, { active: false, stale: true });
+  const live = acquireWorktreeLease(winPathB, { jobId: 'cdx-live', instanceId: 'mcp-live', pid: 20002, mode: 'exec' }, { locksDir, platform: 'win32',
+    isPidAlive: (pid) => pid === 20002 });
+  equal(live.ok, true); equal(live.record.jobId, 'cdx-live'); const staleRelease = dead.release(); equal(staleRelease.released, false);
+  equal(inspectWorktreeLease(winPathA, { locksDir, platform: 'win32', isPidAlive: (pid) => pid === 20002 }).active, true);
+  live.release();
 });

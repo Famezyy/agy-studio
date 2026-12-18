@@ -22,7 +22,7 @@ import { MAX_INLINE_FINDINGS, MAX_INLINE_REVIEW_CHARS, buildCodexExitFailure, cl
 import {
   defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec, computeCodexConfigFingerprint,
   createCodexAppPool, createCodexMcpIpcClient, normalizeAppServerTokenUsage, resolveCodexMcpIpcPaths,
-  consumeCodexToolClaim,
+  consumeCodexToolClaim, runCodexSessionCliAction,
 } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
@@ -55,6 +55,12 @@ export const sanitizeEffortToken = (val, fallback = DEFAULT_REASONING_EFFORT) =>
   return token === 'minimal' ? 'low' : token;
 };
 export const shouldUseWarmAppServer = (opts = {}) => opts.preferAppServer !== false && (!opts.spawnFn || opts.useAppServer === true);
+export function shouldAutoArchiveCodexSession(opts = {}) {
+  return opts.autoArchive !== false && String((opts.env ?? process.env)?.AGY_CODEX_AUTO_ARCHIVE ?? '').trim() !== '0';
+}
+export function canRunCodexArchiveCli(opts = {}) {
+  return Boolean(typeof opts.execFileFn === 'function' || opts.autoArchive === true || (!opts.spawnFn && !opts.checkBinaryFn));
+}
 export const isPreSubmissionIncompatible = (err) => Boolean(err && err.preSubmission === true && err.code === 'app_server_incompatible');
 
 export function buildJobSnapshot(job, instanceId = '') {
@@ -179,12 +185,23 @@ export const unregisterLiveControlJob = (jobId) => { LIVE_CONTROL_JOBS.delete(jo
 
 export async function runWarmCodexTurn({ job, pool, turnSpec, opts = {}, nowFn = Date.now, onProgress = null, onEventExtra = null, onCommandCompletedExtra = null }) {
   const earlyInterrupted = () => ({
-    ok: false, interrupted: true, timedOut: false, threadId: job.threadId || null, turnId: null,
+    ok: false, interrupted: true, timedOut: false, archived: false, threadId: job.threadId || null, turnId: null,
     finalText: '', usage: normalizeAppServerTokenUsage(job.usage), commands_run: [], error_messages: [],
   });
   if (job.interruptReason || job.cancelReason) return earlyInterrupted();
   const configFingerprint = computeCodexConfigFingerprint({ codexBin: opts.codexBin || 'codex', codexHome: opts.codexHome || '', providerId: turnSpec.providerId || '', baseUrl: turnSpec.baseUrl || '' });
   const { worker, release } = await pool.acquire({ configFingerprint });
+  let outcome;
+  async function archive(threadId) {
+    if (!threadId || turnSpec.ephemeral || !shouldAutoArchiveCodexSession(opts)) return false;
+    try {
+      if (typeof worker.archiveThread !== 'function' || !worker.isHealthy()) return false;
+      const archRes = await worker.archiveThread(threadId, { timeoutMs: opts.archiveTimeoutMs ?? 3000 });
+      return Boolean(archRes?.ok);
+    } catch {
+      return false;
+    }
+  }
   try {
     if (job.interruptReason || job.cancelReason) return earlyInterrupted();
     job.engine = 'warm_app_server';
@@ -217,7 +234,7 @@ export async function runWarmCodexTurn({ job, pool, turnSpec, opts = {}, nowFn =
     };
 
     job.snapshotStatus = 'starting'; job.publishSnapshot?.();
-    const outcome = await worker.runTurn(turnSpec, {
+    outcome = await worker.runTurn(turnSpec, {
       onTurnActive: (handle) => {
         activeHandle = handle;
         if (handle.threadId) job.threadId = handle.threadId;
@@ -244,6 +261,7 @@ export async function runWarmCodexTurn({ job, pool, turnSpec, opts = {}, nowFn =
       },
       onCommandCompleted: (ev) => { onCommandCompletedExtra?.(ev, () => activeHandle); job.publishSnapshot?.(); },
     });
+    const archived = await archive(outcome?.threadId || job.threadId);
     if (outcome.threadId) job.threadId = outcome.threadId;
     if (outcome.turnId) job.turnId = outcome.turnId;
     const usage = normalizeAppServerTokenUsage(outcome.usage);
@@ -252,7 +270,10 @@ export async function runWarmCodexTurn({ job, pool, turnSpec, opts = {}, nowFn =
     job.commandsCount = observedCmds.length;
     if (observedCmds.length) job.lastCommand = observedCmds[observedCmds.length - 1].slice(0, 500);
     const errMsgs = (outcome.error_messages || []).map((e) => redactMaskedOutput(String(e)).trim().slice(0, 500)).filter(Boolean);
-    return { ...outcome, usage, commands_run: observedCmds, error_messages: errMsgs };
+    return { ...outcome, archived, usage, commands_run: observedCmds, error_messages: errMsgs };
+  } catch (error) {
+    if (!outcome) await archive(job.threadId);
+    throw error;
   } finally {
     job.steerFn = null; job.interruptFn = null; job.cancelFn = null;
     release();
@@ -655,6 +676,7 @@ export async function runCodexReview(params = {}, opts = {}) {
 
   try {
     let parsedEvents = null, checked = null, exitInfo = { code: 0, signal: null }, ranWarm = false;
+    let archivedViaWarm = false;
     if (tryWarm && !job.interruptReason && !job.cancelReason) {
       let outputSchema = null;
       try { outputSchema = JSON.parse(fsMod.readFileSync(schemaPath, 'utf8')); } catch {}
@@ -664,6 +686,7 @@ export async function runCodexReview(params = {}, opts = {}) {
           turnSpec: { cwd: access.cwd, resumeThreadId: isResume ? sessionId : null, ephemeral: isEphemeral, model, effort, providerId: providerId || null, baseUrl: access.transport?.baseUrl || '', sandbox: 'read-only', prompt: fullPrompt, outputSchema, timeoutMs },
         });
         ranWarm = true;
+        archivedViaWarm = warmOut.archived;
         parsedEvents = { thread_id: warmOut.threadId, usage: warmOut.usage, commands_run: warmOut.commands_run, error_messages: warmOut.error_messages };
         if (warmOut.timedOut) timedOut = true;
         else if (!warmOut.ok && !job.cancelReason && !warmOut.interrupted && !job.interruptReason) exitInfo = { code: 1, signal: null };
@@ -677,6 +700,9 @@ export async function runCodexReview(params = {}, opts = {}) {
       }
     }
 
+    if (!ranWarm && !job.interruptReason && !job.cancelReason && isResume && canRunCodexArchiveCli(opts)) {
+      await runCodexSessionCliAction('unarchive', sessionId, { ...opts, codexBin, env });
+    }
     if (!ranWarm && !job.interruptReason && !job.cancelReason) {
       job.engine = 'fallback_exec'; job.snapshotStatus = 'running'; job.publishSnapshot();
       tmpDir = fsMod.mkdtempSync(path.join(opts.tmpBaseDir || os.tmpdir(), `maga-codex-job-${jobId}-`));
@@ -707,6 +733,10 @@ export async function runCodexReview(params = {}, opts = {}) {
     job.usage = usage;
     const resolvedSessionId = isResume ? (parsedEvents.thread_id || sessionId) : (!isEphemeral && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id) ? parsedEvents.thread_id : null);
     if (resolvedSessionId) job.threadId = resolvedSessionId;
+    if (!isEphemeral && resolvedSessionId && !spawnError && !archivedViaWarm
+        && shouldAutoArchiveCodexSession(opts) && canRunCodexArchiveCli(opts)) {
+      await runCodexSessionCliAction('archive', resolvedSessionId, { ...opts, codexBin, env });
+    }
 
     const wallMs = Math.max(0, nowFn() - startedAt), estimatedCostUsd = estimateCodexCostUsd(model, usage);
     const gitStat = collectGitStat(access.cwd, opts), unresolvedNow = Boolean(processState.unresolved && !processState.closed), steersApplied = job.steersApplied;

@@ -108,6 +108,10 @@ function incompatible(message) {
   return Object.assign(new Error(message), { code: 'app_server_incompatible' });
 }
 
+export function isArchivedSessionError(error) {
+  return Boolean(error && typeof error.message === 'string' && /\bis archived\b/i.test(error.message));
+}
+
 function connect(child, opts) {
   const pending = new Map();
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -152,13 +156,13 @@ function connect(child, opts) {
     }
   }
 
-  function request(method, params, onSubmit, onResult) {
+  function request(method, params, onSubmit, onResult, timeoutMs = rpcTimeout) {
     const id = ++sequence;
     const isHandshake = method === 'initialize';
     const { promise, resolve, reject } = Promise.withResolvers();
     const timer = setTimeout(() => {
       reject(Object.assign(incompatible(method + ' timed out'), { timedOut: true }));
-    }, rpcTimeout);
+    }, timeoutMs);
     pending.set(id, { resolve, reject, onResult, isHandshake });
     try {
       write({ method, id, params }, onSubmit);
@@ -367,13 +371,23 @@ function runTurn(connection, opts, spec, callbacks) {
   }
 
   async function submit() {
-    const thread = spec.resumeThreadId
-      ? await connection.request('thread/resume', { threadId: spec.resumeThreadId })
-      : await connection.request('thread/start', {
+    let thread;
+    if (spec.resumeThreadId) {
+      const params = { threadId: spec.resumeThreadId };
+      try {
+        thread = await connection.request('thread/resume', params);
+      } catch (error) {
+        if (!isArchivedSessionError(error)) throw error;
+        await connection.request('thread/unarchive', params);
+        thread = await connection.request('thread/resume', params);
+      }
+    } else {
+      thread = await connection.request('thread/start', {
         cwd: spec.cwd, ephemeral: Boolean(spec.ephemeral), model: spec.model || null,
         modelProvider: spec.providerId || null, sandbox: spec.sandbox || 'read-only',
         approvalPolicy: 'never', approvalsReviewer: 'user',
       });
+    }
     if (finished) return;
     threadId = stringField(thread?.thread?.id) || spec.resumeThreadId;
     if (!threadId) throw incompatible('Missing thread ID');
@@ -406,6 +420,15 @@ export async function createCodexAppWorker(opts = {}) {
       pid: child.pid,
       isHealthy: () => !connection.dead,
       runTurn: async (spec, callbacks = {}) => runTurn(connection, opts, spec, callbacks),
+      archiveThread: async (threadId, archiveOpts = {}) => {
+        if (!threadId || connection.dead || connection.active) return { ok: false };
+        try {
+          await connection.request('thread/archive', { threadId }, undefined, undefined, archiveOpts.timeoutMs ?? 3000);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      },
       close: () => connection.close(),
     };
   } catch (error) {

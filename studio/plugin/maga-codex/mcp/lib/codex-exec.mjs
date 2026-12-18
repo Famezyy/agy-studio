@@ -17,13 +17,13 @@ import {
 import {
   ACTIVE_JOBS, DEFAULT_MODEL, DEFAULT_REASONING_EFFORT, MAX_CONCURRENT_JOBS, PROVIDER_ID_RE, VALID_EFFORTS,
   appendTelemetryReceipt, collectGitStat, estimateCodexCostUsd, isPreSubmissionIncompatible,
-  parseAndValidateWarmText, readAndValidateOutputFile,
+  canRunCodexArchiveCli, shouldAutoArchiveCodexSession, parseAndValidateWarmText, readAndValidateOutputFile,
   probeCodexBinary, reconcileObservedCommands, runFallbackProcess, registerLiveControlJob, removeActivePid,
   resolveCodexSpawnSpec, resolveEffectiveTimeoutMs, resolveSharedCodexRuntime, runWarmCodexTurn,
   sanitizeEffortToken, shouldUseWarmAppServer, unregisterLiveControlJob, validateModelId,
 } from './codex-runner.mjs';
 import {
-  acquireWorktreeLease, consumeCodexToolClaim, readJsonSafe, extractCommandSubstitutions,
+  acquireWorktreeLease, consumeCodexToolClaim, runCodexSessionCliAction, readJsonSafe, extractCommandSubstitutions,
   extractGitInvocationsDetailed, extractInlineShellString, parseCommandWrapper, shellHereInputs,
   splitShellSegmentsWithOffsets, splitShellSegmentsWithOps, stripUnquotedGroupDelimiters, tokenizeSegment,
 } from './core.gen.mjs';
@@ -760,6 +760,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const preSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
 
     let parsedEvents = null, checked = null, exitInfo = { code: 0, signal: null }, stderrBuf = '', ranWarm = false;
+    let archivedViaWarm = false;
 
     if (tryWarm && !job.interruptReason && !job.cancelReason) {
       let outputSchema = null;
@@ -797,6 +798,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           },
         });
         ranWarm = true;
+        archivedViaWarm = warmOut.archived;
         warmInterrupted = Boolean(warmOut.interrupted);
         if (warmOut.diffPaths?.length) recordLiveTouchedPaths(warmOut.diffPaths, null);
         parsedEvents = {
@@ -819,6 +821,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       }
     }
 
+    if (!ranWarm && !job.interruptReason && !job.cancelReason && isResume && canRunCodexArchiveCli(merged)) {
+      await runCodexSessionCliAction('unarchive', sessionId, { ...merged, codexBin, env });
+    }
     if (!ranWarm && !job.interruptReason && !job.cancelReason) {
       job.engine = 'fallback_exec';
       job.snapshotStatus = 'running';
@@ -879,6 +884,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     if (resolvedSessionId) job.threadId = resolvedSessionId;
     let sessionBindingWarning = null, persistedCount = 0;
     if (!isEphemeral && resolvedSessionId && !spawnError) {
+      if (!archivedViaWarm && shouldAutoArchiveCodexSession(merged) && canRunCodexArchiveCli(merged)) {
+        await runCodexSessionCliAction('archive', resolvedSessionId, { ...merged, codexBin, env });
+      }
       try {
         const usage = parsedEvents.usage || {};
         const persisted = isResume

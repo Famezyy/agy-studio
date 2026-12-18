@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -49,6 +49,26 @@ export function resolveCodexSpawnSpec(codexBin = 'codex', args = [], opts = {}) 
     return { command: comSpec, args: ['/d', '/s', '/c', `"${cmdLine}"`], spawnOptsPatch: { windowsVerbatimArguments: true }, resolvedBin, usedCmdShim: true };
   }
   return { command: resolvedBin, args, spawnOptsPatch: {}, resolvedBin, usedCmdShim: false };
+}
+
+export async function runCodexSessionCliAction(action, threadId, opts = {}) {
+  if ((action !== 'archive' && action !== 'unarchive') || typeof threadId !== 'string'
+      || threadId.startsWith('-') || !/^[A-Za-z0-9._:-]{1,128}$/.test(threadId)) {
+    return { ok: false, error: new TypeError('Invalid Codex session action or thread ID') };
+  }
+  try {
+    const spec = resolveCodexSpawnSpec(opts.codexBin || 'codex', [action, threadId], opts);
+    const env = opts.env || process.env;
+    const run = opts.execFileFn || execFile;
+    return await new Promise(resolve => {
+      run(spec.command, spec.args, {
+        env: opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : env,
+        timeout: opts.timeoutMs ?? 5000, windowsHide: true, ...spec.spawnOptsPatch,
+      }, error => resolve(error ? { ok: false, error } : { ok: true }));
+    });
+  } catch (error) {
+    return { ok: false, error };
+  }
 }
 
 export function killProcessTree(pid, opts = {}) {

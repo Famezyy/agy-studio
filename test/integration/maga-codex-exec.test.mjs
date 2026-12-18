@@ -17,15 +17,13 @@ import { collectStudioOverview } from '../../core/daemon/remote/studio-bridge.mj
 import { renderOpusGateBanner } from '../../remote/pwa/src/studio-panel.mjs';
 import { resolveAutonomyPillViewModel } from '../../desktop/modules/autonomy/viewmodel.mjs';
 import net from 'node:net';
-import { cancelJob, closeSharedCodexRuntime, dispatchControlCommandToJobs, runCodexReview } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
+import { cancelJob, closeSharedCodexRuntime, dispatchControlCommandToJobs, runCodexReview, runWarmCodexTurn } from '../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs';
 import { createCodexAppPool } from '../../core/shared/codex-app-client.mjs';
-import { acquireWorktreeLease, inspectWorktreeLease, resolveWorktreeLeasePath, releaseWorktreeLease } from '../../core/shared/codex-lease.mjs';
+import { acquireWorktreeLease, inspectWorktreeLease } from '../../core/shared/codex-lease.mjs';
 import { initCodexMcpJobsBroker, MAX_BROKER_JOBS } from '../../core/daemon/services/codex-mcp-jobs.mjs';
 import { handleCodexRpc } from '../../core/daemon/services/codex-service.mjs';
-import { dispatchRpc } from '../../core/daemon/rpc/dispatch.mjs';
-import { assertContractParity } from '../../core/daemon/rpc/registry.mjs';
 import { initRemoteBridge, shutdownRemoteBridge } from '../../core/daemon/remote-bridge.mjs';
-import { createWsRpcRouter, isWsWriteMethod } from '../../remote/gateway/ws-router.mjs';
+import { createWsRpcRouter } from '../../remote/gateway/ws-router.mjs';
 import { makeTempDir as fixtureDir } from '../helpers/tmp.mjs';
 import { git as fixtureGit, createLinkedWorktreeRepo as fixtureWorktree } from '../helpers/git.mjs';
 
@@ -48,8 +46,7 @@ const { ACTIVE_JOBS, DEFAULT_MODEL, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, MAX_CONC
   removeActivePid, appendTelemetryReceipt } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-runner.mjs');
 const { SESSION_ID_RE, DEFAULT_EXEC_SCHEMA_PATH, ACTIVE_EXEC_CWDS, ACTIVE_EXEC_SESSIONS, validateExecPayload, parsePorcelainZ, snapshotWorktreeState, computeWorktreeDelta,
   auditChangedFiles, runCodexExec, runCodexResume } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
-const { MAX_SESSION_BINDINGS, resolveSessionBindingsPath, recordCodexSessionBinding, getCodexSessionBinding,
-  verifyCodexSessionBinding } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
+const { recordCodexSessionBinding, getCodexSessionBinding } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
 const { probeOfficialCodexQuota, summarizeCodexTelemetry } = await import('../../studio/plugin/maga-codex/mcp/lib/codex-quota.mjs');
 const { MCP_TOOLS, createMcpServer } = await import('../../studio/plugin/maga-codex/mcp/codex-mcp-server.mjs');
 function makeTempEnv(prefix = 'maga-codex-p2-') {
@@ -123,7 +120,8 @@ function makeFakeAppServerProcess({ pid = 61001, onRpc, failInitialize = null } 
         } else { child.pushWire({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-fake/1.0' } }); }
         continue;
       }
-      if (msg.method && onRpc) onRpc(msg, child);
+      const handled = msg.method && onRpc?.(msg, child);
+      if (msg.method === 'thread/archive' && !handled) child.pushWire({ jsonrpc: '2.0', id: msg.id, result: {} });
     }
   });
   return child;
@@ -153,7 +151,6 @@ function makeFakeExecSpawn({ threadId, inputTokens = 1000, outputTokens = 200 })
   };
 }
 
-function makeTmpDir() { const dir = fixtureDir('agy-codex-lease-'); return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) }; }
 function makeTempSandbox(prefix = 'codex-routing-') {
   const root = fixtureDir(prefix), homeDir = join(root, 'home'), codexHome = join(homeDir, '.codex'); const stateDir = join(root, 'state'), pluginDataDir = join(root, 'plugin-data');
   ensureDir(codexHome); ensureDir(stateDir); ensureDir(pluginDataDir); fs.writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\n');
@@ -524,45 +521,6 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
       spawnFn: () => { qChild = makeFakeChild(89555); return qChild; }, killFn: (pidArg, sig) => { qKills.push([pidArg, sig]); setImmediate(() => qChild?.emit('close', null, sig)); } });
     qInput.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'codex_quota', arguments: {} } })}\n`);
     await new Promise((r) => setTimeout(r, 20)); await qServer.shutdown('test_shutdown'); ok(qKills.some(([p]) => p === -89555));
-  } finally { sb.cleanup(); }
-});
-
-test('codex-sessions: atomic binding store, 0o600 perms, stale lock recovery, 256-cap & normalization', () => {
-  const sb = makeTempEnv('maga-cdx-sess-');
-  try {
-    equal(resolveSessionBindingsPath({ stateDir: sb.stateDir }), join(sb.stateDir, 'codex-session-bindings.json')); const customPath = join(sb.root, 'custom', 'bindings.json');
-    equal(resolveSessionBindingsPath({ stateDir: sb.stateDir, sessionBindingsPath: customPath }), customPath);
-    equal(resolveSessionBindingsPath({ platform: 'win32', stateDir: 'C:\\state' }), 'C:\\state\\codex-session-bindings.json');
-    const defaultPath = resolveSessionBindingsPath({ stateDir: sb.stateDir }), lockPath = `${defaultPath}.lock`; fs.writeFileSync(lockPath, `${process.pid}:1\n`);
-    const pastSec = (Date.now() - 20_000) / 1000; fs.utimesSync(lockPath, pastSec, pastSec);
-    const rec = recordCodexSessionBinding({ session_id: 'sess_alpha_001', canonical_cwd: sb.outsideDir, mode: 'EXEC', provider_id: '  OpenAI ', base_url: null }, {
-      stateDir: sb.stateDir, lockStaleMs: 500, now: () => 1_790_000_000_000 });
-    equal(rec.ok, true); equal(fs.existsSync(lockPath), false); expectFields(rec.binding, { provider_id: 'openai', base_url: '', mode: 'exec' });
-    if (process.platform !== 'win32') { equal(fs.statSync(defaultPath).mode & 0o777, 0o600); }
-    const winMem = new Map();
-    const winFs = { existsSync: (p) => winMem.has(p), readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
-      writeFileSync: (p, d) => winMem.set(p, String(d)), renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); }, mkdirSync: () => {}, rmSync: (p) => winMem.delete(
-      p), realpathSync: { native: (p) => p } };
-    const winOpts = { platform: 'win32', stateDir: 'C:\\state', fsImpl: winFs };
-    equal(recordCodexSessionBinding({ session_id: 'sess_win_001', canonical_cwd: 'C:\\Repos\\WorkTree-A', mode: 'exec', provider_id: 'SUI',
-      base_url: ' HTTPS://Relay.Example.Test/v1 ' }, winOpts).ok, true);
-    const winOk = verifyCodexSessionBinding({ session_id: 'sess_win_001', cwd: 'c:\\repos\\worktree-a\\', mode: 'exec', provider_id: 'sui',
-      base_url: 'https://relay.example.test/v1' }, winOpts);
-    equal(winOk.ok, true); const darwinDir = join(sb.root, 'CaseMixDir'); ensureDir(darwinDir);
-    equal(recordCodexSessionBinding({ session_id: 'sess_mac_001', canonical_cwd: darwinDir, mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
-      sessionBindingsPath: customPath }).ok, true);
-    equal(verifyCodexSessionBinding({ session_id: 'sess_mac_001', cwd: darwinDir.toLowerCase(), mode: 'exec', provider_id: 'openai', base_url: '' }, { platform: 'darwin',
-      sessionBindingsPath: customPath }).ok, true);
-    let tNow = 1_790_000_100_000;
-    for (let i = 0; i < MAX_SESSION_BINDINGS + 5; i += 1) {
-      tNow += 1000;
-      const r = recordCodexSessionBinding({ session_id: `sess_cap_${String(i).padStart(3, '0')}`, canonical_cwd: sb.outsideDir, mode: 'exec', provider_id: 'openai', base_url: '' }, {
-        stateDir: sb.stateDir, now: () => tNow });
-      equal(r.ok, true);
-    }
-    const stored = readJson(defaultPath); equal(Object.keys(stored.sessions).length, MAX_SESSION_BINDINGS);
-    equal(getCodexSessionBinding('sess_alpha_001', { stateDir: sb.stateDir }), null); equal(getCodexSessionBinding('sess_cap_004', { stateDir: sb.stateDir }), null);
-    ok(getCodexSessionBinding('sess_cap_005', { stateDir: sb.stateDir })); ok(getCodexSessionBinding(`sess_cap_${MAX_SESSION_BINDINGS + 4}`, { stateDir: sb.stateDir }));
   } finally { sb.cleanup(); }
 });
 
@@ -954,21 +912,26 @@ test('Merged child exec changes determine reviewer and quota in preflight, overv
   equal(desktopVm.quotaBlocked, false); match(desktopVm.quotaText, /Gemini 5h 74%.*69%/);
 });
 
-test('Desktop RPC registry contract parity includes codex.mcpJobs.{list,steer,interrupt,openTui}', async () => {
-  assert.doesNotThrow(() => assertContractParity()); const listRes = await dispatchRpc({ reqId: 'rpc-1', action: 'codex.mcpJobs.list', payload: {} });
-  equal(listRes.result?.ok, true);
-  for (const [input, expected] of [['codex.mcpJobs.steer', true], ['codex.mcpJobs.interrupt', true], ['codex.mcpJobs.list', false]]) equal(isWsWriteMethod(input), expected);
-});
-
-test('Warm app-server pool reuses worker across codex_review, codex_exec & codex_resume with strict schema & zero CoT leak', async (t) => {
+test('Warm pool reuses worker, archives codex_review, codex_exec & codex_resume and respects opt-outs with strict schema & zero CoT leak', async (t) => {
   const sb = makeSandbox('cdx-warm-reuse-'); t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); }); const { wtDir } = warmRepo(t); let spawnedAppServers = 0;
   let turnSeq = 0;
+  const actions = [], archived = new Set(), cliCalls = [];
   const pool = createCodexAppPool({ maxWorkers: 2, idleTtlMs: 60_000, platform: 'darwin', killFn: () => {}, spawnFn: (_bin, args) => {
     deepEqual(args, ['app-server', '--stdio']); spawnedAppServers += 1;
     return makeFakeAppServerProcess({ pid: 61100 + spawnedAppServers, onRpc(msg, proc) {
+      if (msg.params?.threadId) actions.push([msg.method, msg.params.threadId]);
       if (msg.method === 'thread/start') {
         const tid = `thr_warm_${++turnSeq}`; proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: tid } } });
-      } else if (msg.method === 'thread/resume') { proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: msg.params.threadId } } });
+      } else if (msg.method === 'thread/archive') {
+        archived.add(msg.params.threadId);
+      } else if (msg.method === 'thread/unarchive' || msg.method === 'thread/resume') {
+        const { threadId } = msg.params;
+        if (msg.method === 'thread/unarchive') archived.delete(threadId);
+        if (archived.has(threadId)) {
+          proc.pushWire({ id: msg.id, error: { code: -32600, message: `session ${threadId} is archived.` } });
+        } else {
+          proc.pushWire({ id: msg.id, result: { thread: { id: threadId } } });
+        }
       } else if (msg.method === 'turn/start') {
         const turnId = `tu_${turnSeq}`, threadId = msg.params.threadId; equal(typeof msg.params.outputSchema, 'object');
         proc.pushWire({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } });
@@ -992,13 +955,87 @@ test('Warm app-server pool reuses worker across codex_review, codex_exec & codex
     } });
   } });
   t.after(() => pool.closeAll());
-  const commonOpts = { ...codexPaths(sb), appPool: pool, useAppServer: true, checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), env: {} };
+  const commonOpts = {
+    ...codexPaths(sb), appPool: pool, useAppServer: true, checkBinaryFn: () => ({ available: true, bin: 'codex', version: '0.180.0' }), env: {},
+    execFileFn(_bin, args, _opts, cb) { cliCalls.push(args); cb(null); },
+    spawnFn() { throw new Error('Unexpected fallback'); },
+  };
   const rev = await runCodexReview({ cwd: wtDir, prompt: 'Review warm' }, commonOpts); expectFields(rev, { ok: true, verdict: 'APPROVE', session_id: 'thr_warm_1' });
   equal(JSON.stringify(rev).includes('HIDDEN_WARM_COT_999'), false);
   const execRes = await runCodexExec({ cwd: wtDir, prompt: 'Edit owned', owned_files: ['src/owned.mjs'] }, commonOpts);
   expectFields(execRes, { ok: true, status: 'DONE', session_id: 'thr_warm_2', changed_files: ['src/owned.mjs'], scope_clean: true });
   const resTurn = await runCodexResume({ cwd: wtDir, session_id: execRes.session_id, prompt: 'Refine owned', owned_files: ['src/owned.mjs'] }, commonOpts);
   expectFields(resTurn, { ok: true, session_id: 'thr_warm_2' }); equal(spawnedAppServers, 1);
+  equal(resTurn.usage.cached_input_tokens, 900);
+  deepEqual(actions, [
+    ['turn/start', rev.session_id], ['thread/archive', rev.session_id],
+    ['turn/start', execRes.session_id], ['thread/archive', execRes.session_id],
+    ['thread/resume', execRes.session_id], ['thread/unarchive', execRes.session_id],
+    ['thread/resume', execRes.session_id], ['turn/start', execRes.session_id], ['thread/archive', execRes.session_id],
+  ]);
+  actions.length = 0;
+  equal((await runCodexReview({ cwd: wtDir, prompt: 'Temporary', ephemeral: true }, commonOpts)).ok, true);
+  equal((await runCodexExec({ cwd: wtDir, prompt: 'Keep visible', owned_files: ['src/owned.mjs'] },
+    { ...commonOpts, env: { AGY_CODEX_AUTO_ARCHIVE: ' 0 ' } })).ok, true);
+  deepEqual(actions, [['turn/start', 'thr_warm_3'], ['turn/start', 'thr_warm_4']]);
+  deepEqual(cliCalls, []);
+});
+
+test('Warm turn errors survive a failed archive before pool release', async () => {
+  const calls = [];
+  const worker = {
+    isHealthy: () => true,
+    async runTurn() { throw new Error('turn failed'); },
+    async archiveThread(id, opts) {
+      await Promise.resolve();
+      calls.push([id, opts.timeoutMs]);
+      throw new Error('archive failed');
+    },
+  };
+  const pool = { acquire: async () => ({ worker, release: () => calls.push('release') }) };
+  const job = { threadId: 'thr-failed' };
+  await assert.rejects(runWarmCodexTurn({ job, pool, turnSpec: {}, opts: { env: {}, archiveTimeoutMs: 100 } }), /turn failed/);
+  deepEqual(calls, [['thr-failed', 100], 'release']);
+});
+
+test('Fallback CLI awaits unarchive before resume and archives after completion for review and exec', async t => {
+  const sb = makeSandbox('cdx-cli-archive-');
+  t.after(async () => { await closeSharedCodexRuntime(); sb.cleanup(); });
+  const { wtDir } = warmRepo(t);
+  for (const mode of ['review', 'exec']) {
+    const threadId = `thr_cli_${mode}`;
+    const calls = [];
+    const opts = {
+      ...codexOptions(sb), checkBinaryFn: () => ({ available: true }),
+      execFileFn(_bin, args, _opts, cb) {
+        setImmediate(() => { calls.push(args); cb(null); });
+      },
+      spawnFn(_bin, args) {
+        calls.push(args.includes('resume') ? ['resume', args.at(-2)] : ['start']);
+        const child = makeFakeExecChild();
+        setImmediate(() => {
+          startThread(child, threadId);
+          writeJson(outputFile(args), mode === 'review'
+            ? { verdict: 'APPROVE', summary: 'Clean.', findings: [], commands_run: [] }
+            : { status: 'DONE', summary: 'Done.', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [] });
+          child.stdout.end();
+          calls.push(['close']);
+          child.emit('close', 0, null);
+        });
+        return child;
+      },
+    };
+    const params = { cwd: wtDir, prompt: 'Start' };
+    if (mode === 'exec') params.owned_files = ['src/owned.mjs'];
+    const start = mode === 'review' ? runCodexReview : runCodexExec;
+    const resume = mode === 'review' ? runCodexReview : runCodexResume;
+    expectFields(await start(params, opts), { ok: true, session_id: threadId });
+    expectFields(await resume({ ...params, session_id: threadId, prompt: 'Continue' }, opts), { ok: true, session_id: threadId });
+    deepEqual(calls, [
+      ['start'], ['close'], ['archive', threadId],
+      ['unarchive', threadId], ['resume', threadId], ['close'], ['archive', threadId],
+    ]);
+  }
 });
 
 test('Pre-submission fallback engages ONLY on preSubmission app_server_incompatible and NEVER after turn/start or rpc error', async (t) => {
@@ -1289,45 +1326,6 @@ test('runCodexExec and runCodexResume enforce immutable owned_files scope, round
       spawnFn() { spawned = true; throw Error('over budget'); } });
     equal(spawned, false); expectFields(denied, { ok: false, code: 'codex_exec_budget_exceeded' });
   }
-});
-
-test('acquireWorktreeLease blocks concurrent writer across processes and releases strictly by leaseId', () => {
-  const { dir, cleanup } = makeTmpDir();
-  try {
-    const locksDir = join(dir, 'leases'), wtRoot = '/Users/example/repo-wt/feat-a'; const leasePath = resolveWorktreeLeasePath(wtRoot, { locksDir, platform: 'darwin' });
-    ok(leasePath.startsWith(locksDir));
-    const first = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-1', instanceId: 'mcp-1', pid: 10001, mode: 'exec' }, { locksDir, platform: 'darwin',
-      isPidAlive: (pid) => pid === 10001 || pid === 10002 });
-    equal(first.ok, true); ok(first.leaseId);
-    const statusDuring = inspectWorktreeLease(wtRoot, { locksDir, platform: 'darwin', isPidAlive: (pid) => pid === 10001 });
-    equal(statusDuring.active, true); equal(statusDuring.holder?.jobId, 'cdx-exec-1');
-    const second = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
-      isPidAlive: (pid) => pid === 10001 || pid === 10002 });
-    expectFields(second, { ok: false, code: 'worktree_busy' }); equal(second.holder?.jobId, 'cdx-exec-1');
-    const badRelease = releaseWorktreeLease(wtRoot, { leaseId: 'wrong-lease-id', pid: 10002 }, { locksDir, platform: 'darwin' });
-    equal(badRelease.released, false); equal(fs.existsSync(leasePath), true); const goodRelease = first.release(); equal(goodRelease.released, true);
-    equal(fs.existsSync(leasePath), false);
-    const retrySecond = acquireWorktreeLease(wtRoot, { jobId: 'cdx-exec-2', instanceId: 'mcp-2', pid: 10002, mode: 'exec' }, { locksDir, platform: 'darwin',
-      isPidAlive: (pid) => pid === 10002 });
-    equal(retrySecond.ok, true); retrySecond.release();
-  } finally { cleanup(); }
-});
-
-test('acquireWorktreeLease reaps dead-PID stale lease safely and normalizes win32 case/slashes', () => {
-  const { dir, cleanup } = makeTmpDir();
-  try {
-    const locksDir = join(dir, 'leases'), winPathA = 'C:\\Users\\Dev\\Repo-WT\\Feat\\', winPathB = 'c:/users/dev/repo-wt/feat';
-    equal(resolveWorktreeLeasePath(winPathA, { locksDir, platform: 'win32' }), resolveWorktreeLeasePath(winPathB, { locksDir, platform: 'win32' }));
-    const dead = acquireWorktreeLease(winPathA, { jobId: 'cdx-dead', instanceId: 'mcp-dead', pid: 99991, mode: 'exec' }, { locksDir, platform: 'win32', isPidAlive: () => true });
-    equal(dead.ok, true);
-    const inspected = inspectWorktreeLease(winPathB, { locksDir, platform: 'win32', isPidAlive: (pid) => pid !== 99991 });
-    expectFields(inspected, { active: false, stale: true });
-    const live = acquireWorktreeLease(winPathB, { jobId: 'cdx-live', instanceId: 'mcp-live', pid: 20002, mode: 'exec' }, { locksDir, platform: 'win32',
-      isPidAlive: (pid) => pid === 20002 });
-    equal(live.ok, true); equal(live.record.jobId, 'cdx-live'); const staleRelease = dead.release(); equal(staleRelease.released, false);
-    equal(inspectWorktreeLease(winPathA, { locksDir, platform: 'win32', isPidAlive: (pid) => pid === 20002 }).active, true);
-    live.release();
-  } finally { cleanup(); }
 });
 
 test('buildCodexExecPrompt enforces anti-contagion constraints while preserving honest PARTIAL rule', () => {
