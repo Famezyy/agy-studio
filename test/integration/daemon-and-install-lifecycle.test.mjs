@@ -260,6 +260,51 @@ test('preserves backup on corrupt state, respects statusLine on re-install, spar
   } finally { h.cleanup(); }
 });
 
+test('[claudeUxOverviewPanel] collectOverviewSnapshot discovers disk plugins and respects enablement overrides', async (t) => {
+  const { collectOverviewSnapshot } = await import('../../core/daemon.mjs');
+  const homeDir = fixtureDir('ac-ov-plugins-', t);
+  const configDir = join(homeDir, '.gemini', 'config');
+  const pluginsDir = join(configDir, 'plugins');
+  function addPlugin(name, manifest, subdir = '') {
+    const dir = join(pluginsDir, name);
+    ensureDir(join(dir, 'rules'));
+    fs.writeFileSync(join(dir, 'rules', 'AGENTS.md'), '# Plugin rules\n');
+    if (manifest) {
+      ensureDir(join(dir, subdir));
+      writeJson(join(dir, subdir, 'plugin.json'), { name, ...manifest });
+    }
+    return dir;
+  }
+
+  const disk = addPlugin('disk', { cli: {} });
+  ensureDir(join(disk, 'skills', 'my-skill'));
+  fs.writeFileSync(join(disk, 'skills', 'my-skill', 'SKILL.md'), '# Skill\n');
+  ensureDir(join(disk, 'agents'));
+  fs.writeFileSync(join(disk, 'agents', 'my-agent.md'), '# Agent\n');
+  addPlugin('disabled', { disabled: true });
+  const forced = addPlugin('forced', { disabled: true, auth: {} }, '.antigravity-plugin');
+  addPlugin('blocked', {});
+  addPlugin('nested', {}, '.gemini-plugin');
+  addPlugin('legacy');
+  addPlugin('unrelated');
+  addPlugin('.hidden', {});
+  writeJson(join(configDir, 'config.json'), {
+    plugins: { forced: { enabled: true }, blocked: { enabled: false }, legacy: {} },
+  });
+
+  const snap = collectOverviewSnapshot({}, {
+    homeDir, configDir, skillsDir: join(configDir, 'skills'), agentsDir: join(configDir, 'agents'),
+  });
+  deepEqual(snap.rules.map((r) => r.label), [
+    'disk/AGENTS.md', 'forced/AGENTS.md', 'legacy/AGENTS.md', 'nested/AGENTS.md',
+  ]);
+  deepEqual(snap.skills.items.map((s) => s.name), ['my-skill']);
+  deepEqual(snap.agents.items.map((a) => a.name), ['my-agent']);
+  deepEqual(snap.connectors.map((c) => c.configPath), [
+    join(disk, 'plugin.json'), join(forced, '.antigravity-plugin', 'plugin.json'),
+  ]);
+});
+
 test('[claudeUxOverviewPanel] collectOverviewSnapshot reads local config safely without leaking secrets', async () => {
   const daemon = await import('../../core/daemon.mjs');
   const tmpRoot = fixtureDir('ac-ov-snap-'), homeDir = join(tmpRoot, 'home'), geminiDir = join(homeDir, '.gemini');

@@ -130,6 +130,34 @@ function scanSkillsDirectory(dirPath, source, skillMap) {
   }
 }
 
+function discoverEnabledPlugins(pluginsDir, pluginsCfg) {
+  let names;
+  try { names = fs.readdirSync(pluginsDir); } catch { return []; }
+
+  const enabledPlugins = [];
+  for (const name of names.sort((a, b) => a.localeCompare(b))) {
+    if (name.startsWith('.')) continue;
+    const dir = path.join(pluginsDir, name);
+    try {
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    } catch { continue; }
+
+    let plJson = null;
+    let plJsonPath;
+    for (const subdir of ['', '.antigravity-plugin', '.gemini-plugin']) {
+      plJsonPath = path.join(dir, subdir, 'plugin.json');
+      plJson = readJsonOrFallback(plJsonPath, null);
+      if (plJson) break;
+    }
+    // Explicitly configured legacy plugins may have no manifest.
+    if (!plJson && !Object.hasOwn(pluginsCfg, name)) continue;
+    const cfg = pluginsCfg[name] ?? {};
+    const enabled = typeof cfg.enabled === 'boolean' ? cfg.enabled : plJson?.disabled !== true;
+    if (enabled) enabledPlugins.push({ name, cfg, dir, plJson, plJsonPath });
+  }
+  return enabledPlugins;
+}
+
 export function collectOverviewSnapshot(payload = {}, opts = {}) {
   const homeDir = opts.homeDir ? path.resolve(opts.homeDir) : HOME;
   const geminiDir = opts.geminiDir ? path.resolve(opts.geminiDir) : path.join(homeDir, '.gemini');
@@ -161,15 +189,7 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
 
   const rootCfg = readJsonOrFallback(path.join(configDir, 'config.json'), {});
   const pluginsCfg = rootCfg && typeof rootCfg.plugins === 'object' && rootCfg.plugins ? rootCfg.plugins : {};
-  const enabledPlugins = Object.entries(pluginsCfg)
-    .filter(([, cfg]) => !cfg || cfg.enabled !== false)
-    .map(([name, cfg]) => ({
-      name, cfg: cfg && typeof cfg === 'object' ? cfg : {}, dir: path.join(configDir, 'plugins', name),
-    }))
-    .filter((p) => {
-      const st = fs.statSync(p.dir, { throwIfNoEntry: false });
-      return Boolean(st && st.isDirectory());
-    });
+  const enabledPlugins = discoverEnabledPlugins(path.join(configDir, 'plugins'), pluginsCfg);
 
   const rules = [];
   const globalAgentsPath = path.join(geminiDir, 'AGENTS.md');
@@ -255,8 +275,7 @@ export function collectOverviewSnapshot(payload = {}, opts = {}) {
         connectors.push({ id, name: prettifyConnectorName(id), kind: 'mcp', configPath: plMcpPath });
       }
     }
-    const plJsonPath = path.join(pl.dir, 'plugin.json');
-    const plJson = readJsonOrFallback(plJsonPath, null);
+    const { plJson, plJsonPath } = pl;
     const hasAuth = fs.existsSync(path.join(pl.dir, 'auth.json'));
     const isExternalConnector = Boolean(
       plJson && (pl.cfg.installedFrom || plJson.auth || plJson.cli || plJson.mcp || hasAuth)
