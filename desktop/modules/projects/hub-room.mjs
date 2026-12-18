@@ -52,7 +52,7 @@ function synthesisInput(room, L) {
   return {
     projectId: room.id, dirPath: room.dirPath, membershipRev: project.membershipRev ?? project.rev,
     classificationRev: project.classificationRev, locale: L('zh-CN', 'en'),
-    provider: config.provider, baseUrl: config.baseUrl, model: config.model, privacyPolicy: config.privacyPolicy,
+    provider: config.provider, baseUrl: config.baseUrl || undefined, model: config.model, privacyPolicy: config.privacyPolicy,
     evidence: [...evidence.values()], gitHead, worktrees, hasWorktrees: map.coverage.hasWorktrees,
   };
 }
@@ -138,6 +138,8 @@ function briefBar(room, L, refresh, save) {
 
 function projectDecisions(room) {
   const { project, decisions, id, byId, local } = room;
+  // A scoped Hub result carries the coverage and overflow metadata of the shared strip.
+  if (!Array.isArray(decisions)) return decisions;
   const projectIds = new Set([id, local?.id, ...(project.chats || []).map(c => c.projectId)].filter(Boolean));
   return decisions.filter(item => {
     if (item.logicalId) return item.logicalId === id;
@@ -165,7 +167,6 @@ function details(room, layout, L, close, select, onOpenChat, onStartNewChat) {
   const { cid } = node.meta;
   const panel = h('aside', {
     className: 'ag-hub-drawer', 'aria-label': L('证据详情', 'Evidence details'),
-    style: { flex: '0 0 min(38%, 340px)', overflowWrap: 'anywhere', padding: '12px', minWidth: '0' },
   }, button('×', close, { 'aria-label': L('关闭', 'Close') }),
   h('h3', null, node.label), h('div', null, node.status, ' · ', machineName(node.machineKey, L)),
   node.ts ? h('time', { datetime: new Date(node.ts).toISOString() }, new Date(node.ts).toLocaleString()) : null,
@@ -188,8 +189,9 @@ function details(room, layout, L, close, select, onOpenChat, onStartNewChat) {
     if (edge.kind === 'boundTo' && edge.from === selected) showTree(to);
     if (edge.kind === 'artifactRef') panel.append(h('div', null, to.label, ' · brain/', from.meta.cid, '/', to.meta.filename));
     const other = edge.from === selected ? to : from;
-    panel.append(h('div', null, h('small', null, edge.kind, ' · ', edge.source, ' · ', edge.evidenceId),
-      edge.kind !== 'parentOf' && button(other.label, () => select(other.id))));
+    const relation = h('div', null, h('small', null, edge.kind, ' · ', edge.source, ' · ', edge.evidenceId));
+    if (edge.kind !== 'parentOf') relation.append(button(other.label, () => select(other.id)));
+    panel.append(relation);
   }
   for (const commit of map.nodes) {
     if (commit.kind === 'commit' && commit.meta.sha && heads.has(commit.meta.sha)) {
@@ -265,7 +267,6 @@ export function createProjectRoomView({
         root.querySelector('[data-control="' + value + '"]')?.focus({ preventScroll: true });
       }, {
         'data-control': value, 'aria-pressed': room[key] === value,
-        style: room[key] === value ? { fontWeight: 600, textDecoration: 'underline', textUnderlineOffset: '4px' } : {},
       });
     }
     const header = h('header', { className: 'ag-hub-room-header' },
@@ -296,7 +297,7 @@ export function createProjectRoomView({
       root.querySelector('.ag-hub-drawer button')?.focus({ preventScroll: true });
     }
     const options = { map: displayMap, layout, selectedNodeId: room.selected, L, formatAge, onSelectNode: select };
-    const canvas = h('div', { className: 'ag-hub-canvas', style: { minWidth: '0', flex: '1', overflow: 'auto' } },
+    const canvas = h('div', { className: 'ag-hub-canvas ag-hub-map-wrap' },
       h('div', { className: 'ag-hub-mode' }, layout.mode === 'git-graph' ? L('Git 分支图', 'Git graph') : L('时间泳道', 'Chronological swimlanes')));
     if (!map.nodes.length) canvas.append(h('p', null, L('暂无对话', 'No conversations yet')));
     else if (room.renderer === 'list') canvas.append(renderProjectMapAccessibleList(options));
@@ -310,7 +311,7 @@ export function createProjectRoomView({
         ...options, layout: { ...layout, lanes: [{ ...lane, nodes: [] }] },
       }));
     }
-    const body = h('div', { className: 'ag-hub-room-body', style: { display: 'flex', alignItems: 'flex-start' } }, canvas);
+    const body = h('div', { className: 'ag-hub-room-body' }, canvas);
     if (room.byId.has(room.selected)) body.append(details(room, layout, L, () => {
       const selected = room.selected;
       room.selected = null;
@@ -318,9 +319,12 @@ export function createProjectRoomView({
       const origin = [...root.querySelectorAll('[data-node-id]')].find(el => el.dataset.nodeId === selected);
       (origin || root.querySelector('[data-control][aria-pressed="true"]'))?.focus({ preventScroll: true });
     }, select, onOpenChat, onStartNewChat));
-    const scroll = root.querySelector('.ag-hub-canvas')?.scrollLeft;
+    const previous = root.querySelector('.ag-hub-canvas');
     root.replaceChildren(header, ...(strip ? [strip] : []), brief, body);
-    if (scroll) canvas.scrollLeft = scroll;
+    if (previous) {
+      canvas.scrollLeft = previous.scrollLeft;
+      canvas.scrollTop = previous.scrollTop;
+    }
   }
 
   function update(room) {
@@ -393,10 +397,14 @@ export function createProjectRoomView({
     return current.root;
   }
 
-  function dispose() {
+  function leave() {
     current = null;
+  }
+
+  function dispose() {
+    leave();
     sessionKey = '';
   }
 
-  return { render, dispose };
+  return { render, leave, dispose };
 }

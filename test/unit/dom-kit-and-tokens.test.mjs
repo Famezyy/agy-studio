@@ -31,7 +31,7 @@ test('00-tokens.css defines canonical --agy-{category}-{name} tokens and strictl
   for (const prefix of ['--agy-color-', '--agy-space-', '--agy-radius-', '--agy-font-', '--agy-shadow-', '--agy-motion-', '--agy-z-']) { assert.ok(tokensCss.includes(prefix), `Missing token category ${prefix} in 00-tokens.css`); }
   const zMap = new Map(Array.from(tokensCss.matchAll(/(--agy-z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/g), ([, key, value]) => [key, Number(value)]));
   const layers = {
-    'projects-grid-modal': [42, 2147483640, 2147483640],
+    'projects-grid-modal': [42, 2147482900, 2147483640, 2147483640],
     'studio-settings': [99992], 'codex-live-capsule': [9500], 'quota-popover': [9999], 'topbar-worktree': [99999, 2147482600],
     'sidebar-recents-settings': [2147483640], 'footer-capsules': [2147483646],
     'overview-usage': [2147483647], 'user/custom': [9500], 'core/base': [2147483647]

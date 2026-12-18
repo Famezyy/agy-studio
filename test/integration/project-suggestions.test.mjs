@@ -268,6 +268,8 @@ test('Command Center filters the queue, resets compact lists and keeps remote pr
     mod.openProjectsView();
     const view = d.getElementById('ag-claude-projects-view');
     const rows = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
+    equal(view.dataset.agProjView, 'hub');
+    view.querySelector('[data-view="queue"]').click();
     equal(view.dataset.agProjView, 'queue');
     deepEqual(rows().slice(0, 3), ['waiting', 'running', 'unread']);
     for (const [key, label] of [['waiting', '待处理'], ['running', '运行中'], ['unread', '未读']]) {
@@ -299,14 +301,14 @@ test('Command Center filters the queue, resets compact lists and keeps remote pr
     equal(view.dataset.open, 'false');
     equal(view.isConnected, false);
     deepEqual(dispatches, []);
-    deepEqual(rpcCalls, []);
+    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get'), []);
     mod.dispose();
 
     const localProject = { id: 'proj-maga', dirPath: '/tmp/maga' };
     const result = await fetchProjectWorkspaceStatus(localProject, cache);
     equal(result.git.branch, 'main');
     equal(fetchProjectWorkspaceStatus(localProject, cache), result);
-    deepEqual(rpcCalls, [{ action: 'project.workspace.read', payload: { dirPath: '/tmp/maga', worktreePath: '', force: false } }]);
+    deepEqual(rpcCalls.filter(c => c.action !== 'studio.inbox.get'), [{ action: 'project.workspace.read', payload: { dirPath: '/tmp/maga', worktreePath: '', force: false } }]);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

@@ -287,6 +287,8 @@ test('AC5 global badge outranks reports and excludes offline, unknown, cached an
   assert.equal(badge.textContent, '2');
   assert.ok(!badge.hidden && dot.hidden);
   nav.click();
+  assert.equal(find('#ag-claude-projects-view').dataset.agProjView, 'hub');
+  find('[data-view="queue"]').click();
   assert.ok(find('[data-ag-chat-id="' + cid('home', 3) + '"]'));
   assert.ok(find('[data-ag-chat-id="second"]'));
   assert.equal(find('[data-ag-chat-id="' + cid('lab', 1) + '"]'), null);
@@ -304,7 +306,7 @@ test('AC5 cold start seeds remote events, new approvals and reports peek only ou
   sync(second);
   assert.match(toast().textContent, /home-5080.*agy-studio.*report/i);
   toast().querySelector('button').click();
-  assert.equal(find('#ag-claude-projects-view').dataset.agProjView, 'queue');
+  assert.equal(find('#ag-claude-projects-view').dataset.agProjView, 'hub');
   const third = { ...second, [cid('home', 3)]: chat('Pending', waiting) };
   sync(third);
   assert.equal(toast(), null);
@@ -340,6 +342,7 @@ test('AC2 AC6 bulk triage persists through desktop RPC, keeps approvals, expands
     },
   });
   nav.click();
+  find('[data-view="queue"]').click();
   assert.match(find('.ag-proj-routine-banner').textContent, /3/);
   find('[data-routine="confirm"]').click();
   assert.equal(find('.ag-proj-routine-banner'), null);
@@ -353,6 +356,7 @@ test('AC2 AC6 bulk triage persists through desktop RPC, keeps approvals, expands
   assert.ok(find('.ag-proj-routine [data-ag-chat-id="one"]'));
   const reload = desktop(t, summaries, { prefs: loadStudioPrefs(opts) });
   reload.nav.click();
+  reload.find('[data-view="queue"]').click();
   assert.ok(reload.find('.ag-proj-routine'));
   assert.equal(reload.find('[data-ag-chat-id="one"]'), null);
   reload.find('.ag-proj-routine .ag-proj-toggle').click();
@@ -366,6 +370,7 @@ test('AC2 AC6 bulk triage persists through desktop RPC, keeps approvals, expands
   find('[data-routine="dismiss"]').click();
   nav.click();
   nav.click();
+  find('[data-view="queue"]').click();
   assert.equal(find('.ag-proj-routine-banner'), null);
   assert.equal(saves.length, 2);
 });

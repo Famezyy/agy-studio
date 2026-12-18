@@ -8,7 +8,6 @@ import { isReadOnlyProject } from './projection.mjs';
 import { buildHubDecisions, renderDecisionStrip } from './hub-decision-strip.mjs';
 
 const chinese = zh => zh;
-const truncate = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 const lookup = (map, key) => map instanceof Map ? map.get(key) : map && Object.hasOwn(map, key) ? map[key] : null;
 const local = project => !isReadOnlyProject(project) && !project.instanceKey.startsWith('rc~');
 const machineName = (machine, L) => machine.isLocal ? L('本机', 'Local') : machine.label || machine.hostId;
@@ -57,8 +56,20 @@ function matchesQuery(lp, needle) {
     .some(value => value?.toLowerCase().includes(needle));
 }
 
+// Unresolved hosts remain visible under By machine. Offline projects are
+// retained for the separate archive, with their cached status suppressed.
+export function portfolioSnapshot(snapshot) {
+  const machines = snapshot.machines.filter(machine => machine.availability !== 'unknown');
+  const hosts = new Set(machines.map(machine => machine.hostId));
+  return {
+    ...snapshot, machines, projects: snapshot.projects.filter(project => hosts.has(project.remoteHostId || '')),
+    triage: { waiting: snapshot.triage.waiting.filter(chat => hosts.has(chat.remoteHostId)) },
+  };
+}
+
 export function buildLogicalProjects({
   snapshot = {}, inbox, projectHubPrefs = DEFAULT_PROJECT_HUB, workspaceStatusMap, briefsByProject, query = '',
+  decisions,
 }) {
   const prefs = projectHubPrefs.groups && projectHubPrefs.categories
     ? projectHubPrefs : { ...DEFAULT_PROJECT_HUB, ...projectHubPrefs };
@@ -130,7 +141,7 @@ export function buildLogicalProjects({
     }
   }
 
-  const decisions = buildHubDecisions({ snapshot, inbox, projectHubPrefs: prefs }, Infinity);
+  decisions ??= buildHubDecisions({ snapshot, inbox, projectHubPrefs: prefs }, Infinity);
   for (const item of decisions.items) {
     const lp = byChat.get(item.cid) || byChat.get(item.rootCid) || byInstance.get(item.projectInstanceKey);
     if (lp && !lp.isOffline) lp.decisions.push(item);
@@ -159,6 +170,38 @@ function button(label, onClick, attrs = {}) {
   } }, label);
 }
 
+export function showLinkPopover(lp, trigger, snapshot, prefs, L, link) {
+  const source = lp.instances[0];
+  const linked = new Set(prefs.groups.flatMap(group => group.members));
+  const names = project => [project.name, (project.dirPath || project.remotePath)?.split(/[\\/]/).filter(Boolean).pop()]
+    .filter(Boolean).map(s => s.toLowerCase().replace(/\.git$/, '').replace(/^maga$/, 'agy-studio'));
+  const hints = new Set(names(source));
+  const candidates = [];
+  for (const machine of snapshot.machines) {
+    if (!machine.online) continue;
+    for (const project of machine.projects) {
+      if (project === source || linked.has(project.instanceKey)) continue;
+      candidates.push({ project, machine, match: names(project).some(name => hints.has(name)) });
+    }
+  }
+  candidates.sort((a, b) => b.match - a.match || a.project.name.localeCompare(b.project.name));
+  const label = L('关联为同一项目', 'Link as one project');
+  const popover = h('div', {
+    className: 'ag-hub-link-popover', role: 'group', 'aria-label': label, tabindex: -1,
+    onFocusout(e) { if (!popover.contains(e.relatedTarget)) popover.remove(); },
+  }, h('strong', null, label),
+  !candidates.length && h('p', null, L('没有可关联的在线项目', 'No other online projects available')),
+  candidates.map(({ project, machine }) => button([
+    h('span', { className: 'ag-proj-truncate' }, project.name), h('small', null, machineName(machine, L)),
+  ], () => {
+    popover.remove();
+    link([source.instanceKey, project.instanceKey]);
+  }, { 'data-instance-key': project.instanceKey, title: project.dirPath || project.remotePath || project.id })));
+  trigger.closest('.ag-hub-card-slot').append(popover);
+  (popover.querySelector('button') || popover).focus();
+  popover.scrollIntoView?.({ block: 'nearest' });
+}
+
 function projectMenu(lp, L, actions) {
   const project = lp.primaryLocalProject;
   function close() {
@@ -177,13 +220,9 @@ function projectMenu(lp, L, actions) {
     if (!menu.hidden) menu.firstElementChild.focus();
   }, {
     className: 'ag-hub-menu-toggle', 'aria-label': L('项目操作', 'Project actions'), 'aria-expanded': false,
-    style: { float: 'right' },
   });
   const menu = h('div', {
-    className: 'ag-hub-menu', hidden: true, style: {
-      position: 'absolute', right: '0', top: '2em', zIndex: 2, padding: '.5rem',
-      background: 'var(--vscode-menu-background, Canvas)', borderRadius: '.5rem',
-    },
+    className: 'ag-hub-menu', hidden: true,
     onFocusout(event) {
       if (!menu.contains(event.relatedTarget) && event.relatedTarget !== trigger) close();
     },
@@ -192,8 +231,8 @@ function projectMenu(lp, L, actions) {
     },
   },
   lp.isLinked
-    ? option('unlink', L('取消关联', 'Unlink'), () => actions.onUnlinkGroup?.(lp.groupId))
-    : option('link', L('关联项目', 'Link project'), () => actions.onLinkProject?.(lp)),
+    ? option('unlink', L('解除关联', 'Unlink'), () => actions.onUnlinkGroup?.(lp.groupId))
+    : option('link', L('关联为同一项目', 'Link as one project'), () => actions.onLinkProject?.(lp, trigger)),
   option('routine', L('移入例行', 'Move to routine'), () => actions.onToggleProjectCategory?.(lp, 'routine')),
   project && option('new-chat', L('新建对话', 'New chat'), () => actions.onStartNewChat?.(project)),
   project && project.id !== 'default-cli-project' &&
@@ -216,19 +255,10 @@ function projectCard(lp, L, formatAge, actions) {
   const stage = { 可合并: 'Ready to merge', 待拍板: 'Needs input', 推进中: 'In progress' }[lp.stage];
   const status = statusLine(lp, L, formatAge);
   const labels = lp.machines.map(m => '● ' + machineName(m, L) + (m.isLocal ? '' : ' 🔒'));
-  const chip = {
-    float: 'right', marginInlineStart: '.4em', padding: '0 .45em', borderRadius: '1em',
-    background: 'rgba(127,127,127,.1)', fontSize: '.85em',
-  };
   const open = () => actions.openRoom?.(lp);
   const card = h('article', {
     className: 'ag-hub-card', 'data-logical-id': lp.logicalId, tabindex: 0, 'aria-label': lp.name,
-    style: {
-      height: '9rem', boxSizing: 'border-box', minWidth: 0, cursor: 'pointer',
-      padding: '.75rem', borderRadius: '.75rem', border: '1px solid rgba(127,127,127,.2)',
-      display: 'grid', gridTemplateRows: 'repeat(3, 1fr) 1.8rem', alignItems: 'center',
-      gridTemplateColumns: 'minmax(0, 1fr)',
-    },
+    style: { height: '9rem' },
     onClick: open,
     onKeydown(event) {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
@@ -237,23 +267,22 @@ function projectCard(lp, L, formatAge, actions) {
       }
     },
   },
-  h('div', { className: 'ag-hub-card-head', 'data-row': '1', title: lp.name, style: truncate },
+  h('div', { className: 'ag-hub-card-head ag-proj-truncate', 'data-row': '1', title: lp.name },
     trigger,
-    count > 0 && h('span', { className: 'ag-hub-needs', style: { ...chip, color: '#d99018' } },
+    count > 0 && h('span', { className: 'ag-hub-needs ag-hub-card-need' },
       L('需要你 ', 'Needs you ') + count),
-    stage && h('span', { className: 'ag-hub-stage', style: chip }, L(lp.stage, stage)),
+    stage && h('span', { className: 'ag-hub-stage ag-hub-card-stage' }, L(lp.stage, stage)),
     lp.name),
   h('div', {
-    className: 'ag-hub-card-status', 'data-row': '2', title: status, 'data-stale': String(lp.briefStale),
-    style: { ...truncate, opacity: lp.briefStale ? 0.7 : 1 },
+    className: 'ag-hub-card-status ag-proj-truncate', 'data-row': '2', title: status, 'data-stale': String(lp.briefStale),
   }, lp.briefStale && L('已过期 · ', 'Stale · '), status),
   h('div', {
-    className: 'ag-hub-machines', 'data-row': '3', title: labels.join(' · '),
-    style: { ...truncate, ...chip, marginInlineStart: 0, boxSizing: 'border-box', width: 'fit-content', maxWidth: '100%' },
+    className: 'ag-hub-machines ag-hub-workstations ag-hub-card-footer ag-proj-truncate',
+    'data-row': '3', title: labels.join(' · '),
   }, labels.slice(0, 3).join('　'), labels.length > 3 && '　+' + (labels.length - 3)),
   lp.primaryAction && button(actionLabel(lp.primaryAction.item, L),
     () => actions.onDecisionAction?.(lp.primaryAction), { className: 'ag-hub-primary' }));
-  return h('div', { className: 'ag-hub-card-slot', style: { position: 'relative', minWidth: 0 } }, card, menu);
+  return h('div', { className: 'ag-hub-card-slot' }, card, menu);
 }
 
 function routineStrip(projects, expanded, L, actions) {
@@ -264,11 +293,12 @@ function routineStrip(projects, expanded, L, actions) {
     expanded && projects.map(lp => {
       const dots = buildActivityMatrix14d(lp.chats, now).map((state, index) => {
         const day = new Date(now - (13 - index) * 86400000).toISOString().slice(0, 10);
-        return h('span', { className: 'ag-hub-activity-dot', 'data-state': state, title: day + ' · ' + state },
+        return h('span', { className: 'ag-hub-activity-dot ag-hub-dot', 'data-state': state, title: day + ' · ' + state },
           { unknown: '·', idle: '○', active: '●', waiting: '◆' }[state]);
       });
       return h('div', { className: 'ag-hub-routine-row' },
-        button([lp.name, ' ', dots], () => actions.openRoom?.(lp)),
+        button([h('span', { className: 'ag-proj-truncate' }, lp.name), h('span', { className: 'ag-hub-dots' }, dots)],
+          () => actions.openRoom?.(lp)),
         button(L('移回核心', 'Move to core'), () => actions.onToggleProjectCategory?.(lp, 'core')));
     }));
 }
@@ -284,6 +314,28 @@ function offlineBar(portfolio, expanded, L, actions) {
       button(machineName(m, L) + ' 🔒', () => actions.onToggleOffline?.())));
 }
 
+export function renderHubStrip(options) {
+  const { decisions, L = chinese, onAction } = options;
+  const strip = renderDecisionStrip({ ...options, onShowAll() {
+    const more = strip.querySelector('.ag-hub-more');
+    const extra = decisions.items.slice(strip.querySelectorAll('.ag-hub-dec-card').length);
+    if (!more || !extra.length) return options.onShowAll?.();
+    const expanded = more.getAttribute('aria-expanded') === 'true';
+    setAttr(more, 'aria-expanded', !expanded);
+    if (expanded) {
+      strip.querySelector('.ag-hub-overflow').remove();
+      more.textContent = '+' + extra.length + L(' 更多', ' more');
+      return;
+    }
+    more.textContent = L('收起', 'Show less');
+    strip.append(h('div', { className: 'ag-hub-overflow' }, extra.map(item =>
+      button([item.projectLabel, item.machineLabel, item.summary || item.title || item.cid].join(' · '),
+        () => onAction?.({ type: item.kind === 'landable' ? 'inspect-land' : 'jump', item })))));
+  } });
+  strip.classList.add(decisions.totalCount ? 'ag-hub-dec-grid' : 'ag-hub-dec-clear');
+  return strip;
+}
+
 export function renderHubPortfolio({
   portfolio, decisions, snapshot, projectHubPrefs, routineExpanded = false, offlineExpanded = false,
   bulkDismissed = false, L = chinese, formatAge = shortAge, actions = {},
@@ -295,7 +347,7 @@ export function renderHubPortfolio({
       () => actions.onBulkMarkRoutine?.(series), { 'data-routine': 'confirm' }),
     button(L('暂不处理', 'Not now'), () => actions.onDismissBulk?.(), { 'data-routine': 'dismiss' }));
   return h('div', { className: 'ag-hub-portfolio' }, banner,
-    renderDecisionStrip({
+    renderHubStrip({
       decisions: decisions || buildHubDecisions({ snapshot, projectHubPrefs }),
       recentOutputs: portfolio.recentOutputs, L,
       onAction(event) {
@@ -305,9 +357,7 @@ export function renderHubPortfolio({
       },
       onShowAll: actions.onShowAllDecisions,
     }),
-    h('div', { className: 'ag-hub-grid', style: {
-      display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 18rem), 1fr))', gap: '1rem',
-    } }, portfolio.coreProjects.map(lp => projectCard(lp, L, formatAge, actions))),
+    h('div', { className: 'ag-hub-grid' }, portfolio.coreProjects.map(lp => projectCard(lp, L, formatAge, actions))),
     routineStrip(portfolio.routineProjects, routineExpanded, L, actions),
     offlineBar(portfolio, offlineExpanded, L, actions));
 }

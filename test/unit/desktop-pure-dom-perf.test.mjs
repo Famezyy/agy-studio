@@ -65,6 +65,9 @@ test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-hos
   }, []);
   workspace.mount(root);
   workspace.refresh();
+  assert.equal(root.dataset.agProjView, 'hub');
+  assert.equal(root.querySelector('script, img'), null);
+  root.querySelector('[data-view="queue"]').click();
   assert.equal(root.querySelector('.ag-proj-title').textContent, xssFile);
   root.querySelector('[data-view="machines"]').click();
   const project = root.querySelector('[data-ag-proj-id="p1"]');

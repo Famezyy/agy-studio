@@ -525,6 +525,8 @@ test('Command Center queue, machines, search, project chat creation and direct c
   assert.match(rows[0].getAttribute('title') || '', /Project: Quotation/, 'row tooltip exposes owning project name');
   projBtn.click(); await h.microtasks(); const view = h.byId('ag-claude-projects-view');
   assert.equal(view.dataset.open, 'true');
+  assert.equal(view.dataset.agProjView, 'hub');
+  view.querySelector('[data-view="queue"]').click();
   assert.equal(view.dataset.agProjView, 'queue');
   assert.deepEqual(Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId), ['c-101', 'c-102']);
   const search = view.querySelector('input[type="search"]');
@@ -550,6 +552,8 @@ test('Command Center queue, machines, search, project chat creation and direct c
   assert.ok(navigated.some(n => n && n.to === '/' && n.search && n.search.project === 'p-1'), 'navigates to / with search.project = p-1 so the new conversation belongs to the project');
   projBtn.click();
   const reopened = h.byId('ag-claude-projects-view');
+  assert.equal(reopened.dataset.agProjView, 'hub');
+  reopened.querySelector('[data-view="queue"]').click();
   assert.equal(reopened.dataset.agProjView, 'queue');
   reopened.querySelector('[data-ag-chat-id="c-101"]').click();
   assert.equal(reopened.dataset.open, 'false', 'Projects overlay closes when opening a chat');

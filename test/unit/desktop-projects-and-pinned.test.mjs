@@ -30,6 +30,8 @@ test('Command Center triage and machine collapse restore the compact project lis
     window.eval(customJsSrc);
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
+    assert.equal(view.dataset.agProjView, 'hub');
+    view.querySelector('[data-view="queue"]').click();
     const chats = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
     assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned', 'idle']);
     for (const [key, id] of [['waiting', 'pending'], ['running', 'running'], ['unread', 'unread']]) {

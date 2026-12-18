@@ -4,9 +4,29 @@
  */
 import { REMOTE_HOST_ID_RE } from '../../remote/shared/protocol.mjs';
 
+const synthesisOff = Object.freeze({ provider: 'disabled', baseUrl: '', model: '' });
 export const DEFAULT_PROJECT_HUB = Object.freeze({
-  v: 1, rev: 0, groups: Object.freeze([]), categories: Object.freeze([]),
+  v: 1, rev: 0, groups: Object.freeze([]), categories: Object.freeze([]), synthesis: synthesisOff,
 });
+
+// Persist only the endpoint and model. Gemini credentials belong to the
+// running renderer, and its endpoint is always selected by the daemon.
+function cleanSynthesis(raw = synthesisOff) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { provider, baseUrl = '', model = '' } = raw;
+  if (provider === 'disabled') return { ...synthesisOff };
+  if (provider === 'gemini') return { provider, baseUrl: '', model: 'gemini-3.8-flash' };
+  if (provider !== 'openai-compatible' || typeof model !== 'string' || model.length > 120 ||
+      !/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)*$/i.test(model) ||
+      model.includes('..') || /^[a-z]:\/|^(?:sk-|AIza)/i.test(model) ||
+      typeof baseUrl !== 'string' || baseUrl.length > 512 || !/^https?:\/\/[^/]/i.test(baseUrl) ||
+      /[\s\\?#@%\x00-\x1f\x7f]|\/\.{1,2}(?:\/|$)|\/(?:sk-|AIza)/i.test(baseUrl)) return null;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return null;
+  } catch { return null; }
+  return { provider, baseUrl, model };
+}
 
 const validText = s => typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\x00-\x1f\x7f]/.test(s);
 
@@ -57,7 +77,9 @@ export function validateProjectHubPrefs(raw) {
     overrides.add(token);
     categories.push({ scope, key, value });
   }
-  const clean = { v: 1, rev: raw.rev, groups, categories };
+  const synthesis = cleanSynthesis(raw.synthesis);
+  if (!synthesis) return null;
+  const clean = { v: 1, rev: raw.rev, groups, categories, synthesis };
   const json = JSON.stringify(clean);
   if (json.length > 65536) return null;
   const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(json).length
@@ -66,7 +88,7 @@ export function validateProjectHubPrefs(raw) {
 }
 
 export function sanitizeProjectHubPrefs(raw) {
-  return validateProjectHubPrefs(raw) || { v: 1, rev: 0, groups: [], categories: [] };
+  return validateProjectHubPrefs(raw) || validateProjectHubPrefs(DEFAULT_PROJECT_HUB);
 }
 
 export const AUTONOMY_PROFILE_PRESETS = Object.freeze({

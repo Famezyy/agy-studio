@@ -4,7 +4,8 @@ import {
   ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON,
   SEL_SIDEBAR_ADD_PROJECT_BUTTON, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
 } from '../../core/dom.mjs';
-import { providerValues, summariesOf, trimText, visitHostFibers } from '../../core/env.mjs';
+import { providerValues, summariesOf, summaryEntries, trimText, visitHostFibers } from '../../core/env.mjs';
+import { normalizeSummaryItem } from '../remote-tap-helpers.mjs';
 import { findAgentHandleSubmit } from '../../core/composer-dom.mjs';
 import { messageChunk } from '../../core/runtime-ctx.mjs';
 import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
@@ -22,6 +23,21 @@ import { createHandoffLaunchHelper } from './handoff-launch.mjs';
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
 const toastId = 'ag-projects-float-toast';
 
+function inboxPayload(summaries, snapshot) {
+  if (!summaries) return {};
+  const parents = new Map(snapshot.parentEdges.map(edge => [edge.childId, edge.parentId]));
+  const online = new Set(snapshot.machines.filter(m => m.online).map(m => m.hostId));
+  const liveConversations = [];
+  for (const [cid, summary] of summaryEntries(summaries)) {
+    if (!summary || summary.archived || summary.annotations?.archived || summary.offlineRemoteControlCache) continue;
+    const chat = normalizeSummaryItem(cid, summary);
+    if (chat.isRemote && !online.has(chat.remoteHostId)) continue;
+    chat.parentConversationId ||= parents.get(cid) || '';
+    liveConversations.push(chat);
+  }
+  return { liveConversations };
+}
+
 export function createProjectsModule(rt, modelApi) {
   const ctx = createProjectSharedContext(rt, modelApi);
   const { FEAT, L, rtState, pState, pHooks, later, frame, activeReactFiber, getActiveCascadeId, setLeafText } = ctx;
@@ -33,8 +49,9 @@ export function createProjectsModule(rt, modelApi) {
   const worktreeUi = createWorktreeUiController(ctx);
   const workspace = createProjectWorkspaceUi(ctx, {
     openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo,
-    triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice,
+    triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, inspectLanding,
     studioPrefs: () => rt.studioPrefs,
+    getInbox: (summaries, snapshot) => desktopRpc.studio.inbox.get(inboxPayload(summaries, snapshot)),
   });
   const convTopbar = createConvProjectTopbar({
     ...ctx, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
@@ -159,7 +176,7 @@ export function createProjectsModule(rt, modelApi) {
     const snapshot = workspace.read(state, locations, force);
     updateSentinel(snapshot, native?.controls, Boolean(summariesOf(state)));
     updateNav();
-    if (rtState.projectsViewOpen) workspace.refresh();
+    if (rtState.projectsViewOpen) workspace.refresh(force);
     return snapshot;
   }
 
@@ -218,6 +235,22 @@ export function createProjectsModule(rt, modelApi) {
     const { bindings } = resolveProjectsStoreAndBindings();
     closeProjectsView();
     if (cid) ctx.navigateSidebarConversation(cid, bindings);
+  }
+
+  // Unbound CLI worktrees have no conversation to jump to. Inspect only a
+  // local project from the projection and leave landing to the worktree UI.
+  async function inspectLanding(item, project) {
+    const dirPath = project?.dirPath;
+    const failed = L('无法读取合并状态', 'Landing status unavailable');
+    if (!dirPath || isReadOnlyProject(project) || item.readOnly || !item.worktreePath || !rpcReady()) {
+      return showProjectsFloatingNotice(failed);
+    }
+    const status = await desktopRpc.git.landingStatus.get({
+      dirPath, repoRoot: dirPath, worktreePath: item.worktreePath, force: true,
+    });
+    if (!rtState.projectsViewOpen) return;
+    const label = status?.canLand ? L('可合入', 'Ready to merge') : L('需处理', 'Needs attention');
+    showProjectsFloatingNotice(status?.ok ? [item.branch, label, item.summary].filter(Boolean).join(' · ') : failed);
   }
 
   // Handoff supplies its guard and completion callback in the sixth argument.
@@ -329,7 +362,9 @@ export function createProjectsModule(rt, modelApi) {
     if (pState.projectMenuState) closeProjectActionMenu();
     else if (rtState.projectsModalEl?.isConnected) closeProjectsModal();
     else if (rtState.projectsViewOpen && !rtState.quotaPopoverOpen &&
-      !pageElement('[role="dialog"]:not([aria-hidden="true"]), [role="menu"], [data-popover-popup], [data-ag-recent-rename-input]')) closeProjectsView();
+      !pageElement('[role="dialog"]:not([aria-hidden="true"]), [role="menu"], [data-popover-popup], [data-ag-recent-rename-input]')) {
+      if (!workspace.escape()) closeProjectsView();
+    }
     else return;
     stopEvent(e);
   }

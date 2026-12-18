@@ -8,12 +8,16 @@ import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import {
   bulkCategorizeRoutineSeries, clearProjectHubCategory, DEFAULT_PROJECT_HUB,
+  linkProjectHubInstances, setProjectHubCategory, setProjectHubSynthesis, unlinkProjectHubGroup,
 } from '../../../studio/shared/project-hub-schema.mjs';
 import {
   detectRecurringRoutineSeries, isCoreProjectChat, projectHubSeriesKey,
 } from '../../../studio/shared/project-hub-classifier.mjs';
 import { formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphEl } from '../sidebar-status.mjs';
 import { isReadOnlyProject, projectMultideviceState } from './projection.mjs';
+import { buildHubDecisions } from './hub-decision-strip.mjs';
+import { buildLogicalProjects, portfolioSnapshot, renderHubPortfolio, renderHubStrip, showLinkPopover } from './hub-portfolio.mjs';
+import { createProjectRoomView } from './hub-room.mjs';
 import { parseRemoteConversationRef } from '../../../remote/shared/protocol.mjs';
 
 export function fetchProjectWorkspaceStatus(project, pState, { force = false } = {}) {
@@ -265,8 +269,9 @@ const COMPACT_LIMIT = 4;
 export function createProjectWorkspaceUi(ctx, actions) {
   const { L, ICONS, pState, classifySidebarConversation, getActiveCascadeId } = ctx;
   const collapsedMachines = new Set(), collapsedProjects = new Set(), expanded = new Set();
-  let view = 'queue', filter = 'all', root, search, body, strip, tabs, focusId;
-  let inputs = [], snapshot, rendered, minute;
+  let view = 'hub', filter = 'all', root, search, body, strip, tabs, focusId;
+  let inputs = [], snapshot, hubSnapshot, rendered, minute;
+  let inbox, inboxRequest, inboxSource, activeRoomId, roomBucket, showroomScroll, offlineOpen;
   let renderedHub, dismissed = false, routineOpen = false;
   const hubPrefs = () => actions.studioPrefs?.()?.get()?.projectHub || DEFAULT_PROJECT_HUB;
   const rowsByChat = new WeakMap();
@@ -277,10 +282,12 @@ export function createProjectWorkspaceUi(ctx, actions) {
   // Reuse the same projection across the sidebar, nav badge and the open view.
   function read(state, locations, force = false) {
     const activeCid = getActiveCascadeId(), windowFocused = document.hasFocus?.() ?? true;
-    const next = [summariesOf(state), indexesOf(state), state?.sidebarProjects?.projects,
-      state?.conversation?.localLastViewedTimes, activeCid, windowFocused, JSON.stringify(locations.map(
-        loc => [loc?.id, loc?.kind, loc?.label, loc?.availability, loc?.readOnlyReason]
-      ))];
+    const summaries = summariesOf(state);
+    const machinesKey = JSON.stringify(locations.map(
+      loc => [loc?.id, loc?.kind, loc?.label, loc?.availability, loc?.online, loc?.readOnlyReason]
+    ));
+    const next = [summaries, indexesOf(state), state?.sidebarProjects?.projects,
+      state?.conversation?.localLastViewedTimes, activeCid, windowFocused, machinesKey];
     if (!force && next.every((item, i) => inputs[i] === item)) return snapshot;
     inputs = next;
     const statuses = new Map();
@@ -305,7 +312,8 @@ export function createProjectWorkspaceUi(ctx, actions) {
     // A cached chat may identify a host before it becomes a native filter target.
     const ids = new Set(locations.filter(loc => !loc?.kind || loc.kind === 'machine').map(loc => loc?.id));
     const environments = snapshot.machines.filter(machine => machine.isLocal || ids.has(machine.id));
-    snapshot = { ...snapshot, byChatId, statuses, environments };
+    snapshot = { ...snapshot, byChatId, statuses, environments, summaries, machinesKey };
+    hubSnapshot = null;
     return snapshot;
   }
 
@@ -416,28 +424,131 @@ export function createProjectWorkspaceUi(ctx, actions) {
 
   const includes = (text, query) => text.toLowerCase().includes(query);
 
-  function categorize(series) {
+  function changeHub(edit, message) {
     const prefs = actions.studioPrefs();
     const before = hubPrefs();
     let next;
     try {
-      next = bulkCategorizeRoutineSeries(before, series);
+      next = edit(before);
     } catch {
-      actions.showProjectsFloatingNotice(L('分类超出容量，未更改', 'Category limit exceeded. No changes made.'));
-      return;
+      actions.showProjectsFloatingNotice(L('配置无效或超出容量，未更改', 'Invalid settings or size limit exceeded.'));
+      return false;
     }
     prefs.patch({ projectHub: next });
-    actions.showProjectsFloatingNotice(L('已归入例行巡检', 'Moved to routine checks'), {
+    if (!message) return true;
+    actions.showProjectsFloatingNotice(message, {
       actionLabel: L('撤销', 'Undo'),
       onAction() {
         // Do not undo a newer edit or a different writer's same-revision save.
         if (JSON.stringify(hubPrefs()) !== JSON.stringify(next)) {
-          actions.showProjectsFloatingNotice(L('分类已更改', 'Categories have changed'));
+          actions.showProjectsFloatingNotice(L('项目设置已更改', 'Project settings have changed'));
           return;
         }
         prefs.patch({ projectHub: { ...before, rev: next.rev + 1 } });
       },
     });
+  }
+
+  const categorize = series => changeHub(prefs => bulkCategorizeRoutineSeries(prefs, series),
+    L('已归入例行巡检', 'Moved to routine checks'));
+
+  function switchView(key) {
+    hubRoom.leave();
+    activeRoomId = null;
+    view = key;
+    body.scrollTop = 0;
+    draw();
+  }
+
+  function back() {
+    const id = activeRoomId;
+    switchView('hub');
+    body.scrollTop = showroomScroll;
+    [...findAll(body, '.ag-hub-card')].find(card => card.dataset.logicalId === id)?.focus({ preventScroll: true });
+  }
+
+  function escape() {
+    const popup = findOne(body, '.ag-hub-link-popover, .ag-hub-menu:not([hidden])');
+    if (popup) {
+      const trigger = findOne(popup.parentElement, '.ag-hub-menu-toggle');
+      if (popup.classList.contains('ag-hub-menu')) trigger.click();
+      else popup.remove();
+      trigger.focus();
+    } else if (activeRoomId) back();
+    else return false;
+    return true;
+  }
+
+  function onDecisionAction({ item }) {
+    // Inspection opens the conversation. Landing remains an explicit worktree action.
+    const cid = item.cid || item.rootCid;
+    if (cid) actions.openConversationFromProject(cid);
+    else if (item.kind === 'landable') actions.inspectLanding(item, snapshot.byProjectId.get(item.projectInstanceKey));
+  }
+
+  const showQueue = () => { filter = 'all'; switchView('queue'); };
+  const hubRoom = createProjectRoomView({
+    L, formatAge: actions.formatProjectTimeAgo, onBack: back, onDecisionAction,
+    onOpenChat: actions.openConversationFromProject,
+    onStartNewChat: project => actions.startNewChatInProject(project),
+    renderDecisionStrip: options => renderHubStrip({ ...options, onShowAll: showQueue }),
+    callMapRead: input => rpcReady() && desktopRpc.project.map.read(input),
+    callMapSynthesize: input => rpcReady() && desktopRpc.project.map.synthesize(input),
+    onSaveSynthesisPrefs: config => changeHub(prefs => setProjectHubSynthesis(prefs, config)),
+  });
+
+  function drawHub() {
+    hubSnapshot ??= portfolioSnapshot(snapshot);
+    const args = { snapshot: hubSnapshot, inbox, projectHubPrefs: renderedHub };
+    const decisions = buildHubDecisions(args, Infinity);
+    const portfolio = buildLogicalProjects({
+      ...args, decisions, workspaceStatusMap: pState.projectsWorkspaceStatusMap,
+      query: activeRoomId ? '' : search.value,
+    });
+    if (activeRoomId) {
+      const lp = portfolio[roomBucket.list].find(project => project.logicalId === activeRoomId &&
+        project.seriesKey === roomBucket.seriesKey && project.categoryKey === roomBucket.categoryKey);
+      if (!lp) return back();
+      const room = hubRoom.render({
+        logicalProject: { ...lp, membershipRev: renderedHub.rev, classificationRev: renderedHub.rev },
+        decisions: buildHubDecisions({ ...args, logicalProjectId: lp.logicalId }, Infinity),
+        synthesisConfig: renderedHub.synthesis,
+      });
+      if (room.parentElement !== body) setChildren(body, room);
+      return;
+    }
+    setChildren(body, renderHubPortfolio({
+      portfolio, decisions, L, formatAge: actions.formatProjectTimeAgo,
+      routineExpanded: routineOpen, offlineExpanded: offlineOpen, bulkDismissed: dismissed,
+      actions: {
+        openRoom(lp) {
+          showroomScroll = body.scrollTop;
+          activeRoomId = lp.logicalId;
+          const list = lp.isOffline ? 'offlineProjects' : lp.isRoutine ? 'routineProjects' : 'coreProjects';
+          roomBucket = { list, seriesKey: lp.seriesKey, categoryKey: lp.categoryKey };
+          body.scrollTop = 0;
+          draw();
+          findOne(body, '.ag-hub-room-header button')?.focus({ preventScroll: true });
+        },
+        onDecisionAction, onShowAllDecisions: showQueue, onStartNewChat: actions.startNewChatInProject,
+        onOpenChat: actions.openConversationFromProject, onBulkMarkRoutine: categorize,
+        onToggleRoutine() { routineOpen = !routineOpen; draw(); },
+        onToggleOffline() { offlineOpen = !offlineOpen; draw(); },
+        onDismissBulk() { dismissed = true; draw(); },
+        onOpenProjectMenu(project, trigger) {
+          const bounds = rectOf(trigger);
+          actions.openProjectActionMenu(project, bounds.right - 216, bounds.bottom + 6, trigger);
+        },
+        onLinkProject(lp, trigger) {
+          showLinkPopover(lp, trigger, snapshot, renderedHub, L, members =>
+            changeHub(prefs => linkProjectHubInstances(prefs, members), L('已关联项目', 'Projects linked')));
+        },
+        onUnlinkGroup: id => changeHub(prefs => unlinkProjectHubGroup(prefs, id), L('已解除关联', 'Projects unlinked')),
+        onToggleProjectCategory: (lp, value) => changeHub(
+          prefs => setProjectHubCategory(prefs, lp.categoryScope, lp.categoryKey, value),
+          value === 'routine' ? L('已归入例行巡检', 'Moved to routine checks') : L('已移回核心', 'Moved to core')),
+      },
+    }));
   }
 
   function routineBanner() {
@@ -475,6 +586,10 @@ export function createProjectWorkspaceUi(ctx, actions) {
     rendered = snapshot;
     renderedHub = hubPrefs();
     minute = Math.floor(Date.now() / 60000);
+    for (const tab of tabs) setAttr(tab, 'aria-pressed', tab.dataset.view === view);
+    strip.hidden = view === 'hub';
+    search.hidden = Boolean(activeRoomId);
+    if (view === 'hub') return drawHub();
     const { machines } = snapshot;
     const hosts = new Map(machines.map(machine => [machine.hostId, machine]));
     const counts = { ...snapshot.counts };
@@ -483,7 +598,6 @@ export function createProjectWorkspaceUi(ctx, actions) {
         if (!machine.online) for (const key of Object.keys(snapshot.triage)) counts[key] -= machine.counts[key];
       }
     }
-    for (const tab of tabs) setAttr(tab, 'aria-pressed', tab.dataset.view === view);
     setChildren(strip, Object.entries(labels()).map(([key, label]) => button({
       'data-filter': key, 'aria-pressed': filter === key,
       onClick() { filter = key; body.scrollTop = 0; draw(); },
@@ -524,14 +638,14 @@ export function createProjectWorkspaceUi(ctx, actions) {
     const query = translate ? search.value : '';
     if (!translate) {
       focusId = projectId;
-      view = projectId ? 'machines' : 'queue';
+      view = projectId ? 'machines' : 'hub';
       filter = 'all';
     }
     const placeholder = L('搜索项目或对话', 'Search projects or chats');
     search = h('input', { id: 'ag-proj-search-input', type: 'search', placeholder, value: query, 'aria-label': placeholder });
     bindEvent(search, 'input', () => { body.scrollTop = 0; draw(); });
-    tabs = [['queue', L('队列', 'Queue')], ['machines', L('按机器', 'By machine')]].map(([key, text]) =>
-      button({ 'data-view': key, onClick() { view = key; body.scrollTop = 0; draw(); } }, text));
+    tabs = [['hub', L('展示间', 'Showroom')], ['queue', L('队列', 'Queue')], ['machines', L('按机器', 'By machine')]]
+      .map(([key, text]) => button({ 'data-view': key, onClick: () => switchView(key) }, text));
     strip = h('div', { className: 'ag-proj-strip' });
     body = h('div', { className: 'ag-proj-body' });
     setChildren(root, h('div', { className: 'ag-proj-shell' },
@@ -547,13 +661,30 @@ export function createProjectWorkspaceUi(ctx, actions) {
     collapsedMachines.clear();
     collapsedProjects.clear();
     expanded.clear();
-    routineOpen = false;
+    routineOpen = offlineOpen = false;
+    hubRoom.dispose();
+    activeRoomId = inbox = inboxSource = inboxRequest = null;
     rendered = root = body = strip = search = tabs = focusId = null;
   }
 
-  function refresh() {
+  function refresh(force) {
+    const { summaries, machinesKey } = snapshot;
+    const reload = force || inboxSource?.summaries !== summaries || inboxSource?.machinesKey !== machinesKey ||
+      (!inboxRequest && rpcReady());
+    if (reload) {
+      inboxSource = { summaries, machinesKey };
+      inboxRequest = null;
+      inbox = rpcReady() ? null : { ok: false };
+    }
     if (snapshot !== rendered || hubPrefs() !== renderedHub || minute !== Math.floor(Date.now() / 60000)) draw();
+    if (!reload || !rpcReady()) return;
+    const request = inboxRequest = actions.getInbox(summaries, snapshot);
+    request.then(result => {
+      if (request !== inboxRequest) return;
+      inbox = result;
+      if (view === 'hub') draw();
+    });
   }
 
-  return { read, mount, refresh, reset };
+  return { read, mount, refresh, reset, escape };
 }

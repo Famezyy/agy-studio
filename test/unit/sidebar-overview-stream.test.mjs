@@ -382,10 +382,12 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside o
   assert.deepEqual([...filterBy], ['unread', 'env:local']);
   nav.click();
   const view = doc.getElementById('ag-claude-projects-view');
+  assert.equal(view.dataset.agProjView, 'hub');
+  view.querySelector('[data-view="queue"]').click();
   assert.equal(view.dataset.agProjView, 'queue');
-  assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, Object.keys(summaries).length);
+  assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, Object.keys(summaries).length - 1);
   assert.equal(view.querySelector('[data-ag-chat-id]').dataset.agChatId, 'pending');
-  assert.equal(view.querySelector('[data-status="offline"] .ag-proj-title').textContent, 'Cached');
+  assert.equal(view.querySelector('[data-status="offline"]'), null, 'offline cache excluded from active queue');
   view.querySelector('[data-view="machines"]').click();
   assert.ok(view.querySelector('[data-ag-proj-id="p-alpha"] [data-status="running"] .ag-folder-orbit'));
   assert.equal(view.querySelectorAll('[data-ag-proj-id="p-maga"] [data-ag-chat-id]').length, 4);
