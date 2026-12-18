@@ -25,7 +25,7 @@
 6. **及时清理死路径**：同一 PR 内删除被替代的代码、CSS、RPC、配置项、测试与文档（或在 `COMPAT_SHIMS`/`STATE_REGISTRY` 标注 `removeIn`）。
 
 ## 4. 双端 `dev` → `main` 工作流与校验
-- **分支约定**：`dev` 是 Mac 与 Windows 共享的日常集成分支（`git pull --rebase`、本地验收、部署并推 `origin/dev`；主仓在 `dev` 时 `wt:new` 自动从 `dev` 拉出 worktree）。`main` 保持受保护且始终可发版，仅双端验收通过且清零 `TODO(parity:...)` 的批次经 `--ff-only` 从 `dev` 晋升 `main` 后打 `v*` tag。通用 Conventional Commits 与线性整理规范遵循 `maga-git-workflow`。
+- **分支约定**：`dev` 是 Mac 与 Windows 共享的日常集成分支（开发机主仓常驻干净 `dev` 执行 `git pull --rebase`、合并验收与本机部署——`npm run install-all` / `npm run deploy` 原生放行干净主仓 `dev`；`worktree-only` 模式下允许主仓在 `main` 与 `dev` 间切换并自动从 `dev` 经 `wt:new` 拉出兄弟 worktree 进行修改，严禁在主仓直接编辑或提交）。`main` 保持受保护且始终可发版，仅双端验收通过且清零 `TODO(parity:...)` 的批次经 `--ff-only` 从 `dev` 晋升 `main` 后打 `v*` tag。通用 Conventional Commits 与线性整理规范遵循 `maga-git-workflow`。
 - **双端对称适配交接（`darwin` ⇄ `win32`）**：跨平台逻辑一次编写并经 `npm run test:changed` + CI 验收；真 OS 专属适配器（安装器、服务、CDP 启动、系统弹窗）由先开发端完成共享契约 + 本端实现，并在 `dev` 留显式 `TODO(parity:darwin)` 或 `TODO(parity:win32)` 占位（严禁盲写假 mock 敷衍另一端）；对端拉取 `dev` 补齐实机验证并清零后方可晋升 `main`。
 - **按平台路由的分层测试**：`dev` 日常跑受影响测试（`npm run test:changed`；CI 跑 `preflight` + `test-affected`）；晋升 `dev` → `main` 前跑全量双端矩阵：
 ```bash

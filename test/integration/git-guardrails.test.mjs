@@ -103,11 +103,16 @@ test('SessionStart enforces Worktree-Only policy on primary checkout and stays q
     assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /protected branch 'main'/);
     assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /worktree command|wt\.mjs|git worktree add/);
 
-    // Primary checkout drifted onto feat/demo STILL injects Worktree Policy routing hint
+    // Primary checkout drifted onto feat/demo STILL injects Worktree Policy routing hint; dev integration branch gets specific hint
     git(repo, ['checkout', '-b', 'feat/demo']);
     const driftedRes = evaluateHookPayload({ hookEventName: 'SessionStart', cwd: repo });
     assert.ok(Array.isArray(driftedRes.injectSteps) && driftedRes.injectSteps.length === 1);
     assert.match(driftedRes.injectSteps[0].systemMessage.systemMessage, /on 'feat\/demo'/);
+
+    git(repo, ['checkout', '-b', 'dev']);
+    const devSessionRes = evaluateHookPayload({ hookEventName: 'SessionStart', cwd: repo });
+    assert.ok(Array.isArray(devSessionRes.injectSteps) && devSessionRes.injectSteps.length === 1);
+    assert.match(devSessionRes.injectSteps[0].systemMessage.systemMessage, /integration branch 'dev'/);
 
     // Linked worktree on a feature branch returns {}
     git(repo, ['checkout', 'main']);
@@ -207,7 +212,7 @@ test('PreToolUse file edits are blocked in primary checkout (even on feat branch
     });
     assert.deepEqual(wtEdit, { decision: 'allow' });
 
-    // 4. Primary checkout STILL blocks repo edits even if drifted onto feat/demo (Worktree-Only Policy)
+    // 4. Primary checkout STILL blocks repo edits even if drifted onto feat/demo or switched to integration branch dev (Worktree-Only Policy)
     git(repo, ['checkout', '-b', 'feat/demo']);
     const featPrimaryEdit = evaluateHookPayload({
       hookEventName: 'PreToolUse',
@@ -216,6 +221,22 @@ test('PreToolUse file edits are blocked in primary checkout (even on feat branch
     });
     assert.equal(featPrimaryEdit.decision, 'deny');
     assert.match(featPrimaryEdit.reason, /Worktree Policy/);
+
+    git(repo, ['checkout', '-b', 'dev']);
+    const devPrimaryEdit = evaluateHookPayload({
+      hookEventName: 'PreToolUse',
+      cwd: repo,
+      toolCall: { name: 'edit_file', args: { Path: path.join(repo, 'README.md') } },
+    });
+    assert.equal(devPrimaryEdit.decision, 'deny');
+    assert.match(devPrimaryEdit.reason, /Worktree Policy/);
+    assert.match(devPrimaryEdit.reason, /integration branch 'dev'/);
+    const devPrimaryCommit = evaluateHookPayload({
+      hookEventName: 'PreToolUse',
+      cwd: repo,
+      toolCall: { name: 'run_command', args: { CommandLine: 'git commit -m "blocked on primary dev"' } },
+    });
+    assert.equal(devPrimaryCommit.decision, 'deny');
 
     // 5. Allowed on main when MERGE_HEAD exists (merge conflict resolution)
     git(repo, ['checkout', 'main']);
@@ -295,10 +316,25 @@ test('PreToolUse run_command enforces commit, force-push, and --tags guardrails'
       fs.rmSync(path.join(ctx.gitDir, 'MERGE_HEAD'), { force: true });
     }
 
-    // Denied branch creation / switching in primary checkout (Worktree-Only Policy)
+    // Simulate remote origin/dev without local refs/heads/dev so DWIM --guess cannot auto-create dev
+    git(repo, ['update-ref', 'refs/remotes/origin/dev', 'HEAD']);
+
+    // Denied branch creation / bundled short options / missing local dev / switching in primary checkout (Worktree-Only Policy)
     for (const cmd of [
       'git checkout -b fix/x',
       'git switch -c feat/x',
+      'git checkout -b dev',
+      'git switch -c dev',
+      'git switch -qC dev main',
+      'git switch -qc dev',
+      'git switch -qd dev',
+      'git switch -qt origin/dev',
+      'git checkout -qB dev main',
+      'git checkout -qb dev',
+      'git switch --create=dev',
+      'git switch --force-create=dev',
+      'git switch dev',
+      'git checkout dev',
       'git checkout feat/cmd',
       'git switch feat/cmd',
       'git switch --track origin/feat/cmd',
@@ -314,10 +350,25 @@ test('PreToolUse run_command enforces commit, force-push, and --tags guardrails'
       assert.equal(res.decision, 'deny', `expected primary checkout branch-switch deny for: ${cmd}`);
     }
 
-    // Safe non-commit commands and explicit main/restore/worktree commands on primary checkout allowed
+    // Create local dev branch; switching to existing main/dev is now allowed while bundled reset/create flags stay denied
+    git(repo, ['branch', 'dev']);
+    for (const cmd of ['git switch -qC dev main', 'git checkout -qB dev main']) {
+      const res = evaluateHookPayload({
+        hookEventName: 'PreToolUse',
+        cwd: repo,
+        toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+      });
+      assert.equal(res.decision, 'deny', `expected bundled reset deny even with existing dev: ${cmd}`);
+    }
+
+    // Safe non-commit commands and explicit main/dev/restore/worktree commands on primary checkout allowed
     for (const cmd of [
       'git checkout main',
       'git switch main',
+      'git checkout -f main',
+      'git checkout dev',
+      'git switch dev',
+      'git switch -q dev',
       'git checkout -- README.md',
       'git checkout HEAD -- README.md',
       'git checkout .',

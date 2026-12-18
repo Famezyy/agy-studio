@@ -174,7 +174,15 @@ test('deploy-meta provenance, single-desktop deploy guard & standalone studio/wt
     const installDirtyGuard = evaluateDeployGuard(mainRepo, { mode: 'install', metaPath }); expectFields(installDirtyGuard, { allowed: true, preview: false });
     ok(installDirtyGuard.warnings.some((w) => /uncommitted changes/i.test(w)));
     const dirtyMainForced = evaluateDeployGuard(mainRepo, { allowNonMain: true, metaPath }); expectFields(dirtyMainForced, { allowed: true, preview: true });
-    ok(dirtyMainForced.warnings.length >= 1); gitSync(mainRepo, ['restore', '--', 'README.md']); gitSync(mainRepo, ['tag', 'v1.5.1']);
+    ok(dirtyMainForced.warnings.length >= 1); gitSync(mainRepo, ['restore', '--', 'README.md']);
+    gitSync(mainRepo, ['checkout', '-b', 'dev']);
+    const guardDev = evaluateDeployGuard(mainRepo, { metaPath }); expectFields(guardDev, { allowed: true, preview: false, warnings: [] });
+    const devMeta = writeDeployMeta(mainRepo, metaPath); expectFields(devMeta, { branch: 'dev', isLinkedWorktree: false, dirty: false });
+    const readDev = readDeployMeta(metaPath); expectFields(readDev, { present: true, nonMainWarning: null });
+    fs.writeFileSync(join(mainRepo, 'README.md'), '# Dirty dev\n');
+    const dirtyDevGuard = evaluateDeployGuard(mainRepo, { metaPath }); equal(dirtyDevGuard.allowed, false); match(dirtyDevGuard.reason || '', /dirty primary/);
+    gitSync(mainRepo, ['restore', '--', 'README.md']); gitSync(mainRepo, ['checkout', 'main']);
+    gitSync(mainRepo, ['tag', 'v1.5.1']);
     gitSync(mainRepo, ['checkout', '--detach', 'v1.5.1']);
     const tagInstallGuard = evaluateDeployGuard(mainRepo, { mode: 'install', metaPath }); equal(tagInstallGuard.allowed, true);
     expectFields(tagInstallGuard.provenance, { releaseTag: 'v1.5.1', branch: 'v1.5.1' });

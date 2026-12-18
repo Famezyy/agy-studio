@@ -300,28 +300,68 @@ function refspecTargetsProtectedBranch(spec, protectedBranches) {
 }
 
 const BRANCH_OPTIONS = {
-  switch: { create: /^-[cC]|^--(?:force-)?create$/, values: ['--conflict'] },
-  checkout: { create: /^-[bB]|^--orphan=/, values: ['--conflict', '--pathspec-from-file', '-U', '--unified'] },
+  switch: {
+    createShort: new Set(['c', 'C', 't', 'd']),
+    longCreate: /^--(?:(?:force-)?create|orphan|track|detach)(?:=|$)/,
+    values: new Set(['--conflict']),
+  },
+  checkout: {
+    createShort: new Set(['b', 'B', 't', 'd']),
+    longCreate: /^--(?:orphan|track|detach)(?:=|$)/,
+    values: new Set(['--conflict', '--pathspec-from-file', '-U', '--unified', '--inter-hunk-context']),
+  },
 };
+const PRIMARY_INTEGRATION_BRANCHES = new Set(['dev']);
+const isPrimaryCheckoutBranch = (branch, protectedBranches) =>
+  Boolean(branch && (protectedBranches.has(branch) || PRIMARY_INTEGRATION_BRANCHES.has(branch)));
+function localBranchExists(dirPath, branch) {
+  if (!dirPath || !branch) return false;
+  const res = spawnSync('git', ['-C', dirPath, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+    encoding: 'utf8', timeout: 1200, windowsHide: true, env: gitExecEnv(),
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  return res.status === 0;
+}
 function analyzePrimaryBranchSwitch(inv, protectedBranches) {
   const args = Array.isArray(inv.subArgs) ? inv.subArgs : [], sub = inv.subcommand;
-  const { create, values } = BRANCH_OPTIONS[sub];
+  const { createShort, longCreate, values } = BRANCH_OPTIONS[sub];
   const dd = args.indexOf('--'), pos = [];
   const block = reason => ({ blocked: true, reason });
   const allow = { blocked: false };
   for (let i = 0; i < (dd < 0 ? args.length : dd); i++) {
     const tok = args[i];
-    if (create.test(tok) || ['-t', '--track', '--orphan', '--detach', '-d'].includes(tok) || tok.startsWith('--track=')) {
-      return block(`creating or detaching branch '${sub} ${tok}' in primary checkout`);
+    if (tok === '-') {
+      pos.push(tok);
+      continue;
     }
-    if (values.includes(tok)) i++;
-    else if (tok === '-' || !tok.startsWith('-')) pos.push(tok);
+    if (tok.startsWith('--')) {
+      if (longCreate.test(tok)) return block(`creating or detaching branch '${sub} ${tok}' in primary checkout`);
+      if (values.has(tok)) i++;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      for (let k = 1; k < tok.length; k++) {
+        const ch = tok[k];
+        if (createShort.has(ch)) return block(`creating or detaching branch '${sub} ${tok}' in primary checkout`);
+        if (sub === 'checkout' && ch === 'U') {
+          if (k === tok.length - 1) i++;
+          break;
+        }
+      }
+      continue;
+    }
+    pos.push(tok);
   }
   if (sub === 'checkout' && dd !== -1) {
     return pos.length <= 1 ? allow : block(`unexpected checkout target '${pos.join(' ')}' in primary checkout`);
   }
   const [first] = pos;
-  if (!pos.length || protectedBranches.has(first)) return allow;
+  if (!pos.length) return allow;
+  if (isPrimaryCheckoutBranch(first, protectedBranches)) {
+    return localBranchExists(inv.targetDir, first)
+      ? allow
+      : block(`switching primary checkout to non-local branch '${first}'`);
+  }
   if (sub === 'switch') return block(`switching primary checkout to branch '${first}'`);
   if (pos.length === 1) {
     try {
@@ -734,7 +774,9 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         msg =
           ctx.branch && prot.has(ctx.branch)
             ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Read-only research runs here; for code edits, create a sibling worktree first: \`${wtCmd}\`.`
-            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on '${ctx.branch || 'HEAD'}' instead of clean main. Create a sibling worktree for edits: \`${wtCmd}\`.`;
+            : ctx.branch && PRIMARY_INTEGRATION_BRANCHES.has(ctx.branch)
+              ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on integration branch '${ctx.branch}'. Read-only research runs here; for code edits, create a sibling worktree first: \`${wtCmd}\`.`
+              : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on '${ctx.branch || 'HEAD'}' instead of clean main. Create a sibling worktree for edits: \`${wtCmd}\`.`;
       } else if (ctx.branch && prot.has(ctx.branch)) {
         msg = `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch to a feature/fix branch inside this worktree before editing.`;
       }
@@ -821,7 +863,9 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     const wtCmd = buildWtCommandHint(ctx, evalOpts);
     if (primary) return deny(onProtected
       ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
-      : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`);
+      : PRIMARY_INTEGRATION_BRANCHES.has(ctx.branch)
+        ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on integration branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
+        : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`);
     if (worktreeOnly) return deny(`[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch branches or create a worktree first: \`${wtCmd}\`.`);
     return deny(`[AGY Studio Git Workflow (protect-main)] Route edits off protected branch '${ctx.branch}' (${ctx.topLevel}) by switching branches or creating a worktree: \`${wtCmd}\`.`);
   }

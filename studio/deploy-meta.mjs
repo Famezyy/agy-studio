@@ -99,10 +99,11 @@ export function readDeployMeta(metaPath = DEPLOY_META_PATH) {
     if (!meta || typeof meta !== 'object') return { present: false, meta: null, nonMainWarning: null };
     const branch = String(meta.branch || '').trim();
     const releaseTag = String(meta.releaseTag || '').trim();
-    const isMainOrTag = branch === 'main' || branch === 'master' || isReleaseTagRef(releaseTag || branch);
+    const isMainOrTag =
+      branch === 'main' || branch === 'master' || branch === 'dev' || isReleaseTagRef(releaseTag || branch);
     const nonMainWarning =
       branch && !isMainOrTag
-        ? `Live bundle was deployed from branch '${branch}' (${meta.worktreePath || 'unknown'}), not 'main'.`
+        ? `Live bundle was deployed from branch '${branch}' (${meta.worktreePath || 'unknown'}), not 'main' or 'dev'.`
         : null;
     return { present: true, meta, nonMainWarning };
   } catch {
@@ -119,7 +120,11 @@ export function evaluateDeployGuard(
   const provenance = collectGitDeployProvenance(repoRoot), live = readDeployMeta(metaPath);
   const isExactReleaseTag = Boolean(provenance.releaseTag && isReleaseTagRef(provenance.releaseTag));
   const isNonMainBranch = Boolean(
-    provenance.branch && provenance.branch !== 'main' && provenance.branch !== 'master' && !isExactReleaseTag
+    provenance.branch &&
+      provenance.branch !== 'main' &&
+      provenance.branch !== 'master' &&
+      provenance.branch !== 'dev' &&
+      !isExactReleaseTag
   );
   const needsBranchOrWtGuard = provenance.isLinkedWorktree || isNonMainBranch;
   const needsGuard = needsBranchOrWtGuard || provenance.dirty;
@@ -157,7 +162,7 @@ export function evaluateDeployGuard(
       );
       if (liveSummary) parts.push(liveSummary);
       parts.push(
-        `Recommended: run 'npm test' here, merge '${provenance.branch || 'feature'}' into 'main' via --no-ff, and deploy from clean 'main'. For intentional single-feature live preview, pass '--preview' (npm run deploy -- --preview).`
+        `Recommended: run 'npm test' here, merge '${provenance.branch || 'feature'}' into 'dev' or 'main', and deploy from a clean primary checkout. For intentional single-feature live preview, pass '--preview' (npm run deploy -- --preview).`
       );
     } else {
       parts.push(
