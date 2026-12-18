@@ -25,6 +25,7 @@ export const RPC_CONTRACT = Object.freeze({
   'project.context.read': action(8000),
   'project.context.save': action(8000),
   'project.workspace.read': action(6000),
+  'project.map.read': action(8000),
   'project.task.save': action(),
   'project.task.delete': action(),
   'project.suggestions.get': action(30000),
