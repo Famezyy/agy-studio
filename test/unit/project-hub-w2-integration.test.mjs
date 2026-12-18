@@ -16,7 +16,9 @@ const styles = read('studio/styles/00-tokens.css') + read('studio/styles/project
 const view = '#ag-claude-projects-view';
 const localCard = '.ag-hub-card[data-logical-id="local::repo"]';
 const remote = 'rc~home~00000000-0000-4000-8000-000000000001';
-const chat = summary => ({ projectId: 'repo', summary, lastModifiedTime: 1800000000 });
+const chat = summary => ({
+  projectId: 'repo', summary, lastModifiedTime: 1800000000, annotations: { lastUserViewTime: 1800000000 },
+});
 const inbox = (complete, ...items) => ({ ok: true, items, coverage: { complete } });
 const local = { id: 'repo', name: 'MAGA', folderUris: ['file:///repo'] };
 const twin = { id: 'repo', locationId: 'rc~home', name: 'agy-studio' };
@@ -74,14 +76,15 @@ function launch(t, { getInbox = () => inbox(false), readMap, summaries, projects
   return { window, doc, find, all, click, escape, open, state, controls, requests, stateDir, hub: () => prefs().projectHub };
 }
 
-test('W1 Showroom opens across machines and preserves Queue, By machine and sidebar filters', t => {
+test('W1 Cockpit opens across online terminals and preserves Queue, By terminal and sidebar filters', t => {
   const { all, find, click, open, requests, controls } = launch(t);
   assert.equal(find(view).dataset.agProjView, 'hub');
-  assert.deepEqual(all(view + ' [data-view]').map(tab => tab.textContent), ['展示间', '队列', '按机器']);
+  assert.deepEqual(all(view + ' [data-view]').map(tab => tab.textContent), ['驾驶舱', '队列', '按终端']);
   assert.ok(find('.ag-hub-decisions'));
   assert.ok(find('.ag-hub-routine-strip'));
   assert.equal(all('.ag-hub-grid .ag-hub-card').length, 2);
-  assert.match(find('.ag-hub-grid').textContent, /Home PC/);
+  assert.deepEqual(all('.ag-hub-terminal-section').map(section => section.dataset.terminalId), ['local', 'rc~home']);
+  assert.match(find('[data-terminal-id="rc~home"] .ag-hub-terminal-head').textContent, /Home PC/);
   click('[data-view="queue"]');
   assert.equal(all(view + ' [data-ag-chat-id]').length, 2);
   click('[data-view="machines"]');
@@ -142,6 +145,8 @@ test('W3 missing store permits disk fallback and disconnected rooms stay determi
   assert.match(offline.find('.ag-hub-decisions').textContent, /离线受限/);
   offline.click(localCard);
   await settle();
+  assert.ok(offline.find('.ag-hub-kanban'));
+  offline.click('[data-control="map"]');
   assert.equal(offline.find('svg.ag-hub-map').dataset.mode, 'chronological');
 });
 
@@ -156,6 +161,9 @@ test('W4 room scopes decisions, upgrades SVG, opens evidence and backs out in tw
   click(localCard);
   assert.equal(find('.ag-hub-room .ag-hub-decisions').dataset.scope, 'local::repo');
   assert.deepEqual(all('.ag-hub-dec-card').map(el => el.dataset.cid), ['root']);
+  assert.ok(find('[data-control="kanban"][aria-pressed="true"]'));
+  assert.equal(find('[data-control="map"]').textContent, '轨道图');
+  click('[data-control="map"]');
   assert.equal(find('.ag-hub-map-wrap svg').dataset.mode, 'chronological');
   const [input] = requests('project.map.read');
   assert.equal(input.dirPath, '/repo');
@@ -183,7 +191,7 @@ test('W4 room scopes decisions, upgrades SVG, opens evidence and backs out in tw
   assert.equal(find(view), null);
 });
 
-test('W5 linking and unlinking persist revisions, merge both machines and support undo', async t => {
+test('W5 linked terminal cards share a room, persist revisions and support undo', async t => {
   const { find, all, click, hub, requests } = launch(t);
   await settle();
   click(localCard + ' .ag-hub-menu-toggle');
@@ -194,15 +202,20 @@ test('W5 linking and unlinking persist revisions, merge both machines and suppor
   click('.ag-hub-link-popover [data-instance-key="rc~home::repo"]');
   assert.equal(hub().rev, 1);
   assert.deepEqual(hub().groups[0].members, ['local::repo', 'rc~home::repo']);
-  assert.equal(all('.ag-hub-card').length, 1);
-  assert.match(find('.ag-hub-workstations').textContent, /本机.*Home PC/);
+  const linked = () => all('.ag-hub-workstations[data-linked="true"]').map(el => el.textContent);
+  assert.deepEqual(linked(), ['↔ 已关联 Home PC', '↔ 已关联 本机']);
+  assert.deepEqual(all('.ag-hub-card').map(el => el.dataset.logicalId), [hub().groups[0].id, hub().groups[0].id]);
+  click('[data-terminal-id="rc~home"] .ag-hub-card');
+  assert.equal(all('.ag-hub-kanban .ag-hub-node-card').length, 2);
+  click('.ag-hub-room-header button');
   click('.ag-hub-menu-toggle');
   assert.equal(find('[data-action="unlink"]').textContent, '解除关联');
   click('[data-action="unlink"]');
   assert.equal(all('.ag-hub-card').length, 2);
+  assert.deepEqual(linked(), []);
   assert.deepEqual(hub().groups, []);
   click('#ag-projects-float-toast button');
-  assert.equal(all('.ag-hub-card').length, 1);
+  assert.deepEqual(linked(), ['↔ 已关联 Home PC', '↔ 已关联 本机']);
   assert.deepEqual(requests('studio.prefs.save').map(p => p.projectHub.rev), [1, 2, 3]);
   assert.equal(requests('studio.inbox.get').length, 1);
 });
@@ -296,7 +309,11 @@ test('W9 legacy defaults, secret stripping, endpoint validation and total UTF-8 
 });
 
 test('W10 light and dark layouts share the grid, split canvas and 320px drawer', t => {
-  const { doc, find, window, click } = launch(t);
+  const { doc, find, window, click } = launch(t, { summaries: {
+    root: { ...chat('Build'), annotations: { markedAsUnread: true } },
+    child: { ...chat('Worker'), parentConversationId: 'root' },
+    other: chat('Release'), check: { ...chat('Verify'), parentConversationId: 'other' },
+  } });
   const style = doc.createElement('style');
   style.textContent = styles;
   doc.head.append(style);
@@ -304,12 +321,26 @@ test('W10 light and dark layouts share the grid, split canvas and 320px drawer',
   for (const theme of ['light', 'dark']) {
     doc.documentElement.dataset.agThemeMode = theme;
     assert.equal(computed('.ag-hub-grid').display, 'grid');
+    assert.equal(computed('.ag-hub-grid').gap, '14px');
+    assert.equal(computed('.ag-hub-dec-filters [aria-pressed="true"]').fontVariantNumeric, 'tabular-nums');
+    assert.ok(find('.ag-hub-dec-card[data-kind="report"]'));
     assert.equal(find('.ag-hub-card').style.height, '9rem');
     click(localCard);
+    assert.equal(computed('.ag-hub-kanban').display, 'grid');
+    assert.equal(computed('.ag-hub-node-card').height, '88px');
     click('[data-node-id="conversation:root"]');
     assert.equal(computed('.ag-hub-room-body').display, 'flex');
     assert.equal(computed('.ag-hub-map-wrap').overflow, 'auto');
     assert.equal(computed('.ag-hub-drawer').flexBasis, '320px');
+    click('[data-control="map"]');
+    click('[data-control="day"]');
+    const selected = find('.ag-hub-node-card[data-selected="true"]');
+    selected.dispatchEvent(new window.Event('pointerenter'));
+    assert.equal(Number(computed('.ag-hub-node-card[data-dim]').opacity), .32);
+    assert.equal(Number(computed('path[data-dim]').opacity), .16);
+    assert.equal(computed('path[data-highlight]').opacity, '1');
+    selected.dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(find('.ag-hub-flow-canvas [data-dim]'), null);
     click('.ag-hub-room-header button');
   }
 });

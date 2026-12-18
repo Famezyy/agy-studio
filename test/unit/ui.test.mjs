@@ -526,6 +526,8 @@ test('Command Center queue, machines, search, project chat creation and direct c
   projBtn.click(); await h.microtasks(); const view = h.byId('ag-claude-projects-view');
   assert.equal(view.dataset.open, 'true');
   assert.equal(view.dataset.agProjView, 'hub');
+  assert.deepEqual(Array.from(view.querySelectorAll('.ag-proj-tools [data-view]'), tab => tab.textContent),
+    ['Cockpit', 'Queue', 'By terminal']);
   view.querySelector('[data-view="queue"]').click();
   assert.equal(view.dataset.agProjView, 'queue');
   assert.deepEqual(Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId), ['c-101', 'c-102']);

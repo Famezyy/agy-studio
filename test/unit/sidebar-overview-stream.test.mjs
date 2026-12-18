@@ -391,7 +391,8 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside o
   view.querySelector('[data-view="machines"]').click();
   assert.ok(view.querySelector('[data-ag-proj-id="p-alpha"] [data-status="running"] .ag-folder-orbit'));
   assert.equal(view.querySelectorAll('[data-ag-proj-id="p-maga"] [data-ag-chat-id]').length, 4);
-  assert.ok(view.querySelector('[data-machine-id="rc~dev"] [data-status="offline"]'));
+  assert.ok(view.querySelector('[data-machine-id="rc~dev"][data-availability="online"]'));
+  assert.equal(view.querySelector('[data-status="offline"], [data-ag-chat-id^="rc~dev~"]'), null);
   window.__agyStudio.dispose();
   assert.equal(bar.isConnected, false);
   assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);

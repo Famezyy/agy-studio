@@ -124,15 +124,7 @@ function laneLabel(lane, L) {
 }
 
 const accent = 'var(--agy-accent-link, #4087e8)';
-const colors = {
-  running: '#16ad96', active: '#16ad96', waiting: '#db921d', unread: '#528cda', landed: '#329866', done: '#8292a7',
-};
 const edgeColors = { parentOf: '#8d81d4', boundTo: '#289b98', blockedBy: '#db921d', artifactRef: '#8896aa' };
-const row = { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 };
-const truncate = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' };
-const badge = { fontSize: '11px', lineHeight: '17px', padding: '0 6px', borderRadius: '6px' };
-const subtle = 'rgb(128 128 128 / 10%)';
-const border = '1px solid rgb(128 128 128 / 20%)';
 const px = value => value + 'px';
 const laneItems = lane => [...(lane.overflow?.hiddenNodes || []), ...lane.nodes];
 
@@ -145,12 +137,10 @@ function statusLabel(status, L) {
 }
 
 function dot(status) {
-  const el = h('span', {
-    className: 'ag-hub-status-dot', 'aria-hidden': true,
-    style: { width: '7px', height: '7px', borderRadius: '50%', background: colors[status] || colors.done },
-  });
-  if (['running', 'active'].includes(status) && document.documentElement.dataset.agyMotion !== 'off' &&
-      !document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+  const el = h('span', { className: 'ag-hub-status-dot', 'aria-hidden': true });
+  // Hosts without media queries cannot opt into the stylesheet's motion rules.
+  if (!document.defaultView?.matchMedia && document.documentElement.dataset.agyMotion !== 'off' &&
+      (status === 'running' || status === 'active')) {
     el.animate?.([{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }], { duration: 1800, iterations: Infinity });
   }
   return el;
@@ -205,10 +195,7 @@ function cardData(map, layout, L) {
     if (node.kind === 'worktree') trees.push(node);
     const chips = [];
     function chip(kind, label, attrs = {}) {
-      chips.push(h('span', {
-        'data-chip': kind, title: label, ...attrs,
-        style: { ...badge, ...truncate, background: subtle, flex: kind === 'children' ? 'none' : '0 1 auto' },
-      }, label));
+      chips.push(h('span', { 'data-chip': kind, title: label, ...attrs }, label));
     }
     if (multi || node.machineKey !== 'local') {
       chip('terminal', node.machineKey === 'local' ? L('本机', 'Local') : '🔒 ' + node.machineKey.replace(/^rc~/, ''));
@@ -229,40 +216,22 @@ function cardData(map, layout, L) {
 
 function nodeCard(node, { status, chips }, { selectedNodeId, L, formatAge, onSelectNode }, flow = false) {
   const selected = node.id === selectedNodeId;
-  const color = colors[status] || colors.done;
   const position = flow ? {
     position: 'absolute', left: px(node.cardX), top: px(node.cardY), width: px(node.cardW), height: px(node.cardH),
-    pointerEvents: 'auto',
-  } : { width: '100%', minHeight: '104px' };
+  } : undefined;
   const pill = node.kind === 'conversation' ? statusLabel(status, L) : ({
     worktree: L('工作树', 'Worktree'), artifact: L('产物', 'Artifact'), commit: L('提交', 'Commit'), decision: L('决策', 'Decision'),
   })[node.kind];
   return activateButton({
     className: 'ag-hub-node-card', 'data-node-id': node.id, 'data-status': status, 'data-kind': node.kind,
     'data-selected': String(selected), 'aria-pressed': selected, 'data-trunk': String(!!node.isTrunk),
-    style: {
-      ...position, boxSizing: 'border-box', display: 'grid', gridTemplateRows: '17px 1fr auto',
-      gridTemplateColumns: 'minmax(0, 1fr)', gap: flow ? '3px' : '7px', padding: flow ? '6px 9px' : '11px',
-      textAlign: 'start', whiteSpace: 'normal', cursor: 'pointer', color: 'var(--agy-ink, CanvasText)',
-      border: selected || node.isTrunk ? '1px solid ' + accent : border, borderRadius: '10px',
-      background: 'var(--agy-panel, Canvas)', boxShadow: selected ? '0 0 0 1px ' + accent : '0 2px 4px rgb(0 0 0 / 5%)',
-      transition: 'opacity 120ms, box-shadow 120ms',
-    },
+    style: position,
   }, () => onSelectNode?.(node.id),
-  h('span', { style: row },
-    h('span', { className: 'ag-hub-node-status', style: {
-      ...row, ...badge, background: color + '20', fontWeight: 550,
-    } }, dot(status), pill),
-    h('time', { style: {
-      ...truncate, marginInlineStart: 'auto', fontSize: '11px', fontVariantNumeric: 'tabular-nums', color: 'var(--agy-caption)',
-    } }, age(node.ts, formatAge, L))),
-  h('span', { className: 'ag-hub-node-title', title: node.label, style: {
-    display: '-webkit-box', '-webkit-line-clamp': '2', '-webkit-box-orient': 'vertical', overflow: 'hidden',
-    overflowWrap: 'anywhere', fontSize: '13px', lineHeight: '17px', maxHeight: '34px', fontWeight: 550,
-  } }, node.label),
-  h('span', { className: 'ag-hub-node-chips', style: {
-    ...row, gap: '3px', flexWrap: flow ? 'nowrap' : 'wrap', color: 'var(--agy-secondary)',
-  } }, chips));
+  h('span', { className: 'ag-hub-node-head' },
+    h('span', { className: 'ag-hub-node-status' }, dot(status), pill),
+    h('time', null, age(node.ts, formatAge, L))),
+  h('span', { className: 'ag-hub-node-title', title: node.label }, node.label),
+  h('span', { className: 'ag-hub-node-chips' }, chips));
 }
 
 export function renderProjectKanbanBoard({ map, layout, selectedNodeId, L = localize, formatAge, onSelectNode }) {
@@ -280,19 +249,11 @@ export function renderProjectKanbanBoard({ map, layout, selectedNodeId, L = loca
     const column = groups.get(key) || groups.get('done');
     column.push(nodeCard(node, data, options));
   }
-  return h('div', { className: 'ag-hub-kanban', style: {
-    display: 'grid', gridTemplateColumns: 'repeat(4, minmax(218px, 1fr))', gap: '12px', minHeight: '100%',
-  } }, columns.map(([id, title]) => {
+  return h('div', { className: 'ag-hub-kanban' }, columns.map(([id, title]) => {
     const cards = groups.get(id);
-    return h('section', { className: 'ag-hub-kb-col', 'data-col': id, 'aria-label': title, style: {
-      display: 'flex', flexDirection: 'column', gap: '9px', padding: '9px', borderRadius: '12px',
-      background: 'rgb(128 128 128 / 5%)',
-    } },
-    h('h3', { style: { ...row, margin: '3px 3px 6px', fontSize: '13px', fontWeight: 600 } },
-      dot(id), title, h('span', { className: 'ag-hub-kb-count', style: {
-        ...badge, fontVariantNumeric: 'tabular-nums', background: subtle,
-      } }, cards.length)),
-    cards.length ? cards : h('span', { style: { textAlign: 'center', opacity: 0.4 } }, '—'));
+    return h('section', { className: 'ag-hub-kb-col', 'data-col': id, 'aria-label': title },
+      h('h3', null, dot(id), title, h('span', { className: 'ag-hub-kb-count' }, cards.length)),
+      cards.length ? cards : h('span', { className: 'ag-hub-kb-empty' }, '—'));
   }));
 }
 
@@ -302,9 +263,6 @@ function highlightPaths(canvas, cards, paths) {
     delete el.dataset.highlight;
     delete el.dataset.dim;
     if (current) el.dataset[highlight ? 'highlight' : 'dim'] = 'true';
-    el.style.opacity = current && !highlight ? '0.25' : '';
-    if (el.dataset.edgeKind) el.style.strokeWidth = current && highlight ? '4' : '';
-    else el.style.outline = current && highlight ? '2px solid ' + accent : '';
   }
   function show(id) {
     if (current === id) return;
@@ -333,42 +291,32 @@ export function renderProjectMapSvg({ layout, map, selectedNodeId, L = localize,
   const attrs = { 'data-mode': mode, 'data-zoom': zoom, 'data-lane-by': laneBy };
   const canvas = h('div', {
     className: 'ag-hub-flow-canvas', ...attrs, role: 'group', 'aria-label': L('项目轨道图', 'Project flow'),
-    style: { position: 'relative', isolation: 'isolate', width: px(width), height: px(height) },
+    style: { width: px(width), height: px(height) },
   });
-  const rail = h('div', { className: 'ag-hub-flow-lanes', style: {
-    position: 'sticky', left: 0, width: px(railWidth), height: '100%', zIndex: 2,
-    background: 'var(--agy-canvas, Canvas)', borderRight: border,
-  } });
+  const rail = h('div', {
+    className: 'ag-hub-flow-lanes', style: { position: 'sticky', left: 0, width: px(railWidth) },
+  });
   const root = svg('svg', {
     class: 'ag-hub-map', ...attrs, viewBox: '0 0 ' + width + ' ' + height,
     width, height, fill: 'currentColor', 'font-size': 12,
   });
-  root.style.position = 'absolute';
-  root.style.inset = '0';
-  const layer = h('div', { className: 'ag-hub-flow-nodes', style: {
-    position: 'absolute', inset: 0, pointerEvents: 'none',
-  } });
+  const layer = h('div', { className: 'ag-hub-flow-nodes' });
   const describe = cardData(map, layout, L);
   const cards = new Map(), paths = [];
-  for (const [index, lane] of layout.lanes.entries()) {
+  for (const lane of layout.lanes) {
     const trunk = lane.nodes.some(node => node.isTrunk);
     const title = laneLabel(lane, L) + (trunk ? ' · main' : '');
-    const label = h('div', { 'data-lane-id': lane.id, style: {
-      position: 'absolute', top: px(lane.top), height: px(lane.height), insetInline: 0, padding: '0 12px',
-      display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '8px', fontSize: '12px',
-      background: index % 2 ? 'transparent' : 'rgb(128 128 128 / 5%)',
-    } }, h('strong', { style: truncate, title }, title));
+    const label = h('div', {
+      'data-lane-id': lane.id, style: { top: px(lane.top), height: px(lane.height) },
+    }, h('strong', { className: 'ag-proj-truncate', title }, title));
     rail.append(label);
-    root.append(svg('rect', {
-      x: railWidth, y: lane.top, width: width - railWidth, height: lane.height,
-      fill: index % 2 ? 'currentColor' : accent, opacity: index % 2 ? 0.035 : 0.06,
-    }));
+    root.append(svg('rect', { x: railWidth, y: lane.top, width: width - railWidth, height: lane.height }));
     if (trunk) root.append(svg('line', {
       'data-trunk': 'true', x1: railWidth, x2: nowX, y1: lane.y, y2: lane.y, stroke: accent, opacity: 0.4, 'stroke-width': 3,
     }));
     const count = lane.overflow?.foldedCount ?? lane.foldedCount;
     if (count) label.append(activateButton({
-      'data-fold-lane': lane.id, style: { ...badge, alignSelf: 'start', background: subtle, color: accent },
+      'data-fold-lane': lane.id,
     }, () => onExpandFold?.(lane.id), '+' + count + L(' 更早', ' earlier')));
     for (const node of lane.nodes) {
       const card = nodeCard(node, describe(node), { selectedNodeId, L, formatAge, onSelectNode }, true);
@@ -384,7 +332,7 @@ export function renderProjectMapSvg({ layout, map, selectedNodeId, L = localize,
     if (!isProjectMapEdge(edge) || !cards.has(edge.from) || !cards.has(edge.to)) continue;
     const path = svg('path', {
       d: edge.pathD, 'data-edge-kind': edge.kind, 'data-from': edge.from, 'data-to': edge.to,
-      fill: 'none', stroke: edgeColors[edge.kind] || accent, 'stroke-width': edge.isTrunk ? 4 : 2,
+      fill: 'none', stroke: edgeColors[edge.kind] || accent, 'stroke-width': edge.isTrunk ? 2.5 : 2,
       'stroke-linecap': 'round', opacity: edge.isTrunk ? 1 : 0.75,
     });
     path.append(svg('title', {}, [edge.kind, edge.source, edge.evidenceId].join(' · ')));

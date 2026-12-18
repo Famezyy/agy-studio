@@ -313,7 +313,7 @@ function projectCard(lp, room, L, formatAge, actions) {
   }, lp.briefStale && L('已过期 · ', 'Stale · '), status),
   h('div', {
     className: 'ag-hub-machines ag-hub-workstations ag-hub-card-footer ag-proj-truncate',
-    'data-row': '3', title: peers.join(' · ') || footer,
+    'data-row': '3', 'data-linked': String(peers.length > 0), title: peers.join(' · ') || footer,
   }, footer),
   lp.primaryAction && button(actionLabel(lp.primaryAction.item, L),
     () => actions.onDecisionAction?.(lp.primaryAction), { className: 'ag-hub-primary' }));
@@ -365,9 +365,8 @@ function terminalSections(portfolio, decisions, collapsed, L, formatAge, actions
       const grid = h('div', { className: 'ag-hub-grid' }, cards
         .sort(({ card: a }, { card: b }) => priority(b) - priority(a) || b.lastSec - a.lastSec)
         .map(({ card, room }) => projectCard(card, room, L, formatAge, actions)));
-      const arrow = h('span', { 'aria-hidden': true });
       const toggle = button([
-        arrow, h('span', { className: 'ag-machine-dot', 'aria-hidden': true }),
+        h('span', { className: 'ag-machine-dot', 'aria-hidden': true }),
         h('strong', null, machineName(machine, L)),
         pills.length ? pills.map(([n, label]) => h('span', { className: 'ag-proj-chip' }, n + ' ' + label))
           : h('span', { className: 'ag-proj-meta' }, L('空闲', 'Idle')),
@@ -375,17 +374,15 @@ function terminalSections(portfolio, decisions, collapsed, L, formatAge, actions
         if (collapsed.has(id)) collapsed.delete(id);
         else collapsed.add(id);
         sync();
-      }, { style: { display: 'flex', alignItems: 'center', gap: '.5rem', flexWrap: 'wrap' } });
+      });
       function sync() {
         const closed = collapsed.has(id);
-        arrow.textContent = closed ? '▸' : '▾';
         setAttr(toggle, 'aria-expanded', !closed);
         grid.hidden = closed;
-        grid.style.display = closed ? 'none' : '';
       }
       sync();
       return h('section', { className: 'ag-hub-terminal-section', 'data-terminal-id': id },
-        h('header', { className: 'ag-hub-terminal-head', style: { marginBottom: '.5rem' } }, toggle), grid);
+        h('header', { className: 'ag-hub-terminal-head' }, toggle), grid);
     });
 }
 

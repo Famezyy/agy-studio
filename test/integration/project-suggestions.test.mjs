@@ -263,7 +263,10 @@ test('Command Center filters the queue, resets compact lists and keeps remote pr
     const store = { getState: () => state, dispatch: action => dispatches.push(action) };
     const mod = createProjectsModule({
       FEAT: { projects: true }, L: zh => zh, state: {}, frame: fn => w.requestAnimationFrame(fn), later: w.setTimeout.bind(w),
-      sidebarRecents: { findSidebarBindings: () => ({ store }) },
+      sidebarRecents: {
+        findSidebarBindings: () => ({ store }),
+        readSidebarControls: () => ({ locations: [{ id: 'local' }, { id: 'rc~dev', availability: 'online' }] }),
+      },
     }, {});
     mod.openProjectsView();
     const view = d.getElementById('ag-claude-projects-view');

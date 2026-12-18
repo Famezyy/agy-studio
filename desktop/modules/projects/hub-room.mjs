@@ -257,18 +257,11 @@ export function createProjectRoomView({
         draw(room);
         root.querySelector('[data-control="' + value + '"]')?.focus({ preventScroll: true });
       }, {
-        'data-control': value, 'aria-pressed': room[key] === value, style: {
-          margin: 0, padding: '5px 10px', borderRadius: '7px',
-          background: room[key] === value ? 'var(--agy-panel, Canvas)' : 'transparent',
-          color: room[key] === value ? 'var(--agy-ink)' : 'var(--agy-secondary)',
-          boxShadow: room[key] === value ? '0 1px 3px rgb(0 0 0 / 12%)' : 'none',
-        },
+        'data-control': value, 'aria-pressed': room[key] === value,
       });
     }
     function segment(label, ...controls) {
-      return h('div', { role: 'group', 'aria-label': label, style: {
-        ...rowStyle, gap: '2px', padding: '3px', borderRadius: '9px', background: 'rgb(128 128 128 / 10%)',
-      } }, controls);
+      return h('div', { className: 'ag-hub-segment', role: 'group', 'aria-label': label }, controls);
     }
     const header = h('header', { className: 'ag-hub-room-header' },
       h('div', { style: rowStyle }, button(L('← 项目总览', '← Projects'), () => onBack?.()),

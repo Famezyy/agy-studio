@@ -8,7 +8,6 @@ const LIMIT = 5;
 const kinds = ['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable', 'report'];
 const isWait = item => ['lock', 'approval', 'question'].includes(item.kind);
 export const categoryOf = item => isWait(item) ? 'approval' : item.kind === 'report' ? 'report' : 'landable';
-const colors = { approval: '#dc961f', landable: '#7772df', report: '#189ecc' };
 const chinese = zh => zh;
 
 export function shortAge(sec, L = chinese) {
@@ -19,8 +18,6 @@ export function shortAge(sec, L = chinese) {
   if (minutes < 1440) return Math.floor(minutes / 60) + L(' 小时前', 'h ago');
   return Math.floor(minutes / 1440) + L(' 天前', 'd ago');
 }
-
-const oneLine = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' };
 
 function liveWait(node, step, rootCid, index) {
   const cid = node.cid || node.id;
@@ -177,21 +174,12 @@ function decisionCard(item, L, formatAge, activate) {
   return h('article', {
     className: 'ag-hub-dec-card', 'data-kind': item.kind, 'data-cid': item.cid,
     'data-read-only': String(item.readOnly),
-    style: {
-      minWidth: 0, flex: '1 1 12rem', height: '6.25rem', cursor: 'pointer',
-      borderInlineStartColor: colors[categoryOf(item)],
-    },
     onClick: () => activate(item),
   },
-  h('div', { style: { display: 'flex', gap: '.5rem', justifyContent: 'space-between', minWidth: 0 } },
-    h('span', { style: oneLine }, item.isRemote ? item.machineLabel : L('本机', 'Local'), ' · ', item.projectLabel),
-    h('time', { style: { flexShrink: 0 } }, formatAge(item.lastSec))),
-  h('div', {
-    title: summary, style: {
-      display: '-webkit-box', webkitLineClamp: '2', webkitBoxOrient: 'vertical',
-      overflow: 'hidden', overflowWrap: 'anywhere', whiteSpace: 'normal',
-    },
-  }, summary),
+  h('div', { className: 'ag-hub-dec-source' },
+    h('span', { className: 'ag-proj-truncate' }, item.isRemote ? item.machineLabel : L('本机', 'Local'), ' · ', item.projectLabel),
+    h('time', null, formatAge(item.lastSec))),
+  h('div', { className: 'ag-hub-dec-title', title: summary }, summary),
   h('button', { type: 'button' }, actionLabel(item, L)));
 }
 
@@ -203,7 +191,6 @@ export function renderDecisionStrip({
   const attrs = {
     className: 'ag-hub-decisions ' + (totalCount ? 'ag-hub-dec-grid' : 'ag-hub-dec-clear'),
     'data-scope': decisions.logicalProjectId || 'global',
-    style: { display: 'flex', alignItems: 'center', gap: '.75rem', flexWrap: 'wrap' },
   };
   if (totalCount) {
     const strip = h('section', attrs);
@@ -215,14 +202,12 @@ export function renderDecisionStrip({
     for (const item of allItems) groups[categoryOf(item)].push(item);
     if (!groups[activeCategory]?.length) activeCategory = 'all';
     const activate = item => onAction?.({ type: item.kind === 'landable' ? 'inspect-land' : 'jump', item });
-    const header = h('header', {
-      className: 'ag-hub-dec-filters', style: { display: 'flex', flex: '1 0 100%', gap: '.25rem', flexWrap: 'wrap' },
-    });
+    const header = h('header', { className: 'ag-hub-dec-filters' });
     for (const [key, label] of Object.entries(labels)) {
       const count = key === 'all' ? totalCount : groups[key].length;
       if (!count) continue;
       header.append(h('button', {
-        type: 'button', 'data-category': key, style: { borderRadius: '1rem', padding: '3px 9px' },
+        type: 'button', 'data-category': key,
         onClick({ currentTarget }) {
           activeCategory = key;
           draw();
