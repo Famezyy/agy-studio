@@ -25,7 +25,6 @@
   "authoredMjsLineExceptions": {
     "test/integration/windows.test.mjs": 1726,
     "vendor/agy-capsule/effort_bar.mjs": 1724,
-    "vendor/agy-capsule/effort_upstream.mjs": 2590,
-    "vendor/agy-capsule/motion_themes.mjs": 1599
+    "vendor/agy-capsule/effort_upstream.mjs": 2590
   }
 }

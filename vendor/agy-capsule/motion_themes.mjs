@@ -1,131 +1,8 @@
 // Shared elemental & editorial motion themes for Effort Bar, Orchestrator, and Sidebar preview.
-// Self-contained factory so deck_injector.mjs and server.mjs can serialize createMotionThemes.toString().
+import { GEMINI_PALETTES, CLAUDE_PALETTES, CODEX_PALETTE } from './theme_palettes.mjs';
+import { paintHeliumSlider, paintHeliumChamber3D } from './helium_physics.mjs';
 
 export function createMotionThemes() {
-  var GEMINI_PALETTES = Object.freeze({
-    neon: Object.freeze({
-      id: 'neon',
-      family: 'gemini',
-      stops: Object.freeze(['#3d0d26', '#7a193f', '#a82c52', '#bd534a']),
-      accent: '#e14d67',
-      accentLow: '#c9788b',
-      accentMax: '#f06a82',
-      back: Object.freeze([135, 42, 76]),
-      core: Object.freeze([228, 92, 118]),
-      glow: Object.freeze([248, 198, 192]),
-      sec: Object.freeze([224, 146, 108]),
-      speedMul: 1.0,
-    }),
-    argon: Object.freeze({
-      id: 'argon',
-      family: 'gemini',
-      stops: Object.freeze(['#19163c', '#342c7a', '#533ba6', '#6f58ba']),
-      accent: '#7c5ce6',
-      accentLow: '#7982d9',
-      accentMax: '#9d86f5',
-      back: Object.freeze([74, 56, 152]),
-      core: Object.freeze([148, 126, 232]),
-      glow: Object.freeze([214, 218, 250]),
-      sec: Object.freeze([118, 132, 224]),
-      speedMul: 0.9,
-    }),
-    hydrogen: Object.freeze({
-      id: 'hydrogen',
-      family: 'gemini',
-      stops: Object.freeze(['#0d2e45', '#155275', '#217c9e', '#3c9cb5']),
-      accent: '#38a3c7',
-      accentLow: '#5a99b5',
-      accentMax: '#5ec6e6',
-      back: Object.freeze([32, 108, 142]),
-      core: Object.freeze([96, 192, 218]),
-      glow: Object.freeze([204, 238, 248]),
-      sec: Object.freeze([212, 128, 166]),
-      speedMul: 1.55,
-    }),
-    carbon: Object.freeze({
-      id: 'carbon',
-      family: 'gemini',
-      stops: Object.freeze(['#151518', '#1f1f24', '#2b2b32', '#383840']),
-      accent: '#c78c3c',
-      accentLow: '#9e8d76',
-      accentMax: '#e0ab58',
-      back: Object.freeze([88, 72, 48]),
-      core: Object.freeze([206, 162, 92]),
-      glow: Object.freeze([238, 222, 186]),
-      sec: Object.freeze([192, 118, 66]),
-      speedMul: 0.95,
-    }),
-    flash: Object.freeze({
-      id: 'flash',
-      family: 'gemini',
-      stops: Object.freeze(['#3a2d0a', '#6e5412', '#a37b18', '#cca024']),
-      accent: '#eab308',
-      accentLow: '#c9a230',
-      accentMax: '#facc15',
-      back: Object.freeze([138, 102, 18]),
-      core: Object.freeze([234, 184, 36]),
-      glow: Object.freeze([254, 244, 188]),
-      sec: Object.freeze([248, 212, 72]),
-      speedMul: 1.45,
-    }),
-  });
-
-  var CLAUDE_PALETTES = Object.freeze({
-    opus: Object.freeze({
-      id: 'opus',
-      family: 'claude',
-      stops: Object.freeze(['#3a1d10', '#843b1c', '#bc5a2e', '#e07b53']),
-      accent: '#e07b53',
-      accentLow: '#b59385',
-      accentMax: '#f4a37f',
-      back: Object.freeze([152, 72, 38]),
-      core: Object.freeze([224, 123, 83]),
-      glow: Object.freeze([255, 226, 206]),
-      sec: Object.freeze([238, 152, 108]),
-      speedMul: 0.94,
-    }),
-    sonnet: Object.freeze({
-      id: 'sonnet',
-      family: 'claude',
-      stops: Object.freeze(['#33221d', '#6e3c2e', '#9c5640', '#ba7256']),
-      accent: '#d47c5d',
-      accentLow: '#a8968f',
-      accentMax: '#e8a287',
-      back: Object.freeze([132, 74, 56]),
-      core: Object.freeze([212, 134, 102]),
-      glow: Object.freeze([248, 224, 210]),
-      sec: Object.freeze([224, 152, 118]),
-      speedMul: 1.08,
-    }),
-    haiku: Object.freeze({
-      id: 'haiku',
-      family: 'claude',
-      stops: Object.freeze(['#1a2d2d', '#2b5452', '#3f7874', '#5b9690']),
-      accent: '#5ea8a0',
-      accentLow: '#8ba3a0',
-      accentMax: '#88cdc5',
-      back: Object.freeze([52, 104, 100]),
-      core: Object.freeze([112, 184, 176]),
-      glow: Object.freeze([212, 242, 238]),
-      sec: Object.freeze([132, 204, 196]),
-      speedMul: 1.35,
-    }),
-  });
-
-  var CODEX_PALETTE = Object.freeze({
-    id: 'codex',
-    family: 'codex',
-    stops: Object.freeze(['#2563eb', '#6d28d9', '#5b21b6', '#4c1d95']),
-    accent: '#8b5cf6',
-    accentLow: '#4d93f8',
-    accentMax: '#8b5cf6',
-    back: Object.freeze([82, 48, 162]),
-    core: Object.freeze([139, 92, 246]),
-    glow: Object.freeze([224, 231, 255]),
-    sec: Object.freeze([96, 165, 250]),
-    speedMul: 1.0,
-  });
-
   // Pre-seeded deterministic particle sets for 3D Orchestrator engines
   var HELIX_PARTICLES = [];
   var ORBIT_STARS = [];
@@ -231,6 +108,7 @@ export function createMotionThemes() {
     if (/\bargon\b/i.test(raw)) return { family: 'gemini', element: 'argon' };
     if (/\bhydrogen\b/i.test(raw)) return { family: 'gemini', element: 'hydrogen' };
     if (/\bcarbon\b/i.test(raw)) return { family: 'gemini', element: 'carbon' };
+    if (/\bhelium\b/i.test(raw)) return { family: 'gemini', element: 'helium' };
     if (/gemini|\bflash\b/i.test(raw)) return { family: 'gemini', element: 'flash' };
     return { family: 'codex', element: 'codex' };
   }
@@ -306,6 +184,7 @@ export function createMotionThemes() {
     if (id === 'neon') return 0.36 + e * 1.15;
     if (id === 'argon') return 0.30 + e * 0.92;
     if (id === 'hydrogen') return 0.68 + e * 1.65;
+    if (id === 'helium') return 0.56 + e * 1.48;
     if (id === 'flash') return 0.58 + e * 1.45;
     if (id === 'carbon') return 0.34 + e * 0.96;
     return (0.42 + e * 1.15) * ((pal && pal.speedMul) || 1.0);
@@ -397,7 +276,7 @@ export function createMotionThemes() {
     }
   }
 
-  // ── GEMINI 5 ELEMENTS × 3 THEMES SLIDER RENDERER ──
+  // ── GEMINI 6 ELEMENTS × 3 THEMES SLIDER RENDERER ──
   function paintGeminiSlider(ctx, pal, geminiTheme, w, h, flow, clock, energy, opts) {
     if (!ctx || w <= 0 || h <= 0) return;
     var p = pal || GEMINI_PALETTES.flash;
@@ -721,6 +600,8 @@ export function createMotionThemes() {
         }
         ctx.restore();
       }
+    } else if (p.id === 'helium') {
+      paintHeliumSlider(ctx, p, variant, w, h, flow, clock, e, { clamp01: clamp01, hash1: hash1, hash2: hash2 });
     } else {
       // ⚡ Flash (fallback lightning element for Gemini Flash / Pro / generic Gemini)
       ctx.save();
@@ -1127,6 +1008,21 @@ export function createMotionThemes() {
           wg.addColorStop(0.5, 'rgba(' + wCol[0] + ',' + wCol[1] + ',' + wCol[2] + ',' + ((0.16 + 0.24 * energy) * bgRev).toFixed(3) + ')');
           wg.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.fillStyle = wg; ctx.fillRect(wx - 24, 0, 48, h);
+        } else if (elementId === 'helium') {
+          paintHeliumChamber3D(ctx, {
+            inset: inset,
+            fullL: fullL,
+            cy: cy,
+            cylR: cylR,
+            oPhase: oPhase,
+            clock: clock,
+            energy: energy,
+            bgRev: bgRev,
+            primaryPal: primaryPal,
+            execPal: execPal,
+            mixRgb: mixRgb,
+            clamp01: clamp01,
+          });
         } else {
           ctx.globalCompositeOperation = 'screen';
           var ch = 4.5 + 3.5 * energy;

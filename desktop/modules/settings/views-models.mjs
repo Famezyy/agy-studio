@@ -30,6 +30,7 @@ const FALLBACK_PLANNER_OPTIONS = [
 
 const FALLBACK_DIRECT_OPTIONS = [
   { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  { value: 'gemini-helium-high', label: 'Gemini Helium (High)' },
   { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
   { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (Extra)' },
 ];
@@ -102,7 +103,7 @@ function buildNewChatModelSelect(prefKey, currentVal, catalog, L, doc) {
 export function getHostExecutorSummary(catalog, val, L) {
   if (val && val !== 0) {
     const hit = asList(catalog?.executors).find((entry) => entry.value === val);
-    if (hit) return hit.label.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '');
+    if (hit) return hit.label.replace(/^Gemini\s+(?:v?\d+(?:\.\d+)?\s+)?/i, '');
     return `${L('模型', 'Model')} #${val}`;
   }
   return L('默认执行模型', 'Default execution model');

@@ -37,9 +37,10 @@ export function createModelApi(rt) {
   function modelCoreRank(name) {
     if (/carbon/i.test(name)) return 0;
     if (/neon/i.test(name)) return 1;
-    if (/argon/i.test(name)) return 2;
-    if (/hydrogen/i.test(name)) return 3;
-    if (/flash/i.test(name)) return 4;
+    if (/helium/i.test(name)) return 2;
+    if (/argon/i.test(name)) return 3;
+    if (/hydrogen/i.test(name)) return 4;
+    if (/flash/i.test(name)) return 5;
     return 10;
   }
 

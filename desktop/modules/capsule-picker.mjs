@@ -336,7 +336,7 @@ export function shortenModelName(name, isZh = false) {
   const raw = trimText(name);
   if (!raw) return 'Model';
   if (/^orchestrator$/i.test(raw)) return isZh ? '路由' : 'Orch';
-  const stripped = raw .replace(/^(?:Google\s+)?Gemini\s+\d+(?:\.\d+)?\s+/i, '') .replace(/^Claude\s+(?:\d+(?:\.\d+)?\s+)?/i, '')
+  const stripped = raw .replace(/^(?:Google\s+)?Gemini\s+(?:v?\d+(?:\.\d+)?\s+)?/i, '') .replace(/^Claude\s+(?:\d+(?:\.\d+)?\s+)?/i, '')
     .replace(/^OpenAI\s+/i, '')
     .trim();
   if (stripped && stripped.length >= 2 && stripped.length < raw.length) return stripped;

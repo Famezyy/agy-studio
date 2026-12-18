@@ -129,15 +129,15 @@ export const TIER_NAMES = {
 };
 
 export const PREVIEW_MODEL_LIST = [
-  ['Gemini 4 Neon', 'Neon', 'high'], ['Gemini 4 Carbon', 'Carbon', 'medium'], ['Gemini 4 Argon', 'Argon', 'medium'],
-  ['Gemini 4 Hydrogen', 'Hydrogen', 'medium'], ['Claude Opus 5.5', 'Opus', 'medium'],
+  ['Gemini 4 Neon', 'Neon', 'high'], ['Gemini 4 Carbon', 'Carbon', 'medium'], ['Gemini Helium', 'Helium', 'medium'],
+  ['Gemini 4 Argon', 'Argon', 'medium'], ['Gemini 4 Hydrogen', 'Hydrogen', 'medium'], ['Claude Opus 5.5', 'Opus', 'medium'],
 ];
 
 const TIERS_3 = ['Low', 'Medium', 'High'], TIERS_4 = [...TIERS_3, 'XHigh'];
 export const PREVIEW_SAMPLE_GROUPS = Object.fromEntries(
-  PREVIEW_MODEL_LIST.map(([name], idx) => [name, {
+  PREVIEW_MODEL_LIST.map(([name]) => [name, {
     name, isMultiTier: true,
-    items: (idx === 0 || idx === 3 ? TIERS_4 : TIERS_3).map((tier) => ({ label: `${name} (${tier})`, tier })),
+    items: (/\b(neon|helium|hydrogen)\b/i.test(name) ? TIERS_4 : TIERS_3).map((tier) => ({ label: `${name} (${tier})`, tier })),
   }]),
 );
 
