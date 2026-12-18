@@ -269,6 +269,7 @@ test('Law 7: composed desktop CSS retains tooltip states and host surfaces befor
   assert.match(host, /html\[data-agy-accent\][^{]*\{[^}]*--primary-foreground: var\(--agy-accent-fg, #FFFFFF\) !important;/);
   assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\)\s*\{[^}]*background-color: var\(--agy-wp-sidebar\) !important;/);
   assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar \.bg-sidebar[^{]*\{[^}]*background-color: transparent !important;[^}]*backdrop-filter: none;/);
+  assert.match(host, /html\[data-agy-wallpaper="on"\][^{]*\.bg-sidebar[^{]*sticky[^{]*\{[^}]*background-color: var\(--agy-wp-sidebar-sticky\) !important;/);
 });
 
 test('Plugin hooks.json schema stays valid for tool and non-tool lifecycle events', () => {

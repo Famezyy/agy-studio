@@ -375,6 +375,11 @@ html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data
   -webkit-backdrop-filter: none;
 }
 /* host: jetbox */
+html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar [data-testid="conversation-list-sidebar"] :is([data-sidebar-section-drop-id="main-section-header"], [data-sidebar-section-drop-id="standalone"], [style*="sticky"]).bg-sidebar,
+html[data-agy-wallpaper="on"] body:not([data-has-browser-hole="true"]):not([data-has-drawer-browser-hole="true"]) .bg-sidebar [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar {
+  background-color: var(--agy-wp-sidebar-sticky) !important;
+}
+/* host: jetbox */
 html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]):not(.dark),
 html[data-agy-accent]:not([data-agy-accent="default"]):not([data-ag-theme-mode="dark"]) body:not(.dark),
 html[data-agy-accent]:not([data-agy-accent="default"])[data-ag-theme-mode="dark"],

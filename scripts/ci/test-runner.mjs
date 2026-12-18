@@ -14,6 +14,7 @@
  *   --base <ref>           Git base ref/SHA for --changed (default: merge-base with main or HEAD)
  *   --files <a,b,c>        Explicit changed file list (comma-separated) for --changed
  *   --skip-build           Skip automatic selective npm build
+ *   --skip-invariants      Exclude test/invariants/*.test.mjs from execution plan
  *   --dry-run              Print execution plan without running tests
  *   --json                 Emit machine-readable plan JSON (with --dry-run)
  */
@@ -598,6 +599,12 @@ export function parseCliArgs(argv) {
     dryRun: false,
     json: false,
   };
+  Object.defineProperty(opts, 'skipInvariants', {
+    value: false,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--tier' && argv[i + 1]) opts.tier = String(argv[++i]).trim();
@@ -609,34 +616,58 @@ export function parseCliArgs(argv) {
         .map((s) => s.trim())
         .filter(Boolean);
     } else if (a === '--skip-build') opts.skipBuild = true;
-    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--skip-invariants') {
+      Object.defineProperty(opts, 'skipInvariants', {
+        value: true,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    } else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
   }
   if (!opts.changed && !opts.tier) opts.tier = 'all';
   return opts;
 }
 
-function main() {
-  const opts = parseCliArgs(process.argv.slice(2));
+export function buildExecutionPlan(opts, repoRoot = REPO_ROOT) {
   let plan;
 
   if (opts.changed) {
-    const changedFiles = opts.files.length > 0 ? opts.files : detectGitChangedFiles(REPO_ROOT, opts.base);
-    plan = planAffectedTests({ repoRoot: REPO_ROOT, changedFiles });
+    const changedFiles = opts.files?.length > 0 ? opts.files : detectGitChangedFiles(repoRoot, opts.base);
+    plan = planAffectedTests({ repoRoot, changedFiles });
   } else {
-    const testFiles = discoverTestFiles(REPO_ROOT, opts.tier);
-    const buildTargets = opts.tier === 'integration' || opts.tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : ['build:hooks'];
+    const tier = opts.tier || 'all';
+    const testFiles = discoverTestFiles(repoRoot, tier);
+    const buildTargets = tier === 'integration' || tier === 'all' ? ['build:hooks', 'build:user', 'build:remote'] : ['build:hooks'];
     plan = {
-      mode: `tier:${opts.tier}`,
+      mode: `tier:${tier}`,
       escalateReason: null,
-      winRequired: opts.tier === 'all',
+      winRequired: tier === 'all',
       buildTargets,
       changedFiles: [],
-      invariantFiles: opts.tier === 'invariants' ? testFiles : [],
+      invariantFiles: tier === 'invariants' ? testFiles : [],
       matchedFiles: testFiles,
       testFiles,
     };
   }
+
+  if (opts.skipInvariants) {
+    const isInvariantFile = (rel) => /^test\/invariants\/[^/]+\.test\.mjs$/.test(toPosixRel(rel));
+    plan = {
+      ...plan,
+      invariantFiles: [],
+      matchedFiles: (plan.matchedFiles || []).filter((f) => !isInvariantFile(f)),
+      testFiles: (plan.testFiles || []).filter((f) => !isInvariantFile(f)),
+    };
+  }
+
+  return plan;
+}
+
+function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  const plan = buildExecutionPlan(opts, REPO_ROOT);
 
   if (opts.dryRun) {
     if (opts.json) {

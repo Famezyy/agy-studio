@@ -10,10 +10,17 @@ export function buildCiderConversationPayload(id, title, defaultTitle = 'Convers
   return JSON.stringify({ conversation: { id: asText(id), title: cleanTitle } });
 }
 
+function toFileUri(raw) {
+  const clean = trimText(raw);
+  if (!clean) return '';
+  if (/^file:\/\//i.test(clean)) return clean;
+  const norm = clean.replace(/\\/g, '/');
+  return `file://${encodeURI(norm.startsWith('/') ? norm : `/${norm}`)}`;
+}
+
 export function buildCiderFilePayload(absPathOrUri) {
-  const raw = trimText(absPathOrUri);
-  if (!raw) return '';
-  const uri = /^file:\/\//i.test(raw) ? raw : `file://${encodeURI(raw.startsWith('/') ? raw : `/${raw}`)}`;
+  const uri = toFileUri(absPathOrUri);
+  if (!uri) return '';
   return JSON.stringify({ file: { absoluteUri: uri } });
 }
 
@@ -26,10 +33,9 @@ export function attachConversationDragTransfer(dt, id, title, defaultTitle = 'Co
 
 export function attachFileDragTransfer(dt, absPathOrUri) {
   if (!dt || !absPathOrUri) return false;
-  const payload = buildCiderFilePayload(absPathOrUri);
-  if (!payload) return false;
-  const raw = trimText(absPathOrUri);
-  const uri = /^file:\/\//i.test(raw) ? raw : `file://${encodeURI(raw.startsWith('/') ? raw : `/${raw}`)}`;
+  const uri = toFileUri(absPathOrUri);
+  if (!uri) return false;
+  const payload = buildCiderFilePayload(uri);
   try { dt.effectAllowed = 'copyMove'; } catch {}
   try {
     dt.setData('application/context-scope-item-cider', payload);

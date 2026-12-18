@@ -92,7 +92,7 @@ export function getDesktopScenarios(baseUrl) {
         await drawer();
         await sleep(180);
         await capture('settings-drawer-l1', '#agy-maga-settings-drawer');
-        const tabs = ['working-guidelines', 'models', 'stream', 'workspace', 'remote', 'appearance'], visited = [];
+        const tabs = ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system'], visited = [];
         for (const tabId of tabs) {
           const btnSel = `#agy-maga-settings-drawer [data-ms-nav="${tabId}"]`;
           const exists = await page.eval(`Boolean(document.querySelector(${JSON.stringify(btnSel)}))`);
@@ -106,7 +106,7 @@ export function getDesktopScenarios(baseUrl) {
         await keyAndSettle(page, 'Escape', 240);
         const closed = await page.eval('!document.querySelector("#agy-maga-settings-drawer[data-open=\\"1\\"]")');
         return finish({ visited, closed }, [
-          mkAssert('visited all 6 settings L2 categories', visited.length === 6, { selector: '#agy-maga-settings-drawer', detail: { visited } }),
+          mkAssert('visited all 7 settings L2 categories', visited.length === 7, { selector: '#agy-maga-settings-drawer', detail: { visited } }),
           mkAssert('Escape closes settings drawer cleanly', closed, { selector: '#agy-maga-settings-drawer' }),
         ]);
       }),
@@ -115,13 +115,8 @@ export function getDesktopScenarios(baseUrl) {
         await open('#agy-studio-sidebar-entry', { profile: 'stress' });
         await drawer();
         await sleep(160);
-        // Open advanced overrides & models-theme to inspect 3-col grid & studio split
-        await page.click('#agy-maga-settings-drawer [data-ms-action="toggle-autonomy-advanced"]').catch(() => {});
-        await sleep(140);
         await capture('settings-drawer-dark-l1-adv', '#agy-maga-settings-drawer');
-        await page.click('#agy-maga-settings-drawer [data-ms-nav="models"]').catch(() => {});
-        await sleep(140);
-        await page.click('#agy-maga-settings-drawer [data-ms-nav="models-theme"]').catch(() => {});
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models"]', '#agy-maga-settings-drawer .agy-ms-studio-split', 5000, false);
         await sleep(180);
         await capture('settings-drawer-dark-theme-split', '#agy-maga-settings-drawer');
         const hasSplit = await page.eval('Boolean(document.querySelector("#agy-maga-settings-drawer .agy-ms-studio-split"))');
@@ -336,60 +331,81 @@ export function getDesktopScenarios(baseUrl) {
           mkAssert('retired handoff lineage bar absent in narrow split pane', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
         ]);
       }),
-    scenario('projects-grid-light-normal', 'Projects Full-Page Grid View (1440x900 Light · Normal)', 1440, 900, 'light', 'projects grid light',
+    scenario('projects-grid-light-normal', 'Projects Full-Page Queue & Machines View (1440x900 Light · Normal)', 1440, 900, 'light', 'projects grid light',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"]', { view: 'projects' });
+        await open('#ag-claude-projects-view[data-open="true"] .ag-proj-row', { view: 'projects' });
         await sleep(220);
-        const info = await page.evalFn(() => {
+        const queueInfo = await page.evalFn(() => {
           const view = document.getElementById('ag-claude-projects-view');
           return {
-            isOpen: view?.getAttribute('data-open') === 'true', cardCount: view ? view.querySelectorAll('.ag-proj-card').length : 0,
-            hasSearch: Boolean(view?.querySelector('#ag-proj-search, input[type="search"], input[data-ag-proj-search]')),
+            isOpen: view?.getAttribute('data-open') === 'true',
+            initialView: view?.getAttribute('data-ag-proj-view') || '',
+            queueRows: view ? view.querySelectorAll('.ag-proj-row').length : 0,
+            hasSearch: Boolean(view?.querySelector('#ag-proj-search-input, input[type="search"]')),
+            filterBtns: view ? view.querySelectorAll('[data-filter]').length : 0,
           };
         });
+        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
+        await sleep(180);
+        const machinesInfo = await page.evalFn(() => {
+          const view = document.getElementById('ag-claude-projects-view');
+          return {
+            activeView: view?.getAttribute('data-ag-proj-view') || '',
+            machineSections: view ? view.querySelectorAll('.ag-proj-machine').length : 0,
+            projectSections: view ? view.querySelectorAll('section[data-ag-proj-id]').length : 0,
+          };
+        });
+        const info = { ...queueInfo, ...machinesInfo };
         await capture('projects-grid-light-normal', '#ag-claude-projects-view');
         return finish(info, [
-          mkAssert('projects view opened', info.isOpen, { selector: '#ag-claude-projects-view' }),
-          mkAssert('project grid cards rendered', info.cardCount >= 4, { selector: '.ag-proj-card', detail: info }),
+          mkAssert('projects view opened with search input and queue rows', info.isOpen && info.hasSearch && info.initialView === 'queue' && info.queueRows >= 4, { selector: '#ag-claude-projects-view', detail: info }),
+          mkAssert('machines tab renders 4+ project sections', info.activeView === 'machines' && info.machineSections >= 1 && info.projectSections >= 4, { selector: 'section[data-ag-proj-id]', detail: info }),
         ]);
       }),
-    scenario('projects-grid-win32-dark-stress', 'Projects Grid Win32 --ag-proj-top Clearance & 15 Long Projects (Dark · Stress)', 1280, 800, 'dark', 'projects grid win32 stress',
+    scenario('projects-grid-win32-dark-stress', 'Projects Machines View Win32 --ag-proj-top Clearance & 15 Long Projects (Dark · Stress)', 1280, 800, 'dark', 'projects grid win32 stress',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"]', { platform: 'win32', profile: 'stress', view: 'projects' });
-        await sleep(240);
+        await open('#ag-claude-projects-view[data-open="true"] button[data-view="machines"]', { platform: 'win32', profile: 'stress', view: 'projects' });
+        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
+        await sleep(220);
         const info = await page.evalFn(() => {
           const view = document.getElementById('ag-claude-projects-view');
           const vr = view ? view.getBoundingClientRect() : null;
           return {
             isOpen: view?.getAttribute('data-open') === 'true', topPx: vr ? Math.round(vr.top) : 0,
-            cardCount: view ? view.querySelectorAll('.ag-proj-card').length : 0,
+            activeView: view?.getAttribute('data-ag-proj-view') || '',
+            projectSections: view ? view.querySelectorAll('section[data-ag-proj-id]').length : 0,
+            chatRows: view ? view.querySelectorAll('.ag-proj-row').length : 0,
           };
         });
         await capture('projects-grid-win32-dark-stress', { scopeSelector: '#ag-claude-projects-view', checkWin32LiteAnimations: true });
         return finish(info, [
-          mkAssert('win32 projects view clears 30px topbar', info.topPx >= 28, { selector: '#ag-claude-projects-view', detail: info }),
-          mkAssert('15 stress project cards rendered', info.cardCount >= 15, { selector: '.ag-proj-card', detail: info }),
+          mkAssert('win32 projects view clears 30px topbar', info.isOpen && info.topPx >= 28, { selector: '#ag-claude-projects-view', detail: info }),
+          mkAssert('15 stress project sections rendered in machines view', info.activeView === 'machines' && info.projectSections >= 15, { selector: 'section[data-ag-proj-id]', detail: info }),
         ]);
       }),
-    scenario('projects-detail-composer', 'Project Detail Single-Column View: Header Actions, Composer & Chat Rows (Light · Normal)', 1440, 900, 'light', 'projects detail',
+    scenario('projects-detail-composer', 'Projects Machines Tree Actions & New-Chat Launch into Main Composer (Light · Normal)', 1440, 900, 'light', 'projects detail',
       async ({ page, open, capture, finish }) => {
-        await open('#ag-claude-projects-view[data-open="true"] .ag-proj-card', { view: 'projects' });
-        await page.click('#ag-claude-projects-view .ag-proj-card');
-        await page.waitForSelector('#ag-claude-projects-view .ag-pd-single #ag-pd-composer-input', { timeoutMs: 5000 }).catch(() => {});
-        await sleep(260);
-        const info = await page.evalFn(() => ({
-          hasSingleCol: Boolean(document.querySelector('#ag-claude-projects-view .ag-pd-single')),
-          hasComposer: Boolean(document.getElementById('ag-pd-composer-input')),
-          hasFilesBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-files]')),
-          hasTasksBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-tasks]')),
-          hasGuidelinesBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-pd-open-guidelines]')),
-          chatRows: document.querySelectorAll('#ag-claude-projects-view .ag-pd-chat-row').length,
+        await open('#ag-claude-projects-view[data-open="true"] button[data-view="machines"]', { view: 'projects' });
+        await clickFor(page, '#ag-claude-projects-view button[data-view="machines"]', '#ag-claude-projects-view section[data-ag-proj-id]', 5000, false);
+        await sleep(200);
+        const treeInfo = await page.evalFn(() => ({
+          hasProjSection: Boolean(document.querySelector('#ag-claude-projects-view section[data-ag-proj-id]')),
+          hasToggle: Boolean(document.querySelector('#ag-claude-projects-view section[data-ag-proj-id] .ag-proj-toggle')),
+          hasNewChatBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-proj-new-chat]')),
+          hasMenuBtn: Boolean(document.querySelector('#ag-claude-projects-view [data-ag-proj-menu]')),
+          chatRows: document.querySelectorAll('#ag-claude-projects-view section[data-ag-proj-id] .ag-proj-row').length,
         }));
         await capture('projects-detail-composer', '#ag-claude-projects-view');
+        await clickAndSettle(page, '#ag-claude-projects-view [data-ag-proj-new-chat]', 200);
+        const afterClick = await page.evalFn(() => ({
+          projectsClosed: !document.querySelector('#ag-claude-projects-view[data-open="true"]'),
+          hasComposer: Boolean(document.getElementById('antigravity.agentSidePanelInputBox')),
+          hasEditor: Boolean(document.querySelector('#antigravity\\.agentSidePanelInputBox [data-lexical-editor="true"]')),
+        }));
+        const info = { ...treeInfo, ...afterClick };
         return finish(info, [
-          mkAssert('single-column project detail shell and header triggers rendered', info.hasSingleCol && info.hasFilesBtn && info.hasTasksBtn && info.hasGuidelinesBtn, { selector: '.ag-pd-single', detail: info }),
-          mkAssert('project detail composer rendered', info.hasComposer, { selector: '#ag-pd-composer-input', detail: info }),
-          mkAssert('project detail chat rows rendered', info.chatRows >= 1, { selector: '.ag-pd-chat-row', detail: info }),
+          mkAssert('machines tree renders project disclosure, new-chat, menu triggers and chat rows', info.hasProjSection && info.hasToggle && info.hasNewChatBtn && info.hasMenuBtn && info.chatRows >= 1, { selector: 'section[data-ag-proj-id]', detail: info }),
+          mkAssert('clicking project new-chat closes overlay and exposes main composer', info.projectsClosed && info.hasComposer && info.hasEditor, { selector: '#antigravity\\.agentSidePanelInputBox', detail: info }),
         ]);
       }),
     scenario('projects-empty-cold', 'Projects Grid Cold-Start Empty State (1280x800 Light)', 1280, 800, 'light', 'projects empty cold-start',
@@ -398,12 +414,13 @@ export function getDesktopScenarios(baseUrl) {
         await sleep(200);
         const info = await page.evalFn(() => ({
           isOpen: document.getElementById('ag-claude-projects-view')?.getAttribute('data-open') === 'true',
-          cardCount: document.querySelectorAll('#ag-claude-projects-view .ag-proj-card').length,
+          rowCount: document.querySelectorAll('#ag-claude-projects-view .ag-proj-row').length,
+          hasEmptyMsg: Boolean(document.querySelector('#ag-claude-projects-view .ag-proj-empty')),
         }));
         await capture('projects-empty-cold', '#ag-claude-projects-view');
         return finish(info, [
           mkAssert('empty projects view opens cleanly', info.isOpen, { selector: '#ag-claude-projects-view' }),
-          mkAssert('zero project cards in empty profile', info.cardCount === 0, { selector: '.ag-proj-card', detail: info }),
+          mkAssert('zero project rows with empty state message in empty profile', info.rowCount === 0 && info.hasEmptyMsg, { selector: '.ag-proj-empty', detail: info }),
         ]);
       }),
     scenario('inline-undo-edit', 'Inline Undo & Edit Bubble, File Revert Chips & ESC Cancel (Light · Normal)', 1280, 800, 'light', 'inline-undo editor chat',
@@ -426,21 +443,21 @@ export function getDesktopScenarios(baseUrl) {
           mkAssert('Escape cancels inline edit and restores bubble', closedAfterEsc, { selector: '.ag-claude-inline-editor' }),
         ]);
       }),
-    scenario('sidebar-recents-projects-stress', 'Sidebar Pinned, Recents, Smart-Cap Projects & Shortcut Badges (Dark · Stress)', 1280, 800, 'dark', 'sidebar recents projects stress',
+    scenario('sidebar-recents-projects-stress', 'Sidebar Pinned, Recents, Native Project Headers & Shortcut Badges (Dark · Stress)', 1280, 800, 'dark', 'sidebar recents projects stress',
       async ({ page, open, capture, finish }) => {
         await open('#ag-claude-recent-section', { profile: 'stress' });
         await sleep(200);
         const info = await page.evalFn(() => ({
           hasRecents: Boolean(document.getElementById('ag-claude-recent-section')),
           recentRows: document.querySelectorAll('#ag-claude-recent-section .ag-recent-row').length,
-          hasSidebarProjects: Boolean(document.getElementById('ag-claude-sidebar-projects')),
-          sbpRows: document.querySelectorAll('#ag-claude-sidebar-projects .ag-sbp-row').length,
+          nativeProjectHeaders: document.querySelectorAll('[data-testid="conversation-list-sidebar"] [data-testid="project-header"]').length,
+          hasRetiredSidebarProjects: Boolean(document.getElementById('ag-claude-sidebar-projects')),
           shortcutBadges: document.querySelectorAll('.agy-row-shortcut-badge').length,
         }));
         await capture('sidebar-recents-projects-stress', '.host-left-sidebar');
         return finish(info, [
           mkAssert('recents section rendered', info.hasRecents && info.recentRows >= 2, { selector: '#ag-claude-recent-section', detail: info }),
-          mkAssert('smart-cap sidebar projects rendered', info.hasSidebarProjects && info.sbpRows >= 2, { selector: '#ag-claude-sidebar-projects', detail: info }),
+          mkAssert('native sidebar project headers rendered and retired takeover absent', info.nativeProjectHeaders >= 2 && !info.hasRetiredSidebarProjects, { selector: '[data-testid="conversation-list-sidebar"] [data-testid="project-header"]', detail: info }),
           mkAssert('shortcut badges present on pinned rows', info.shortcutBadges >= 2, { selector: '.agy-row-shortcut-badge', detail: info }),
         ]);
       }),

@@ -264,7 +264,7 @@ html:not([data-ag-theme-mode="dark"])[data-ag-preset] body:not(.dark) {
   --ag-send-btn-border: var(--ag-send-btn-bg); --ag-send-btn-shadow: none;
   --ag-sidebar-fg: #141413; --ag-sidebar-row-fg: var(--ag-sidebar-fg);
   --ag-sidebar-header-fg: var(--ag-sidebar-fg); --ag-sidebar-header-title-fg: var(--ag-sidebar-fg);
-  --ag-sidebar-selected-fg: var(--ag-sidebar-fg); --ag-sidebar-muted-fg: #8E8D88;
+  --ag-sidebar-selected-fg: var(--ag-sidebar-fg); --ag-sidebar-muted-fg: #6E6D68;
   --ag-menu-item-fg: #141413; --ag-menu-header-fg: #73726C;
   --ag-dialog-title-fg: #141413; --ag-dialog-item-fg: #141413;
 }

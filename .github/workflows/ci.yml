@@ -296,9 +296,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build user & remote bundles
+        run: npm run build
+
       - name: Run full test suite (macOS)
         if: runner.os == 'macOS'
-        run: npm test
+        run: node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build --skip-invariants
 
       - name: Run full test suite under Windows non-ASCII + space paths
         if: runner.os == 'Windows'
@@ -330,7 +333,7 @@ jobs:
             $env:APPDATA = $roamApp
             $env:ANTI_CLAUDE_STATE_DIR = $stateDir
 
-            npm test
+            node --import ./test/hermetic-preload.mjs scripts/ci/test-runner.mjs --tier all --skip-build --skip-invariants
             if ($LASTEXITCODE -ne 0) {
               throw "Full test suite under non-ASCII + space Windows paths failed with exit code $LASTEXITCODE"
             }
@@ -344,6 +347,10 @@ jobs:
             }
             Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
           }
+
+      - name: Run Desktop UI Chrome E2E (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:ui:chrome -- --surface desktop --workers 2 --tabs 4
 
       - name: Smoke check prebuilt release archive & CLI entrypoints
         run: npm run test:smoke

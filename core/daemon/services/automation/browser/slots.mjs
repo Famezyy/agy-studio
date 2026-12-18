@@ -280,7 +280,6 @@ function sleepAbortable(ms, signal) {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -631,6 +630,8 @@ export function createSlotManager({
 
     if (signal?.aborted) return abortFreshSpawn();
 
+    // Allow small Windows NTFS mtime quantum skew (~15.6ms) vs Date.now()
+    const minPortMtimeMs = Math.max(0, launchStartedAt - 25);
     const deadline = now() + Math.max(50, Number(timeoutMs) || 5000);
     let verification = null;
     while (now() <= deadline) {
@@ -640,7 +641,7 @@ export function createSlotManager({
         slotsRoot: rootDir,
         pid: child.pid,
         expectedExePath: exePath,
-        minMtimeMs: launchStartedAt,
+        minMtimeMs: minPortMtimeMs,
         inspectPidPort: effectiveInspectPidPort,
         fsImpl,
         platform,

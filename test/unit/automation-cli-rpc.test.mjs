@@ -368,7 +368,7 @@ describe('reconcileAutomationPlugins Node pinning & opt-in lifecycle', () => {
 });
 
 describe('browser migrate dry-run, --apply, and --rollback (hermetic fake home)', () => {
-  it('verifies exact legacy LaunchAgents/scripts/MCP entries, preserves unrelated files & config.json, and rolls back cleanly', async () => {
+  it('verifies exact legacy LaunchAgents/scripts/MCP entries, preserves unrelated files & config.json, and rolls back cleanly', { skip: process.platform !== 'darwin' }, async () => {
     await withTempDir('agy-migrate-', async (tmp) => {
       const homeDir = path.join(tmp, 'home');
       const stateDir = path.join(tmp, 'state');

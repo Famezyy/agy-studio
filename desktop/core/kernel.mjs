@@ -24,7 +24,7 @@ const CLASS_WATCH_SEL =
   '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
 const EDITOR_SEL = '[contenteditable="true"], [data-lexical-editor="true"], textarea, input';
 const COMPOSER_CHROME_SEL = '.agy-composer-footer, [data-testid="input-cancel-button"]';
-const PORTAL_NOISE_SEL = '[role="tooltip"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]';
+const PORTAL_NOISE_SEL = '[role="tooltip"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-base-ui-focus-guard], [data-base-ui-portal], [data-floating-ui-focus-guard], [data-radix-focus-guard], span[aria-owns]';
 const SPLIT_TRANSITION_SEL = SEL_AUX_PANE_SPLIT_SPLIT_TRANSITION;
 const TOPIC_SCAN_RULES = [
   ['.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"], [data-testid="input-cancel-button"]', null, ['composer', 'stream', 'subagent']],

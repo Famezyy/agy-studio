@@ -68,7 +68,7 @@ function collectPatternStrings(schema, out = []) {
 }
 
 describe('computer runtime supervisor (cua-driver isolation & manifests)', () => {
-  it('builds macOS Aqua LaunchAgent targeting CuaDriver.app directly with KeepAlive=false and private socket', async () => {
+  it('builds macOS Aqua LaunchAgent targeting CuaDriver.app directly with KeepAlive=false and private socket', { skip: process.platform !== 'darwin' }, async () => {
     await withTempDir((tmp) => {
       const stateDir = path.join(tmp, 'state');
       const homeDir = path.join(tmp, 'home');
@@ -86,7 +86,7 @@ describe('computer runtime supervisor (cua-driver isolation & manifests)', () =>
     });
   });
 
-  it('keeps temp-dir paths hermetic by default and resolves /Applications/CuaDriver.app when allowSystemApp is enabled', async () => {
+  it('keeps temp-dir paths hermetic by default and resolves /Applications/CuaDriver.app when allowSystemApp is enabled', { skip: process.platform !== 'darwin' }, async () => {
     await withTempDir((tmp) => {
       const stateDir = path.join(tmp, 'state');
       const homeDir = path.join(tmp, 'home');

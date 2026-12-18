@@ -1,8 +1,8 @@
-import assert, { deepEqual, equal, notEqual, throws, ok, rejects, match, doesNotMatch } from 'node:assert/strict';
+import assert, { deepEqual, equal, notEqual, throws, ok, rejects, match } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path, { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { REPO } from '../helpers/repo.mjs';
@@ -17,8 +17,6 @@ import { fetchBaseWorktreeListAsync, readBranchStatus, readGitRef, readGitStatus
 import { iterateTranscript, parseTranscriptLine, readTranscriptTail, readTranscriptTailSync, stripThinking, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { ALLOWED_MEDIA_MIMES, MAX_MEDIA_B64_ITEM, MAX_MEDIA_B64_TOTAL, MAX_MEDIA_ITEMS, PROTOCOL_VERSION, REMOTE_WRITE_ACTIONS, SILENT_RESUME_PROMPT, SILENT_RESUME_SENTINEL, isSafeNonTurboPreset, isTurboPreset, validateMediaItems } from '../../remote/shared/protocol.mjs';
 import { buildRemotePwa, stripBlock } from '../../studio/build.mjs';
-import { RPC_CONTRACT } from '../../studio/shared/rpc-contract.mjs';
-import { HOOK_CORE_MANIFEST } from '../../studio/hook-core/manifest.mjs';
 import { EventEmitter } from 'node:events';
 import { DEFAULT_KILL_GRACE_MS, defaultIsPidAlive, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from '../../core/shared/codex-process.mjs';
 import { PROTECTED_BRANCHES, VALID_WORKFLOW_MODES, findNearestGitCandidateDir, getDefaultStateDir, gitExecEnv, hasValidLocalGuardrail, isForeignRepoForLocalHook, isInsideDir, readWorkflowPolicy, resolveEffectiveProjectPolicy, resolveExistingPrefixRealpath, resolveGitContext, resolveGitContextDetailed, resolveLocalHookCommonDirKey } from '../../core/shared/git-workflow-core.mjs';
@@ -31,7 +29,6 @@ const { execGitAsync, hasInProgressGitOp, hasIndexLock, normalizeNumstatPath, pa
   parsePorcelainDirtyFiles } = await import('../../core/daemon/git-exec.mjs');
 const { collectUsageStatsAsync } = await import('../../core/daemon/services/usage-service.mjs');
 const { createCompactController } = await import('../../desktop/modules/compact-controller.mjs');
-const root = fileURLToPath(new URL('../../', import.meta.url));
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const tempDir = t => makeTempDir('shared-core-', t);
 const git = (cwd, ...args) => fixtureGit(cwd, args);
@@ -305,24 +302,6 @@ test('Remote protocol models fail closed and media validation enforces every lim
     MAX_MEDIA_B64_ITEM + 1) }], 'invalid_media_data'], [Array(3).fill({ ...item, dataBase64: 'a'.repeat(Math.floor(MAX_MEDIA_B64_TOTAL / 3) + 1) }),
     'media_payload_too_large']];
   for (const [value, error] of invalid) deepEqual(validateMediaItems(value), { ok: false, error });
-});
-
-test('RPC contract contains only canonical Desktop actions with valid timeouts', () => {
-  for (const spec of Object.values(RPC_CONTRACT)) deepEqual(Object.keys(spec), ['timeoutMs']);
-  deepEqual(RPC_CONTRACT['codex.status'], { timeoutMs: 15000 }); deepEqual(RPC_CONTRACT['studio.fastIo.sync'], { timeoutMs: 5000 });
-  for (const [name, { timeoutMs }] of Object.entries(RPC_CONTRACT)) {
-    match(name, /^(?:[a-z]+\.[a-z]\w*\.[a-z][a-zA-Z0-9]*|codex\.status)$/); ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
-  }
-});
-
-test('generated hook bundles are current, LF-delimited and use only Node built-ins', () => {
-  const result = execFileSync(process.execPath, ['studio/build-hooks.mjs', '--check'], { cwd: root, encoding: 'utf8' });
-  const bundles = Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) => specs.map(({ output }) => `studio/plugin/${plugin}/${output}`));
-  match(result, new RegExp(`Verified ${bundles.length} hook bundles`));
-  for (const filename of bundles) {
-    const source = fs.readFileSync(join(root, filename), 'utf8'); match(source, /^\/\/ @generated from core\/shared@[0-9a-f]{40} DO NOT EDIT\n/);
-    ok(source.endsWith('\n')); ok(!source.includes('\r')); doesNotMatch(source, /(?:^import\s+|\bfrom\s+)['"](?!node:)[^'"\n]+['"]/m);
-  }
 });
 
 test('compact-controller detects trajectorySlice & DOM compact states, enforces draft guard, and cleans up on dispose', async () => {

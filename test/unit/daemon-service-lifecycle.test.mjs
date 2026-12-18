@@ -549,7 +549,7 @@ test('install/service: ensureCoreDaemon, disableCoreDaemon & inspectCoreDaemon a
   assert.deepEqual(inspectCoreDaemon({ platform: 'win32', home, inspectWinCoreDaemonFn: () => ({ installed: true }) }), { installed: true });
 });
 
-test('install/service: macOS AutoUpdate LaunchAgent enable, inspect & disable', t => {
+test('install/service: macOS AutoUpdate LaunchAgent enable, inspect & disable', { skip: process.platform !== 'darwin' }, t => {
   const root = makeTempDir('agy-svc-auto-', t); const fakeTmp = path.join(root, 'tmp');
   const permRepo = path.join(root, 'perm', process.platform === 'win32' ? "a&b'c" : 'a&b"c'); const tempRepo = path.join(fakeTmp, 'repo');
   const stateDir = path.join(root, 'state'); const autosyncPlist = path.join(root, 'LaunchAgents', 'autosync.plist');

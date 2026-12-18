@@ -92,6 +92,7 @@ html[data-agy-wallpaper="on"]:not([data-ag-theme-mode="dark"]):not(.dark) body:n
   --agy-wp-bg: rgba(255, 255, 255, 0.24);
   --agy-wp-header: rgba(248, 248, 247, 0.22);
   --agy-wp-sidebar: rgba(248, 248, 247, 0.30);
+  --agy-wp-sidebar-sticky: rgba(248, 248, 247, 0.96);
   --agy-wp-sidebar-secondary: rgba(235, 235, 231, 0.62);
   --agy-wp-row-active: rgba(0, 0, 0, 0.065);
   --agy-wp-panel: rgba(252, 252, 251, 0.38);
@@ -117,6 +118,7 @@ html[data-agy-wallpaper="on"] body[data-agy-theme].dark {
   --agy-wp-bg: rgba(26, 26, 25, 0.26);
   --agy-wp-header: rgba(20, 20, 19, 0.24);
   --agy-wp-sidebar: rgba(20, 20, 19, 0.32);
+  --agy-wp-sidebar-sticky: rgba(24, 24, 23, 0.96);
   --agy-wp-sidebar-secondary: rgba(50, 50, 47, 0.64);
   --agy-wp-row-active: rgba(255, 255, 255, 0.11);
   --agy-wp-panel: rgba(24, 24, 23, 0.40);
@@ -212,8 +214,11 @@ html[data-agy-wallpaper="on"] :is([role="dialog"]:not(#agy-maga-settings-drawer)
   --onyx-raised: var(--agy-wp-floating);
 }
 
-/* Ensure sidebar hover rows truncate cleanly without overlap or height jitter */
-html[data-agy-wallpaper="on"] [data-testid="conversation-row-sidebar"],
+/* Ensure sidebar hover rows truncate cleanly without stretching virtualized native rows */
+html[data-agy-wallpaper="on"] [data-testid="conversation-row-sidebar"] {
+  overflow: hidden;
+}
+
 html[data-agy-wallpaper="on"] #ag-claude-recent-section .ag-recent-row {
   min-height: 32px;
   overflow: hidden;

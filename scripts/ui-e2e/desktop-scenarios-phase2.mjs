@@ -29,11 +29,13 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
       async ({ page, open, drawer, capture, finish }) => {
         await open('#agy-studio-sidebar-entry');
         await drawer();
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance"]', '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', 5000, false);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', '#agy-maga-settings-drawer .agy-ap-preview', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance"]', '#agy-maga-settings-drawer [data-ms-nav="appearance-wallpaper"]', 5000, false);
+        await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-seg-key="appearanceAccent"][data-ms-seg-val="terracotta"]', 120);
+        await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="rounded"]', 160);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance-wallpaper"]', '#agy-maga-settings-drawer .agy-ap-preview', 5000, false);
         await page.waitForFn('Array.from(document.querySelectorAll("#agy-maga-settings-drawer .agy-ap-tile-img")).filter((i) => i.complete && i.naturalWidth > 0).length >= 10', { timeoutMs: 6000 });
         await sleep(160);
-        // Select wallpaper preset wp-01, tune sliders sequentially, switch accent & radius
+        // Select wallpaper preset wp-01 and tune sliders sequentially
         await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-wp="wp-01"]', 180);
         for (const [key, val] of [['appearanceWallpaperOpacity', 52], ['appearanceWallpaperBlur', 12], ['appearanceWallpaperDim', 40]]) {
           await page.evalFn((key, value) => {
@@ -45,9 +47,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
           }, key, String(val));
           await sleep(110);
         }
-        await sleep(80);
-        await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-seg-key="appearanceAccent"][data-ms-seg-val="terracotta"]', 120);
-        await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-seg-key="appearanceRadiusScale"][data-ms-seg-val="rounded"]', 180);
+        await sleep(120);
         const info = await page.evalFn(() => {
           const root = document.documentElement;
           const tiles = Array.from(document.querySelectorAll('#agy-maga-settings-drawer .agy-ap-tile'));
@@ -192,12 +192,10 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
           await page.emulateMedia({ colorScheme: theme });
           await open('#agy-studio-sidebar-entry', { theme });
           await drawer();
-          await page.click('#agy-maga-settings-drawer [data-ms-action="update-check"]').catch(() => {});
-          await page.waitForSelector('#agy-maga-settings-drawer .agy-ms-btn.is-primary', { timeoutMs: 4000 }).catch(() => {});
-          await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance"]', '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', 5000, false);
-          await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance-studio"]', '#agy-maga-settings-drawer .agy-ap-swatches', 5000, false);
+          await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance"]', '#agy-maga-settings-drawer .agy-ap-swatches', 5000, false);
           for (const preset of presets) {
-            await clickAndSettle(page, `#agy-maga-settings-drawer [data-ms-seg-key="appearanceAccent"][data-ms-seg-val="${preset}"]`, 80);
+            await clickAndSettle(page, `#agy-maga-settings-drawer [data-ms-seg-key="appearanceAccent"][data-ms-seg-val="${preset}"]`, 60);
+            await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="appearance-wallpaper"]', '#agy-maga-settings-drawer .agy-ap-preview-pill', 5000, false);
             const sample = await page.evalFn((theme, preset) => {
               const pill = document.querySelector('#agy-maga-settings-drawer .agy-ap-preview-pill');
               const ov = document.querySelector('[data-testid="overview-panel"]');
@@ -213,6 +211,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
             const fg = parseCssRgba(sample.pillFg), bg = parseCssRgba(sample.pillBg);
             sample.pillContrast = fg && bg ? Math.round(computeContrastRatio({ ...fg, a: 1 }, bg) * 100) / 100 : 0;
             results.push(sample);
+            await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer .agy-ap-swatches', 5000, false);
           }
           await capture(`appearance-accent-sweep-${theme}`, '#agy-maga-settings-drawer');
         }
@@ -235,84 +234,77 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
           }),
         ]);
       }),
-    scenario('settings-l3-opus-codex-dark', 'Settings L3 Opus Gate Checkpoints & GPT/Codex Channel Subviews (Dark)', 1440, 900, 'dark', 'settings l3 opus-gate codex dark',
+    scenario('settings-l3-opus-codex-dark', 'Settings Cross-Review Checkpoints & GPT/Codex Channel Subviews (Dark)', 1440, 900, 'dark', 'settings l3 opus-gate codex dark',
       async ({ page, open, drawer, capture, finish }) => {
         await open('#agy-studio-sidebar-entry');
         await drawer();
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models"]', '#agy-maga-settings-drawer [data-ms-nav="models-opus-gate"]', 5000, false);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models-opus-gate"]', '#agy-maga-settings-drawer [data-ms-kind="opus-cp"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="automation"]', '#agy-maga-settings-drawer [data-ms-action="toggle-review-guardrails"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="toggle-review-guardrails"]', '#agy-maga-settings-drawer [data-ms-kind="opus-cp"]', 5000, false);
         await sleep(160);
         const beforeToggle = await page.eval('document.querySelector("#agy-maga-settings-drawer [data-ms-kind=\\"opus-cp\\"][data-ms-key=\\"plan\\"]")?.getAttribute("aria-checked")');
         await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-kind="opus-cp"][data-ms-key="plan"]', 120);
         const opusInfo = await page.evalFn(() => ({
           checkpointSwitches: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-kind="opus-cp"]').length,
           afterToggle: document.querySelector('#agy-maga-settings-drawer [data-ms-kind="opus-cp"][data-ms-key="plan"]')?.getAttribute('aria-checked'),
-          floorSegments: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="opusGateMinQuota5hPct"]').length,
-          hasSyncBtn: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-action="sync-opus-plugin"]')),
+          capSegments: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="opusGateMaxAutoPerSession"]').length,
         }));
         await capture('settings-l3-opus-gate-dark', '#agy-maga-settings-drawer');
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer [data-ms-nav="models-codex"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer [data-ms-nav="models"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models"]', '#agy-maga-settings-drawer [data-ms-nav="models-codex"]', 5000, false);
+        const codexSummary = await page.eval('document.querySelector("#agy-maga-settings-drawer [data-ms-nav=\\"models-codex\\"] .agy-ms-summary")?.textContent?.trim() || ""');
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="models-codex"]', '#agy-maga-settings-drawer [data-ms-codex-channel="1"]', 5000, false);
         await sleep(180);
         await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-codex-mode="api_key"]', 160);
-        const codexInfo = await page.evalFn(() => ({
-          statusBadge: document.querySelector('#agy-maga-settings-drawer [data-ms-codex-status="1"] .agy-ms-remote-pill')?.textContent?.trim() || '',
+        const codexInfo = await page.evalFn((summary) => ({
+          statusBadge: summary,
           hasBaseUrlInput: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-codex-input="baseUrl"]')),
           hasApiKeyInput: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-codex-input="apiKey"]')),
           effortBtns: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-codex-effort]').length,
           hasSaveBtn: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-action="codex-save-config"]')),
-        }));
+        }), codexSummary);
         await capture('settings-l3-codex-dark', '#agy-maga-settings-drawer');
         const meta = { beforeToggle, opusInfo, codexInfo };
         return finish(meta, [
-          mkAssert('opus gate L3 renders 4 checkpoints and toggles interactively', opusInfo.checkpointSwitches === 4 && opusInfo.afterToggle !== beforeToggle, { selector: '[data-ms-kind="opus-cp"]', detail: meta }),
-          mkAssert('opus gate quota floor controls and plugin sync present', opusInfo.floorSegments >= 4 && opusInfo.hasSyncBtn, { selector: '[data-ms-seg-key="opusGateMinQuota5hPct"]', detail: meta }),
+          mkAssert('cross-review renders 3 checkpoints and toggles interactively', opusInfo.checkpointSwitches === 3 && opusInfo.afterToggle !== beforeToggle, { selector: '[data-ms-kind="opus-cp"]', detail: meta }),
+          mkAssert('cross-review per-session cap controls present', opusInfo.capSegments >= 3, { selector: '[data-ms-seg-key="opusGateMaxAutoPerSession"]', detail: meta }),
           mkAssert('codex L3 renders status badge and switches cleanly to API Key relay form', Boolean(codexInfo.statusBadge) && codexInfo.hasBaseUrlInput && codexInfo.hasApiKeyInput && codexInfo.effortBtns === 4 && codexInfo.hasSaveBtn, { selector: '[data-ms-codex-channel="1"]', detail: meta }),
         ]);
       }),
-    scenario('settings-l3-autocompact-git-light', 'Settings L3 Auto-Compact & Git Parallel Workflow Subviews (Light)', 1440, 900, 'light', 'settings l3 auto-compact git-workflow light',
+    scenario('settings-l3-autocompact-git-light', 'Settings Auto-Compact & Git Parallel Workflow Subviews (Light)', 1440, 900, 'light', 'settings l3 auto-compact git-workflow light',
       async ({ page, open, drawer, capture, finish }) => {
         await open('#agy-studio-sidebar-entry');
         await drawer();
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream"]', '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', 5000, false);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="stream-auto-compact"]', '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="automation"]', '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]', 5000, false);
         await sleep(160);
-        // High-water limit controls are intentionally hidden until highWater switch is toggled ON
-        const hwWasOff = await page.eval('document.querySelector("#agy-maga-settings-drawer [data-ms-kind=\\"ac-trigger\\"][data-ms-key=\\"highWater\\"]")?.getAttribute("aria-checked") === "false"');
-        if (hwWasOff) {
-          await clickFor(page, '#agy-maga-settings-drawer [data-ms-kind="ac-trigger"][data-ms-key="highWater"]', '#agy-maga-settings-drawer [data-ms-seg-key="autoCompactHighWaterTokens"]', 5000, false);
-          await sleep(120);
-        }
         const acInfo = await page.evalFn(() => ({
           triggerSwitches: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-kind="ac-trigger"]').length,
           modeBtns: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="autoCompactMode"]').length,
-          tokenCapBtns: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="autoCompactHighWaterTokens"]').length,
-          hasCompactNow: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-action="trigger-compact-now"]')),
+          pctCapBtns: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-key="autoCompactHighWaterPct"]').length,
         }));
         await capture('settings-l3-autocompact-light', '#agy-maga-settings-drawer');
-        await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-action="back"]', 120);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer [data-ms-nav="workspace"]', 5000, false);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="workspace"]', '#agy-maga-settings-drawer [data-ms-nav="workspace-git-workflow"]', 5000, false);
-        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="workspace-git-workflow"]', '#agy-maga-settings-drawer .agy-ms-wf-proj-row', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer [data-ms-nav="rules"]', 5000, false);
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="rules"]', '#agy-maga-settings-drawer [data-ms-nav="rules-git-repos"]', 5000, false);
+        await sleep(140);
+        const globalSegs = await page.eval('document.querySelectorAll("#agy-maga-settings-drawer [data-ms-seg-kind=\\"wf-global\\"]").length');
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="rules-git-repos"]', '#agy-maga-settings-drawer .agy-ms-wf-proj-row', 5000, false);
         await sleep(180);
-        const gitInfo = await page.evalFn(() => ({
-          globalSegs: document.querySelectorAll('#agy-maga-settings-drawer [data-ms-seg-kind="wf-global"]').length,
+        const gitInfo = await page.evalFn((globalSegs) => ({
+          globalSegs,
           projectRows: document.querySelectorAll('#agy-maga-settings-drawer .agy-ms-wf-proj-row').length,
           eventRows: document.querySelectorAll('#agy-maga-settings-drawer .agy-ms-wf-event-row').length,
-          hasSyncBtn: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-action="sync-git-workflow-plugin"]')),
-        }));
+        }), globalSegs);
         await capture('settings-l3-git-workflow-light', '#agy-maga-settings-drawer');
         const meta = { acInfo, gitInfo };
         return finish(meta, [
-          mkAssert('auto-compact L3 renders trigger switches, mode segments and token cap controls', acInfo.triggerSwitches === 3 && acInfo.modeBtns === 3 && acInfo.tokenCapBtns >= 5 && acInfo.hasCompactNow, { selector: '[data-ms-kind="ac-trigger"]', detail: meta }),
-          mkAssert('git workflow L3 renders global policy, project tiers and recent block events', gitInfo.globalSegs >= 3 && gitInfo.projectRows >= 2 && gitInfo.eventRows >= 1 && gitInfo.hasSyncBtn, { selector: '.agy-ms-wf-proj-row', detail: meta }),
+          mkAssert('auto-compact renders trigger switches, mode segments and threshold controls', acInfo.triggerSwitches === 2 && acInfo.modeBtns === 3 && acInfo.pctCapBtns >= 5, { selector: '[data-ms-kind="ac-trigger"]', detail: meta }),
+          mkAssert('git workflow renders global policy, project tiers and recent block events', gitInfo.globalSegs >= 3 && gitInfo.projectRows >= 2 && gitInfo.eventRows >= 1, { selector: '.agy-ms-wf-proj-row', detail: meta }),
         ]);
       }),
     scenario('settings-l3-remote-update-dark', 'Settings Update Banner + Remote Control QR/Tunnel/Device Rows (Dark)', 1440, 900, 'dark', 'settings remote update dark',
       async ({ page, open, drawer, capture, finish }) => {
         await open('#agy-studio-sidebar-entry');
         await drawer();
-        await page.waitForSelector('#agy-maga-settings-drawer [data-ms-action="update-check"]', { timeoutMs: 5000 });
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="system"]', '#agy-maga-settings-drawer [data-ms-action="update-check"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="update-check"]', '#agy-maga-settings-drawer .agy-ms-upd-panel', 5000, false);
         await sleep(180);
         const updInfo = await page.evalFn(() => ({
@@ -322,6 +314,7 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
           hasPrimaryUpdateBtn: Boolean(document.querySelector('#agy-maga-settings-drawer [data-ms-action="update-arm"]')),
         }));
         await capture('settings-update-banner-dark', '#agy-maga-settings-drawer');
+        await clickFor(page, '#agy-maga-settings-drawer [data-ms-action="back"]', '#agy-maga-settings-drawer [data-ms-nav="remote"]', 5000, false);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-nav="remote"]', '#agy-maga-settings-drawer .agy-ms-remote-dev-row', 5000, false);
         await clickAndSettle(page, '#agy-maga-settings-drawer [data-ms-remote-transport="cloudflare-access"]', 140);
         await clickFor(page, '#agy-maga-settings-drawer [data-ms-remote-action="pair"]', '#agy-maga-settings-drawer .agy-ms-remote-qr-box svg', 5000, false);
@@ -352,19 +345,19 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
             navLabel: document.querySelector('#ag-claude-ux-settings-nav button span')?.textContent?.trim() || '',
             isPageMode: Boolean(root && root.classList.contains('is-page')), hasDrawerCloseBtn: Boolean(root?.querySelector('.agy-ms-close')),
             drawerOpen: Boolean(document.querySelector('#agy-maga-settings-drawer[data-open="1"]')),
-            catCount: root ? root.querySelectorAll('.agy-ms-cat').length : 0,
+            catCount: root ? root.querySelectorAll('.agy-ms-rail-btn, .agy-ms-cat').length : 0,
           };
         });
         await capture('native-settings-view-light', '.host-settings-dialog');
-        await clickFor(page, '#ag-claude-ux-settings-panel [data-ms-nav="appearance"]', '#ag-claude-ux-settings-panel [data-ms-nav="appearance-studio"]', 4000, false);
-        await clickFor(page, '#ag-claude-ux-settings-panel [data-ms-nav="appearance-studio"]', '#ag-claude-ux-settings-panel .agy-ap-preview', 4000, false);
+        await clickFor(page, '#ag-claude-ux-settings-panel [data-ms-rail-cat="appearance"], #ag-claude-ux-settings-panel [data-ms-nav="appearance"]', '#ag-claude-ux-settings-panel [data-ms-nav="appearance-wallpaper"]', 4000, false);
+        await clickFor(page, '#ag-claude-ux-settings-panel [data-ms-nav="appearance-wallpaper"]', '#ag-claude-ux-settings-panel .agy-ap-preview', 4000, false);
         await sleep(160);
         const hasEmbeddedAppearance = await page.eval('Boolean(document.querySelector("#ag-claude-ux-settings-panel .agy-ap-preview"))');
         await capture(null, '.host-settings-dialog');
         const meta = { ...l1Info, hasEmbeddedAppearance };
         return finish(meta, [
           mkAssert('native settings nav item mounted and relabeled to AGY Studio', l1Info.navLabel === 'AGY Studio', { selector: '#ag-claude-ux-settings-nav', detail: meta }),
-          mkAssert('embedded settings renders in is-page mode without drawer chrome collision', l1Info.isPageMode && !l1Info.hasDrawerCloseBtn && !l1Info.drawerOpen && l1Info.catCount === 6, { selector: '#ag-claude-ux-settings-panel #agy-maga-settings-root', detail: meta }),
+          mkAssert('embedded settings renders in is-page mode without drawer chrome collision', l1Info.isPageMode && !l1Info.hasDrawerCloseBtn && !l1Info.drawerOpen && l1Info.catCount === 7, { selector: '#ag-claude-ux-settings-panel #agy-maga-settings-root', detail: meta }),
           mkAssert('drill-down inside native embedded settings works cleanly', hasEmbeddedAppearance, { selector: '#ag-claude-ux-settings-panel .agy-ap-preview', detail: meta }),
         ]);
       }),
@@ -542,6 +535,138 @@ export function getDesktopPhase2Scenarios(baseUrl, helpers) {
           mkAssert('narrow split main column, project bar, and step plan bar mounted', info.hasStepPlanBar && info.hasConvBar && info.mainColW > 0 && info.mainColW <= 340, { selector: '#agy-step-plan-bar', detail: info }),
           mkAssert('retired handoff lineage bar remains absent', !info.hasRetiredLineageBar, { selector: '#agy-handoff-lineage-bar', detail: info }),
           mkAssert('"发送" button does not wrap vertically', info.sendBtnHeight > 0 && info.sendBtnHeight <= 34 && info.sendBtnScrollHeight <= info.sendBtnHeight + 2, { code: 'send_button_vertical_wrap', selector: 'button[data-testid="input-send-button"]', detail: info }),
+        ]);
+      }),
+    scenario('win32-sidebar-sticky-overlap', 'Win32 Wallpaper Sticky Sidebar Headers Opaque Backing & Zero Overlap Ghosting (Light & Dark)', 1280, 800, 'light', 'win32 sidebar sticky wallpaper',
+      async ({ page, open, capture, finish }) => {
+        const results = {};
+        for (const theme of ['light', 'dark']) {
+          await page.emulateMedia({ colorScheme: theme });
+          await open('#agy-appearance-bg-img', { platform: 'win32', theme, wallpaper: 'wp-01', profile: 'stress' });
+          await waitForWallpaper(page);
+          await sleep(180);
+          const sample = await page.evalFn(() => {
+            const scrollEl = document.querySelector('.host-sb-scroll');
+            const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
+            const mainOuter = list?.querySelector('[data-sidebar-section-drop-id="main-section-header"].bg-sidebar');
+            const mainInner = mainOuter?.querySelector('[data-testid="section-header"] .bg-sidebar');
+            const standOuter = list?.querySelector('[data-sidebar-section-drop-id="standalone"].bg-sidebar');
+            const standInner = standOuter?.querySelector('[data-testid="section-header"] .bg-sidebar');
+            const readStyle = (el) => {
+              if (!el) return { found: false, bg: '', backdrop: '', webkitBackdrop: '' };
+              const cs = getComputedStyle(el);
+              return { found: true, bg: cs.backgroundColor || '', backdrop: cs.backdropFilter || 'none', webkitBackdrop: cs.webkitBackdropFilter || 'none' };
+            };
+            const checkStickyAt = (el, extraPx) => {
+              if (!scrollEl || !el) return { scrolledTop: 0, stuck: false, topmost: false };
+              scrollEl.scrollTop = 0;
+              const sr = scrollEl.getBoundingClientRect();
+              const targetOffset = Math.max(0, el.getBoundingClientRect().top - sr.top);
+              const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+              scrollEl.scrollTop = Math.min(maxScroll, Math.round(targetOffset + extraPx));
+              const er = el.getBoundingClientRect();
+              const hit = document.elementsFromPoint(er.left + er.width / 2, er.top + er.height / 2)[0] || null;
+              return {
+                scrolledTop: Math.round(scrollEl.scrollTop),
+                stuck: Math.abs(er.top - sr.top) <= 4,
+                topmost: Boolean(hit && (hit === el || el.contains(hit))),
+              };
+            };
+            const mainSticky = checkStickyAt(mainOuter, 54);
+            const standSticky = checkStickyAt(standOuter, 72);
+            return {
+              scrollHeight: scrollEl ? scrollEl.scrollHeight : 0,
+              clientHeight: scrollEl ? scrollEl.clientHeight : 0,
+              mainOuter: readStyle(mainOuter),
+              mainInner: readStyle(mainInner),
+              standOuter: readStyle(standOuter),
+              standInner: readStyle(standInner),
+              mainSticky,
+              standSticky,
+            };
+          });
+          for (const key of ['mainOuter', 'mainInner', 'standOuter', 'standInner']) {
+            sample[key].alpha = parseCssRgba(sample[key].bg)?.a ?? -1;
+          }
+          results[theme] = sample;
+          await capture(`win32-sidebar-sticky-${theme}`, { scopeSelector: '.host-left-sidebar', checkWin32LiteAnimations: true });
+        }
+        const themeOk = (r) => Boolean(
+          r && r.scrollHeight > r.clientHeight + 40 &&
+          r.mainOuter.found && r.mainInner.found && r.standOuter.found && r.standInner.found &&
+          r.mainOuter.alpha >= 0.90 && r.mainInner.alpha >= 0.90 &&
+          r.standOuter.alpha >= 0.90 && r.standInner.alpha >= 0.90 &&
+          r.mainOuter.backdrop === 'none' && r.mainInner.backdrop === 'none' &&
+          r.standOuter.backdrop === 'none' && r.standInner.backdrop === 'none' &&
+          r.mainSticky.scrolledTop > 0 && r.mainSticky.stuck && r.mainSticky.topmost &&
+          r.standSticky.scrolledTop > 0 && r.standSticky.stuck && r.standSticky.topmost
+        );
+        return finish(results, [
+          mkAssert('light theme sticky main-section-header and standalone headers stay opaque (>=0.90), blur-free, and topmost over scrolled rows', themeOk(results.light), { code: 'win32_sticky_header_overlap_light', selector: '[data-sidebar-section-drop-id].bg-sidebar', detail: results.light }),
+          mkAssert('dark theme sticky main-section-header and standalone headers stay opaque (>=0.90), blur-free, and topmost over scrolled rows', themeOk(results.dark), { code: 'win32_sticky_header_overlap_dark', selector: '[data-sidebar-section-drop-id].bg-sidebar', detail: results.dark }),
+        ]);
+      }),
+    scenario('win32-add-context-baseui-click', 'Win32 Add-Context Base UI Focus Guards Preserve Dock Tier & Keep Menu Open Across Press-Hold-Release', 1440, 900, 'light', 'win32 footer add-context baseui',
+      async ({ page, open, capture, finish }) => {
+        await open('[data-testid="add-context-button"]', { platform: 'win32', wallpaper: 'wp-01', profile: 'normal', overview: '0' });
+        await waitForWallpaper(page);
+        await sleep(220);
+        const before = await page.evalFn(() => {
+          const footer = document.querySelector('#antigravity\\.agentSidePanelInputBox .agy-composer-footer');
+          const btn = document.querySelector('[data-testid="add-context-button"]');
+          const r = btn ? btn.getBoundingClientRect() : null;
+          return {
+            dockTier: footer?.getAttribute('data-agy-dock-tier') || '',
+            width: r ? Math.round(r.width * 10) / 10 : 0,
+            cx: r ? Math.round((r.left + r.width / 2) * 10) / 10 : 0,
+            cy: r ? Math.round((r.top + r.height / 2) * 10) / 10 : 0,
+          };
+        });
+        await page.evalFn((x, y) => {
+          const btn = document.querySelector('[data-testid="add-context-button"]');
+          if (!btn) return;
+          btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }));
+          btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, clientX: x, clientY: y }));
+        }, before.cx, before.cy);
+        await sleep(120);
+        const mid = await page.evalFn(() => {
+          const footer = document.querySelector('#antigravity\\.agentSidePanelInputBox .agy-composer-footer');
+          const btn = document.querySelector('[data-testid="add-context-button"]');
+          const r = btn ? btn.getBoundingClientRect() : null;
+          const guards = footer ? footer.querySelectorAll('[data-base-ui-focus-guard]').length : 0;
+          const owns = footer ? footer.querySelectorAll('[aria-owns="e2e-add-ctx-menu"]').length : 0;
+          return { dockTier: footer?.getAttribute('data-agy-dock-tier') || '', width: r ? Math.round(r.width * 10) / 10 : 0, guards, owns };
+        });
+        await page.evalFn((x, y) => {
+          const hit = document.elementFromPoint(x, y) || document.querySelector('[data-testid="add-context-button"]') || document;
+          hit.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0, clientX: x, clientY: y }));
+          hit.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0, clientX: x, clientY: y }));
+        }, before.cx, before.cy);
+        await sleep(100);
+        const after = await page.evalFn(() => {
+          const footer = document.querySelector('#antigravity\\.agentSidePanelInputBox .agy-composer-footer');
+          const btn = document.querySelector('[data-testid="add-context-button"]');
+          const menu = document.querySelector('#e2e-add-ctx-menu[role="menu"]');
+          const br = btn ? btn.getBoundingClientRect() : null;
+          const mr = menu ? menu.getBoundingClientRect() : null;
+          const mcs = menu ? getComputedStyle(menu) : null;
+          return {
+            dockTier: footer?.getAttribute('data-agy-dock-tier') || '',
+            ariaExpanded: btn?.getAttribute('aria-expanded') || '',
+            btnWidth: br ? Math.round(br.width * 10) / 10 : 0,
+            menuVisible: Boolean(menu && mcs && mcs.display !== 'none' && mcs.visibility !== 'hidden' && mr && mr.width > 0 && mr.height > 0),
+            menuInViewport: Boolean(mr && mr.left >= 0 && mr.top >= 0 && mr.right <= window.innerWidth && mr.bottom <= window.innerHeight),
+            menuRect: mr ? { left: Math.round(mr.left), top: Math.round(mr.top), width: Math.round(mr.width), height: Math.round(mr.height) } : null,
+          };
+        });
+        await capture('win32-add-context-baseui-click', { checkWin32LiteAnimations: true });
+        await keyAndSettle(page, 'Escape', 120);
+        const closedAfterEsc = await page.eval('!document.getElementById("e2e-add-ctx-menu") && document.querySelector("[data-testid=\\"add-context-button\\"]")?.getAttribute("aria-expanded") === "false"');
+        const info = { before, mid, after, closedAfterEsc };
+        return finish(info, [
+          mkAssert('dock tier remains full across press-hold-release (never collapses to icon)', before.dockTier === 'full' && mid.dockTier === 'full' && after.dockTier === 'full', { code: 'add_context_dock_tier_collapse', selector: '.agy-composer-footer', detail: info }),
+          mkAssert('add-context button retains full width >= 60px with Base UI focus guards mounted', before.width >= 60 && mid.width >= 60 && after.btnWidth >= 60 && mid.guards === 2 && mid.owns === 1, { code: 'add_context_button_shrink', selector: '[data-testid="add-context-button"]', detail: info }),
+          mkAssert('add-context menu stays open, visible, and unclipped inside viewport after release', after.ariaExpanded === 'true' && after.menuVisible && after.menuInViewport && closedAfterEsc, { code: 'add_context_menu_dismissed', selector: '#e2e-add-ctx-menu', detail: info }),
         ]);
       }),
   ];

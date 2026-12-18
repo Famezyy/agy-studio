@@ -198,7 +198,7 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
   } finally { rmSync(fakeHome, { recursive: true, force: true }); }
 });
 
-test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero personal prefs, and clean manifest', async () => {
+test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero personal prefs, and clean manifest', { skip: process.platform === 'win32' }, async () => {
   const distOut = fixtureDir('maga-dist-'), unpackDir = fixtureDir('maga-unpack-');
   try {
     const { packRelease } = await import('../../studio/pack-release.mjs');

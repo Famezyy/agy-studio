@@ -9,7 +9,7 @@ import { createRpcClient, desktopRpc } from '../../studio/shared/rpc-client.mjs'
 
 const CONV_MAP_TTL_MS = 10_000, STATUS_TTL_MS = 15_000, SETTLE_DEBOUNCE_MS = 800;
 
-const normPathKey = (p) => asText(p).replace(/[\\/]+$/, '').toLowerCase();
+const normPathKey = (p) => asText(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
 function isLinkedWorktreeRecord(rec) {
   if (!rec?.worktreePath) return false;

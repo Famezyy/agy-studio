@@ -424,6 +424,7 @@ function buildHostStyles(sidebarW, narrowSplit = false) {
   .host-nav-btn:hover{background:var(--sidebar-muted);}
   .host-sb-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:4px;}
   .host-sec-hdr{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;font-size:11.5px;font-weight:600;color:var(--muted-foreground);}
+  .host-sec-hdr button{border:none;background:transparent;color:var(--sidebar-foreground);cursor:pointer;padding:0 4px;border-radius:4px;font-size:12px;line-height:1;}
   .host-sb-row{display:flex;align-items:center;justify-content:space-between;gap:6px;height:30px;padding:0 8px;border-radius:7px;position:relative;}
   .host-sb-row[data-selected="true"]{background:var(--sidebar-secondary);}
   .host-sb-link{flex:1;min-width:0;display:flex;align-items:center;color:inherit;text-decoration:none;font-size:12.5px;}
@@ -563,6 +564,61 @@ if(modelBtn){
 
 const revBtn=document.querySelector('button[data-testid="revert-button"]');
 if(revBtn){let convOnly=false;bind(revBtn,{memoizedProps:{cascadeId:F.cid,userStepIndex:1,items:[{chunk:{case:'text',value:F.lang==='zh'?'请对 AGY Studio 桌面端注入 UI 执行并行真 Chrome 布局、对比度与层级巡检。':'Run a parallel real-Chrome UI audit for layout, contrast, and z-index stacking.'}}],revertState:{canRevert:true,revertPreviewState:{conversationOnlyRevertEnabled:true,get conversationOnly(){return convOnly;},setConversationOnly(v){convOnly=Boolean(v);},revert:async()=>true}}},dependencies:{firstContext:{memoizedValue:{stepHandler:{getRevertPreviews:async()=>[{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/overview-usage.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/studio/styles/studio-settings.css'},{fileUri:'file:///Users/tester/Developer/agy-studio-demo/desktop/modules/autonomy-pill.mjs'}],revertToIndex:async()=>true},inputBoxRef:{current:{lexicalRef:{current:{getRootElement:()=>document.querySelector('[data-lexical-editor="true"]')}},getMediaAttachments:()=>[],submit:()=>{}}}},next:null}},return:fiber});}
+
+const addCtxBtn=document.querySelector('[data-testid="add-context-button"]');
+if(addCtxBtn){
+  let addCtxOpen=false,addCtxMenu=null,addCtxSentinels=[];
+  const inRect=(r,x,y)=>Boolean(r&&r.width>0&&r.height>0&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom);
+  const closeAddCtx=()=>{
+    if(!addCtxOpen)return;
+    addCtxOpen=false;
+    addCtxBtn.setAttribute('aria-expanded','false');
+    addCtxBtn.removeAttribute('data-popup-open');
+    for(const n of addCtxSentinels)n.remove();
+    addCtxSentinels=[];
+    if(addCtxMenu){addCtxMenu.remove();addCtxMenu=null;}
+  };
+  const openAddCtx=()=>{
+    if(addCtxOpen||!addCtxBtn.parentElement)return;
+    addCtxOpen=true;
+    addCtxBtn.setAttribute('aria-expanded','true');
+    addCtxBtn.setAttribute('data-popup-open','');
+    const mkGuard=()=>{
+      const s=document.createElement('span');
+      s.setAttribute('aria-hidden','true');s.setAttribute('tabindex','0');s.setAttribute('data-base-ui-focus-guard','');
+      s.setAttribute('style','clip-path:inset(50%);overflow:hidden;white-space:nowrap;border:0;padding:0;width:1px;height:1px;margin:-1px;position:fixed;top:0;left:0');
+      return s;
+    };
+    const g1=mkGuard(),g2=mkGuard();
+    const owns=document.createElement('span');
+    owns.setAttribute('aria-owns','e2e-add-ctx-menu');
+    owns.setAttribute('style','clip-path:inset(50%);position:fixed;top:0;left:0');
+    addCtxBtn.parentElement.append(g1,g2,owns);
+    addCtxSentinels=[g1,g2,owns];
+    const br=addCtxBtn.getBoundingClientRect();
+    const menu=document.createElement('div');
+    menu.id='e2e-add-ctx-menu';menu.setAttribute('role','menu');
+    const left=Math.max(8,Math.min(Math.round(br.left),Math.max(8,window.innerWidth-194)));
+    const bottom=Math.max(8,Math.round(window.innerHeight-br.top+6));
+    menu.setAttribute('style','position:fixed;z-index:6000;width:186px;padding:6px;background:var(--card,#fff);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);left:'+left+'px;bottom:'+bottom+'px');
+    for(const label of (F.lang==='zh'?['添加文件或文件夹','添加网页链接']:['Add files or folders','Add web link'])){
+      const item=document.createElement('button');
+      item.type='button';item.setAttribute('role','menuitem');
+      item.setAttribute('style','display:block;width:100%;text-align:left;padding:6px 8px;border:none;border-radius:6px;background:transparent;color:var(--foreground);font-size:12px;cursor:pointer');
+      item.textContent=label;
+      menu.appendChild(item);
+    }
+    document.body.appendChild(menu);
+    addCtxMenu=menu;
+  };
+  addCtxBtn.addEventListener('mousedown',(e)=>{if(e.button!==0)return;if(!addCtxOpen)openAddCtx();});
+  document.addEventListener('mouseup',(e)=>{
+    if(!addCtxOpen)return;
+    const br=addCtxBtn.getBoundingClientRect(),mr=addCtxMenu?addCtxMenu.getBoundingClientRect():null;
+    if(!inRect(br,e.clientX,e.clientY)&&!inRect(mr,e.clientX,e.clientY))closeAddCtx();
+  });
+  document.addEventListener('keydown',(e)=>{if(addCtxOpen&&e.key==='Escape')closeAddCtx();});
+}
 
 const versionInfo={
   ok:true,local:{version:'2.6.0',channel:'stable',releaseTag:'v2.6.0',shortSha:'a1b2c3d'},eligibility:{canSelfUpdate:true},
@@ -743,14 +799,21 @@ function renderHarnessHtml(options) {
   const isDark = theme === 'dark', isWin = platform === 'win32', f = buildProfileFixture(options);
   const localize = (zh, en) => lang === 'zh' ? zh : en;
   const sidebarW = isWin ? 256 : 260;
+  const shortcutPrefix = isWin ? 'Ctrl+' : '⌘';
   const pinnedRowsHtml = f.pinnedIds
     .map((pid, idx) => {
       const title = f.summaries[pid]?.annotations?.title || f.summaries[pid]?.summary || pid;
-      return `<div data-index="${idx + 1}"><div data-testid="conversation-row-sidebar" data-cascade-id="${escHtml(pid)}" data-pinned="true"${idx === 0 ? ' data-selected="true"' : ''} class="host-sb-row"><a href="/c/${escHtml(pid)}" aria-label="${escHtml(title)}" class="host-sb-link"><div class="flex-col min-w-0 flex-1"><span class="truncate">${escHtml(title)}</span></div></a><span class="agy-row-shortcut-badge">⌘${idx + 1}</span></div></div>`;
+      return `<div data-index="${idx + 1}"><div data-testid="conversation-row-sidebar" data-cascade-id="${escHtml(pid)}" data-pinned="true"${idx === 0 ? ' data-selected="true"' : ''} class="host-sb-row"><a href="/c/${escHtml(pid)}" aria-label="${escHtml(title)}" class="host-sb-link"><div class="flex-col min-w-0 flex-1"><span class="truncate">${escHtml(title)}</span></div></a><span class="agy-row-shortcut-badge">${shortcutPrefix}${idx + 1}</span></div></div>`;
     })
     .join('');
-  const nativeProjHtml = f.projects.slice(0, 4)
+  const nativeProjHtml = f.projects.slice(0, profile === 'stress' ? 6 : 4)
     .map((p, idx) => `<div data-index="${10 + idx}" data-sidebar-section-drop-id="${escHtml(p.id)}"><div class="group/header relative"><button type="button" data-testid="project-header" data-project-label="${escHtml(p.name)}" aria-expanded="true" class="flex w-full bg-sidebar host-proj-hdr">${escHtml(p.name)}</button></div></div>`)
+    .join('');
+  const standaloneRowsHtml = f.sidebarIds.slice(0, profile === 'stress' ? 24 : profile === 'normal' ? 4 : 0)
+    .map((sid, idx) => {
+      const title = f.summaries[sid]?.annotations?.title || f.summaries[sid]?.summary || sid;
+      return `<div data-index="${51 + idx}" data-sidebar-section-id="standalone"><div data-testid="conversation-row-sidebar" data-cascade-id="${escHtml(sid)}" class="host-sb-row"><a href="/c/${escHtml(sid)}" aria-label="${escHtml(title)}" class="host-sb-link"><div class="flex-col min-w-0 flex-1"><span class="truncate">${escHtml(title)}</span></div></a></div></div>`;
+    })
     .join('');
   const stepPlanHtml = f.metrics.latestStepPlan
     ? `<div data-testid="step-plan"><ul>${f.metrics.latestStepPlan.items.map((it) => `<li data-testid="step-plan-item" data-status="${escHtml(it.status)}">${escHtml(it.title)}</li>`).join('')}</ul></div>`
@@ -796,8 +859,10 @@ function renderHarnessHtml(options) {
       <div class="host-sb-scroll"><div data-testid="conversation-list-sidebar"><div class="host-virtual-list">
         <div data-index="0" data-testid="section-header" data-title="Pinned" class="bg-sidebar host-sec-hdr"><span data-testid="pinned-section-header">${localize('置顶对话', 'Pinned')}</span></div>
         ${pinnedRowsHtml}
-        <div data-index="9" data-testid="section-header" data-title="Projects" class="bg-sidebar host-sec-hdr"><span>${localize('项目', 'Projects')}</span><button type="button" data-testid="sidebar-add-project-button">+</button></div>
+        <div data-index="0" data-sidebar-section-drop-id="main-section-header" class="bg-sidebar" style="position: sticky; top: 0px; z-index: 10; width: 100%;"><div data-testid="section-header" data-section-id="main-section-header" data-title="Projects"><div class="group/section-header bg-sidebar host-sec-hdr"><span>${localize('项目', 'Projects')}</span><button type="button" data-testid="sidebar-add-project-button">+</button></div></div></div>
         ${nativeProjHtml}
+        <div data-index="50" data-sidebar-section-drop-id="standalone" class="bg-sidebar" style="position: sticky; top: 0px; z-index: 20; width: 100%;"><div data-testid="section-header" data-section-id="standalone" data-title="Conversations"><div class="group/section-header bg-sidebar host-sec-hdr"><span>${localize('对话', 'Conversations')}</span></div></div></div>
+        ${standaloneRowsHtml}
       </div></div></div>
     </div></div>
 
@@ -828,7 +893,7 @@ function renderHarnessHtml(options) {
               <div contenteditable="true" data-lexical-editor="true" role="textbox" aria-label="Prompt editor"></div>
               <div class="agy-composer-footer">
                 <div>
-                  <button type="button" class="host-footer-btn" aria-label="Add context">+</button>
+                  <button type="button" data-testid="add-context-button" class="host-footer-btn" aria-label="Add context" aria-expanded="false" aria-haspopup="menu">+</button>
                   <button type="button" data-testid="model-selector-trigger" class="host-footer-btn">Gemini 4 Neon (High)</button>
                   <div id="ag-live-metrics-pill" data-agy-speed-tier="${f.profile === 'stress' ? 'mid' : 'fast'}" data-agy-motion="${f.profile === 'empty' ? 'idle' : 'active'}">
                     <span class="agy-speed-dot" aria-hidden="true"></span><span id="ag-live-metrics-text">${escHtml(f.speedText)}</span>

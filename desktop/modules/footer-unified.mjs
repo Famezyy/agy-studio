@@ -88,7 +88,15 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
   }
 
   const ga = (el, a) => readAttr(el, a) || '';
+  const isPortalSentinel = (ch) => {
+    if (!ch) return false;
+    if (hasAttr(ch, 'data-base-ui-focus-guard') || hasAttr(ch, 'data-floating-ui-focus-guard') || hasAttr(ch, 'data-radix-focus-guard')) return true;
+    if (ch.tagName === 'SPAN' && (hasAttr(ch, 'aria-owns') || (readAttr(ch, 'aria-hidden') === 'true' && !ch.textContent?.trim() && ch.childElementCount === 0))) return true;
+    const pos = ch.style?.position;
+    return pos === 'fixed' || pos === 'absolute';
+  };
   const isExtraChip = (ch, addCtxBtn, includeMainSub) =>
+    !isPortalSentinel(ch) &&
     ch.id !== UI_AGY_CAPSULE_PICKER_HOST && !hasAttr(ch, ATTR_AGY_PICKER_HOST) && ga(ch, ATTR_AGY_MODEL_WRAP) !== '1' && !hasAttr(ch, ATTR_AGY_SUB_PILL) &&
     (includeMainSub ? ch.id === UI_AGY_MAIN_SUBAGENT_PILL || !OWN_FOOTER_PILL_IDS.has(ch.id) : !OWN_FOOTER_PILL_IDS.has(ch.id)) &&
     ch.tagName !== 'INPUT' && ch !== addCtxBtn &&
@@ -171,7 +179,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const modelBtn = findOne(pickerHost?.shadowRoot, 'button.dk-pill[data-el="modelPicker"]');
     if (modelBtn) { const mr = rectOf(modelBtn); if (mr.width > 1 && mr.height > 1) rects.push(mr); }
     for (const ch of leftGroup.children) {
-      if (ch === addCtxBtn || OWN_ROW1_PILL_IDS.has(ch.id)) continue;
+      if (ch === addCtxBtn || OWN_ROW1_PILL_IDS.has(ch.id) || isPortalSentinel(ch)) continue;
       if (ch.tagName === 'INPUT' || hasAttr(ch, ATTR_AGY_PICKER_HOST) || readAttr(ch, ATTR_AGY_MODEL_WRAP) === '1') continue;
       if (readAttr(ch, ATTR_DECK_MODEL_BUBBLE) === 'hidden' || findOne(ch, SEL_BUTTON_DECK_MODEL_BUBBLE_HIDDEN)) continue;
       const r = rectOf(ch);
@@ -198,6 +206,7 @@ export function createFooterUnifiedRuntime({ onTierChange } = {}) {
     const pillSigs = [];
     if (leftGroup) {
       for (const ch of leftGroup.children) {
+        if (isPortalSentinel(ch)) continue;
         const vis = `${ch.hidden ? '1' : '0'}:${ch.style?.display === 'none' ? '0' : '1'}`;
         if (hasAttr(ch, ATTR_AGY_SUB_PILL) || ch.id === UI_AGY_MAIN_SUBAGENT_PILL || OWN_ROW1_PILL_IDS.has(ch.id)) {
           pillSigs.push(`${ga(ch, ATTR_AGY_SUB_PILL) || ch.id}:${vis}:${ga(ch, ATTR_SIG)}`);

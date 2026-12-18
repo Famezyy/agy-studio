@@ -84,7 +84,7 @@ test('PID management never kills unrelated processes and reclaims stale reused P
   } finally { fs.rmSync(tmpState, { recursive: true, force: true }); }
 });
 
-test('macOS cold-boot waitForMacRelaunchReady waits past 900ms SingletonLock release and launches cleanly', async () => {
+test('macOS cold-boot waitForMacRelaunchReady waits past 900ms SingletonLock release and launches cleanly', { skip: process.platform !== 'darwin' }, async () => {
   const daemon = await import('../../core/daemon.mjs');
   let clockMs = 0;
   let opened = 0;
@@ -98,7 +98,7 @@ test('macOS cold-boot waitForMacRelaunchReady waits past 900ms SingletonLock rel
   expectFields(replaced, { relaunched: false, reason: 'replaced_by_other_instance' }); equal(openedWhenReplaced, 0);
 });
 
-test('macOS CDP bootstrap preserves proxy/TLS env vars and space-separated proxy flags without persisting credentials', async () => {
+test('macOS CDP bootstrap preserves proxy/TLS env vars and space-separated proxy flags without persisting credentials', { skip: process.platform !== 'darwin' }, async () => {
   const bootstrap = await import('../../core/daemon/cdp-bootstrap.mjs');
   const mainBin = '/Applications/Antigravity.app/Contents/MacOS/Antigravity', cmd = `${mainBin} --foo=bar`;
   const psLine = `${cmd} HOME=/Users/alice SSH_AUTH_SOCK=/tmp/ssh.sock OPENAI_API_KEY=sk-secret ` + `HTTPS_PROXY=http://127.0.0.1:7890 all_proxy=socks5://127.0.0.1:7891 ` + `SSL_CERT_FILE=/Users/My User/ca.pem NO_PROXY=localhost, 127.0.0.1 ` + `EMPTY_PROXY= HTTP_PROXY= `;
